@@ -97,7 +97,9 @@ pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>, config: Optio
     }
     let mut d = match c.connect(None, !matches!(op, Op::Status)) {
         Ok(d) => d,
-        Err(e) => return common::client_fail(con, "this computer's background session service", &e),
+        Err(e) => {
+            return common::client_fail(con, "this computer's background session service", &e);
+        }
     };
     match op {
         Op::Status => match d.sync_status() {

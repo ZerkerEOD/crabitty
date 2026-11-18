@@ -327,7 +327,10 @@ fn rotate_key(d: &mut dyn Daemon, con: &mut Console<'_>, finish: bool, yes: bool
             O::Already => "already on the new key".to_owned(),
             O::Unreachable { reason } => {
                 left += 1;
-                format!("not reached ({}); it keeps the old key", sanitize(reason, 256))
+                format!(
+                    "not reached ({}); it keeps the old key",
+                    sanitize(reason, 256)
+                )
             }
             O::Refused { reason } => {
                 left += 1;
@@ -794,8 +797,14 @@ mod tests {
         };
         assert_eq!(io.run(|con| run(&op, None, &c, con)), 1);
         let out = io.out();
-        assert!(out.contains("build (") && out.contains("moved to the new key"), "{out}");
-        assert!(out.contains("laptop (") && out.contains("not reached (no route)"), "{out}");
+        assert!(
+            out.contains("build (") && out.contains("moved to the new key"),
+            "{out}"
+        );
+        assert!(
+            out.contains("laptop (") && out.contains("not reached (no route)"),
+            "{out}"
+        );
         assert!(out.contains("1 host is still on the old key"), "{out}");
         // --finish asks first.
         let mut io = Io::new("");

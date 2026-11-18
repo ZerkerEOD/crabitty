@@ -83,8 +83,13 @@ enum Purpose {
 /// One row of the picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Row {
-    Attach { daemon: Daemon, name: String },
-    New { daemon: Daemon },
+    Attach {
+        daemon: Daemon,
+        name: String,
+    },
+    New {
+        daemon: Daemon,
+    },
     /// A paired daemon's sessions (a further listing).
     Paired(Daemon),
     /// A paired daemon whose key changed: the failure and "pair again".

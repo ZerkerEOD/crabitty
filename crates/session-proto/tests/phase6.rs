@@ -14,9 +14,8 @@ use std::path::Path;
 
 use hermitty_session_proto::msg::{
     BrokerRoute, BrokerState, ControlMsg, DaemonCounters, DeviceInfo, DeviceRole, DialTarget,
-    IdentityWhich, InviteVia, KnownDaemonInfo, NamedLimit, OwnKeyOutcome,
-    OwnKeyResult, PairTarget, Platform, ProofPurpose, RotationStep, ServiceKind, ServiceState,
-    SyncStatusInfo,
+    IdentityWhich, InviteVia, KnownDaemonInfo, NamedLimit, OwnKeyOutcome, OwnKeyResult, PairTarget,
+    Platform, ProofPurpose, RotationStep, ServiceKind, ServiceState, SyncStatusInfo,
 };
 use hermitty_session_proto::{
     Decoder, Encoder, FLAG_MORE, FrameHeader, Lane, Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, Message,
@@ -518,11 +517,13 @@ fn capped() -> Vec<Capped> {
                 }],
             }
         }),
-        c("OwnKeyRotation.results", 256, false, |n| C::OwnKeyRotation {
-            current_key_id: [1; 16],
-            next_key_id: None,
-            results: vec![own_result(String::new()); n],
-            finished: false,
+        c("OwnKeyRotation.results", 256, false, |n| {
+            C::OwnKeyRotation {
+                current_key_id: [1; 16],
+                next_key_id: None,
+                results: vec![own_result(String::new()); n],
+                finished: false,
+            }
         }),
         c("OwnKeyRotation.results[].name", 255, false, |n| {
             C::OwnKeyRotation {

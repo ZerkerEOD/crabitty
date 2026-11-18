@@ -677,7 +677,12 @@ mod paired_tests {
         ));
         assert!(resolve_paired(&k, "phone-only", Some(PairedVia::Direct)).is_err());
         assert!(resolve_paired(&k, "twin", None).is_err());
-        let id: String = k[3].info.key_id.iter().map(|b| format!("{b:02x}")).collect();
+        let id: String = k[3]
+            .info
+            .key_id
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(resolve_paired(&k, &id, None).unwrap().1, "twin");
         assert!(resolve_paired(&k, "nobody", None).is_err());
         assert_eq!(paired_label(&id), format!("paired host {}", &id[..8]));
@@ -713,9 +718,7 @@ impl SessionConnector for Connector {
         conn.list(true).map_err(|e| text(&e))
     }
 
-    fn known_daemons(
-        &self,
-    ) -> Result<Vec<hermitty_core::session_picker::KnownDaemon>, String> {
+    fn known_daemons(&self) -> Result<Vec<hermitty_core::session_picker::KnownDaemon>, String> {
         Ok(self
             .known()?
             .iter()

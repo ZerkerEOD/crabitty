@@ -296,7 +296,11 @@ fn show_link(d: &mut dyn Daemon, con: &mut Console<'_>) {
         BrokerState::Registered { .. } => "registered".to_owned(),
         BrokerState::NeedsGrant => "waiting for access from the service".to_owned(),
         BrokerState::Refused { reason, limit } => match limit {
-            Some(n) => format!("refused: {} (limit {})", common::clean(reason), common::clean(n)),
+            Some(n) => format!(
+                "refused: {} (limit {})",
+                common::clean(reason),
+                common::clean(n)
+            ),
             None => format!("refused: {}", common::clean(reason)),
         },
     };
@@ -439,7 +443,11 @@ mod tests {
             0
         );
         let out = io.out();
-        assert_eq!(out.lines().count(), 3, "no link lines without an answer: {out}");
+        assert_eq!(
+            out.lines().count(),
+            3,
+            "no link lines without an answer: {out}"
+        );
         assert!(out.contains("access expires in 3 h"), "{out}");
         for word in ["price", "tier", "level", "supporter"] {
             assert!(!out.to_lowercase().contains(word), "{out}");

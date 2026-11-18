@@ -24,9 +24,7 @@
 use std::sync::Arc;
 
 use hermitty_crypto::{Identity, KeyId, KeySigner, KeyStore};
-use hermitty_session_proto::msg::{
-    ClientKind, ControlMsg, ErrorCode, OwnKeyOutcome, OwnKeyResult,
-};
+use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, OwnKeyOutcome, OwnKeyResult};
 use hermitty_session_proto::{MIN_MAX_FRAME, PROTO_VERSION, features, text};
 use hermitty_session_tls::TlsTransport;
 use hermitty_session_transport::Transport;
@@ -68,7 +66,12 @@ impl Inner {
             Ok(Some(d)) if d.device_key.is_some()
         );
         if moved && let Some(next) = self.next_signer() {
-            let want = self.known.lookup(daemon).ok().flatten().and_then(|d| d.device_key);
+            let want = self
+                .known
+                .lookup(daemon)
+                .ok()
+                .flatten()
+                .and_then(|d| d.device_key);
             if want == Some(next.public().key_id()) {
                 return Ok(next);
             }
@@ -104,11 +107,7 @@ fn routes(inner: &Inner, d: &hermitty_pairing::KnownDaemon) -> Vec<Route> {
 
 /// One daemon: hello, `RotateDeviceKey` signed by the next key over this
 /// connection's `rotate v1` exporter, the answer.
-fn rotate_one(
-    tls: &mut TlsTransport,
-    old: &KeyId,
-    next: &Identity,
-) -> Result<(), OwnKeyOutcome> {
+fn rotate_one(tls: &mut TlsTransport, old: &KeyId, next: &Identity) -> Result<(), OwnKeyOutcome> {
     let refused = |m: &str| OwnKeyOutcome::Refused { reason: reason(m) };
     let lost = |_| OwnKeyOutcome::Unreachable {
         reason: "the connection failed".into(),
@@ -200,9 +199,9 @@ pub(super) fn rotate(inner: &Inner, finish: bool) -> ControlMsg {
                 Err(ConnectError::KeyChanged { .. }) => OwnKeyOutcome::Refused {
                     reason: "the daemon presented another key".into(),
                 },
-                Err(ConnectError::Unreachable(m)) => OwnKeyOutcome::Unreachable {
-                    reason: reason(&m),
-                },
+                Err(ConnectError::Unreachable(m)) => {
+                    OwnKeyOutcome::Unreachable { reason: reason(&m) }
+                }
                 Ok((mut tls, _)) => {
                     let r = rotate_one(&mut tls, &current_id, &next);
                     Transport::shutdown(&tls);

@@ -22,9 +22,8 @@ use hermitty_crypto::{Identity, KeySigner, KeyStore, MemoryKeyStore, PublicKey};
 use hermitty_pairing::{KnownDaemon, Role as DRole};
 use hermitty_session_client::{DialDialer, DialError};
 use hermitty_session_proto::msg::{
-    ClientKind, ControlMsg, DeviceRole, DialTarget, ErrorCode, InviteVia, LimitSummary, OwnKeyOutcome,
-    PairTarget,
-    Platform, Role,
+    ClientKind, ControlMsg, DeviceRole, DialTarget, ErrorCode, InviteVia, LimitSummary,
+    OwnKeyOutcome, PairTarget, Platform, Role,
 };
 use hermitty_session_proto::{FLAG_MORE, FrameHeader, MAX_MAX_FRAME, MIN_MAX_FRAME, features};
 use hermitty_session_tls::{ConnPolicy, Duplex, TlsTransport};
@@ -1080,8 +1079,9 @@ fn an_expiring_ticket_is_renewed_inside_the_dialled_connection() {
     // The first thing the client sees is its own answer.
     assert_eq!(c.recv(T), Some(ControlMsg::Pong { nonce: 7 }));
     assert_eq!(renewed.recv_timeout(T), Ok(true), "TicketRenew was sent");
-    assert!(wait_until(|| l.store.get(&service, &name).unwrap()
-        == Some(fresh.lock().unwrap().clone())));
+    assert!(wait_until(
+        || l.store.get(&service, &name).unwrap() == Some(fresh.lock().unwrap().clone())
+    ));
     // The route the new ticket names is recorded.
     assert_eq!(
         l.svc.known().load().unwrap().daemons[0]
@@ -1097,7 +1097,10 @@ fn an_expiring_ticket_is_renewed_inside_the_dialled_connection() {
                 .unwrap()
                 .exp_ms;
             assert_eq!(daemons[0].ticket_exp_ms, Some(fresh));
-            assert_eq!(daemons[0].broker_url.as_deref(), Some("https://broker.example"));
+            assert_eq!(
+                daemons[0].broker_url.as_deref(),
+                Some("https://broker.example")
+            );
         }
         m => panic!("{m:?}"),
     }
@@ -1135,7 +1138,10 @@ fn own_key_rotation_reaches_each_daemon_and_resumes() {
         .unwrap();
     // A second daemon nobody listens for.
     let gone = Identity::generate().unwrap();
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
     let mut e = known_entry(&gone.public(), closed);
     e.name = "gone".into();
     l.svc.known().add(e).unwrap().unwrap();
@@ -1168,11 +1174,22 @@ fn own_key_rotation_reaches_each_daemon_and_resumes() {
     let moved = file.daemons.iter().find(|d| d.key == key.public()).unwrap();
     assert_eq!(moved.device_key, Some(KeyId(next)));
     assert_eq!(
-        l.svc.inner.signer_for(&key.key_id()).unwrap().public().key_id().0,
+        l.svc
+            .inner
+            .signer_for(&key.key_id())
+            .unwrap()
+            .public()
+            .key_id()
+            .0,
         next
     );
     assert_eq!(
-        l.svc.inner.signer_for(&gone.key_id()).unwrap().public().key_id(),
+        l.svc
+            .inner
+            .signer_for(&gone.key_id())
+            .unwrap()
+            .public()
+            .key_id(),
         l.dev.key_id()
     );
     // A later run: the first daemon is skipped, the next key is the same.
@@ -1206,8 +1223,19 @@ fn own_key_rotation_reaches_each_daemon_and_resumes() {
         .expect("identity replaced");
     let id = Identity::from_pkcs8(&der).unwrap();
     assert_eq!(id.key_id().0, next);
-    assert_eq!(l.store.get(service, super::NEXT_IDENTITY_NAME).unwrap(), None);
-    assert!(l.svc.known().load().unwrap().daemons.iter().all(|d| d.device_key.is_none()));
+    assert_eq!(
+        l.store.get(service, super::NEXT_IDENTITY_NAME).unwrap(),
+        None
+    );
+    assert!(
+        l.svc
+            .known()
+            .load()
+            .unwrap()
+            .daemons
+            .iter()
+            .all(|d| d.device_key.is_none())
+    );
     fr.wait();
 }
 
@@ -1233,7 +1261,10 @@ fn renewal_is_due_only_below_six_hours() {
         .add(known_entry(&key.public(), "127.0.0.1:9".parse().unwrap()))
         .unwrap()
         .unwrap();
-    assert!(l.svc.inner.renewal(&key.public()).is_none(), "no hosted route");
+    assert!(
+        l.svc.inner.renewal(&key.public()).is_none(),
+        "no hosted route"
+    );
 }
 
 /// 6.5 items 2, 3 and 5 frame by frame: a valid rotation split into two

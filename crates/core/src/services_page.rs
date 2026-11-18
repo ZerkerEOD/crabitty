@@ -77,7 +77,10 @@ impl ServicesPage {
                 .take(64)
                 .map(|(n, v)| format!("{} {v}", clean(n, 64)))
                 .collect();
-            out.push(format!("Limits the service announced: {}", named.join(", ")));
+            out.push(format!(
+                "Limits the service announced: {}",
+                named.join(", ")
+            ));
         }
         if let Some((reason, limit)) = &l.last_refusal {
             let mut line = format!("Last refusal: \u{201c}{}\u{201d}", clean(reason, 256));
@@ -390,11 +393,17 @@ mod tests {
         let mut p = ServicesPage::new("desk");
         p.start(0);
         assert!(
-            p.answer(Answer::Service(Service::Relay, status(ServiceState::Ready)), 0)
-                .is_empty()
+            p.answer(
+                Answer::Service(Service::Relay, status(ServiceState::Ready)),
+                0
+            )
+            .is_empty()
         );
         assert_eq!(
-            p.answer(Answer::Service(Service::Tunnel, status(ServiceState::Ready)), 0),
+            p.answer(
+                Answer::Service(Service::Tunnel, status(ServiceState::Ready)),
+                0
+            ),
             vec![Request::BrokerStatus]
         );
         p.answer(
@@ -423,7 +432,8 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|t| t.starts_with("Last refusal: \u{201c}too many[31m") && t.ends_with("(limit max_conns)")),
+                .any(|t| t.starts_with("Last refusal: \u{201c}too many[31m")
+                    && t.ends_with("(limit max_conns)")),
             "{texts:?}"
         );
     }

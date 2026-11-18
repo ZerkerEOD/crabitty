@@ -407,9 +407,7 @@ impl DialService {
     ///
     /// # Errors
     /// The known-daemons file was refused (damaged, planted, foreign).
-    pub fn known_list(
-        &self,
-    ) -> Result<Vec<hermitty_session_proto::msg::KnownDaemonInfo>, String> {
+    pub fn known_list(&self) -> Result<Vec<hermitty_session_proto::msg::KnownDaemonInfo>, String> {
         use hermitty_session_proto::msg::KnownDaemonInfo;
         use hermitty_session_proto::text::sanitize;
         let k = self.inner.known.load().map_err(|e| e.to_string())?;
@@ -699,7 +697,9 @@ impl Inner {
             Err(connect::ConnectError::KeyChanged { presented, .. }) => {
                 // Kept in the known-daemons file: every later dial fails
                 // the same way until the user pairs again (7.7).
-                let _ = self.known.mark_key_changed(&current, Some(presented), self.now());
+                let _ = self
+                    .known
+                    .mark_key_changed(&current, Some(presented), self.now());
                 fail(&mut local, ErrorCode::Failed, "daemon key changed");
                 self.log(peer, Some(t.kind), Some(named_id), DialOutcome::KeyChanged);
                 return;

@@ -60,11 +60,10 @@ pub use ids::IdMap;
 pub use link::{AttachedSession, InputSink, RemoteSource};
 pub use mirror::{GateVerdict, Mirror, MirrorRequest, MirrorSetup, ScreenReason, SnapshotGate};
 pub use phase6::{
-    BrokerLinkStatus, DaemonInfo, DaemonKeyRotation, DaemonNotice, DeviceChange,
-    DeviceProofReply, EnrollArgs, Feature, GrantNeeds, IdentityKey, Invitation, InviteParams,
-    JoinMaterial, OwnKeyRotation, PairArgs, PairTarget, Paired, PairedVia,
-    RequestError, Route, Secret, SecretBytes, SecretText, ServiceStatus, TicketIssued,
-    WatchPairedGrant, fingerprint, key_id,
+    BrokerLinkStatus, DaemonInfo, DaemonKeyRotation, DaemonNotice, DeviceChange, DeviceProofReply,
+    EnrollArgs, Feature, GrantNeeds, IdentityKey, Invitation, InviteParams, JoinMaterial,
+    OwnKeyRotation, PairArgs, PairTarget, Paired, PairedVia, RequestError, Route, Secret,
+    SecretBytes, SecretText, ServiceStatus, TicketIssued, WatchPairedGrant, fingerprint, key_id,
 };
 pub use wire::ServerInfo;
 

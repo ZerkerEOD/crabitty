@@ -637,7 +637,9 @@ impl ListenService {
         let _ = std::thread::Builder::new()
             .name("listen-retry".into())
             .spawn(move || {
-                let step = every.min(Duration::from_millis(200)).max(Duration::from_millis(10));
+                let step = every
+                    .min(Duration::from_millis(200))
+                    .max(Duration::from_millis(10));
                 let mut waited = Duration::ZERO;
                 loop {
                     std::thread::sleep(step);
@@ -668,9 +670,9 @@ impl ListenService {
                         // (that needs a configuration change).
                         Phase::Ready(l)
                             if l.local_addr().is_none()
-                                && wanted
-                                    .address
-                                    .is_some_and(|a| check_bind(a, wanted.allow_public).is_ok()) =>
+                                && wanted.address.is_some_and(|a| {
+                                    check_bind(a, wanted.allow_public).is_ok()
+                                }) =>
                         {
                             let _ = l.reconfigure(&wanted);
                         }
@@ -781,7 +783,6 @@ impl ListenService {
     }
 }
 
-
 /// Builds the listener on a thread of its own (the key may wait on a
 /// keyring) and records the outcome in `state`.
 fn spawn_start_on(
@@ -796,53 +797,53 @@ fn spawn_start_on(
         let state = st;
         let log = lg;
 
-            let made = deps
-                .devices
-                .ok_or_else(|| "no device registry; it stays off".to_owned())
-                .and_then(|devices| match devices.refused() {
-                    // 4.2: a refused `devices.json` keeps the listener off.
-                    Some(why) => Err(format!(
-                        "the device registry was refused ({why}); it stays off"
-                    )),
-                    None => Ok(devices),
+        let made = deps
+            .devices
+            .ok_or_else(|| "no device registry; it stays off".to_owned())
+            .and_then(|devices| match devices.refused() {
+                // 4.2: a refused `devices.json` keeps the listener off.
+                Some(why) => Err(format!(
+                    "the device registry was refused ({why}); it stays off"
+                )),
+                None => Ok(devices),
+            })
+            .and_then(|devices| {
+                let daemon_key = key()?;
+                Listen::new(ListenDeps {
+                    daemon_key,
+                    devices,
+                    sink: deps.sink,
+                    access: deps.access,
+                    alert: deps.alert,
+                    log: Arc::clone(&deps.log),
+                    limits: NetLimits::default(),
+                    clock: Arc::new(Instant::now),
                 })
-                .and_then(|devices| {
-                    let daemon_key = key()?;
-                    Listen::new(ListenDeps {
-                        daemon_key,
-                        devices,
-                        sink: deps.sink,
-                        access: deps.access,
-                        alert: deps.alert,
-                        log: Arc::clone(&deps.log),
-                        limits: NetLimits::default(),
-                        clock: Arc::new(Instant::now),
-                    })
-                });
-            let mut s = lock(&state);
-            if matches!(s.phase, Phase::Stopped) {
-                return;
-            }
-            match made {
-                Ok(l) => {
-                    let _ = l.reconfigure(&s.wanted);
-                    s.phase = Phase::Ready(l);
-                }
-                Err(e) => {
-                    log(&format!("network listener: {e}"));
-                    s.phase = Phase::Failed(e);
-                }
-            }
-        };
-        let spawned = std::thread::Builder::new()
-            .name("listen-start".into())
-            .spawn(run);
-        if let Err(e) = spawned {
-            let why = format!("cannot start: {e}");
-            log(&format!("network listener: {why}"));
-            lock(state).phase = Phase::Failed(why);
+            });
+        let mut s = lock(&state);
+        if matches!(s.phase, Phase::Stopped) {
+            return;
         }
+        match made {
+            Ok(l) => {
+                let _ = l.reconfigure(&s.wanted);
+                s.phase = Phase::Ready(l);
+            }
+            Err(e) => {
+                log(&format!("network listener: {e}"));
+                s.phase = Phase::Failed(e);
+            }
+        }
+    };
+    let spawned = std::thread::Builder::new()
+        .name("listen-start".into())
+        .spawn(run);
+    if let Err(e) = spawned {
+        let why = format!("cannot start: {e}");
+        log(&format!("network listener: {why}"));
+        lock(state).phase = Phase::Failed(why);
     }
+}
 
 impl Drop for ListenService {
     fn drop(&mut self) {

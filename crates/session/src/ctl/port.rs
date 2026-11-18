@@ -100,7 +100,10 @@ pub(crate) fn message_for(e: &ClientError) -> String {
         ClientError::Transport(TransportError::Ssh(f)) => format!("ssh failed: {}", ssh_text(f)),
         ClientError::Daemon { message, .. } => sanitize(message, MESSAGE_MAX),
         ClientError::Refused { message, .. } => {
-            format!("the session service refused: {}", sanitize(message, MESSAGE_MAX))
+            format!(
+                "the session service refused: {}",
+                sanitize(message, MESSAGE_MAX)
+            )
         }
         other => sanitize(&other.to_string(), MESSAGE_MAX),
     }

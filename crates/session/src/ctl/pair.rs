@@ -514,7 +514,9 @@ fn accept(
     drop(secret);
     let mut d = match c.connect(None, true) {
         Ok(d) => d,
-        Err(e) => return common::client_fail(con, "this computer's background session service", &e),
+        Err(e) => {
+            return common::client_fail(con, "this computer's background session service", &e);
+        }
     };
     let first = match d.pair_via(&target.0, &name, platform, None) {
         Ok(p) => p,
@@ -616,7 +618,9 @@ pub(crate) fn remote_add(
     };
     let mut local = match c.connect(None, true) {
         Ok(d) => d,
-        Err(e) => return common::client_fail(con, "this computer's background session service", &e),
+        Err(e) => {
+            return common::client_fail(con, "this computer's background session service", &e);
+        }
     };
     let daemon = match remote.identity(IdentityWhich::Daemon) {
         Ok(k) => k,
@@ -2060,7 +2064,10 @@ mod tests {
         let log = fake.log.borrow().clone();
         // The host's invitation has no join of its own; the local service
         // made the wrap, the host got it.
-        assert!(log.iter().any(|l| l == "invite ReadWrite 120 false false"), "{log:?}");
+        assert!(
+            log.iter().any(|l| l == "invite ReadWrite 120 false false"),
+            "{log:?}"
+        );
         assert!(log.iter().any(|l| l == "join_mint 1"), "{log:?}");
         assert!(log.iter().any(|l| l == "join_deposit 1 61"), "{log:?}");
         assert_eq!(*c.hosts.borrow(), vec![Some("box".to_string()), None]);

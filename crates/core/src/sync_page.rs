@@ -462,15 +462,17 @@ mod tests {
         );
         let v = p.view(0);
         assert!(v.items.iter().any(|i| matches!(i, Item::Qr(_))));
-        assert!(
-            v.items.iter().any(
-                |i| matches!(i, Item::Reveal { value, .. } if value.expose() == "join-link-text")
-            )
-        );
+        assert!(v.items.iter().any(
+            |i| matches!(i, Item::Reveal { value, .. } if value.expose() == "join-link-text")
+        ));
         assert!(!format!("{v:?}").contains("join-link"));
         p.activate(INVITE_HIDE, 0);
         let v = p.view(0);
-        assert!(!v.items.iter().any(|i| matches!(i, Item::Reveal { .. } | Item::Qr(_))));
+        assert!(
+            !v.items
+                .iter()
+                .any(|i| matches!(i, Item::Reveal { .. } | Item::Qr(_)))
+        );
         // A new link can be made; closing the window forgets a shown one.
         assert_eq!(p.activate(INVITE, 0), vec![Request::SyncInvite]);
         p.answer(
@@ -481,7 +483,12 @@ mod tests {
             0,
         );
         p.close();
-        assert!(!p.view(0).items.iter().any(|i| matches!(i, Item::Reveal { .. })));
+        assert!(
+            !p.view(0)
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Reveal { .. }))
+        );
         // Off: no invitation.
         let mut q = SyncPage::new();
         q.start(0);

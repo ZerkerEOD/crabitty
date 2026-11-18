@@ -539,7 +539,12 @@ impl KnownDaemons {
                         })
                     })
                     .transpose()?,
-                device_key: d.device_key_id.as_deref().map(unhex16).transpose()?.map(KeyId),
+                device_key: d
+                    .device_key_id
+                    .as_deref()
+                    .map(unhex16)
+                    .transpose()?
+                    .map(KeyId),
             });
         }
         let k = Self { daemons };

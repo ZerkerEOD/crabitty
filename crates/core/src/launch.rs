@@ -1124,9 +1124,10 @@ fn parse_attach(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
             }
             "--via" => {
                 let v = w.value("--via")?;
-                a.via = Some(PairedVia::from_word(&v).ok_or_else(|| {
-                    ArgsError(format!("attach: --via {v:?}: direct or hosted"))
-                })?);
+                a.via =
+                    Some(PairedVia::from_word(&v).ok_or_else(|| {
+                        ArgsError(format!("attach: --via {v:?}: direct or hosted"))
+                    })?);
             }
             o => return Err(w.unknown(o)),
         }

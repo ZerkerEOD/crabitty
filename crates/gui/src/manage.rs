@@ -23,9 +23,8 @@ use hermitty_session_proto::msg::{self as m, ErrorCode, InviteVia};
 
 use crate::models::pairing_ui::{
     Answer, BrokerLink, DeviceRole, DeviceRow, FailCode, Failure, Invitation, PairInput, Platform,
-    QrModules,
-    Request, RequestKind, RotationState, RotationStep, SecretString, Service, ServiceState,
-    ServiceStatus, SyncStatus, clean, short_code,
+    QrModules, Request, RequestKind, RotationState, RotationStep, SecretString, Service,
+    ServiceState, ServiceStatus, SyncStatus, clean, short_code,
 };
 use crate::models::session_picker::KnownDaemon;
 
@@ -820,7 +819,11 @@ mod tests {
             p = hex(&[7; 16]),
         );
         let pins = parse_known_pins(&json).expect("parses");
-        assert_eq!(pins.len(), 1, "the entry whose id does not match is left out");
+        assert_eq!(
+            pins.len(),
+            1,
+            "the entry whose id does not match is left out"
+        );
         assert!(parse_known_pins("{\"v\":2,\"daemons\":[]}").is_err());
         let info = m::KnownDaemonInfo {
             key_id: id,
@@ -881,8 +884,7 @@ mod tests {
         out
     }
 
-    const URL_SAFE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
     #[test]
     fn sync_enable_writes_the_setting() {

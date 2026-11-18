@@ -192,11 +192,7 @@ impl KnownStore {
     /// Records that the daemon with current key `daemon` registered the
     /// device key `device` (a `RotateDeviceKey` it answered `Done`, 7.7);
     /// `None` clears it (the device identity is that key now).
-    pub fn set_device_key(
-        &self,
-        daemon: &KeyId,
-        device: Option<KeyId>,
-    ) -> Result<bool, PairError> {
+    pub fn set_device_key(&self, daemon: &KeyId, device: Option<KeyId>) -> Result<bool, PairError> {
         self.change(|k| {
             let Some(d) = k.daemons.iter_mut().find(|d| d.key.key_id() == *daemon) else {
                 return Ok((false, false));

@@ -296,10 +296,11 @@ fn the_picker_lists_paired_daemons_and_attaches_through_them() {
     });
     let sel = "ab".repeat(16);
     assert!(
-        connector().paired.lock().unwrap().contains(&(
-            sel.clone(),
-            Some(hermitty_core::launch::PairedVia::Direct)
-        ))
+        connector()
+            .paired
+            .lock()
+            .unwrap()
+            .contains(&(sel.clone(), Some(hermitty_core::launch::PairedVia::Direct)))
     );
     type_text(&mut h, "remote-work");
     enter(&mut h);
@@ -323,10 +324,23 @@ fn the_picker_lists_paired_daemons_and_attaches_through_them() {
     let dialled = connector().paired.lock().unwrap().len();
     type_text(&mut h, "moved");
     enter(&mut h);
-    let (_, c) = h.host.confirms.last().expect("the key-changed dialog").clone();
+    let (_, c) = h
+        .host
+        .confirms
+        .last()
+        .expect("the key-changed dialog")
+        .clone();
     assert_eq!(c.title, "The key of moved changed");
-    assert!(c.detail.contains("Known key: SHA256:old-moved"), "{}", c.detail);
-    assert!(c.detail.contains("Presented key: SHA256:new-moved"), "{}", c.detail);
+    assert!(
+        c.detail.contains("Known key: SHA256:old-moved"),
+        "{}",
+        c.detail
+    );
+    assert!(
+        c.detail.contains("Presented key: SHA256:new-moved"),
+        "{}",
+        c.detail
+    );
     assert_eq!(c.accept, "Pair again\u{2026}");
     assert_eq!(connector().paired.lock().unwrap().len(), dialled);
 }

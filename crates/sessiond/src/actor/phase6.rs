@@ -887,10 +887,7 @@ mod tests {
                     limit: Some("l".repeat(100)),
                 }
             }
-            fn ticket(
-                &self,
-                _: &KeyId,
-            ) -> Option<(hermitty_broker_client::Ticket, String)> {
+            fn ticket(&self, _: &KeyId) -> Option<(hermitty_broker_client::Ticket, String)> {
                 None
             }
             fn deny(&self, _: Vec<[u8; 16]>) {}
@@ -909,7 +906,10 @@ mod tests {
         let m = broker_status(&B);
         let mut wire = Vec::new();
         hermitty_session_proto::Encoder::new(hermitty_session_proto::MAX_MAX_FRAME, false)
-            .encode(&hermitty_session_proto::Message::Control(m.clone()), &mut wire)
+            .encode(
+                &hermitty_session_proto::Message::Control(m.clone()),
+                &mut wire,
+            )
             .expect("within the caps");
         let ControlMsg::BrokerLinkStatusReply { limits, .. } = m else {
             panic!()
