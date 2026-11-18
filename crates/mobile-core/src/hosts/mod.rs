@@ -500,7 +500,11 @@ fn summary(i: &Inner, d: &KnownDaemon) -> HostSummary {
     let id = d.key.key_id();
     let hex = id.hex();
     let entry = i.hosts.ok().and_then(|h| h.get(&hex));
-    let push_on = i.settings.ok().is_some_and(|s| s.push_enabled) && entry.is_none_or(|e| e.push);
+    // The per-host switch is push.json's (`set_host_push`, read by
+    // `with_push`); hosts.json's copy is only the default it was paired
+    // with and is not kept in step, so it must not hide a host whose
+    // notifications were turned on later.
+    let push_on = i.settings.ok().is_some_and(|s| s.push_enabled);
     HostSummary {
         id: hex.clone(),
         name: d.name.clone(),
