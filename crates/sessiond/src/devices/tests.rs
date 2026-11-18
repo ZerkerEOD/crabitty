@@ -1036,6 +1036,85 @@ fn a_join_wrap_goes_once_to_the_device_on_its_pairing_connection() {
     ));
 }
 
+/// 7.5, 11.3 (J3): with the sync key on this machine, an invitation with
+/// `join` carries `&j=` and its wrap is already deposited; the device
+/// fetches exactly that wrap on its pairing connection.
+#[test]
+fn an_invitation_with_join_carries_j_and_the_local_sync_keys_wrap() {
+    struct Src(std::sync::Mutex<Vec<[u8; 16]>>);
+    impl crate::devices::JoinSource for Src {
+        fn join_material(
+            &self,
+            inv_id: &[u8; 16],
+        ) -> Result<(hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String> {
+            self.0.lock().unwrap().push(*inv_id);
+            Ok((
+                hermitty_crypto::zeroize::Zeroizing::new([7; 32]),
+                vec![0xcd; hermitty_pairing::JOIN_WRAP_LEN],
+            ))
+        }
+    }
+    let f = Fixture::new();
+    let src = Arc::new(Src(std::sync::Mutex::new(Vec::new())));
+    f.svc.set_join_source(src.clone());
+    let m = f.ask(
+        &local(),
+        ControlMsg::InviteCreate {
+            role: DeviceRole::ReadWrite,
+            ttl_s: 120,
+            via: InviteVia {
+                tls: true,
+                broker: false,
+            },
+            join: true,
+        },
+    );
+    let ControlMsg::Invitation { uri, .. } = &m else {
+        panic!("{m:?}")
+    };
+    let parsed = hermitty_pairing::PairUri::parse(uri).unwrap();
+    assert_eq!(parsed.join.as_ref().map(|j| j.as_bytes().to_vec()), Some(vec![7; 32]));
+    let inv = invitation(&m);
+    assert_eq!(*src.0.lock().unwrap(), vec![inv.0], "bound to the invitation");
+    // Already deposited: a second deposit is refused.
+    assert!(matches!(
+        f.ask(
+            &local(),
+            ControlMsg::JoinDeposit {
+                inv_id: inv.0,
+                wrap: vec![1; 81]
+            }
+        ),
+        ControlMsg::Error {
+            code: ErrorCode::Exists,
+            ..
+        }
+    ));
+    let dev = Identity::generate().unwrap();
+    let x = FakeExporter::new();
+    let (_, p) = f
+        .svc
+        .pair(&dev.public(), &unpaired(), full(inv, &dev, &x), &x);
+    assert_eq!(
+        f.svc.answer(
+            &p.unwrap(),
+            ConnId(2),
+            ControlMsg::JoinFetch { inv_id: inv.0 },
+            Some(&x)
+        ),
+        ControlMsg::JoinWrap {
+            wrap: vec![0xcd; hermitty_pairing::JOIN_WRAP_LEN]
+        }
+    );
+    // Without `join`, no material is asked for and the URI has no `j`.
+    let m = f.invite(DeviceRole::ReadOnly);
+    let ControlMsg::Invitation { uri, .. } = &m else {
+        panic!("{m:?}")
+    };
+    assert!(hermitty_pairing::PairUri::parse(uri).unwrap().join.is_none());
+    assert_eq!(src.0.lock().unwrap().len(), 1);
+}
+
 // ----------------------------------------------------------- SSH bootstrap
 
 fn enroll(f: &Fixture, peer: &PeerInfo, conn: ConnId, dev: &Identity) -> ControlMsg {

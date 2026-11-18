@@ -1191,13 +1191,80 @@ fn the_learning_connection_sends_nothing() {
     assert_eq!(rx.recv_timeout(T), Ok(true), "not one byte of plaintext");
 }
 
+/// 11.3 (J3): a pairing URI with `&j=` makes the dialler send `JoinFetch`
+/// right after `Paired` on the same connection and hand the wrap, `j` and
+/// the invitation id to the sync agent; without `&j=` nothing is fetched.
+#[test]
+fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
+    for with_join in [true, false] {
+        let key = Arc::new(Identity::generate().unwrap());
+        let (fetched_tx, fetched) = channel::<Option<[u8; 16]>>();
+        let fr = fake_remote(Arc::clone(&key), move |mut p, _| {
+            let Some(ControlMsg::PairRequest { .. }) = p.recv(T) else {
+                return;
+            };
+            p.send(ControlMsg::Paired {
+                role: DeviceRole::ReadWrite,
+                daemon_name: "fake".into(),
+                notify_epoch: 1,
+                ticket: None,
+            });
+            match p.recv(Duration::from_secs(2)) {
+                Some(ControlMsg::JoinFetch { inv_id }) => {
+                    let _ = fetched_tx.send(Some(inv_id));
+                    p.send(ControlMsg::JoinWrap {
+                        wrap: vec![0xee; hermitty_pairing::JOIN_WRAP_LEN],
+                    });
+                }
+                _ => {
+                    let _ = fetched_tx.send(None);
+                }
+            }
+        });
+        let lo = local();
+        let adopted = Arc::new(Mutex::new(Vec::new()));
+        {
+            let adopted = Arc::clone(&adopted);
+            lo.svc.set_join_sink(Arc::new(move |j: &[u8; 32], inv: &[u8; 16], wrap: &[u8]| {
+                adopted.lock().unwrap().push((*j, *inv, wrap.to_vec()));
+                Ok(())
+            }));
+        }
+        let inv_id = [0x5a; 16];
+        let uri = hermitty_pairing::PairUri {
+            daemon_key_id: key.key_id(),
+            daemon_name: "fake".into(),
+            endpoints: vec![hermitty_session_transport::format_endpoint(fr.addr)],
+            broker: None,
+            inv_id,
+            secret: hermitty_pairing::Secret::new(&[3; 32]),
+            expires_ms: now_ms() + 60_000,
+            role: DRole::ReadWrite,
+            join: with_join.then(|| hermitty_pairing::Secret::new(&[9; 32])),
+        }
+        .to_string();
+        let m = pair_uri(&lo, &uri, None);
+        assert!(matches!(m, ControlMsg::PairedVia { .. }), "{m:?}");
+        fr.wait();
+        if with_join {
+            assert_eq!(fetched.recv_timeout(T), Ok(Some(inv_id)));
+            assert_eq!(
+                *adopted.lock().unwrap(),
+                vec![([9; 32], inv_id, vec![0xee; hermitty_pairing::JOIN_WRAP_LEN])]
+            );
+        } else {
+            assert_eq!(fetched.recv_timeout(T), Ok(None));
+            assert!(adopted.lock().unwrap().is_empty());
+        }
+    }
+}
+
 // ------------------------------------------------------------------ through a real local daemon
 
-/// The whole path once the connection layer hands `Dial` over (the J3
-/// diff): a GUI-kind client asks its local test daemon to pair with
-/// `PairVia`, then dials through it with session-client's `DialDialer`
-/// and lists the remote daemon's sessions. Skips (with a message) while
-/// the local daemon has no dialler in its ports.
+/// The whole path through the connection layer's `Dial` hand-over: a
+/// GUI-kind client asks its local test daemon to pair with `PairVia`, then
+/// dials through it with session-client's `DialDialer` and lists the
+/// remote daemon's sessions.
 #[test]
 fn a_client_pairs_and_dials_through_its_local_daemon() {
     let td = remote();
@@ -1211,10 +1278,7 @@ fn a_client_pairs_and_dials_through_its_local_daemon() {
         ..TestOptions::default()
     })
     .expect("local daemon");
-    if local.ports().dial.is_none() {
-        eprintln!("skipped: the local daemon has no dialler in its ports yet (J3 wiring)");
-        return;
-    }
+    assert!(local.ports().dial.is_some(), "the daemon's dialler (J3)");
     let rkey = td.tls_key().unwrap();
     let t = hermitty_session_transport::connect_local(
         &local.endpoint(),

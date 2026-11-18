@@ -260,7 +260,13 @@ struct Inner {
     pairing: AtomicBool,
     /// Daemons whose rotation statement failed verification (6.5 item 3).
     refused: Mutex<HashSet<KeyId>>,
+    /// Where a join wrap fetched after pairing goes (11.3; the sync agent).
+    join: std::sync::OnceLock<JoinSink>,
 }
+
+/// Adopts a join wrap fetched right after pairing with an invitation that
+/// carried `&j=` (11.3): `(j, inv_id, wrap)`.
+pub type JoinSink = Arc<dyn Fn(&[u8; 32], &[u8; 16], &[u8]) -> Result<(), String> + Send + Sync>;
 
 /// The dialler; implements [`DialPort`].
 pub struct DialService {
@@ -303,6 +309,7 @@ impl DialService {
                 active: Arc::new(AtomicUsize::new(0)),
                 pairing: AtomicBool::new(false),
                 refused: Mutex::new(HashSet::new()),
+                join: std::sync::OnceLock::new(),
                 o,
             }),
         })
@@ -325,6 +332,11 @@ impl DialService {
     #[must_use]
     pub fn key_changed(&self, id: &KeyId) -> bool {
         lock(&self.inner.refused).contains(id)
+    }
+
+    /// The sync agent that adopts a join wrap after pairing (11.3; J3).
+    pub fn set_join_sink(&self, f: JoinSink) {
+        let _ = self.inner.join.set(f);
     }
 
     /// The configuration was reloaded (`broker.allow_plain_private`).

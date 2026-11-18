@@ -316,6 +316,7 @@ struct Inner {
     revoke: Mutex<Vec<RevokeFn>>,
     switched: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     paired: Mutex<Vec<PairedFn>>,
+    join: OnceLock<Arc<dyn JoinSource>>,
     broker: OnceLock<Arc<dyn BrokerPort>>,
     device_key: Mutex<Option<Arc<dyn KeySigner>>>,
     stop: (Mutex<bool>, Condvar),
@@ -391,6 +392,28 @@ pub fn device_peer(kind: PeerKind, bridge_addr: Option<String>, e: &DeviceEntry)
             key_id: e.key_id().hex(),
         }),
         role_ceiling: ceiling(e.role),
+    }
+}
+
+/// Who holds `K_sync` on this machine (11.3): a join wrap of it for an
+/// invitation (`(j, wrap)`; `j` goes only into the URI).
+pub trait JoinSource: Send + Sync {
+    /// The secret `j` and the wrap bound to `inv_id`.
+    ///
+    /// # Errors
+    /// No sync key here, or no randomness.
+    fn join_material(
+        &self,
+        inv_id: &[u8; 16],
+    ) -> Result<(hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String>;
+}
+
+impl JoinSource for crate::sync::SyncService {
+    fn join_material(
+        &self,
+        inv_id: &[u8; 16],
+    ) -> Result<(hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String> {
+        crate::sync::SyncService::join_material(self, inv_id)
     }
 }
 
@@ -493,6 +516,7 @@ impl DeviceService {
             revoke: Mutex::new(Vec::new()),
             switched: Mutex::new(Vec::new()),
             paired: Mutex::new(Vec::new()),
+            join: OnceLock::new(),
             broker: OnceLock::new(),
             stop: (Mutex::new(false), Condvar::new()),
         });
@@ -714,6 +738,17 @@ impl DeviceService {
 
     fn broker(&self) -> Option<&Arc<dyn BrokerPort>> {
         self.inner.broker.get()
+    }
+
+    /// The sync key's holder on this machine (7.5, 11.3; J3): with it, an
+    /// invitation with `join` carries `&j=` and its wrap is deposited at
+    /// once. Without it a client deposits with `JoinDeposit` itself.
+    pub fn set_join_source(&self, s: Arc<dyn JoinSource>) {
+        let _ = self.inner.join.set(s);
+    }
+
+    pub(crate) fn join_source(&self) -> Option<&Arc<dyn JoinSource>> {
+        self.inner.join.get()
     }
 
     /// A broker ticket for a device when the daemon has a registration,

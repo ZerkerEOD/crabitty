@@ -3519,6 +3519,8 @@ pub struct Phase6Wiring {
     /// The broker link (WP-BROKERD): built with the registry, started by
     /// [`crate::broker::BrokerService::attach`] once the actor runs.
     pub broker: Option<Arc<crate::broker::BrokerService>>,
+    /// The dialler (WP-DIAL; its `broker.allow_plain_private` is live).
+    pub dial: Option<Arc<crate::dial::DialService>>,
     /// The sync agent (WP-SYNCD; `None` without configuration sources).
     pub sync: Option<Arc<crate::sync::SyncService>>,
     /// The managed notification rules (WP-SYNCD).
@@ -3619,6 +3621,7 @@ pub fn watch_config(
     let name = hermitty_brand::SESSION_BINARY_NAME;
     let late = Arc::clone(late);
     let broker = phase6.broker.clone();
+    let dial = phase6.dial.clone();
     let listen = Arc::clone(&phase6.listen);
     let sync = phase6.sync.clone();
     let managed = phase6.managed.clone();
@@ -3632,6 +3635,9 @@ pub fn watch_config(
             // link starts, moves or stops on its own thread.
             if let Some(b) = &broker {
                 crate::msg::BrokerPort::reconfigure(b.as_ref(), &config);
+            }
+            if let Some(d) = &dial {
+                d.reconfigure(&config);
             }
             // `[relay] url` and `[services]` (supporter-services 9.5, 19).
             if let Some(s) = &services {
@@ -4207,6 +4213,19 @@ pub fn daemon_ports(
     phase6.sync = sync.clone();
     phase6.managed = Some(Arc::clone(&managed));
     phase6.sources = o.sources.clone();
+    // Join at pairing (7.5, 11.3; J3): this machine's invitations with
+    // `join` carry its sync key's wrap, and a pairing through `PairVia`
+    // with `&j=` hands the fetched wrap to the sync agent.
+    if let Some(s) = &sync {
+        devices.set_join_source(Arc::clone(s) as Arc<dyn crate::devices::JoinSource>);
+        let s = Arc::downgrade(s);
+        dial.set_join_sink(Arc::new(move |j: &[u8; 32], inv: &[u8; 16], wrap: &[u8]| {
+            s.upgrade()
+                .ok_or_else(|| "the sync agent stopped".to_owned())?
+                .adopt_join_wrap(j, inv, wrap)
+        }));
+    }
+    phase6.dial = Some(Arc::clone(&dial));
     let ports = Ports {
         bus: events.clone().map(|e| e as Arc<dyn Bus>),
         persist: Some(files.clone() as Arc<dyn Persist>),
