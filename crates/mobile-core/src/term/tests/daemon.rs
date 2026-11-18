@@ -319,7 +319,8 @@ fn attach_types_draws_reports_its_area_and_detaches() {
                     && l.tabs[0].panes[0].focused)
     })
     .expect("the layout");
-    assert_eq!(t.layout().role, DeviceRole::ReadWrite);
+    // The host decides (7.3): its hello calls this local peer an admin.
+    assert_eq!(t.layout().role, DeviceRole::Admin);
 
     // Typing reaches the program.
     with_focused(a(&t), |fp| {
@@ -508,16 +509,15 @@ fn a_read_only_attachment_refuses_input_locally_and_at_the_daemon() {
     let (rw, _) = f.new_session("ro");
     let id = id_of(&rw);
     rw.detach();
-    *f.conn.role.lock().unwrap() = DeviceRole::ReadOnly;
-    // A read-only device creates no session.
+    // A read-only attachment creates no session.
     assert_eq!(
-        f.attach(AttachTarget::New { name: None }, false)
+        f.attach(AttachTarget::New { name: None }, true)
             .0
             .wait(T)
             .err(),
         Some(CoreError::ReadOnly)
     );
-    let (t, _) = f.attach(AttachTarget::Existing { id: id.clone() }, false);
+    let (t, _) = f.attach(AttachTarget::Existing { id: id.clone() }, true);
     let t = t.wait(T).expect("read-only attach");
     assert_eq!(t.layout().role, DeviceRole::ReadOnly);
     let p = f.pane();
@@ -535,23 +535,30 @@ fn a_read_only_attachment_refuses_input_locally_and_at_the_daemon() {
     assert!(!String::from_utf8_lossy(&f.td.scripts().written(p)).contains("rm -rf"));
     t.detach();
 
-    // A read-write device that asks for read-only gets it too.
-    *f.conn.role.lock().unwrap() = DeviceRole::ReadWrite;
-    let (t, _) = f.attach(AttachTarget::Existing { id }, true);
+    // A stale known role (read-only, recorded before the host raised
+    // it) does not pin the next fresh attach: the hello decides, and
+    // typing reaches the program on the first attach.
+    *f.conn.role.lock().unwrap() = DeviceRole::ReadOnly;
+    let (t, _) = f.attach(AttachTarget::Existing { id }, false);
     let t = t.wait(T).unwrap();
-    assert_eq!(t.layout().role, DeviceRole::ReadOnly);
+    assert_eq!(t.layout().role, DeviceRole::Admin);
     until("the mirror", || with_focused(a(&t), |_| ()).is_some());
-    assert_eq!(with_focused(a(&t), |fp| fp.read_only), Some(true));
+    assert_eq!(with_focused(a(&t), |fp| fp.read_only), Some(false));
+    t.text("typed".into());
+    until("typed", || {
+        String::from_utf8_lossy(&f.td.scripts().written(p)).contains("typed")
+    });
 }
 
-/// 7.3: what a hello says of this device holds over the pairing's role:
-/// a read-only ceiling turns the attachment read-only (layout, local
-/// input refusal, navigation stays local); a resumed attachment stays
-/// read-only when the ceiling is raised again (the daemon keeps the
-/// resumed slot's lower role), a fresh connection's hello raises it; an
-/// admin hello never gives more than the pairing.
+/// 7.3: what a hello says of this device holds, whatever the pairing
+/// gave (the host is authoritative): the admin flag follows each
+/// connection; a read-only ceiling turns the attachment read-only
+/// (layout, local input refusal, navigation stays local); a resumed
+/// attachment stays read-only when the ceiling is raised again (the
+/// daemon keeps the resumed slot's lower role), a fresh connection's
+/// hello raises it.
 #[test]
-fn the_hellos_role_lowers_the_attachment_and_a_fresh_one_raises_it() {
+fn the_hellos_role_holds_and_only_a_fresh_one_raises_a_read_only_one() {
     use hermitty_session_proto::msg::Role;
     let f = fx();
     let (t, ev) = f.new_session("ceiling");
@@ -559,12 +566,17 @@ fn the_hellos_role_lowers_the_attachment_and_a_fresh_one_raises_it() {
     f.td.scripts().output(p, b"ready\r\n");
     until("output", || screen(&t).contains("ready"));
     let i = &a(&t).inner;
-    assert_eq!(t.layout().role, DeviceRole::ReadWrite);
+    assert_eq!(t.layout().role, DeviceRole::Admin);
     assert!(
-        !i.server_role_seen((true, Role::ReadWrite), true),
-        "admin hello, read-write pairing"
+        i.server_role_seen((false, Role::ReadWrite), true),
+        "not an admin peer on this connection"
     );
     assert_eq!(i.role(), DeviceRole::ReadWrite);
+    assert!(
+        i.server_role_seen((true, Role::ReadWrite), true),
+        "an admin peer again: a read-write attachment follows it"
+    );
+    assert_eq!(i.role(), DeviceRole::Admin);
 
     assert!(i.server_role_seen((false, Role::ReadOnly), true));
     i.tell_layout();

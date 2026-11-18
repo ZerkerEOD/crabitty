@@ -192,8 +192,8 @@ pub struct HostEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_ms: Option<u64>,
     /// The role the host's hello last gave this device (it may have
-    /// lowered or raised it since the pairing; 7.3). The role shown is the
-    /// lower of this and the pairing's. Absent until a connection said
+    /// lowered or raised it since the pairing; 7.3). The host is
+    /// authoritative: this is the role shown. Absent until a connection said
     /// one, so earlier files read unchanged; cleared by pairing again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<RoleJson>,

@@ -35,7 +35,6 @@ use crate::api::{
     ConnState, CoreError, DeviceRole, LayoutSummary, PaneSummary, PromptInfo, Rect, RenderSurface,
     RoutePref, TabSummary, TerminalEvents, TerminalSession,
 };
-use crate::conn::lower;
 
 /// The largest frame accepted over a direct route (7.1).
 const MAX_FRAME_DIRECT: u32 = 256 * 1024;
@@ -269,12 +268,12 @@ pub(crate) struct Inner {
     pub events: Arc<dyn TerminalEvents>,
     pub connector: Arc<dyn Connector>,
     pub info: HostInfo,
-    /// Read-only asked for, or paired read-only.
+    /// Read-only asked for by the caller (pins this attachment).
     pub read_only: bool,
     /// The role the daemon gave this device on the current connection
-    /// (`crate::conn::hello_role`; `None` before the first). The host may
-    /// have lowered it since the pairing (7.3): the effective role is the
-    /// lower of this and the pairing's ([`Inner::role`]).
+    /// (`crate::conn::hello_role`; `None` before the first). The host is
+    /// authoritative (7.3): it may have lowered or raised the role since
+    /// the pairing, and the effective role is this ([`Inner::role`]).
     server_role: Mutex<Option<DeviceRole>>,
     pub follow: AtomicBool,
     pub session: Mutex<Option<SessionId>>,
@@ -347,7 +346,10 @@ impl Inner {
         events: Arc<dyn TerminalEvents>,
         s: Start,
     ) -> Result<Arc<Self>, CoreError> {
-        let read_only = s.read_only || s.info.role == DeviceRole::ReadOnly;
+        // Only the caller's request pins an attachment read-only: the
+        // known role may be stale (the host changes it without a pairing),
+        // so the hello of this attachment's connection decides (`role`).
+        let read_only = s.read_only;
         let inner = Arc::new(Self {
             ctx,
             host: s.host,
@@ -954,17 +956,16 @@ impl Inner {
         }
     }
 
-    /// The effective role (5.5, 7.3): read-only when asked for, else the
-    /// lower of the pairing's role and what the daemon gave this device
-    /// on the current connection.
+    /// The effective role (5.5, 7.3): read-only when asked for, else what
+    /// the daemon gave this device on the current connection (the host is
+    /// authoritative: it may have raised or lowered the role since the
+    /// pairing), and before any hello the role the host last reported
+    /// (`HostInfo::role`).
     pub(crate) fn role(&self) -> DeviceRole {
         if self.read_only {
             return DeviceRole::ReadOnly;
         }
-        match *lock(&self.server_role) {
-            Some(r) => lower(self.info.role, r),
-            None => self.info.role,
-        }
+        lock(&self.server_role).unwrap_or(self.info.role)
     }
 
     /// Input, intents and channel writes are refused locally.
@@ -981,7 +982,11 @@ impl Inner {
     /// `resumed`: the link reconnected and resumed this attachment, which
     /// the daemon keeps at the lower of its old role and the new ceiling
     /// (a resume never raises a role), so read-only stays until a fresh
-    /// attach. Returns whether the effective role changed (the layout
+    /// attach; otherwise the hello holds (the admin flag is the
+    /// connection's, so a resumed read-write attachment follows it).
+    /// Before the device is proven paired on a connection, a hello can
+    /// only lower what is shown here (a host that does not know the key
+    /// says read-only) and nothing is recorded. Returns whether the effective role changed (the layout
     /// says so; agents channels over the link follow).
     pub(crate) fn server_role_seen(&self, server: (bool, Role), resumed: bool) -> bool {
         let now = hello_role(server);

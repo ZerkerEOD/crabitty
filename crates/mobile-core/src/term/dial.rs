@@ -44,9 +44,10 @@ pub(crate) fn revoked_error() -> CoreError {
 /// What the core knows of a paired host for connecting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostInfo {
-    /// The role this device was paired with (5.5): the most it asks for.
-    /// What holds on a connection is the lower of this and what that
-    /// connection's hello says (`crate::conn::hello_role`; 7.3).
+    /// The role the host last reported for this device, else the
+    /// pairing's (5.5, 7.3): what is shown before a connection's hello.
+    /// What holds on a connection is exactly what its hello says
+    /// (`crate::conn::hello_role`): the host is authoritative.
     pub role: DeviceRole,
     /// The user's route preference (7.3).
     pub pref: RoutePref,
@@ -208,10 +209,9 @@ impl Connector for AgentConnector {
             return Err(revoked_error());
         }
         Ok(HostInfo {
-            // The pairing's role, not the summary's (which is lowered to
-            // what the host last said): a role raised again is picked up
-            // by the next connection's hello.
-            role: crate::hosts::paired_role(&ctx, host).unwrap_or(h.role),
+            // The summary's role: what the host last reported, else the
+            // pairing's. The next connection's hello replaces it.
+            role: h.role,
             pref: h.route_pref,
             hosted: h.hosted,
         })

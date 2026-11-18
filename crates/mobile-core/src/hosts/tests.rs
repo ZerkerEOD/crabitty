@@ -1213,13 +1213,12 @@ fn a_revoked_host_is_marked_alerted_and_not_dialled_until_paired_again() {
 }
 
 /// 7.3: the role a host's hello last gave this device is kept in
-/// `hosts.json` and lowers the summary's role (never above the pairing's),
-/// after a restart too; a role raised again is recorded likewise; each
+/// `hosts.json` and is the summary's role (the host is authoritative:
+/// lowered, or raised above the pairing's), after a restart too; each
 /// change fires `on_hosts_changed`, a repeat does not; pairing again
-/// forgets it. The term module asks for the pairing's role, not the
-/// lowered one.
+/// forgets it. The pairing's own role is kept apart in `daemons.json`.
 #[test]
-fn the_role_a_host_reports_is_recorded_and_lowers_the_summary() {
+fn the_role_a_host_reports_is_recorded_and_is_the_summarys() {
     let e = env("role");
     let k = e.fake.add_key();
     let uri = e.uri(&k, "desk", T0 + H, false);
@@ -1246,10 +1245,15 @@ fn the_role_a_host_reports_is_recorded_and_lowers_the_summary() {
     let again = restart(&e);
     assert_eq!(again.host(id.clone()).unwrap().role, DeviceRole::ReadOnly);
     again.shutdown();
-    // Raised again; an admin hello never shows more than the pairing.
+    // Raised above the pairing's role: shown as the host says, after a
+    // restart too.
     role_reported(e.ctx(), &id, DeviceRole::Admin);
-    assert_eq!(e.core.host(id.clone()).unwrap().role, DeviceRole::ReadWrite);
+    assert_eq!(e.core.host(id.clone()).unwrap().role, DeviceRole::Admin);
+    assert_eq!(paired_role(e.ctx(), &id), Some(DeviceRole::ReadWrite));
     assert_eq!(changes(&e), n + 2);
+    let again = restart(&e);
+    assert_eq!(again.host(id.clone()).unwrap().role, DeviceRole::Admin);
+    again.shutdown();
     role_reported(e.ctx(), &id, DeviceRole::ReadOnly);
     // An unknown host is not recorded.
     role_reported(e.ctx(), &"cd".repeat(16), DeviceRole::ReadOnly);
