@@ -81,6 +81,11 @@ fn attach_posts_connected_layout_and_size_in_this_process_ids() {
             .is_some()
     );
     assert!(d.closed_by_client(T));
+    // The worker closes the transport first and then posts the state, so
+    // the daemon can see the close before the link reports it.
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::Connection(ConnectionState::Closed(_)))
+    });
     assert!(matches!(link.info().state, ConnectionState::Closed(_)));
 }
 
