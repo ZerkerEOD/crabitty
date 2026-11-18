@@ -1505,9 +1505,9 @@ fn records_and_debug_carry_no_secret() {
     }
     let kinds = f.log.kinds();
     assert_eq!(kinds, vec![DeviceLogKind::Pair]);
-    // The Persist adapter writes the kind first in the detail.
+    // The Persist adapter writes each kind as its own action.
     let r = access_record(&f.log.0.lock().unwrap()[0]);
-    assert!(r.detail.unwrap().starts_with("pair: "));
+    assert_eq!(r.action, crate::msg::AccessAction::Pair);
     assert_eq!(r.transport, PeerKind::Tls);
     for k in [
         DeviceLogKind::Pair,

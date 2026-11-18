@@ -101,6 +101,13 @@ impl Identities {
         Ok(id)
     }
 
+    /// Forgets the loaded identity, so the next [`Identities::get`] reads
+    /// the key store again (after a daemon key switch, supporter-services
+    /// 7.7).
+    pub fn reload(&self) {
+        *self.cell.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// The identity if it was already loaded (never touches the store).
     #[must_use]
     pub fn loaded(&self) -> Option<Arc<Identity>> {

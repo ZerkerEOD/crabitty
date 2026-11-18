@@ -494,6 +494,73 @@ pub struct ServiceStatus {
     pub reason: Option<String>,
 }
 
+/// What `PairVia` pairs with (7.2, 7.6; J2).
+#[derive(Clone, PartialEq, Eq)]
+pub enum PairTarget {
+    /// The pairing URI as pasted or scanned (a secret: it carries the
+    /// invitation secret).
+    Uri(SecretText),
+    /// The daemon's address as typed (`ip:port` or `[ipv6]:port`) and the
+    /// short code (a secret).
+    ShortCode {
+        /// The address.
+        endpoint: String,
+        /// The short code.
+        code: SecretText,
+    },
+}
+
+impl std::fmt::Debug for PairTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Uri(u) => f.debug_tuple("Uri").field(u).finish(),
+            Self::ShortCode { endpoint, code } => f
+                .debug_struct("ShortCode")
+                .field("endpoint", endpoint)
+                .field("code", code)
+                .finish(),
+        }
+    }
+}
+
+/// The answer to `PairVia` (J2): never a secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairedVia {
+    /// Paired: the daemon this desktop's local daemon now pins.
+    Paired {
+        /// The remote daemon's key id (show [`fingerprint`]).
+        daemon_key_id: [u8; 16],
+        /// Its name (sanitised).
+        daemon_name: String,
+        /// The role this device got.
+        role: DeviceRole,
+    },
+    /// The short form's first step (7.6): compare this key's fingerprint
+    /// with the one the daemon shows, then ask again with
+    /// `expect_key_id`. Nothing was sent to the daemon.
+    Check {
+        /// The presented daemon key's id.
+        daemon_key_id: [u8; 16],
+    },
+}
+
+/// The answer to `RotateDaemonKey` (7.7; J2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DaemonKeyRotation {
+    /// The key the daemon presents now.
+    pub current_key_id: [u8; 16],
+    /// The announced next key, while a rotation runs.
+    pub next_key_id: Option<[u8; 16]>,
+    /// When it was announced (ms).
+    pub announced_ms: Option<u64>,
+    /// Registered devices that acknowledged it.
+    pub acked: u32,
+    /// Registered devices.
+    pub devices: u32,
+    /// The switch may happen now.
+    pub due: bool,
+}
+
 /// The answer to `GrantNeeds` (9.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrantNeeds {
@@ -844,6 +911,84 @@ pub mod answer {
         }
     }
 
+    /// `PairedVia` or `PairViaCheck` (for `PairVia`): a check only when
+    /// the caller sent no expected key (the short form's first step), and
+    /// a paired key equal to the expected one when it did.
+    pub fn paired_via(
+        m: C,
+        expect_key_id: Option<[u8; 16]>,
+    ) -> Result<super::PairedVia, ProtoError> {
+        match m {
+            C::PairedVia {
+                daemon_key_id,
+                daemon_name,
+                role,
+            } => {
+                if expect_key_id.is_some_and(|e| e != daemon_key_id) {
+                    return Err(ProtoError::Malformed(
+                        "paired with another key than confirmed",
+                    ));
+                }
+                Ok(super::PairedVia::Paired {
+                    daemon_key_id,
+                    daemon_name: text::sanitize(&daemon_name, text::HOST_LABEL_MAX),
+                    role,
+                })
+            }
+            C::PairViaCheck { daemon_key_id } if expect_key_id.is_none() => {
+                Ok(super::PairedVia::Check { daemon_key_id })
+            }
+            C::PairViaCheck { .. } => Err(ProtoError::Malformed(
+                "a key check after the key was confirmed",
+            )),
+            _ => Err(WRONG),
+        }
+    }
+
+    /// `DaemonKeyRotation` (for `RotateDaemonKey`): at most as many
+    /// acknowledgements as devices; a next key only with its announcement.
+    pub fn daemon_key_rotation(m: C) -> Result<super::DaemonKeyRotation, ProtoError> {
+        let C::DaemonKeyRotation {
+            current_key_id,
+            next_key_id,
+            announced_ms,
+            acked,
+            devices,
+            due,
+        } = m
+        else {
+            return Err(WRONG);
+        };
+        if acked > devices || next_key_id.is_some() != announced_ms.is_some() {
+            return Err(ProtoError::Malformed("daemon key rotation"));
+        }
+        if next_key_id == Some(current_key_id) {
+            return Err(ProtoError::Malformed("daemon key rotation to the same key"));
+        }
+        Ok(super::DaemonKeyRotation {
+            current_key_id,
+            next_key_id,
+            announced_ms,
+            acked,
+            devices,
+            due,
+        })
+    }
+
+    /// `RecoveryCode` (for `SyncRecovery`): printable ASCII, not empty.
+    pub fn recovery_code(m: C) -> Result<super::SecretText, ProtoError> {
+        match m {
+            C::RecoveryCode { recovery_code }
+                if !recovery_code.is_empty()
+                    && recovery_code.bytes().all(|b| b.is_ascii_graphic()) =>
+            {
+                Ok(super::SecretText(recovery_code))
+            }
+            C::RecoveryCode { .. } => Err(ProtoError::Malformed("recovery code")),
+            _ => Err(WRONG),
+        }
+    }
+
     /// `Done` (for the requests answered with it).
     pub fn done(m: &C) -> Result<(), ProtoError> {
         match m {
@@ -1158,6 +1303,73 @@ impl Connection {
             doc: doc.to_owned(),
         })?;
         self.answer(r, answer::managed_applied)
+    }
+
+    /// `PairVia` (6.4, 7.3, 7.6, 13.2; `DEVICES`; a local peer only, decided
+    /// at J2): the local daemon pairs this desktop with the daemon the
+    /// target names. The short form without `expect_key_id` answers
+    /// [`PairedVia::Check`] (nothing sent to the daemon yet); the caller
+    /// shows the fingerprint, and on the user's confirmation asks again
+    /// with it. Never returns a secret.
+    pub fn pair_via(
+        &mut self,
+        target: &PairTarget,
+        name: &str,
+        platform: Platform,
+        expect_key_id: Option<[u8; 16]>,
+    ) -> Result<PairedVia, RequestError> {
+        let name = cap_text("device name", name, text::NAME_MAX)?;
+        let target = match target {
+            PairTarget::Uri(u) => {
+                let u = u.expose().trim();
+                machine("pairing URI", u, 1024).map_err(RequestError::Invalid)?;
+                hermitty_session_proto::msg::PairTarget::Uri { uri: u.to_owned() }
+            }
+            PairTarget::ShortCode { endpoint, code } => {
+                let (e, c) = (endpoint.trim(), code.expose().trim());
+                machine("endpoint", e, 255).map_err(RequestError::Invalid)?;
+                machine("short code", c, 64).map_err(RequestError::Invalid)?;
+                hermitty_session_proto::msg::PairTarget::ShortCode {
+                    endpoint: e.to_owned(),
+                    short_code: c.to_owned(),
+                }
+            }
+        };
+        let r = self.request6(ControlMsg::PairVia {
+            target,
+            name,
+            platform,
+            expect_key_id,
+        })?;
+        self.answer(r, |m| answer::paired_via(m, expect_key_id))
+    }
+
+    /// `RotateDaemonKey` (7.7; `DEVICES`; an admin on a local or SSH peer
+    /// only; J2).
+    pub fn rotate_daemon_key(
+        &mut self,
+        step: hermitty_session_proto::msg::RotationStep,
+    ) -> Result<DaemonKeyRotation, RequestError> {
+        let r = self.request6(ControlMsg::RotateDaemonKey { step })?;
+        self.answer(r, answer::daemon_key_rotation)
+    }
+
+    /// `SyncNow` (11.5; `SYNC`; admin; J2).
+    pub fn sync_now(&mut self) -> Result<(), RequestError> {
+        self.done(ControlMsg::SyncNow)
+    }
+
+    /// `SyncRotate` (11.1, 11.3; `SYNC`; an admin on a local or SSH peer
+    /// only; J2).
+    pub fn sync_rotate(&mut self) -> Result<(), RequestError> {
+        self.done(ControlMsg::SyncRotate)
+    }
+
+    /// `SyncRecovery` (11.3; `SYNC`; an admin on a local or SSH peer only;
+    /// J2): the recovery code, a secret (show it once; never log it).
+    pub fn sync_recovery(&mut self) -> Result<SecretText, RequestError> {
+        let r = self.request6(ControlMsg::SyncRecovery)?;
+        self.answer(r, answer::recovery_code)
     }
 
     /// The daemon's unprompted Phase 6 messages received while this

@@ -242,6 +242,10 @@ struct Shared {
     stopping: AtomicBool,
     /// A [`ActorHandle::nudge`] is queued or its work not done yet.
     nudged: Arc<AtomicBool>,
+    /// Phase 6: the TLS exporters of network connections served by
+    /// `crate::conn`, set by the listener (or the broker link) before
+    /// `ConnServer::serve`; `accepted` copies one into `ConnInfo.exporter`.
+    exporters: Mutex<HashMap<ConnId, Arc<dyn crate::msg::ExporterSource>>>,
 }
 
 /// The way into the actor from other threads. Cloning is cheap.
@@ -259,6 +263,18 @@ impl ActorHandle {
     #[must_use]
     pub fn next_conn_id(&self) -> ConnId {
         ConnId(self.0.next_conn.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Phase 6 (supporter-services spec 5.1, 27.3): the TLS exporter of
+    /// `conn` for its `ConnInfo.exporter`. Set before the connection is
+    /// served; [`ActorHandle::clear_exporter`] when it ends.
+    pub fn set_exporter(&self, conn: ConnId, e: Arc<dyn crate::msg::ExporterSource>) {
+        lock(&self.0.exporters).insert(conn, e);
+    }
+
+    /// Forgets the exporter of an ended connection (idempotent).
+    pub fn clear_exporter(&self, conn: ConnId) {
+        lock(&self.0.exporters).remove(&conn);
     }
 
     /// What the daemon says in `ServerHello`.
@@ -618,6 +634,7 @@ impl Actor {
                 let _ = reply.send(failed);
             }
             ActorMsg::DeviceRevoked { key_id, done } => self.device_revoked(key_id, &done),
+            ActorMsg::DaemonRotationAnnounce(m) => self.announce_rotation(&m),
             ActorMsg::Shutdown(r) => {
                 self.stop.get_or_insert(r);
             }
@@ -727,9 +744,8 @@ impl Actor {
                     conformance_rev: hello.conformance_rev,
                     saved_state_version: hello.saved_state_version,
                     peer: peer.clone(),
-                    // Phase 6: the TLS connection layer (WP-LISTEN,
-                    // WP-BROKERD) registers its exporter itself.
-                    exporter: None,
+                    // Phase 6: set by the listener or the broker link.
+                    exporter: lock(&self.h.0.exporters).get(&conn).cloned(),
                 },
             );
         }
@@ -748,6 +764,7 @@ impl Actor {
         let _ = peer;
         self.accepted.insert(conn);
         self.idle_since = None;
+        self.rotation_on_connect(conn);
     }
 
     fn conn_closed(&mut self, conn: ConnId, why: &CloseReason) {
@@ -3226,6 +3243,7 @@ pub fn start(
         stamps: Arc::new(AtomicU64::new(0)),
         stopping: AtomicBool::new(false),
         nudged: Arc::new(AtomicBool::new(false)),
+        exporters: Mutex::new(HashMap::new()),
     });
     let handle = ActorHandle(shared);
     let wake = Arc::new(WakeQueue::default());
@@ -3356,21 +3374,47 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         &late,
         &PortOptions::default(),
     )?;
-    let server = conn_server(&cfg, &startup.config, ports.plugins.clone());
+    let server: Arc<dyn ConnServer> =
+        Arc::new(conn_server(&cfg, &startup.config, ports.plugins.clone()));
     let watcher = watch_config(
         sources,
         startup.config.clone(),
         ports.events.clone(),
         ports.relay.clone(),
         &late,
+        &services.phase6.listen,
     );
+    let startup_listen = startup.config.sessiond.listen.clone();
+    let listen_devices = ports.devices.clone();
+    let listen_access: Option<crate::listen::AccessSink> = ports.persist.clone().map(|p| {
+        let sink: crate::listen::AccessSink = Arc::new(move |r| p.access(r));
+        sink
+    });
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
-    let running = start(cfg, ports, factory, Some(listener), Arc::new(server))
+    let running = start(cfg, ports, factory, Some(listener), Arc::clone(&server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
     let _ = late.set(running.handle.clone());
+    // Phase 6 (supporter-services 6.1): the TLS listener, off unless
+    // `[sessiond.listen]` turns it on; its key is the daemon identity's
+    // one loader (13.4), loaded on its own thread when first needed.
+    let listen = Arc::new(crate::listen::ListenService::start(
+        services.phase6.key_loader(),
+        crate::listen::ServiceDeps {
+            devices: listen_devices,
+            sink: Arc::new(crate::listen::ActorSink {
+                handle: running.handle.clone(),
+                server: Arc::clone(&server),
+            }),
+            access: listen_access,
+            log: Arc::new(|l: &str| eprintln!("{}: {l}", hermitty_brand::SESSION_BINARY_NAME)),
+        },
+        &startup_listen,
+    ));
+    services.phase6.set_listen(&listen);
     #[cfg(unix)]
     let signals = stop_on_signals(running.handle.clone());
     let reason = running.wait();
+    listen.stop();
     // `bye` on a clean stop (15.4); a live upgrade keeps heartbeating
     // from the new daemon.
     services.stop_relay(reason != ShutdownReason::Upgrade);
@@ -3433,6 +3477,58 @@ pub struct Services {
     files: Option<Arc<crate::persist::FilePersist>>,
     plugins: Option<Arc<crate::plugins::DaemonPlugins>>,
     relay: Option<Arc<crate::relay::RelayService>>,
+    /// Phase 6: the device registry, the identity loader and the listener.
+    pub phase6: Phase6Wiring,
+}
+
+/// What the Phase 6 daemon services share (supporter-services 13.4, 6.1,
+/// 7.7; J2): one loader of the daemon identity for the relay agent, the
+/// device registry and the TLS listener, the registry itself, and the
+/// listener once it runs (for `DaemonInfo`, invitations and a key switch).
+#[derive(Clone, Default)]
+pub struct Phase6Wiring {
+    /// The device registry (`None` without a key store).
+    pub devices: Option<Arc<crate::devices::DeviceService>>,
+    /// The daemon identity's one loader.
+    pub keys: Option<Arc<dyn crate::devices::DaemonKeys>>,
+    /// The listener as the registry sees it (`DaemonInfo`, invitations).
+    pub listen_info: crate::listen::LateListen,
+    /// The listener service once `run_daemon` started it.
+    pub listen: Arc<std::sync::OnceLock<Arc<crate::listen::ListenService>>>,
+}
+
+impl std::fmt::Debug for Phase6Wiring {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Phase6Wiring")
+            .field("devices", &self.devices.is_some())
+            .field("listen", &self.listen.get().is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Phase6Wiring {
+    /// The listener's key loader: the daemon identity (created at first
+    /// need, 4.1).
+    #[must_use]
+    pub fn key_loader(&self) -> crate::listen::KeyLoader {
+        let keys = self.keys.clone();
+        Arc::new(move || {
+            let k = keys
+                .as_ref()
+                .ok_or("this daemon has no key store for its identity")?
+                .current(true)?;
+            let k: Arc<dyn hermitty_crypto::KeySigner> = k;
+            Ok(k)
+        })
+    }
+
+    /// Records the running listener (for `DaemonInfo`, invitations and a
+    /// daemon key switch).
+    pub fn set_listen(&self, l: &Arc<crate::listen::ListenService>) {
+        let _ = self.listen.set(Arc::clone(l));
+        let info: Arc<dyn crate::devices::ListenInfo> = l.clone();
+        let _ = self.listen_info.0.set(info);
+    }
 }
 
 impl Services {
@@ -3483,13 +3579,20 @@ pub fn watch_config(
     events: Option<Arc<crate::events::Events>>,
     relay: Option<Arc<dyn RelayPort>>,
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
+    listen: &Arc<std::sync::OnceLock<Arc<crate::listen::ListenService>>>,
 ) -> Option<hermitty_config::Watcher> {
     let name = hermitty_brand::SESSION_BINARY_NAME;
     let late = Arc::clone(late);
+    let listen = Arc::clone(listen);
     let on_event = Box::new(move |ev: hermitty_config::ReloadEvent| match ev {
         hermitty_config::ReloadEvent::Applied { config, .. } => {
             if let Some(r) = &relay {
                 r.reconfigure(&config.relay);
+            }
+            // `[sessiond.listen]` is live (supporter-services 6.1): bind,
+            // rebind or close.
+            if let Some(l) = listen.get() {
+                l.reconfigure(&config.sessiond.listen);
             }
             if let Some(e) = &events {
                 let outcome = e.reload(&config.notify, &config.notifications);
@@ -3544,6 +3647,9 @@ pub struct PortOptions {
     /// `~` of service plugins (`None`: `HOME`); with it brokered programs
     /// get no agent socket and a runtime directory below it.
     pub plugin_service_home: Option<PathBuf>,
+    /// The device identity this daemon holds for its device
+    /// (supporter-services 13.2; `None`: from the key store).
+    pub device_key: Option<Arc<dyn hermitty_crypto::KeySigner>>,
 }
 
 impl std::fmt::Debug for PortOptions {
@@ -3554,6 +3660,7 @@ impl std::fmt::Debug for PortOptions {
             .field("plugin_compiler", &self.plugin_compiler.is_some())
             .field("plugin_tool", &self.plugin_tool)
             .field("plugin_service_home", &self.plugin_service_home)
+            .field("device_key", &self.device_key.is_some())
             .finish()
     }
 }
@@ -3686,6 +3793,61 @@ pub fn daemon_ports(
             key_store: key_store.clone(),
         }));
     }
+    // Phase 6: the device registry (WP-DEVICES), the only owner of
+    // `devices.json` (supporter-services 27.4). A refused file is reported
+    // here and keeps the TLS listener and the broker link off (4.2).
+    // One loader of the daemon identity (13.4, J2): the relay agent's when
+    // it runs, so the relay, the registry and the listener use one key and
+    // a key switch (7.7) reloads it once.
+    let (keys, reload): (
+        Arc<dyn crate::devices::DaemonKeys>,
+        Arc<dyn Fn() + Send + Sync>,
+    ) = match &relay {
+        Some(r) => {
+            let ids = r.identities();
+            (ids.clone(), Arc::new(move || ids.reload()))
+        }
+        None => {
+            let k = Arc::new(crate::devices::StoreKeys::new(key_store.clone()));
+            (k.clone(), Arc::new(move || k.reload()))
+        }
+    };
+    let mut phase6 = Phase6Wiring {
+        keys: Some(Arc::clone(&keys)),
+        ..Phase6Wiring::default()
+    };
+    let devices = {
+        let mut d = crate::devices::DeviceOptions::new(
+            dirs.state.join(crate::persist::SESSIOND_DIR),
+            key_store.clone(),
+        );
+        d.daemon_keys = keys;
+        d.daemon_name = cfg.info.host_label.clone();
+        d.app_version = cfg.info.app_version.clone();
+        d.device_key = o.device_key.clone();
+        d.listen = Some(Arc::new(phase6.listen_info.clone()));
+        d.log = Some(Arc::new(crate::devices::PersistLog(
+            files.clone() as Arc<dyn Persist>
+        )));
+        crate::devices::DeviceService::start(d)
+    };
+    if let Some(why) = devices.refused() {
+        eprintln!(
+            "{name}: the device registry was refused ({why}); the network listener and the broker link stay off"
+        );
+    }
+    {
+        // After a daemon key switch: the identity is read again and the
+        // listener presents the new key (7.7).
+        let listen = Arc::clone(&phase6.listen);
+        devices.on_daemon_switch(Arc::new(move || {
+            reload();
+            if let Some(l) = listen.get() {
+                l.reload_key();
+            }
+        }));
+    }
+    phase6.devices = Some(Arc::clone(&devices));
     let ports = Ports {
         bus: events.clone().map(|e| e as Arc<dyn Bus>),
         persist: Some(files.clone() as Arc<dyn Persist>),
@@ -3699,7 +3861,7 @@ pub fn daemon_ports(
         key_store,
         // Phase 6: each package's port joins here at its integration pass
         // (spec 27.4).
-        devices: None,
+        devices: Some(devices as Arc<dyn crate::msg::DevicesPort>),
         services: None,
         sync: None,
         dial: None,
@@ -3714,6 +3876,7 @@ pub fn daemon_ports(
             files: Some(files),
             plugins: Some(plugins),
             relay,
+            phase6,
         },
     ))
 }

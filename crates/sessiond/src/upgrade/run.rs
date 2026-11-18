@@ -590,6 +590,11 @@ fn serve(
         ports.events.clone(),
         ports.relay.clone(),
         &late,
+        // Phase 6: the TLS listener is not started by a live-upgraded
+        // daemon yet (its old process holds the port until it exits; TLS
+        // connections cannot be handed over): it starts at the next
+        // daemon start (supporter-services 26.3, J2).
+        &services.phase6.listen,
     );
     let registry = Arc::new(Registry::default());
     let factory = Box::new(UpgradeFactory::new(

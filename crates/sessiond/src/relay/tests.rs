@@ -1244,6 +1244,7 @@ mod exchange_tests {
             },
             timeout,
             cancel: Arc::new(AtomicBool::new(false)),
+            max_body: crate::relay::exchange::MAX_ANSWER_BODY,
         }
     }
 

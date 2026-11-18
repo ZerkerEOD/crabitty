@@ -785,6 +785,45 @@ fn our_client_refuses_servers_outside_the_profile() {
     }
 }
 
+/// J2: the pairing URI's key-id pin (7.2) accepts exactly the keys with
+/// that id; the short form's learning pin (7.6) accepts any P-256 raw key
+/// and nothing else.
+#[test]
+fn the_key_id_and_learning_pins() {
+    let daemon = identity().public();
+    let other = identity().public();
+    let now = UnixTime::now();
+    let name = ServerName::try_from(TlsProfile::SNI).unwrap();
+    let by_id = crate::config::PinnedServer::new(&PinnedKeys::KeyId(daemon.key_id()));
+    let learn = crate::config::PinnedServer::new(&PinnedKeys::Learn);
+    let good = CertificateDer::from(spki(&daemon));
+    let wrong = CertificateDer::from(spki(&other));
+    assert!(
+        by_id
+            .verify_server_cert(&good, &[], &name, &[], now)
+            .is_ok()
+    );
+    let e = by_id
+        .verify_server_cert(&wrong, &[], &name, &[], now)
+        .unwrap_err();
+    assert_eq!(
+        crate::config::key_mismatch(&e),
+        Some((daemon.key_id(), Some(other.key_id())))
+    );
+    for k in [&good, &wrong] {
+        assert!(learn.verify_server_cert(k, &[], &name, &[], now).is_ok());
+        // Never a chain.
+        assert!(
+            learn
+                .verify_server_cert(k, std::slice::from_ref(k), &name, &[], now)
+                .is_err()
+        );
+    }
+    let ed = ed25519_key().cert[0].clone();
+    assert!(learn.verify_server_cert(&ed, &[], &name, &[], now).is_err());
+    assert!(by_id.verify_server_cert(&ed, &[], &name, &[], now).is_err());
+}
+
 #[test]
 fn the_verifiers_take_only_p256_raw_public_keys() {
     let daemon = identity().public();

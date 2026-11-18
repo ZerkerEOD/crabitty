@@ -14,7 +14,8 @@ use std::path::Path;
 
 use hermitty_session_proto::msg::{
     BrokerRoute, BrokerState, ControlMsg, DaemonCounters, DeviceInfo, DeviceRole, DialTarget,
-    IdentityWhich, InviteVia, Platform, ProofPurpose, ServiceKind, ServiceState, SyncStatusInfo,
+    IdentityWhich, InviteVia, PairTarget, Platform, ProofPurpose, RotationStep, ServiceKind,
+    ServiceState, SyncStatusInfo,
 };
 use hermitty_session_proto::{
     Decoder, Encoder, FLAG_MORE, FrameHeader, Lane, Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, Message,
@@ -454,6 +455,23 @@ fn capped() -> Vec<Capped> {
                 missing_secrets: vec!["s".repeat(n)],
             }
         }),
+        // J2 additions.
+        c("PairVia.target.uri", 1024, false, |n| C::PairVia {
+            target: PairTarget::Uri { uri: "u".repeat(n) },
+            name: String::new(),
+            platform: Platform::Linux,
+            expect_key_id: None,
+        }),
+        c("PairedVia.daemon_name", 255, false, |n| C::PairedVia {
+            daemon_key_id: [0; 16],
+            daemon_name: "h".repeat(n),
+            role: DeviceRole::ReadOnly,
+        }),
+        c("RecoveryCode.recovery_code", 128, false, |n| {
+            C::RecoveryCode {
+                recovery_code: "R".repeat(n),
+            }
+        }),
     ]
 }
 
@@ -514,6 +532,12 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "SyncStatus",
         "JoinFetch",
         "ManagedApply",
+        "PairViaCheck",
+        "RotateDaemonKey",
+        "DaemonKeyRotation",
+        "SyncNow",
+        "SyncRotate",
+        "SyncRecovery",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -715,9 +739,9 @@ fn every_unassigned_kind_on_every_lane_closes() {
     }
     // The gaps WIRE.md leaves between the Phase 6 groups stay free.
     for k in (0x63..=0x6F)
-        .chain(0x8D..=0x8F)
         .chain(0x97..=0x9F)
-        .chain(0xA7..=0xFF)
+        .chain(0xAB..=0xAF)
+        .chain(0xB2..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
     }
@@ -762,6 +786,10 @@ fn feature_of(name: &str) -> u64 {
         "JoinWrap",
         "ManagedApply",
         "ManagedApplied",
+        "SyncNow",
+        "SyncRotate",
+        "SyncRecovery",
+        "RecoveryCode",
     ];
     if SERVICES.contains(&name) {
         features::SERVICES
@@ -785,7 +813,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 43);
+    assert_eq!(samples.len(), 52);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);
@@ -963,11 +991,97 @@ fn nested_phase6_enums_are_pinned_and_round_trip() {
     assert_eq!(d.next(), Ok(None));
 }
 
+/// The J2 additions' nested enums (`PairTarget`, `RotationStep`), pinned
+/// by a fixture of their own so `nested-phase6.bin` stays as it was.
+#[test]
+fn nested_j2_enums_are_pinned_and_round_trip() {
+    let mut bytes = Vec::new();
+    let mut e = Encoder::new(MIN_MAX_FRAME, false);
+    for c in samples::j2_nested() {
+        e.encode(&Message::Control(c), &mut bytes).unwrap();
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nested-j2.bin");
+    if std::env::var_os("SESSION_PROTO_BLESS").is_some() {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    let want = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert!(want == bytes, "{} differs", path.display());
+    let mut d = decoder(features::OFFERED);
+    d.push(&want).unwrap();
+    for c in samples::j2_nested() {
+        assert_eq!(d.next(), Ok(Some(Message::Control(c))));
+    }
+    assert_eq!(d.next(), Ok(None));
+}
+
+/// The caps of the J2 additions, at the cap and one over.
+#[test]
+fn j2_fields_are_capped() {
+    use ControlMsg as C;
+    let via = |target| C::PairVia {
+        target,
+        name: "desk".into(),
+        platform: Platform::Linux,
+        expect_key_id: None,
+    };
+    let uri = |n| PairTarget::Uri { uri: "u".repeat(n) };
+    let short = |e, s| PairTarget::ShortCode {
+        endpoint: "e".repeat(e),
+        short_code: "c".repeat(s),
+    };
+    assert!(accepted(&via(uri(1024))));
+    assert!(refused(&via(uri(1025))));
+    assert!(accepted(&via(short(255, 64))));
+    assert!(refused(&via(short(256, 1))));
+    assert!(refused(&via(short(1, 65))));
+    let named = |n| C::PairVia {
+        target: uri(1),
+        name: "n".repeat(n),
+        platform: Platform::Linux,
+        expect_key_id: None,
+    };
+    assert!(accepted(&named(64)));
+    assert!(refused(&named(65)));
+    let paired = |n| C::PairedVia {
+        daemon_key_id: [0; 16],
+        daemon_name: "h".repeat(n),
+        role: DeviceRole::ReadOnly,
+    };
+    assert!(accepted(&paired(255)));
+    assert!(refused(&paired(256)));
+    let code = |n| C::RecoveryCode {
+        recovery_code: "R".repeat(n),
+    };
+    assert!(accepted(&code(128)));
+    assert!(refused(&code(129)));
+    // Feature bits: DEVICES for pairing through the local daemon and the
+    // daemon key rotation, SYNC for the sync commands.
+    for (m, bit) in [
+        (via(uri(1)), features::DEVICES),
+        (
+            C::RotateDaemonKey {
+                step: RotationStep::Begin,
+            },
+            features::DEVICES,
+        ),
+        (C::SyncNow, features::SYNC),
+        (C::SyncRotate, features::SYNC),
+        (C::SyncRecovery, features::SYNC),
+        (code(1), features::SYNC),
+    ] {
+        assert_eq!(Message::Control(m).required_feature(), bit);
+    }
+}
+
 /// Every Phase 6 kind round-trips compressed or not, at the smallest
 /// `max_frame` (the broker's), and through the scheduler.
 #[test]
 fn every_phase6_kind_round_trips() {
-    let all: Vec<ControlMsg> = phase6_samples().into_iter().chain(nested()).collect();
+    let all: Vec<ControlMsg> = phase6_samples()
+        .into_iter()
+        .chain(nested())
+        .chain(samples::j2_nested())
+        .collect();
     for zstd in [false, true] {
         let mut wire = Vec::new();
         let mut e = Encoder::new(MIN_MAX_FRAME, zstd);

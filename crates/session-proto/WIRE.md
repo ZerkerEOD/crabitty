@@ -202,7 +202,10 @@ behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
-reused by accident: 0x63 to 0x6F, 0x8D to 0x8F, 0x97 to 0x9F, 0xA7 to 0xFF.
+reused by accident: 0x63 to 0x6F, 0x97 to 0x9F, 0xAB to 0xAF, 0xB2 to 0xFF.
+The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
+integration pass (pairing through the local daemon, the sync commands and
+the daemon key rotation trigger); their numbers are as final as the rest.
 
 | Kind | Message | Cap | Body fields (in order) |
 |---|---|---|---|
@@ -235,6 +238,9 @@ reused by accident: 0x63 to 0x6F, 0x8D to 0x8F, 0x97 to 0x9F, 0xA7 to 0xFF.
 | 0x8A | `Dialed` | C | `daemon_key_id: [u8; 16]` (`DEVICES`) |
 | 0x8B | `DaemonInfo` | C | — (`DEVICES`) |
 | 0x8C | `DaemonInfoReply` | C | `app_version: String` (≤ 64), `daemon_key_id: Option<[u8; 16]>`, `install_id: [u8; 16]`, `listen: Option<String>` (≤ 255), `broker: Option<BrokerState>`, `counters: Option<DaemonCounters>` (`DEVICES`) |
+| 0x8D | `PairVia` | C | `target: PairTarget`, `name: String` (≤ 64), `platform: Platform`, `expect_key_id: Option<[u8; 16]>` (`DEVICES`) |
+| 0x8E | `PairedVia` | C | `daemon_key_id: [u8; 16]`, `daemon_name: String` (≤ 255), `role: DeviceRole` (`DEVICES`) |
+| 0x8F | `PairViaCheck` | C | `daemon_key_id: [u8; 16]` (`DEVICES`) |
 | 0x90 | `ServiceSet` | C | `service: ServiceKind`, `url: String` (≤ 2048) (`SERVICES`) |
 | 0x91 | `ServiceClear` | C | `service: ServiceKind` (`SERVICES`) |
 | 0x92 | `ServiceStatus` | C | `service: ServiceKind` (`SERVICES`) |
@@ -249,6 +255,12 @@ reused by accident: 0x63 to 0x6F, 0x8D to 0x8F, 0x97 to 0x9F, 0xA7 to 0xFF.
 | 0xA4 | `JoinWrap` | C | `wrap: Vec<u8>` (≤ 256) (`SYNC`) |
 | 0xA5 | `ManagedApply` | L | `doc: String` (≤ 1 MiB) (`SYNC`) |
 | 0xA6 | `ManagedApplied` | C | `missing_secrets: Vec<String>` (≤ 64 of ≤ 64) (`SYNC`) |
+| 0xA7 | `SyncNow` | C | — (`SYNC`) |
+| 0xA8 | `SyncRotate` | C | — (`SYNC`) |
+| 0xA9 | `SyncRecovery` | C | — (`SYNC`) |
+| 0xAA | `RecoveryCode` | C | `recovery_code: String` (≤ 128; a secret) (`SYNC`) |
+| 0xB0 | `RotateDaemonKey` | C | `step: RotationStep` (`DEVICES`) |
+| 0xB1 | `DaemonKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `announced_ms: Option<u64>`, `acked: u32`, `devices: u32`, `due: bool` (`DEVICES`) |
 
 `ManagedApply` is a large control kind: its whole body, the document's
 length varint included, is at most 1 MiB, so the longest document that
@@ -290,6 +302,10 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `Dialed` | daemon | — |
 | `DaemonInfo` | any peer | `DaemonInfoReply` (`listen`, `broker`, `counters` only for admins, else `None`) |
 | `DaemonInfoReply` | daemon | — |
+| `PairVia` | a local peer only (the desktop's own clients; refused on SSH, TLS and broker connections) | `PairedVia`, `PairViaCheck` (short form without `expect_key_id`), or `Error` |
+| `PairedVia`, `PairViaCheck` | daemon | — |
+| `RotateDaemonKey` | an admin on a local or SSH peer only | `DaemonKeyRotation` or `Error` |
+| `DaemonKeyRotation` | daemon | — |
 | `ServiceSet` | an admin on a local or SSH peer only | `Done` |
 | `ServiceClear` | admin | `Done` |
 | `ServiceStatus` | admin | `ServiceStatusReply` |
@@ -303,6 +319,9 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `JoinWrap` | daemon | — |
 | `ManagedApply` | admin | `ManagedApplied`, or `Error` with diagnostics |
 | `ManagedApplied` | daemon | — |
+| `SyncNow` | admin | `Done` or `Error` |
+| `SyncRotate`, `SyncRecovery` | an admin on a local or SSH peer only | `Done` / `RecoveryCode`, or `Error` |
+| `RecoveryCode` | daemon | — |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3).
 A kind received from the wrong side is a protocol error for its receiver.
@@ -463,6 +482,14 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `BrokerState`: 0 `Off`, 1 `Connecting`, 2 `Registered(routing_id: [u8; 16])`, 3 `NeedsGrant`, 4 `Refused(reason: String (≤ 256), limit: Option<String> (≤ 64))`
 - `DaemonCounters`: `auth_failures: u64`, `rate_limited: u64`, `unpaired_closed: u64`
 - `SyncStatusInfo`: `enabled: bool`, `epoch: Option<u32>`, `blobs: u32`, `last_sync_ms: Option<u64>`, `conflicts: u32`, `error: Option<String>` (≤ 1024)
+- `PairTarget` (J2): 0 `Uri(uri: String (≤ 1024))`, 1 `ShortCode(endpoint: String (≤ 255), short_code: String (≤ 64))`
+- `RotationStep` (J2): 0 `Status`, 1 `Begin`, 2 `Switch(force: bool)`
+
+**Secrets and `Debug`** (J2): the Rust types' `Debug` never prints
+`secret`, `uri`, `proof`, `wrap`, `ticket`, `grant`, `token`, `k_notify`,
+`resume_token`, `recovery_code`, `short_code`, `SecretSet.value`, or a `url`
+field holding userinfo (`hermitty_session_proto::redact`); the wire is not
+affected.
 
 The layout document's own caps are `LayoutDoc::validate`'s (spec 6.13).
 

@@ -179,10 +179,12 @@ fn an_unpaired_device_pairs_and_goes_on_with_its_hello_replayed() {
         dev.key_id().hex()
     );
     assert_eq!(seen[0].exporter, c.exporter("pair v1", None).ok());
-    // The connection layer gets the connection with the paired peer, the
-    // same id, and reads the hello again.
+    // The registry got the full key the handshake proved (J2: the seam gap
+    // of the key id alone is closed).
+    assert_eq!(seen[0].key, dev.public());
+    // The connection layer gets the connection with the paired peer and
+    // reads the hello again.
     let mut s = rig.serve();
-    assert_eq!(s.conn, seen[0].conn);
     assert_eq!(s.t.peer().role_ceiling, Role::ReadWrite);
     let _ds = Deadline::arm(s.t.shutdown_handle(), T);
     assert_eq!(read_frame(&mut s.t).unwrap(), hello);
@@ -589,7 +591,7 @@ fn failures_are_summarised_not_logged_one_by_one() {
     std::thread::sleep(Duration::from_millis(900));
     let recs = records.lock().unwrap().clone();
     assert_eq!(recs.len(), 1, "{recs:?}");
-    assert_eq!(recs[0].action, AccessAction::Refused);
+    assert_eq!(recs[0].action, AccessAction::AuthFailureSummary);
     assert_eq!(recs[0].transport, PeerKind::Tls);
     assert_eq!(recs[0].bridge_addr, None);
     let d = recs[0].detail.as_deref().unwrap();
@@ -689,9 +691,9 @@ fn the_service_loads_the_key_only_when_enabled_and_applies_changes_live() {
     let l = Arc::clone(&loads);
     let d = daemon.clone();
     let svc = ListenService::start(
-        Box::new(move || {
+        Arc::new(move || {
             l.fetch_add(1, Ordering::SeqCst);
-            let k: Arc<dyn hermitty_crypto::KeySigner> = d;
+            let k: Arc<dyn hermitty_crypto::KeySigner> = d.clone();
             Ok(k)
         }),
         ServiceDeps {
@@ -738,7 +740,7 @@ fn the_service_loads_the_key_only_when_enabled_and_applies_changes_live() {
     // Without a registry it never listens and says why.
     let (sink, _served) = FakeSink::new();
     let svc = ListenService::start(
-        Box::new(|| Err("must not be asked".into())),
+        Arc::new(|| Err("must not be asked".into())),
         ServiceDeps {
             devices: None,
             sink,

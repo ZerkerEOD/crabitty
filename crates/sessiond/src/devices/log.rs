@@ -72,18 +72,30 @@ pub trait DeviceLog: Send + Sync {
     fn record(&self, r: DeviceLogRecord);
 }
 
-/// The daemon's access log (`crate::persist`) as a [`DeviceLog`].
-///
-/// Until `AccessAction` gains the kinds of 4.2 (a change to the
-/// integration-owned `msg.rs` and the access log's JSON, requested in the
-/// WP-DEVICES report), each record is written with the closest Phase 5
-/// action, `enroll`, and its kind as the first word of `detail`
-/// (`pair: …`), so nothing is lost and a reader can tell them apart.
+/// The daemon's access log (`crate::persist`) as a [`DeviceLog`]: each
+/// kind is its own access-log action (4.2).
 pub struct PersistLog(pub Arc<dyn Persist>);
 
 impl std::fmt::Debug for PersistLog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("PersistLog")
+    }
+}
+
+impl DeviceLogKind {
+    /// The access-log action of this kind.
+    #[must_use]
+    pub fn action(self) -> AccessAction {
+        match self {
+            Self::Pair => AccessAction::Pair,
+            Self::Revoke => AccessAction::Revoke,
+            Self::RoleChange => AccessAction::RoleChange,
+            Self::DeviceKeyRotate => AccessAction::DeviceKeyRotate,
+            Self::DaemonKeyRotate => AccessAction::DaemonKeyRotate,
+            Self::BindChange => AccessAction::BindChange,
+            Self::GrantDeposit => AccessAction::GrantDeposit,
+            Self::AuthFailureSummary => AccessAction::AuthFailureSummary,
+        }
     }
 }
 
@@ -93,7 +105,7 @@ pub fn access_record(r: &DeviceLogRecord) -> AccessRecord {
     let p = r.peer.as_ref();
     AccessRecord {
         time_ms: r.time_ms,
-        action: AccessAction::Enroll,
+        action: r.kind.action(),
         session: None,
         client_kind: None,
         role: p.map(|p| p.role_ceiling),
@@ -101,7 +113,7 @@ pub fn access_record(r: &DeviceLogRecord) -> AccessRecord {
         pid: p.and_then(|p| p.pid),
         uid: p.and_then(|p| p.uid),
         bridge_addr: p.and_then(|p| p.bridge_addr.clone()),
-        detail: Some(format!("{}: {}", r.kind.as_str(), r.detail)),
+        detail: Some(r.detail.clone()),
     }
 }
 

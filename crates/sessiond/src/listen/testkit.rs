@@ -99,8 +99,8 @@ impl ConnSink for FakeSink {
 pub struct PairSeen {
     /// The peer the request came from.
     pub peer: PeerInfo,
-    /// The connection.
-    pub conn: ConnId,
+    /// The key its handshake proved.
+    pub key: PublicKey,
     /// The `pair v1` exporter of the connection.
     pub exporter: Option<[u8; 32]>,
 }
@@ -143,17 +143,6 @@ impl FakeDevices {
     }
 }
 
-fn key_id_from_hex(h: &str) -> Option<KeyId> {
-    if h.len() != 32 {
-        return None;
-    }
-    let mut b = [0u8; 16];
-    for (i, o) in b.iter_mut().enumerate() {
-        *o = u8::from_str_radix(h.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(KeyId(b))
-}
-
 impl DevicesPort for FakeDevices {
     fn lookup(&self, key: &PublicKey) -> Option<(Role, bool)> {
         self.known
@@ -165,53 +154,100 @@ impl DevicesPort for FakeDevices {
 
     fn answer(
         &self,
-        peer: &PeerInfo,
-        conn: ConnId,
-        c: ControlMsg,
-        tls: Option<&dyn ExporterSource>,
+        _peer: &PeerInfo,
+        _conn: ConnId,
+        _c: ControlMsg,
+        _tls: Option<&dyn ExporterSource>,
     ) -> ControlMsg {
+        ControlMsg::Error {
+            code: ErrorCode::Unsupported,
+            message: "fake registry".into(),
+            about: ErrorAbout::Request,
+        }
+    }
+
+    fn on_revoke(&self, f: Box<dyn Fn(KeyId) + Send + Sync>) {
+        drop(f);
+    }
+
+    fn pair(
+        &self,
+        key: &PublicKey,
+        peer: &PeerInfo,
+        c: ControlMsg,
+        tls: &dyn ExporterSource,
+    ) -> (ControlMsg, Option<PeerInfo>) {
+        let refused = ControlMsg::Error {
+            code: ErrorCode::Forbidden,
+            message: "wrong proof".into(),
+            about: ErrorAbout::Request,
+        };
         let ControlMsg::PairRequest { .. } = c else {
-            return ControlMsg::Error {
-                code: ErrorCode::Unsupported,
-                message: "fake registry".into(),
-                about: ErrorAbout::Request,
-            };
+            return (refused, None);
         };
         self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(PairSeen {
                 peer: peer.clone(),
-                conn,
-                exporter: tls.and_then(|t| t.exporter("pair v1", None)),
+                key: key.clone(),
+                exporter: tls.exporter("pair v1", None),
             });
-        let id = peer
-            .device
-            .as_ref()
-            .and_then(|d| key_id_from_hex(&d.key_id));
-        match id {
-            Some(id) if self.accept.load(Ordering::SeqCst) => {
-                self.known
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(id, (Role::ReadWrite, false));
-                ControlMsg::Paired {
-                    role: DeviceRole::ReadWrite,
-                    daemon_name: "test-host".into(),
-                    notify_epoch: 1,
-                    ticket: None,
-                }
-            }
-            _ => ControlMsg::Error {
-                code: ErrorCode::Forbidden,
-                message: "wrong proof".into(),
-                about: ErrorAbout::Request,
-            },
+        if !self.accept.load(Ordering::SeqCst) {
+            return (refused, None);
         }
+        self.add(key, Role::ReadWrite, false);
+        let mut paired = peer.clone();
+        paired.role_ceiling = Role::ReadWrite;
+        paired.admin = false;
+        (
+            ControlMsg::Paired {
+                role: DeviceRole::ReadWrite,
+                daemon_name: "test-host".into(),
+                notify_epoch: 1,
+                ticket: None,
+            },
+            Some(paired),
+        )
     }
 
-    fn on_revoke(&self, f: Box<dyn Fn(KeyId) + Send + Sync>) {
-        drop(f);
+    fn refused(&self) -> Option<String> {
+        None
+    }
+
+    fn registered(&self, id: &KeyId) -> bool {
+        self.known
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(id)
+    }
+
+    fn denied_tickets(&self) -> Vec<([u8; 16], u64)> {
+        Vec::new()
+    }
+
+    fn daemon_rotation(&self) -> Option<ControlMsg> {
+        None
+    }
+
+    fn set_push(
+        &self,
+        _id: &KeyId,
+        _push: Option<hermitty_pairing::PushEntry>,
+    ) -> Result<(), String> {
+        Err("fake registry".into())
+    }
+
+    fn set_notify_epoch(&self, _id: &KeyId, _epoch: u32) -> Result<(), String> {
+        Err("fake registry".into())
+    }
+
+    fn rotate_daemon(&self, _step: hermitty_session_proto::msg::RotationStep) -> ControlMsg {
+        ControlMsg::Error {
+            code: ErrorCode::Unsupported,
+            message: "fake registry".into(),
+            about: ErrorAbout::Request,
+        }
     }
 }
 

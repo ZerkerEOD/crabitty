@@ -109,8 +109,15 @@ Signed request, **daemon role**: `POST /v1/push/{push_id}/send`
 - `collapse` is optional (absent, never `null` or empty) and is 32 lowercase hex.
 - Answers: `202` (empty body) accepted; `410 {"error":"gone"}` the provider token is dead and the
   registration is gone (the daemon drops the target); `429 limited`; `402 lapsed` for a daemon past
-  its grant; `404 not_found` for an unknown `push_id`. A `410` without the `gone` code is an error,
-  not a dead target.
+  its grant; `404 not_found` for an unknown `push_id`; `503 {"error":"unavailable"}` when the
+  provider asked to retry later or the provider named by the registration is disabled at this
+  relay (the Go relay's `internal/relay/WIRE.md`; documented at J2). A `410` without the `gone`
+  code is an error, not a dead target. The client has no code of its own for `unavailable`: it
+  reads it as `RelayError::Relay { status: 503, code: Unknown }`, keeps the target and the
+  event, and the sender (SERVICES) retries at its next delivery; it never drops a target on 503.
+- A deny-listed subject (its grant subject on the relay's deny list) is answered `402
+  {"error":"not_entitled"}` (`ErrorCode::NotEntitled`); the sync service answers `401
+  unauthorized` for the same case (both kept as built, J2).
 - The client refuses before sending a `sealed` that is not `0x01`-framed or over 640 bytes.
 
 ## Keys and the payload (10.2, 10.3)

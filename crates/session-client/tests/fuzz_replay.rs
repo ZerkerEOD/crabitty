@@ -195,7 +195,33 @@ fn answers() -> Vec<(u8, ControlMsg)> {
                 missing_secrets: vec!["a".into(), "b".into()],
             },
         ),
-        (14, ControlMsg::Done),
+        // J2 additions.
+        (
+            14,
+            ControlMsg::PairedVia {
+                daemon_key_id: [7; 16],
+                daemon_name: "h".into(),
+                role: hermitty_session_proto::msg::DeviceRole::ReadWrite,
+            },
+        ),
+        (
+            15,
+            ControlMsg::DaemonKeyRotation {
+                current_key_id: [1; 16],
+                next_key_id: Some([2; 16]),
+                announced_ms: Some(3),
+                acked: 1,
+                devices: 2,
+                due: false,
+            },
+        ),
+        (
+            16,
+            ControlMsg::RecoveryCode {
+                recovery_code: "ABCDE-FGHJK".into(),
+            },
+        ),
+        (17, ControlMsg::Done),
     ]
 }
 
@@ -225,6 +251,9 @@ fn the_seed_answers_are_valid() {
             11 => a::sync_status(m).is_ok(),
             12 => a::join_wrap(m).is_ok(),
             13 => a::managed_applied(m).is_ok(),
+            14 => a::paired_via(m, None).is_ok(),
+            15 => a::daemon_key_rotation(m).is_ok(),
+            16 => a::recovery_code(m).is_ok(),
             _ => a::done(&m).is_ok(),
         };
         assert!(ok, "selector {sel}");

@@ -89,16 +89,9 @@ pub trait ConnSink: Send + Sync {
 }
 
 /// The daemon's connection layer as a [`ConnSink`]: the actor's handle and
-/// its `ConnServer`.
-///
-/// The exporter does not reach `ConnInfo.exporter` yet: the actor builds
-/// `ConnInfo` itself when the hello completes (`actor.rs`, `accepted`)
-/// and offers no way in; the integration owner's change for that is in
-/// the package report (an `ActorHandle::set_exporter` the actor reads in
-/// `accepted`). Until then the exporter is dropped here, and the requests
-/// that need it after pairing (`RotateDeviceKey`, `JoinFetch`,
-/// `WatchPaired`) see none; `PairRequest` itself gets it on the unpaired
-/// path.
+/// its `ConnServer`. The exporter reaches `ConnInfo.exporter` through
+/// [`ActorHandle::set_exporter`] and is forgotten when the connection layer
+/// drops the transport.
 #[derive(Clone)]
 pub struct ActorSink {
     /// The actor.
@@ -127,8 +120,57 @@ impl ConnSink for ActorSink {
     }
 
     fn serve(&self, conn: ConnId, t: Box<dyn Transport>, exporter: Arc<dyn ExporterSource>) {
-        drop(exporter);
+        self.handle.set_exporter(conn, exporter);
+        let t = Box::new(ClearExporter {
+            t,
+            handle: self.handle.clone(),
+            conn,
+        });
         self.server.serve(conn, t, self.handle.clone());
+    }
+}
+
+/// Clears the actor's exporter entry when the connection layer drops the
+/// transport.
+struct ClearExporter {
+    t: Box<dyn Transport>,
+    handle: ActorHandle,
+    conn: ConnId,
+}
+
+impl Drop for ClearExporter {
+    fn drop(&mut self) {
+        self.handle.clear_exporter(self.conn);
+    }
+}
+
+impl std::io::Read for ClearExporter {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.t.read(b)
+    }
+}
+
+impl std::io::Write for ClearExporter {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.t.write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.t.flush()
+    }
+}
+
+impl Transport for ClearExporter {
+    fn split_writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>> {
+        self.t.split_writer()
+    }
+    fn shutdown(&self) {
+        self.t.shutdown();
+    }
+    fn shutdown_handle(&self) -> ShutdownHandle {
+        self.t.shutdown_handle()
+    }
+    fn peer(&self) -> &PeerInfo {
+        self.t.peer()
     }
 }
 
@@ -437,10 +479,12 @@ impl Drop for Listen {
 
 /// Loads the daemon identity (from the key store; may block for a locked
 /// keyring, so it runs on the service's own thread, never on the actor or
-/// the start-up path).
-pub type KeyLoader = Box<dyn FnOnce() -> Result<Arc<dyn KeySigner>, String> + Send>;
+/// the start-up path). Called again after a daemon key switch
+/// ([`ListenService::reload_key`]).
+pub type KeyLoader = Arc<dyn Fn() -> Result<Arc<dyn KeySigner>, String> + Send + Sync>;
 
 /// Everything [`ListenService::start`] needs but the key.
+#[derive(Clone)]
 pub struct ServiceDeps {
     /// The device registry; `None` (no registry, or a refused
     /// `devices.json`, 27.3 DEVICES) keeps the listener off.
@@ -463,7 +507,7 @@ impl std::fmt::Debug for ServiceDeps {
 
 enum Phase {
     /// Off and never wanted: nothing loaded.
-    Idle(Option<(KeyLoader, ServiceDeps)>),
+    Idle,
     /// The key is loading on the start thread.
     Starting,
     /// Running.
@@ -477,6 +521,9 @@ struct ServiceState {
     phase: Phase,
     /// The configuration last asked for.
     wanted: ListenConfig,
+    /// How to build the listener (kept: a key switch builds it again).
+    key: KeyLoader,
+    deps: ServiceDeps,
 }
 
 /// The listener as the daemon runs it (6.1): nothing happens while
@@ -508,8 +555,10 @@ impl ListenService {
         let log = Arc::clone(&deps.log);
         let s = Self {
             state: Arc::new(Mutex::new(ServiceState {
-                phase: Phase::Idle(Some((key, deps))),
+                phase: Phase::Idle,
                 wanted: ListenConfig::default(),
+                key,
+                deps,
             })),
             log,
         };
@@ -532,14 +581,46 @@ impl ListenService {
         let start = match &mut s.phase {
             Phase::Ready(l) => {
                 let _ = l.reconfigure(&wanted);
-                None
+                false
             }
-            Phase::Idle(start) if wanted.address.is_some() => start.take(),
-            Phase::Idle(_) | Phase::Starting | Phase::Failed(_) | Phase::Stopped => None,
+            Phase::Idle => wanted.address.is_some(),
+            Phase::Starting | Phase::Failed(_) | Phase::Stopped => false,
         };
-        if let Some((key, deps)) = start {
+        if start {
             s.phase = Phase::Starting;
+            let (key, deps) = (Arc::clone(&s.key), s.deps.clone());
             drop(s);
+            self.spawn_start(key, deps);
+        }
+    }
+
+    /// After a daemon key switch (supporter-services 7.7): the listener
+    /// presents only the new key. A running listener is stopped (its
+    /// connections close; devices reconnect and verify the new key against
+    /// the pin their `RotationAck` stored) and built again with the key
+    /// the loader returns now; an idle or failed one picks the key up when
+    /// it next starts.
+    pub fn reload_key(&self) {
+        let old = {
+            let mut s = lock(&self.state);
+            match s.phase {
+                Phase::Ready(_) | Phase::Failed(_) => std::mem::replace(&mut s.phase, Phase::Idle),
+                Phase::Idle | Phase::Starting | Phase::Stopped => return,
+            }
+        };
+        if let Phase::Ready(l) = old {
+            l.stop();
+        }
+        let wanted = lock(&self.state).wanted;
+        if wanted.address.is_some() {
+            let (key, deps) = {
+                let mut s = lock(&self.state);
+                if !matches!(s.phase, Phase::Idle) {
+                    return;
+                }
+                s.phase = Phase::Starting;
+                (Arc::clone(&s.key), s.deps.clone())
+            };
             self.spawn_start(key, deps);
         }
     }
@@ -551,6 +632,13 @@ impl ListenService {
             let made = deps
                 .devices
                 .ok_or_else(|| "no device registry; it stays off".to_owned())
+                .and_then(|devices| match devices.refused() {
+                    // 4.2: a refused `devices.json` keeps the listener off.
+                    Some(why) => Err(format!(
+                        "the device registry was refused ({why}); it stays off"
+                    )),
+                    None => Ok(devices),
+                })
                 .and_then(|devices| {
                     let daemon_key = key()?;
                     Listen::new(ListenDeps {
@@ -604,7 +692,7 @@ impl ListenService {
             Phase::Ready(l) => l.last_error(),
             Phase::Failed(e) => Some(e.clone()),
             Phase::Starting => Some("starting".into()),
-            Phase::Idle(_) | Phase::Stopped => None,
+            Phase::Idle | Phase::Stopped => None,
         }
     }
 
@@ -629,6 +717,68 @@ impl ListenService {
 impl Drop for ListenService {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// `DaemonInfoReply.listen` and `.counters` and the endpoints an
+/// invitation offers (supporter-services 6.4, 7.1; J2).
+impl crate::devices::ListenInfo for ListenService {
+    fn address(&self) -> Option<String> {
+        self.local_addr().map(|a| a.to_string())
+    }
+
+    /// The bound address when it names one interface; a wildcard bind
+    /// (allowed only with the public opt-in, 6.1) offers none, because the
+    /// daemon does not know which of its addresses a device can reach.
+    fn endpoints(&self) -> Vec<String> {
+        self.local_addr()
+            .filter(|a| !a.ip().is_unspecified())
+            .map(|a| vec![a.to_string()])
+            .unwrap_or_default()
+    }
+
+    fn counters(&self) -> DaemonCounters {
+        ListenService::counters(self)
+    }
+}
+
+/// A [`crate::devices::ListenInfo`] for a listener built after the device
+/// registry (the daemon starts the listener once the actor runs).
+#[derive(Clone, Default)]
+pub struct LateListen(pub Arc<std::sync::OnceLock<Arc<dyn crate::devices::ListenInfo>>>);
+
+impl std::fmt::Debug for LateListen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LateListen")
+    }
+}
+
+impl crate::devices::ListenInfo for LateListen {
+    fn address(&self) -> Option<String> {
+        self.0.get().and_then(|l| l.address())
+    }
+    fn endpoints(&self) -> Vec<String> {
+        self.0.get().map(|l| l.endpoints()).unwrap_or_default()
+    }
+    fn counters(&self) -> DaemonCounters {
+        self.0.get().map(|l| l.counters()).unwrap_or_default()
+    }
+}
+
+/// [`crate::devices::ListenInfo`] of a bare [`Listen`] (tests build one
+/// directly, 23.3).
+impl crate::devices::ListenInfo for Listen {
+    fn address(&self) -> Option<String> {
+        self.local_addr().map(|a| a.to_string())
+    }
+    fn endpoints(&self) -> Vec<String> {
+        self.local_addr()
+            .filter(|a| !a.ip().is_unspecified())
+            .map(|a| vec![a.to_string()])
+            .unwrap_or_default()
+    }
+    fn counters(&self) -> DaemonCounters {
+        Listen::counters(self)
     }
 }
 
@@ -934,7 +1084,7 @@ impl Inner {
         let server = self.sink.server_info();
         let outcome = unpaired::run(
             &mut t,
-            conn,
+            &key,
             &server,
             &peer,
             self.devices.as_ref(),
@@ -944,15 +1094,12 @@ impl Inner {
         drop(live);
         drop(slot);
         match outcome {
-            unpaired::Outcome::Paired { hello } => match self.devices.lookup(&key) {
-                Some((role, admin)) => {
-                    self.hand_on(t, &key, from, role, admin, conn, exporter, Some(hello));
-                }
-                None => {
-                    self.summary.note(summary::Event::UnpairedClosed);
-                    t.shutdown();
-                }
-            },
+            unpaired::Outcome::Paired { hello, peer } => {
+                // The registry's answer for this connection (7.3 step 4):
+                // the role it was paired with.
+                let (role, admin) = (peer.role_ceiling, peer.admin);
+                self.hand_on(t, &key, from, role, admin, conn, exporter, Some(hello));
+            }
             unpaired::Outcome::Refused => {
                 self.summary.note(summary::Event::AuthFailure);
                 self.summary.note(summary::Event::UnpairedClosed);

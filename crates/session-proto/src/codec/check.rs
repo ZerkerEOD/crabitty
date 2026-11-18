@@ -9,8 +9,8 @@
 
 use crate::intent::{Intent, IntentOutcome, Launch};
 use crate::msg::{
-    AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message, PluginMsg,
-    Presence, SessionTarget, StreamMsg, WatchGranted,
+    AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message, PairTarget,
+    PluginMsg, Presence, SessionTarget, StreamMsg, WatchGranted,
 };
 use crate::text::{ARG_MAX, ARGV_MAX, HOST_LABEL_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX};
 use crate::{Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, ProtoError};
@@ -67,6 +67,10 @@ const REASON_MAX: usize = 256;
 const SYNC_ERROR_MAX: usize = 1024;
 /// The three services.
 const SERVICES_MAX: usize = 3;
+/// A typed short code (7.6: 33 symbols and 6 hyphens; our bound).
+const SHORT_CODE_MAX: usize = 64;
+/// A recovery code (11.3: 85 symbols with separators; our bound).
+const RECOVERY_CODE_MAX: usize = 128;
 
 fn exact(what: &'static str, v: &[u8], len: usize) -> Result<(), ProtoError> {
     if v.len() == len {
@@ -200,6 +204,21 @@ fn phase6(c: &ControlMsg) -> Result<(), ProtoError> {
             s("broker URL", broker_url, URL_MAX)
         }
         C::Dial { target } => dial(target),
+        C::PairVia { target, name, .. } => {
+            s("device name", name, NAME_MAX)?;
+            match target {
+                PairTarget::Uri { uri } => s("pairing URI", uri, PAIR_URI_MAX),
+                PairTarget::ShortCode {
+                    endpoint,
+                    short_code,
+                } => {
+                    s("endpoint", endpoint, ADDR_MAX)?;
+                    s("short code", short_code, SHORT_CODE_MAX)
+                }
+            }
+        }
+        C::PairedVia { daemon_name, .. } => s("daemon name", daemon_name, HOST_LABEL_MAX),
+        C::RecoveryCode { recovery_code } => s("recovery code", recovery_code, RECOVERY_CODE_MAX),
         C::DaemonInfoReply {
             app_version,
             listen,
@@ -609,6 +628,15 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         | C::Dialed { .. }
         | C::DaemonInfo
         | C::DaemonInfoReply { .. }
+        | C::PairVia { .. }
+        | C::PairedVia { .. }
+        | C::PairViaCheck { .. }
+        | C::RotateDaemonKey { .. }
+        | C::DaemonKeyRotation { .. }
+        | C::SyncNow
+        | C::SyncRotate
+        | C::SyncRecovery
+        | C::RecoveryCode { .. }
         | C::ServiceSet { .. }
         | C::ServiceClear { .. }
         | C::ServiceStatus { .. }

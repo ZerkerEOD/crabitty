@@ -174,7 +174,7 @@ fn emit(t: &Shared, p: [u64; 3], span: Duration) {
             time_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-            action: AccessAction::Refused,
+            action: AccessAction::AuthFailureSummary,
             session: None,
             client_kind: None,
             role: None,
@@ -229,7 +229,7 @@ mod tests {
         assert!(d.contains("7 failed authentications"), "{d}");
         assert!(d.contains("500 rate-limited"), "{d}");
         assert!(d.contains("1 unpaired closed"), "{d}");
-        assert_eq!(recs[0].action, AccessAction::Refused);
+        assert_eq!(recs[0].action, AccessAction::AuthFailureSummary);
         assert_eq!(recs[0].transport, PeerKind::Tls);
         assert_eq!(recs[0].bridge_addr, None);
         assert_eq!(lines.lock().unwrap().len(), 1);

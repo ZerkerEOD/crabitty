@@ -43,9 +43,11 @@ mod pairing;
 #[cfg(test)]
 mod revoke_tests;
 #[cfg(test)]
+mod rotate_tests;
+#[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
@@ -301,9 +303,6 @@ struct State {
     nonces: Vec<(ConnId, Zeroizing<[u8; 32]>, u64)>,
     /// Broker tickets issued in `Paired` per device: `(tid, exp_ms)`.
     tickets: HashMap<KeyId, Vec<([u8; 16], u64)>>,
-    /// Devices that acknowledged the daemon key rotation in progress (in
-    /// memory: the file has no field for it, so a restart asks again).
-    rotation_acks: HashSet<KeyId>,
     /// Pairing proofs refused since the last summary.
     pair_failures: u64,
     /// Pairing proofs refused in all (`DaemonInfo`).
@@ -481,7 +480,6 @@ impl DeviceService {
                 joins: Vec::new(),
                 nonces: Vec::new(),
                 tickets: HashMap::new(),
-                rotation_acks: HashSet::new(),
                 pair_failures: 0,
                 pair_failures_total: 0,
                 last_summary_ms: now,
@@ -961,6 +959,9 @@ impl DeviceService {
             let e = r
                 .remove(id)
                 .ok_or_else(|| fail(ErrorCode::NotFound, "no such device"))?;
+            if let Some(d) = &mut r.daemon_rotation {
+                d.acked.retain(|a| a != id);
+            }
             for (tid, exp) in &tickets {
                 // A full deny list is reported, never silently ignored;
                 // the device's sessions close anyway (8.5).
@@ -974,7 +975,6 @@ impl DeviceService {
             Ok(e)
         })?;
         st.tickets.remove(id);
-        st.rotation_acks.remove(id);
         st.joins.retain(|j| j.paired_by() != Some(*id));
         // Stop sealing for it: its `K_notify` entries go (4.4), after the
         // unlock.
@@ -1305,17 +1305,21 @@ impl DeviceService {
             {
                 return Err(fail(ErrorCode::Exists, "a rotation is already running"));
             }
-            r.daemon_rotation = Some(hermitty_pairing::DaemonRotation {
-                next_key_id: next_id,
-                announced_ms: now,
-            });
+            // Asking again for the same next key keeps the announcement
+            // and the acknowledgements so far.
+            if r.daemon_rotation.is_none() {
+                r.daemon_rotation = Some(hermitty_pairing::DaemonRotation {
+                    next_key_id: next_id,
+                    announced_ms: now,
+                    acked: Vec::new(),
+                });
+            }
             Ok(())
         })
         .map_err(|e| match *e {
             ControlMsg::Error { message, .. } => message,
             _ => String::new(),
         })?;
-        st.rotation_acks.clear();
         drop(st);
         self.log(
             DeviceLogKind::DaemonKeyRotate,
@@ -1360,8 +1364,19 @@ impl DeviceService {
         if st.registry.lookup(&dev).is_none() {
             return err(ErrorCode::Forbidden, "this device is not registered");
         }
-        st.rotation_acks.insert(dev);
-        ControlMsg::Done
+        // Recorded in `devices.json` (J2), so a restart does not ask again.
+        let r = self.mutate(&mut st, |r| {
+            if let Some(d) = &mut r.daemon_rotation
+                && !d.acked.contains(&dev)
+            {
+                d.acked.push(dev);
+            }
+            Ok(())
+        });
+        match r {
+            Ok(()) => ControlMsg::Done,
+            Err(e) => *e,
+        }
     }
 
     /// Whether the daemon key rotation may switch now (7.7): every
@@ -1378,7 +1393,7 @@ impl DeviceService {
                 .registry
                 .devices
                 .iter()
-                .all(|d| st.rotation_acks.contains(&d.key_id()))
+                .all(|d| rot.acked.contains(&d.key_id()))
     }
 
     /// Switches to the next daemon key (7.7): it replaces
@@ -1418,7 +1433,6 @@ impl DeviceService {
                 Ok(())
             })
             .map_err(|_| "the registry file could not be written".to_owned())?;
-            st.rotation_acks.clear();
         }
         let _ = store.delete(service, NEXT_IDENTITY_NAME);
         let fs: Vec<_> = lock(&self.inner.switched).clone();
@@ -1575,5 +1589,113 @@ impl DevicesPort for DeviceService {
 
     fn on_revoke(&self, f: Box<dyn Fn(KeyId) + Send + Sync>) {
         lock(&self.inner.revoke).push(Arc::from(f));
+    }
+
+    fn pair(
+        &self,
+        key: &PublicKey,
+        peer: &PeerInfo,
+        c: ControlMsg,
+        tls: &dyn ExporterSource,
+    ) -> (ControlMsg, Option<PeerInfo>) {
+        DeviceService::pair(self, key, peer, c, tls)
+    }
+
+    fn refused(&self) -> Option<String> {
+        DeviceService::refused(self)
+    }
+
+    fn registered(&self, id: &KeyId) -> bool {
+        self.is_registered(id)
+    }
+
+    fn denied_tickets(&self) -> Vec<([u8; 16], u64)> {
+        DeviceService::denied_tickets(self)
+    }
+
+    fn daemon_rotation(&self) -> Option<ControlMsg> {
+        self.daemon_rotation_message()
+    }
+
+    fn set_push(
+        &self,
+        id: &KeyId,
+        push: Option<hermitty_pairing::PushEntry>,
+    ) -> Result<(), String> {
+        DeviceService::set_push(self, id, push)
+    }
+
+    fn set_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<(), String> {
+        DeviceService::set_notify_epoch(self, id, epoch)
+    }
+
+    fn rotate_daemon(&self, step: hermitty_session_proto::msg::RotationStep) -> ControlMsg {
+        self.rotate_daemon_step(step)
+    }
+}
+
+impl DeviceService {
+    /// The daemon key rotation's state (`DaemonKeyRotation`, 7.7).
+    fn rotation_status(&self) -> ControlMsg {
+        let current = match self.inner.o.daemon_keys.current(true) {
+            Ok(k) => k.key_id().0,
+            Err(e) => return err(ErrorCode::Failed, &format!("identity: {e}")),
+        };
+        let due = self.daemon_rotation_due();
+        let st = self.state();
+        let rot = st.registry.daemon_rotation.as_ref();
+        let devices = &st.registry.devices;
+        let acked = rot.map_or(0, |r| {
+            devices
+                .iter()
+                .filter(|d| r.acked.contains(&d.key_id()))
+                .count()
+        });
+        ControlMsg::DaemonKeyRotation {
+            current_key_id: current,
+            next_key_id: rot.map(|r| r.next_key_id.0),
+            announced_ms: rot.map(|r| r.announced_ms),
+            acked: u32::try_from(acked).unwrap_or(u32::MAX),
+            devices: u32::try_from(devices.len()).unwrap_or(u32::MAX),
+            due,
+        }
+    }
+
+    /// `RotateDaemonKey` (7.7, decided at J2): `Status` reports; `Begin`
+    /// creates and announces the next key (the actor then sends
+    /// `DaemonRotation` to the connected devices); `Switch` presents the
+    /// next key from now on, only when every registered device acknowledged
+    /// or the 30-day window passed, or when forced (the devices that did not
+    /// acknowledge then fail closed with "daemon key changed" and pair
+    /// again).
+    pub fn rotate_daemon_step(
+        &self,
+        step: hermitty_session_proto::msg::RotationStep,
+    ) -> ControlMsg {
+        use hermitty_session_proto::msg::RotationStep as S;
+        match step {
+            S::Status => {}
+            S::Begin => {
+                if let Err(e) = self.rotate_daemon_begin() {
+                    return err(ErrorCode::Failed, &e);
+                }
+            }
+            S::Switch { force } => {
+                if self.state().registry.daemon_rotation.is_none() {
+                    return err(ErrorCode::NotFound, "no daemon key rotation is running");
+                }
+                if !force && !self.daemon_rotation_due() {
+                    return err(
+                        ErrorCode::Invalid,
+                        "not every device acknowledged the next key and the 30-day window has not \
+                         ended; switch with force to make the others pair again",
+                    );
+                }
+                if let Err(e) = self.rotate_daemon_switch() {
+                    return err(ErrorCode::Failed, &e);
+                }
+            }
+        }
+        self.rotation_status()
     }
 }
