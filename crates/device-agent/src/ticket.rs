@@ -22,6 +22,12 @@ use crate::{AgentError, DeviceAgent, store};
 
 pub use hermitty_broker_client::{RENEW_BELOW_MS, TICKET_MAX_AHEAD_MS};
 
+/// The refusal of a renewal the daemon answered `Forbidden`: `TicketRenew`
+/// is refused that way only to a key it does not know (not paired, or
+/// revoked; its unpaired path, supporter-services 7.3), never to a paired
+/// device for its role.
+pub const NOT_PAIRED: &str = "this device is not paired with this host";
+
 /// Whether the ticket `stored` is due for renewal at `now_ms`: missing,
 /// unreadable, or less than [`RENEW_BELOW_MS`] left (the decision at a
 /// connection; the scheduled job passes its own window to
@@ -65,6 +71,10 @@ pub(crate) fn renew_if_due(
                 "the connection does not offer device requests".into(),
             ));
         }
+        Err(RequestError::Client(ClientError::Daemon {
+            code: ErrorCode::Forbidden,
+            ..
+        })) => return Err(AgentError::Refused(NOT_PAIRED.into())),
         Err(RequestError::Client(ClientError::Daemon { .. })) => {
             return Err(AgentError::Refused(
                 "the host did not renew the ticket".into(),
