@@ -1,0 +1,299 @@
+{
+  "format": "hermitty relay hosted samples v1",
+  "generator": "relay-client crate (Rust, aws-lc-rs)",
+  "warning": "every key, seed and nonce in this file is a throw-away test fixture: never use one for anything else",
+  "grant_key": {
+    "seed_hex": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    "public": "gUZkDwJJOvT7xU_jM4jnXcLJN64LdyfMKyr7G3UZmj4"
+  },
+  "headers": {
+    "signed": [
+      "Hermitty-Key",
+      "Hermitty-Seq",
+      "Hermitty-Time",
+      "Hermitty-Signature"
+    ],
+    "grant": "Hermitty-Grant",
+    "public_key": "Hermitty-Public-Key",
+    "authorization_scheme": "Grant"
+  },
+  "keys": [
+    {
+      "private_hex": "0000000000000000000000000000000000000000000000000000000000000001",
+      "point": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+      "key_id": "698bea63dc44a344663ff1429aea1084"
+    },
+    {
+      "private_hex": "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721",
+      "point": "BGD-1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p-2eQP-EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpk",
+      "key_id": "b18b86ce1389e46de87aa4a5131ce83c"
+    }
+  ],
+  "grants": [
+    {
+      "svc": "relay",
+      "sub": "698bea63dc44a344663ff1429aea1084",
+      "iat": 1800000000,
+      "exp": 1800604800,
+      "token": "eyJ2IjoxLCJzdmMiOiJyZWxheSIsInN1YiI6IjY5OGJlYTYzZGM0NGEzNDQ2NjNmZjE0MjlhZWExMDg0IiwiYWNjdCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDA2MDQ4MDAsImxpbSI6e319.Fy4i0A3sDF5duH260s2zVvpRUOD7IkKsqUAVqzC-Ws32eHLoWlEbvgfNLy2DSHhbbk9ayMy5XBcFf8Kqld87CA"
+    },
+    {
+      "svc": "relay",
+      "sub": "b18b86ce1389e46de87aa4a5131ce83c",
+      "iat": 1800000000,
+      "exp": 1800086400,
+      "token": "eyJ2IjoxLCJzdmMiOiJyZWxheSIsInN1YiI6ImIxOGI4NmNlMTM4OWU0NmRlODdhYTRhNTEzMWNlODNjIiwiYWNjdCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwODY0MDAsImxpbSI6e319.5L1qs7sQCzzWjmR9sQ0FVFz6eFrzot6H95Iki1P9R_cf3JVuRSdr1HgCmHPst9zEU7hm_fLCnydeRTR9GV_jDQ"
+    },
+    {
+      "svc": "sync",
+      "sub": "698bea63dc44a344663ff1429aea1084",
+      "iat": 1800000000,
+      "exp": 1800003600,
+      "token": "eyJ2IjoxLCJzdmMiOiJzeW5jIiwic3ViIjoiNjk4YmVhNjNkYzQ0YTM0NDY2M2ZmMTQyOWFlYTEwODQiLCJhY2N0IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMzYwMCwibGltIjp7fX0.xxHB9ZZO-NAOmA2fiSFQ4uQPhgvhr7dc5TsTZCfijR_SijfpdH958mkCeCDNPSZrKobS7TdjrEEz_WYWHyJGAQ"
+    }
+  ],
+  "enrolments": [
+    {
+      "grant": "eyJ2IjoxLCJzdmMiOiJyZWxheSIsInN1YiI6IjY5OGJlYTYzZGM0NGEzNDQ2NjNmZjE0MjlhZWExMDg0IiwiYWNjdCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDA2MDQ4MDAsImxpbSI6e319.Fy4i0A3sDF5duH260s2zVvpRUOD7IkKsqUAVqzC-Ws32eHLoWlEbvgfNLy2DSHhbbk9ayMy5XBcFf8Kqld87CA",
+      "point": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU",
+      "proof_hex": "6865726d697474792072656c617920656e726f6c6c2076310001e39b08d81d37b0938fcaa7d08f48c8f3e82020ee66142779eaefd27eafdd13046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+      "pop": "-A0PlI_xiOGLoWN1gAhejES_7A7E40XuY7E18rP8nkh25tiltb1LHwZivTscPTq2jD-Kkir4HhiT_dHqUtix8g",
+      "headers": {
+        "Authorization": "Grant eyJ2IjoxLCJzdmMiOiJyZWxheSIsInN1YiI6IjY5OGJlYTYzZGM0NGEzNDQ2NjNmZjE0MjlhZWExMDg0IiwiYWNjdCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDA2MDQ4MDAsImxpbSI6e319.Fy4i0A3sDF5duH260s2zVvpRUOD7IkKsqUAVqzC-Ws32eHLoWlEbvgfNLy2DSHhbbk9ayMy5XBcFf8Kqld87CA",
+        "Content-Type": "application/json"
+      },
+      "body": "{\"key\":\"BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU\",\"pop\":\"-A0PlI_xiOGLoWN1gAhejES_7A7E40XuY7E18rP8nkh25tiltb1LHwZivTscPTq2jD-Kkir4HhiT_dHqUtix8g\",\"interval_s\":60,\"deadline_s\":180}"
+    }
+  ],
+  "signed_requests": [
+    {
+      "name": "renew",
+      "role": "daemon",
+      "method": "PUT",
+      "target": "/v1/daemon/grant",
+      "headers": {
+        "Content-Type": "application/json",
+        "Hermitty-Key": "698bea63dc44a344663ff1429aea1084",
+        "Hermitty-Seq": "1",
+        "Hermitty-Signature": "ory1D273pllrN6f9GjlNdpg4_lI-GNmLF1cizBroXnrcgAkDYWRrKLu1U5eRK_2qbV6fM12whw48exTbt-TPYA",
+        "Hermitty-Time": "1800000000000"
+      },
+      "body": "{\"grant\":\"eyJ2IjoxLCJzdmMiOiJyZWxheSIsInN1YiI6IjY5OGJlYTYzZGM0NGEzNDQ2NjNmZjE0MjlhZWExMDg0IiwiYWNjdCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDA2MDQ4MDAsImxpbSI6e319.Fy4i0A3sDF5duH260s2zVvpRUOD7IkKsqUAVqzC-Ws32eHLoWlEbvgfNLy2DSHhbbk9ayMy5XBcFf8Kqld87CA\"}",
+      "signed_bytes_hex": "6865726d697474792072656c6179207265717565737420763100505554002f76312f6461656d6f6e2f6772616e74000000000000000001000001a3185c50007e14fc4199554a06e3a82b04fb756e25525a8478d7667c2709eb669bdd85b1cb"
+    },
+    {
+      "name": "push register",
+      "role": "device",
+      "method": "POST",
+      "target": "/v1/push",
+      "headers": {
+        "Content-Type": "application/json",
+        "Hermitty-Grant": "eyJ2IjoxLCJzdmMiOiJyZWxheSIsInN1YiI6ImIxOGI4NmNlMTM4OWU0NmRlODdhYTRhNTEzMWNlODNjIiwiYWNjdCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwODY0MDAsImxpbSI6e319.5L1qs7sQCzzWjmR9sQ0FVFz6eFrzot6H95Iki1P9R_cf3JVuRSdr1HgCmHPst9zEU7hm_fLCnydeRTR9GV_jDQ",
+        "Hermitty-Key": "b18b86ce1389e46de87aa4a5131ce83c",
+        "Hermitty-Public-Key": "BGD-1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p-2eQP-EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpk",
+        "Hermitty-Seq": "1",
+        "Hermitty-Signature": "qZUPKhvMjGSy1_3Gblb6avquyoobl47zUIzhdyvOztAPt5XTQLDSLikoIhAo6zWfv50_jq9SZF3wiTKb0IlL5w",
+        "Hermitty-Time": "1800000000000"
+      },
+      "body": "{\"provider\":\"unifiedpush\",\"token\":\"https://push.example/up/abc123\"}",
+      "signed_bytes_hex": "6865726d697474792072656c6179207265717565737420763100504f5354002f76312f70757368000000000000000001000001a3185c5000a480b622ccdb250ff4b8e9e6cd6d143cd5940a2777e67b6760e14ef2881d153d"
+    },
+    {
+      "name": "push register (none authorizer)",
+      "role": "device",
+      "method": "POST",
+      "target": "/v1/push",
+      "headers": {
+        "Content-Type": "application/json",
+        "Hermitty-Key": "b18b86ce1389e46de87aa4a5131ce83c",
+        "Hermitty-Public-Key": "BGD-1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p-2eQP-EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpk",
+        "Hermitty-Seq": "2",
+        "Hermitty-Signature": "PCFrEy3E6i5NuWM3cRTVPKSPalvgRuzejcu4uwNH4XzIzDSDcLlidBAHDrM16wy4CsXTC4r5VOwXR6u5QGeCbQ",
+        "Hermitty-Time": "1800000000000"
+      },
+      "body": "{\"provider\":\"fake\",\"token\":\"fake:b18b86ce1389e46de87aa4a5131ce83c\"}",
+      "signed_bytes_hex": "6865726d697474792072656c6179207265717565737420763100504f5354002f76312f70757368000000000000000002000001a3185c500086df58e473a962205960f46267e4beb4c3c83098bcce014e8a585fcf6f640f9a"
+    },
+    {
+      "name": "push delete",
+      "role": "device",
+      "method": "DELETE",
+      "target": "/v1/push/0123456789abcdef0123456789abcdef",
+      "headers": {
+        "Hermitty-Grant": "eyJ2IjoxLCJzdmMiOiJyZWxheSIsInN1YiI6ImIxOGI4NmNlMTM4OWU0NmRlODdhYTRhNTEzMWNlODNjIiwiYWNjdCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwODY0MDAsImxpbSI6e319.5L1qs7sQCzzWjmR9sQ0FVFz6eFrzot6H95Iki1P9R_cf3JVuRSdr1HgCmHPst9zEU7hm_fLCnydeRTR9GV_jDQ",
+        "Hermitty-Key": "b18b86ce1389e46de87aa4a5131ce83c",
+        "Hermitty-Public-Key": "BGD-1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p-2eQP-EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpk",
+        "Hermitty-Seq": "3",
+        "Hermitty-Signature": "1EMUyckeurUOVq02gE6hgSxmI06T5dvWr8QOkLZR33eNG0WtIXmQF6G1B95krWvwUjzm65d0-8h4Ijn87LYFRA",
+        "Hermitty-Time": "1800000000000"
+      },
+      "body": "",
+      "signed_bytes_hex": "6865726d697474792072656c617920726571756573742076310044454c455445002f76312f707573682f3031323334353637383961626364656630313233343536373839616263646566000000000000000003000001a3185c5000e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "push send",
+      "role": "daemon",
+      "method": "POST",
+      "target": "/v1/push/0123456789abcdef0123456789abcdef/send",
+      "headers": {
+        "Content-Type": "application/json",
+        "Hermitty-Key": "698bea63dc44a344663ff1429aea1084",
+        "Hermitty-Seq": "2",
+        "Hermitty-Signature": "sfmoSfetHu9pJopPgiwuDRIr1-iG9ByRYYEnmpmKkhJaagnBLZRqUu3uRQ6NIKp8pce15K7JSdj-Xx1oqlSq_g",
+        "Hermitty-Time": "1800000000000"
+      },
+      "body": "{\"sealed\":\"AQAAAAAAAAAAAAAAAM3azUZIuTRjqVux2-gRb4aOlrL9WasGbSrA4FmXnzir7iSbs1b2YgJrKGIK-IaLeD1BnxO4mMJtf-0BmW-U2M3UF4tvfJ5Ho7iZwAHFijNxGVfDmrlrxEWpyxKXJuoFGPZ32Gi-aX2ZmcLvmY6ViTZL8t6IAMMNg2MsZhGASNXP1tPyMzOW3S-12pEBcmiTow\",\"collapse\":\"4e434a091c4e8a49cad15929ac12e5d9\"}",
+      "signed_bytes_hex": "6865726d697474792072656c6179207265717565737420763100504f5354002f76312f707573682f30313233343536373839616263646566303132333435363738396162636465662f73656e64000000000000000002000001a3185c5000701f41463a1b66df906b7fec3a15dd32d265b295288485fec765bc222b7e4abd"
+    },
+    {
+      "name": "push send without collapse",
+      "role": "daemon",
+      "method": "POST",
+      "target": "/v1/push/0123456789abcdef0123456789abcdef/send",
+      "headers": {
+        "Content-Type": "application/json",
+        "Hermitty-Key": "698bea63dc44a344663ff1429aea1084",
+        "Hermitty-Seq": "3",
+        "Hermitty-Signature": "SJs6FONtV9YH1xMemiZivsmiTn-CyYI-9qMUxbB3NwzhTNub39sCvkM1afUvci9dtxiK3oTQthbnvjANQcq4bg",
+        "Hermitty-Time": "1800000000000"
+      },
+      "body": "{\"sealed\":\"AQAAAAAAAAAAAAAAAM3azUZIuTRjqVux2-gRb4aOlrL9WasGbSrA4FmXnzir7iSbs1b2YgJrKGIK-IaLeD1BnxO4mMJtf-0BmW-U2M3UF4tvfJ5Ho7iZwAHFijNxGVfDmrlrxEWpyxKXJuoFGPZ32Gi-aX2ZmcLvmY6ViTZL8t6IAMMNg2MsZhGASNXP1tPyMzOW3S-12pEBcmiTow\"}",
+      "signed_bytes_hex": "6865726d697474792072656c6179207265717565737420763100504f5354002f76312f707573682f30313233343536373839616263646566303132333435363738396162636465662f73656e64000000000000000003000001a3185c50006c9c58ebcd8f5303f47c930e103e3bb3245c13943edcf804f61593accf842a85"
+    }
+  ],
+  "answers": [
+    {
+      "endpoint": "POST /v1/enroll",
+      "status": 201,
+      "body": "{\"daemon\":\"698bea63dc44a344663ff1429aea1084\",\"min_interval_s\":10,\"relay_time\":1800000000000}",
+      "accepted": true,
+      "meaning": "enrolled (the Phase 5 answer)"
+    },
+    {
+      "endpoint": "POST /v1/enroll",
+      "status": 401,
+      "body": "{\"error\":\"unauthorized\"}",
+      "accepted": true,
+      "meaning": "a grant that does not verify, names another service or subject, or has expired"
+    },
+    {
+      "endpoint": "POST /v1/enroll",
+      "status": 402,
+      "body": "{\"error\":\"not_entitled\"}",
+      "accepted": true,
+      "meaning": "a deny-listed subject"
+    },
+    {
+      "endpoint": "POST /v1/heartbeat",
+      "status": 402,
+      "body": "{\"error\":\"lapsed\"}",
+      "accepted": true,
+      "meaning": "the relay grant expired without renewal"
+    },
+    {
+      "endpoint": "PUT /v1/daemon/grant",
+      "status": 204,
+      "body": "",
+      "accepted": true,
+      "meaning": "renewed"
+    },
+    {
+      "endpoint": "POST /v1/push",
+      "status": 201,
+      "body": "{\"push_id\":\"0123456789abcdef0123456789abcdef\"}",
+      "accepted": true,
+      "meaning": "registered"
+    },
+    {
+      "endpoint": "POST /v1/push",
+      "status": 201,
+      "body": "{\"push_id\":\"0123456789ABCDEF0123456789ABCDEF\"}",
+      "accepted": false,
+      "meaning": "uppercase hex"
+    },
+    {
+      "endpoint": "POST /v1/push",
+      "status": 201,
+      "body": "{\"push_id\":\"0123456789abcdef0123456789abcdef\",\"token\":\"x\"}",
+      "accepted": false,
+      "meaning": "unknown field"
+    },
+    {
+      "endpoint": "POST /v1/push",
+      "status": 400,
+      "body": "{\"error\":\"bad_request\"}",
+      "accepted": true,
+      "meaning": "provider not configured, or a token the address policy refuses"
+    },
+    {
+      "endpoint": "DELETE /v1/push/{push_id}",
+      "status": 204,
+      "body": "",
+      "accepted": true,
+      "meaning": "deleted"
+    },
+    {
+      "endpoint": "POST /v1/push/{push_id}/send",
+      "status": 202,
+      "body": "",
+      "accepted": true,
+      "meaning": "accepted"
+    },
+    {
+      "endpoint": "POST /v1/push/{push_id}/send",
+      "status": 410,
+      "body": "{\"error\":\"gone\"}",
+      "accepted": true,
+      "meaning": "the provider token is dead: drop the target"
+    },
+    {
+      "endpoint": "POST /v1/push/{push_id}/send",
+      "status": 429,
+      "body": "{\"error\":\"limited\"}",
+      "accepted": true,
+      "meaning": "rate or relay.pushes_day"
+    },
+    {
+      "endpoint": "POST /v1/push/{push_id}/send",
+      "status": 402,
+      "body": "{\"error\":\"lapsed\"}",
+      "accepted": true,
+      "meaning": "the sending daemon's grant expired"
+    },
+    {
+      "endpoint": "GET /v1/inbox",
+      "status": 200,
+      "body": "{\"notices\":[],\"next\":7,\"service_ends\":[{\"handle\":\"0123456789abcdef0123456789abcdef\",\"ends_ms\":1800604800000}]}",
+      "accepted": false,
+      "meaning": "next must be after when no notice is returned (after=0 here)"
+    },
+    {
+      "endpoint": "GET /v1/inbox",
+      "status": 200,
+      "body": "{\"notices\":[],\"next\":0,\"service_ends\":[{\"handle\":\"0123456789abcdef0123456789abcdef\",\"ends_ms\":1800604800000}]}",
+      "accepted": true,
+      "meaning": "a watch whose daemon's service ends"
+    },
+    {
+      "endpoint": "GET /v1/inbox",
+      "status": 200,
+      "body": "{\"notices\":[],\"next\":0}",
+      "accepted": true,
+      "meaning": "nothing ends (the field is optional)"
+    },
+    {
+      "endpoint": "GET /v1/inbox",
+      "status": 200,
+      "body": "{\"notices\":[],\"next\":0,\"service_ends\":null}",
+      "accepted": false,
+      "meaning": "null"
+    },
+    {
+      "endpoint": "GET /v1/inbox",
+      "status": 200,
+      "body": "{\"notices\":[],\"next\":0,\"service_ends\":[{\"handle\":\"0123456789abcdef0123456789abcdef\",\"ends_ms\":1},{\"handle\":\"0123456789abcdef0123456789abcdef\",\"ends_ms\":2}]}",
+      "accepted": false,
+      "meaning": "a handle twice"
+    }
+  ]
+}
