@@ -59,7 +59,7 @@ impl SyncPage {
     fn status_line(s: &SyncStatus, now_ms: u64) -> String {
         let mut parts = Vec::new();
         if let Some(e) = s.epoch {
-            parts.push(format!("key epoch {e}"));
+            parts.push(format!("key version {e}"));
         } else {
             parts.push("no sync key yet".to_owned());
         }
@@ -260,7 +260,7 @@ impl Page for SyncPage {
                 self.note = Some(
                     match k {
                         RequestKind::SyncEnable => "Saved in the settings.",
-                        RequestKind::SyncNow => "A sync round started.",
+                        RequestKind::SyncNow => "Syncing now.",
                         _ => {
                             "The key was rotated. Join the other devices again from their sync \
                              pages or with the command line."
@@ -324,7 +324,7 @@ mod tests {
         p.answer(Answer::Sync(on()), 0);
         let v = p.view(120_000);
         assert!(v.items.contains(&Item::Text(
-            "key epoch 2 \u{b7} 5 files \u{b7} last synced 2 min ago \u{b7} 1 conflict copy written"
+            "key version 2 \u{b7} 5 files \u{b7} last synced 2 min ago \u{b7} 1 conflict copy written"
                 .into()
         )));
         assert_eq!(p.activate(NOW, 0), vec![Request::SyncNow]);

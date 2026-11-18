@@ -227,7 +227,10 @@ impl Settings {
     /// Creates the controls of the rows shown (page or search).
     fn rebuild(&mut self, hwnd: HWND) {
         self.clear_rows();
-        let page = self.pages.get(self.page).map_or("general", |(id, _)| *id);
+        let page = self
+            .pages
+            .get(self.page)
+            .map_or("appearance", |(id, _)| *id);
         let rows: Vec<_> = settings_ui::visible_rows(&self.model, page, &self.query)
             .into_iter()
             .cloned()
@@ -254,10 +257,15 @@ impl Settings {
                     }
                     (h, Vec::new(), String::new())
                 }
-                Control::Choice { options, selected } => {
+                Control::Choice {
+                    options,
+                    labels,
+                    selected,
+                } => {
                     let h = ui::child(hwnd, Kind::Combo, id, "", [0; 4]);
                     if let Some(h) = h {
-                        ui::combo_fill(h, options, *selected);
+                        // Labels shown; `options` (the values) written.
+                        ui::combo_fill(h, labels, *selected);
                     }
                     (h, options.clone(), String::new())
                 }

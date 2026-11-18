@@ -1,9 +1,10 @@
 //! The settings screen's model (`docs/specs/daily-driver.md` section 12).
 //!
-//! Generated, never hand-listed: one row per [`SETTINGS`] entry, with a
-//! short title from the key (humanised, or the [`TITLES`] table where that
-//! reads badly) and the help text taken from the JSON Schema descriptions
-//! (the doc comments of the config types), the value type and widget from the
+//! Generated, never hand-listed: one row per [`SETTINGS`] entry, with its
+//! page, place and label from [`LAYOUT`] and the help text taken from the
+//! JSON Schema descriptions (the doc comments of the config types, which
+//! are written for the user: the first sentence stands on its own, and
+//! developer notes are plain `//` comments), the value type and widget from the
 //! schema's type, range and enum values, the default and current values
 //! from the configuration, and the apply scope from the scope table. A
 //! test fails when a key has no row, so the screen cannot drift from the
@@ -19,15 +20,17 @@
 //! // "Reset": row.reset(); on EditError::Changed re-read and re-apply.
 //! ```
 //!
-//! Our choices (spec section 23): the "general" page holds the top-level
-//! scalar keys; number steps are 1 for integers, 0.05 for fractions in
+//! Our choices (spec section 23): pages group keys by what the user is
+//! doing ([`PAGES`]: appearance, text, window, shell and so on, then
+//! "Advanced" for tuning knobs and safety limits), not by config table;
+//! choices show labels ([`CHOICE_LABELS`]) and write their values; number
+//! steps are 1 for integers, 0.05 for fractions in
 //! a range of at most 1 and 0.5 otherwise; `version` is shown read-only;
 //! `shell.env` is read-only in Phase 3 (spec 12.3); the search scorer is
 //! the palette's rule (spec 6.4) over path, title and description.
 //!
 //! Phase 5 (`docs/specs/remote-sessions.md` section 21: every key reachable
-//! from the settings screen): the new tables get pages of their own
-//! ([`PAGE_TITLES`]); durations and sizes are text fields (`"15s"`,
+//! from the settings screen): durations and sizes are text fields (`"15s"`,
 //! `"4MiB"`, checked when written); `[client.caps]` keys are choices of
 //! `auto`, `true` and `false`; `client.prefix_keys` is shown like the key
 //! bindings, and `session.host` and the `[notify]` rule, channel and
@@ -35,10 +38,11 @@
 //! ([`SettingRow::read_only_reason`]). Daemon keys say when the daemon
 //! applies them ([`SettingRow::scope_hint`]).
 //!
-//! Phase 6 (`docs/specs/supporter-services.md` section 19: every new key
-//! reachable from the settings screen): `[sessiond.listen]` joins the
-//! session daemon's page and `notify.accept_managed` the notification
-//! rules; `[broker]`, `[services]` and `[sync]` get pages of their own.
+//! Phase 6 (`docs/specs/supporter-services.md` section 19): every new key
+//! is reachable from the settings screen, on the "Remote access and
+//! devices", "Sync" and "Notifications" pages. The scrollback limits
+//! (`scrollback.lines`, `scrollback.max_memory`) are text fields that take
+//! a number or size, or "unlimited" ([`ValueKind::value_from_text`]).
 
 use hermitty_config::edit::{self, Edit, Table, Value};
 use hermitty_config::{ApplyScope, Config, SETTINGS, Sources};
@@ -105,6 +109,8 @@ pub enum ValueSource {
 pub struct Choice {
     /// The value written in the file.
     pub value: String,
+    /// What the screen shows ([`CHOICE_LABELS`]).
+    pub label: String,
     /// What it means (from the schema).
     pub description: String,
 }
@@ -161,7 +167,37 @@ pub enum ValueKind {
     Theme,
     /// `[profile.NAME]` tables.
     Profiles,
+    /// A number of lines, or `"unlimited"` (`scrollback.lines`): a text
+    /// field; [`ValueKind::value_from_text`] turns digits into an integer.
+    LineLimit,
+    /// A size such as `"128MiB"`, or `"unlimited"`
+    /// (`scrollback.max_memory`): a text field.
+    MemoryLimit,
 }
+
+impl ValueKind {
+    /// The value a text field of this kind writes for `text`: for
+    /// [`ValueKind::LineLimit`] digits become an integer and any spelling
+    /// of "unlimited" the word itself; every other kind writes the text
+    /// as typed. The config editor checks the result, so a wrong value is
+    /// refused with a message, never written.
+    pub fn value_from_text(&self, text: &str) -> Value {
+        let t = text.trim();
+        match self {
+            Self::LineLimit if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => t
+                .parse::<i64>()
+                .map_or_else(|_| Value::String(t.to_owned()), Value::Integer),
+            Self::LineLimit | Self::MemoryLimit if t.eq_ignore_ascii_case(UNLIMITED) => {
+                Value::String(UNLIMITED.to_owned())
+            }
+            Self::LineLimit | Self::MemoryLimit => Value::String(t.to_owned()),
+            _ => Value::String(text.to_owned()),
+        }
+    }
+}
+
+/// The word that sets no limit (`scrollback.lines`, `scrollback.max_memory`).
+pub const UNLIMITED: &str = hermitty_config::units::UNLIMITED;
 
 /// One row.
 #[derive(Clone, Debug, PartialEq)]
@@ -170,8 +206,8 @@ pub struct SettingRow {
     pub path: &'static str,
     /// Page (the top-level section; `general` for top-level keys).
     pub page: &'static str,
-    /// A short label: a few words, no code, no closing punctuation (the
-    /// key humanised, or [`TITLES`]).
+    /// A short label: a few words, no code, no closing punctuation
+    /// ([`LAYOUT`]; a plugin's own title, or its key humanised).
     pub title: String,
     /// Help text shown under the title: the whole cleaned description.
     pub help: String,
@@ -201,9 +237,11 @@ impl SettingRow {
         match self.scope {
             ApplyScope::Live => None,
             ApplyScope::NewSurface if daemon => Some("Applies to new panes"),
-            ApplyScope::NewSurface => Some("Applies to new tabs and windows"),
-            ApplyScope::Restart if daemon => Some("Applies after the session daemon restarts"),
-            ApplyScope::Restart => Some("Applies after a restart"),
+            ApplyScope::NewSurface => Some("Applies to new tabs, windows and panes"),
+            ApplyScope::Restart if daemon => {
+                Some("Applies after the background session service restarts")
+            }
+            ApplyScope::Restart => Some("Applies after the application restarts"),
         }
     }
 
@@ -226,6 +264,25 @@ impl SettingRow {
     /// The plugin id of a plugin setting's row (`plugin.<id>.<key>`).
     pub fn plugin(&self) -> Option<&str> {
         plugin_path(self.path).map(|(id, _)| id)
+    }
+
+    /// What a choice control shows: one label per value of
+    /// [`Widget::Choice`], in the same order (the control writes the
+    /// value). Empty for other widgets.
+    pub fn choice_labels(&self) -> Vec<String> {
+        match (&self.widget, &self.kind) {
+            (Widget::Choice(values), ValueKind::Enum(choices)) => values
+                .iter()
+                .map(|v| {
+                    choices
+                        .iter()
+                        .find(|c| &c.value == v)
+                        .map_or_else(|| v.clone(), |c| c.label.clone())
+                })
+                .collect(),
+            (Widget::Choice(values), _) => values.clone(),
+            _ => Vec::new(),
+        }
     }
 
     /// Whether the value in force is the default.
@@ -467,6 +524,7 @@ impl SettingsModel {
                     K::Choice(c) => ValueKind::Enum(
                         c.iter()
                             .map(|v| Choice {
+                                label: v.clone(),
                                 value: v.clone(),
                                 description: String::new(),
                             })
@@ -534,8 +592,12 @@ impl SettingsModel {
         let defaults = edit::config_table(&Config::default());
         let current = edit::config_table(config);
         let get = |t: &Option<Table>, p: &str| t.as_ref().and_then(|t| edit::lookup(t, p)).cloned();
-        let rows = SETTINGS
-            .iter()
+        let mut settings: Vec<_> = SETTINGS.iter().collect();
+        // Screen order: [`LAYOUT`]'s (a stable sort keeps any key it does
+        // not list at the end, in table order).
+        settings.sort_by_key(|s| layout_index(s.path));
+        let rows = settings
+            .into_iter()
             // `[plugin."<id>"]` tables are shown as one page per plugin
             // (`build_with_plugins`), not as one row.
             .filter(|s| s.path != "plugin")
@@ -613,26 +675,33 @@ impl SettingsModel {
     }
 
     /// Rows whose key, title or help text match `query` (the palette's
-    /// fuzzy rule, spec section 6.4), best first; ties keep table order.
+    /// fuzzy rule, spec section 6.4), best first: matches in the key or
+    /// title before matches in the help text only; ties keep screen order.
     /// An empty query returns every row.
     pub fn search(&self, query: &str) -> Vec<&SettingRow> {
         if query.trim().is_empty() {
             return self.rows.iter().collect();
         }
-        let mut hits: Vec<(u32, usize, &SettingRow)> = self
+        // A match in the key or the label ranks above one found only in
+        // the help text: a long description holds the letters of most
+        // short queries at word starts, which the rule scores highly.
+        let mut hits: Vec<(bool, u32, usize, &SettingRow)> = self
             .rows
             .iter()
             .enumerate()
             .filter_map(|(i, r)| {
-                [r.path, r.title.as_str(), r.description.as_str()]
+                let named = [r.path, r.title.as_str()]
                     .into_iter()
                     .filter_map(|c| fuzzy_score(query, c))
-                    .max()
-                    .map(|s| (s, i, r))
+                    .max();
+                match named {
+                    Some(s) => Some((true, s, i, r)),
+                    None => fuzzy_score(query, &r.description).map(|s| (false, s, i, r)),
+                }
             })
             .collect();
-        hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        hits.into_iter().map(|(_, _, r)| r).collect()
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+        hits.into_iter().map(|(_, _, _, r)| r).collect()
     }
 }
 
@@ -647,32 +716,31 @@ fn shortest(kind: &ValueKind, v: Value) -> Value {
     }
 }
 
-fn page_of(path: &'static str) -> &'static str {
-    match path.split_once('.') {
-        Some((section, _)) => section,
-        None if matches!(path, "keybinds" | "profile") => path,
-        None => "general",
-    }
+/// The page of a key ([`LAYOUT`]); "advanced" for a key it does not list.
+fn page_of(path: &str) -> &'static str {
+    LAYOUT
+        .iter()
+        .find(|(p, _, _)| *p == path)
+        .map_or("advanced", |(_, page, _)| page)
 }
 
-/// Page titles where the section name reads badly (Phase 5 and 6).
-pub const PAGE_TITLES: &[(&str, &str)] = &[
-    ("session", "Sessions"),
-    ("sessiond", "Session daemon"),
-    ("client", "Terminal client"),
-    ("notify", "Notification rules"),
-    ("relay", "Relay"),
-    ("tmux", "tmux"),
-    // Phase 6.
-    ("broker", "Hosted channel"),
-    ("services", "Services"),
-    ("sync", "Settings sync"),
-];
+/// Where a key sits in [`LAYOUT`]; past the end for a key it does not list.
+fn layout_index(path: &str) -> usize {
+    LAYOUT
+        .iter()
+        .position(|(p, _, _)| *p == path)
+        .unwrap_or(LAYOUT.len())
+}
 
 fn page_title(id: &str) -> String {
-    if let Some((_, t)) = PAGE_TITLES.iter().find(|(p, _)| *p == id) {
+    if let Some((_, t)) = PAGES.iter().find(|(p, _)| *p == id) {
         return (*t).to_owned();
     }
+    humanise(id)
+}
+
+/// `tab_bar_background` as "Tab bar background".
+fn humanise(id: &str) -> String {
     let words = id.replace('_', " ");
     let mut c = words.chars();
     match c.next() {
@@ -702,6 +770,7 @@ fn widget_for(kind: &ValueKind) -> Widget {
         ValueKind::ColorList { .. } | ValueKind::StringList | ValueKind::FontFamilies => {
             Widget::TextList
         }
+        ValueKind::LineLimit | ValueKind::MemoryLimit => Widget::Text,
         ValueKind::KeyChordMap => Widget::Keybinds,
         ValueKind::StringMap => Widget::EnvMap,
         ValueKind::Theme => Widget::Theme,
@@ -750,164 +819,588 @@ fn describe(raw: &str, path: &str) -> String {
     if d.is_empty() { path.to_owned() } else { d }
 }
 
-/// Titles where the humanised key reads badly or says too little out of
-/// its page (search results mix pages). Every other key's title is its
-/// last component with `_` as spaces, capitalised.
-pub const TITLES: &[(&str, &str)] = &[
-    ("version", "Config file version"),
-    ("profile", "Profiles"),
-    ("profile_detection.enabled", "Detect installed shells"),
-    ("profile_detection.hidden", "Hidden detected profiles"),
-    ("font.family", "Font family"),
-    ("font.size", "Font size"),
-    ("font.features", "OpenType features"),
-    ("font.hinting", "Hinting"),
-    ("font.builtin_box_drawing", "Built-in box drawing"),
-    ("colors.cursor", "Cursor colour"),
-    ("colors.cursor_text", "Text under the cursor"),
-    ("colors.palette", "ANSI colours"),
-    ("colors.bold_is_bright", "Bold text in bright colours"),
-    ("colors.accent", "Accent colour"),
-    ("colors.divider", "Split divider"),
-    ("cursor.shape", "Cursor shape"),
-    ("cursor.blink", "Blinking cursor"),
-    ("cursor.blink_interval_ms", "Blink interval in ms"),
-    ("window.columns", "Columns of a new window"),
-    ("window.rows", "Rows of a new window"),
-    ("window.blur", "Blur behind the window"),
-    ("shell.program", "Shell program"),
-    ("shell.args", "Shell arguments"),
-    ("shell.login", "Login shell"),
-    ("shell.working_directory", "Start directory"),
-    ("shell.env", "Environment variables"),
-    ("shell.term", "TERM variable"),
-    ("shell.on_exit", "When the shell exits"),
-    ("scrollback.lines", "Scrollback lines"),
-    (
-        "clipboard.confirm_multiline_paste",
-        "Confirm multi-line paste",
-    ),
-    ("mouse.hide_while_typing", "Hide pointer while typing"),
-    ("mouse.scroll_lines", "Lines per wheel step"),
-    ("tabs.show", "Show the tab bar"),
-    ("tabs.working_directory", "New tab directory"),
-    ("tabs.confirm_close", "Confirm closing"),
-    ("splits.inactive_dim", "Dim inactive panes"),
-    ("splits.working_directory", "New pane directory"),
-    ("search.case", "Case sensitivity"),
-    ("search.regex", "Regular expressions"),
-    ("search.wrap", "Wrap around"),
-    ("search.max_matches", "Most matches"),
-    ("shell_integration.enabled", "Shell integration"),
-    ("notifications.enabled", "Notifications"),
-    ("notifications.when", "When to notify"),
-    ("notifications.osc", "Notifications from programs"),
-    ("notifications.bell", "Notify on bell"),
-    (
-        "notifications.command_finished_seconds",
-        "Long command threshold",
-    ),
-    ("links.detect_urls", "Detect URLs"),
-    ("links.modifier", "Link modifier"),
-    ("links.confirm", "Confirm opening links"),
-    ("instance.mode", "Single instance"),
-    ("instance.open", "A second launch opens"),
-    ("parking.preview", "Preview parked panes"),
-    ("parking.preview_rows", "Preview lines"),
-    ("parking.restore_replaces", "Restoring replaces"),
-    ("parking.notify", "Notify when parked tasks end"),
-    ("parking.ctrl_z", "Ctrl+Z parks a running command"),
-    ("jobs.enabled", "Report shell jobs"),
-    ("jobs.notify", "Notify when a job finishes"),
+// ------------------------------------------------------------ layout
+
+/// The pages of the settings window, in order: (id, title). Every page
+/// holds the rows [`LAYOUT`] gives it; plugin pages follow these.
+pub const PAGES: &[(&str, &str)] = &[
+    ("appearance", "Appearance"),
+    ("text", "Text and font"),
+    ("cursor", "Cursor"),
+    ("window", "Window"),
+    ("shell", "Shell"),
+    ("scrollback", "Scrollback"),
+    ("clipboard", "Clipboard and mouse"),
+    ("tabs", "Tabs and splits"),
+    ("search", "Search"),
+    ("notifications", "Notifications"),
+    ("alerts", "Offline alerts"),
+    ("links", "Links"),
+    ("session", "Sessions"),
+    ("client", "Attach from a terminal"),
+    ("remote", "Remote access and devices"),
+    ("sync", "Sync"),
+    ("plugins", "Plugins"),
     ("keybinds", "Key bindings"),
-    // Phase 5.
-    ("colors.letterbox", "Letterbox"),
-    ("session.lost_after", "Connection lost after"),
-    (
-        "session.snapshot_history_rows",
-        "Scrollback rows sent on attach",
-    ),
-    ("session.subscribe", "Panes that stream output"),
-    ("session.reattach_banner", "Offer to reattach sessions"),
-    ("session.host", "SSH hosts"),
-    ("sessiond.size_policy", "Size with several clients"),
-    ("sessiond.exit_when_idle", "Exit when idle for"),
-    ("sessiond.output_ring", "Output kept per pane"),
-    ("sessiond.persist_scrollback", "Save scrollback to disk"),
-    ("sessiond.resurrect", "After a daemon restart"),
-    ("sessiond.dormant_days", "Days to keep saved sessions"),
-    ("sessiond.default_persistent", "Persistent new windows"),
-    ("sessiond.host_label", "Host label"),
-    ("sessiond.host_tags", "Host tags"),
-    ("sessiond.plugins", "Plugins in the daemon"),
-    ("sessiond.limits.sessions", "Most sessions"),
-    (
-        "sessiond.limits.panes_per_session",
-        "Most panes per session",
-    ),
-    ("sessiond.limits.panes", "Most panes"),
-    ("sessiond.limits.tabs_per_session", "Most tabs per session"),
-    (
-        "sessiond.limits.clients_per_session",
-        "Most clients per session",
-    ),
-    ("sessiond.limits.clients", "Most clients"),
-    (
-        "sessiond.limits.pending_connections",
-        "Most pending connections",
-    ),
-    ("sessiond.limits.image_budget", "Image memory"),
-    ("sessiond.limits.event_rate", "Events per second"),
-    ("client.prefix", "Prefix key"),
-    ("client.status", "Status line"),
-    ("client.direct_bindings", "Key bindings without the prefix"),
-    ("client.copy_on_select", "Terminal copy on select"),
-    ("client.bell", "Bell in the terminal client"),
-    ("client.desktop_notifications", "Terminal notifications"),
-    ("client.prefix_keys", "Prefix keys"),
-    ("client.caps.truecolor", "Direct colour (24-bit)"),
-    ("client.caps.kitty_keyboard", "Kitty keyboard protocol"),
-    ("client.caps.kitty_graphics", "Kitty graphics"),
-    ("client.caps.hyperlinks", "Terminal hyperlinks"),
-    ("client.caps.osc52", "Clipboard through the terminal"),
-    ("notify.long_command", "Long command time"),
-    ("notify.default_rules", "Built-in rules"),
-    ("notify.log_text", "Log event text"),
-    ("notify.rule", "Rules"),
-    ("notify.channel", "Channels"),
-    ("notify.trigger", "Output triggers"),
-    ("relay.url", "Relay address"),
-    ("relay.interval", "Heartbeat interval"),
-    ("relay.deadline", "Alert after silence of"),
-    ("relay.alert_on_clean_stop", "Alert on a clean stop"),
-    ("relay.allow_http_private", "Plain HTTP on private networks"),
-    ("tmux.path", "Path to tmux"),
-    ("tmux.adopt", "Adopted tmux sessions"),
-    ("tmux.pause_after", "Pause output after"),
-    // Phase 6.
-    ("sessiond.listen.enabled", "Network listener"),
-    ("sessiond.listen.address", "Listen address"),
-    (
-        "sessiond.listen.allow_public_bind",
-        "Allow public addresses",
-    ),
-    ("notify.accept_managed", "Accept rules from admin devices"),
-    ("broker.enabled", "Use the hosted channel"),
-    ("broker.allow_plain_private", "Plain WebSocket on LAN"),
-    ("services.sync", "Sync service address"),
-    ("services.tunnel", "Tunnel service address"),
-    ("sync.enabled", "Sync settings"),
-    ("sync.interval", "Check for changes every"),
+    ("advanced", "Advanced"),
 ];
 
-/// The short title of a key: [`TITLES`], else its last component
-/// humanised (`tab_bar_background` → "Tab bar background").
+/// Every row of the settings screen, in screen order: (key, page id,
+/// label). Labels are short and plain: a few words in sentence case,
+/// no code, no closing punctuation. Tuning knobs and safety limits are
+/// on the "advanced" page. A test checks that this lists every key of
+/// [`SETTINGS`] but `plugin` once, grouped by page in [`PAGES`] order.
+pub const LAYOUT: &[(&str, &str, &str)] = &[
+    // Appearance.
+    ("theme", "appearance", "Theme"),
+    ("colors.foreground", "appearance", "Text colour"),
+    ("colors.background", "appearance", "Background colour"),
+    (
+        "colors.selection_background",
+        "appearance",
+        "Selection background",
+    ),
+    (
+        "colors.selection_foreground",
+        "appearance",
+        "Selection text colour",
+    ),
+    ("colors.palette", "appearance", "Colour palette"),
+    (
+        "colors.bold_is_bright",
+        "appearance",
+        "Bold text in bright colours",
+    ),
+    ("colors.accent", "appearance", "Accent colour"),
+    ("colors.divider", "appearance", "Divider colour"),
+    (
+        "colors.tab_bar_background",
+        "appearance",
+        "Tab bar background",
+    ),
+    (
+        "colors.tab_active_background",
+        "appearance",
+        "Active tab background",
+    ),
+    (
+        "colors.tab_active_foreground",
+        "appearance",
+        "Active tab text",
+    ),
+    (
+        "colors.tab_inactive_foreground",
+        "appearance",
+        "Inactive tab text",
+    ),
+    (
+        "colors.search_match_background",
+        "appearance",
+        "Search match background",
+    ),
+    (
+        "colors.search_match_foreground",
+        "appearance",
+        "Search match text",
+    ),
+    (
+        "colors.search_current_background",
+        "appearance",
+        "Current match background",
+    ),
+    (
+        "colors.search_current_foreground",
+        "appearance",
+        "Current match text",
+    ),
+    (
+        "colors.letterbox",
+        "appearance",
+        "Area outside a shared session",
+    ),
+    // Text and font.
+    ("font.family", "text", "Font"),
+    ("font.size", "text", "Font size"),
+    ("font.ligatures", "text", "Ligatures"),
+    ("font.features", "text", "Font features"),
+    ("font.hinting", "text", "Hinting"),
+    ("font.builtin_box_drawing", "text", "Built-in box drawing"),
+    // Cursor.
+    ("cursor.shape", "cursor", "Cursor shape"),
+    ("cursor.blink", "cursor", "Blinking cursor"),
+    ("cursor.blink_interval_ms", "cursor", "Blink interval"),
+    ("colors.cursor", "cursor", "Cursor colour"),
+    ("colors.cursor_text", "cursor", "Text under the cursor"),
+    // Window.
+    ("window.columns", "window", "Width of new windows"),
+    ("window.rows", "window", "Height of new windows"),
+    ("window.padding", "window", "Padding"),
+    ("window.decorations", "window", "Title bar and frame"),
+    ("window.opacity", "window", "Background opacity"),
+    ("window.blur", "window", "Blur behind the window"),
+    ("window.backdrop", "window", "Windows backdrop"),
+    ("instance.mode", "window", "Running copies"),
+    ("instance.open", "window", "When launched again"),
+    // Shell.
+    ("default_profile", "shell", "Default profile"),
+    ("profile", "shell", "Profiles"),
+    (
+        "profile_detection.enabled",
+        "shell",
+        "Offer installed shells",
+    ),
+    ("profile_detection.hidden", "shell", "Hidden shells"),
+    ("shell.program", "shell", "Shell program"),
+    ("shell.args", "shell", "Shell arguments"),
+    ("shell.login", "shell", "Login shell"),
+    ("shell.working_directory", "shell", "Start directory"),
+    ("shell.env", "shell", "Environment variables"),
+    ("shell.term", "shell", "TERM value"),
+    ("shell.on_exit", "shell", "When the shell exits"),
+    ("shell_integration.enabled", "shell", "Shell integration"),
+    ("jobs.enabled", "shell", "Track shell jobs"),
+    // Scrollback.
+    ("scrollback.lines", "scrollback", "Scrollback lines"),
+    (
+        "scrollback.max_memory",
+        "scrollback",
+        "Scrollback memory limit",
+    ),
+    // Clipboard and mouse.
+    ("clipboard.copy_on_select", "clipboard", "Copy on select"),
+    (
+        "clipboard.trim_trailing_spaces",
+        "clipboard",
+        "Trim trailing spaces",
+    ),
+    (
+        "clipboard.confirm_multiline_paste",
+        "clipboard",
+        "Confirm multi-line paste",
+    ),
+    (
+        "clipboard.osc52_write",
+        "clipboard",
+        "Programs copying to clipboard",
+    ),
+    (
+        "clipboard.osc52_read",
+        "clipboard",
+        "Programs reading clipboard",
+    ),
+    ("selection.word_separators", "clipboard", "Word separators"),
+    (
+        "mouse.hide_while_typing",
+        "clipboard",
+        "Hide pointer while typing",
+    ),
+    ("mouse.scroll_lines", "clipboard", "Lines per scroll step"),
+    // Tabs and splits.
+    ("tabs.show", "tabs", "Show the tab bar"),
+    ("tabs.new_tab_position", "tabs", "New tab position"),
+    ("tabs.working_directory", "tabs", "New tab directory"),
+    ("tabs.confirm_close", "tabs", "Confirm closing"),
+    ("splits.divider_width", "tabs", "Divider width"),
+    ("splits.inactive_dim", "tabs", "Dim inactive panes"),
+    ("splits.focus_follows_mouse", "tabs", "Focus follows mouse"),
+    ("splits.working_directory", "tabs", "New pane directory"),
+    ("parking.preview", "tabs", "Preview parked panes"),
+    ("parking.preview_rows", "tabs", "Preview lines"),
+    (
+        "parking.restore_replaces",
+        "tabs",
+        "Restoring a parked pane",
+    ),
+    ("parking.ctrl_z", "tabs", "Ctrl+Z parks a command"),
+    // Search.
+    ("search.case", "search", "Match case"),
+    ("search.regex", "search", "Regular expressions"),
+    ("search.wrap", "search", "Wrap around"),
+    ("search.max_matches", "search", "Maximum matches"),
+    // Notifications.
+    (
+        "notifications.enabled",
+        "notifications",
+        "Desktop notifications",
+    ),
+    ("notifications.when", "notifications", "When to notify"),
+    (
+        "notifications.osc",
+        "notifications",
+        "Notifications from programs",
+    ),
+    ("notifications.bell", "notifications", "Notify on bell"),
+    (
+        "notifications.command_finished_seconds",
+        "notifications",
+        "Long command threshold",
+    ),
+    ("jobs.notify", "notifications", "Background job finished"),
+    ("parking.notify", "notifications", "Parked task finished"),
+    (
+        "notify.default_rules",
+        "notifications",
+        "Built-in notification rules",
+    ),
+    (
+        "notify.long_command",
+        "notifications",
+        "Long command time for rules",
+    ),
+    ("notify.log_text", "notifications", "Log event text"),
+    (
+        "notify.accept_managed",
+        "notifications",
+        "Accept rules from admin devices",
+    ),
+    ("notify.rule", "notifications", "Notification rules"),
+    ("notify.channel", "notifications", "Notification channels"),
+    ("notify.trigger", "notifications", "Output triggers"),
+    // Offline alerts.
+    ("relay.url", "alerts", "Relay address"),
+    ("relay.interval", "alerts", "Report interval"),
+    ("relay.deadline", "alerts", "Alert after silence of"),
+    (
+        "relay.alert_on_clean_stop",
+        "alerts",
+        "Alert on a planned stop",
+    ),
+    (
+        "relay.allow_http_private",
+        "alerts",
+        "Plain HTTP on private networks",
+    ),
+    // Links.
+    ("links.detect_urls", "links", "Detect web addresses"),
+    ("links.modifier", "links", "Click to open links"),
+    ("links.confirm", "links", "Confirm opening links"),
+    // Sessions.
+    (
+        "sessiond.default_persistent",
+        "session",
+        "Keep new windows running",
+    ),
+    (
+        "session.reattach_banner",
+        "session",
+        "Offer to reattach sessions",
+    ),
+    (
+        "sessiond.persist_scrollback",
+        "session",
+        "Save scrollback to disk",
+    ),
+    ("sessiond.resurrect", "session", "After a restart"),
+    (
+        "sessiond.dormant_days",
+        "session",
+        "Days to keep saved sessions",
+    ),
+    ("sessiond.size_policy", "session", "Session size"),
+    ("sessiond.exit_when_idle", "session", "Stop when idle for"),
+    ("session.lost_after", "session", "Connection lost after"),
+    ("session.subscribe", "session", "Panes that stream output"),
+    ("session.host", "session", "SSH hosts"),
+    ("sessiond.host_label", "session", "Computer name"),
+    ("sessiond.host_tags", "session", "Computer tags"),
+    ("sessiond.plugins", "session", "Run plugins for sessions"),
+    ("tmux.path", "session", "Path to tmux"),
+    ("tmux.adopt", "session", "Adopted tmux sessions"),
+    // Attach from a terminal.
+    ("client.prefix", "client", "Prefix key"),
+    ("client.prefix_keys", "client", "Prefix commands"),
+    ("client.status", "client", "Status line"),
+    (
+        "client.direct_bindings",
+        "client",
+        "Shortcuts without the prefix",
+    ),
+    (
+        "client.copy_on_select",
+        "client",
+        "Copy on select in terminal",
+    ),
+    ("client.bell", "client", "Bell from a pane"),
+    (
+        "client.desktop_notifications",
+        "client",
+        "Notify through the terminal",
+    ),
+    ("client.caps.truecolor", "client", "Full colour (24-bit)"),
+    (
+        "client.caps.kitty_keyboard",
+        "client",
+        "Kitty keyboard protocol",
+    ),
+    (
+        "client.caps.kitty_graphics",
+        "client",
+        "Images (Kitty graphics)",
+    ),
+    ("client.caps.hyperlinks", "client", "Clickable links"),
+    (
+        "client.caps.osc52",
+        "client",
+        "Clipboard through the terminal",
+    ),
+    // Remote access and devices.
+    (
+        "sessiond.listen.enabled",
+        "remote",
+        "Allow connections from devices",
+    ),
+    ("sessiond.listen.address", "remote", "Listen address"),
+    (
+        "sessiond.listen.allow_public_bind",
+        "remote",
+        "Allow public addresses",
+    ),
+    ("services.tunnel", "remote", "Tunnel service address"),
+    ("broker.enabled", "remote", "Use the tunnel service"),
+    (
+        "broker.allow_plain_private",
+        "remote",
+        "Unencrypted tunnel on LAN",
+    ),
+    // Sync.
+    ("sync.enabled", "sync", "Sync settings"),
+    ("sync.interval", "sync", "Check for changes every"),
+    ("services.sync", "sync", "Sync service address"),
+    // Plugins.
+    ("plugins.enabled", "plugins", "Run plugins"),
+    (
+        "plugins.allow_untrusted",
+        "plugins",
+        "Allow unverified plugins",
+    ),
+    ("plugins.disabled", "plugins", "Turned-off plugins"),
+    ("plugins.developer_mode", "plugins", "Developer mode"),
+    ("plugins.registry_url", "plugins", "Plugin registry address"),
+    // Key bindings.
+    ("keybinds", "keybinds", "Key bindings"),
+    // Advanced.
+    ("version", "advanced", "Config file version"),
+    (
+        "session.snapshot_history_rows",
+        "advanced",
+        "Scrollback sent on attach",
+    ),
+    (
+        "sessiond.output_ring",
+        "advanced",
+        "Output kept for reconnecting",
+    ),
+    ("sessiond.limits.sessions", "advanced", "Maximum sessions"),
+    (
+        "sessiond.limits.panes_per_session",
+        "advanced",
+        "Maximum panes per session",
+    ),
+    ("sessiond.limits.panes", "advanced", "Maximum panes"),
+    (
+        "sessiond.limits.tabs_per_session",
+        "advanced",
+        "Maximum tabs per session",
+    ),
+    (
+        "sessiond.limits.clients_per_session",
+        "advanced",
+        "Maximum viewers per session",
+    ),
+    ("sessiond.limits.clients", "advanced", "Maximum connections"),
+    (
+        "sessiond.limits.pending_connections",
+        "advanced",
+        "Maximum connection attempts",
+    ),
+    ("sessiond.limits.image_budget", "advanced", "Image memory"),
+    (
+        "sessiond.limits.event_rate",
+        "advanced",
+        "Events per second",
+    ),
+    (
+        "tmux.pause_after",
+        "advanced",
+        "Pause slow tmux panes after",
+    ),
+    ("plugins.memory_limit_mb", "advanced", "Plugin memory limit"),
+    ("plugins.call_timeout_ms", "advanced", "Plugin time limit"),
+];
+
+/// What the settings screen shows for each value of a choice: (key,
+/// value written to the file, label). A value without an entry is shown
+/// humanised.
+pub const CHOICE_LABELS: &[(&str, &str, &str)] = &[
+    ("font.hinting", "auto", "Automatic"),
+    ("font.hinting", "none", "None"),
+    ("font.hinting", "light", "Light"),
+    ("font.hinting", "full", "Full"),
+    ("cursor.shape", "block", "Block"),
+    ("cursor.shape", "bar", "Vertical bar"),
+    ("cursor.shape", "underline", "Underline"),
+    ("window.decorations", "auto", "Show"),
+    ("window.decorations", "none", "Hide"),
+    ("window.backdrop", "auto", "Automatic"),
+    ("window.backdrop", "mica", "Mica"),
+    ("window.backdrop", "mica_alt", "Mica Alt"),
+    ("window.backdrop", "acrylic", "Acrylic"),
+    ("window.backdrop", "none", "None"),
+    ("instance.mode", "single", "One for all windows"),
+    ("instance.mode", "multiple", "One per launch"),
+    ("instance.open", "window", "A new window"),
+    ("instance.open", "tab", "A new tab in the last used window"),
+    ("shell.on_exit", "close", "Close it"),
+    ("shell.on_exit", "hold", "Keep it open"),
+    (
+        "shell.on_exit",
+        "hold_on_error",
+        "Keep it open after an error",
+    ),
+    ("clipboard.osc52_write", "allow", "Allow"),
+    ("clipboard.osc52_write", "deny", "Block"),
+    ("clipboard.osc52_read", "ask", "Ask each time"),
+    ("clipboard.osc52_read", "allow", "Allow"),
+    ("clipboard.osc52_read", "deny", "Block"),
+    ("tabs.show", "auto", "With two or more tabs"),
+    ("tabs.show", "always", "Always"),
+    ("tabs.show", "never", "Never"),
+    ("tabs.new_tab_position", "end", "After the last tab"),
+    (
+        "tabs.new_tab_position",
+        "after_current",
+        "After the current tab",
+    ),
+    (
+        "tabs.working_directory",
+        "inherit",
+        "Same as the current pane",
+    ),
+    ("tabs.working_directory", "home", "Home directory"),
+    (
+        "tabs.working_directory",
+        "profile",
+        "The profile's start directory",
+    ),
+    (
+        "tabs.confirm_close",
+        "running",
+        "While a program is running",
+    ),
+    ("tabs.confirm_close", "always", "Always"),
+    ("tabs.confirm_close", "never", "Never"),
+    (
+        "splits.working_directory",
+        "inherit",
+        "Same as the current pane",
+    ),
+    ("splits.working_directory", "home", "Home directory"),
+    (
+        "splits.working_directory",
+        "profile",
+        "The profile's start directory",
+    ),
+    (
+        "parking.restore_replaces",
+        "close_idle",
+        "Close it if it is an idle shell, otherwise park it",
+    ),
+    ("parking.restore_replaces", "park", "Park it"),
+    ("search.case", "smart", "When the search has capitals"),
+    ("search.case", "sensitive", "Always"),
+    ("search.case", "insensitive", "Never"),
+    (
+        "notifications.when",
+        "unfocused",
+        "Only for panes out of view",
+    ),
+    ("notifications.when", "always", "Always"),
+    ("links.modifier", "ctrl", "Ctrl+click"),
+    ("links.modifier", "shift", "Shift+click"),
+    ("links.modifier", "alt", "Alt+click"),
+    ("links.modifier", "none", "Plain click"),
+    (
+        "links.confirm",
+        "non_web",
+        "For links that are not web pages",
+    ),
+    ("links.confirm", "always", "Always"),
+    ("links.confirm", "never", "Never"),
+    (
+        "sessiond.resurrect",
+        "shells",
+        "Bring them back with new shells",
+    ),
+    (
+        "sessiond.resurrect",
+        "ask",
+        "List them and bring back on request",
+    ),
+    ("sessiond.resurrect", "never", "Discard them"),
+    (
+        "sessiond.size_policy",
+        "smallest",
+        "Fit the smallest screen",
+    ),
+    ("sessiond.size_policy", "active", "Fit the screen used last"),
+    ("sessiond.size_policy", "largest", "Fit the largest screen"),
+    ("session.subscribe", "all", "All panes"),
+    ("session.subscribe", "visible", "Visible panes only"),
+    ("client.status", "top", "Top"),
+    ("client.status", "bottom", "Bottom"),
+    ("client.status", "off", "Hidden"),
+    ("client.bell", "forward", "Ring the outer terminal's bell"),
+    ("client.bell", "ignore", "Nothing"),
+    ("client.caps.truecolor", "auto", "Detect"),
+    ("client.caps.truecolor", "true", "On"),
+    ("client.caps.truecolor", "false", "Off"),
+    ("client.caps.kitty_keyboard", "auto", "Detect"),
+    ("client.caps.kitty_keyboard", "true", "On"),
+    ("client.caps.kitty_keyboard", "false", "Off"),
+    ("client.caps.kitty_graphics", "auto", "Detect"),
+    ("client.caps.kitty_graphics", "true", "On"),
+    ("client.caps.kitty_graphics", "false", "Off"),
+    ("client.caps.hyperlinks", "auto", "Detect"),
+    ("client.caps.hyperlinks", "true", "On"),
+    ("client.caps.hyperlinks", "false", "Off"),
+    ("client.caps.osc52", "auto", "Detect"),
+    ("client.caps.osc52", "true", "On"),
+    ("client.caps.osc52", "false", "Off"),
+    ("sessiond.listen.allow_public_bind", "", "No"),
+    (
+        "sessiond.listen.allow_public_bind",
+        "i-understand",
+        "Yes, it may be reachable from the internet",
+    ),
+];
+
+// ------------------------------------------------------------ end of layout
+
+/// The label of a key: [`LAYOUT`]'s, else its last component humanised
+/// (plugin settings without a title: `tab_bar_background` becomes "Tab
+/// bar background").
 pub fn title_for(path: &str) -> String {
-    if let Some((_, t)) = TITLES.iter().find(|(p, _)| *p == path) {
+    if let Some((_, _, t)) = LAYOUT.iter().find(|(p, _, _)| *p == path) {
         return (*t).to_owned();
     }
     let last = path.rsplit('.').next().unwrap_or(path);
-    page_title(last)
+    humanise(last)
+}
+
+/// The label of `value` of the choice key `path` ([`CHOICE_LABELS`]),
+/// else the value humanised ("" reads "None").
+pub fn choice_label(path: &str, value: &str) -> String {
+    if let Some((_, _, l)) = CHOICE_LABELS
+        .iter()
+        .find(|(p, v, _)| *p == path && *v == value)
+    {
+        return (*l).to_owned();
+    }
+    if value.is_empty() {
+        "None".to_owned()
+    } else {
+        humanise(value)
+    }
 }
 
 // ------------------------------------------------------------ schema
@@ -1028,6 +1521,24 @@ fn schema_rows() -> Vec<(String, SchemaInfo)> {
                 ValueKind::FontFamilies
             } else if is_color_ref!(inner) {
                 ValueKind::Color { optional }
+            } else if let Some(alts) =
+                inner_def
+                    .get("anyOf")
+                    .and_then(|a| a.as_array())
+                    .filter(|alts| {
+                        alts.iter()
+                            .any(|a| a.get("const").and_then(|c| c.as_str()) == Some(UNLIMITED))
+                    })
+            {
+                // A number or size that may also be "unlimited".
+                if alts
+                    .iter()
+                    .any(|a| a.get("type").and_then(|t| t.as_str()) == Some("integer"))
+                {
+                    ValueKind::LineLimit
+                } else {
+                    ValueKind::MemoryLimit
+                }
             } else if let Some(alts) = inner_def.get("oneOf").and_then(|o| o.as_array()) {
                 ValueKind::Enum(
                     alts.iter()
@@ -1035,6 +1546,7 @@ fn schema_rows() -> Vec<(String, SchemaInfo)> {
                             let value = a.get("const")?.as_str()?.to_owned();
                             let d = a.get("description").and_then(|d| d.as_str()).unwrap_or("");
                             Some(Choice {
+                                label: choice_label(&path, &value),
                                 value,
                                 description: clean(d),
                             })
@@ -1240,9 +1752,107 @@ mod tests {
         assert_eq!(title_for("theme"), "Theme");
         assert_eq!(title_for("colors.tab_bar_background"), "Tab bar background");
         assert_eq!(title_for("font.size"), "Font size");
-        // Every override names a real key.
-        for (p, _) in TITLES {
-            assert!(SETTINGS.iter().any(|s| s.path == *p), "{p}");
+        assert_eq!(title_for("plugin.x.y.some_key"), "Some key");
+    }
+
+    /// [`LAYOUT`] lists every key but `plugin` exactly once, its pages are
+    /// [`PAGES`] in order, each page's rows are together, and the model's
+    /// rows and pages follow it.
+    #[test]
+    fn layout_lists_every_key_once_grouped_by_page() {
+        let listed: Vec<&str> = LAYOUT.iter().map(|(p, _, _)| *p).collect();
+        let unique: BTreeSet<&str> = listed.iter().copied().collect();
+        assert_eq!(unique.len(), listed.len(), "a key is listed twice");
+        let keys: BTreeSet<&str> = SETTINGS
+            .iter()
+            .map(|s| s.path)
+            .filter(|p| *p != "plugin")
+            .collect();
+        assert_eq!(unique, keys);
+        let mut seen: Vec<&str> = Vec::new();
+        for (_, page, _) in LAYOUT {
+            if seen.last() != Some(page) {
+                assert!(!seen.contains(page), "{page} is split in two");
+                seen.push(page);
+            }
+        }
+        let ids: Vec<&str> = PAGES.iter().map(|(id, _)| *id).collect();
+        assert_eq!(seen, ids);
+        let m = SettingsModel::build(&Config::default());
+        let rows: Vec<&str> = m.rows.iter().map(|r| r.path).collect();
+        assert_eq!(rows, listed);
+        let pages: Vec<(&str, String)> = m.pages().into_iter().map(|p| (p.id, p.title)).collect();
+        let want: Vec<(&str, String)> = PAGES.iter().map(|(i, t)| (*i, (*t).to_owned())).collect();
+        assert_eq!(pages, want);
+        // Every choice label names a real value of a choice key.
+        for (path, value, label) in CHOICE_LABELS {
+            let row = m.row(path).unwrap_or_else(|| panic!("{path}"));
+            match &row.kind {
+                ValueKind::Enum(c) => assert!(
+                    c.iter().any(|c| c.value == *value && c.label == *label),
+                    "{path} {value}"
+                ),
+                other => panic!("{path}: {other:?}"),
+            }
+        }
+        // Every choice of every row has a label of its own.
+        for row in &m.rows {
+            if let ValueKind::Enum(c) = &row.kind {
+                for c in c {
+                    assert!(
+                        CHOICE_LABELS
+                            .iter()
+                            .any(|(p, v, _)| *p == row.path && *v == c.value),
+                        "{} {:?} has no label",
+                        row.path,
+                        c.value
+                    );
+                }
+                assert_eq!(row.choice_labels().len(), c.len(), "{}", row.path);
+            }
+        }
+    }
+
+    /// The copy rules the owner asked for: no internal names, no "Most"
+    /// for maxima, no spec or phase references, no em dashes or
+    /// exclamation marks, and help text that is whole sentences.
+    #[test]
+    fn labels_and_help_read_plainly() {
+        let m = SettingsModel::build(&Config::default());
+        let banned = [
+            "vt-core",
+            "sessiond",
+            "daemon",
+            "Phase ",
+            "spec ",
+            "ADR ",
+            "snapshot",
+            "output ring",
+            "\u{2014}",
+            "!",
+            "`",
+        ];
+        for row in &m.rows {
+            assert!(
+                !row.title.starts_with("Most "),
+                "{}: {}",
+                row.path,
+                row.title
+            );
+            for text in [row.title.as_str(), row.help.as_str()] {
+                for b in banned {
+                    assert!(!text.contains(b), "{}: {b:?} in {text:?}", row.path);
+                }
+            }
+            assert!(
+                row.help.ends_with('.'),
+                "{}: help is not a sentence: {:?}",
+                row.path,
+                row.help
+            );
+            if let Some(h) = row.scope_hint() {
+                assert!(!h.contains("daemon"), "{h}");
+            }
         }
     }
 
@@ -1301,11 +1911,10 @@ mod tests {
         let titles: Vec<String> = pages.iter().map(|p| p.title.clone()).collect();
         for want in [
             "Sessions",
-            "Session daemon",
-            "Terminal client",
-            "Notification rules",
-            "Relay",
-            "tmux",
+            "Attach from a terminal",
+            "Notifications",
+            "Offline alerts",
+            "Advanced",
         ] {
             assert!(titles.iter().any(|t| t == want), "{want} in {titles:?}");
         }
@@ -1363,13 +1972,17 @@ mod tests {
             assert_eq!(row.current, row.default, "{path}");
         }
         let titles: Vec<String> = pages.iter().map(|p| p.title.clone()).collect();
-        for want in ["Hosted channel", "Services", "Settings sync"] {
+        for want in ["Remote access and devices", "Sync", "Notifications"] {
             assert!(titles.iter().any(|t| t == want), "{want} in {titles:?}");
         }
         let row = |p: &str| m.row(p).unwrap();
         assert_eq!(
             row("sessiond.listen.allow_public_bind").widget,
             Widget::Choice(vec!["".into(), "i-understand".into()])
+        );
+        assert_eq!(
+            row("sessiond.listen.allow_public_bind").choice_labels(),
+            ["No", "Yes, it may be reachable from the internet"]
         );
         assert_eq!(row("sync.interval").widget, Widget::Text);
         assert_eq!(
@@ -1500,7 +2113,7 @@ mod tests {
         // Scope hints name the daemon.
         assert_eq!(
             row("sessiond.limits.sessions").scope_hint(),
-            Some("Applies after the session daemon restarts")
+            Some("Applies after the background session service restarts")
         );
         assert_eq!(
             row("sessiond.output_ring").scope_hint(),
@@ -1509,7 +2122,49 @@ mod tests {
         assert_eq!(row("session.lost_after").scope_hint(), None);
         assert_eq!(
             row("window.columns").scope_hint(),
-            Some("Applies to new tabs and windows")
+            Some("Applies to new tabs, windows and panes")
+        );
+        // Choices show labels and write values.
+        assert_eq!(
+            row("client.caps.osc52").choice_labels(),
+            ["Detect", "On", "Off"]
+        );
+        assert_eq!(
+            row("sessiond.size_policy").choice_labels(),
+            [
+                "Fit the smallest screen",
+                "Fit the screen used last",
+                "Fit the largest screen"
+            ]
+        );
+        // The scrollback limits are text fields taking a number or size,
+        // or "unlimited".
+        let lines = row("scrollback.lines");
+        assert_eq!(lines.kind, ValueKind::LineLimit);
+        assert_eq!(lines.widget, Widget::Text);
+        assert_eq!(lines.current, Some(Value::Integer(10_000)));
+        assert_eq!(
+            lines.scope_hint(),
+            Some("Applies to new tabs, windows and panes")
+        );
+        let k = &lines.kind;
+        assert_eq!(k.value_from_text(" 2500000 "), Value::Integer(2_500_000));
+        assert_eq!(
+            k.value_from_text("Unlimited"),
+            Value::String("unlimited".into())
+        );
+        assert_eq!(k.value_from_text("lots"), Value::String("lots".into()));
+        let memory = row("scrollback.max_memory");
+        assert_eq!(memory.kind, ValueKind::MemoryLimit);
+        assert_eq!(memory.widget, Widget::Text);
+        assert_eq!(memory.current, Some(Value::String("128MiB".into())));
+        assert_eq!(
+            memory.kind.value_from_text("2GiB"),
+            Value::String("2GiB".into())
+        );
+        assert_eq!(
+            memory.kind.value_from_text("UNLIMITED"),
+            Value::String("unlimited".into())
         );
     }
 

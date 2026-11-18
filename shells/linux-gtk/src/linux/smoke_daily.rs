@@ -750,7 +750,7 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
         // The palette chose the theme for this session: labelled so, and
         // the picker is enabled.
         let theme_row = settings_ui(&|s| {
-            s.select_page("general");
+            s.select_page("appearance");
             let mut text = Vec::new();
             if let Some(r) = s.row("theme") {
                 labels(&r, &mut text);
@@ -792,7 +792,7 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
         );
         // The picker saves the theme to the file and drops the session's.
         let picked = settings_ui(&|s| {
-            s.select_page("general");
+            s.select_page("appearance");
             let Some(d) = s
                 .control("theme")
                 .and_then(|c| c.downcast::<gtk4::DropDown>().ok())
@@ -844,7 +844,7 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
         })
         .await;
         // A number: font.size.
-        let numbered = settings_control(&app, "font", "font.size", |c| {
+        let numbered = settings_control(&app, "text", "font.size", |c| {
             c.downcast_ref::<gtk4::SpinButton>()
                 .map(|s| s.set_value(15.0))
                 .is_some()

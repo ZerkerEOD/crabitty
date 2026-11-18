@@ -30,18 +30,18 @@ use crate::units::Duration;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SessiondListen {
-    /// Accept connections from paired devices over the network (TLS with
-    /// mutual keys). Turning it on binds `address`; turning it off closes
-    /// the listener and every connection it accepted.
+    /// Let paired devices connect to sessions on this computer over the
+    /// network. Connections are encrypted, and only paired devices are
+    /// accepted. Turning this off closes every such connection.
     pub enabled: bool,
-    /// The address to listen on, an explicit "ip:port" (IPv6 as
-    /// "[addr]:port"); empty while the listener is off. Loopback, private
-    /// (RFC 1918), shared (100.64.0.0/10, common for mesh VPNs), IPv6
-    /// unique-local and link-local addresses are accepted; others need
-    /// `allow_public_bind`.
+    /// The address and port to accept connections on, such as
+    /// "192.168.1.5:7443" or "[fd00::5]:7443". Local, private and VPN
+    /// addresses are accepted; any other address needs "Allow public
+    /// addresses".
     pub address: String,
-    /// Allow a wildcard ("0.0.0.0", "::") or public `address`: "" refuses
-    /// them, "i-understand" allows them.
+    /// Allow listening on every network interface ("0.0.0.0" or "::") or on
+    /// a public address. This computer may then be reachable from the
+    /// internet.
     pub allow_public_bind: PublicBind,
 }
 
@@ -72,14 +72,14 @@ impl PublicBind {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Broker {
-    /// Register this daemon with the tunnel service of `[services]`, so
-    /// paired devices can reach it from anywhere. The broker sees only
-    /// encrypted traffic.
+    /// Register with the tunnel service above, so paired devices can reach
+    /// this computer from any network. The service only passes on encrypted
+    /// traffic.
     pub enabled: bool,
-    /// Allow plain `ws://` to private and link-local addresses (a broker on
-    /// your own network without a certificate this machine trusts). Risk:
-    /// connection metadata crosses that network unencrypted; the sessions
-    /// themselves stay encrypted end to end.
+    /// Allow an unencrypted "ws://" tunnel address on a private or
+    /// link-local network, for a tunnel service without a trusted
+    /// certificate. Connection details then cross that network unencrypted;
+    /// sessions stay encrypted end to end.
     pub allow_plain_private: bool,
 }
 
@@ -91,15 +91,17 @@ pub struct Broker {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Services {
-    /// The settings sync service (`https://host[:port][/path]`; `http://`
-    /// only to this machine). Empty: sync is not set up and no request is
-    /// ever made. Paste an address with a credential on the services page
-    /// instead: the credential is then kept in the system key store.
+    /// Address of the settings sync service. It starts with "https://";
+    /// "http://" works only for this computer. When empty, sync is off and
+    /// no request is made. To use an address that includes an access key,
+    /// paste it on the Services page, which keeps the key in the system key
+    /// store.
     pub sync: String,
-    /// The tunnel service for the hosted channel (`https://host[:port]
-    /// [/path]`; `http://` only to this machine). Empty: no hosted
-    /// channel. Paste an address with a credential on the services page
-    /// instead: the credential is then kept in the system key store.
+    /// Address of the tunnel service that lets paired devices reach this
+    /// computer from any network. It starts with "https://"; "http://"
+    /// works only for this computer. When empty, no tunnel is used. To use
+    /// an address that includes an access key, paste it on the Services
+    /// page, which keeps the key in the system key store.
     pub tunnel: String,
 }
 
@@ -118,12 +120,13 @@ impl fmt::Debug for Services {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SettingsSync {
-    /// Sync this device's settings, themes and the files plugins declare
-    /// through the sync service, encrypted on this device. Host-specific
-    /// tables and `local.toml` are never synced.
+    /// Sync your settings, themes and the files plugins choose with your
+    /// other devices through the sync service. Everything is encrypted on
+    /// this device first. Settings that describe this computer, and
+    /// local.toml, are never synced.
     pub enabled: bool,
-    /// How often to look for changes made on other devices, "1m" to "24h";
-    /// a local change is sent within seconds.
+    /// How often to look for changes made on your other devices, from "1m"
+    /// to "24h". Changes made here are sent within seconds.
     pub interval: Duration,
 }
 

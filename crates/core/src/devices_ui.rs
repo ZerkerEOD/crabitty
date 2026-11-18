@@ -242,7 +242,7 @@ impl Page for DevicesPage {
             }
         });
         PageView {
-            title: format!("Devices \u{2014} {}", self.host),
+            title: format!("Devices of {}", self.host),
             items,
             confirm,
         }

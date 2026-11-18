@@ -440,7 +440,9 @@ impl Inner {
                 b.upcast()
             }
             (Widget::Choice(values), _) => {
-                let names: Vec<&str> = values.iter().map(String::as_str).collect();
+                // Labels shown, values written.
+                let labels = r.choice_labels();
+                let names: Vec<&str> = labels.iter().map(String::as_str).collect();
                 let d = gtk4::DropDown::from_strings(&names);
                 let cur = r.current.as_ref().map(value_text);
                 if let Some(i) = values.iter().position(|v| Some(v) == cur.as_ref()) {
@@ -462,12 +464,14 @@ impl Inner {
                     e.set_text(&value_text(v));
                 }
                 let list = r.widget == Widget::TextList;
+                let kind = r.kind.clone();
                 e.connect_activate(move |e| {
                     let t = e.text().to_string();
                     set(if list {
                         parse_list(&t)
                     } else {
-                        Value::String(t)
+                        // A line count becomes a number; "unlimited" stays.
+                        kind.value_from_text(&t)
                     });
                 });
                 e.upcast()
