@@ -4204,7 +4204,10 @@ pub fn daemon_ports(
     // The broker link's tunnel grant comes from the grant agent (8.3, 9.6).
     broker.set_services(services.clone() as Arc<dyn crate::msg::ServicesPort>);
     // The sync agent (supporter-services 11): only with configuration
-    // sources (a daemon started without them has no synced files).
+    // sources (a daemon started without them has no synced files). Its
+    // stop also cancels a request in flight (the helper is killed), so a
+    // round does not outlive the daemon by its 30 s request timeout.
+    let sync_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let sync = o.sources.clone().map(|sources| {
         let mut so = crate::sync::SyncOptions::new(
             dirs.state.clone(),
@@ -4219,7 +4222,7 @@ pub fn daemon_ports(
                     tool,
                     allow_http_private: config.relay.allow_http_private,
                     resolver: Arc::new(crate::relay::exchange::SystemResolver),
-                    cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    cancel: Arc::clone(&sync_cancel),
                 }) as Arc<dyn crate::relay::exchange::Exchanges>
             })
         });
@@ -4285,7 +4288,12 @@ pub fn daemon_ports(
         // (spec 27.4).
         devices: Some(devices as Arc<dyn crate::msg::DevicesPort>),
         services: Some(services as Arc<dyn crate::msg::ServicesPort>),
-        sync: sync.map(|s| s as Arc<dyn crate::msg::SyncPort>),
+        sync: sync.map(|sync| {
+            Arc::new(SyncStop {
+                sync,
+                cancel: sync_cancel,
+            }) as Arc<dyn crate::msg::SyncPort>
+        }),
         dial: Some(dial as Arc<dyn crate::msg::DialPort>),
         broker: Some(broker as Arc<dyn crate::msg::BrokerPort>),
         push: push.map(|p| p as Arc<dyn crate::msg::PushPort>),
@@ -4301,6 +4309,29 @@ pub fn daemon_ports(
             phase6,
         },
     ))
+}
+
+/// The sync agent as the daemon's port: its stop also cancels the
+/// exchanges the daemon gave it (a request in flight ends at once, its
+/// helper killed).
+struct SyncStop {
+    sync: Arc<crate::sync::SyncService>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::msg::SyncPort for SyncStop {
+    fn answer(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg {
+        self.sync.answer(peer, c)
+    }
+
+    fn config_changed(&self) {
+        self.sync.config_changed();
+    }
+
+    fn stop(&self) {
+        self.cancel.store(true, Ordering::Release);
+        crate::msg::SyncPort::stop(&*self.sync);
+    }
 }
 
 /// The sync agent's grants from the grant agent (WP-SERVICES holds the
