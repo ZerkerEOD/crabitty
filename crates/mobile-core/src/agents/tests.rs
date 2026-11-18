@@ -271,18 +271,43 @@ fn transcripts_stay_in_order_through_resends_paging_and_bursts() {
         })
     );
     // The tail: 300..=302; then a resend and a new entry.
+    f.events.0.take();
     f.msg(&transcript("claude:a", (300..303).map(e).collect(), false));
+    f.msg(&transcript("claude:a", (301..304).map(e).collect(), false));
+    // A resend that adds nothing makes no callback.
     f.msg(&transcript("claude:a", (301..304).map(e).collect(), false));
     assert_eq!(
         texts(f.c(), "claude:a"),
         ["entry 300", "entry 301", "entry 302", "entry 303"]
     );
     // Older entries exist: `more` says so.
-    let ev = f.events.0.snapshot();
-    let Some(AgentsEvent::Transcript(k, all, more)) = ev.last() else {
-        panic!("{ev:?}");
-    };
-    assert_eq!((k.as_str(), all.len(), *more), ("claude:a", 4, true));
+    // Each callback carries only what is new since the last one.
+    let deltas: Vec<(Vec<String>, bool)> = f
+        .events
+        .0
+        .take()
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentsEvent::Transcript(k, t, more) if k == "claude:a" => {
+                Some((t.into_iter().map(|x| x.text).collect(), more))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deltas,
+        [
+            (
+                vec![
+                    "entry 300".to_owned(),
+                    "entry 301".into(),
+                    "entry 302".into()
+                ],
+                true
+            ),
+            (vec!["entry 303".to_owned()], true),
+        ]
+    );
     // load_more asks from a page before the oldest held.
     load_more(f.c(), "claude:a".into());
     assert_eq!(
@@ -304,6 +329,26 @@ fn transcripts_stay_in_order_through_resends_paging_and_bursts() {
         "the held-back rest is asked for at once"
     );
     f.msg(&transcript("claude:a", (302..306).map(e).collect(), false));
+    // The page answer: the older entries first (to put in front), then
+    // the newer ones (to append); nothing already delivered again.
+    let deltas: Vec<Vec<u64>> = f
+        .events
+        .0
+        .take()
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentsEvent::Transcript(_, t, _) => Some(
+                t.iter()
+                    .map(|x| x.text["entry ".len()..].parse().unwrap())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deltas,
+        [(100..300).collect::<Vec<u64>>(), (304..306).collect()]
+    );
     let t = texts(f.c(), "claude:a");
     let want: Vec<String> = (100..306).map(|s| format!("entry {s}")).collect();
     assert_eq!(t, want);
@@ -390,6 +435,28 @@ fn permissions_are_shown_answered_and_closed() {
     assert!(pending(f.c()).is_empty());
     let ev = f.events.0.snapshot();
     assert!(ev.contains(&AgentsEvent::Result("decide".into(), true, String::new())));
+    // The plugin's admin refusal reaches the shell as op "decide"; results
+    // of ops this interface never sends are dropped.
+    f.send(
+        r#"{"type":"result","op":"decide","ok":false,"message":"answering needs an admin device"}"#,
+    );
+    f.send(r#"{"type":"result","op":"prompt","ok":true,"message":"sent"}"#);
+    f.send(r#"{"type":"result","op":"spawn","ok":false,"message":"x"}"#);
+    let results: Vec<AgentsEvent> = f
+        .events
+        .0
+        .snapshot()
+        .into_iter()
+        .filter(|e| matches!(e, AgentsEvent::Result(..)))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            AgentsEvent::Result("decide".into(), true, String::new()),
+            AgentsEvent::Result("decide".into(), false, NOT_ADMIN.into()),
+            AgentsEvent::Result("prompt".into(), true, "sent".into()),
+        ]
+    );
     assert!(ev.contains(&AgentsEvent::PermissionClosed(
         "7".into(),
         PermissionOutcome::Allow

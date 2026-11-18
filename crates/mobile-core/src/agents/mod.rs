@@ -18,7 +18,16 @@
 //! Only admin devices answer permission requests (9): `decide` is refused
 //! here, without sending anything, unless the plugin's `hello` said
 //! `can_decide` and the opener's admin flag allows it. The core never
-//! answers on its own or on a timer.
+//! answers on its own or on a timer. `can_decide` is read from the raw
+//! `hello` (`can_decide`, 18.3; absent means false), so this compiles
+//! against the schema with or without that field.
+//!
+//! Contract with the shells (also in `channel.rs`): `on_transcript` carries
+//! only entries new since the last callback; `on_result`'s `op` is exactly
+//! `"decide"` or `"prompt"`; a session id here is the agents plugin's
+//! session key (`<agent>:<session id>`), and for `plugin:agents/*` push
+//! kinds the notification's `session` field is that AGENT session id, so a
+//! shell opens the agents screen of the host and selects it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};

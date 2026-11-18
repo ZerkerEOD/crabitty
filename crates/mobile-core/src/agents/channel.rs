@@ -5,9 +5,21 @@
 //! - Events are collected under the lock and delivered after it is
 //!   released, in the order the messages arrived, so a shell may call back
 //!   into the channel from a callback.
-//! - `on_transcript` carries the whole transcript held for the session
-//!   (oldest first, at most the model's 2 000 entries) each time it
-//!   changes, with `more` when older entries exist on the daemon.
+//! - `on_transcript` carries only the entries that are NEW since the last
+//!   callback for that session, oldest first, never the whole transcript
+//!   (`transcript()` returns everything held, at most the model's 2 000
+//!   entries). New entries normally come after everything delivered so
+//!   far, and the shell appends them. The one exception is the answer to
+//!   `load_more`: its entries older than the oldest held arrive first, in
+//!   one callback of their own, and go in FRONT of what the shell holds
+//!   (they are exactly the entries before the previously oldest one); any
+//!   newer entries of the same answer follow in a second callback that
+//!   appends. A shell that does not track `load_more` may re-read
+//!   `transcript()` after it. `more` says older entries exist on the
+//!   daemon. A message that adds nothing makes no callback.
+//! - `on_result` is called only for the ops this interface sends that the
+//!   plugin answers: `op` is exactly `"decide"` or `"prompt"`; the
+//!   plugin's other results are dropped.
 //! - Transcript paging: `load_more` asks the plugin for entries from
 //!   [`PAGE`] before the oldest held one; entries older than the oldest
 //!   held are put in front (the model only appends), newer ones go through
@@ -176,9 +188,36 @@ impl Inner {
             .unwrap_or_default()
     }
 
-    fn transcript_event(&self, key: &str) -> Event {
-        let older = self.front(key).is_some_and(|s| s > 0);
-        Event::Transcript(key.to_owned(), self.transcript(key), older)
+    /// The events for what a transcript message added: entries before
+    /// `old_front` (a `load_more` page, put in front) and entries after
+    /// `old_back` (appended), each in its own event, oldest first.
+    fn transcript_events(
+        &self,
+        key: &str,
+        old_front: Option<u64>,
+        old_back: Option<u64>,
+    ) -> Vec<Event> {
+        let more = self.front(key).is_some_and(|s| s > 0);
+        let Some(t) = self.remote().and_then(|r| r.transcripts.get(key)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(f) = old_front {
+            let older: Vec<TranscriptEntry> =
+                t.iter().take_while(|e| e.seq < f).map(entry).collect();
+            if !older.is_empty() {
+                out.push(Event::Transcript(key.to_owned(), older, more));
+            }
+        }
+        let newer: Vec<TranscriptEntry> = t
+            .iter()
+            .filter(|e| old_back.is_none_or(|b| e.seq > b))
+            .map(entry)
+            .collect();
+        if !newer.is_empty() {
+            out.push(Event::Transcript(key.to_owned(), newer, more));
+        }
+        out
     }
 
     fn request(&self, id: u64, admin: bool) -> Option<PermissionRequest> {
@@ -314,6 +353,12 @@ impl Shared {
                         return;
                     }
                     let last_sent = entries.last().map(|e| e.seq);
+                    let old_front = g.front(&agent_session);
+                    let old_back = g
+                        .remote()
+                        .and_then(|r| r.transcripts.get(&agent_session))
+                        .and_then(|t| t.back())
+                        .map(|e| e.seq);
                     let rest = g.prepend_older(&agent_session, entries);
                     g.model.apply(
                         CHAN,
@@ -331,7 +376,7 @@ impl Shared {
                             from: Some(l.saturating_add(1)),
                         });
                     }
-                    out.push(g.transcript_event(&agent_session));
+                    out.extend(g.transcript_events(&agent_session, old_front, old_back));
                 }
                 ServerMsg::Permission { expires_ms, .. } => {
                     let effects = g.model.apply(CHAN, m);
@@ -353,11 +398,13 @@ impl Shared {
                     }
                 }
                 ServerMsg::Result { op, ok, message } => {
-                    out.push(Event::Result(
-                        sanitize::line(&op, 32),
-                        ok,
-                        sanitize::line(&message, 256),
-                    ));
+                    if let Some(op) = ["decide", "prompt"].into_iter().find(|o| *o == op) {
+                        out.push(Event::Result(
+                            op.to_owned(),
+                            ok,
+                            sanitize::line(&message, 256),
+                        ));
+                    }
                 }
                 // The hook installation is a desktop task.
                 ServerMsg::InstallDiff { .. } => {}
