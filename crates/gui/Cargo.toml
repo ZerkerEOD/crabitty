@@ -37,8 +37,15 @@ toml.workspace = true
 # The GUI's own random host id when no daemon id exists (already in the
 # graph through the notify crate). MIT OR Apache-2.0.
 getrandom = "0.2.17"
+# The pairing dialog's QR symbol (supporter-services spec 7.8, 15; WP-GUI6):
+# the one Phase 6 crate the GUI may link (`just session-guards`); no
+# cryptography.
+hermitty-qr = { version = "0.0.0", path = "../qr" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The Phase 6 pages' GTK views (src/pages; WP-GUI6). Already in the graph
+# through the GTK shell (a dynamically linked system library, AGENTS.md).
+gtk4.workspace = true
 hermitty = { version = "0.0.0", path = "../cli" }
 hermitty-shell-gtk = { version = "0.0.0", path = "../../shells/linux-gtk" }
 # The plugin host, created by the core after the first frame through the
@@ -60,6 +67,9 @@ hermitty-ipc = { version = "0.0.0", path = "../ipc" }
 hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
 hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 hermitty-pty = { version = "0.0.0", path = "../pty" }
+# The page models' short code against the pairing crate's encoder
+# (src/manage.rs tests; test-only, already in the daemon's graph).
+hermitty-pairing = { version = "0.0.0", path = "../pairing" }
 
 [lints]
 workspace = true
