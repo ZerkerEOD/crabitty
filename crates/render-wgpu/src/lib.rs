@@ -82,10 +82,17 @@ pub struct GpuContext {
 }
 
 /// The backends this build enables: DX12 on Windows (WARP included),
-/// Vulkan elsewhere (ADR 0102, ADR 0125).
+/// Vulkan then GLES on Android, Metal on Apple targets, Vulkan elsewhere
+/// (ADR 0102, ADR 0125; mobile spec 13.2). The GLES and Metal backends
+/// exist only where the phone surface crate turns on wgpu's `gles` and
+/// `metal` features for those targets.
 pub fn enabled_backends() -> wgpu::Backends {
     if cfg!(windows) {
         wgpu::Backends::DX12
+    } else if cfg!(target_os = "android") {
+        wgpu::Backends::VULKAN | wgpu::Backends::GL
+    } else if cfg!(target_vendor = "apple") {
+        wgpu::Backends::METAL
     } else {
         wgpu::Backends::VULKAN
     }

@@ -29,5 +29,10 @@ wgpu = { workspace = true, features = ["gles"] }
 [target.'cfg(target_vendor = "apple")'.dependencies]
 wgpu = { workspace = true, features = ["metal"] }
 
+# Host tests (spec 20.1): the committed test fonts stand in for the
+# bundled family.
+[dev-dependencies]
+hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
+
 [lints]
 workspace = true
