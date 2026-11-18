@@ -160,6 +160,9 @@ impl AskpassUi for PromptAskpass {
 struct ServiceGuest {
     handle: ServiceHandle,
     shared: Arc<PluginShared>,
+    /// The plugin answered `channels2-guest.on-channel-peer` `failed`
+    /// (built before it): not asked again.
+    no_peer: bool,
 }
 
 impl ServiceGuest {
@@ -318,6 +321,34 @@ impl Guest for ServiceGuest {
     }
 
     fn on_channel(&mut self, event: &rr::ChannelEvent) -> Result<bool, Failure> {
+        // Mobile spec 18.3: a channel a client opened is preceded by its
+        // admin flag. A plugin built before `channels2-guest` answers
+        // `failed` (logged once, then not asked again) and opens the
+        // channel as before.
+        if let rr::ChannelEvent::Opened(o) = event
+            && !self.no_peer
+        {
+            let admin = lock(&self.shared.ext.channels)
+                .get(&o.chan)
+                .filter(|c| !c.opened_here)
+                .map(|c| c.admin);
+            if let Some(admin) = admin {
+                let peer = rr::ChannelPeer {
+                    chan: o.chan,
+                    admin,
+                };
+                let r = self.call(
+                    rr::names::ON_CHANNEL_PEER,
+                    "on-channel-peer",
+                    &(peer,).to_bytes(),
+                    SERVICE_CALL_TIMEOUT,
+                )?;
+                match r {
+                    None => self.no_peer = true,
+                    some => self.unit("on-channel-peer", some)?,
+                }
+            }
+        }
         let r = self.call(
             rr::names::ON_CHANNEL,
             "on-channel",
@@ -491,6 +522,7 @@ fn run(spec: ServiceSpec, rx: Receiver<WorkerMsg>) {
     let mut guest = ServiceGuest {
         handle,
         shared: spec.shared.clone(),
+        no_peer: false,
     };
     let info = Activation {
         reason: spec.reason.clone(),

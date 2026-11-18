@@ -319,6 +319,7 @@ fn the_component_talks_to_the_daemon_plugin_over_the_channel() {
             schema: 1,
             read_only: false,
             demo: false,
+            can_decide: true,
         },
     );
     send(

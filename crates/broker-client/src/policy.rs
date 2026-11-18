@@ -29,7 +29,8 @@ pub enum TrustRoots {
     Only(Arc<Vec<CertificateDer<'static>>>),
     /// A whole verifier (Phase 7, mobile spec 7.6, 18.6): the phone's
     /// platform-trust verifier (`hermitty_mobile_net::PlatformVerifier`).
-    /// Interface fixed by W0; MNET implements it in `outer.rs`.
+    /// The rest of the outer TLS profile is unchanged (TLS 1.3 only,
+    /// aws-lc-rs, ALPN `http/1.1`, no resumption; `outer.rs`).
     Verifier(Arc<dyn rustls::client::danger::ServerCertVerifier>),
 }
 

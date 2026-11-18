@@ -46,6 +46,15 @@ pub(crate) enum Cmd {
         push: bool,
         reply: SyncSender<Result<WatchGranted, Refusal>>,
     },
+    /// Mobile spec 18.3: the device's `K_notify` epoch advanced; its
+    /// paired watch, if this daemon granted one, is sealed again with the
+    /// new epoch's key under the same handle, `push` as recorded. Answers
+    /// whether there was one.
+    Reseal {
+        device: PublicKey,
+        key: NotifyKey,
+        reply: SyncSender<Result<bool, Refusal>>,
+    },
     /// Supporter-services 10.3: a sealed push from the daemon key.
     SendPush {
         push_id: [u8; 16],
@@ -334,6 +343,9 @@ impl Agent {
             } => {
                 let _ = reply.send(self.grant(&device, label, Some(key), push));
             }
+            Cmd::Reseal { device, key, reply } => {
+                let _ = reply.send(self.reseal_keyed(&device, key));
+            }
             Cmd::SendPush {
                 push_id,
                 sealed,
@@ -589,6 +601,27 @@ impl Agent {
             host_label: label,
             deadline_s,
         })
+    }
+
+    /// Mobile spec 18.3: the watch granted to `device` sealed again with
+    /// `key` (its new `K_notify` epoch): `PUT /v1/watch/{handle}` with the
+    /// new sealed notices under the same handle, the watcher label and
+    /// `push` as `relay.json` records them, the stored key replaced.
+    /// `false`: no watch was granted to that device.
+    fn reseal_keyed(&mut self, device: &PublicKey, key: NotifyKey) -> Result<bool, Refusal> {
+        let device_b64 = b64_encode(&device.sec1());
+        let Some(g) = self
+            .core
+            .state
+            .get()
+            .grants
+            .into_iter()
+            .find(|g| g.device == device_b64)
+        else {
+            return Ok(false);
+        };
+        self.grant(device, g.watcher_label, Some(key), g.push)
+            .map(|_| true)
     }
 
     fn unwatch(&mut self, handle: &[u8; 16]) -> Result<(), Refusal> {

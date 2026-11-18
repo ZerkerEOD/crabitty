@@ -16,12 +16,26 @@ publish.workspace = true
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-broker-client = { version = "0.0.0", path = "../broker-client" }
 hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+# The install id sent with a pairing request (`<state>/device/install-id`,
+# Phase 6 spec 4.1; already in the phone's graph through mobile-core).
+hermitty-grant = { version = "0.0.0", path = "../grant" }
 hermitty-pairing = { version = "0.0.0", path = "../pairing" }
 hermitty-session-client = { version = "0.0.0", path = "../session-client" }
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 hermitty-session-tls = { version = "0.0.0", path = "../session-tls" }
 hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 hermitty-ws = { version = "0.0.0", path = "../ws" }
+
+[dev-dependencies]
+# The fake daemon's hello (`src/testutil.rs`).
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+# The real daemon (`TestDaemon`, tests/daemon.rs) and, with the Go broker,
+# the Phase 6 exit tests' helpers (tests/hosted.rs). Dev-dependencies only:
+# the phone graph (`cargo tree -e normal,build`) gains nothing.
+hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+serde_json.workspace = true
 
 [lints]
 workspace = true

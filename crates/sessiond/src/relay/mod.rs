@@ -847,6 +847,44 @@ impl RelayPort for RelayService {
     }
 }
 
+impl RelayService {
+    /// Mobile spec 18.3: re-seals the watch this daemon granted to
+    /// `device` with the key of its new `K_notify` epoch (`PUT
+    /// /v1/watch/{handle}`, `push` kept as `relay.json` records it), so
+    /// `unreachable` notices and pushes stay readable after the epoch
+    /// rolled over. `Ok(false)`: no watch was granted to that device.
+    /// Blocking (the relay): never on the actor.
+    ///
+    /// # Errors
+    /// The relay agent is not running or busy, the relay refused, or the
+    /// key store or the state file failed.
+    pub fn reseal_paired(&self, device: &PublicKey, k_notify: &[u8; 32]) -> Result<bool, String> {
+        let (device, key) = (device.clone(), NotifyKey::from_bytes(*k_notify));
+        self.agent_call(|reply| agent::Cmd::Reseal { device, key, reply })
+            .map_err(|e| e.message)
+    }
+
+    /// [`RelayService::reseal_paired`] for a registry entry whose epoch
+    /// just advanced: its `K_notify` of that epoch comes from the key
+    /// store (the service agent stored it before recording the epoch).
+    /// Failures are logged; the next rollover tries again.
+    pub fn reseal_on_epoch(&self, e: &hermitty_pairing::DeviceEntry) {
+        let Some(store) = self.core.ids.store() else {
+            return;
+        };
+        let k = match crate::push::load_k_notify(&**store, &e.key_id(), e.notify_epoch) {
+            Ok(k) => k,
+            Err(m) => {
+                log(&format!("cannot re-seal a paired watch: {m}"));
+                return;
+            }
+        };
+        if let Err(m) = self.reseal_paired(&e.key, &k) {
+            log(&format!("cannot re-seal a paired watch: {m}"));
+        }
+    }
+}
+
 /// Supporter-services 10.1 to 10.3: every request of the daemon key goes
 /// through the agent thread, so the key has one request in flight.
 impl crate::push::RelayLink for RelayService {

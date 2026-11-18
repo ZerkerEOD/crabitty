@@ -115,6 +115,10 @@ func remoteFixtures() map[string][]byte {
 			c := ChannelEvent{Kind: ChannelClosed, Chan: 5, Reason: 4}
 			c.Encode(e)
 		}),
+		"request-on-channel-peer": req(NameOnChannelPeer, func(e *Encoder) {
+			e.U64(5)
+			e.Bool(true)
+		}),
 		"request-notify-validate": req(NameNotifyValidate, func(e *Encoder) {
 			e.String("ntfy")
 			e.String(`{"topic":"ops"}`)

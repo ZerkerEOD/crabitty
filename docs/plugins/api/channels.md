@@ -12,6 +12,19 @@ the daemon-side manifest declares (`[[channel]]` without `plugin`) exist;
 a GUI plugin opens only those its own manifest names (`[[channel]]` with
 `plugin`).
 
+Admin peers (mobile spec 9 and 18.3): in the session daemon, before a
+channel's `channels-guest` event `opened`, the host tells a service
+plugin through `channels2-guest.on-channel-peer` whether that client's
+connection is an admin peer of the daemon: the local desktop window, a
+client over SSH and a device paired with the role admin are; a device
+paired read-write or read-only is not. Gate what administers the host on
+it (the bundled agents plugin answers permission requests only for
+admin peers); without the call (an older host, or a plugin that does not
+export it) treat the client as not admin. A plugin built before this
+call answers it `failed` like any unknown function, the host ignores
+that, and its channels open as before. Components do not receive it yet:
+`channels2-guest` is not in a world.
+
 | SDK | Where |
 |---|---|
 | Rust | - |

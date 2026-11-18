@@ -45,6 +45,11 @@ pub mod names {
     pub const ON_HOOK: &str = "hooks-guest.on-hook";
     /// `channels-guest.on-channel` (host → plugin).
     pub const ON_CHANNEL: &str = "channels-guest.on-channel";
+    /// `channels2-guest.on-channel-peer` (host → plugin; mobile spec 18.3):
+    /// whether a channel's client is an admin peer, sent in the session
+    /// daemon before that channel's `opened`. A plugin built before it
+    /// answers `failed`, which the host ignores.
+    pub const ON_CHANNEL_PEER: &str = "channels2-guest.on-channel-peer";
     /// `notify-channel.validate` (host → plugin).
     pub const NOTIFY_VALIDATE: &str = "notify-channel.validate";
     /// `notify-channel.deliver` (host → plugin).
@@ -77,6 +82,7 @@ pub mod names {
         ON_BUS_EVENTS,
         ON_HOOK,
         ON_CHANNEL,
+        ON_CHANNEL_PEER,
         NOTIFY_VALIDATE,
         NOTIFY_DELIVER,
         ON_TERMINAL_EVENTS,
@@ -321,6 +327,30 @@ impl Value for ChannelEvent {
             0 => Self::Opened(ChannelOpened::decode(r)?),
             1 => Self::Data(r.u64()?, r.bytes()?),
             _ => Self::Closed(r.u64()?, CloseReason::decode(r)?),
+        })
+    }
+}
+
+/// `channels2-guest.channel-peer` (mobile spec 18.3): who is on the other
+/// end of a channel a client opened in the session daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelPeer {
+    /// `chan` (the id the following `opened` names).
+    pub chan: u64,
+    /// `admin`: the client's connection is an admin peer of the daemon
+    /// (the local desktop window, SSH, a device paired as admin).
+    pub admin: bool,
+}
+
+impl Value for ChannelPeer {
+    fn encode(&self, w: &mut Vec<u8>) {
+        self.chan.encode(w);
+        self.admin.encode(w);
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        Ok(Self {
+            chan: r.u64()?,
+            admin: bool::decode(r)?,
         })
     }
 }
@@ -875,6 +905,8 @@ pub type OnBusEventsArgs = (Vec<BusEvent>, u64);
 pub type OnHookArgs = (HookCall,);
 /// Arguments of `channels-guest.on-channel` (no result).
 pub type OnChannelArgs = (ChannelEvent,);
+/// Arguments of `channels2-guest.on-channel-peer` (no result).
+pub type OnChannelPeerArgs = (ChannelPeer,);
 /// Arguments of `notify-channel.validate`: kind, options JSON.
 pub type NotifyValidateArgs = (String, String);
 /// Result of `notify-channel.validate`.
@@ -919,6 +951,14 @@ mod tests {
         rt(HookReply::None);
         rt(ChannelEvent::Closed(3, CloseReason::Detached));
         rt(ChannelEvent::Data(1, b"x".to_vec()));
+        rt(ChannelPeer {
+            chan: 7,
+            admin: true,
+        });
+        rt(ChannelPeer {
+            chan: 0,
+            admin: false,
+        });
         rt(Launch::Profile("p".into()));
         rt(TerminalEvent::Lost(LostDetail {
             kinds: Kinds(0x80),
@@ -942,5 +982,34 @@ mod tests {
         assert!(Kinds2::from_bytes(&[0x0f]).is_ok());
         assert!(ClientRole::from_bytes(&[2]).is_err());
         assert!(LossReason::from_bytes(&[3]).is_err());
+        // `bool` is one byte, 0 or 1.
+        assert!(ChannelPeer::from_bytes(&[7, 2]).is_err());
+    }
+
+    /// The compatibility argument of mobile spec 18.3, at the codec: the
+    /// admin flag cannot ride on `channel-opened` or `channel-event`,
+    /// because a plugin decoding those with the previous shapes refuses
+    /// trailing bytes and unknown cases (and would refuse the channel), so
+    /// it is a function of its own, which such a plugin does not have.
+    #[test]
+    fn the_admin_flag_cannot_ride_on_the_old_shapes() {
+        let mut opened = (ChannelEvent::Opened(ChannelOpened {
+            chan: 5,
+            client: 3,
+            role: ClientRole::ReadWrite,
+            name: "agents".into(),
+        }),)
+            .to_bytes();
+        opened.push(1);
+        assert!(OnChannelArgs::from_bytes(&opened).is_err());
+        let mut case3 = Vec::new();
+        case3.uleb(3);
+        ChannelPeer {
+            chan: 5,
+            admin: true,
+        }
+        .encode(&mut case3);
+        assert!(OnChannelArgs::from_bytes(&case3).is_err());
+        assert!(names::GUEST_1_1.contains(&names::ON_CHANNEL_PEER));
     }
 }

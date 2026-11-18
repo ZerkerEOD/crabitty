@@ -96,6 +96,7 @@ fn values(data: &[u8]) {
     round_trip::<r::OnHookArgs>(data);
     round_trip::<r::HookReply>(data);
     round_trip::<r::OnChannelArgs>(data);
+    round_trip::<r::OnChannelPeerArgs>(data);
     round_trip::<r::NotifyDeliverArgs>(data);
     round_trip::<r::NotifyDeliverResult>(data);
     round_trip::<r::SessionsListResult>(data);

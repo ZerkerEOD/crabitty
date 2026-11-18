@@ -20,6 +20,16 @@ uniffi::setup_scaffolding!();
 
 pub mod api;
 
+// The agents channel's schema and sanitiser (`plugins/agents`), at the
+// crate root because the reused agents-ui model (the `agents` module,
+// spec 9) names them `crate::schema` and `crate::sanitize`.
+#[allow(dead_code)] // the plugin's side of the schema is not used here
+#[path = "../../../plugins/agents/src/sanitize.rs"]
+mod sanitize;
+#[allow(dead_code)]
+#[path = "../../../plugins/agents/src/schema.rs"]
+mod schema;
+
 mod agents;
 mod hosts;
 mod input;

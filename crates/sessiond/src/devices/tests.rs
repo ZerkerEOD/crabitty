@@ -50,6 +50,29 @@ impl ExporterSource for FakeExporter {
     }
 }
 
+/// Mobile spec 18.3: a recorded `K_notify` epoch advance reaches the
+/// `on_notify_epoch` listeners (the relay's re-seal) with the new epoch,
+/// after the save; a refused one (not forward) does not.
+#[test]
+fn an_epoch_advance_reaches_the_reseal_listeners() {
+    let f = Fixture::new();
+    let dev = Identity::generate().unwrap();
+    let _ = add(&f, &dev, DeviceRole::ReadWrite);
+    let id = dev.key_id();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = seen.clone();
+    f.svc
+        .on_notify_epoch(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+            s.lock().unwrap().push((e.key_id(), e.notify_epoch));
+        }));
+    let now = f.svc.registry().lookup(&id).unwrap().notify_epoch;
+    f.svc.set_notify_epoch(&id, now + 1).unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![(id, now + 1)]);
+    assert_eq!(f.svc.registry().lookup(&id).unwrap().notify_epoch, now + 1);
+    assert!(f.svc.set_notify_epoch(&id, now + 1).is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
 #[derive(Default)]
 struct Recorder(Mutex<Vec<DeviceLogRecord>>);
 

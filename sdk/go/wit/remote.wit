@@ -124,6 +124,19 @@ interface hooks-guest {
 /// the daemon-side manifest declares (`[[channel]]` without `plugin`) exist;
 /// a GUI plugin opens only those its own manifest names (`[[channel]]` with
 /// `plugin`).
+///
+/// Admin peers (mobile spec 9 and 18.3): in the session daemon, before a
+/// channel's `channels-guest` event `opened`, the host tells a service
+/// plugin through `channels2-guest.on-channel-peer` whether that client's
+/// connection is an admin peer of the daemon: the local desktop window, a
+/// client over SSH and a device paired with the role admin are; a device
+/// paired read-write or read-only is not. Gate what administers the host on
+/// it (the bundled agents plugin answers permission requests only for
+/// admin peers); without the call (an older host, or a plugin that does not
+/// export it) treat the client as not admin. A plugin built before this
+/// call answers it `failed` like any unknown function, the host ignores
+/// that, and its channels open as before. Components do not receive it yet:
+/// `channels2-guest` is not in a world.
 interface channels {
     use types.{error};
 
@@ -192,6 +205,26 @@ interface channels-guest {
 
     /// Delivers one channel event.
     on-channel: func(event: channel-event);
+}
+
+/// Who is on the other end of a channel (mobile spec 18.3). Service plugins
+/// in the session daemon only (the service RPC carries it as
+/// `channels2-guest.on-channel-peer`); not in a world yet, so components do
+/// not export it. Optional: a plugin without it sees every client as not
+/// admin.
+interface channels2-guest {
+    /// The peer of a channel a client opened.
+    record channel-peer {
+        /// The channel, as the following `channels-guest` event `opened`
+        /// names it.
+        chan: u64,
+        /// The client's connection is an admin peer of the daemon (the
+        /// local desktop window, SSH, a device paired as admin).
+        admin: bool,
+    }
+
+    /// Called before the channel's `opened`, once per channel.
+    on-channel-peer: func(peer: channel-peer);
 }
 
 /// Notification channel kinds a plugin provides (remote-sessions spec 14),

@@ -485,6 +485,9 @@ pub enum AccessAction {
     /// Managed notification rules applied or removed (supporter-services
     /// 12; the detail carries the document's SHA-256).
     ManagedApply,
+    /// A paired device removed itself with `DeviceLeave` (mobile spec
+    /// 18.2): its key id.
+    DeviceLeave,
 }
 
 /// One access-log record (spec 16.5); the hash chain is added by

@@ -148,8 +148,27 @@ fn wildcard(p: &str, s: &str) -> bool {
 #[derive(Clone, Debug)]
 struct Client {
     read_write: bool,
+    /// An admin peer of the daemon (`channels2-guest.on-channel-peer`;
+    /// false when the host never said).
+    admin: bool,
     watching: BTreeSet<String>,
 }
+
+impl Client {
+    /// May answer permission requests, and so holds them while it watches
+    /// (mobile spec 9: read-write and admin; approving a tool call runs a
+    /// command as the user, which is administering the host).
+    fn can_decide(&self) -> bool {
+        self.read_write && self.admin
+    }
+}
+
+/// Admin flags told for channels whose `opened` has not arrived yet, kept
+/// at most (the host opens at most this many channels per plugin).
+const MAX_PEERS_AHEAD: usize = 64;
+
+/// What a client that is not an admin peer is told when it answers.
+pub const DECIDE_NEEDS_ADMIN: &str = "answering needs an admin device";
 
 /// The plugin.
 #[derive(Debug)]
@@ -158,6 +177,8 @@ pub struct Service {
     reg: Registry,
     broker: Broker,
     clients: BTreeMap<u64, Client>,
+    /// `on-channel-peer` for channels not opened yet (bounded).
+    peers_ahead: BTreeMap<u64, bool>,
     settings: Settings,
     timer: Option<u64>,
     last_scan_ms: u64,
@@ -186,6 +207,7 @@ impl Service {
             reg: Registry::default(),
             broker: Broker::default(),
             clients: BTreeMap::new(),
+            peers_ahead: BTreeMap::new(),
             settings: Settings::default(),
             timer: None,
             last_scan_ms: 0,
@@ -252,10 +274,13 @@ impl Service {
 
     // ---------------------------------------------------------- hooks
 
-    fn rw_watchers(&self, key: &str) -> usize {
+    /// Watchers of `key` that may decide: only they hold a request (Phase
+    /// 5 spec 17.4's "read-write client watches", made "admin client
+    /// watches" by mobile spec 9).
+    fn deciders(&self, key: &str) -> usize {
         self.clients
             .values()
-            .filter(|c| c.read_write && c.watching.contains(key))
+            .filter(|c| c.can_decide() && c.watching.contains(key))
             .count()
     }
 
@@ -351,7 +376,7 @@ impl Service {
                 t,
                 call.call_id,
                 call.verified && call.pane.is_some(),
-                self.rw_watchers(&key),
+                self.deciders(&key),
                 &key,
                 &tool,
                 &summary,
@@ -570,23 +595,18 @@ impl Service {
                     return;
                 }
                 let read_write = o.role == ClientRole::ReadWrite;
+                // The host tells the admin flag before `opened`; a host
+                // that does not (older) leaves every client not admin.
+                let admin = self.peers_ahead.remove(&o.chan).unwrap_or(false);
                 self.fresh.borrow_mut().insert(o.chan, Vec::new());
-                self.clients.insert(
-                    o.chan,
-                    Client {
-                        read_write,
-                        watching: BTreeSet::new(),
-                    },
-                );
-                self.send(
-                    h,
-                    o.chan,
-                    &ServerMsg::Hello {
-                        schema: SCHEMA,
-                        read_only: !read_write,
-                        demo: self.demo,
-                    },
-                );
+                let client = Client {
+                    read_write,
+                    admin,
+                    watching: BTreeSet::new(),
+                };
+                let hello = self.hello(&client);
+                self.clients.insert(o.chan, client);
+                self.send(h, o.chan, &hello);
                 // A new client sees files at once.
                 self.last_files_ms = None;
                 let t = now(h);
@@ -596,6 +616,7 @@ impl Service {
             }
             rr::ChannelEvent::Data(chan, bytes) => self.on_data(h, chan, &bytes),
             rr::ChannelEvent::Closed(chan, _) => {
+                self.peers_ahead.remove(&chan);
                 if let Some(c) = self.clients.remove(&chan) {
                     for key in c.watching {
                         self.watchers_changed(h, &key);
@@ -605,8 +626,48 @@ impl Service {
         }
     }
 
+    fn hello(&self, c: &Client) -> ServerMsg {
+        ServerMsg::Hello {
+            schema: SCHEMA,
+            read_only: !c.read_write,
+            demo: self.demo,
+            can_decide: c.can_decide(),
+        }
+    }
+
+    /// `channels2-guest.on-channel-peer` (mobile spec 18.3): whether the
+    /// client of a channel is an admin peer of the daemon. The host calls
+    /// it before the channel's `opened`; the flag is kept until then (at
+    /// most [`MAX_PEERS_AHEAD`] channels). Should it arrive for a channel
+    /// already open, the client's flag changes, it is greeted again with
+    /// the new `can_decide`, and requests only it held end.
+    pub fn on_channel_peer(&mut self, h: &mut dyn Host, peer: rr::ChannelPeer) {
+        self.flush(h);
+        if let Some(c) = self.clients.get_mut(&peer.chan) {
+            if c.admin == peer.admin {
+                return;
+            }
+            c.admin = peer.admin;
+            let c = c.clone();
+            let hello = self.hello(&c);
+            self.send(h, peer.chan, &hello);
+            if !peer.admin {
+                for key in c.watching {
+                    self.watchers_changed(h, &key);
+                }
+            }
+            return;
+        }
+        if self.peers_ahead.len() >= MAX_PEERS_AHEAD && !self.peers_ahead.contains_key(&peer.chan) {
+            // Channel ids grow: the oldest flag is the least likely to
+            // still see its `opened`.
+            self.peers_ahead.pop_first();
+        }
+        self.peers_ahead.insert(peer.chan, peer.admin);
+    }
+
     fn watchers_changed(&mut self, h: &mut dyn Host, key: &str) {
-        let n = self.rw_watchers(key);
+        let n = self.deciders(key);
         for r in self.broker.watchers_changed(key, n) {
             h.hook_release(r.pending.call_id);
             self.decided(h, key, r.id, r.outcome);
@@ -699,7 +760,7 @@ impl Service {
                 }
                 self.watchers_changed(h, &agent_session);
             }
-            ClientMsg::Decide { id, allow } => self.decide(h, chan, id, allow, client.read_write),
+            ClientMsg::Decide { id, allow } => self.decide(h, chan, id, allow, &client),
             ClientMsg::Prompt {
                 agent_session,
                 text,
@@ -728,8 +789,21 @@ impl Service {
         }
     }
 
-    fn decide(&mut self, h: &mut dyn Host, chan: u64, id: u64, allow: bool, read_write: bool) {
-        if Some(id) == self.demo_perm && read_write {
+    fn decide(&mut self, h: &mut dyn Host, chan: u64, id: u64, allow: bool, client: &Client) {
+        if !client.can_decide() {
+            // Mobile spec 9, 18.3: refused before anything is looked up,
+            // so the answer neither decides nor ends nor reveals a request.
+            h.log(
+                Level::Info,
+                &format!(
+                    "permission {id}: an answer from a client that is not an admin was refused"
+                ),
+            );
+            self.result(h, chan, "decide", false, DECIDE_NEEDS_ADMIN);
+            return;
+        }
+        let read_write = client.read_write;
+        if Some(id) == self.demo_perm {
             self.demo_perm = None;
             let (key, ..) = crate::demo::permission();
             let outcome = if allow { Outcome::Allow } else { Outcome::Deny };
@@ -1338,6 +1412,13 @@ impl Service {
             n::ON_CHANNEL => match rr::OnChannelArgs::from_bytes(args) {
                 Ok((ev,)) => {
                     self.on_channel(h, ev);
+                    ok_unit()
+                }
+                Err(e) => Response::Failed(e.to_string()),
+            },
+            n::ON_CHANNEL_PEER => match rr::OnChannelPeerArgs::from_bytes(args) {
+                Ok((peer,)) => {
+                    self.on_channel_peer(h, peer);
                     ok_unit()
                 }
                 Err(e) => Response::Failed(e.to_string()),

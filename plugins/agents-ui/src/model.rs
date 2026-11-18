@@ -512,6 +512,7 @@ impl Model {
                 schema: crate::schema::SCHEMA,
                 read_only: false,
                 demo: true,
+                can_decide: true,
             },
             ServerMsg::Sessions {
                 sessions: vec![
@@ -718,6 +719,7 @@ mod tests {
                 schema: 1,
                 read_only: true,
                 demo: false,
+                can_decide: false,
             },
         );
         let e = m.apply(

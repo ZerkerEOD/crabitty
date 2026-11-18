@@ -738,6 +738,10 @@ struct Shared {
     counters: Counters,
     stream_stats: Mutex<StreamStats>,
     log: LogSink,
+    /// The channel-only client slot's id (mobile spec 18.1), given on the
+    /// first `ChannelOpen` before an attachment of a connection granted
+    /// `CHANNELS_UNATTACHED`.
+    channel_client: Mutex<Option<ClientId>>,
     /// Counts this connection in [`Connections::close_all`] until the
     /// last holder lets go (with it the transport's shutdown handle, which
     /// on Windows holds a handle of the pipe instance).
@@ -921,6 +925,14 @@ impl ConnHandle {
             .routes
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Arc::new(r);
+    }
+
+    /// The id of this connection's channel-only client slot (mobile spec
+    /// 18.1), if it opened a plugin channel before attaching: an
+    /// attachment later on this connection keeps it.
+    #[must_use]
+    pub fn channel_client(&self) -> Option<ClientId> {
+        *lock(&self.0.channel_client)
     }
 
     /// The routing table in force.
@@ -1262,6 +1274,7 @@ pub fn spawn(
         counters: Counters::default(),
         stream_stats: Mutex::new(StreamStats::default()),
         log: cfg.log.clone(),
+        channel_client: Mutex::new(None),
         _live: Live::new(&cfg.registry.1),
     });
     let handle = ConnHandle(shared.clone());
@@ -1753,6 +1766,36 @@ impl Reader {
         Ok(())
     }
 
+    /// The client a plugin channel belongs to and the role it acts with:
+    /// the attached client (spec 6.12), or, before or without an
+    /// attachment, the channel-only slot of a connection granted
+    /// `CHANNELS_UNATTACHED` (mobile spec 18.1): a client id of its own
+    /// and the connection's role ceiling, the same ceiling an attachment
+    /// would be held to. The slot has no panes, size or presence and the
+    /// actor never hears of it (no `client.attached`); the connection
+    /// itself already counts against the daemon's client limit. `create`:
+    /// give the slot its id now (a `ChannelOpen`); `None` when neither
+    /// applies.
+    fn channel_slot(&self, routes: &Routes, create: bool) -> Option<(ClientId, Role)> {
+        if let Some(c) = routes.client {
+            return Some((c, routes.role));
+        }
+        let granted = lock(&self.shared.hello)
+            .as_ref()
+            .is_some_and(|h| h.features & features::CHANNELS_UNATTACHED != 0);
+        if !granted {
+            return None;
+        }
+        let role = lock(&self.shared.peer).role_ceiling;
+        let mut slot = lock(&self.shared.channel_client);
+        let id = match *slot {
+            Some(id) => id,
+            None if create => *slot.insert(ClientId(hermitty_core::layout::WindowId::next().0)),
+            None => return None,
+        };
+        Some((id, role))
+    }
+
     fn plugin(&mut self, p: WirePluginMsg) {
         let id = self.shared.id;
         let routes = self.handle().routes();
@@ -1768,7 +1811,7 @@ impl Reader {
                 let Some(port) = &self.cfg.channels else {
                     return refuse(chan, "plugin channels are not available");
                 };
-                let Some(client) = routes.client else {
+                let Some((client, role)) = self.channel_slot(&routes, true) else {
                     return refuse(chan, "not attached");
                 };
                 if self.channels.contains(&chan) {
@@ -1781,7 +1824,7 @@ impl Reader {
                 port(ChannelMsg::Open {
                     conn: id,
                     client,
-                    role: routes.role,
+                    role,
                     chan,
                     plugin,
                     name,
@@ -1791,9 +1834,10 @@ impl Reader {
                 // Read-only clients may only open `observe` channels and
                 // their data is dropped by the core (spec 6.12).
                 let port = self.cfg.channels.as_ref();
+                let role = self.channel_slot(&routes, false).map(|(_, r)| r);
                 match port {
                     Some(port)
-                        if self.channels.contains(&chan) && routes.role == Role::ReadWrite =>
+                        if self.channels.contains(&chan) && role == Some(Role::ReadWrite) =>
                     {
                         port(ChannelMsg::Data {
                             conn: id,
@@ -3669,7 +3713,9 @@ mod tests {
 
     #[test]
     fn plugin_channels_are_capped_and_read_only_data_is_dropped() {
-        let mut r = rig();
+        // Without `CHANNELS_UNATTACHED` (mobile spec 18.1) a channel needs
+        // an attachment.
+        let mut r = rig_with(features::OFFERED & !features::CHANNELS_UNATTACHED, |_| {});
         let open = |chan| {
             Message::Plugin(WirePluginMsg::ChannelOpen {
                 chan,
@@ -3727,6 +3773,136 @@ mod tests {
             .filter(|m| matches!(m, ChannelMsg::Close { .. }))
             .count();
         assert_eq!(closes, 16);
+    }
+
+    /// A connection after a hello with `features` from `peer`.
+    fn rig_peer(features: u64, peer: PeerInfo) -> Rig {
+        let mut r = rig_raw(|_| {}, peer);
+        r.c.send(&hello_msg(features, MAX_MAX_FRAME));
+        let Some(Message::Control(ControlMsg::ServerHello { max_frame, .. })) = r.c.recv(T) else {
+            panic!("no ServerHello")
+        };
+        r.c.dec.set_max_frame(max_frame);
+        r.c.enc = Encoder::new(max_frame, false);
+        assert!(matches!(
+            r.actor.recv_timeout(T).unwrap(),
+            ActorMsg::Accepted(ConnId(1), _)
+        ));
+        r
+    }
+
+    fn device_peer(role_ceiling: Role) -> PeerInfo {
+        PeerInfo {
+            kind: PeerKind::Tls,
+            admin: false,
+            pid: None,
+            uid: None,
+            bridge_addr: Some("100.64.0.9:5000".into()),
+            device: Some(hermitty_session_transport::DeviceRef {
+                key_id: "ab".repeat(16),
+            }),
+            role_ceiling,
+        }
+    }
+
+    fn open_agents(chan: u32) -> Message {
+        Message::Plugin(WirePluginMsg::ChannelOpen {
+            chan,
+            plugin: "agents".into(),
+            name: "agents".into(),
+        })
+    }
+
+    /// Mobile spec 18.1: a connection granted `CHANNELS_UNATTACHED` opens
+    /// plugin channels with no attachment, as a channel-only client slot:
+    /// one client id for all its channels, the connection's role ceiling,
+    /// the 16-channel limit, nothing told to the actor; an attachment
+    /// later keeps the id on offer ([`ConnHandle::channel_client`]); the
+    /// connection's close closes its channels.
+    #[test]
+    fn a_channel_opens_without_an_attachment_when_bit_13_was_granted() {
+        let ext = features::OFFERED;
+        let mut r = rig_peer(ext, device_peer(Role::ReadWrite));
+        assert_eq!(r.h.channel_client(), None);
+        for chan in 1..=17 {
+            r.c.send(&open_agents(chan));
+        }
+        assert!(matches!(
+            r.c.recv(T),
+            Some(Message::Plugin(WirePluginMsg::ChannelRefused {
+                chan: 17,
+                ..
+            }))
+        ));
+        assert!(wait_for(|| lock(&r.channels).len() == 16));
+        let slot = r.h.channel_client().expect("a channel-only slot");
+        for m in lock(&r.channels).iter() {
+            let ChannelMsg::Open { client, role, .. } = m else {
+                panic!("{m:?}")
+            };
+            assert_eq!((*client, *role), (slot, Role::ReadWrite));
+        }
+        // Read-write data reaches the plugin; an unknown channel's does not.
+        r.c.send(&Message::Plugin(WirePluginMsg::ChannelData {
+            chan: 1,
+            bytes: b"hello".to_vec(),
+        }));
+        r.c.send(&Message::Plugin(WirePluginMsg::ChannelData {
+            chan: 99,
+            bytes: b"x".to_vec(),
+        }));
+        assert!(wait_for(|| lock(&r.channels).len() == 17));
+        assert!(wait_for(|| r.h.stats().channel_dropped == 1));
+        // Nothing of it reached the actor (no `client.attached`, no slot).
+        assert!(r.actor.recv_timeout(Duration::from_millis(100)).is_err());
+        r.h.close(None);
+        assert_eq!(closed_with(&r), CloseReason::Closed);
+        let closes = lock(&r.channels)
+            .iter()
+            .filter(|m| matches!(m, ChannelMsg::Close { .. }))
+            .count();
+        assert_eq!(closes, 16, "the connection's close closes its channels");
+    }
+
+    /// The channel-only slot holds the connection to its role ceiling, the
+    /// same rule as an attachment: a read-only device's channel opens
+    /// read-only and its data is dropped.
+    #[test]
+    fn a_channel_only_slot_keeps_the_role_ceiling() {
+        let mut r = rig_peer(features::OFFERED, device_peer(Role::ReadOnly));
+        r.c.send(&open_agents(1));
+        assert!(wait_for(|| lock(&r.channels).len() == 1));
+        assert!(matches!(
+            lock(&r.channels)[0],
+            ChannelMsg::Open {
+                role: Role::ReadOnly,
+                ..
+            }
+        ));
+        r.c.send(&Message::Plugin(WirePluginMsg::ChannelData {
+            chan: 1,
+            bytes: b"approve".to_vec(),
+        }));
+        assert!(wait_for(|| r.h.stats().channel_dropped == 1));
+        assert_eq!(lock(&r.channels).len(), 1);
+    }
+
+    /// Without bit 13 granted (the client did not offer it) the refusal of
+    /// Phase 5 stands and no slot is made.
+    #[test]
+    fn without_bit_13_a_channel_needs_an_attachment() {
+        let mut r = rig_peer(
+            features::OFFERED & !features::CHANNELS_UNATTACHED,
+            device_peer(Role::ReadWrite),
+        );
+        r.c.send(&open_agents(1));
+        assert!(matches!(
+            r.c.recv(T),
+            Some(Message::Plugin(WirePluginMsg::ChannelRefused { chan: 1, message }))
+                if message == "not attached"
+        ));
+        assert_eq!(r.h.channel_client(), None);
+        assert!(lock(&r.channels).is_empty());
     }
 
     // ------------------------------------------------------------ streaming

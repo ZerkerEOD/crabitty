@@ -53,6 +53,7 @@ adds, and brokered TCP (`net-connect`).
 | Interface | Summary |
 |---|---|
 | [`channels-guest`](channels-guest.md) | Channel events. |
+| [`channels2-guest`](channels2-guest.md) | Who is on the other end of a channel (mobile spec 18.3). |
 | [`notify-channel`](notify-channel.md) | Notification channel kinds a plugin provides (remote-sessions spec 14), such as `ntfy`, `slack` or `webhook`. |
 | [`types`](types.md) | Shared types. |
 | [`events2`](events2.md) | The event bus of the session daemon and the GUI (remote-sessions spec 12 and 16.2): the same events that notification rules see, as the stable JSON envelope of spec 12.1. |

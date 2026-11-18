@@ -1855,7 +1855,15 @@ impl Actor {
                 id
             }
             None => {
-                let id = ClientId(WindowId::next().0);
+                // Mobile spec 18.1: a connection that opened plugin
+                // channels before attaching keeps its channel-only slot's
+                // client id.
+                let id = self
+                    .h
+                    .connections()
+                    .get(conn)
+                    .and_then(|c| c.channel_client())
+                    .unwrap_or_else(|| ClientId(WindowId::next().0));
                 self.clients.insert(
                     id,
                     ClientSlot {
@@ -3968,6 +3976,22 @@ pub fn daemon_ports(
             host,
         },
     ));
+    // Mobile spec 18.3: a channel open carries its connection's
+    // `PeerInfo.admin` to the plugin. The connection registry has the peer
+    // from before the hello completed (a channel may open right after it);
+    // the actor's table covers connections served elsewhere.
+    plugins.set_peer_admin({
+        let late = Arc::clone(late);
+        Arc::new(move |conn| {
+            late.get().is_some_and(|h| {
+                h.connections()
+                    .get(conn)
+                    .map(|c| c.peer().admin)
+                    .or_else(|| h.port(conn).map(|i| i.peer.admin))
+                    .unwrap_or(false)
+            })
+        })
+    });
     if let Some(e) = &events {
         e.set_plugins(plugins.clone());
         e.set_plugin_channels(Arc::new(services::PluginChannels {
@@ -4080,6 +4104,13 @@ pub fn daemon_ports(
                 data,
                 now_ms(),
             ));
+        }));
+    }
+    // Mobile spec 18.3: a device's `K_notify` epoch rolled over; the watch
+    // granted to it is re-sealed with the new epoch's key.
+    if let Some(r) = relay.clone() {
+        devices.on_notify_epoch(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+            r.reseal_on_epoch(e);
         }));
     }
     // `device.revoked` (15): a revocation or an expiry.

@@ -3,7 +3,8 @@
 //! `device_key_rotate`, `daemon_key_rotate`, `bind_change`,
 //! `grant_deposit` and `auth_failure_summary` (the last three are written
 //! by the listener and the service agent; the vocabulary lives here so
-//! every writer uses the same names).
+//! every writer uses the same names), and `device_leave` (mobile spec
+//! 18.2: a paired device removed itself with `DeviceLeave`).
 //!
 //! A record carries key ids, roles, names (sanitised at entry) and
 //! counts, never a secret, a proof, a wrap or a key.
@@ -33,6 +34,8 @@ pub enum DeviceLogKind {
     GrantDeposit,
     /// Failed authentications and rate-limit hits, summarised (6.3).
     AuthFailureSummary,
+    /// A paired device removed itself (`DeviceLeave`, mobile spec 18.2).
+    DeviceLeave,
 }
 
 impl DeviceLogKind {
@@ -48,6 +51,7 @@ impl DeviceLogKind {
             Self::BindChange => "bind_change",
             Self::GrantDeposit => "grant_deposit",
             Self::AuthFailureSummary => "auth_failure_summary",
+            Self::DeviceLeave => "device_leave",
         }
     }
 }
@@ -95,6 +99,7 @@ impl DeviceLogKind {
             Self::BindChange => AccessAction::BindChange,
             Self::GrantDeposit => AccessAction::GrantDeposit,
             Self::AuthFailureSummary => AccessAction::AuthFailureSummary,
+            Self::DeviceLeave => AccessAction::DeviceLeave,
         }
     }
 }

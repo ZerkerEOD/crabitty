@@ -3,13 +3,15 @@
 //!
 //! - a `PermissionRequest` is held only when it comes from a **verified**
 //!   pane (the daemon placed the caller below the pane's shell) and at
-//!   least one **read-write** client watches that agent session; otherwise
-//!   the hook answers "no decision" at once and the agent asks in its own
-//!   terminal;
-//! - the first read-write answer wins; a read-only client's answer is
-//!   dropped (and logged);
-//! - the timeout or the last read-write watcher leaving ends the request
-//!   with "no decision";
+//!   least one client that **may decide** watches that agent session
+//!   (read-write and an admin peer, mobile spec 9; the caller counts
+//!   them); otherwise the hook answers "no decision" at once and the agent
+//!   asks in its own terminal;
+//! - the first answer from a client that may decide wins; a read-only
+//!   client's answer is dropped (and logged), one from a read-write client
+//!   that is not an admin is refused by the caller before it gets here;
+//! - the timeout or the last watcher that may decide leaving ends the
+//!   request with "no decision";
 //! - nothing is ever allowed without a person's answer (no rule, no
 //!   default, no demo path produces `allow`).
 //!
@@ -92,7 +94,8 @@ pub const MAX_HELD: usize = 16;
 
 impl Broker {
     /// Decides whether to hold a request. `rw_watchers` is the number of
-    /// read-write clients watching `agent_session`; `timeout_ms` the
+    /// clients watching `agent_session` that may decide (read-write admin
+    /// peers); `timeout_ms` the
     /// configured `permission_timeout`.
     #[allow(clippy::too_many_arguments)]
     pub fn request(
@@ -163,8 +166,8 @@ impl Broker {
             .collect()
     }
 
-    /// The watchers of `agent_session` changed; with no read-write watcher
-    /// left its requests end.
+    /// The watchers of `agent_session` changed; with no watcher that may
+    /// decide left (`rw_watchers`) its requests end.
     pub fn watchers_changed(&mut self, agent_session: &str, rw_watchers: usize) -> Vec<Release> {
         if rw_watchers > 0 {
             return Vec::new();
