@@ -410,9 +410,7 @@ fn run(a: &DeviceAgent, plan: Plan, deadline: Instant) -> Result<PairOutcome, Ag
 /// The install id could not be read or stored on this device: a local
 /// storage failure, nothing the host said; the cause is kept.
 fn install_id_error(e: &std::io::Error) -> AgentError {
-    AgentError::Storage(format!(
-        "this device could not keep its install id: {e}"
-    ))
+    AgentError::Storage(format!("this device could not keep its install id: {e}"))
 }
 
 /// This crate's own text for a failed exchange (never the daemon's).

@@ -354,10 +354,8 @@ mod tests {
     /// symbolic link planted between the read and the publish).
     #[test]
     fn publishing_never_replaces() {
-        let publishers: [(&str, Publish); 2] = [
-            ("default", publish),
-            ("nolink", reserve_then_rename),
-        ];
+        let publishers: [(&str, Publish); 2] =
+            [("default", publish), ("nolink", reserve_then_rename)];
         for (name, publisher) in publishers {
             let s = Scratch::new(name);
             let p = s.0.join("install-id");
@@ -374,7 +372,12 @@ mod tests {
                 std::os::unix::fs::symlink(&target, &link).unwrap();
                 let e = publisher(&tmp, &link).unwrap_err();
                 assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{name}: {e}");
-                assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+                assert!(
+                    std::fs::symlink_metadata(&link)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink()
+                );
                 assert!(!target.exists(), "{name}");
             }
         }
