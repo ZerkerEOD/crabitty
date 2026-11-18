@@ -37,8 +37,8 @@ pub const LABEL_MAX: usize = 64;
 pub const KEY_ROW_MAX: usize = 32;
 /// A text key's text.
 pub const KEY_TEXT_MAX: usize = 16;
-/// A session id in hex (the wire `SessionId`, at most 32 bytes).
-pub const SESSION_HEX_MAX: usize = 64;
+/// A session id in hex: the wire `SessionId` is a `u64` (11.1).
+pub const SESSION_HEX_MAX: usize = 16;
 /// The font size range (5.5: pinch from 6 to 32 pt).
 pub const FONT_MIN: f32 = 6.0;
 /// See [`FONT_MIN`].
@@ -63,10 +63,16 @@ pub fn is_host_id(s: &str) -> bool {
     is_hex(s, Some(32), 32)
 }
 
-/// A session id in lowercase hex.
+/// A session id as it crosses the boundary (11.1): the wire `SessionId`
+/// (a `u64`) in lowercase hex without leading zeros, as the term module
+/// writes it (`{:x}`): 1 to 16 digits, odd lengths included (session 3 is
+/// `"3"`). Not a byte string, so not the even-length rule of [`is_hex`].
 #[must_use]
 pub fn is_session_id(s: &str) -> bool {
-    is_hex(s, None, SESSION_HEX_MAX)
+    !s.is_empty()
+        && s.len() <= SESSION_HEX_MAX
+        && (s == "0" || !s.starts_with('0'))
+        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A label, theme name or device label: non-empty, clean, ≤ 64 bytes.

@@ -1024,13 +1024,13 @@ fn the_last_view_is_saved_restored_and_dropped_with_its_host() {
     let id = e.pair_one("desk");
     let v = LastView {
         host: id.clone(),
-        session: "0a1b".into(),
+        session: "a1b".into(),
         pane: Some(3),
     };
     save_last_view(e.ctx(), Some(&v), Some(120)).unwrap();
     assert_eq!(e.core.last_view(), Some(v.clone()));
     let hosts = std::fs::read_to_string(e.state("mobile/hosts.json")).unwrap();
-    assert!(hosts.contains("0a1b"));
+    assert!(hosts.contains("\"a1b\""));
     let again = restart(&e);
     assert_eq!(again.last_view(), Some(v.clone()));
     again.shutdown();
@@ -1457,7 +1457,7 @@ fn the_file_formats_round_trip_and_refuse_bad_values() {
     let v = LastViewFile {
         v: 1,
         host: "ab".repeat(16),
-        session: "00ff".into(),
+        session: "ff".into(),
         pane: None,
         scroll: Some(9),
     };

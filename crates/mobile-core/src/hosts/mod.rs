@@ -29,7 +29,7 @@
 mod agent;
 mod files;
 mod grants;
-mod model;
+pub(crate) mod model;
 #[cfg(test)]
 mod tests;
 
@@ -375,8 +375,8 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
         Signal::ViewChanged { view, scroll } => {
             let (view, scroll) = (view.clone(), *scroll);
             spawn(ctx, move |c| {
-                if save_last_view(c, view.as_ref(), scroll).is_err() {
-                    log(c, LogLevel::Warn, "the last view was not saved");
+                if let Err(e) = save_last_view(c, view.as_ref(), scroll) {
+                    log(c, LogLevel::Warn, &format!("the last view was not saved: {e}"));
                 }
             });
         }
