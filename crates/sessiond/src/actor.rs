@@ -3384,10 +3384,12 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         startup.config.clone(),
         ports.events.clone(),
         ports.relay.clone(),
+        ports.broker.clone(),
         &late,
         &services.phase6.listen,
     );
     let startup_listen = startup.config.sessiond.listen.clone();
+    let startup_config = startup.config.clone();
     let listen_devices = ports.devices.clone();
     let listen_access: Option<crate::listen::AccessSink> = ports.persist.clone().map(|p| {
         let sink: crate::listen::AccessSink = Arc::new(move |r| p.access(r));
@@ -3414,6 +3416,19 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         &startup_listen,
     ));
     services.phase6.set_listen(&listen);
+    // Phase 6 (supporter-services 8.3): the broker link, off unless
+    // `[broker]` and `[services] tunnel` turn it on; its data sockets go to
+    // the same connection layer as the listener's (the exporter reaches
+    // `ConnInfo.exporter` through `ActorSink`).
+    if let Some(b) = &services.phase6.broker {
+        b.attach(
+            Arc::new(crate::listen::ActorSink {
+                handle: running.handle.clone(),
+                server: Arc::clone(&server),
+            }),
+            &startup_config,
+        );
+    }
     #[cfg(unix)]
     let signals = stop_on_signals(running.handle.clone());
     let reason = running.wait();
@@ -3498,6 +3513,9 @@ pub struct Phase6Wiring {
     pub listen_info: crate::listen::LateListen,
     /// The listener service once `run_daemon` started it.
     pub listen: Arc<std::sync::OnceLock<Arc<crate::listen::ListenService>>>,
+    /// The broker link (WP-BROKERD): built with the registry, started by
+    /// [`crate::broker::BrokerService::attach`] once the actor runs.
+    pub broker: Option<Arc<crate::broker::BrokerService>>,
 }
 
 impl std::fmt::Debug for Phase6Wiring {
@@ -3505,6 +3523,7 @@ impl std::fmt::Debug for Phase6Wiring {
         f.debug_struct("Phase6Wiring")
             .field("devices", &self.devices.is_some())
             .field("listen", &self.listen.get().is_some())
+            .field("broker", &self.broker.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -3581,6 +3600,7 @@ pub fn watch_config(
     current: hermitty_config::Config,
     events: Option<Arc<crate::events::Events>>,
     relay: Option<Arc<dyn RelayPort>>,
+    broker: Option<Arc<dyn crate::msg::BrokerPort>>,
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
     listen: &Arc<std::sync::OnceLock<Arc<crate::listen::ListenService>>>,
 ) -> Option<hermitty_config::Watcher> {
@@ -3591,6 +3611,11 @@ pub fn watch_config(
         hermitty_config::ReloadEvent::Applied { config, .. } => {
             if let Some(r) = &relay {
                 r.reconfigure(&config.relay);
+            }
+            // `[broker]` and `[services] tunnel` are live (19): the broker
+            // link starts, moves or stops on its own thread.
+            if let Some(b) = &broker {
+                b.reconfigure(&config);
             }
             // `[sessiond.listen]` is live (supporter-services 6.1): bind,
             // rebind or close.
@@ -3653,6 +3678,10 @@ pub struct PortOptions {
     /// The device identity this daemon holds for its device
     /// (supporter-services 13.2; `None`: from the key store).
     pub device_key: Option<Arc<dyn hermitty_crypto::KeySigner>>,
+    /// The brokered path's bounds (supporter-services 6.3; `None`: the
+    /// specification's; tests that connect often through one broker relax
+    /// them).
+    pub net_limits: Option<crate::listen::NetLimits>,
 }
 
 impl std::fmt::Debug for PortOptions {
@@ -3664,6 +3693,7 @@ impl std::fmt::Debug for PortOptions {
             .field("plugin_tool", &self.plugin_tool)
             .field("plugin_service_home", &self.plugin_service_home)
             .field("device_key", &self.device_key.is_some())
+            .field("net_limits", &self.net_limits)
             .finish()
     }
 }
@@ -3839,14 +3869,41 @@ pub fn daemon_ports(
             "{name}: the device registry was refused ({why}); the network listener and the broker link stay off"
         );
     }
+    // The broker link (WP-BROKERD; 8.3 to 8.5): tickets for `Paired`,
+    // invitations and `TicketRenew`, the deny list on revocation. Off until
+    // `run_daemon` attaches the connection layer, and then while `[broker]`
+    // is off.
+    let broker = {
+        let mut b = crate::broker::BrokerOptions::new(
+            phase6.key_loader(),
+            Some(Arc::clone(&devices) as Arc<dyn crate::msg::DevicesPort>),
+            Some(Arc::clone(&devices) as Arc<dyn crate::broker::RoutingIds>),
+            Arc::new(|l: &str| eprintln!("{}: {l}", hermitty_brand::SESSION_BINARY_NAME)),
+        );
+        b.access = {
+            let p = files.clone() as Arc<dyn Persist>;
+            let sink: crate::listen::AccessSink = Arc::new(move |r| p.access(r));
+            Some(sink)
+        };
+        if let Some(l) = o.net_limits {
+            b.limits = l;
+        }
+        crate::broker::BrokerService::new(b)
+    };
+    devices.set_broker(Arc::clone(&broker) as Arc<dyn crate::msg::BrokerPort>);
     {
-        // After a daemon key switch: the identity is read again and the
-        // listener presents the new key (7.7).
+        // After a daemon key switch: the identity is read again, the
+        // listener presents the new key and the broker link registers it
+        // (7.7).
         let listen = Arc::clone(&phase6.listen);
+        let broker = Arc::downgrade(&broker);
         devices.on_daemon_switch(Arc::new(move || {
             reload();
             if let Some(l) = listen.get() {
                 l.reload_key();
+            }
+            if let Some(b) = broker.upgrade() {
+                b.daemon_switched();
             }
         }));
     }
@@ -3875,6 +3932,7 @@ pub fn daemon_ports(
         }));
         crate::dial::DialService::start(d)
     };
+    phase6.broker = Some(Arc::clone(&broker));
     let ports = Ports {
         bus: events.clone().map(|e| e as Arc<dyn Bus>),
         persist: Some(files.clone() as Arc<dyn Persist>),
@@ -3892,7 +3950,7 @@ pub fn daemon_ports(
         services: None,
         sync: None,
         dial: Some(dial as Arc<dyn crate::msg::DialPort>),
-        broker: None,
+        broker: Some(broker as Arc<dyn crate::msg::BrokerPort>),
         push: None,
         managed: None,
     };

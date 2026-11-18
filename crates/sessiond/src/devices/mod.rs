@@ -619,6 +619,26 @@ impl DeviceService {
         .map_err(|e| refusal_text(&e))
     }
 
+    /// The broker routing id (8.3), created (128 random bits) and saved
+    /// at first need; with `rotate` always a new one (8.5 `deny_full`,
+    /// `devices rotate-route`).
+    ///
+    /// # Errors
+    /// A refused registry file, no randomness, or the file.
+    pub fn routing_id(&self, rotate: bool) -> Result<[u8; 16], String> {
+        let mut st = self.state();
+        if !rotate && let Some(r) = st.registry.routing_id {
+            return Ok(r);
+        }
+        let fresh: [u8; 16] = hermitty_crypto::random().map_err(|e| e.to_string())?;
+        self.mutate(&mut st, |r| {
+            r.routing_id = Some(fresh);
+            Ok(())
+        })
+        .map_err(|e| refusal_text(&e))?;
+        Ok(fresh)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.inner.state)
     }
@@ -1480,6 +1500,18 @@ fn timer(weak: &Weak<Inner>, every: Duration) {
             }
         }
         DeviceService { inner }.tick();
+    }
+}
+
+/// The broker link's routing id lives in `devices.json` (8.3), which only
+/// the registry writes (27.4).
+impl crate::broker::RoutingIds for DeviceService {
+    fn routing_id(&self) -> Result<[u8; 16], String> {
+        DeviceService::routing_id(self, false)
+    }
+
+    fn rotate_routing_id(&self) -> Result<[u8; 16], String> {
+        DeviceService::routing_id(self, true)
     }
 }
 
