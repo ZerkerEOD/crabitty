@@ -136,8 +136,17 @@ daemon drops the entries older than one day, then the oldest beyond 256; J1), an
   "daemons": [ { "key": <base64url SEC1>, "key_id": <32 hex>, "next_key": <base64url SEC1>|null,
                  "name": <≤ 255 B, clean>, "endpoints": [ <≤ 255 B printable ASCII> ],   // ≤ 4
                  "broker": { "url": <service URL>, "routing_id": <32 hex> }|null,
-                 "role": "read-only"|"read-write"|"admin", "notify_epoch": u32 } ] }   // ≤ 256
+                 "role": "read-only"|"read-write"|"admin", "notify_epoch": u32,
+                 "key_changed": { "presented_key_id": <32 hex>|null, "at_ms": u64 },   // optional
+                 "device_key_id": <32 hex> } ] }                                        // optional; ≤ 256
 ```
+
+The two optional fields were added after Phase 6 and are written only when set, so a file
+without them (every older file) stays valid. `key_changed` is the "daemon key changed" mark
+(6.5 item 3, 7.7): the dialler refuses every dial to that daemon until it is paired again
+(pairing replaces the entry). `device_key_id` names the device key the daemon has registered
+when it is not the device identity: the pending next key of `devices rotate-key`, recorded
+per daemon as each one takes it, so a later run reaches only the rest.
 
 Endpoints here may be host names (a short code is typed with the daemon's address, 7.6).
 

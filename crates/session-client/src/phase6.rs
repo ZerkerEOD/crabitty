@@ -574,6 +574,92 @@ pub struct GrantNeeds {
     pub wanted: Vec<ServiceKind>,
 }
 
+/// A daemon this device paired with (`KnownDaemons`; 6.5, 15 "Connect").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownDaemon {
+    /// Its key id (of `daemon_key`).
+    pub key_id: [u8; 16],
+    /// The pinned key.
+    pub daemon_key: [u8; SEC1_LEN],
+    /// The announced next key's id while it rotates (7.7).
+    pub next_key_id: Option<[u8; 16]>,
+    /// Its name (sanitised; untrusted).
+    pub name: String,
+    /// Its direct endpoints.
+    pub endpoints: Vec<String>,
+    /// Its hosted route: broker URL (without credential) and routing id.
+    pub broker: Option<(String, [u8; 16])>,
+    /// This device's role there.
+    pub role: DeviceRole,
+    /// "Daemon key changed": the presented key's id when known, and when
+    /// (ms; 0 when the local daemon held the mark in memory only).
+    pub key_changed: Option<(Option<[u8; 16]>, u64)>,
+}
+
+impl KnownDaemon {
+    /// The `Dial` target of its first direct endpoint.
+    #[must_use]
+    pub fn direct(&self) -> Option<hermitty_session_proto::msg::DialTarget> {
+        self.endpoints
+            .first()
+            .map(|e| hermitty_session_proto::msg::DialTarget::Tls {
+                addr: e.clone(),
+                daemon_key: self.daemon_key.to_vec(),
+            })
+    }
+
+    /// The `Dial` target of its hosted route (the ticket the local daemon
+    /// stored at pairing: an empty one).
+    #[must_use]
+    pub fn hosted(&self) -> Option<hermitty_session_proto::msg::DialTarget> {
+        self.broker
+            .as_ref()
+            .map(|(url, rid)| hermitty_session_proto::msg::DialTarget::Broker {
+                url: url.clone(),
+                routing_id: *rid,
+                daemon_key: self.daemon_key.to_vec(),
+                ticket: Vec::new(),
+            })
+    }
+}
+
+/// The answer to `RotateOwnKey` (7.7; `devices rotate-key`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnKeyRotation {
+    /// The device key still used for daemons not yet moved.
+    pub current_key_id: [u8; 16],
+    /// The pending next key (`None` once the rotation finished).
+    pub next_key_id: Option<[u8; 16]>,
+    /// Per known daemon: id, name (sanitised) and outcome (reasons
+    /// sanitised).
+    pub results: Vec<([u8; 16], String, hermitty_session_proto::msg::OwnKeyOutcome)>,
+    /// The next key replaced the identity in this run.
+    pub finished: bool,
+}
+
+/// The answer to `BrokerLinkStatus` (8.6, 9.4); texts sanitised.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokerLinkStatus {
+    /// The link's state.
+    pub state: hermitty_session_proto::msg::BrokerState,
+    /// Named limits as the broker announced them.
+    pub limits: Vec<(String, u64)>,
+    /// The latest refusal that did not end the registration.
+    pub last_refusal: Option<(String, Option<String>)>,
+    /// Why the link does not run as configured.
+    pub error: Option<String>,
+}
+
+/// The answer to `JoinMint` (7.5, 11.3): the join secret and the wrap,
+/// both secrets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinMaterial {
+    /// `j` (goes only into the pairing URI).
+    pub secret: Secret<32>,
+    /// The wrap (for `JoinDeposit` on the inviting daemon).
+    pub wrap: SecretBytes,
+}
+
 /// An unprompted Phase 6 message the daemon sent while this connection
 /// waited for a reply (7.7, 10.2). [`Connection::take_notices`] hands them
 /// out; nothing here verifies signatures (no cryptography in this crate).
@@ -591,6 +677,10 @@ pub enum DaemonNotice {
     /// `NotifyEpoch`: a new `K_notify` epoch.
     NotifyEpoch(u32),
 }
+
+/// How long `RotateOwnKey` may take: the local daemon dials each known
+/// daemon in turn (a few at once), each with its step limits.
+pub const OWN_KEY_ROTATION_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Notices kept until taken (older ones are dropped).
 pub(crate) const NOTICES_MAX: usize = 16;
@@ -1002,6 +1092,114 @@ pub mod answer {
         }
     }
 
+    /// `KnownDaemonList` (for `KnownDaemons`): SEC1 keys, texts
+    /// sanitised.
+    pub fn known_daemons(m: C) -> Result<Vec<super::KnownDaemon>, ProtoError> {
+        let C::KnownDaemonList { daemons } = m else {
+            return Err(WRONG);
+        };
+        daemons
+            .into_iter()
+            .map(|d| {
+                let daemon_key = point("daemon key", &d.daemon_key)?;
+                Ok(super::KnownDaemon {
+                    key_id: key_id(&daemon_key),
+                    daemon_key,
+                    next_key_id: d.next_key_id,
+                    name: text::sanitize(&d.name, 255),
+                    endpoints: d
+                        .endpoints
+                        .iter()
+                        .map(|e| text::sanitize(e, 255))
+                        .collect(),
+                    broker: d.broker.map(|b| (text::sanitize(&b.url, 2048), b.routing_id)),
+                    role: d.role,
+                    key_changed: d.key_changed.map(|k| (k.presented_key_id, k.at_ms)),
+                })
+            })
+            .collect()
+    }
+
+    /// `OwnKeyRotation` (for `RotateOwnKey`); texts sanitised.
+    pub fn own_key_rotation(m: C) -> Result<super::OwnKeyRotation, ProtoError> {
+        use hermitty_session_proto::msg::OwnKeyOutcome as O;
+        let C::OwnKeyRotation {
+            current_key_id,
+            next_key_id,
+            results,
+            finished,
+        } = m
+        else {
+            return Err(WRONG);
+        };
+        Ok(super::OwnKeyRotation {
+            current_key_id,
+            next_key_id,
+            results: results
+                .into_iter()
+                .map(|r| {
+                    let outcome = match r.outcome {
+                        O::Unreachable { reason } => O::Unreachable {
+                            reason: text::sanitize(&reason, 256),
+                        },
+                        O::Refused { reason } => O::Refused {
+                            reason: text::sanitize(&reason, 256),
+                        },
+                        o => o,
+                    };
+                    (r.daemon_key_id, text::sanitize(&r.name, 255), outcome)
+                })
+                .collect(),
+            finished,
+        })
+    }
+
+    /// `BrokerLinkStatusReply` (for `BrokerLinkStatus`); texts sanitised.
+    pub fn broker_link_status(m: C) -> Result<super::BrokerLinkStatus, ProtoError> {
+        let C::BrokerLinkStatusReply {
+            state,
+            limits,
+            last_refusal,
+            error,
+        } = m
+        else {
+            return Err(WRONG);
+        };
+        let state = match state {
+            BrokerState::Refused { reason, limit } => BrokerState::Refused {
+                reason: text::sanitize(&reason, 256),
+                limit: limit.map(|l| text::sanitize(&l, text::NAME_MAX)),
+            },
+            s => s,
+        };
+        Ok(super::BrokerLinkStatus {
+            state,
+            limits: limits
+                .into_iter()
+                .map(|l| (text::sanitize(&l.name, 64), l.value))
+                .collect(),
+            last_refusal: last_refusal.map(|(r, l)| {
+                (
+                    text::sanitize(&r, 256),
+                    l.map(|l| text::sanitize(&l, text::NAME_MAX)),
+                )
+            }),
+            error: error.map(|e| text::sanitize(&e, 256)),
+        })
+    }
+
+    /// `JoinMinted` (for `JoinMint`): a 32-byte secret and a non-empty wrap.
+    pub fn join_minted(m: C) -> Result<super::JoinMaterial, ProtoError> {
+        match m {
+            C::JoinMinted { secret, wrap } if !wrap.is_empty() => Ok(super::JoinMaterial {
+                secret: super::Secret(array("join secret", &secret)?),
+                wrap: super::SecretBytes(wrap),
+            }),
+            C::JoinMinted { .. } => Err(ProtoError::Malformed("join wrap")),
+            _ => Err(WRONG),
+        }
+    }
+
     /// `Done` (for the requests answered with it).
     pub fn done(m: &C) -> Result<(), ProtoError> {
         match m {
@@ -1404,6 +1602,42 @@ impl Connection {
     /// only; J3): a new broker routing id.
     pub fn rotate_route(&mut self) -> Result<(), RequestError> {
         self.done(ControlMsg::RotateRoute)
+    }
+
+    /// `KnownDaemons` (6.5, 15; `DEVICES`; a local peer only): the daemons
+    /// this desktop paired with, from its local daemon's file.
+    pub fn known_daemons(&mut self) -> Result<Vec<KnownDaemon>, RequestError> {
+        let r = self.request6(ControlMsg::KnownDaemons)?;
+        self.answer(r, answer::known_daemons)
+    }
+
+    /// `RotateOwnKey` (7.7; `DEVICES`; a local peer only): `devices
+    /// rotate-key`. The local daemon dials every known daemon, so this
+    /// can take a while (each unreachable one costs up to its dial limit).
+    pub fn rotate_own_key(&mut self, finish: bool) -> Result<OwnKeyRotation, RequestError> {
+        self.gate6(&ControlMsg::RotateOwnKey { finish })?;
+        let expect = crate::reply_of(&ControlMsg::RotateOwnKey { finish }).ok_or(
+            RequestError::Invalid(ProtoError::Malformed("not a request with one reply")),
+        )?;
+        // Up to 256 daemons, each dialled with its own step limit.
+        let deadline = Instant::now() + OWN_KEY_ROTATION_WAIT;
+        let r = self.exchange(ControlMsg::RotateOwnKey { finish }, expect, deadline)?;
+        self.answer(r, answer::own_key_rotation)
+    }
+
+    /// `BrokerLinkStatus` (8.6, 9.4; `SERVICES`; admin): the broker link's
+    /// state, named limits and last refusal.
+    pub fn broker_link_status(&mut self) -> Result<BrokerLinkStatus, RequestError> {
+        let r = self.request6(ControlMsg::BrokerLinkStatus)?;
+        self.answer(r, answer::broker_link_status)
+    }
+
+    /// `JoinMint` (7.5, 11.3; `SYNC`; a local peer only): a join secret
+    /// and wrap of this desktop's sync key bound to another host's
+    /// invitation (`pair -H HOST --join`).
+    pub fn join_mint(&mut self, inv_id: [u8; 16]) -> Result<JoinMaterial, RequestError> {
+        let r = self.request6(ControlMsg::JoinMint { inv_id })?;
+        self.answer(r, answer::join_minted)
     }
 
     /// The daemon's unprompted Phase 6 messages received while this

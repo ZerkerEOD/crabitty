@@ -343,13 +343,20 @@ fn run(
         broker: plan.broker,
         role,
         notify_epoch,
+        key_changed: None,
+        device_key: None,
     };
     match inner.known.add(entry) {
         Ok(Ok(())) => Ok((
-            ControlMsg::PairedVia {
-                daemon_key_id: id.0,
-                daemon_name,
-                role,
+            {
+                // Paired again: a "daemon key changed" mark held in memory
+                // for this key ends with it (the file's entry was replaced).
+                super::lock(&inner.refused).remove(&id);
+                ControlMsg::PairedVia {
+                    daemon_key_id: id.0,
+                    daemon_name,
+                    role,
+                }
             },
             id,
         )),

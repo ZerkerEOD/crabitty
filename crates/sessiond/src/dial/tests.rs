@@ -507,6 +507,8 @@ fn pair_via_errors_follow_7_9_step_5() {
             broker: None,
             role: DRole::ReadWrite,
             notify_epoch: 1,
+            key_changed: None,
+            device_key: None,
         })
         .unwrap()
         .unwrap();
@@ -907,6 +909,8 @@ fn known_entry(key: &PublicKey, addr: SocketAddr) -> KnownDaemon {
         broker: None,
         role: DRole::ReadWrite,
         notify_epoch: 1,
+        key_changed: None,
+        device_key: None,
     }
 }
 
@@ -971,7 +975,55 @@ fn a_bad_rotation_closes_both_and_marks_the_daemon() {
         }
         r => panic!("{:?}", r.err()),
     }
+    // The mark is in the file: a restarted local daemon (a new dialler
+    // over the same directory) still refuses, and `KnownDaemons` shows it.
+    let file = l.svc.known().load().unwrap();
+    assert!(file.daemons[0].key_changed.is_some());
+    let restarted = DialService::start(DialOptions::new(&l.root.join("state"), None));
+    assert!(restarted.key_changed(&key.key_id()));
+    match crate::msg::DialPort::known_daemons(&*restarted) {
+        ControlMsg::KnownDaemonList { daemons } => {
+            assert_eq!(daemons.len(), 1);
+            assert_eq!(daemons[0].daemon_key, key.public().sec1().to_vec());
+            assert!(daemons[0].key_changed.is_some());
+        }
+        m => panic!("{m:?}"),
+    }
+    // Pairing again replaces the entry, which clears the file's mark.
+    restarted
+        .known()
+        .add(known_entry(&key.public(), fr.addr))
+        .unwrap()
+        .unwrap();
+    assert!(!restarted.key_changed(&key.key_id()));
     fr.wait();
+}
+
+/// A daemon that presents another key than the pinned one is marked in
+/// the known-daemons file with the presented key's id (7.7).
+#[test]
+fn a_presented_stranger_key_is_marked_in_the_file() {
+    let td = remote();
+    let l = local();
+    let pinned = Identity::generate().unwrap().public();
+    let addr = td.tls_addr().unwrap();
+    l.svc
+        .known()
+        .add(known_entry(&pinned, addr))
+        .unwrap()
+        .unwrap();
+    assert!(dial_through(&l.svc, tls_target(addr, &pinned)).is_err());
+    assert!(l.wait_outcome(DialOutcome::KeyChanged));
+    let d = l.svc.known().load().unwrap().daemons.remove(0);
+    let mark = d.key_changed.expect("marked");
+    assert!(mark.presented.is_some_and(|p| p != pinned.key_id()));
+    match crate::msg::DialPort::known_daemons(&*l.svc) {
+        ControlMsg::KnownDaemonList { daemons } => {
+            let k = daemons[0].key_changed.expect("reported");
+            assert_eq!(k.presented_key_id, mark.presented.map(|p| p.0));
+        }
+        m => panic!("{m:?}"),
+    }
 }
 
 /// 6.5 items 2, 3 and 5 frame by frame: a valid rotation split into two

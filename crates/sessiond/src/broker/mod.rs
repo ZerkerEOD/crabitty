@@ -490,6 +490,18 @@ impl BrokerPort for BrokerService {
         Self::counters(self)
     }
 
+    fn limits(&self) -> BTreeMap<String, u64> {
+        Self::limits(self)
+    }
+
+    fn last_refusal(&self) -> Option<(String, Option<String>)> {
+        Self::last_refusal(self)
+    }
+
+    fn last_error(&self) -> Option<String> {
+        Self::last_error(self)
+    }
+
     fn rotate_route(&self) -> Result<(), String> {
         if lock(&self.inner.state).running.is_none() {
             return Err("the broker link is off ([broker] and services.tunnel)".into());

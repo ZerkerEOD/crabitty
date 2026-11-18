@@ -557,6 +557,8 @@ fn record_known(
         broker: None,
         role: p.role,
         notify_epoch: p.notify_epoch,
+        key_changed: None,
+        device_key: None,
     };
     match store.add(entry) {
         Ok(Ok(())) => Ok(()),

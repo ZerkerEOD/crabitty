@@ -523,12 +523,20 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::SyncRecovery
             | ControlMsg::SyncInvite
             | ControlMsg::SyncJoin { .. }
-            | ControlMsg::RotateRoute => true,
+            | ControlMsg::RotateRoute
+            | ControlMsg::KnownDaemons
+            | ControlMsg::RotateOwnKey { .. }
+            | ControlMsg::BrokerLinkStatus
+            | ControlMsg::JoinMint { .. } => true,
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
             | ControlMsg::DaemonKeyRotation { .. }
             | ControlMsg::RecoveryCode { .. }
-            | ControlMsg::SyncInviteUri { .. } => false,
+            | ControlMsg::SyncInviteUri { .. }
+            | ControlMsg::KnownDaemonList { .. }
+            | ControlMsg::OwnKeyRotation { .. }
+            | ControlMsg::BrokerLinkStatusReply { .. }
+            | ControlMsg::JoinMinted { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }

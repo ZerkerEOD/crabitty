@@ -60,9 +60,10 @@ pub use ids::IdMap;
 pub use link::{AttachedSession, InputSink, RemoteSource};
 pub use mirror::{GateVerdict, Mirror, MirrorRequest, MirrorSetup, ScreenReason, SnapshotGate};
 pub use phase6::{
-    DaemonInfo, DaemonKeyRotation, DaemonNotice, DeviceChange, DeviceProofReply, EnrollArgs,
-    Feature, GrantNeeds, IdentityKey, Invitation, InviteParams, PairArgs, PairTarget, Paired,
-    PairedVia, RequestError, Route, Secret, SecretBytes, SecretText, ServiceStatus, TicketIssued,
+    BrokerLinkStatus, DaemonInfo, DaemonKeyRotation, DaemonNotice, DeviceChange,
+    DeviceProofReply, EnrollArgs, Feature, GrantNeeds, IdentityKey, Invitation, InviteParams,
+    JoinMaterial, KnownDaemon, OwnKeyRotation, PairArgs, PairTarget, Paired, PairedVia,
+    RequestError, Route, Secret, SecretBytes, SecretText, ServiceStatus, TicketIssued,
     WatchPairedGrant, fingerprint, key_id,
 };
 pub use wire::ServerInfo;
@@ -638,6 +639,11 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         | C::SyncJoin { .. }
         | C::RotateRoute => |m| matches!(m, C::Done),
         C::SyncInvite => |m| matches!(m, C::SyncInviteUri { .. }),
+        // After Phase 6.
+        C::KnownDaemons => |m| matches!(m, C::KnownDaemonList { .. }),
+        C::RotateOwnKey { .. } => |m| matches!(m, C::OwnKeyRotation { .. }),
+        C::BrokerLinkStatus => |m| matches!(m, C::BrokerLinkStatusReply { .. }),
+        C::JoinMint { .. } => |m| matches!(m, C::JoinMinted { .. }),
         C::PairVia { .. } => |m| matches!(m, C::PairedVia { .. } | C::PairViaCheck { .. }),
         C::RotateDaemonKey { .. } => |m| matches!(m, C::DaemonKeyRotation { .. }),
         C::SyncRecovery => |m| matches!(m, C::RecoveryCode { .. }),
@@ -696,6 +702,10 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::DaemonKeyRotation { .. }
             | C::RecoveryCode { .. }
             | C::SyncInviteUri { .. }
+            | C::KnownDaemonList { .. }
+            | C::OwnKeyRotation { .. }
+            | C::BrokerLinkStatusReply { .. }
+            | C::JoinMinted { .. }
     )
 }
 

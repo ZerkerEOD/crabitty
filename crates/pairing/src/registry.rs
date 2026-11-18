@@ -412,9 +412,42 @@ pub struct KnownDaemon {
     /// The current `K_notify` epoch for this daemon (10.2; the key itself
     /// is in the key store, 4.1).
     pub notify_epoch: u32,
+    /// "Daemon key changed" (6.5 item 3, 7.7): every dial to it fails
+    /// until this device pairs again (pairing replaces the entry). Kept in
+    /// the file so a restart of the local daemon does not forget it.
+    pub key_changed: Option<KeyChanged>,
+    /// The device key this daemon has registered, when it is not the
+    /// device identity: the pending next key of a `devices rotate-key`
+    /// that reached this daemon (7.7). `None`: the device identity.
+    pub device_key: Option<KeyId>,
+}
+
+/// A "daemon key changed" mark of a known daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyChanged {
+    /// The key the daemon presented, when the failure named one.
+    pub presented: Option<KeyId>,
+    /// When it was seen (Unix ms).
+    pub at_ms: u64,
 }
 
 impl KnownDaemon {
+    /// A newly paired daemon: no next key, epoch 0, no marks.
+    #[must_use]
+    pub fn new(key: PublicKey, name: String, role: Role) -> Self {
+        Self {
+            key,
+            next_key: None,
+            name,
+            endpoints: Vec::new(),
+            broker: None,
+            role,
+            notify_epoch: 0,
+            key_changed: None,
+            device_key: None,
+        }
+    }
+
     fn check(&self) -> Result<(), PairError> {
         if !is_clean(&self.name, HOST_LABEL_MAX) {
             return Err(PairError::Invalid(
@@ -491,6 +524,22 @@ impl KnownDaemons {
                     .transpose()?,
                 role: role_of(&d.role)?,
                 notify_epoch: d.notify_epoch,
+                key_changed: d
+                    .key_changed
+                    .as_ref()
+                    .map(|c| {
+                        Ok::<_, PairError>(KeyChanged {
+                            presented: c
+                                .presented_key_id
+                                .as_deref()
+                                .map(unhex16)
+                                .transpose()?
+                                .map(KeyId),
+                            at_ms: c.at_ms,
+                        })
+                    })
+                    .transpose()?,
+                device_key: d.device_key_id.as_deref().map(unhex16).transpose()?.map(KeyId),
             });
         }
         let k = Self { daemons };
@@ -519,6 +568,11 @@ impl KnownDaemons {
                     }),
                     role: role_name(d.role).to_owned(),
                     notify_epoch: d.notify_epoch,
+                    key_changed: d.key_changed.map(|c| KeyChangedJson {
+                        presented_key_id: c.presented.map(|k| k.hex()),
+                        at_ms: c.at_ms,
+                    }),
+                    device_key_id: d.device_key.map(|k| k.hex()),
                 })
                 .collect(),
         };
@@ -656,6 +710,18 @@ struct KnownJson {
     broker: Option<BrokerJson>,
     role: String,
     notify_epoch: u32,
+    // Added after Phase 6; absent in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_changed: Option<KeyChangedJson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_key_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyChangedJson {
+    presented_key_id: Option<String>,
+    at_ms: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -984,6 +1050,8 @@ mod tests {
             broker: None,
             role: Role::ReadWrite,
             notify_epoch: 1,
+            key_changed: None,
+            device_key: None,
         };
         k.upsert(d.clone()).unwrap();
         assert_eq!(k.lookup(&key.key_id()), Some(&d));
@@ -998,5 +1066,33 @@ mod tests {
         assert!(k.upsert(bad).is_err());
         assert!(k.remove(&key.key_id()).is_some());
         assert!(k.daemons.is_empty());
+    }
+
+    #[test]
+    fn known_daemon_marks_round_trip_and_old_files_stay_valid() {
+        let key = Identity::generate().unwrap().public();
+        let mut d = KnownDaemon::new(key.clone(), "box".into(), Role::Admin);
+        // A file written before the marks existed has neither field.
+        let old = KnownDaemons {
+            daemons: vec![d.clone()],
+        }
+        .to_json()
+        .unwrap();
+        let text = String::from_utf8(old.clone()).unwrap();
+        assert!(!text.contains("key_changed") && !text.contains("device_key_id"));
+        assert_eq!(KnownDaemons::from_json(&old).unwrap().daemons[0], d);
+        d.key_changed = Some(KeyChanged {
+            presented: Some(KeyId([7; 16])),
+            at_ms: 5,
+        });
+        d.device_key = Some(KeyId([8; 16]));
+        let k = KnownDaemons { daemons: vec![d] };
+        let b = k.to_json().unwrap();
+        assert_eq!(KnownDaemons::from_json(&b).unwrap(), k);
+        // An unknown key in the mark is refused like any other.
+        let bad = String::from_utf8(b)
+            .unwrap()
+            .replace("\"at_ms\": 5", "\"at_ms\": 5, \"x\": 1");
+        assert!(KnownDaemons::from_json(bad.as_bytes()).is_err());
     }
 }

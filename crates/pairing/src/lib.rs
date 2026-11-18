@@ -53,7 +53,7 @@ pub use proof::{
 };
 pub use registry::{
     BURNED_KEEP_MS, BURNED_MAX, BurnedInvitation, DENIED_MAX, DaemonRotation, DeviceEntry,
-    KnownDaemon, KnownDaemons, MAX_DEVICES, MAX_KNOWN_DAEMONS, PushEntry, Registry,
+    KeyChanged, KnownDaemon, KnownDaemons, MAX_DEVICES, MAX_KNOWN_DAEMONS, PushEntry, Registry,
 };
 pub use uri::{JoinUri, MAX_ENDPOINTS, MAX_URI, PairUri};
 

@@ -880,6 +880,8 @@ mod tests {
                 broker: b,
                 role: hermitty_pairing::Role::ReadWrite,
                 notify_epoch: 1,
+                key_changed: None,
+                device_key: None,
             }
         };
         store

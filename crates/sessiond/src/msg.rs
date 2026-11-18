@@ -726,6 +726,27 @@ pub trait DialPort: Send + Sync {
     /// `PairViaCheck` or `Error`. The actor has checked that `peer` is a
     /// local peer. Blocking: on a request worker.
     fn pair_via(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
+    /// `KnownDaemons` (6.5, 15 "Connect"): the known-daemons file as
+    /// `KnownDaemonList`, or `Error`. The actor has checked that the peer
+    /// is local. Blocking: on a request worker.
+    fn known_daemons(&self) -> ControlMsg {
+        ControlMsg::Error {
+            code: hermitty_session_proto::msg::ErrorCode::Unsupported,
+            message: "this daemon has no known-daemons file".into(),
+            about: hermitty_session_proto::msg::ErrorAbout::Request,
+        }
+    }
+    /// `RotateOwnKey` (7.7, `devices rotate-key`): moves every known
+    /// daemon to the device's next key and answers `OwnKeyRotation`, or
+    /// `Error`. The actor has checked that the peer is local. Blocking.
+    fn rotate_own_key(&self, finish: bool) -> ControlMsg {
+        let _ = finish;
+        ControlMsg::Error {
+            code: hermitty_session_proto::msg::ErrorCode::Unsupported,
+            message: "this daemon cannot rotate the device key".into(),
+            about: hermitty_session_proto::msg::ErrorAbout::Request,
+        }
+    }
     /// The daemon stops (before it waits for its connections): later
     /// `Dial` and `PairVia` requests are refused, every live dial is shut
     /// down on both sides and its threads are waited for until `deadline`;
@@ -753,6 +774,19 @@ pub trait BrokerPort: Send + Sync {
     /// No broker link is configured.
     fn rotate_route(&self) -> Result<(), String> {
         Err("this daemon has no broker link".into())
+    }
+    /// The named limits the broker announced (9.4; `BrokerLinkStatus`).
+    fn limits(&self) -> std::collections::BTreeMap<String, u64> {
+        std::collections::BTreeMap::new()
+    }
+    /// The latest refusal that did not end the registration: reason and
+    /// named limit (`BrokerLinkStatus`).
+    fn last_refusal(&self) -> Option<(String, Option<String>)> {
+        None
+    }
+    /// Why the link does not run as configured (`BrokerLinkStatus`).
+    fn last_error(&self) -> Option<String> {
+        None
     }
     /// The brokered path's failure counters (6.3; `DaemonInfo`, J3).
     fn counters(&self) -> hermitty_session_proto::msg::DaemonCounters {

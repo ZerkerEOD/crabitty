@@ -147,6 +147,66 @@ impl KnownStore {
         })
     }
 
+    /// Marks the daemon pinned by `id` (its key or its announced next key)
+    /// "daemon key changed" (6.5 item 3, 7.7), with the key it presented
+    /// when known; the first mark is kept. `Ok(false)` when that daemon is
+    /// not in the file.
+    pub fn mark_key_changed(
+        &self,
+        id: &KeyId,
+        presented: Option<KeyId>,
+        at_ms: u64,
+    ) -> Result<bool, PairError> {
+        self.change(|k| {
+            let Some(d) = k.daemons.iter_mut().find(|d| {
+                d.key.key_id() == *id || d.next_key.as_ref().is_some_and(|n| n.key_id() == *id)
+            }) else {
+                return Ok((false, false));
+            };
+            if d.key_changed.is_some() {
+                return Ok((false, true));
+            }
+            d.key_changed = Some(hermitty_pairing::KeyChanged { presented, at_ms });
+            Ok((true, true))
+        })
+    }
+
+    /// Records that the daemon with current key `daemon` registered the
+    /// device key `device` (a `RotateDeviceKey` it answered `Done`, 7.7);
+    /// `None` clears it (the device identity is that key now).
+    pub fn set_device_key(
+        &self,
+        daemon: &KeyId,
+        device: Option<KeyId>,
+    ) -> Result<bool, PairError> {
+        self.change(|k| {
+            let Some(d) = k.daemons.iter_mut().find(|d| d.key.key_id() == *daemon) else {
+                return Ok((false, false));
+            };
+            if d.device_key == device {
+                return Ok((false, true));
+            }
+            d.device_key = device;
+            Ok((true, true))
+        })
+    }
+
+    /// After the device identity became `new` (7.7): entries that recorded
+    /// `new` as their device key now use the identity (their mark is
+    /// cleared); the others keep what they recorded.
+    pub fn device_key_promoted(&self, new: &KeyId) -> Result<(), PairError> {
+        self.change(|k| {
+            let mut changed = false;
+            for d in &mut k.daemons {
+                if d.device_key.as_ref() == Some(new) {
+                    d.device_key = None;
+                    changed = true;
+                }
+            }
+            Ok((changed, ()))
+        })
+    }
+
     /// Adds a newly paired daemon (7.9 step 3), replacing an entry with the
     /// same key. Refused (`Ok(Err(id))`, nothing written) when another
     /// entry with a different key shares one of its endpoints or its
@@ -178,6 +238,8 @@ impl KnownStore {
             broker: routing_id.map(|r| (String::new(), r)),
             role: hermitty_pairing::Role::ReadOnly,
             notify_epoch: 0,
+            key_changed: None,
+            device_key: None,
         };
         Ok(conflict(&self.load()?, &probe).is_some())
     }
@@ -216,6 +278,8 @@ mod tests {
             broker: None,
             role: Role::ReadWrite,
             notify_epoch: 1,
+            key_changed: None,
+            device_key: None,
         }
     }
 

@@ -396,6 +396,50 @@ impl DialService {
     #[must_use]
     pub fn key_changed(&self, id: &KeyId) -> bool {
         lock(&self.inner.refused).contains(id)
+            || matches!(self.inner.known.lookup(id), Ok(Some(d)) if d.key_changed.is_some())
+    }
+
+    /// The known daemons as `KnownDaemonList` reports them (6.5, 15
+    /// "Connect"): the file's entries, each with its "daemon key changed"
+    /// mark (from the file, or held in memory for a refused rotation).
+    ///
+    /// # Errors
+    /// The known-daemons file was refused (damaged, planted, foreign).
+    pub fn known_list(
+        &self,
+    ) -> Result<Vec<hermitty_session_proto::msg::KnownDaemonInfo>, String> {
+        use hermitty_session_proto::msg::{KeyChange, KnownDaemonInfo, KnownRoute};
+        let k = self.inner.known.load().map_err(|e| e.to_string())?;
+        let refused = lock(&self.inner.refused).clone();
+        Ok(k.daemons
+            .into_iter()
+            .map(|d| {
+                let id = d.key.key_id();
+                let key_changed = d
+                    .key_changed
+                    .map(|c| KeyChange {
+                        presented_key_id: c.presented.map(|k| k.0),
+                        at_ms: c.at_ms,
+                    })
+                    .or_else(|| {
+                        refused.contains(&id).then_some(KeyChange {
+                            presented_key_id: None,
+                            at_ms: 0,
+                        })
+                    });
+                KnownDaemonInfo {
+                    daemon_key: d.key.sec1().to_vec(),
+                    next_key_id: d.next_key.as_ref().map(|k| k.key_id().0),
+                    name: d.name,
+                    endpoints: d.endpoints,
+                    broker: d
+                        .broker
+                        .map(|(url, routing_id)| KnownRoute { url, routing_id }),
+                    role: d.role,
+                    key_changed,
+                }
+            })
+            .collect())
     }
 
     /// The sync agent that adopts a join wrap after pairing (11.3; J3).
@@ -607,7 +651,11 @@ impl Inner {
             hermitty_session_tls::PinnedKeys::Rotating { current, .. } => current.key_id(),
             _ => named_id,
         };
-        if self.is_refused(&named_id) || self.is_refused(&current) {
+        let marked = matches!(
+            self.known.lookup(&named_id),
+            Ok(Some(d)) if d.key_changed.is_some()
+        );
+        if marked || self.is_refused(&named_id) || self.is_refused(&current) {
             fail(&mut local, ErrorCode::Failed, "daemon key changed");
             self.log(peer, Some(t.kind), Some(named_id), DialOutcome::KeyChanged);
             return;
@@ -645,7 +693,10 @@ impl Inner {
         };
         let tls = match connected {
             Ok(tls) => tls,
-            Err(connect::ConnectError::KeyChanged { .. }) => {
+            Err(connect::ConnectError::KeyChanged { presented, .. }) => {
+                // Kept in the known-daemons file: every later dial fails
+                // the same way until the user pairs again (7.7).
+                let _ = self.known.mark_key_changed(&current, Some(presented), self.now());
                 fail(&mut local, ErrorCode::Failed, "daemon key changed");
                 self.log(peer, Some(t.kind), Some(named_id), DialOutcome::KeyChanged);
                 return;
@@ -713,6 +764,11 @@ impl Inner {
                 let mut r = lock(&self.refused);
                 r.insert(presented.key_id());
                 r.insert(named_id);
+                drop(r);
+                // Kept in the file as well, so a restart does not forget it.
+                let _ = self
+                    .known
+                    .mark_key_changed(&presented.key_id(), None, self.now());
                 DialOutcome::RotationRefused
             }
             SpliceEnd::EpochRefused => DialOutcome::EpochRefused,
@@ -846,6 +902,16 @@ impl DialPort for DialService {
             return wire::error(ErrorCode::Failed, "the daemon is stopping");
         }
         pair::pair_via(&self.inner, peer, c)
+    }
+
+    fn known_daemons(&self) -> ControlMsg {
+        match self.known_list() {
+            Ok(daemons) => ControlMsg::KnownDaemonList { daemons },
+            Err(e) => wire::error(
+                ErrorCode::Failed,
+                &hermitty_session_proto::text::sanitize(&e, 256),
+            ),
+        }
     }
 
     fn stop(&self, deadline: Instant) -> bool {

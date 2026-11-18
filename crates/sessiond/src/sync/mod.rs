@@ -516,6 +516,21 @@ impl SyncPort for SyncService {
                 Ok(_) => ControlMsg::Done,
                 Err(m) => error(ErrorCode::Failed, clip(&m)),
             },
+            // `pair -H HOST --join` (7.5, 11.3): the wrap for another
+            // host's invitation, for this machine's own clients only (the
+            // actor checks it too).
+            ControlMsg::JoinMint { inv_id } if peer.kind == PeerKind::Local => {
+                match self.join_material(&inv_id) {
+                    Ok((j, wrap)) => ControlMsg::JoinMinted {
+                        secret: j.to_vec(),
+                        wrap,
+                    },
+                    Err(m) => error(ErrorCode::Failed, clip(&m)),
+                }
+            }
+            ControlMsg::JoinMint { .. } => {
+                error(ErrorCode::Forbidden, "only from this machine's own clients")
+            }
             ControlMsg::SyncRotate
             | ControlMsg::SyncRecovery
             | ControlMsg::SyncInvite

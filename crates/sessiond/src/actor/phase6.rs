@@ -69,6 +69,9 @@ enum Route {
     PairVia,
     Rotate,
     NewRoutingId,
+    Known,
+    OwnKey,
+    BrokerStatus,
 }
 
 fn route(c: &ControlMsg) -> Option<Route> {
@@ -101,7 +104,11 @@ fn route(c: &ControlMsg) -> Option<Route> {
         | C::SyncRotate
         | C::SyncRecovery
         | C::SyncInvite
-        | C::SyncJoin { .. } => Route::Sync,
+        | C::SyncJoin { .. }
+        | C::JoinMint { .. } => Route::Sync,
+        C::KnownDaemons => Route::Known,
+        C::RotateOwnKey { .. } => Route::OwnKey,
+        C::BrokerLinkStatus => Route::BrokerStatus,
         C::RotateRoute => Route::NewRoutingId,
         C::ManagedApply { .. } => Route::Managed,
         C::TicketRenew => Route::Ticket,
@@ -138,6 +145,10 @@ fn daemon_to_client(c: &ControlMsg) -> bool {
             | C::DaemonKeyRotation { .. }
             | C::RecoveryCode { .. }
             | C::SyncInviteUri { .. }
+            | C::KnownDaemonList { .. }
+            | C::OwnKeyRotation { .. }
+            | C::BrokerLinkStatusReply { .. }
+            | C::JoinMinted { .. }
     )
 }
 
@@ -169,6 +180,10 @@ fn admin_only(c: &ControlMsg) -> bool {
             | C::SyncInvite
             | C::SyncJoin { .. }
             | C::RotateRoute
+            | C::BrokerLinkStatus
+            | C::KnownDaemons
+            | C::RotateOwnKey { .. }
+            | C::JoinMint { .. }
     )
 }
 
@@ -209,7 +224,14 @@ fn transport_refusal(c: &ControlMsg, p: &PeerInfo) -> Option<&'static str> {
         {
             Some("not over a network connection")
         }
-        C::DeviceProof { .. } | C::Dial { .. } | C::PairVia { .. } if p.kind != PeerKind::Local => {
+        C::DeviceProof { .. }
+        | C::Dial { .. }
+        | C::PairVia { .. }
+        | C::KnownDaemons
+        | C::RotateOwnKey { .. }
+        | C::JoinMint { .. }
+            if p.kind != PeerKind::Local =>
+        {
             Some("only from this machine's own clients")
         }
         _ => None,
@@ -232,6 +254,41 @@ pub(crate) fn key_id_of(p: &PeerInfo) -> Option<KeyId> {
         *b = digit(s[2 * i])? << 4 | digit(s[2 * i + 1])?;
     }
     Some(KeyId(id))
+}
+
+/// `BrokerLinkStatusReply` from the link's accessors (8.6, 9.4), cut to
+/// the codec's caps (64 limits; names of at most 64 bytes, texts of at
+/// most 256).
+fn broker_status(b: &dyn crate::msg::BrokerPort) -> ControlMsg {
+    let cut = |s: String, max: usize| -> String {
+        let mut out = String::new();
+        for ch in s.chars() {
+            if out.len() + ch.len_utf8() > max {
+                break;
+            }
+            out.push(ch);
+        }
+        out
+    };
+    let mut state = b.state();
+    if let hermitty_session_proto::msg::BrokerState::Refused { reason, limit } = &mut state {
+        *reason = cut(std::mem::take(reason), 256);
+        *limit = limit.take().map(|l| cut(l, 64));
+    }
+    ControlMsg::BrokerLinkStatusReply {
+        state,
+        limits: b
+            .limits()
+            .into_iter()
+            .filter(|(n, _)| n.len() <= 64)
+            .take(64)
+            .map(|(name, value)| hermitty_session_proto::msg::NamedLimit { name, value })
+            .collect(),
+        last_refusal: b
+            .last_refusal()
+            .map(|(r, l)| (cut(r, 256), l.map(|l| cut(l, 64)))),
+        error: b.last_error().map(|e| cut(e, 256)),
+    }
 }
 
 fn unsupported(what: &str) -> ControlMsg {
@@ -470,6 +527,34 @@ impl Actor {
                     self.send(conn, unsupported("dialler (not built yet)"));
                 }
             },
+            // The desktop's own paired daemons and its own key (a local
+            // peer only, checked above): the dialler holds both.
+            Route::Known => match self.ports.dial.clone() {
+                Some(d) => self.on_worker(conn, move || d.known_daemons()),
+                None => {
+                    self.send(conn, unsupported("dialler"));
+                }
+            },
+            Route::OwnKey => match (self.ports.dial.clone(), c) {
+                (Some(d), ControlMsg::RotateOwnKey { finish }) => {
+                    self.on_worker(conn, move || d.rotate_own_key(finish));
+                }
+                _ => {
+                    self.send(conn, unsupported("dialler"));
+                }
+            },
+            Route::BrokerStatus => {
+                let answer = match &self.ports.broker {
+                    Some(b) => broker_status(&**b),
+                    None => ControlMsg::BrokerLinkStatusReply {
+                        state: hermitty_session_proto::msg::BrokerState::Off,
+                        limits: Vec::new(),
+                        last_refusal: None,
+                        error: None,
+                    },
+                };
+                self.send(conn, answer);
+            }
             Route::Rotate => match (self.ports.devices.clone(), c) {
                 (Some(d), ControlMsg::RotateDaemonKey { step }) => {
                     let h = self.h.clone();
@@ -737,6 +822,99 @@ mod tests {
         ] {
             assert!(daemon_to_client(&c) && route(&c).is_none());
         }
+    }
+
+    /// After Phase 6: `KnownDaemons`, `RotateOwnKey` and `JoinMint` only
+    /// from a local peer (the desktop's own paired daemons, device key and
+    /// sync key); `BrokerLinkStatus` from any admin; the answers are
+    /// daemon-to-client.
+    #[test]
+    fn the_post6_kinds_follow_their_transport_rules() {
+        let tls = peer(PeerKind::Tls, Some(&"ab".repeat(16)));
+        let broker = peer(PeerKind::Broker, Some(&"ab".repeat(16)));
+        let ssh = peer(PeerKind::Ssh, None);
+        let local = peer(PeerKind::Local, None);
+        for c in [
+            ControlMsg::KnownDaemons,
+            ControlMsg::RotateOwnKey { finish: false },
+            ControlMsg::JoinMint { inv_id: [1; 16] },
+        ] {
+            for p in [&tls, &broker, &ssh] {
+                assert!(transport_refusal(&c, p).is_some(), "{c:?} {:?}", p.kind);
+            }
+            assert!(transport_refusal(&c, &local).is_none(), "{c:?}");
+            assert!(admin_only(&c) && route(&c).is_some() && !daemon_to_client(&c));
+        }
+        let status = ControlMsg::BrokerLinkStatus;
+        for p in [&tls, &broker, &ssh, &local] {
+            assert!(transport_refusal(&status, p).is_none());
+        }
+        assert!(admin_only(&status) && route(&status).is_some());
+        for c in [
+            ControlMsg::KnownDaemonList {
+                daemons: Vec::new(),
+            },
+            ControlMsg::OwnKeyRotation {
+                current_key_id: [0; 16],
+                next_key_id: None,
+                results: Vec::new(),
+                finished: false,
+            },
+            ControlMsg::BrokerLinkStatusReply {
+                state: hermitty_session_proto::msg::BrokerState::Off,
+                limits: Vec::new(),
+                last_refusal: None,
+                error: None,
+            },
+            ControlMsg::JoinMinted {
+                secret: Vec::new(),
+                wrap: Vec::new(),
+            },
+        ] {
+            assert!(daemon_to_client(&c) && route(&c).is_none(), "{c:?}");
+        }
+    }
+
+    /// `BrokerLinkStatusReply` is cut to the codec's caps whatever the
+    /// link reports.
+    #[test]
+    fn broker_status_is_cut_to_the_caps() {
+        struct B;
+        impl crate::msg::BrokerPort for B {
+            fn state(&self) -> hermitty_session_proto::msg::BrokerState {
+                hermitty_session_proto::msg::BrokerState::Refused {
+                    reason: "r".repeat(300),
+                    limit: Some("l".repeat(100)),
+                }
+            }
+            fn ticket(
+                &self,
+                _: &KeyId,
+            ) -> Option<(hermitty_broker_client::Ticket, String)> {
+                None
+            }
+            fn deny(&self, _: Vec<[u8; 16]>) {}
+            fn limits(&self) -> std::collections::BTreeMap<String, u64> {
+                (0..100).map(|i| (format!("limit_{i:03}"), i)).collect()
+            }
+            fn last_refusal(&self) -> Option<(String, Option<String>)> {
+                Some(("x".repeat(500), None))
+            }
+            fn last_error(&self) -> Option<String> {
+                Some("e".repeat(400))
+            }
+            fn reconfigure(&self, _: &hermitty_config::Config) {}
+            fn stop(&self) {}
+        }
+        let m = broker_status(&B);
+        let mut wire = Vec::new();
+        hermitty_session_proto::Encoder::new(hermitty_session_proto::MAX_MAX_FRAME, false)
+            .encode(&hermitty_session_proto::Message::Control(m.clone()), &mut wire)
+            .expect("within the caps");
+        let ControlMsg::BrokerLinkStatusReply { limits, .. } = m else {
+            panic!()
+        };
+        assert_eq!(limits.len(), 64);
     }
 
     /// 10.3 (J2): a push target must name the relay the daemon is enrolled

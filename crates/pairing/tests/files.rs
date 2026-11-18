@@ -124,6 +124,8 @@ fn save_and_load_round_trip_with_mode_0600() {
             broker: Some(("https://broker.example".into(), [1; 16])),
             role: Role::ReadOnly,
             notify_epoch: 1,
+            key_changed: None,
+            device_key: None,
         }],
     };
     let kp = d.0.join("device/daemons.json");
