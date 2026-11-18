@@ -12,7 +12,7 @@
 //!   the daemon identity loads. The identity and the routing id are loaded
 //!   on the service thread, never on the caller's (a locked keyring would
 //!   hold it, 18.3 of the Phase 5 spec).
-//! - **Registration** through `hermitty-broker-client`'s `DaemonLink`
+//! - **Registration** through the broker client crate's `DaemonLink`
 //!   (registration with proof of possession, pings, the silence rule,
 //!   reconnection with backoff 1 s doubling to 60 s with ±20 % jitter).
 //! - **Grants** (9.4, 9.6): the link presents the tunnel grant the service
