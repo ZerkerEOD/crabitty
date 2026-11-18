@@ -129,6 +129,16 @@ fn unpaired_connections_follow_the_spec_limits() {
             "unpaired {i}"
         );
         send(&mut c, &frame(ControlMsg::DevicesList)).expect("request");
+        assert!(
+            matches!(
+                read_control(&mut c),
+                Some(ControlMsg::Error {
+                    code: hermitty_session_proto::msg::ErrorCode::Forbidden,
+                    ..
+                })
+            ),
+            "refused: not paired"
+        );
         assert_eq!(read_control(&mut c), None, "only PairRequest");
     }
     let mut c = rig.client(&identity()).expect("handshake");

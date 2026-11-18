@@ -18,8 +18,9 @@
 //!   at the broker (`401`) once the daemon's `deny` reached it (8.5; the
 //!   link sends it within its poll, 5 s);
 //! - B reaching the daemon's TLS listener with its key is an unpaired
-//!   peer (anything but `PairRequest` closes); A reconnecting over TLS and
-//!   asking to resume its attachment is refused the same way;
+//!   peer (anything but `PairRequest` is refused `Forbidden` and closes);
+//!   A reconnecting over TLS with a resuming hello is refused at the hello
+//!   (`Refused{Forbidden}`);
 //! - the registry lists neither.
 //!
 //! `a_revocation_deny_lists_the_device_at_the_grant_service`: a daemon
@@ -40,7 +41,7 @@ use std::time::{Duration, Instant};
 use exit6_go::{Dev, Hosted, through_broker, wait_for};
 use hermitty_broker_client::{AddressPolicy, BrokerError, Ticket, connect_client};
 use hermitty_session_proto::msg::{
-    ClientKind, ControlMsg, DeviceRole, Resume, Role, SessionTarget,
+    ClientKind, ControlMsg, DeviceRole, RefuseReason, Role, SessionTarget,
 };
 use hermitty_session_tls::PinnedKeys;
 use hermitty_sessiond::testing::attach_params;
@@ -80,12 +81,12 @@ fn revoked_devices_are_cut_off_over_tls_and_at_the_broker() {
         target: SessionTarget::Id(sid),
         params: attach_params(80, 24),
     });
-    let a_client = match na.expect("Attached", |m| {
+    match na.expect("Attached", |m| {
         matches!(m, ControlMsg::Attached { .. } | ControlMsg::Error { .. })
     }) {
-        ControlMsg::Attached { client_id, .. } => client_id,
+        ControlMsg::Attached { .. } => {}
         m => panic!("{m:?}"),
-    };
+    }
 
     // B: paired through the broker and attached there; a second brokered
     // connection with its own ticket, which renews one.
@@ -168,7 +169,8 @@ fn revoked_devices_are_cut_off_over_tls_and_at_the_broker() {
     });
     assert!(nb.closed_within(exit6_common::T), "B's attach is closed");
 
-    // A reconnects over TLS and asks to resume: unpaired, closed.
+    // A reconnects over TLS and asks to resume: refused at the hello
+    // (`Forbidden`: its key is not paired), closed.
     let mut again =
         exit6_common::connect(addr, &a, PinnedKeys::One(h.daemon_key.clone())).expect("TLS");
     again.control(ControlMsg::ClientHello {
@@ -183,34 +185,18 @@ fn revoked_devices_are_cut_off_over_tls_and_at_the_broker() {
         max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
         resume: true,
     });
-    let epoch = match again.expect("ServerHello", |m| {
+    match again.expect("Refused", |m| {
         matches!(
             m,
             ControlMsg::ServerHello { .. } | ControlMsg::Refused { .. }
         )
     }) {
-        ControlMsg::ServerHello {
-            daemon_epoch,
-            admin,
-            role_ceiling,
+        ControlMsg::Refused {
+            reason: RefuseReason::Forbidden,
             ..
-        } => {
-            assert!(!admin && role_ceiling == Role::ReadOnly, "A is unpaired");
-            daemon_epoch
-        }
+        } => {}
         m => panic!("{m:?}"),
-    };
-    let mut params = attach_params(80, 24);
-    params.resume = Some(Resume {
-        daemon_epoch: epoch,
-        client: a_client,
-        panes: Vec::new(),
-        input_seq: 0,
-    });
-    again.control(ControlMsg::Attach {
-        target: SessionTarget::Id(sid),
-        params,
-    });
+    }
     assert!(again.closed_within(exit6_common::T), "A's resume is closed");
 
     // The registry lists neither.
