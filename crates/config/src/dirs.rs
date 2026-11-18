@@ -93,9 +93,11 @@ impl AppDirs {
                 pick("XDG_CACHE_HOME", &[".cache"])?,
             )
         };
-        let bundled = exe
-            .and_then(Path::parent)
-            .and_then(|bin| bundled_candidates(bin, windows).into_iter().find(|c| c.is_dir()));
+        let bundled = exe.and_then(Path::parent).and_then(|bin| {
+            bundled_candidates(bin, windows)
+                .into_iter()
+                .find(|c| c.is_dir())
+        });
         let runtime = if windows {
             None
         } else {

@@ -30,7 +30,10 @@ fn desktop_value<'a>(file: &'a str, key: &str) -> Option<&'a str> {
 
 #[test]
 fn desktop_entry_matches_the_brand() {
-    let file = read(&format!("packaging/linux/{}.desktop", hermitty_brand::APP_ID));
+    let file = read(&format!(
+        "packaging/linux/{}.desktop",
+        hermitty_brand::APP_ID
+    ));
     let v = |k| desktop_value(&file, k).unwrap_or_else(|| panic!("{k} missing"));
     assert_eq!(v("Type"), "Application");
     assert_eq!(v("Name"), hermitty_brand::PRODUCT_NAME);
