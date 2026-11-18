@@ -34,6 +34,11 @@ Session names are 1 to 64 characters of letters, digits, `.`, `_` and `-`.
 
 `detach -a` is not built: it is refused. Use the detach key in the client, or `detach -s NAME`.
 
+Every command prints its usage with `--help` or `-h` (`hermitty ls --help`,
+`hermitty devices -h`) and exits 0 without doing anything else. Words after `--` belong to the
+program you start, so `hermitty new -s x -- grep --help` runs `grep --help` in the session.
+`hook` passes its words to a plugin, so only `hermitty hook --help` on its own shows the usage.
+
 ### Exit codes
 
 | Code | Meaning |
