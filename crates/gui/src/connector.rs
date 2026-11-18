@@ -19,6 +19,8 @@
 //! executable (its helper mode). Without a runtime directory, a helper or
 //! on Windows, `ssh` runs in batch mode (keys and known hosts only).
 
+// The pages' executor, a sibling module here and in the Windows shell.
+use super::manage;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -359,14 +361,14 @@ impl Connector {
 
     /// The local daemon's known daemons (`KnownDaemons`, never starting
     /// it) joined with their pins from its file.
-    fn known(&self) -> Result<Vec<crate::manage::Paired>, String> {
+    fn known(&self) -> Result<Vec<manage::Paired>, String> {
         let mut c = self.connection(None, false)?;
         let infos = c.known_daemons().map_err(|e| e.to_string())?;
-        let pins = crate::manage::known_daemons_path()
-            .map(|p| crate::manage::read_known_pins(&p))
+        let pins = manage::known_daemons_path()
+            .map(|p| manage::read_known_pins(&p))
             .transpose()?
             .unwrap_or_default();
-        Ok(crate::manage::join_paired(infos, &pins))
+        Ok(manage::join_paired(infos, &pins))
     }
 
     /// The dial target of the paired daemon `daemon` names (its key id in
@@ -571,7 +573,7 @@ fn paired_label(daemon: &str) -> String {
 /// when it has an endpoint, else hosted). A daemon whose key changed is
 /// refused with both fingerprints (7.7): it must be paired again.
 pub fn resolve_paired(
-    known: &[crate::manage::Paired],
+    known: &[manage::Paired],
     daemon: &str,
     via: Option<hermitty_core::launch::PairedVia>,
 ) -> Result<(hermitty_session_proto::msg::DialTarget, String), String> {
@@ -628,11 +630,11 @@ mod paired_tests {
     use hermitty_core::launch::PairedVia;
     use hermitty_session_proto::msg::{DeviceRole, DialTarget};
 
-    fn known(name: &str, b: u8, direct: bool, hosted: bool) -> crate::manage::Paired {
+    fn known(name: &str, b: u8, direct: bool, hosted: bool) -> manage::Paired {
         let mut key = [b; 65];
         key[0] = 4;
         let key_id = hermitty_session_client::key_id(&key);
-        crate::manage::Paired {
+        manage::Paired {
             info: hermitty_session_proto::msg::KnownDaemonInfo {
                 key_id,
                 name: name.into(),
@@ -648,7 +650,7 @@ mod paired_tests {
                 key_changed: false,
                 ticket_exp_ms: None,
             },
-            pins: Some(crate::manage::KnownPins {
+            pins: Some(manage::KnownPins {
                 key_id,
                 key: key.to_vec(),
                 routing_id: hosted.then_some([b; 16]),
@@ -719,11 +721,7 @@ impl SessionConnector for Connector {
     }
 
     fn known_daemons(&self) -> Result<Vec<hermitty_core::session_picker::KnownDaemon>, String> {
-        Ok(self
-            .known()?
-            .iter()
-            .map(crate::manage::picker_daemon)
-            .collect())
+        Ok(self.known()?.iter().map(manage::picker_daemon).collect())
     }
 
     fn list_paired(
