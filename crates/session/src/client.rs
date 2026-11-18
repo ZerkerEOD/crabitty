@@ -125,10 +125,17 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
 
 /// The command that attaches `name` after the picker chose it.
 fn switch_to(cmd: &SessionCommand, name: &str) -> SessionCommand {
-    let (host, read_only, independent, nested) = match cmd {
-        SessionCommand::Attach(a) => (a.host.clone(), a.read_only, a.independent, a.nested),
-        SessionCommand::New(n) => (n.host.clone(), n.read_only, false, n.nested),
-        _ => (None, false, false, false),
+    let (host, read_only, independent, nested, paired, via) = match cmd {
+        SessionCommand::Attach(a) => (
+            a.host.clone(),
+            a.read_only,
+            a.independent,
+            a.nested,
+            a.paired.clone(),
+            a.via,
+        ),
+        SessionCommand::New(n) => (n.host.clone(), n.read_only, false, n.nested, None, None),
+        _ => (None, false, false, false, None, None),
     };
     SessionCommand::Attach(AttachSession {
         target: Some(name.to_owned()),
@@ -138,6 +145,8 @@ fn switch_to(cmd: &SessionCommand, name: &str) -> SessionCommand {
         independent,
         window: false,
         nested,
+        paired,
+        via,
     })
 }
 
@@ -243,6 +252,55 @@ fn ssh_askpass(
     crate::askpass::start(broker, &runtime, helper).ok()
 }
 
+/// The dial target of the paired daemon named `name` in
+/// `<device_dir>/daemons.json` (supporter-services 6.5, 16): direct to its
+/// first endpoint, or through its broker route (the ticket the local
+/// daemon stored at pairing); `via` `None` prefers direct.
+pub(crate) fn paired_target(
+    device_dir: &std::path::Path,
+    name: &str,
+    via: Option<hermitty_core::launch::PairedVia>,
+) -> Result<hermitty_session_proto::msg::DialTarget, String> {
+    use hermitty_core::launch::PairedVia;
+    use hermitty_session_proto::msg::DialTarget;
+    let file = device_dir.join(hermitty_sessiond::dial::KNOWN_FILE);
+    let known = hermitty_pairing::KnownDaemons::load(&file)
+        .map_err(|e| format!("the known-daemons file: {e}"))?;
+    let mut hits = known.daemons.iter().filter(|d| d.name == name);
+    let d = hits
+        .next()
+        .ok_or_else(|| format!("no paired daemon is named {name:?} (pair with it first)"))?;
+    if hits.next().is_some() {
+        return Err(format!("more than one paired daemon is named {name:?}"));
+    }
+    let key = d.key.sec1().to_vec();
+    let direct = || {
+        d.endpoints.first().map(|e| DialTarget::Tls {
+            addr: e.clone(),
+            daemon_key: key.clone(),
+        })
+    };
+    let hosted = || {
+        d.broker.as_ref().map(|(url, rid)| DialTarget::Broker {
+            url: url.clone(),
+            routing_id: *rid,
+            daemon_key: key.clone(),
+            ticket: Vec::new(),
+        })
+    };
+    match via {
+        Some(PairedVia::Direct) => {
+            direct().ok_or_else(|| format!("{name:?} has no direct endpoint"))
+        }
+        Some(PairedVia::Hosted) => {
+            hosted().ok_or_else(|| format!("{name:?} has no hosted route"))
+        }
+        None => direct()
+            .or_else(hosted)
+            .ok_or_else(|| format!("{name:?} has neither an endpoint nor a hosted route")),
+    }
+}
+
 /// Connects, checks nesting and the target, and attaches. `Err` carries
 /// the exit status of spec 8.4 and the message.
 fn attach(
@@ -266,7 +324,28 @@ fn attach(
         app_version: env!("CARGO_PKG_VERSION").into(),
         resume: false,
     };
+    let paired = match cmd {
+        SessionCommand::Attach(a) => a.paired.as_deref().map(|n| (n, a.via)),
+        _ => None,
+    };
     let (mut conn, endpoint) = match host {
+        // `attach -D NAME` (supporter-services 6.5, 16): through the local
+        // daemon's `Dial`, never starting it.
+        None if paired.is_some() => {
+            let (name, via) = paired.unwrap_or_default();
+            let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
+                exit_code::FAILURE,
+                "no home directory to find the session daemon in".to_owned(),
+            ))?;
+            let target = paired_target(&dirs.state.join("device"), name, via)
+                .map_err(|m| (exit_code::FAILURE, m))?;
+            let local =
+                tr::Endpoint::from_env_or(&dirs).map_err(|e| fail(&ClientError::Transport(e)))?;
+            let dialer = hermitty_session_client::DialDialer { local, target };
+            let conn = Connection::dial(Arc::new(dialer), hello, Timing::default())
+                .map_err(|e| fail(&e))?;
+            (conn, None)
+        }
         None => {
             let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
                 exit_code::FAILURE,
@@ -783,6 +862,62 @@ mod tests {
 
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()
+    }
+
+    /// `attach -D NAME [--via]` (supporter-services 16; J3): the target
+    /// comes from the known-daemons file by name.
+    #[test]
+    fn a_paired_daemon_is_found_by_name_with_its_paths() {
+        use hermitty_core::launch::PairedVia;
+        use hermitty_session_proto::msg::DialTarget;
+        let dir = hermitty_sessiond::testing::private_root().expect("dir");
+        let key = hermitty_crypto::Identity::generate().unwrap().public();
+        let store = hermitty_sessiond::dial::KnownStore::new(dir.clone());
+        let entry = |name: &str, key: hermitty_crypto::PublicKey, e: Vec<String>, b| {
+            hermitty_pairing::KnownDaemon {
+                key,
+                next_key: None,
+                name: name.into(),
+                endpoints: e,
+                broker: b,
+                role: hermitty_pairing::Role::ReadWrite,
+                notify_epoch: 1,
+            }
+        };
+        store
+            .add(entry(
+                "build",
+                key.clone(),
+                vec!["100.64.0.7:7420".into()],
+                Some(("https://broker.example/v1".into(), [5; 16])),
+            ))
+            .unwrap()
+            .unwrap();
+        let other = hermitty_crypto::Identity::generate().unwrap().public();
+        store
+            .add(entry("phone-only", other, Vec::new(), None))
+            .unwrap()
+            .unwrap();
+        match paired_target(&dir, "build", None).unwrap() {
+            DialTarget::Tls { addr, daemon_key } => {
+                assert_eq!(addr, "100.64.0.7:7420");
+                assert_eq!(daemon_key, key.sec1().to_vec());
+            }
+            other => panic!("{other:?}"),
+        }
+        match paired_target(&dir, "build", Some(PairedVia::Hosted)).unwrap() {
+            DialTarget::Broker {
+                routing_id, ticket, ..
+            } => {
+                assert_eq!(routing_id, [5; 16]);
+                assert!(ticket.is_empty(), "the stored ticket is used");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(paired_target(&dir, "nobody", None).is_err());
+        assert!(paired_target(&dir, "phone-only", None).is_err());
+        assert!(paired_target(&dir, "phone-only", Some(PairedVia::Direct)).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
