@@ -1,7 +1,8 @@
 //! The outer `wss` connection (spec 8.7): rustls with aws-lc-rs, TLS 1.3
 //! only, WebPKI verification against the system's roots
-//! (`rustls-native-certs`) or a test root, ALPN `http/1.1`, no session
-//! resumption. It protects only metadata on the path to the broker; the
+//! (`rustls-native-certs`) or a test root, or on a phone the platform's
+//! own trust through a whole verifier (`TrustRoots::Verifier`, mobile spec
+//! 7.6), ALPN `http/1.1`, no session resumption. It protects only metadata on the path to the broker; the
 //! inner TLS of section 5 protects content.
 //!
 //! rustls has no split halves, so [`OuterTls`] keeps one connection behind
@@ -20,8 +21,9 @@ use std::time::{Duration, Instant};
 
 use hermitty_ws::sock::{TcpStop, tcp_halves};
 use hermitty_ws::{ReadWrite, SplitIo, WsShutdown};
+use rustls::client::WantsClientCert;
 use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, ClientConnection, RootCertStore};
+use rustls::{ClientConfig, ClientConnection, ConfigBuilder, RootCertStore, WantsVerifier};
 
 use crate::policy::TrustRoots;
 
@@ -57,23 +59,35 @@ pub(crate) fn client_config(roots: &TrustRoots) -> Result<Arc<ClientConfig>, Str
             }
             build(store)
         }
-        // Phase 7 (mobile spec 18.6): W0 stub; MNET builds the config with
-        // this verifier.
-        TrustRoots::Verifier(_) => Err("the platform verifier is not implemented yet".into()),
+        // Phase 7 (mobile spec 7.6, 18.6): the phone's platform-trust
+        // verifier decides the chain; the rest of the profile is the same.
+        TrustRoots::Verifier(v) => Ok(finish(
+            versions()?
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::clone(v)),
+        )),
     }
 }
 
-fn build(store: RootCertStore) -> Result<Arc<ClientConfig>, String> {
+/// aws-lc-rs, TLS 1.3 only.
+fn versions() -> Result<ConfigBuilder<ClientConfig, WantsVerifier>, String> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut cfg = ClientConfig::builder_with_provider(provider)
+    ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(store)
-        .with_no_client_auth();
+        .map_err(|e| e.to_string())
+}
+
+/// No client certificate, ALPN `http/1.1`, no resumption, no early data.
+fn finish(b: ConfigBuilder<ClientConfig, WantsClientCert>) -> Arc<ClientConfig> {
+    let mut cfg = b.with_no_client_auth();
     cfg.alpn_protocols = vec![ALPN.to_vec()];
     cfg.resumption = rustls::client::Resumption::disabled();
     cfg.enable_early_data = false;
-    Ok(Arc::new(cfg))
+    Arc::new(cfg)
+}
+
+fn build(store: RootCertStore) -> Result<Arc<ClientConfig>, String> {
+    Ok(finish(versions()?.with_root_certificates(store)))
 }
 
 struct State {
@@ -451,4 +465,248 @@ pub(crate) fn split(io: Box<dyn ReadWrite>) -> io::Result<SplitIo> {
 /// call and is refused by std).
 pub(crate) fn timeout(d: Duration) -> Option<Duration> {
     Some(d.max(Duration::from_millis(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    //! `TrustRoots::Verifier` (mobile spec 7.6, 18.6): the outer TLS asks
+    //! the given verifier, a refusal fails the connection, and the profile
+    //! (TLS 1.3, ALPN) is the one the other roots get.
+
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
+    use rustls::client::WebPkiServerVerifier;
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
+    use rustls::{
+        DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme, StreamOwned,
+    };
+
+    use super::*;
+
+    struct AwsKey {
+        kp: EcdsaKeyPair,
+        pkcs8: Vec<u8>,
+    }
+
+    impl AwsKey {
+        fn generate() -> Self {
+            let rng = SystemRandom::new();
+            let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            let pkcs8 = doc.as_ref().to_vec();
+            let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8).unwrap();
+            Self { kp, pkcs8 }
+        }
+    }
+
+    impl rcgen::PublicKeyData for AwsKey {
+        fn der_bytes(&self) -> &[u8] {
+            self.kp.public_key().as_ref()
+        }
+
+        fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+            &rcgen::PKCS_ECDSA_P256_SHA256
+        }
+    }
+
+    impl rcgen::SigningKey for AwsKey {
+        fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+            self.kp
+                .sign(&SystemRandom::new(), msg)
+                .map(|s| s.as_ref().to_vec())
+                .map_err(|_| rcgen::Error::RemoteKeyError)
+        }
+    }
+
+    /// A random positive serial number.
+    fn serial() -> rcgen::SerialNumber {
+        let mut b: [u8; 8] = hermitty_crypto::random().unwrap();
+        b[0] &= 0x7f;
+        b[0] |= 0x01;
+        rcgen::SerialNumber::from(b.to_vec())
+    }
+
+    /// A throw-away root and a server certificate for `localhost`.
+    fn test_ca() -> (CertificateDer<'static>, CertificateDer<'static>, Vec<u8>) {
+        let ca_key = AwsKey::generate();
+        let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca.distinguished_name
+            .push(rcgen::DnType::CommonName, "throwaway outer test CA");
+        ca.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::DigitalSignature,
+        ];
+        ca.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        ca.not_after = rcgen::date_time_ymd(2099, 1, 1);
+        ca.serial_number = Some(serial());
+        let root = ca.self_signed(&ca_key).unwrap().der().clone();
+        let issuer = rcgen::Issuer::new(ca, &ca_key);
+        let leaf_key = AwsKey::generate();
+        let mut leaf = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+        leaf.is_ca = rcgen::IsCa::NoCa;
+        leaf.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+        leaf.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        leaf.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        leaf.not_after = rcgen::date_time_ymd(2099, 1, 1);
+        leaf.serial_number = Some(serial());
+        let cert = leaf.signed_by(&leaf_key, &issuer).unwrap().der().clone();
+        (root, cert, leaf_key.pkcs8)
+    }
+
+    /// A stand-in for the phone's platform verifier: WebPKI against the
+    /// test root, or a refusal; records the names it was asked about.
+    #[derive(Debug)]
+    struct Recording {
+        inner: Arc<WebPkiServerVerifier>,
+        refuse: bool,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl ServerCertVerifier for Recording {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            intermediates: &[CertificateDer<'_>],
+            server_name: &ServerName<'_>,
+            ocsp: &[u8],
+            now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(server_name.to_str().into_owned());
+            if self.refuse {
+                return Err(rustls::Error::General(
+                    "refused by the test platform".into(),
+                ));
+            }
+            self.inner
+                .verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            self.inner.verify_tls12_signature(message, cert, dss)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            self.inner.verify_tls13_signature(message, cert, dss)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.inner.supported_verify_schemes()
+        }
+    }
+
+    fn recording(root: &CertificateDer<'static>, refuse: bool) -> Arc<Recording> {
+        let mut store = RootCertStore::empty();
+        store.add(root.clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(store), provider)
+            .build()
+            .unwrap();
+        Arc::new(Recording {
+            inner,
+            refuse,
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// A TLS 1.3 server answering one `ping` with `pong`.
+    fn server(leaf: CertificateDer<'static>, key: Vec<u8>) -> (u16, std::thread::JoinHandle<()>) {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut cfg = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+            )
+            .unwrap();
+        cfg.alpn_protocols = vec![ALPN.to_vec()];
+        let cfg = Arc::new(cfg);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let join = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut t = StreamOwned::new(ServerConnection::new(cfg).unwrap(), s);
+            let mut ping = [0u8; 4];
+            if t.read_exact(&mut ping).is_ok() && &ping == b"ping" {
+                let _ = t.write_all(b"pong");
+                t.conn.send_close_notify();
+                let _ = t.flush();
+            }
+        });
+        (port, join)
+    }
+
+    fn dial(port: u16, cfg: Arc<ClientConfig>) -> Result<OuterTls, String> {
+        let sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        sock.set_read_timeout(timeout(Duration::from_secs(5)))
+            .unwrap();
+        OuterTls::connect(
+            sock,
+            cfg,
+            "localhost",
+            Instant::now() + Duration::from_secs(5),
+        )
+    }
+
+    #[test]
+    fn the_outer_tls_asks_the_given_verifier() {
+        let (root, leaf, key) = test_ca();
+        let v = recording(&root, false);
+        let cfg = client_config(&TrustRoots::Verifier(v.clone())).unwrap();
+        assert_eq!(cfg.alpn_protocols, vec![ALPN.to_vec()]);
+        let (port, join) = server(leaf, key);
+        let mut t = dial(port, cfg).unwrap();
+        t.write_all(b"ping").unwrap();
+        t.flush().unwrap();
+        let mut pong = [0u8; 4];
+        t.read_exact(&mut pong).unwrap();
+        assert_eq!(&pong, b"pong");
+        join.join().unwrap();
+        assert_eq!(*v.asked.lock().unwrap(), vec!["localhost".to_owned()]);
+    }
+
+    #[test]
+    fn a_verifier_refusal_fails_the_outer_tls() {
+        let (root, leaf, key) = test_ca();
+        let v = recording(&root, true);
+        let (port, join) = server(leaf, key);
+        let e = dial(
+            port,
+            client_config(&TrustRoots::Verifier(v.clone())).unwrap(),
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("refused by the test platform"), "{e}");
+        join.join().unwrap();
+        assert_eq!(v.asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_chain_the_verifier_does_not_trust_fails_the_outer_tls() {
+        let (root, _, _) = test_ca();
+        let (_, leaf, key) = test_ca();
+        let v = recording(&root, false);
+        let (port, join) = server(leaf, key);
+        assert!(dial(port, client_config(&TrustRoots::Verifier(v)).unwrap()).is_err());
+        join.join().unwrap();
+    }
 }
