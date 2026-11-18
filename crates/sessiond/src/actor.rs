@@ -4016,6 +4016,8 @@ pub fn daemon_ports(
     if let (Some(e), Some(p)) = (&events, &push) {
         e.set_push(p.clone() as Arc<dyn crate::msg::PushPort>);
     }
+    // The broker link's tunnel grant comes from the grant agent (8.3, 9.6).
+    broker.set_services(services.clone() as Arc<dyn crate::msg::ServicesPort>);
     let ports = Ports {
         bus: events.clone().map(|e| e as Arc<dyn Bus>),
         persist: Some(files.clone() as Arc<dyn Persist>),
