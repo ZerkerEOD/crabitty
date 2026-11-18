@@ -176,9 +176,7 @@ fn send(
     }
     // The head, the body and room for chunk framing; saturating, since
     // `max_body` is the caller's.
-    let cap = MAX_HEAD
-        .saturating_add(max_body)
-        .saturating_add(64 << 10);
+    let cap = MAX_HEAD.saturating_add(max_body).saturating_add(64 << 10);
     let mut raw = Vec::new();
     let mut buf = vec![0u8; READ_CHUNK];
     let refused = |r: Refused| match r {
