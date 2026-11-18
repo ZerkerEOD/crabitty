@@ -160,6 +160,18 @@ pub struct TestOptions {
     /// Phase 6 (EXIT6): the sync agent's grants; `None`: the grant
     /// agent's device-subject sync grant, as in the daemon.
     pub sync_grants: Option<Arc<dyn crate::sync::SyncGrants>>,
+    /// Phase 6: the grant agent's network (`None`: the relay agent's
+    /// exchanges, so the [`helper`](Self::helper)'s or none; exit tests pass
+    /// in-process exchanges to the Go services).
+    pub service_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
+    /// With [`services`](Self::services): the plugin host's factory
+    /// instead of the platform's (a scripted host that asks for grants,
+    /// supporter-services 13.3).
+    pub plugin_factory: Option<Arc<dyn hermitty_core::plugins::BridgeFactory>>,
+    /// With [`services`](Self::services): the device registry's wall clock
+    /// (Unix ms) instead of the system's, so a test can let the daemon key
+    /// rotation window (7.7, 30 days) run out.
+    pub device_clock: Option<crate::devices::WallClock>,
 }
 
 impl Default for TestOptions {
@@ -190,6 +202,9 @@ impl Default for TestOptions {
             helper: None,
             sync_exchanges: None,
             sync_grants: None,
+            service_exchanges: None,
+            plugin_factory: None,
+            device_clock: None,
         }
     }
 }
@@ -450,6 +465,9 @@ impl TestDaemon {
                     sources: Some(sources.clone()),
                     sync_exchanges: o.sync_exchanges.clone(),
                     sync_grants: o.sync_grants.clone(),
+                    service_exchanges: o.service_exchanges.clone(),
+                    plugin_factory: o.plugin_factory.clone(),
+                    device_clock: o.device_clock.clone(),
                 },
             )?;
             (p, Some(s))

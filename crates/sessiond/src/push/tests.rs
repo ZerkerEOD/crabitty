@@ -96,6 +96,7 @@ impl RelayLink for Link {
         _device: &PublicKey,
         _label: &str,
         _k_notify: &[u8; 32],
+        _push: bool,
     ) -> Result<PairedWatch, String> {
         Err("not in this test".into())
     }

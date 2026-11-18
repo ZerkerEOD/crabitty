@@ -221,7 +221,13 @@ fn answers() -> Vec<(u8, ControlMsg)> {
                 recovery_code: "ABCDE-FGHJK".into(),
             },
         ),
-        (17, ControlMsg::Done),
+        (
+            17,
+            ControlMsg::SyncInviteUri {
+                uri: "join:0123456789abcdef#k=AAAA".into(),
+            },
+        ),
+        (18, ControlMsg::Done),
     ]
 }
 
@@ -254,6 +260,7 @@ fn the_seed_answers_are_valid() {
             14 => a::paired_via(m, None).is_ok(),
             15 => a::daemon_key_rotation(m).is_ok(),
             16 => a::recovery_code(m).is_ok(),
+            17 => a::sync_invite_uri(m).is_ok(),
             _ => a::done(&m).is_ok(),
         };
         assert!(ok, "selector {sel}");

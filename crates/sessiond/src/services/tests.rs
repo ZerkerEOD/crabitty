@@ -169,8 +169,12 @@ fn entry(key: PublicKey, epoch: u32, started_ms: u64) -> DeviceEntry {
 #[derive(Default)]
 struct Relay {
     presented: Mutex<Vec<String>>,
-    watched: Mutex<Vec<(PublicKey, String, [u8; 32])>>,
+    watched: Mutex<Vec<Watched>>,
 }
+
+/// A paired watch as the fake relay link saw it: device, label,
+/// `K_notify`, push.
+type Watched = (PublicKey, String, [u8; 32], bool);
 
 impl RelayLink for Relay {
     fn enrolled(&self) -> Option<String> {
@@ -193,11 +197,12 @@ impl RelayLink for Relay {
         device: &PublicKey,
         label: &str,
         k_notify: &[u8; 32],
+        push: bool,
     ) -> Result<PairedWatch, String> {
         self.watched
             .lock()
             .unwrap()
-            .push((device.clone(), label.to_owned(), *k_notify));
+            .push((device.clone(), label.to_owned(), *k_notify, push));
         Ok(PairedWatch {
             handle: [9; 16],
             relay_url: "https://relay.example".into(),
@@ -1131,7 +1136,8 @@ fn a_paired_watch_uses_the_devices_notify_key() {
         }
     );
     let watched = w.relay.watched.lock().unwrap().clone();
-    assert_eq!(watched, vec![(dev.public(), "phone".to_owned(), k)]);
+    // 10.4: the push flag reaches the relay link.
+    assert_eq!(watched, vec![(dev.public(), "phone".to_owned(), k, true)]);
     // Paired over SSH: no exporter key.
     let ssh = Identity::generate().unwrap();
     w.devices.0.lock().unwrap().push(entry(ssh.public(), 0, T0));
@@ -1226,7 +1232,12 @@ fn the_sync_grant_is_the_device_subjects_and_its_refusal_is_reported() {
     w.fake
         .refuse(device.key_id(), "not_entitled", "no sync for this device");
     match w.svc.renew_sync_grant() {
-        Renewal::NotEntitled(r) => assert!(r.contains("no sync for this device"), "{r}"),
+        // The code with our own text; the service's words are not passed
+        // on (threat model item 16).
+        Renewal::NotEntitled(r) => {
+            assert!(r.contains("not_entitled"), "{r}");
+            assert!(!r.contains("no sync for this device"), "{r}");
+        }
         other => panic!("{other:?}"),
     }
     assert_eq!(

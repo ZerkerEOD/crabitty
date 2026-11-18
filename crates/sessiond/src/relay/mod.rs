@@ -879,6 +879,7 @@ impl crate::push::RelayLink for RelayService {
         device: &PublicKey,
         label: &str,
         k_notify: &[u8; 32],
+        push: bool,
     ) -> Result<crate::push::PairedWatch, String> {
         let (device, key) = (device.clone(), NotifyKey::from_bytes(*k_notify));
         let label = text::sanitize(label, WATCHER_LABEL_MAX);
@@ -887,6 +888,7 @@ impl crate::push::RelayLink for RelayService {
                 device,
                 label,
                 key,
+                push,
                 reply,
             })
             .map_err(|e| e.message)?;

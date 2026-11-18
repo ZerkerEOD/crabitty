@@ -161,3 +161,25 @@ impl FileStore {
         crate::persist::write_atomic(&self.dir, SERVICES_FILE, &bytes).map_err(|e| e.to_string())
     }
 }
+
+/// Fuzz body (supporter-services 23.4; J4): `services.json` as untrusted
+/// bytes. What [`ServicesFile::parse`] accepts names known services with
+/// credential-free URLs and survives its own serialisation unchanged.
+/// Never panics.
+#[doc(hidden)]
+pub fn fuzz_services_json(data: &[u8]) {
+    if data.len() > SERVICES_FILE_MAX {
+        return;
+    }
+    let Ok(f) = ServicesFile::parse(data) else {
+        return;
+    };
+    assert_eq!(f.v, 1);
+    for (name, url) in &f.urls {
+        let svc = Service::parse(name).expect("a known service");
+        let u = ServiceUrl::parse_with(url, svc, true).expect("a service URL");
+        assert!(u.credential().is_none());
+    }
+    let again = serde_json::to_vec(&f).expect("serialises");
+    assert_eq!(ServicesFile::parse(&again).as_ref(), Ok(&f));
+}

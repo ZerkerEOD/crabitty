@@ -22,9 +22,12 @@
 //! the URL it was set with (the exchange is pinned to it, 9.6), and never
 //! appears in an answer, a log line, an event or `Debug` output. Grants
 //! go to the key store only; their `lim` and `acct` are never read (9.2).
-//! A refusal's reason is kept sanitised (at most 256 bytes) for the
-//! desktop's services page (`ServiceStatusReply.reason`), never
-//! interpreted.
+//! A refusal reaches clients only as its code with a fixed text of this
+//! module ([`refusal_text`]); the service's own free-text reason is never
+//! passed on (it could carry supporter, price or purchase wording into a
+//! client that a phone build shares, threat model item 16). Local
+//! failures are kept sanitised (at most 256 bytes) for the desktop's
+//! services page (`ServiceStatusReply.reason`).
 
 pub mod store;
 
@@ -345,6 +348,28 @@ fn err(code: ErrorCode, m: impl Into<String>) -> ControlMsg {
 
 fn reason(s: &str) -> String {
     text::sanitize(s, MAX_REASON)
+}
+
+/// What a client is shown for a grant refusal (9.3): the code, when it is
+/// a plain protocol token, with a fixed text of ours. The service's own
+/// reason is never shown (threat model item 16).
+pub(crate) fn refusal_text(code: &str) -> String {
+    let plain = !code.is_empty()
+        && code.len() <= 32
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    let what = match code {
+        "not_entitled" => "the service does not cover this subject",
+        "limited" => "a limit of the service was reached",
+        "unavailable" => "the service could not answer now",
+        _ => "the service refused the grant",
+    };
+    if plain {
+        format!("refused: {code} ({what})")
+    } else {
+        format!("refused ({what})")
+    }
 }
 
 /// A device reference's key id (32 lowercase hex digits).
@@ -721,13 +746,8 @@ impl Inner {
     }
 
     /// One grant request for every subject (9.6); the refusals, by
-    /// subject (code, reason).
-    fn request(
-        &self,
-        s: Service,
-        url: &ServiceUrl,
-        daemon: &Identity,
-    ) -> Vec<(KeyId, String, String)> {
+    /// subject (their codes; the service's reasons are not kept).
+    fn request(&self, s: Service, url: &ServiceUrl, daemon: &Identity) -> Vec<(KeyId, String)> {
         let mut refused = Vec::new();
         let Some(exchanges) = &self.o.exchanges else {
             return refused;
@@ -773,10 +793,8 @@ impl Inner {
                     ok = false;
                     self.failed(s, "the service answered a grant for another subject");
                 }
-                GrantOutcome::Refused {
-                    code, reason: why, ..
-                } => {
-                    refused.push((sub, code.clone(), why.clone()));
+                GrantOutcome::Refused { code, .. } => {
+                    refused.push((sub, code.clone()));
                     if sub != me {
                         log(&format!(
                             "{}: the device's grant was refused ({code})",
@@ -785,11 +803,7 @@ impl Inner {
                         continue;
                     }
                     ok = false;
-                    let m = if why.is_empty() {
-                        format!("refused: {code}")
-                    } else {
-                        format!("refused: {code}: {why}")
-                    };
+                    let m = refusal_text(&code);
                     if code == "not_entitled" {
                         self.ending(s, &m, &me);
                     } else {
@@ -846,11 +860,11 @@ impl Inner {
             Err(e) => return Renewal::Unavailable(reason(&format!("the daemon identity: {e}"))),
         };
         let refused = self.request(s, &url, &daemon);
-        if let Some((_, code, why)) = refused.iter().find(|(k, ..)| *k == dev) {
+        if let Some((_, code)) = refused.iter().find(|(k, _)| *k == dev) {
             return if code == "not_entitled" {
-                Renewal::NotEntitled(reason(why))
+                Renewal::NotEntitled(refusal_text(code))
             } else {
-                Renewal::Unavailable(reason(&format!("refused: {code}")))
+                Renewal::Unavailable(refusal_text(code))
             };
         }
         match self.grant(s, &dev) {
@@ -1136,7 +1150,7 @@ impl Inner {
         }
     }
 
-    fn watch_paired(&self, peer: &PeerInfo) -> ControlMsg {
+    fn watch_paired(&self, peer: &PeerInfo, push: bool) -> ControlMsg {
         let Some(id) = peer_key_id(peer) else {
             return err(ErrorCode::Forbidden, "only a paired device, for itself");
         };
@@ -1158,7 +1172,7 @@ impl Inner {
             Ok(k) => k,
             Err(e) => return err(ErrorCode::Failed, e),
         };
-        match relay.watch_paired(&entry.key, &entry.name, &k) {
+        match relay.watch_paired(&entry.key, &entry.name, &k, push) {
             Ok(w) => ControlMsg::WatchPairedGranted {
                 handle: w.handle,
                 relay_url: w.relay_url,
@@ -1296,7 +1310,7 @@ impl ServicesPort for ServicesService {
                 i.grant_deposit(peer, service_of(service), &grant)
             }
             ControlMsg::GrantNeeds => i.grant_needs(),
-            ControlMsg::WatchPaired { push: _ } => i.watch_paired(peer),
+            ControlMsg::WatchPaired { push } => i.watch_paired(peer, push),
             ControlMsg::PushTarget {
                 push_id,
                 relay_url,

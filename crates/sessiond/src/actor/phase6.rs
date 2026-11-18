@@ -280,13 +280,19 @@ impl Actor {
             })
             .collect();
         for c in conns {
+            // Best effort: the shutdown below may overtake it.
             self.error(
                 c,
                 ErrorCode::Forbidden,
                 "this device was revoked",
                 ErrorAbout::Request,
             );
-            self.close_conn(c);
+            // Shut down here, not through the connection's scheduler (a
+            // queued close may run after the answer): the transport is
+            // closed before `Done` (4.4).
+            if let Some(i) = self.h.port(c) {
+                i.port.shutdown_now();
+            }
             // Forget the connection now, not when its reader ends: until
             // then the reader may still deliver messages it decoded, and
             // its input route would stay open (23.2: nothing from the

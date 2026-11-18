@@ -316,6 +316,13 @@ pub trait ConnPort: Send + Sync {
     }
     /// Flushes what is queued (best effort, bounded) and closes.
     fn close(&self);
+    /// Ends the connection now, from the calling thread: the transport is
+    /// shut down before this returns, and anything still queued may be
+    /// lost (revocation, supporter-services 4.4: closed before the
+    /// request is answered). Default: [`close`](Self::close).
+    fn shutdown_now(&self) {
+        self.close();
+    }
 }
 
 /// What a connection registers with the actor after its hello.

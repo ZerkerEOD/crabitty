@@ -209,11 +209,31 @@ fn go_testdata(name: &str) -> Option<PathBuf> {
 }
 
 fn skip(name: &str) {
-    eprintln!(
-        "skipping: the Go grant vectors ({name}) were not found next to this checkout \
+    let why = format!(
+        "the Go grant vectors ({name}) were not found next to this checkout \
          (set {}_SERVICES_REPO to the services repository to cross-verify)",
         hermitty_brand::ENV_PREFIX
     );
+    eprintln!("skipping: {why}");
+    log_skip(&format!("grant fixtures: Go {name}"), &why);
+}
+
+/// Records a skip in the gate's skip log (`<ENV_PREFIX>_TEST_SKIP_LOG`,
+/// `scripts/phase5/gate-skips.sh`; the same format as
+/// `hermitty_sessiond::testing::skip`), so a gate run without the services
+/// checkout lists this test instead of passing it silently.
+fn log_skip(test: &str, why: &str) {
+    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)) {
+        use std::io::Write as _;
+        let line = format!("{test}\t{}\n", why.replace(['\n', '\t'], " "));
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
 }
 
 /// The Go service's grant vectors agree with this crate's parse and

@@ -347,9 +347,17 @@ impl DaemonPlugins {
     }
 
     /// A client answered a confirmation (`ConfirmAnswer`). Only the client
-    /// that was asked, and only while it is read-write, may answer; any
-    /// other answer is ignored.
-    pub fn confirm_answer(&self, conn: ConnId, role: Role, id: u64, choice: ConfirmChoice) {
+    /// that was asked may answer (any other answer is ignored), and it
+    /// approves only while it is read-write and an admin peer
+    /// (supporter-services 13.3); otherwise its answer is a refusal.
+    pub fn confirm_answer(
+        &self,
+        conn: ConnId,
+        role: Role,
+        admin: bool,
+        id: u64,
+        choice: ConfirmChoice,
+    ) {
         let asked = {
             let mut a = lock(&self.asked);
             match a.get(&id) {
@@ -359,6 +367,7 @@ impl DaemonPlugins {
         };
         let Some(asked) = asked else { return };
         let yes = role == Role::ReadWrite
+            && admin
             && matches!(choice, ConfirmChoice::Accept | ConfirmChoice::AcceptAlways);
         if let Some(h) = lock(&self.bridge).as_mut() {
             h.ui_event(&asked.plugin, UiEvent::Confirmed(id, yes));

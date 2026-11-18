@@ -10,10 +10,12 @@
 //! connection made with its device key, over which the client attaches
 //! and types into the remote pane.
 //!
-//! Not here: channel data and grant prompts to a read-only device (the
-//! plugin host in a test daemon has no plugin installed here; the
-//! enforcement point is the Phase 5 one, unchanged, tested by
-//! `exit_readonly_channel`).
+//! `grant_prompts_go_only_to_admin_peers` (13.3): with a scripted plugin
+//! host in the daemon, a grant prompt goes only to the admin device, never
+//! to the read-write or read-only device (even when the read-write one was
+//! active last); their forged answers change nothing; with no admin
+//! attached the prompt is denied. The read-only device's channel data
+//! never reaches the plugin host, the read-write device's does.
 
 #![cfg(unix)]
 
@@ -118,6 +120,11 @@ fn roles_from_the_registry_bind_every_network_connection() {
         ControlMsg::DeviceRevoke {
             key_id: ro.key_id().0,
         },
+        // Never over a network connection, whatever the role (6.6).
+        ControlMsg::ServiceSet {
+            service: hermitty_session_proto::msg::ServiceKind::Relay,
+            url: "https://relay.example".into(),
+        },
     ] {
         w.control(c.clone());
         let m = w.expect("an answer", |m| {
@@ -131,8 +138,9 @@ fn roles_from_the_registry_bind_every_network_connection() {
         });
         assert!(forbidden(&m), "{c:?}: {m:?}");
     }
-    // `ServiceSet`, `EnrollNonce`, `RotateDaemonKey` never over a network
-    // connection, whatever the role (6.6).
+    // `ServiceSet`, `EnrollOverSsh`, `EnrollNonce`, `RotateDaemonKey`
+    // never over a network connection, whatever the role (6.6): the admin
+    // device below.
 
     // Admin: may invite.
     let ad = fresh_device();
@@ -155,6 +163,17 @@ fn roles_from_the_registry_bind_every_network_connection() {
         ControlMsg::Invitation { .. }
     ));
     for c in [
+        ControlMsg::ServiceSet {
+            service: hermitty_session_proto::msg::ServiceKind::Relay,
+            url: "https://relay.example".into(),
+        },
+        ControlMsg::EnrollOverSsh {
+            public: ad.public().sec1().to_vec(),
+            name: "x".into(),
+            platform: hermitty_session_proto::msg::Platform::Linux,
+            install_id: [1; 16],
+            sig: vec![0; 64],
+        },
         ControlMsg::EnrollNonce,
         ControlMsg::RotateDaemonKey {
             step: hermitty_session_proto::msg::RotationStep::Status,
@@ -307,4 +326,223 @@ fn a_gui_client_dials_through_its_local_daemon() {
     assert!(forbidden(&m), "{m:?}");
     // The local daemon's own connection is unaffected.
     assert!(c.list(false).is_ok());
+}
+
+// ------------------------------------------------- grant prompts (13.3)
+
+const PLUGIN: &str = "dev.example.grants";
+
+#[derive(Default)]
+struct HostState {
+    waker: Option<std::sync::Arc<dyn hermitty_core::Waker>>,
+    requests: Vec<hermitty_core::plugins::PluginRequest>,
+    ui: Vec<(String, hermitty_core::plugins::UiEvent)>,
+    data: Vec<Vec<u8>>,
+}
+
+/// A plugin host that asks for grants when the test says so and records
+/// the answers and the channel data it is given.
+#[derive(Clone, Default)]
+struct ScriptedHost(std::sync::Arc<std::sync::Mutex<HostState>>);
+
+impl ScriptedHost {
+    fn state(&self) -> std::sync::MutexGuard<'_, HostState> {
+        self.0.lock().expect("host state")
+    }
+
+    /// A plugin asks for a grant (a confirmation prompt with this id).
+    fn ask(&self, prompt: u64) {
+        let waker = {
+            let mut s = self.state();
+            s.requests
+                .push(hermitty_core::plugins::PluginRequest::Confirm {
+                    plugin: PLUGIN.into(),
+                    prompt,
+                    window: None,
+                    request: hermitty_core::ConfirmRequest {
+                        title: "Allow pty.write?".into(),
+                        detail: "type into the shell".into(),
+                        accept: "Allow".into(),
+                        destructive: false,
+                    },
+                });
+            s.waker.clone().expect("the host started")
+        };
+        waker.wake();
+    }
+
+    fn answers(&self) -> Vec<(u64, bool)> {
+        self.state()
+            .ui
+            .iter()
+            .filter_map(|(p, e)| match e {
+                hermitty_core::plugins::UiEvent::Confirmed(id, yes) if p == PLUGIN => {
+                    Some((*id, *yes))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl hermitty_core::plugins::PluginBridge for ScriptedHost {
+    fn start(
+        &mut self,
+        start: hermitty_core::plugins::BridgeStart,
+    ) -> Result<(), hermitty_core::plugins::BridgeError> {
+        self.state().waker = Some(start.waker);
+        Ok(())
+    }
+    fn contributions(&self) -> std::sync::Arc<hermitty_core::plugins::Contributions> {
+        std::sync::Arc::default()
+    }
+    fn run_action(
+        &mut self,
+        a: &hermitty_config::ActionRef,
+        _: hermitty_core::plugins::Invocation,
+    ) -> Result<(), hermitty_core::action::ActionError> {
+        Err(hermitty_core::action::ActionError::Unknown(a.id().into()))
+    }
+    fn ui_event(&mut self, plugin: &str, event: hermitty_core::plugins::UiEvent) {
+        self.state().ui.push((plugin.into(), event));
+    }
+    fn core_event(&mut self, _: hermitty_core::plugins::CoreEvent) {}
+    fn set_enabled(&mut self, _: &str, _: bool) {}
+    fn take_requests(&mut self) -> Vec<hermitty_core::plugins::PluginRequest> {
+        std::mem::take(&mut self.state().requests)
+    }
+    fn shutdown(&mut self) {}
+    fn channel_open(&mut self, _: hermitty_core::plugins::ChannelOpen) -> Result<(), String> {
+        Ok(())
+    }
+    fn channel_data(&mut self, _chan: u64, bytes: Vec<u8>) {
+        self.state().data.push(bytes);
+    }
+}
+
+impl hermitty_core::plugins::BridgeFactory for ScriptedHost {
+    fn create(
+        &self,
+        _: &hermitty_core::plugins::PluginsConfig,
+    ) -> Box<dyn hermitty_core::plugins::PluginBridge> {
+        Box::new(self.clone())
+    }
+}
+
+/// Every control message `n` receives up to the answer of a `DevicesList`
+/// it sends now (the daemon answers in order, so anything it sent this
+/// connection before is in the list).
+fn until_synced(n: &mut exit6_common::Net) -> Vec<ControlMsg> {
+    n.control(ControlMsg::DevicesList);
+    let mut seen = Vec::new();
+    loop {
+        match n.recv(T) {
+            Some(ControlMsg::Devices { .. }) => return seen,
+            Some(m) => seen.push(m),
+            None => panic!("no Devices answer; got {seen:?}"),
+        }
+    }
+}
+
+fn asked(seen: &[ControlMsg]) -> bool {
+    seen.iter()
+        .any(|m| matches!(m, ControlMsg::ConfirmRequest(_)))
+}
+
+#[test]
+fn grant_prompts_go_only_to_admin_peers() {
+    let host = ScriptedHost::default();
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        tls_listen: Some("127.0.0.1:0".parse().expect("address")),
+        net_limits: Some(exit6_common::relaxed()),
+        plugin_factory: Some(std::sync::Arc::new(host.clone())),
+        ..TestOptions::default()
+    })
+    .expect("test daemon");
+    // The local admin makes the session but does not attach: no local
+    // client can take the prompt.
+    let local = td.connect();
+    let sid = session(&local, "grants");
+    let (ro, rw, ad) = (fresh_device(), fresh_device(), fresh_device());
+    let (mut r, _) = pair_by_uri(&td, &invite(&local, DeviceRole::ReadOnly), &ro);
+    let (mut w, _) = pair_by_uri(&td, &invite(&local, DeviceRole::ReadWrite), &rw);
+    let (mut a, role) = pair_by_uri(&td, &invite(&local, DeviceRole::Admin), &ad);
+    assert_eq!(role, DeviceRole::Admin);
+    a.attach(SessionTarget::Id(sid));
+    r.attach(SessionTarget::Id(sid));
+    let pane = w.attach(SessionTarget::Id(sid));
+    // The read-write device is the most recently active client (the
+    // Phase 5 rule would have asked it).
+    w.type_into(pane, b"x");
+    assert!(wait_until(|| td.scripts().written(pane) == b"x"));
+    assert!(
+        wait_until(|| host.state().waker.is_some()),
+        "the plugin host started at the session's activity"
+    );
+
+    host.ask(1);
+    match a.expect("ConfirmRequest", |m| {
+        matches!(m, ControlMsg::ConfirmRequest(_))
+    }) {
+        ControlMsg::ConfirmRequest(c) => assert_eq!(c.id, 1),
+        _ => unreachable!(),
+    }
+    // Forged answers from the devices that were not asked.
+    for n in [&mut w, &mut r] {
+        n.control(ControlMsg::ConfirmAnswer {
+            id: 1,
+            choice: hermitty_session_proto::msg::ConfirmChoice::Accept,
+        });
+        assert!(!asked(&until_synced(n)), "a non-admin device was asked");
+    }
+    assert!(host.answers().is_empty(), "a forged answer counted");
+    a.control(ControlMsg::ConfirmAnswer {
+        id: 1,
+        choice: hermitty_session_proto::msg::ConfirmChoice::Accept,
+    });
+    assert!(
+        wait_until(|| host.answers() == [(1, true)]),
+        "{:?}",
+        host.answers()
+    );
+
+    // Channel data: the read-only device's never reaches the plugin host,
+    // the read-write device's does.
+    for (n, bytes) in [
+        (&mut r, b"from read-only".as_slice()),
+        (&mut w, b"from read-write".as_slice()),
+    ] {
+        n.send(hermitty_session_proto::Message::Plugin(
+            hermitty_session_proto::msg::PluginMsg::ChannelOpen {
+                chan: 1,
+                plugin: PLUGIN.into(),
+                name: "c".into(),
+            },
+        ));
+        n.send(hermitty_session_proto::Message::Plugin(
+            hermitty_session_proto::msg::PluginMsg::ChannelData {
+                chan: 1,
+                bytes: bytes.to_vec(),
+            },
+        ));
+        until_synced(n);
+    }
+    assert!(wait_until(|| !host.state().data.is_empty()));
+    assert_eq!(host.state().data, vec![b"from read-write".to_vec()]);
+
+    // No admin attached: the prompt is denied, and still no other device
+    // is asked.
+    drop(a);
+    host.ask(2);
+    assert!(
+        wait_until(|| host.answers().contains(&(2, false))),
+        "{:?}",
+        host.answers()
+    );
+    for n in [&mut w, &mut r] {
+        assert!(!asked(&until_synced(n)), "a non-admin device was asked");
+    }
+    assert!(!host.answers().contains(&(2, true)));
 }

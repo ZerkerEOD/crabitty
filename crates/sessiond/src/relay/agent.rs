@@ -42,6 +42,8 @@ pub(crate) enum Cmd {
         device: PublicKey,
         label: String,
         key: NotifyKey,
+        /// 10.4: the relay also pushes the notices.
+        push: bool,
         reply: SyncSender<Result<WatchGranted, Refusal>>,
     },
     /// Supporter-services 10.3: a sealed push from the daemon key.
@@ -318,7 +320,7 @@ impl Agent {
                 label,
                 reply,
             } => {
-                let _ = reply.send(self.grant(&device, label, None));
+                let _ = reply.send(self.grant(&device, label, None, false));
             }
             Cmd::Unwatch { handle, reply } => {
                 let _ = reply.send(self.unwatch(&handle));
@@ -327,9 +329,10 @@ impl Agent {
                 device,
                 label,
                 key,
+                push,
                 reply,
             } => {
-                let _ = reply.send(self.grant(&device, label, Some(key)));
+                let _ = reply.send(self.grant(&device, label, Some(key), push));
             }
             Cmd::SendPush {
                 push_id,
@@ -499,12 +502,14 @@ impl Agent {
 
     /// A watch for `device`; `key` is its `K_notify` when the device
     /// derived it with this daemon (supporter-services 10.2), else a new
-    /// random one is made and travels in the answer (15.2).
+    /// random one is made and travels in the answer (15.2). `push`: the
+    /// relay also pushes the notices to the device (10.4).
     fn grant(
         &mut self,
         device: &PublicKey,
         watcher_label: String,
         key: Option<NotifyKey>,
+        push: bool,
     ) -> Result<WatchGranted, Refusal> {
         if self.agent.is_none() {
             return Err(Refusal::new(
@@ -551,7 +556,7 @@ impl Agent {
         let Some((agent, ex)) = self.agent.as_mut() else {
             return Err(Refusal::failed("the relay agent stopped"));
         };
-        if let Err(e) = agent.put_watch(&**ex, &handle, device, &u, &r) {
+        if let Err(e) = agent.put_watch_with(&**ex, &handle, device, &u, &r, push) {
             if !existing {
                 self.core.delete_key(&name);
             }
@@ -566,6 +571,7 @@ impl Agent {
             label: label.clone(),
             tags,
             created_ms: at,
+            push,
         };
         self.core
             .state
@@ -641,7 +647,7 @@ impl Agent {
             let Some((agent, ex)) = self.agent.as_mut() else {
                 return;
             };
-            match agent.put_watch(&**ex, &handle, &device, &u, &r) {
+            match agent.put_watch_with(&**ex, &handle, &device, &u, &r, g.push) {
                 Ok(()) => {
                     let (l, t) = (label.clone(), tags.clone());
                     let _ = self.core.state.update(|s| {

@@ -3725,6 +3725,10 @@ pub struct PortOptions {
     /// The sync agent's network (`None`: the `net-fetch` helper beside
     /// this executable; tests pass in-process exchanges).
     pub sync_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
+    /// The grant agent's network (`None`: the relay agent's exchanges,
+    /// the `net-fetch` helper; tests pass in-process exchanges so the
+    /// agent requests and deny-lists against the Go services, 9.6, 4.4).
+    pub service_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
     /// The device's sync grant (WP-SERVICES' grant agent; `None`: requests
     /// carry no grant, as under the `none` authorizer).
     pub sync_grants: Option<Arc<dyn crate::sync::SyncGrants>>,
@@ -3732,6 +3736,12 @@ pub struct PortOptions {
     /// specification's; tests that connect often through one broker relax
     /// them).
     pub net_limits: Option<crate::listen::NetLimits>,
+    /// The plugin host's factory (`None`: the platform's; tests pass a
+    /// scripted host to drive grant prompts, 13.3).
+    pub plugin_factory: Option<Arc<dyn hermitty_core::plugins::BridgeFactory>>,
+    /// The device registry's wall clock (`None`: the system clock; tests
+    /// move a manual one past the daemon key rotation window, 7.7).
+    pub device_clock: Option<crate::devices::WallClock>,
 }
 
 impl std::fmt::Debug for PortOptions {
@@ -3746,7 +3756,10 @@ impl std::fmt::Debug for PortOptions {
             .field("net_limits", &self.net_limits)
             .field("sources", &self.sources)
             .field("sync_exchanges", &self.sync_exchanges.is_some())
+            .field("service_exchanges", &self.service_exchanges.is_some())
             .field("sync_grants", &self.sync_grants.is_some())
+            .field("plugin_factory", &self.plugin_factory.is_some())
+            .field("device_clock", &self.device_clock.is_some())
             .finish()
     }
 }
@@ -3900,7 +3913,9 @@ pub fn daemon_ports(
     let panes_view = Arc::new(DaemonPanes::new(&cfg.info.host_label));
     let plugins = Arc::new(crate::plugins::DaemonPlugins::new(
         crate::plugins::DaemonPluginsOptions {
-            factory: {
+            factory: if let Some(f) = &o.plugin_factory {
+                Arc::clone(f)
+            } else {
                 let mut f = hermitty_plugin_host::platform::PlatformFactory::daemon(
                     dirs.clone(),
                     &dirs.state,
@@ -3969,6 +3984,9 @@ pub fn daemon_ports(
         d.app_version = cfg.info.app_version.clone();
         d.device_key = o.device_key.clone();
         d.listen = Some(Arc::new(phase6.listen_info.clone()));
+        if let Some(c) = &o.device_clock {
+            d.clock = Arc::clone(c);
+        }
         d.log = Some(Arc::new(crate::devices::PersistLog(
             files.clone() as Arc<dyn Persist>
         )));
@@ -4074,7 +4092,10 @@ pub fn daemon_ports(
         );
         so.devices = Some(devices.clone() as Arc<dyn crate::services::DeviceDirectory>);
         so.relay = relay.clone().map(|r| r as Arc<dyn crate::push::RelayLink>);
-        so.exchanges = relay.as_ref().map(|r| r.exchanges());
+        so.exchanges = o
+            .service_exchanges
+            .clone()
+            .or_else(|| relay.as_ref().map(|r| r.exchanges()));
         so.persist = Some(files.clone() as Arc<dyn Persist>);
         so.config = crate::services::ConfiguredUrls::of(config);
         if let Some(k) = &o.device_key {

@@ -3,9 +3,12 @@
 //! failure summary in the access log with no per-event records; plus the
 //! unpaired path continuing as an attach connection through the daemon's
 //! real connection layer, and every descriptor closed after a storm of bad
-//! clients. Loopback only (127.0.0.1, ports the OS picks); the device
-//! registry is the listener's fake (`listen::testkit::FakeDevices`) until
-//! WP-DEVICES' service is wired (J2).
+//! clients. Loopback only (127.0.0.1, ports the OS picks). Most tests run
+//! a listener over the listener's fake registry
+//! (`listen::testkit::FakeDevices`) to count precisely;
+//! `the_daemons_wired_listener_limits_and_logs_one_summary` runs the same
+//! limits against the daemon's own wired listener (`TestOptions.
+//! tls_listen`: its device registry and its access-log file).
 //!
 //! The tests share one process-wide count of open descriptors, so they run
 //! one at a time.
@@ -174,7 +177,13 @@ fn a_paired_device_goes_on_as_an_attach_connection() {
 #[test]
 fn a_client_hello_over_8_kib_closes() {
     let _s = serial();
-    let rig = rig(NetLimits::default());
+    // A handshake deadline far beyond the wait below: a close within the
+    // wait comes from the 8 KiB cap, not from the deadline.
+    let rig = rig(NetLimits {
+        handshake_timeout: Duration::from_secs(120),
+        ..NetLimits::default()
+    });
+    let start = Instant::now();
     let mut sock = TcpStream::connect(rig.addr).expect("connect");
     sock.set_read_timeout(Some(T)).expect("timeout");
     sock.write_all(&[22, 3, 1, 0x40, 0x00, 1, 0, 0x3f, 0xfc])
@@ -186,7 +195,61 @@ fn a_client_hello_over_8_kib_closes() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(closed_within(sock, T));
+    assert!(
+        start.elapsed() < T,
+        "closed by the cap, long before the 120 s handshake deadline"
+    );
     assert!(wait_until(T, || rig.listen.counters().auth_failures == 1));
+}
+
+/// Exit test 12 against the daemon's wired listener: its registry, its
+/// limits and its access-log file (`<state>/sessiond/access.log`).
+#[test]
+fn the_daemons_wired_listener_limits_and_logs_one_summary() {
+    let _s = serial();
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        tls_listen: Some("127.0.0.1:0".parse().expect("address")),
+        net_limits: Some(NetLimits {
+            summary_every: Duration::from_millis(500),
+            ..NetLimits::default()
+        }),
+        ..TestOptions::default()
+    })
+    .expect("test daemon");
+    let addr = td.tls_addr().expect("listener");
+    let listen = td.tls_listener_ref().expect("listener");
+    // 6.3: 20 handshakes from one source (each fails: no TLS), then the
+    // rate limit.
+    for _ in 0..25 {
+        let s = TcpStream::connect(addr).expect("connect");
+        drop(s);
+    }
+    assert!(wait_until(T, || {
+        let k = listen.counters();
+        k.auth_failures == 20 && k.rate_limited == 5
+    }));
+    let log = td
+        .state_dir()
+        .join(hermitty_sessiond::persist::SESSIOND_DIR)
+        .join("access.log");
+    let summaries = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("auth_failure_summary"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert!(wait_until(T, || !summaries().is_empty()));
+    // Two more summary intervals: still one record (no per-event records,
+    // and no summary while nothing failed).
+    std::thread::sleep(Duration::from_millis(1200));
+    let s = summaries();
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert!(s[0].contains("20 failed authentications"), "{}", s[0]);
+    assert!(s[0].contains("5 rate-limited"), "{}", s[0]);
 }
 
 #[test]

@@ -59,6 +59,13 @@ pub struct Grant {
     pub tags: Vec<String>,
     /// When it was granted (ms).
     pub created_ms: u64,
+    /// Supporter-services 10.4: the relay also pushes this watch's notices
+    /// to the device (`WatchPaired { push: true }`); kept so that a re-seal
+    /// registers the watch again with it. Absent in files without it
+    /// (false) and not written when false, so such a file is the Phase 5
+    /// one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub push: bool,
 }
 
 /// A watch this daemon holds (as a watcher).

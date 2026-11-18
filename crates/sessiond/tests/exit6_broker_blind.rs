@@ -20,17 +20,19 @@
 //!   ClientHello whose only key share is X25519MLKEM768 (0x11EC), and no
 //!   key of the device or of the daemon appears in the forwarded bytes (TLS
 //!   1.3 encrypts both raw public keys);
-//! - positive control (`the_canary_search_finds_canaries_sent_in_clear`):
-//!   the same search over the tap of a second brokertap broker finds
-//!   canaries a test daemon link and a device send through it without TLS,
-//!   in each view (raw, base64, hex, zstd).
+//! - positive control of 23.5 (`the_canaries_are_found_when_tls_is_turned_off`):
+//!   attach-protocol `Input` messages carrying the canaries cross a
+//!   brokertap broker over `TlsTransport::plaintext_duplex_for_tests`
+//!   (`session-tls/insecure-test-plaintext`, enabled only by this
+//!   package's dev-dependency; `just session-guards` refuses it in every
+//!   product graph and checks that it sees it in this test build), and the
+//!   same search finds every canary;
+//! - the search's own control (`the_canary_search_finds_canaries_sent_in_clear`):
+//!   canaries sent without TLS are found in each view (raw, base64, hex,
+//!   zstd).
 //!
 //! Not here: a plugin channel message (needs a plugin with a channel in
-//! the test daemon); the positive control with the attach protocol over
-//! `session-tls/insecure-test-plaintext` (the feature is not reachable
-//! from this crate's tests without a sessiond feature; the control sends
-//! raw bytes through the same broker and tap instead; see the EXIT6
-//! report).
+//! the test daemon).
 
 #![cfg(target_os = "linux")]
 
@@ -339,6 +341,138 @@ fn the_canary_search_finds_canaries_sent_in_clear() {
             hits.iter()
                 .any(|h| h.canary == i && h.view == view && !h.prefix_only),
             "canary {i} sent as {view} was not found in the tap's {view} view"
+        );
+    }
+    link.stop();
+}
+
+/// The plaintext control's daemon end: the attach protocol's bytes over
+/// `TlsTransport::plaintext_duplex_for_tests`, echoed.
+struct PlainEcho(hermitty_crypto::PublicKey);
+
+impl RendezvousSink for PlainEcho {
+    fn data_socket(&self, ws: hermitty_ws::WsStream) {
+        let device = self.0.clone();
+        std::thread::spawn(move || {
+            let Ok(d) = duplex(ws) else { return };
+            let mut t =
+                hermitty_session_tls::TlsTransport::plaintext_duplex_for_tests(d, peer(), device);
+            let mut buf = vec![0u8; 64 << 10];
+            loop {
+                match t.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => {
+                        if t.write_all(&buf[..n]).and_then(|()| t.flush()).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn peer() -> hermitty_session_transport::PeerInfo {
+    hermitty_session_transport::PeerInfo {
+        kind: hermitty_session_transport::PeerKind::Broker,
+        admin: false,
+        pid: None,
+        uid: None,
+        bridge_addr: None,
+        device: None,
+        role_ceiling: hermitty_session_transport::Role::ReadOnly,
+    }
+}
+
+/// The positive control of 1.2 with the test-only build flag that turns
+/// TLS off (`session-tls/insecure-test-plaintext`, a dev-dependency
+/// feature of this package): attach-protocol `Input` messages carrying the
+/// canaries go through the tapped broker over the plaintext transport and
+/// back; the same search finds every canary.
+#[test]
+fn the_canaries_are_found_when_tls_is_turned_off() {
+    let bin = match exit6_go::broker_bin(true) {
+        Ok(b) => b,
+        Err(why) => {
+            hermitty_sessiond::testing::skip("exit6_broker_blind_plaintext_control", &why);
+            return;
+        }
+    };
+    let broker = exit6_go::start_broker(&bin, &Authorizer::None, true);
+    let burl = BrokerUrl::parse(&broker.url(), false).expect("broker URL");
+    let daemon = Arc::new(Identity::generate().expect("key"));
+    let device = Arc::new(Identity::generate().expect("key"));
+    let rid: [u8; 16] = hermitty_crypto::random().expect("random");
+    let link = DaemonLink::start(
+        LinkOptions::new(
+            burl.clone(),
+            daemon.clone() as Arc<dyn KeySigner>,
+            rid,
+            None,
+            AddressPolicy::default(),
+        ),
+        Arc::new(PlainEcho(device.public())),
+    );
+    assert!(
+        wait_for(exit6_go::SLOW, || matches!(
+            link.state(),
+            hermitty_session_proto::msg::BrokerState::Registered { .. }
+        )),
+        "the control's link registered"
+    );
+    let exp = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("ms")
+        + 600_000;
+    let ticket = Ticket::sign(&*daemon, 0, rid, exp).expect("ticket");
+    let ws = connect_client(
+        &burl,
+        rid,
+        &ticket,
+        &AddressPolicy::default(),
+        Instant::now() + Duration::from_secs(10),
+    )
+    .expect("through the broker");
+    let mut t = hermitty_session_tls::TlsTransport::plaintext_duplex_for_tests(
+        duplex(ws).expect("duplex"),
+        peer(),
+        daemon.public(),
+    );
+    let cans = canaries(64);
+    let mut enc =
+        hermitty_session_proto::Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+    let mut out = Vec::new();
+    for (i, k) in cans.iter().enumerate() {
+        enc.encode(
+            &hermitty_session_proto::Message::Input(hermitty_session_proto::msg::InputMsg::Input {
+                pane: hermitty_session_proto::ids::PaneId(1),
+                input_seq: u32::try_from(i).expect("seq") + 1,
+                bytes: k.clone(),
+            }),
+            &mut out,
+        )
+        .expect("encodes");
+    }
+    t.write_all(&out).and_then(|()| t.flush()).expect("send");
+    let mut back = vec![0u8; out.len()];
+    t.read_exact(&mut back).expect("echo");
+    assert_eq!(back, out);
+    let tap = broker.dir.path("tap");
+    settled_tap(&tap);
+    let search = Search::new(&cans);
+    let mut hits = Vec::new();
+    for (what, bytes) in tap_views(&tap) {
+        hits.extend(search.scan(&bytes, &what));
+    }
+    for i in 0..cans.len() {
+        assert!(
+            hits.iter()
+                .any(|h| h.canary == i && h.view == "raw" && !h.prefix_only),
+            "canary {i} sent without TLS was not found in the tap"
         );
     }
     link.stop();

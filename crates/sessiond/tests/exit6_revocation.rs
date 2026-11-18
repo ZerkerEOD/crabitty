@@ -17,7 +17,9 @@ mod exit6_common;
 
 use std::time::{Duration, Instant};
 
-use exit6_common::{T, connect, daemon, daemon_key, fresh_device, invite, pair_by_uri, session};
+use exit6_common::{
+    T, connect, daemon, daemon_key, fresh_device, invite, pair_by_uri, session, tcp_established,
+};
 use hermitty_session_proto::msg::{ClientKind, ControlMsg, DeviceRole, Role, SessionTarget};
 use hermitty_session_tls::PinnedKeys;
 
@@ -36,12 +38,24 @@ fn a_revoked_device_is_cut_off_before_done_and_the_other_stays() {
     }
 
     // Revoke A: its connection is closed before the admin hears `Done`.
+    assert!(tcp_established(na.local_addr), "A is connected before");
+    assert!(tcp_established(nb.local_addr), "B is connected before");
     let start = Instant::now();
     admin.send(ControlMsg::DeviceRevoke {
         key_id: a.key_id().0,
     });
     admin.expect("Done", |m| matches!(m, ControlMsg::Done));
     let done_after = start.elapsed();
+    // Read at the moment `Done` is in hand: the daemon's shutdown of A's
+    // connection already reached A's socket (4.4: closed before the answer).
+    assert!(
+        !tcp_established(na.local_addr),
+        "A's connection was still open when Done arrived"
+    );
+    assert!(
+        tcp_established(nb.local_addr),
+        "B's connection is untouched"
+    );
     assert!(
         na.closed_within(Duration::from_millis(100)),
         "the revoked device's connection is closed"

@@ -16,6 +16,10 @@
 //!   `Switch { force: true }` switches; the listener presents only the next
 //!   key: the acknowledging device connects pinned to it, the device that
 //!   missed the window fails closed ("daemon key changed").
+//! - **The window runs out** (the registry's clock moved 30 days through
+//!   `TestOptions.device_clock`): `Switch { force: false }` switches
+//!   without every acknowledgement, and the device that never
+//!   acknowledged fails closed.
 //! - **The broker after the switch** (Go broker, `--authorizer static`):
 //!   the link registers with a deposited tunnel grant for the old subject;
 //!   a device's ticket works through the broker; after the switch every
@@ -35,7 +39,9 @@
 //! Not here: the device's own grants for the rotated subject (requested
 //! by the grant agent of the desktop's daemon; covered by SERVICES' unit
 //! tests); `RotationAck` through a dialled connection (DIAL's tests); the
-//! relay re-enrolment after a switch.
+//! relay re-enrolment after a switch (not built: spec 7.7 as amended at J4;
+//! the relay has no route that moves an enrolment and its watches to a new
+//! key).
 
 #![cfg(unix)]
 
@@ -335,6 +341,90 @@ fn a_daemon_key_switch_keeps_the_acknowledging_device_and_fails_the_other_closed
         Err(TlsError::KeyChanged { .. }) => {}
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("the old key id connected after the switch"),
+    }
+}
+
+/// 7.7: the window runs out. With the registry's clock moved past the
+/// 30-day window, `Switch { force: false }` switches although a registered
+/// device never acknowledged, and that device fails closed with "daemon
+/// key changed".
+#[test]
+fn a_daemon_key_switch_after_the_window_needs_no_force_and_the_misser_fails_closed() {
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_millis(),
+        )
+        .expect("ms"),
+    ));
+    let clock = {
+        let now = Arc::clone(&now);
+        Arc::new(move || now.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        tls_listen: Some("127.0.0.1:0".parse().expect("address")),
+        net_limits: Some(exit6_common::relaxed()),
+        device_clock: Some(clock),
+        ..TestOptions::default()
+    })
+    .expect("test daemon");
+    let admin = td.connect();
+    let (_listen, addr) = reloading_listener(&td);
+    let old = daemon_key(&td);
+    let misser = fresh_device();
+    let (n, _) = pair_by_uri(&td, &invite(&admin, DeviceRole::ReadWrite), &misser);
+    drop(n);
+    let next = match rotation(&admin, RotationStep::Begin) {
+        ControlMsg::DaemonKeyRotation {
+            next_key_id: Some(next),
+            due: false,
+            ..
+        } => next,
+        m => panic!("{m:?}"),
+    };
+    assert!(matches!(
+        rotation(&admin, RotationStep::Switch { force: false }),
+        ControlMsg::Error {
+            code: ErrorCode::Invalid,
+            ..
+        }
+    ));
+    // Thirty days later.
+    now.fetch_add(
+        hermitty_sessiond::devices::ROTATION_WINDOW_MS,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    assert!(matches!(
+        rotation(&admin, RotationStep::Status),
+        ControlMsg::DaemonKeyRotation { due: true, .. }
+    ));
+    match rotation(&admin, RotationStep::Switch { force: false }) {
+        ControlMsg::DaemonKeyRotation {
+            current_key_id,
+            next_key_id: None,
+            ..
+        } => assert_eq!(current_key_id, next),
+        m => panic!("{m:?}"),
+    }
+    let end = Instant::now() + T;
+    loop {
+        match connect(addr, &misser, PinnedKeys::One(old.clone())) {
+            Err(TlsError::KeyChanged { pinned, presented }) => {
+                assert_eq!(pinned, old.key_id());
+                assert_eq!(presented.0, next);
+                break;
+            }
+            // The listener is being rebuilt with the next key.
+            Ok(_) | Err(_) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(_) => panic!("the old pin still connects after the switch"),
+            Err(e) => panic!("{e}"),
+        }
     }
 }
 

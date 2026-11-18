@@ -32,3 +32,15 @@ pub fn handover(data: &[u8]) {
 pub fn managed_doc(data: &[u8]) {
     crate::managed::fuzz_managed_doc(data);
 }
+
+/// The dialler's splice frame reader (supporter-services 23.4; WP-DIAL,
+/// target added at J4).
+pub fn splice_frames(data: &[u8]) {
+    crate::dial::fuzz_splice_frames(data);
+}
+
+/// `services.json` (supporter-services 17, 23.4; WP-SERVICES, target added
+/// at J4).
+pub fn services_json(data: &[u8]) {
+    crate::services::store::fuzz_services_json(data);
+}

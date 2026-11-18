@@ -1011,6 +1011,10 @@ impl crate::msg::ConnPort for ConnHandle {
     fn close(&self) {
         ConnHandle::close(self, None);
     }
+
+    fn shutdown_now(&self) {
+        ConnHandle::shutdown(self);
+    }
 }
 
 impl ActorPort for crate::actor::ActorHandle {

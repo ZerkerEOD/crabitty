@@ -62,6 +62,10 @@ signal-hook = { version = "0.4.4", default-features = false, features = ["iterat
 hermitty-session-client = { version = "0.0.0", path = "../session-client" }
 # The hook backstop is checked against the manifest's longest hook timeout.
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+# Exit test 2's positive control (supporter-services 23.5): the transport
+# that skips TLS, in this package's test builds only (a dev-dependency:
+# never in a product graph, `just session-guards`).
+hermitty-session-tls = { version = "0.0.0", path = "../session-tls", features = ["insecure-test-plaintext"] }
 
 [lints]
 workspace = true

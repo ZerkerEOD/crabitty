@@ -79,7 +79,9 @@ pub trait RelayLink: Send + Sync {
     /// A watch on this daemon for a paired device, sealed with the
     /// device's `K_notify` (10.2: no key travels; both ends derived it).
     /// Asking again for the same device replaces the watch under the same
-    /// handle (a new epoch re-seals it).
+    /// handle (a new epoch re-seals it). With `push` the relay also pushes
+    /// each fired notice to the device's push registrations (10.4); the
+    /// flag is kept with the watch, so a re-seal keeps it.
     ///
     /// # Errors
     /// Not enrolled, the watch limit, the key store or the relay.
@@ -88,6 +90,7 @@ pub trait RelayLink: Send + Sync {
         device: &PublicKey,
         label: &str,
         k_notify: &[u8; 32],
+        push: bool,
     ) -> Result<PairedWatch, String>;
 }
 

@@ -338,9 +338,15 @@ fn an_inactive_answer_ends_the_service_and_the_relay_lapses() {
     assert_eq!(st, ServiceState::Ending);
     assert!(exp.is_some());
     let reason = reason.unwrap_or_default();
+    // The code with the daemon's own text: the supporter service's free
+    // text never reaches a client (threat model item 16).
     assert!(
-        reason.contains("not_entitled") && reason.contains("TESTREASON"),
+        reason.contains("not_entitled") && !reason.contains("TESTREASON"),
         "{reason}"
+    );
+    assert!(
+        exit6_common::half_b::holding(&td.state_dir(), &[b"TESTREASON".as_slice()]).is_empty(),
+        "the supporter's reason reached the daemon's files (events included)"
     );
     // The held grant runs out: the relay answers `402 lapsed`.
     wait_for("the relay lapse", Duration::from_secs(60), || {
@@ -384,9 +390,11 @@ fn a_daemon_over_the_device_cap_is_refused_and_the_first_keeps_renewing() {
     let (st, exp, reason) = seen.status(&cb);
     assert_eq!(st, ServiceState::Failed);
     assert_eq!(exp, None);
+    // The code with the daemon's own text, not the service's words.
+    let reason = reason.unwrap_or_default();
     assert!(
-        reason.as_deref().unwrap_or("").contains("device limit"),
-        "{reason:?}"
+        reason.contains("limited") && !reason.contains("device limit"),
+        "{reason}"
     );
     assert!(stored_grant(&b).is_none(), "the new subject holds nothing");
     // The earlier one renews after the refusal.

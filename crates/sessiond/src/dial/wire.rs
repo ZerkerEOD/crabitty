@@ -173,6 +173,38 @@ pub(crate) fn error(code: ErrorCode, message: &str) -> ControlMsg {
     }
 }
 
+/// Fuzz body (supporter-services 23.4; J4): the splice's frame reader over
+/// hostile bytes. The first two bytes pick the cap (in KiB, at least 1)
+/// and the features a decoded control frame is read with; the rest is the
+/// stream. Every frame read is whole and within the cap; a control frame
+/// that ends its message goes through the decoder the splice uses for
+/// hellos and notices. Never panics.
+#[doc(hidden)]
+pub fn fuzz_splice_frames(data: &[u8]) {
+    let [a, b, rest @ ..] = data else {
+        return;
+    };
+    let cap = (u32::from(*a) + 1) << 10;
+    let features = if b & 1 != 0 {
+        hermitty_session_proto::features::ZSTD
+    } else {
+        0
+    };
+    let mut r = io::Cursor::new(rest);
+    for _ in 0..256 {
+        match read_frame(&mut r, cap) {
+            Ok(Some(f)) => {
+                assert!(f.head.len <= cap.min(MAX_MAX_FRAME));
+                assert_eq!(f.bytes.len(), FRAME_HEADER_LEN + f.head.len as usize);
+                if f.control() && !f.more() {
+                    let _ = decode(&f.bytes, features, cap.max(MIN_MAX_FRAME));
+                }
+            }
+            Ok(None) | Err(_) => return,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
