@@ -291,7 +291,7 @@ fn run(
         role,
         daemon_name,
         notify_epoch,
-        ..
+        ticket,
     } = paired
     else {
         return Err(close(failed("the daemon answered something else")));
@@ -309,6 +309,15 @@ fn run(
             &*k,
         )
         .map_err(|_| close(failed("the key store refused the notify key")))?;
+    // The broker ticket for the hosted path (17, J3): a well-formed one is
+    // kept in the key store; a dial through the broker uses it.
+    if let Some(t) = ticket.filter(|t| hermitty_broker_client::Ticket::from_bytes(t).is_ok()) {
+        let _ = store.put(
+            &crate::relay::watch_key_service(),
+            &super::ticket_name(&id),
+            &t,
+        );
+    }
     let daemon_name = text::sanitize(&daemon_name, text::HOST_LABEL_MAX);
     Transport::shutdown(&tls);
     // 11.3: the sync key the showing device deposited; pairing stands

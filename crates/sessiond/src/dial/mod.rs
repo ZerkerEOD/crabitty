@@ -88,6 +88,14 @@ pub fn notify_name(daemon: &KeyId, epoch: u32) -> String {
     format!("pair-{}-{epoch}", daemon.hex())
 }
 
+/// The key-store name of a paired daemon's broker ticket on the device
+/// side (17, J3): `ticket-<daemon key id>` under `<APP_ID>.relay`. Written
+/// from `Paired`; a `DialTarget::Broker` with an empty ticket uses it.
+#[must_use]
+pub fn ticket_name(daemon: &KeyId) -> String {
+    format!("ticket-{}", daemon.hex())
+}
+
 // ------------------------------------------------------------------ log
 
 /// The target kind of an access-log `dial` record (6.5).
@@ -434,6 +442,26 @@ impl Inner {
                 let url = self
                     .broker_url(url)
                     .map_err(|_| "the broker URL is not allowed")?;
+                // An empty ticket: the one stored at pairing (17, J3).
+                let stored;
+                let ticket: &[u8] = if ticket.is_empty() {
+                    stored = self
+                        .o
+                        .key_store
+                        .as_ref()
+                        .and_then(|s| {
+                            s.get(
+                                &crate::relay::watch_key_service(),
+                                &ticket_name(&named.key_id()),
+                            )
+                            .ok()
+                            .flatten()
+                        })
+                        .ok_or("no broker ticket is stored for this daemon")?;
+                    &stored
+                } else {
+                    ticket
+                };
                 let ticket = Ticket::from_bytes(ticket).map_err(|_| "the ticket is malformed")?;
                 if ticket.routing_id != *routing_id {
                     return Err("the ticket is for another routing id");

@@ -1199,6 +1199,11 @@ fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
     for with_join in [true, false] {
         let key = Arc::new(Identity::generate().unwrap());
         let (fetched_tx, fetched) = channel::<Option<[u8; 16]>>();
+        let ticket = hermitty_broker_client::Ticket::sign(&*key, 0, [0x44; 16], now_ms() + 60_000)
+            .unwrap()
+            .to_bytes()
+            .to_vec();
+        let sent = ticket.clone();
         let fr = fake_remote(Arc::clone(&key), move |mut p, _| {
             let Some(ControlMsg::PairRequest { .. }) = p.recv(T) else {
                 return;
@@ -1207,7 +1212,7 @@ fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
                 role: DeviceRole::ReadWrite,
                 daemon_name: "fake".into(),
                 notify_epoch: 1,
-                ticket: None,
+                ticket: Some(sent),
             });
             match p.recv(Duration::from_secs(2)) {
                 Some(ControlMsg::JoinFetch { inv_id }) => {
@@ -1221,7 +1226,7 @@ fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
                 }
             }
         });
-        let lo = local();
+        let lo = local_with(|o| o.allow_plain_private = true);
         let adopted = Arc::new(Mutex::new(Vec::new()));
         {
             let adopted = Arc::clone(&adopted);
@@ -1246,6 +1251,38 @@ fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
         let m = pair_uri(&lo, &uri, None);
         assert!(matches!(m, ControlMsg::PairedVia { .. }), "{m:?}");
         fr.wait();
+        // The `Paired` ticket is kept (17, J3) and an empty-ticket broker
+        // target uses it.
+        assert_eq!(
+            lo.store
+                .get(
+                    &crate::relay::watch_key_service(),
+                    &super::ticket_name(&key.key_id())
+                )
+                .unwrap(),
+            Some(ticket.clone())
+        );
+        let t = lo
+            .svc
+            .inner
+            .parse_target(&DialTarget::Broker {
+                url: "ws://127.0.0.1:9/".into(),
+                routing_id: [0x44; 16],
+                daemon_key: key.public().sec1().to_vec(),
+                ticket: Vec::new(),
+            });
+        assert!(t.is_ok(), "the stored ticket was found");
+        let other = Identity::generate().unwrap();
+        let t = lo.svc.inner.parse_target(&DialTarget::Broker {
+            url: "ws://127.0.0.1:9/".into(),
+            routing_id: [0x44; 16],
+            daemon_key: other.public().sec1().to_vec(),
+            ticket: Vec::new(),
+        });
+        assert!(
+            matches!(t, Err(e) if e == "no broker ticket is stored for this daemon"),
+            "no ticket for a daemon never paired"
+        );
         if with_join {
             assert_eq!(fetched.recv_timeout(T), Ok(Some(inv_id)));
             assert_eq!(
