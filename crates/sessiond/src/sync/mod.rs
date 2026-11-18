@@ -452,10 +452,10 @@ fn run_round(inner: &Inner) -> Result<RoundReport, String> {
 fn timer(inner: &Arc<Inner>) {
     let mut last = Instant::now();
     loop {
-        let interval = lock(&inner.engine)
-            .settings
-            .interval
-            .max(Duration::from_secs(60));
+        let (interval, enabled) = {
+            let e = lock(&inner.engine);
+            (e.settings.interval.max(Duration::from_secs(60)), e.settings.enabled)
+        };
         let mut w = lock(&inner.wake);
         loop {
             if inner.stop.load(Ordering::SeqCst) {
@@ -463,18 +463,29 @@ fn timer(inner: &Arc<Inner>) {
             }
             let now = Instant::now();
             let due_change = w.changed.is_some_and(|c| now >= c + inner.debounce);
-            if w.now || due_change || now >= last + interval {
+            if w.now || due_change || (enabled && now >= last + interval) {
                 break;
             }
-            let mut until = last + interval;
+            // Sync off: no interval timer (an idle daemon does not wake for
+            // it); a configuration change or a request wakes the agent.
+            let mut until = enabled.then_some(last + interval);
             if let Some(c) = w.changed {
-                until = until.min(c + inner.debounce);
+                let d = c + inner.debounce;
+                until = Some(until.map_or(d, |u| u.min(d)));
             }
-            let wait = until.saturating_duration_since(now);
-            w = inner
-                .cv
-                .wait_timeout(w, wait)
-                .map_or_else(|p| p.into_inner().0, |(g, _)| g);
+            w = match until {
+                Some(u) => {
+                    let wait = u.saturating_duration_since(now);
+                    inner
+                        .cv
+                        .wait_timeout(w, wait)
+                        .map_or_else(|p| p.into_inner().0, |(g, _)| g)
+                }
+                None => inner
+                    .cv
+                    .wait(w)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            };
         }
         w.now = false;
         w.changed = None;
