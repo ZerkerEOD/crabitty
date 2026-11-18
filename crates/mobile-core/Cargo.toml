@@ -23,7 +23,8 @@ required-features = ["bindgen"]
 
 [features]
 # The fakes of 11.5 (`testing`) for other crates' tests and the exit tests.
-testing = []
+# `testing::draw_soft` draws with the test font (exit test E1).
+testing = ["hermitty-text/test-fonts"]
 bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
@@ -63,6 +64,8 @@ uniffi.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The agents channel test's scripted plugin host (`ActionRef`).
 hermitty-config = { version = "0.0.0", path = "../config" }
+# Exit test E1: the pairing URI through a QR code and back (mobile spec 20.4).
+hermitty-qr = { version = "0.0.0", path = "../qr" }
 hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
 hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 

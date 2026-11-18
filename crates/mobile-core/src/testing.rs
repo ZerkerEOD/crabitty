@@ -397,6 +397,44 @@ impl Clock for ManualClock {
     }
 }
 
+/// Draws `t`'s focused pane with the software renderer and the test font
+/// into a 640 x 400 image (exit test E1: the echo in a captured frame,
+/// mobile spec 20.4); `None` when there is nothing to draw.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn draw_soft(t: &crate::api::TerminalSession) -> Option<hermitty_render::Image> {
+    use hermitty_render::{Backend, Image, RenderOptions, Renderer, SoftBackend, SurfaceSize};
+    use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
+    let fc = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let fonts = FontSystem::new(
+        &fc,
+        Scale(1.0),
+        Some(&hermitty_text::test_fonts::mono_record()),
+    )
+    .ok()?;
+    let mut r = Renderer::new(
+        fonts,
+        RenderOptions::default(),
+        SurfaceSize {
+            width: 640,
+            height: 400,
+            scale: Scale(1.0),
+        },
+    );
+    let src = t.inner.frame_source();
+    let mut img = Image::new(1, 1);
+    {
+        let frame = src.draw(&mut r, SoftBackend::new().caps(), Instant::now())?;
+        SoftBackend::new().draw(&frame.frame(), &mut img).ok()?;
+    }
+    Some(img)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

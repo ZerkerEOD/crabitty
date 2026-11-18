@@ -2007,6 +2007,7 @@ dependencies = [
  "hermitty-mobile-push",
  "hermitty-mobile-surface",
  "hermitty-pairing",
+ "hermitty-qr",
  "hermitty-relay-client",
  "hermitty-render",
  "hermitty-session-client",
