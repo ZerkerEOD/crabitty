@@ -47,6 +47,11 @@ const REVOKE_WAIT: Duration = Duration::from_secs(2);
 pub(crate) struct Phase6Glue {
     /// Requests being answered on workers.
     pub workers: Arc<AtomicUsize>,
+    /// Connections whose device asked to leave (mobile spec 18.2) while the
+    /// registry removes it: the revocation that follows forgets them
+    /// without ending their transport, so `Done` is written before they
+    /// close.
+    pub leaving: Arc<std::sync::Mutex<std::collections::HashSet<ConnId>>>,
 }
 
 /// Decrements the worker count however the worker ends.
@@ -291,6 +296,20 @@ fn broker_status(b: &dyn crate::msg::BrokerPort) -> ControlMsg {
     }
 }
 
+/// The `device.left` event (mobile spec 18.3: `key_id`, `name`; the name
+/// is marked untrusted by the kind's schema).
+pub(crate) fn device_left_event(
+    host: &hermitty_notify::HostRef,
+    key_id: &KeyId,
+    name: &str,
+    now_ms: u64,
+) -> hermitty_notify::Event {
+    let mut data = serde_json::Map::new();
+    data.insert("key_id".into(), key_id.hex().into());
+    data.insert("name".into(), name.into());
+    crate::events::host_event(host, hermitty_notify::EventKind::DeviceLeft, data, now_ms)
+}
+
 fn unsupported(what: &str) -> ControlMsg {
     ControlMsg::Error {
         code: ErrorCode::Unsupported,
@@ -323,6 +342,83 @@ impl Actor {
         }));
     }
 
+    /// `DeviceLeave` (mobile spec 18.2): only a paired device (a TLS or
+    /// broker peer with a registry entry), for itself. On a request worker
+    /// the registry removes the device as a revocation of the sender by
+    /// itself; its revocation listeners close the device's other
+    /// connections before the registry answers, and this connection is
+    /// forgotten by the actor then (nothing it sends afterwards reaches a
+    /// session or a pane) but not ended: `Done` is written to it, then it
+    /// closes, then `device.left` is raised.
+    fn device_leave(&mut self, conn: ConnId, info: crate::msg::ConnInfo) {
+        let peer = info.peer.clone();
+        if !network(&peer) || key_id_of(&peer).is_none() {
+            self.error(
+                conn,
+                ErrorCode::Invalid,
+                "not a paired device",
+                ErrorAbout::Request,
+            );
+            return;
+        }
+        let Some(d) = self.ports.devices.clone() else {
+            self.send(conn, unsupported("device registry"));
+            return;
+        };
+        let workers = Arc::clone(&self.phase6.workers);
+        if workers.fetch_add(1, Ordering::AcqRel) >= PHASE6_WORKERS {
+            workers.fetch_sub(1, Ordering::AcqRel);
+            self.error(
+                conn,
+                ErrorCode::Limited,
+                "too many requests at once; try again",
+                ErrorAbout::Request,
+            );
+            return;
+        }
+        let slot = WorkerSlot(workers);
+        super::lock(&self.phase6.leaving).insert(conn);
+        let leaving = Arc::clone(&self.phase6.leaving);
+        let bus = self.ports.events.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sessiond-device-leave".into())
+            .spawn(move || {
+                let _slot = slot;
+                let tls = info.exporter.clone();
+                let answer = d.answer(&peer, conn, ControlMsg::DeviceLeave, tls.as_deref());
+                let left = match answer {
+                    ControlMsg::Devices { devices } => devices.into_iter().next(),
+                    ControlMsg::Done => None,
+                    refusal => {
+                        super::lock(&leaving).remove(&conn);
+                        info.port
+                            .send(hermitty_session_proto::Message::Control(refusal));
+                        return;
+                    }
+                };
+                // `Done` is queued before the close, which flushes it.
+                info.port
+                    .send(hermitty_session_proto::Message::Control(ControlMsg::Done));
+                info.port.close();
+                super::lock(&leaving).remove(&conn);
+                if let (Some(bus), Some(e)) = (bus, left) {
+                    crate::msg::Bus::raise(
+                        &*bus,
+                        device_left_event(bus.host(), &KeyId(e.key_id), &e.name, super::now_ms()),
+                    );
+                }
+            });
+        if spawned.is_err() {
+            super::lock(&self.phase6.leaving).remove(&conn);
+            self.error(
+                conn,
+                ErrorCode::Failed,
+                "no thread for the request",
+                ErrorAbout::Request,
+            );
+        }
+    }
+
     /// `ActorMsg::DeviceRevoked`: closes every connection authenticated by
     /// that device key, then answers.
     pub(super) fn device_revoked(&mut self, key_id: KeyId, done: &std::sync::mpsc::SyncSender<()>) {
@@ -336,7 +432,15 @@ impl Actor {
                     .is_some_and(|i| key_id_of(&i.peer) == Some(key_id))
             })
             .collect();
+        let leaving = super::lock(&self.phase6.leaving).clone();
         for c in conns {
+            // The connection that asked to leave (mobile spec 18.2): it is
+            // forgotten like the others, but its transport stays up until
+            // its `Done` is written (the leave's worker closes it).
+            if leaving.contains(&c) {
+                self.conn_closed(c, &crate::msg::CloseReason::Closed);
+                continue;
+            }
             // Best effort: the shutdown below may overtake it.
             self.error(
                 c,
@@ -419,10 +523,9 @@ impl Actor {
             );
             return;
         }
-        // Phase 7 (mobile spec 18.2): W0 stub; DAEMON7 handles
-        // `DeviceLeave` in the registry. Until then it is answered.
+        // Phase 7 (mobile spec 18.2): the device removes itself.
         if matches!(c, ControlMsg::DeviceLeave) {
-            self.send(conn, unsupported("device leave (not built yet)"));
+            self.device_leave(conn, info);
             return;
         }
         let Some(r) = route(&c) else {
@@ -978,6 +1081,46 @@ mod tests {
         }
         assert!(push_relay_refusal(Some(&Relay(None)), "https://relay.example/base").is_some());
         assert!(push_relay_refusal(None, "https://relay.example/base").is_some());
+    }
+
+    /// Mobile spec 18.3: `device.left { key_id, name }`, the name marked
+    /// untrusted and cleaned on the way out.
+    #[test]
+    fn device_left_carries_its_schema_and_untrusted_name() {
+        let host = hermitty_notify::HostRef {
+            id: "3f9c0a1e5b7d2c48".into(),
+            label: "prod1".into(),
+            tags: Vec::new(),
+        };
+        let e = device_left_event(&host, &KeyId([0xab; 16]), "phone\u{1b}[31m", 1);
+        assert_eq!(e.kind, hermitty_notify::EventKind::DeviceLeft);
+        assert_eq!(e.kind.as_type(), "device.left");
+        assert_eq!(e.data["key_id"], "ab".repeat(16));
+        assert_eq!(e.data.len(), 2);
+        assert_eq!(e.untrusted, vec!["data.name".to_owned()]);
+        let back = hermitty_notify::Event::from_json(
+            &e.to_json(),
+            &hermitty_notify::EventLimits::default(),
+        )
+        .unwrap();
+        assert!(!back.data["name"].as_str().unwrap().contains('\u{1b}'));
+    }
+
+    /// `DeviceLeave` is a paired device's own request: no admin rule, no
+    /// transport refusal before the leave's own check (local and SSH peers
+    /// get `Invalid`, not `Forbidden`), never daemon-to-client.
+    #[test]
+    fn device_leave_is_checked_by_its_own_rule() {
+        let c = ControlMsg::DeviceLeave;
+        assert!(!admin_only(&c) && !device_only(&c) && !daemon_to_client(&c));
+        for kind in [
+            PeerKind::Local,
+            PeerKind::Ssh,
+            PeerKind::Tls,
+            PeerKind::Broker,
+        ] {
+            assert!(transport_refusal(&c, &peer(kind, Some(&"ab".repeat(16)))).is_none());
+        }
     }
 
     #[test]

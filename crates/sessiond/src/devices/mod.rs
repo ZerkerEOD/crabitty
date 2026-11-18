@@ -41,6 +41,8 @@ mod log;
 mod pairing;
 
 #[cfg(test)]
+mod leave_tests;
+#[cfg(test)]
 mod revoke_tests;
 #[cfg(test)]
 mod rotate_tests;
@@ -319,6 +321,7 @@ struct Inner {
     switched: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     paired: Mutex<Vec<PairedFn>>,
     revoked: Mutex<Vec<RevokedFn>>,
+    epochs: Mutex<Vec<EpochFn>>,
     join: OnceLock<Arc<dyn JoinSource>>,
     broker: OnceLock<Arc<dyn BrokerPort>>,
     device_key: Mutex<Option<Arc<dyn KeySigner>>>,
@@ -444,6 +447,10 @@ impl RevokeCause {
     }
 }
 
+/// What runs after a device's `K_notify` epoch advanced
+/// ([`DeviceService::on_notify_epoch`]); the entry carries the new epoch.
+pub type EpochFn = Arc<dyn Fn(&DeviceEntry) + Send + Sync>;
+
 /// What runs after a device was removed ([`DeviceService::on_revoked`]).
 pub type RevokedFn = Arc<dyn Fn(&DeviceEntry, RevokeCause) + Send + Sync>;
 
@@ -477,6 +484,22 @@ fn who(peer: &PeerInfo) -> String {
 
 fn network(p: &PeerInfo) -> bool {
     matches!(p.kind, PeerKind::Tls | PeerKind::Broker)
+}
+
+/// The `DeviceInfo` of an entry (`this_device`: it is the asker's own).
+fn device_info(e: &DeviceEntry, this_device: bool) -> DeviceInfo {
+    DeviceInfo {
+        key_id: e.key_id().0,
+        name: e.name.clone(),
+        platform: e.platform,
+        role: e.role,
+        added_by: e.added_by.clone(),
+        added_ms: e.added_ms,
+        expires_ms: e.expires_ms,
+        last_seen_ms: e.last_seen_ms,
+        push: e.push.as_ref().is_some_and(|p| p.enabled),
+        this_device,
+    }
 }
 
 /// A peer's device key id (`DeviceRef.key_id`: 32 lowercase hex digits).
@@ -544,6 +567,7 @@ impl DeviceService {
             switched: Mutex::new(Vec::new()),
             paired: Mutex::new(Vec::new()),
             revoked: Mutex::new(Vec::new()),
+            epochs: Mutex::new(Vec::new()),
             join: OnceLock::new(),
             broker: OnceLock::new(),
             stop: (Mutex::new(false), Condvar::new()),
@@ -587,6 +611,14 @@ impl DeviceService {
     /// the state lock, after the registry is saved.
     pub fn on_revoked(&self, f: RevokedFn) {
         lock(&self.inner.revoked).push(f);
+    }
+
+    /// Registers what runs after a device's `K_notify` epoch advanced
+    /// (mobile spec 18.3: the relay re-seals the watch granted to it with
+    /// the new epoch's key). Called on the thread that recorded the epoch,
+    /// after the registry is saved, outside the state lock.
+    pub fn on_notify_epoch(&self, f: EpochFn) {
+        lock(&self.inner.epochs).push(f);
     }
 
     fn fire_revoked(&self, e: &DeviceEntry, cause: RevokeCause) {
@@ -689,21 +721,30 @@ impl DeviceService {
     /// No such device, an epoch not above the current one, or the file.
     pub fn set_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<(), String> {
         let now = self.now();
-        let mut st = self.state();
-        self.mutate(&mut st, |r| {
-            let d = r
-                .devices
-                .iter_mut()
-                .find(|d| d.key_id() == *id)
-                .ok_or_else(|| fail(ErrorCode::NotFound, "no such device"))?;
-            if epoch <= d.notify_epoch {
-                return Err(fail(ErrorCode::Invalid, "epochs only move forward"));
-            }
-            d.notify_epoch = epoch;
-            d.epoch_started_ms = now;
-            Ok(())
-        })
-        .map_err(|e| refusal_text(&e))
+        let entry = {
+            let mut st = self.state();
+            self.mutate(&mut st, |r| {
+                let d = r
+                    .devices
+                    .iter_mut()
+                    .find(|d| d.key_id() == *id)
+                    .ok_or_else(|| fail(ErrorCode::NotFound, "no such device"))?;
+                if epoch <= d.notify_epoch {
+                    return Err(fail(ErrorCode::Invalid, "epochs only move forward"));
+                }
+                d.notify_epoch = epoch;
+                d.epoch_started_ms = now;
+                Ok(d.clone())
+            })
+            .map_err(|e| refusal_text(&e))?
+        };
+        // Mobile spec 18.3: the watch granted to it is re-sealed (off the
+        // lock: the relay is another thread's and the network's).
+        let fs = lock(&self.inner.epochs).clone();
+        for f in fs {
+            f(&entry);
+        }
+        Ok(())
     }
 
     /// The broker routing id (8.3), created (128 random bits) and saved
@@ -938,20 +979,48 @@ impl DeviceService {
             .devices
             .iter()
             .filter(|e| admin || own.is_some_and(|o| o == e.key_id()))
-            .map(|e| DeviceInfo {
-                key_id: e.key_id().0,
-                name: e.name.clone(),
-                platform: e.platform,
-                role: e.role,
-                added_by: e.added_by.clone(),
-                added_ms: e.added_ms,
-                expires_ms: e.expires_ms,
-                last_seen_ms: e.last_seen_ms,
-                push: e.push.as_ref().is_some_and(|p| p.enabled),
-                this_device: own.is_some_and(|o| o == e.key_id()),
-            })
+            .map(|e| device_info(e, own.is_some_and(|o| o == e.key_id())))
             .collect();
         ControlMsg::Devices { devices }
+    }
+
+    /// `DeviceLeave` (mobile spec 18.2): a paired device removes itself,
+    /// handled as a revocation of the sender by itself (4.4): the entry
+    /// and with it its push target go, its live broker tickets are
+    /// denied, its `K_notify` entries are deleted, the revocation
+    /// listeners run (the actor closes the device's connections other
+    /// than the one asking before this returns), and the access log gets
+    /// a `device_leave` record. `device.revoked` is not raised: the actor
+    /// raises `device.left` instead.
+    ///
+    /// The answer to the actor (never sent as is): `Devices` with the
+    /// removed entry, so the actor has its name for `device.left`; it
+    /// writes `Done` to the device and then closes that connection.
+    /// Local and SSH peers: `Error{Invalid, "not a paired device"}`.
+    fn device_leave(&self, peer: &PeerInfo) -> ControlMsg {
+        let Some(id) = peer_key_id(peer).filter(|_| network(peer)) else {
+            return err(ErrorCode::Invalid, "not a paired device");
+        };
+        let r = {
+            let mut st = self.state();
+            self.revoke_locked(&mut st, &id)
+        };
+        match r {
+            Ok(done) => {
+                let entry = done.entry.clone();
+                self.finish_revoke(&id, done);
+                self.log(
+                    DeviceLogKind::DeviceLeave,
+                    Some(peer),
+                    format!("{} (left)", id.hex()),
+                );
+                self.fire_revoke(id);
+                ControlMsg::Devices {
+                    devices: vec![device_info(&entry, true)],
+                }
+            }
+            Err(e) => *e,
+        }
     }
 
     fn device_add(
@@ -1714,6 +1783,7 @@ impl DevicesPort for DeviceService {
                 expires_ms,
             } => self.device_set(peer, key_id, name, role, expires_ms),
             C::DeviceRevoke { key_id } => self.device_revoke(peer, key_id),
+            C::DeviceLeave => self.device_leave(peer),
             C::EnrollNonce => self.enroll_nonce(peer, conn),
             C::EnrollOverSsh {
                 public,
