@@ -1598,6 +1598,16 @@ pub enum ControlMsg {
     /// or SSH peer only; 8.3, 8.5; J3). Every device then needs a ticket
     /// for the new route. Answered `Done`, or `Error`.
     RotateRoute,
+
+    // -------------------------------------------------- Phase 7
+    // (docs/specs/mobile.md 18.2). Kinds 0xB3 `KnownDaemons` and 0xB4
+    // `KnownDaemonsReply` are reserved for the desktop's paired-daemon
+    // list (added on their own branch); 0xB5 is below.
+    /// A paired device leaves the daemon's registry, for itself (feature
+    /// `DEVICES`; a TLS or broker peer with a registry entry only; mobile
+    /// 18.2). Answered `Done`, then the daemon closes the connection;
+    /// local and SSH peers get `Error{Invalid}`.
+    DeviceLeave,
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -1925,7 +1935,8 @@ impl ControlMsg {
             | Self::PairViaCheck { .. }
             | Self::RotateDaemonKey { .. }
             | Self::DaemonKeyRotation { .. }
-            | Self::RotateRoute => features::DEVICES,
+            | Self::RotateRoute
+            | Self::DeviceLeave => features::DEVICES,
             Self::ServiceSet { .. }
             | Self::ServiceClear { .. }
             | Self::ServiceStatus { .. }

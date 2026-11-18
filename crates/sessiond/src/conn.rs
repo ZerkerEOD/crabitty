@@ -523,7 +523,9 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::SyncRecovery
             | ControlMsg::SyncInvite
             | ControlMsg::SyncJoin { .. }
-            | ControlMsg::RotateRoute => true,
+            | ControlMsg::RotateRoute
+            // Phase 7 (mobile spec 18.2).
+            | ControlMsg::DeviceLeave => true,
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
             | ControlMsg::DaemonKeyRotation { .. }

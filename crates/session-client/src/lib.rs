@@ -49,6 +49,7 @@ mod ids;
 mod link;
 pub mod mirror;
 pub mod phase6;
+pub mod phase7;
 pub mod tmux;
 mod wire;
 
@@ -65,6 +66,7 @@ pub use phase6::{
     PairedVia, RequestError, Route, Secret, SecretBytes, SecretText, ServiceStatus, TicketIssued,
     WatchPairedGrant, fingerprint, key_id,
 };
+pub use phase7::{NoticeReply, NoticeSink, UnattachedChannel};
 pub use wire::ServerInfo;
 
 use wire::{Chan, Wire};
@@ -636,7 +638,9 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         | C::SyncRotate
         // J3.
         | C::SyncJoin { .. }
-        | C::RotateRoute => |m| matches!(m, C::Done),
+        | C::RotateRoute
+        // Phase 7 (mobile spec 18.2).
+        | C::DeviceLeave => |m| matches!(m, C::Done),
         C::SyncInvite => |m| matches!(m, C::SyncInviteUri { .. }),
         C::PairVia { .. } => |m| matches!(m, C::PairedVia { .. } | C::PairViaCheck { .. }),
         C::RotateDaemonKey { .. } => |m| matches!(m, C::DaemonKeyRotation { .. }),

@@ -642,6 +642,7 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         | C::SyncInviteUri { .. }
         | C::SyncJoin { .. }
         | C::RotateRoute
+        | C::DeviceLeave
         | C::ServiceSet { .. }
         | C::ServiceClear { .. }
         | C::ServiceStatus { .. }

@@ -214,6 +214,9 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xB1, "DaemonKeyRotation", Cap::Control),
     // J3 addition (feature DEVICES).
     (0xB2, "RotateRoute", Cap::Control),
+    // Phase 7 (mobile spec 18.2; feature DEVICES). 0xB3 `KnownDaemons` and
+    // 0xB4 `KnownDaemonsReply` are reserved (desktop paired-daemon list).
+    (0xB5, "DeviceLeave", Cap::Control),
 ];
 
 /// Lane 1.

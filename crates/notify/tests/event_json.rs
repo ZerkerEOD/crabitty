@@ -139,6 +139,11 @@ fn samples() -> Vec<Event> {
             base(K::SyncConflict, Origin::Daemon, &id(20)),
             json!({"file": "config", "copy": "/home/u/.config/app/config.conflict-1.toml"}),
         ),
+        // Mobile spec 18.3.
+        data(
+            base(K::DeviceLeft, Origin::Daemon, &id(21)),
+            json!({"key_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "name": "phone"}),
+        ),
         data(
             with_pane(base(
                 K::Plugin {

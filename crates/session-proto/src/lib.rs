@@ -172,13 +172,19 @@ pub mod features {
     /// Every Phase 6 bit (additive kinds only; no version-1 struct
     /// changes, spec 13.4).
     pub const PHASE6: u64 = DEVICES | SERVICES | SYNC;
-    /// What this build offers in its hello: every version-1 bit and the
-    /// Phase 6 bits. `ZSTD` is
+    /// Phase 7 (mobile spec 18.1): `ChannelOpen` before or without an
+    /// attachment; the daemon gives the connection a channel-only client
+    /// slot. No new kind: it changes when `ChannelOpen` may be sent.
+    pub const CHANNELS_UNATTACHED: u64 = 1 << 13;
+    /// Every Phase 7 bit.
+    pub const PHASE7: u64 = CHANNELS_UNATTACHED;
+    /// What this build offers in its hello: every version-1 bit, the
+    /// Phase 6 bits and the Phase 7 bit. `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
     /// in any case (`codec::decompress_bounded`: the kind's cap and 1:256,
     /// checked before every append).
-    pub const OFFERED: u64 = ALL_V1 | PHASE6;
+    pub const OFFERED: u64 = ALL_V1 | PHASE6 | PHASE7;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

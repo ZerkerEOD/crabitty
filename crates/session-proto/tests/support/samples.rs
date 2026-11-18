@@ -789,6 +789,8 @@ fn phase6() -> Vec<ControlMsg> {
             uri: "pair:v1?k=join&m=https%3A%2F%2Fsync.example&i=AAAAAAAAAAAAAAAAAAAAAA".into(),
         },
         C::RotateRoute,
+        // Phase 7 (mobile spec 18.2).
+        C::DeviceLeave,
     ]
 }
 
