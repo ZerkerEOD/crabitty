@@ -603,6 +603,13 @@ impl TestDaemon {
             .and_then(|s| s.phase6.devices.clone())
     }
 
+    /// Phase 6: the daemon's wiring (its one identity loader, the broker
+    /// link, the sync agent; with [`TestOptions::services`]).
+    #[must_use]
+    pub fn phase6(&self) -> Option<&crate::actor::Phase6Wiring> {
+        self.services.as_ref().map(|s| &s.phase6)
+    }
+
     /// The private endpoint.
     #[must_use]
     pub fn endpoint(&self) -> Endpoint {

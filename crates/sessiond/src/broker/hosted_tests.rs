@@ -27,7 +27,6 @@ use hermitty_session_transport::{PeerKind, ShutdownHandle, Transport as _};
 
 use super::testkit::{FakeRoutes, GoBroker, go_broker, skip_go};
 use super::{BrokerOptions, BrokerService, SystemConnector};
-use crate::devices::DaemonKeys as _;
 use crate::listen::{NetLimits, Rate};
 use crate::msg::{BrokerPort, BrokerState, DevicesPort};
 use crate::testing::{TestDaemon, TestOptions, attach_params};
@@ -208,9 +207,10 @@ fn a_device_pairs_attaches_and_is_revoked_through_the_go_broker() {
     })
     .expect("test daemon");
     let devices = td.device_service().expect("registry");
-    // The daemon identity, from the daemon's own key store.
-    let keys = Arc::new(crate::devices::StoreKeys::new(td.ports().key_store.clone()));
-    let daemon_key = keys.current(true).expect("daemon key");
+    // The daemon identity, from the daemon's own loader (a second loader
+    // over the same key store could create a second key while the grant
+    // agent's thread creates the first).
+    let daemon_key = (td.phase6().expect("wiring").key_loader())().expect("daemon key");
     // Wired as `daemon_ports` and `run_daemon` wire it (the routing id
     // store is the registry's after integration; a fake here).
     let mut o = BrokerOptions::new(
