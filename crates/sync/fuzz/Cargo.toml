@@ -1,0 +1,64 @@
+# cargo-fuzz project for the settings-sync crate
+# (docs/specs/supporter-services.md 23.4: sync_blob, sync_answers,
+# sync_state; and sync_config for the config cut and merge).
+#
+# Kept out of the repository workspace like the other fuzz projects: it
+# declares its own workspace, so the root `cargo` commands, `cargo deny`
+# and `just ci` never see libFuzzer. Each target's body is
+# `<crate>::fuzz::<target>`, which the crate's stable replay test
+# (`tests/fuzz_replay.rs`) also runs over `seeds/` and `regressions/`.
+#
+#   cd crates/sync/fuzz && cargo +nightly fuzz run sync_blob -- \
+#       -max_total_time=600 corpus/sync_blob seeds/sync_blob
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-sync-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-sync = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "sync_blob"
+path = "fuzz_targets/sync_blob.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_answers"
+path = "fuzz_targets/sync_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_state"
+path = "fuzz_targets/sync_state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_config"
+path = "fuzz_targets/sync_config.rs"
+test = false
+doc = false
+bench = false

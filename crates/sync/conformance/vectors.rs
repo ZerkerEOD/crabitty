@@ -11,7 +11,9 @@ use hermitty_crypto::{Identity, KeySigner};
 use hermitty_grant::Service;
 use hermitty_grant::testing::{Claims, TestGrantKey};
 use hermitty_relay_client::encoding::{b64_encode, hex_decode};
-use hermitty_relay_client::{Clock, Exchange, HttpRequest, ManualClock, header_names, signed_bytes};
+use hermitty_relay_client::{
+    Clock, Exchange, HttpRequest, ManualClock, header_names, signed_bytes,
+};
 use hermitty_sync::header_name;
 use serde::Deserialize;
 use serde_json::Value;
@@ -127,7 +129,12 @@ pub fn identity_of_scalar(hex: &str) -> Identity {
 /// A sync grant for `sub` under account `acct`, valid for an hour around
 /// `now_ms`, signed by `key` (or by a throw-away key when the server
 /// ignores grants).
-pub fn mint_grant(key: Option<&TestGrantKey>, sub: hermitty_crypto::KeyId, acct: [u8; 16], now_ms: u64) -> String {
+pub fn mint_grant(
+    key: Option<&TestGrantKey>,
+    sub: hermitty_crypto::KeyId,
+    acct: [u8; 16],
+    now_ms: u64,
+) -> String {
     let now = now_ms / 1000;
     let c = Claims {
         svc: Service::Sync,
@@ -155,7 +162,8 @@ pub fn run(v: &Vector, t: &Target) -> Result<usize, String> {
     for (i, s) in v.steps.iter().enumerate() {
         let where_ = format!("{} step {i} ({} {})", v.name, s.method, s.target);
         if s.advance_ms != 0 {
-            let ms = u64::try_from(s.advance_ms).map_err(|_| format!("{where_}: negative advance"))?;
+            let ms =
+                u64::try_from(s.advance_ms).map_err(|_| format!("{where_}: negative advance"))?;
             match &t.manual {
                 Some(m) => m.advance(ms),
                 None => {
@@ -180,7 +188,10 @@ pub fn run(v: &Vector, t: &Target) -> Result<usize, String> {
         }
         if let Some(iv) = &s.if_version {
             let raw = match iv {
-                Value::Number(n) => n.as_u64().ok_or(format!("{where_}: if_version"))?.to_string(),
+                Value::Number(n) => n
+                    .as_u64()
+                    .ok_or(format!("{where_}: if_version"))?
+                    .to_string(),
                 Value::String(r) => r.clone(),
                 _ => return Err(format!("{where_}: if_version")),
             };
@@ -188,7 +199,9 @@ pub fn run(v: &Vector, t: &Target) -> Result<usize, String> {
         }
         if let Some(k) = &s.key {
             let now = t.clock.wall_ms();
-            let (id, last) = devs.get_mut(k.as_str()).ok_or(format!("{where_}: unknown key {k}"))?;
+            let (id, last) = devs
+                .get_mut(k.as_str())
+                .ok_or(format!("{where_}: unknown key {k}"))?;
             let seq = s.seq.unwrap_or(*last + 1);
             *last = (*last).max(seq);
             let signed = match &s.sign_body_hex {
@@ -287,7 +300,7 @@ pub fn run(v: &Vector, t: &Target) -> Result<usize, String> {
 }
 
 fn hex_decode_vec(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len())

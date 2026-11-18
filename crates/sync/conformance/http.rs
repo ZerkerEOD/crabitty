@@ -72,8 +72,8 @@ fn parse(raw: &[u8]) -> Option<HttpResponse> {
 impl Exchange for Http {
     fn exchange(&self, r: HttpRequest) -> Result<HttpResponse, ExchangeError> {
         let target = r.target().to_owned();
-        let s = TcpStream::connect(&self.addr)
-            .map_err(|e| ExchangeError::Transport(e.to_string()))?;
+        let s =
+            TcpStream::connect(&self.addr).map_err(|e| ExchangeError::Transport(e.to_string()))?;
         let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
         let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
         let mut head = format!(

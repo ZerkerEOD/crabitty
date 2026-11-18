@@ -37,7 +37,10 @@ pub fn sync_blob(data: &[u8]) {
         if let Ok(p) = open_blob(&k, &FUZZ_ID, v, data) {
             assert!(p.len() <= crate::MAX_PLAINTEXT);
             let again = seal_blob(&k, &FUZZ_ID, v, &p).expect("an opened plaintext re-seals");
-            assert_eq!(open_blob(&k, &FUZZ_ID, v, &again).ok().as_deref(), Some(&p[..]));
+            assert_eq!(
+                open_blob(&k, &FUZZ_ID, v, &again).ok().as_deref(),
+                Some(&p[..])
+            );
         }
     }
     if let Ok(s) = seal_blob(&k, &FUZZ_ID, 7, data) {
@@ -63,7 +66,9 @@ pub fn sync_answers(data: &[u8]) {
     let _ = crate::parse_list(data);
     let (sel, rest) = data.split_first().unwrap_or((&0, &[]));
     let (vh, body) = rest.split_at(rest.len().min(4));
-    let status = [200u16, 204, 404, 409, 400, 401, 403, 413, 429, 500, 302, 199][usize::from(*sel % 12)];
+    let status = [
+        200u16, 204, 404, 409, 400, 401, 403, 413, 429, 500, 302, 199,
+    ][usize::from(*sel % 12)];
     let mut headers = Vec::new();
     if sel & 0x10 != 0 {
         let v = String::from_utf8_lossy(vh).into_owned();

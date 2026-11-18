@@ -59,7 +59,11 @@ fn binary() -> Result<PathBuf, Absent> {
     let r = BUILT.get_or_init(|| {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sync-go");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let tmp = dir.join(format!("{}.{}", hermitty_brand::SYNC_BINARY_NAME, std::process::id()));
+        let tmp = dir.join(format!(
+            "{}.{}",
+            hermitty_brand::SYNC_BINARY_NAME,
+            std::process::id()
+        ));
         let out = go_env(
             Command::new("go")
                 .args(["build", "-trimpath", "-o"])
@@ -194,11 +198,14 @@ impl GoSync {
             let h = hermitty_crypto::sha256(&hermitty_crypto::random::<32>().unwrap());
             let line: String = h.iter().map(|b| format!("{b:02x}")).collect();
             write_private(&creds, format!("{line} conformance\n").as_bytes());
-            cmd.args(["--authorizer", "static", "--credentials"]).arg(&creds);
+            cmd.args(["--authorizer", "static", "--credentials"])
+                .arg(&creds);
         } else {
             cmd.args(["--authorizer", "none"]);
         }
-        let child = cmd.spawn().unwrap_or_else(|e| panic!("starting the Go sync server: {e}"));
+        let child = cmd
+            .spawn()
+            .unwrap_or_else(|e| panic!("starting the Go sync server: {e}"));
         let mut s = Self {
             child,
             dir,

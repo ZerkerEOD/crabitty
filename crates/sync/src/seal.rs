@@ -83,13 +83,18 @@ pub fn seal_blob_with_nonce(
     // What `open_blob` would refuse is never sealed: the 1:256 ratio cap
     // applies to honest blobs too (a very repetitive file cannot sync).
     if plaintext.len() > packed.len().saturating_mul(MAX_RATIO) {
-        return Err(SyncError::Invalid("blob plaintext (compresses beyond 1:256)"));
+        return Err(SyncError::Invalid(
+            "blob plaintext (compresses beyond 1:256)",
+        ));
     }
     if packed.len() + SEAL_OVERHEAD > MAX_BLOB {
-        return Err(SyncError::Invalid("blob (over the server's bound once sealed)"));
+        return Err(SyncError::Invalid(
+            "blob (over the server's bound once sealed)",
+        ));
     }
     let key = blob_key(k, id);
-    let out = hermitty_crypto::seal_with_nonce(&key, nonce, &aad(&k.ns, id, version, k.epoch), &packed);
+    let out =
+        hermitty_crypto::seal_with_nonce(&key, nonce, &aad(&k.ns, id, version, k.epoch), &packed);
     if out.is_empty() {
         return Err(SyncError::Invalid("blob (the cipher failed)"));
     }
@@ -203,7 +208,11 @@ mod tests {
     fn ratio_and_size_bombs_are_refused() {
         // A frame that decompresses beyond 1:256 of its size.
         let mut packed = Vec::new();
-        compress(&vec![0u8; 512 << 10][..], &mut packed, CompressionLevel::Fastest);
+        compress(
+            &vec![0u8; 512 << 10][..],
+            &mut packed,
+            CompressionLevel::Fastest,
+        );
         assert!(packed.len() * MAX_RATIO < 512 << 10, "{}", packed.len());
         assert!(decompress(&packed).is_err());
         // Trailing bytes and a second frame are refused.

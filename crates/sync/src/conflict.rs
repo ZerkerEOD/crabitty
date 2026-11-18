@@ -193,14 +193,20 @@ mod tests {
             Plan::DeleteRemote { cas: 2 }
         );
         // Gone on the server, unchanged here.
-        assert_eq!(plan(Some(&rec(2, Some(A))), Some(A), None), Plan::RemoteGone);
+        assert_eq!(
+            plan(Some(&rec(2, Some(A))), Some(A), None),
+            Plan::RemoteGone
+        );
         // Gone on the server, changed here: re-create (409 tells the version).
         assert_eq!(
             plan(Some(&rec(2, Some(A))), Some(B), None),
             Plan::Upload { cas: 2 }
         );
         // A record never shared (version 0) with a local file: create.
-        assert_eq!(plan(Some(&rec(0, None)), Some(A), None), Plan::Upload { cas: 0 });
+        assert_eq!(
+            plan(Some(&rec(0, None)), Some(A), None),
+            Plan::Upload { cas: 0 }
+        );
     }
 
     #[test]

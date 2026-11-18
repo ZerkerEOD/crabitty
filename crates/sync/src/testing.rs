@@ -1,4 +1,4 @@
-//! An in-process sync server (spec 23.3: "`hermitty-sync`'s in-process
+//! An in-process sync server (spec 23.3: the sync crate's "in-process
 //! fake server, for client unit tests"), written from the services'
 //! `internal/sync/WIRE.md` alone: the same routes, order of checks,
 //! statuses and bodies, over the [`Exchange`] seam, on an injected clock.
@@ -225,7 +225,12 @@ struct Auth {
 /// header (`WIRE.md`'s order); `Err` is the error answer.
 fn parse_auth(r: &HttpRequest, route: Route) -> Result<Auth, HttpResponse> {
     let [hk, hs, ht, hg] = header_names();
-    let (k, s, t, g) = (values(r, &hk), values(r, &hs), values(r, &ht), values(r, &hg));
+    let (k, s, t, g) = (
+        values(r, &hk),
+        values(r, &hs),
+        values(r, &ht),
+        values(r, &hg),
+    );
     if k.is_empty() || s.is_empty() || t.is_empty() || g.is_empty() {
         return Err(err("unauthorized"));
     }
@@ -360,9 +365,13 @@ impl FakeSyncServer {
         }
         if !r.body.is_empty() {
             let ct = values(r, "Content-Type");
-            let mt = ct
-                .first()
-                .map(|c| c.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+            let mt = ct.first().map(|c| {
+                c.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            });
             if ct.len() != 1 || mt.as_deref() != Some("application/octet-stream") {
                 return err("bad_request");
             }
@@ -424,10 +433,9 @@ impl FakeSyncServer {
         }
         st.seqs.insert(a.key, (a.seq, now));
         let id = id.unwrap_or_default();
-        let cap = |name: &str, technical: u64| lim.get(name).map_or(technical, |&v| v.min(technical));
-        let bound_elsewhere = |st: &State| {
-            matches!((acct, st.namespaces.get(&ns).and_then(|n| n.acct)), (Some(c), Some(b)) if c != b)
-        };
+        let cap =
+            |name: &str, technical: u64| lim.get(name).map_or(technical, |&v| v.min(technical));
+        let bound_elsewhere = |st: &State| matches!((acct, st.namespaces.get(&ns).and_then(|n| n.acct)), (Some(c), Some(b)) if c != b);
         match route {
             Route::List => {
                 if bound_elsewhere(&st) {
@@ -496,7 +504,9 @@ impl FakeSyncServer {
                     .filter_map(|b| b.data.as_ref().map(|d| d.len() as u64))
                     .sum();
                 if live {
-                    total -= cur.and_then(|b| b.data.as_ref()).map_or(0, |d| d.len() as u64);
+                    total -= cur
+                        .and_then(|b| b.data.as_ref())
+                        .map_or(0, |d| d.len() as u64);
                 } else {
                     count += 1;
                 }

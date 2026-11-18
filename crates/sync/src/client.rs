@@ -98,8 +98,7 @@ pub fn parse_list(body: &[u8]) -> Result<Vec<BlobInfo>, SyncError> {
     let mut out: Vec<BlobInfo> = Vec::with_capacity(l.blobs.len());
     for e in l.blobs {
         let id = hex_decode::<16>(&e.id).ok_or(SyncError::Invalid("list answer (blob id)"))?;
-        let sha256 =
-            hex_decode::<32>(&e.sha256).ok_or(SyncError::Invalid("list answer (hash)"))?;
+        let sha256 = hex_decode::<32>(&e.sha256).ok_or(SyncError::Invalid("list answer (hash)"))?;
         if e.version == 0 || e.version > MAX_VERSION {
             return Err(SyncError::Invalid("list answer (version)"));
         }
@@ -177,7 +176,7 @@ fn version_header(r: &HttpResponse) -> Result<u64, SyncError> {
         return Err(SyncError::Invalid("answer (version header)"));
     };
     match parse_decimal(v) {
-        Some(n) if n >= 1 && n <= MAX_VERSION => Ok(n),
+        Some(n) if (1..=MAX_VERSION).contains(&n) => Ok(n),
         _ => Err(SyncError::Invalid("answer (version header)")),
     }
 }
@@ -191,6 +190,9 @@ enum Grantless {
     Yes,
 }
 
+/// A blob's (namespace, id).
+type BlobKey = ([u8; 16], [u8; 16]);
+
 /// A client of one sync service for one device.
 pub struct SyncClient {
     exchange: Arc<dyn Exchange>,
@@ -201,7 +203,7 @@ pub struct SyncClient {
     clock: Arc<dyn Clock>,
     /// The highest version seen per (namespace, blob id), for the rollback
     /// refusal (11.1).
-    seen: Mutex<HashMap<([u8; 16], [u8; 16]), u64>>,
+    seen: Mutex<HashMap<BlobKey, u64>>,
 }
 
 impl std::fmt::Debug for SyncClient {
@@ -326,7 +328,13 @@ impl SyncClient {
         let time = self.clock.wall_ms();
         let sig = self
             .device
-            .sign(&signed_bytes(method, &target, ticket.seq(), time, &req.body))
+            .sign(&signed_bytes(
+                method,
+                &target,
+                ticket.seq(),
+                time,
+                &req.body,
+            ))
             .map_err(|_| SyncError::Service("the device key could not sign".into()))?;
         let [k, s, t, g] = header_names();
         req.headers.push((k, key.hex()));
@@ -480,7 +488,13 @@ impl SyncClient {
     /// forgotten).
     pub fn delete_namespace(&self, ns: &[u8; 16]) -> Result<(), SyncError> {
         Self::check_ns(ns)?;
-        let r = self.send("DELETE", &Self::ns_path(ns), Grantless::No, None, Vec::new())?;
+        let r = self.send(
+            "DELETE",
+            &Self::ns_path(ns),
+            Grantless::No,
+            None,
+            Vec::new(),
+        )?;
         no_content(&r, false)?;
         if let Ok(mut s) = self.seen.lock() {
             s.retain(|(n, _), _| n != ns);

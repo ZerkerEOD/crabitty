@@ -30,7 +30,17 @@ fn fixtures() -> Vec<(String, String)> {
         })
         .collect();
     v.sort();
-    assert!(v.len() >= 9, "fixtures missing");
+    assert!(v.len() >= 8, "fixtures missing");
+    // Line endings and a byte order mark, built here: the repository
+    // checks every text file out with LF.
+    let full = v.iter().find(|(n, _)| n == "full.toml").unwrap().1.clone();
+    v.push(("full-crlf".into(), full.replace('\n', "\r\n")));
+    v.push((
+        "crlf".into(),
+        "\u{feff}# A BOM and CRLF line endings.\r\nfont.size = 12\r\n\r\n[relay]\r\n\
+         url = \"https://CANARY-07.example\"\r\n\r\n[window]\r\nopacity = 1.0\r\n"
+            .into(),
+    ));
     v
 }
 
@@ -100,21 +110,25 @@ fn host_only_tables_never_reach_a_sealed_plaintext() {
         let s = strip_excluded(&f);
         let sealed = seal_blob(&k, &id, 1, s.as_bytes()).unwrap();
         let plain = String::from_utf8(open_blob(&k, &id, 1, &sealed).unwrap()).unwrap();
-        assert!(canaries(&plain).is_empty(), "{name}: {:?}", canaries(&plain));
+        assert!(
+            canaries(&plain).is_empty(),
+            "{name}: {:?}",
+            canaries(&plain)
+        );
         assert!(!plain.contains("hostonly_"), "{name}");
         for p in paths(&plain) {
             assert!(!is_host_only(&p), "{name}: {p} would leave the device");
         }
         // What is not host-only stays.
         for p in paths(&f) {
-            let host = is_host_only(&p)
-                || HOST_ONLY.iter().any(|h| h.starts_with(&format!("{p}.")));
+            let host =
+                is_host_only(&p) || HOST_ONLY.iter().any(|h| h.starts_with(&format!("{p}.")));
             if !host {
                 assert!(paths(&plain).contains(&p), "{name}: {p} was lost");
             }
         }
     }
-    assert!(seen_canaries >= 18, "the fixtures carry their canaries");
+    assert!(seen_canaries >= 24, "the fixtures carry their canaries");
 }
 
 #[test]
@@ -142,7 +156,7 @@ dark = \"solarized\"
         "font.size = 11\n\n[session]\nscrollback = 100\n"
     );
     assert_eq!(
-        strip_excluded(&get("crlf.toml")),
+        strip_excluded(&get("crlf")),
         "\u{feff}# A BOM and CRLF line endings.\r\nfont.size = 12\r\n\r\n[window]\r\nopacity = 1.0\r\n"
     );
     assert_eq!(
@@ -152,7 +166,10 @@ dark = \"solarized\"
          [window]\ntitle = \"x\"\n"
     );
     assert_eq!(strip_excluded(&get("only-host.toml")), "");
-    assert_eq!(strip_excluded(&get("trailing.toml")), "[window]\nopacity = 0.5\n\n");
+    assert_eq!(
+        strip_excluded(&get("trailing.toml")),
+        "[window]\nopacity = 0.5\n\n"
+    );
 }
 
 #[test]
@@ -175,12 +192,19 @@ fn merges_keep_both_sides_or_keep_the_local_file() {
                     assert_eq!(canaries(&m), canaries(local), "{rn} into {ln}");
                     // The remote's synced text is there, in order.
                     let r = strip_excluded(remote);
-                    let mut it = strip_excluded(&m).lines().map(str::to_owned).collect::<Vec<_>>().into_iter();
+                    let mut it = strip_excluded(&m)
+                        .lines()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                        .into_iter();
                     for line in r.lines() {
                         assert!(it.any(|l| l == line), "{rn} into {ln}: {line:?} lost");
                     }
                 }
-                Err(_) => assert_eq!(m, *local, "{rn} into {ln}: a refused merge keeps the local file"),
+                Err(_) => assert_eq!(
+                    m, *local,
+                    "{rn} into {ln}: a refused merge keeps the local file"
+                ),
             }
         }
     }

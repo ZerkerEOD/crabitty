@@ -270,10 +270,7 @@ impl SyncState {
     pub fn matches_key(&self, k: &SyncKey) -> bool {
         self.ns == k.ns
             && self.epoch == k.epoch
-            && self
-                .blobs
-                .iter()
-                .all(|b| b.id == blob_id(k, &b.logical))
+            && self.blobs.iter().all(|b| b.id == blob_id(k, &b.logical))
     }
 
     /// The rollback rule (11.1): `offered` below the highest version seen
@@ -428,8 +425,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
     if let Some(f) = open_nofollow(path)? {
         check_open_file(path, &f)?;
     }
-    let r: [u8; 8] =
-        hermitty_crypto::random().map_err(|_| SyncError::Invalid("random source"))?;
+    let r: [u8; 8] = hermitty_crypto::random().map_err(|_| SyncError::Invalid("random source"))?;
     let tmp = dir.join(format!(".{name}.{:016x}.tmp", u64::from_le_bytes(r)));
     let res = (|| -> io::Result<()> {
         let mut o = std::fs::OpenOptions::new();

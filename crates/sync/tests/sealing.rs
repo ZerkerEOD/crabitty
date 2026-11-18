@@ -6,8 +6,8 @@
 //! the format, not only the round trip, is pinned.
 //!
 //! The sealed bytes depend on ruzstd's compressor output; a ruzstd upgrade
-//! that changes it changes `sealed` (regenerate with `cargo test -p
-//! hermitty-sync --test sealing -- --ignored`, after checking that the
+//! that changes it changes `sealed` (regenerate with this crate's
+//! `cargo test --test sealing -- --ignored`, after checking that the
 //! opening checks still pass on the old fixtures).
 
 use std::path::PathBuf;
@@ -81,13 +81,35 @@ fn spec_aad(ns: &[u8; 16], id: &[u8; 16], version: u64, epoch: u32) -> Vec<u8> {
     a
 }
 
-fn inputs() -> Vec<(&'static str, [u8; 32], u32, [u8; 16], &'static str, u64, [u8; 12], Vec<u8>)> {
+/// (name, `K_sync`, epoch, namespace, logical name, version, nonce,
+/// plaintext).
+type Input = (
+    &'static str,
+    [u8; 32],
+    u32,
+    [u8; 16],
+    &'static str,
+    u64,
+    [u8; 12],
+    Vec<u8>,
+);
+
+fn inputs() -> Vec<Input> {
     let mut seq = [0u8; 32];
     for (i, b) in seq.iter_mut().enumerate() {
         *b = i as u8;
     }
     vec![
-        ("config", seq, 1, [0x10; 16], "config", 1, [0; 12], b"font.size = 13\n".to_vec()),
+        (
+            "config",
+            seq,
+            1,
+            [0x10; 16],
+            "config",
+            1,
+            [0; 12],
+            b"font.size = 13\n".to_vec(),
+        ),
         (
             "theme",
             [0xa5; 32],
@@ -108,7 +130,16 @@ fn inputs() -> Vec<(&'static str, [u8; 32], u32, [u8; 16], &'static str, u64, [u
             [7; 12],
             b"[[host]]\nname = \"db\"\n".repeat(20),
         ),
-        ("empty", [0x01; 32], 0, [0x77; 16], "theme:empty.toml", 3, [9; 12], Vec::new()),
+        (
+            "empty",
+            [0x01; 32],
+            0,
+            [0x77; 16],
+            "theme:empty.toml",
+            3,
+            [9; 12],
+            Vec::new(),
+        ),
     ]
 }
 
@@ -159,7 +190,12 @@ fn sealing_vectors_hold() {
         assert_eq!(blob_id(&key, &c.logical), id, "{}", c.name);
         assert_eq!(spec_id(&k, &c.logical), id, "{}", c.name);
         assert_eq!(spec_key(&k, &id).to_vec(), unhex(&c.blob_key), "{}", c.name);
-        assert_eq!(spec_aad(&ns, &id, c.version, c.epoch), unhex(&c.aad), "{}", c.name);
+        assert_eq!(
+            spec_aad(&ns, &id, c.version, c.epoch),
+            unhex(&c.aad),
+            "{}",
+            c.name
+        );
         // Framing: 0x01, the nonce, then the AEAD output of zstd(plaintext).
         assert_eq!(sealed[0], 0x01);
         assert_eq!(&sealed[1..13], &unhex(&c.nonce)[..]);
@@ -170,7 +206,12 @@ fn sealing_vectors_hold() {
         // The crate opens it and seals it identically.
         assert_eq!(open_blob(&key, &id, c.version, &sealed).unwrap(), plain);
         let again = seal_blob_with_nonce(&key, &id, c.version, &plain, &arr(&c.nonce)).unwrap();
-        assert_eq!(hex_encode(&again), c.sealed, "{}: ruzstd output changed?", c.name);
+        assert_eq!(
+            hex_encode(&again),
+            c.sealed,
+            "{}: ruzstd output changed?",
+            c.name
+        );
         // Any other version, epoch, namespace or id refuses it.
         if c.version > 1 {
             assert!(open_blob(&key, &id, c.version - 1, &sealed).is_err());

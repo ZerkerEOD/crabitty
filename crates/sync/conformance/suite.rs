@@ -79,8 +79,8 @@ fn fake_target(v: &Vector) -> Target {
 fn run_all_fake(dir: &Path) -> usize {
     let mut n = 0;
     for (p, v) in vectors::load_dir(dir) {
-        let skipped = vectors::run(&v, &fake_target(&v))
-            .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let skipped =
+            vectors::run(&v, &fake_target(&v)).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         assert_eq!(skipped, 0);
         n += 1;
     }
@@ -133,7 +133,11 @@ fn skip(test: &str, why: &str) {
     let var = format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX);
     if let Some(p) = std::env::var_os(var) {
         use std::io::Write as _;
-        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(p) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(p)
+        {
             let _ = writeln!(f, "sync conformance {test}\t{why}");
         }
     }
@@ -157,8 +161,8 @@ fn shared_vectors_pass_against_the_go_server_when_present() {
     let mut skipped_steps = 0;
     for (p, v) in vectors::load_dir(&shared_dir()) {
         // A fresh server per vector, as the Go runner does.
-        let g = go_or_skip("shared_vectors_against_go", v.authorizer != "none")
-            .expect("started above");
+        let g =
+            go_or_skip("shared_vectors_against_go", v.authorizer != "none").expect("started above");
         let t = Target {
             exchange: Arc::new(http::Http {
                 addr: g.addr.clone(),
@@ -299,7 +303,10 @@ fn client_scenarios_pass_against_a_given_url() {
         eprintln!("{var} is not set: no extra server to check");
         return;
     };
-    let addr = url.trim_start_matches("http://").trim_end_matches('/').to_owned();
+    let addr = url
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned();
     let s = Server {
         exchange: Arc::new(http::Http { addr }),
         url,

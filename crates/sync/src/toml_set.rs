@@ -112,8 +112,7 @@ pub fn try_merge_excluded(remote: &str, local: &str) -> Result<String, SyncError
                 out.push('\n');
                 expect.push_str(h);
                 expect.push('\n');
-            } else if out.lines().last().is_some_and(is_comment)
-                && !piece.starts_with(['\n', '\r'])
+            } else if out.lines().last().is_some_and(is_comment) && !piece.starts_with(['\n', '\r'])
             {
                 // A comment right above would attach itself to the run.
                 out.push('\n');
@@ -147,7 +146,8 @@ fn line_set(text: &str) -> Vec<&str> {
 }
 
 fn is_comment(line: &str) -> bool {
-    line.trim_start_matches([' ', '\t', '\u{feff}']).starts_with('#')
+    line.trim_start_matches([' ', '\t', '\u{feff}'])
+        .starts_with('#')
 }
 
 /// A run of host-only lines of the local file.
@@ -279,7 +279,8 @@ impl Walk<'_> {
             return;
         };
         let excluded = is_host_only(&join(path));
-        if !excluded && let Value::InlineTable(t) = v
+        if !excluded
+            && let Value::InlineTable(t) = v
             && inline_has_host_only(path, t, 0)
         {
             self.mixed = true;
@@ -420,7 +421,9 @@ impl<'a> Classified<'a> {
 
     /// The first line of the first block (where the top-level keys end).
     fn root_end(&self) -> usize {
-        self.headers.first().map_or(self.lines.len(), |h| h.block_start)
+        self.headers
+            .first()
+            .map_or(self.lines.len(), |h| h.block_start)
     }
 
     fn header_by_text(&self, h: &str) -> Option<usize> {
@@ -470,7 +473,9 @@ fn check_no_host_only(text: &str) -> Result<(), SyncError> {
     if walk(doc.as_table(), &mut Vec::new(), 0) {
         Ok(())
     } else {
-        Err(SyncError::Invalid("config (a host-only key would leave the device)"))
+        Err(SyncError::Invalid(
+            "config (a host-only key would leave the device)",
+        ))
     }
 }
 
@@ -575,7 +580,10 @@ scrollback = 9000
     #[test]
     fn refusals_fail_closed() {
         assert_eq!(strip_excluded("a = "), "");
-        assert_eq!(strip_excluded("session = { host = { x = { read_only = true } }, s = 1 }\n"), "");
+        assert_eq!(
+            strip_excluded("session = { host = { x = { read_only = true } }, s = 1 }\n"),
+            ""
+        );
         assert_eq!(merge_excluded("a = ", "x = 1\n"), "x = 1\n");
         // A file with nothing host-only passes untouched.
         assert_eq!(strip_excluded("a = 1\n[b]\nc = 2"), "a = 1\n[b]\nc = 2");

@@ -84,7 +84,9 @@ pub fn round_trip(s: &Server) {
     let b = s.device(Some(ACCT_1));
     let id = blob_id(&k, "config");
     let p1 = b"font.size = 13\n".to_vec();
-    a.client.put(&ns, &id, 0, &seal_blob(&k, &id, 1, &p1).unwrap()).unwrap();
+    a.client
+        .put(&ns, &id, 0, &seal_blob(&k, &id, 1, &p1).unwrap())
+        .unwrap();
     let l = b.client.list(&ns).unwrap();
     assert_eq!(l.len(), 1);
     assert_eq!((l[0].id, l[0].version), (id, 1));
@@ -96,7 +98,9 @@ pub fn round_trip(s: &Server) {
 
     // b replaces it; a's stale compare-and-swap loses with the version.
     let p2 = b"font.size = 14\n".to_vec();
-    b.client.put(&ns, &id, 1, &seal_blob(&k, &id, 2, &p2).unwrap()).unwrap();
+    b.client
+        .put(&ns, &id, 1, &seal_blob(&k, &id, 2, &p2).unwrap())
+        .unwrap();
     let e = a
         .client
         .put(&ns, &id, 1, &seal_blob(&k, &id, 2, b"x").unwrap())
@@ -117,7 +121,9 @@ pub fn round_trip(s: &Server) {
         .unwrap_err();
     assert!(matches!(e, SyncError::Conflict(3)), "{e:?}");
     let p4 = b"font.size = 15\n".to_vec();
-    b.client.put(&ns, &id, 3, &seal_blob(&k, &id, 4, &p4).unwrap()).unwrap();
+    b.client
+        .put(&ns, &id, 3, &seal_blob(&k, &id, 4, &p4).unwrap())
+        .unwrap();
     let (blob, v) = a.client.get(&ns, &id).unwrap();
     assert_eq!((open_blob(&k, &id, v, &blob).unwrap(), v), (p4, 4));
     assert!(matches!(
@@ -133,7 +139,9 @@ pub fn round_trip(s: &Server) {
     // forgets what it saw; another device sees a rollback and refuses it.
     a.client.delete_namespace(&ns).unwrap();
     assert!(a.client.list(&ns).unwrap().is_empty());
-    a.client.put(&ns, &id, 0, &seal_blob(&k, &id, 1, &p1).unwrap()).unwrap();
+    a.client
+        .put(&ns, &id, 0, &seal_blob(&k, &id, 1, &p1).unwrap())
+        .unwrap();
     assert!(matches!(
         b.client.get(&ns, &id).unwrap_err(),
         SyncError::Rollback {
@@ -157,7 +165,9 @@ pub fn mailbox_join(s: &Server) {
     let a = s.device(Some(ACCT_1));
     let id = blob_id(&k, "theme:dark.toml");
     let theme = b"[colors]\nbackground = \"#000000\"\n".to_vec();
-    a.client.put(&ns, &id, 0, &seal_blob(&k, &id, 1, &theme).unwrap()).unwrap();
+    a.client
+        .put(&ns, &id, 0, &seal_blob(&k, &id, 1, &theme).unwrap())
+        .unwrap();
 
     let j: [u8; 32] = hermitty_crypto::random().unwrap();
     let mid: [u8; 16] = hermitty_crypto::random().unwrap();
@@ -176,7 +186,10 @@ pub fn mailbox_join(s: &Server) {
     assert_eq!(joiner.client.mailbox_take(&mid).unwrap(), None);
     let (ns2, epoch, kk) = hermitty_pairing::join_unwrap(&j, &mid, &got).unwrap();
     let joined = SyncKey::new(*kk, epoch, ns2);
-    assert_eq!((joined.ns, joined.epoch, joined.key()), (k.ns, k.epoch, k.key()));
+    assert_eq!(
+        (joined.ns, joined.epoch, joined.key()),
+        (k.ns, k.epoch, k.key())
+    );
     // A wrong `j` or mailbox id opens nothing.
     assert!(hermitty_pairing::join_unwrap(&[0; 32], &mid, &got).is_none());
     assert!(hermitty_pairing::join_unwrap(&j, &[0; 16], &got).is_none());
@@ -197,7 +210,12 @@ pub fn mailbox_join(s: &Server) {
     a.client.mailbox_put_in(&ns, &mid2, &wrap).unwrap();
     let late = s.device(None);
     late.client.mailbox_delete(&mid2).unwrap();
-    assert!(late.client.mailbox_delete(&mid2).unwrap_err().is_not_found());
+    assert!(
+        late.client
+            .mailbox_delete(&mid2)
+            .unwrap_err()
+            .is_not_found()
+    );
     assert_eq!(late.client.mailbox_take(&mid2).unwrap(), None);
 
     // The recovery code carries the same three parts (11.3).
@@ -215,12 +233,16 @@ pub fn binding(s: &Server) {
     let ns = k.ns;
     let a = s.device(Some(ACCT_1));
     let id = blob_id(&k, "config");
-    a.client.put(&ns, &id, 0, &seal_blob(&k, &id, 1, b"a").unwrap()).unwrap();
+    a.client
+        .put(&ns, &id, 0, &seal_blob(&k, &id, 1, b"a").unwrap())
+        .unwrap();
     let c = s.device(Some(ACCT_2));
     for e in [
         c.client.list(&ns).unwrap_err(),
         c.client.get(&ns, &id).unwrap_err(),
-        c.client.put(&ns, &id, 1, &seal_blob(&k, &id, 2, b"c").unwrap()).unwrap_err(),
+        c.client
+            .put(&ns, &id, 1, &seal_blob(&k, &id, 2, b"c").unwrap())
+            .unwrap_err(),
         c.client.delete(&ns, &id, 1).unwrap_err(),
         c.client.delete_namespace(&ns).unwrap_err(),
     ] {
@@ -233,7 +255,10 @@ pub fn binding(s: &Server) {
     );
     // A grant for another key is refused by the client before sending.
     none.client.set_grant(Some(s.grant(&a.key, ACCT_1)));
-    assert!(matches!(none.client.list(&ns).unwrap_err(), SyncError::Invalid(_)));
+    assert!(matches!(
+        none.client.list(&ns).unwrap_err(),
+        SyncError::Invalid(_)
+    ));
     a.client.delete_namespace(&ns).unwrap();
 }
 
@@ -248,7 +273,9 @@ pub fn seq_and_window(s: &Server) {
         assert!(a.client.get(&ns, &id).unwrap_err().is_not_found());
         assert!(a.client.mailbox_take(&id).unwrap().is_none());
     }
-    a.client.put(&ns, &id, 0, &seal_blob(&k, &id, 1, b"x").unwrap()).unwrap();
+    a.client
+        .put(&ns, &id, 0, &seal_blob(&k, &id, 1, b"x").unwrap())
+        .unwrap();
     assert!(a.client.list(&ns).is_ok());
     let skewed = Arc::new(ManualClock::new(s.clock.wall_ms() + 301_000));
     let late = s.device_on(Some(ACCT_1), skewed);
@@ -292,7 +319,9 @@ pub fn budget(s: &Server) -> (Duration, Duration) {
     let t0 = Instant::now();
     for (i, p) in plain.iter().enumerate() {
         let id = blob_id(&k, &format!("theme:t{i}.toml"));
-        a.client.put(&ns, &id, 0, &seal_blob(&k, &id, 1, p).unwrap()).unwrap();
+        a.client
+            .put(&ns, &id, 0, &seal_blob(&k, &id, 1, p).unwrap())
+            .unwrap();
     }
     let up = t0.elapsed();
     let b = s.device(Some(ACCT_1));
