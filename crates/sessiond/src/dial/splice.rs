@@ -12,7 +12,14 @@
 //!   `RotationAck` (item 5);
 //! - the inner `ClientHello` must offer `DEVICES` (item 1), and outer
 //!   `Pong`s the client sent before it read `Dialed` are dropped (they
-//!   answer the local connection's keepalive, not the remote daemon's).
+//!   answer the local connection's keepalive, not the remote daemon's);
+//! - when the paired daemon has a hosted route and the broker ticket the
+//!   local daemon keeps for it has less than [`RENEW_BELOW_MS`] left (or
+//!   none is kept), the local daemon injects `TicketRenew` after the
+//!   daemon's hello and consumes its answer (8.4): a `TicketIssued` is
+//!   stored as `ticket-<daemon key id>` in the key store (and a new route
+//!   recorded), the refusal of a daemon without a broker registration is
+//!   dropped. Neither reaches the client.
 //!
 //! Any read or write failure, a frame that does not parse, a refused
 //! rotation or epoch closes both connections.
@@ -31,6 +38,14 @@ use super::wire::{self, Frame, kinds};
 
 /// Outer `Pong`s accepted before the inner hello.
 const PONGS_MAX: usize = 16;
+
+/// A device renews its broker ticket when less than this is left (8.4:
+/// 6 hours).
+pub const RENEW_BELOW_MS: u64 = 6 * 60 * 60 * 1000;
+
+/// The text of the refusal a daemon without a broker registration
+/// answers `TicketRenew` with (`actor::phase6`'s `unsupported`).
+const NO_REGISTRATION: &str = "this daemon has no broker registration";
 
 /// Why a splice ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,8 +72,31 @@ pub(crate) struct SpliceCtx {
     pub exporter: ExporterHandle,
     /// The known-daemons file.
     pub known: Arc<KnownStore>,
-    /// The key store (`K_notify`).
+    /// The key store (`K_notify`, the broker ticket).
     pub key_store: Option<Arc<dyn KeyStore>>,
+    /// Renew the broker ticket inside this connection (8.4): the daemon's
+    /// current key id (the ticket's key-store name) and its known route.
+    pub renew: Option<Renew>,
+}
+
+/// A ticket renewal the splice carries out.
+#[derive(Clone, Debug)]
+pub(crate) struct Renew {
+    /// The daemon's current key id.
+    pub daemon: hermitty_crypto::KeyId,
+    /// The known route's routing id.
+    pub routing_id: [u8; 16],
+}
+
+/// Whether the ticket `stored` (the key store's bytes, if any) is due for
+/// renewal at `now_ms` (8.4): missing, unreadable, or less than
+/// [`RENEW_BELOW_MS`] left.
+#[must_use]
+pub fn renewal_due(stored: Option<&[u8]>, now_ms: u64) -> bool {
+    match stored.map(hermitty_broker_client::Ticket::from_bytes) {
+        Some(Ok(t)) => t.exp_ms < now_ms.saturating_add(RENEW_BELOW_MS),
+        _ => true,
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -254,6 +292,17 @@ fn downstream(
         return SpliceEnd::Closed;
     }
     let cap = hello.max_frame.clamp(MIN_MAX_FRAME, MAX_MAX_FRAME);
+    // 8.4: a fresh ticket inside the end-to-end channel.
+    let mut renewing = false;
+    if ctx.renew.is_some()
+        && hello.features & features::DEVICES != 0
+        && let Ok(b) = wire::encode(ControlMsg::TicketRenew, hello.max_frame)
+    {
+        if lock(up).inject(b).is_err() {
+            return SpliceEnd::Closed;
+        }
+        renewing = true;
+    }
     // Lane-0 state: a forwarded message is open, or a consumed one
     // collects its fragments here.
     let mut fwd_open = false;
@@ -278,6 +327,24 @@ fn downstream(
                     }
                 }
                 continue;
+            }
+            if renewing
+                && !fwd_open
+                && !f.more()
+                && (f.head.kind == k.ticket_issued || f.head.kind == k.error)
+            {
+                match wire::decode(&f.bytes, hello.features, hello.max_frame) {
+                    Some(ControlMsg::TicketIssued { ticket, broker_url }) => {
+                        renewing = false;
+                        store_ticket(&ticket, &broker_url, ctx);
+                        continue;
+                    }
+                    Some(ControlMsg::Error { message, .. }) if message == NO_REGISTRATION => {
+                        renewing = false;
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             if !fwd_open && (f.head.kind == k.daemon_rotation || f.head.kind == k.notify_epoch) {
                 if f.more() {
@@ -325,6 +392,33 @@ fn consume(frames: &[u8], hello: Hello, up: &Mutex<Up>, ctx: &SpliceCtx) -> Resu
         Some(ControlMsg::NotifyEpoch { epoch }) => notify_epoch(epoch, ctx),
         _ => Err(SpliceEnd::Protocol("a notice does not decode")),
     }
+}
+
+/// A renewed ticket (8.4): kept in the key store where the paired ticket
+/// is, `ticket-<daemon key id>`; a ticket for another routing id (the
+/// daemon took a new route, `devices rotate-route`) also records that
+/// route in the known-daemons file. A ticket that does not parse is
+/// dropped; the splice goes on either way.
+fn store_ticket(bytes: &[u8], broker_url: &str, ctx: &SpliceCtx) {
+    let (Some(r), Some(store)) = (&ctx.renew, &ctx.key_store) else {
+        return;
+    };
+    let Ok(t) = hermitty_broker_client::Ticket::from_bytes(bytes) else {
+        return;
+    };
+    if t.routing_id != r.routing_id
+        && ctx
+            .known
+            .set_broker(&r.daemon, broker_url, t.routing_id)
+            .is_err()
+    {
+        return;
+    }
+    let _ = store.put(
+        &crate::relay::watch_key_service(),
+        &super::ticket_name(&r.daemon),
+        bytes,
+    );
 }
 
 /// `NotifyEpoch` (10.2, 6.5 item 4): only forward; `K_notify(epoch)` from

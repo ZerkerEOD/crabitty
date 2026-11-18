@@ -755,6 +755,7 @@ impl Inner {
             exporter: tls.exporter_handle(),
             known: Arc::clone(&self.known),
             key_store: self.o.key_store.clone(),
+            renew: self.renewal(&presented),
         };
         let end = splice::run(local, Box::new(tls), &ctx);
         let outcome = match end {
@@ -774,6 +775,23 @@ impl Inner {
             SpliceEnd::EpochRefused => DialOutcome::EpochRefused,
         };
         self.log(peer, Some(t.kind), Some(presented.key_id()), outcome);
+    }
+
+    /// The ticket renewal a dial to the daemon presenting `presented`
+    /// carries out (8.4): when the known-daemons file has a hosted route
+    /// for it and the ticket kept for it is missing or has less than 6 h
+    /// left.
+    fn renewal(&self, presented: &PublicKey) -> Option<splice::Renew> {
+        let store = self.o.key_store.as_ref()?;
+        let d = self.known.lookup(&presented.key_id()).ok()??;
+        let (_, routing_id) = d.broker?;
+        let daemon = d.key.key_id();
+        let stored = store
+            .get(&crate::relay::watch_key_service(), &ticket_name(&daemon))
+            .ok()
+            .flatten();
+        splice::renewal_due(stored.as_deref(), self.now())
+            .then_some(splice::Renew { daemon, routing_id })
     }
 
     fn is_refused(&self, id: &KeyId) -> bool {

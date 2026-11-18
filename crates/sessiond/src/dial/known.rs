@@ -147,6 +147,24 @@ impl KnownStore {
         })
     }
 
+    /// Records a new hosted route for the daemon whose current key is
+    /// `daemon` (a renewed ticket named another routing id, 8.4). Refused
+    /// when the URL does not pass the file's checks.
+    pub fn set_broker(
+        &self,
+        daemon: &KeyId,
+        url: &str,
+        routing_id: [u8; 16],
+    ) -> Result<bool, PairError> {
+        self.change(|k| {
+            let Some(d) = k.daemons.iter_mut().find(|d| d.key.key_id() == *daemon) else {
+                return Ok((false, false));
+            };
+            d.broker = Some((url.to_owned(), routing_id));
+            Ok((true, true))
+        })
+    }
+
     /// Marks the daemon pinned by `id` (its key or its announced next key)
     /// "daemon key changed" (6.5 item 3, 7.7), with the key it presented
     /// when known; the first mark is kept. `Ok(false)` when that daemon is

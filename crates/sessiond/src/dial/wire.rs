@@ -81,6 +81,8 @@ pub(crate) struct Kinds {
     pub daemon_rotation: u8,
     pub notify_epoch: u8,
     pub rotation_ack: u8,
+    pub ticket_issued: u8,
+    pub error: u8,
 }
 
 /// The kind numbers (computed once).
@@ -128,6 +130,15 @@ pub(crate) fn kinds() -> &'static Kinds {
             notify_epoch: k(ControlMsg::NotifyEpoch { epoch: 0 }),
             rotation_ack: k(ControlMsg::RotationAck {
                 next_key_id: [0; 16],
+            }),
+            ticket_issued: k(ControlMsg::TicketIssued {
+                ticket: Vec::new(),
+                broker_url: String::new(),
+            }),
+            error: k(ControlMsg::Error {
+                code: hermitty_session_proto::msg::ErrorCode::Failed,
+                message: String::new(),
+                about: hermitty_session_proto::msg::ErrorAbout::Request,
             }),
         }
     })

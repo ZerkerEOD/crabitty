@@ -1026,6 +1026,101 @@ fn a_presented_stranger_key_is_marked_in_the_file() {
     }
 }
 
+/// 8.4: a paired daemon with a hosted route whose kept ticket has less
+/// than 6 h left gets `TicketRenew` inside the dialled connection; the
+/// `TicketIssued` is stored where the paired ticket is kept (and a new
+/// routing id recorded) and never reaches the client.
+#[test]
+fn an_expiring_ticket_is_renewed_inside_the_dialled_connection() {
+    let key = Arc::new(Identity::generate().unwrap());
+    let (renewed_tx, renewed) = channel::<bool>();
+    let fresh: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let f2 = Arc::clone(&fresh);
+    let fr = fake_remote(Arc::clone(&key), move |mut p, k| {
+        // The injected renewal and the client's own ping, in either order.
+        let mut asked = false;
+        for _ in 0..2 {
+            match p.recv(T) {
+                Some(ControlMsg::TicketRenew) => {
+                    asked = true;
+                    let t = hermitty_broker_client::Ticket::sign(
+                        k,
+                        0,
+                        [0x55; 16],
+                        now_ms() + 86_000_000,
+                    )
+                    .unwrap()
+                    .to_bytes()
+                    .to_vec();
+                    *f2.lock().unwrap() = t.clone();
+                    p.send(ControlMsg::TicketIssued {
+                        ticket: t,
+                        broker_url: "https://broker.example".into(),
+                    });
+                }
+                Some(ControlMsg::Ping { nonce }) => p.send(ControlMsg::Pong { nonce }),
+                _ => break,
+            }
+        }
+        let _ = renewed_tx.send(asked);
+        let _ = p.closed_within(T);
+    });
+    let l = local();
+    let mut e = known_entry(&key.public(), fr.addr);
+    e.broker = Some(("https://broker.example".into(), [0x44; 16]));
+    l.svc.known().add(e).unwrap().unwrap();
+    // The kept ticket expires in an hour: due.
+    let old = hermitty_broker_client::Ticket::sign(&*key, 0, [0x44; 16], now_ms() + 3_600_000)
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+    let service = crate::relay::watch_key_service();
+    let name = super::ticket_name(&key.key_id());
+    l.store.put(&service, &name, &old).unwrap();
+    let mut c = raw_client(&l, &fr, features::OFFERED & !features::ZSTD);
+    c.send(ControlMsg::Ping { nonce: 7 });
+    // The first thing the client sees is its own answer.
+    assert_eq!(c.recv(T), Some(ControlMsg::Pong { nonce: 7 }));
+    assert_eq!(renewed.recv_timeout(T), Ok(true), "TicketRenew was sent");
+    assert!(wait_until(|| l.store.get(&service, &name).unwrap()
+        == Some(fresh.lock().unwrap().clone())));
+    // The route the new ticket names is recorded.
+    assert_eq!(
+        l.svc.known().load().unwrap().daemons[0]
+            .broker
+            .as_ref()
+            .map(|b| b.1),
+        Some([0x55; 16])
+    );
+    drop(c);
+    fr.wait();
+}
+
+/// A ticket with more than 6 h left, or a daemon without a hosted route,
+/// is not renewed.
+#[test]
+fn renewal_is_due_only_below_six_hours() {
+    let now = 1_000_000_000_000;
+    let key = Identity::generate().unwrap();
+    let t = |left: u64| {
+        hermitty_broker_client::Ticket::sign(&key, 0, [1; 16], now + left)
+            .unwrap()
+            .to_bytes()
+            .to_vec()
+    };
+    assert!(super::splice::renewal_due(None, now));
+    assert!(super::splice::renewal_due(Some(&[1, 2, 3]), now));
+    assert!(super::splice::renewal_due(Some(&t(3_600_000)), now));
+    assert!(!super::splice::renewal_due(Some(&t(7 * 3_600_000)), now));
+    let l = local();
+    l.svc
+        .known()
+        .add(known_entry(&key.public(), "127.0.0.1:9".parse().unwrap()))
+        .unwrap()
+        .unwrap();
+    assert!(l.svc.inner.renewal(&key.public()).is_none(), "no hosted route");
+}
+
 /// 6.5 items 2, 3 and 5 frame by frame: a valid rotation split into two
 /// lane-0 fragments is consumed whole;
 /// the `RotationAck` is injected; the client's own `RotationAck` is
