@@ -10,19 +10,21 @@
 //! | `TestColor-COLR.ttf` | TestColor | U+2665 COLRv0 (red lower, blue upper half); U+2600 COLRv1 (half-transparent green lower half, red-to-blue linear gradient upper half) |
 //! | `TestEmoji-CBDT.ttf` | TestEmoji | U+1F600, CBDT/CBLC 16 ppem PNG: red, green, blue and half-transparent white quadrants |
 //! | `TestSbix-sbix.ttf` | TestSbix | U+1F601, sbix 16 ppem PNG of orange stripes, origin 3 px below the baseline |
+//! | `TestSymbols-Regular.ttf` | TestSymbols | private-use icons: U+F0E7 (one cell, 500 × 700 units), U+F0001 (a 1500 × 800 block, wider than two cells); `0` |
 
 use std::path::PathBuf;
 
 use crate::FaceRecord;
 
 /// Every committed test font file name.
-pub const FILES: [&str; 6] = [
+pub const FILES: [&str; 7] = [
     "TestMono-Regular.ttf",
     "TestMono-Bold.ttf",
     "TestFallback-Regular.ttf",
     "TestColor-COLR.ttf",
     "TestEmoji-CBDT.ttf",
     "TestSbix-sbix.ttf",
+    "TestSymbols-Regular.ttf",
 ];
 
 /// The directory holding the test fonts.

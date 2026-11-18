@@ -361,6 +361,7 @@ impl FontSystem {
             clusters,
             exclude,
             max_faces,
+            families: st.config.families.clone(),
         })
     }
 
@@ -377,7 +378,20 @@ impl FontSystem {
     /// Runs end at every face or style change, at every gap between
     /// clusters, and immediately before every column in
     /// [`ShapeRow::breaks`].
+    ///
+    /// A cluster of one private-use code point (icon fonts) drawn by one
+    /// glyph gets [`GlyphFlags::FIT`]: the glyph is shrunk to its cell, or
+    /// to two cells ([`GlyphFlags::WIDE`]) when the next cell is blank (no
+    /// cluster, or a space; at the grid's last column the renderer clips). The engine gives such code points one cell; an
+    /// icon followed by a space may use the space too, as programs that
+    /// print icons expect (the renderer's overflow rule lets it draw there).
     pub fn shape_row(&mut self, row: &ShapeRow<'_>, out: &mut Vec<ShapedGlyph>) {
+        let start = out.len();
+        self.shape_row_glyphs(row, out);
+        mark_private_use(row, &mut out[start..]);
+    }
+
+    fn shape_row_glyphs(&mut self, row: &ShapeRow<'_>, out: &mut Vec<ShapedGlyph>) {
         let st = &mut self.state;
         let cw64 = i32::from(self.metrics.cell_width) * 64;
         let mut run: Vec<ShapeCluster<'_>> = Vec::new();
@@ -490,22 +504,96 @@ impl FontSystem {
         st.prepare_hinter(key.face);
         let hinting = st.hinters.get(&key.face.0).and_then(Option::as_ref);
         let slot = &st.slots[index];
-        draw::outline(
-            &slot.face,
-            glyph,
-            ppem,
-            hinting,
-            key.flags.contains(GlyphFlags::EMBOLDEN),
-            key.flags.contains(GlyphFlags::SLANT),
-        )
-        .map_err(|reason| TextError::InvalidFont {
+        let embolden = key.flags.contains(GlyphFlags::EMBOLDEN);
+        let slant = key.flags.contains(GlyphFlags::SLANT);
+        let fail = |reason: String| TextError::InvalidFont {
             path: slot
                 .record
                 .as_ref()
                 .map(|r| r.path.clone())
                 .unwrap_or_default(),
             reason,
-        })
+        };
+        let drawn =
+            draw::outline(&slot.face, glyph, ppem, hinting, embolden, slant).map_err(fail)?;
+        if !key.flags.contains(GlyphFlags::FIT) {
+            return Ok(drawn);
+        }
+        let Some(g) = drawn else {
+            return Ok(None);
+        };
+        let cells = if key.flags.contains(GlyphFlags::WIDE) {
+            2
+        } else {
+            1
+        };
+        let room = i32::from(self.metrics.cell_width) * cells;
+        // A glyph that fits keeps its own placement; the outline's bounds
+        // are only known after drawing, so a wider one is drawn again,
+        // unhinted, at the size that fits, and centred in its cells about
+        // the cell's vertical centre.
+        if i32::from(g.width) <= room || room <= 0 {
+            return Ok(Some(g));
+        }
+        let s = room as f32 / f32::from(g.width);
+        let Some(mut small) =
+            draw::outline(&slot.face, glyph, ppem * s, None, embolden, slant).map_err(fail)?
+        else {
+            return Ok(Some(g));
+        };
+        let centre = f32::from(self.metrics.baseline) - f32::from(self.metrics.cell_height) / 2.0;
+        let glyph_mid = f32::from(g.top) - f32::from(g.height) / 2.0;
+        let mid = centre + (glyph_mid - centre) * s;
+        small.top = (mid + f32::from(small.height) / 2.0).round() as i16;
+        small.left = ((room - i32::from(small.width)) / 2) as i16;
+        Ok(Some(small))
+    }
+}
+
+/// Sets [`GlyphFlags::FIT`] (and [`GlyphFlags::WIDE`] for two cells) on
+/// the glyphs of single private-use clusters drawn by one glyph from a font.
+fn mark_private_use(row: &ShapeRow<'_>, glyphs: &mut [ShapedGlyph]) {
+    let cluster_at = |col: u16| {
+        row.clusters
+            .binary_search_by_key(&col, |c| c.col)
+            .ok()
+            .map(|i| &row.clusters[i])
+    };
+    for i in 0..glyphs.len() {
+        let g = glyphs[i];
+        // Wide clusters are already centred in their two cells.
+        if matches!(g.key.face, FaceId::BUILTIN | FaceId::MISSING) || g.cells != 1 {
+            continue;
+        }
+        // Glyphs come in column order: another glyph of the same cluster
+        // (a mark) is a neighbour.
+        let shared = (i > 0 && glyphs[i - 1].col == g.col)
+            || glyphs.get(i + 1).is_some_and(|n| n.col == g.col);
+        if shared {
+            continue;
+        }
+        let Some(cluster) = cluster_at(g.col) else {
+            continue;
+        };
+        let mut chars = cluster
+            .text
+            .chars()
+            .filter(|c| !crate::loaded::is_default_ignorable(*c));
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            continue;
+        };
+        if !crate::coverage::is_private_use(c) {
+            continue;
+        }
+        if cluster.width > 1 {
+            continue;
+        }
+        let next_blank = cluster_at(g.col.saturating_add(1)).is_none_or(|n| n.text == " ");
+        let mut flags = g.key.flags.0 | GlyphFlags::FIT.0;
+        if next_blank {
+            flags |= GlyphFlags::WIDE.0;
+        }
+        glyphs[i].key.flags = GlyphFlags(flags);
     }
 }
 

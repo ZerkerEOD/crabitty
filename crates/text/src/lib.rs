@@ -24,6 +24,7 @@
 
 mod colr;
 mod config;
+mod coverage;
 mod discovery;
 mod draw;
 mod error;

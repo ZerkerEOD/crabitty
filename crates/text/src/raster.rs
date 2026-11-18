@@ -16,6 +16,11 @@ impl GlyphFlags {
     /// The glyph spans two cells (a wide cluster); builtin glyphs use it to
     /// pick their box size.
     pub const WIDE: Self = Self(4);
+    /// Shrink the glyph about its centre to fit one cell (two with
+    /// [`WIDE`](Self::WIDE)) when its outline is wider. Set by shaping on
+    /// private-use code points (icon fonts), whose glyphs are often wider
+    /// than a cell in fonts that are not "Mono" variants.
+    pub const FIT: Self = Self(8);
 
     /// Whether every bit of `other` is set.
     pub const fn contains(self, other: Self) -> bool {

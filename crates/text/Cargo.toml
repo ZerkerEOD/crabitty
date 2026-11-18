@@ -21,6 +21,14 @@ zeno.workspace = true
 # strikes. Added by work package T (spec section 14 "added later").
 png = { version = "0.18.1", default-features = false }
 
+# Targeted fallback by code point (daily-driver spec 14.3): fontconfig's
+# per-face character sets answer "which installed faces cover U+XXXX" for
+# code points without a script (the Private Use Area of icon fonts). The
+# same bindings fontique already uses, loaded with dlopen (nothing more is
+# linked); MIT.
+[target.'cfg(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos")))'.dependencies]
+fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6.0.1", default-features = false, features = ["dlopen"] }
+
 # Spec 13.2 / 14: the test-font generator (tests/gen_fonts.rs) builds the
 # committed test fonts with fontations' writer; png encodes the CBDT and sbix
 # test bitmaps. Test only.
