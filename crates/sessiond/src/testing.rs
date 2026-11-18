@@ -463,6 +463,7 @@ impl TestDaemon {
                 ports.events.clone(),
                 ports.relay.clone(),
                 ports.broker.clone(),
+                ports.services.clone(),
                 &late,
                 &late_listen,
             )

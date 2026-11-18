@@ -660,6 +660,18 @@ pub trait ServicesPort: Send + Sync {
     fn answer(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
     /// The deposited or requested tunnel grant, for the broker link.
     fn tunnel_grant(&self) -> Option<hermitty_grant::Grant>;
+    /// A device connected over TLS or the broker (10.2; J3): the
+    /// `NotifyEpoch` to send on that connection when its `K_notify` epoch
+    /// rolled over (derived from this connection's exporter). Blocking (the
+    /// key store): never on the actor.
+    fn notify_epoch_on_attach(
+        &self,
+        peer: &PeerInfo,
+        tls: &dyn ExporterSource,
+    ) -> Option<ControlMsg> {
+        let _ = (peer, tls);
+        None
+    }
     /// The configuration was reloaded.
     fn reconfigure(&self, cfg: &hermitty_config::Config);
     /// The daemon stops.

@@ -158,6 +158,7 @@ fn rig_with(toml: &str, helper: Option<Box<dyn HelperRunner>>, policy: Notificat
         test_dir: dir.0.join("test-channels"),
         rules: engine.rules_handle(),
         plugins: RwLock::new(None),
+        push: RwLock::new(None),
     });
     Rig {
         dir,
@@ -1012,6 +1013,7 @@ fn test_channel_needs_the_environment_switch() {
         test_dir: r.dir.0.join("tc"),
         rules: r.engine.rules_handle(),
         plugins: RwLock::new(None),
+        push: RwLock::new(None),
     };
     let d = delivery(
         Event::new(EventKind::Bell, Origin::Daemon, host(), T0),
@@ -1339,6 +1341,7 @@ fn stale_or_headless_or_helperless_desktop_deliveries_are_dropped() {
         test_dir: r.dir.0.clone(),
         rules: r.engine.rules_handle(),
         plugins: RwLock::new(None),
+        push: RwLock::new(None),
     };
     r.pane(4, |_| {});
     let e = pane_event(

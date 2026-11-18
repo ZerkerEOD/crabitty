@@ -471,10 +471,18 @@ impl Actor {
         {
             return;
         }
+        let services = self.ports.services.clone();
         let _ = std::thread::Builder::new()
             .name("sessiond-rotation".into())
             .spawn(move || {
                 if let Some(m) = d.daemon_rotation() {
+                    info.port.send(hermitty_session_proto::Message::Control(m));
+                }
+                // 10.2 (J3): a new `K_notify` epoch on the first attach
+                // more than 30 days after the current one began.
+                if let (Some(s), Some(tls)) = (services, info.exporter.as_deref())
+                    && let Some(m) = s.notify_epoch_on_attach(&info.peer, tls)
+                {
                     info.port.send(hermitty_session_proto::Message::Control(m));
                 }
             });

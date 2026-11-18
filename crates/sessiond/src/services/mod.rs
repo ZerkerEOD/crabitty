@@ -1233,6 +1233,14 @@ impl ServicesPort for ServicesService {
         self.inner.valid(&g).then_some(g)
     }
 
+    fn notify_epoch_on_attach(
+        &self,
+        peer: &PeerInfo,
+        tls: &dyn ExporterSource,
+    ) -> Option<ControlMsg> {
+        self.inner.epoch_on_attach(peer, tls)
+    }
+
     fn reconfigure(&self, cfg: &hermitty_config::Config) {
         self.inner.reconfigure(ConfiguredUrls::of(cfg));
     }

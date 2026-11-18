@@ -298,6 +298,7 @@ impl Events {
             test_dir: cfg.state_dir.join("test-channels"),
             rules: rules.clone(),
             plugins: RwLock::new(None),
+            push: RwLock::new(None),
         });
         let (tx, rx) = std::sync::mpsc::channel();
         let lines = Arc::new(LineQueues {
@@ -475,6 +476,15 @@ impl Events {
             .plugins
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(s);
+    }
+
+    /// Delivery for the built-in `push` kind (supporter-services 10.3).
+    pub fn set_push(&self, p: Arc<dyn crate::msg::PushPort>) {
+        *self
+            .router
+            .push
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p);
     }
 
     /// Waits until the bus thread has handled everything sent before

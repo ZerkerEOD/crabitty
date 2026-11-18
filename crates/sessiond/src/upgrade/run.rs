@@ -590,6 +590,7 @@ fn serve(
         ports.events.clone(),
         ports.relay.clone(),
         ports.broker.clone(),
+        ports.services.clone(),
         &late,
         // Phase 6: the TLS listener is not started by a live-upgraded
         // daemon yet (its old process holds the port until it exits; TLS
