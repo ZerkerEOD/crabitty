@@ -401,7 +401,9 @@ pub trait SessionConnector: Send + Sync {
     fn list(&self, host: Option<&str>) -> Result<Vec<SessionInfo>, String>;
     /// The daemons this desktop paired with, from the local daemon
     /// (`KnownDaemons`; supporter-services 6.5, 15 "Connect"); empty when
-    /// the local daemon does not run (never started for it).
+    /// the local daemon does not run (never started for it). Desktop only:
+    /// the entry type lives in the window's session picker.
+    #[cfg(feature = "desktop")]
     fn known_daemons(&self) -> Result<Vec<crate::window::session_picker::KnownDaemon>, String> {
         Ok(Vec::new())
     }
