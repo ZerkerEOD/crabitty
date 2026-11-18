@@ -21,7 +21,7 @@
 //!   grows again (spec 6 rule 3).
 //! - When the width does not change, rows are not rewrapped (rule 3 is the
 //!   identity then) and keep their line attributes; only rule 5 applies.
-//! - Rule 8 (live prompt, ADR 0132): see [`live_prompt_start`]. Marks below
+//! - Rule 8 (live prompt, ADR 0133): see [`live_prompt_start`]. Marks below
 //!   the cursor row never end a live prompt: erasing keeps a row's marks,
 //!   so there they can only be left from earlier content.
 

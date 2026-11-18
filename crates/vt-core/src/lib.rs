@@ -63,7 +63,7 @@ pub use term::{Mode, Terminal};
 ///
 /// Revision 10: reflow rule 8, the live prompt (a shell's prompt and input
 /// line after `OSC 133 ; A` and `B`, before `C`) is cut or padded on a
-/// width change instead of rewrapped (ADR 0132).
+/// width change instead of rewrapped (ADR 0133).
 ///
 /// Revision 9 (Phase 5): an image's memory charge is fixed when the image
 /// is stored and no longer changes when decoding finishes or fails, so which
