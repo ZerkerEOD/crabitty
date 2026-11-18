@@ -44,11 +44,17 @@
 //! the `session-proto` crate without its `codec` feature: plain data only.
 
 #![forbid(unsafe_code)]
+// Phase 7 (mobile spec 19.5): without the `desktop` feature the window is
+// gone, and with it the only callers of some crate-private helpers (pane
+// taps, the plugin runtime's inbox, parts of the instance). The desktop
+// build, which every lint gate runs, keeps the full dead-code check.
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports))]
 
 pub mod action;
 pub mod apply;
 pub mod cache;
 pub mod chrome;
+#[cfg(feature = "desktop")]
 pub mod devices_ui;
 pub mod env;
 mod error;
@@ -64,6 +70,7 @@ pub mod layout;
 pub mod links;
 pub mod notify;
 pub mod osc52;
+#[cfg(feature = "desktop")]
 pub mod pairing_ui;
 pub mod palette;
 mod pane;
@@ -76,16 +83,20 @@ pub mod profile;
 pub mod restore;
 pub mod search;
 pub mod selection;
+#[cfg(feature = "desktop")]
 pub mod services_page;
 pub mod session;
 pub mod session_layout;
 pub mod settings;
 pub mod startup;
 pub mod stream;
+#[cfg(feature = "desktop")]
 pub mod sync_page;
 mod tap;
 pub mod trace;
+#[cfg(feature = "desktop")]
 pub mod tray;
+#[cfg(feature = "desktop")]
 mod window;
 
 pub use error::CoreError;
@@ -110,7 +121,9 @@ pub use hermitty_pty::WinSize;
 pub use hermitty_text::Scale;
 /// The session picker's entries for paired daemons (supporter-services
 /// spec 15; WP-GUI6).
+#[cfg(feature = "desktop")]
 pub use window::session_picker;
+#[cfg(feature = "desktop")]
 pub use window::{DetachedTab, RenderReport, TerminalWindow};
 
 /// The in-process event list of finished commands (daily-driver spec
