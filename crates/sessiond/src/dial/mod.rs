@@ -793,8 +793,20 @@ impl Inner {
             .get(&crate::relay::watch_key_service(), &ticket_name(&daemon))
             .ok()
             .flatten();
-        splice::renewal_due(stored.as_deref(), self.now())
-            .then_some(splice::Renew { daemon, routing_id })
+        let now_ms = self.now();
+        let stored_exp_ms = stored
+            .as_deref()
+            .and_then(|b| hermitty_broker_client::Ticket::from_bytes(b).ok())
+            .map(|t| t.exp_ms);
+        let mut keys = vec![d.key.clone()];
+        keys.extend(d.next_key.clone());
+        splice::renewal_due(stored.as_deref(), now_ms).then_some(splice::Renew {
+            daemon,
+            routing_id,
+            keys,
+            stored_exp_ms,
+            now_ms,
+        })
     }
 
     fn is_refused(&self, id: &KeyId) -> bool {

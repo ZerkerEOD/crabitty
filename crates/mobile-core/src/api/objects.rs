@@ -76,7 +76,9 @@ impl TerminalSession {
         crate::term::answer_prompt(&self.inner, id, accept);
     }
 
-    /// Opens the agents channel over this attachment.
+    /// Opens the agents channel over this attachment (on its connection,
+    /// after the attach; `MobileCore::agents` uses a connection of its
+    /// own without an attachment).
     pub fn open_agents(
         &self,
         events: Arc<dyn AgentsEvents>,
@@ -101,7 +103,11 @@ impl TerminalSession {
         crate::input::text(&self.inner, text);
     }
 
-    /// Marked text; empty ends composition.
+    /// Marked text; empty ends composition. `cursor` counts Unicode
+    /// scalar values (Rust `char`s; not UTF-16 units) into `preedit`. A
+    /// shell ending a composition (`finishComposingText`, `unmarkText`)
+    /// first commits the text through `text`, then calls this with an
+    /// empty `preedit`.
     pub fn compose(&self, preedit: String, cursor: u32) {
         crate::input::compose(&self.inner, preedit, cursor);
     }
@@ -181,7 +187,8 @@ impl TerminalSession {
         crate::input::set_font_size(&self.inner, points);
     }
 
-    /// The answer to `on_clipboard`.
+    /// The answer to an `on_clipboard` request whose `allowed` was false
+    /// (policy Ask); not needed when `allowed` was true.
     pub fn allow_clipboard(&self, allow: bool) {
         crate::input::allow_clipboard(&self.inner, allow);
     }
@@ -234,7 +241,8 @@ impl AgentsChannel {
         crate::agents::transcript(&self.inner, agent_session)
     }
 
-    /// Loads older entries.
+    /// Loads older entries: `on_transcript` then delivers the older page
+    /// first, in a callback of its own.
     pub fn load_more(&self, agent_session: String) {
         crate::agents::load_more(&self.inner, agent_session);
     }
@@ -254,8 +262,10 @@ impl AgentsChannel {
         crate::agents::prompt(&self.inner, agent_session, text)
     }
 
-    /// Closes the channel.
-    pub fn close(&self) {
+    /// Closes the channel (idempotent). Named `close_channel` because the
+    /// generated Kotlin object already has `close()` (`AutoCloseable`,
+    /// which frees the native object).
+    pub fn close_channel(&self) {
         crate::agents::close(&self.inner);
     }
 }

@@ -51,6 +51,7 @@ pub mod surface;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -114,7 +115,7 @@ impl Pending {
             let now = Instant::now();
             if now >= deadline {
                 return Err(CoreError::Unreachable {
-                    message: "the attach did not finish in time".into(),
+                    detail: "the attach did not finish in time".into(),
                 });
             }
             g = self
@@ -155,6 +156,11 @@ pub struct State {
     reg: Mutex<Vec<Entry>>,
     life: Mutex<Life>,
     life_cv: Condvar,
+    /// Hosts whose id changed after a promoted rotation (old → new, 7.3):
+    /// attachments made under the old id reconnect under the new one.
+    rekeyed: Mutex<HashMap<String, String>>,
+    /// The view last reported to the hosts module (`Signal::ViewChanged`).
+    told_view: Mutex<Option<Option<LastView>>>,
     /// Host tests connect to a test daemon instead of through the device
     /// agent.
     #[cfg(test)]
@@ -210,6 +216,31 @@ impl State {
             pane,
         })
     }
+}
+
+impl State {
+    /// The current id of `host` (itself unless a rotation re-keyed it).
+    pub(crate) fn current_id(&self, host: &str) -> String {
+        lock(&self.rekeyed)
+            .get(host)
+            .cloned()
+            .unwrap_or_else(|| host.to_owned())
+    }
+}
+
+/// Tells the hosts module what is on screen when it changed
+/// (`Signal::ViewChanged`: `last-view.json` and the host's last session and
+/// pane, 5.9, 6.3). Called with no lock of this module held.
+pub(crate) fn report_view(ctx: &Arc<Ctx>) {
+    let view = ctx.term.current_view();
+    {
+        let mut told = lock(&ctx.term.told_view);
+        if told.as_ref() == Some(&view) {
+            return;
+        }
+        *told = Some(view.clone());
+    }
+    ctx.broadcast(&Signal::ViewChanged { view, scroll: None });
 }
 
 fn connector(ctx: &Arc<Ctx>) -> Arc<dyn Connector> {
@@ -320,12 +351,26 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
                 }
             }
         }
-        Signal::HostForgotten { host } => end_where(ctx, |i| i.host == *host),
+        Signal::HostForgotten { host } => {
+            let id = host.clone();
+            end_where(ctx, |i| ctx.term.current_id(&i.host) == id);
+        }
         Signal::EverythingForgotten => end_where(ctx, |_| true),
+        Signal::HostRekeyed { old, new } => {
+            let mut r = lock(&ctx.term.rekeyed);
+            for v in r.values_mut() {
+                if v == old {
+                    v.clone_from(new);
+                }
+            }
+            r.insert(old.clone(), new.clone());
+        }
         Signal::MemoryWarning
         | Signal::HostPaired { .. }
         | Signal::NotifyEpoch { .. }
         | Signal::HostConnected { .. }
+        | Signal::ViewChanged { .. }
+        | Signal::KeyChanged { .. }
         | Signal::SettingsChanged => {}
     }
 }
@@ -508,6 +553,8 @@ pub fn sessions(ctx: &Arc<Ctx>, host: String) -> Completion<Vec<SessionSummary>>
         let mut conn = Connection::open_with(d.transport, hello(&info), timing())
             .map_err(|e| client_error(&e))?;
         let list = conn.list(true).map_err(|e| client_error(&e))?;
+        // 7.4: the ticket is renewed after each connection when due.
+        c.renew_ticket(&host, &mut conn);
         c.connected(&host);
         Ok(list
             .into_iter()
@@ -607,6 +654,9 @@ fn attach_now(
         }
     }
     pending.complete(r.clone());
+    if r.is_ok() {
+        report_view(ctx);
+    }
     r
 }
 
@@ -727,13 +777,13 @@ pub struct LinkPipe {
 impl crate::agents::ChannelPipe for LinkPipe {
     fn send(&self, message: Vec<u8>) -> Result<(), CoreError> {
         let i = self.inner.upgrade().ok_or(CoreError::Unreachable {
-            message: "the session is gone".into(),
+            detail: "the session is gone".into(),
         })?;
         if i.read_only {
             return Err(CoreError::ReadOnly);
         }
         let l = i.link().ok_or(CoreError::Unreachable {
-            message: "the session is not attached".into(),
+            detail: "the session is not attached".into(),
         })?;
         l.channel_send(self.chan, message);
         Ok(())
@@ -756,11 +806,11 @@ pub fn open_agents(
 ) -> Result<Arc<AgentsChannel>, CoreError> {
     let i = &s.inner;
     let link = i.link().ok_or(CoreError::Unreachable {
-        message: "the session is not attached".into(),
+        detail: "the session is not attached".into(),
     })?;
     let chan = link
         .open_channel(AGENTS_PLUGIN, AGENTS_CHANNEL)
-        .map_err(|m| CoreError::Refused { message: m })?;
+        .map_err(|m| CoreError::Refused { detail: m })?;
     // Messages that arrive before the feed exists wait for it.
     lock(&i.early).insert(chan.0, (Vec::new(), None));
     let pipe = Arc::new(LinkPipe {
@@ -797,6 +847,7 @@ pub fn detach(s: &Attached) {
     s.inner.detach(false);
     if let Some(ctx) = s.inner.ctx.upgrade() {
         ctx.term.remove(&s.inner);
+        report_view(&ctx);
     }
 }
 

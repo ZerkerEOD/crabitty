@@ -14,10 +14,11 @@
 //!
 //! The sync service URL: the re-join URI carries it (`m`); a join at
 //! pairing has none, so [`set_service_url`] (for the settings' sync URL)
-//! must give it before a round can run. Requests carry no grant: the
-//! `none` authorizer works; under `static` and `remote` the server answers
-//! `unauthorized` and the round reports "The sync service refused this
-//! phone" (the sync grant request is not built here).
+//! must give it before a round can run. Requests carry the device's sync
+//! grant when a sync credential is stored for the configured sync URL
+//! (`crate::hosts::service_grant`: held in the key store, renewed with an
+//! hour left); without one the `none` authorizer's requests go out
+//! grantless.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -35,7 +36,8 @@ mod config;
 mod engine;
 mod files;
 
-#[cfg(test)]
+// Against a loopback Go sync server (its key file is written 0600: Unix).
+#[cfg(all(test, unix))]
 mod go_tests;
 #[cfg(test)]
 mod tests;
@@ -81,7 +83,7 @@ impl State {
 
     /// Replaces the HTTPS exchange (tests: the in-process fake server or a
     /// loopback Go server).
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(test)]
     pub(crate) fn set_test_exchange(&self, e: Option<Arc<dyn Exchange>>) {
         *lock(&self.exchange) = e;
     }
@@ -168,13 +170,13 @@ pub fn join_from_pairing(ctx: &Arc<Ctx>, material: JoinMaterial) -> Result<SyncI
         .as_bytes()
         .try_into()
         .map_err(|_| CoreError::Invalid {
-            message: "The join secret is not valid".into(),
+            detail: "The join secret is not valid".into(),
         })?;
     let j = hermitty_crypto::zeroize::Zeroizing::new(j);
     let (ns, epoch, k) =
         hermitty_pairing::join_unwrap(&j, &material.inv_id, material.wrap.expose()).ok_or(
             CoreError::Invalid {
-                message: "The join code does not open with this invitation".into(),
+                detail: "The join code does not open with this invitation".into(),
             },
         )?;
     let l = {
@@ -198,7 +200,7 @@ pub(crate) fn set_service_url(ctx: &Arc<Ctx>, url: Option<String>) -> Result<(),
         Some(u) => Some(
             hermitty_grant::ServiceUrl::parse(&u, hermitty_grant::Service::Sync)
                 .map_err(|_| CoreError::Invalid {
-                    message: "The sync service URL is not valid".into(),
+                    detail: "The sync service URL is not valid".into(),
                 })?
                 .base(),
         ),
@@ -213,7 +215,7 @@ pub(crate) fn set_service_url(ctx: &Arc<Ctx>, url: Option<String>) -> Result<(),
     l.module.url = url;
     l.module
         .save(&p.module)
-        .map_err(|m| CoreError::Storage { message: m })?;
+        .map_err(|m| CoreError::Storage { detail: m })?;
     Ok(())
 }
 
@@ -225,16 +227,16 @@ pub fn sync_join(ctx: &Arc<Ctx>, uri: String) -> Completion<SyncInfo> {
     let c = Arc::clone(ctx);
     ctx.pool.run(move || {
         let u = hermitty_pairing::JoinUri::parse(uri.trim()).map_err(|_| CoreError::Invalid {
-            message: "This is not a theme sync join code".into(),
+            detail: "This is not a theme sync join code".into(),
         })?;
         if u.expires_ms <= c.clock.now_ms() {
             return Err(CoreError::Expired {
-                message: "The join code has expired".into(),
+                detail: "The join code has expired".into(),
             });
         }
         let base = hermitty_grant::ServiceUrl::parse(&u.sync_url, hermitty_grant::Service::Sync)
             .map_err(|_| CoreError::Invalid {
-                message: "The join code's sync service URL is not valid".into(),
+                detail: "The join code's sync service URL is not valid".into(),
             })?
             .base();
         {
@@ -246,19 +248,19 @@ pub fn sync_join(ctx: &Arc<Ctx>, uri: String) -> Completion<SyncInfo> {
                 .mailbox_take(&u.mailbox_id)
                 .map_err(|e| engine::describe(&e))?
                 .ok_or(CoreError::Expired {
-                    message: "The join code is no longer waiting (expired or already used)".into(),
+                    detail: "The join code is no longer waiting (expired or already used)".into(),
                 })?;
             let j: [u8; 32] = u
                 .join
                 .as_bytes()
                 .try_into()
                 .map_err(|_| CoreError::Invalid {
-                    message: "The join secret is not valid".into(),
+                    detail: "The join secret is not valid".into(),
                 })?;
             let j = hermitty_crypto::zeroize::Zeroizing::new(j);
             let (ns, epoch, k) = hermitty_pairing::join_unwrap(&j, &u.mailbox_id, &wrap).ok_or(
                 CoreError::Invalid {
-                    message: "The join code does not open the waiting key".into(),
+                    detail: "The join code does not open the waiting key".into(),
                 },
             )?;
             c.sync.generation.fetch_add(1, Ordering::SeqCst);

@@ -20,7 +20,7 @@ pub fn state_dir(ctx: &Ctx) -> PathBuf {
 
 fn storage(e: &StateError) -> CoreError {
     CoreError::Storage {
-        message: e.to_string(),
+        detail: e.to_string(),
     }
 }
 
@@ -61,7 +61,7 @@ fn clean_name(s: &str) -> String {
 pub fn sync_hosts(ctx: &Ctx) -> Result<(), CoreError> {
     let path = state_dir(ctx).join("device").join("daemons.json");
     let known = KnownDaemons::load(&path).map_err(|e| CoreError::Storage {
-        message: format!("known hosts: {e}"),
+        detail: format!("known hosts: {e}"),
     })?;
     update(ctx, |f| apply_known(f, &known))
 }
@@ -98,6 +98,27 @@ pub fn apply_known(f: &mut PushFile, known: &KnownDaemons) {
     }
 }
 
+/// Moves host `old`'s entry to `new` after a promoted rotation (7.3): its
+/// push setting, relay, watch and failure are kept, and every relay's told
+/// list names the new id. An entry already under `new` stays and `old`'s
+/// goes.
+pub fn rekey(f: &mut PushFile, old: &str, new: &str) {
+    if f.host(new).is_some() {
+        f.hosts.retain(|h| h.id != old);
+    } else if let Some(h) = f.host_mut(old) {
+        h.id = new.to_owned();
+    }
+    for r in &mut f.relays {
+        for h in &mut r.told {
+            if h == old {
+                new.clone_into(h);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        r.told.retain(|h| seen.insert(h.clone()));
+    }
+}
+
 /// The device key's last relay seq, kept in `push.json` so it grows
 /// across restarts (the relay refuses a seq that does not).
 pub struct FileSeq {
@@ -118,5 +139,53 @@ impl SeqStore for FileSeq {
         let mut f = PushFile::load(&self.dir).map_err(|e| e.to_string())?;
         f.seq = seq;
         f.save(&self.dir).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hermitty_mobile_push::open::state::RelayEntry;
+
+    use super::*;
+
+    fn host(id: &str) -> HostEntry {
+        HostEntry {
+            id: id.into(),
+            name: "h".into(),
+            epoch: 3,
+            push: false,
+            relay: Some("https://relay.example.org".into()),
+            watch: Some("ab".repeat(16)),
+            failure: None,
+        }
+    }
+
+    #[test]
+    fn a_rekey_keeps_the_host_settings_and_moves_the_told_lists() {
+        let (old, new, other) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
+        let mut f = PushFile {
+            hosts: vec![host(&old), host(&other)],
+            relays: vec![RelayEntry {
+                url: "https://relay.example.org".into(),
+                push_id: "0".repeat(32),
+                provider: "fcm".into(),
+                token_sha256: "0".repeat(64),
+                told: vec![old.clone(), other.clone()],
+                vapid: None,
+                inbox_after: 0,
+            }],
+            ..PushFile::default()
+        };
+        rekey(&mut f, &old, &new);
+        let h = f.host(&new).expect("moved");
+        assert!(!h.push && h.watch.is_some() && h.epoch == 3, "fields kept");
+        assert!(f.host(&old).is_none());
+        assert_eq!(f.relays[0].told, vec![new.clone(), other.clone()]);
+        // Already known under the new id: the old entry goes, no duplicate.
+        f.hosts.push(host(&old));
+        f.relays[0].told.push(old.clone());
+        rekey(&mut f, &old, &new);
+        assert_eq!(f.hosts.len(), 2);
+        assert_eq!(f.relays[0].told, vec![new, other]);
     }
 }

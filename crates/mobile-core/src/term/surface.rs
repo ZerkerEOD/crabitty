@@ -7,22 +7,17 @@
 //! surface (`TerminalSession::attach_surface`), and the size, scale and
 //! visibility given before are applied then.
 //!
-//! Creating the renderer calls `SurfaceRenderer::new`, an `unsafe fn`
-//! (the target must outlive the renderer). This crate has no `unsafe`
-//! opt-in (spec 4.1: the surface crate, `hermitty_mobile_surface::`, is
-//! the only Phase 7 crate with one), so the creation waits for a safe
-//! constructor in the surface crate that takes the shells' contract of
-//! 11.2 (the
-//! Android window reference taken at once, the iOS layer kept alive by the
-//! shell): MTERM's integration diff proposes it. Until then
-//! [`create_renderer`] answers `CoreError::Platform`; everything else here
-//! is complete and the render glue (`FrameSource`) is tested without a
-//! GPU surface.
+//! The native handle is held by the surface crate from the constructor on
+//! (`hermitty_mobile_surface::HeldTarget`: on Android its own window
+//! reference, taken before the shell releases its handle; on iOS the
+//! layer the shell keeps alive, 11.2), and the renderer is created over it
+//! with the safe `SurfaceRenderer::on_held`: every `unsafe` block stays in
+//! the surface crate (spec 4.1).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hermitty_mobile_surface::{FontSetup, FrameSource, SurfaceRenderer};
+use hermitty_mobile_surface::{FontSetup, FrameSource, HeldTarget, SurfaceRenderer};
 
 use super::dial::lock;
 use crate::api::CoreError;
@@ -59,7 +54,9 @@ pub struct ViewState {
 /// A surface (`RenderSurface`'s inner value). `Send + Sync`.
 #[derive(Debug)]
 pub struct Surface {
+    #[cfg_attr(not(test), allow(dead_code))] // read by the tests
     target: Target,
+    held: HeldTarget,
     view: Mutex<ViewState>,
     renderer: Mutex<Option<Arc<SurfaceRenderer>>>,
     released: AtomicBool,
@@ -68,12 +65,12 @@ pub struct Surface {
 fn checked(width_px: u32, height_px: u32, scale: f32) -> Result<(u32, u32, f32), CoreError> {
     if width_px == 0 || height_px == 0 || width_px > 16384 || height_px > 16384 {
         return Err(CoreError::Invalid {
-            message: "the surface size is out of range".into(),
+            detail: "the surface size is out of range".into(),
         });
     }
     if !scale.is_finite() || scale <= 0.0 || scale > 8.0 {
         return Err(CoreError::Invalid {
-            message: "the display scale is out of range".into(),
+            detail: "the display scale is out of range".into(),
         });
     }
     Ok((width_px, height_px, scale))
@@ -85,12 +82,18 @@ fn new(target: Target, width_px: u32, height_px: u32, scale: f32) -> Result<Surf
     };
     if handle == 0 {
         return Err(CoreError::Invalid {
-            message: "no native surface".into(),
+            detail: "no native surface".into(),
         });
     }
     let (width, height, scale) = checked(width_px, height_px, scale)?;
+    let held = match target {
+        Target::Android(h) => HeldTarget::android(h),
+        Target::Ios(h) => HeldTarget::ios(h),
+    }
+    .map_err(|e| CoreError::platform(e.to_string()))?;
     Ok(Surface {
         target,
+        held,
         view: Mutex::new(ViewState {
             width,
             height,
@@ -118,17 +121,15 @@ pub fn ios(layer: u64, width_px: u32, height_px: u32, scale: f32) -> Result<Surf
     new(Target::Ios(layer), width_px, height_px, scale)
 }
 
-/// The renderer for `target` (see the module comment: waits for MSURF's
-/// safe constructor; the integration diff replaces this body).
+/// The renderer on the held target (a target of another platform, as in
+/// host tests, is refused by the surface crate before it is used).
 fn create_renderer(
-    target: Target,
+    held: &HeldTarget,
     view: ViewState,
     fonts: FontSetup,
 ) -> Result<SurfaceRenderer, CoreError> {
-    let _ = (target, view, fonts);
-    Err(CoreError::Platform {
-        message: "the surface renderer needs the safe constructor of the surface crate".into(),
-    })
+    SurfaceRenderer::on_held(held, view.width, view.height, view.scale, fonts)
+        .map_err(|e| CoreError::platform(e.to_string()))
 }
 
 impl Surface {
@@ -152,7 +153,7 @@ impl Surface {
     ) -> Result<(), CoreError> {
         if self.released.load(Ordering::Acquire) {
             return Err(CoreError::Invalid {
-                message: "the surface was released".into(),
+                detail: "the surface was released".into(),
             });
         }
         let mut r = lock(&self.renderer);
@@ -164,7 +165,7 @@ impl Surface {
                 size_pt: view.font_pt,
                 system_fallback: true,
             };
-            let made = create_renderer(self.target, view, fonts)?;
+            let made = create_renderer(&self.held, view, fonts)?;
             made.set_visible(view.visible);
             *r = Some(Arc::new(made));
         }

@@ -76,15 +76,15 @@ pub(crate) fn hello(info: &HostInfo) -> HelloOptions {
 pub(crate) fn client_error(e: &ClientError) -> CoreError {
     match e {
         ClientError::Transport(t) => CoreError::Unreachable {
-            message: t.to_string(),
+            detail: t.to_string(),
         },
         ClientError::Refused { message, .. } | ClientError::Daemon { message, .. } => {
             CoreError::Refused {
-                message: message.clone(),
+                detail: message.clone(),
             }
         }
         ClientError::Timeout => CoreError::Unreachable {
-            message: e.to_string(),
+            detail: e.to_string(),
         },
         ClientError::Protocol(_) | ClientError::Unsupported(_) => {
             CoreError::internal(e.to_string())
@@ -101,13 +101,13 @@ pub(crate) fn session_hex(id: SessionId) -> String {
 pub(crate) fn parse_session(s: &str) -> Result<SessionId, CoreError> {
     if s.is_empty() || s.len() > 16 {
         return Err(CoreError::Invalid {
-            message: "a session id is hex".into(),
+            detail: "a session id is hex".into(),
         });
     }
     u64::from_str_radix(s, 16)
         .map(SessionId)
         .map_err(|_| CoreError::Invalid {
-            message: "a session id is hex".into(),
+            detail: "a session id is hex".into(),
         })
 }
 
@@ -436,6 +436,9 @@ impl Inner {
         });
         let mut conn = Connection::dial(dialer, hello(&self.info), timing())
             .map_err(|e| self.dial.take_error().unwrap_or_else(|| client_error(&e)))?;
+        // 7.4: the ticket is renewed after each connection when due (a
+        // request before the attach, on the same connection).
+        self.connector.renew_ticket(&self.host, &mut conn);
         conn.set_notice_sink(Arc::new(Sink {
             host: self.host.clone(),
             state: Arc::clone(&self.dial),
@@ -883,6 +886,10 @@ impl Inner {
         };
         self.dirty.store(true, Ordering::Release);
         self.events.on_layout(s);
+        // The pane on screen may have changed (5.9).
+        if let Some(c) = self.ctx.upgrade() {
+            super::report_view(&c);
+        }
     }
 
     /// The role shown (read-only when asked for).

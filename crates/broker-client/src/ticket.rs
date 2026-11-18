@@ -150,10 +150,110 @@ impl Ticket {
     }
 }
 
+/// Renewal is due when less than this is left (spec 8.4: 6 hours; mobile
+/// spec 7.4). The one definition the desktop dialler and the device agent
+/// share.
+pub const RENEW_BELOW_MS: u64 = 6 * 60 * 60 * 1000;
+/// The longest a renewed ticket may run ahead (the broker's 24 h + 60 s).
+pub const TICKET_MAX_AHEAD_MS: u64 = 24 * 60 * 60 * 1000 + 60_000;
+
+/// Whether the ticket `stored` is due for renewal at `now_ms` when tickets
+/// expiring within `within_ms` are renewed: missing, or less than
+/// `within_ms` left ([`RENEW_BELOW_MS`] at a connection; the phone's
+/// scheduled job uses a wider window, mobile spec 7.4).
+#[must_use]
+pub fn renewal_due_within(stored: Option<&Ticket>, now_ms: u64, within_ms: u64) -> bool {
+    match stored {
+        Some(t) => t.exp_ms < now_ms.saturating_add(within_ms),
+        None => true,
+    }
+}
+
+/// The bounds a renewed ticket must meet before it replaces the stored one
+/// (spec 8.4, mobile spec 7.4): multi-use, signed by one of `keys` (the
+/// pinned daemon key, and during a rotation its announced next key), an
+/// expiry after `now_ms` and at most [`TICKET_MAX_AHEAD_MS`] ahead, and
+/// later than the stored ticket's (`stored_exp_ms`). Routing id and broker
+/// URL are the caller's checks.
+#[must_use]
+pub fn renewed_ticket_ok(
+    t: &Ticket,
+    keys: &[&PublicKey],
+    now_ms: u64,
+    stored_exp_ms: Option<u64>,
+) -> bool {
+    !t.single_use()
+        && keys.iter().any(|k| t.verify(k))
+        && t.exp_ms > now_ms
+        && t.exp_ms <= now_ms.saturating_add(TICKET_MAX_AHEAD_MS)
+        && stored_exp_ms.is_none_or(|s| t.exp_ms > s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hermitty_crypto::Identity;
+
+    #[test]
+    fn renewal_window_and_renewed_bounds() {
+        let now = 1_000_000_000_000;
+        let id = Identity::generate().unwrap();
+        let t = |flags: u8, exp: u64| Ticket::sign(&id, flags, [1; 16], exp).unwrap();
+        assert!(renewal_due_within(None, now, RENEW_BELOW_MS));
+        assert!(renewal_due_within(
+            Some(&t(0, now + RENEW_BELOW_MS - 1)),
+            now,
+            RENEW_BELOW_MS
+        ));
+        assert!(!renewal_due_within(
+            Some(&t(0, now + RENEW_BELOW_MS)),
+            now,
+            RENEW_BELOW_MS
+        ));
+        let twelve = 12 * 60 * 60 * 1000;
+        assert!(renewal_due_within(
+            Some(&t(0, now + twelve - 1)),
+            now,
+            twelve
+        ));
+        assert!(!renewal_due_within(
+            Some(&t(0, u64::MAX)),
+            u64::MAX - 1,
+            twelve
+        ));
+        let k = id.public();
+        let other = Identity::generate().unwrap().public();
+        let good = t(0, now + 24 * 60 * 60 * 1000);
+        assert!(renewed_ticket_ok(&good, &[&k], now, None));
+        assert!(renewed_ticket_ok(&good, &[&other, &k], now, Some(now + 1)));
+        assert!(!renewed_ticket_ok(&good, &[&other], now, None), "unsigned");
+        assert!(!renewed_ticket_ok(
+            &t(FLAG_SINGLE_USE, now + 1000),
+            &[&k],
+            now,
+            None
+        ));
+        assert!(
+            !renewed_ticket_ok(&t(0, now), &[&k], now, None),
+            "not ahead"
+        );
+        assert!(!renewed_ticket_ok(
+            &t(0, now + TICKET_MAX_AHEAD_MS + 1),
+            &[&k],
+            now,
+            None
+        ));
+        assert!(renewed_ticket_ok(
+            &t(0, now + TICKET_MAX_AHEAD_MS),
+            &[&k],
+            now,
+            None
+        ));
+        assert!(
+            !renewed_ticket_ok(&good, &[&k], now, Some(good.exp_ms)),
+            "not later than the stored one"
+        );
+    }
 
     #[test]
     fn sign_round_trip_verify_and_tamper() {

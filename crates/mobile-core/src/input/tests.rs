@@ -338,10 +338,20 @@ fn osc52_writes_follow_the_policy() {
     assert_eq!(r.si.clipboard_write(b"two"), ClipboardOutcome::Busy);
     assert!(clipboards(&r).is_empty());
     r.si.answer_clipboard(false);
-    // Allow fires the same callback (the shell writes without asking).
+    // Allow fires the same callback, marked allowed (the shell writes
+    // without asking and answers nothing: no write waits).
     r.si.set_policy(Osc52Policy::Allow);
     assert_eq!(r.si.clipboard_write(b"three"), ClipboardOutcome::Offered);
-    assert_eq!(clipboards(&r), ["three"]);
+    assert_eq!(r.si.clipboard_write(b"three b"), ClipboardOutcome::Offered);
+    let allowed: Vec<bool> = r
+        .emitted()
+        .into_iter()
+        .filter_map(|e| match e {
+            TerminalEvent::Clipboard(c) => Some(c.allowed),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(allowed, [true, true]);
     r.si.answer_clipboard(true);
     // Never: no callback.
     r.si.set_policy(Osc52Policy::Never);

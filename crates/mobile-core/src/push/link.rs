@@ -115,11 +115,16 @@ impl Backend for Live {
                 Instant::now() + CONNECT_DEADLINE,
             )
             .map_err(|e| agent_error(&e))?;
-        let conn = Connection::open(
-            c.transport,
-            HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version),
-        )
-        .map_err(|e| LinkError::Unreachable(e.to_string()))?;
+        // A promoted rotation changed the host's id (7.3).
+        ctx.key_seen(host, &c.daemon_key);
+        ctx.flush_rekeys();
+        let mut hello = HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version);
+        // 7.3: frames through the broker are capped at 64 KiB.
+        if matches!(c.route, hermitty_device_agent::Route::Broker { .. }) {
+            hello.max_frame = 64 << 10;
+        }
+        let conn = Connection::open(c.transport, hello)
+            .map_err(|e| LinkError::Unreachable(e.to_string()))?;
         Ok(Box::new(LiveLink(conn)))
     }
 
@@ -144,11 +149,11 @@ pub fn backend(ctx: &Arc<Ctx>) -> Arc<dyn Backend> {
 impl From<LinkError> for CoreError {
     fn from(e: LinkError) -> Self {
         match e {
-            LinkError::Unreachable(m) => CoreError::Unreachable { message: m },
+            LinkError::Unreachable(m) => CoreError::Unreachable { detail: m },
             LinkError::AnotherRelay => CoreError::Refused {
-                message: super::failure_text(super::FAIL_ANOTHER_RELAY).into(),
+                detail: super::failure_text(super::FAIL_ANOTHER_RELAY).into(),
             },
-            LinkError::Refused(m) => CoreError::Refused { message: m },
+            LinkError::Refused(m) => CoreError::Refused { detail: m },
         }
     }
 }

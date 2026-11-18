@@ -12,11 +12,10 @@
 //! change to the relay client crate the integration owner may make; the
 //! bytes are the same).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_grant::{Grant, GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
+use hermitty_grant::Service;
 use hermitty_relay_client::answers::{self, ErrorCode, InboxPage, MAX_ANSWER, json_shape_ok};
 use hermitty_relay_client::encoding::{b64_decode, b64_encode, hex_encode};
 use hermitty_relay_client::hosted::check_grant;
@@ -27,21 +26,8 @@ use hermitty_relay_client::{
 use serde::{Deserialize, Serialize};
 
 use super::Registration;
+use crate::api::PushProvider;
 use crate::api::ctx::Ctx;
-use crate::api::{MobilePlatform, PushProvider};
-
-/// The key-store service of grants (`<APP_ID>.grants`, 6.2).
-fn grant_service() -> String {
-    format!("{}.grants", hermitty_brand::APP_ID)
-}
-
-/// The key-store service of service credentials (`<APP_ID>.services`, 6.2).
-fn credential_service() -> String {
-    format!("{}.services", hermitty_brand::APP_ID)
-}
-
-/// Grants are renewed when less than this remains (Phase 6 spec 9.6).
-const GRANT_MARGIN_S: u64 = 3600;
 
 fn check(r: &HttpResponse, want: u16) -> Result<(), RelayError> {
     match r.status {
@@ -211,84 +197,14 @@ pub fn inbox(
     answers::parse_inbox(&a.body, after)
 }
 
-/// The relay the user configured (5.8), as an origin; `None` when unset.
-/// Read from the hosts module's settings (their redacted URL carries no
-/// credential; only its origin is used here).
-fn configured_relay(ctx: &Arc<Ctx>) -> Option<String> {
-    let s = crate::hosts::settings(ctx);
-    let raw = s.relay_url_redacted?;
-    ServiceUrl::parse(&raw, Service::Relay)
-        .ok()
-        .map(|u| u.origin())
-}
-
-fn subject(ctx: &Arc<Ctx>) -> Option<Subject> {
-    let key = ctx.signer.signer().ok()?;
-    let install = PathBuf::from(&ctx.config.state_dir)
-        .join("device")
-        .join("install-id");
-    let install_id = hermitty_grant::install_id(&install).ok()?;
-    let mut name = String::new();
-    for c in ctx.config.device_name.chars().filter(|c| !c.is_control()) {
-        if name.len() + c.len_utf8() > 64 {
-            break;
-        }
-        name.push(c);
-    }
-    Some(Subject {
-        key: key.public(),
-        class: SubjectClass::Device,
-        platform: match ctx.config.platform {
-            MobilePlatform::Android => hermitty_grant::Platform::Android,
-            MobilePlatform::Ios => hermitty_grant::Platform::Ios,
-        },
-        install_id,
-        name: (!name.is_empty()).then_some(name),
-    })
-}
-
 /// The device subject's relay grant for `relay` (8.2 step 3): only when
-/// `relay` is the configured relay and its credential is stored. A held
-/// grant with an hour left is used as it is; otherwise one is requested
-/// from the grant service and kept in the key store.
+/// `relay` is the configured relay and its credential is stored (the hosts
+/// module's service grants: a held grant with an hour left as it is, else
+/// a new one from the relay's grant route, kept in the key store).
 pub fn device_grant(ctx: &Arc<Ctx>, relay: &RelayUrl) -> Option<Zeroizing<String>> {
-    let configured = configured_relay(ctx)?;
-    if configured != relay.origin() {
-        return None;
-    }
-    let key = ctx.signer.signer().ok()?;
-    let me = key.key_id();
-    let name = format!("relay-{}", me.hex());
-    let now_s = ctx.clock.now_ms() / 1000;
-    if let Ok(Some(v)) = ctx.keys.get(&grant_service(), &name) {
-        let v = Zeroizing::new(v);
-        if let Some(g) = std::str::from_utf8(&v)
-            .ok()
-            .and_then(|s| Grant::parse(s).ok())
-            && g.svc == Service::Relay
-            && g.sub == me
-            && g.exp_s > now_s + GRANT_MARGIN_S
-        {
-            return Some(Zeroizing::new(g.raw().to_owned()));
-        }
-    }
-    let cred = Zeroizing::new(ctx.keys.get(&credential_service(), "relay").ok()??);
-    let cred = Zeroizing::new(std::str::from_utf8(&cred).ok()?.to_owned());
-    let settings = crate::hosts::settings(ctx);
-    let url = ServiceUrl::parse(settings.relay_url_redacted.as_deref()?, Service::Relay)
-        .ok()?
-        .with_credential(Some(&cred))?;
-    let origin = RelayUrl::parse(&url.origin()).ok()?;
-    let ex = super::link::backend(ctx).exchange(ctx, &origin);
-    let sub = subject(ctx)?;
-    let outcomes = hermitty_grant::request_grants(&*ex, &url, std::slice::from_ref(&sub)).ok()?;
-    match outcomes.into_iter().next()? {
-        GrantOutcome::Granted(g) if g.svc == Service::Relay && g.sub == me => {
-            let _ = ctx.keys.put(&grant_service(), &name, g.raw().as_bytes());
-            Some(Zeroizing::new(g.raw().to_owned()))
-        }
-        _ => None,
-    }
+    let ex = super::link::backend(ctx).exchange(ctx, relay);
+    crate::hosts::service_grant(ctx, Service::Relay, relay.origin(), &*ex)
+        .map(|g| Zeroizing::new(g.raw().to_owned()))
 }
 
 /// The failure code of a relay error (texts: `super::failure_text`).

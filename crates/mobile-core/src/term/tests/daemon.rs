@@ -61,7 +61,7 @@ impl Connector for TestConnector {
     ) -> Result<Dialed, CoreError> {
         let t = connect_local(&self.endpoint, Autostart::Never).map_err(|e| {
             CoreError::Unreachable {
-                message: e.to_string(),
+                detail: e.to_string(),
             }
         })?;
         self.connects.fetch_add(1, Ordering::SeqCst);

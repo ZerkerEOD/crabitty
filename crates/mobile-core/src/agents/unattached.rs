@@ -21,6 +21,8 @@ use crate::api::ctx::Ctx;
 
 /// The dial's deadline.
 const CONNECT_DEADLINE: Duration = Duration::from_secs(20);
+/// The frame cap through the broker (7.3).
+const MAX_FRAME_HOSTED: u32 = 64 << 10;
 /// How long the worker waits for a message before it looks at its queue.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -32,13 +34,13 @@ pub(crate) fn key_id(host: &str) -> Result<hermitty_crypto::KeyId, CoreError> {
             .any(|b| !matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
         return Err(CoreError::Invalid {
-            message: "not a host id".into(),
+            detail: "not a host id".into(),
         });
     }
     hermitty_relay_client::encoding::hex_decode::<16>(host)
         .map(hermitty_crypto::KeyId)
         .ok_or_else(|| CoreError::Invalid {
-            message: "not a host id".into(),
+            detail: "not a host id".into(),
         })
 }
 
@@ -58,13 +60,13 @@ impl ChannelPipe for Pipe {
     fn send(&self, message: Vec<u8>) -> Result<(), CoreError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(CoreError::Unreachable {
-                message: "the agents channel is closed".into(),
+                detail: "the agents channel is closed".into(),
             });
         }
         lock(&self.tx)
             .send(Cmd::Send(message))
             .map_err(|_| CoreError::Unreachable {
-                message: "the agents channel is closed".into(),
+                detail: "the agents channel is closed".into(),
             })
     }
 
@@ -105,24 +107,36 @@ pub(crate) fn connect(
             Instant::now() + CONNECT_DEADLINE,
         )
         .map_err(|e| match e {
-            hermitty_device_agent::AgentError::KeyChanged => CoreError::KeyChanged {
-                host: host.to_owned(),
-            },
+            hermitty_device_agent::AgentError::KeyChanged => {
+                // 6.5: the hosts module marks the host and tells the shell.
+                ctx.broadcast(&crate::api::ctx::Signal::KeyChanged {
+                    host: host.to_owned(),
+                });
+                CoreError::KeyChanged {
+                    host: host.to_owned(),
+                }
+            }
             other => CoreError::Unreachable {
-                message: other.to_string(),
+                detail: other.to_string(),
             },
         })?;
-    let mut conn = Connection::open(
-        connected.transport,
-        HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version),
-    )
-    .map_err(|e| CoreError::Unreachable {
-        message: e.to_string(),
-    })?;
+    // A promoted rotation changed the host's id (7.3).
+    ctx.key_seen(&id, &connected.daemon_key);
+    ctx.flush_rekeys();
+    // 7.1, 7.3: every offered feature (`CHANNELS_UNATTACHED` among them)
+    // and the route's frame cap (64 KiB through the broker).
+    let mut hello = HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version);
+    if matches!(connected.route, hermitty_device_agent::Route::Broker { .. }) {
+        hello.max_frame = MAX_FRAME_HOSTED;
+    }
+    let mut conn =
+        Connection::open(connected.transport, hello).map_err(|e| CoreError::Unreachable {
+            detail: e.to_string(),
+        })?;
     let chan = conn
         .open_channel(AGENTS_PLUGIN, AGENTS_CHANNEL)
         .map_err(|e| CoreError::Refused {
-            message: format!("the host's agents channel: {e}"),
+            detail: format!("the host's agents channel: {e}"),
         })?;
     let (tx, rx) = mpsc::channel();
     let pipe = Arc::new(Pipe {

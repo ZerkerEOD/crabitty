@@ -1,4 +1,6 @@
-//! The two error types of the interface (mobile spec 11.2).
+//! The two error types of the interface (mobile spec 11.2). The text field
+//! of every variant is `detail`, never `message`: the generated Kotlin
+//! exception classes already have `Throwable.message`.
 
 /// Every error a core call returns. Messages are the core's own plain
 /// sentences (5.3 item 4); a service's refusal text is never shown (8.2
@@ -8,17 +10,17 @@ pub enum CoreError {
     /// Malformed URI, code, URL or argument.
     Invalid {
         /// What was wrong.
-        message: String,
+        detail: String,
     },
     /// Network, DNS or a timeout.
     Unreachable {
         /// What failed.
-        message: String,
+        detail: String,
     },
     /// The daemon or a service refused (fixed texts, 8.2).
     Refused {
         /// Why.
-        message: String,
+        detail: String,
     },
     /// The pinned key did not match (6.5).
     KeyChanged {
@@ -28,17 +30,17 @@ pub enum CoreError {
     /// An invitation or ticket expired.
     Expired {
         /// What expired.
-        message: String,
+        detail: String,
     },
     /// Already paired with another key.
     Exists {
         /// Details.
-        message: String,
+        detail: String,
     },
     /// A limit was reached.
     Limited {
         /// Which.
-        message: String,
+        detail: String,
     },
     /// An input or intent on a read-only attachment.
     ReadOnly,
@@ -50,34 +52,34 @@ pub enum CoreError {
     /// A foreign trait failed (keystore, signer, trust).
     Platform {
         /// What failed.
-        message: String,
+        detail: String,
     },
     /// A state file is damaged or unwritable.
     Storage {
         /// Which and why.
-        message: String,
+        detail: String,
     },
     /// W0 stubs only: the owning package has not filled this in yet.
     NotImplemented,
     /// A bug or an impossible state.
     Internal {
         /// Details.
-        message: String,
+        detail: String,
     },
 }
 
 impl std::fmt::Display for CoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Invalid { message }
-            | Self::Unreachable { message }
-            | Self::Refused { message }
-            | Self::Expired { message }
-            | Self::Exists { message }
-            | Self::Limited { message }
-            | Self::Platform { message }
-            | Self::Storage { message }
-            | Self::Internal { message } => f.write_str(message),
+            Self::Invalid { detail: message }
+            | Self::Unreachable { detail: message }
+            | Self::Refused { detail: message }
+            | Self::Expired { detail: message }
+            | Self::Exists { detail: message }
+            | Self::Limited { detail: message }
+            | Self::Platform { detail: message }
+            | Self::Storage { detail: message }
+            | Self::Internal { detail: message } => f.write_str(message),
             Self::KeyChanged { .. } => {
                 f.write_str("the host's key changed: forget it and pair again")
             }
@@ -95,7 +97,7 @@ impl CoreError {
     #[must_use]
     pub fn internal(message: impl Into<String>) -> Self {
         Self::Internal {
-            message: message.into(),
+            detail: message.into(),
         }
     }
 
@@ -103,7 +105,7 @@ impl CoreError {
     #[must_use]
     pub fn platform(message: impl Into<String>) -> Self {
         Self::Platform {
-            message: message.into(),
+            detail: message.into(),
         }
     }
 }
@@ -114,29 +116,29 @@ pub enum PlatformError {
     /// The facility is missing (no keystore, no Secure Enclave, ...).
     Unavailable {
         /// Details.
-        message: String,
+        detail: String,
     },
     /// The user cancelled.
     Cancelled,
     /// Permission denied.
     Denied {
         /// Details.
-        message: String,
+        detail: String,
     },
     /// Anything else.
     Failed {
         /// Details.
-        message: String,
+        detail: String,
     },
 }
 
 impl std::fmt::Display for PlatformError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unavailable { message } => write!(f, "unavailable: {message}"),
+            Self::Unavailable { detail: message } => write!(f, "unavailable: {message}"),
             Self::Cancelled => f.write_str("cancelled"),
-            Self::Denied { message } => write!(f, "denied: {message}"),
-            Self::Failed { message } => write!(f, "failed: {message}"),
+            Self::Denied { detail: message } => write!(f, "denied: {message}"),
+            Self::Failed { detail: message } => write!(f, "failed: {message}"),
         }
     }
 }
@@ -147,14 +149,14 @@ impl std::error::Error for PlatformError {}
 /// (UniFFI's requirement for errors of foreign traits).
 impl From<uniffi::UnexpectedUniFFICallbackError> for PlatformError {
     fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        Self::Failed { message: e.reason }
+        Self::Failed { detail: e.reason }
     }
 }
 
 impl From<PlatformError> for CoreError {
     fn from(e: PlatformError) -> Self {
         Self::Platform {
-            message: e.to_string(),
+            detail: e.to_string(),
         }
     }
 }

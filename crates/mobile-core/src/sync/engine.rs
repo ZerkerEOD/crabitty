@@ -117,40 +117,40 @@ pub(crate) fn unframe(
 pub(crate) fn describe(e: &SyncError) -> CoreError {
     match e {
         SyncError::Rollback { .. } => CoreError::Refused {
-            message: "The sync service offered older settings than this phone has seen (refused)"
+            detail: "The sync service offered older settings than this phone has seen (refused)"
                 .into(),
         },
         SyncError::Server { code, .. } => match code {
             ServerCode::Unauthorized | ServerCode::Forbidden => CoreError::Refused {
-                message: "The sync service refused this phone".into(),
+                detail: "The sync service refused this phone".into(),
             },
             ServerCode::Stale => CoreError::Refused {
-                message: "The sync service refused this phone's clock: check the time".into(),
+                detail: "The sync service refused this phone's clock: check the time".into(),
             },
             ServerCode::Limited => CoreError::Limited {
-                message: "The sync service is busy: try again later".into(),
+                detail: "The sync service is busy: try again later".into(),
             },
             ServerCode::NotFound => CoreError::Expired {
-                message: "The join code is no longer waiting (expired or already used)".into(),
+                detail: "The join code is no longer waiting (expired or already used)".into(),
             },
             _ => CoreError::Refused {
-                message: "The sync service answered with an error".into(),
+                detail: "The sync service answered with an error".into(),
             },
         },
         SyncError::Service(_) => CoreError::Unreachable {
-            message: "The sync service could not be reached".into(),
+            detail: "The sync service could not be reached".into(),
         },
         SyncError::Invalid(_) | SyncError::Conflict(_) => CoreError::Refused {
-            message: "The sync service answered something this phone cannot read".into(),
+            detail: "The sync service answered something this phone cannot read".into(),
         },
         SyncError::Refused(_) | SyncError::Io(_) | SyncError::NotBuilt => CoreError::Storage {
-            message: "The theme sync state could not be read or written".into(),
+            detail: "The theme sync state could not be read or written".into(),
         },
     }
 }
 
 fn storage(m: impl Into<String>) -> CoreError {
-    CoreError::Storage { message: m.into() }
+    CoreError::Storage { detail: m.into() }
 }
 
 /// This module's files and key, as loaded.
@@ -239,7 +239,7 @@ fn exchange(ctx: &Ctx, url: &ServiceUrl) -> Result<Arc<dyn Exchange>, CoreError>
         return Ok(e);
     }
     let origin = RelayUrl::parse(&url.origin()).map_err(|_| CoreError::Invalid {
-        message: "The sync service URL is not valid".into(),
+        detail: "The sync service URL is not valid".into(),
     })?;
     Ok(Arc::new(HttpsExchange::pinned(
         &origin,
@@ -252,8 +252,9 @@ fn exchange(ctx: &Ctx, url: &ServiceUrl) -> Result<Arc<dyn Exchange>, CoreError>
     )))
 }
 
-/// A client for `url` (no grant: the `none` authorizer; see the module
-/// notes on grants).
+/// A client for `url`, with the device's sync grant when a sync
+/// credential is stored for the configured sync URL (the `static` and
+/// `remote` authorizers; without one, the `none` authorizer's requests).
 pub(crate) fn client(
     ctx: &Ctx,
     p: &Paths,
@@ -262,12 +263,13 @@ pub(crate) fn client(
 ) -> Result<SyncClient, CoreError> {
     let _ = p;
     let url = ServiceUrl::parse(url, Service::Sync).map_err(|_| CoreError::Invalid {
-        message: "The sync service URL is not valid".into(),
+        detail: "The sync service URL is not valid".into(),
     })?;
     let ex = exchange(ctx, &url)?;
     let signer = ctx.signer.signer()?;
+    let grant = crate::hosts::service_grant(ctx, Service::Sync, &url.origin(), &*ex);
     Ok(
-        SyncClient::new(ex, url, signer, None, Arc::clone(seq)).with_clock(Arc::new(CoreClock {
+        SyncClient::new(ex, url, signer, grant, Arc::clone(seq)).with_clock(Arc::new(CoreClock {
             clock: Arc::clone(&ctx.clock),
             base: ctx.clock.now(),
         })),
@@ -313,12 +315,12 @@ pub(crate) fn round(
     let mut l = load(ctx, p)?;
     let (Some(k), Some(st)) = (l.key.as_ref(), l.sync.as_mut()) else {
         return Err(CoreError::Invalid {
-            message: "Theme sync is not joined".into(),
+            detail: "Theme sync is not joined".into(),
         });
     };
     let Some(url) = l.module.url.clone() else {
         return Err(CoreError::Invalid {
-            message: "Set the sync service URL first".into(),
+            detail: "Set the sync service URL first".into(),
         });
     };
     let c = client(ctx, p, &url, seq)?;
@@ -391,7 +393,7 @@ pub(crate) fn round(
     }
     if !still_current() {
         return Err(CoreError::Invalid {
-            message: "Theme sync was left".into(),
+            detail: "Theme sync was left".into(),
         });
     }
     files::ensure_dir(&p.themes).map_err(|_| storage("The themes folder could not be made"))?;

@@ -28,6 +28,7 @@
 
 mod agent;
 mod files;
+mod grants;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -53,6 +54,7 @@ use crate::api::{
 
 use agent::{AgentOps, RealAgent, host_error, pairing_error, route_pref};
 use files::{FILE_CAP, Owner};
+pub(crate) use grants::device_grant as service_grant;
 use model::{HostsFile, LastViewFile, SettingsFile};
 
 /// The pairing budget (dial, TLS, proof, `JoinFetch`).
@@ -65,9 +67,9 @@ const RENEW_RUN_BUDGET: Duration = Duration::from_secs(20);
 const RENEW_HOST_BUDGET: Duration = Duration::from_secs(10);
 /// The scheduled job renews tickets that expire within 12 h (7.4).
 const RENEW_SCHEDULED_MS: u64 = 12 * HOUR_MS;
-/// A ticket is due when less than 6 h remain (7.4, Phase 6 spec 8.4);
-/// `DeviceAgent::renew_ticket_if_due` applies the same threshold.
-const RENEW_DUE_MS: u64 = 6 * HOUR_MS;
+/// A ticket is due when less than 6 h remain (7.4, Phase 6 spec 8.4): the
+/// device agent's own threshold.
+const RENEW_DUE_MS: u64 = hermitty_device_agent::RENEW_BELOW_MS;
 /// The foreground renewal pass runs at most this often.
 const FOREGROUND_RENEW_EVERY_MS: u64 = 10 * 60 * 1000;
 /// A fingerprint check stays valid this long (5.3 item 3).
@@ -200,7 +202,7 @@ fn log(ctx: &Ctx, level: LogLevel, message: &str) {
 
 fn storage(message: impl Into<String>) -> CoreError {
     CoreError::Storage {
-        message: message.into(),
+        detail: message.into(),
     }
 }
 
@@ -337,6 +339,7 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
                 if due {
                     let _ = renew_due(c, RENEW_DUE_MS);
                     inner(c).renewing = false;
+                    c.flush_rekeys();
                 }
             });
         }
@@ -369,6 +372,33 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
             reload(c);
             c.events.on_hosts_changed();
         }),
+        Signal::ViewChanged { view, scroll } => {
+            let (view, scroll) = (view.clone(), *scroll);
+            spawn(ctx, move |c| {
+                if save_last_view(c, view.as_ref(), scroll).is_err() {
+                    log(c, LogLevel::Warn, "the last view was not saved");
+                }
+            });
+        }
+        Signal::KeyChanged { host } => {
+            let host = host.clone();
+            spawn(ctx, move |c| {
+                let known = parse_id(&host).is_some_and(|id| find(&inner(c), &id).is_some());
+                if !known {
+                    return;
+                }
+                let now = c.clock.now_ms();
+                if modify_hosts(c, |f| f.entry(&host, false).key_changed_ms = Some(now)).is_err() {
+                    log(c, LogLevel::Warn, "the key change mark was not saved");
+                }
+                c.events.on_host_alert(host, HostAlert::KeyChanged);
+                c.events.on_hosts_changed();
+            });
+        }
+        // Synchronous (the connection's `HostConnected` follows at once and
+        // must find the new id): `hosts.json` and `last-view.json` move to
+        // the new id.
+        Signal::HostRekeyed { old, new } => rekey(ctx, old, new),
         Signal::Shutdown => inner(ctx).shut = true,
         Signal::Background
         | Signal::NetworkChanged(_)
@@ -431,7 +461,7 @@ fn modify_settings(
     };
     let next = f(&current)?;
     let b = next.to_json().map_err(|w| CoreError::Invalid {
-        message: format!("the settings are not valid: {w}"),
+        detail: format!("the settings are not valid: {w}"),
     })?;
     files::write(&mobile_path(ctx, SETTINGS_FILE), &b, FILE_CAP, owner(ctx))
         .map_err(|e| storage(e.0))?;
@@ -454,7 +484,7 @@ fn parse_id(s: &str) -> Option<KeyId> {
 
 fn host_id(s: &str) -> Result<KeyId, CoreError> {
     parse_id(s).ok_or_else(|| CoreError::Invalid {
-        message: "this is not a host id".to_owned(),
+        detail: "this is not a host id".to_owned(),
     })
 }
 
@@ -483,8 +513,8 @@ fn summary(i: &Inner, d: &KnownDaemon) -> HostSummary {
         ticket_expires_ms: i.tickets.get(&id.0).copied(),
         key_changed: d.key_changed.is_some() || entry.is_some_and(|e| e.key_changed_ms.is_some()),
         rotating: d.next_key.is_some(),
-        // The registration state is the push module's (push.json); this
-        // module knows only whether notifications are wanted.
+        // The registration state is the push module's (push.json), filled
+        // in by `with_push` outside this module's lock.
         push: if push_on {
             PushState::Pending
         } else {
@@ -498,17 +528,75 @@ fn find<'a>(i: &'a Inner, id: &KeyId) -> Option<&'a KnownDaemon> {
     i.known.iter().find(|d| d.key.key_id() == *id)
 }
 
+/// The push module's registration state for a summary whose
+/// notifications are wanted (`push.json`, read without this module's lock).
+fn with_push(ctx: &Arc<Ctx>, mut s: HostSummary) -> HostSummary {
+    if s.push != PushState::Off {
+        s.push = crate::push::host_push_state(ctx, &s.id);
+    }
+    s
+}
+
 /// See `MobileCore::hosts`.
 pub fn hosts(ctx: &Arc<Ctx>) -> Vec<HostSummary> {
-    let i = inner(ctx);
-    i.known.iter().map(|d| summary(&i, d)).collect()
+    let all: Vec<HostSummary> = {
+        let i = inner(ctx);
+        i.known.iter().map(|d| summary(&i, d)).collect()
+    };
+    all.into_iter().map(|s| with_push(ctx, s)).collect()
 }
 
 /// See `MobileCore::host`.
 pub fn host(ctx: &Arc<Ctx>, id: String) -> Option<HostSummary> {
     let id = parse_id(&id)?;
-    let i = inner(ctx);
-    find(&i, &id).map(|d| summary(&i, d))
+    let s = {
+        let i = inner(ctx);
+        find(&i, &id).map(|d| summary(&i, d))
+    }?;
+    Some(with_push(ctx, s))
+}
+
+/// A host's id changed after a promoted rotation (7.3): its `hosts.json`
+/// entry and `last-view.json` move to the new id (fields kept), the
+/// ticket expiry is read again.
+fn rekey(ctx: &Arc<Ctx>, old: &str, new: &str) {
+    if parse_id(old).is_none() || parse_id(new).is_none() {
+        return;
+    }
+    reload(ctx);
+    let moved = modify_hosts(ctx, |f| f.rekey(old, new));
+    if moved.is_err() {
+        log(ctx, LogLevel::Warn, "the host list file was not re-keyed");
+    }
+    let view = inner(ctx)
+        .last_view
+        .ok()
+        .and_then(|v| v.as_ref().filter(|v| v.host == old).cloned());
+    if let Some(v) = view {
+        let mut r = v.to_record();
+        r.host = new.to_owned();
+        if save_last_view(ctx, Some(&r), v.scroll).is_err() {
+            log(ctx, LogLevel::Warn, "the last view was not re-keyed");
+        }
+    }
+    refresh_tickets(ctx);
+    ctx.events.on_hosts_changed();
+}
+
+/// The relay URL the user set, without its credential (5.8); `None` when
+/// unset or the settings file was refused.
+pub(crate) fn relay_url(ctx: &Ctx) -> Option<String> {
+    inner(ctx).settings.ok().and_then(|s| s.relay_url.clone())
+}
+
+/// The device name the device agent sends when pairing (5.3 item 5): the
+/// user's label from the settings, else the platform's name.
+pub(crate) fn device_name(ctx: &Ctx) -> String {
+    let label = inner(ctx)
+        .settings
+        .ok()
+        .and_then(|s| s.device_label.clone());
+    label.unwrap_or_else(|| platform_name(ctx))
 }
 
 fn known_host(ctx: &Ctx, id: &str) -> Result<KeyId, CoreError> {
@@ -527,7 +615,7 @@ pub fn set_host_label(ctx: &Arc<Ctx>, id: String, label: Option<String>) -> Resu
     let label = label.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty());
     if label.as_deref().is_some_and(|l| !model::is_label(l)) {
         return Err(CoreError::Invalid {
-            message: "a label is at most 64 bytes without control characters".to_owned(),
+            detail: "a label is at most 64 bytes without control characters".to_owned(),
         });
     }
     let push = push_default(ctx);
@@ -621,10 +709,20 @@ pub fn forget_everything(ctx: &Arc<Ctx>) -> Completion<()> {
             }
         };
         for (id, _, _) in &hosts {
-            keep(a.forget(ctx, id).map_err(|e| host_error(e, &id.hex())));
+            // Under its current id when the leave found a promoted rotation.
+            let current = ctx.take_rekey(id).unwrap_or(*id);
+            keep(
+                a.forget(ctx, &current)
+                    .map_err(|e| host_error(e, &id.hex())),
+            );
         }
+        ctx.discard_rekeys();
+        // The modules act while the device key still exists (the push
+        // module deletes its relay registrations, signed with it).
         ctx.broadcast(&Signal::EverythingForgotten);
         keep(ctx.signer.delete());
+        // No agent keeps the old key: the next use makes a new one.
+        ctx.reset_agent();
         for svc in key_services() {
             keep(
                 ctx.keychain
@@ -676,13 +774,23 @@ pub fn forget_host(ctx: &Arc<Ctx>, id: String, tell_host: bool) -> Completion<()
                 );
             }
         }
-        let forgot = a.forget(ctx, &key).map_err(|e| host_error(e, &id));
+        // Under its current id when the leave found a promoted rotation.
+        let current = ctx.take_rekey(&key).unwrap_or(key);
+        let forgot = a.forget(ctx, &current).map_err(|e| host_error(e, &id));
         {
             let mut i = inner(ctx);
-            i.known.retain(|d| d.key.key_id() != key);
+            i.known
+                .retain(|d| d.key.key_id() != key && d.key.key_id() != current);
             i.tickets.remove(&key.0);
+            i.tickets.remove(&current.0);
         }
-        if modify_hosts(ctx, |f| f.remove(&id)).is_err() {
+        let new = current.hex();
+        if modify_hosts(ctx, |f| {
+            f.remove(&id);
+            f.remove(&new);
+        })
+        .is_err()
+        {
             log(ctx, LogLevel::Warn, "the host list file was not updated");
         }
         let viewing = inner(ctx)
@@ -740,6 +848,7 @@ fn finish_pairing(ctx: &Arc<Ctx>, out: PairOutcome) -> Result<HostSummary, CoreE
         summary(&i, find(&i, &id).unwrap_or(&out.daemon))
     };
     ctx.broadcast(&Signal::HostPaired { host: hex });
+    let s = with_push(ctx, s);
     ctx.events.on_hosts_changed();
     Ok(s)
 }
@@ -756,13 +865,13 @@ pub fn pair(ctx: &Arc<Ctx>, uri: String) -> Completion<HostSummary> {
                 "this is not a pairing code"
             };
             return Completion::err(CoreError::Invalid {
-                message: message.to_owned(),
+                detail: message.to_owned(),
             });
         }
     };
     if parsed.expires_ms <= ctx.clock.now_ms() {
         return Completion::err(CoreError::Expired {
-            message: "the invitation has expired".to_owned(),
+            detail: "the invitation has expired".to_owned(),
         });
     }
     let join = parsed.join.is_some();
@@ -780,7 +889,7 @@ fn check_endpoint(endpoint: &str) -> Result<String, CoreError> {
     let e = endpoint.trim();
     if e.is_empty() || e.len() > ENDPOINT_MAX || !e.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(CoreError::Invalid {
-            message: "this is not a host address".to_owned(),
+            detail: "this is not a host address".to_owned(),
         });
     }
     Ok(e.to_owned())
@@ -793,7 +902,7 @@ fn check_code(code: &str) -> Result<[u8; 4], CoreError> {
             prefix
         })
         .map_err(|_| CoreError::Invalid {
-            message: "this is not a valid short code".to_owned(),
+            detail: "this is not a valid short code".to_owned(),
         })
 }
 
@@ -863,7 +972,7 @@ pub fn pair_confirmed(
     });
     if !seen {
         return Completion::err(CoreError::Invalid {
-            message: "compare the fingerprint first: check the code again".to_owned(),
+            detail: "compare the fingerprint first: check the code again".to_owned(),
         });
     }
     let c = Arc::clone(ctx);
@@ -954,7 +1063,7 @@ pub(crate) fn save_last_view(
     known_host(ctx, &v.host)?;
     let file = LastViewFile::of(v, scroll);
     let b = file.to_json().map_err(|w| CoreError::Invalid {
-        message: format!("the last view is not valid: {w}"),
+        detail: format!("the last view is not valid: {w}"),
     })?;
     {
         let _w = lock(&ctx.hosts.writing);
@@ -997,7 +1106,7 @@ pub fn update_settings(ctx: &Arc<Ctx>, settings: Settings) -> Result<(), CoreErr
     modify_settings(ctx, |cur| {
         let next = cur.with_record(&settings, &name);
         next.check().map_err(|w| CoreError::Invalid {
-            message: format!("the settings are not valid: {w}"),
+            detail: format!("the settings are not valid: {w}"),
         })?;
         Ok(next)
     })?;
@@ -1013,7 +1122,7 @@ fn set_service_url(ctx: &Ctx, kind: Service, url: Option<&str>) -> Result<(), Co
         None => None,
         Some(u) => Some(ServiceUrl::parse(u, kind).map_err(|_| {
             CoreError::Invalid {
-                message: match kind {
+                detail: match kind {
                     Service::Relay => "this is not a valid relay URL",
                     _ => "this is not a valid sync URL",
                 }
@@ -1069,6 +1178,9 @@ pub fn set_sync_url(ctx: &Arc<Ctx>, url: Option<String>) -> Completion<()> {
     let c = Arc::clone(ctx);
     ctx.pool.run(move || {
         set_service_url(&c, Service::Sync, url.as_deref().map(String::as_str))?;
+        // Theme sync rounds use the URL without its credential (10).
+        let base = inner(&c).settings.ok().and_then(|s| s.sync_url.clone());
+        crate::sync::set_service_url(&c, base)?;
         c.broadcast(&Signal::SettingsChanged);
         Ok(())
     })
@@ -1217,15 +1329,13 @@ fn renew_due(ctx: &Ctx, window_ms: u64) -> RenewReport {
             continue;
         }
         let pref = if expired { RoutePref::DirectOnly } else { pref };
-        // The agent renews when less than 6 h remain; the scheduled job's
-        // wider window is applied by asking it as of that much later.
-        let as_of = now.saturating_add(window_ms.saturating_sub(RENEW_DUE_MS));
         match a.renew(
             ctx,
             &id,
             route_pref(pref),
             Instant::now() + left.min(RENEW_HOST_BUDGET),
-            as_of,
+            now,
+            window_ms,
         ) {
             Ok(true) => {
                 report.renewed += 1;
@@ -1268,6 +1378,9 @@ pub fn renew_tickets(ctx: &Arc<Ctx>) -> Completion<RenewReport> {
     let c = Arc::clone(ctx);
     ctx.pool.run(move || {
         reload(&c);
-        Ok(renew_due(&c, RENEW_SCHEDULED_MS))
+        let r = renew_due(&c, RENEW_SCHEDULED_MS);
+        // A renewal connection may have found a promoted rotation.
+        c.flush_rekeys();
+        Ok(r)
     })
 }

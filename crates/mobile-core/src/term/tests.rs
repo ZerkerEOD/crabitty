@@ -18,6 +18,7 @@ use super::surface;
 use crate::api::{CoreError, DeviceRole, RouteKind, RoutePref};
 
 /// Waits until `f` holds (at most 20 s).
+#[cfg(target_os = "linux")] // used by the test daemon tests
 pub(super) fn until(what: &str, f: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !f() {
@@ -126,7 +127,7 @@ fn a_reconnect_waits_while_there_is_no_network_and_gives_up_on_detach() {
         epochs: Mutex::new(Vec::new()),
         make: Box::new(|| {
             Err(CoreError::Unreachable {
-                message: "nobody".into(),
+                detail: "nobody".into(),
             })
         }),
     });

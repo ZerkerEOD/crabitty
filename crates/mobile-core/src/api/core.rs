@@ -2,7 +2,7 @@
 //! function of the same name in its owning module; the lifecycle methods
 //! broadcast a [`Signal`] to every module (the hosts module first).
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hermitty_crypto::KeychainStore;
@@ -18,8 +18,8 @@ use super::traits::{
 };
 use super::types::{
     AttachOptions, CoreConfig, FingerprintCheck, HardwareLevel, HostSummary, LastView, NetworkKind,
-    PushRegistration, RenewReport, RoutePref, SessionSummary, Settings, SyncInfo, ThemeInfo,
-    WebPushKeys,
+    PushRegistration, RelayPushInfo, RenewReport, RoutePref, SessionSummary, Settings, SyncInfo,
+    ThemeInfo, WebPushKeys,
 };
 
 /// How long `shutdown` waits for the core's threads (12.2).
@@ -53,7 +53,8 @@ impl MobileCore {
             store,
             trust: Arc::new(ForeignTrust(trust)),
             events,
-            agent: OnceLock::new(),
+            agent: Mutex::new(None),
+            rekeys: Mutex::new(Vec::new()),
             pool: rt::Pool::default(),
             clock,
             hosts: crate::hosts::State::default(),
@@ -201,7 +202,11 @@ impl MobileCore {
         crate::term::sessions(&self.ctx, host).await
     }
 
-    /// Attaches to a session (5.5).
+    /// Attaches to a session (5.5). Idempotent: an attach of a session
+    /// that is attached or attaching completes with that same
+    /// `TerminalSession` (the core re-attaches by itself after the
+    /// background, 12.3); after `TerminalSession::detach` a new attach
+    /// makes a new attachment.
     pub async fn attach(
         &self,
         host: String,
@@ -279,6 +284,19 @@ impl MobileCore {
     /// The Web Push public keys, created if absent (8.4).
     pub fn webpush_keys(&self) -> Result<WebPushKeys, CoreError> {
         crate::push::webpush_keys(&self.ctx)
+    }
+
+    /// The VAPID public key (base64url, 65 bytes) of the relay `host`'s
+    /// watch names, once registration reached it (8.4: the shell passes it
+    /// to a UnifiedPush distributor that supports VAPID).
+    pub fn push_vapid_key(&self, host: String) -> Option<String> {
+        crate::push::vapid_key(&self.ctx, &host)
+    }
+
+    /// The configured relay's providers and VAPID key (18.5); `Invalid`
+    /// when no relay is set, `Unreachable` when it does not answer.
+    pub async fn relay_push_info(&self) -> Result<RelayPushInfo, CoreError> {
+        crate::push::relay_push_info(&self.ctx).await
     }
 
     /// Alerts the push provider lost (8.3).

@@ -33,7 +33,8 @@ use crate::api::ctx::{Ctx, Signal};
 use crate::api::platform::PushStoreAdapter;
 use crate::api::rt::Completion;
 use crate::api::{
-    CoreError, HostAlert, PlatformKeyStore, PushProvider, PushRegistration, PushState, WebPushKeys,
+    CoreError, HostAlert, PlatformKeyStore, PushProvider, PushRegistration, PushState,
+    RelayPushInfo, WebPushKeys,
 };
 
 #[cfg(test)]
@@ -157,8 +158,9 @@ impl State {
     }
 }
 
-/// Replaces the network backend (tests and the exit tests).
-#[cfg(any(test, feature = "testing"))]
+/// Replaces the network backend (tests; the module is private, so the
+/// `testing` feature cannot reach it from outside).
+#[cfg(test)]
 pub fn set_backend(ctx: &Arc<Ctx>, b: Arc<dyn Backend>) {
     *lock(&ctx.push.backend) = Some(b);
 }
@@ -241,7 +243,7 @@ struct WebPushToken {
 /// `{"endpoint","p256dh","auth"}` with this phone's keys (8.4), from the
 /// endpoint alone or from a JSON token whose keys must be ours.
 fn wire_token(ctx: &Ctx, r: &PushRegistration) -> Result<Zeroizing<String>, CoreError> {
-    let invalid = |m: &str| CoreError::Invalid { message: m.into() };
+    let invalid = |m: &str| CoreError::Invalid { detail: m.into() };
     let token = match r.provider {
         PushProvider::WebPush => {
             let keys = webpush_keys_inner(ctx)?;
@@ -517,13 +519,30 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
                 }
             });
         }
+        // Broadcast by `forget_everything` on a pool thread while the device
+        // key still exists (6.4): every relay registration is deleted now,
+        // signed with that key (best effort, each request under its own
+        // timeout), before the key goes.
         Signal::EverythingForgotten => {
+            if let Ok(f) = index::load(ctx) {
+                for r in &f.relays {
+                    delete_relay(ctx, &r.url);
+                }
+            }
             *lock(&ctx.push.reg) = Some(None);
+        }
+        // Synchronous, so the connection's `HostConnected` that follows
+        // finds the host under its new id (its watch, relay and failure
+        // kept; `K_notify` was moved by the device agent).
+        Signal::HostRekeyed { old, new } => {
+            let _ = index::update(ctx, |f| index::rekey(f, &old, &new));
         }
         Signal::Background
         | Signal::NetworkChanged(_)
         | Signal::MemoryWarning
         | Signal::Shutdown
+        | Signal::ViewChanged { .. }
+        | Signal::KeyChanged { .. }
         | Signal::SettingsChanged => {}
     }
 }
@@ -618,9 +637,8 @@ pub fn set_host_push(ctx: &Arc<Ctx>, host: String, on: bool) -> Result<(), CoreE
     Ok(())
 }
 
-/// A host's push state for `HostSummary::push` (the hosts module asks;
-/// a seam reported to the integration owner, unused until MHOSTS calls it).
-#[allow(dead_code)]
+/// A host's push state for `HostSummary::push` (the hosts module asks; a
+/// read of `push.json`).
 #[must_use]
 pub fn host_push_state(ctx: &Arc<Ctx>, host: &str) -> PushState {
     let Ok(f) = index::load(ctx) else {
@@ -650,15 +668,38 @@ pub fn host_push_state(ctx: &Arc<Ctx>, host: &str) -> PushState {
     }
 }
 
-/// The VAPID public key of the relay `host` uses (8.4: the shell hands it
-/// to the distributor), once known. Not yet exported (an interface
-/// amendment is proposed to the integration owner).
-#[allow(dead_code)]
+/// See `MobileCore::push_vapid_key`: the VAPID public key of the relay
+/// `host` uses (8.4: the shell hands it to the distributor), once known.
 #[must_use]
 pub fn vapid_key(ctx: &Arc<Ctx>, host: &str) -> Option<String> {
     let f = index::load(ctx).ok()?;
     let relay = f.host(host)?.relay.clone()?;
     f.relay(&relay)?.vapid.clone()
+}
+
+/// See `MobileCore::relay_push_info`: `GET /v1/push/providers` and
+/// `GET /v1/push/vapid` (18.5, both unsigned) at the configured relay,
+/// so the shells never fetch them themselves.
+pub fn relay_push_info(ctx: &Arc<Ctx>) -> Completion<RelayPushInfo> {
+    let c = Arc::clone(ctx);
+    ctx.pool.run(move || {
+        let url = crate::hosts::relay_url(&c).ok_or_else(|| CoreError::Invalid {
+            detail: "no relay is set".into(),
+        })?;
+        let relay = RelayUrl::parse(&url).map_err(|_| CoreError::Invalid {
+            detail: "the relay URL is not valid".into(),
+        })?;
+        let ex = link::backend(&c).exchange(&c, &relay);
+        let unreachable = |_| CoreError::Unreachable {
+            detail: "the relay could not be reached".into(),
+        };
+        let providers = relay::providers(&*ex, &relay).map_err(unreachable)?;
+        let vapid_key = relay::vapid(&*ex, &relay).map_err(unreachable)?;
+        Ok(RelayPushInfo {
+            providers,
+            vapid_key,
+        })
+    })
 }
 
 fn webpush_keys_inner(ctx: &Ctx) -> Result<WebPushKeys, CoreError> {
@@ -676,7 +717,7 @@ fn webpush_keys_inner(ctx: &Ctx) -> Result<WebPushKeys, CoreError> {
     {
         let p = Zeroizing::new(p);
         let public = webpush::public_of(&p).ok_or_else(|| CoreError::Storage {
-            message: "the stored Web Push key is invalid".into(),
+            detail: "the stored Web Push key is invalid".into(),
         })?;
         return Ok(WebPushKeys {
             p256dh: b64_encode(&public),
@@ -726,12 +767,17 @@ pub fn missed_alerts(ctx: &Arc<Ctx>) -> Completion<Vec<NotificationContent>> {
             };
             reached = true;
             for n in &page.notices {
-                let Some(content) = mp::open_notice_with(&file, &store, &n.handle, &n.sealed, now)
+                let Some(mut content) =
+                    mp::open_notice_with(&file, &store, &n.handle, &n.sealed, now)
                 else {
                     continue;
                 };
+                // The firing's time tells this outage from another of the
+                // same host (the notice's bytes are the same each time).
+                content.at_ms = n.fired_at;
                 let id = content.event_id.clone();
-                if let PushOpen::Notification { content } = mp::record(&dir, &id, now, now, content)
+                if let PushOpen::Notification { content } =
+                    mp::record_notice(&dir, &id, n.fired_at, now, content)
                 {
                     out.push(content);
                 }
@@ -744,7 +790,7 @@ pub fn missed_alerts(ctx: &Arc<Ctx>) -> Completion<Vec<NotificationContent>> {
         }
         if !reached && file.hosts.iter().any(|h| h.relay.is_some()) {
             return Err(CoreError::Unreachable {
-                message: "no relay could be reached".into(),
+                detail: "no relay could be reached".into(),
             });
         }
         Ok(out)

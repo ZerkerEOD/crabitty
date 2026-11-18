@@ -300,7 +300,7 @@ impl Shared {
     fn send(&self, m: &ClientMsg) -> Result<(), CoreError> {
         if self.is_closed() {
             return Err(CoreError::Unreachable {
-                message: "the agents channel is closed".into(),
+                detail: "the agents channel is closed".into(),
             });
         }
         self.pipe.send(m.encode())
@@ -527,19 +527,19 @@ impl Shared {
             let mut g = lock(&self.inner);
             if !g.can_decide(self.admin) {
                 return Err(CoreError::Refused {
-                    message: NOT_ADMIN.into(),
+                    detail: NOT_ADMIN.into(),
                 });
             }
             let id: u64 = id.parse().map_err(|_| CoreError::Invalid {
-                message: "no such permission request".into(),
+                detail: "no such permission request".into(),
             })?;
             g.model.decide(CHAN, id, allow).ok_or(CoreError::Invalid {
-                message: "no such permission request".into(),
+                detail: "no such permission request".into(),
             })?
         };
         if self.is_closed() {
             return Err(CoreError::Unreachable {
-                message: "the agents channel is closed".into(),
+                detail: "the agents channel is closed".into(),
             });
         }
         self.pipe.send(msg)
@@ -557,7 +557,7 @@ impl Shared {
                 .is_some_and(|r| r.sessions.iter().any(|s| s.key == key));
             if !known {
                 return Err(CoreError::Invalid {
-                    message: "no such agent session".into(),
+                    detail: "no such agent session".into(),
                 });
             }
             g.model.shown = Some((CHAN, key));
@@ -568,7 +568,7 @@ impl Shared {
                 None => {
                     return Err(if text.trim().is_empty() {
                         CoreError::Invalid {
-                            message: "the prompt is empty".into(),
+                            detail: "the prompt is empty".into(),
                         }
                     } else {
                         CoreError::ReadOnly
@@ -578,7 +578,7 @@ impl Shared {
         };
         if self.is_closed() {
             return Err(CoreError::Unreachable {
-                message: "the agents channel is closed".into(),
+                detail: "the agents channel is closed".into(),
             });
         }
         self.pipe.send(msg)

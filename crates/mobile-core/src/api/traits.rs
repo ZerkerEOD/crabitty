@@ -68,9 +68,14 @@ pub trait TerminalEvents: Send + Sync {
     fn on_bell(&self);
     /// The cursor moved (IME candidate placement).
     fn on_cursor(&self, rect: Rect);
-    /// The selection changed (handles to draw).
+    /// The selection changed (handles to draw): `start` is the left edge
+    /// and top of the first selected cell, `end` the right edge and bottom
+    /// of the last one, in surface pixels; `None` when cleared.
     fn on_selection(&self, selection: Option<SelectionInfo>);
-    /// An OSC 52 write waits for the user (policy Ask).
+    /// A program wrote the clipboard (OSC 52) under the policy Ask
+    /// (`request.allowed` false: ask, then `allow_clipboard`) or Allow
+    /// (`request.allowed` true: write at once, answer nothing); never under
+    /// Never.
     fn on_clipboard(&self, request: ClipboardRequest);
     /// A confirm request from the daemon (admin devices only).
     fn on_prompt(&self, prompt: PromptInfo);
@@ -83,13 +88,17 @@ pub trait TerminalEvents: Send + Sync {
 pub trait AgentsEvents: Send + Sync {
     /// The agent sessions.
     fn on_sessions(&self, sessions: Vec<AgentSession>);
-    /// Transcript entries of a subscribed session (`more`: older entries exist).
+    /// Transcript entries of a subscribed session: only entries not
+    /// delivered before, oldest first (append them); after `load_more`
+    /// the older page comes first in a callback of its own (prepend it).
+    /// `more`: older entries exist. Session ids are `<agent>:<id>`.
     fn on_transcript(&self, agent_session: String, entries: Vec<TranscriptEntry>, more: bool);
     /// A permission request.
     fn on_permission(&self, request: PermissionRequest);
     /// A permission request ended.
     fn on_permission_closed(&self, id: String, outcome: PermissionOutcome);
-    /// The answer to an operation (`decide`, `prompt`).
+    /// The answer to an operation: `op` is exactly `"decide"` or
+    /// `"prompt"`; `message` is the core's own text.
     fn on_result(&self, op: String, ok: bool, message: String);
     /// The channel closed.
     fn on_closed(&self, reason: String);

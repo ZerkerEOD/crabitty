@@ -57,8 +57,9 @@ pub trait AgentOps: Send + Sync {
         pref: RoutePref,
         deadline: Instant,
     ) -> Result<(), AgentError>;
-    /// Connects and renews the ticket when due at `now_ms`
-    /// (`DeviceAgent::renew_ticket_if_due`); `Ok(true)` when renewed.
+    /// Connects and renews the ticket when it expires within `within_ms`
+    /// of `now_ms` (`DeviceAgent::renew_ticket_within`); `Ok(true)` when
+    /// renewed.
     fn renew(
         &self,
         ctx: &Ctx,
@@ -66,6 +67,7 @@ pub trait AgentOps: Send + Sync {
         pref: RoutePref,
         deadline: Instant,
         now_ms: u64,
+        within_ms: u64,
     ) -> Result<bool, AgentError>;
     /// The stored ticket's expiry.
     fn ticket_expiry(&self, ctx: &Ctx, daemon: &KeyId) -> Option<u64>;
@@ -85,7 +87,7 @@ pub fn daemons_path(ctx: &Ctx) -> PathBuf {
 #[derive(Debug, Default)]
 pub struct RealAgent;
 
-fn agent_of(ctx: &Ctx) -> Result<&hermitty_device_agent::DeviceAgent, AgentError> {
+fn agent_of(ctx: &Ctx) -> Result<std::sync::Arc<hermitty_device_agent::DeviceAgent>, AgentError> {
     ctx.agent().map_err(|e| AgentError::Platform(e.to_string()))
 }
 
@@ -146,6 +148,7 @@ impl AgentOps for RealAgent {
     ) -> Result<(), AgentError> {
         let a = agent_of(ctx)?;
         let c = a.connect(daemon, pref, None, deadline)?;
+        ctx.key_seen(daemon, &c.daemon_key);
         let mut conn = open(ctx, c)?;
         conn.device_leave()
             .map_err(|_| AgentError::Refused("the host did not take the leave".to_owned()))
@@ -158,11 +161,14 @@ impl AgentOps for RealAgent {
         pref: RoutePref,
         deadline: Instant,
         now_ms: u64,
+        within_ms: u64,
     ) -> Result<bool, AgentError> {
         let a = agent_of(ctx)?;
         let c = a.connect(daemon, pref, None, deadline)?;
+        ctx.key_seen(daemon, &c.daemon_key);
+        let current = c.daemon_key.key_id();
         let mut conn = open(ctx, c)?;
-        a.renew_ticket_if_due(daemon, &mut conn, now_ms)
+        a.renew_ticket_within(&current, &mut conn, now_ms, within_ms)
     }
 
     fn ticket_expiry(&self, ctx: &Ctx, daemon: &KeyId) -> Option<u64> {
@@ -190,25 +196,25 @@ pub fn route_pref(p: ApiRoutePref) -> RoutePref {
 pub fn pairing_error(e: AgentError) -> CoreError {
     match e {
         AgentError::Invalid(_) => CoreError::Invalid {
-            message: "this is not a valid pairing code".to_owned(),
+            detail: "this is not a valid pairing code".to_owned(),
         },
         AgentError::Unreachable(_) => CoreError::Unreachable {
-            message: "the host is unreachable".to_owned(),
+            detail: "the host is unreachable".to_owned(),
         },
         AgentError::KeyChanged => CoreError::Refused {
-            message: "the host did not show the expected key: nothing was sent".to_owned(),
+            detail: "the host did not show the expected key: nothing was sent".to_owned(),
         },
         AgentError::Expired => CoreError::Expired {
-            message: "the invitation has expired".to_owned(),
+            detail: "the invitation has expired".to_owned(),
         },
         AgentError::Refused(_) => CoreError::Refused {
-            message: "the host refused the pairing".to_owned(),
+            detail: "the host refused the pairing".to_owned(),
         },
         AgentError::Exists => CoreError::Exists {
-            message: "this host is already paired with another key: forget it first".to_owned(),
+            detail: "this host is already paired with another key: forget it first".to_owned(),
         },
         AgentError::Limited => CoreError::Limited {
-            message: "the host takes no more pairings now".to_owned(),
+            detail: "the host takes no more pairings now".to_owned(),
         },
         other => common_error(other, None),
     }
@@ -223,28 +229,28 @@ pub fn host_error(e: AgentError, host: &str) -> CoreError {
 fn common_error(e: AgentError, host: Option<&str>) -> CoreError {
     match e {
         AgentError::Invalid(_) => CoreError::Invalid {
-            message: "the request was not valid".to_owned(),
+            detail: "the request was not valid".to_owned(),
         },
         AgentError::Unreachable(_) => CoreError::Unreachable {
-            message: "the host is unreachable".to_owned(),
+            detail: "the host is unreachable".to_owned(),
         },
         AgentError::KeyChanged => CoreError::KeyChanged {
             host: host.unwrap_or_default().to_owned(),
         },
         AgentError::Expired => CoreError::Expired {
-            message: "the hosted route expired: connect once over a direct route, or pair again"
+            detail: "the hosted route expired: connect once over a direct route, or pair again"
                 .to_owned(),
         },
         AgentError::Refused(_) => CoreError::Refused {
-            message: "the host refused".to_owned(),
+            detail: "the host refused".to_owned(),
         },
         AgentError::Exists => CoreError::Exists {
-            message: "this host is already paired with another key: forget it first".to_owned(),
+            detail: "this host is already paired with another key: forget it first".to_owned(),
         },
         AgentError::Limited => CoreError::Limited {
-            message: "the host takes no more requests now".to_owned(),
+            detail: "the host takes no more requests now".to_owned(),
         },
-        AgentError::Storage(m) => CoreError::Storage { message: m },
-        AgentError::Platform(m) => CoreError::Platform { message: m },
+        AgentError::Storage(m) => CoreError::Storage { detail: m },
+        AgentError::Platform(m) => CoreError::Platform { detail: m },
     }
 }
