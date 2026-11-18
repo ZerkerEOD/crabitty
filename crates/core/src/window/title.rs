@@ -370,7 +370,10 @@ mod tests {
     fn a_remote_directory_names_its_host() {
         let mut f = facts("", Some("/srv/app"));
         f.remote_host = Some("box".into());
-        assert_eq!(compose(&f, &TitleMode::Auto).as_deref(), Some("box:srv/app"));
+        assert_eq!(
+            compose(&f, &TitleMode::Auto).as_deref(),
+            Some("box:srv/app")
+        );
         // The local home is not the remote one.
         let mut f = facts("", Some("/home/u"));
         f.remote_host = Some("box".into());
