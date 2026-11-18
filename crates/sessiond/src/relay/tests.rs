@@ -489,6 +489,85 @@ fn a_paired_watch_keeps_its_push_flag_across_a_reseal() {
     watcher.svc.stop(false);
 }
 
+/// Mobile spec 18.3: when a device's `K_notify` epoch rolls over, the
+/// watch granted to it is sealed again with the new epoch's key under the
+/// same handle, `push` as recorded: the relay's stored notices open with
+/// the new key and no longer with the old one, the stored watch key is the
+/// new one. A device without a granted watch is left alone.
+#[test]
+fn a_paired_watch_is_resealed_when_its_notify_epoch_rolls_over() {
+    use crate::push::RelayLink as _;
+    use hermitty_relay_client::{NotifyKey, open_notice};
+    let rig = Rig::new();
+    let store = Arc::new(MemoryKeyStore::default());
+    let host = rig.daemon_in("host", Arc::clone(&store), |_| {});
+    enroll(&host);
+    let device = hermitty_crypto::Identity::generate().unwrap();
+    let (k1, k2) = ([0x11; 32], [0x22; 32]);
+    let w = host
+        .svc
+        .watch_paired(&device.public(), "phone", &k1, true)
+        .unwrap();
+    let hex = hermitty_relay_client::encoding::hex_encode(&w.handle);
+    let sealed = || {
+        let st = rig.relay.state.lock().unwrap();
+        let x = &st.watches[&hex];
+        (x.unreachable.clone(), x.recovered.clone(), x.push)
+    };
+    let (u, _, _) = sealed();
+    assert!(open_notice(&NotifyKey::from_bytes(k1), &w.handle, &u).is_some());
+
+    // The rollover as the registry reports it: the entry with the new
+    // epoch, whose key the service agent stored first.
+    let entry = hermitty_pairing::DeviceEntry {
+        key: device.public(),
+        name: "phone".into(),
+        platform: hermitty_pairing::Platform::Android,
+        role: hermitty_pairing::Role::ReadWrite,
+        added_by: "local".into(),
+        added_ms: 1,
+        expires_ms: None,
+        last_seen_ms: None,
+        install_id: [0; 16],
+        notify_epoch: 2,
+        epoch_started_ms: T0,
+        push: None,
+        next_key: None,
+    };
+    store
+        .put(
+            &watch_key_service(),
+            &format!("pair-{}-2", device.key_id().hex()),
+            &k2,
+        )
+        .unwrap();
+    host.svc.reseal_on_epoch(&entry);
+    let (u, r, push) = sealed();
+    let new = NotifyKey::from_bytes(k2);
+    let n = open_notice(&new, &w.handle, &u).expect("unreachable opens with the new key");
+    assert_eq!(n.host.id, host.host.id);
+    assert!(open_notice(&new, &w.handle, &r).is_some());
+    assert!(open_notice(&NotifyKey::from_bytes(k1), &w.handle, &u).is_none());
+    assert!(push, "push kept as recorded");
+    assert_eq!(
+        store
+            .get(&watch_key_service(), &format!("grant-{hex}"))
+            .unwrap()
+            .as_deref(),
+        Some(&k2[..])
+    );
+    let st = host.svc.core().state.get();
+    assert_eq!(st.grants.len(), 1);
+    assert_eq!(st.grants[0].handle, hex);
+    assert!(st.grants[0].push);
+
+    // A device this daemon granted no watch: nothing to re-seal.
+    let other = hermitty_crypto::Identity::generate().unwrap();
+    assert_eq!(host.svc.reseal_paired(&other.public(), &k2), Ok(false));
+    assert_eq!(host.svc.core().state.get().grants.len(), 1);
+    host.svc.stop(false);
+}
+
 /// A key store that refuses everything, as a locked keyring does.
 struct Locked;
 
