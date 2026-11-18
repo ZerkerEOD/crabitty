@@ -68,3 +68,17 @@ path = "fuzz_targets/managed_doc.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "splice_frames"
+path = "fuzz_targets/splice_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "services_json"
+path = "fuzz_targets/services_json.rs"
+test = false
+doc = false
+bench = false

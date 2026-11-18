@@ -152,6 +152,13 @@ fn one(which: u8, m: ControlMsg, admin: bool, via: InviteVia) {
                 assert!(!c.expose().is_empty());
             }
         }
+        // J4: `SyncInvite`'s answer.
+        17 => {
+            if let Ok(u) = answer::sync_invite_uri(m) {
+                assert!(!u.expose().is_empty());
+                assert!(u.expose().bytes().all(|b| b.is_ascii_graphic()));
+            }
+        }
         _ => {
             let _ = answer::done(&m);
         }

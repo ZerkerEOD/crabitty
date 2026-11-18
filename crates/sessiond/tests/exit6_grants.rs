@@ -390,9 +390,11 @@ fn a_daemon_over_the_device_cap_is_refused_and_the_first_keeps_renewing() {
     let (st, exp, reason) = seen.status(&cb);
     assert_eq!(st, ServiceState::Failed);
     assert_eq!(exp, None);
+    // The code with the daemon's own text, not the service's words.
+    let reason = reason.unwrap_or_default();
     assert!(
-        reason.as_deref().unwrap_or("").contains("device limit"),
-        "{reason:?}"
+        reason.contains("limited") && !reason.contains("device limit"),
+        "{reason}"
     );
     assert!(stored_grant(&b).is_none(), "the new subject holds nothing");
     // The earlier one renews after the refusal.

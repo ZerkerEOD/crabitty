@@ -61,6 +61,8 @@ use crate::msg::DialPort;
 
 pub use known::{KNOWN_FILE, KnownStore};
 pub use splice::SpliceEnd;
+#[doc(hidden)]
+pub use wire::fuzz_splice_frames;
 
 /// The most dialled connections the local daemon serves at once (6.5;
 /// threat model G4 "D").

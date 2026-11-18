@@ -16,6 +16,8 @@ const TARGETS: &[(&str, Body)] = &[
     ),
     ("handover", hermitty_sessiond::fuzz::handover),
     ("managed_doc", hermitty_sessiond::fuzz::managed_doc),
+    ("splice_frames", hermitty_sessiond::fuzz::splice_frames),
+    ("services_json", hermitty_sessiond::fuzz::services_json),
 ];
 
 #[test]
