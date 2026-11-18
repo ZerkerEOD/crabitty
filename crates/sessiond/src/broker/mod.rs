@@ -236,6 +236,9 @@ struct RunningInfo {
     link: Arc<dyn Link>,
     url: BrokerUrl,
     generation: u64,
+    /// The generation's listener (its unpaired and authentication
+    /// counters, `DaemonInfo`).
+    listen: Arc<Listen>,
 }
 
 struct Inner {
@@ -366,10 +369,18 @@ impl BrokerService {
         self.link().and_then(|l| l.last_refusal())
     }
 
-    /// The pre-authentication counters of the brokered path (6.3).
+    /// The failure counters of the brokered path (6.3): before the
+    /// handshake, and the running link's unpaired and authentication
+    /// counters (J3: into `DaemonInfo`).
     #[must_use]
     pub fn counters(&self) -> DaemonCounters {
-        self.inner.gates.counters.snapshot()
+        let mut c = self.inner.gates.counters.snapshot();
+        if let Some(l) = lock(&self.inner.state).running.as_ref().map(|r| r.listen.counters()) {
+            c.auth_failures = c.auth_failures.saturating_add(l.auth_failures);
+            c.rate_limited = c.rate_limited.saturating_add(l.rate_limited);
+            c.unpaired_closed = c.unpaired_closed.saturating_add(l.unpaired_closed);
+        }
+        c
     }
 
     /// Brokered handshakes that completed.
@@ -469,6 +480,10 @@ impl BrokerPort for BrokerService {
         );
         drop(st);
         Some((t, device_url(&r.url)))
+    }
+
+    fn counters(&self) -> DaemonCounters {
+        Self::counters(self)
     }
 
     fn deny(&self, tids: Vec<[u8; 16]>) {
@@ -713,6 +728,7 @@ fn start(
         link: Arc::clone(&link),
         url: w.url.clone(),
         generation,
+        listen: Arc::clone(&listen),
     });
     Ok(Running {
         wanted: w,

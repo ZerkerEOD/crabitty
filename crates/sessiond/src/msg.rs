@@ -731,6 +731,10 @@ pub trait BrokerPort: Send + Sync {
     fn ticket(&self, device: &KeyId) -> Option<(hermitty_broker_client::Ticket, String)>;
     /// Sends ticket ids to the broker's deny list (8.5).
     fn deny(&self, tids: Vec<[u8; 16]>);
+    /// The brokered path's failure counters (6.3; `DaemonInfo`, J3).
+    fn counters(&self) -> hermitty_session_proto::msg::DaemonCounters {
+        hermitty_session_proto::msg::DaemonCounters::default()
+    }
     /// The configuration was reloaded.
     fn reconfigure(&self, cfg: &hermitty_config::Config);
     /// The daemon stops.

@@ -1259,6 +1259,12 @@ impl DeviceService {
         let (listen, broker, counters) = if admin {
             let mut c = o.listen.as_ref().map(|l| l.counters()).unwrap_or_default();
             c.auth_failures = c.auth_failures.saturating_add(failures);
+            // The brokered path's counters too (6.3; J3).
+            if let Some(b) = self.broker().map(|b| b.counters()) {
+                c.auth_failures = c.auth_failures.saturating_add(b.auth_failures);
+                c.rate_limited = c.rate_limited.saturating_add(b.rate_limited);
+                c.unpaired_closed = c.unpaired_closed.saturating_add(b.unpaired_closed);
+            }
             (
                 o.listen
                     .as_ref()

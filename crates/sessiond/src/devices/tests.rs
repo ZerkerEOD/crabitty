@@ -99,6 +99,13 @@ impl BrokerPort for FakeBroker {
     fn deny(&self, tids: Vec<[u8; 16]>) {
         self.denied.lock().unwrap().extend(tids);
     }
+    fn counters(&self) -> hermitty_session_proto::msg::DaemonCounters {
+        hermitty_session_proto::msg::DaemonCounters {
+            auth_failures: 20,
+            rate_limited: 30,
+            unpaired_closed: 40,
+        }
+    }
     fn reconfigure(&self, _cfg: &hermitty_config::Config) {}
     fn stop(&self) {}
 }
@@ -1520,6 +1527,18 @@ fn daemon_info_shows_admin_fields_to_admins_only() {
     assert_eq!(listen.as_deref(), Some("100.64.0.7:7420"));
     assert_eq!(broker, Some(BrokerState::Off));
     assert_eq!(counters.unwrap().rate_limited, 3);
+    // With a broker link, its counters add to the listener's (6.3; J3).
+    f.svc.set_broker(Arc::new(FakeBroker::new()));
+    let ControlMsg::DaemonInfoReply { counters, .. } = f.ask(&local(), ControlMsg::DaemonInfo)
+    else {
+        panic!()
+    };
+    let c = counters.unwrap();
+    assert_eq!(
+        (c.rate_limited, c.unpaired_closed),
+        (33, 44),
+        "listener plus broker"
+    );
     let ControlMsg::DaemonInfoReply {
         install_id: again,
         listen,
