@@ -2581,6 +2581,7 @@ dependencies = [
  "png",
  "skrifa",
  "write-fonts",
+ "yeslogic-fontconfig-sys",
  "zeno",
 ]
 

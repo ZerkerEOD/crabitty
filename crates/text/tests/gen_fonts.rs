@@ -415,6 +415,47 @@ fn test_fallback() -> Vec<u8> {
     build(&face, &mut |_| {})
 }
 
+/// An icon font in the Private Use Area: U+F0E7 one cell wide (600 of
+/// 1000 units, like TestMono), U+F0001 (supplementary PUA) a solid
+/// 1500-unit block, wider than two cells of TestMono at every size (like
+/// the icons of a Nerd Font that is not a "Mono" variant), and `0` (600
+/// wide, so the face's cell width is known).
+fn test_symbols() -> Vec<u8> {
+    let glyphs = vec![
+        G {
+            advance: 600,
+            rects: vec![],
+        },
+        G {
+            advance: 600,
+            rects: vec![(50, 0, 550, 700)],
+        },
+        G {
+            advance: 1500,
+            rects: vec![(0, -100, 1500, 700)],
+        },
+        G {
+            advance: 600,
+            rects: vec![(100, 0, 500, 700)],
+        },
+    ];
+    let face = Face {
+        family: "TestSymbols",
+        subfamily: "Regular",
+        upem: 1000,
+        ascender: 800,
+        descender: -200,
+        line_gap: 0,
+        weight: 400,
+        underline: (-100, 50),
+        strikeout: (300, 50),
+        glyphs,
+        cmap: vec![('\u{F0E7}', 1), ('\u{F0001}', 2), ('0', 3)],
+        outlines: true,
+    };
+    build(&face, &mut |_| {})
+}
+
 /// COLRv0 (U+2665) and COLRv1 (U+2600) glyphs.
 fn test_colr() -> Vec<u8> {
     let full = (100, 0, 900, 800);
@@ -691,6 +732,7 @@ fn fonts() -> Vec<(&'static str, Vec<u8>)> {
         ("TestColor-COLR.ttf", test_colr()),
         ("TestEmoji-CBDT.ttf", test_cbdt()),
         ("TestSbix-sbix.ttf", test_sbix()),
+        ("TestSymbols-Regular.ttf", test_symbols()),
     ]
 }
 

@@ -9,7 +9,11 @@
 //!
 //! Targeted fallback (daily-driver spec 14.3): after discovery, clusters
 //! that still draw the replacement box are searched for with
-//! [`Discovery::spawn_fallback`], at most 16 extra faces per font system.
+//! [`Discovery::spawn_fallback`], at most 16 extra faces per font system:
+//! first by script (fontique's fallback families), then, for what is still
+//! missing, by code point ([`crate::coverage`]: the installed faces whose
+//! character map holds it, which is how icon fonts in the Private Use Area
+//! are found).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,6 +25,7 @@ use fontique::{
     FontWeight, FontWidth, GenericFamily, Language, Script, SourceId, SourceKind,
 };
 
+use crate::coverage;
 use crate::loaded::Face;
 use crate::resolve::{self, Location};
 use crate::sys::FontData;
@@ -51,6 +56,9 @@ pub struct FallbackRequest {
     pub(crate) exclude: Vec<Location>,
     /// At most this many faces are loaded.
     pub(crate) max_faces: usize,
+    /// The configured families (`font.family`), preferred by the search by
+    /// code point.
+    pub(crate) families: Vec<String>,
 }
 
 impl FallbackRequest {
@@ -67,6 +75,13 @@ pub(crate) const MAX_EXTRA_FACES: usize = 16;
 /// Candidate faces a targeted search opens at most (bounds the work one
 /// request can cause).
 const MAX_CANDIDATES: usize = 64;
+
+/// The search by code point: code points asked for per request, faces
+/// opened per request and per code point at most. Every face opened there
+/// is known to cover its code point, so few are needed.
+const MAX_CODE_POINTS: usize = 64;
+const MAX_CODE_POINT_OPENS: usize = 32;
+const MAX_OPEN_PER_CHAR: usize = 4;
 
 /// Loaded faces, ready to install.
 #[derive(Debug, Default)]
@@ -124,7 +139,10 @@ impl Discovery {
     /// Starts a targeted fallback search (spec 14.3) on its own thread: for
     /// each requested cluster, fontique's fallback families for the
     /// cluster's script and the user's locale, then the emoji and generic
-    /// families; only faces that cover a requested cluster are loaded, at
+    /// families; then, for clusters still missing, the installed faces that
+    /// cover their code points ([`crate::coverage`]: configured families
+    /// first, then monospaced faces, preferring a glyph that fits one
+    /// cell). Only faces that cover a requested cluster are loaded, at
     /// most the request's budget. Install the result with
     /// [`FontSystem::install_discovery`](crate::FontSystem::install_discovery).
     /// Never blocks.
@@ -136,6 +154,7 @@ impl Discovery {
                 coll,
                 &Files::default(),
                 locale().as_ref(),
+                true,
             ))
         })
     }
@@ -145,7 +164,7 @@ impl Discovery {
     pub fn spawn_fallback_from_files(request: FallbackRequest, files: Vec<PathBuf>) -> Self {
         Self::start(move || {
             let (coll, known) = register_files(&files)?;
-            Ok(discover_fallback(&request, coll, &known, None))
+            Ok(discover_fallback(&request, coll, &known, None, false))
         })
     }
 
@@ -405,12 +424,15 @@ fn script_of(text: &str) -> Option<Script> {
         .map(|s| Script::from_bytes(s.tag().to_be_bytes()))
 }
 
-/// The targeted search behind [`Discovery::spawn_fallback`].
+/// The targeted search behind [`Discovery::spawn_fallback`]. `system`:
+/// also search the installed faces by code point (not for file-only
+/// collections, whose every face is already a candidate).
 fn discover_fallback(
     request: &FallbackRequest,
     mut coll: Collection,
     files: &Files,
     locale: Option<&Language>,
+    system: bool,
 ) -> DiscoveryResult {
     let mut result = DiscoveryResult {
         targeted: true,
@@ -470,5 +492,70 @@ fn discover_fallback(
             result.loaded.fallbacks.push((record, face));
         }
     }
+    if system && !wanted.is_empty() && result.loaded.fallbacks.len() < request.max_faces {
+        by_code_point(request, &mut coll, &mut wanted, &mut seen, &mut result);
+    }
     result
+}
+
+/// The second stage of a targeted search: for each code point of the
+/// clusters still missing, the installed faces that cover it, best ranked
+/// first; of the first few, the first whose glyph fits one cell, else the
+/// first that covers it.
+fn by_code_point(
+    request: &FallbackRequest,
+    coll: &mut Collection,
+    wanted: &mut Vec<&str>,
+    seen: &mut Vec<Location>,
+    result: &mut DiscoveryResult,
+) {
+    let mut chars = Vec::new();
+    for text in wanted.iter() {
+        coverage::needed(text, &mut chars);
+    }
+    chars.truncate(MAX_CODE_POINTS);
+    let lists = coverage::candidates(&chars, &request.families, coll);
+    let mut opened = 0;
+    for (&c, list) in chars.iter().zip(lists) {
+        if wanted.is_empty()
+            || result.loaded.fallbacks.len() >= request.max_faces
+            || opened >= MAX_CODE_POINT_OPENS
+        {
+            break;
+        }
+        if !wanted.iter().any(|t| t.contains(c)) {
+            continue;
+        }
+        let mut first = None;
+        let mut chosen = None;
+        let mut tried = 0;
+        for cand in list.iter() {
+            if opened >= MAX_CODE_POINT_OPENS || tried >= MAX_OPEN_PER_CHAR {
+                break;
+            }
+            if seen.contains(&cand.loc) {
+                continue;
+            }
+            opened += 1;
+            tried += 1;
+            let Some((record, face)) = open(&cand.loc, &cand.family) else {
+                continue;
+            };
+            if face.glyph(c).is_none() {
+                continue;
+            }
+            if coverage::fits_one_cell(&face, c) {
+                chosen = Some((cand.loc.clone(), record, face));
+                break;
+            }
+            if first.is_none() {
+                first = Some((cand.loc.clone(), record, face));
+            }
+        }
+        if let Some((loc, record, face)) = chosen.or(first) {
+            seen.push(loc);
+            wanted.retain(|t| !face.covers(t));
+            result.loaded.fallbacks.push((record, face));
+        }
+    }
 }

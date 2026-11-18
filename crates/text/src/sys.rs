@@ -1,5 +1,6 @@
 //! The only module of this crate allowed to use `unsafe`: memory-mapping
-//! font files (ADR 0102, ADR 0125).
+//! font files (ADR 0102, ADR 0125) and, on Linux, asking fontconfig which
+//! installed faces cover a code point ([`fontconfig`], targeted fallback).
 //!
 //! Fallback faces can be large (a CJK collection is 15-20 MB). Mapping them
 //! read-only keeps their pages clean, shared with other processes and out of
@@ -7,6 +8,12 @@
 //! `Vec` would not.
 
 #![allow(unsafe_code)]
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    not(target_env = "ohos")
+))]
+pub(crate) mod fontconfig;
 
 use std::fs::File;
 use std::path::Path;

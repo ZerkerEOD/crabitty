@@ -1060,6 +1060,177 @@ fn arbitrary_input_never_panics() {
     shape(&mut fs, &edge, &[]);
 }
 
+// ------------------------------------------------- private-use icons
+
+/// One cluster per character, one column each (`clusters` numbers columns
+/// by byte offset).
+fn char_clusters(text: &str) -> Vec<ShapeCluster<'_>> {
+    text.char_indices()
+        .enumerate()
+        .map(|(col, (i, c))| ShapeCluster {
+            col: col as u16,
+            width: 1,
+            text: &text[i..i + c.len_utf8()],
+            style: FaceStyle::Regular,
+        })
+        .collect()
+}
+
+/// TestMono with TestSymbols (U+F0E7 one cell, U+F0001 wider than two
+/// cells) found as a fallback.
+fn with_symbols() -> FontSystem {
+    let mut fs = system();
+    install(
+        &mut fs,
+        &config(),
+        &["TestMono-Regular.ttf", "TestSymbols-Regular.ttf"],
+    );
+    fs
+}
+
+#[test]
+fn private_use_icons_are_marked_to_fit_their_cells() {
+    let mut fs = with_symbols();
+    // Alone (the next cell is blank): fit two cells.
+    let g = shape(&mut fs, &char_clusters("\u{F0001}"), &[])[0];
+    assert_ne!(g.key.face, FaceId::MISSING, "supplementary PUA is found");
+    assert!(g.key.flags.contains(GlyphFlags::FIT));
+    assert!(g.key.flags.contains(GlyphFlags::WIDE));
+    assert_eq!(g.cells, 1, "the engine's width is kept");
+    // Followed by a space: still two.
+    let g = shape(&mut fs, &char_clusters("\u{F0001} x"), &[])[0];
+    assert!(g.key.flags.contains(GlyphFlags::WIDE));
+    // Followed by text: one cell.
+    let out = shape(&mut fs, &char_clusters("\u{F0001}x"), &[]);
+    assert!(out[0].key.flags.contains(GlyphFlags::FIT));
+    assert!(!out[0].key.flags.contains(GlyphFlags::WIDE));
+    // Text is never marked.
+    assert_eq!(out[1].key.flags, GlyphFlags::NONE);
+    let g = shape(&mut fs, &char_clusters("a"), &[])[0];
+    assert_eq!(g.key.flags, GlyphFlags::NONE);
+}
+
+#[test]
+fn oversized_private_use_glyphs_shrink_into_their_cells() {
+    let mut fs = with_symbols();
+    let cell = i32::from(fs.metrics().cell_width);
+    let wide = shape(&mut fs, &char_clusters("\u{F0001}"), &[])[0].key;
+    let natural = GlyphKey {
+        flags: GlyphFlags::NONE,
+        ..wide
+    };
+    let n = raster(&mut fs, natural);
+    assert!(
+        i32::from(n.width) > 2 * cell,
+        "the test glyph is wider than two cells"
+    );
+    let two = raster(&mut fs, wide);
+    assert!(
+        i32::from(two.width) <= 2 * cell,
+        "{} > {}",
+        two.width,
+        2 * cell
+    );
+    assert!(two.left >= 0 && i32::from(two.left) + i32::from(two.width) <= 2 * cell);
+    let one = raster(
+        &mut fs,
+        GlyphKey {
+            flags: GlyphFlags::FIT,
+            ..wide
+        },
+    );
+    assert!(i32::from(one.width) <= cell, "{} > {cell}", one.width);
+    assert!(one.left >= 0 && i32::from(one.left) + i32::from(one.width) <= cell);
+    // Shrunk about the cell's vertical centre: it stays inside the cell.
+    let m = fs.metrics();
+    let top_from_cell_top = i32::from(m.baseline) - i32::from(one.top);
+    assert!(top_from_cell_top >= 0, "{one:?}");
+    assert!(top_from_cell_top + i32::from(one.height) <= i32::from(m.cell_height));
+    // A glyph that already fits keeps its own placement.
+    let narrow = shape(&mut fs, &char_clusters("\u{F0E7}"), &[])[0].key;
+    assert!(narrow.flags.contains(GlyphFlags::FIT));
+    let plain = raster(
+        &mut fs,
+        GlyphKey {
+            flags: GlyphFlags::NONE,
+            ..narrow
+        },
+    );
+    assert_eq!(raster(&mut fs, narrow), plain);
+}
+
+/// Targeted fallback by code point against the installed fonts (Linux,
+/// fontconfig): a private-use icon no script fallback finds. Skips with a
+/// message when no installed face covers it (CI images without icon
+/// fonts).
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    not(target_env = "ohos")
+))]
+#[test]
+fn targeted_fallback_finds_private_use_icons_by_code_point() {
+    for icon in ["\u{F0E7}", "\u{F0001}"] {
+        let c = icon.chars().next().unwrap();
+        let listed = crate::sys::fontconfig::covering(&[c]);
+        if listed[0].is_empty() {
+            eprintln!(
+                "skipped U+{:04X}: no installed font covers it",
+                u32::from(c)
+            );
+            continue;
+        }
+        let mut fs = armed();
+        let now = std::time::Instant::now();
+        assert!(missing(&mut fs, icon));
+        let request = fs.request_fallback(now).expect("the icon was missing");
+        let result = finish(Discovery::spawn_fallback(request));
+        assert!(
+            !result.loaded.fallbacks.is_empty(),
+            "U+{:04X}",
+            u32::from(c)
+        );
+        assert!(result.loaded.fallbacks.len() <= 16);
+        for (record, _) in &result.loaded.fallbacks {
+            eprintln!(
+                "U+{:04X}: {} {:?}",
+                u32::from(c),
+                record.family,
+                record.path
+            );
+        }
+        fs.install_discovery(result);
+        assert!(
+            !missing(&mut fs, icon),
+            "U+{:04X} still missing",
+            u32::from(c)
+        );
+        let g = shape(&mut fs, &char_clusters(icon), &[])[0];
+        let r = raster(&mut fs, g.key);
+        assert!(r.width > 0 && r.height > 0);
+    }
+}
+
+/// fontconfig's coverage query: every listed face exists and maps the code
+/// point. Skips when no font is installed.
+#[cfg(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    not(target_env = "ohos")
+))]
+#[test]
+fn fontconfig_lists_faces_that_cover_a_code_point() {
+    let lists = crate::sys::fontconfig::covering(&['A', '\u{10FFFD}']);
+    assert_eq!(lists.len(), 2);
+    if lists[0].is_empty() {
+        eprintln!("skipped: fontconfig lists no font covering 'A'");
+        return;
+    }
+    for f in lists[0].iter().take(8) {
+        let face = crate::loaded::Face::open(&f.path, f.index).expect("listed face opens");
+        assert!(face.glyph('A').is_some(), "{f:?}");
+    }
+    assert!(lists[1].len() < lists[0].len());
+}
+
 fn all_fonts() -> Vec<&'static str> {
     vec![
         "TestMono-Regular.ttf",
@@ -1068,6 +1239,7 @@ fn all_fonts() -> Vec<&'static str> {
         "TestColor-COLR.ttf",
         "TestEmoji-CBDT.ttf",
         "TestSbix-sbix.ttf",
+        "TestSymbols-Regular.ttf",
     ]
 }
 
