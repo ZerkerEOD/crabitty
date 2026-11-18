@@ -129,6 +129,7 @@ impl Rig {
     fn fp(&self) -> FocusedPane<'_> {
         FocusedPane {
             pane: &self.pane,
+            pane_id: hermitty_core::layout::PaneId(1),
             geometry: self.geometry,
             read_only: self.read_only,
             link: &self.link,

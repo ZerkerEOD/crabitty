@@ -43,6 +43,10 @@ hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
 hermitty-render = { version = "0.0.0", path = "../render" }
 hermitty-session-client = { version = "0.0.0", path = "../session-client" }
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+# MTERM: the dialler implements `session_client::Dialer`, whose signature
+# names the transport types (already in the phone graph through the
+# device agent and the session client).
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 hermitty-sync = { version = "0.0.0", path = "../sync" }
 hermitty-text = { version = "0.0.0", path = "../text" }
 hermitty-theme = { version = "0.0.0", path = "../theme" }
@@ -52,6 +56,13 @@ rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uniffi.workspace = true
+
+# MTERM's attach, detach, resume and roaming tests against a `TestDaemon`
+# with the test fonts. Host-only: the daemon never enters the phone graph
+# (`cargo tree -p hermitty-mobile-core -e normal`).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 
 [lints]
 workspace = true
