@@ -1136,7 +1136,7 @@ impl Inner {
         }
     }
 
-    fn watch_paired(&self, peer: &PeerInfo) -> ControlMsg {
+    fn watch_paired(&self, peer: &PeerInfo, push: bool) -> ControlMsg {
         let Some(id) = peer_key_id(peer) else {
             return err(ErrorCode::Forbidden, "only a paired device, for itself");
         };
@@ -1158,7 +1158,7 @@ impl Inner {
             Ok(k) => k,
             Err(e) => return err(ErrorCode::Failed, e),
         };
-        match relay.watch_paired(&entry.key, &entry.name, &k) {
+        match relay.watch_paired(&entry.key, &entry.name, &k, push) {
             Ok(w) => ControlMsg::WatchPairedGranted {
                 handle: w.handle,
                 relay_url: w.relay_url,
@@ -1296,7 +1296,7 @@ impl ServicesPort for ServicesService {
                 i.grant_deposit(peer, service_of(service), &grant)
             }
             ControlMsg::GrantNeeds => i.grant_needs(),
-            ControlMsg::WatchPaired { push: _ } => i.watch_paired(peer),
+            ControlMsg::WatchPaired { push } => i.watch_paired(peer, push),
             ControlMsg::PushTarget {
                 push_id,
                 relay_url,

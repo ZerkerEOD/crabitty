@@ -429,6 +429,67 @@ fn a_restarted_daemon_resumes_heartbeats_from_its_state_without_reading_keys_at_
     d.svc.stop(false);
 }
 
+/// 10.4: a paired device's watch with `push` reaches the relay as
+/// `"push": true`, the state file's grant record keeps the flag, and the
+/// one-time re-seal of a later start (a new host label) registers the watch
+/// again with it; a Phase 5 watch (`WatchRequest`) carries none.
+#[test]
+fn a_paired_watch_keeps_its_push_flag_across_a_reseal() {
+    use crate::push::RelayLink as _;
+    let rig = Rig::new();
+    let store = Arc::new(MemoryKeyStore::default());
+    let host = rig.daemon_in("host", Arc::clone(&store), |_| {});
+    enroll(&host);
+    let watcher = rig.daemon("watcher");
+    let phase5 = handshake(&host, &watcher);
+    let device = hermitty_crypto::Identity::generate().unwrap();
+    let w = host
+        .svc
+        .watch_paired(&device.public(), "phone", &[0x5a; 32], true)
+        .unwrap();
+    let pushes = |h: &[u8; 16]| {
+        rig.relay.state.lock().unwrap().watches
+            [&hermitty_relay_client::encoding::hex_encode(h)]
+            .push
+    };
+    assert!(pushes(&w.handle));
+    assert!(!pushes(&phase5.handle));
+    let file = || std::fs::read_to_string(host.dir.join(super::state::STATE_FILE)).unwrap();
+    let text = file();
+    assert_eq!(text.matches("\"push\": true").count(), 1, "{text}");
+    assert!(!text.contains("\"push\": false"), "{text}");
+    host.svc.stop(false);
+
+    // The second life with another label: both watches are re-sealed, the
+    // paired one still with push.
+    let puts = || {
+        rig.relay
+            .state
+            .lock()
+            .unwrap()
+            .seen
+            .iter()
+            .filter(|s| s.0 == "PUT" && s.1.starts_with("/v1/watch/"))
+            .count()
+    };
+    let before = puts();
+    let host = rig.daemon_in("host", Arc::clone(&store), |o| {
+        o.host.label = "renamed".into();
+    });
+    rig.advance(0);
+    host.svc.wake();
+    wait_for("both watches re-sealed", Duration::from_secs(5), || {
+        puts() == before + 2
+    });
+    assert!(pushes(&w.handle));
+    assert!(!pushes(&phase5.handle));
+    let text = file();
+    assert_eq!(text.matches("\"push\": true").count(), 1, "{text}");
+    assert_eq!(text.matches("renamed").count(), 2, "{text}");
+    host.svc.stop(false);
+    watcher.svc.stop(false);
+}
+
 /// A key store that refuses everything, as a locked keyring does.
 struct Locked;
 

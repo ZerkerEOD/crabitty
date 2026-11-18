@@ -102,6 +102,11 @@ struct WatchBody<'a> {
     device: &'a str,
     unreachable: &'a str,
     recovered: &'a str,
+    /// Supporter-services 10.4 (relay `WIRE.md`, "Notices by push"): the
+    /// relay also pushes the notices to the device's push registrations.
+    /// Left out when false, so a Phase 5 body is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    push: bool,
 }
 
 /// The daemon key's client for one relay.
@@ -410,6 +415,9 @@ impl RelayAgent {
 
     /// Registers or replaces a watch (`PUT /v1/watch/{handle}`): the
     /// watcher's device key and the two notices sealed for it.
+    ///
+    /// # Errors
+    /// As [`put_watch_with`](Self::put_watch_with).
     pub fn put_watch(
         &mut self,
         ex: &dyn Exchange,
@@ -417,6 +425,26 @@ impl RelayAgent {
         device: &PublicKey,
         unreachable: &[u8],
         recovered: &[u8],
+    ) -> Result<(), RelayError> {
+        self.put_watch_with(ex, handle, device, unreachable, recovered, false)
+    }
+
+    /// [`put_watch`](Self::put_watch) with the watch's push flag
+    /// (supporter-services 10.4): with `push` the relay also sends each
+    /// fired notice to the device's push registrations (`"push": true` in
+    /// the body; without it the body is the Phase 5 one).
+    ///
+    /// # Errors
+    /// Not enrolled, a malformed sealed notice (refused before sending),
+    /// the exchange, or the relay's refusal.
+    pub fn put_watch_with(
+        &mut self,
+        ex: &dyn Exchange,
+        handle: &[u8; 16],
+        device: &PublicKey,
+        unreachable: &[u8],
+        recovered: &[u8],
+        push: bool,
     ) -> Result<(), RelayError> {
         if !self.enrolled {
             return Err(RelayError::NotEnrolled);
@@ -433,6 +461,7 @@ impl RelayAgent {
             device: &d,
             unreachable: &u,
             recovered: &r,
+            push,
         })
         .map_err(|_| RelayError::Invalid("watch body"))?;
         let target = format!("/v1/watch/{}", hex_encode(handle));

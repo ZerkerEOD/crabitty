@@ -21,11 +21,9 @@
 //! - the relay's database, log and record hold none of the canaries.
 //!
 //! `a_dead_mans_switch_firing_reaches_the_device_by_push` asserts 10.4
-//! (a `WatchPaired { push: true }` watch, the daemon stopped without
-//! `bye`, the relay's notice push opened with `K_notify`); it is ignored:
-//! the daemon does not pass `WatchPaired.push` to the relay (26.3, "Left
-//! open after J3": "`WatchPaired.push` is ignored"), so the relay never
-//! pushes the notice.
+//! (a `WatchPaired { push: true }` watch registered at the relay with
+//! `"push": true`, the daemon stopped without `bye`, the relay's notice
+//! push opened with `K_notify`).
 //!
 //! Skips, with a message, when the services checkout, Go or the plugin
 //! tool is missing.
@@ -338,7 +336,6 @@ fn a_rule_pushes_command_finished_to_the_paired_device_sealed() {
 /// `unreachable` when the daemon stops without `bye`, and the relay pushes
 /// the sealed notice to the device, which opens it with `K_notify`.
 #[test]
-#[ignore = "WatchPaired.push is not passed to the relay (supporter-services 26.3: \"WatchPaired.push is ignored\"); the relay never pushes the notice"]
 fn a_dead_mans_switch_firing_reaches_the_device_by_push() {
     let Some(s) = stack("exit_push dead man's switch") else {
         return;

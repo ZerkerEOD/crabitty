@@ -68,6 +68,9 @@ pub struct Watch {
     pub device: String,
     pub unreachable: Vec<u8>,
     pub recovered: Vec<u8>,
+    /// `"push": true` in the PUT body (10.4; absent = false, as the Go
+    /// relay reads it).
+    pub push: bool,
 }
 
 #[derive(Clone)]
@@ -386,8 +389,17 @@ impl FakeRelay {
                 if hex_decode::<16>(h).is_none() {
                     return err("bad_request");
                 }
-                let Some(m) = obj(&r.body, &["device", "unreachable", "recovered"]) else {
+                // `push` is optional and, when present, a boolean (relay
+                // `WIRE.md`, "Notices by push").
+                let Some(m) = obj(&r.body, &["device", "unreachable", "recovered"])
+                    .or_else(|| obj(&r.body, &["device", "unreachable", "recovered", "push"]))
+                else {
                     return err("bad_request");
+                };
+                let push = match m.get("push") {
+                    None => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return err("bad_request"),
                 };
                 let dec = |f: &str| m[f].as_str().and_then(b64_decode);
                 let (Some(dev), Some(u), Some(rc)) =
@@ -415,6 +427,7 @@ impl FakeRelay {
                         device: dev_id,
                         unreachable: u,
                         recovered: rc,
+                        push,
                     },
                 );
                 empty(204)
