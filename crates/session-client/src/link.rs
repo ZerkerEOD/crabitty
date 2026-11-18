@@ -93,6 +93,10 @@ struct SharedState {
     features: u64,
     /// Why a reconnect's hello was refused, when that closed the link.
     refused: Option<RefuseReason>,
+    /// What the current connection's hello said of this client: its
+    /// admin flag and role ceiling (a daemon may lower them between
+    /// connections, supporter-services spec 7.3).
+    server_role: (bool, Role),
 }
 
 /// State shared by the window's handle, input sinks and the worker.
@@ -343,6 +347,7 @@ impl AttachedSession {
                 channels: 0,
                 features: s.server.features,
                 refused: None,
+                server_role: (s.server.admin, s.server.role_ceiling),
             }),
             cmds: Mutex::new(VecDeque::new()),
             tx: s.chan.tx.clone(),
@@ -402,6 +407,16 @@ impl AttachedSession {
     #[must_use]
     pub fn refused(&self) -> Option<RefuseReason> {
         lock(&self.shared.st).refused
+    }
+
+    /// The current connection's admin flag and role ceiling, as its
+    /// daemon's hello said (each reconnect's hello replaces them; set
+    /// before [`ConnectionState::Connected`] is reported). A resumed
+    /// attachment keeps the lower of its old role and the new ceiling on
+    /// the daemon's side.
+    #[must_use]
+    pub fn server_role(&self) -> (bool, Role) {
+        lock(&self.shared.st).server_role
     }
 
     /// What this link refused or dropped from its daemon.
@@ -2139,7 +2154,11 @@ impl Link {
             self.unacked.clear();
         }
         self.server = server;
-        self.shared.stats().features = self.server.features;
+        {
+            let mut st = self.shared.stats();
+            st.features = self.server.features;
+            st.server_role = (self.server.admin, self.server.role_ceiling);
+        }
         self.wire = Some(wire);
         self.phase = Phase::Live;
         self.snapshot_strikes = 0;
