@@ -467,14 +467,12 @@ fn an_osc52_write_reaches_the_shell_and_an_ended_session_says_so() {
     // OSC 52 "hello" to the clipboard.
     f.td.scripts().output(p, b"\x1b]52;c;aGVsbG8=\x07ok\r\n");
     until("output", || screen(&t).contains("ok"));
-    if ev
-        .0
-        .wait_for(Duration::from_secs(3), |e| {
-            matches!(e, TerminalEvent::Clipboard(_))
-        })
-        .is_some()
-    {
-        assert_eq!(a(&t).take_clipboard().as_deref(), Some("hello"));
+    // When the daemon forwards the write (its own OSC 52 policy decides),
+    // the input module offers it to the shell under the default Ask.
+    if let Some(TerminalEvent::Clipboard(c)) = ev.0.wait_for(Duration::from_secs(3), |e| {
+        matches!(e, TerminalEvent::Clipboard(_))
+    }) {
+        assert_eq!(c.text, "hello");
     }
     f.td.scripts().exit(p, 0);
     ev.0.wait_for(T, |e| matches!(e, TerminalEvent::Ended(_)))

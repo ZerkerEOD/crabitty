@@ -31,8 +31,8 @@ use super::dial::{Connector, DialState, HostInfo, MobileDialer, Sink, lock};
 use crate::agents::ChannelFeed;
 use crate::api::ctx::Ctx;
 use crate::api::{
-    ClipboardRequest, ConnState, CoreError, DeviceRole, LayoutSummary, PaneSummary, PromptInfo,
-    Rect, RenderSurface, RoutePref, TabSummary, TerminalEvents,
+    ConnState, CoreError, DeviceRole, LayoutSummary, PaneSummary, PromptInfo, Rect, RenderSurface,
+    RoutePref, TabSummary, TerminalEvents, TerminalSession,
 };
 
 /// The largest frame accepted over a direct route (7.1).
@@ -281,9 +281,12 @@ pub(crate) struct Inner {
     pump_cv: Condvar,
     /// Prompts shown and not answered (only these are answered, 5.5).
     pub prompts: Mutex<BTreeSet<u64>>,
-    /// The last OSC 52 write the shell was told about (MINPUT's
-    /// `allow_clipboard` takes it).
-    pub clipboard: Mutex<Option<String>>,
+    /// The session object this attachment belongs to (the input module's
+    /// per-session state lives in it: OSC 52 policy, the view to draw).
+    pub owner: Mutex<Weak<TerminalSession>>,
+    /// A font size the render thread took from the input module, for the
+    /// events thread to apply.
+    pub font_pending: Mutex<Option<f32>>,
     /// Agents channels over this link, by channel id.
     pub feeds: Mutex<HashMap<u32, ChannelFeed>>,
     /// Channel traffic before its feed exists (messages, a close reason).
@@ -364,7 +367,8 @@ impl Inner {
             pump: Mutex::new(PumpFlags::default()),
             pump_cv: Condvar::new(),
             prompts: Mutex::new(BTreeSet::new()),
-            clipboard: Mutex::new(None),
+            owner: Mutex::new(Weak::new()),
+            font_pending: Mutex::new(None),
             feeds: Mutex::new(HashMap::new()),
             early: Mutex::new(HashMap::new()),
             surface: Mutex::new(None),
@@ -599,6 +603,25 @@ impl Inner {
             self.send_presence();
         }
         self.report_area();
+        self.apply_font();
+    }
+
+    /// The session object, while the shell holds it.
+    pub(crate) fn owner(&self) -> Option<Arc<TerminalSession>> {
+        lock(&self.owner).upgrade()
+    }
+
+    /// A font size the input module recorded (pinch) goes to the surface
+    /// on screen (13.2).
+    pub(crate) fn apply_font(&self) {
+        let taken = self.owner().and_then(|t| t.inner.input.take_font_size());
+        let pending = lock(&self.font_pending).take();
+        if let Some(pt) = taken.or(pending)
+            && let Some(s) = lock(&self.surface).as_ref()
+        {
+            s.inner.set_font_size(pt);
+            self.dirty.store(true, Ordering::Release);
+        }
     }
 
     #[allow(clippy::too_many_lines)] // one arm per update kind
@@ -662,19 +685,17 @@ impl Inner {
                 true
             }
             SessionUpdate::ClipboardWrite { data, .. } => {
-                // The policy is the input module's; only the shell can
-                // write the platform clipboard, so it hears every write
-                // (Ask and Allow alike; coordinator's contract item 4).
-                if let Ok(t) = String::from_utf8(data) {
-                    let t = text::sanitize(&t, 1 << 20);
-                    *lock(&self.clipboard) = Some(t.clone());
-                    self.events.on_clipboard(ClipboardRequest { text: t });
+                // The policy is the input module's: `on_clipboard` fires
+                // under Ask and Allow (only the shell can write the
+                // platform clipboard; contract item 4), never under Never.
+                if let Some(t) = self.owner() {
+                    let _ = crate::input::clipboard_write(&t.inner, &data);
                 }
                 false
             }
             SessionUpdate::ClipboardRead { id, .. } => {
-                // Reads are never answered (15.2 P4).
-                link.answer(ClientAnswer::Clipboard { id, data: None });
+                // Reads are never answered with content (15.2 P4).
+                crate::input::refuse_clipboard_read(link, id);
                 false
             }
             SessionUpdate::Confirm(p) => {

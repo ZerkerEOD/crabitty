@@ -27,13 +27,17 @@
 //!    `TerminalSession` (never a second connection; a grace-detached one
 //!    starts its re-attach), and after a shell-side `detach()` a new
 //!    `attach` works.
-//! 2. `on_selection` is the input module's (MINPUT); this module gives it
-//!    the session's `TerminalEvents` ([`Attached::events`]).
+//! 2. `on_selection` (start and end points, view coordinates) is the input
+//!    module's (MINPUT); `Attached::input` is built with the session's
+//!    `TerminalEvents` (`SessionInput::new`), and the surface draws the
+//!    input module's selection, scroll position, search highlights and
+//!    preedit.
 //! 3. Each lifecycle signal arrives once; a repeated network report of the
 //!    same kind is tolerated (ignored).
-//! 4. Every OSC 52 write reaches `on_clipboard` (the policy, Ask or Allow,
-//!    is the input module's; only the shell can write the platform
-//!    clipboard); [`Attached::take_clipboard`] hands the text over.
+//! 4. Every OSC 52 write goes to `input::clipboard_write`, which fires
+//!    `on_clipboard` under the policies Ask and Allow (only the shell can
+//!    write the platform clipboard); reads go to
+//!    `input::refuse_clipboard_read`.
 //!
 //! Two seams are fixed for other packages (spec 11.5): [`with_focused`]
 //! and [`FocusedPane`] (MINPUT), and [`Attached::input`].
@@ -237,22 +241,9 @@ impl Attached {
         &self.inner.events
     }
 
-    /// The last OSC 52 write announced with `on_clipboard`, taken
-    /// (`allow_clipboard`; contract item 4).
-    pub(crate) fn take_clipboard(&self) -> Option<String> {
-        lock(&self.inner.clipboard).take()
-    }
-
     /// Draw again (selection, search or scroll changed).
     pub(crate) fn mark_dirty(&self) {
         self.inner.dirty.store(true, Ordering::Release);
-    }
-
-    /// The terminal font size of the surface on screen (pinch, 5.5).
-    pub(crate) fn set_font_size(&self, pt: f32) {
-        if let Some(s) = lock(&self.inner.surface).as_ref() {
-            s.inner.set_font_size(pt);
-        }
     }
 
     /// The attachment is read-only (5.5).
@@ -261,34 +252,46 @@ impl Attached {
     }
 }
 
-#[allow(dead_code)] // the input module's seam (MINPUT reads it)
-/// What the input module may use of the focused pane, under the pane's
-/// lock (11.5).
+/// What the input module may use of the focused pane (11.5). The pane's
+/// terminal is not locked while the input module runs: it locks through
+/// `pane.lock()` itself.
 pub struct FocusedPane<'a> {
     /// The pane (engine, selection, search).
     pub pane: &'a Pane,
+    /// Its id in this process (for `SessionLink::want_history`).
+    #[allow(dead_code)] // the input module's history follow-up reads it
+    pub pane_id: hermitty_core::layout::PaneId,
     /// The surface's grid geometry (points to cells).
     pub geometry: GridGeometry,
     /// The attachment is read-only (input refused locally, 5.5).
     pub read_only: bool,
     /// The session link (input, intents, paste to the daemon).
+    #[allow(dead_code)] // the input module writes through the pane today
     pub link: &'a dyn SessionLink,
 }
 
 /// Runs `f` with the focused pane; `None` when there is none (detached,
-/// ended, no pane yet). `f` runs under the attachment's model lock: it
-/// must not call back into this attachment's term functions.
+/// ended, no pane yet). `f` runs under the attachment's model lock (not
+/// the pane's terminal lock): it must not call back into this
+/// attachment's term functions. The surface draws again afterwards (a
+/// selection, scroll or search may have changed the view).
 pub fn with_focused<R>(s: &Attached, f: impl FnOnce(&FocusedPane<'_>) -> R) -> Option<R> {
     let link = s.inner.link()?;
-    let m = lock(&s.inner.model);
-    let pane = m.focused().and_then(|p| m.panes.get(&p))?;
-    let fp = FocusedPane {
-        pane,
-        geometry: s.inner.geometry_for(&m, pane),
-        read_only: s.inner.read_only,
-        link: &*link,
+    let r = {
+        let m = lock(&s.inner.model);
+        let pane_id = m.focused()?;
+        let pane = m.panes.get(&pane_id)?;
+        let fp = FocusedPane {
+            pane,
+            pane_id,
+            geometry: s.inner.geometry_for(&m, pane),
+            read_only: s.inner.read_only,
+            link: &*link,
+        };
+        f(&fp)
     };
-    Some(f(&fp))
+    s.inner.dirty.store(true, Ordering::Release);
+    Some(r)
 }
 
 // -------------------------------------------------------------- lifecycle
@@ -638,10 +641,17 @@ fn attach_new(
         inner.stop_pump();
         return Err(e);
     }
-    Ok(TerminalSession::new(Attached {
-        input: crate::input::SessionInput::default(),
-        inner,
-    }))
+    // The input module's state with the session's callbacks and the
+    // settings' OSC 52 policy.
+    let input = crate::input::SessionInput::new(ctx, Arc::clone(&inner.events));
+    let t = TerminalSession::new(Attached {
+        input,
+        inner: Arc::clone(&inner),
+    });
+    *lock(&inner.owner) = Arc::downgrade(&t);
+    // Updates that arrived before the owner existed (an OSC 52 write).
+    inner.poke();
+    Ok(t)
 }
 
 /// See `TerminalSession::layout`.

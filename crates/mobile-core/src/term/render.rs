@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use hermitty_mobile_surface::FrameSource;
 use hermitty_render::{BackendCaps, GridGeometry, PreparedFrame, Renderer, ViewInput};
+use hermitty_vt_core::grid::RowId;
 
 use super::dial::lock;
 use super::session::Inner;
@@ -27,6 +28,11 @@ impl FrameSource for Inner {
         // Cleared before the capture: a wake during it draws again.
         self.dirty.store(false, Ordering::Release);
         let generation = self.view_gen.load(Ordering::Acquire);
+        // The input module's view of the session (scroll position,
+        // selection, search, composition; MINPUT's accessors).
+        let owner = self.owner();
+        let input = owner.as_ref().map(|t| &t.inner.input);
+        let preedit = input.and_then(crate::input::SessionInput::preedit);
         {
             let m = lock(&self.model);
             let pane = m.focused().and_then(|p| m.panes.get(&p))?;
@@ -35,17 +41,41 @@ impl FrameSource for Inner {
                 // every row is captured again.
                 renderer.retain_views(&[]);
             }
+            let mut t = pane.lock();
+            let mut highlights = Vec::new();
+            let (scroll_back, selection) = match input {
+                Some(i) => {
+                    let scrolled = i.scrolled_back(pane, &t);
+                    let size = t.size();
+                    let bottom = t.grid().active_row_id(0).0;
+                    let top = RowId(bottom.saturating_sub(u64::from(scrolled)));
+                    let spans = i.selection_spans(pane, &t, top, size.rows, size.cols);
+                    i.search_highlights(
+                        pane,
+                        &t,
+                        usize::try_from(scrolled).unwrap_or(usize::MAX),
+                        &mut highlights,
+                    );
+                    (scrolled, spans)
+                }
+                None => (0, Vec::new()),
+            };
             let view = ViewInput {
-                scroll_back: 0,
-                selection: &[],
-                preedit: None,
+                scroll_back,
+                selection: &selection,
+                preedit: preedit.as_ref(),
                 banner: None,
                 focused: true,
                 cursor_blink_on: true,
-                highlights: &[],
+                highlights: &highlights,
             };
-            let mut t = pane.lock();
             renderer.capture(&mut t, &view, now);
+        }
+        if let Some(pt) = input.and_then(crate::input::SessionInput::take_font_size) {
+            // Applied by the events thread (not under the render thread's
+            // call into this source).
+            *lock(&self.font_pending) = Some(pt);
+            self.poke();
         }
         Some(renderer.prepare_frame(caps))
     }
