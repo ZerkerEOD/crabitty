@@ -106,7 +106,9 @@ pub fn go_build(cmd: &str, tags: &str, out_name: &str) -> Result<PathBuf, String
         return Err("no Go toolchain on PATH".into());
     }
     let key = format!("{cmd}|{tags}");
-    let mut built = BUILT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut built = BUILT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(p) = built.get(&key) {
         return Ok(p.clone());
     }
@@ -271,9 +273,7 @@ fn spawn_ready(bin: &Path, args: &[String], dir: Dir, ready: &Path) -> GoService
     let mut addr = None;
     let ok = wait_for(SLOW, || {
         if let Ok(s) = std::fs::read_to_string(ready)
-            && let Some(a) = s
-                .lines()
-                .find_map(|l| l.trim().parse::<SocketAddr>().ok())
+            && let Some(a) = s.lines().find_map(|l| l.trim().parse::<SocketAddr>().ok())
         {
             addr = Some(a);
             return true;
@@ -924,7 +924,8 @@ impl Search {
             .filter(|(_, w)| *w == MAGIC.as_slice())
         {
             let mut out = Vec::new();
-            let _ = hermitty_session_proto::decompress_bounded(&hay[pos..], 8 << 20, 4096, &mut out);
+            let _ =
+                hermitty_session_proto::decompress_bounded(&hay[pos..], 8 << 20, 4096, &mut out);
             self.raw(&out, "zstd", what, &mut hits);
         }
         hits
@@ -997,8 +998,7 @@ impl Dev {
                     };
                     let mut f = vec![0u8; FRAME_HEADER_LEN + h.len as usize];
                     f[..FRAME_HEADER_LEN].copy_from_slice(&head);
-                    if t.read_exact(&mut f[FRAME_HEADER_LEN..]).is_err() || dec.push(&f).is_err()
-                    {
+                    if t.read_exact(&mut f[FRAME_HEADER_LEN..]).is_err() || dec.push(&f).is_err() {
                         return;
                     }
                     while let Ok(Some(m)) = dec.next() {
@@ -1155,8 +1155,8 @@ pub fn pair_through_broker(
         matches!(m, ControlMsg::Paired { .. } | ControlMsg::Error { .. })
     }) {
         ControlMsg::Paired { role, ticket, .. } => {
-            let t = Ticket::from_bytes(&ticket.expect("a device ticket in Paired"))
-                .expect("ticket");
+            let t =
+                Ticket::from_bytes(&ticket.expect("a device ticket in Paired")).expect("ticket");
             assert_eq!(t.flags, 0, "a paired device's ticket is multi-use");
             (d, role, t, burl)
         }
@@ -1529,6 +1529,9 @@ pub fn assert_layout_equal(
             assert_eq!(doc_body(c.link.wire_doc(c.view())), d, "{what}");
             return;
         }
-        assert!(Instant::now() < until, "{what}: the daemon's revision kept moving");
+        assert!(
+            Instant::now() < until,
+            "{what}: the daemon's revision kept moving"
+        );
     }
 }

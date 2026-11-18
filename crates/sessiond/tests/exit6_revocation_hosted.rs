@@ -147,8 +147,8 @@ fn revoked_devices_are_cut_off_over_tls_and_at_the_broker() {
 
     // B over the TLS listener: unpaired.
     let addr = h.td.tls_addr().expect("listener");
-    let mut nb = exit6_common::connect(addr, &b, PinnedKeys::One(h.daemon_key.clone()))
-        .expect("TLS");
+    let mut nb =
+        exit6_common::connect(addr, &b, PinnedKeys::One(h.daemon_key.clone())).expect("TLS");
     let (admin_flag, ceiling, _) = nb.hello(ClientKind::Mobile);
     assert!(!admin_flag && ceiling == Role::ReadOnly, "B is unpaired");
     nb.control(ControlMsg::Attach {

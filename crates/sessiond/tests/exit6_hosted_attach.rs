@@ -59,10 +59,11 @@ fn a_device_attaches_types_detaches_and_reattaches_through_the_hosted_channel() 
     // daemon's tunnel grant, by key hash, nothing else.
     let reqs = h.fake.requests();
     assert!(
-        reqs.iter().any(|r| r["key_sha256"] == h.fake.key_hash().as_str()
-            && r["service"] == "tunnel"
-            && r["class"] == "daemon"
-            && r["status"] == 200),
+        reqs.iter()
+            .any(|r| r["key_sha256"] == h.fake.key_hash().as_str()
+                && r["service"] == "tunnel"
+                && r["class"] == "daemon"
+                && r["status"] == 200),
         "the fake answered the tunnel grant's entitlement check: {reqs:?}"
     );
     for r in &reqs {
@@ -75,7 +76,14 @@ fn a_device_attaches_types_detaches_and_reattaches_through_the_hosted_channel() 
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["app", "class", "key_sha256", "platform", "service", "status"],
+            [
+                "app",
+                "class",
+                "key_sha256",
+                "platform",
+                "service",
+                "status"
+            ],
             "the request log holds these fields only"
         );
     }
@@ -130,13 +138,15 @@ fn a_device_attaches_types_detaches_and_reattaches_through_the_hosted_channel() 
         "the typed bytes reached the program: {:?}",
         String::from_utf8_lossy(&h.td.scripts().written(p))
     );
-    h.td.scripts().output(p, b"echo through the broker\r\nthrough the broker\r\n");
+    h.td.scripts()
+        .output(p, b"echo through the broker\r\nthrough the broker\r\n");
     assert_pane_equal(&h.td, &mut a, p, "client A after typing");
 
     // Detach; more output and a title while nobody is attached.
     drop(a);
     h.td.scripts().output(p, &corpus(300, 120));
-    h.td.scripts().output(p, b"\x1b]2;after the detach\x07\x1b[31mred\x1b[m\r\n");
+    h.td.scripts()
+        .output(p, b"\x1b]2;after the detach\x07\x1b[31mred\x1b[m\r\n");
 
     // Reattach through the broker with the same ticket.
     let mut b = Remote::attach(dialer.clone(), ClientKind::Mobile, "hosted", 120, 40);

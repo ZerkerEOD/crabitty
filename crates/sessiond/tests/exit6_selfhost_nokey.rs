@@ -272,7 +272,10 @@ fn sync_round_trip(sync: &GoService, credential: Option<&str>) -> Vec<Dir> {
 // ------------------------------------------------------------ pairing
 
 /// Pairing over TLS and through the broker, attach and type on both.
-fn pair_and_attach(broker: &GoService, credential: Option<&str>) -> hermitty_sessiond::testing::TestDaemon {
+fn pair_and_attach(
+    broker: &GoService,
+    credential: Option<&str>,
+) -> hermitty_sessiond::testing::TestDaemon {
     let td = exit6_go::broker_daemon(broker, true);
     let admin = td.connect();
     if let Some(c) = credential {
@@ -284,8 +287,11 @@ fn pair_and_attach(broker: &GoService, credential: Option<&str>) -> hermitty_ses
 
     // Over TLS.
     let a = exit6_common::fresh_device();
-    let (mut na, role) =
-        exit6_common::pair_by_uri(&td, &exit6_common::invite(&admin, DeviceRole::ReadWrite), &a);
+    let (mut na, role) = exit6_common::pair_by_uri(
+        &td,
+        &exit6_common::invite(&admin, DeviceRole::ReadWrite),
+        &a,
+    );
     assert_eq!(role, DeviceRole::ReadWrite);
     let pane = na.attach(SessionTarget::Id(sid));
     na.type_into(pane, b"over tls\r");
@@ -420,7 +426,9 @@ channels = ["t"]
                     Autostart::Never,
                 )
                 .ok()
-                .and_then(|t| Connection::open(t, HelloOptions::new(ClientKind::Ctl, "0.0.0")).ok());
+                .and_then(|t| {
+                    Connection::open(t, HelloOptions::new(ClientKind::Ctl, "0.0.0")).ok()
+                });
                 c.is_some()
             }),
             "the daemon did not answer\n{}",
@@ -575,7 +583,10 @@ fn assert_no_test_key(dirs: &[&Path], pids: &[u32], envs: &[Vec<(String, String)
         }
     }
     assert!(files > 20, "the search saw the state ({files} files)");
-    assert!(found.is_empty(), "a supporter key format was found: {found:?}");
+    assert!(
+        found.is_empty(),
+        "a supporter key format was found: {found:?}"
+    );
     // The search finds a planted key (so an empty result means something).
     let planted = Dir::new();
     std::fs::create_dir_all(planted.path("a/b")).expect("dir");
@@ -594,7 +605,9 @@ fn run(test: &str, operator: bool) {
     // One run at a time: the alert's bound is timing (deadline + poll +
     // 2 s), so the two runs do not share the host's CPUs.
     static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let b = match bins() {
         Ok(b) => b,
         Err(why) => {

@@ -39,7 +39,13 @@ fn counters(admin: &TestConn) -> DaemonCounters {
 }
 
 /// An invitation's broker route: the URL and its single-use ticket.
-fn route(admin: &TestConn) -> (BrokerUrl, hermitty_broker_client::Ticket, hermitty_crypto::KeyId) {
+fn route(
+    admin: &TestConn,
+) -> (
+    BrokerUrl,
+    hermitty_broker_client::Ticket,
+    hermitty_crypto::KeyId,
+) {
     let uri = exit6_go::invite_broker(admin, DeviceRole::ReadOnly, false);
     let uri = hermitty_pairing::PairUri::parse(&uri).expect("pairing URI");
     let (url, t) = uri.broker.expect("a broker route");
@@ -69,8 +75,7 @@ fn the_broker_paths_failures_reach_the_daemon_counters() {
     let (url, t, key_id) = route(&admin);
     let dev = std::sync::Arc::new(hermitty_crypto::Identity::generate().expect("key"));
     let mut d = Dev::new(
-        through_broker(&url, &t, &dev, PinnedKeys::KeyId(key_id))
-            .expect("through the broker"),
+        through_broker(&url, &t, &dev, PinnedKeys::KeyId(key_id)).expect("through the broker"),
     );
     assert!(matches!(d.hello(false), ControlMsg::ServerHello { .. }));
     d.control(ControlMsg::Attach {
@@ -79,7 +84,8 @@ fn the_broker_paths_failures_reach_the_daemon_counters() {
     });
     assert!(d.closed_within(SLOW), "an unpaired attach is closed");
     assert!(
-        wait_for(SLOW, || counters(&admin).unpaired_closed > before.unpaired_closed),
+        wait_for(SLOW, || counters(&admin).unpaired_closed
+            > before.unpaired_closed),
         "the unpaired close is counted: {:?}",
         counters(&admin)
     );
@@ -100,7 +106,8 @@ fn the_broker_paths_failures_reach_the_daemon_counters() {
         .and_then(|()| raw.writer.flush())
         .expect("send");
     assert!(
-        wait_for(SLOW, || counters(&admin).auth_failures > before.auth_failures),
+        wait_for(SLOW, || counters(&admin).auth_failures
+            > before.auth_failures),
         "the failed handshake is counted: {:?}",
         counters(&admin)
     );

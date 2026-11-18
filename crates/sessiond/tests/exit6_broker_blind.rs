@@ -231,7 +231,11 @@ impl RendezvousSink for Echo {
                 match d.reader.read(&mut buf) {
                     Ok(0) | Err(_) => return,
                     Ok(n) => {
-                        if d.writer.write_all(&buf[..n]).and_then(|()| d.writer.flush()).is_err() {
+                        if d.writer
+                            .write_all(&buf[..n])
+                            .and_then(|()| d.writer.flush())
+                            .is_err()
+                        {
                             return;
                         }
                     }
