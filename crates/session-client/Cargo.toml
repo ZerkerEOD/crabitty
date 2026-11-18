@@ -28,6 +28,9 @@ sha2.workspace = true
 # The resume token (spec 3.4: a client-chosen 128-bit secret). Already in
 # the workspace graph (core, sessiond, notify). MIT OR Apache-2.0.
 getrandom = "0.2.17"
+# Wiping of the secrets the wrappers copy (mobile spec 18.4). Already in
+# the workspace graph (keychain, crypto). Apache-2.0 OR MIT.
+zeroize = "1.9.1"
 
 [dev-dependencies]
 # Hostile-daemon tests craft frames the encoder refuses to build.

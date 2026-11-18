@@ -174,6 +174,14 @@ impl<const N: usize> std::fmt::Debug for Secret<N> {
     }
 }
 
+/// Overwritten when dropped (mobile spec 18.4: a ticket the phone renews
+/// does not stay in freed memory).
+impl<const N: usize> Drop for Secret<N> {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
 /// A variable-size secret (a join wrap): `Debug` shows its length only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretBytes(pub Vec<u8>);
@@ -265,6 +273,17 @@ pub fn fingerprint(key_id: &[u8; 16]) -> String {
 /// A copy of `v` as an array when it has exactly `N` bytes.
 fn array<const N: usize>(what: &'static str, v: &[u8]) -> Result<[u8; N], ProtoError> {
     v.try_into().map_err(|_| ProtoError::Malformed(what))
+}
+
+/// A received secret of exactly `N` bytes; the vector it came in is
+/// overwritten either way (mobile spec 18.4).
+fn take_secret<const N: usize>(
+    what: &'static str,
+    mut v: Vec<u8>,
+) -> Result<Secret<N>, ProtoError> {
+    let r = array(what, &v).map(Secret);
+    zeroize::Zeroize::zeroize(&mut v);
+    r
 }
 
 /// A SEC1 uncompressed point (65 bytes starting with 4).
@@ -663,15 +682,19 @@ pub mod answer {
     use super::{
         DaemonInfo, DeviceProofReply, GrantNeeds, HashSet, IdentityKey, Invitation, InviteVia,
         Paired, Route, Secret, ServiceStatus, TicketIssued, WatchPairedGrant, array, key_id,
-        machine, point,
+        machine, point, take_secret,
     };
-    use super::{DeviceInfo, INVITATION_URI_MAX, ProtoError, SyncStatusInfo, text};
+    use super::{DeviceInfo, INVITATION_URI_MAX, ProtoError, SyncStatusInfo, TICKET_LEN, text};
     use hermitty_session_proto::msg::{BrokerState, ControlMsg as C};
 
     const WRONG: ProtoError = ProtoError::Malformed("a reply of another request");
 
     /// `Invitation` for an `InviteCreate` that asked for `via`.
-    pub fn invitation(m: C, via: InviteVia) -> Result<Invitation, ProtoError> {
+    pub fn invitation(mut m: C, via: InviteVia) -> Result<Invitation, ProtoError> {
+        if let Err(e) = invitation_check(&m, via) {
+            crate::secrets::wipe_control(&mut m);
+            return Err(e);
+        }
         let C::Invitation {
             inv_id,
             secret,
@@ -679,6 +702,36 @@ pub mod answer {
             endpoints,
             broker,
             uri,
+        } = m
+        else {
+            return Err(WRONG);
+        };
+        let broker = match broker {
+            Some(b) => Some(Route {
+                url: b.url,
+                routing_id: b.routing_id,
+                ticket: take_secret("ticket", b.ticket)?,
+            }),
+            None => None,
+        };
+        Ok(Invitation {
+            inv_id,
+            secret: Secret(secret),
+            expires_ms,
+            endpoints,
+            broker,
+            uri: super::SecretText(uri),
+        })
+    }
+
+    /// The checks of [`invitation`], by reference (a refused answer is
+    /// wiped by the caller).
+    fn invitation_check(m: &C, via: InviteVia) -> Result<(), ProtoError> {
+        let C::Invitation {
+            endpoints,
+            broker,
+            uri,
+            ..
         } = m
         else {
             return Err(WRONG);
@@ -691,8 +744,8 @@ pub mod answer {
         {
             return Err(ProtoError::Malformed("invitation URI"));
         }
-        machine("invitation URI", &uri, INVITATION_URI_MAX)?;
-        for e in &endpoints {
+        machine("invitation URI", uri, INVITATION_URI_MAX)?;
+        for e in endpoints {
             machine("invitation endpoint", e, 255)?;
         }
         if (!via.tls && !endpoints.is_empty()) || (!via.broker && broker.is_some()) {
@@ -701,25 +754,11 @@ pub mod answer {
         if endpoints.is_empty() && broker.is_none() {
             return Err(ProtoError::Malformed("an invitation without a path"));
         }
-        let broker = match broker {
-            Some(b) => {
-                machine("broker URL", &b.url, 2048)?;
-                Some(Route {
-                    url: b.url,
-                    routing_id: b.routing_id,
-                    ticket: Secret(array("ticket", &b.ticket)?),
-                })
-            }
-            None => None,
-        };
-        Ok(Invitation {
-            inv_id,
-            secret: Secret(secret),
-            expires_ms,
-            endpoints,
-            broker,
-            uri: super::SecretText(uri),
-        })
+        if let Some(b) = broker {
+            machine("broker URL", &b.url, 2048)?;
+            array::<TICKET_LEN>("ticket", &b.ticket)?;
+        }
+        Ok(())
     }
 
     /// `Paired` (for `PairRequest` and `EnrollOverSsh`), completed with
@@ -739,7 +778,7 @@ pub mod answer {
             return Err(WRONG);
         };
         let ticket = match ticket {
-            Some(t) => Some(Secret(array("ticket", &t)?)),
+            Some(t) => Some(take_secret("ticket", t)?),
             None => None,
         };
         Ok(Paired {
@@ -830,11 +869,9 @@ pub mod answer {
         let C::TicketIssued { ticket, broker_url } = m else {
             return Err(WRONG);
         };
+        let ticket = take_secret("ticket", ticket)?;
         machine("broker URL", &broker_url, 2048)?;
-        Ok(TicketIssued {
-            ticket: Secret(array("ticket", &ticket)?),
-            broker_url,
-        })
+        Ok(TicketIssued { ticket, broker_url })
     }
 
     /// `IdentityKey` (for `IdentityRequest2`): the id must be the key's.
@@ -1134,7 +1171,7 @@ pub mod answer {
     pub fn join_minted(m: C) -> Result<super::JoinMaterial, ProtoError> {
         match m {
             C::JoinMinted { secret, wrap } if !wrap.is_empty() => Ok(super::JoinMaterial {
-                secret: super::Secret(array("join secret", &secret)?),
+                secret: take_secret("join secret", secret)?,
                 wrap: super::SecretBytes(wrap),
             }),
             C::JoinMinted { .. } => Err(ProtoError::Malformed("join wrap")),
@@ -1656,11 +1693,15 @@ pub(crate) fn precheck(
     l: &hermitty_session_proto::Limits,
     max_frame: u32,
 ) -> Result<(), ProtoError> {
-    let m = Message::Control(c.clone());
-    check_message(&m, l)?;
-    let mut enc = Encoder::new(max_frame, false);
+    let mut m = Message::Control(c.clone());
     let mut sink = Vec::new();
-    enc.encode(&m, &mut sink)
+    let r =
+        check_message(&m, l).and_then(|()| Encoder::new(max_frame, false).encode(&m, &mut sink));
+    // The copies of a secret this check made are overwritten (18.4).
+    if crate::secrets::wipe(&mut m) {
+        zeroize::Zeroize::zeroize(&mut sink);
+    }
+    r
 }
 
 #[cfg(test)]

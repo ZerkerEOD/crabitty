@@ -50,6 +50,7 @@ mod link;
 pub mod mirror;
 pub mod phase6;
 pub mod phase7;
+mod secrets;
 pub mod tmux;
 mod wire;
 
@@ -258,6 +259,9 @@ pub(crate) struct Options {
     pub(crate) engine: hermitty_vt_core::Config,
     pub(crate) blobs: Arc<BlobCache>,
     pub(crate) events: Option<Arc<dyn TransportEvents>>,
+    /// Where `DaemonRotation` and `NotifyEpoch` go (mobile spec 18.4);
+    /// `None`: kept for [`Connection::take_notices`], dropped by a link.
+    pub(crate) notices: Option<Arc<dyn phase7::NoticeSink>>,
 }
 
 /// One connection to a daemon after the hello exchange.
@@ -271,6 +275,9 @@ pub struct Connection {
     unpaired: bool,
     /// Unprompted Phase 6 notices seen while waiting for replies.
     notices: Vec<phase6::DaemonNotice>,
+    /// The reader of a connection that carries plugin channels without an
+    /// attachment (mobile spec 18.1); `None` until the first one opens.
+    pump: Option<phase7::Pump>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -319,9 +326,11 @@ impl Connection {
                 engine: hermitty_vt_core::Config::default(),
                 blobs: Arc::new(BlobCache::new(blobs::DEFAULT_CAPACITY)),
                 events: None,
+                notices: None,
             },
             unpaired: false,
             notices: Vec::new(),
+            pump: None,
         })
     }
 
@@ -389,7 +398,9 @@ impl Connection {
         if self.unpaired && !matches!(c, ControlMsg::PairRequest { .. }) {
             return Err(ClientError::Unsupported(phase6::UNPAIRED));
         }
-        let need = Message::Control(c.clone()).required_feature();
+        let mut probe = Message::Control(c.clone());
+        let need = probe.required_feature();
+        secrets::wipe(&mut probe);
         if need & !self.server.features != 0 {
             return Err(ClientError::Unsupported(match phase6::Feature::of(&c) {
                 Some(f) => f.not_granted(),
@@ -444,10 +455,14 @@ impl Connection {
                 return Err(ClientError::Protocol(e));
             }
             if let Some(n) = phase6::notice(&m) {
-                if self.notices.len() >= phase6::NOTICES_MAX {
-                    self.notices.remove(0);
+                if let Some(sink) = self.opts.notices.clone() {
+                    self.deliver_notice(&sink, n)?;
+                } else {
+                    if self.notices.len() >= phase6::NOTICES_MAX {
+                        self.notices.remove(0);
+                    }
+                    self.notices.push(n);
                 }
-                self.notices.push(n);
             }
             // Anything else (notices, a `Pong`) is not for this request.
         }
@@ -518,6 +533,12 @@ impl Connection {
                     self.wire.kill();
                     return Err(ClientError::Transport(TransportError::Io(wire::eof())));
                 }
+                // With a notice sink, notices reach it here too (18.4).
+                Ok(Message::Control(m)) => {
+                    if let (Some(sink), Some(n)) = (self.opts.notices.clone(), phase6::notice(&m)) {
+                        self.deliver_notice(&sink, n)?;
+                    }
+                }
                 Ok(_) => {}
                 Err(ClientError::Timeout) if Instant::now() < deadline => {
                     nonce = nonce.wrapping_add(1);
@@ -532,6 +553,11 @@ impl Connection {
     /// The next message; a decoder error closes the connection with
     /// `Error{Protocol}` (spec 6.13).
     fn next(&mut self, deadline: Instant) -> Result<Message, ClientError> {
+        // A connection with unattached channels reads through its pump,
+        // which keeps the channels' messages and hands over the rest.
+        if let Some(p) = &self.pump {
+            return p.next(deadline);
+        }
         match self.wire.next_message(&self.chan, deadline) {
             Err(ClientError::Protocol(e)) => {
                 self.wire.violation(&e);
@@ -551,6 +577,9 @@ impl Connection {
     ) -> Result<AttachedSession, ClientError> {
         if self.unpaired {
             return Err(ClientError::Unsupported(phase6::UNPAIRED));
+        }
+        if self.pump.is_some() {
+            return Err(ClientError::Unsupported(phase7::CHANNELS_THEN_ATTACH));
         }
         let mut params = r.params;
         params.resume = None;
