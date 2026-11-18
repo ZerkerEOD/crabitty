@@ -91,6 +91,8 @@ struct SharedState {
     closed: bool,
     channels: usize,
     features: u64,
+    /// Why a reconnect's hello was refused, when that closed the link.
+    refused: Option<RefuseReason>,
 }
 
 /// State shared by the window's handle, input sinks and the worker.
@@ -340,6 +342,7 @@ impl AttachedSession {
                 closed: false,
                 channels: 0,
                 features: s.server.features,
+                refused: None,
             }),
             cmds: Mutex::new(VecDeque::new()),
             tx: s.chan.tx.clone(),
@@ -389,6 +392,16 @@ impl AttachedSession {
                 ClientError::Transport(hermitty_session_transport::TransportError::Io(e))
             })?;
         Ok(Self { shared, ids })
+    }
+
+    /// Why the daemon refused a reconnect's hello, when that closed the
+    /// link for good (`Version`, `SavedState` or `Forbidden`, spec 6.10);
+    /// set before [`ConnectionState::Closed`] is reported. `Forbidden`
+    /// from a network daemon means this device's key is not paired with
+    /// it (revoked or expired; supporter-services spec 7.3).
+    #[must_use]
+    pub fn refused(&self) -> Option<RefuseReason> {
+        lock(&self.shared.st).refused
     }
 
     /// What this link refused or dropped from its daemon.
@@ -2039,9 +2052,12 @@ impl Link {
                 return;
             }
             Err(ClientError::Refused {
-                reason: RefuseReason::Version | RefuseReason::SavedState | RefuseReason::Forbidden,
+                reason:
+                    reason
+                    @ (RefuseReason::Version | RefuseReason::SavedState | RefuseReason::Forbidden),
                 message,
             }) => {
+                lock(&self.shared.st).refused = Some(reason);
                 self.close(format!("the daemon refused: {message}"));
                 return;
             }
