@@ -61,7 +61,7 @@ use hermitty_session_transport::{
 };
 
 pub use limits::{NetLimits, Rate};
-pub use summary::AccessSink;
+pub use summary::{AccessSink, AlertSink, FailureSummary};
 
 use crate::actor::{ActorHandle, ConnServer};
 use crate::conn::{LogSink, ServerInfo};
@@ -234,6 +234,8 @@ pub struct ListenDeps {
     pub sink: Arc<dyn ConnSink>,
     /// The access log (summaries only).
     pub access: Option<AccessSink>,
+    /// The summaries as events (`device.auth_failed`, 15).
+    pub alert: Option<AlertSink>,
     /// The daemon's log.
     pub log: LogSink,
     /// The bounds (6.3).
@@ -380,8 +382,9 @@ impl Listen {
         let now = (d.clock)();
         let l = d.limits;
         let timer = timer::Timer::start().map_err(|e| format!("listener timer: {e}"))?;
-        let summary = summary::Summary::start(l.summary_every, d.access, Arc::clone(&d.log))
-            .map_err(|e| format!("listener summary: {e}"))?;
+        let summary =
+            summary::Summary::start(l.summary_every, d.access, d.alert, Arc::clone(&d.log))
+                .map_err(|e| format!("listener summary: {e}"))?;
         Ok(Self {
             inner: Arc::new(Inner {
                 devices: d.devices,
@@ -532,6 +535,8 @@ pub struct ServiceDeps {
     pub sink: Arc<dyn ConnSink>,
     /// The access log (summaries only).
     pub access: Option<AccessSink>,
+    /// The summaries as events (`device.auth_failed`, 15).
+    pub alert: Option<AlertSink>,
     /// The daemon's log.
     pub log: LogSink,
 }
@@ -685,6 +690,7 @@ impl ListenService {
                         devices,
                         sink: deps.sink,
                         access: deps.access,
+                        alert: deps.alert,
                         log: Arc::clone(&deps.log),
                         limits: NetLimits::default(),
                         clock: Arc::new(Instant::now),

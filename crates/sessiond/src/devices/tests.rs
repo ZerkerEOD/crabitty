@@ -387,6 +387,16 @@ fn an_expired_guest_is_unknown_and_revoked_at_the_next_check() {
     let ff = fired.clone();
     f.svc
         .on_revoke(Box::new(move |id| ff.lock().unwrap().push(id)));
+    // `device.revoked` (15): the hook sees the removed entry and the cause.
+    let gone = Arc::new(Mutex::new(Vec::new()));
+    {
+        let gone = gone.clone();
+        f.svc.on_revoked(Arc::new(
+            move |e: &hermitty_pairing::DeviceEntry, c: super::RevokeCause| {
+                gone.lock().unwrap().push((e.key_id(), e.role, c));
+            },
+        ));
+    }
     assert_eq!(
         f.ask(
             &local(),
@@ -412,6 +422,15 @@ fn an_expired_guest_is_unknown_and_revoked_at_the_next_check() {
     ));
     f.svc.tick();
     assert_eq!(*fired.lock().unwrap(), vec![k.key_id()]);
+    assert_eq!(
+        *gone.lock().unwrap(),
+        vec![(
+            k.key_id(),
+            DeviceRole::ReadOnly,
+            super::RevokeCause::Expired
+        )]
+    );
+    assert_eq!(super::RevokeCause::Expired.word(), "expired");
     assert!(f.svc.registry().lookup(&k.key_id()).is_none());
     assert!(f.log.kinds().contains(&DeviceLogKind::Revoke));
 }
@@ -774,6 +793,14 @@ fn a_proof_is_bound_to_its_connection_and_key() {
 #[test]
 fn five_failures_burn_the_invitation() {
     let f = Fixture::new();
+    // `device.auth_failed` (15): one summary per interval, with the count.
+    let summaries = Arc::new(Mutex::new(Vec::new()));
+    {
+        let summaries = summaries.clone();
+        f.svc.on_refusals(Arc::new(move |n, span_ms| {
+            summaries.lock().unwrap().push((n, span_ms));
+        }));
+    }
     let inv = invitation(&f.invite(DeviceRole::ReadWrite));
     let dev = Identity::generate().unwrap();
     let x = FakeExporter::new();
@@ -795,6 +822,14 @@ fn five_failures_burn_the_invitation() {
     f.advance(SUMMARY_EVERY_MS);
     f.svc.tick();
     assert!(f.log.kinds().contains(&DeviceLogKind::AuthFailureSummary));
+    assert_eq!(
+        *summaries.lock().unwrap(),
+        vec![(u64::from(FAILURES_MAX) + 1, SUMMARY_EVERY_MS)]
+    );
+    // Quiet afterwards: no further summary.
+    f.advance(SUMMARY_EVERY_MS);
+    f.svc.tick();
+    assert_eq!(summaries.lock().unwrap().len(), 1);
     let text = f.log.all_text();
     let hex: String = inv.1.iter().map(|b| format!("{b:02x}")).collect();
     assert!(!text.contains(&hex) && !text.contains(&format!("{:?}", inv.1)));
@@ -918,6 +953,15 @@ fn pairing_over_the_broker_carries_a_ticket_and_revocation_denies_it() {
     let ff = fired.clone();
     f.svc
         .on_revoke(Box::new(move |id| ff.lock().unwrap().push(id)));
+    let gone = Arc::new(Mutex::new(Vec::new()));
+    {
+        let gone = gone.clone();
+        f.svc.on_revoked(Arc::new(
+            move |e: &hermitty_pairing::DeviceEntry, c: super::RevokeCause| {
+                gone.lock().unwrap().push((e.key_id(), c));
+            },
+        ));
+    }
     assert_eq!(
         f.ask(
             &local(),
@@ -928,6 +972,10 @@ fn pairing_over_the_broker_carries_a_ticket_and_revocation_denies_it() {
         ControlMsg::Done
     );
     assert_eq!(*fired.lock().unwrap(), vec![dev.key_id()]);
+    assert_eq!(
+        *gone.lock().unwrap(),
+        vec![(dev.key_id(), super::RevokeCause::Revoked)]
+    );
     assert!(f.svc.ticket_denied(&t.ticket_id));
     assert_eq!(*broker.denied.lock().unwrap(), vec![t.ticket_id]);
     assert_eq!(f.svc.denied_tickets(), vec![(t.ticket_id, t.exp_ms)]);

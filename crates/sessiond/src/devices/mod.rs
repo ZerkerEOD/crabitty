@@ -287,6 +287,8 @@ struct Revoked {
     tids: Vec<[u8; 16]>,
     /// Its `K_notify` epoch.
     epoch: u32,
+    /// The entry removed (for `device.revoked`, 15).
+    entry: DeviceEntry,
 }
 
 /// A revocation listener (4.4).
@@ -316,6 +318,8 @@ struct Inner {
     revoke: Mutex<Vec<RevokeFn>>,
     switched: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
     paired: Mutex<Vec<PairedFn>>,
+    revoked: Mutex<Vec<RevokedFn>>,
+    refusals: Mutex<Vec<RefusalsFn>>,
     join: OnceLock<Arc<dyn JoinSource>>,
     broker: OnceLock<Arc<dyn BrokerPort>>,
     device_key: Mutex<Option<Arc<dyn KeySigner>>>,
@@ -420,6 +424,33 @@ impl JoinSource for crate::sync::SyncService {
 /// What runs after a device paired ([`DeviceService::on_paired`]).
 pub type PairedFn = Arc<dyn Fn(&DeviceEntry) + Send + Sync>;
 
+/// Why a device left the registry (`device.revoked`'s `reason`, 15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevokeCause {
+    /// `DeviceRevoke` by an admin (or the device itself).
+    Revoked,
+    /// Its `expires_ms` passed (4.4).
+    Expired,
+}
+
+impl RevokeCause {
+    /// The word event data uses.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Revoked => "revoked",
+            Self::Expired => "expired",
+        }
+    }
+}
+
+/// What runs after a device was removed ([`DeviceService::on_revoked`]).
+pub type RevokedFn = Arc<dyn Fn(&DeviceEntry, RevokeCause) + Send + Sync>;
+
+/// What runs with the 10-minute summary of refused pairing proofs
+/// ([`DeviceService::on_refusals`]): the count and the span in ms.
+pub type RefusalsFn = Arc<dyn Fn(u64, u64) + Send + Sync>;
+
 /// The role as event data and log text say it.
 #[must_use]
 pub fn role_word(r: DeviceRole) -> &'static str {
@@ -516,6 +547,8 @@ impl DeviceService {
             revoke: Mutex::new(Vec::new()),
             switched: Mutex::new(Vec::new()),
             paired: Mutex::new(Vec::new()),
+            revoked: Mutex::new(Vec::new()),
+            refusals: Mutex::new(Vec::new()),
             join: OnceLock::new(),
             broker: OnceLock::new(),
             stop: (Mutex::new(false), Condvar::new()),
@@ -552,6 +585,26 @@ impl DeviceService {
     /// saved.
     pub fn on_paired(&self, f: PairedFn) {
         lock(&self.inner.paired).push(f);
+    }
+
+    /// Registers what runs after a device left the registry, revoked or
+    /// expired (15: the daemon raises `device.revoked`). Called outside
+    /// the state lock, after the registry is saved.
+    pub fn on_revoked(&self, f: RevokedFn) {
+        lock(&self.inner.revoked).push(f);
+    }
+
+    /// Registers what runs with the 10-minute summary of refused pairing
+    /// proofs when non-zero (6.3, 15: `device.auth_failed`).
+    pub fn on_refusals(&self, f: RefusalsFn) {
+        lock(&self.inner.refusals).push(f);
+    }
+
+    fn fire_revoked(&self, e: &DeviceEntry, cause: RevokeCause) {
+        let fs = lock(&self.inner.revoked).clone();
+        for f in fs {
+            f(e, cause);
+        }
     }
 
     pub(crate) fn fire_paired(&self, e: &DeviceEntry) {
@@ -859,13 +912,14 @@ impl DeviceService {
             st.nonces.retain(|(_, _, e)| *e > now);
             if now.saturating_sub(st.last_summary_ms) >= SUMMARY_EVERY_MS {
                 if st.pair_failures > 0 {
-                    summary = Some(st.pair_failures);
+                    summary = Some((st.pair_failures, now.saturating_sub(st.last_summary_ms)));
                 }
                 st.pair_failures = 0;
                 st.last_summary_ms = now;
             }
         }
         for (id, r) in expired {
+            let entry = r.entry.clone();
             self.finish_revoke(&id, r);
             self.log(
                 DeviceLogKind::Revoke,
@@ -873,13 +927,18 @@ impl DeviceService {
                 format!("{} (expired)", id.hex()),
             );
             self.fire_revoke(id);
+            self.fire_revoked(&entry, RevokeCause::Expired);
         }
-        if let Some(n) = summary {
+        if let Some((n, span_ms)) = summary {
             self.log(
                 DeviceLogKind::AuthFailureSummary,
                 None,
                 format!("pairing proofs refused: {n}"),
             );
+            let fs = lock(&self.inner.refusals).clone();
+            for f in fs {
+                f(n, span_ms);
+            }
         }
     }
 
@@ -1057,6 +1116,7 @@ impl DeviceService {
         Ok(Revoked {
             tids: tickets.iter().map(|(t, _)| *t).collect(),
             epoch: entry.notify_epoch,
+            entry,
         })
     }
 
@@ -1068,11 +1128,13 @@ impl DeviceService {
         };
         match r {
             Ok(done) => {
+                let entry = done.entry.clone();
                 self.finish_revoke(&id, done);
                 self.log(DeviceLogKind::Revoke, Some(peer), id.hex());
                 // Before the answer: the actor closes every connection of
                 // that key (4.4).
                 self.fire_revoke(id);
+                self.fire_revoked(&entry, RevokeCause::Revoked);
                 ControlMsg::Done
             }
             Err(e) => *e,

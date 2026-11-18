@@ -136,6 +136,8 @@ pub struct BrokerOptions {
     pub connector: Arc<dyn Connector>,
     /// The access log (the listener's failure summaries only).
     pub access: Option<AccessSink>,
+    /// The listener's failure summaries as events (`device.auth_failed`).
+    pub alert: Option<crate::listen::AlertSink>,
     /// The daemon's log.
     pub log: crate::conn::LogSink,
     /// The pre-authentication, unpaired and per-device bounds (6.3).
@@ -174,6 +176,7 @@ impl BrokerOptions {
             routes,
             connector: Arc::new(SystemConnector::default()),
             access: None,
+            alert: None,
             log,
             limits: NetLimits::default(),
             tick: Duration::from_secs(5),
@@ -700,6 +703,7 @@ fn start(
         devices,
         sink,
         access: inner.o.access.clone(),
+        alert: inner.o.alert.clone(),
         log: Arc::clone(&inner.o.log),
         limits: inner.o.limits,
         clock: Arc::clone(&inner.o.clock),

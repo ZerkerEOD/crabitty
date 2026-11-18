@@ -3422,6 +3422,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         let sink: crate::listen::AccessSink = Arc::new(move |r| p.access(r));
         sink
     });
+    let listen_alert = auth_failed_alert(ports.events.clone(), "listener");
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
     let running = start(cfg, ports, factory, Some(listener), Arc::clone(&server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
@@ -3438,6 +3439,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
                 server: Arc::clone(&server),
             }),
             access: listen_access,
+            alert: listen_alert,
             log: Arc::new(|l: &str| eprintln!("{}: {l}", hermitty_brand::SESSION_BINARY_NAME)),
         },
         &startup_listen,
@@ -4032,6 +4034,7 @@ pub fn daemon_ports(
             Some(Arc::clone(&devices) as Arc<dyn crate::broker::RoutingIds>),
             Arc::new(|l: &str| eprintln!("{}: {l}", hermitty_brand::SESSION_BINARY_NAME)),
         );
+        b.alert = auth_failed_alert(events.clone(), "broker");
         b.access = {
             let p = files.clone() as Arc<dyn Persist>;
             let sink: crate::listen::AccessSink = Arc::new(move |r| p.access(r));
@@ -4077,6 +4080,26 @@ pub fn daemon_ports(
                 data,
                 now_ms(),
             ));
+        }));
+    }
+    // `device.revoked` (15): a revocation or an expiry.
+    if let Some(bus) = events.clone() {
+        devices.on_revoked(Arc::new(
+            move |e: &hermitty_pairing::DeviceEntry, cause: crate::devices::RevokeCause| {
+                bus.raise(device_revoked_event(bus.host(), e, cause, now_ms()));
+            },
+        ));
+    }
+    // `device.auth_failed` (15): the 10-minute summary of refused pairing
+    // proofs.
+    if let Some(alert) = auth_failed_alert(events.clone(), "pairing") {
+        devices.on_refusals(Arc::new(move |n: u64, span_ms: u64| {
+            alert(crate::listen::FailureSummary {
+                auth_failures: n,
+                rate_limited: 0,
+                unpaired_closed: 0,
+                span: std::time::Duration::from_millis(span_ms),
+            });
         }));
     }
     // The dialler (WP-DIAL): the device identity, `<state>/device`, the
@@ -4459,9 +4482,131 @@ fn host_name() -> String {
     }
 }
 
+/// `device.auth_failed` (supporter-services 15) from a failure summary of
+/// `source` (`listener`, `broker` or `pairing`): one event per non-empty
+/// 10-minute summary, never one per attempt (6.3). `None` without a bus.
+pub(crate) fn auth_failed_alert(
+    bus: Option<Arc<crate::events::Events>>,
+    source: &'static str,
+) -> Option<crate::listen::AlertSink> {
+    let bus = bus?;
+    Some(Arc::new(move |f: crate::listen::FailureSummary| {
+        bus.raise(auth_failed_event(bus.host(), source, f, now_ms()));
+    }))
+}
+
+/// The `device.auth_failed` event of one summary.
+pub(crate) fn auth_failed_event(
+    host: &hermitty_notify::HostRef,
+    source: &str,
+    f: crate::listen::FailureSummary,
+    now_ms: u64,
+) -> hermitty_notify::Event {
+    let mut data = serde_json::Map::new();
+    data.insert("source".into(), source.into());
+    data.insert("failures".into(), f.auth_failures.into());
+    data.insert("rate_limited".into(), f.rate_limited.into());
+    data.insert("unpaired_closed".into(), f.unpaired_closed.into());
+    data.insert("seconds".into(), f.span.as_secs().into());
+    crate::events::host_event(
+        host,
+        hermitty_notify::EventKind::DeviceAuthFailed,
+        data,
+        now_ms,
+    )
+}
+
+/// The `device.revoked` event of a removed entry (15).
+pub(crate) fn device_revoked_event(
+    host: &hermitty_notify::HostRef,
+    e: &hermitty_pairing::DeviceEntry,
+    cause: crate::devices::RevokeCause,
+    now_ms: u64,
+) -> hermitty_notify::Event {
+    let mut data = serde_json::Map::new();
+    data.insert("name".into(), e.name.clone().into());
+    data.insert(
+        "platform".into(),
+        format!("{:?}", e.platform).to_lowercase().into(),
+    );
+    data.insert("role".into(), crate::devices::role_word(e.role).into());
+    data.insert("reason".into(), cause.word().into());
+    crate::events::host_event(
+        host,
+        hermitty_notify::EventKind::DeviceRevoked,
+        data,
+        now_ms,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_host() -> hermitty_notify::HostRef {
+        hermitty_notify::HostRef {
+            id: "3f9c0a1e5b7d2c48".into(),
+            label: "prod1".into(),
+            tags: Vec::new(),
+        }
+    }
+
+    /// `device.auth_failed` and `device.revoked` (supporter-services 15)
+    /// as the daemon raises them: the kind's schema, and the device name
+    /// marked untrusted.
+    #[test]
+    fn device_events_carry_their_schema_and_untrusted_name() {
+        let l = hermitty_notify::EventLimits::default();
+        let e = auth_failed_event(
+            &test_host(),
+            "listener",
+            crate::listen::FailureSummary {
+                auth_failures: 3,
+                rate_limited: 4,
+                unpaired_closed: 5,
+                span: Duration::from_secs(600),
+            },
+            1_700_000_000_000,
+        );
+        assert_eq!(e.kind, hermitty_notify::EventKind::DeviceAuthFailed);
+        assert_eq!(e.data["source"], "listener");
+        assert_eq!(e.data["failures"], 3);
+        assert_eq!(e.data["rate_limited"], 4);
+        assert_eq!(e.data["unpaired_closed"], 5);
+        assert_eq!(e.data["seconds"], 600);
+        assert!(e.untrusted.is_empty());
+        assert!(hermitty_notify::Event::from_json(&e.to_json(), &l).is_ok());
+
+        let key = hermitty_crypto::Identity::generate().unwrap();
+        let entry = hermitty_pairing::DeviceEntry {
+            key: key.public(),
+            name: "phone\u{1b}[31m".into(),
+            platform: hermitty_pairing::Platform::Android,
+            role: hermitty_pairing::Role::ReadWrite,
+            added_by: "local".into(),
+            added_ms: 1,
+            expires_ms: None,
+            last_seen_ms: None,
+            install_id: [0; 16],
+            notify_epoch: 1,
+            epoch_started_ms: 1,
+            push: None,
+            next_key: None,
+        };
+        let e = device_revoked_event(
+            &test_host(),
+            &entry,
+            crate::devices::RevokeCause::Revoked,
+            1_700_000_000_000,
+        );
+        assert_eq!(e.kind, hermitty_notify::EventKind::DeviceRevoked);
+        assert_eq!(e.data["platform"], "android");
+        assert_eq!(e.data["role"], "read-write");
+        assert_eq!(e.data["reason"], "revoked");
+        assert_eq!(e.untrusted, vec!["data.name".to_owned()]);
+        let back = hermitty_notify::Event::from_json(&e.to_json(), &l).unwrap();
+        assert!(!back.data["name"].as_str().unwrap().contains('\u{1b}'));
+    }
 
     /// Spec 4.2 item 4: a daemon that loses the start race (the endpoint is
     /// held) exits having touched nothing: no state directory, no config,
