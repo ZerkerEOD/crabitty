@@ -915,6 +915,13 @@ impl Link {
                     }
                 }
                 C::EventNotice { json } => self.shared.update(SessionUpdate::Event(json)),
+                // Unprompted Phase 6 notices (supporter-services spec 7.7,
+                // 10.2) are the device agent's business (the local daemon,
+                // 13.2), not an attached session's: dropped and counted,
+                // never a violation.
+                C::DaemonRotation { .. } | C::NotifyEpoch { .. } => {
+                    self.stats(|s| s.unknown_dropped += 1);
+                }
                 C::SessionList { mut sessions } if self.lists > 0 => {
                     self.lists -= 1;
                     for s in &mut sessions {
@@ -943,7 +950,21 @@ impl Link {
                 | C::RelayStatusReply(_)
                 | C::LogVerdict(_)
                 | C::TmuxPaneIs { .. }
-                | C::WatchGranted(_) => {
+                | C::WatchGranted(_)
+                | C::Paired { .. }
+                | C::Invitation { .. }
+                | C::Proof { .. }
+                | C::Devices { .. }
+                | C::Nonce { .. }
+                | C::WatchPairedGranted { .. }
+                | C::TicketIssued { .. }
+                | C::Dialed { .. }
+                | C::DaemonInfoReply { .. }
+                | C::ServiceStatusReply { .. }
+                | C::GrantNeedsReply { .. }
+                | C::SyncStatusReply(_)
+                | C::JoinWrap { .. }
+                | C::ManagedApplied { .. } => {
                     self.violation(&ProtoError::Malformed("a reply nobody asked for"));
                 }
                 _ => self.violation(&ProtoError::Malformed("a client request from the daemon")),
