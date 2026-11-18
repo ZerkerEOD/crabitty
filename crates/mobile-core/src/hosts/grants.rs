@@ -97,8 +97,14 @@ pub(crate) fn device_grant(
             return Some(g);
         }
     }
-    let cred = Zeroizing::new(ctx.keys.get(&credential_service(), kind.as_str()).ok()??);
-    let cred = Zeroizing::new(std::str::from_utf8(&cred).ok()?.to_owned());
+    // `set_service_url` keeps the credential as the text the user typed
+    // (`Ctx::keychain`), not hex-encoded through `Ctx::keys`: read it the
+    // same way.
+    let cred = Zeroizing::new(
+        ctx.keychain
+            .get(&credential_service(), kind.as_str())
+            .ok()??,
+    );
     let url = url.with_credential(Some(&cred))?;
     let sub = subject(ctx)?;
     let outcomes = hermitty_grant::request_grants(ex, &url, std::slice::from_ref(&sub)).ok()?;
