@@ -263,7 +263,7 @@ channels = ["desktop"]
         .collect();
     // The outbox's workers deliver concurrently: the order is not part of
     // the contract, the set is.
-    let want = vec![
+    let want = [
         Trigger::Program {
             title: "T".into(),
             body: "B".into(),
