@@ -14,6 +14,7 @@ cargo test -p hermitty-plugin-audit-log --test record_mutation -- --exact fuzz_s
 cargo test -p hermitty-plugin-ssh-manager --test hostile -- --exact fuzz_seeds_and_regressions_replay
 cargo test -p hermitty-session-proto -p hermitty-tui -p hermitty-tmux-cc -p hermitty-notify \
     -p hermitty-relay-client -p hermitty-sessiond -p hermitty-plugin-agents \
+    -p hermitty-mobile-push \
     -p hermitty-crypto -p hermitty-ws -p hermitty-qr -p hermitty-pairing -p hermitty-grant \
     -p hermitty-session-client -p hermitty-broker-client -p hermitty-sync \
     --test fuzz_replay
