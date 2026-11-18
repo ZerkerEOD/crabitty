@@ -79,6 +79,8 @@ impl Live {
         );
         let mut window = TerminalWindow::new(cfg, pane, renderer);
         window.disable_discovery();
+        // Sizes reach the PTY at once: these tests read them back.
+        window.set_pty_resize_debounce(std::time::Duration::ZERO);
         Self::from_window(window, waker)
     }
 
@@ -296,6 +298,8 @@ fn set_theme_changes_colours_and_survives_a_reload_of_the_files() {
     let surface = surface_for(Size::new(80, 24), &startup.config);
     let mut window = TerminalWindow::create_with_fonts(startup, pane, fonts(), surface);
     window.disable_discovery();
+    // Sizes reach the PTY at once: these tests read them back.
+    window.set_pty_resize_debounce(std::time::Duration::ZERO);
     let mut l = Live::from_window(window, waker);
     // The first frame starts the watcher.
     l.pump();

@@ -42,6 +42,7 @@ mod session_tests;
 mod sessions_ui;
 #[cfg(test)]
 mod strip_tests;
+mod title;
 
 pub use services::DetachedTab;
 
@@ -118,6 +119,19 @@ pub const ACTIVITY_GRACE: Duration = Duration::from_secs(2);
 /// View state of panes not drawn for this long is dropped (spec section
 /// 3.4, our choice); showing the tab again re-captures.
 pub const VIEW_RETENTION: Duration = Duration::from_secs(30);
+
+/// A pane's PTY gets a new size only once the size has stayed the same
+/// this long, so the sizes of a drag coalesce into its last one. The engine
+/// follows every frame. A shell redraws its prompt for every size it is
+/// told, and a redraw that arrives after the engine moved on to another
+/// width wraps where the shell did not expect it and leaves rows behind;
+/// with the debounce the shell draws once, for the size the engine has.
+/// (kitty documents the same choice, `resize_debounce_time`, 0.1 s.)
+pub const PTY_RESIZE_DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// How often the foreground program of a pane whose shell sends no prompt
+/// marks is read for its tab title (our choice).
+const FOREGROUND_POLL: Duration = Duration::from_secs(2);
 
 /// The mouse grabs a divider within this many logical pixels (spec 3.3).
 const DIVIDER_GRAB: f64 = 3.0;
@@ -245,6 +259,11 @@ pub(crate) struct PaneState {
     progress: Option<TabProgress>,
     /// Cell pixels last given to the engine.
     cell_pixels: (u16, u16),
+    /// The PTY size last applied.
+    pty_sent: Option<WinSize>,
+    /// A PTY size held back by [`PTY_RESIZE_DEBOUNCE`], and when the size
+    /// last changed.
+    pty_pending: Option<(WinSize, Instant)>,
     prompt: PromptTiming,
     /// When this pane was last drawn (view retention).
     last_drawn: Option<Instant>,
@@ -257,6 +276,14 @@ pub(crate) struct PaneState {
     /// The shell's job table and the typing gate
     /// (`docs/specs/background-tasks.md` 7).
     jobs: crate::jobs::PaneJobs,
+    /// The terminal's foreground program as the system reports it
+    /// (`argv`), for the tab title of shells that send no prompt marks.
+    foreground: Option<Vec<String>>,
+    /// When to read [`foreground`](Self::foreground) again.
+    foreground_due: Option<Instant>,
+    /// The shell sent an OSC 133 mark: its command lines name the
+    /// foreground program, so the system is not asked.
+    marks_seen: bool,
 }
 
 impl PaneState {
@@ -277,12 +304,17 @@ impl PaneState {
             cwd: None,
             progress: None,
             cell_pixels: (0, 0),
+            pty_sent: None,
+            pty_pending: None,
             prompt: PromptTiming::default(),
             last_drawn: None,
             search: None,
             clock: CommandClock::default(),
             program_pointer: None,
             jobs: crate::jobs::PaneJobs::with_token(launch.jobs_token),
+            foreground: None,
+            foreground_due: None,
+            marks_seen: false,
         }
     }
 
@@ -438,6 +470,10 @@ pub struct TerminalWindow {
     /// A DECCOLM size request is out; the shell answers with
     /// `surface_changed` (or never, when it cannot resize: maximised).
     awaiting_surface: bool,
+    /// [`PTY_RESIZE_DEBOUNCE`] unless a test changed it.
+    pty_debounce: Duration,
+    /// How tab titles are made (`tabs.title`).
+    title_mode: title::TitleMode,
     caption: CaptionMode,
     maximized: bool,
     fullscreen: bool,
@@ -615,6 +651,8 @@ impl TerminalWindow {
             progress: None,
             redraw_pending: false,
             awaiting_surface: false,
+            pty_debounce: PTY_RESIZE_DEBOUNCE,
+            title_mode: title::TitleMode::Auto,
             caption: CaptionMode::System,
             maximized: false,
             fullscreen: false,
@@ -812,6 +850,20 @@ impl TerminalWindow {
 
     // ------------------------------------------------------ accessors
 
+    /// Sets how long a pane's size must stay the same before its PTY gets
+    /// it ([`PTY_RESIZE_DEBOUNCE`] by default; zero applies every size at
+    /// once, which tests that query the size from the shell use).
+    pub fn set_pty_resize_debounce(&mut self, debounce: Duration) {
+        self.pty_debounce = debounce;
+    }
+
+    /// How tab titles are made: `"auto"` (the default), `"program"`
+    /// (exactly what the program sets) or a template (the `tabs.title`
+    /// setting; `window::title`).
+    pub fn set_tab_title_mode(&mut self, setting: &str) {
+        self.title_mode = title::TitleMode::parse(setting);
+    }
+
     /// The focused pane's layout (hit testing, IME area, window sizing).
     /// With one pane and no strip this is the renderer's whole-surface
     /// geometry, as in Phase 2.
@@ -953,10 +1005,13 @@ impl TerminalWindow {
         self.panes.get(&id).and_then(|s| s.exited)
     }
 
-    /// A tab's title (spec section 3.7): the user's name for it, else its
-    /// focused pane's title, else the profile title, else the program's
-    /// file name, else `Tab N` (its position; a spawner that did not name
-    /// its program). Never empty for a tab of this window.
+    /// A tab's title (spec section 3.7): the user's name for it, else
+    /// what `window::title` makes of its focused pane under `tabs.title`
+    /// (by default: the program's title when it says more than a bare
+    /// directory, else the foreground program and the directory), else the
+    /// profile title, else the program's file name, else `Tab N` (its
+    /// position; a spawner that did not name its program). Never empty for
+    /// a tab of this window.
     pub fn tab_title(&self, tab: TabId) -> Option<String> {
         let index = self.model.index_of(tab)?;
         let t = &self.model.tabs()[index];
@@ -964,16 +1019,115 @@ impl TerminalWindow {
             return Some(n.to_owned());
         }
         let st = self.panes.get(&t.tree().focused());
-        let title = st.map(|st| st.title.trim()).filter(|s| !s.is_empty());
         let profile = st
             .and_then(|st| st.profile_title.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let facts = st.map(Self::title_facts);
+        let program_title = facts
+            .as_ref()
+            .filter(|f| !f.program_title.trim().is_empty())
+            .filter(|f| !title::is_bare_directory(&f.program_title, &f.shell));
+        // An informative program title, then the profile's own title, then
+        // what is known about the pane.
+        let made = match (&self.title_mode, program_title, profile) {
+            (title::TitleMode::Auto, None, Some(p)) => Some(p.to_owned()),
+            _ => facts
+                .as_ref()
+                .and_then(|f| title::compose(f, &self.title_mode)),
+        };
         let program = st.map(|st| st.program.trim()).filter(|s| !s.is_empty());
-        Some(match title.or(profile).or(program) {
+        Some(match made.as_deref().or(profile).or(program) {
             Some(s) => s.to_owned(),
             None => format!("Tab {}", index + 1),
         })
+    }
+
+    /// Reads the foreground program of each tab's focused pane whose shell
+    /// sends no prompt marks (its tab title), at most every
+    /// [`FOREGROUND_POLL`]; returns whether one changed.
+    pub(super) fn foreground_wake(&mut self, host: &mut dyn Host, now: Instant) -> bool {
+        let focused: Vec<PaneId> = self
+            .model
+            .tabs()
+            .iter()
+            .map(|t| t.tree().focused())
+            .collect();
+        let mut changed = false;
+        let mut next: Option<Instant> = None;
+        for id in focused {
+            let Some(st) = self.panes.get_mut(&id) else {
+                continue;
+            };
+            if st.marks_seen || st.exited.is_some() {
+                st.foreground_due = None;
+                continue;
+            }
+            let Some(pid) = st.pane.process_id() else {
+                continue;
+            };
+            if st.foreground_due.is_none_or(|d| now >= d) {
+                let fg = crate::pane::proc_info::foreground_argv(pid);
+                if fg != st.foreground {
+                    st.foreground = fg;
+                    changed = true;
+                }
+                st.foreground_due = Some(now + FOREGROUND_POLL);
+            }
+            if let Some(d) = st.foreground_due {
+                next = Some(next.map_or(d, |n| n.min(d)));
+            }
+        }
+        if let Some(n) = next {
+            host.schedule_wake(n);
+        }
+        changed
+    }
+
+    /// What is known about a pane for its tab's title.
+    fn title_facts(st: &PaneState) -> title::TitleFacts {
+        let shell = title::program_name(&st.program);
+        let local = actions::local_host_name();
+        let remote_host = st
+            .cwd
+            .as_ref()
+            .and_then(|w| w.host.clone())
+            .filter(|h| !h.eq_ignore_ascii_case("localhost"))
+            .filter(|h| local.as_deref().is_none_or(|l| !h.eq_ignore_ascii_case(l)));
+        // The running command: from the prompt marks (the command line
+        // between B and C) when the shell sends them, else the system's
+        // foreground process group.
+        let argv: Option<Vec<String>> = if st.marks_seen {
+            st.prompt
+                .output
+                .and(st.prompt.command.as_deref())
+                .map(title::command_words)
+        } else {
+            st.foreground.clone()
+        };
+        let (foreground, ssh_destination) = match argv.as_deref() {
+            Some([program, args @ ..]) => {
+                let name = title::program_name(program);
+                if name.is_empty() || name == shell {
+                    (None, None)
+                } else {
+                    let dest = (name == "ssh")
+                        .then(|| title::ssh_destination(args))
+                        .flatten();
+                    (Some(name), dest)
+                }
+            }
+            _ => (None, None),
+        };
+        title::TitleFacts {
+            program_title: st.title.clone(),
+            shell,
+            cwd: st.cwd.as_ref().map(|w| w.path.clone()),
+            remote_host,
+            home: title::home_dir(),
+            foreground,
+            ssh_destination,
+        }
     }
 
     /// The grid geometry of a pane where its tab lays it out (`None` for an
@@ -1040,6 +1194,19 @@ impl TerminalWindow {
             },
             indicator: self.plugin_ui.indicator.clone(),
         }
+    }
+
+    /// The tooltip for a strip part: a tab's full title (with its pane
+    /// count in words), nothing elsewhere.
+    pub fn chrome_tooltip(&self, hit: ChromeHit) -> Option<String> {
+        let ChromeHit::Tab(id) = hit else {
+            return None;
+        };
+        self.chrome_model()
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .map(crate::chrome::tab_tooltip)
     }
 
     /// The strip's geometry for the current surface.
@@ -1250,9 +1417,10 @@ impl TerminalWindow {
         )
     }
 
-    /// Resizes every visible pane's engine and PTY to its rectangle
-    /// (renderer spec section 8.5 order: engine under the lock, then PTY,
-    /// then cell pixels). Hidden panes keep their size until shown (a zoom
+    /// Resizes every visible pane's engine to its rectangle and schedules
+    /// its PTY size (renderer spec section 8.5 order: engine under the
+    /// lock, then PTY, then cell pixels; the PTY after
+    /// [`PTY_RESIZE_DEBOUNCE`], applied by `render`). Hidden panes keep their size until shown (a zoom
     /// or a hidden tab causes no `SIGWINCH` storm).
     fn sync_grid(&mut self) {
         if self.session.is_some() {
@@ -1274,8 +1442,32 @@ impl TerminalWindow {
         }
     }
 
+    /// Applies the PTY sizes held back by [`PTY_RESIZE_DEBOUNCE`] that
+    /// have stayed the same long enough; returns when to look again.
+    fn flush_pty_sizes(&mut self, now: Instant) -> Option<Instant> {
+        let debounce = self.pty_debounce;
+        let mut next: Option<Instant> = None;
+        for st in self.panes.values_mut() {
+            let Some((ws, changed)) = st.pty_pending else {
+                continue;
+            };
+            let due = changed + debounce;
+            if now >= due {
+                st.pty_pending = None;
+                if st.pty_sent != Some(ws) {
+                    st.pane.resize(ws);
+                    st.pty_sent = Some(ws);
+                }
+            } else {
+                next = Some(next.map_or(due, |n| n.min(due)));
+            }
+        }
+        next
+    }
+
     fn sync_pane(&mut self, id: PaneId, g: GridGeometry, single: bool) {
         let awaiting = single && self.awaiting_surface;
+        let debounce = self.pty_debounce;
         let Some(st) = self.panes.get_mut(&id) else {
             return;
         };
@@ -1300,15 +1492,28 @@ impl TerminalWindow {
             }
         };
         if resized {
-            st.pane.resize(WinSize {
+            // Row ids change with the geometry epoch.
+            st.selection = None;
+            st.scroll_top = None;
+        }
+        // A pixel-only change (scale, font) reaches the PTY too
+        // (`ws_xpixel`); the first cell size is the spawn's own.
+        if resized || (st.cell_pixels != (0, 0) && st.cell_pixels != px) {
+            let ws = WinSize {
                 cols: size.cols,
                 rows: size.rows,
                 pixel_width: size.cols.saturating_mul(px.0),
                 pixel_height: size.rows.saturating_mul(px.1),
-            });
-            // Row ids change with the geometry epoch.
-            st.selection = None;
-            st.scroll_top = None;
+            };
+            if debounce.is_zero() {
+                st.pty_pending = None;
+                if st.pty_sent != Some(ws) {
+                    st.pane.resize(ws);
+                    st.pty_sent = Some(ws);
+                }
+            } else {
+                st.pty_pending = Some((ws, Instant::now()));
+            }
         }
         if resized || st.cell_pixels != px {
             st.cell_pixels = px;
@@ -1412,6 +1617,7 @@ impl TerminalWindow {
         now: Instant,
     ) -> Result<RenderReport, BackendError> {
         self.sync_grid();
+        let pty_wake = self.flush_pty_sizes(now);
         let overlay = self.overlay_items();
         let (had_output, outcome, result) = if self.single_view() {
             let (had_output, outcome) = self.capture_single(now);
@@ -1486,6 +1692,10 @@ impl TerminalWindow {
             Some(outcome.wake_at.map_or(now, |w| w.min(now)))
         } else {
             outcome.wake_at
+        };
+        let wake_at = match (wake_at, pty_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         };
         Ok(RenderReport {
             drew: outcome.changed,

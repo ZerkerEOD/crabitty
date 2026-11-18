@@ -17,9 +17,13 @@
 //!   [`Host`](crate::Host) (`minimize`, `toggle_maximize`, `begin_move`).
 //!
 //! Strip layout (spec section 4.2; metrics are our choice): left to
-//! right, the tabs (64..240 logical px each, shrinking equally when
-//! crowded; when even the minimum does not fit, the run of tabs ending at
-//! the selected one is shown), the new-tab button, the profile drop-down,
+//! right, the tabs (each as wide as its title, at least room for
+//! [`metrics::TAB_MIN_CHARS`] characters of the chrome font and at most
+//! [`metrics::TAB_MAX_WIDTH`]; when crowded they shrink equally down to
+//! [`metrics::TAB_MIN_WIDTH`], and when even that does not fit, the run of
+//! tabs ending at the selected one is shown; a title that does not fit is
+//! cut in the middle, and the pointer over a tab shows its full title), the
+//! new-tab button, the profile drop-down,
 //! a drag area, the plugins' status segments, the high-risk capability
 //! indicator, then (drawn caption only) minimise, maximise and close. A
 //! drawn caption that is not maximised has a 4 px resize band along its
@@ -195,6 +199,12 @@ pub struct StripLayout {
     pub strip: Rect,
     /// Each shown tab, its close button.
     pub tabs: Vec<(TabId, Rect, Rect)>,
+    /// The title each shown tab draws, cut to its room (same order as
+    /// [`tabs`](Self::tabs)).
+    pub labels: Vec<String>,
+    /// Width of each shown tab's pane-count badge with the gap before it,
+    /// 0 without one (same order as [`tabs`](Self::tabs)).
+    pub badges: Vec<u32>,
     /// New-tab button.
     pub new_tab: Rect,
     /// Profile menu button.
@@ -219,9 +229,13 @@ pub mod metrics {
     pub const STRIP_HEIGHT: u16 = 30;
     /// Caption button width.
     pub const BUTTON_WIDTH: u16 = 46;
-    /// Tab width limits.
+    /// The narrowest a crowded tab gets before tabs are hidden.
     pub const TAB_MIN_WIDTH: u16 = 64;
-    /// Tab width limits.
+    /// A tab with room to spare is at least this many characters of the
+    /// chrome font wide, plus its paddings and close button, so a short
+    /// title such as `~` is not a sliver.
+    pub const TAB_MIN_CHARS: usize = 14;
+    /// The widest a tab gets (at least the [`TAB_MIN_CHARS`] width).
     pub const TAB_MAX_WIDTH: u16 = 240;
     /// Height of the invisible resize band at the top of a drawn caption.
     pub const RESIZE_BAND: u16 = 4;
@@ -234,6 +248,10 @@ pub mod metrics {
     pub const TAB_CLOSE: u16 = 16;
     /// Width of a marker (bell, activity) in a tab.
     pub const MARKER_WIDTH: u16 = 14;
+    /// Horizontal padding inside the pane-count badge.
+    pub const BADGE_PADDING: u16 = 4;
+    /// Space between a tab's title and its pane-count badge.
+    pub const BADGE_GAP: u16 = 6;
     /// The new-tab button.
     pub const NEW_TAB_WIDTH: u16 = 32;
     /// The profile drop-down next to it.
@@ -380,7 +398,13 @@ impl StripLayout {
         let drag = if drawn { px(DRAG_MIN_WIDTH, scale) } else { 0 };
         let new_w = px(NEW_TAB_WIDTH, scale);
         let menu_w = px(PROFILE_MENU_WIDTH, scale);
-        let (min_w, max_w) = (px(TAB_MIN_WIDTH, scale), px(TAB_MAX_WIDTH, scale));
+        let pad = px(TAB_PADDING, scale);
+        let close = px(TAB_CLOSE, scale);
+        let floor_w = px(TAB_MIN_WIDTH, scale);
+        let min_w = text_width(&"0".repeat(TAB_MIN_CHARS))
+            .saturating_add(3 * pad + close)
+            .max(floor_w);
+        let max_w = px(TAB_MAX_WIDTH, scale).max(min_w);
         let top_th = h - top;
         // The indicator first: it always shows (at least its icon).
         let indicator = model.indicator.as_deref().map(|label| {
@@ -391,7 +415,7 @@ impl StripLayout {
             [x, top + inset, w, top_th - 2 * inset]
         });
         // Then the status segments, by priority, within their budget.
-        let tab_reserve = min_w * (model.tabs.len().min(2) as u32);
+        let tab_reserve = floor_w * (model.tabs.len().min(2) as u32);
         let budget = right
             .saturating_sub(drag + new_w + menu_w + tab_reserve)
             .min(width * 2 / 5);
@@ -422,22 +446,24 @@ impl StripLayout {
         }
         right -= used;
         let avail = right.saturating_sub(drag + new_w + menu_w);
-        let pad = px(TAB_PADDING, scale);
-        let close = px(TAB_CLOSE, scale);
         let n = model.tabs.len();
+        // Everything in a tab but its title.
+        let extras = |t: &TabChrome| {
+            3 * pad + close + badge_width(t, scale, text_width) + markers_width(t, scale)
+        };
         let natural: Vec<u32> = model
             .tabs
             .iter()
             .map(|t| {
                 text_width(&tab_label(t))
-                    .saturating_add(3 * pad + close)
+                    .saturating_add(extras(t))
                     .clamp(min_w, max_w)
             })
             .collect();
         let (widths, first): (Vec<u32>, usize) = if natural.iter().sum::<u32>() <= avail {
             (natural, 0)
         } else {
-            let w = (avail / n.max(1) as u32).clamp(min_w, max_w);
+            let w = (avail / n.max(1) as u32).clamp(floor_w, max_w);
             let shown = ((avail / w).max(1) as usize).min(n);
             let active = model.active.min(n.saturating_sub(1));
             ((vec![w; shown]), (active + 1).saturating_sub(shown))
@@ -446,9 +472,17 @@ impl StripLayout {
         let c = close.min(th);
         let mut x = 0u32;
         let mut tabs = Vec::with_capacity(widths.len());
+        let mut labels = Vec::with_capacity(widths.len());
+        let mut badges = Vec::with_capacity(widths.len());
         for (tab, w) in model.tabs[first..].iter().zip(&widths) {
             let close_rect = [(x + w).saturating_sub(pad + c), top + (th - c) / 2, c, c];
             tabs.push((tab.id, [x, top, *w, th], close_rect));
+            badges.push(badge_width(tab, scale, text_width));
+            labels.push(elide_middle(
+                &tab_label(tab),
+                w.saturating_sub(extras(tab)),
+                text_width,
+            ));
             x += w;
         }
         let resize_band = if drawn && !model.maximized {
@@ -459,6 +493,8 @@ impl StripLayout {
         Self {
             strip: [0, 0, width, h],
             tabs,
+            labels,
+            badges,
             new_tab: [x, top, new_w, th],
             profile_menu: [x + new_w, top, menu_w, th],
             buttons,
@@ -620,17 +656,76 @@ fn dim(mut c: [u8; 4], alpha: f32) -> [u8; 4] {
     c
 }
 
-/// The title a tab shows: its title, the pane count when split and a zoom
-/// marker (text, so no extra icon is needed; our choice).
+/// The title a tab shows: its title and a zoom marker (text, so no extra
+/// icon is needed; our choice). The pane count is drawn apart, as a badge
+/// ([`tab_badge`]).
 pub fn tab_label(tab: &TabChrome) -> String {
     let mut s = tab.title.clone();
+    if tab.zoomed {
+        s.push_str(" (zoomed)");
+    }
+    s
+}
+
+/// The pane-count badge of a split tab (`None` for one pane).
+pub fn tab_badge(tab: &TabChrome) -> Option<String> {
+    (tab.panes > 1).then(|| tab.panes.to_string())
+}
+
+/// A tab's full description for its tooltip: the title, the pane count in
+/// words, the zoom.
+pub fn tab_tooltip(tab: &TabChrome) -> String {
+    let mut s = tab.title.clone();
     if tab.panes > 1 {
-        s.push_str(&format!(" [{}]", tab.panes));
+        s.push_str(&format!(" \u{2014} {} panes", tab.panes));
     }
     if tab.zoomed {
         s.push_str(" (zoomed)");
     }
     s
+}
+
+/// Width of a tab's pane-count badge, 0 without one.
+fn badge_width(tab: &TabChrome, scale: f32, text_width: &dyn Fn(&str) -> u32) -> u32 {
+    tab_badge(tab).map_or(0, |b| {
+        text_width(&b)
+            .saturating_add(2 * px(metrics::BADGE_PADDING, scale))
+            .saturating_add(px(metrics::BADGE_GAP, scale))
+    })
+}
+
+/// Width of a tab's bell and activity markers.
+fn markers_width(tab: &TabChrome, scale: f32) -> u32 {
+    px(metrics::MARKER_WIDTH, scale) * (u32::from(tab.bell) + u32::from(tab.activity))
+}
+
+/// `text` cut in the middle with `…` so it measures at most `room`; the
+/// end of a title (a file or directory name) is usually the part that
+/// tells tabs apart.
+pub fn elide_middle(text: &str, room: u32, text_width: &dyn Fn(&str) -> u32) -> String {
+    if text_width(text) <= room {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    // The longest cut that fits, keeping a little more of the end.
+    let mut keep = chars.len().saturating_sub(1);
+    loop {
+        let tail = keep.div_ceil(2);
+        let head = keep - tail;
+        let s: String = chars[..head]
+            .iter()
+            .chain(std::iter::once(&'\u{2026}'))
+            .chain(&chars[chars.len() - tail..])
+            .collect();
+        if keep == 0 || text_width(&s) <= room {
+            return if keep == 0 && text_width(&s) > room {
+                String::new()
+            } else {
+                s
+            };
+        }
+        keep -= 1;
+    }
 }
 
 /// The strip as chrome items (spec section 4.3): background, tabs with
@@ -724,13 +819,36 @@ pub fn strip_items(
             }
         }
         let show_close = active || hovered;
-        let text_end = if show_close {
+        let mut text_end = if show_close {
             close[0].saturating_sub(pad / 2)
         } else {
             (r[0] + r[2]).saturating_sub(pad)
         };
+        // The pane count: a small badge at the end of the title area, so
+        // it reads as a count and not as part of the name.
+        if let Some(badge) = tab_badge(tab)
+            && let Some(bw) = layout.badges.get(n).copied().filter(|w| *w > 0)
+        {
+            let gap = px(BADGE_GAP, scale);
+            let h = (r[3] / 2).max(1);
+            let bx = text_end.saturating_sub(bw.saturating_sub(gap));
+            let rect = [bx, r[1] + (r[3] - h) / 2, bw.saturating_sub(gap), h];
+            out.push(solid(rect, colors.divider));
+            out.push(ChromeItem::Text(ChromeText {
+                text: badge,
+                rect: rectf(rect),
+                color: fg,
+                align: TextAlign::Center,
+                bold: false,
+            }));
+            text_end = bx.saturating_sub(gap);
+        }
         out.push(ChromeItem::Text(ChromeText {
-            text: tab_label(tab),
+            text: layout
+                .labels
+                .get(n)
+                .cloned()
+                .unwrap_or_else(|| tab_label(tab)),
             rect: rectf([text_x, r[1], text_end.saturating_sub(text_x), r[3]]),
             color: fg,
             align: TextAlign::Start,
@@ -1055,16 +1173,15 @@ mod tests {
     /// Strip table at scales 1, 1.25 and 2 (spec section 21).
     #[test]
     fn system_strip_layout_at_three_scales() {
-        // (scale, strip height, minimum tab width)
-        for (scale, height, min_w) in [(1.0f32, 30u32, 64u32), (1.25, 38, 80), (2.0, 60, 128)] {
+        for (scale, height) in [(1.0f32, 30u32), (1.25, 38), (2.0, 60)] {
             let m = model(2, CaptionMode::System);
             let l = StripLayout::compute(&m, 1000, scale, &measure(scale));
             assert_eq!(l.height(), height, "scale {scale}");
             assert!(l.buttons.is_empty());
             assert_eq!(l.resize_band, 0);
-            // "sh" plus three paddings and the close button.
-            let natural = (20.0 * scale).round() as u32 + 3 * px(10, scale) + px(16, scale);
-            let w = natural.max(min_w);
+            // "sh" is short: the tab gets the minimum, 14 characters of the
+            // chrome font plus three paddings and the close button.
+            let w = (140.0 * scale).round() as u32 + 3 * px(10, scale) + px(16, scale);
             assert_eq!(l.tabs[0].1, [0, 0, w, height], "scale {scale}");
             assert_eq!(l.tabs[1].1[0], w);
             assert_eq!(l.new_tab[0], 2 * w);
@@ -1145,6 +1262,43 @@ mod tests {
         assert_eq!(l.tabs[0].1[2], 240, "capped");
         assert_eq!(l.tab_at_x(10.0), Some(TabId(1)));
         assert_eq!(l.tab_at_x(300.0), None);
+    }
+
+    /// A short title gets the minimum width (scaled with the font), a long
+    /// one at most the maximum and its middle cut; the full title is the
+    /// tab's tooltip.
+    #[test]
+    fn tabs_have_a_readable_minimum_and_cut_long_titles_in_the_middle() {
+        let mut m = model(2, CaptionMode::System);
+        m.tabs[0].title = "~".into();
+        m.tabs[0].panes = 3;
+        m.tabs[1].title = "a/very/long/path/to/some/project/directory/name".into();
+        let l = StripLayout::compute(&m, 2000, 1.0, &measure(1.0));
+        assert_eq!(l.tabs[0].1[2], 140 + 30 + 16, "no sliver for `~`");
+        assert_eq!(l.labels[0], "~");
+        assert_eq!(l.badges[0], 10 + 8 + 6, "a one-digit badge and its gap");
+        assert_eq!(l.tabs[1].1[2], 240, "capped");
+        let label = &l.labels[1];
+        assert!(label.contains('\u{2026}'), "{label}");
+        assert!(
+            label.ends_with("name") && label.starts_with("a/very"),
+            "{label}"
+        );
+        assert!(label.chars().count() * 10 <= 240 - 46, "{label}");
+        assert_eq!(tab_tooltip(&m.tabs[0]), "~ \u{2014} 3 panes");
+        // A larger font makes the minimum larger.
+        let wide = |s: &str| s.chars().count() as u32 * 15;
+        let l = StripLayout::compute(&m, 3000, 1.0, &wide);
+        assert_eq!(l.tabs[0].1[2], 210 + 30 + 16);
+    }
+
+    #[test]
+    fn elide_middle_cases() {
+        let w = measure(1.0);
+        assert_eq!(elide_middle("abcdef", 60, &w), "abcdef");
+        assert_eq!(elide_middle("abcdefgh", 50, &w), "ab\u{2026}gh");
+        assert_eq!(elide_middle("abcdefgh", 10, &w), "\u{2026}");
+        assert_eq!(elide_middle("abcdefgh", 5, &w), "");
     }
 
     /// Every icon of the strip gets the same box, about the text's cap
@@ -1253,14 +1407,22 @@ mod tests {
                 ChromeIcon::Close,
             ]
         );
-        let text = items
+        let texts: Vec<&ChromeText> = items
             .iter()
-            .find_map(|i| match i {
+            .filter_map(|i| match i {
                 ChromeItem::Text(t) => Some(t),
                 _ => None,
             })
-            .unwrap();
-        assert_eq!(text.text, "sh [2] (zoomed)");
+            .collect();
+        // The pane count is its own badge, then the title.
+        assert_eq!(texts[0].text, "2");
+        assert_eq!(texts[0].align, TextAlign::Center);
+        let text = texts[1];
+        assert_eq!(text.text, "sh (zoomed)");
+        assert!(
+            text.rect[0] + text.rect[2] <= texts[0].rect[0],
+            "title before the badge"
+        );
         assert_eq!(text.color[3], 153, "unfocused: 60% alpha");
         assert!(items.contains(&solid(l.buttons[2].1, colors.close_hover)));
         let t0 = l.tabs[0].1;

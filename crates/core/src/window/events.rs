@@ -100,6 +100,11 @@ impl TerminalWindow {
             }
         }
         redraw |= self.fallback_wake(host, now);
+        if self.foreground_wake(host, now) {
+            self.update_title(host);
+            host.chrome_changed();
+            redraw = true;
+        }
         if let Some(b) = &self.banner
             && let Some(until) = b.until
         {
@@ -388,6 +393,7 @@ impl TerminalWindow {
                 row,
             } => {
                 let trigger = st.clock.mark(kind, exit_code, now);
+                st.marks_seen = true;
                 // `command.finished` (spec 12.2) with the command line read
                 // at C (sent only by rules with `include_command`); the bus
                 // applies `notify.long_command`. Parked panes too, as the
@@ -405,6 +411,11 @@ impl TerminalWindow {
                     );
                 }
                 self.prompt_mark(id, kind, row, exit_code, now);
+                // The running command names the tab (`window::title`).
+                if matches!(kind, PromptKind::OutputStart | PromptKind::CommandEnd) {
+                    self.update_title(host);
+                    host.chrome_changed();
+                }
                 if self.model.is_parked(id) {
                     // The parked task's own notice covers a long command
                     // (background-tasks spec 4.3).

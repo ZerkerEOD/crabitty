@@ -332,6 +332,8 @@ impl Harness {
         );
         let mut window = TerminalWindow::new(config, pane, renderer);
         window.disable_discovery();
+        // Sizes reach the PTY at once: these tests read them back.
+        window.set_pty_resize_debounce(std::time::Duration::ZERO);
         Self {
             window,
             input,

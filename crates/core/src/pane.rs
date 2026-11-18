@@ -176,6 +176,35 @@ pub(crate) mod proc_info {
         None
     }
 
+    /// The command line (`/proc/<pgid>/cmdline`, at most 32 arguments of
+    /// at most 256 bytes) of the terminal's foreground process group
+    /// leader, for tab titles. Program-controlled: untrusted, only shown.
+    #[cfg(target_os = "linux")]
+    pub fn foreground_argv(pid: u32) -> Option<Vec<String>> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = &stat[stat.rfind(')')? + 1..];
+        let tpgid: i64 = rest.split_whitespace().nth(5)?.parse().ok()?;
+        let leader = if tpgid > 0 { tpgid } else { i64::from(pid) };
+        let raw = std::fs::read(format!("/proc/{leader}/cmdline")).ok()?;
+        let argv: Vec<String> = raw
+            .split(|&b| b == 0)
+            .filter(|a| !a.is_empty())
+            .take(32)
+            .map(|a| {
+                String::from_utf8_lossy(&a[..a.len().min(256)])
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect()
+            })
+            .collect();
+        (!argv.is_empty()).then_some(argv)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn foreground_argv(_pid: u32) -> Option<Vec<String>> {
+        None
+    }
+
     #[cfg(target_os = "linux")]
     pub fn cwd(pid: u32) -> Option<PathBuf> {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()

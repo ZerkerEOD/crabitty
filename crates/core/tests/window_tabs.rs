@@ -692,6 +692,43 @@ fn titles_bells_activity_and_progress_feed_the_tabs() {
 }
 
 #[test]
+fn default_tab_titles_say_more_than_the_bare_directory() {
+    let (mut h, _s) = spawning(80, 24, config());
+    let tab = h.window.active_tab();
+    let title = |h: &Harness| h.window.tab_title(tab).unwrap();
+    let home = std::env::var("HOME").unwrap_or_default();
+    // fish's default title is the directory: `~` at home. With a shell
+    // name it reads `fish ~` (unit tests in `window::title`); the test
+    // spawner names no program, so here it stays `~`.
+    if !home.is_empty() && home != "/" {
+        h.output(format!("\x1b]7;file://{}\x07\x1b]2;~\x07", home).as_bytes());
+        assert_eq!(title(&h), "~");
+    }
+    h.output(b"\x1b]7;file:///srv/work/crabshell\x07\x1b]2;/srv/work/crabshell\x07");
+    assert_eq!(title(&h), "crabshell");
+    h.output(b"\x1b]7;file:///srv/work/crabshell/src\x07");
+    assert_eq!(title(&h), "crabshell/src");
+    // A running command (prompt marks) names the tab with the directory.
+    h.output(b"\x1b]133;A\x07$ \x1b]133;B\x07cargo build\r\n\x1b]133;C\x07");
+    assert_eq!(title(&h), "cargo \u{b7} crabshell/src");
+    h.output(b"\x1b]133;D;0\x07");
+    assert_eq!(title(&h), "crabshell/src");
+    // A deliberate program title wins.
+    h.output(b"\x1b]2;vim notes.txt\x07");
+    assert_eq!(title(&h), "vim notes.txt");
+    // "Exactly what the program sets", and templates.
+    h.output(b"\x1b]2;~/x\x07");
+    h.window.set_tab_title_mode("program");
+    assert_eq!(title(&h), "~/x");
+    h.window.set_tab_title_mode("[{dir}]");
+    assert_eq!(title(&h), "[crabshell/src]");
+    // The user's name wins over everything.
+    h.window.set_tab_title_mode("auto");
+    h.window.rename_tab(&mut h.host, tab, Some("mine".into()));
+    assert_eq!(title(&h), "mine");
+}
+
+#[test]
 fn command_records_reach_the_log_with_gaps() {
     let (mut h, _s) = spawning(80, 24, config());
     let log = Arc::new(CommandLog::new());

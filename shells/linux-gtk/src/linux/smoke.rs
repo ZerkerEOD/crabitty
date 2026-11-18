@@ -633,6 +633,9 @@ async fn resize(shell: &Rc<Shell>, plan: &Plan, frames: &Frames, x11: Option<&st
         frames.borrow().last().map(|f| f.grid) != before
     })
     .await;
+    // The PTY gets the size once it stayed for the window's debounce
+    // (100 ms); a shell asked before then still reports the old one.
+    sleep(400).await;
     let engine = shell
         .with_term(|t, _| {
             let s = t.pane().lock().size();
