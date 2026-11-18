@@ -11,16 +11,28 @@
 //! constant; 11.4).
 //!
 //! The public signatures are fixed by W0 (integration-owned, spec 23.1);
-//! MSURF fills the bodies and adds private modules. Until then
-//! [`SurfaceRenderer::new`] answers [`SurfaceError::NotImplemented`].
+//! MSURF fills the bodies and adds private modules: `pacing` (the frame
+//! pacing state machine), `fonts` (the bundled family and its discovery),
+//! `worker` (the render thread), `gpu` (the wgpu device and the backend
+//! order) and, on Android, `natives` (`JNI_OnLoad`).
 
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::NonNull;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use hermitty_render::{BackendCaps, GridGeometry, PreparedFrame, Renderer};
+
+mod fonts;
+mod gpu;
+#[cfg(target_os = "android")]
+mod natives;
+mod pacing;
+#[cfg(test)]
+mod tests_surface;
+mod worker;
 
 /// What a surface draws: the phone core's attached session implements it
 /// (MTERM; mobile spec 11.5). Called on the render thread.
@@ -101,9 +113,24 @@ impl std::error::Error for SurfaceError {}
 
 /// One surface's renderer and render thread (11.7). `Send + Sync`: the
 /// phone core's `RenderSurface` object is shared with the shells.
-#[derive(Debug)]
+///
+/// Every method only posts to the render thread's inbox and returns at
+/// once. Dropping the renderer stops the thread and waits for it, so the
+/// GPU surface (and on Android the window reference) is gone when the drop
+/// returns (the shell calls `release` before `surfaceDestroyed` returns,
+/// 13.2).
 pub struct SurfaceRenderer {
-    _private: (),
+    shared: Arc<worker::Shared>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    backend: &'static str,
+}
+
+impl std::fmt::Debug for SurfaceRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SurfaceRenderer")
+            .field("backend", &self.backend)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SurfaceRenderer {
@@ -121,39 +148,75 @@ impl SurfaceRenderer {
         scale: f32,
         fonts: FontSetup,
     ) -> Result<Self, SurfaceError> {
-        let _ = (target, width, height, scale, fonts);
-        Err(SurfaceError::NotImplemented)
+        // Fonts first: a missing font fails before any GPU work.
+        let (system, fonts) = fonts::Fonts::load(&fonts, scale)?;
+        // SAFETY: forwarded from this function's own contract.
+        let (device, backend) = unsafe { gpu::open(target, width, height) }?;
+        Self::start(device, backend, system, fonts, (width, height, scale))
+    }
+
+    /// Starts the render thread over any device (the wgpu surface, or the
+    /// software backend in host tests).
+    fn start<D: worker::Device>(
+        device: D,
+        backend: &'static str,
+        system: hermitty_text::FontSystem,
+        fonts: fonts::Fonts,
+        (width, height, scale): (u32, u32, f32),
+    ) -> Result<Self, SurfaceError> {
+        let (shared, thread) = worker::spawn(device, system, fonts, width, height, scale)
+            .map_err(|e| SurfaceError::Surface(format!("render thread: {e}")))?;
+        Ok(Self {
+            shared,
+            thread: Mutex::new(Some(thread)),
+            backend,
+        })
     }
 
     /// Sets (or clears) what the surface draws.
     pub fn set_source(&self, s: Option<Arc<dyn FrameSource>>) {
-        let _ = s;
+        self.shared.source(s);
     }
 
     /// The view's new size in pixels and scale.
     pub fn resize(&self, width: u32, height: u32, scale: f32) {
-        let _ = (width, height, scale);
+        self.shared.resize(width, height, scale);
     }
 
     /// A vsync tick from the shell (Choreographer, `CADisplayLink`).
     pub fn vsync(&self, frame_time_nanos: u64) {
-        let _ = frame_time_nanos;
+        self.shared.tick(frame_time_nanos);
     }
 
     /// Stops (false) or resumes (true) drawing.
     pub fn set_visible(&self, v: bool) {
-        let _ = v;
+        self.shared.visible(v);
     }
 
     /// The terminal font size in points.
     pub fn set_font_size(&self, pt: f32) {
-        let _ = pt;
+        self.shared.font_size(pt);
     }
 
     /// `"vulkan"`, `"gles"` or `"metal"`.
     #[must_use]
     pub fn backend(&self) -> &'static str {
-        "none"
+        self.backend
+    }
+}
+
+impl Drop for SurfaceRenderer {
+    fn drop(&mut self) {
+        self.shared.shutdown();
+        let thread = self
+            .thread
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(t) = thread {
+            // A panic on the render thread is not raised again here.
+            let _ = t.join();
+        }
     }
 }
 
@@ -162,21 +225,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_renderer_is_shareable_and_the_stub_refuses() {
+    fn the_renderer_is_shareable() {
         fn shareable<T: Send + Sync>() {}
         shareable::<SurfaceRenderer>();
+    }
+
+    #[test]
+    fn a_target_of_another_platform_is_refused() {
         let fonts = FontSetup {
-            dir: PathBuf::new(),
-            family: String::new(),
+            dir: hermitty_text::test_fonts::dir(),
+            family: "TestMono".into(),
+            size_pt: 12.0,
+            system_fallback: false,
+        };
+        let target = NativeTarget::Android {
+            window: NonNull::dangling(),
+        };
+        // SAFETY: on the host an Android target is refused before anything
+        // dereferences it.
+        #[allow(unsafe_code)]
+        let r = unsafe { SurfaceRenderer::new(target, 1, 1, 1.0, fonts) };
+        assert!(matches!(r, Err(SurfaceError::Surface(_))));
+    }
+
+    #[test]
+    fn a_missing_font_fails_before_the_gpu() {
+        let fonts = FontSetup {
+            dir: PathBuf::from("/nonexistent-font-dir"),
+            family: "TestMono".into(),
             size_pt: 12.0,
             system_fallback: true,
         };
         let target = NativeTarget::Ios {
             layer: NonNull::dangling(),
         };
-        // SAFETY: the stub dereferences nothing.
+        // SAFETY: the font error comes first; the target is never used.
         #[allow(unsafe_code)]
         let r = unsafe { SurfaceRenderer::new(target, 1, 1, 1.0, fonts) };
-        assert_eq!(r.err(), Some(SurfaceError::NotImplemented));
+        assert!(matches!(r, Err(SurfaceError::Font(_))));
     }
 }
