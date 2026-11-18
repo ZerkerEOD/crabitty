@@ -31,5 +31,10 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Threading",
 ] }
 
+[dev-dependencies]
+# Only for `tests/shell_resize.rs`: a real shell's output drawn by the
+# engine through a window drag.
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+
 [lints]
 workspace = true
