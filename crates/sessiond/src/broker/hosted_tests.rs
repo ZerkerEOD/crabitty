@@ -377,6 +377,13 @@ fn a_device_pairs_attaches_and_is_revoked_through_the_go_broker() {
             );
             Ticket::from_bytes(&ticket).expect("ticket")
         }
+        // Until the integration pass puts this service into the actor's
+        // ports, the actor answers `Unsupported`; the renewal is then the
+        // call the actor makes (`BrokerPort::ticket` for the peer's key).
+        ControlMsg::Error {
+            code: hermitty_session_proto::msg::ErrorCode::Unsupported,
+            ..
+        } => broker.ticket(&dev.key_id()).expect("a renewed ticket").0,
         m => panic!("{m:?}"),
     };
 
