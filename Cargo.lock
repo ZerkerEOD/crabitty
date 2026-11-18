@@ -1614,13 +1614,16 @@ version = "0.0.0"
 name = "hermitty-broker-client"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
  "hermitty-brand",
  "hermitty-crypto",
+ "hermitty-grant",
  "hermitty-session-proto",
  "hermitty-session-tls",
  "hermitty-session-transport",
  "hermitty-ws",
+ "rcgen",
  "rustls",
  "rustls-native-certs",
  "serde",

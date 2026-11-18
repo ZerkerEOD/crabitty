@@ -1,0 +1,49 @@
+# cargo-fuzz project for the broker-client crate (docs/specs/supporter-services.md
+# 23.4: `broker_control`, `ticket`).
+#
+# Kept out of the repository workspace like crates/grant/fuzz: it declares
+# its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
+# never see libFuzzer. Each target's body is the crate's `fuzz::<target>`,
+# which the crate's stable replay test (`tests/fuzz_replay.rs`) also runs
+# over `seeds/` and `regressions/`.
+#
+#   cd crates/broker-client/fuzz && RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none \
+#       broker_control corpus/broker_control seeds/broker_control -- -max_total_time=600
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-broker-client-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-broker-client = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "broker_control"
+path = "fuzz_targets/broker_control.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ticket"
+path = "fuzz_targets/ticket.rs"
+test = false
+doc = false
+bench = false

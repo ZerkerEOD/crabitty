@@ -16,8 +16,12 @@ pub const FLAG_SINGLE_USE: u8 = 0x01;
 /// The signed prefix's length.
 const SIGNED_LEN: usize = 42;
 
-/// A ticket.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// A ticket: a bearer token (whoever holds it reaches the daemon's
+/// pre-authentication path through the broker), so its `Debug` shows only
+/// the flags and the expiry. Two tickets are the same ticket when their
+/// ticket ids are: ECDSA signatures are malleable, so nothing deduplicates
+/// by signature bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ticket {
     /// Flags ([`FLAG_SINGLE_USE`]).
     pub flags: u8,
@@ -29,6 +33,15 @@ pub struct Ticket {
     pub exp_ms: u64,
     /// The daemon identity's fixed-form signature.
     pub sig: [u8; 64],
+}
+
+impl std::fmt::Debug for Ticket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ticket")
+            .field("flags", &self.flags)
+            .field("exp_ms", &self.exp_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Ticket {
@@ -109,6 +122,26 @@ impl Ticket {
         Ok(t)
     }
 
+    /// The header and URI form: canonical base64url without padding (142
+    /// characters).
+    #[must_use]
+    pub fn to_base64(&self) -> String {
+        crate::control::b64(&self.to_bytes())
+    }
+
+    /// Parses the header and URI form (canonical base64url without
+    /// padding, the length checked before decoding).
+    pub fn from_base64(s: &str) -> Result<Self, String> {
+        let b: [u8; TICKET_LEN] = crate::control::unb64(s).map_err(str::to_owned)?;
+        Self::from_bytes(&b)
+    }
+
+    /// Whether single-use (flag bit 0).
+    #[must_use]
+    pub fn single_use(&self) -> bool {
+        self.flags & FLAG_SINGLE_USE != 0
+    }
+
     /// Whether the signature is the daemon key's (expiry, routing id and
     /// the deny list are the caller's checks).
     #[must_use]
@@ -147,6 +180,20 @@ mod tests {
         }
         assert!(Ticket::from_bytes(&b[..105]).is_err());
         assert!(Ticket::sign(&id, 2, [0; 16], 0).is_err());
+    }
+
+    #[test]
+    fn base64_form_and_redacted_debug() {
+        let id = Identity::generate().unwrap();
+        let t = Ticket::sign(&id, 0, [7; 16], 5).unwrap();
+        let s = t.to_base64();
+        assert_eq!(s.len(), 142);
+        assert_eq!(Ticket::from_base64(&s), Ok(t));
+        assert!(Ticket::from_base64(&format!("{s}A")).is_err());
+        assert!(Ticket::from_base64(&s[..141]).is_err());
+        let d = format!("{t:?}");
+        assert!(!d.contains("sig") && !d.contains("ticket_id"), "{d}");
+        assert!(!t.single_use());
     }
 
     #[test]
