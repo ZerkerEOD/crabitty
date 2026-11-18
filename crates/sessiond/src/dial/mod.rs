@@ -47,6 +47,7 @@
 
 mod connect;
 pub mod known;
+mod own_key;
 mod pair;
 pub mod splice;
 mod wire;
@@ -69,6 +70,7 @@ use hermitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport};
 use crate::msg::DialPort;
 
 pub use known::{KNOWN_FILE, KnownStore};
+pub use own_key::NEXT_IDENTITY_NAME;
 pub use splice::SpliceEnd;
 #[doc(hidden)]
 pub use wire::fuzz_splice_frames;
@@ -660,7 +662,8 @@ impl Inner {
             self.log(peer, Some(t.kind), Some(named_id), DialOutcome::KeyChanged);
             return;
         }
-        let device = match self.signer() {
+        // The pending next key for a daemon that took it (7.7).
+        let device = match self.signer_for(&current) {
             Ok(d) => d,
             Err(_) => {
                 fail(
@@ -920,6 +923,13 @@ impl DialPort for DialService {
             return wire::error(ErrorCode::Failed, "the daemon is stopping");
         }
         pair::pair_via(&self.inner, peer, c)
+    }
+
+    fn rotate_own_key(&self, finish: bool) -> ControlMsg {
+        if self.inner.stopping() {
+            return wire::error(ErrorCode::Failed, "the daemon is stopping");
+        }
+        own_key::rotate(&self.inner, finish)
     }
 
     fn known_daemons(&self) -> ControlMsg {

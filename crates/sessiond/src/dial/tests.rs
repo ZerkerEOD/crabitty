@@ -22,7 +22,8 @@ use hermitty_crypto::{Identity, KeySigner, KeyStore, MemoryKeyStore, PublicKey};
 use hermitty_pairing::{KnownDaemon, Role as DRole};
 use hermitty_session_client::{DialDialer, DialError};
 use hermitty_session_proto::msg::{
-    ClientKind, ControlMsg, DeviceRole, DialTarget, ErrorCode, InviteVia, LimitSummary, PairTarget,
+    ClientKind, ControlMsg, DeviceRole, DialTarget, ErrorCode, InviteVia, LimitSummary, OwnKeyOutcome,
+    PairTarget,
     Platform, Role,
 };
 use hermitty_session_proto::{FLAG_MORE, FrameHeader, MAX_MAX_FRAME, MIN_MAX_FRAME, features};
@@ -1101,6 +1102,112 @@ fn an_expiring_ticket_is_renewed_inside_the_dialled_connection() {
         m => panic!("{m:?}"),
     }
     drop(c);
+    fr.wait();
+}
+
+/// `devices rotate-key` (7.7): a reachable daemon takes the next key and
+/// is recorded; an unreachable one keeps the old key and is listed; a later
+/// run skips the first; the user's `finish` makes the next key the device
+/// identity and clears the marks.
+#[test]
+fn own_key_rotation_reaches_each_daemon_and_resumes() {
+    let key = Arc::new(Identity::generate().unwrap());
+    let (got_tx, got) = channel::<Option<Vec<u8>>>();
+    let fr = fake_remote(Arc::clone(&key), move |mut p, _| {
+        let new = match p.recv(T) {
+            Some(ControlMsg::RotateDeviceKey {
+                new_public,
+                sig_new,
+            }) if sig_new.len() == 64 => {
+                p.send(ControlMsg::Done);
+                Some(new_public)
+            }
+            _ => None,
+        };
+        let _ = got_tx.send(new);
+        let _ = p.closed_within(T);
+    });
+    let l = local();
+    l.svc
+        .known()
+        .add(known_entry(&key.public(), fr.addr))
+        .unwrap()
+        .unwrap();
+    // A second daemon nobody listens for.
+    let gone = Identity::generate().unwrap();
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let mut e = known_entry(&gone.public(), closed);
+    e.name = "gone".into();
+    l.svc.known().add(e).unwrap().unwrap();
+    let svc: &dyn crate::msg::DialPort = &*l.svc;
+    let ControlMsg::OwnKeyRotation {
+        current_key_id,
+        next_key_id: Some(next),
+        results,
+        finished: false,
+    } = svc.rotate_own_key(false)
+    else {
+        panic!("first run")
+    };
+    assert_eq!(current_key_id, l.dev.key_id().0);
+    let sent = got.recv_timeout(T).unwrap().expect("RotateDeviceKey sent");
+    assert_eq!(hermitty_session_client::key_id(&sent), next);
+    let by = |id: KeyId| {
+        results
+            .iter()
+            .find(|r| r.daemon_key_id == id.0)
+            .map(|r| r.outcome.clone())
+    };
+    assert_eq!(by(key.key_id()), Some(OwnKeyOutcome::Rotated));
+    assert!(matches!(
+        by(gone.key_id()),
+        Some(OwnKeyOutcome::Unreachable { .. })
+    ));
+    // The file records which daemon took the next key; dials to it use it.
+    let file = l.svc.known().load().unwrap();
+    let moved = file.daemons.iter().find(|d| d.key == key.public()).unwrap();
+    assert_eq!(moved.device_key, Some(KeyId(next)));
+    assert_eq!(
+        l.svc.inner.signer_for(&key.key_id()).unwrap().public().key_id().0,
+        next
+    );
+    assert_eq!(
+        l.svc.inner.signer_for(&gone.key_id()).unwrap().public().key_id(),
+        l.dev.key_id()
+    );
+    // A later run: the first daemon is skipped, the next key is the same.
+    let ControlMsg::OwnKeyRotation {
+        next_key_id: Some(again),
+        results,
+        finished: false,
+        ..
+    } = svc.rotate_own_key(false)
+    else {
+        panic!("second run")
+    };
+    assert_eq!(again, next);
+    assert!(results.iter().any(|r| r.outcome == OwnKeyOutcome::Already));
+    // `finish`: the next key becomes the identity.
+    let ControlMsg::OwnKeyRotation {
+        current_key_id,
+        next_key_id: None,
+        finished: true,
+        ..
+    } = svc.rotate_own_key(true)
+    else {
+        panic!("finish")
+    };
+    assert_eq!(current_key_id, next);
+    let service = crate::access_log::identity_service();
+    let der = l
+        .store
+        .get(service, crate::devices::DEVICE_IDENTITY_NAME)
+        .unwrap()
+        .expect("identity replaced");
+    let id = Identity::from_pkcs8(&der).unwrap();
+    assert_eq!(id.key_id().0, next);
+    assert_eq!(l.store.get(service, super::NEXT_IDENTITY_NAME).unwrap(), None);
+    assert!(l.svc.known().load().unwrap().daemons.iter().all(|d| d.device_key.is_none()));
     fr.wait();
 }
 

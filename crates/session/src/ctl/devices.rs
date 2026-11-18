@@ -13,9 +13,12 @@
 //!   it asks first (threat model residual 20).
 //! - `rotate-route [-y]`: `RotateRoute` (8.3, 8.5; J3), after a
 //!   confirmation: every device then needs a ticket for the new route.
-//! - `rotate-key` has no request in the attach protocol yet (the local
-//!   daemon would rotate this device's key on every daemon it is paired
-//!   with, 7.7): it says so and exits 1.
+//! - `rotate-key [--finish] [-y]`: `RotateOwnKey` to this machine's
+//!   background session service (7.7): it moves this device's key to a new
+//!   one on every paired host it reaches and lists, per host, which moved
+//!   and which were not reached. The old key stays valid for those until a
+//!   later run reaches them; `--finish` (asked first) makes the new key the
+//!   device's own even when some were not reached (they must pair again).
 //!
 //! DEVICE is a name, a key fingerprint (`SHA256:…`), or the key id in hex
 //! (or a unique prefix of at least 8 hex digits).
@@ -41,6 +44,7 @@ fn usage() -> String {
          {0} devices revoke DEVICE [-H HOST] [-y]\n       \
          {0} devices rotate-daemon-key [--status | --switch [--force]] [-H HOST] [-y]\n       \
          {0} devices rotate-route [-H HOST] [-y]\n       \
+         {0} devices rotate-key [--finish] [-y]\n       \
          (DEVICE: a name, a SHA256: fingerprint or a key id in hex)",
         hermitty_brand::BINARY_NAME
     )
@@ -69,7 +73,13 @@ pub(crate) enum Op {
     RotateRoute {
         yes: bool,
     },
+    /// This device's own key, on every paired host (7.7).
+    RotateKey {
+        finish: bool,
+        yes: bool,
+    },
     /// A subcommand of spec 16 without a protocol request yet.
+    #[allow(dead_code)] // kept for later subcommands
     NotBuilt(&'static str),
 }
 
@@ -87,7 +97,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<(Op, Option<String>), String> {
     let mut host = None;
     let mut yes = false;
     let mut pos: Vec<String> = Vec::new();
-    let (mut status, mut switch, mut force) = (false, false, false);
+    let (mut status, mut switch, mut force, mut finish) = (false, false, false, false);
     while let Some(a) = w.next() {
         match a.as_str() {
             "-H" => host = Some(w.host()?),
@@ -95,6 +105,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<(Op, Option<String>), String> {
             "--status" if sub == "rotate-daemon-key" => status = true,
             "--switch" if sub == "rotate-daemon-key" => switch = true,
             "--force" if sub == "rotate-daemon-key" => force = true,
+            "--finish" if sub == "rotate-key" => finish = true,
             o if o.starts_with('-') => return Err(common::unexpected(o)),
             o => pos.push(o.to_owned()),
         }
@@ -151,10 +162,20 @@ pub(crate) fn parse(args: &[OsString]) -> Result<(Op, Option<String>), String> {
             };
             Op::RotateDaemonKey { step, yes }
         }
-        "rotate-key" => Op::NotBuilt(
-            "devices rotate-key is not available yet: no control request asks the local \
-             daemon to rotate this device's key on every daemon it is paired with",
-        ),
+        "rotate-key" => {
+            want(0)?;
+            if host.is_some() {
+                return Err(
+                    "rotate-key works on this machine: its background session service holds \
+                     this device's key"
+                        .into(),
+                );
+            }
+            if status || switch || force {
+                return Err("rotate-key takes --finish and -y only".into());
+            }
+            Op::RotateKey { finish, yes }
+        }
         "rotate-route" => {
             want(0)?;
             Op::RotateRoute { yes }
@@ -273,7 +294,69 @@ pub(crate) fn run(op: &Op, host: Option<&str>, c: &dyn Connect, con: &mut Consol
                 Err(e) => req_fail(con, "rotate-route", e),
             }
         }
+        Op::RotateKey { finish, yes } => rotate_key(&mut *d, con, *finish, *yes),
         Op::NotBuilt(_) => unreachable!("handled above"),
+    }
+}
+
+/// `devices rotate-key` (7.7): one line per paired host.
+fn rotate_key(d: &mut dyn Daemon, con: &mut Console<'_>, finish: bool, yes: bool) -> u8 {
+    use hermitty_session_proto::msg::OwnKeyOutcome as O;
+    if finish {
+        let q = "Make the new key this device's own now? Paired hosts that were not reached \
+                 refuse this device afterwards and must be paired again. [y/N] ";
+        if !common::confirm(con, yes, q) {
+            return fail(
+                con,
+                exit_code::FAILURE,
+                "not finished (confirm on a terminal, or give -y)",
+            );
+        }
+    }
+    let r = match d.rotate_own_key(finish) {
+        Ok(r) => r,
+        Err(e) => return req_fail(con, "rotate-key", e),
+    };
+    if r.results.is_empty() {
+        let _ = writeln!(con.out, "no paired hosts");
+    }
+    let mut left = 0;
+    for (id, name, outcome) in &r.results {
+        let what = match outcome {
+            O::Rotated => "moved to the new key".to_owned(),
+            O::Already => "already on the new key".to_owned(),
+            O::Unreachable { reason } => {
+                left += 1;
+                format!("not reached ({}); it keeps the old key", sanitize(reason, 256))
+            }
+            O::Refused { reason } => {
+                left += 1;
+                format!("refused: {}", sanitize(reason, 256))
+            }
+        };
+        let _ = writeln!(
+            con.out,
+            "{} ({}): {what}",
+            sanitize(name, 64),
+            fingerprint(id)
+        );
+    }
+    if r.finished {
+        let _ = writeln!(
+            con.out,
+            "this device's key is now {}",
+            fingerprint(&r.current_key_id)
+        );
+        exit_code::SUCCESS
+    } else {
+        let _ = writeln!(
+            con.out,
+            "{left} host{} still on the old key: run `{} devices rotate-key` again when {} reachable, or add --finish",
+            if left == 1 { " is" } else { "s are" },
+            hermitty_brand::BINARY_NAME,
+            if left == 1 { "it is" } else { "they are" },
+        );
+        exit_code::FAILURE
     }
 }
 
@@ -671,13 +754,64 @@ mod tests {
     }
 
     #[test]
-    fn unbuilt_subcommands_say_so_without_connecting() {
-        let (op, _) = parse(&words(&["rotate-key"])).unwrap();
-        let c = FakeConnect::new(fake());
+    fn rotate_key_lists_each_host_and_finishes_on_request() {
+        use hermitty_session_proto::msg::OwnKeyOutcome as O;
+        assert_eq!(
+            parse(&words(&["rotate-key"])).unwrap(),
+            (
+                Op::RotateKey {
+                    finish: false,
+                    yes: false
+                },
+                None
+            )
+        );
+        assert!(parse(&words(&["rotate-key", "-H", "box"])).is_err());
+        assert!(parse(&words(&["rotate-key", "--switch"])).is_err());
+        let f = Fake {
+            own_key: Some(hermitty_session_client::OwnKeyRotation {
+                current_key_id: [1; 16],
+                next_key_id: Some([2; 16]),
+                results: vec![
+                    ([3; 16], "build".into(), O::Rotated),
+                    (
+                        [4; 16],
+                        "laptop".into(),
+                        O::Unreachable {
+                            reason: "no route".into(),
+                        },
+                    ),
+                ],
+                finished: false,
+            }),
+            ..fake()
+        };
+        let c = FakeConnect::new(f.clone());
         let mut io = Io::new("");
+        let op = Op::RotateKey {
+            finish: false,
+            yes: false,
+        };
         assert_eq!(io.run(|con| run(&op, None, &c, con)), 1);
-        assert!(io.err().contains("not available yet"));
-        assert!(c.hosts.borrow().is_empty());
+        let out = io.out();
+        assert!(out.contains("build (") && out.contains("moved to the new key"), "{out}");
+        assert!(out.contains("laptop (") && out.contains("not reached (no route)"), "{out}");
+        assert!(out.contains("1 host is still on the old key"), "{out}");
+        // --finish asks first.
+        let mut io = Io::new("");
+        let op = Op::RotateKey {
+            finish: true,
+            yes: false,
+        };
+        assert_eq!(io.run(|con| run(&op, None, &c, con)), 1);
+        assert!(!f.log.borrow().iter().any(|l| l == "rotate_own_key true"));
+        let op = Op::RotateKey {
+            finish: true,
+            yes: true,
+        };
+        let mut io = Io::new("");
+        io.run(|con| run(&op, None, &c, con));
+        assert!(f.log.borrow().iter().any(|l| l == "rotate_own_key true"));
     }
 
     #[test]

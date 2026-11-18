@@ -68,7 +68,11 @@ struct Plan {
 }
 
 /// One failure: the answer's code and text, and the record's outcome.
-struct Fail(ErrorCode, String, DialOutcome);
+pub(super) struct Fail(
+    pub(super) ErrorCode,
+    pub(super) String,
+    pub(super) DialOutcome,
+);
 
 fn invalid(m: &str) -> Fail {
     Fail(ErrorCode::Invalid, m.into(), DialOutcome::Refused)
@@ -473,20 +477,25 @@ fn exchange(
 }
 
 /// Whole messages from the pairing connection.
-struct Reader {
+pub(super) struct Reader {
     dec: Decoder,
 }
 
 impl Reader {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             dec: Decoder::new(Limits::default()),
         }
     }
 
+    /// The features the daemon granted (its hello).
+    pub(super) fn set_features(&mut self, f: u64) {
+        self.dec.set_features(f);
+    }
+
     /// The next control message that is not a ping (answered) or an
     /// unprompted notice (skipped).
-    fn next(
+    pub(super) fn next(
         &mut self,
         tls: &mut TlsTransport,
         w: &mut dyn std::io::Write,
@@ -518,6 +527,7 @@ impl Reader {
                     | ControlMsg::Refused { .. }
                     | ControlMsg::Paired { .. }
                     | ControlMsg::JoinWrap { .. }
+                    | ControlMsg::Done
                     | ControlMsg::Error { .. }),
                 ) => return Ok(c),
                 _ => {}
