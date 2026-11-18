@@ -88,7 +88,12 @@ impl FileSeqStore {
 impl SeqStore for FileSeqStore {
     fn load(&self, key: &KeyId) -> Result<u64, String> {
         let mut c = self.cache.lock().map_err(|_| "seq store poisoned")?;
-        Ok(self.current(&mut c)?.seq.get(&key.hex()).copied().unwrap_or(0))
+        Ok(self
+            .current(&mut c)?
+            .seq
+            .get(&key.hex())
+            .copied()
+            .unwrap_or(0))
     }
 
     fn store(&self, key: &KeyId, seq: u64) -> Result<(), String> {

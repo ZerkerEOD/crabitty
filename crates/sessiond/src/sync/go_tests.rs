@@ -267,21 +267,35 @@ fn two_desktops_converge_through_the_go_server() {
     std::fs::write(a.theme("go.toml"), "# canary-go-theme\n").unwrap();
     let text = std::fs::read_to_string(a.config()).unwrap();
     std::fs::write(a.config(), format!("{text}\n[notify]\nlog_text = true\n")).unwrap();
-    a.svc.round().unwrap_or_else(|e| panic!("{e}: {}", g.log_tail()));
+    a.svc
+        .round()
+        .unwrap_or_else(|e| panic!("{e}: {}", g.log_tail()));
     let uri = a.svc.invite().unwrap();
     b.svc.join(&uri).unwrap();
     b.svc.round().unwrap();
-    assert!(std::fs::read_to_string(b.config()).unwrap().contains("log_text = true"));
+    assert!(
+        std::fs::read_to_string(b.config())
+            .unwrap()
+            .contains("log_text = true")
+    );
     assert!(b.theme("go.toml").exists());
     // A simultaneous edit: a conflict copy on the later device.
     let bt = std::fs::read_to_string(b.config()).unwrap();
-    std::fs::write(b.config(), bt.replace("log_text = true", "log_text = false")).unwrap();
+    std::fs::write(
+        b.config(),
+        bt.replace("log_text = true", "log_text = false"),
+    )
+    .unwrap();
     let at = std::fs::read_to_string(a.config()).unwrap();
     std::fs::write(a.config(), format!("{at}default_rules = false\n")).unwrap();
     b.svc.round().unwrap();
     let r = a.svc.round().unwrap();
     assert_eq!(r.conflicts, 1, "{r:?}");
-    assert!(std::fs::read_to_string(a.config()).unwrap().contains("log_text = false"));
+    assert!(
+        std::fs::read_to_string(a.config())
+            .unwrap()
+            .contains("log_text = false")
+    );
     // Rotation, then B re-joins.
     a.svc.rotate().unwrap();
     let uri = a.svc.invite().unwrap();
@@ -381,7 +395,9 @@ fn an_expired_grant_is_renewed_after_the_go_servers_401() {
         },
         "a",
     );
-    a.svc.round().unwrap_or_else(|e| panic!("{e}: {}", g.log_tail()));
+    a.svc
+        .round()
+        .unwrap_or_else(|e| panic!("{e}: {}", g.log_tail()));
     assert_eq!(grants.renewals.load(Ordering::SeqCst), 1);
     a.svc.round().unwrap();
     assert_eq!(grants.renewals.load(Ordering::SeqCst), 1);

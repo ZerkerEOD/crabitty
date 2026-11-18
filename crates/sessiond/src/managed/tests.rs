@@ -91,7 +91,9 @@ fn rig_with(dir: Dir, notify: Notify) -> Rig {
         host: notify,
         host_set: BTreeSet::new(),
         on_change: Some(Arc::new(move |_: &Notify| *c.lock().unwrap() += 1)),
-        audit: Some(Arc::new(move |x: &ManagedAudit| a.lock().unwrap().push(x.clone()))),
+        audit: Some(Arc::new(move |x: &ManagedAudit| {
+            a.lock().unwrap().push(x.clone())
+        })),
     });
     Rig {
         dir,
@@ -199,7 +201,10 @@ fn a_host_that_refuses_managed_rules_refuses_every_document_but_removal() {
     r.svc.apply(DOC).unwrap();
     r.svc
         .set_host(&host("[notify]\naccept_managed = false\n"), BTreeSet::new());
-    assert_eq!(r.svc.effective(), host("[notify]\naccept_managed = false\n"));
+    assert_eq!(
+        r.svc.effective(),
+        host("[notify]\naccept_managed = false\n")
+    );
 }
 
 #[test]
@@ -220,7 +225,10 @@ fn host_entries_win_by_name_and_managed_ones_follow() {
             .collect()
     };
     assert_eq!(names(&eff.rule), ["shared", "only-managed"]);
-    assert_eq!(eff.rule.entries()[0]["events"].as_array().unwrap()[0].as_str(), Some("silence"));
+    assert_eq!(
+        eff.rule.entries()[0]["events"].as_array().unwrap()[0].as_str(),
+        Some("silence")
+    );
     // The host's `pager` wins; a managed `desktop` never replaces the
     // built-in one.
     assert_eq!(names(&eff.channel), ["pager", "chat"]);
@@ -242,7 +250,9 @@ fn host_entries_win_by_name_and_managed_ones_follow() {
 fn managed_entries_stop_at_the_rule_sets_caps() {
     let mut host_text = String::from("[notify]\n");
     for i in 0..63 {
-        host_text.push_str(&format!("[[notify.channel]]\nname = \"h{i}\"\nkind = \"test\"\n"));
+        host_text.push_str(&format!(
+            "[[notify.channel]]\nname = \"h{i}\"\nkind = \"test\"\n"
+        ));
     }
     let h = host(&host_text);
     let eff = effective_notify(
@@ -311,10 +321,21 @@ fn hostile_documents_never_panic() {
     let r = rig();
     let mut x: u64 = 0x2545_f491_4f6c_dd1d;
     let pieces = [
-        "[notify]\n", "[[notify.rule]]\n", "[[notify.channel]]\n", "[[notify.trigger]]\n",
-        "name = \"a\"\n", "events = [\"*\"]\n", "channels = [\"a\"]\n", "kind = \"test\"\n",
-        "regex = \"(a+)+$\"\n", "secret = \"S\"\n", "long_command = \"9h\"\n", "x = {",
-        "\u{0}", "when.any = [{ session_focused = false }]\n", "[notify.rule]\n",
+        "[notify]\n",
+        "[[notify.rule]]\n",
+        "[[notify.channel]]\n",
+        "[[notify.trigger]]\n",
+        "name = \"a\"\n",
+        "events = [\"*\"]\n",
+        "channels = [\"a\"]\n",
+        "kind = \"test\"\n",
+        "regex = \"(a+)+$\"\n",
+        "secret = \"S\"\n",
+        "long_command = \"9h\"\n",
+        "x = {",
+        "\u{0}",
+        "when.any = [{ session_focused = false }]\n",
+        "[notify.rule]\n",
     ];
     for _ in 0..300 {
         let mut doc = String::new();

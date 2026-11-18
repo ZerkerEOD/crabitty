@@ -269,7 +269,10 @@ pub fn check(doc: &str) -> Result<toml::Table, Vec<Diagnostic>> {
             .take(64)
             .map(|d| {
                 if d.line > 0 {
-                    diag(format!("line {}, column {}: {}", d.line, d.column, d.message))
+                    diag(format!(
+                        "line {}, column {}: {}",
+                        d.line, d.column, d.message
+                    ))
                 } else {
                     diag(d.message)
                 }
@@ -294,8 +297,8 @@ fn load(path: &std::path::Path) -> Result<Option<Stored>, String> {
         _ => {}
     }
     let b = crate::persist::read_private(path, MAX_DOC).map_err(|e| e.to_string())?;
-    let text = String::from_utf8(b)
-        .map_err(|_| format!("{}: not UTF-8 (refused)", path.display()))?;
+    let text =
+        String::from_utf8(b).map_err(|_| format!("{}: not UTF-8 (refused)", path.display()))?;
     let table = check(&text).map_err(|ds| {
         format!(
             "{}: refused ({})",
@@ -334,7 +337,11 @@ pub fn fuzz_managed_doc(data: &[u8]) {
         let eff = effective_notify(&host, &set, Some(&table));
         let (rules, _) = RuleSet::load(&eff.rules_table());
         // The merge never makes the host's own rules fail to load.
-        assert_eq!(rules.rejected(), 0, "a managed document broke the host's rules");
+        assert_eq!(
+            rules.rejected(),
+            0,
+            "a managed document broke the host's rules"
+        );
     }
 }
 
@@ -452,10 +459,7 @@ pub fn host_set_scalars(sources: &hermitty_config::Sources) -> BTreeSet<String> 
             continue;
         };
         let key = key.trim();
-        if let Some(k) = SCALARS
-            .iter()
-            .find(|k| key == format!("notify.{k}"))
-        {
+        if let Some(k) = SCALARS.iter().find(|k| key == format!("notify.{k}")) {
             out.insert(format!("notify.{k}"));
         }
     }

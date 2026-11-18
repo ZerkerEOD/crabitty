@@ -303,8 +303,8 @@ impl Engine {
                 .exchanges
                 .as_ref()
                 .ok_or("this daemon has no network helper for sync")?;
-            let origin = RelayUrl::parse(&url.origin())
-                .map_err(|e| format!("services.sync: {e}"))?;
+            let origin =
+                RelayUrl::parse(&url.origin()).map_err(|e| format!("services.sync: {e}"))?;
             let exchange = ex.pinned_sync(&origin, REQUEST_TIMEOUT);
             let grant = ctx.grants.as_ref().and_then(|g| g.current());
             let c = SyncClient::new(
@@ -475,7 +475,8 @@ impl Engine {
                 }
             }
         }
-        let mut names: BTreeSet<String> = self.files.files().into_iter().map(|f| f.logical).collect();
+        let mut names: BTreeSet<String> =
+            self.files.files().into_iter().map(|f| f.logical).collect();
         if let Some(st) = &self.state {
             names.extend(st.blobs.iter().map(|b| b.logical.clone()));
         }
@@ -506,7 +507,9 @@ impl Engine {
 
     fn fetch(&mut self, ctx: &Ctx, id: &[u8; 16]) -> Result<Fetched, String> {
         let ns = self.key.as_ref().ok_or("no sync key")?.ns;
-        let (blob, v) = self.call(ctx, |c| c.get(&ns, id)).map_err(|e| describe(&e))?;
+        let (blob, v) = self
+            .call(ctx, |c| c.get(&ns, id))
+            .map_err(|e| describe(&e))?;
         let k = self.key.as_ref().ok_or("no sync key")?;
         let plain = open_blob(k, id, v, &blob)
             .map_err(|_| "a blob that does not open with this key (ignored)".to_owned())?;
@@ -534,7 +537,11 @@ impl Engine {
         report: &mut RoundReport,
     ) -> Result<(), OneError> {
         let name = l.to_string();
-        let ns = self.key.as_ref().ok_or_else(|| OneError::fatal("no sync key"))?.ns;
+        let ns = self
+            .key
+            .as_ref()
+            .ok_or_else(|| OneError::fatal("no sync key"))?
+            .ns;
         for _ in 0..ATTEMPTS {
             let rec = self.state.as_ref().and_then(|s| s.record(&name)).cloned();
             let local_bytes = self.files.read_synced(l).map_err(OneError::file)?;
@@ -555,7 +562,10 @@ impl Engine {
                     let Some(bytes) = local_bytes else {
                         return Ok(());
                     };
-                    let k = self.key.as_ref().ok_or_else(|| OneError::fatal("no sync key"))?;
+                    let k = self
+                        .key
+                        .as_ref()
+                        .ok_or_else(|| OneError::fatal("no sync key"))?;
                     let sealed = frame(&name, &bytes)
                         .and_then(|p| seal_blob(k, &id, cas + 1, &p).map_err(|e| e.to_string()))
                         .map_err(OneError::file)?;
@@ -632,7 +642,8 @@ impl Engine {
                         }
                     }
                     if let Some(st) = self.state.as_mut() {
-                        st.observe(&id, v).map_err(|e| OneError::file(e.to_string()))?;
+                        st.observe(&id, v)
+                            .map_err(|e| OneError::file(e.to_string()))?;
                     }
                     let r = self.record(&name).map_err(OneError::file)?;
                     r.version = r.version.max(v);
@@ -678,7 +689,10 @@ impl Engine {
             .ns;
         match self.call(ctx, |c| c.get(&ns, id)) {
             Ok((blob, v)) => {
-                let k = self.key.as_ref().ok_or_else(|| OneError::fatal("no sync key"))?;
+                let k = self
+                    .key
+                    .as_ref()
+                    .ok_or_else(|| OneError::fatal("no sync key"))?;
                 let plain = open_blob(k, id, v, &blob).map_err(|_| {
                     OneError::file("a blob that does not open with this key (ignored)")
                 })?;
@@ -708,7 +722,9 @@ impl Engine {
             .checked_add(1)
             .ok_or("the sync key epoch is exhausted")?;
         // Everything live under the old key, opened.
-        let list = self.call(ctx, |c| c.list(&old_ns)).map_err(|e| describe(&e))?;
+        let list = self
+            .call(ctx, |c| c.list(&old_ns))
+            .map_err(|e| describe(&e))?;
         let mut contents: Vec<(String, Vec<u8>)> = Vec::new();
         for b in &list {
             match self.fetch(ctx, &b.id) {
@@ -914,16 +930,16 @@ pub fn describe(e: &SyncError) -> String {
             ServerCode::Unauthorized => format!(
                 "the sync server refused this device's signature or grant ({status} unauthorized)"
             ),
-            ServerCode::Forbidden => format!(
-                "the sync namespace belongs to another account ({status} forbidden)"
-            ),
+            ServerCode::Forbidden => {
+                format!("the sync namespace belongs to another account ({status} forbidden)")
+            }
             ServerCode::Limited => format!(
                 "the sync service's limits were reached ({status} limited); tried again later"
             ),
             ServerCode::TooLarge => format!("a file is too large for the sync service ({status})"),
-            ServerCode::Replay => format!(
-                "the sync server refused a repeated request number ({status} replay)"
-            ),
+            ServerCode::Replay => {
+                format!("the sync server refused a repeated request number ({status} replay)")
+            }
             _ => e.to_string(),
         },
         _ => e.to_string(),
@@ -932,10 +948,7 @@ pub fn describe(e: &SyncError) -> String {
 
 /// Keeps a service's free text short and printable.
 fn clean(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control())
-        .take(256)
-        .collect()
+    s.chars().filter(|c| !c.is_control()).take(256).collect()
 }
 
 fn load_key(ctx: &Ctx, epoch: u32) -> Result<Option<Zeroizing<[u8; 32]>>, String> {

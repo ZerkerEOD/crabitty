@@ -141,9 +141,7 @@ impl ConfigFiles {
                 };
                 let merged = try_merge_excluded(remote, local_text)
                     .map_err(|e| format!("the remote config cannot be merged: {e}"))?;
-                if let Err(r) =
-                    hermitty_config::parse_str(&merged, hermitty_config::Layer::User)
-                {
+                if let Err(r) = hermitty_config::parse_str(&merged, hermitty_config::Layer::User) {
                     let first = r
                         .diagnostics
                         .first()
@@ -175,7 +173,9 @@ impl ConfigFiles {
             write_atomic(&dir, &copy_name, old, None)?;
             copy = Some(dir.join(copy_name));
         }
-        let mode = std::fs::symlink_metadata(&path).ok().map(|m| m.permissions());
+        let mode = std::fs::symlink_metadata(&path)
+            .ok()
+            .map(|m| m.permissions());
         write_atomic(&dir, &name, &bytes, mode)?;
         Ok(match copy {
             Some(c) => Applied::Conflict(c),
@@ -254,9 +254,7 @@ impl FileSet for ConfigFiles {
     /// one); the agent itself decides with `resolve_fetched`.
     fn apply(&self, f: &SyncedFile, bytes: &[u8]) -> Result<Applied, String> {
         let l = hermitty_sync::check_synced_file(f).map_err(|e| e.to_string())?;
-        let differs = self
-            .read_synced(&l)?
-            .is_some_and(|local| local != bytes);
+        let differs = self.read_synced(&l)?.is_some_and(|local| local != bytes);
         self.write(&l, bytes, differs, crate::actor::now_ms())
     }
 }

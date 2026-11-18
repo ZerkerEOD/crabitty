@@ -304,7 +304,12 @@ fn two_desktops_converge_and_keep_host_only_tables() {
     assert!(a_now.contains("canary-host-a"), "{a_now}");
     // The server never saw a logical name, a host label or a theme text.
     for r in srv.requests() {
-        let all = format!("{} {:?} {}", r.url, r.headers, String::from_utf8_lossy(&r.body));
+        let all = format!(
+            "{} {:?} {}",
+            r.url,
+            r.headers,
+            String::from_utf8_lossy(&r.body)
+        );
         for needle in ["config", "theme:", "mine.toml", "canary"] {
             assert!(!all.contains(needle), "{needle} reached the server");
         }
@@ -360,7 +365,10 @@ fn a_server_rollback_is_refused_and_nothing_is_applied() {
     a.svc.round().unwrap();
     let text = a.read_config();
     for i in 0..2 {
-        a.write_config(&format!("{text}\n[notify]\nlong_command = \"{}s\"\n", 20 + i));
+        a.write_config(&format!(
+            "{text}\n[notify]\nlong_command = \"{}s\"\n",
+            20 + i
+        ));
         a.svc.round().unwrap();
     }
     let st = a.state();
@@ -444,7 +452,10 @@ fn join_material_round_trips_for_a_pairing_with_join() {
     let (j, wrap) = a.svc.join_material(&inv).unwrap();
     assert!(wrap.len() <= 256);
     let b = plain(&srv, &clock, "b");
-    assert!(b.svc.adopt_join_wrap(&j, &[8; 16], &wrap).is_err(), "bound to the invitation");
+    assert!(
+        b.svc.adopt_join_wrap(&j, &[8; 16], &wrap).is_err(),
+        "bound to the invitation"
+    );
     b.svc.adopt_join_wrap(&j, &inv, &wrap).unwrap();
     assert_eq!(b.state().ns, a.state().ns);
     // Neither the wrap nor j is kept anywhere on B but the key itself.
@@ -513,7 +524,11 @@ fn a_401_renews_the_grant_once_and_retries() {
     a.svc.round().unwrap();
     assert_eq!(grants.renewals.load(Ordering::SeqCst), 1);
     a.svc.round().unwrap();
-    assert_eq!(grants.renewals.load(Ordering::SeqCst), 1, "a valid grant is kept");
+    assert_eq!(
+        grants.renewals.load(Ordering::SeqCst),
+        1,
+        "a valid grant is kept"
+    );
     // Deny-listed: 401, the grant endpoint says not_entitled; one renewal
     // per round, never a loop.
     srv.deny(key.key_id());
@@ -548,7 +563,11 @@ fn the_three_bad_request_cases_stop_the_round_without_a_retry() {
     // `If-Version` on a route without it, a repeated header, a body of
     // another type: the server's three 400s all read `bad_request`.
     for _case in 0..3 {
-        scripted.next.lock().unwrap().push(answer(400, "bad_request"));
+        scripted
+            .next
+            .lock()
+            .unwrap()
+            .push(answer(400, "bad_request"));
         let before = scripted.seen.load(Ordering::SeqCst);
         let err = a.svc.round().unwrap_err();
         assert!(err.contains("fault in this client"), "{err}");
@@ -593,7 +612,10 @@ fn rotate_and_recovery_never_answer_a_network_peer() {
             }
         }
     }
-    match a.svc.answer(&local_peer(PeerKind::Local), ControlMsg::SyncRecovery) {
+    match a
+        .svc
+        .answer(&local_peer(PeerKind::Local), ControlMsg::SyncRecovery)
+    {
         ControlMsg::RecoveryCode { recovery_code } => {
             assert!(recovery_code.len() <= 128);
             let (ns, epoch, _) = hermitty_pairing::recovery_code_decode(&recovery_code).unwrap();
@@ -602,14 +624,19 @@ fn rotate_and_recovery_never_answer_a_network_peer() {
         other => panic!("{other:?}"),
     }
     assert_eq!(
-        a.svc.answer(&local_peer(PeerKind::Ssh), ControlMsg::SyncNow),
+        a.svc
+            .answer(&local_peer(PeerKind::Ssh), ControlMsg::SyncNow),
         ControlMsg::Done
     );
     assert_eq!(
-        a.svc.answer(&local_peer(PeerKind::Ssh), ControlMsg::SyncRotate),
+        a.svc
+            .answer(&local_peer(PeerKind::Ssh), ControlMsg::SyncRotate),
         ControlMsg::Done
     );
-    match a.svc.answer(&local_peer(PeerKind::Tls), ControlMsg::SyncStatus) {
+    match a
+        .svc
+        .answer(&local_peer(PeerKind::Tls), ControlMsg::SyncStatus)
+    {
         ControlMsg::SyncStatusReply(s) => {
             assert!(s.enabled);
             assert_eq!(s.epoch, Some(2));
@@ -619,7 +646,8 @@ fn rotate_and_recovery_never_answer_a_network_peer() {
         other => panic!("{other:?}"),
     }
     assert!(matches!(
-        a.svc.answer(&local_peer(PeerKind::Local), ControlMsg::DaemonInfo),
+        a.svc
+            .answer(&local_peer(PeerKind::Local), ControlMsg::DaemonInfo),
         ControlMsg::Error {
             code: ErrorCode::Protocol,
             ..
@@ -632,7 +660,11 @@ fn a_disabled_or_unconfigured_device_makes_no_request() {
     let (srv, clock) = server();
     let dir = TempDir::new("off");
     std::fs::create_dir_all(dir.0.join("config")).unwrap();
-    std::fs::write(dir.0.join("config/config.toml"), "[sync]\nenabled = false\n").unwrap();
+    std::fs::write(
+        dir.0.join("config/config.toml"),
+        "[sync]\nenabled = false\n",
+    )
+    .unwrap();
     let a = desk(
         Opts {
             exchange: Arc::new(Shared(srv.clone())),
@@ -644,11 +676,17 @@ fn a_disabled_or_unconfigured_device_makes_no_request() {
         },
         "off",
     );
-    match a.svc.answer(&local_peer(PeerKind::Local), ControlMsg::SyncNow) {
+    match a
+        .svc
+        .answer(&local_peer(PeerKind::Local), ControlMsg::SyncNow)
+    {
         ControlMsg::Error { message, .. } => assert!(message.contains("not enabled")),
         other => panic!("{other:?}"),
     }
-    match a.svc.answer(&local_peer(PeerKind::Local), ControlMsg::SyncRecovery) {
+    match a
+        .svc
+        .answer(&local_peer(PeerKind::Local), ControlMsg::SyncRecovery)
+    {
         ControlMsg::Error {
             code: ErrorCode::NotFound,
             ..
@@ -744,7 +782,11 @@ fn a_blob_moved_to_another_name_is_refused() {
     let theme_blob = srv
         .requests()
         .into_iter()
-        .find(|r| r.method == "PUT" && r.url.ends_with(&hermitty_relay_client::encoding::hex_encode(&one.id)))
+        .find(|r| {
+            r.method == "PUT"
+                && r.url
+                    .ends_with(&hermitty_relay_client::encoding::hex_encode(&one.id))
+        })
         .unwrap()
         .body;
     srv.rewind(&st.ns, &cfg.id, cfg.version + 1, theme_blob);
@@ -776,7 +818,10 @@ fn the_plaintext_frame_binds_the_name() {
     let id = blob_id(&k, "theme:a.toml");
     let p = engine::frame("theme:a.toml", b"x").unwrap();
     let (l, c) = engine::unframe(&k, &id, &p).unwrap();
-    assert_eq!((l.to_string(), c), ("theme:a.toml".to_owned(), b"x".to_vec()));
+    assert_eq!(
+        (l.to_string(), c),
+        ("theme:a.toml".to_owned(), b"x".to_vec())
+    );
     assert!(engine::unframe(&k, &blob_id(&k, "config"), &p).is_err());
     assert!(engine::unframe(&k, &id, &p[..2]).is_err());
     let mut bad = p.clone();
@@ -828,17 +873,17 @@ fn a_local_change_wakes_the_timer_after_the_debounce() {
     let n = srv.requests().len();
     std::fs::write(
         &user,
-        format!("[sync]\nenabled = true\n\n[services]\nsync = \"{URL}\"\n\n[notify]\nlog_text = true\n"),
+        format!(
+            "[sync]\nenabled = true\n\n[services]\nsync = \"{URL}\"\n\n[notify]\nlog_text = true\n"
+        ),
     )
     .unwrap();
     svc.config_changed();
-    while !srv
-        .requests()
-        .iter()
-        .skip(n)
-        .any(|r| r.method == "PUT")
-    {
-        assert!(std::time::Instant::now() < deadline, "the change was not sent");
+    while !srv.requests().iter().skip(n).any(|r| r.method == "PUT") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the change was not sent"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     svc.stop();

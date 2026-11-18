@@ -388,7 +388,12 @@ impl SyncService {
 
     /// Adopts the key in a `JoinWrap` fetched right after pairing with an
     /// invitation that carried `j` (11.3).
-    pub fn adopt_join_wrap(&self, j: &[u8; 32], inv_id: &[u8; 16], wrap: &[u8]) -> Result<(), String> {
+    pub fn adopt_join_wrap(
+        &self,
+        j: &[u8; 32],
+        inv_id: &[u8; 16],
+        wrap: &[u8],
+    ) -> Result<(), String> {
         self.with_engine(|e, ctx| e.adopt_wrap(ctx, j, inv_id, wrap))?;
         self.wake_now();
         Ok(())
@@ -447,7 +452,10 @@ fn run_round(inner: &Inner) -> Result<RoundReport, String> {
 fn timer(inner: &Arc<Inner>) {
     let mut last = Instant::now();
     loop {
-        let interval = lock(&inner.engine).settings.interval.max(Duration::from_secs(60));
+        let interval = lock(&inner.engine)
+            .settings
+            .interval
+            .max(Duration::from_secs(60));
         let mut w = lock(&inner.wake);
         loop {
             if inner.stop.load(Ordering::SeqCst) {
