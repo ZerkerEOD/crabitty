@@ -446,11 +446,11 @@ impl TestDaemon {
         } else {
             Box::new(crate::panes::ConfigFactory::new(startup))
         };
-        let server: Arc<dyn crate::actor::ConnServer> = Arc::new(crate::actor::conn_server(
-            &cfg,
-            &startup_config,
-            ports.plugins.clone(),
-        ));
+        let server: Arc<dyn crate::actor::ConnServer> = Arc::new({
+            let mut s = crate::actor::conn_server(&cfg, &startup_config, ports.plugins.clone());
+            s.dial = ports.dial.clone();
+            s
+        });
         // As `run_daemon`: hot reload of the services' configuration.
         let late_listen = services
             .as_ref()

@@ -188,9 +188,30 @@ fn begin_announces_acks_are_kept_and_switch_waits_unless_forced() {
         conn_a,
         ControlMsg::RotationAck { next_key_id: next },
     ));
-    wait_for(&rx_a, "Done", |m| *m == ControlMsg::Done);
+    // `RotationAck` has no answer (6.4, 7.7; J3): the file shows it.
+    let acked = |n: usize| {
+        let until = Instant::now() + WAIT;
+        while Instant::now() < until {
+            let reg = hermitty_pairing::Registry::load(&r.dir.join(DEVICES_FILE)).unwrap();
+            if reg.daemon_rotation.is_some_and(|d| d.acked.len() == n) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    };
+    assert!(acked(1), "the first acknowledgement is recorded");
     let reg = hermitty_pairing::Registry::load(&r.dir.join(DEVICES_FILE)).unwrap();
     assert_eq!(reg.daemon_rotation.unwrap().acked, vec![_a.key_id()]);
+    while let Ok(m) = rx_a.recv_timeout(Duration::from_millis(200)) {
+        assert!(
+            !matches!(
+                m,
+                Message::Control(ControlMsg::Done | ControlMsg::Error { .. })
+            ),
+            "no answer to RotationAck: {m:?}"
+        );
+    }
     assert!(matches!(
         rotation(&admin, RotationStep::Status),
         ControlMsg::DaemonKeyRotation {
@@ -214,7 +235,7 @@ fn begin_announces_acks_are_kept_and_switch_waits_unless_forced() {
         conn_b,
         ControlMsg::RotationAck { next_key_id: next },
     ));
-    wait_for(&rx_b, "Done", |m| *m == ControlMsg::Done);
+    assert!(acked(2), "the second acknowledgement is recorded");
     assert!(matches!(
         rotation(&admin, RotationStep::Status),
         ControlMsg::DaemonKeyRotation {

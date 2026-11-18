@@ -334,6 +334,16 @@ impl Actor {
         };
         match r {
             Route::Devices => match self.ports.devices.clone() {
+                Some(d) if matches!(c, ControlMsg::RotationAck { .. }) => {
+                    // 6.4, 7.7: `RotationAck` has no answer (the registry
+                    // records it; a refusal is not sent either).
+                    let tls = info.exporter.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("rotation-ack".into())
+                        .spawn(move || {
+                            let _ = d.answer(&peer, conn, c, tls.as_deref());
+                        });
+                }
                 Some(d) => {
                     let tls = info.exporter.clone();
                     self.on_worker(conn, move || d.answer(&peer, conn, c, tls.as_deref()));

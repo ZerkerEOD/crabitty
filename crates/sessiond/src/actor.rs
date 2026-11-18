@@ -3374,8 +3374,11 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         &late,
         &PortOptions::default(),
     )?;
-    let server: Arc<dyn ConnServer> =
-        Arc::new(conn_server(&cfg, &startup.config, ports.plugins.clone()));
+    let server: Arc<dyn ConnServer> = Arc::new({
+        let mut s = conn_server(&cfg, &startup.config, ports.plugins.clone());
+        s.dial = ports.dial.clone();
+        s
+    });
     let watcher = watch_config(
         sources,
         startup.config.clone(),
@@ -3848,6 +3851,30 @@ pub fn daemon_ports(
         }));
     }
     phase6.devices = Some(Arc::clone(&devices));
+    // The dialler (WP-DIAL): the device identity, `<state>/device`, the
+    // access log's `dial` records.
+    let dial = {
+        let mut d = crate::dial::DialOptions::new(&dirs.state, key_store.clone());
+        d.device_key = o.device_key.clone();
+        d.allow_plain_private = config.broker.allow_plain_private;
+        let log = files.clone() as Arc<dyn Persist>;
+        d.log = Some(Arc::new(move |r: crate::dial::DialLogRecord| {
+            let detail = r.detail();
+            log.access(crate::msg::AccessRecord {
+                time_ms: r.time_ms,
+                action: crate::msg::AccessAction::Dial,
+                session: None,
+                client_kind: None,
+                role: Some(r.peer.role_ceiling),
+                transport: r.peer.kind,
+                pid: r.peer.pid,
+                uid: r.peer.uid,
+                bridge_addr: None,
+                detail: Some(detail),
+            });
+        }));
+        crate::dial::DialService::start(d)
+    };
     let ports = Ports {
         bus: events.clone().map(|e| e as Arc<dyn Bus>),
         persist: Some(files.clone() as Arc<dyn Persist>),
@@ -3864,7 +3891,7 @@ pub fn daemon_ports(
         devices: Some(devices as Arc<dyn crate::msg::DevicesPort>),
         services: None,
         sync: None,
-        dial: None,
+        dial: Some(dial as Arc<dyn crate::msg::DialPort>),
         broker: None,
         push: None,
         managed: None,

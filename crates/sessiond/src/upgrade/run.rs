@@ -579,11 +579,11 @@ fn serve(
     ports.dormant.extend(start.dormant);
     let capture = Arc::new(CapturePersist::new(ports.persist.take()));
     ports.persist = Some(Arc::clone(&capture) as Arc<dyn Persist>);
-    let server: Arc<dyn ConnServer> = Arc::new(crate::actor::conn_server(
-        &cfg,
-        &startup.config,
-        ports.plugins.clone(),
-    ));
+    let server: Arc<dyn ConnServer> = Arc::new({
+        let mut s = crate::actor::conn_server(&cfg, &startup.config, ports.plugins.clone());
+        s.dial = ports.dial.clone();
+        s
+    });
     let watcher = crate::actor::watch_config(
         sources,
         startup.config.clone(),

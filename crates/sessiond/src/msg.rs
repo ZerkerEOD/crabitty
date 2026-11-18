@@ -472,6 +472,9 @@ pub enum AccessAction {
     GrantDeposit,
     /// Failed authentications and rate-limit hits, summarised.
     AuthFailureSummary,
+    /// A dial for a local client (supporter-services 6.5): target kind,
+    /// daemon key id, outcome.
+    Dial,
 }
 
 /// One access-log record (spec 16.5); the hash chain is added by

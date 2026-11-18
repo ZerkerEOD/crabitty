@@ -248,6 +248,9 @@ pub struct ConnConfig {
     pub timeouts: Timeouts,
     /// The clock of the per-client request rates.
     pub rate_clock: RateClock,
+    /// The dialler (supporter-services 6.5; `None`: `Dial` goes to the
+    /// actor, which answers `Unsupported`).
+    pub dial: Option<Arc<dyn crate::msg::DialPort>>,
 }
 
 impl std::fmt::Debug for ConnConfig {
@@ -274,6 +277,7 @@ impl ConnConfig {
             registry,
             timeouts: Timeouts::default(),
             rate_clock: Arc::new(Instant::now),
+            dial: None,
         }
     }
 }
@@ -689,6 +693,9 @@ enum Cmd {
     Blob([u8; 32]),
     Answered(ControlMsg),
     Wake,
+    /// `Dial` (supporter-services 6.5): flush the control lane and end
+    /// without shutting the transport down; the reader hands it over.
+    Handover,
     Close {
         bye: Option<ByeReason>,
         error: Option<String>,
@@ -1025,6 +1032,8 @@ pub struct StreamServer {
     pub pending: PendingSlots,
     /// Timeouts.
     pub timeouts: Timeouts,
+    /// The dialler (supporter-services 6.5).
+    pub dial: Option<Arc<dyn crate::msg::DialPort>>,
 }
 
 impl std::fmt::Debug for StreamServer {
@@ -1046,6 +1055,7 @@ impl StreamServer {
             log: Arc::new(|line: &str| eprintln!("{line}")),
             pending: PendingSlots::new(pending),
             timeouts: Timeouts::default(),
+            dial: None,
         }
     }
 
@@ -1072,6 +1082,7 @@ impl crate::actor::ConnServer for StreamServer {
             timeouts: self.timeouts,
             actor: Arc::new(h),
             rate_clock: Arc::new(Instant::now),
+            dial: self.dial.clone(),
         };
         if let Err(e) = spawn(conn, t, cfg) {
             (self.log)(&format!("connection {}: not served: {e}", conn.0));
@@ -1229,6 +1240,8 @@ struct Reader {
     read_only_log: LogGate,
     channels: BTreeSet<ChanId>,
     hook_busy: Arc<AtomicBool>,
+    /// A local client's `Dial`: the transport goes to the dialler.
+    handover: Option<hermitty_session_proto::msg::DialTarget>,
 }
 
 fn protocol(e: impl std::fmt::Display) -> CloseReason {
@@ -1246,6 +1259,7 @@ impl Reader {
             read_only_log: LogGate::default(),
             channels: BTreeSet::new(),
             hook_busy: Arc::new(AtomicBool::new(false)),
+            handover: None,
         }
     }
 
@@ -1259,6 +1273,10 @@ impl Reader {
             Err(r) => r,
         };
         self.pending = None;
+        if let Some(target) = self.handover.take() {
+            self.hand_over(t, sched, &exit, target);
+            return;
+        }
         let error = match &reason {
             CloseReason::Protocol(m) => {
                 (self.shared.log)(&format!(
@@ -1299,6 +1317,42 @@ impl Reader {
             self.cfg
                 .actor
                 .post(ActorMsg::ConnClosed(self.shared.id, reason));
+        }
+    }
+
+    /// `Dial` from a local client (supporter-services 6.5): the scheduler
+    /// flushes what it has and ends without shutting the transport down,
+    /// the actor sees the connection close, and the dialler takes the
+    /// transport over (it answers `Dialed` or `Error` on it itself). A
+    /// scheduler that does not end within a second (a client that does not
+    /// read) closes the connection instead.
+    fn hand_over(
+        &mut self,
+        t: Box<dyn Transport>,
+        sched: JoinHandle<()>,
+        exit: &Receiver<()>,
+        target: hermitty_session_proto::msg::DialTarget,
+    ) {
+        let ended = self.shared.cmds.try_send(Cmd::Handover).is_ok()
+            && matches!(
+                exit.recv_timeout(Duration::from_secs(1)),
+                Err(RecvTimeoutError::Disconnected)
+            );
+        self.shared.set_reason(CloseReason::Closed);
+        self.shared.closed.store(true, Ordering::Release);
+        if !ended {
+            t.shutdown();
+        }
+        let _ = sched.join();
+        lock(&self.cfg.registry.0).remove(&self.shared.id);
+        if self.shared.accepted.load(Ordering::Acquire) {
+            self.cfg
+                .actor
+                .post(ActorMsg::ConnClosed(self.shared.id, CloseReason::Closed));
+        }
+        if ended && let Some(port) = &self.cfg.dial {
+            let peer = lock(&self.shared.peer).clone();
+            port.dial(&peer, target, t);
         }
     }
 
@@ -1504,6 +1558,17 @@ impl Reader {
                         payload,
                         pane,
                     } => self.hook(plugin, args, payload, pane),
+                    ControlMsg::Dial { target }
+                        if self.cfg.dial.is_some()
+                            && lock(&self.shared.peer).kind
+                                == hermitty_session_transport::PeerKind::Local =>
+                    {
+                        // Supporter-services 6.5: the dialler takes this
+                        // connection over (network peers go on to the
+                        // actor, which refuses them, 6.6).
+                        self.handover = Some(target);
+                        return Err(CloseReason::Closed);
+                    }
                     other => self.cfg.actor.post(ActorMsg::Control(id, other)),
                 }
                 Ok(())
@@ -1942,6 +2007,10 @@ impl Scheduler {
                 self.queue(&Message::Control(m));
                 self.flush_control();
                 self.shared.shut(CloseReason::Closed);
+                return false;
+            }
+            Cmd::Handover => {
+                self.flush_control();
                 return false;
             }
             Cmd::Close { bye, error } => {
