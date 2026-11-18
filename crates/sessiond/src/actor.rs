@@ -3725,6 +3725,10 @@ pub struct PortOptions {
     /// The sync agent's network (`None`: the `net-fetch` helper beside
     /// this executable; tests pass in-process exchanges).
     pub sync_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
+    /// The grant agent's network (`None`: the relay agent's exchanges,
+    /// the `net-fetch` helper; tests pass in-process exchanges so the
+    /// agent requests and deny-lists against the Go services, 9.6, 4.4).
+    pub service_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
     /// The device's sync grant (WP-SERVICES' grant agent; `None`: requests
     /// carry no grant, as under the `none` authorizer).
     pub sync_grants: Option<Arc<dyn crate::sync::SyncGrants>>,
@@ -3746,6 +3750,7 @@ impl std::fmt::Debug for PortOptions {
             .field("net_limits", &self.net_limits)
             .field("sources", &self.sources)
             .field("sync_exchanges", &self.sync_exchanges.is_some())
+            .field("service_exchanges", &self.service_exchanges.is_some())
             .field("sync_grants", &self.sync_grants.is_some())
             .finish()
     }
@@ -4074,7 +4079,10 @@ pub fn daemon_ports(
         );
         so.devices = Some(devices.clone() as Arc<dyn crate::services::DeviceDirectory>);
         so.relay = relay.clone().map(|r| r as Arc<dyn crate::push::RelayLink>);
-        so.exchanges = relay.as_ref().map(|r| r.exchanges());
+        so.exchanges = o
+            .service_exchanges
+            .clone()
+            .or_else(|| relay.as_ref().map(|r| r.exchanges()));
         so.persist = Some(files.clone() as Arc<dyn Persist>);
         so.config = crate::services::ConfiguredUrls::of(config);
         if let Some(k) = &o.device_key {

@@ -160,6 +160,10 @@ pub struct TestOptions {
     /// Phase 6 (EXIT6): the sync agent's grants; `None`: the grant
     /// agent's device-subject sync grant, as in the daemon.
     pub sync_grants: Option<Arc<dyn crate::sync::SyncGrants>>,
+    /// Phase 6: the grant agent's network (`None`: the relay agent's
+    /// exchanges, so the [`helper`](Self::helper)'s or none; exit tests pass
+    /// in-process exchanges to the Go services).
+    pub service_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
 }
 
 impl Default for TestOptions {
@@ -190,6 +194,7 @@ impl Default for TestOptions {
             helper: None,
             sync_exchanges: None,
             sync_grants: None,
+            service_exchanges: None,
         }
     }
 }
@@ -450,6 +455,7 @@ impl TestDaemon {
                     sources: Some(sources.clone()),
                     sync_exchanges: o.sync_exchanges.clone(),
                     sync_grants: o.sync_grants.clone(),
+                    service_exchanges: o.service_exchanges.clone(),
                 },
             )?;
             (p, Some(s))

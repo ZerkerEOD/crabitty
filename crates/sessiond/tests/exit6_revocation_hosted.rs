@@ -212,3 +212,108 @@ fn revoked_devices_are_cut_off_over_tls_and_at_the_broker() {
         _ => unreachable!(),
     }
 }
+
+/// The grant agent's network in this test: every exchange to the broker
+/// (its grant endpoint) over loopback HTTP.
+struct ToBroker(String);
+
+impl hermitty_sessiond::relay::exchange::Exchanges for ToBroker {
+    fn pinned(
+        &self,
+        _origin: &hermitty_relay_client::RelayUrl,
+        _t: Duration,
+    ) -> std::sync::Arc<dyn hermitty_relay_client::Exchange> {
+        std::sync::Arc::new(exit6_go::http::Http {
+            addr: self.0.clone(),
+        })
+    }
+}
+
+/// 4.4, 9.3: a daemon that holds the tunnel credential asks the grant
+/// service to deny-list a revoked device's subject (`POST /v1/deny`); the
+/// broker's grant endpoint then refuses that subject a new grant.
+#[test]
+fn a_revocation_deny_lists_the_device_at_the_grant_service() {
+    let bins = exit6_go::broker_bin(false).and_then(|b| Ok((b, exit6_go::fake_bin()?)));
+    let (broker_bin, fake_bin) = match bins {
+        Ok(b) => b,
+        Err(why) => {
+            hermitty_sessiond::testing::skip("exit6_revocation_hosted (deny)", &why);
+            return;
+        }
+    };
+    let fake = exit6_go::Fake::start(&fake_bin);
+    let broker = exit6_go::start_broker(&broker_bin, &fake.authorizer(), false);
+    let td = hermitty_sessiond::testing::TestDaemon::start_with(
+        hermitty_sessiond::testing::TestOptions {
+            scripted: true,
+            services: true,
+            net_limits: Some(exit6_go::relaxed()),
+            config_toml: format!(
+                "[services]\ntunnel = \"{0}\"\n\n[broker]\nenabled = true\nallow_plain_private = true\n",
+                broker.url()
+            ),
+            broker_url: Some(broker.url()),
+            service_exchanges: Some(std::sync::Arc::new(ToBroker(broker.addr.to_string()))),
+            ..hermitty_sessiond::testing::TestOptions::default()
+        },
+    )
+    .expect("test daemon");
+    let admin = td.connect();
+    // The daemon holds the credential: its own grant agent gets the tunnel
+    // grant (9.6) and the link registers with it.
+    admin.send(ControlMsg::ServiceSet {
+        service: hermitty_session_proto::msg::ServiceKind::Tunnel,
+        url: format!("http://{}@{}", fake.key, broker.addr),
+    });
+    assert_eq!(
+        admin.expect("Done", |m| matches!(
+            m,
+            ControlMsg::Done | ControlMsg::Error { .. }
+        )),
+        ControlMsg::Done
+    );
+    exit6_go::wait_registered(&td, &broker);
+
+    // A device paired through the broker, holding a tunnel grant of its own
+    // issued under the same credential.
+    let dev = exit6_common::fresh_device();
+    let uri = exit6_go::invite_broker(&admin, DeviceRole::ReadWrite, false);
+    let (d, _, _, _) = exit6_go::pair_through_broker(&uri, &dev);
+    let ask = || {
+        hermitty_grant::request_grants(
+            &broker.http(),
+            &hermitty_grant::ServiceUrl::parse(
+                &format!("http://{}@{}", fake.key, broker.addr),
+                hermitty_grant::Service::Tunnel,
+            )
+            .expect("URL"),
+            &[hermitty_grant::Subject {
+                key: dev.public(),
+                class: hermitty_grant::SubjectClass::Device,
+                platform: hermitty_grant::Platform::Android,
+                install_id: [0x42; 16],
+                name: None,
+            }],
+        )
+        .expect("POST /v1/grant")
+    };
+    assert!(
+        matches!(ask().as_slice(), [hermitty_grant::GrantOutcome::Granted(_)]),
+        "the device's subject is granted before"
+    );
+
+    admin.send(ControlMsg::DeviceRevoke {
+        key_id: dev.key_id().0,
+    });
+    admin.expect("Done", |m| matches!(m, ControlMsg::Done));
+    assert!(d.closed_within(Duration::from_millis(100)), "closed");
+    assert!(
+        wait_for(exit6_go::SLOW, || matches!(
+            ask().as_slice(),
+            [hermitty_grant::GrantOutcome::Refused { code, .. }] if code == "not_entitled"
+        )),
+        "the grant service deny-listed the revoked device\n{}",
+        broker.log_text()
+    );
+}
