@@ -404,10 +404,13 @@ pub fn go_broker() -> Option<PathBuf> {
 
 /// Says why a Go run is skipped.
 pub fn skip_go(test: &str) {
-    eprintln!(
-        "skipping the Go broker run of {test}: the services checkout was not found \
-         (set {}_SERVICES_REPO)",
-        hermitty_brand::ENV_PREFIX
+    // Through the shared skip (standard error and the gate's skip log).
+    crate::testing::skip(
+        test,
+        &format!(
+            "the Go broker run: the services checkout was not found (set {}_SERVICES_REPO)",
+            hermitty_brand::ENV_PREFIX
+        ),
     );
 }
 

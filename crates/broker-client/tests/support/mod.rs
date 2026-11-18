@@ -966,12 +966,33 @@ pub fn go_broker_binary() -> Option<PathBuf> {
 }
 
 pub fn skip_go(test: &str) {
-    eprintln!(
-        "skipping the Go broker run of {test}: the services checkout was not found \
-         (set {}_SERVICES_REPO); the in-process fake ran instead",
+    let why = format!(
+        "the Go broker run: the services checkout was not found (set {}_SERVICES_REPO); \
+         the in-process fake ran instead",
         hermitty_brand::ENV_PREFIX
     );
+    eprintln!("skipping: {test}: {why}");
+    log_skip(test, &why);
 }
+
+/// Records a skip in the gate's skip log (`<ENV_PREFIX>_TEST_SKIP_LOG`,
+/// `scripts/phase5/gate-skips.sh`; the same format as
+/// `hermitty_sessiond::testing::skip`), so a gate run without the services
+/// checkout lists this test instead of passing it silently.
+fn log_skip(test: &str, why: &str) {
+    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)) {
+        use std::io::Write as _;
+        let line = format!("{test}\t{}\n", why.replace(['\n', '\t'], " "));
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
 
 /// How to run the Go broker.
 #[derive(Default)]

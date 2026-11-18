@@ -59,12 +59,15 @@ fn services_repo() -> Option<PathBuf> {
 
 #[test]
 fn go_services_accept_our_shared_fixtures_when_present() {
+    let test = "go_services_accept_our_shared_fixtures_when_present";
     let Some(repo) = services_repo() else {
-        eprintln!(
-            "skipping: the services checkout was not found next to this one \
+        let why = format!(
+            "the services checkout was not found next to this one \
              (set {}_SERVICES_REPO to run the Go side of the cross-checks)",
             hermitty_brand::ENV_PREFIX
         );
+        eprintln!("skipping: {why}");
+        log_skip(test, &why);
         return;
     };
     // This repository's root (crates/grant/../..).
@@ -94,6 +97,7 @@ fn go_services_accept_our_shared_fixtures_when_present() {
         Ok(o) => o,
         Err(e) => {
             eprintln!("skipping: no Go toolchain ({e})");
+            log_skip(test, &format!("no Go toolchain ({e})"));
             return;
         }
     };
@@ -112,4 +116,22 @@ fn go_services_accept_our_shared_fixtures_when_present() {
         );
     }
     eprintln!("the Go services accept our fixtures: {}", names.join(", "));
+}
+
+/// Records a skip in the gate's skip log (`<ENV_PREFIX>_TEST_SKIP_LOG`,
+/// `scripts/phase5/gate-skips.sh`; the same format as
+/// `hermitty_sessiond::testing::skip`), so a gate run without the services
+/// checkout lists this test instead of passing it silently.
+fn log_skip(test: &str, why: &str) {
+    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)) {
+        use std::io::Write as _;
+        let line = format!("{test}\t{}\n", why.replace(['\n', '\t'], " "));
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
 }
