@@ -20,17 +20,19 @@
 //!   ClientHello whose only key share is X25519MLKEM768 (0x11EC), and no
 //!   key of the device or of the daemon appears in the forwarded bytes (TLS
 //!   1.3 encrypts both raw public keys);
-//! - positive control (`the_canary_search_finds_canaries_sent_in_clear`):
-//!   the same search over the tap of a second brokertap broker finds
-//!   canaries a test daemon link and a device send through it without TLS,
-//!   in each view (raw, base64, hex, zstd).
+//! - positive control of 23.5 (`the_canaries_are_found_when_tls_is_turned_off`):
+//!   attach-protocol `Input` messages carrying the canaries cross a
+//!   brokertap broker over `TlsTransport::plaintext_duplex_for_tests`
+//!   (`session-tls/insecure-test-plaintext`, enabled only by this
+//!   package's dev-dependency; `just session-guards` refuses it in every
+//!   product graph and checks that it sees it in this test build), and the
+//!   same search finds every canary;
+//! - the search's own control (`the_canary_search_finds_canaries_sent_in_clear`):
+//!   canaries sent without TLS are found in each view (raw, base64, hex,
+//!   zstd).
 //!
 //! Not here: a plugin channel message (needs a plugin with a channel in
-//! the test daemon); the positive control with the attach protocol over
-//! `session-tls/insecure-test-plaintext` (the feature is not reachable
-//! from this crate's tests without a sessiond feature; the control sends
-//! raw bytes through the same broker and tap instead; see the EXIT6
-//! report).
+//! the test daemon).
 
 #![cfg(target_os = "linux")]
 
