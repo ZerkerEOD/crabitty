@@ -578,6 +578,8 @@ struct ServiceState {
 pub struct ListenService {
     state: Arc<Mutex<ServiceState>>,
     log: LogSink,
+    /// Ends the retry thread (dropped at the stop).
+    retry_stop: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl std::fmt::Debug for ListenService {
@@ -620,6 +622,7 @@ impl ListenService {
                 deps,
             })),
             log,
+            retry_stop: Mutex::new(None),
         };
         s.reconfigure(initial);
         s.spawn_retry(retry);
@@ -634,26 +637,24 @@ impl ListenService {
     fn spawn_retry(&self, every: Duration) {
         let weak = Arc::downgrade(&self.state);
         let log = Arc::clone(&self.log);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        *lock(&self.retry_stop) = Some(tx);
         let _ = std::thread::Builder::new()
             .name("listen-retry".into())
             .spawn(move || {
-                let step = every
-                    .min(Duration::from_millis(200))
-                    .max(Duration::from_millis(10));
-                let mut waited = Duration::ZERO;
+                // One wake-up per interval (the idle budget), and at once
+                // at the stop (the sender is dropped).
                 loop {
-                    std::thread::sleep(step);
-                    waited += step;
+                    match rx.recv_timeout(every) {
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        _ => return,
+                    }
                     let Some(state) = weak.upgrade() else {
                         return;
                     };
                     if matches!(lock(&state).phase, Phase::Stopped) {
                         return;
                     }
-                    if waited < every {
-                        continue;
-                    }
-                    waited = Duration::ZERO;
                     let mut s = lock(&state);
                     let wanted = s.wanted;
                     if wanted.address.is_none() {
@@ -776,6 +777,7 @@ impl ListenService {
 
     /// Stops the listener and closes its connections. Idempotent.
     pub fn stop(&self) {
+        lock(&self.retry_stop).take();
         let old = std::mem::replace(&mut lock(&self.state).phase, Phase::Stopped);
         if let Phase::Ready(l) = old {
             l.stop();
