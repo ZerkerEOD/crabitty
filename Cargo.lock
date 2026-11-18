@@ -1901,13 +1901,19 @@ version = "0.0.0"
 dependencies = [
  "hermitty-brand",
  "hermitty-broker-client",
+ "hermitty-core",
  "hermitty-crypto",
+ "hermitty-grant",
  "hermitty-pairing",
+ "hermitty-relay-client",
  "hermitty-session-client",
  "hermitty-session-proto",
  "hermitty-session-tls",
  "hermitty-session-transport",
+ "hermitty-sessiond",
+ "hermitty-vt-core",
  "hermitty-ws",
+ "serde_json",
 ]
 
 [[package]]
