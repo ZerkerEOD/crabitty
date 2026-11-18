@@ -25,6 +25,11 @@
 //! `["daemon"]` or both), `[[hook]]`, `[[channel]]`, `[[channel_kind]]` and
 //! the activation events `onHook:`, `onChannel:`, `onNotifyKind:`,
 //! `onEvent:<pattern>` and `onSession`. A 1.0 manifest parses unchanged.
+//!
+//! Settings sync (supporter-services spec 11.5) adds `sync`: at most
+//! [`MAX_SYNC_FILES`] files inside the plugin's data directory that travel
+//! with the user's synced settings ([`sync_path`] says which paths are
+//! accepted). A manifest without it parses unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -382,9 +387,20 @@ pub const MAX_HOOK_TIMEOUT_S: u32 = 600;
 pub const MAX_REMOTE_DECLS: usize = 16;
 /// Most options of one `[[channel_kind]]`.
 pub const MAX_CHANNEL_OPTIONS: usize = 32;
-/// Channel kinds built into the core (remote-sessions spec 14.1); a plugin
-/// cannot declare them.
-pub const BUILTIN_CHANNEL_KINDS: &[&str] = &["desktop", "log", "test"];
+/// Channel kinds built into the core (remote-sessions spec 14.1; `push`
+/// since supporter-services spec 10.3); a plugin cannot declare them.
+pub const BUILTIN_CHANNEL_KINDS: &[&str] = &["desktop", "log", "test", "push"];
+
+/// Most files a plugin declares for settings sync (`sync`;
+/// supporter-services spec 11.5).
+pub const MAX_SYNC_FILES: usize = 8;
+/// Largest file the sync agent carries for a plugin, in bytes (spec 11.5;
+/// enforced where the file is read and applied).
+pub const MAX_SYNC_FILE_BYTES: u64 = 1 << 20;
+/// Longest `sync` path, in bytes.
+pub const MAX_SYNC_PATH_BYTES: usize = 128;
+/// Most components of a `sync` path.
+pub const MAX_SYNC_PATH_DEPTH: usize = 4;
 
 fn default_hook_timeout() -> u32 {
     DEFAULT_HOOK_TIMEOUT_S
@@ -536,6 +552,10 @@ pub struct Manifest {
     pub channels: Vec<ChannelDecl>,
     /// Notification channel kinds (`[[channel_kind]]`, API 1.1).
     pub channel_kinds: Vec<ChannelKindDecl>,
+    /// Files in the plugin's data directory that settings sync carries
+    /// (`sync = ["hosts.toml"]`; supporter-services spec 11.5): relative
+    /// paths, at most [`MAX_SYNC_FILES`], each accepted by [`sync_path`].
+    pub sync: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -588,6 +608,8 @@ struct Raw {
     channels: Vec<ChannelDecl>,
     #[serde(default, rename = "channel_kind")]
     channel_kinds: Vec<ChannelKindDecl>,
+    #[serde(default)]
+    sync: Vec<String>,
 }
 
 /// Why a manifest was rejected.
@@ -704,6 +726,7 @@ impl Manifest {
             hooks: raw.hooks,
             channels: raw.channels,
             channel_kinds: raw.channel_kinds,
+            sync: raw.sync,
         };
         m.validate()?;
         Ok(m)
@@ -836,7 +859,30 @@ impl Manifest {
             // Accepted only for bundled plugins; checked at install, where
             // the trust level is known (spec 4.1).
         }
-        self.validate_api_1_1()
+        self.validate_api_1_1()?;
+        self.validate_sync()
+    }
+
+    /// `sync` (supporter-services spec 11.5): at most [`MAX_SYNC_FILES`]
+    /// distinct paths (compared without case, as on Windows), each a
+    /// [`sync_path`].
+    fn validate_sync(&self) -> Result<(), ManifestError> {
+        if self.sync.len() > MAX_SYNC_FILES {
+            return Err(ManifestError::Invalid(format!(
+                "sync: at most {MAX_SYNC_FILES} files"
+            )));
+        }
+        let mut seen = BTreeSet::new();
+        for p in &self.sync {
+            sync_path(p)?;
+            if !seen.insert(p.to_ascii_lowercase()) {
+                return Err(ManifestError::Invalid(format!(
+                    "sync: {:?} is listed twice",
+                    clip(p)
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The API 1.1 fields (remote-sessions spec 16): `hosts`, `[[hook]]`,
@@ -1075,6 +1121,48 @@ fn key(what: &str, s: &str) -> Result<(), ManifestError> {
         )));
     }
     Ok(())
+}
+
+/// Device names Windows reserves in every directory, with or without an
+/// extension (`nul.toml` names the device too).
+const WINDOWS_DEVICE_NAMES: &[&str] = &[
+    "con", "prn", "aux", "nul", "conin$", "conout$", "com0", "com1", "com2", "com3", "com4",
+    "com5", "com6", "com7", "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6",
+    "lpt7", "lpt8", "lpt9",
+];
+
+/// A file a plugin may declare for settings sync (supporter-services spec
+/// 11.5), inside the plugin's data directory: relative and `/`-separated,
+/// 1 to [`MAX_SYNC_PATH_BYTES`] bytes in at most [`MAX_SYNC_PATH_DEPTH`]
+/// components; each component 1 to 64 of `A-Z a-z 0-9 . _ -`, not
+/// starting with `.` (no `.`, `..` or hidden names) and not ending with
+/// `.`; no Windows device name (`con`, `nul.toml`, `com1`). So no absolute
+/// path, drive, backslash, traversal, empty component or control
+/// character can name a file outside the data directory on any platform.
+pub fn sync_path(p: &str) -> Result<(), ManifestError> {
+    let component_ok = |c: &str| {
+        let stem = c.split('.').next().unwrap_or(c).to_ascii_lowercase();
+        !c.is_empty()
+            && c.len() <= 64
+            && !c.starts_with('.')
+            && !c.ends_with('.')
+            && c.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && !WINDOWS_DEVICE_NAMES.contains(&stem.as_str())
+    };
+    let ok = !p.is_empty()
+        && p.len() <= MAX_SYNC_PATH_BYTES
+        && p.split('/').count() <= MAX_SYNC_PATH_DEPTH
+        && p.split('/').all(component_ok);
+    if ok {
+        Ok(())
+    } else {
+        Err(ManifestError::Invalid(format!(
+            "sync: {:?} must be a relative path inside the plugin's data directory \
+             (letters, digits, '.', '_', '-'; no '..', hidden or device names)",
+            clip(p)
+        )))
+    }
 }
 
 /// A path inside the plugin directory: relative, `/`-separated, no `.`,

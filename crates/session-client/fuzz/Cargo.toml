@@ -1,0 +1,49 @@
+# cargo-fuzz project for the session client's Phase 6 answers and the Dial
+# preamble (docs/specs/supporter-services.md 23.4).
+#
+# Kept out of the repository workspace like the other fuzz projects: it
+# declares its own workspace, so the root `cargo` commands, `cargo deny`
+# and `just ci` never see libFuzzer. Each target's body is
+# `<crate>::fuzz::<target>`, which the crate's stable replay test
+# (`tests/fuzz_replay.rs`) also runs over `seeds/` and `regressions/`.
+#
+#   cd crates/session-client/fuzz && cargo +nightly fuzz run answers -- \
+#       -max_total_time=600 corpus/answers seeds/answers
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-session-client-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-session-client = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "answers"
+path = "fuzz_targets/answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dial_preamble"
+path = "fuzz_targets/dial_preamble.rs"
+test = false
+doc = false
+bench = false

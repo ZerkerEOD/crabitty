@@ -19,7 +19,10 @@
 //! (`docs/specs/remote-sessions.md` section 21) adds `[session]`,
 //! `[sessiond]`, `[client]`, `[notify]`, `[relay]` and `[tmux]` (the types
 //! live in [`crate::remote`]), `colors.letterbox`, and the profile keys
-//! `persistent` and `monitor`.
+//! `persistent` and `monitor`. Phase 6 (`docs/specs/supporter-services.md`
+//! section 19) adds `[sessiond.listen]`, `[broker]`, `[services]`,
+//! `[sync]` (the types live in [`crate::services`]) and
+//! `notify.accept_managed`.
 
 use std::collections::BTreeMap;
 
@@ -30,6 +33,7 @@ pub use crate::remote::{
     Bell, Client, ClientAction, ClientCaps, Notify, ProfileMonitor, RawTables, Relay, Resurrect,
     Session, SessionHost, Sessiond, SessiondLimits, SizePolicy, StatusPosition, Subscribe, Tmux,
 };
+pub use crate::services::{Broker, PublicBind, Services, SessiondListen, SettingsSync};
 pub use crate::units::{ByteSize, Cap, Duration};
 use crate::{ActionRef, ColorValue};
 
@@ -118,6 +122,13 @@ pub struct Config {
     pub relay: Relay,
     /// tmux control mode. Phase 5.
     pub tmux: Tmux,
+    /// This daemon's link to a hosted channel. Phase 6.
+    pub broker: Broker,
+    /// Addresses of the sync and tunnel services (never a credential).
+    /// Phase 6.
+    pub services: Services,
+    /// Encrypted settings sync on this device. Phase 6.
+    pub sync: SettingsSync,
 }
 
 impl Default for Config {
@@ -155,6 +166,9 @@ impl Default for Config {
             notify: Notify::default(),
             relay: Relay::default(),
             tmux: Tmux::default(),
+            broker: Broker::default(),
+            services: Services::default(),
+            sync: SettingsSync::default(),
         }
     }
 }

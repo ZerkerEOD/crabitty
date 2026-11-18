@@ -1,0 +1,15 @@
+[sessiond.listen]
+enabled = true
+address = "[fd00::5]:7443"
+allow_public_bind = "i-understand"
+[notify]
+accept_managed = false
+[broker]
+enabled = true
+allow_plain_private = true
+[services]
+sync = "https://sync.example/base"
+tunnel = "http://127.0.0.1:9000"
+[sync]
+enabled = true
+interval = "2h"

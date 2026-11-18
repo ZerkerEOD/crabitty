@@ -1,0 +1,6 @@
+# CANARY-16 everything here is about this host
+[sessiond]
+hostonly_x = 1
+
+[relay]
+url = "https://CANARY-17.example"

@@ -128,6 +128,8 @@ pub struct Sessiond {
     /// Daemon-wide limits; each has a hard maximum. Applies after the
     /// daemon restarts.
     pub limits: SessiondLimits,
+    /// The network listener for paired devices. Phase 6.
+    pub listen: crate::services::SessiondListen,
 }
 
 impl Default for Sessiond {
@@ -144,6 +146,7 @@ impl Default for Sessiond {
             host_tags: Vec::new(),
             plugins: true,
             limits: SessiondLimits::default(),
+            listen: crate::services::SessiondListen::default(),
         }
     }
 }
@@ -493,6 +496,11 @@ pub struct Notify {
     /// Write event text (titles, matched output) into the event log; off,
     /// the log holds only the event types and times.
     pub log_text: bool,
+    /// Accept notification rules and channels that an administrator's
+    /// device sends to this host (they apply after this host's own; a
+    /// rule of the same name here wins). Channel secrets are never sent
+    /// with them.
+    pub accept_managed: bool,
     /// Notification rules (`[[notify.rule]]`), at most 256. Checked when
     /// loaded; problems are listed on this page.
     #[schemars(length(max = 256))]
@@ -511,6 +519,7 @@ impl Default for Notify {
             long_command: Duration::from_secs(10),
             default_rules: true,
             log_text: false,
+            accept_managed: true,
             rule: RawTables::default(),
             channel: RawTables::default(),
             trigger: RawTables::default(),
@@ -838,7 +847,7 @@ impl JsonSchema for RawTables {
 
 /// `[relay]`: the self-hosted relay that alerts you when this host goes
 /// silent (dead-man's switch). Phase 5.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Relay {
     /// The relay's address (`https://...`; `http://` only to this machine,
@@ -858,6 +867,20 @@ pub struct Relay {
     /// without a trusted certificate). Risk: the enrolment token and
     /// heartbeats cross the network unencrypted.
     pub allow_http_private: bool,
+}
+
+/// `Debug` masks a user name or password in `url` (the validator refuses
+/// one, so this only matters for a value built in code).
+impl std::fmt::Debug for Relay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Relay")
+            .field("url", &crate::services::redact_url(&self.url))
+            .field("interval", &self.interval)
+            .field("deadline", &self.deadline)
+            .field("alert_on_clean_stop", &self.alert_on_clean_stop)
+            .field("allow_http_private", &self.allow_http_private)
+            .finish()
+    }
 }
 
 impl Default for Relay {

@@ -74,6 +74,12 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "import_theme",
     "install_terminfo",
     "show_about",
+    // Phase 6 pages (docs/specs/supporter-services.md 15).
+    "pair_device",
+    "pair_host",
+    "manage_devices",
+    "manage_services",
+    "manage_sync",
     // Background tasks (docs/specs/background-tasks.md section 10).
     "park_pane",
     "restore_parked",

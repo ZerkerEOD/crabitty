@@ -15,5 +15,9 @@
 
 pub mod connector;
 pub mod events;
+pub mod manage;
+pub mod models;
+#[cfg(target_os = "linux")]
+pub mod pages;
 
 pub use connector::{Connector, install};

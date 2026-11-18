@@ -4,6 +4,13 @@
 //! each other's samples (`tests/fixtures/relay_samples.json` here, the Go
 //! repository's `internal/relay/testdata/relay_samples.json` there).
 //!
+//! The hosted relay additions (`docs/specs/supporter-services.md` 10.1 to
+//! 10.4) are in [`hosted`] (grant enrolment and renewal, push
+//! registration and sending) and [`push`] (`K_push`, collapse ids, the
+//! sealed payload, trial decryption); their bytes are fixed in this
+//! crate's `WIRE.md`, with vectors for the Go relay in
+//! `tests/fixtures/push_vectors.json` and `hosted_samples.json`.
+//!
 //! No network code lives here: every exchange goes through [`Exchange`],
 //! which the daemon implements over the plugin tool's `net-fetch` helper
 //! with the relay address policy (WP-RELAYD), and tests implement with an
@@ -28,19 +35,30 @@ pub mod clock;
 pub mod encoding;
 #[doc(hidden)]
 pub mod fuzz;
+pub mod hosted;
 pub mod notice;
+pub mod push;
 pub mod seq;
 pub mod watcher;
 
-use hermitty_crypto::Identity;
 use hermitty_crypto::zeroize::Zeroizing;
+use hermitty_crypto::{Identity, KeySigner};
 
 pub use agent::{BeatResult, Intervals, RelayAgent};
 pub use answers::{
     DaemonState, DaemonStatus, EnrollAnswer, ErrorCode, InboxNotice, InboxPage, NoticeKind,
+    ServiceEnd,
 };
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use hosted::{
+    PushOutcome, PushProvider, PushToken, SignedBy, check_grant, delete_push, enroll_with_grant,
+    register_push, renew_grant, send_push,
+};
 pub use notice::{Notice, NoticeHost, NotifyKey, open_notice, seal_notice};
+pub use push::{
+    PushDelivery, PushPayload, PushReceiver, Received, collapse_id, k_collapse, k_push, open_push,
+    open_push_indexed, seal_push,
+};
 pub use seq::{MemorySeqStore, Role, SeqStore, Sequencer, Ticket};
 pub use watcher::{HeldWatch, WatchView, Watcher, WatcherEvent};
 
@@ -122,6 +140,42 @@ pub fn notice_aad(handle: &[u8; 16]) -> Vec<u8> {
     out.push(0);
     out.extend_from_slice(handle);
     out
+}
+
+/// The grant header of push registration (`<Brand>-Grant`, spec 10.3).
+#[must_use]
+pub fn grant_header_name() -> String {
+    format!("{}-Grant", hermitty_brand::PROTOCOL_HEADER_PREFIX)
+}
+
+/// The public-key header a device's push requests carry
+/// (`<Brand>-Public-Key`: base64url of the 65-byte SEC1 point; `WIRE.md`).
+#[must_use]
+pub fn public_key_header_name() -> String {
+    format!("{}-Public-Key", hermitty_brand::PROTOCOL_HEADER_PREFIX)
+}
+
+/// [`signed_headers`] for any [`KeySigner`] (a key that may live in a
+/// store that signs without exporting it). A failed signature is
+/// [`RelayError::Invalid`]; nothing is sent then.
+pub fn signed_headers_with(
+    key: &dyn KeySigner,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    seq: u64,
+    time_ms: u64,
+) -> Result<Vec<(String, String)>, RelayError> {
+    let sig = key
+        .sign(&signed_bytes(method, path, seq, time_ms, body))
+        .map_err(|_| RelayError::Invalid("request signature (the key could not sign)"))?;
+    let [k, s, t, g] = header_names();
+    Ok(vec![
+        (k, key.key_id().hex()),
+        (s, seq.to_string()),
+        (t, time_ms.to_string()),
+        (g, encoding::b64_encode(&sig)),
+    ])
 }
 
 /// The four signed-request headers for a request, in the order of
@@ -339,15 +393,20 @@ impl HttpRequest {
 
 /// Shows the method, URL, header names and body length; header values
 /// only for headers that are neither credentials nor signatures
-/// (`Authorization` carries the enrolment token).
+/// (`Authorization` carries the enrolment token or a grant, `<Brand>-Grant`
+/// a grant).
 impl std::fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let sig = &header_names()[3];
+        let grant = grant_header_name();
         let headers: Vec<(&str, &str)> = self
             .headers
             .iter()
             .map(|(n, v)| {
-                if n.eq_ignore_ascii_case("authorization") || n.eq_ignore_ascii_case(sig) {
+                if n.eq_ignore_ascii_case("authorization")
+                    || n.eq_ignore_ascii_case(sig)
+                    || n.eq_ignore_ascii_case(&grant)
+                {
                     (n.as_str(), "..")
                 } else {
                     (n.as_str(), v.as_str())
@@ -452,6 +511,16 @@ impl std::fmt::Display for RelayError {
             } => f.write_str(
                 "relay refused the request time: this clock and the relay's differ by more than 300 s",
             ),
+            Self::Relay {
+                code: ErrorCode::Lapsed,
+                ..
+            } => f.write_str(
+                "relay refused (402): lapsed (the daemon's relay grant expired without renewal)",
+            ),
+            Self::Relay {
+                code: ErrorCode::Gone,
+                ..
+            } => f.write_str("relay refused (410): gone (the push target no longer exists)"),
             Self::Relay { status, code } => write!(f, "relay refused ({status}): {code}"),
             Self::Malformed(m) => write!(f, "malformed relay answer: {m}"),
             Self::Invalid(m) => write!(f, "invalid {m}"),
@@ -469,7 +538,7 @@ impl std::error::Error for RelayError {}
 /// the failure.
 pub(crate) struct SignedCall<'a> {
     pub relay: &'a RelayUrl,
-    pub id: &'a Identity,
+    pub id: &'a dyn KeySigner,
     pub seqs: &'a Sequencer,
     pub clock: &'a dyn Clock,
     pub role: Role,
@@ -483,20 +552,34 @@ impl SignedCall<'_> {
         target: &str,
         body: Vec<u8>,
     ) -> Result<HttpResponse, RelayError> {
+        self.send_with(ex, method, target, body, Vec::new())
+    }
+
+    /// [`SignedCall::send`] with extra headers after the signed ones
+    /// (the grant and public-key headers of push registration).
+    pub(crate) fn send_with(
+        &self,
+        ex: &dyn Exchange,
+        method: &str,
+        target: &str,
+        body: Vec<u8>,
+        extra: Vec<(String, String)>,
+    ) -> Result<HttpResponse, RelayError> {
         if body.len() > MAX_BODY {
             return Err(RelayError::Invalid("request body over 16 KiB"));
         }
         let ticket = self
             .seqs
             .begin(self.id.key_id(), self.role, self.relay.origin())?;
-        let mut headers = signed_headers(
+        let mut headers = signed_headers_with(
             self.id,
             method,
             target,
             &body,
             ticket.seq(),
             self.clock.wall_ms(),
-        );
+        )?;
+        headers.extend(extra);
         if !body.is_empty() {
             headers.push(("Content-Type".into(), "application/json".into()));
         }

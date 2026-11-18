@@ -91,6 +91,22 @@ const TOKENS: &[&str] = &[
     "\"detach\"",
     "interval",
     "deadline",
+    // Phase 6 tables.
+    "[sessiond.listen]",
+    "[broker]",
+    "[services]",
+    "[sync]",
+    "address",
+    "allow_public_bind",
+    "accept_managed",
+    "sync",
+    "tunnel",
+    "\"i-understand\"",
+    "\"127.0.0.1:7443\"",
+    "\"[::1]:0\"",
+    "\"https://sync.example/x\"",
+    "\"https://TESTKEY-1@h\"",
+    "\"10m\"",
 ];
 
 fn check_bytes(bytes: &[u8]) {

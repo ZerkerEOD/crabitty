@@ -3,10 +3,18 @@
 //! A frame's `kind` names the message on its lane; the body is the
 //! postcard encoding of the variant's fields in declaration order (exactly
 //! what postcard writes after the variant index, so a body is
-//! `postcard(msg)[1..]`). The variant order of the lane enums in `msg.rs`
-//! is not a contract: kinds map to variants by **name** here, and the
-//! variant index postcard uses internally is looked up from serde's own
-//! variant list at run time. Field order within a variant is frozen.
+//! `postcard(msg)` without its leading varint). The variant order of the
+//! lane enums in `msg.rs` is not a contract: kinds map to variants by
+//! **name** here, and the variant index postcard uses internally is looked
+//! up from serde's own variant list at run time. Field order within a
+//! variant is frozen.
+//!
+//! The variant index never travels: the codec writes it in front of a
+//! received body only to hand postcard a whole enum, and strips it from an
+//! encoded one. Postcard writes it as a varint (one byte below 128, two from
+//! 128 to 16 383), so the codec keeps the prefix's length beside the body and
+//! a lane enum may have as many variants as its lane has kind numbers
+//! (255; kind 0 is reserved).
 
 use std::sync::OnceLock;
 
@@ -142,6 +150,70 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x60, "SetSizePolicy", Cap::Control),
     (0x61, "TmuxPane", Cap::Control),
     (0x62, "TmuxPaneIs", Cap::Control),
+    // Phase 6 (supporter-services spec 6.4): feature DEVICES.
+    (0x70, "PairRequest", Cap::Control),
+    (0x71, "Paired", Cap::Control),
+    (0x72, "InviteCreate", Cap::Control),
+    (0x73, "Invitation", Cap::Control),
+    (0x74, "InviteCancel", Cap::Control),
+    (0x75, "DeviceAdd", Cap::Control),
+    (0x76, "DeviceProof", Cap::Control),
+    (0x77, "Proof", Cap::Control),
+    (0x78, "DevicesList", Cap::Control),
+    (0x79, "Devices", Cap::Control),
+    (0x7A, "DeviceSet", Cap::Control),
+    (0x7B, "DeviceRevoke", Cap::Control),
+    (0x7C, "EnrollNonce", Cap::Control),
+    (0x7D, "Nonce", Cap::Control),
+    (0x7E, "EnrollOverSsh", Cap::Control),
+    (0x7F, "RotateDeviceKey", Cap::Control),
+    (0x80, "DaemonRotation", Cap::Control),
+    (0x81, "RotationAck", Cap::Control),
+    (0x82, "WatchPaired", Cap::Control),
+    (0x83, "WatchPairedGranted", Cap::Control),
+    (0x84, "PushTarget", Cap::Control),
+    (0x85, "NotifyEpoch", Cap::Control),
+    (0x86, "TicketRenew", Cap::Control),
+    (0x87, "TicketIssued", Cap::Control),
+    (0x88, "IdentityRequest2", Cap::Control),
+    (0x89, "Dial", Cap::Control),
+    (0x8A, "Dialed", Cap::Control),
+    (0x8B, "DaemonInfo", Cap::Control),
+    (0x8C, "DaemonInfoReply", Cap::Control),
+    // J2 additions (feature DEVICES).
+    (0x8D, "PairVia", Cap::Control),
+    (0x8E, "PairedVia", Cap::Control),
+    (0x8F, "PairViaCheck", Cap::Control),
+    // Feature SERVICES.
+    (0x90, "ServiceSet", Cap::Control),
+    (0x91, "ServiceClear", Cap::Control),
+    (0x92, "ServiceStatus", Cap::Control),
+    (0x93, "ServiceStatusReply", Cap::Control),
+    (0x94, "GrantDeposit", Cap::Control),
+    (0x95, "GrantNeeds", Cap::Control),
+    (0x96, "GrantNeedsReply", Cap::Control),
+    // Feature SYNC.
+    (0xA0, "JoinDeposit", Cap::Control),
+    (0xA1, "SyncStatus", Cap::Control),
+    (0xA2, "SyncStatusReply", Cap::Control),
+    (0xA3, "JoinFetch", Cap::Control),
+    (0xA4, "JoinWrap", Cap::Control),
+    (0xA5, "ManagedApply", Cap::LargeControl),
+    (0xA6, "ManagedApplied", Cap::Control),
+    // J2 additions (feature SYNC).
+    (0xA7, "SyncNow", Cap::Control),
+    (0xA8, "SyncRotate", Cap::Control),
+    (0xA9, "SyncRecovery", Cap::Control),
+    (0xAA, "RecoveryCode", Cap::Control),
+    // J3 additions (feature SYNC).
+    (0xAB, "SyncInvite", Cap::Control),
+    (0xAC, "SyncInviteUri", Cap::Control),
+    (0xAD, "SyncJoin", Cap::Control),
+    // J2 additions (feature DEVICES).
+    (0xB0, "RotateDaemonKey", Cap::Control),
+    (0xB1, "DaemonKeyRotation", Cap::Control),
+    // J3 addition (feature DEVICES).
+    (0xB2, "RotateRoute", Cap::Control),
 ];
 
 /// Lane 1.
@@ -244,25 +316,53 @@ fn variants<T: for<'de> Deserialize<'de>>() -> &'static [&'static str] {
 /// Per lane: kind → postcard variant index, and variant index → table
 /// entry.
 struct LaneMap {
-    by_kind: [Option<u8>; 256],
+    by_kind: [Option<u32>; 256],
     by_index: Vec<Option<usize>>,
 }
 
-fn build(names: &'static [&'static str], t: &'static [(u8, &'static str, Cap)]) -> LaneMap {
+fn build(names: &[&str], t: &[(u8, &str, Cap)]) -> LaneMap {
     let mut m = LaneMap {
         by_kind: [None; 256],
         by_index: vec![None; names.len()],
     };
     for (i, (kind, name, _)) in t.iter().enumerate() {
         if let Some(idx) = names.iter().position(|n| n == name)
-            && let Ok(idx8) = u8::try_from(idx)
-            && idx8 < 0x80
+            && let Ok(idx32) = u32::try_from(idx)
         {
-            m.by_kind[usize::from(*kind)] = Some(idx8);
+            m.by_kind[usize::from(*kind)] = Some(idx32);
             m.by_index[idx] = Some(i);
         }
     }
     m
+}
+
+/// Appends postcard's encoding of variant index `idx` (an unsigned LEB128
+/// varint) to `out` and returns its length.
+pub(crate) fn push_index(idx: u32, out: &mut Vec<u8>) -> usize {
+    let start = out.len();
+    let mut v = idx;
+    loop {
+        let b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            return out.len() - start;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+/// The variant index at the start of an encoded enum and its length in
+/// bytes (as postcard wrote it: at most 5 bytes for a `u32`).
+pub(crate) fn split_index(b: &[u8]) -> Option<(u32, usize)> {
+    let mut v: u64 = 0;
+    for (i, byte) in b.iter().take(5).enumerate() {
+        v |= u64::from(byte & 0x7F) << (7 * i);
+        if byte & 0x80 == 0 {
+            return Some((u32::try_from(v).ok()?, i + 1));
+        }
+    }
+    None
 }
 
 fn maps() -> &'static [LaneMap; 5] {
@@ -280,15 +380,15 @@ fn maps() -> &'static [LaneMap; 5] {
 
 /// The postcard variant index of `kind` on `lane`, and its cap; `None`
 /// for a kind unknown on that lane.
-pub(crate) fn lookup(lane: Lane, kind: u8) -> Option<(u8, Cap)> {
+pub(crate) fn lookup(lane: Lane, kind: u8) -> Option<(u32, Cap)> {
     let idx = maps()[lane as usize].by_kind[usize::from(kind)]?;
-    let entry = maps()[lane as usize].by_index[usize::from(idx)]?;
-    Some((idx, table(lane)[entry].2))
+    let entry = *maps()[lane as usize].by_index.get(idx as usize)?;
+    Some((idx, table(lane)[entry?].2))
 }
 
 /// The table entry of postcard variant index `idx` on `lane`.
-fn entry_of(lane: Lane, idx: u8) -> Option<(u8, &'static str, Cap)> {
-    let e = (*maps()[lane as usize].by_index.get(usize::from(idx))?)?;
+fn entry_of(lane: Lane, idx: u32) -> Option<(u8, &'static str, Cap)> {
+    let e = (*maps()[lane as usize].by_index.get(idx as usize)?)?;
     Some(table(lane)[e])
 }
 
@@ -301,17 +401,26 @@ pub fn kind_of(m: &Message) -> (Lane, u8, &'static str) {
     let mut v = Vec::new();
     let lane = m.lane();
     match encode_body(m, &mut v) {
-        Ok((_, _, _)) => entry_of(lane, v[0]).map_or((lane, 0, "?"), |(k, n, _)| (lane, k, n)),
+        Ok(_) => split_index(&v)
+            .and_then(|(idx, _)| entry_of(lane, idx))
+            .map_or((lane, 0, "?"), |(k, n, _)| (lane, k, n)),
         Err(_) => (lane, 0, "?"),
     }
 }
 
-/// Serialises `m` as `[variant index] ‖ body` into `out` (cleared first)
-/// and returns the kind and cap. `out[1..]` is the frame body.
-pub(crate) fn encode_body(
-    m: &Message,
-    out: &mut Vec<u8>,
-) -> Result<(Lane, u8, Cap), crate::ProtoError> {
+/// What [`encode_body`] found: the lane, kind and cap of the message and
+/// the length of the variant index in front of the body.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Encoded {
+    pub(crate) lane: Lane,
+    pub(crate) kind: u8,
+    pub(crate) cap: Cap,
+    pub(crate) prefix: usize,
+}
+
+/// Serialises `m` as `variant index (varint) ‖ body` into `out` (cleared
+/// first). `out[prefix..]` is the frame body.
+pub(crate) fn encode_body(m: &Message, out: &mut Vec<u8>) -> Result<Encoded, crate::ProtoError> {
     out.clear();
     let lane = m.lane();
     let taken = std::mem::take(out);
@@ -323,16 +432,19 @@ pub(crate) fn encode_body(
         Message::Plugin(c) => postcard::to_extend(c, taken),
     };
     *out = r.map_err(|_| crate::ProtoError::Malformed("message does not serialise"))?;
-    let idx = *out
-        .first()
-        .ok_or(crate::ProtoError::Malformed("empty body"))?;
+    let (idx, prefix) = split_index(out).ok_or(crate::ProtoError::Malformed("no variant index"))?;
     let (kind, _, cap) =
         entry_of(lane, idx).ok_or(crate::ProtoError::Malformed("message without a kind"))?;
-    Ok((lane, kind, cap))
+    Ok(Encoded {
+        lane,
+        kind,
+        cap,
+        prefix,
+    })
 }
 
-/// Decodes `buf` = `[variant index] ‖ body` of `lane` exactly (no trailing
-/// bytes, spec 6.13).
+/// Decodes `buf` = `variant index (varint) ‖ body` of `lane` exactly (no
+/// trailing bytes, spec 6.13).
 pub(crate) fn decode_body(lane: Lane, buf: &[u8]) -> Result<Message, crate::ProtoError> {
     fn exact<'a, T: Deserialize<'a>>(b: &'a [u8]) -> Result<T, crate::ProtoError> {
         match postcard::take_from_bytes::<T>(b) {
@@ -364,7 +476,7 @@ mod tests {
             (Lane::Plugin, variants::<PluginMsg>()),
         ];
         for (lane, names) in lanes {
-            assert!(!names.is_empty() && names.len() < 0x80, "{lane:?}");
+            assert!(!names.is_empty() && names.len() < 0x100, "{lane:?}");
             let t = table(lane);
             assert_eq!(t.len(), names.len(), "{lane:?}: kinds vs variants");
             for n in names {
@@ -385,6 +497,50 @@ mod tests {
         }
     }
 
+    /// A lane enum may grow past 128 variants: postcard then writes a
+    /// two-byte variant index, which the codec keeps beside the body and
+    /// never sends (the one-byte index of the first codec allowed only 128
+    /// variants per lane).
+    #[test]
+    fn variant_indices_from_128_up_map_and_frame() {
+        use serde::Serialize;
+
+        // Postcard's variant index is exactly our varint.
+        struct Variant(u32);
+        impl Serialize for Variant {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_newtype_variant("Big", self.0, "v", &0xABu8)
+            }
+        }
+        for idx in [0u32, 1, 127, 128, 129, 254, 255, 16_383, 16_384, u32::MAX] {
+            let mut want = Vec::new();
+            let n = push_index(idx, &mut want);
+            assert_eq!(n, want.len());
+            want.push(0xAB);
+            assert_eq!(postcard::to_stdvec(&Variant(idx)).unwrap(), want, "{idx}");
+            assert_eq!(split_index(&want), Some((idx, n)));
+            assert_eq!(postcard::from_bytes::<u32>(&want[..n]).unwrap(), idx);
+        }
+        assert_eq!(split_index(&[]), None);
+        assert_eq!(split_index(&[0x80]), None);
+        assert_eq!(split_index(&[0xFF, 0xFF, 0xFF, 0xFF, 0x7F]), None);
+
+        // A lane of 255 kinds over 300 variants (some without a kind).
+        let names: Vec<String> = (0..300).map(|i| format!("V{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let table: Vec<(u8, &str, Cap)> = (1..=255u8)
+            .map(|k| (k, names[usize::from(k) + 40], Cap::Control))
+            .collect();
+        let m = build(&names, &table);
+        for (k, name, _) in &table {
+            let idx = m.by_kind[usize::from(*k)].unwrap();
+            assert_eq!(names[idx as usize], *name);
+            assert_eq!(table[m.by_index[idx as usize].unwrap()].0, *k);
+        }
+        assert!(m.by_kind[0].is_none());
+        assert!(m.by_index[..41].iter().all(Option::is_none));
+    }
+
     #[test]
     fn large_control_caps_match_is_large() {
         for (_, name, cap) in CONTROL {
@@ -394,6 +550,7 @@ mod tests {
                 "SessionList",
                 "ClipboardWrite",
                 "ClipboardAnswer",
+                "ManagedApply",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

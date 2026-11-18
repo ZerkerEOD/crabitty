@@ -1,0 +1,49 @@
+{
+  "about": "Pairing proofs (Phase 6 spec 7.3; `short_proofs`: the short form of 7.6 as amended, inv_id = prefix ‖ 12 zero bytes and secret[0..16]) and the signed statements of 7.4 and 7.7. `message_after_context` is the signed message after `PROTOCOL_CONTEXT ‖ \" \" ‖ suffix` (prepended by the test; it starts with the 0x00 separator). Keys are throw-away P-256 keys (SEC1 hex); signatures are fixed-form r ‖ s.",
+  "enroll_ssh": {
+    "daemon_key_id": "a17e49aaa9cd230ec9863eec3967e4d6",
+    "device": "04d06136e7df6f7c031e9464b832ce7f52f776c21efff33008d2db7e2e4ce63cddfcda054b58363879bfaf15bf8b949e1b3b4a147e8382250b9ff39d68c2babce9",
+    "message_after_context": "00b2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848ba17e49aaa9cd230ec9863eec3967e4d604d06136e7df6f7c031e9464b832ce7f52f776c21efff33008d2db7e2e4ce63cddfcda054b58363879bfaf15bf8b949e1b3b4a147e8382250b9ff39d68c2babce9",
+    "nonce": "b2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b",
+    "sig": "dcdfbf53753003604cc4ec572a2717ab1035698eda107b27e47b50f55fdefc19d0b7c1fb711b87536a653ab5c847e54fba2d695c3b6a5a023e2d502fe4646537",
+    "suffix": "enroll ssh v1"
+  },
+  "pair_proofs": [
+    {
+      "device": "04d06136e7df6f7c031e9464b832ce7f52f776c21efff33008d2db7e2e4ce63cddfcda054b58363879bfaf15bf8b949e1b3b4a147e8382250b9ff39d68c2babce9",
+      "exporter": "555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e",
+      "inv_id": "363d444b525960676e757c838a91989f",
+      "proof": "460dbdf9fc81f07c8ea11c361e5c2f67413232d06157dd43796d56c6345695aa",
+      "secret": "747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d"
+    }
+  ],
+  "rotate_daemon": {
+    "message_after_context": "00a17e49aaa9cd230ec9863eec3967e4d60ac8f821a86cbc95e3f57304ab7e6c41",
+    "next": "04f6e37160f5892739af441851d56ba6600fe5a0274b28fff0539ffefe1a12ef866b90d51a3842da2b3769a928a6e3e832e14ca03f65bbe63a42c3f6c55895b963",
+    "old": "042cb60ae1599879fea41b23900b464899074fc2db14fa224e26a429ff64f1e4bf6679fc6525fd0d7efb37fc3e6c2f878556988f84caf02fbdd5aef6910906014f",
+    "sig_next": "6d45e772641232da8a6ff709709e081c5200d46bc28a1b556c584fff421ed4b2d8f03dfee49555ca6668669c1a20419127a1fb2c87af118959614daa14ad4e3e",
+    "sig_old": "3bdb9956d2fef1574464f1f6499dc730fcb58a91e2485ee2f62763f98389c6e9798e264cd607978dd28cee263cd1e31c58cc0058bd72690264716a429b4bd210",
+    "suffix": "rotate-daemon v1"
+  },
+  "rotate_device": {
+    "daemon_key_id": "a17e49aaa9cd230ec9863eec3967e4d6",
+    "exporter": "d1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aa",
+    "message_after_context": "00a17e49aaa9cd230ec9863eec3967e4d6dfd272302e690a03f63404f042a32e59041335bbb8bcc756d4e4fca37d7d34df6753ff8936b7d6b1a666ce81ef2c37c935941836a16b26f9cb72976feb1353f9569e24c36428947cb3855a2f947016c396d1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aa",
+    "new": "041335bbb8bcc756d4e4fca37d7d34df6753ff8936b7d6b1a666ce81ef2c37c935941836a16b26f9cb72976feb1353f9569e24c36428947cb3855a2f947016c396",
+    "old_key_id": "dfd272302e690a03f63404f042a32e59",
+    "sig_new": "65e2fe49bb263b7960675d61f151f70d7cb7dc91e0c0b6215b7008d98f1f7a274442b2ebd941650890c00cc0c50ef0644001921cc8a6821a6ede32ce723a1b19",
+    "suffix": "rotate-device v1"
+  },
+  "short_proofs": [
+    {
+      "code": "6RYM8-JVMFE-18K44-QKTJT-SCXTR-74CZN-PXA",
+      "device": "04d06136e7df6f7c031e9464b832ce7f52f776c21efff33008d2db7e2e4ce63cddfcda054b58363879bfaf15bf8b949e1b3b4a147e8382250b9ff39d68c2babce9",
+      "exporter": "555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e",
+      "invitation_inv_id": "363d444b525960676e757c838a91989f",
+      "invitation_secret": "747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d",
+      "proof": "f0aa11404a256b55946ff5ed452c21606a07dcc50ca192cb93cd53e958b510ca",
+      "proof_secret": "747b828990979ea5acb3bac1c8cfd6dd",
+      "request_inv_id": "363d444b000000000000000000000000"
+    }
+  ]
+}

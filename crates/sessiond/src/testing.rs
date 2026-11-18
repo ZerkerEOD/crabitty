@@ -132,6 +132,46 @@ pub struct TestOptions {
     /// `[tmux]` for adoption (spec 11.1); tests set a spawner serving the
     /// scripted fake (`tmux::fake`).
     pub tmux: crate::tmux::adopt::TmuxSettings,
+    /// Phase 6 (supporter-services spec 23.3): a loopback TLS endpoint
+    /// (`127.0.0.1:0` picks a port). Named `tls_listen` because `listen`
+    /// is the private socket's switch (spec 27.2.1 amended).
+    pub tls_listen: Option<std::net::SocketAddr>,
+    /// Phase 6: a broker to register with (a local Go broker in tests).
+    pub broker_url: Option<String>,
+    /// Phase 6: a pre-filled device registry.
+    pub devices: Vec<hermitty_pairing::DeviceEntry>,
+    /// Phase 6: the device identity the local daemon holds (13.2).
+    pub device_key: Option<Arc<dyn hermitty_crypto::KeySigner>>,
+    /// Phase 6: the listener's bounds with [`tls_listen`](Self::tls_listen)
+    /// (`None`: spec 6.3's; a test that pairs more than 5 times a minute
+    /// from loopback raises the unpaired rate).
+    pub net_limits: Option<crate::listen::NetLimits>,
+    /// Phase 6 (EXIT6), with [`services`](Self::services): the plugin
+    /// tool whose `net-fetch` helper makes the relay agent's, the grant
+    /// agent's and (without [`sync_exchanges`](Self::sync_exchanges)) the
+    /// sync agent's exchanges, as in the daemon; see [`built_binary`].
+    /// `None`: no helper (no exchange reaches the network). The same tool
+    /// shows desktop notifications without a client, so a test that sets it
+    /// turns the default rules off (`notify.default_rules = false`).
+    pub helper: Option<PathBuf>,
+    /// Phase 6 (EXIT6): the sync agent's network (in-process exchanges, or
+    /// a loopback HTTP client for a Go sync server); `None`: the helper's.
+    pub sync_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
+    /// Phase 6 (EXIT6): the sync agent's grants; `None`: the grant
+    /// agent's device-subject sync grant, as in the daemon.
+    pub sync_grants: Option<Arc<dyn crate::sync::SyncGrants>>,
+    /// Phase 6: the grant agent's network (`None`: the relay agent's
+    /// exchanges, so the [`helper`](Self::helper)'s or none; exit tests pass
+    /// in-process exchanges to the Go services).
+    pub service_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
+    /// With [`services`](Self::services): the plugin host's factory
+    /// instead of the platform's (a scripted host that asks for grants,
+    /// supporter-services 13.3).
+    pub plugin_factory: Option<Arc<dyn hermitty_core::plugins::BridgeFactory>>,
+    /// With [`services`](Self::services): the device registry's wall clock
+    /// (Unix ms) instead of the system's, so a test can let the daemon key
+    /// rotation window (7.7, 30 days) run out.
+    pub device_clock: Option<crate::devices::WallClock>,
 }
 
 impl Default for TestOptions {
@@ -154,7 +194,52 @@ impl Default for TestOptions {
             plugin_bundled: None,
             plugin_compiler: None,
             tmux: crate::tmux::adopt::TmuxSettings::default(),
+            tls_listen: None,
+            broker_url: None,
+            devices: Vec::new(),
+            device_key: None,
+            net_limits: None,
+            helper: None,
+            sync_exchanges: None,
+            sync_grants: None,
+            service_exchanges: None,
+            plugin_factory: None,
+            device_clock: None,
         }
+    }
+}
+
+/// A scripted device (supporter-services spec 23.3: `client_kind = Mobile`
+/// or `Gui`) with its own key store and device identity, to pair, dial,
+/// attach, register pushes and run sync against a [`TestDaemon`]. WP-0
+/// gives it its identity and key store; WP-DEVICES and the later packages
+/// add the operations.
+pub struct TestDevice {
+    /// The client kind it says in its hellos.
+    pub kind: hermitty_session_proto::msg::ClientKind,
+    /// Its device identity.
+    pub key: Arc<hermitty_crypto::Identity>,
+    /// Its own key store.
+    pub store: Arc<hermitty_crypto::MemoryKeyStore>,
+}
+
+impl TestDevice {
+    /// A device with a fresh identity and an empty key store.
+    pub fn new(kind: hermitty_session_proto::msg::ClientKind) -> Result<Self, String> {
+        Ok(Self {
+            kind,
+            key: Arc::new(hermitty_crypto::Identity::generate().map_err(|e| e.to_string())?),
+            store: Arc::new(hermitty_crypto::MemoryKeyStore::default()),
+        })
+    }
+}
+
+impl std::fmt::Debug for TestDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestDevice")
+            .field("kind", &self.kind)
+            .field("key_id", &self.key.key_id().hex())
+            .finish_non_exhaustive()
     }
 }
 
@@ -183,6 +268,23 @@ pub struct TestDaemon {
     keep_root: bool,
     /// The configuration watcher (with `services`).
     watcher: Option<hermitty_config::Watcher>,
+    /// Phase 6: the loopback TLS listener and the key it presents (with
+    /// [`TestOptions::tls_listen`]).
+    tls: Option<TlsEndpoint>,
+}
+
+/// The loopback TLS listener of a test daemon and the key it presents.
+struct TlsEndpoint(
+    Arc<crate::listen::Listen>,
+    Arc<dyn hermitty_crypto::KeySigner>,
+);
+
+impl std::fmt::Debug for TlsEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("TlsEndpoint")
+            .field(&self.0)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A fresh private directory for a test daemon (mode 0700, short enough
@@ -331,6 +433,18 @@ impl TestDaemon {
             };
             let key_store: Arc<dyn hermitty_crypto::KeyStore> =
                 Arc::new(hermitty_crypto::MemoryKeyStore::default());
+            // Phase 6 (23.3): a pre-filled device registry.
+            if !o.devices.is_empty() {
+                let reg = hermitty_pairing::Registry {
+                    devices: o.devices.clone(),
+                    ..hermitty_pairing::Registry::default()
+                };
+                let dir = state.join(crate::persist::SESSIOND_DIR);
+                crate::persist::ensure_private_dir(&dir)
+                    .map_err(|e| DaemonError::Failed(e.to_string()))?;
+                reg.save(&dir.join(crate::devices::DEVICES_FILE))
+                    .map_err(|e| DaemonError::Failed(e.to_string()))?;
+            }
             let (p, s) = crate::actor::daemon_ports(
                 &dirs,
                 &startup_config,
@@ -338,11 +452,22 @@ impl TestDaemon {
                 Some(key_store),
                 &late,
                 &crate::actor::PortOptions {
-                    helper: None,
+                    helper: o.helper.clone(),
                     test_channels: Some(true),
                     plugin_compiler: o.plugin_compiler.clone(),
                     plugin_tool: o.plugin_tool.clone(),
                     plugin_service_home: o.plugin_service_home.clone(),
+                    device_key: o.device_key.clone(),
+                    net_limits: o.net_limits,
+                    // The test's own private config file: the sync agent
+                    // and the managed rules read it (sync stays off unless
+                    // the test's config enables it).
+                    sources: Some(sources.clone()),
+                    sync_exchanges: o.sync_exchanges.clone(),
+                    sync_grants: o.sync_grants.clone(),
+                    service_exchanges: o.service_exchanges.clone(),
+                    plugin_factory: o.plugin_factory.clone(),
+                    device_clock: o.device_clock.clone(),
                 },
             )?;
             (p, Some(s))
@@ -363,23 +488,64 @@ impl TestDaemon {
         } else {
             Box::new(crate::panes::ConfigFactory::new(startup))
         };
-        let server = crate::actor::conn_server(&cfg, &startup_config, ports.plugins.clone());
+        let server: Arc<dyn crate::actor::ConnServer> = Arc::new({
+            let mut s = crate::actor::conn_server(&cfg, &startup_config, ports.plugins.clone());
+            s.dial = ports.dial.clone();
+            s
+        });
         // As `run_daemon`: hot reload of the services' configuration.
+        let late_phase6 = services
+            .as_ref()
+            .map_or_else(crate::actor::Phase6Wiring::default, |s| s.phase6.clone());
         let watcher = if o.services {
             crate::actor::watch_config(
                 sources,
                 startup_config.clone(),
                 ports.events.clone(),
                 ports.relay.clone(),
+                ports.services.clone(),
                 &late,
+                &late_phase6,
             )
         } else {
             None
         };
-        let running = crate::actor::start(cfg, ports, factory, listener, Arc::new(server))
+        let running = crate::actor::start(cfg, ports, factory, listener, Arc::clone(&server))
             .map_err(|e| DaemonError::Failed(e.to_string()))?;
         let handle = running.handle.clone();
         let _ = late.set(handle.clone());
+        // Phase 6 (23.3): a loopback TLS endpoint, built directly (the
+        // configuration cannot name port 0), with the daemon's registry and
+        // its one identity loader.
+        // Phase 6 (23.3): the broker link, registering with `broker_url`
+        // (a local Go broker in tests) as `[broker]` with that tunnel URL
+        // would.
+        if let Some(b) = services.as_ref().and_then(|s| s.phase6.broker.clone()) {
+            let mut c = startup_config.clone();
+            if let Some(u) = &o.broker_url {
+                c.broker.enabled = true;
+                c.broker.allow_plain_private = true;
+                c.services.tunnel = u.clone();
+            }
+            b.attach(
+                Arc::new(crate::listen::ActorSink {
+                    handle: handle.clone(),
+                    server: Arc::clone(&server),
+                }),
+                &c,
+            );
+        }
+        let tls = match o.tls_listen {
+            Some(addr) => Some(Self::tls_listener(
+                addr,
+                &kept,
+                services.as_ref(),
+                &handle,
+                &server,
+                o.net_limits.unwrap_or_default(),
+            )?),
+            None => None,
+        };
         Ok(Self {
             socket,
             root,
@@ -390,7 +556,93 @@ impl TestDaemon {
             ports: kept,
             keep_root,
             watcher,
+            tls,
         })
+    }
+
+    fn tls_listener(
+        addr: std::net::SocketAddr,
+        ports: &Ports,
+        services: Option<&crate::actor::Services>,
+        handle: &ActorHandle,
+        server: &Arc<dyn crate::actor::ConnServer>,
+        limits: crate::listen::NetLimits,
+    ) -> Result<TlsEndpoint, DaemonError> {
+        let devices = ports.devices.clone().ok_or_else(|| {
+            DaemonError::Failed("tls_listen needs a device registry (services or ports)".into())
+        })?;
+        let key: Arc<dyn hermitty_crypto::KeySigner> =
+            match services.and_then(|s| s.phase6.keys.clone()) {
+                Some(k) => k.current(true).map_err(DaemonError::Failed)?,
+                None => Arc::new(
+                    hermitty_crypto::Identity::generate()
+                        .map_err(|e| DaemonError::Failed(e.to_string()))?,
+                ),
+            };
+        let access = ports.persist.clone().map(|p| {
+            let sink: crate::listen::AccessSink = Arc::new(move |r| p.access(r));
+            sink
+        });
+        let l = Arc::new(
+            crate::listen::Listen::new(crate::listen::ListenDeps {
+                daemon_key: Arc::clone(&key),
+                devices,
+                sink: Arc::new(crate::listen::ActorSink {
+                    handle: handle.clone(),
+                    server: Arc::clone(server),
+                }),
+                access,
+                log: Arc::new(|_: &str| {}),
+                limits,
+                clock: Arc::new(std::time::Instant::now),
+            })
+            .map_err(DaemonError::Failed)?,
+        );
+        l.reconfigure(&crate::listen::ListenConfig {
+            address: Some(addr),
+            allow_public: false,
+        })
+        .map_err(DaemonError::Failed)?;
+        if let Some(s) = services {
+            let info: Arc<dyn crate::devices::ListenInfo> = l.clone();
+            let _ = s.phase6.listen_info.0.set(info);
+        }
+        Ok(TlsEndpoint(l, key))
+    }
+
+    /// Phase 6: the loopback TLS listener's address (with
+    /// [`TestOptions::tls_listen`]).
+    #[must_use]
+    pub fn tls_addr(&self) -> Option<std::net::SocketAddr> {
+        self.tls.as_ref().and_then(|t| t.0.local_addr())
+    }
+
+    /// Phase 6: the daemon key the TLS listener presents.
+    #[must_use]
+    pub fn tls_key(&self) -> Option<hermitty_crypto::PublicKey> {
+        self.tls.as_ref().map(|t| t.1.public())
+    }
+
+    /// Phase 6: the TLS listener (counters, live connections).
+    #[must_use]
+    pub fn tls_listener_ref(&self) -> Option<&crate::listen::Listen> {
+        self.tls.as_ref().map(|t| &*t.0)
+    }
+
+    /// Phase 6: the device registry the daemon runs (with
+    /// [`TestOptions::services`]).
+    #[must_use]
+    pub fn device_service(&self) -> Option<Arc<crate::devices::DeviceService>> {
+        self.services
+            .as_ref()
+            .and_then(|s| s.phase6.devices.clone())
+    }
+
+    /// Phase 6: the daemon's wiring (its one identity loader, the broker
+    /// link, the sync agent; with [`TestOptions::services`]).
+    #[must_use]
+    pub fn phase6(&self) -> Option<&crate::actor::Phase6Wiring> {
+        self.services.as_ref().map(|s| &s.phase6)
     }
 
     /// The private endpoint.
@@ -473,6 +725,7 @@ impl TestDaemon {
                     device: None,
                     role_ceiling: ceiling,
                 },
+                exporter: None,
             },
         );
         TestConn {
@@ -487,6 +740,9 @@ impl TestDaemon {
     /// services.
     pub fn stop(mut self) -> ShutdownReason {
         drop(self.watcher.take());
+        if let Some(TlsEndpoint(l, _)) = self.tls.take() {
+            l.stop();
+        }
         let r = self
             .running
             .take()
@@ -516,6 +772,9 @@ impl TestDaemon {
 impl Drop for TestDaemon {
     fn drop(&mut self) {
         drop(self.watcher.take());
+        if let Some(TlsEndpoint(l, _)) = self.tls.take() {
+            l.stop();
+        }
         if let Some(r) = self.running.take() {
             r.stop();
         }

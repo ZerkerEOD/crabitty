@@ -1,0 +1,14 @@
+[[notify.rule]]
+name = "long"
+when = "exit"
+
+# CANARY-18 attached to the host table below
+[session.host."web-1"]
+hostonly_read_only = true
+
+[[notify.rule]]
+name = "bell"
+when = "bell"
+
+[notify]
+log_text = false

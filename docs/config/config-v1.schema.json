@@ -59,6 +59,11 @@
         "import_theme",
         "install_terminfo",
         "show_about",
+        "pair_device",
+        "pair_host",
+        "manage_devices",
+        "manage_services",
+        "manage_sync",
         "park_pane",
         "restore_parked",
         "restore_parked_split",
@@ -116,6 +121,22 @@
           "type": "string"
         }
       ]
+    },
+    "Broker": {
+      "description": "`[broker]`: this daemon's link to a hosted channel (the broker that\nrelays encrypted connections from paired devices). Off by default.",
+      "properties": {
+        "allow_plain_private": {
+          "default": false,
+          "description": "Allow plain `ws://` to private and link-local addresses (a broker on\nyour own network without a certificate this machine trusts). Risk:\nconnection metadata crosses that network unencrypted; the sessions\nthemselves stay encrypted end to end.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Register this daemon with the tunnel service of `[services]`, so\npaired devices can reach it from anywhere. The broker sees only\nencrypted traffic.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "ByteSize": {
       "description": "A size: a whole number and a unit, B, KiB, MiB or GiB (\"512KiB\", \"4MiB\", \"1GiB\").",
@@ -257,6 +278,11 @@
         "import_theme",
         "install_terminfo",
         "show_about",
+        "pair_device",
+        "pair_host",
+        "manage_devices",
+        "manage_services",
+        "manage_sync",
         "park_pane",
         "restore_parked",
         "restore_parked_split",
@@ -940,6 +966,11 @@
     "Notify": {
       "description": "`[notify]`: events and notification rules. Phase 5.",
       "properties": {
+        "accept_managed": {
+          "default": true,
+          "description": "Accept notification rules and channels that an administrator's\ndevice sends to this host (they apply after this host's own; a\nrule of the same name here wins). Channel secrets are never sent\nwith them.",
+          "type": "boolean"
+        },
         "channel": {
           "default": [],
           "description": "Notification channels (`[[notify.channel]]`), at most 64.",
@@ -1369,6 +1400,21 @@
       },
       "type": "object"
     },
+    "PublicBind": {
+      "description": "`sessiond.listen.allow_public_bind`.",
+      "oneOf": [
+        {
+          "const": "",
+          "description": "Wildcard and public addresses are refused.",
+          "type": "string"
+        },
+        {
+          "const": "i-understand",
+          "description": "Wildcard and public addresses are allowed: the daemon may then be\nreachable from the internet.",
+          "type": "string"
+        }
+      ]
+    },
     "Relay": {
       "description": "`[relay]`: the self-hosted relay that alerts you when this host goes\nsilent (dead-man's switch). Phase 5.",
       "properties": {
@@ -1509,6 +1555,22 @@
       },
       "type": "object"
     },
+    "Services": {
+      "description": "`[services]`: the addresses of the sync and tunnel services. The relay\nkeeps `relay.url`. Addresses only: a credential belongs in the system\nkey store, never in this file.",
+      "properties": {
+        "sync": {
+          "default": "",
+          "description": "The settings sync service (`https://host[:port][/path]`; `http://`\nonly to this machine). Empty: sync is not set up and no request is\never made. Paste an address with a credential on the services page\ninstead: the credential is then kept in the system key store.",
+          "type": "string"
+        },
+        "tunnel": {
+          "default": "",
+          "description": "The tunnel service for the hosted channel (`https://host[:port]\n[/path]`; `http://` only to this machine). Empty: no hosted\nchannel. Paste an address with a credential on the services page\ninstead: the credential is then kept in the system key store.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "Session": {
       "description": "`[session]`: how session windows and the in-terminal client attach to\ndaemon sessions (client side). Phase 5.",
       "properties": {
@@ -1614,6 +1676,15 @@
           },
           "description": "Daemon-wide limits; each has a hard maximum. Applies after the\ndaemon restarts."
         },
+        "listen": {
+          "$ref": "#/$defs/SessiondListen",
+          "default": {
+            "address": "",
+            "allow_public_bind": "",
+            "enabled": false
+          },
+          "description": "The network listener for paired devices. Phase 6."
+        },
         "output_ring": {
           "$ref": "#/$defs/ByteSize",
           "default": "4MiB",
@@ -1713,6 +1784,43 @@
           "maximum": 512,
           "minimum": 1,
           "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "SessiondListen": {
+      "description": "`[sessiond.listen]`: the daemon's network listener (TLS with paired\ndevices). Off by default.",
+      "properties": {
+        "address": {
+          "default": "",
+          "description": "The address to listen on, an explicit \"ip:port\" (IPv6 as\n\"[addr]:port\"); empty while the listener is off. Loopback, private\n(RFC 1918), shared (100.64.0.0/10, common for mesh VPNs), IPv6\nunique-local and link-local addresses are accepted; others need\n`allow_public_bind`.",
+          "type": "string"
+        },
+        "allow_public_bind": {
+          "$ref": "#/$defs/PublicBind",
+          "default": "",
+          "description": "Allow a wildcard (\"0.0.0.0\", \"::\") or public `address`: \"\" refuses\nthem, \"i-understand\" allows them."
+        },
+        "enabled": {
+          "default": false,
+          "description": "Accept connections from paired devices over the network (TLS with\nmutual keys). Turning it on binds `address`; turning it off closes\nthe listener and every connection it accepted.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "SettingsSync": {
+      "description": "`[sync]`: encrypted settings sync on this device. Off by default.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Sync this device's settings, themes and the files plugins declare\nthrough the sync service, encrypted on this device. Host-specific\ntables and `local.toml` are never synced.",
+          "type": "boolean"
+        },
+        "interval": {
+          "$ref": "#/$defs/Duration",
+          "default": "600s",
+          "description": "How often to look for changes made on other devices, \"1m\" to \"24h\";\na local change is sent within seconds."
         }
       },
       "type": "object"
@@ -2025,6 +2133,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The whole configuration.",
   "properties": {
+    "broker": {
+      "$ref": "#/$defs/Broker",
+      "default": {
+        "allow_plain_private": false,
+        "enabled": false
+      },
+      "description": "This daemon's link to a hosted channel. Phase 6."
+    },
     "client": {
       "$ref": "#/$defs/Client",
       "default": {
@@ -2182,6 +2298,7 @@
     "notify": {
       "$ref": "#/$defs/Notify",
       "default": {
+        "accept_managed": true,
         "channel": [],
         "default_rules": true,
         "log_text": false,
@@ -2274,6 +2391,14 @@
       },
       "description": "Selection. Phase 3."
     },
+    "services": {
+      "$ref": "#/$defs/Services",
+      "default": {
+        "sync": "",
+        "tunnel": ""
+      },
+      "description": "Addresses of the sync and tunnel services (never a credential).\nPhase 6."
+    },
     "session": {
       "$ref": "#/$defs/Session",
       "default": {
@@ -2303,6 +2428,11 @@
           "pending_connections": 16,
           "sessions": 64,
           "tabs_per_session": 128
+        },
+        "listen": {
+          "address": "",
+          "allow_public_bind": "",
+          "enabled": false
         },
         "output_ring": "4MiB",
         "persist_scrollback": false,
@@ -2341,6 +2471,14 @@
         "working_directory": "inherit"
       },
       "description": "Splits. Phase 3."
+    },
+    "sync": {
+      "$ref": "#/$defs/SettingsSync",
+      "default": {
+        "enabled": false,
+        "interval": "600s"
+      },
+      "description": "Encrypted settings sync on this device. Phase 6."
     },
     "tabs": {
       "$ref": "#/$defs/Tabs",

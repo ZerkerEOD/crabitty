@@ -209,7 +209,7 @@ pub fn session_usage() -> String {
     format!(
         "session commands (aliases in brackets):\n\
          \x20      {0} new [-s NAME] [-d] [-c DIR] [--profile P] [-H HOST] [--window] [-r] [--nested] [-- ARGV...]  [new-session]\n\
-         \x20      {0} attach [-t NAME] [-H HOST] [-r] [-d] [--independent] [--window] [--nested]  [a, at, attach-session]\n\
+         \x20      {0} attach [-t NAME] [-H HOST | -D NAME [--via direct|hosted]] [-r] [-d] [--independent] [--window] [--nested]  [a, at, attach-session]\n\
          \x20      {0} ls [-H HOST] [--json] [-a | --all]  [list-sessions]\n\
          \x20      {0} kill -t NAME [-H HOST] [-y]  [kill-session]\n\
          \x20      {0} kill-server [-H HOST] [-y]\n\
@@ -223,6 +223,12 @@ pub fn session_usage() -> String {
          \x20      {0} notify test CHANNEL [-H HOST] | notify secret set|delete NAME [-H HOST]\n\
          \x20      {0} relay enroll URL | status | watch -H HOST | unwatch -H HOST\n\
          \x20      {0} hook PLUGIN-ID [ARGS...] | hook-env\n\
+         \x20      {0} pair [-H HOST] [--role ro|rw|admin] [--broker] [--join] [--ttl S] | pair accept\n\
+         \x20      {0} remote add ALIAS\n\
+         \x20      {0} devices [ls|rename|role|revoke|rotate-key|rotate-daemon-key|rotate-route] [-H HOST]\n\
+         \x20      {0} service set|show|clear|deposit|needs relay|sync|tunnel [-H HOST]\n\
+         \x20      {0} sync status|now|enable|invite|join|rotate|recovery\n\
+         \x20      {0} notify push -H HOST [--remove]\n\
          exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 daemon not running,\n\
          5 version mismatch, 6 transport failure\n",
         hermitty_brand::BINARY_NAME
@@ -432,6 +438,21 @@ pub struct AttachSession {
     pub window: bool,
     /// `--nested`.
     pub nested: bool,
+    /// `-D NAME`: a paired daemon by its name in the known-daemons file,
+    /// through the local daemon's `Dial` (supporter-services 6.5, 16).
+    pub paired: Option<String>,
+    /// `--via direct|hosted` with `-D` (`None`: direct when the daemon
+    /// has an endpoint, else hosted).
+    pub via: Option<PairedVia>,
+}
+
+/// How `attach -D` reaches the paired daemon (supporter-services 16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairedVia {
+    /// Direct TLS to one of its endpoints.
+    Direct,
+    /// Through the hosted channel (the broker).
+    Hosted,
 }
 
 /// `detach [-s NAME]` (`-a` is refused: not built).
@@ -1025,8 +1046,37 @@ fn parse_attach(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
             "--independent" => a.independent = true,
             "--window" => a.window = true,
             "--nested" => a.nested = true,
+            "-D" => {
+                let n = w.value("-D")?;
+                if n.is_empty() || n.len() > 255 || n.chars().any(char::is_control) {
+                    return Err(ArgsError(format!("attach: -D {n:?}: not a daemon name")));
+                }
+                a.paired = Some(n);
+            }
+            "--via" => {
+                a.via = Some(match w.value("--via")?.as_str() {
+                    "direct" => PairedVia::Direct,
+                    "hosted" => PairedVia::Hosted,
+                    o => {
+                        return Err(ArgsError(format!("attach: --via {o:?}: direct or hosted")));
+                    }
+                });
+            }
             o => return Err(w.unknown(o)),
         }
+    }
+    if a.paired.is_some() && a.host.is_some() {
+        return Err(ArgsError("attach: -D and -H exclude each other".into()));
+    }
+    if a.via.is_some() && a.paired.is_none() {
+        return Err(ArgsError("attach: --via needs -D NAME".into()));
+    }
+    if a.paired.is_some() && a.window {
+        // The window's picker lists paired daemons (spec 15); the command
+        // line opens them in the terminal client only (J3).
+        return Err(ArgsError(
+            "attach: -D opens the terminal client; use the window's session picker".into(),
+        ));
     }
     Ok(SessionCommand::Attach(a))
 }
@@ -1762,9 +1812,29 @@ mod session_tests {
                 independent: true,
                 window: true,
                 nested: true,
+                paired: None,
+                via: None,
             }
         );
         assert_eq!(ok(&["a"]), SessionCommand::Attach(AttachSession::default()));
+        // `-D NAME [--via]` (supporter-services 16; J3).
+        let SessionCommand::Attach(a) = ok(&["attach", "-D", "build box", "--via", "hosted"])
+        else {
+            panic!("attach -D");
+        };
+        assert_eq!(
+            (a.paired.as_deref(), a.via),
+            (Some("build box"), Some(PairedVia::Hosted))
+        );
+        for bad in [
+            &["attach", "-D", "x", "-H", "y"][..],
+            &["attach", "--via", "direct"],
+            &["attach", "-D", "x", "--via", "ssh"],
+            &["attach", "-D", "x", "--window"],
+            &["attach", "-D", ""],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
         assert!(matches!(
             ok(&["at", "-t", "tmux:main"]),
             SessionCommand::Attach(_)

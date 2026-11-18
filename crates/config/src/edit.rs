@@ -4,8 +4,10 @@
 //!
 //! Rules (implemented by work package WP-S on `toml_edit`'s spans; the
 //! editor splices the original text and never re-serialises the document):
-//! - Only the user file is ever written, never the system file or a
-//!   `--config` file named on the command line unless it is the user layer.
+//! - Only the user file (and, since Phase 6, `local.toml` beside it, the
+//!   `Local` layer; [`move_key`]) is ever written, never the system file or
+//!   a `--config` file named on the command line unless it is the user
+//!   layer.
 //! - [`apply_edits`] is pure: original text in, new text out. Comments,
 //!   blank lines, key order, quoting style, inline tables, dotted keys,
 //!   line endings (LF or CRLF) and a UTF-8 byte order mark are kept byte
@@ -52,7 +54,7 @@ pub use toml::{Table, Value};
 use toml_edit::{Array as EArray, Document, InlineTable, Item, Table as ETable, Value as EValue};
 
 use crate::load::MAX_FILE_BYTES;
-use crate::{Config, Layer, Sources};
+use crate::{Config, Layer};
 
 /// A dotted key path: a [`SETTINGS`](crate::SETTINGS) path, a section
 /// (`font`), `theme.dark` / `theme.light`, `keybinds.CHORD`,
@@ -381,14 +383,9 @@ pub fn write_user_file(
         }
         file.sync_all()?;
         drop(file);
-        // The real loader reads the bytes that will be renamed into place.
-        let sources = Sources {
-            system: None,
-            user: Some(tmp.path.clone()),
-            overrides: Vec::new(),
-            prefers_dark: None,
-        };
-        if let Err(r) = crate::load(&sources) {
+        // The real loader reads the bytes that will be renamed into place
+        // (alone: a `local.toml` beside it is a layer of its own).
+        if let Err(r) = crate::load::load_file_alone(&tmp.path) {
             return Err(EditError::Invalid(first_error(&r)));
         }
         // Last look before replacing: another writer may have saved since.
@@ -408,6 +405,55 @@ pub fn write_user_file(
         }
         Err(e) => Err(e),
     }
+}
+
+/// Moves the key at `path` (given segment by segment, as for
+/// [`Edit::set_in`]) from the config file `from` to the config file `to`,
+/// with the lossless editor: the settings screen's "this device only"
+/// toggle, which moves a key between the user file and `local.toml`
+/// ([`Sources::local_file`](crate::Sources::local_file); supporter-services
+/// spec 19). `from_expected` and `to_expected` are the stamps from when
+/// the screen read each file, as for [`write_user_file`].
+///
+/// The value is written to `to` first and then removed from `from`, each
+/// file replaced atomically; when the second write fails, the value is in
+/// both files (`local.toml` wins over the user file, so the value in force
+/// does not change) and the error is returned. Returns the new stamps of
+/// `from` and `to`, or `None` when `from` does not set the key (nothing
+/// is written).
+pub fn move_key(
+    from: &Path,
+    from_expected: Option<FileStamp>,
+    to: &Path,
+    to_expected: Option<FileStamp>,
+    path: &[&str],
+) -> Result<Option<(FileStamp, FileStamp)>, EditError> {
+    let source = read_config_file(from)?;
+    if source.stamp != from_expected {
+        return Err(EditError::Changed);
+    }
+    let segments: Vec<String> = path.iter().map(|s| (*s).to_owned()).collect();
+    check_path(&segments)?;
+    let table = parse_table(&source.text)
+        .ok_or_else(|| EditError::Unparsable("the file is not valid TOML".into()))?;
+    let mut value = None;
+    let mut level = Some(&table);
+    for (i, seg) in path.iter().enumerate() {
+        let Some(v) = level.and_then(|t| t.get(*seg)) else {
+            break;
+        };
+        if i + 1 == path.len() {
+            value = Some(v.clone());
+        } else {
+            level = v.as_table();
+        }
+    }
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let to_stamp = write_user_file(to, to_expected, &[Edit::set_in(path, value)])?;
+    let from_stamp = write_user_file(from, from_expected, &[Edit::unset_in(path)])?;
+    Ok(Some((from_stamp, to_stamp)))
 }
 
 /// The value at a dotted `path` of a resolved configuration, as TOML

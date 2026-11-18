@@ -1,0 +1,161 @@
+{
+ "v": 1,
+ "name": "binding",
+ "description": "a namespace is bound to the account of the first grant that writes it (authorizer static or remote)",
+ "authorizer": "static",
+ "keys": {
+  "a": "0000000000000000000000000000000000000000000000000000000000000001",
+  "b": "0000000000000000000000000000000000000000000000000000000000000002",
+  "c": "0000000000000000000000000000000000000000000000000000000000000003"
+ },
+ "steps": [
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs",
+   "expect": {
+    "status": 401,
+    "error": "unauthorized"
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs",
+   "grant": "11111111111111111111111111111111",
+   "expect": {
+    "status": 200,
+    "json": {
+     "blobs": []
+    }
+   }
+  },
+  {
+   "key": "b",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs",
+   "grant": "22222222222222222222222222222222",
+   "expect": {
+    "status": 200,
+    "json": {
+     "blobs": []
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "grant": "11111111111111111111111111111111",
+   "if_version": 0,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 204
+   }
+  },
+  {
+   "key": "b",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs",
+   "grant": "22222222222222222222222222222222",
+   "expect": {
+    "status": 403,
+    "error": "forbidden"
+   }
+  },
+  {
+   "key": "b",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "grant": "22222222222222222222222222222222",
+   "expect": {
+    "status": 403,
+    "error": "forbidden"
+   }
+  },
+  {
+   "key": "b",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/fedcba9876543210fedcba9876543210",
+   "grant": "22222222222222222222222222222222",
+   "if_version": 0,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 403,
+    "error": "forbidden"
+   }
+  },
+  {
+   "key": "b",
+   "method": "DELETE",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "grant": "22222222222222222222222222222222",
+   "if_version": 1,
+   "expect": {
+    "status": 403,
+    "error": "forbidden"
+   }
+  },
+  {
+   "key": "b",
+   "method": "DELETE",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff",
+   "grant": "22222222222222222222222222222222",
+   "expect": {
+    "status": 403,
+    "error": "forbidden"
+   }
+  },
+  {
+   "key": "b",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/mailbox/a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+   "grant": "22222222222222222222222222222222",
+   "body_hex": "0102",
+   "expect": {
+    "status": 403,
+    "error": "forbidden"
+   }
+  },
+  {
+   "key": "c",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "grant": "11111111111111111111111111111111",
+   "expect": {
+    "status": 200,
+    "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101"
+   }
+  },
+  {
+   "key": "b",
+   "method": "PUT",
+   "target": "/v1/ns/ffeeddccbbaa99887766554433221100/blobs/0123456789abcdef0123456789abcdef",
+   "grant": "22222222222222222222222222222222",
+   "if_version": 0,
+   "body_hex": "01020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+   "expect": {
+    "status": 204
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/mailbox/a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+   "grant": "11111111111111111111111111111111",
+   "body_hex": "0102",
+   "expect": {
+    "status": 204
+   }
+  },
+  {
+   "key": "c",
+   "method": "GET",
+   "target": "/v1/ns/00000000000000000000000000000000/mailbox/a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+   "expect": {
+    "status": 200,
+    "body_hex": "0102"
+   }
+  }
+ ]
+}

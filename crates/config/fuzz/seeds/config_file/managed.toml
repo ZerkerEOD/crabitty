@@ -1,0 +1,9 @@
+[notify]
+long_command = "30s"
+default_rules = false
+[[notify.rule]]
+name = "a"
+events = ["command.*"]
+[[notify.channel]]
+name = "c"
+kind = "log"

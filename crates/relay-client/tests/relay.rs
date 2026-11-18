@@ -754,6 +754,24 @@ fn secrets_stay_out_of_debug_output() {
     }
 }
 
+/// 10.4: `put_watch_with(.., true)` asks the relay to push the watch's
+/// notices (`"push": true`); `put_watch` sends the Phase 5 body without the
+/// member, and replacing a push watch with it turns push off.
+#[test]
+fn a_watch_carries_its_push_flag_only_when_set() {
+    let w = World::new();
+    let mut a = w.enrolled_agent(Intervals::default());
+    let u = seal_notice(&w.key, &HANDLE, &notice(NoticeKind::Unreachable)).unwrap();
+    let r = seal_notice(&w.key, &HANDLE, &notice(NoticeKind::Recovered)).unwrap();
+    let pushes = |w: &World| w.relay.state.lock().unwrap().watches[&hex_encode(&HANDLE)].push;
+    a.put_watch_with(&w.ex, &HANDLE, &w.desk.public(), &u, &r, true)
+        .unwrap();
+    assert!(pushes(&w));
+    a.put_watch(&w.ex, &HANDLE, &w.desk.public(), &u, &r)
+        .unwrap();
+    assert!(!pushes(&w));
+}
+
 #[test]
 fn put_watch_refuses_bad_sealed_notices_before_sending() {
     let w = World::new();

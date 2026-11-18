@@ -1,0 +1,49 @@
+# cargo-fuzz project for the grant crate (docs/specs/supporter-services.md 23.4:
+# `grant_token`, `service_url`).
+#
+# Kept out of the repository workspace like crates/relay-client/fuzz: it
+# declares its own workspace, so the root `cargo` commands, `cargo deny` and
+# `just ci` never see libFuzzer. Each target's body is the crate's
+# `fuzz::<target>`, which the crate's stable replay test (`tests/fuzz_replay.rs`)
+# also runs over `seeds/` and `regressions/`.
+#
+#   cd crates/grant/fuzz && RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none \
+#       grant_token corpus/grant_token seeds/grant_token -- -max_total_time=600
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-grant-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-grant = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "grant_token"
+path = "fuzz_targets/grant_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "service_url"
+path = "fuzz_targets/service_url.rs"
+test = false
+doc = false
+bench = false

@@ -25,7 +25,7 @@ use crate::trust::TrustLevel;
 pub const INDEX_MAGIC: [u8; 8] = *b"HTPLGIDX";
 /// Layout version; bumped whenever [`ManifestIndex`] or [`Manifest`]
 /// changes shape.
-pub const INDEX_VERSION: u32 = 2;
+pub const INDEX_VERSION: u32 = 3;
 /// Largest index file read (64 plugins at the manifest maximum plus
 /// dynamic entries fit comfortably).
 pub const MAX_INDEX_BYTES: u64 = 16 << 20;

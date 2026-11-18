@@ -1,0 +1,32 @@
+{
+  "about": "Join wraps (Phase 6 spec 11.3): wrap = 0x01 ‖ nonce ‖ ChaCha20-Poly1305(HKDF-SHA256(j, salt none, info PROTOCOL_CONTEXT ‖ \" sync join v1\", 32), nonce, ns ‖ epoch (u32 BE) ‖ K_sync, aad PROTOCOL_CONTEXT ‖ \" sync join v1\" ‖ 0x00 ‖ aad_id). Each `wrap` unwraps with `j` and `aad_id` to the listed values; a fixed nonce is used for the fixtures only.",
+  "valid": [
+    {
+      "aad_id": "8b9299a0a7aeb5bcc3cad1d8dfe6edf4",
+      "epoch": 1,
+      "j": "6c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e45",
+      "k_sync": "c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2",
+      "nonce": "e8eff6fd040b121920272e35",
+      "ns": "aab1b8bfc6cdd4dbe2e9f0f7fe050c13",
+      "wrap": "01e8eff6fd040b121920272e3588947b19ed74d69ae1690cecc5c5e239e3ca7dba94ba22d3d876382bf3b0e5bd0d381aaa19a5df772909b9d8a49a44f6b559d9902826415e339f3742515f5bafa4f981a8"
+    },
+    {
+      "aad_id": "00000000000000000000000000000000",
+      "epoch": 0,
+      "j": "0000000000000000000000000000000000000000000000000000000000000000",
+      "k_sync": "0000000000000000000000000000000000000000000000000000000000000000",
+      "nonce": "000000000000000000000000",
+      "ns": "00000000000000000000000000000000",
+      "wrap": "01000000000000000000000000c95c9e9372f29cce3db88bb962ead8682236c412039994edb70578cdf8f0614239a75556d32ded82f40699184570a220772ac3608a89a4d3046802670182d5bacf2fb544"
+    },
+    {
+      "aad_id": "ffffffffffffffffffffffffffffffff",
+      "epoch": 4294967295,
+      "j": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "k_sync": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "nonce": "ffffffffffffffffffffffff",
+      "ns": "ffffffffffffffffffffffffffffffff",
+      "wrap": "01ffffffffffffffffffffffff0e2dc86b12bfa00a6ec52112eeb1568908158f030f8a7af8f1959fed6f6db74786bdf5e340aba6a1aa5f804ce0b84d5bc9c2efba40ac562bdb7c7226de61cc8b5a546742"
+    }
+  ]
+}

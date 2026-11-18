@@ -220,6 +220,7 @@ impl Worker {
         let mut dirs: BTreeSet<PathBuf> = self
             .sources
             .files()
+            .iter()
             .filter_map(|f| f.ancestors().skip(1).find(|d| d.is_dir()))
             .map(Path::to_path_buf)
             .collect();
@@ -267,14 +268,14 @@ impl Worker {
         if ev.paths.is_empty() || ev.need_rescan() {
             return true;
         }
-        let names: Vec<OsString> = self
-            .sources
-            .files()
+        let files = self.sources.files();
+        let names: Vec<OsString> = files
+            .iter()
             .filter_map(|f| f.file_name().map(OsString::from))
             .collect();
         ev.paths.iter().any(|p| {
             p.file_name().is_some_and(|n| names.iter().any(|m| m == n))
-                || self.sources.files().any(|f| f != p && f.starts_with(p))
+                || files.iter().any(|f| f != p && f.starts_with(p))
                 || self.sources.is_theme_path(p)
         })
     }

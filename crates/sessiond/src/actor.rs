@@ -51,6 +51,7 @@ use crate::panes::{PaneFactory, PaneHandle, PaneTable, WakeQueue};
 use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
+mod phase6;
 mod relay_glue;
 // Only the relay daemon tests (Unix) read it.
 #[cfg(all(test, unix))]
@@ -102,6 +103,22 @@ pub struct Ports {
     pub panes_view: Option<Arc<DaemonPanes>>,
     /// The key store (channel secrets, the access log's identity).
     pub key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
+    // Phase 6 (supporter-services spec 27.2.1): `None` answers the kinds
+    // `Error{Unsupported}` (`phase6`).
+    /// The device registry and pairing (WP-DEVICES).
+    pub devices: Option<Arc<dyn crate::msg::DevicesPort>>,
+    /// The grant agent and service URLs (WP-SERVICES).
+    pub services: Option<Arc<dyn crate::msg::ServicesPort>>,
+    /// The sync agent (WP-SYNCD).
+    pub sync: Option<Arc<dyn crate::msg::SyncPort>>,
+    /// Dialling for local clients (WP-DIAL).
+    pub dial: Option<Arc<dyn crate::msg::DialPort>>,
+    /// The broker link (WP-BROKERD).
+    pub broker: Option<Arc<dyn crate::msg::BrokerPort>>,
+    /// The `push` channel kind (WP-SERVICES).
+    pub push: Option<Arc<dyn crate::msg::PushPort>>,
+    /// Managed notification rules (WP-SYNCD).
+    pub managed: Option<Arc<dyn crate::msg::ManagedPort>>,
 }
 
 impl std::fmt::Debug for Ports {
@@ -115,6 +132,13 @@ impl std::fmt::Debug for Ports {
             .field("files", &self.files.is_some())
             .field("dormant", &self.dormant.len())
             .field("host", &self.host.is_some())
+            .field("devices", &self.devices.is_some())
+            .field("services", &self.services.is_some())
+            .field("sync", &self.sync.is_some())
+            .field("dial", &self.dial.is_some())
+            .field("broker", &self.broker.is_some())
+            .field("push", &self.push.is_some())
+            .field("managed", &self.managed.is_some())
             .finish()
     }
 }
@@ -218,6 +242,10 @@ struct Shared {
     stopping: AtomicBool,
     /// A [`ActorHandle::nudge`] is queued or its work not done yet.
     nudged: Arc<AtomicBool>,
+    /// Phase 6: the TLS exporters of network connections served by
+    /// `crate::conn`, set by the listener (or the broker link) before
+    /// `ConnServer::serve`; `accepted` copies one into `ConnInfo.exporter`.
+    exporters: Mutex<HashMap<ConnId, Arc<dyn crate::msg::ExporterSource>>>,
 }
 
 /// The way into the actor from other threads. Cloning is cheap.
@@ -235,6 +263,18 @@ impl ActorHandle {
     #[must_use]
     pub fn next_conn_id(&self) -> ConnId {
         ConnId(self.0.next_conn.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Phase 6 (supporter-services spec 5.1, 27.3): the TLS exporter of
+    /// `conn` for its `ConnInfo.exporter`. Set before the connection is
+    /// served; [`ActorHandle::clear_exporter`] when it ends.
+    pub fn set_exporter(&self, conn: ConnId, e: Arc<dyn crate::msg::ExporterSource>) {
+        lock(&self.0.exporters).insert(conn, e);
+    }
+
+    /// Forgets the exporter of an ended connection (idempotent).
+    pub fn clear_exporter(&self, conn: ConnId) {
+        lock(&self.0.exporters).remove(&conn);
     }
 
     /// What the daemon says in `ServerHello`.
@@ -384,6 +424,8 @@ pub(crate) struct Actor {
     /// The relay requests' workers and refusals, the watchers'
     /// diagnostic (15).
     pub(crate) relay: relay_glue::RelayGlue,
+    /// Phase 6 request workers (`phase6`).
+    pub(crate) phase6: phase6::Phase6Glue,
     /// Adopted tmux sessions (spec 11.1), with the tmux name asked for.
     tmux: BTreeMap<SessionId, (crate::tmux::adopt::Adoption, String)>,
     /// Adoptions that are not attached yet, with the connection to answer.
@@ -464,6 +506,7 @@ impl Actor {
             killing: false,
             last_preview: Instant::now(),
             relay: relay_glue::RelayGlue::default(),
+            phase6: phase6::Phase6Glue::default(),
             tmux: BTreeMap::new(),
             tmux_waiting: BTreeMap::new(),
             tmux_intents: HashMap::new(),
@@ -475,6 +518,7 @@ impl Actor {
     /// out (as `kill-server`).
     pub(crate) fn run(&mut self, rx: &Receiver<ActorMsg>) -> ShutdownReason {
         self.adopt_configured();
+        self.wire_phase6();
         loop {
             // Event-driven (spec 22 idle budget): a message, or the
             // nearest deadline; `tick` is only a backstop.
@@ -589,6 +633,8 @@ impl Actor {
                     .collect();
                 let _ = reply.send(failed);
             }
+            ActorMsg::DeviceRevoked { key_id, done } => self.device_revoked(key_id, &done),
+            ActorMsg::DaemonRotationAnnounce(m) => self.announce_rotation(&m),
             ActorMsg::Shutdown(r) => {
                 self.stop.get_or_insert(r);
             }
@@ -698,6 +744,8 @@ impl Actor {
                     conformance_rev: hello.conformance_rev,
                     saved_state_version: hello.saved_state_version,
                     peer: peer.clone(),
+                    // Phase 6: set by the listener or the broker link.
+                    exporter: lock(&self.h.0.exporters).get(&conn).cloned(),
                 },
             );
         }
@@ -716,6 +764,7 @@ impl Actor {
         let _ = peer;
         self.accepted.insert(conn);
         self.idle_since = None;
+        self.rotation_on_connect(conn);
     }
 
     fn conn_closed(&mut self, conn: ConnId, why: &CloseReason) {
@@ -1099,6 +1148,9 @@ impl Actor {
             | ControlMsg::HistoryRequest { .. }
             | ControlMsg::ResyncRequest { .. }
             | ControlMsg::BlobRequest { .. } => {}
+            // Phase 6 (supporter-services spec 6.4): the ports of
+            // `crate::msg`, after the transport and role rules.
+            m if m.phase6_feature() != 0 => self.phase6_request(conn, m),
             // Daemon-to-client kinds sent by a client: a protocol error.
             _ => {
                 self.error(
@@ -3073,6 +3125,11 @@ impl Actor {
         if let Some(p) = &self.ports.persist {
             p.flush();
         }
+        self.stop_phase6();
+        // The handle outlives the actor (services and their threads keep
+        // clones): the connections' ports go now, so nothing but their own
+        // threads holds a connection after the stop (`Running::join`).
+        lock(&self.h.0.conns).clear();
     }
 }
 
@@ -3089,6 +3146,12 @@ pub trait ConnServer: Send + Sync {
         h: ActorHandle,
     );
 }
+
+/// How long a stopping daemon waits for its connections' threads to end
+/// (a reader notices the shutdown at once on Unix, within a quarter of a
+/// second on a Windows pipe; one waiting for a plugin hook's reply may
+/// take longer and is left behind).
+const CONN_CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// What a running daemon gives back: its handle and how to stop it.
 pub struct Running {
@@ -3131,6 +3194,20 @@ impl Running {
         }
         if let Some(a) = self.accept.take() {
             let _ = a.join();
+        }
+        // Every connection ends and lets its transport go before the
+        // daemon counts as stopped: on Windows an open pipe instance keeps
+        // the pipe's name from the next daemon.
+        if !self
+            .handle
+            .connections()
+            .close_all(Instant::now() + CONN_CLOSE_WAIT)
+        {
+            eprintln!(
+                "{}: connections still open {} s after the stop",
+                hermitty_brand::SESSION_BINARY_NAME,
+                CONN_CLOSE_WAIT.as_secs()
+            );
         }
         self.wake.stop();
         if let Some(p) = self.pump.take() {
@@ -3190,6 +3267,7 @@ pub fn start(
         stamps: Arc::new(AtomicU64::new(0)),
         stopping: AtomicBool::new(false),
         nudged: Arc::new(AtomicBool::new(false)),
+        exporters: Mutex::new(HashMap::new()),
     });
     let handle = ActorHandle(shared);
     let wake = Arc::new(WakeQueue::default());
@@ -3318,23 +3396,70 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         &cfg,
         Some(key_store),
         &late,
-        &PortOptions::default(),
+        &PortOptions {
+            sources: Some(sources.clone()),
+            ..PortOptions::default()
+        },
     )?;
-    let server = conn_server(&cfg, &startup.config, ports.plugins.clone());
+    let server: Arc<dyn ConnServer> = Arc::new({
+        let mut s = conn_server(&cfg, &startup.config, ports.plugins.clone());
+        s.dial = ports.dial.clone();
+        s
+    });
     let watcher = watch_config(
         sources,
         startup.config.clone(),
         ports.events.clone(),
         ports.relay.clone(),
+        ports.services.clone(),
         &late,
+        &services.phase6,
     );
+    let startup_listen = startup.config.sessiond.listen.clone();
+    let startup_config = startup.config.clone();
+    let listen_devices = ports.devices.clone();
+    let listen_access: Option<crate::listen::AccessSink> = ports.persist.clone().map(|p| {
+        let sink: crate::listen::AccessSink = Arc::new(move |r| p.access(r));
+        sink
+    });
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
-    let running = start(cfg, ports, factory, Some(listener), Arc::new(server))
+    let running = start(cfg, ports, factory, Some(listener), Arc::clone(&server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
     let _ = late.set(running.handle.clone());
+    // Phase 6 (supporter-services 6.1): the TLS listener, off unless
+    // `[sessiond.listen]` turns it on; its key is the daemon identity's
+    // one loader (13.4), loaded on its own thread when first needed.
+    let listen = Arc::new(crate::listen::ListenService::start(
+        services.phase6.key_loader(),
+        crate::listen::ServiceDeps {
+            devices: listen_devices,
+            sink: Arc::new(crate::listen::ActorSink {
+                handle: running.handle.clone(),
+                server: Arc::clone(&server),
+            }),
+            access: listen_access,
+            log: Arc::new(|l: &str| eprintln!("{}: {l}", hermitty_brand::SESSION_BINARY_NAME)),
+        },
+        &startup_listen,
+    ));
+    services.phase6.set_listen(&listen);
+    // Phase 6 (supporter-services 8.3): the broker link, off unless
+    // `[broker]` and `[services] tunnel` turn it on; its data sockets go to
+    // the same connection layer as the listener's (the exporter reaches
+    // `ConnInfo.exporter` through `ActorSink`).
+    if let Some(b) = &services.phase6.broker {
+        b.attach(
+            Arc::new(crate::listen::ActorSink {
+                handle: running.handle.clone(),
+                server: Arc::clone(&server),
+            }),
+            &startup_config,
+        );
+    }
     #[cfg(unix)]
     let signals = stop_on_signals(running.handle.clone());
     let reason = running.wait();
+    listen.stop();
     // `bye` on a clean stop (15.4); a live upgrade keeps heartbeating
     // from the new daemon.
     services.stop_relay(reason != ShutdownReason::Upgrade);
@@ -3397,6 +3522,73 @@ pub struct Services {
     files: Option<Arc<crate::persist::FilePersist>>,
     plugins: Option<Arc<crate::plugins::DaemonPlugins>>,
     relay: Option<Arc<crate::relay::RelayService>>,
+    /// Phase 6: the device registry, the identity loader and the listener.
+    pub phase6: Phase6Wiring,
+}
+
+/// What the Phase 6 daemon services share (supporter-services 13.4, 6.1,
+/// 7.7; J2): one loader of the daemon identity for the relay agent, the
+/// device registry and the TLS listener, the registry itself, and the
+/// listener once it runs (for `DaemonInfo`, invitations and a key switch).
+#[derive(Clone, Default)]
+pub struct Phase6Wiring {
+    /// The device registry (`None` without a key store).
+    pub devices: Option<Arc<crate::devices::DeviceService>>,
+    /// The daemon identity's one loader.
+    pub keys: Option<Arc<dyn crate::devices::DaemonKeys>>,
+    /// The listener as the registry sees it (`DaemonInfo`, invitations).
+    pub listen_info: crate::listen::LateListen,
+    /// The listener service once `run_daemon` started it.
+    pub listen: Arc<std::sync::OnceLock<Arc<crate::listen::ListenService>>>,
+    /// The broker link (WP-BROKERD): built with the registry, started by
+    /// [`crate::broker::BrokerService::attach`] once the actor runs.
+    pub broker: Option<Arc<crate::broker::BrokerService>>,
+    /// The dialler (WP-DIAL; its `broker.allow_plain_private` is live).
+    pub dial: Option<Arc<crate::dial::DialService>>,
+    /// The sync agent (WP-SYNCD; `None` without configuration sources).
+    pub sync: Option<Arc<crate::sync::SyncService>>,
+    /// The managed notification rules (WP-SYNCD).
+    pub managed: Option<Arc<crate::managed::ManagedService>>,
+    /// The configuration files (for the managed rules' explicit host
+    /// scalars at a reload).
+    pub sources: Option<hermitty_config::Sources>,
+}
+
+impl std::fmt::Debug for Phase6Wiring {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Phase6Wiring")
+            .field("devices", &self.devices.is_some())
+            .field("listen", &self.listen.get().is_some())
+            .field("broker", &self.broker.is_some())
+            .field("sync", &self.sync.is_some())
+            .field("managed", &self.managed.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Phase6Wiring {
+    /// The listener's key loader: the daemon identity (created at first
+    /// need, 4.1).
+    #[must_use]
+    pub fn key_loader(&self) -> crate::listen::KeyLoader {
+        let keys = self.keys.clone();
+        Arc::new(move || {
+            let k = keys
+                .as_ref()
+                .ok_or("this daemon has no key store for its identity")?
+                .current(true)?;
+            let k: Arc<dyn hermitty_crypto::KeySigner> = k;
+            Ok(k)
+        })
+    }
+
+    /// Records the running listener (for `DaemonInfo`, invitations and a
+    /// daemon key switch).
+    pub fn set_listen(&self, l: &Arc<crate::listen::ListenService>) {
+        let _ = self.listen.set(Arc::clone(l));
+        let info: Arc<dyn crate::devices::ListenInfo> = l.clone();
+        let _ = self.listen_info.0.set(info);
+    }
 }
 
 impl Services {
@@ -3446,17 +3638,56 @@ pub fn watch_config(
     current: hermitty_config::Config,
     events: Option<Arc<crate::events::Events>>,
     relay: Option<Arc<dyn RelayPort>>,
+    services: Option<Arc<dyn crate::msg::ServicesPort>>,
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
+    phase6: &Phase6Wiring,
 ) -> Option<hermitty_config::Watcher> {
     let name = hermitty_brand::SESSION_BINARY_NAME;
     let late = Arc::clone(late);
+    let broker = phase6.broker.clone();
+    let dial = phase6.dial.clone();
+    let listen = Arc::clone(&phase6.listen);
+    let sync = phase6.sync.clone();
+    let managed = phase6.managed.clone();
+    let managed_sources = sources.clone();
     let on_event = Box::new(move |ev: hermitty_config::ReloadEvent| match ev {
         hermitty_config::ReloadEvent::Applied { config, .. } => {
             if let Some(r) = &relay {
                 r.reconfigure(&config.relay);
             }
+            // `[broker]` and `[services] tunnel` are live (19): the broker
+            // link starts, moves or stops on its own thread.
+            if let Some(b) = &broker {
+                crate::msg::BrokerPort::reconfigure(b.as_ref(), &config);
+            }
+            if let Some(d) = &dial {
+                d.reconfigure(&config);
+            }
+            // `[relay] url` and `[services]` (supporter-services 9.5, 19).
+            if let Some(s) = &services {
+                s.reconfigure(&config);
+            }
+            // `[sessiond.listen]` is live (supporter-services 6.1): bind,
+            // rebind or close.
+            if let Some(l) = listen.get() {
+                l.reconfigure(&config.sessiond.listen);
+            }
+            // Managed rules follow the host's own (supporter-services 12).
+            let notify = match &managed {
+                Some(m) => {
+                    m.set_host(
+                        &config.notify,
+                        crate::managed::host_set_scalars(&managed_sources),
+                    );
+                    m.effective()
+                }
+                None => config.notify.clone(),
+            };
+            if let Some(s) = &sync {
+                crate::msg::SyncPort::config_changed(s.as_ref());
+            }
             if let Some(e) = &events {
-                let outcome = e.reload(&config.notify, &config.notifications);
+                let outcome = e.reload(&notify, &config.notifications);
                 for d in &outcome.diagnostics {
                     eprintln!(
                         "{name}: config: [notify] {}: {}",
@@ -3508,6 +3739,33 @@ pub struct PortOptions {
     /// `~` of service plugins (`None`: `HOME`); with it brokered programs
     /// get no agent socket and a runtime directory below it.
     pub plugin_service_home: Option<PathBuf>,
+    /// The device identity this daemon holds for its device
+    /// (supporter-services 13.2; `None`: from the key store).
+    pub device_key: Option<Arc<dyn hermitty_crypto::KeySigner>>,
+    /// The configuration files (supporter-services 11.5: the synced user
+    /// file and themes; 12: the host's explicit `[notify]` scalars).
+    /// `None`: no sync agent.
+    pub sources: Option<hermitty_config::Sources>,
+    /// The sync agent's network (`None`: the `net-fetch` helper beside
+    /// this executable; tests pass in-process exchanges).
+    pub sync_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
+    /// The grant agent's network (`None`: the relay agent's exchanges,
+    /// the `net-fetch` helper; tests pass in-process exchanges so the
+    /// agent requests and deny-lists against the Go services, 9.6, 4.4).
+    pub service_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
+    /// The device's sync grant (WP-SERVICES' grant agent; `None`: requests
+    /// carry no grant, as under the `none` authorizer).
+    pub sync_grants: Option<Arc<dyn crate::sync::SyncGrants>>,
+    /// The brokered path's bounds (supporter-services 6.3; `None`: the
+    /// specification's; tests that connect often through one broker relax
+    /// them).
+    pub net_limits: Option<crate::listen::NetLimits>,
+    /// The plugin host's factory (`None`: the platform's; tests pass a
+    /// scripted host to drive grant prompts, 13.3).
+    pub plugin_factory: Option<Arc<dyn hermitty_core::plugins::BridgeFactory>>,
+    /// The device registry's wall clock (`None`: the system clock; tests
+    /// move a manual one past the daemon key rotation window, 7.7).
+    pub device_clock: Option<crate::devices::WallClock>,
 }
 
 impl std::fmt::Debug for PortOptions {
@@ -3518,6 +3776,14 @@ impl std::fmt::Debug for PortOptions {
             .field("plugin_compiler", &self.plugin_compiler.is_some())
             .field("plugin_tool", &self.plugin_tool)
             .field("plugin_service_home", &self.plugin_service_home)
+            .field("device_key", &self.device_key.is_some())
+            .field("net_limits", &self.net_limits)
+            .field("sources", &self.sources)
+            .field("sync_exchanges", &self.sync_exchanges.is_some())
+            .field("service_exchanges", &self.service_exchanges.is_some())
+            .field("sync_grants", &self.sync_grants.is_some())
+            .field("plugin_factory", &self.plugin_factory.is_some())
+            .field("device_clock", &self.device_clock.is_some())
             .finish()
     }
 }
@@ -3573,8 +3839,61 @@ pub fn daemon_ports(
     };
     let relay_dir = sessiond_dir.clone();
     let relay_tool = helper.clone();
+    let sync_tool = helper.clone();
+    // Managed notification rules (supporter-services 12): evaluated after
+    // the host's own, so the bus starts with the merged `[notify]`.
+    let managed_events = Arc::new(std::sync::OnceLock::<Arc<crate::events::Events>>::new());
+    let managed = {
+        let ev = Arc::clone(&managed_events);
+        let sources = o.sources.clone();
+        let start_notifications = config.notifications.clone();
+        let persist = files.clone() as Arc<dyn Persist>;
+        crate::managed::ManagedService::start(crate::managed::ManagedOptions {
+            sessiond_dir: sessiond_dir.clone(),
+            key_store: key_store.clone(),
+            host: config.notify.clone(),
+            host_set: o
+                .sources
+                .as_ref()
+                .map(crate::managed::host_set_scalars)
+                .unwrap_or_default(),
+            on_change: Some(Arc::new(move |n: &hermitty_config::model::Notify| {
+                if let Some(e) = ev.get() {
+                    let notifications = sources
+                        .as_ref()
+                        .and_then(|s| hermitty_config::load(s).ok())
+                        .map_or_else(|| start_notifications.clone(), |l| l.config.notifications);
+                    let _ = e.reload(n, &notifications);
+                }
+            })),
+            audit: Some(Arc::new(move |a: &crate::managed::ManagedAudit| {
+                let hex: String = a.sha256.iter().map(|b| format!("{b:02x}")).collect();
+                persist.access(AccessRecord {
+                    time_ms: now_ms(),
+                    action: AccessAction::ManagedApply,
+                    session: None,
+                    client_kind: None,
+                    role: None,
+                    transport: hermitty_session_transport::PeerKind::Local,
+                    pid: None,
+                    uid: None,
+                    bridge_addr: None,
+                    detail: Some(if a.removed {
+                        format!("removed sha256 {hex}")
+                    } else {
+                        format!("sha256 {hex}")
+                    }),
+                });
+            })),
+        })
+    };
+    if let Some(why) = managed.refused() {
+        eprintln!("{name}: managed notification rules refused: {why}");
+    }
+    let mut events_config = config.clone();
+    events_config.notify = managed.effective();
     let mut events_cfg =
-        crate::events::EventsConfig::new(sessiond_dir, host.clone(), config, helper);
+        crate::events::EventsConfig::new(sessiond_dir, host.clone(), &events_config, helper);
     if let Some(t) = o.test_channels {
         events_cfg.test_channels = t;
     }
@@ -3585,6 +3904,9 @@ pub fn daemon_ports(
             None
         }
     };
+    if let Some(e) = &events {
+        let _ = managed_events.set(Arc::clone(e));
+    }
     // The relay agent and watchers (15): never the key store or the
     // network on this thread; a damaged state file leaves the relay off.
     let relay = {
@@ -3615,7 +3937,9 @@ pub fn daemon_ports(
     let panes_view = Arc::new(DaemonPanes::new(&cfg.info.host_label));
     let plugins = Arc::new(crate::plugins::DaemonPlugins::new(
         crate::plugins::DaemonPluginsOptions {
-            factory: {
+            factory: if let Some(f) = &o.plugin_factory {
+                Arc::clone(f)
+            } else {
                 let mut f = hermitty_plugin_host::platform::PlatformFactory::daemon(
                     dirs.clone(),
                     &dirs.state,
@@ -3650,6 +3974,302 @@ pub fn daemon_ports(
             key_store: key_store.clone(),
         }));
     }
+    // Phase 6: the device registry (WP-DEVICES), the only owner of
+    // `devices.json` (supporter-services 27.4). A refused file is reported
+    // here and keeps the TLS listener and the broker link off (4.2).
+    // One loader of the daemon identity (13.4, J2): the relay agent's when
+    // it runs, so the relay, the registry and the listener use one key and
+    // a key switch (7.7) reloads it once.
+    let (keys, reload): (
+        Arc<dyn crate::devices::DaemonKeys>,
+        Arc<dyn Fn() + Send + Sync>,
+    ) = match &relay {
+        Some(r) => {
+            let ids = r.identities();
+            (ids.clone(), Arc::new(move || ids.reload()))
+        }
+        None => {
+            let k = Arc::new(crate::devices::StoreKeys::new(key_store.clone()));
+            (k.clone(), Arc::new(move || k.reload()))
+        }
+    };
+    let mut phase6 = Phase6Wiring {
+        keys: Some(Arc::clone(&keys)),
+        ..Phase6Wiring::default()
+    };
+    let service_keys = Arc::clone(&keys);
+    let devices = {
+        let mut d = crate::devices::DeviceOptions::new(
+            dirs.state.join(crate::persist::SESSIOND_DIR),
+            key_store.clone(),
+        );
+        d.daemon_keys = keys;
+        d.daemon_name = cfg.info.host_label.clone();
+        d.app_version = cfg.info.app_version.clone();
+        d.device_key = o.device_key.clone();
+        d.listen = Some(Arc::new(phase6.listen_info.clone()));
+        if let Some(c) = &o.device_clock {
+            d.clock = Arc::clone(c);
+        }
+        d.log = Some(Arc::new(crate::devices::PersistLog(
+            files.clone() as Arc<dyn Persist>
+        )));
+        crate::devices::DeviceService::start(d)
+    };
+    if let Some(why) = devices.refused() {
+        eprintln!(
+            "{name}: the device registry was refused ({why}); the network listener and the broker link stay off"
+        );
+    }
+    // The broker link (WP-BROKERD; 8.3 to 8.5): tickets for `Paired`,
+    // invitations and `TicketRenew`, the deny list on revocation. Off until
+    // `run_daemon` attaches the connection layer, and then while `[broker]`
+    // is off.
+    let broker = {
+        let mut b = crate::broker::BrokerOptions::new(
+            phase6.key_loader(),
+            Some(Arc::clone(&devices) as Arc<dyn crate::msg::DevicesPort>),
+            Some(Arc::clone(&devices) as Arc<dyn crate::broker::RoutingIds>),
+            Arc::new(|l: &str| eprintln!("{}: {l}", hermitty_brand::SESSION_BINARY_NAME)),
+        );
+        b.access = {
+            let p = files.clone() as Arc<dyn Persist>;
+            let sink: crate::listen::AccessSink = Arc::new(move |r| p.access(r));
+            Some(sink)
+        };
+        if let Some(l) = o.net_limits {
+            b.limits = l;
+        }
+        crate::broker::BrokerService::new(b)
+    };
+    devices.set_broker(Arc::clone(&broker) as Arc<dyn crate::msg::BrokerPort>);
+    {
+        // After a daemon key switch: the identity is read again, the
+        // listener presents the new key and the broker link registers it
+        // (7.7).
+        let listen = Arc::clone(&phase6.listen);
+        let broker = Arc::downgrade(&broker);
+        devices.on_daemon_switch(Arc::new(move || {
+            reload();
+            if let Some(l) = listen.get() {
+                l.reload_key();
+            }
+            if let Some(b) = broker.upgrade() {
+                b.daemon_switched();
+            }
+        }));
+    }
+    phase6.devices = Some(Arc::clone(&devices));
+    // `device.paired` (supporter-services 15): admin clients' pairing
+    // dialogs close on it.
+    if let Some(bus) = events.clone() {
+        devices.on_paired(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+            let mut data = serde_json::Map::new();
+            data.insert("name".into(), e.name.clone().into());
+            data.insert(
+                "platform".into(),
+                format!("{:?}", e.platform).to_lowercase().into(),
+            );
+            data.insert("role".into(), crate::devices::role_word(e.role).into());
+            bus.raise(crate::events::host_event(
+                bus.host(),
+                hermitty_notify::EventKind::DevicePaired,
+                data,
+                now_ms(),
+            ));
+        }));
+    }
+    // The dialler (WP-DIAL): the device identity, `<state>/device`, the
+    // access log's `dial` records.
+    let dial = {
+        let mut d = crate::dial::DialOptions::new(&dirs.state, key_store.clone());
+        d.device_key = o.device_key.clone();
+        d.allow_plain_private = config.broker.allow_plain_private;
+        let log = files.clone() as Arc<dyn Persist>;
+        d.log = Some(Arc::new(move |r: crate::dial::DialLogRecord| {
+            let detail = r.detail();
+            log.access(crate::msg::AccessRecord {
+                time_ms: r.time_ms,
+                action: crate::msg::AccessAction::Dial,
+                session: None,
+                client_kind: None,
+                role: Some(r.peer.role_ceiling),
+                transport: r.peer.kind,
+                pid: r.peer.pid,
+                uid: r.peer.uid,
+                bridge_addr: None,
+                detail: Some(detail),
+            });
+        }));
+        crate::dial::DialService::start(d)
+    };
+    phase6.broker = Some(Arc::clone(&broker));
+    // Phase 6: the grant agent and the push channel (WP-SERVICES; spec
+    // 9.6, 10.2, 10.3). Grant requests use the relay's exchanges (the
+    // `net-fetch` helper under its address policy); without a relay agent
+    // grants arrive only by deposit and nothing is pushed.
+    let services = {
+        let mut so = crate::services::ServicesOptions::new(
+            dirs.state.join(crate::persist::SESSIOND_DIR),
+            key_store.clone(),
+            service_keys,
+        );
+        so.devices = Some(devices.clone() as Arc<dyn crate::services::DeviceDirectory>);
+        so.relay = relay.clone().map(|r| r as Arc<dyn crate::push::RelayLink>);
+        so.exchanges = o
+            .service_exchanges
+            .clone()
+            .or_else(|| relay.as_ref().map(|r| r.exchanges()));
+        so.persist = Some(files.clone() as Arc<dyn Persist>);
+        so.config = crate::services::ConfiguredUrls::of(config);
+        if let Some(k) = &o.device_key {
+            let k = Arc::clone(k);
+            so.device_key = Some(Arc::new(move || Some(Arc::clone(&k))));
+        }
+        // `service.ending` and `service.grant_failed` (spec 15) on the
+        // bus; without one they reach clients as the relay's diagnostics
+        // do.
+        so.events = Some({
+            let late = Arc::clone(late);
+            let bus = events.clone();
+            Arc::new(move |e: crate::services::ServiceEvent| {
+                if let Some(b) = &bus {
+                    let mut data = serde_json::Map::new();
+                    let kind = match &e {
+                        crate::services::ServiceEvent::Ending { service, ends_ms } => {
+                            data.insert("service".into(), service.as_str().into());
+                            data.insert("ends_ms".into(), (*ends_ms).into());
+                            hermitty_notify::EventKind::ServiceEnding
+                        }
+                        crate::services::ServiceEvent::GrantFailed { service, reason } => {
+                            data.insert("service".into(), service.as_str().into());
+                            data.insert("reason".into(), reason.clone().into());
+                            hermitty_notify::EventKind::ServiceGrantFailed
+                        }
+                    };
+                    b.raise(crate::events::host_event(b.host(), kind, data, now_ms()));
+                    return;
+                }
+                let m = match e {
+                    crate::services::ServiceEvent::Ending { service, ends_ms } => format!(
+                        "the hosted {} service refused this host; what it granted ends {}",
+                        service.as_str(),
+                        if ends_ms == 0 {
+                            "now".to_owned()
+                        } else {
+                            format!("on {} (UTC)", hermitty_notify::format_rfc3339(ends_ms))
+                        }
+                    ),
+                    crate::services::ServiceEvent::GrantFailed { service, reason } => {
+                        format!("the hosted {} service: {reason}", service.as_str())
+                    }
+                };
+                if let Some(h) = late.get() {
+                    h.post(ActorMsg::Relay(crate::msg::RelayMsg::Diagnostic(m)));
+                }
+            })
+        });
+        crate::services::ServicesService::start(so)
+    };
+    {
+        let weak = Arc::downgrade(&services);
+        crate::msg::DevicesPort::on_revoke(
+            &*devices,
+            Box::new(move |id| {
+                if let Some(s) = weak.upgrade() {
+                    s.on_revoke(id);
+                }
+            }),
+        );
+    }
+    let push = match (&relay, &key_store) {
+        (Some(r), Some(ks)) => {
+            let weak = Arc::downgrade(&services);
+            Some(Arc::new(crate::push::PushService::new(
+                crate::push::PushOptions {
+                    key_store: Arc::clone(ks),
+                    devices: devices.clone() as Arc<dyn crate::services::DeviceDirectory>,
+                    relay: r.clone() as Arc<dyn crate::push::RelayLink>,
+                    renew: Some(Arc::new(move || {
+                        weak.upgrade().is_some_and(|s| s.present_relay_grant())
+                    })),
+                },
+            )))
+        }
+        _ => None,
+    };
+    if let (Some(e), Some(p)) = (&events, &push) {
+        e.set_push(p.clone() as Arc<dyn crate::msg::PushPort>);
+    }
+    // The broker link's tunnel grant comes from the grant agent (8.3, 9.6).
+    broker.set_services(services.clone() as Arc<dyn crate::msg::ServicesPort>);
+    // The sync agent (supporter-services 11): only with configuration
+    // sources (a daemon started without them has no synced files).
+    let sync = o.sources.clone().map(|sources| {
+        let mut so = crate::sync::SyncOptions::new(
+            dirs.state.clone(),
+            sources,
+            config.clone(),
+            key_store.clone(),
+        );
+        so.device_key = o.device_key.clone();
+        so.exchanges = o.sync_exchanges.clone().or_else(|| {
+            sync_tool.map(|tool| {
+                Arc::new(crate::relay::exchange::HelperExchanges {
+                    tool,
+                    allow_http_private: config.relay.allow_http_private,
+                    resolver: Arc::new(crate::relay::exchange::SystemResolver),
+                    cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                }) as Arc<dyn crate::relay::exchange::Exchanges>
+            })
+        });
+        // The device's sync grant from the grant agent (9.6, 11.4).
+        so.grants = o.sync_grants.clone().or_else(|| {
+            Some(Arc::new(ServicesSyncGrants(
+                services.clone() as Arc<dyn crate::msg::ServicesPort>
+            )) as Arc<dyn crate::sync::SyncGrants>)
+        });
+        // `sync.conflict` (spec 15) on the bus and in the daemon log;
+        // `SyncStatus` counts it.
+        let bus = events.clone();
+        so.on_conflict = Some(Arc::new(move |logical: &str, copy: &std::path::Path| {
+            eprintln!(
+                "{}: sync: {logical}: changed here and on another device; this device's version was kept as {}",
+                hermitty_brand::SESSION_BINARY_NAME,
+                copy.display()
+            );
+            if let Some(b) = &bus {
+                let mut data = serde_json::Map::new();
+                data.insert("file".into(), logical.into());
+                data.insert("copy".into(), copy.display().to_string().into());
+                b.raise(crate::events::host_event(
+                    b.host(),
+                    hermitty_notify::EventKind::SyncConflict,
+                    data,
+                    now_ms(),
+                ));
+            }
+        }));
+        crate::sync::SyncService::start(so)
+    });
+    phase6.sync = sync.clone();
+    phase6.managed = Some(Arc::clone(&managed));
+    phase6.sources = o.sources.clone();
+    // Join at pairing (7.5, 11.3; J3): this machine's invitations with
+    // `join` carry its sync key's wrap, and a pairing through `PairVia`
+    // with `&j=` hands the fetched wrap to the sync agent.
+    if let Some(s) = &sync {
+        devices.set_join_source(Arc::clone(s) as Arc<dyn crate::devices::JoinSource>);
+        let s = Arc::downgrade(s);
+        dial.set_join_sink(Arc::new(
+            move |j: &[u8; 32], inv: &[u8; 16], wrap: &[u8]| {
+                s.upgrade()
+                    .ok_or_else(|| "the sync agent stopped".to_owned())?
+                    .adopt_join_wrap(j, inv, wrap)
+            },
+        ));
+    }
+    phase6.dial = Some(Arc::clone(&dial));
     let ports = Ports {
         bus: events.clone().map(|e| e as Arc<dyn Bus>),
         persist: Some(files.clone() as Arc<dyn Persist>),
@@ -3661,6 +4281,15 @@ pub fn daemon_ports(
         host: Some(plugins.clone()),
         panes_view: Some(panes_view),
         key_store,
+        // Phase 6: each package's port joins here at its integration pass
+        // (spec 27.4).
+        devices: Some(devices as Arc<dyn crate::msg::DevicesPort>),
+        services: Some(services as Arc<dyn crate::msg::ServicesPort>),
+        sync: sync.map(|s| s as Arc<dyn crate::msg::SyncPort>),
+        dial: Some(dial as Arc<dyn crate::msg::DialPort>),
+        broker: Some(broker as Arc<dyn crate::msg::BrokerPort>),
+        push: push.map(|p| p as Arc<dyn crate::msg::PushPort>),
+        managed: Some(managed as Arc<dyn crate::msg::ManagedPort>),
     };
     Ok((
         ports,
@@ -3669,8 +4298,23 @@ pub fn daemon_ports(
             files: Some(files),
             plugins: Some(plugins),
             relay,
+            phase6,
         },
     ))
+}
+
+/// The sync agent's grants from the grant agent (WP-SERVICES holds the
+/// device subject's sync grant; 9.6, 11.4).
+struct ServicesSyncGrants(Arc<dyn crate::msg::ServicesPort>);
+
+impl crate::sync::SyncGrants for ServicesSyncGrants {
+    fn current(&self) -> Option<hermitty_grant::Grant> {
+        self.0.sync_grant()
+    }
+
+    fn renew(&self) -> crate::sync::Renewal {
+        self.0.renew_sync_grant()
+    }
 }
 
 /// The connection server of a daemon with these settings: pending

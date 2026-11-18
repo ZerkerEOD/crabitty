@@ -117,6 +117,20 @@ impl Actor {
         // nothing: both are answered here, so only an admin's requests
         // start a worker.
         if matches!(m, ControlMsg::RelayStatus) {
+            // Supporter-services 13.1 (found missing by exit test 4 at J2):
+            // answered for every local and SSH peer, and for a network peer
+            // only when its device is an admin.
+            let network_non_admin = self.h.port(conn).is_some_and(|i| {
+                matches!(
+                    i.peer.kind,
+                    hermitty_session_transport::PeerKind::Tls
+                        | hermitty_session_transport::PeerKind::Broker
+                ) && !i.peer.admin
+            });
+            if network_non_admin {
+                self.admin_refused(conn, "relay");
+                return;
+            }
             self.send(conn, ControlMsg::RelayStatusReply(relay.status()));
             return;
         }

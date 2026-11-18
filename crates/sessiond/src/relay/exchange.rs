@@ -38,8 +38,14 @@ use hermitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse, 
 pub const HELPER_SLACK: Duration = Duration::from_secs(2);
 /// Most addresses passed to the helper.
 pub const MAX_ADDRS: usize = 16;
-/// Largest answer body accepted (the inbox page cap).
+/// Largest answer body accepted on the relay and grant paths (the inbox
+/// page cap).
 pub const MAX_ANSWER_BODY: usize = MAX_INBOX_ANSWER;
+/// Largest answer body accepted on the sync path (supporter-services 11.1,
+/// 11.4; J2): a sealed blob of 1 MiB of plaintext is 1,048,605 bytes. Only
+/// exchanges made with [`Exchanges::pinned_sync`] take it; the relay and
+/// grant paths keep [`MAX_ANSWER_BODY`].
+pub const MAX_SYNC_ANSWER_BODY: usize = 1_048_605;
 /// How often a running helper is checked.
 const POLL: Duration = Duration::from_millis(5);
 
@@ -203,6 +209,9 @@ pub struct HelperExchange {
     pub timeout: Duration,
     /// Set when the daemon stops: a running helper is killed.
     pub cancel: Arc<AtomicBool>,
+    /// The largest answer body accepted ([`MAX_ANSWER_BODY`], or
+    /// [`MAX_SYNC_ANSWER_BODY`] for sync).
+    pub max_body: usize,
 }
 
 impl HelperExchange {
@@ -224,7 +233,7 @@ impl HelperExchange {
                 drop(input);
             });
         let mut stdout = child.stdout.take();
-        let cap = (MAX_ANSWER_BODY + (64 << 10)) as u64;
+        let cap = (self.max_body + (64 << 10)) as u64;
         let reader = std::thread::Builder::new()
             .name("sessiond-relay-read".into())
             .spawn(move || {
@@ -284,7 +293,7 @@ impl Exchange for HelperExchange {
             headers,
             body,
             timeout_ms: u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX),
-            max_body: MAX_ANSWER_BODY as u64,
+            max_body: self.max_body as u64,
         };
         let input = Zeroizing::new(req.encode());
         wipe_headers(&mut req.headers);
@@ -300,7 +309,7 @@ impl Exchange for HelperExchange {
                         "the relay answered a redirect ({status}); redirects are refused"
                     )));
                 }
-                if body.len() > MAX_ANSWER_BODY {
+                if body.len() > self.max_body {
                     return Err(ExchangeError::Transport("answer too large".into()));
                 }
                 Ok(HttpResponse {
@@ -333,6 +342,11 @@ impl Exchange for HelperExchange {
 pub trait Exchanges: Send + Sync {
     /// An exchange pinned to `origin`, with requests of `timeout`.
     fn pinned(&self, origin: &RelayUrl, timeout: Duration) -> Arc<dyn Exchange>;
+    /// [`Exchanges::pinned`] for the sync service: answers up to
+    /// [`MAX_SYNC_ANSWER_BODY`] (J2; the sync agent, WP-SYNCD, uses it).
+    fn pinned_sync(&self, origin: &RelayUrl, timeout: Duration) -> Arc<dyn Exchange> {
+        self.pinned(origin, timeout)
+    }
 }
 
 /// [`HelperExchange`]s.
@@ -357,9 +371,11 @@ impl std::fmt::Debug for HelperExchanges {
     }
 }
 
-impl Exchanges for HelperExchanges {
-    fn pinned(&self, origin: &RelayUrl, timeout: Duration) -> Arc<dyn Exchange> {
-        Arc::new(HelperExchange {
+impl HelperExchanges {
+    /// The helper exchange pinned to `origin` with this answer cap.
+    #[must_use]
+    pub fn helper(&self, origin: &RelayUrl, timeout: Duration, max_body: usize) -> HelperExchange {
+        HelperExchange {
             tool: self.tool.clone(),
             policy: AddressPolicy {
                 origin: origin.clone(),
@@ -368,6 +384,43 @@ impl Exchanges for HelperExchanges {
             },
             timeout,
             cancel: Arc::clone(&self.cancel),
-        })
+            max_body,
+        }
+    }
+}
+
+impl Exchanges for HelperExchanges {
+    fn pinned(&self, origin: &RelayUrl, timeout: Duration) -> Arc<dyn Exchange> {
+        Arc::new(self.helper(origin, timeout, MAX_ANSWER_BODY))
+    }
+
+    fn pinned_sync(&self, origin: &RelayUrl, timeout: Duration) -> Arc<dyn Exchange> {
+        Arc::new(self.helper(origin, timeout, MAX_SYNC_ANSWER_BODY))
+    }
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+
+    /// J2: the sync path takes a sealed 1 MiB blob; the relay and grant
+    /// paths keep the inbox cap.
+    #[test]
+    fn the_sync_path_has_its_own_answer_cap() {
+        let h = HelperExchanges {
+            tool: PathBuf::from("/nonexistent"),
+            allow_http_private: false,
+            resolver: Arc::new(SystemResolver),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let origin = RelayUrl::parse("https://sync.example").unwrap();
+        let t = Duration::from_secs(1);
+        assert_eq!(h.helper(&origin, t, MAX_ANSWER_BODY).max_body, 192 << 10);
+        assert_eq!(MAX_SYNC_ANSWER_BODY, 1_048_605);
+        const {
+            assert!(MAX_SYNC_ANSWER_BODY > MAX_ANSWER_BODY);
+            // The helper itself carries bodies of this size.
+            assert!(MAX_SYNC_ANSWER_BODY <= hermitty_plugin_host::net_helper::MAX_BODY);
+        };
     }
 }

@@ -15,6 +15,7 @@ use crate::answers::{
     self, DaemonStatus, EnrollAnswer, ErrorCode, expect_status, sealed_framing_ok,
 };
 use crate::encoding::{b64_encode, hex_encode};
+use crate::hosted::{PushOutcome, SignedBy};
 use crate::{
     Clock, EnrollToken, Exchange, HttpRequest, RelayError, RelayUrl, Role, Sequencer, SignedCall,
     enroll_pop,
@@ -101,6 +102,11 @@ struct WatchBody<'a> {
     device: &'a str,
     unreachable: &'a str,
     recovered: &'a str,
+    /// Supporter-services 10.4 (relay `WIRE.md`, "Notices by push"): the
+    /// relay also pushes the notices to the device's push registrations.
+    /// Left out when false, so a Phase 5 body is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    push: bool,
 }
 
 /// The daemon key's client for one relay.
@@ -189,7 +195,7 @@ impl RelayAgent {
     fn call(&self) -> SignedCall<'_> {
         SignedCall {
             relay: &self.relay,
-            id: &self.id,
+            id: &*self.id,
             seqs: &self.seqs,
             clock: &*self.clock,
             role: Role::Daemon,
@@ -244,6 +250,71 @@ impl RelayAgent {
                 "enrolment answer: another key id".into(),
             ));
         }
+        self.enrolled_now();
+        Ok(a)
+    }
+
+    /// Enrols the identity by presenting a relay grant instead of a token
+    /// (supporter-services spec 10.1; [`crate::enroll_with_grant`]). On
+    /// success heartbeats start one interval later, as after
+    /// [`RelayAgent::enroll`].
+    pub fn enroll_with_grant(
+        &mut self,
+        ex: &dyn Exchange,
+        grant: &str,
+    ) -> Result<EnrollAnswer, RelayError> {
+        let a = crate::hosted::enroll_with_grant(ex, &self.relay, &*self.id, grant, self.desired)?;
+        self.enrolled_now();
+        Ok(a)
+    }
+
+    /// Renews the relay grant (10.1, [`crate::renew_grant`]); a renewal
+    /// ends a `lapsed` state, and the next heartbeat is sent at once.
+    pub fn renew_grant(&mut self, ex: &dyn Exchange, grant: &str) -> Result<(), RelayError> {
+        if !self.enrolled {
+            return Err(RelayError::NotEnrolled);
+        }
+        crate::hosted::renew_grant(ex, &self.signed_by(), grant)?;
+        if self.is_lapsed() {
+            self.next_beat_mono = self.clock.mono_ms();
+        }
+        Ok(())
+    }
+
+    /// Sends a sealed push payload through this relay in the daemon role
+    /// (10.3, [`crate::send_push`]), from the agent's thread like every
+    /// other request of the daemon key.
+    pub fn send_push(
+        &mut self,
+        ex: &dyn Exchange,
+        push_id: &[u8; 16],
+        sealed: &[u8],
+        collapse: Option<&[u8; 16]>,
+    ) -> Result<PushOutcome, RelayError> {
+        if !self.enrolled {
+            return Err(RelayError::NotEnrolled);
+        }
+        crate::hosted::send_push(ex, &self.signed_by(), push_id, sealed, collapse)
+    }
+
+    /// Whether the last heartbeat was refused `lapsed` (10.1): the relay
+    /// grant expired without renewal, no alarm fires for this daemon and
+    /// its watchers are told when monitoring ends.
+    #[must_use]
+    pub fn is_lapsed(&self) -> bool {
+        matches!(&self.last, BeatResult::Failed { error, .. } if error.code() == Some(ErrorCode::Lapsed))
+    }
+
+    fn signed_by(&self) -> SignedBy<'_> {
+        SignedBy {
+            relay: &self.relay,
+            key: &*self.id,
+            seqs: &self.seqs,
+            clock: &*self.clock,
+        }
+    }
+
+    fn enrolled_now(&mut self) {
         self.enrolled = true;
         self.stopped = false;
         self.confirmed = self.desired;
@@ -251,7 +322,6 @@ impl RelayAgent {
             .clock
             .mono_ms()
             .saturating_add(self.schedule_interval_ms());
-        Ok(a)
     }
 
     /// The relay's clock minus this one at enrolment, in ms (positive: the
@@ -345,6 +415,9 @@ impl RelayAgent {
 
     /// Registers or replaces a watch (`PUT /v1/watch/{handle}`): the
     /// watcher's device key and the two notices sealed for it.
+    ///
+    /// # Errors
+    /// As [`put_watch_with`](Self::put_watch_with).
     pub fn put_watch(
         &mut self,
         ex: &dyn Exchange,
@@ -352,6 +425,26 @@ impl RelayAgent {
         device: &PublicKey,
         unreachable: &[u8],
         recovered: &[u8],
+    ) -> Result<(), RelayError> {
+        self.put_watch_with(ex, handle, device, unreachable, recovered, false)
+    }
+
+    /// [`put_watch`](Self::put_watch) with the watch's push flag
+    /// (supporter-services 10.4): with `push` the relay also sends each
+    /// fired notice to the device's push registrations (`"push": true` in
+    /// the body; without it the body is the Phase 5 one).
+    ///
+    /// # Errors
+    /// Not enrolled, a malformed sealed notice (refused before sending),
+    /// the exchange, or the relay's refusal.
+    pub fn put_watch_with(
+        &mut self,
+        ex: &dyn Exchange,
+        handle: &[u8; 16],
+        device: &PublicKey,
+        unreachable: &[u8],
+        recovered: &[u8],
+        push: bool,
     ) -> Result<(), RelayError> {
         if !self.enrolled {
             return Err(RelayError::NotEnrolled);
@@ -368,6 +461,7 @@ impl RelayAgent {
             device: &d,
             unreachable: &u,
             recovered: &r,
+            push,
         })
         .map_err(|_| RelayError::Invalid("watch body"))?;
         let target = format!("/v1/watch/{}", hex_encode(handle));

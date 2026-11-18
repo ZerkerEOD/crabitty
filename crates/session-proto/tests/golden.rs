@@ -46,7 +46,7 @@ fn frame(m: &Message) -> Vec<u8> {
 
 fn decoder() -> Decoder {
     let mut d = Decoder::new(Limits::default());
-    d.set_features(features::ALL_V1);
+    d.set_features(features::OFFERED);
     d
 }
 

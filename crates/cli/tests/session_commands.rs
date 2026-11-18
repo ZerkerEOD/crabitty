@@ -179,6 +179,33 @@ fn control_commands_exec_the_session_executable_with_canonical_words() {
 }
 
 #[test]
+fn phase6_commands_exec_ctl_with_their_words_unchanged() {
+    let sb = Sandbox::new("p6");
+    for args in [
+        &["pair", "--role", "ro"][..],
+        &["pair", "accept", "--address", "10.0.0.1:4433"],
+        &["devices", "rotate-daemon-key", "--switch", "--force"],
+        &["service", "set", "relay", "-H", "box"],
+        &["sync", "recovery"],
+        &["remote", "add", "box"],
+        &["notify", "push", "-H", "box", "--remove"],
+    ] {
+        sb.fake(session(), 3);
+        let out = sb.run(args);
+        // The session executable's status is the launcher's.
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        let mut expected = vec!["ctl".to_string()];
+        expected.extend(args.iter().map(|a| (*a).to_string()));
+        assert_eq!(sb.args_of(session()).unwrap(), expected, "{args:?}");
+    }
+}
+
+#[test]
 fn the_session_executables_exit_status_is_the_launchers() {
     let sb = Sandbox::new("status");
     // Spec 8.4: 3 no such session, 4 not running, 5 version, 6 transport.

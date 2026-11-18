@@ -5,6 +5,13 @@
 //! watches with handle ownership, inboxes with cursors. It also records
 //! how many requests of each key and role are in flight at once (the
 //! client must never have two) and can inject failures.
+//!
+//! The hosted additions of supporter-services spec 10.1 and 10.3 (this
+//! crate's `WIRE.md`): enrolment and renewal with a relay grant verified
+//! under the test's grant key, `lapsed` past the grant's expiry and the
+//! inbox's `service_ends`, push registration (with the device's public
+//! key and, when required, its grant), deletion and sending, a `gone`
+//! token and a `limited` switch, and a record of what was delivered.
 
 #![allow(dead_code)]
 
@@ -40,6 +47,9 @@ pub enum FakeState {
 
 pub struct Daemon {
     pub key: PublicKey,
+    /// The expiry of the grant it enrolled or renewed with (Unix s), if it
+    /// enrolled with a grant.
+    pub grant_exp_s: Option<u64>,
     pub interval_s: u64,
     pub deadline_s: u64,
     pub last_seen: u64,
@@ -58,6 +68,9 @@ pub struct Watch {
     pub device: String,
     pub unreachable: Vec<u8>,
     pub recovered: Vec<u8>,
+    /// `"push": true` in the PUT body (10.4; absent = false, as the Go
+    /// relay reads it).
+    pub push: bool,
 }
 
 #[derive(Clone)]
@@ -69,8 +82,32 @@ pub struct Notice {
     pub fired_at: u64,
 }
 
+pub struct PushReg {
+    pub device: String,
+    pub provider: String,
+    pub token: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delivered {
+    pub push_id: String,
+    pub sealed: Vec<u8>,
+    pub collapse: Option<String>,
+}
+
 #[derive(Default)]
 pub struct State {
+    /// The grant service's key; grant enrolment is refused without one.
+    pub grant_key: Option<[u8; 32]>,
+    /// Push registration needs a device grant (`static`/`remote`).
+    pub require_device_grant: bool,
+    pub pushes: HashMap<String, PushReg>,
+    pub delivered: Vec<Delivered>,
+    /// Push ids whose provider token is dead.
+    pub gone: HashSet<String>,
+    /// Sends answer `limited`.
+    pub push_limited: bool,
+    pub next_push: u8,
     pub tokens: HashSet<String>,
     pub daemons: HashMap<String, Daemon>,
     pub devices: HashMap<String, Device>,
@@ -110,6 +147,8 @@ fn empty(status: u16) -> HttpResponse {
 fn err(code: &str) -> HttpResponse {
     let status = match code {
         "bad_request" => 400,
+        "lapsed" | "not_entitled" => 402,
+        "gone" => 410,
         "unauthorized" | "stale" => 401,
         "not_found" => 404,
         "replay" => 409,
@@ -156,6 +195,34 @@ impl FakeRelay {
         self.state.lock().unwrap().daemons.get(key).map(|d| d.state)
     }
 
+    pub fn set_grant_key(&self, k: [u8; 32]) {
+        self.state.lock().unwrap().grant_key = Some(k);
+    }
+
+    pub fn delivered(&self) -> Vec<Delivered> {
+        self.state.lock().unwrap().delivered.clone()
+    }
+
+    /// Whether a daemon enrolled with a grant is past its expiry.
+    fn lapsed(d: &Daemon, now_ms: u64) -> bool {
+        d.grant_exp_s
+            .is_some_and(|e| now_ms > e.saturating_mul(1000))
+    }
+
+    /// Checks a relay grant for `sub` at the fake's clock: the token
+    /// parses, verifies under the grant key, names the relay and `sub`,
+    /// and has not expired (60 s of skew). Its expiry.
+    fn check_grant(&self, st: &State, token: &str, sub: &str) -> Option<u64> {
+        let key = st.grant_key?;
+        let g = hermitty_grant::Grant::parse(token).ok()?;
+        let now_s = self.clock.wall_ms() / 1000;
+        (g.verify(&key)
+            && g.svc == hermitty_grant::Service::Relay
+            && g.sub.hex() == sub
+            && g.exp_s + 60 >= now_s)
+            .then_some(g.exp_s)
+    }
+
     /// The dead-man's switch: alive daemons past their deadline become
     /// unreachable and fire their watches' `unreachable` notices.
     pub fn tick(&self) {
@@ -164,7 +231,11 @@ impl FakeRelay {
         let late: Vec<String> = st
             .daemons
             .iter()
-            .filter(|(_, d)| d.state == FakeState::Alive && now > d.last_seen + d.deadline_s * 1000)
+            .filter(|(_, d)| {
+                d.state == FakeState::Alive
+                    && now > d.last_seen + d.deadline_s * 1000
+                    && !Self::lapsed(d, now)
+            })
             .map(|(k, _)| k.clone())
             .collect();
         for k in late {
@@ -198,11 +269,7 @@ impl FakeRelay {
         if r.method == "POST" && path == "/v1/enroll" {
             return self.enroll(r);
         }
-        let role = if path == "/v1/inbox" {
-            FakeRole::Device
-        } else {
-            FakeRole::Daemon
-        };
+        let role = role_of(&r.method, path);
         // Signed request.
         let names = header_names();
         let vals: Vec<Option<&str>> = names.iter().map(|n| r.header(n)).collect();
@@ -224,6 +291,24 @@ impl FakeRelay {
         let sig: [u8; 64] = sig.try_into().unwrap();
         let mut st = self.state.lock().unwrap();
         st.seen.push((r.method.clone(), target.clone(), Some(seq)));
+        // A device's push requests carry its public key (WIRE.md): the
+        // relay learns a device key it has not seen in a watch.
+        if role == FakeRole::Device && path.starts_with("/v1/push") {
+            let Some(pk) = r.header(&hermitty_relay_client::public_key_header_name()) else {
+                return err("unauthorized");
+            };
+            let Some(pk) = b64_decode_len(pk, 65).and_then(|b| PublicKey::from_sec1(&b).ok())
+            else {
+                return err("bad_request");
+            };
+            if pk.key_id().hex() != k {
+                return err("unauthorized");
+            }
+            st.devices.entry(k.to_string()).or_insert(Device {
+                key: pk,
+                last_seq: 0,
+            });
+        }
         let (key, last) = match role {
             FakeRole::Daemon => match st.daemons.get(k) {
                 Some(d) => (d.key.clone(), d.last_seq),
@@ -250,6 +335,7 @@ impl FakeRelay {
         }
         let k = k.to_string();
         match (r.method.as_str(), path) {
+            ("POST", "/v1/heartbeat") if Self::lapsed(&st.daemons[&k], now) => err("lapsed"),
             ("POST", "/v1/heartbeat") => {
                 let iv = if r.body.is_empty() {
                     None
@@ -303,8 +389,17 @@ impl FakeRelay {
                 if hex_decode::<16>(h).is_none() {
                     return err("bad_request");
                 }
-                let Some(m) = obj(&r.body, &["device", "unreachable", "recovered"]) else {
+                // `push` is optional and, when present, a boolean (relay
+                // `WIRE.md`, "Notices by push").
+                let Some(m) = obj(&r.body, &["device", "unreachable", "recovered"])
+                    .or_else(|| obj(&r.body, &["device", "unreachable", "recovered", "push"]))
+                else {
                     return err("bad_request");
+                };
+                let push = match m.get("push") {
+                    None => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return err("bad_request"),
                 };
                 let dec = |f: &str| m[f].as_str().and_then(b64_decode);
                 let (Some(dev), Some(u), Some(rc)) =
@@ -332,6 +427,7 @@ impl FakeRelay {
                         device: dev_id,
                         unreachable: u,
                         recovered: rc,
+                        push,
                     },
                 );
                 empty(204)
@@ -372,7 +468,23 @@ impl FakeRelay {
                     })
                     .unwrap_or_default();
                 let next = ns.last().map_or(after, |n| n["cursor"].as_u64().unwrap());
-                answer(200, json!({"notices": ns, "next": next}))
+                let ends: Vec<Value> = st
+                    .watches
+                    .iter()
+                    .filter(|(_, w)| w.device == k)
+                    .filter_map(|(h, w)| {
+                        let exp = st.daemons.get(&w.daemon)?.grant_exp_s? * 1000;
+                        (now + 24 * 3_600_000 >= exp).then(|| json!({"handle": h, "ends_ms": exp}))
+                    })
+                    .collect();
+                if ends.is_empty() {
+                    answer(200, json!({"notices": ns, "next": next}))
+                } else {
+                    answer(
+                        200,
+                        json!({"notices": ns, "next": next, "service_ends": ends}),
+                    )
+                }
             }
             ("DELETE", "/v1/inbox") => {
                 let Some(&through) = q.get("through") else {
@@ -383,15 +495,117 @@ impl FakeRelay {
                 }
                 empty(204)
             }
+            ("PUT", "/v1/daemon/grant") => {
+                let Some(m) = obj(&r.body, &["grant"]) else {
+                    return err("bad_request");
+                };
+                let Some(tok) = m["grant"].as_str() else {
+                    return err("bad_request");
+                };
+                let Some(exp) = self.check_grant(&st, tok, &k) else {
+                    return err("unauthorized");
+                };
+                st.daemons.get_mut(&k).unwrap().grant_exp_s = Some(exp);
+                empty(204)
+            }
+            ("POST", "/v1/push") => {
+                if st.require_device_grant {
+                    let ok = r
+                        .header(&hermitty_relay_client::grant_header_name())
+                        .and_then(|g| self.check_grant(&st, g, &k));
+                    if ok.is_none() {
+                        return err("unauthorized");
+                    }
+                }
+                let Some(m) = obj(&r.body, &["provider", "token"]) else {
+                    return err("bad_request");
+                };
+                let (Some(provider), Some(token)) = (m["provider"].as_str(), m["token"].as_str())
+                else {
+                    return err("bad_request");
+                };
+                if !matches!(provider, "fake" | "unifiedpush") || token.len() > 4096 {
+                    return err("bad_request");
+                }
+                st.next_push += 1;
+                let id = hex_encode(&[st.next_push; 16]);
+                st.pushes.insert(
+                    id.clone(),
+                    PushReg {
+                        device: k,
+                        provider: provider.into(),
+                        token: token.into(),
+                    },
+                );
+                answer(201, json!({ "push_id": id }))
+            }
+            ("DELETE", p) if p.starts_with("/v1/push/") => {
+                let id = &p["/v1/push/".len()..];
+                match st.pushes.get(id) {
+                    Some(reg) if reg.device == k => {
+                        st.pushes.remove(id);
+                        empty(204)
+                    }
+                    _ => err("not_found"),
+                }
+            }
+            ("POST", p) if p.starts_with("/v1/push/") && p.ends_with("/send") => {
+                if Self::lapsed(&st.daemons[&k], now) {
+                    return err("lapsed");
+                }
+                let id = p["/v1/push/".len()..p.len() - "/send".len()].to_string();
+                if hex_decode::<16>(&id).is_none() {
+                    return err("bad_request");
+                }
+                let m: serde_json::Map<String, Value> = match serde_json::from_slice(&r.body) {
+                    Ok(Value::Object(m)) => m,
+                    _ => return err("bad_request"),
+                };
+                if !m.keys().all(|f| f == "sealed" || f == "collapse") {
+                    return err("bad_request");
+                }
+                let Some(sealed) = m.get("sealed").and_then(Value::as_str).and_then(b64_decode)
+                else {
+                    return err("bad_request");
+                };
+                if sealed.len() > 640 || sealed.first() != Some(&1) {
+                    return err("bad_request");
+                }
+                let collapse = match m.get("collapse") {
+                    None => None,
+                    Some(c) => match c.as_str().filter(|c| hex_decode::<16>(c).is_some()) {
+                        Some(c) => Some(c.to_string()),
+                        None => return err("bad_request"),
+                    },
+                };
+                if !st.pushes.contains_key(&id) {
+                    return err("not_found");
+                }
+                if st.gone.contains(&id) {
+                    st.pushes.remove(&id);
+                    return err("gone");
+                }
+                if st.push_limited {
+                    return err("limited");
+                }
+                st.delivered.push(Delivered {
+                    push_id: id,
+                    sealed,
+                    collapse,
+                });
+                empty(202)
+            }
             _ => err("not_found"),
         }
     }
 
     fn enroll(&self, r: &HttpRequest) -> HttpResponse {
-        let Some(token) = r
-            .header("authorization")
-            .and_then(|v| v.strip_prefix("Bearer "))
-        else {
+        let auth = r.header("authorization").unwrap_or("");
+        let (token, grant) = if let Some(t) = auth.strip_prefix("Bearer ") {
+            (t, false)
+        } else if let Some(t) = auth.strip_prefix("Grant ") {
+            (t, true)
+        } else {
             return err("unauthorized");
         };
         let Some(m) = obj(&r.body, &["key", "pop", "interval_s", "deadline_s"]) else {
@@ -412,9 +626,17 @@ impl FakeRelay {
             return err("bad_request");
         };
         let mut st = self.state.lock().unwrap();
-        if !st.tokens.contains(token) {
-            return err("unauthorized");
-        }
+        let grant_exp_s = if grant {
+            match self.check_grant(&st, token, &key.key_id().hex()) {
+                Some(e) => Some(e),
+                None => return err("unauthorized"),
+            }
+        } else {
+            if !st.tokens.contains(token) {
+                return err("unauthorized");
+            }
+            None
+        };
         let point: [u8; 65] = point.try_into().unwrap();
         let pop: [u8; 64] = pop.try_into().unwrap();
         if !hermitty_crypto::verify(&key, &enroll_proof_bytes(token, &point), &pop) {
@@ -425,6 +647,7 @@ impl FakeRelay {
         st.seen.push(("POST".into(), "/v1/enroll".into(), None));
         let d = st.daemons.entry(id.clone()).or_insert(Daemon {
             key,
+            grant_exp_s,
             interval_s,
             deadline_s,
             last_seen: now,
@@ -434,6 +657,7 @@ impl FakeRelay {
         });
         d.interval_s = interval_s;
         d.deadline_s = deadline_s;
+        d.grant_exp_s = grant_exp_s;
         answer(
             201,
             json!({"daemon": id, "min_interval_s": 1, "relay_time": now}),
@@ -442,12 +666,21 @@ impl FakeRelay {
 
     fn flight_key(r: &HttpRequest) -> Option<(String, FakeRole)> {
         let k = r.header(&header_names()[0])?.to_string();
-        let role = if r.target().starts_with("/v1/inbox") {
-            FakeRole::Device
-        } else {
-            FakeRole::Daemon
-        };
-        Some((k, role))
+        let path = r.target().split('?').next().unwrap_or("");
+        Some((k, role_of(&r.method, path)))
+    }
+}
+
+/// The role a request is signed in: the inbox and a device's push
+/// registration and deletion are the device's, everything else (sending
+/// included) the daemon's.
+fn role_of(method: &str, path: &str) -> FakeRole {
+    let device_push = (method == "POST" && path == "/v1/push")
+        || (method == "DELETE" && path.starts_with("/v1/push/"));
+    if path == "/v1/inbox" || device_push {
+        FakeRole::Device
+    } else {
+        FakeRole::Daemon
     }
 }
 

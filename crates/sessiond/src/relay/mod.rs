@@ -259,7 +259,7 @@ pub(crate) struct Core {
     pub opts: RelayOptions,
     pub config: Mutex<hermitty_config::remote::Relay>,
     pub state: Arc<StateFile>,
-    pub ids: identity::Identities,
+    pub ids: Arc<identity::Identities>,
     pub seqs: Arc<Sequencer>,
     exchanges: Arc<Mutex<Arc<dyn Exchanges>>>,
     pub status: Mutex<RelayStatusReply>,
@@ -357,6 +357,15 @@ fn hex16(s: &str) -> Option<[u8; 16]> {
 }
 
 impl RelayService {
+    /// The daemon identity's one loader (supporter-services 13.4, J2): the
+    /// relay agent, the device registry and the TLS listener share it, so
+    /// the daemon signs and presents one key, and a daemon key switch (7.7)
+    /// reloads it in one place ([`identity::Identities::reload`]).
+    #[must_use]
+    pub fn identities(&self) -> Arc<identity::Identities> {
+        Arc::clone(&self.core.ids)
+    }
+
     /// Opens the state file and starts the agent thread and a watcher
     /// thread per relay of the held watches. Never touches the key store
     /// or the network on the calling thread.
@@ -384,7 +393,10 @@ impl RelayService {
         };
         let helper = opts.exchanges.is_none().then_some(helper);
         let core = Arc::new(Core {
-            ids: identity::Identities::new(opts.key_store.clone(), Arc::clone(&state)),
+            ids: Arc::new(identity::Identities::new(
+                opts.key_store.clone(),
+                Arc::clone(&state),
+            )),
             seqs: Arc::new(Sequencer::new(Box::new(state::StateSeqStore(Arc::clone(
                 &state,
             ))))),
@@ -751,6 +763,34 @@ impl RelayService {
         }
     }
 
+    /// The exchanges in use (supporter-services 9.6: the grant agent's
+    /// requests go through the same `net-fetch` helper and address policy,
+    /// pinned to each service's origin).
+    #[must_use]
+    pub fn exchanges(&self) -> Arc<dyn Exchanges> {
+        Arc::clone(&*lock(&self.core.exchanges))
+    }
+
+    fn agent_send<T: Send + 'static>(
+        &self,
+        make: impl FnOnce(SyncSender<Result<T, hermitty_relay_client::RelayError>>) -> agent::Cmd,
+    ) -> Result<T, hermitty_relay_client::RelayError> {
+        use hermitty_relay_client::RelayError;
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(RelayError::NotEnrolled);
+        }
+        let tx = lock(&self.agent)
+            .as_ref()
+            .map(|(tx, _)| tx.clone())
+            .ok_or(RelayError::NotEnrolled)?;
+        let (rtx, rrx) = sync_channel(1);
+        tx.try_send(make(rtx)).map_err(|_| RelayError::Busy)?;
+        rrx.recv_timeout(REPLY_WAIT)
+            .unwrap_or(Err(RelayError::Exchange(
+                hermitty_relay_client::ExchangeError::Timeout,
+            )))
+    }
+
     /// The seq store's view (tests; the relay tests are Unix only).
     #[cfg(all(test, unix))]
     pub(crate) fn core(&self) -> &Arc<Core> {
@@ -804,6 +844,60 @@ impl RelayPort for RelayService {
 
     fn reconfigure(&self, relay: &hermitty_config::remote::Relay) {
         Self::reconfigure(self, relay);
+    }
+}
+
+/// Supporter-services 10.1 to 10.3: every request of the daemon key goes
+/// through the agent thread, so the key has one request in flight.
+impl crate::push::RelayLink for RelayService {
+    fn enrolled(&self) -> Option<String> {
+        self.status().enrollment.map(|e| e.url)
+    }
+
+    fn send_push(
+        &self,
+        push_id: &[u8; 16],
+        sealed: &[u8],
+        collapse: Option<&[u8; 16]>,
+    ) -> Result<hermitty_relay_client::PushOutcome, hermitty_relay_client::RelayError> {
+        let (push_id, sealed, collapse) = (*push_id, sealed.to_vec(), collapse.copied());
+        self.agent_send(|reply| agent::Cmd::SendPush {
+            push_id,
+            sealed,
+            collapse,
+            reply,
+        })
+    }
+
+    fn present_grant(&self, grant: &str) -> Result<(), hermitty_relay_client::RelayError> {
+        let grant = hermitty_crypto::zeroize::Zeroizing::new(grant.to_owned());
+        self.agent_send(|reply| agent::Cmd::PresentGrant { grant, reply })
+    }
+
+    fn watch_paired(
+        &self,
+        device: &PublicKey,
+        label: &str,
+        k_notify: &[u8; 32],
+        push: bool,
+    ) -> Result<crate::push::PairedWatch, String> {
+        let (device, key) = (device.clone(), NotifyKey::from_bytes(*k_notify));
+        let label = text::sanitize(label, WATCHER_LABEL_MAX);
+        let g = self
+            .agent_call(|reply| agent::Cmd::GrantKeyed {
+                device,
+                label,
+                key,
+                push,
+                reply,
+            })
+            .map_err(|e| e.message)?;
+        Ok(crate::push::PairedWatch {
+            handle: g.handle,
+            relay_url: g.relay_url,
+            host_id: g.host_id,
+            deadline_s: g.deadline_s,
+        })
     }
 }
 

@@ -353,6 +353,21 @@ pub enum AttachTarget {
         /// A new session's first pane, as for `Local`.
         launch: Option<Launch>,
     },
+    /// A paired daemon reached through the local daemon's `Dial`
+    /// (supporter-services 6.5, 15 "Connect", 16 `attach -D`).
+    Paired {
+        /// The route and the pinned daemon key (a broker target with an
+        /// empty ticket uses the one the local daemon stored at pairing).
+        target: hermitty_session_proto::msg::DialTarget,
+        /// The daemon's name as the known-daemons file has it (shown).
+        name: String,
+        /// Session name or prefix, as for `Local`.
+        session: Option<String>,
+        /// Create it.
+        new: bool,
+        /// A new session's first pane, as for `Local`.
+        launch: Option<Launch>,
+    },
     /// A tmux server through control mode (spec 11.1).
     Tmux {
         /// SSH alias; `None`: this host.

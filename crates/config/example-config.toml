@@ -11,6 +11,9 @@
 # Command-line options `-o key.path=value` (value in TOML syntax) come last,
 # for example: -o font.size=13 -o 'colors.background="#101010"'
 #
+# Settings for this device only go in local.toml next to this file: it is
+# layered over this file, has the same format, and is never synced.
+#
 # Layering: tables merge key by key; arrays and single values replace.
 # Every value below is the built-in default. Keys shown commented out are
 # unset by default. Unknown keys are reported as warnings and ignored; a
@@ -378,6 +381,19 @@ pending_connections = 16     # 1 to 64
 image_budget = "1GiB"        # "16MiB" to "4GiB", decoded images
 event_rate = 100             # 1 to 1000 events per second into the bus
 
+[sessiond.listen]
+# The daemon's network listener for paired devices (TLS with mutual keys),
+# off by default. Turning it on binds the address; turning it off closes
+# it and every connection it accepted. (live)
+enabled = false
+# An explicit "ip:port" ("[addr]:port" for IPv6). Loopback, private, shared
+# (100.64.0.0/10, common for mesh VPNs), IPv6 unique-local and link-local
+# addresses are accepted; others need allow_public_bind. (live)
+address = ""
+# "i-understand" allows a wildcard ("0.0.0.0", "::") or public address;
+# "" refuses them. (live)
+allow_public_bind = ""
+
 [client]
 # The in-terminal client (attaching from inside another terminal).
 # The prefix key: a chord, or "none" to turn it off. Pressing it twice
@@ -423,6 +439,10 @@ long_command = "10s"
 default_rules = true
 # Write event text into the event log. (live)
 log_text = false
+# Accept rules and channels an administrator's device sends to this host;
+# this host's own entries win over theirs by name, and channel secrets are
+# never sent. (live)
+accept_managed = true
 # Rules (at most 256), channels (64) and triggers (32) are arrays of
 # tables, checked when loaded (live):
 # rule = []
@@ -467,3 +487,30 @@ path = "tmux"
 adopt = []
 # tmux pauses a pane this far behind, "1s" to "1h". (live)
 pause_after = "5s"
+
+[broker]
+# This daemon's link to a hosted channel, off by default. Register with the
+# tunnel service of [services] so paired devices reach this host from
+# anywhere; the broker sees only encrypted traffic. (live)
+enabled = false
+# Allow plain ws:// to private and link-local addresses (a broker on your
+# own network without a trusted certificate). (live)
+allow_plain_private = false
+
+[services]
+# Service addresses (https://host[:port][/path]; http:// only to this
+# machine). Never put a credential here: paste an address that carries one
+# on the services page, which keeps the credential in the system key
+# store. Empty: not used, and no request is ever made. The relay keeps
+# [relay] url. (live)
+sync = ""
+tunnel = ""
+
+[sync]
+# Encrypted settings sync on this device, off by default: this file
+# without the host's own tables ([sessiond], [relay], [services], [sync],
+# [broker], [session.host]), themes, and files plugins declare. local.toml
+# is never synced. (live)
+enabled = false
+# How often to look for changes from other devices, "1m" to "24h". (live)
+interval = "10m"

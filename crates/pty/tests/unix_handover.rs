@@ -151,8 +151,14 @@ fn terminating_an_adopted_pty_hangs_up_its_process_group() {
     assert!(old.wait().unwrap().success());
     let out = Collector::start(pty.reader);
     let mut writer = pty.writer;
-    writer.write_all(b"echo ready\n").unwrap();
-    out.wait_contains("ready");
+    // Wait for the shell itself: the terminal echoes the typed line at
+    // once, so the marker must appear only in the command's output (the
+    // typed `re""ady` is not `ready`). Waiting on the echo let the hang-up
+    // arrive while the shell was still starting (before it read its first
+    // command), where a start-up that has not set up its interactive
+    // signal handling yet may not act on it (the J3 flake).
+    writer.write_all(b"echo re\"\"ady-$((6*7))\n").unwrap();
+    out.wait_contains("ready-42");
     pty.control.terminate();
     assert!(wait_gone(pid), "the shell did not end after the hang-up");
     let mut child = pty.child;

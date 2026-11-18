@@ -1,0 +1,5 @@
+[notify]
+[[notify.rule]]
+name = "d"
+events = ["*"]
+when.any = [[[[[[[[[1]]]]]]]]]

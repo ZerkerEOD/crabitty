@@ -14,5 +14,12 @@ hermitty-crypto = { version = "0.0.0", path = "../crypto" }
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+# Grants for the hosted-relay tests (supporter-services spec 10.1): the
+# fake grant service mints them and the fake relay verifies them. The
+# grant crate depends on this one; as a dev-dependency only, the cycle is
+# confined to the integration tests, which link the one library both use.
+hermitty-grant = { version = "0.0.0", path = "../grant" }
+
 [lints]
 workspace = true

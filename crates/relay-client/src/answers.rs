@@ -26,6 +26,9 @@ pub const MAX_NOTICE_PLAINTEXT: usize = 1 << 10;
 /// at most 1 053 bytes (1 404 characters) and its other fields (at most
 /// about 150 bytes), with room to spare.
 pub const MAX_INBOX_ANSWER: usize = 192 << 10;
+/// Most `service_ends` entries in one inbox page (supporter-services
+/// spec 10.1; one per watch a device can hold, `WIRE.md`).
+pub const MAX_SERVICE_ENDS: usize = 256;
 /// Deepest JSON nesting of any answer (an inbox page: object, array,
 /// object) and of a notice plaintext (object, object, array).
 pub const MAX_DEPTH: usize = 3;
@@ -49,6 +52,14 @@ pub enum ErrorCode {
     TooLarge,
     /// `internal`: the relay itself failed.
     Internal,
+    /// `lapsed` (402): the daemon's relay grant expired without renewal
+    /// (supporter-services spec 10.1); renew it with a fresh grant.
+    Lapsed,
+    /// `not_entitled` (402): the grant was refused (10.1).
+    NotEntitled,
+    /// `gone` (410): the push target's provider token is dead; drop the
+    /// target (10.3).
+    Gone,
     /// No parsable code, or one this client does not know (never echoed).
     Unknown,
 }
@@ -66,6 +77,9 @@ impl ErrorCode {
             Self::NotFound => "not_found",
             Self::TooLarge => "too_large",
             Self::Internal => "internal",
+            Self::Lapsed => "lapsed",
+            Self::NotEntitled => "not_entitled",
+            Self::Gone => "gone",
             Self::Unknown => "unknown",
         }
     }
@@ -80,6 +94,9 @@ impl ErrorCode {
             "not_found" => Self::NotFound,
             "too_large" => Self::TooLarge,
             "internal" => Self::Internal,
+            "lapsed" => Self::Lapsed,
+            "not_entitled" => Self::NotEntitled,
+            "gone" => Self::Gone,
             _ => Self::Unknown,
         }
     }
@@ -311,6 +328,18 @@ pub struct InboxNotice {
     pub fired_at: u64,
 }
 
+/// A watch whose daemon's hosted relay service ends (supporter-services
+/// spec 9.8, 10.1): the relay lists it from 24 h before the daemon's
+/// grant expires until the daemon renews it, so a silent stop is never
+/// mistaken for "host is fine".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ServiceEnd {
+    /// Watch handle.
+    pub handle: [u8; 16],
+    /// When monitoring ends (Unix ms, the relay's clock).
+    pub ends_ms: u64,
+}
+
 /// One inbox page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxPage {
@@ -318,6 +347,8 @@ pub struct InboxPage {
     pub notices: Vec<InboxNotice>,
     /// The largest cursor returned, or the request's `after`.
     pub next: u64,
+    /// The optional `service_ends` field (10.1; empty when absent).
+    pub service_ends: Vec<ServiceEnd>,
 }
 
 #[derive(Deserialize)]
@@ -335,10 +366,21 @@ struct NoticeJson<'a> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ServiceEndJson<'a> {
+    #[serde(borrow)]
+    handle: std::borrow::Cow<'a, str>,
+    ends_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InboxJson<'a> {
     #[serde(borrow)]
     notices: Vec<NoticeJson<'a>>,
     next: u64,
+    // Optional (10.1); `null` is refused like every other `null`.
+    #[serde(borrow, default)]
+    service_ends: Vec<ServiceEndJson<'a>>,
 }
 
 /// Checks a sealed notice's framing as the relay does: version byte and a
@@ -387,15 +429,66 @@ pub fn parse_inbox(body: &[u8], after: u64) -> Result<InboxPage, RelayError> {
     if j.next != last {
         return Err(bad("next does not match the cursors"));
     }
+    if j.service_ends.len() > MAX_SERVICE_ENDS {
+        return Err(bad("too many service ends"));
+    }
+    let mut service_ends: Vec<ServiceEnd> = Vec::with_capacity(j.service_ends.len());
+    for e in j.service_ends {
+        let handle = hex_decode::<16>(&e.handle).ok_or_else(|| bad("bad service end handle"))?;
+        if service_ends.iter().any(|s| s.handle == handle) {
+            return Err(bad("repeated service end handle"));
+        }
+        service_ends.push(ServiceEnd {
+            handle,
+            ends_ms: e.ends_ms,
+        });
+    }
     Ok(InboxPage {
         notices,
         next: j.next,
+        service_ends,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushIdJson<'a> {
+    #[serde(borrow)]
+    push_id: std::borrow::Cow<'a, str>,
+}
+
+/// Parses a `201` push registration answer `{"push_id": <32 lowercase
+/// hex>}` (supporter-services spec 10.3).
+pub fn parse_push_registration(body: &[u8]) -> Result<[u8; 16], RelayError> {
+    let j: PushIdJson<'_> = strict_json(body, MAX_ANSWER, "push registration answer")?;
+    hex_decode::<16>(&j.push_id)
+        .ok_or_else(|| RelayError::Malformed("push registration answer: bad push id".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Supporter-services 10.1 (J2): a deny-listed subject gets `402
+    /// not_entitled` from the relay (sync answers 401 for the same case);
+    /// the client reads it as `NotEntitled`, never as a transport failure.
+    #[test]
+    fn a_deny_listed_subject_is_not_entitled() {
+        let r = HttpResponse {
+            status: 402,
+            headers: Vec::new(),
+            body: br#"{"error":"not_entitled"}"#.to_vec(),
+        };
+        let e = expect_status(&r, 202).unwrap_err();
+        assert!(matches!(
+            e,
+            RelayError::Relay {
+                status: 402,
+                code: ErrorCode::NotEntitled
+            }
+        ));
+        assert_eq!(e.code(), Some(ErrorCode::NotEntitled));
+    }
 
     #[test]
     fn shape_check_counts_depth_outside_strings_only() {

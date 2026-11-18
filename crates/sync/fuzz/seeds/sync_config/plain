@@ -1,0 +1,10 @@
+# Nothing here is host-only.
+font.family = "Iosevka"
+font.size = 13
+
+[window]
+opacity = 0.95
+padding = [4, 4]
+
+[keybinds]
+"ctrl+shift+t" = "new_tab"

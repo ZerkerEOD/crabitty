@@ -27,6 +27,7 @@ pub mod intent;
 pub mod layout;
 mod limits;
 pub mod msg;
+pub mod redact;
 
 #[cfg(feature = "codec")]
 #[doc(hidden)]
@@ -160,12 +161,24 @@ pub mod features {
     pub const RELAY_WATCH: u64 = 1 << 9;
     /// Every bit version 1 defines.
     pub const ALL_V1: u64 = (1 << 10) - 1;
-    /// What this build offers in its hello: every version-1 bit. `ZSTD` is
+    /// Phase 6 (supporter-services spec 6.4): pairing, the device registry,
+    /// key rotation, `Dial`, `DaemonInfo` and the paired-device watch and
+    /// push kinds.
+    pub const DEVICES: u64 = 1 << 10;
+    /// Phase 6: service URLs and grant deposits.
+    pub const SERVICES: u64 = 1 << 11;
+    /// Phase 6: sync status, the join wrap and managed rules.
+    pub const SYNC: u64 = 1 << 12;
+    /// Every Phase 6 bit (additive kinds only; no version-1 struct
+    /// changes, spec 13.4).
+    pub const PHASE6: u64 = DEVICES | SERVICES | SYNC;
+    /// What this build offers in its hello: every version-1 bit and the
+    /// Phase 6 bits. `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
     /// in any case (`codec::decompress_bounded`: the kind's cap and 1:256,
     /// checked before every append).
-    pub const OFFERED: u64 = ALL_V1;
+    pub const OFFERED: u64 = ALL_V1 | PHASE6;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

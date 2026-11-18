@@ -261,21 +261,22 @@ channels = ["desktop"]
         .into_iter()
         .map(|d| d.trigger)
         .collect();
-    assert_eq!(
-        d,
-        vec![
-            Trigger::Program {
-                title: "T".into(),
-                body: "B".into(),
-                urgency: None
-            },
-            Trigger::Bell,
-            Trigger::CommandFinished {
-                duration: Duration::from_secs(60),
-                exit_code: Some(1)
-            },
-        ]
-    );
+    // The outbox's workers deliver concurrently: the order is not part of
+    // the contract, the set is.
+    let want = [
+        Trigger::Program {
+            title: "T".into(),
+            body: "B".into(),
+            urgency: None,
+        },
+        Trigger::Bell,
+        Trigger::CommandFinished {
+            duration: Duration::from_secs(60),
+            exit_code: Some(1),
+        },
+    ];
+    assert_eq!(d.len(), want.len(), "{d:?}");
+    assert!(want.iter().all(|w| d.contains(w)), "{d:?}");
 }
 
 // ------------------------------------------------------- rules, channels
@@ -306,7 +307,9 @@ channels = [\"t\"]
         command: None,
     }));
     settle(&b);
-    let l = lines(&state, "t");
+    let mut l = lines(&state, "t");
+    // Delivered by two workers: the file is in completion order.
+    l.sort_by(|a, b| b["type"].as_str().cmp(&a["type"].as_str()));
     assert_eq!(l.len(), 2, "{l:?}");
     let osc = &l[0];
     assert_eq!(osc["type"], "osc.notify");
@@ -479,7 +482,11 @@ channels = [\"t\"]
     hermitty_session_client::TransportEvents::lost(b.as_ref(), "ssh", Some("prod1"));
     hermitty_session_client::TransportEvents::restored(b.as_ref(), 4200);
     settle(&b);
-    let l = lines(&state, "t");
+    let mut l = lines(&state, "t");
+    // Two workers deliver the two events, so the file's order is the order
+    // the deliveries finished, not the order they were raised (the one-time
+    // failure seen at wave 2): compare by type.
+    l.sort_by(|a, b| a["type"].as_str().cmp(&b["type"].as_str()));
     assert_eq!(l.len(), 2);
     assert_eq!(l[0]["type"], "transport.lost");
     assert_eq!(l[0]["data"]["transport"], "ssh");

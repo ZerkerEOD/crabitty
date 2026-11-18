@@ -36,6 +36,7 @@ mod plugin_tests;
 mod plugins;
 mod services;
 mod session;
+pub mod session_picker;
 #[cfg(test)]
 mod session_tests;
 mod sessions_ui;

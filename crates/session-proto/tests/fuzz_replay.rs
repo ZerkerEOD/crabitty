@@ -38,3 +38,80 @@ fn fuzz_seeds_and_regressions_replay() {
         assert!(n > 0, "no seeds for {name}");
     }
 }
+
+/// The `messages` seeds reach every kind of every lane, the Phase 6 kinds
+/// from 0x80 up included: each seed, framed exactly as the fuzz body frames
+/// it, decodes to a message of the kind its second byte names. The Phase 6
+/// kinds also have a seed with the split flag (two fragments), written
+/// beside the plain one when `SESSION_PROTO_BLESS` is set.
+#[test]
+fn messages_seeds_reach_every_kind() {
+    use hermitty_session_proto::{Lane, kind_of, kind_table};
+    use std::collections::BTreeSet;
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/messages");
+    let bless = std::env::var_os("SESSION_PROTO_BLESS").is_some();
+    let mut reached = BTreeSet::new();
+    let mut split_reached = BTreeSet::new();
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    names.sort();
+    for path in names {
+        let data = std::fs::read(&path).unwrap();
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        let wire = hermitty_session_proto::fuzz::messages_wire(&data)
+            .unwrap_or_else(|| panic!("{file}: shorter than two bytes"));
+        let mut d = hermitty_session_proto::fuzz::messages_decoder();
+        d.push(&wire)
+            .unwrap_or_else(|e| panic!("{file}: framing refused: {e}"));
+        let m = d
+            .next()
+            .unwrap_or_else(|e| panic!("{file}: refused: {e}"))
+            .unwrap_or_else(|| panic!("{file}: no message"));
+        let (lane, kind, name) = kind_of(&m);
+        assert_eq!((lane as u8, kind), (data[0] & 0x7F, data[1]), "{file}");
+        let split = data[0] & 0x80 != 0;
+        if split {
+            assert_eq!(file, format!("{name}-split"));
+            split_reached.insert(kind);
+        } else {
+            assert_eq!(file, name, "a seed named after another kind");
+            reached.insert((lane as u8, kind));
+            if lane == Lane::Control && kind >= 0x70 && data.len() > 3 {
+                let mut s = data.clone();
+                s[0] |= 0x80;
+                let p = dir.join(format!("{name}-split"));
+                if bless {
+                    std::fs::write(&p, &s).unwrap();
+                    split_reached.insert(kind);
+                } else {
+                    assert_eq!(
+                        std::fs::read(&p).ok().as_deref(),
+                        Some(&s[..]),
+                        "{}",
+                        p.display()
+                    );
+                }
+            }
+        }
+    }
+    let all: BTreeSet<(u8, u8)> = kind_table().map(|(l, k, _)| (l as u8, k)).collect();
+    assert_eq!(reached, all, "a kind without a messages seed");
+    assert!(
+        all.iter().any(|(l, k)| *l == 0 && *k >= 0x80) && reached.iter().any(|(_, k)| *k >= 0x80),
+        "kinds from 0x80 up are reached"
+    );
+    let phase6_with_body: BTreeSet<u8> = all
+        .iter()
+        .filter(|(l, k)| *l == 0 && *k >= 0x70)
+        .map(|(_, k)| *k)
+        .collect();
+    assert!(split_reached.is_subset(&phase6_with_body));
+    assert!(
+        split_reached.len() >= 30,
+        "split seeds: {}",
+        split_reached.len()
+    );
+}

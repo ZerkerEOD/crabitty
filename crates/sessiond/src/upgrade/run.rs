@@ -229,6 +229,7 @@ impl ControlConn {
                     device: None,
                     role_ceiling: Role::ReadWrite,
                 },
+                exporter: None,
             },
         );
         Self {
@@ -567,7 +568,10 @@ fn serve(
         &cfg,
         Some(key_store),
         &late,
-        &crate::actor::PortOptions::default(),
+        &crate::actor::PortOptions {
+            sources: Some(sources.clone()),
+            ..crate::actor::PortOptions::default()
+        },
     )?;
     let handed: BTreeSet<SessionId> = start
         .dormant
@@ -578,18 +582,25 @@ fn serve(
     ports.dormant.extend(start.dormant);
     let capture = Arc::new(CapturePersist::new(ports.persist.take()));
     ports.persist = Some(Arc::clone(&capture) as Arc<dyn Persist>);
-    let server: Arc<dyn ConnServer> = Arc::new(crate::actor::conn_server(
-        &cfg,
-        &startup.config,
-        ports.plugins.clone(),
-    ));
+    let server: Arc<dyn ConnServer> = Arc::new({
+        let mut s = crate::actor::conn_server(&cfg, &startup.config, ports.plugins.clone());
+        s.dial = ports.dial.clone();
+        s
+    });
     let watcher = crate::actor::watch_config(
         sources,
         startup.config.clone(),
         ports.events.clone(),
         ports.relay.clone(),
+        ports.services.clone(),
         &late,
+        // Phase 6: the TLS listener is not started by a live-upgraded
+        // daemon yet (its old process holds the port until it exits; TLS
+        // connections cannot be handed over): it starts at the next
+        // daemon start (supporter-services 26.3, J2).
+        &services.phase6,
     );
+    let broker_config = startup.config.clone();
     let registry = Arc::new(Registry::default());
     let factory = Box::new(UpgradeFactory::new(
         startup,
@@ -602,6 +613,19 @@ fn serve(
     let _ = late.set(handle.clone());
     if let Some(f) = after_start {
         f(&handle);
+    }
+    // Phase 6: the broker link (8.3). Brokered connections are not handed
+    // over (they end with the old process, and devices resume); the new
+    // registration of the same key replaces the old one at the broker
+    // (4409, which the old link does not fight).
+    if let Some(b) = &services.phase6.broker {
+        b.attach(
+            Arc::new(crate::listen::ActorSink {
+                handle: handle.clone(),
+                server: Arc::clone(&server),
+            }),
+            &broker_config,
+        );
     }
     // Panes the actor did not claim (their session did not come back).
     for (k, a) in lock(&start.adopted).drain() {

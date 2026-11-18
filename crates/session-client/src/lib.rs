@@ -41,20 +41,30 @@ use hermitty_session_proto::{Message, features, text};
 use hermitty_session_transport::{Transport, TransportError};
 
 pub mod blobs;
+mod dial;
+pub mod fuzz;
 mod guard;
 pub mod history;
 mod ids;
 mod link;
 pub mod mirror;
+pub mod phase6;
 pub mod tmux;
 mod wire;
 
 pub use blobs::{BlobCache, BlobFetcher, VerifiedBlob};
+pub use dial::{DIAL_TIMEOUT, DialDialer, DialError};
 pub use guard::LinkStats;
 pub use history::HistoryPager;
 pub use ids::IdMap;
 pub use link::{AttachedSession, InputSink, RemoteSource};
 pub use mirror::{GateVerdict, Mirror, MirrorRequest, MirrorSetup, ScreenReason, SnapshotGate};
+pub use phase6::{
+    DaemonInfo, DaemonKeyRotation, DaemonNotice, DeviceChange, DeviceProofReply, EnrollArgs,
+    Feature, GrantNeeds, IdentityKey, Invitation, InviteParams, PairArgs, PairTarget, Paired,
+    PairedVia, RequestError, Route, Secret, SecretBytes, SecretText, ServiceStatus, TicketIssued,
+    WatchPairedGrant, fingerprint, key_id,
+};
 pub use wire::ServerInfo;
 
 use wire::{Chan, Wire};
@@ -255,6 +265,10 @@ pub struct Connection {
     server: ServerInfo,
     hello: HelloOptions,
     opts: Options,
+    /// Opened unpaired (Phase 6, 7.3): only `PairRequest` may be sent.
+    unpaired: bool,
+    /// Unprompted Phase 6 notices seen while waiting for replies.
+    notices: Vec<phase6::DaemonNotice>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -304,6 +318,8 @@ impl Connection {
                 blobs: Arc::new(BlobCache::new(blobs::DEFAULT_CAPACITY)),
                 events: None,
             },
+            unpaired: false,
+            notices: Vec::new(),
         })
     }
 
@@ -368,14 +384,37 @@ impl Connection {
         let Some(expect) = reply_of(&c) else {
             return Err(ClientError::Unsupported("not a request with one reply"));
         };
+        if self.unpaired && !matches!(c, ControlMsg::PairRequest { .. }) {
+            return Err(ClientError::Unsupported(phase6::UNPAIRED));
+        }
         let need = Message::Control(c.clone()).required_feature();
         if need & !self.server.features != 0 {
-            return Err(ClientError::Unsupported(
-                "the daemon did not negotiate this feature",
-            ));
+            return Err(ClientError::Unsupported(match phase6::Feature::of(&c) {
+                Some(f) => f.not_granted(),
+                None => "the daemon did not negotiate this feature",
+            }));
         }
-        self.wire.control(c);
+        // What the writer would drop is refused here, not sent and waited
+        // for.
+        phase6::precheck(&c, self.wire.decoder.limits(), self.server.max_frame)
+            .map_err(ClientError::Protocol)?;
         let deadline = Instant::now() + self.opts.timing.request;
+        self.exchange(c, expect, deadline)
+    }
+
+    /// Sends `c` and waits until `deadline` for the reply `expect`
+    /// accepts. `Error` becomes [`ClientError::Daemon`], `Bye` a closed
+    /// transport, the reply of another request a protocol violation; the
+    /// daemon's unprompted Phase 6 notices are kept for
+    /// [`Connection::take_notices`]; other messages are not for this
+    /// request.
+    pub(crate) fn exchange(
+        &mut self,
+        c: ControlMsg,
+        expect: fn(&ControlMsg) -> bool,
+        deadline: Instant,
+    ) -> Result<ControlMsg, ClientError> {
+        self.wire.control(c);
         loop {
             let m = self.next(deadline)?;
             let Message::Control(m) = m else { continue };
@@ -402,6 +441,12 @@ impl Connection {
                 self.wire.violation(&e);
                 return Err(ClientError::Protocol(e));
             }
+            if let Some(n) = phase6::notice(&m) {
+                if self.notices.len() >= phase6::NOTICES_MAX {
+                    self.notices.remove(0);
+                }
+                self.notices.push(n);
+            }
             // Anything else (notices, a `Pong`) is not for this request.
         }
     }
@@ -410,6 +455,9 @@ impl Connection {
     /// 12.3); [`Connection::next_event`] receives them. An empty filter
     /// unsubscribes.
     pub fn subscribe_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {
+        if self.unpaired {
+            return Err(ClientError::Unsupported(phase6::UNPAIRED));
+        }
         if self.server.features & features::EVENTS == 0 {
             return Err(ClientError::Unsupported(
                 "the daemon did not negotiate events",
@@ -471,6 +519,9 @@ impl Connection {
         r: AttachRequest,
         waker: Arc<dyn Waker>,
     ) -> Result<AttachedSession, ClientError> {
+        if self.unpaired {
+            return Err(ClientError::Unsupported(phase6::UNPAIRED));
+        }
         let mut params = r.params;
         params.resume = None;
         if params.resume_token == [0; 16] {
@@ -538,8 +589,10 @@ fn random_token() -> Result<[u8; 16], ClientError> {
     Ok(t)
 }
 
-/// The reply a request expects, when it is a request with one reply.
-fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
+/// The reply a request expects, when it is a request with one reply
+/// (`Dial` is not one: its connection becomes a splice, see
+/// [`DialDialer`]).
+pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
     use ControlMsg as C;
     Some(match c {
         C::ListSessions { .. } => |m| matches!(m, C::SessionList { .. }),
@@ -566,7 +619,42 @@ fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         | C::SecretSet { .. }
         | C::SecretDelete { .. }
         | C::TmuxAdopt { .. }
-        | C::SetSizePolicy { .. } => |m| matches!(m, C::Done),
+        | C::SetSizePolicy { .. }
+        // Phase 6 (supporter-services spec 6.4).
+        | C::InviteCancel { .. }
+        | C::JoinDeposit { .. }
+        | C::DeviceAdd { .. }
+        | C::DeviceSet { .. }
+        | C::DeviceRevoke { .. }
+        | C::RotateDeviceKey { .. }
+        | C::PushTarget { .. }
+        | C::ServiceSet { .. }
+        | C::ServiceClear { .. }
+        | C::GrantDeposit { .. }
+        // J2.
+        | C::SyncNow
+        | C::SyncRotate
+        // J3.
+        | C::SyncJoin { .. }
+        | C::RotateRoute => |m| matches!(m, C::Done),
+        C::SyncInvite => |m| matches!(m, C::SyncInviteUri { .. }),
+        C::PairVia { .. } => |m| matches!(m, C::PairedVia { .. } | C::PairViaCheck { .. }),
+        C::RotateDaemonKey { .. } => |m| matches!(m, C::DaemonKeyRotation { .. }),
+        C::SyncRecovery => |m| matches!(m, C::RecoveryCode { .. }),
+        C::PairRequest { .. } | C::EnrollOverSsh { .. } => |m| matches!(m, C::Paired { .. }),
+        C::InviteCreate { .. } => |m| matches!(m, C::Invitation { .. }),
+        C::DeviceProof { .. } => |m| matches!(m, C::Proof { .. }),
+        C::DevicesList => |m| matches!(m, C::Devices { .. }),
+        C::EnrollNonce => |m| matches!(m, C::Nonce { .. }),
+        C::WatchPaired { .. } => |m| matches!(m, C::WatchPairedGranted { .. }),
+        C::TicketRenew => |m| matches!(m, C::TicketIssued { .. }),
+        C::IdentityRequest2 { .. } => |m| matches!(m, C::IdentityKey { .. }),
+        C::DaemonInfo => |m| matches!(m, C::DaemonInfoReply { .. }),
+        C::ServiceStatus { .. } => |m| matches!(m, C::ServiceStatusReply { .. }),
+        C::GrantNeeds => |m| matches!(m, C::GrantNeedsReply { .. }),
+        C::SyncStatus => |m| matches!(m, C::SyncStatusReply(_)),
+        C::JoinFetch { .. } => |m| matches!(m, C::JoinWrap { .. }),
+        C::ManagedApply { .. } => |m| matches!(m, C::ManagedApplied { .. }),
         _ => return None,
     })
 }
@@ -588,6 +676,26 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::TmuxPaneIs { .. }
             | C::Done
             | C::Attached { .. }
+            // Phase 6.
+            | C::Paired { .. }
+            | C::Invitation { .. }
+            | C::Proof { .. }
+            | C::Devices { .. }
+            | C::Nonce { .. }
+            | C::WatchPairedGranted { .. }
+            | C::TicketIssued { .. }
+            | C::Dialed { .. }
+            | C::DaemonInfoReply { .. }
+            | C::ServiceStatusReply { .. }
+            | C::GrantNeedsReply { .. }
+            | C::SyncStatusReply(_)
+            | C::JoinWrap { .. }
+            | C::ManagedApplied { .. }
+            | C::PairedVia { .. }
+            | C::PairViaCheck { .. }
+            | C::DaemonKeyRotation { .. }
+            | C::RecoveryCode { .. }
+            | C::SyncInviteUri { .. }
     )
 }
 

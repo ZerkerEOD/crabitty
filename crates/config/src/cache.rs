@@ -33,9 +33,12 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"HMTYCF01";
 /// schema version). 4: `[plugin."<id>"]` tables (plugins spec 9.3). 5:
 /// `[parking]` and `[jobs]` (background-tasks spec 10). 6: the Phase 5
 /// tables, `colors.letterbox` and the profile keys `persistent` and
-/// `monitor` (remote-sessions spec 21); a version 5 snapshot is migrated
-/// (the `v5` module: the new keys take their defaults).
-pub const SNAPSHOT_VERSION: u32 = 6;
+/// `monitor` (remote-sessions spec 21). 7: the Phase 6 tables
+/// (`[sessiond.listen]`, `[broker]`, `[services]`, `[sync]`) and
+/// `notify.accept_managed` (supporter-services spec 19). Version 5 and 6
+/// snapshots are migrated (the `v5` and `v6` modules: the new keys take
+/// their defaults).
+pub const SNAPSHOT_VERSION: u32 = 7;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -84,14 +87,23 @@ pub fn decode_snapshot(bytes: &[u8], sources_fingerprint: u64) -> Option<Config>
     let (config, rest) = if header == wanted {
         postcard::take_from_bytes::<Config>(rest).ok()?
     } else {
-        // Any other difference than the snapshot version 5 means "no
-        // snapshot".
-        wanted.snapshot_version = v5::SNAPSHOT_VERSION;
+        // Any other difference than an older snapshot version this build
+        // migrates means "no snapshot".
+        wanted.snapshot_version = header.snapshot_version;
         if header != wanted {
             return None;
         }
-        let (old, rest) = postcard::take_from_bytes::<v5::Config>(rest).ok()?;
-        (old.into(), rest)
+        match header.snapshot_version {
+            v6::SNAPSHOT_VERSION => {
+                let (old, rest) = postcard::take_from_bytes::<v6::Config>(rest).ok()?;
+                (old.into(), rest)
+            }
+            v5::SNAPSHOT_VERSION => {
+                let (old, rest) = postcard::take_from_bytes::<v5::Config>(rest).ok()?;
+                (old.into(), rest)
+            }
+            _ => return None,
+        }
     };
     if !rest.is_empty() || crate::validate(&config).is_err() {
         return None;
@@ -117,6 +129,15 @@ impl Sources {
             } else {
                 h.bytes(&[0]);
             }
+        }
+        // `local.toml` (Phase 6) counts only once it exists in any form,
+        // so a snapshot written before the `Local` layer keeps its
+        // fingerprint (and is migrated) while there is no such file.
+        if let Some(local) = self.local_file()
+            && !matches!(std::fs::symlink_metadata(&local), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            h.bytes(&[3]);
+            file_state(&mut h, &local);
         }
         h.u64(self.overrides.len() as u64);
         for o in &self.overrides {
@@ -317,6 +338,163 @@ mod v5 {
                 notify: m::Notify::default(),
                 relay: m::Relay::default(),
                 tmux: m::Tmux::default(),
+                broker: m::Broker::default(),
+                services: m::Services::default(),
+                sync: m::SettingsSync::default(),
+            }
+        }
+    }
+}
+
+/// The snapshot form of version 6 (Phase 5, before the Phase 6 keys),
+/// decoded and migrated: the new keys take their defaults. Only `Config`,
+/// `Sessiond` (`listen`) and `Notify` (`accept_managed`) changed shape.
+/// Postcard is not self-describing, so these mirror the version 6 field
+/// order exactly.
+mod v6 {
+    use std::collections::BTreeMap;
+
+    use serde::Deserialize;
+
+    use crate::ActionRef;
+    use crate::model as m;
+    use crate::remote as r;
+    use crate::units::{ByteSize, Duration};
+
+    pub(super) const SNAPSHOT_VERSION: u32 = 6;
+
+    #[derive(Deserialize)]
+    pub(super) struct Config {
+        version: u32,
+        theme: m::ThemeSetting,
+        default_profile: Option<String>,
+        profile: BTreeMap<String, m::Profile>,
+        profile_detection: m::ProfileDetection,
+        font: m::Font,
+        colors: m::Colors,
+        cursor: m::Cursor,
+        window: m::Window,
+        shell: m::Shell,
+        scrollback: m::Scrollback,
+        clipboard: m::Clipboard,
+        mouse: m::Mouse,
+        selection: m::Selection,
+        tabs: m::Tabs,
+        splits: m::Splits,
+        search: m::Search,
+        shell_integration: m::ShellIntegration,
+        notifications: m::Notifications,
+        links: m::Links,
+        instance: m::Instance,
+        parking: m::Parking,
+        jobs: m::Jobs,
+        plugins: m::Plugins,
+        plugin: BTreeMap<String, crate::plugin::PluginTable>,
+        keybinds: BTreeMap<String, ActionRef>,
+        session: m::Session,
+        sessiond: Sessiond,
+        client: m::Client,
+        notify: Notify,
+        relay: m::Relay,
+        tmux: m::Tmux,
+    }
+
+    #[derive(Deserialize)]
+    struct Sessiond {
+        size_policy: r::SizePolicy,
+        exit_when_idle: Duration,
+        output_ring: ByteSize,
+        persist_scrollback: bool,
+        resurrect: r::Resurrect,
+        dormant_days: u32,
+        default_persistent: bool,
+        host_label: String,
+        host_tags: Vec<String>,
+        plugins: bool,
+        limits: r::SessiondLimits,
+    }
+
+    #[derive(Deserialize)]
+    struct Notify {
+        long_command: Duration,
+        default_rules: bool,
+        log_text: bool,
+        rule: r::RawTables,
+        channel: r::RawTables,
+        trigger: r::RawTables,
+    }
+
+    impl From<Sessiond> for m::Sessiond {
+        fn from(s: Sessiond) -> Self {
+            Self {
+                size_policy: s.size_policy,
+                exit_when_idle: s.exit_when_idle,
+                output_ring: s.output_ring,
+                persist_scrollback: s.persist_scrollback,
+                resurrect: s.resurrect,
+                dormant_days: s.dormant_days,
+                default_persistent: s.default_persistent,
+                host_label: s.host_label,
+                host_tags: s.host_tags,
+                plugins: s.plugins,
+                limits: s.limits,
+                listen: m::SessiondListen::default(),
+            }
+        }
+    }
+
+    impl From<Notify> for m::Notify {
+        fn from(n: Notify) -> Self {
+            Self {
+                long_command: n.long_command,
+                default_rules: n.default_rules,
+                log_text: n.log_text,
+                accept_managed: true,
+                rule: n.rule,
+                channel: n.channel,
+                trigger: n.trigger,
+            }
+        }
+    }
+
+    impl From<Config> for m::Config {
+        fn from(c: Config) -> Self {
+            Self {
+                version: c.version,
+                theme: c.theme,
+                default_profile: c.default_profile,
+                profile: c.profile,
+                profile_detection: c.profile_detection,
+                font: c.font,
+                colors: c.colors,
+                cursor: c.cursor,
+                window: c.window,
+                shell: c.shell,
+                scrollback: c.scrollback,
+                clipboard: c.clipboard,
+                mouse: c.mouse,
+                selection: c.selection,
+                tabs: c.tabs,
+                splits: c.splits,
+                search: c.search,
+                shell_integration: c.shell_integration,
+                notifications: c.notifications,
+                links: c.links,
+                instance: c.instance,
+                parking: c.parking,
+                jobs: c.jobs,
+                plugins: c.plugins,
+                plugin: c.plugin,
+                keybinds: c.keybinds,
+                session: c.session,
+                sessiond: c.sessiond.into(),
+                client: c.client,
+                notify: c.notify.into(),
+                relay: c.relay,
+                tmux: c.tmux,
+                broker: m::Broker::default(),
+                services: m::Services::default(),
+                sync: m::SettingsSync::default(),
             }
         }
     }
@@ -402,10 +580,13 @@ mod tests {
         let mut h = Header::current(5);
         h.snapshot_version = 4;
         assert_eq!(decode_snapshot(&with_header(&h, &c), 5), None);
-        // A version 6 body behind a version 5 header is not read as
-        // version 5 (it does not decode exactly).
+        // A version 7 body behind a version 5 or 6 header is not read as
+        // that version (it does not decode exactly).
         let mut h = Header::current(5);
         h.snapshot_version = 5;
+        assert_eq!(decode_snapshot(&with_header(&h, &c), 5), None);
+        let mut h = Header::current(5);
+        h.snapshot_version = 6;
         assert_eq!(decode_snapshot(&with_header(&h, &c), 5), None);
         // Version 5 with another fingerprint or schema is not migrated.
         let mut h = Header::current(6);

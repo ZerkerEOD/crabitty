@@ -44,8 +44,17 @@ mod ime;
 mod keys;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod menu;
+/// The Phase 6 page models (supporter-services spec 15), the same source as
+/// `crates/gui`'s (written in the core's tree; see that crate's `models`).
+mod models {
+    // The picker module is used by the Win32 layer only.
+    #[allow(unused_imports)]
+    pub(crate) use hermitty_core::{pairing_ui, session_picker};
+}
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mouse;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod page_layout;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod plugin_view;
 #[cfg_attr(not(windows), allow(dead_code))]

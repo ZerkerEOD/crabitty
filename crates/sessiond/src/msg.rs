@@ -252,6 +252,20 @@ pub enum ActorMsg {
         /// `(session, why not)` for each one that failed.
         reply: std::sync::mpsc::Sender<Vec<(SessionId, String)>>,
     },
+    /// Phase 6 (supporter-services spec 4.4): the device registry removed
+    /// this device; the actor closes every connection authenticated by it,
+    /// then answers on `done` (before the `DeviceRevoke` is answered).
+    DeviceRevoked {
+        /// The device key's id.
+        key_id: KeyId,
+        /// Answered once the connections are closed.
+        done: SyncSender<()>,
+    },
+    /// Phase 6 (supporter-services 7.7): a daemon key rotation began; the
+    /// actor sends this `DaemonRotation` to every connected device that
+    /// negotiated `DEVICES` (each device that connects later gets it from
+    /// the registry).
+    DaemonRotationAnnounce(ControlMsg),
     /// Stop.
     Shutdown(ShutdownReason),
 }
@@ -302,6 +316,13 @@ pub trait ConnPort: Send + Sync {
     }
     /// Flushes what is queued (best effort, bounded) and closes.
     fn close(&self);
+    /// Ends the connection now, from the calling thread: the transport is
+    /// shut down before this returns, and anything still queued may be
+    /// lost (revocation, supporter-services 4.4: closed before the
+    /// request is answered). Default: [`close`](Self::close).
+    fn shutdown_now(&self) {
+        self.close();
+    }
 }
 
 /// What a connection registers with the actor after its hello.
@@ -319,6 +340,9 @@ pub struct ConnInfo {
     pub saved_state_version: u32,
     /// The peer (after the bridge preamble, if any).
     pub peer: PeerInfo,
+    /// The TLS exporter of a `Tls` or `Broker` connection (supporter-
+    /// services spec 5.1, 7.7, 10.2); `None` for local and SSH peers.
+    pub exporter: Option<std::sync::Arc<dyn ExporterSource>>,
 }
 
 impl std::fmt::Debug for ConnInfo {
@@ -327,6 +351,7 @@ impl std::fmt::Debug for ConnInfo {
             .field("kind", &self.kind)
             .field("features", &self.features)
             .field("peer", &self.peer)
+            .field("exporter", &self.exporter.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -438,6 +463,28 @@ pub enum AccessAction {
     Watch,
     /// A refused connection or request.
     Refused,
+    /// Phase 6 (supporter-services spec 4.2): a device paired.
+    Pair,
+    /// A device revoked or expired.
+    Revoke,
+    /// A device's role, name or expiry changed.
+    RoleChange,
+    /// A device rotated its key.
+    DeviceKeyRotate,
+    /// The daemon key rotation was announced or completed.
+    DaemonKeyRotate,
+    /// The TLS listener's address changed.
+    BindChange,
+    /// A grant was deposited.
+    GrantDeposit,
+    /// Failed authentications and rate-limit hits, summarised.
+    AuthFailureSummary,
+    /// A dial for a local client (supporter-services 6.5): target kind,
+    /// daemon key id, outcome.
+    Dial,
+    /// Managed notification rules applied or removed (supporter-services
+    /// 12; the detail carries the document's SHA-256).
+    ManagedApply,
 }
 
 /// One access-log record (spec 16.5); the hash chain is added by
@@ -533,3 +580,194 @@ impl std::fmt::Display for DaemonError {
 }
 
 impl std::error::Error for DaemonError {}
+
+// ------------------------------------------------ Phase 6 ports
+//
+// The daemon packages of Phase 6 (supporter-services spec 27.2.1, 27.3)
+// meet only through these traits and the actor's dispatch
+// (`crate::actor::phase6`). Complete as traits (WP-0); each is optional in
+// `crate::actor::Ports`, and a kind whose port is absent answers
+// `Error{Unsupported}`.
+
+pub use hermitty_crypto::{KeyId, PublicKey};
+pub use hermitty_session_proto::msg::{BrokerState, DialTarget};
+
+/// A connection's TLS exporter (RFC 8446 7.5): label `PROTOCOL_CONTEXT ‖
+/// " " ‖ label_suffix`, 32 bytes; `None` when the connection has no TLS
+/// session or the export failed.
+pub trait ExporterSource: Send + Sync {
+    /// The exporter value.
+    fn exporter(&self, label_suffix: &str, context: Option<&[u8]>) -> Option<[u8; 32]>;
+}
+
+/// The device registry, pairing, roles and rotation (WP-DEVICES;
+/// `crate::devices`). Answers the `DEVICES` kinds the actor routes to it,
+/// `JoinDeposit` and `JoinFetch` (the join wrap travels with the
+/// invitation), `DaemonInfo` and `IdentityRequest2`.
+pub trait DevicesPort: Send + Sync {
+    /// After every handshake (5.1): the device's attach ceiling and whether
+    /// it is an admin; `None` for an unknown, revoked or expired key.
+    fn lookup(&self, key: &PublicKey) -> Option<(Role, bool)>;
+    /// Answers one request of `peer` on `conn`. Blocking: called on a
+    /// request worker, never on the actor.
+    fn answer(
+        &self,
+        peer: &PeerInfo,
+        conn: ConnId,
+        c: ControlMsg,
+        tls: Option<&dyn ExporterSource>,
+    ) -> ControlMsg;
+    /// Registers what runs when a device is revoked (4.4): the actor
+    /// closes its connections before the revocation is answered. More
+    /// than one may be registered (the broker link, the grant agent); each
+    /// also runs when a device's role is lowered or its expiry passes, so a
+    /// listener that does more than close connections checks
+    /// [`DevicesPort::registered`] first.
+    fn on_revoke(&self, f: Box<dyn Fn(KeyId) + Send + Sync>);
+    /// The unpaired path (7.3): an unpaired `Tls` or `Broker` connection's
+    /// one `PairRequest`, with the key its handshake proved and its
+    /// exporter. Returns the answer and, on success, the connection's new
+    /// `PeerInfo` (the connection then continues as an attach
+    /// connection); any failure is `Error{Forbidden}` and the caller
+    /// closes. Blocking: never on the actor.
+    fn pair(
+        &self,
+        key: &PublicKey,
+        peer: &PeerInfo,
+        c: ControlMsg,
+        tls: &dyn ExporterSource,
+    ) -> (ControlMsg, Option<PeerInfo>);
+    /// Why `devices.json` was refused (4.2); `Some` keeps the TLS listener
+    /// and the broker link off.
+    fn refused(&self) -> Option<String>;
+    /// Whether a device key id is registered and unexpired.
+    fn registered(&self, id: &KeyId) -> bool;
+    /// The denied broker ticket ids and their expiry (8.5), for the deny
+    /// list after a reconnection.
+    fn denied_tickets(&self) -> Vec<([u8; 16], u64)>;
+    /// The `DaemonRotation` to send a device as it connects (7.7), if a
+    /// daemon key rotation is running.
+    fn daemon_rotation(&self) -> Option<ControlMsg>;
+    /// Records a device's push target (10.3; `None` removes it): the
+    /// service agent answers `PushTarget`, the registry owns the file.
+    fn set_push(&self, id: &KeyId, push: Option<hermitty_pairing::PushEntry>)
+    -> Result<(), String>;
+    /// Records a device's new `K_notify` epoch (10.2; only forward).
+    fn set_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<(), String>;
+    /// `RotateDaemonKey` (7.7; J2): the actor has checked the peer (admin
+    /// on a local or SSH connection). Answers `DaemonKeyRotation` or
+    /// `Error`; `Switch` only when due or forced. Blocking: on a request
+    /// worker.
+    fn rotate_daemon(&self, step: hermitty_session_proto::msg::RotationStep) -> ControlMsg;
+}
+
+/// The grant agent, service URLs, deposits, paired-device watches and push
+/// targets (WP-SERVICES; `crate::services`).
+pub trait ServicesPort: Send + Sync {
+    /// Answers `ServiceSet`, `ServiceClear`, `ServiceStatus`,
+    /// `GrantDeposit`, `GrantNeeds`, `WatchPaired` and `PushTarget`.
+    /// Blocking: on a request worker.
+    fn answer(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
+    /// The deposited or requested tunnel grant, for the broker link.
+    fn tunnel_grant(&self) -> Option<hermitty_grant::Grant>;
+    /// The sync grant of the device subject this daemon holds (11.4, 13.2;
+    /// J3), unexpired. Blocking (the key store).
+    fn sync_grant(&self) -> Option<hermitty_grant::Grant> {
+        None
+    }
+    /// Asks the sync service's grant endpoint now for the device subject
+    /// (after a sync `401`, 11.4; J3): `not_entitled` for that subject is
+    /// reported as such. Blocking (the network).
+    fn renew_sync_grant(&self) -> crate::sync::Renewal {
+        crate::sync::Renewal::Unavailable("no grant agent in this daemon".into())
+    }
+    /// A device connected over TLS or the broker (10.2; J3): the
+    /// `NotifyEpoch` to send on that connection when its `K_notify` epoch
+    /// rolled over (derived from this connection's exporter). Blocking (the
+    /// key store): never on the actor.
+    fn notify_epoch_on_attach(
+        &self,
+        peer: &PeerInfo,
+        tls: &dyn ExporterSource,
+    ) -> Option<ControlMsg> {
+        let _ = (peer, tls);
+        None
+    }
+    /// The configuration was reloaded.
+    fn reconfigure(&self, cfg: &hermitty_config::Config);
+    /// The daemon stops.
+    fn stop(&self);
+}
+
+/// The sync agent (WP-SYNCD; `crate::sync`).
+pub trait SyncPort: Send + Sync {
+    /// Answers `SyncStatus`. Blocking: on a request worker.
+    fn answer(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
+    /// The configuration or a synced file changed.
+    fn config_changed(&self);
+    /// The daemon stops.
+    fn stop(&self);
+}
+
+/// Dialling network targets for local clients (WP-DIAL; `crate::dial`).
+/// Takes the local connection over: after `Dialed` it is a byte splice
+/// (6.5).
+pub trait DialPort: Send + Sync {
+    /// Dials `target` for `peer` and splices it with `local`.
+    fn dial(
+        &self,
+        peer: &PeerInfo,
+        target: DialTarget,
+        local: Box<dyn hermitty_session_transport::Transport>,
+    );
+    /// `PairVia` (supporter-services 6.4, 7.3, 7.6, 13.2; J2): pairs this
+    /// desktop's device identity with the daemon `c` names, stores the
+    /// pinned daemon in the known-daemons file, and answers `PairedVia`,
+    /// `PairViaCheck` or `Error`. The actor has checked that `peer` is a
+    /// local peer. Blocking: on a request worker.
+    fn pair_via(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
+}
+
+/// The daemon's broker link (WP-BROKERD; `crate::broker`).
+pub trait BrokerPort: Send + Sync {
+    /// The link's state (`DaemonInfo`, `doctor`).
+    fn state(&self) -> BrokerState;
+    /// A fresh ticket for a paired device and the broker URL it is for
+    /// (without credential), for `TicketRenew` (8.4); `None` without a
+    /// registration.
+    fn ticket(&self, device: &KeyId) -> Option<(hermitty_broker_client::Ticket, String)>;
+    /// Sends ticket ids to the broker's deny list (8.5).
+    fn deny(&self, tids: Vec<[u8; 16]>);
+    /// `RotateRoute` (8.3, 8.5; J3): a new routing id; the link
+    /// re-registers with it.
+    ///
+    /// # Errors
+    /// No broker link is configured.
+    fn rotate_route(&self) -> Result<(), String> {
+        Err("this daemon has no broker link".into())
+    }
+    /// The brokered path's failure counters (6.3; `DaemonInfo`, J3).
+    fn counters(&self) -> hermitty_session_proto::msg::DaemonCounters {
+        hermitty_session_proto::msg::DaemonCounters::default()
+    }
+    /// The configuration was reloaded.
+    fn reconfigure(&self, cfg: &hermitty_config::Config);
+    /// The daemon stops.
+    fn stop(&self);
+}
+
+/// The `push` channel kind (10.3; WP-SERVICES; `crate::push`).
+pub trait PushPort: Send + Sync {
+    /// Seals and sends one delivery to every paired device with an
+    /// enabled push target.
+    fn deliver(&self, d: &hermitty_notify::Delivery) -> Result<(), hermitty_notify::DeliveryError>;
+}
+
+/// Managed notification rules (12; WP-SYNCD; `crate::managed`).
+pub trait ManagedPort: Send + Sync {
+    /// Validates and stores a document (empty removes the rules): the
+    /// channel secrets the host is missing, or the diagnostics.
+    fn apply(&self, doc: &str) -> Result<Vec<String>, Vec<hermitty_notify::Diagnostic>>;
+    /// The stored document, parsed.
+    fn current(&self) -> Option<toml::Table>;
+}

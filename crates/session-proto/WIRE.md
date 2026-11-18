@@ -5,7 +5,8 @@ Normative description of every byte of the attach protocol
 spec 6.14). The code that implements it is `src/codec*` (frames, kinds,
 bodies, caps), `src/records.rs` (record stream) and `src/snapshot*`
 (section container). Golden bytes: `tests/fixtures/messages/` (one file per
-kind), `tests/fixtures/nested-intents.bin` and `tests/fixtures/snapshots/`.
+kind), `tests/fixtures/nested-intents.bin`, `tests/fixtures/nested-phase6.bin`
+(every variant of the Phase 6 enums of section 6) and `tests/fixtures/snapshots/`.
 While the protocol is frozen, changing any of them needs a protocol version
 change; until the owner freezes it (spec 6.3) it is `1.0-draft`.
 
@@ -100,6 +101,19 @@ Postcard encodings used (postcard wire format specification, version 1):
 | newtype struct (`PaneId(u64)`) | the inner value |
 | enum | varint variant index (section 6), then the variant's fields |
 
+Varints are written in their shortest form. A receiver (postcard 1.x)
+also accepts a varint with redundant continuation bytes (`80 00` for 0) and
+decodes it to the same value, so two byte strings can decode to one message;
+nothing signs or hashes message bytes (every signature in a message is over
+fields the receiver rebuilds), and a re-encoded message is always minimal.
+A varint whose value does not fit its type is refused.
+
+The enum variant index of the message itself is not in the body: the frame's
+`kind` replaces it (section 4). The implementation maps kinds to its own
+variant indices by name and adds or strips postcard's index (a varint of one
+or two bytes) internally, so a lane can carry up to 255 kinds whatever the
+order or number of variants in `src/msg.rs`.
+
 Ids: `SessionId`, `TabId`, `PaneId`, `ClientId` are `u64`; `Instance`,
 `ChanId` are `u32`; `IntentId`, `DaemonEpoch` are `u64`; `ResumeToken` is
 `[u8; 16]`.
@@ -183,6 +197,142 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 | 0x61 | `TmuxPane` | C | `pane: u32` (the tmux pane number of `TMUX_PANE`) |
 | 0x62 | `TmuxPaneIs` | C | `session: Option<SessionId>`, `pane: Option<PaneId>` (both `None` or both set) |
 
+**Phase 6 kinds** (`docs/specs/supporter-services.md` 6.4; additive, each
+behind its feature bit of section 10; no version-1 struct changes). Keys
+are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
+(supporter-services 8.4), each refused at any other length; names ≤ 64,
+URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
+reused by accident: 0x63 to 0x6F, 0x97 to 0x9F, 0xAB to 0xAF, 0xB2 to 0xFF.
+The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
+integration pass (pairing through the local daemon, the sync commands and
+the daemon key rotation trigger); their numbers are as final as the rest.
+
+| Kind | Message | Cap | Body fields (in order) |
+|---|---|---|---|
+| 0x70 | `PairRequest` | C | `inv_id: [u8; 16]`, `name: String` (≤ 64), `platform: Platform`, `install_id: [u8; 16]`, `proof: [u8; 32]` (`DEVICES`) |
+| 0x71 | `Paired` | C | `role: DeviceRole`, `daemon_name: String` (≤ 255), `notify_epoch: u32`, `ticket: Option<Vec<u8>>` (106) (`DEVICES`) |
+| 0x72 | `InviteCreate` | C | `role: DeviceRole`, `ttl_s: u32` (30 to 600), `via: InviteVia`, `join: bool` (`DEVICES`) |
+| 0x73 | `Invitation` | C | `inv_id: [u8; 16]`, `secret: [u8; 32]`, `expires_ms: u64`, `endpoints: Vec<String>` (≤ 4 of ≤ 255), `broker: Option<BrokerRoute>`, `uri: String` (≤ 1024; the pairing URI of supporter-services 7.2 without `j`) (`DEVICES`) |
+| 0x74 | `InviteCancel` | C | `inv_id: [u8; 16]` (`DEVICES`) |
+| 0x75 | `DeviceAdd` | C | `public: Vec<u8>` (65), `name: String` (≤ 64), `platform: Platform`, `role: DeviceRole` (`DEVICES`) |
+| 0x76 | `DeviceProof` | C | `purpose: ProofPurpose` (`DEVICES`) |
+| 0x77 | `Proof` | C | `device_key: Vec<u8>` (65), `sig: Vec<u8>` (64) (`DEVICES`) |
+| 0x78 | `DevicesList` | C | — (`DEVICES`) |
+| 0x79 | `Devices` | C | `devices: Vec<DeviceInfo>` (≤ 64) (`DEVICES`) |
+| 0x7A | `DeviceSet` | C | `key_id: [u8; 16]`, `name: Option<String>` (≤ 64), `role: Option<DeviceRole>`, `expires_ms: Option<Option<u64>>` (`Some(None)` removes the expiry) (`DEVICES`) |
+| 0x7B | `DeviceRevoke` | C | `key_id: [u8; 16]` (`DEVICES`) |
+| 0x7C | `EnrollNonce` | C | — (`DEVICES`) |
+| 0x7D | `Nonce` | C | `nonce: [u8; 32]` (`DEVICES`) |
+| 0x7E | `EnrollOverSsh` | C | `public: Vec<u8>` (65), `name: String` (≤ 64), `platform: Platform`, `install_id: [u8; 16]`, `sig: Vec<u8>` (64) (`DEVICES`) |
+| 0x7F | `RotateDeviceKey` | C | `new_public: Vec<u8>` (65), `sig_new: Vec<u8>` (64) (`DEVICES`) |
+| 0x80 | `DaemonRotation` | C | `next_public: Vec<u8>` (65), `sig_old: Vec<u8>` (64), `sig_next: Vec<u8>` (64) (`DEVICES`) |
+| 0x81 | `RotationAck` | C | `next_key_id: [u8; 16]` (`DEVICES`) |
+| 0x82 | `WatchPaired` | C | `push: bool` (`DEVICES`) |
+| 0x83 | `WatchPairedGranted` | C | `handle: [u8; 16]`, `relay_url: String` (≤ 2048), `host_id: String` (≤ 64), `deadline_s: u32`, `epoch: u32` (`DEVICES`) |
+| 0x84 | `PushTarget` | C | `push_id: [u8; 16]`, `relay_url: String` (≤ 2048), `enabled: bool` (`DEVICES`) |
+| 0x85 | `NotifyEpoch` | C | `epoch: u32` (`DEVICES`) |
+| 0x86 | `TicketRenew` | C | — (`DEVICES`) |
+| 0x87 | `TicketIssued` | C | `ticket: Vec<u8>` (106), `broker_url: String` (≤ 2048) (`DEVICES`) |
+| 0x88 | `IdentityRequest2` | C | `which: IdentityWhich`; answered with `IdentityKey` (`DEVICES`) |
+| 0x89 | `Dial` | C | `target: DialTarget` (`DEVICES`) |
+| 0x8A | `Dialed` | C | `daemon_key_id: [u8; 16]` (`DEVICES`) |
+| 0x8B | `DaemonInfo` | C | — (`DEVICES`) |
+| 0x8C | `DaemonInfoReply` | C | `app_version: String` (≤ 64), `daemon_key_id: Option<[u8; 16]>`, `install_id: [u8; 16]`, `listen: Option<String>` (≤ 255), `broker: Option<BrokerState>`, `counters: Option<DaemonCounters>` (`DEVICES`) |
+| 0x8D | `PairVia` | C | `target: PairTarget`, `name: String` (≤ 64), `platform: Platform`, `expect_key_id: Option<[u8; 16]>` (`DEVICES`) |
+| 0x8E | `PairedVia` | C | `daemon_key_id: [u8; 16]`, `daemon_name: String` (≤ 255), `role: DeviceRole` (`DEVICES`) |
+| 0x8F | `PairViaCheck` | C | `daemon_key_id: [u8; 16]` (`DEVICES`) |
+| 0x90 | `ServiceSet` | C | `service: ServiceKind`, `url: String` (≤ 2048) (`SERVICES`) |
+| 0x91 | `ServiceClear` | C | `service: ServiceKind` (`SERVICES`) |
+| 0x92 | `ServiceStatus` | C | `service: ServiceKind` (`SERVICES`) |
+| 0x93 | `ServiceStatusReply` | C | `url_redacted: String` (≤ 2048), `grant_exp_ms: Option<u64>`, `state: ServiceState`, `reason: Option<String>` (≤ 256) (`SERVICES`) |
+| 0x94 | `GrantDeposit` | C | `service: ServiceKind`, `grant: String` (≤ 2048) (`SERVICES`) |
+| 0x95 | `GrantNeeds` | C | — (`SERVICES`) |
+| 0x96 | `GrantNeedsReply` | C | `install_id: [u8; 16]`, `daemon_key: Vec<u8>` (65), `platform: Platform`, `wanted: Vec<ServiceKind>` (≤ 3) (`SERVICES`) |
+| 0xA0 | `JoinDeposit` | C | `inv_id: [u8; 16]`, `wrap: Vec<u8>` (≤ 256) (`SYNC`) |
+| 0xA1 | `SyncStatus` | C | — (`SYNC`) |
+| 0xA2 | `SyncStatusReply` | C | `SyncStatusInfo` (`SYNC`) |
+| 0xA3 | `JoinFetch` | C | `inv_id: [u8; 16]` (`SYNC`) |
+| 0xA4 | `JoinWrap` | C | `wrap: Vec<u8>` (≤ 256) (`SYNC`) |
+| 0xA5 | `ManagedApply` | L | `doc: String` (≤ 1 MiB) (`SYNC`) |
+| 0xA6 | `ManagedApplied` | C | `missing_secrets: Vec<String>` (≤ 64 of ≤ 64) (`SYNC`) |
+| 0xA7 | `SyncNow` | C | — (`SYNC`) |
+| 0xA8 | `SyncRotate` | C | — (`SYNC`) |
+| 0xA9 | `SyncRecovery` | C | — (`SYNC`) |
+| 0xAA | `RecoveryCode` | C | `recovery_code: String` (≤ 128; a secret) (`SYNC`) |
+| 0xAB | `SyncInvite` | C | — (`SYNC`) |
+| 0xAC | `SyncInviteUri` | C | `uri: String` (≤ 1024; a secret) (`SYNC`) |
+| 0xAD | `SyncJoin` | C | `uri: String` (≤ 1024; a secret) (`SYNC`) |
+| 0xB0 | `RotateDaemonKey` | C | `step: RotationStep` (`DEVICES`) |
+| 0xB1 | `DaemonKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `announced_ms: Option<u64>`, `acked: u32`, `devices: u32`, `due: bool` (`DEVICES`) |
+| 0xB2 | `RotateRoute` | C | — (`DEVICES`) |
+
+`ManagedApply` is a large control kind: its whole body, the document's
+length varint included, is at most 1 MiB, so the longest document that
+travels is 1 048 573 bytes (1 MiB − 3), as for `ClipboardWrite`. The field
+cap of 1 MiB is what `check_message` applies to a document built locally.
+
+The codec checks the fields' shapes and caps and the feature bit only. Who
+may send each kind and what answers it (supporter-services 6.4, 6.6; the
+daemon enforces it from `PeerInfo`, the codec is direction-blind):
+
+| Kind | Sent by | Answered with |
+|---|---|---|
+| `PairRequest` | an unpaired TLS or broker peer (the only kind it may send after its hello, within 10 s) | `Paired` or `Error` (and close) |
+| `Paired` | daemon | — |
+| `InviteCreate` | admin | `Invitation` or `Error` |
+| `Invitation` | daemon | — |
+| `InviteCancel` | admin | `Done` |
+| `JoinDeposit` | admin | `Done` |
+| `DeviceAdd` | admin | `Done` |
+| `DeviceProof` | a local admin peer only | `Proof` |
+| `Proof` | daemon | — |
+| `DevicesList` | any peer (non-admins get their own entry only) | `Devices` |
+| `Devices` | daemon | — |
+| `DeviceSet`, `DeviceRevoke` | admin | `Done` (`DeviceRevoke` after the closes of supporter-services 4.4) |
+| `EnrollNonce` | a local or SSH peer | `Nonce` |
+| `Nonce` | daemon | — |
+| `EnrollOverSsh` | a local or SSH peer | `Paired` |
+| `RotateDeviceKey` | a paired device, for its own key | `Done` |
+| `DaemonRotation` | daemon, unprompted | `RotationAck` from the client |
+| `RotationAck` | client | — |
+| `WatchPaired` | a paired device, for itself | `WatchPairedGranted` |
+| `WatchPairedGranted` | daemon | — |
+| `PushTarget` | a paired device, for itself | `Done` |
+| `NotifyEpoch` | daemon, unprompted | — |
+| `TicketRenew` | a paired device, for itself | `TicketIssued`, or `Error{Unsupported}` without a broker registration |
+| `TicketIssued` | daemon | — |
+| `IdentityRequest2` | admin | `IdentityKey` (0x53) |
+| `Dial` | a local peer only | `Dialed` (then the connection is a byte splice) or `Error` |
+| `Dialed` | daemon | — |
+| `DaemonInfo` | any peer | `DaemonInfoReply` (`listen`, `broker`, `counters` only for admins, else `None`) |
+| `DaemonInfoReply` | daemon | — |
+| `PairVia` | a local peer only (the desktop's own clients; refused on SSH, TLS and broker connections) | `PairedVia`, `PairViaCheck` (short form without `expect_key_id`), or `Error` |
+| `PairedVia`, `PairViaCheck` | daemon | — |
+| `RotateDaemonKey` | an admin on a local or SSH peer only | `DaemonKeyRotation` or `Error` |
+| `DaemonKeyRotation` | daemon | — |
+| `ServiceSet` | an admin on a local or SSH peer only | `Done` |
+| `ServiceClear` | admin | `Done` |
+| `ServiceStatus` | admin | `ServiceStatusReply` |
+| `ServiceStatusReply` | daemon | — |
+| `GrantDeposit` | admin (any path) | `Done` |
+| `GrantNeeds` | admin | `GrantNeedsReply` |
+| `GrantNeedsReply` | daemon | — |
+| `SyncStatus` | admin | `SyncStatusReply` |
+| `SyncStatusReply` | daemon | — |
+| `JoinFetch` | the device that paired with that invitation, on the same connection | `JoinWrap` (once) or `Error` |
+| `JoinWrap` | daemon | — |
+| `ManagedApply` | admin | `ManagedApplied`, or `Error` with diagnostics |
+| `ManagedApplied` | daemon | — |
+| `SyncNow` | admin | `Done` or `Error` |
+| `SyncRotate`, `SyncRecovery` | an admin on a local or SSH peer only | `Done` / `RecoveryCode`, or `Error` |
+| `RecoveryCode` | daemon | — |
+| `SyncInvite`, `SyncJoin` | an admin on a local or SSH peer only | `SyncInviteUri` / `Done`, or `Error` |
+| `SyncInviteUri` | daemon | — |
+| `RotateRoute` | an admin on a local or SSH peer only | `Done`, or `Error{Unsupported}` without a broker link |
+
+"Admin" is a local or SSH peer or an admin device (supporter-services 4.3).
+A kind received from the wrong side is a protocol error for its receiver.
+
 ### 4.2 Lanes 1 to 4
 
 | Lane | Kind | Message | Body fields (in order) |
@@ -227,7 +377,7 @@ dropped and the stream goes on.
 | `LayoutUpdate` / `Attached`: a split tree deeper than `layout_depth`, checked on the bytes before decoding | 64 | refuse the document (the caller decides; `ProtoError::Layout`) |
 | postcard decodes exactly | — | close |
 | message of an unnegotiated feature | — | close |
-| field caps (the "≤" in section 4 and 6, including `max_frame` range, `Notification.urgency ≤ 2`, 65-byte keys, the hello magic) | as listed | close |
+| field caps (the "≤" in section 4 and 6, including `max_frame` range, `Notification.urgency ≤ 2`, 65-byte keys, the hello magic; Phase 6: the exact lengths of keys (65), signatures (64) and tickets (106), `InviteCreate.ttl_s` in 30 to 600) | as listed | close |
 
 Strings are refused over their cap; control and bidirectional-formatting
 characters in them are not refused but removed before display
@@ -258,6 +408,11 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `Dir`: 0 `Left`, 1 `Right`, 2 `Up`, 3 `Down`
 - `ParkReason`: 0 `User`, 1 `CtrlZ`
 - `RestoreHow`: 0 `Replace`, 1 `Split`, 2 `Tab`
+- `Platform` (Phase 6): 0 `Linux`, 1 `Windows`, 2 `Macos`, 3 `Ios`, 4 `Android`, 5 `Other`
+- `DeviceRole` (Phase 6): 0 `ReadOnly`, 1 `ReadWrite`, 2 `Admin`
+- `ServiceKind` (Phase 6): 0 `Relay`, 1 `Sync`, 2 `Tunnel`
+- `IdentityWhich` (Phase 6): 0 `Daemon`, 1 `Device`
+- `ServiceState` (Phase 6): 0 `Unconfigured`, 1 `NoGrant`, 2 `Ready`, 3 `Renewing`, 4 `Failed`, 5 `Ending`
 - `JobStateDoc`: 0 `Running`, 1 `Stopped`, 2 `Done`
 
 **Enums with data:**
@@ -324,6 +479,24 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `PaneFacts`: `pane: PaneId`, `instance: Instance`, `profile: Option<String>`, `program: String`, `integrated: bool`, `exited: Option<ExitDoc>`, `command_since_ms: Option<u64>`, `program_running: Option<bool>`, `monitor_activity: bool`, `monitor_silence_s: u32`
 - `PaneMetaDoc`: `hold_text: Option<String>`, `jobs: Vec<JobDoc>`
 - `JobDoc`: `number: u16`, `state: JobStateDoc`, `command: String`
+
+**Phase 6 structs and enums with fields** (supporter-services 6.4):
+- `InviteVia`: `tls: bool`, `broker: bool`
+- `BrokerRoute`: `url: String` (≤ 2048), `routing_id: [u8; 16]`, `ticket: Vec<u8>` (106)
+- `ProofPurpose`: 0 `EnrollSsh(nonce: [u8; 32], daemon_key_id: [u8; 16])`
+- `DeviceInfo`: `key_id: [u8; 16]`, `name: String` (≤ 64), `platform: Platform`, `role: DeviceRole`, `added_by: String` (≤ 64), `added_ms: u64`, `expires_ms: Option<u64>`, `last_seen_ms: Option<u64>`, `push: bool`, `this_device: bool`
+- `DialTarget`: 0 `Tls(addr: String (≤ 255), daemon_key: Vec<u8> (65))`, 1 `Broker(url: String (≤ 2048), routing_id: [u8; 16], daemon_key: Vec<u8> (65), ticket: Vec<u8> (106))`
+- `BrokerState`: 0 `Off`, 1 `Connecting`, 2 `Registered(routing_id: [u8; 16])`, 3 `NeedsGrant`, 4 `Refused(reason: String (≤ 256), limit: Option<String> (≤ 64))`
+- `DaemonCounters`: `auth_failures: u64`, `rate_limited: u64`, `unpaired_closed: u64`
+- `SyncStatusInfo`: `enabled: bool`, `epoch: Option<u32>`, `blobs: u32`, `last_sync_ms: Option<u64>`, `conflicts: u32`, `error: Option<String>` (≤ 1024)
+- `PairTarget` (J2): 0 `Uri(uri: String (≤ 1024))`, 1 `ShortCode(endpoint: String (≤ 255), short_code: String (≤ 64))`
+- `RotationStep` (J2): 0 `Status`, 1 `Begin`, 2 `Switch(force: bool)`
+
+**Secrets and `Debug`** (J2): the Rust types' `Debug` never prints
+`secret`, `uri`, `proof`, `wrap`, `ticket`, `grant`, `token`, `k_notify`,
+`resume_token`, `recovery_code`, `short_code`, `SecretSet.value`, or a `url`
+field holding userinfo (`hermitty_session_proto::redact`); the wire is not
+affected.
 
 The layout document's own caps are `LayoutDoc::validate`'s (spec 6.13).
 
@@ -495,5 +668,9 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 7 | `TMUX_SESSIONS` |
 | 8 | `EVENTS` |
 | 9 | `RELAY_WATCH` |
+| 10 | `DEVICES` (Phase 6) |
+| 11 | `SERVICES` (Phase 6) |
+| 12 | `SYNC` (Phase 6) |
 
-This build offers all ten (`features::OFFERED`).
+`features::ALL_V1` stays bits 0 to 9. This build offers all thirteen
+(`features::OFFERED`).

@@ -416,7 +416,7 @@ pub struct WatchRequest {
 
 /// The watched host's answer to a [`WatchRequest`] (spec 15.2). Travels
 /// only over admin transports; `k_notify` is secret.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WatchGranted {
     /// The watch's random handle.
     pub handle: [u8; 16],
@@ -530,10 +530,218 @@ pub enum ChannelCloseReason {
     Detached,
 }
 
+// ------------------------------------------------------------------ Phase 6
+
+/// A device's platform (supporter-services spec 4.2, 6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Platform {
+    /// Linux.
+    Linux,
+    /// Windows.
+    Windows,
+    /// macOS.
+    Macos,
+    /// iOS.
+    Ios,
+    /// Android.
+    Android,
+    /// Anything else.
+    Other,
+}
+
+/// A paired device's role in a daemon's registry (supporter-services spec
+/// 4.3). Distinct from [`Role`], the attachment role: `Admin` and
+/// `ReadWrite` give a `ReadWrite` ceiling, and `Admin` also sets
+/// `PeerInfo.admin`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeviceRole {
+    /// Watches, history, notifications.
+    ReadOnly,
+    /// Also input, intents and plugin channels.
+    ReadWrite,
+    /// Also invitations, the registry, keys, services and secrets.
+    Admin,
+}
+
+/// A hosted service (supporter-services spec 9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ServiceKind {
+    /// The relay (`relay` grants).
+    Relay,
+    /// Settings sync (`sync` grants).
+    Sync,
+    /// The broker (`tunnel` grants).
+    Tunnel,
+}
+
+/// Which paths an invitation offers (spec 6.4 `InviteCreate`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct InviteVia {
+    /// The daemon's TLS endpoints.
+    pub tls: bool,
+    /// Its broker route (only with a working registration, 7.1).
+    pub broker: bool,
+}
+
+/// A broker route: the broker URL, the daemon's routing id and a ticket
+/// (spec 8.4).
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BrokerRoute {
+    /// The broker's URL, without credential (at most 2 KiB).
+    pub url: String,
+    /// The daemon's routing id.
+    pub routing_id: [u8; 16],
+    /// The binary ticket (exactly 106 bytes, spec 8.4).
+    pub ticket: Vec<u8>,
+}
+
+/// What a `DeviceProof` signs (spec 7.4). The daemon builds the signed
+/// bytes from these typed fields: it is never an oracle for arbitrary
+/// bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProofPurpose {
+    /// The SSH bootstrap's signature (spec 7.4).
+    EnrollSsh {
+        /// The remote daemon's nonce (`EnrollNonce`).
+        nonce: [u8; 32],
+        /// The remote daemon's key id.
+        daemon_key_id: [u8; 16],
+    },
+}
+
+/// One registry entry as `DevicesList` shows it (spec 4.2, 15).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    /// The device key's id.
+    pub key_id: [u8; 16],
+    /// Its name (at most 64 B, sanitised at entry; untrusted).
+    pub name: String,
+    /// Its platform.
+    pub platform: Platform,
+    /// Its role.
+    pub role: DeviceRole,
+    /// Who added it: a key id in hex, `local` or `ssh` (at most 64 B).
+    pub added_by: String,
+    /// Added (daemon wall clock, ms).
+    pub added_ms: u64,
+    /// Expiry (guests), if any.
+    pub expires_ms: Option<u64>,
+    /// Last seen, if ever.
+    pub last_seen_ms: Option<u64>,
+    /// It has an enabled push target (10.3).
+    pub push: bool,
+    /// This entry is the asking connection's own device.
+    pub this_device: bool,
+}
+
+/// Which identity `IdentityRequest2` asks for (spec 4.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IdentityWhich {
+    /// The daemon identity (as `IdentityRequest`).
+    Daemon,
+    /// The device identity the local daemon holds (13.2).
+    Device,
+}
+
+/// A network target the local daemon dials for a local client (spec 6.4,
+/// 6.5).
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DialTarget {
+    /// Direct TLS.
+    Tls {
+        /// `ip:port` or `[ipv6]:port` (at most 255 B).
+        addr: String,
+        /// The pinned daemon key (65-byte SEC1 point).
+        daemon_key: Vec<u8>,
+    },
+    /// Through the broker.
+    Broker {
+        /// The broker URL (at most 2 KiB).
+        url: String,
+        /// The daemon's routing id.
+        routing_id: [u8; 16],
+        /// The pinned daemon key (65-byte SEC1 point).
+        daemon_key: Vec<u8>,
+        /// The ticket (exactly 106 bytes).
+        ticket: Vec<u8>,
+    },
+}
+
+/// The daemon's broker link (spec 8.3, 8.6; `DaemonInfo`, `doctor`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BrokerState {
+    /// No hosted channel configured.
+    #[default]
+    Off,
+    /// Connecting or reconnecting (backoff).
+    Connecting,
+    /// Registered under this routing id.
+    Registered {
+        /// The routing id.
+        routing_id: [u8; 16],
+    },
+    /// The tunnel grant expired or is missing; waiting for a deposit.
+    NeedsGrant,
+    /// The broker refused (its reason, sanitised, at most 256 B; the named
+    /// limit when the reason is a limit).
+    Refused {
+        /// Reason.
+        reason: String,
+        /// Named limit (9.4), if any.
+        limit: Option<String>,
+    },
+}
+
+/// Failure counters of the network paths (spec 6.3), for admins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DaemonCounters {
+    /// Failed authentications (handshakes, proofs, tickets).
+    pub auth_failures: u64,
+    /// Rate-limit hits before authentication.
+    pub rate_limited: u64,
+    /// Unpaired connections closed.
+    pub unpaired_closed: u64,
+}
+
+/// A service's state on this daemon (`ServiceStatusReply`, spec 9.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ServiceState {
+    /// No URL configured.
+    Unconfigured,
+    /// A URL but neither a credential nor a deposited grant.
+    NoGrant,
+    /// A valid grant.
+    Ready,
+    /// Renewing (or retrying with backoff).
+    Renewing,
+    /// The last request failed (see the reason).
+    Failed,
+    /// The service said `not_entitled` or `lapsed` (9.8).
+    Ending,
+}
+
+/// The device's sync state (`SyncStatusReply`, spec 11).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SyncStatusInfo {
+    /// Sync is enabled on this device.
+    pub enabled: bool,
+    /// The current key epoch, when a key is held.
+    pub epoch: Option<u32>,
+    /// Blobs tracked (the sync server keeps at most 256 per namespace; a
+    /// count, not checked by the codec).
+    pub blobs: u32,
+    /// The last successful sync (ms), if any.
+    pub last_sync_ms: Option<u64>,
+    /// Conflict copies written since the last look (11.5).
+    pub conflicts: u32,
+    /// The last error (sanitised, at most 1 KiB), if any.
+    pub error: Option<String>,
+}
+
 // ------------------------------------------------------------------ control
 
 /// Lane 0 messages (spec 6.4).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ControlMsg {
     /// The client's first frame (at most 4 KiB, within 5 s).
     ClientHello {
@@ -980,6 +1188,451 @@ pub enum ControlMsg {
         /// The daemon pane.
         pane: Option<PaneId>,
     },
+
+    // -------------------------------------------------- Phase 6: devices
+    // (supporter-services spec 6.4; feature `DEVICES` unless stated)
+    /// An unpaired TLS or broker peer proves an invitation (7.3).
+    PairRequest {
+        /// The invitation.
+        inv_id: [u8; 16],
+        /// The device's name (at most 64 B).
+        name: String,
+        /// Its platform.
+        platform: Platform,
+        /// Its install id (4.1).
+        install_id: [u8; 16],
+        /// `HMAC-SHA256(secret, …)` of 7.3.
+        proof: [u8; 32],
+    },
+    /// The answer to `PairRequest` and `EnrollOverSsh`.
+    Paired {
+        /// The role the device got.
+        role: DeviceRole,
+        /// The daemon's name (at most 255 B).
+        daemon_name: String,
+        /// The `K_notify` epoch derived at pairing (10.2).
+        notify_epoch: u32,
+        /// A broker ticket when the daemon has a broker registration
+        /// (exactly 106 bytes).
+        ticket: Option<Vec<u8>>,
+    },
+    /// Mint an invitation (admin; 7.1).
+    InviteCreate {
+        /// The offered role.
+        role: DeviceRole,
+        /// Lifetime in seconds (30 to 600).
+        ttl_s: u32,
+        /// Paths offered.
+        via: InviteVia,
+        /// The showing device will deposit a join wrap (11.3).
+        join: bool,
+    },
+    /// The minted invitation.
+    Invitation {
+        /// Id.
+        inv_id: [u8; 16],
+        /// The secret (shown, never sent on another connection).
+        secret: [u8; 32],
+        /// Expiry (ms).
+        expires_ms: u64,
+        /// Direct endpoints (at most 4, each at most 255 B).
+        endpoints: Vec<String>,
+        /// The broker route, if offered.
+        broker: Option<BrokerRoute>,
+        /// The pairing URI of 7.2 built by the daemon from the fields above
+        /// (at most 1 024 bytes), so a GUI that links no pairing crate can
+        /// draw it (3.5); a device adding a join secret appends `&j=…`
+        /// (the URI's last parameter).
+        uri: String,
+    },
+    /// Cancel (burn) an invitation (admin).
+    InviteCancel {
+        /// Id.
+        inv_id: [u8; 16],
+    },
+    /// Deposit the join wrap for an invitation (admin; feature `SYNC`;
+    /// 11.3).
+    JoinDeposit {
+        /// The invitation.
+        inv_id: [u8; 16],
+        /// The wrap (at most 256 B).
+        wrap: Vec<u8>,
+    },
+    /// Register a device directly (admin; 7.5).
+    DeviceAdd {
+        /// Its key (65-byte SEC1 point).
+        public: Vec<u8>,
+        /// Name (at most 64 B).
+        name: String,
+        /// Platform.
+        platform: Platform,
+        /// Role.
+        role: DeviceRole,
+    },
+    /// Ask the local daemon to sign with the device identity (a local
+    /// admin peer only; 7.4).
+    DeviceProof {
+        /// What is signed.
+        purpose: ProofPurpose,
+    },
+    /// The answer to `DeviceProof`.
+    Proof {
+        /// The device key (65-byte SEC1 point).
+        device_key: Vec<u8>,
+        /// Its fixed-form signature (64 bytes).
+        sig: Vec<u8>,
+    },
+    /// List the registry (admin; others get their own entry).
+    DevicesList,
+    /// The answer to `DevicesList` (at most 64).
+    Devices {
+        /// Entries.
+        devices: Vec<DeviceInfo>,
+    },
+    /// Change an entry (admin).
+    DeviceSet {
+        /// The device.
+        key_id: [u8; 16],
+        /// New name (at most 64 B).
+        name: Option<String>,
+        /// New role.
+        role: Option<DeviceRole>,
+        /// New expiry: `Some(None)` removes it.
+        expires_ms: Option<Option<u64>>,
+    },
+    /// Revoke a device (admin; answered after the closes of 4.4).
+    DeviceRevoke {
+        /// The device.
+        key_id: [u8; 16],
+    },
+    /// A single-use nonce for the SSH bootstrap (a local or SSH peer).
+    EnrollNonce,
+    /// The answer to `EnrollNonce` (valid 60 s).
+    Nonce {
+        /// Nonce.
+        nonce: [u8; 32],
+    },
+    /// Register this device as admin over SSH (a local or SSH peer; 7.4).
+    EnrollOverSsh {
+        /// The device key (65-byte SEC1 point).
+        public: Vec<u8>,
+        /// Name (at most 64 B).
+        name: String,
+        /// Platform.
+        platform: Platform,
+        /// Install id.
+        install_id: [u8; 16],
+        /// The device key's signature of 7.4 (64 bytes).
+        sig: Vec<u8>,
+    },
+    /// Replace this connection's device key (7.7).
+    RotateDeviceKey {
+        /// The new key (65-byte SEC1 point).
+        new_public: Vec<u8>,
+        /// The new key's signature of 7.7 (64 bytes).
+        sig_new: Vec<u8>,
+    },
+    /// Daemon → client: the daemon's next key (7.7).
+    DaemonRotation {
+        /// The next key (65-byte SEC1 point).
+        next_public: Vec<u8>,
+        /// The current key's signature (64 bytes).
+        sig_old: Vec<u8>,
+        /// The next key's signature (64 bytes).
+        sig_next: Vec<u8>,
+    },
+    /// Client → daemon: the next key is stored as a second pin.
+    RotationAck {
+        /// The acknowledged next key's id.
+        next_key_id: [u8; 16],
+    },
+    /// A paired device asks for a watch on itself (10.2).
+    WatchPaired {
+        /// Also push its notices (10.4).
+        push: bool,
+    },
+    /// The answer to `WatchPaired` (no key travels: both ends derived it).
+    WatchPairedGranted {
+        /// The watch's handle.
+        handle: [u8; 16],
+        /// The relay (at most 2 KiB; untrusted).
+        relay_url: String,
+        /// The host id (16 hex digits).
+        host_id: String,
+        /// Heartbeat deadline (s).
+        deadline_s: u32,
+        /// The `K_notify` epoch used.
+        epoch: u32,
+    },
+    /// A paired device names its push registration (10.3).
+    PushTarget {
+        /// The relay's push id.
+        push_id: [u8; 16],
+        /// That relay (at most 2 KiB).
+        relay_url: String,
+        /// Pushes enabled.
+        enabled: bool,
+    },
+    /// Daemon → client: a new `K_notify` epoch (10.2).
+    NotifyEpoch {
+        /// Epoch.
+        epoch: u32,
+    },
+    /// A paired device asks for a fresh broker ticket (8.4).
+    TicketRenew,
+    /// The answer to `TicketRenew`.
+    TicketIssued {
+        /// The ticket (exactly 106 bytes).
+        ticket: Vec<u8>,
+        /// The broker URL (at most 2 KiB).
+        broker_url: String,
+    },
+    /// `IdentityRequest` naming the identity (admin; 4.1). Answered with
+    /// `IdentityKey`.
+    IdentityRequest2 {
+        /// Which identity.
+        which: IdentityWhich,
+    },
+    /// Dial a network target for this local client (a local peer only;
+    /// 6.5).
+    Dial {
+        /// Target.
+        target: DialTarget,
+    },
+    /// The dial succeeded: the connection is a byte splice from now on.
+    Dialed {
+        /// The daemon key the TLS handshake verified.
+        daemon_key_id: [u8; 16],
+    },
+    /// Version, key id and status (any peer; 13.4).
+    DaemonInfo,
+    /// The answer to `DaemonInfo`.
+    DaemonInfoReply {
+        /// The daemon's application version (at most 64 B).
+        app_version: String,
+        /// The daemon identity's key id, when it has one.
+        daemon_key_id: Option<[u8; 16]>,
+        /// The daemon's install id.
+        install_id: [u8; 16],
+        /// The TLS listener's address (admin only; at most 255 B).
+        listen: Option<String>,
+        /// The broker link (admin only).
+        broker: Option<BrokerState>,
+        /// Failure counters (admin only).
+        counters: Option<DaemonCounters>,
+    },
+    /// Pair this desktop with a remote daemon through the local daemon,
+    /// which holds the device key and the TLS stack (a local peer only;
+    /// supporter-services 6.4, 7.3, 13.2; decided at J2). The local daemon
+    /// parses the target, dials it with its device key, computes the proof
+    /// from its own TLS exporter, sends `PairRequest` and stores the pinned
+    /// daemon in its known-daemons file. Answered `PairedVia`, or
+    /// `PairViaCheck` (short form without `expect_key_id`), or `Error`.
+    PairVia {
+        /// What to pair with.
+        target: PairTarget,
+        /// This device's name for the daemon (at most 64 B).
+        name: String,
+        /// This device's platform.
+        platform: Platform,
+        /// The daemon key id the user confirmed (7.6): required before the
+        /// short form sends its proof; with the URI form it must equal the
+        /// URI's `d` when present.
+        expect_key_id: Option<[u8; 16]>,
+    },
+    /// The answer to `PairVia`: the daemon this device is now paired with.
+    /// Never a secret.
+    PairedVia {
+        /// The remote daemon's key id (pinned; show its fingerprint, 7.6).
+        daemon_key_id: [u8; 16],
+        /// The remote daemon's name (at most 255 B; untrusted).
+        daemon_name: String,
+        /// The role this device got.
+        role: DeviceRole,
+    },
+    /// The short form's first answer (7.6): the key the daemon at the typed
+    /// address presented, for the user to compare before the proof is
+    /// sent; nothing was sent and the invitation is unused. The caller asks
+    /// again with `expect_key_id`.
+    PairViaCheck {
+        /// The presented daemon key's id.
+        daemon_key_id: [u8; 16],
+    },
+    /// Start, inspect or finish a daemon key rotation (7.7; admin on a local
+    /// or SSH peer only; decided at J2).
+    RotateDaemonKey {
+        /// What to do.
+        step: RotationStep,
+    },
+    /// The answer to `RotateDaemonKey`.
+    DaemonKeyRotation {
+        /// The key the daemon presents now.
+        current_key_id: [u8; 16],
+        /// The announced next key, while a rotation runs.
+        next_key_id: Option<[u8; 16]>,
+        /// When it was announced (daemon wall clock, ms).
+        announced_ms: Option<u64>,
+        /// Registered devices that acknowledged the next key.
+        acked: u32,
+        /// Registered devices.
+        devices: u32,
+        /// The switch may happen now (every device acknowledged, or the
+        /// window of 7.7 passed).
+        due: bool,
+    },
+
+    // -------------------------------------------------- Phase 6: services
+    // (feature `SERVICES`)
+    /// Set a service URL with its credential (admin on a local or SSH peer
+    /// only; 9.5).
+    ServiceSet {
+        /// Service.
+        service: ServiceKind,
+        /// The URL with credential (at most 2 KiB; never logged).
+        url: String,
+    },
+    /// Remove a service URL and its credential (admin).
+    ServiceClear {
+        /// Service.
+        service: ServiceKind,
+    },
+    /// A service's status (admin).
+    ServiceStatus {
+        /// Service.
+        service: ServiceKind,
+    },
+    /// The answer to `ServiceStatus`.
+    ServiceStatusReply {
+        /// The URL with its credential redacted (at most 2 KiB).
+        url_redacted: String,
+        /// The grant's expiry (ms), if one is held.
+        grant_exp_ms: Option<u64>,
+        /// State.
+        state: ServiceState,
+        /// The service's last reason (sanitised, at most 256 B).
+        reason: Option<String>,
+    },
+    /// Deposit a grant for this daemon's subject (admin; any path).
+    GrantDeposit {
+        /// Service.
+        service: ServiceKind,
+        /// The grant (at most 2 KiB).
+        grant: String,
+    },
+    /// What grants this daemon needs (admin; 9.6).
+    GrantNeeds,
+    /// The answer to `GrantNeeds`.
+    GrantNeedsReply {
+        /// The daemon's install id.
+        install_id: [u8; 16],
+        /// The daemon key (65-byte SEC1 point).
+        daemon_key: Vec<u8>,
+        /// The daemon's platform.
+        platform: Platform,
+        /// Services it wants grants for (at most 3).
+        wanted: Vec<ServiceKind>,
+    },
+
+    // -------------------------------------------------- Phase 6: sync
+    // (feature `SYNC`)
+    /// The sync agent's status (admin).
+    SyncStatus,
+    /// The answer to `SyncStatus`.
+    SyncStatusReply(SyncStatusInfo),
+    /// Fetch the join wrap of the invitation this connection paired with
+    /// (11.3).
+    JoinFetch {
+        /// The invitation.
+        inv_id: [u8; 16],
+    },
+    /// The answer to `JoinFetch` (at most 256 B; answered once).
+    JoinWrap {
+        /// The wrap.
+        wrap: Vec<u8>,
+    },
+    /// Install managed notification rules (admin; 12). An empty document
+    /// removes them.
+    ManagedApply {
+        /// TOML (at most 1 MiB; on the wire at most 1 MiB − 3 bytes, since
+        /// the whole message is a 1 MiB large control kind, `WIRE.md` 4.1).
+        doc: String,
+    },
+    /// The answer to `ManagedApply`.
+    ManagedApplied {
+        /// Channel secrets the host is missing (at most 64 names of at most
+        /// 64 B).
+        missing_secrets: Vec<String>,
+    },
+    /// `sync now` (admin; 11.5; J2). Answered `Done` once a round ran, or
+    /// `Error`.
+    SyncNow,
+    /// `sync rotate`: a new `K_sync` epoch (admin on a local or SSH peer
+    /// only; 11.1, 11.3; J2). Answered `Done`, or `Error`.
+    SyncRotate,
+    /// `sync recovery`: the recovery code of 11.3 (admin on a local or SSH
+    /// peer only; J2). Answered `RecoveryCode`, or `Error`.
+    SyncRecovery,
+    /// The answer to `SyncRecovery`: a secret (it opens every synced blob;
+    /// never logged; at most 128 B).
+    RecoveryCode {
+        /// The recovery code (Crockford Base32 with separators, 11.3).
+        recovery_code: String,
+    },
+    /// `sync invite`: a re-join URI for another device (admin on a local
+    /// or SSH peer only; 11.3; J3). The daemon puts the wrap in the sync
+    /// server's mailbox. Answered `SyncInviteUri`, or `Error`.
+    SyncInvite,
+    /// The answer to `SyncInvite`: the re-join URI (a secret: shown once,
+    /// never logged; at most 1 024 B).
+    SyncInviteUri {
+        /// The URI (`<scheme>:v1?k=join&…`, 11.3).
+        uri: String,
+    },
+    /// `sync join`: adopt the sync key a re-join URI opens (admin on a
+    /// local or SSH peer only; 11.3; J3). Answered `Done`, or `Error`.
+    SyncJoin {
+        /// The re-join URI (a secret; at most 1 024 B).
+        uri: String,
+    },
+    /// `devices rotate-route`: a new broker routing id (admin on a local
+    /// or SSH peer only; 8.3, 8.5; J3). Every device then needs a ticket
+    /// for the new route. Answered `Done`, or `Error`.
+    RotateRoute,
+}
+
+/// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PairTarget {
+    /// The pairing URI of 7.2 as pasted or scanned (at most 1 024 B).
+    Uri {
+        /// The URI.
+        uri: String,
+    },
+    /// The short form of 7.6: the daemon's address as the user typed it
+    /// (`ip:port` or `[ipv6]:port`) and the short code.
+    ShortCode {
+        /// The daemon's address (at most 255 B).
+        endpoint: String,
+        /// The short code (at most 64 B; hyphens as group separators).
+        short_code: String,
+    },
+}
+
+/// A step of `RotateDaemonKey` (supporter-services 7.7; J2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RotationStep {
+    /// Report the rotation's state only.
+    Status,
+    /// Create the next key and announce it (`DaemonRotation` to every
+    /// connected device and to each device as it connects).
+    Begin,
+    /// Present the next key from now on: only when due, or with `force`
+    /// (devices that did not acknowledge then fail closed and pair again).
+    Switch {
+        /// Switch before every device acknowledged and before the window
+        /// ended.
+        force: bool,
+    },
 }
 
 /// A pane's instance and grid size in `Attached`.
@@ -1168,7 +1821,7 @@ impl Message {
                     mode: SubscribeMode::Screens,
                     ..
                 } => features::SCREEN_MODE,
-                _ => 0,
+                c => c.phase6_feature(),
             },
             Self::Input(_) => 0,
             Self::Stream(StreamMsg::Snapshot {
@@ -1229,7 +1882,73 @@ impl ControlMsg {
                 | Self::ClipboardAnswer { .. }
                 | Self::HookCall { .. }
                 | Self::HookReply { .. }
+                | Self::ManagedApply { .. }
         )
+    }
+
+    /// The Phase 6 feature bit of a Phase 6 kind (supporter-services spec
+    /// 6.4), else 0.
+    #[must_use]
+    pub fn phase6_feature(&self) -> u64 {
+        match self {
+            Self::PairRequest { .. }
+            | Self::Paired { .. }
+            | Self::InviteCreate { .. }
+            | Self::Invitation { .. }
+            | Self::InviteCancel { .. }
+            | Self::DeviceAdd { .. }
+            | Self::DeviceProof { .. }
+            | Self::Proof { .. }
+            | Self::DevicesList
+            | Self::Devices { .. }
+            | Self::DeviceSet { .. }
+            | Self::DeviceRevoke { .. }
+            | Self::EnrollNonce
+            | Self::Nonce { .. }
+            | Self::EnrollOverSsh { .. }
+            | Self::RotateDeviceKey { .. }
+            | Self::DaemonRotation { .. }
+            | Self::RotationAck { .. }
+            | Self::WatchPaired { .. }
+            | Self::WatchPairedGranted { .. }
+            | Self::PushTarget { .. }
+            | Self::NotifyEpoch { .. }
+            | Self::TicketRenew
+            | Self::TicketIssued { .. }
+            | Self::IdentityRequest2 { .. }
+            | Self::Dial { .. }
+            | Self::Dialed { .. }
+            | Self::DaemonInfo
+            | Self::DaemonInfoReply { .. }
+            | Self::PairVia { .. }
+            | Self::PairedVia { .. }
+            | Self::PairViaCheck { .. }
+            | Self::RotateDaemonKey { .. }
+            | Self::DaemonKeyRotation { .. }
+            | Self::RotateRoute => features::DEVICES,
+            Self::ServiceSet { .. }
+            | Self::ServiceClear { .. }
+            | Self::ServiceStatus { .. }
+            | Self::ServiceStatusReply { .. }
+            | Self::GrantDeposit { .. }
+            | Self::GrantNeeds
+            | Self::GrantNeedsReply { .. } => features::SERVICES,
+            Self::JoinDeposit { .. }
+            | Self::SyncStatus
+            | Self::SyncStatusReply(_)
+            | Self::JoinFetch { .. }
+            | Self::JoinWrap { .. }
+            | Self::ManagedApply { .. }
+            | Self::ManagedApplied { .. }
+            | Self::SyncNow
+            | Self::SyncRotate
+            | Self::SyncRecovery
+            | Self::RecoveryCode { .. }
+            | Self::SyncInvite
+            | Self::SyncInviteUri { .. }
+            | Self::SyncJoin { .. } => features::SYNC,
+            _ => 0,
+        }
     }
 }
 

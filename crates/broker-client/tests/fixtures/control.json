@@ -1,0 +1,131 @@
+{
+  "about": "Broker control-socket messages (supporter-services spec 8.2 to 8.5), shared with the Go broker. Every valid entry parses and re-encodes to the same JSON value; every invalid entry is refused.",
+  "valid": [
+    {
+      "name": "challenge",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":1763300000000}"
+    },
+    {
+      "name": "register",
+      "json": "{\"t\":\"register\",\"key\":\"BAkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk\",\"routing_id\":\"abababababababababababababababab\",\"sig\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\"}"
+    },
+    {
+      "name": "ok with a named limit",
+      "json": "{\"t\":\"ok\",\"limits\":{\"example.limit\":4}}"
+    },
+    {
+      "name": "ok without limits",
+      "json": "{\"t\":\"ok\",\"limits\":{}}"
+    },
+    {
+      "name": "rendezvous",
+      "json": "{\"t\":\"rendezvous\",\"conn\":\"03030303030303030303030303030303\",\"accept\":\"BAQEBAQEBAQEBAQEBAQEBA\"}"
+    },
+    {
+      "name": "deny",
+      "json": "{\"t\":\"deny\",\"tids\":[\"05050505050505050505050505050505\",\"06060606060606060606060606060606\"]}"
+    },
+    {
+      "name": "refused at a limit",
+      "json": "{\"t\":\"refused\",\"reason\":\"limit\",\"limit\":\"tunnel.clients\"}"
+    },
+    {
+      "name": "refused",
+      "json": "{\"t\":\"refused\",\"reason\":\"conflict\"}"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "not an object",
+      "json": "[]"
+    },
+    {
+      "name": "no type",
+      "json": "{\"nonce\":\"AQ\",\"time\":1}"
+    },
+    {
+      "name": "unknown type",
+      "json": "{\"t\":\"nope\"}"
+    },
+    {
+      "name": "unknown field",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":1,\"x\":1}"
+    },
+    {
+      "name": "short nonce",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQ\",\"time\":1}"
+    },
+    {
+      "name": "negative time",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":-1}"
+    },
+    {
+      "name": "fractional time",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":1.5}"
+    },
+    {
+      "name": "id not hex",
+      "json": "{\"t\":\"rendezvous\",\"conn\":\"0303030303030303030303030303030G\",\"accept\":\"BAQEBAQEBAQEBAQEBAQEBA\"}"
+    },
+    {
+      "name": "id upper case",
+      "json": "{\"t\":\"rendezvous\",\"conn\":\"0303030303030303030303030303030A\",\"accept\":\"BAQEBAQEBAQEBAQEBAQEBA\"}"
+    },
+    {
+      "name": "padded base64",
+      "json": "{\"t\":\"rendezvous\",\"conn\":\"03030303030303030303030303030303\",\"accept\":\"BAQEBAQEBAQEBAQEBAQEBA==\"}"
+    },
+    {
+      "name": "non-canonical base64",
+      "json": "{\"t\":\"rendezvous\",\"conn\":\"03030303030303030303030303030303\",\"accept\":\"BAQEBAQEBAQEBAQEBAQEBB\"}"
+    },
+    {
+      "name": "empty deny",
+      "json": "{\"t\":\"deny\",\"tids\":[]}"
+    },
+    {
+      "name": "ok without limits field",
+      "json": "{\"t\":\"ok\"}"
+    },
+    {
+      "name": "duplicate member",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":1,\"time\":2}"
+    },
+    {
+      "name": "duplicate type, the second escaped",
+      "json": "{\"t\":\"refused\",\"reason\":\"full\",\"\\u0074\":\"refused\"}"
+    },
+    {
+      "name": "duplicate limit name",
+      "json": "{\"t\":\"ok\",\"limits\":{\"example.limit\":1,\"example.limit\":2}}"
+    },
+    {
+      "name": "minus zero",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":-0}"
+    },
+    {
+      "name": "exponent",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":1e3}"
+    },
+    {
+      "name": "integer beyond 2^64 - 1",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":18446744073709551616}"
+    },
+    {
+      "name": "boolean value",
+      "json": "{\"t\":\"refused\",\"reason\":true}"
+    },
+    {
+      "name": "nested object outside limits",
+      "json": "{\"t\":\"refused\",\"reason\":{\"a\":1}}"
+    },
+    {
+      "name": "limit not a string",
+      "json": "{\"t\":\"refused\",\"reason\":\"limit\",\"limit\":1}"
+    },
+    {
+      "name": "trailing data",
+      "json": "{\"t\":\"refused\",\"reason\":\"full\"} {}"
+    }
+  ]
+}

@@ -248,6 +248,9 @@ pub struct ConnConfig {
     pub timeouts: Timeouts,
     /// The clock of the per-client request rates.
     pub rate_clock: RateClock,
+    /// The dialler (supporter-services 6.5; `None`: `Dial` goes to the
+    /// actor, which answers `Unsupported`).
+    pub dial: Option<Arc<dyn crate::msg::DialPort>>,
 }
 
 impl std::fmt::Debug for ConnConfig {
@@ -274,6 +277,7 @@ impl ConnConfig {
             registry,
             timeouts: Timeouts::default(),
             rate_clock: Arc::new(Instant::now),
+            dial: None,
         }
     }
 }
@@ -483,6 +487,64 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::TmuxPane { .. }
             | ControlMsg::VerifyLog
             | ControlMsg::SetSizePolicy { .. } => true,
+            // Phase 6 requests (supporter-services spec 6.4); the actor
+            // applies their transport and role rules (`actor::phase6`).
+            ControlMsg::PairRequest { .. }
+            | ControlMsg::InviteCreate { .. }
+            | ControlMsg::InviteCancel { .. }
+            | ControlMsg::JoinDeposit { .. }
+            | ControlMsg::DeviceAdd { .. }
+            | ControlMsg::DeviceProof { .. }
+            | ControlMsg::DevicesList
+            | ControlMsg::DeviceSet { .. }
+            | ControlMsg::DeviceRevoke { .. }
+            | ControlMsg::EnrollNonce
+            | ControlMsg::EnrollOverSsh { .. }
+            | ControlMsg::RotateDeviceKey { .. }
+            | ControlMsg::RotationAck { .. }
+            | ControlMsg::WatchPaired { .. }
+            | ControlMsg::PushTarget { .. }
+            | ControlMsg::TicketRenew
+            | ControlMsg::IdentityRequest2 { .. }
+            | ControlMsg::Dial { .. }
+            | ControlMsg::DaemonInfo
+            | ControlMsg::ServiceSet { .. }
+            | ControlMsg::ServiceClear { .. }
+            | ControlMsg::ServiceStatus { .. }
+            | ControlMsg::GrantDeposit { .. }
+            | ControlMsg::GrantNeeds
+            | ControlMsg::SyncStatus
+            | ControlMsg::JoinFetch { .. }
+            | ControlMsg::ManagedApply { .. }
+            | ControlMsg::PairVia { .. }
+            | ControlMsg::RotateDaemonKey { .. }
+            | ControlMsg::SyncNow
+            | ControlMsg::SyncRotate
+            | ControlMsg::SyncRecovery
+            | ControlMsg::SyncInvite
+            | ControlMsg::SyncJoin { .. }
+            | ControlMsg::RotateRoute => true,
+            ControlMsg::PairedVia { .. }
+            | ControlMsg::PairViaCheck { .. }
+            | ControlMsg::DaemonKeyRotation { .. }
+            | ControlMsg::RecoveryCode { .. }
+            | ControlMsg::SyncInviteUri { .. } => false,
+            ControlMsg::Paired { .. }
+            | ControlMsg::Invitation { .. }
+            | ControlMsg::Proof { .. }
+            | ControlMsg::Devices { .. }
+            | ControlMsg::Nonce { .. }
+            | ControlMsg::DaemonRotation { .. }
+            | ControlMsg::WatchPairedGranted { .. }
+            | ControlMsg::NotifyEpoch { .. }
+            | ControlMsg::TicketIssued { .. }
+            | ControlMsg::Dialed { .. }
+            | ControlMsg::DaemonInfoReply { .. }
+            | ControlMsg::ServiceStatusReply { .. }
+            | ControlMsg::GrantNeedsReply { .. }
+            | ControlMsg::SyncStatusReply(_)
+            | ControlMsg::JoinWrap { .. }
+            | ControlMsg::ManagedApplied { .. } => false,
             ControlMsg::ClientHello { .. }
             | ControlMsg::ServerHello { .. }
             | ControlMsg::Refused { .. }
@@ -635,6 +697,9 @@ enum Cmd {
     Blob([u8; 32]),
     Answered(ControlMsg),
     Wake,
+    /// `Dial` (supporter-services 6.5): flush the control lane and end
+    /// without shutting the transport down; the reader hands it over.
+    Handover,
     Close {
         bye: Option<ByeReason>,
         error: Option<String>,
@@ -663,6 +728,27 @@ struct Shared {
     counters: Counters,
     stream_stats: Mutex<StreamStats>,
     log: LogSink,
+    /// Counts this connection in [`Connections::close_all`] until the
+    /// last holder lets go (with it the transport's shutdown handle, which
+    /// on Windows holds a handle of the pipe instance).
+    _live: Live,
+}
+
+/// One connection's share of [`Connections`]' count of connection states
+/// still held anywhere.
+struct Live(Arc<AtomicUsize>);
+
+impl Live {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Shared {
@@ -781,6 +867,24 @@ impl ConnHandle {
             .clone()
     }
 
+    /// Writes `bytes` to `pane`'s input sink while the routing table
+    /// cannot change, if the table in force still routes that pane for a
+    /// read-write client; `false` otherwise. A route the actor cleared (a
+    /// detach, a revocation: supporter-services spec 4.4, 23.2) is never
+    /// written through once `set_routes` returned, however long the input
+    /// waited for its rate before.
+    pub(crate) fn write_routed(&self, pane: PaneId, bytes: Vec<u8>) -> bool {
+        let g = self.0.routes.read().unwrap_or_else(PoisonError::into_inner);
+        if g.client.is_none() || g.role != Role::ReadWrite {
+            return false;
+        }
+        let Some(sink) = g.panes.get(&pane) else {
+            return false;
+        };
+        sink.write(bytes);
+        true
+    }
+
     /// Starts (or restarts) streaming a pane: a snapshot at an exact
     /// sequence number, or a replay for a resumed pane (6.10), then its
     /// records within credits.
@@ -849,8 +953,12 @@ impl ConnHandle {
 /// The daemon's live connections by id: [`spawn`] adds one before its
 /// hello can complete and the reader removes it when it ends, so the
 /// actor finds the handle of every `Accepted` it receives.
+///
+/// The second field counts the connection states still held anywhere (a
+/// connection's threads, the actor, a service): it falls to zero only once
+/// every connection's threads ended and its transport is closed.
 #[derive(Clone, Default)]
-pub struct Connections(Arc<Mutex<BTreeMap<ConnId, ConnHandle>>>);
+pub struct Connections(Arc<Mutex<BTreeMap<ConnId, ConnHandle>>>, Arc<AtomicUsize>);
 
 impl std::fmt::Debug for Connections {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -888,6 +996,25 @@ impl Connections {
         for c in self.all() {
             c.wake();
         }
+    }
+
+    /// Shuts every registered connection down and waits until no
+    /// connection's state is held any more (its reader and scheduler ended,
+    /// its transport closed), at most until `deadline`; `false` when some
+    /// still were then. The daemon's stop: on Windows a pipe instance a
+    /// connection still holds keeps the pipe's name taken, so the next
+    /// daemon could not bind it.
+    pub fn close_all(&self, deadline: Instant) -> bool {
+        for c in self.all() {
+            c.shutdown();
+        }
+        while self.1.load(Ordering::SeqCst) > 0 {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
     }
 }
 
@@ -928,6 +1055,10 @@ impl crate::msg::ConnPort for ConnHandle {
     fn close(&self) {
         ConnHandle::close(self, None);
     }
+
+    fn shutdown_now(&self) {
+        ConnHandle::shutdown(self);
+    }
 }
 
 impl ActorPort for crate::actor::ActorHandle {
@@ -953,6 +1084,8 @@ pub struct StreamServer {
     pub pending: PendingSlots,
     /// Timeouts.
     pub timeouts: Timeouts,
+    /// The dialler (supporter-services 6.5).
+    pub dial: Option<Arc<dyn crate::msg::DialPort>>,
 }
 
 impl std::fmt::Debug for StreamServer {
@@ -974,6 +1107,7 @@ impl StreamServer {
             log: Arc::new(|line: &str| eprintln!("{line}")),
             pending: PendingSlots::new(pending),
             timeouts: Timeouts::default(),
+            dial: None,
         }
     }
 
@@ -1000,6 +1134,7 @@ impl crate::actor::ConnServer for StreamServer {
             timeouts: self.timeouts,
             actor: Arc::new(h),
             rate_clock: Arc::new(Instant::now),
+            dial: self.dial.clone(),
         };
         if let Err(e) = spawn(conn, t, cfg) {
             (self.log)(&format!("connection {}: not served: {e}", conn.0));
@@ -1059,6 +1194,7 @@ pub fn spawn(
         counters: Counters::default(),
         stream_stats: Mutex::new(StreamStats::default()),
         log: cfg.log.clone(),
+        _live: Live::new(&cfg.registry.1),
     });
     let handle = ConnHandle(shared.clone());
     lock(&cfg.registry.0).insert(id, handle.clone());
@@ -1157,6 +1293,8 @@ struct Reader {
     read_only_log: LogGate,
     channels: BTreeSet<ChanId>,
     hook_busy: Arc<AtomicBool>,
+    /// A local client's `Dial`: the transport goes to the dialler.
+    handover: Option<hermitty_session_proto::msg::DialTarget>,
 }
 
 fn protocol(e: impl std::fmt::Display) -> CloseReason {
@@ -1174,6 +1312,7 @@ impl Reader {
             read_only_log: LogGate::default(),
             channels: BTreeSet::new(),
             hook_busy: Arc::new(AtomicBool::new(false)),
+            handover: None,
         }
     }
 
@@ -1187,6 +1326,10 @@ impl Reader {
             Err(r) => r,
         };
         self.pending = None;
+        if let Some(target) = self.handover.take() {
+            self.hand_over(t, sched, &exit, target);
+            return;
+        }
         let error = match &reason {
             CloseReason::Protocol(m) => {
                 (self.shared.log)(&format!(
@@ -1230,6 +1373,42 @@ impl Reader {
         }
     }
 
+    /// `Dial` from a local client (supporter-services 6.5): the scheduler
+    /// flushes what it has and ends without shutting the transport down,
+    /// the actor sees the connection close, and the dialler takes the
+    /// transport over (it answers `Dialed` or `Error` on it itself). A
+    /// scheduler that does not end within a second (a client that does not
+    /// read) closes the connection instead.
+    fn hand_over(
+        &mut self,
+        t: Box<dyn Transport>,
+        sched: JoinHandle<()>,
+        exit: &Receiver<()>,
+        target: hermitty_session_proto::msg::DialTarget,
+    ) {
+        let ended = self.shared.cmds.try_send(Cmd::Handover).is_ok()
+            && matches!(
+                exit.recv_timeout(Duration::from_secs(1)),
+                Err(RecvTimeoutError::Disconnected)
+            );
+        self.shared.set_reason(CloseReason::Closed);
+        self.shared.closed.store(true, Ordering::Release);
+        if !ended {
+            t.shutdown();
+        }
+        let _ = sched.join();
+        lock(&self.cfg.registry.0).remove(&self.shared.id);
+        if self.shared.accepted.load(Ordering::Acquire) {
+            self.cfg
+                .actor
+                .post(ActorMsg::ConnClosed(self.shared.id, CloseReason::Closed));
+        }
+        if ended && let Some(port) = &self.cfg.dial {
+            let peer = lock(&self.shared.peer).clone();
+            port.dial(&peer, target, t);
+        }
+    }
+
     fn read_exact(&self, t: &mut dyn Transport, buf: &mut [u8]) -> Result<(), CloseReason> {
         match t.read_exact(buf) {
             Ok(()) => {
@@ -1253,6 +1432,15 @@ impl Reader {
             prefix = classify_prefix(&head, &self.cfg.limits);
         }
         let len = match prefix {
+            // Supporter-services 6.6: the SSH bridge preamble is the local
+            // SSH bridge's alone. From a network peer (TLS, broker) it would
+            // turn the connection into an SSH peer (admin, `EnrollOverSsh`),
+            // so it is refused whatever `PeerInfo::via_bridge` would do.
+            Some(Prefix::Bridge(_))
+                if lock(&self.shared.peer).kind != hermitty_session_transport::PeerKind::Local =>
+            {
+                return Err(protocol("a bridge preamble on a network connection"));
+            }
             Some(Prefix::Bridge(p)) => {
                 {
                     let mut peer = lock(&self.shared.peer);
@@ -1423,6 +1611,17 @@ impl Reader {
                         payload,
                         pane,
                     } => self.hook(plugin, args, payload, pane),
+                    ControlMsg::Dial { target }
+                        if self.cfg.dial.is_some()
+                            && lock(&self.shared.peer).kind
+                                == hermitty_session_transport::PeerKind::Local =>
+                    {
+                        // Supporter-services 6.5: the dialler takes this
+                        // connection over (network peers go on to the
+                        // actor, which refuses them, 6.6).
+                        self.handover = Some(target);
+                        return Err(CloseReason::Closed);
+                    }
                     other => self.cfg.actor.post(ActorMsg::Control(id, other)),
                 }
                 Ok(())
@@ -1468,7 +1667,12 @@ impl Reader {
                 return Err(CloseReason::Closed);
             }
         }
-        sink.write(bytes);
+        // Re-checked under the table's lock: the route may have gone while
+        // this input waited (a revocation answers only after it is gone).
+        if !self.handle().write_routed(pane, bytes) {
+            c.input_unrouted.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
         c.input_bytes.fetch_add(len, Ordering::Relaxed);
         lock(&self.shared.input_acks).insert(pane, input_seq);
         Ok(())
@@ -1856,6 +2060,10 @@ impl Scheduler {
                 self.queue(&Message::Control(m));
                 self.flush_control();
                 self.shared.shut(CloseReason::Closed);
+                return false;
+            }
+            Cmd::Handover => {
+                self.flush_control();
                 return false;
             }
             Cmd::Close { bye, error } => {
@@ -2653,6 +2861,41 @@ mod tests {
         assert_eq!(r.h.peer(), peer);
     }
 
+    /// Supporter-services 6.6 (the LISTEN security finding, defended here
+    /// too): a TLS or broker peer that sends the SSH bridge preamble is
+    /// closed before its hello and never becomes an SSH peer.
+    #[test]
+    fn a_bridge_preamble_from_a_network_peer_is_refused() {
+        for kind in [PeerKind::Tls, PeerKind::Broker] {
+            let peer = PeerInfo {
+                kind,
+                admin: false,
+                pid: None,
+                uid: None,
+                bridge_addr: (kind == PeerKind::Tls).then(|| "100.64.0.9:5000".to_owned()),
+                device: None,
+                role_ceiling: Role::ReadOnly,
+            };
+            let mut r = rig_raw(|_| {}, peer.clone());
+            let mut bytes = preamble::encode(Some("203.0.113.5 50000 192.0.2.1 22")).to_vec();
+            bytes.extend(hello_bytes(features::OFFERED, MAX_MAX_FRAME));
+            r.c.s.write_all(&bytes).unwrap();
+            let rest = r.c.rest();
+            assert!(
+                !rest
+                    .iter()
+                    .any(|m| matches!(m, Message::Control(ControlMsg::ServerHello { .. }))),
+                "{kind:?}: {rest:?}"
+            );
+            // Nothing reached the actor: no `Accepted` for an SSH peer.
+            assert!(
+                r.actor.recv_timeout(Duration::from_millis(200)).is_err(),
+                "{kind:?}"
+            );
+            assert_eq!(r.h.peer(), peer, "{kind:?}: the peer is unchanged");
+        }
+    }
+
     #[test]
     fn a_malformed_preamble_closes_without_a_reply() {
         for mutate in [9usize, 10, 63] {
@@ -3108,6 +3351,31 @@ mod tests {
             c.recv(T),
             Some(Message::Control(ControlMsg::Pong { nonce: 1 }))
         ));
+    }
+
+    /// Supporter-services 4.4 and 23.2: input that was waiting for its pane
+    /// writer when the route went (a detach, a revocation) is dropped, never
+    /// written through the route it was decoded under.
+    #[test]
+    fn input_waiting_when_the_route_goes_is_dropped() {
+        let r = rig();
+        let mut c = r.c;
+        let sink = Arc::new(Capture::default());
+        sink.1.store(INPUT_QUEUE_MAX + 1, Ordering::Release);
+        r.h.set_routes(routes(Role::ReadWrite, PaneId(1), sink.clone()));
+        c.send(&Message::Input(InputMsg::Input {
+            pane: PaneId(1),
+            input_seq: 1,
+            bytes: b"after revoke".to_vec(),
+        }));
+        // The reader holds the input (the queue is full) while the actor
+        // clears the route, then the queue drains.
+        std::thread::sleep(Duration::from_millis(100));
+        r.h.set_routes(Routes::detached());
+        sink.1.store(0, Ordering::Release);
+        assert!(wait_for(|| r.h.stats().input_unrouted == 1));
+        assert!(lock(&sink.0).is_empty());
+        assert_eq!(r.h.stats().input_bytes, 0);
     }
 
     // ------------------------------------------------------------ rates

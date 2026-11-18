@@ -73,6 +73,9 @@ fn main() -> ExitCode {
     // `session-client`. Installing it connects to nothing; its
     // configuration loads on first use, off the UI thread.
     hermitty_gui::install(&options);
+    // The Phase 6 pages (supporter-services spec 15): installing the
+    // opener connects to nothing; a page connects when it opens.
+    hermitty_gui::pages::install(&options);
     // The local event bus (remote-sessions spec 12.3): local panes'
     // events with `[notify]`'s rules, channels and outbox. Installing it
     // starts nothing; it loads at its first event.

@@ -17,6 +17,16 @@ path = "src/main.rs"
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-core = { version = "0.0.0", path = "../core" }
+# Phase 6 control commands (supporter-services spec 16; WP-CLI6): the device
+# install id of the SSH bootstrap (4.1, 7.4), the invitation's short code
+# (7.6) and its QR in the terminal (7.8). All three are already in this
+# executable's graph through the daemon; the GUI rule of `session-guards`
+# is unaffected.
+hermitty-grant = { version = "0.0.0", path = "../grant" }
+# The daemon key of `remote add` for the known-daemons entry (J3).
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+hermitty-pairing = { version = "0.0.0", path = "../pairing" }
+hermitty-qr = { version = "0.0.0", path = "../qr" }
 hermitty-session-client = { version = "0.0.0", path = "../session-client" }
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }

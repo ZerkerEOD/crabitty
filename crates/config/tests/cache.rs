@@ -144,7 +144,7 @@ fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
 
 #[test]
 fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
-    assert_eq!(hermitty_config::SNAPSHOT_VERSION, 6);
+    assert_eq!(hermitty_config::SNAPSHOT_VERSION, 7);
     let want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
         .unwrap()
         .config;
@@ -169,6 +169,82 @@ fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
             assert!(validate(&c).is_ok(), "byte {i}");
         }
     }
+}
+
+/// The bytes a version 6 build wrote (`tests/fixtures/snapshot-v6.bin`,
+/// encoded by a build at `SNAPSHOT_VERSION` 6 from
+/// `tests/fixtures/snapshot-v6.toml`), behind a version 6 header.
+fn version6_snapshot(fingerprint: u64) -> Vec<u8> {
+    let mut out = hermitty_config::SNAPSHOT_MAGIC.to_vec();
+    let header = (
+        6u32,
+        hermitty_config::SCHEMA_VERSION,
+        env!("CARGO_PKG_VERSION").to_owned(),
+        fingerprint,
+    );
+    out.extend(postcard::to_allocvec(&header).unwrap());
+    out.extend_from_slice(include_bytes!("fixtures/snapshot-v6.bin"));
+    out
+}
+
+#[test]
+fn a_version_6_snapshot_loads_with_the_phase6_keys_at_their_defaults() {
+    let want = parse_str(include_str!("fixtures/snapshot-v6.toml"), Layer::User)
+        .unwrap()
+        .config;
+    // The fixture sets every Phase 5 table.
+    assert_eq!(want.sessiond.host_tags, ["prod", "eu"]);
+    assert_eq!(want.notify.rule.entries().len(), 1);
+    assert!(want.notify.log_text);
+    let migrated = decode_snapshot(&version6_snapshot(21), 21).expect("migrated");
+    assert_eq!(migrated, want);
+    assert_eq!(migrated.sessiond.listen, Default::default());
+    assert!(migrated.notify.accept_managed);
+    assert_eq!(migrated.broker, Default::default());
+    assert_eq!(migrated.services, Default::default());
+    assert_eq!(migrated.sync, Default::default());
+    assert_eq!(decode_snapshot(&version6_snapshot(21), 22), None);
+    let good = version6_snapshot(3);
+    for cut in 0..good.len() {
+        assert_eq!(decode_snapshot(&good[..cut], 3), None, "cut at {cut}");
+    }
+    for i in 0..good.len() {
+        let mut b = good.clone();
+        b[i] ^= 0x80;
+        if let Some(c) = decode_snapshot(&b, 3) {
+            assert!(validate(&c).is_ok(), "byte {i}");
+        }
+    }
+}
+
+/// The Phase 6 tables survive the current snapshot form.
+#[test]
+fn phase6_tables_round_trip_through_the_snapshot() {
+    let c = parse_str(
+        r#"
+[sessiond.listen]
+enabled = true
+address = "[fd00::5]:7443"
+allow_public_bind = "i-understand"
+[notify]
+accept_managed = false
+[broker]
+enabled = true
+allow_plain_private = true
+[services]
+sync = "https://sync.example/base"
+tunnel = "http://127.0.0.1:9000"
+[sync]
+enabled = true
+interval = "2h"
+"#,
+        Layer::User,
+    )
+    .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+    .config;
+    assert_ne!(c, Config::default());
+    let bytes = encode_snapshot(4, &c);
+    assert_eq!(decode_snapshot(&bytes, 4), Some(c));
 }
 
 #[test]
