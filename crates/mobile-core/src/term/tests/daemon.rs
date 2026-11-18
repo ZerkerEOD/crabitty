@@ -33,11 +33,81 @@ fn host() -> String {
     "ab".repeat(16)
 }
 
-/// Local transports to the test daemon, counting connects.
+/// Local transports to the test daemon, counting connects. Once `revoke`
+/// is set, each connect reaches a daemon that no longer knows this device
+/// (it refuses every hello `Forbidden`, as the daemon's unpaired path
+/// refuses a resume).
 struct TestConnector {
     endpoint: hermitty_session_transport::Endpoint,
     role: Mutex<DeviceRole>,
     connects: AtomicU32,
+    revoke: std::sync::atomic::AtomicBool,
+    revoked: Mutex<Vec<String>>,
+}
+
+/// A transport whose daemon answers whatever is sent with `Refused
+/// {Forbidden}` and then closes.
+struct RefusingDaemon {
+    reply: std::io::Cursor<Vec<u8>>,
+    peer: hermitty_session_transport::PeerInfo,
+}
+
+impl RefusingDaemon {
+    fn new() -> Self {
+        let mut reply = Vec::new();
+        hermitty_session_proto::Encoder::new(hermitty_session_proto::MIN_MAX_FRAME, false)
+            .encode(
+                &hermitty_session_proto::Message::Control(
+                    hermitty_session_proto::msg::ControlMsg::Refused {
+                        reason: hermitty_session_proto::msg::RefuseReason::Forbidden,
+                        daemon_versions: [hermitty_session_proto::PROTO_VERSION.0; 2],
+                        message: "this device is not paired with this host".into(),
+                    },
+                ),
+                &mut reply,
+            )
+            .unwrap();
+        Self {
+            reply: std::io::Cursor::new(reply),
+            peer: hermitty_session_transport::PeerInfo {
+                kind: hermitty_session_transport::PeerKind::Local,
+                admin: false,
+                pid: None,
+                uid: None,
+                bridge_addr: None,
+                role_ceiling: hermitty_session_transport::Role::ReadOnly,
+                device: None,
+            },
+        }
+    }
+}
+
+impl std::io::Read for RefusingDaemon {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.reply.read(b)
+    }
+}
+
+impl std::io::Write for RefusingDaemon {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl hermitty_session_transport::Transport for RefusingDaemon {
+    fn split_writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>> {
+        Ok(Box::new(std::io::sink()))
+    }
+    fn shutdown(&self) {}
+    fn shutdown_handle(&self) -> hermitty_session_transport::ShutdownHandle {
+        hermitty_session_transport::ShutdownHandle::new(|| {})
+    }
+    fn peer(&self) -> &hermitty_session_transport::PeerInfo {
+        &self.peer
+    }
 }
 
 impl Connector for TestConnector {
@@ -59,6 +129,15 @@ impl Connector for TestConnector {
         _: Option<&hermitty_device_agent::Route>,
         _: Instant,
     ) -> Result<Dialed, CoreError> {
+        if self.revoke.load(Ordering::SeqCst) {
+            self.connects.fetch_add(1, Ordering::SeqCst);
+            return Ok(Dialed {
+                transport: Box::new(RefusingDaemon::new()),
+                route: None,
+                kind: RouteKind::Direct,
+                notice: None,
+            });
+        }
         let t = connect_local(&self.endpoint, Autostart::Never).map_err(|e| {
             CoreError::Unreachable {
                 detail: e.to_string(),
@@ -71,6 +150,10 @@ impl Connector for TestConnector {
             kind: RouteKind::Direct,
             notice: None,
         })
+    }
+
+    fn revoked(&self, host: &str) {
+        self.revoked.lock().unwrap().push(host.to_owned());
     }
 }
 
@@ -112,6 +195,8 @@ fn fx() -> Fx {
         endpoint: td.endpoint(),
         role: Mutex::new(DeviceRole::ReadWrite),
         connects: AtomicU32::new(0),
+        revoke: std::sync::atomic::AtomicBool::new(false),
+        revoked: Mutex::new(Vec::new()),
     });
     *core.ctx().term.connector.lock().unwrap() = Some(conn.clone());
     Fx {
@@ -480,4 +565,40 @@ fn an_osc52_write_reaches_the_shell_and_an_ended_session_says_so() {
     until("ended state", || {
         matches!(a(&t).inner.state(), ConnState::Ended { .. })
     });
+}
+
+/// The host revoked this device: the link's reconnect is refused
+/// `Forbidden`, the link ends for good with the core's sentence, the host
+/// is reported revoked once (the hosts module marks it and raises
+/// `HostAlert::Revoked`), and nothing dials again, not even on the
+/// foreground.
+#[test]
+fn a_revoked_device_stops_reconnecting_and_reports_the_host() {
+    let f = fx();
+    f.core.on_network_changed(NetworkKind::Wifi);
+    let (t, ev) = f.new_session("revoked");
+    let n = f.connects();
+    f.conn.revoke.store(true, Ordering::SeqCst);
+    // The daemon closed the revoked device's connections; a network change
+    // drops ours the same way.
+    f.core.on_network_changed(NetworkKind::Cellular);
+    let ended =
+        ev.0.wait_for(T, |e| matches!(e, TerminalEvent::Ended(_)))
+            .expect("ended");
+    assert_eq!(
+        ended,
+        TerminalEvent::Ended(super::super::dial::REVOKED.to_owned())
+    );
+    until("ended state", || {
+        matches!(a(&t).inner.state(), ConnState::Ended { .. })
+    });
+    assert_eq!(*f.conn.revoked.lock().unwrap(), vec![host()]);
+    let after = f.connects();
+    assert_eq!(after, n + 1, "one refused reconnect");
+    std::thread::sleep(Duration::from_millis(800));
+    f.core.on_background();
+    f.core.on_foreground();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(f.connects(), after, "no reconnect after the refusal");
+    assert_eq!(f.conn.revoked.lock().unwrap().len(), 1);
 }

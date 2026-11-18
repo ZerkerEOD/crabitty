@@ -377,6 +377,8 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
         | Signal::HostConnected { .. }
         | Signal::ViewChanged { .. }
         | Signal::KeyChanged { .. }
+        // Each attachment of the host ends by itself on its refusal.
+        | Signal::HostRevoked { .. }
         | Signal::SettingsChanged => {}
     }
 }
@@ -567,7 +569,19 @@ pub fn sessions(ctx: &Arc<Ctx>, host: String) -> Completion<Vec<SessionSummary>>
             dial::report(Arc::clone(&c)),
             None,
         ));
-        let list = conn.list(true).map_err(|e| client_error(&e))?;
+        let list = match conn.list(true) {
+            Ok(l) => l,
+            // No paired device is refused `ListSessions`: this one is not
+            // (or no longer) paired with the host.
+            Err(hermitty_session_client::ClientError::Daemon {
+                code: hermitty_session_proto::msg::ErrorCode::Forbidden,
+                ..
+            }) => {
+                c.revoked(&host);
+                return Err(dial::revoked_error());
+            }
+            Err(e) => return Err(client_error(&e)),
+        };
         // 7.4: the ticket is renewed after each connection when due.
         c.renew_ticket(&host, &mut conn);
         c.connected(&host);

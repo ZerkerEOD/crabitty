@@ -5,7 +5,7 @@
 //! ```text
 //! hosts.json     {"v":1,"hosts":[{"id":<32 hex>,"label":<str|null>,"route":"auto"|"direct_only"|"hosted_only",
 //!                 "push":<bool>,"key_changed_ms":<u64|null>,"last_connected_ms":<u64|null>,
-//!                 "last_session":<hex|null>,"last_pane":<u64|null>}, ...]}
+//!                 "last_session":<hex|null>,"last_pane":<u64|null>[,"revoked_ms":<u64>]}, ...]}
 //! settings.json  {"v":1,"relay_url":<URL without credential|null>,"relay_credential":<bool>,
 //!                 "sync_url":<URL without credential|null>,"sync_credential":<bool>,"theme":<str>,
 //!                 "font_size":<6..=32>,"cursor_block":<bool>,"key_row":[<"esc"|...|{"text":<str>}>],
@@ -151,6 +151,11 @@ pub struct HostEntry {
     pub last_session: Option<String>,
     /// The last pane viewed.
     pub last_pane: Option<u64>,
+    /// When the host refused this device as not paired (revoked there);
+    /// cleared by pairing again. Absent when not set, so a file without a
+    /// revoked host is what earlier versions wrote and read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_ms: Option<u64>,
 }
 
 impl HostEntry {
@@ -166,6 +171,7 @@ impl HostEntry {
             last_connected_ms: None,
             last_session: None,
             last_pane: None,
+            revoked_ms: None,
         }
     }
 
