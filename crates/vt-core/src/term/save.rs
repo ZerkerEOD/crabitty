@@ -305,10 +305,19 @@ impl TermState {
 /// One grid with style ids renumbered in order of first use (dense, no
 /// unused entries) and links renumbered through `links`. History is cut to
 /// the newest `history_rows`.
+///
+/// Rows left out are the ones this save cuts plus the ones this grid never
+/// held ([`Grid::omitted`]: a mirror restored from a partial snapshot and not
+/// paged completely). Both count in `history_omitted`, and `oldest_row_id`
+/// is the oldest row that exists, so a restore of the save keeps the same
+/// scrollback extent and with it the image placements on rows not held.
 fn save_grid(g: &Grid, history_rows: Option<usize>, links: &mut LinkCanon<'_>) -> SavedGrid {
     let h = g.history_len();
     let n = history_rows.map_or(h, |n| n.min(h));
     let start = h - n;
+    // `first_id >= omitted` holds (restore adds them, paging and eviction
+    // keep it); saturating keeps a broken invariant from panicking a save.
+    let not_held = g.omitted.min(g.oldest_row_id().0);
     let rows = (start..h)
         .filter_map(|i| g.history_row(i))
         .chain((0..g.size().rows).filter_map(|r| g.active_row(r)))
@@ -318,8 +327,8 @@ fn save_grid(g: &Grid, history_rows: Option<usize>, links: &mut LinkCanon<'_>) -
     SavedGrid {
         styles,
         history,
-        history_omitted: start as u64,
-        oldest_row_id: g.oldest_row_id().0,
+        history_omitted: start as u64 + not_held,
+        oldest_row_id: g.oldest_row_id().0 - not_held,
         active,
         geometry_epoch: g.geometry_epoch(),
     }
