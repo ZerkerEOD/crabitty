@@ -1,0 +1,57 @@
+[package]
+name = "hermitty-mobile-core"
+description = "The one library both phone apps link: the UniFFI interface over hosts, terminal, input, push, agents and theme sync."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# docs/specs/mobile.md 4, 11; ADR 0134. Integration-owned (spec 23.1):
+# packages that need another dependency say so in their report.
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[[bin]]
+# The binding generator (19.2): `scripts/mobile/bindgen.sh` runs it on the
+# host library. Behind `bindgen`, so product builds link no `clap` or
+# `cargo_metadata`.
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+# The fakes of 11.5 (`testing`) for other crates' tests and the exit tests.
+testing = []
+bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-broker-client = { version = "0.0.0", path = "../broker-client" }
+# Without `desktop` (spec 4.3, 19.5): no window, pages or their wording.
+hermitty-core = { version = "0.0.0", path = "../core", default-features = false }
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+hermitty-device-agent = { version = "0.0.0", path = "../device-agent" }
+hermitty-grant = { version = "0.0.0", path = "../grant" }
+hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
+hermitty-mobile-net = { version = "0.0.0", path = "../mobile-net" }
+hermitty-mobile-push = { version = "0.0.0", path = "../mobile-push" }
+hermitty-mobile-surface = { version = "0.0.0", path = "../mobile-surface" }
+hermitty-pairing = { version = "0.0.0", path = "../pairing" }
+hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+hermitty-render = { version = "0.0.0", path = "../render" }
+hermitty-session-client = { version = "0.0.0", path = "../session-client" }
+hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+hermitty-sync = { version = "0.0.0", path = "../sync" }
+hermitty-text = { version = "0.0.0", path = "../text" }
+hermitty-theme = { version = "0.0.0", path = "../theme" }
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+# The test verifier (`testing::TestTrust`) and the trust adapter's types.
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uniffi.workspace = true
+
+[lints]
+workspace = true

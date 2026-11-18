@@ -223,6 +223,8 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     // After Phase 6 (feature DEVICES).
     (0xB3, "KnownDaemons", Cap::Control),
     (0xB4, "KnownDaemonsReply", Cap::LargeControl),
+    // Phase 7 (mobile spec 18.2; feature DEVICES).
+    (0xB5, "DeviceLeave", Cap::Control),
     // After Phase 6 (feature DEVICES; `devices rotate-key`).
     (0xC0, "RotateOwnKey", Cap::Control),
     (0xC1, "OwnKeyRotation", Cap::Control),

@@ -8,8 +8,19 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["desktop"]
+# Phase 7 (mobile spec 4.3, 19.5; ADR 0134): the desktop window and its
+# pages. Off in the phone library (`hermitty-mobile-core` builds this crate
+# with `default-features = false`), so these modules and their wording are
+# not in it: `window` (`TerminalWindow`, its chrome, overlays and the
+# session picker), `services_page`, `sync_page`, `pairing_ui`,
+# `devices_ui` and `tray`. `scripts/wording-guard.sh` skips exactly the
+# files of these modules and checks that `src/lib.rs` still gates them.
+desktop = []
+
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-brand ={ version = "0.0.0", path = "../brand" }
 hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-pty = { version = "0.0.0", path = "../pty" }
 hermitty-render = { version = "0.0.0", path = "../render" }

@@ -401,6 +401,7 @@ pub trait Host {
     /// their wakes go to the new window's waker from then on). The default
     /// returns the tab, which the core puts back where it was and shows a
     /// banner.
+    #[cfg(feature = "desktop")]
     fn move_tab_to_new_window(
         &mut self,
         tab: crate::DetachedTab,

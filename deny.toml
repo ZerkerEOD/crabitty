@@ -5,6 +5,14 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+ignore = [
+  # Phase 7 (docs/specs/mobile.md 19.2): basic-toml is unmaintained (no
+  # vulnerability); it is reached only through askama in uniffi_bindgen,
+  # i.e. the developer-run binding generator behind hermitty-mobile-core's
+  # `bindgen` feature. No product library links it (the phone library is
+  # built without `bindgen`). Revisit when UniFFI moves off it.
+  { id = "RUSTSEC-2026-0374", reason = "unmaintained, binding generator only (feature bindgen)" },
+]
 
 [licenses]
 confidence-threshold = 0.93
@@ -31,6 +39,18 @@ allow = [
 # product executables and the plugin host.
 exceptions = [
   { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+  # Phase 7 (docs/specs/mobile.md 4.3, 19.5; ADR 0116, ADR 0134; owner item
+  # O10): UniFFI 0.32.2 is MPL-2.0 (file-level copyleft, no effect on our
+  # Apache-2.0 sources; linked unmodified into the phone library). Scoped
+  # to the eight UniFFI crates only.
+  { crate = "uniffi", allow = ["MPL-2.0"] },
+  { crate = "uniffi_bindgen", allow = ["MPL-2.0"] },
+  { crate = "uniffi_core", allow = ["MPL-2.0"] },
+  { crate = "uniffi_macros", allow = ["MPL-2.0"] },
+  { crate = "uniffi_meta", allow = ["MPL-2.0"] },
+  { crate = "uniffi_pipeline", allow = ["MPL-2.0"] },
+  { crate = "uniffi_udl", allow = ["MPL-2.0"] },
+  { crate = "uniffi_internal_macros", allow = ["MPL-2.0"] },
 ]
 # Phase 5 (ADR 0130's ADR 0108 amendment), checked by the allow-list above
 # with no exception: ruzstd 0.9.1 (MIT); aws-lc-rs 1.19.0 (ISC AND

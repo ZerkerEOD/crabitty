@@ -100,6 +100,7 @@ fn the_headless_host_has_no_first_frame_gate_and_fails_open() {
             chan: 1,
             client: 1,
             read_only: false,
+            admin: false,
             plugin: "dev.example.none".into(),
             name: "agents".into(),
         })
@@ -168,6 +169,7 @@ fn the_first_calls_on_a_cold_headless_host_are_not_refused_for_its_plugins() {
                 chan: 1,
                 client: 1,
                 read_only: false,
+                admin: false,
                 plugin: "dev.example.cold".into(),
                 name: "agents".into(),
             });
@@ -181,6 +183,7 @@ fn the_first_calls_on_a_cold_headless_host_are_not_refused_for_its_plugins() {
                 chan: 2,
                 client: 1,
                 read_only: false,
+                admin: false,
                 plugin: "dev.example.cold".into(),
                 name: "nope".into(),
             });

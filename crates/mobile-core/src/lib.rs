@@ -1,0 +1,33 @@
+//! The phone core: the one library both apps link (`docs/specs/mobile.md`
+//! 4, 11; ADR 0134). Kotlin `<ANDROID_PACKAGE>.core`, Swift `MobileCore`.
+//!
+//! `api` is the fixed UniFFI interface (integration-owned). Each module
+//! below belongs to one wave-1 package (spec 23.2) and fills the stubs W0
+//! left there; modules meet only through `api::ctx::Ctx` (and its
+//! [`api::ctx::Signal`]s), `term::with_focused` and
+//! `hermitty_mobile_surface::FrameSource` (spec 11.5, 23.3).
+//!
+//! | module | package |
+//! |---|---|
+//! | `hosts` | MHOSTS |
+//! | `term` (with `term::surface`) | MTERM |
+//! | `input` | MINPUT |
+//! | `push` | MPUSH |
+//! | `agents` | MAGENTS |
+//! | `sync` | MSYNC |
+
+uniffi::setup_scaffolding!();
+
+pub mod api;
+
+mod agents;
+mod hosts;
+mod input;
+mod push;
+mod sync;
+mod term;
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+
+pub use api::*;

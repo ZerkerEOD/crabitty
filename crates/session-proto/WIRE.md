@@ -202,7 +202,7 @@ behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
-reused by accident: 0x63 to 0x6F, 0x99 to 0x9F, 0xB5 to 0xBF, 0xC2 to 0xFF.
+reused by accident: 0x63 to 0x6F, 0x99 to 0x9F, 0xB6 to 0xBF, 0xC2 to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
 the daemon key rotation trigger); their numbers are as final as the rest.
@@ -210,6 +210,7 @@ The kinds 0x97 to 0x98, 0xAE to 0xAF, 0xB3 to 0xB4 (mobile spec 18.2) and
 0xC0 to 0xC1 were added after
 Phase 6 (the paired-daemon list, the device's own key rotation, the
 broker link's status and the join wrap for another host's invitation).
+The kind 0xB5 (`DeviceLeave`) was added in Phase 7 (mobile spec 18.2).
 
 | Kind | Message | Cap | Body fields (in order) |
 |---|---|---|---|
@@ -275,6 +276,7 @@ broker link's status and the join wrap for another host's invitation).
 | 0xB2 | `RotateRoute` | C | — (`DEVICES`) |
 | 0xB3 | `KnownDaemons` | C | — (`DEVICES`) |
 | 0xB4 | `KnownDaemonsReply` | L | `daemons: Vec<KnownDaemonInfo>` (≤ 256; `KnownDaemonInfo` = `key_id: [u8; 16]`, `name: String` (≤ 255), `endpoints: Vec<String>` (≤ 4 of ≤ 255), `broker_url: Option<String>` (≤ 2048, no credential), `role: DeviceRole`, `notify_epoch: u32`, `rotating: bool`, `key_changed: bool`, `ticket_exp_ms: Option<u64>`; mobile spec 18.2) (`DEVICES`) |
+| 0xB5 | `DeviceLeave` | C | — (Phase 7, mobile spec 18.2) (`DEVICES`) |
 | 0xC0 | `RotateOwnKey` | C | `finish: bool` (`DEVICES`) |
 | 0xC1 | `OwnKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `results: Vec<OwnKeyResult>` (≤ 256; `OwnKeyResult` = `daemon_key_id: [u8; 16]`, `name: String` (≤ 255), `outcome: OwnKeyOutcome`), `finished: bool` (`DEVICES`) |
 
@@ -349,6 +351,7 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `BrokerLinkStatusReply` | daemon | — |
 | `JoinMint` | a local peer only | `JoinMinted`, or `Error` (no sync key here) |
 | `JoinMinted` | daemon | — |
+| `DeviceLeave` | a paired device (TLS or broker peer with a registry entry), for itself; local and SSH peers get `Error{Invalid}` | `Done`, then the daemon closes the connection (Phase 7) |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3).
 A kind received from the wrong side is a protocol error for its receiver.
@@ -692,6 +695,9 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 10 | `DEVICES` (Phase 6) |
 | 11 | `SERVICES` (Phase 6) |
 | 12 | `SYNC` (Phase 6) |
+| 13 | `CHANNELS_UNATTACHED` (Phase 7: `ChannelOpen` before or without an attachment; mobile spec 18.1) |
 
-`features::ALL_V1` stays bits 0 to 9. This build offers all thirteen
-(`features::OFFERED`).
+`features::ALL_V1` stays bits 0 to 9. This build offers all fourteen
+(`features::OFFERED`). Bit 13 adds no kind: a connection granted it may send
+`ChannelOpen` (lane 4) with no attachment, and the daemon gives it a
+channel-only client slot (mobile spec 18.1).

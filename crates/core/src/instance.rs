@@ -241,6 +241,7 @@ impl Instance {
     /// command log and the per-process state (config service, notification
     /// limiter and activations, recent actions, theme list). Call before
     /// the window's first frame.
+    #[cfg(feature = "desktop")]
     pub fn attach(&mut self, window: &mut crate::TerminalWindow) -> WindowId {
         let id = self.add_window();
         window.attach_to_instance(id, self.command_log());
@@ -348,6 +349,7 @@ impl Instance {
     /// window when it is among `windows` (`host` is that window's host),
     /// or returns the [`WindowRequest`] the shell realises as a new native
     /// window (also when the target window is not in `windows`).
+    #[cfg(feature = "desktop")]
     pub fn open_request(
         &mut self,
         host: &mut dyn Host,

@@ -343,6 +343,20 @@ fn serve(
     }
 }
 
+/// Whether the peer runs as this user (`SO_PEERCRED`).
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn peer_is_this_user(s: &std::os::unix::net::UnixStream) -> std::io::Result<bool> {
+    Ok(rustix::net::sockopt::socket_peercred(s)?.uid == rustix::process::getuid())
+}
+
+/// Apple targets have no `SO_PEERCRED` in rustix: never answer there (fail
+/// closed). Nothing asks for SSH passwords on a phone (mobile spec 19.5);
+/// this only keeps the crate compiling for iOS.
+#[cfg(all(unix, target_vendor = "apple"))]
+fn peer_is_this_user(_: &std::os::unix::net::UnixStream) -> std::io::Result<bool> {
+    Ok(false)
+}
+
 #[cfg(unix)]
 fn serve_one(
     mut s: std::os::unix::net::UnixStream,
@@ -352,8 +366,7 @@ fn serve_one(
 ) -> std::io::Result<()> {
     s.set_nonblocking(false)?;
     s.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-    let cred = rustix::net::sockopt::socket_peercred(&s)?;
-    if cred.uid != rustix::process::getuid() {
+    if !peer_is_this_user(&s)? {
         return Ok(());
     }
     let mut got = [0u8; 32];

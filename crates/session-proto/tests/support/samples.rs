@@ -832,6 +832,8 @@ fn phase6() -> Vec<ControlMsg> {
             secret: vec![50; 32],
             wrap: vec![51; 61],
         },
+        // Phase 7 (mobile spec 18.2).
+        C::DeviceLeave,
     ]
 }
 

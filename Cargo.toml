@@ -39,6 +39,15 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # (`just session-guards`).
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "prefer-post-quantum"] }
 rustls-native-certs = "0.8.5"
+# Phase 7 (docs/specs/mobile.md 4.3, 19.5; ADR 0134), versions in the local
+# registry cache on 2026-11-18. UniFFI is MPL-2.0 (a scoped `deny.toml`
+# exception, owner item O10); without default features so product builds
+# link neither `cargo_metadata` nor `clap` (the binding generator turns
+# them on: `hermitty-mobile-core`'s `bindgen` feature). `jni` and `ndk`
+# are Android-only dependencies of `hermitty-mobile-surface`.
+uniffi = { version = "=0.32.2", default-features = false }
+jni = "0.22.4"
+ndk = "0.9.0"
 base64 = "0.22.1"
 serde_json = "1.0.154"
 sha2 = "0.10.9"
@@ -62,3 +71,12 @@ wgpu = { version = "=30.0.2", default-features = false, features = ["std", "park
 windows = "0.62.2"
 windows-sys = "0.61.2"
 zeno = "0.3.3"
+
+# The phone library (docs/specs/mobile.md 19.1, `just mobile-lib release`):
+# size first; panics still unwind (UniFFI turns a panic into an error).
+[profile.mobile-release]
+inherits = "release"
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = "symbols"

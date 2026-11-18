@@ -1158,6 +1158,7 @@ mod tests {
             chan,
             client: 4,
             read_only,
+            admin: false,
             plugin: plugin.into(),
             name: name.into(),
         }

@@ -108,6 +108,7 @@ fn key_field(k: &EventKind) -> Option<&'static str> {
         EventKind::ServiceGrantFailed => "reason",
         EventKind::ServiceEnding => "service",
         EventKind::SyncConflict => "file",
+        EventKind::DeviceLeft => "name",
         EventKind::Bell | EventKind::Plugin { .. } => return None,
     })
 }

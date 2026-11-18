@@ -85,9 +85,10 @@ session-guards:
 session-build:
     cargo build --release -p hermitty-session
 
-# Phase 6 (docs/specs/supporter-services.md principle 8, 3.5): no
+# Phase 6 (docs/specs/supporter-services.md principle 8, 3.5), since Phase 7
+# over the phone libraries' whole graph (docs/specs/mobile.md 16): no
 # supporter, tier, price or purchase wording in a string literal of the
-# crates a phone build links. CI runs the same script.
+# crates a phone build links. CI runs it through `mobile-guards`.
 wording-guard:
     scripts/wording-guard.sh
 
@@ -97,7 +98,44 @@ wording-guard:
 limit-guard:
     scripts/limit-literal-guard.sh
 
-ci: fmt lint test fuzz-regressions deny brand-check plugin-guards session-guards wording-guard limit-guard
+ci: fmt lint test fuzz-regressions deny brand-check plugin-guards session-guards mobile-guards limit-guard
+
+# ------------------------------------------------------------- Phase 7
+# Mobile (docs/specs/mobile.md 19.4). Only `mobile-guards` is part of `ci`:
+# the others need the phone targets in the pinned toolchain and the Android
+# NDK, which the CI host's container lacks (owner items O5, O7); each says
+# so and names the owner item when something is missing.
+
+# The wording guard over the phone libraries' graph (spec 16 item 1) and the
+# dependency rules of spec 4.3. Resolution only; no target needed.
+mobile-guards: wording-guard
+    scripts/mobile/guards.sh
+
+# Clippy (-D warnings) of the five phone crates for aarch64-linux-android
+# and x86_64-linux-android, with the NDK clang for aws-lc-sys's C sources.
+check-android:
+    scripts/mobile/check.sh android
+
+# Clippy of the five phone crates for aarch64-apple-ios and
+# aarch64-apple-ios-sim, aws-lc-sys's build script replaced by its
+# `universal` bindings as in `check-windows`. Type-check only: building and
+# linking need a Mac with Xcode (owner item O2).
+check-ios:
+    scripts/mobile/check.sh ios
+
+# The Android phone library for arm64-v8a and x86_64 (the emulator image)
+# into the mobile repository's jniLibs; `release` for the size build.
+mobile-lib *args:
+    scripts/mobile/lib.sh {{args}}
+
+# The Kotlin and Swift bindings (spec 19.2) into the mobile repository's
+# bindings/ (or the directory given). Integration owner only.
+mobile-bindgen *args:
+    scripts/mobile/bindgen.sh {{args}}
+
+# The mobile repository's generated brand files (spec 19.3).
+mobile-brand *args:
+    scripts/mobile/brand-gen.sh {{args}}
 
 # Linux: builds the release binaries and installs the launcher, the helpers
 # and bundled plugins (<prefix>/lib/<dir name>/), the desktop entry,

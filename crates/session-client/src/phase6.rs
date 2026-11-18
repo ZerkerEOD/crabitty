@@ -1620,7 +1620,7 @@ impl Connection {
     }
 
     /// A request answered with `Done`.
-    fn done(&mut self, c: ControlMsg) -> Result<(), RequestError> {
+    pub(crate) fn done(&mut self, c: ControlMsg) -> Result<(), RequestError> {
         let r = self.request6(c)?;
         self.answer(r, |m| answer::done(&m))
     }

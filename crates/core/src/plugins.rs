@@ -266,6 +266,10 @@ pub struct ChannelOpen {
     pub client: u64,
     /// The client is read-only on its session.
     pub read_only: bool,
+    /// The client is an admin peer (mobile spec 9, 18.3: the agents plugin
+    /// accepts permission answers only from admins). The local window is
+    /// admin; the daemon passes `PeerInfo.admin` (AGENTADM).
+    pub admin: bool,
     /// The daemon plugin serving it.
     pub plugin: String,
     /// The channel's declared name.

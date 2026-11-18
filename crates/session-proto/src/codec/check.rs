@@ -700,6 +700,7 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         | C::BrokerLinkStatusReply { .. }
         | C::JoinMint { .. }
         | C::JoinMinted { .. }
+        | C::DeviceLeave
         | C::ServiceSet { .. }
         | C::ServiceClear { .. }
         | C::ServiceStatus { .. }

@@ -17,6 +17,8 @@ const STDERR_CAP: u64 = 4 << 10;
 pub(crate) struct Output {
     pub status: ExitStatus,
     pub stdout: Zeroizing<Vec<u8>>,
+    /// Read by the Linux-only `systemd_creds` store (unused on phones).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub stderr: String,
 }
 

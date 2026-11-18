@@ -419,6 +419,12 @@ impl Actor {
             );
             return;
         }
+        // Phase 7 (mobile spec 18.2): W0 stub; DAEMON7 handles
+        // `DeviceLeave` in the registry. Until then it is answered.
+        if matches!(c, ControlMsg::DeviceLeave) {
+            self.send(conn, unsupported("device leave (not built yet)"));
+            return;
+        }
         let Some(r) = route(&c) else {
             return;
         };

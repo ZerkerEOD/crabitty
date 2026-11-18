@@ -248,6 +248,7 @@ impl Harness {
                 chan,
                 client: chan,
                 read_only,
+                admin: false,
                 plugin: ID.into(),
                 name: "agents".into(),
             })

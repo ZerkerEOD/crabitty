@@ -53,6 +53,9 @@ pub enum EventKind {
     /// `sync.conflict` (supporter-services 11, 15: a synced file changed on
     /// two devices; this device's version was kept as a copy).
     SyncConflict,
+    /// `device.left` (mobile spec 18.3: a paired device left the registry
+    /// for itself with `DeviceLeave`).
+    DeviceLeft,
     /// `plugin:<id>/<name>`.
     Plugin {
         /// Plugin id.
@@ -64,7 +67,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// Every built-in kind (not `Plugin`), in spec 12.2's order.
-    pub const BUILTIN: [Self; 21] = [
+    pub const BUILTIN: [Self; 22] = [
         Self::ClientReattached,
         Self::ClientDetached,
         Self::TransportLost,
@@ -86,6 +89,7 @@ impl EventKind {
         Self::ServiceGrantFailed,
         Self::ServiceEnding,
         Self::SyncConflict,
+        Self::DeviceLeft,
     ];
 
     /// The `type` string.
@@ -113,6 +117,7 @@ impl EventKind {
             Self::ServiceGrantFailed => "service.grant_failed",
             Self::ServiceEnding => "service.ending",
             Self::SyncConflict => "sync.conflict",
+            Self::DeviceLeft => "device.left",
             Self::Plugin { id, name } => return format!("plugin:{id}/{name}"),
         };
         s.to_string()
@@ -406,6 +411,8 @@ fn data_schema(k: &EventKind) -> &'static [(&'static str, Ty)] {
         EventKind::ServiceGrantFailed => &[("service", Str), ("reason", Str)],
         EventKind::ServiceEnding => &[("service", Str), ("ends_ms", Uint)],
         EventKind::SyncConflict => &[("file", Str), ("copy", Str)],
+        // Mobile spec 18.3.
+        EventKind::DeviceLeft => &[("key_id", Str), ("name", Str)],
         EventKind::Bell | EventKind::Plugin { .. } => &[],
     }
 }

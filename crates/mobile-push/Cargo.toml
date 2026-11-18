@@ -1,0 +1,29 @@
+[package]
+name = "hermitty-mobile-push"
+description = "Opens sealed push payloads on a phone: small enough for the iOS Notification Service Extension."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# docs/specs/mobile.md 4.1, 8.3, 11.3; ADR 0134. Links neither rustls, wgpu,
+# hermitty-core, hermitty-render nor hermitty-pairing (the iOS extension's
+# size; `just mobile-guards` checks its own graph). Its own UniFFI
+# namespace; `hermitty-mobile-core` depends on it and re-exports
+# `open_push` and `open_webpush`, so Android links one library.
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uniffi.workspace = true
+
+[lints]
+workspace = true

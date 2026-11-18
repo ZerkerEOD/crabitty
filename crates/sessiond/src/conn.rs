@@ -527,7 +527,9 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::KnownDaemons
             | ControlMsg::RotateOwnKey { .. }
             | ControlMsg::BrokerLinkStatus
-            | ControlMsg::JoinMint { .. } => true,
+            | ControlMsg::JoinMint { .. }
+            // Phase 7 (mobile spec 18.2).
+            | ControlMsg::DeviceLeave => true,
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
             | ControlMsg::DaemonKeyRotation { .. }

@@ -2,11 +2,15 @@
 # Remote-sessions dependency guards (docs/specs/remote-sessions.md 3.1, 3.2,
 # 23.6), extended for Phase 6 (docs/specs/supporter-services.md 3.5, 23.6),
 # run by `just session-guards` and by CI. See the justfile comment.
+# Phase 7 (docs/specs/mobile.md 4.3) adds the mobile crates: none is in the
+# GUI's graph; mobile-core, mobile-push, mobile-net and device-agent may reach
+# aws-lc-rs; mobile-net and mobile-core may link rustls directly (the rest of
+# 4.3 is scripts/mobile/guards.sh).
 set -euo pipefail
 graph() { cargo tree -p "$1" -e normal,build --prefix none --format '{p}' "${@:2}" | awk '{print $1}' | sort -u; }
 # `<package> <enabled features>` per line.
 features() { cargo tree -p "$1" -e normal,build --prefix none --format '{p} {f}' "${@:2}" | sed 's/ v[^ ]*//' | sort -u; }
-new='^hermitty-(session|session-proto|session-transport|session-client|sessiond|tui|notify|tmux-cc|crypto|relay-client|session-tls|ws|broker-client|grant|pairing|qr|sync)$'
+new='^hermitty-(session|session-proto|session-transport|session-client|sessiond|tui|notify|tmux-cc|crypto|relay-client|session-tls|ws|broker-client|grant|pairing|qr|sync|mobile-core|mobile-push|mobile-surface|mobile-net|device-agent)$'
 launcher=$(graph hermitty --target x86_64-unknown-linux-gnu)
 if grep -E "$new" <<<"$launcher" | grep -v -x hermitty-session-proto; then
     echo 'the Linux launcher links a session crate other than session-proto'; exit 1
@@ -44,7 +48,7 @@ for u in $candidates; do
     fi
 done
 for u in $users; do
-    [[ "$u" =~ ^hermitty-(crypto|relay-client|sessiond|session|session-tls|ws|broker-client|grant|pairing|sync)$ ]] \
+    [[ "$u" =~ ^hermitty-(crypto|relay-client|sessiond|session|session-tls|ws|broker-client|grant|pairing|sync|mobile-core|mobile-push|mobile-net|device-agent)$ ]] \
         || { echo "aws-lc-rs reaches $u"; exit 1; }
 done
 # rustls is linked directly only by session-tls and broker-client (and the
@@ -54,7 +58,7 @@ done
 direct=$(cargo tree --workspace -i rustls -e normal --depth 1 --prefix none --format '{p}' --target all \
     | awk '{print $1}' | grep '^hermitty-' | sort -u)
 for u in $direct; do
-    [[ "$u" =~ ^hermitty-(session-tls|broker-client|plugin-notify-email)$ ]] \
+    [[ "$u" =~ ^hermitty-(session-tls|broker-client|plugin-notify-email|mobile-net|mobile-core)$ ]] \
         || { echo "$u links rustls directly"; exit 1; }
 done
 for p in hermitty-session-proto hermitty-session-transport hermitty-session-client \

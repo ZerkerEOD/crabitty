@@ -1732,6 +1732,13 @@ pub enum ControlMsg {
         /// The wrap.
         wrap: Vec<u8>,
     },
+    // -------------------------------------------------- Phase 7
+    // (docs/specs/mobile.md 18.2).
+    /// A paired device leaves the daemon's registry, for itself (feature
+    /// `DEVICES`; a TLS or broker peer with a registry entry only; mobile
+    /// 18.2). Answered `Done`, then the daemon closes the connection;
+    /// local and SSH peers get `Error{Invalid}`.
+    DeviceLeave,
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2064,7 +2071,8 @@ impl ControlMsg {
             | Self::KnownDaemons
             | Self::KnownDaemonsReply { .. }
             | Self::RotateOwnKey { .. }
-            | Self::OwnKeyRotation { .. } => features::DEVICES,
+            | Self::OwnKeyRotation { .. }
+            | Self::DeviceLeave => features::DEVICES,
             Self::BrokerLinkStatus | Self::BrokerLinkStatusReply { .. } => features::SERVICES,
             Self::ServiceSet { .. }
             | Self::ServiceClear { .. }

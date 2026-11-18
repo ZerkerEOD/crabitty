@@ -7,3 +7,5 @@
 .claude/
 sdk/rust/template/target
 crates/session/tests/fixtures/hook-plugin/target
+crates/mobile-core/uniffi.toml
+crates/mobile-push/uniffi.toml

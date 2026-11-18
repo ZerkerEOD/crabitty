@@ -118,6 +118,78 @@ pub const ENTITLEMENT_APP: &str = "hermitty";
 /// Credit line shown in the About dialog and on the mobile first-open splash.
 pub const CREDIT_LINE: &str = "Brought to you by Aaron Sullivan (ZerkerEOD)";
 
+// ------------------------------------------------------------- Phase 7
+// `docs/specs/mobile.md` 5.1, 19.3; ADR 0134. The mobile shells take these
+// through the generated resources (`brand-gen`, feature `gen`).
+
+/// Phase 7: the Android application id and Kotlin package root. Kotlin
+/// package declarations and directories spell it (the one exception of the
+/// mobile repository's brand guard, mobile spec 19.3).
+pub const ANDROID_PACKAGE: &str = "io.zerkersec.hermitty";
+
+/// Phase 7: the iOS bundle identifier ([`APP_ID`]).
+pub const IOS_BUNDLE_ID: &str = APP_ID;
+
+/// Phase 7: the iOS App Group the app and its push extension share
+/// (`group.` + [`APP_ID`]).
+pub const IOS_APP_GROUP: &str = "group.io.zerkersec.Hermitty";
+
+/// Phase 7: the iOS Notification Service Extension's bundle id
+/// ([`APP_ID`] + `.push`).
+pub const IOS_PUSH_EXTENSION_ID: &str = "io.zerkersec.Hermitty.push";
+
+/// Phase 7: the first line of the splash credit (mobile spec 5.1).
+pub const CREDIT_INTRO: &str = "Brought to you by";
+
+/// Phase 7: the second line of the splash credit.
+pub const CREDIT_NAME: &str = "Aaron Sullivan";
+
+/// Phase 7: the third line of the splash credit (shown in monospace).
+pub const CREDIT_HANDLE: &str = "ZerkerEOD";
+
+/// Phase 7: the localisation key of the push placeholder text (APNs
+/// `loc-key`, the Android placeholder string; mobile spec 15.2 P14, 18.5).
+/// The relay sends this key, never text.
+pub const PUSH_PLACEHOLDER_KEY: &str = "PUSH_PLACEHOLDER";
+
+/// Phase 7 palette (mobile spec 5.1), `0xRRGGBB`: crimson.
+pub const PALETTE_CRIMSON: u32 = 0xB3_00_1B;
+/// crimsonBright.
+pub const PALETTE_CRIMSON_BRIGHT: u32 = 0xE5_24_3B;
+/// crimsonDeep.
+pub const PALETTE_CRIMSON_DEEP: u32 = 0x7A_00_12;
+/// ink (true black).
+pub const PALETTE_INK: u32 = 0x00_00_00;
+/// ink1.
+pub const PALETTE_INK1: u32 = 0x0A_0A_0A;
+/// ink2.
+pub const PALETTE_INK2: u32 = 0x11_11_11;
+/// ink3.
+pub const PALETTE_INK3: u32 = 0x18_18_18;
+/// ink4.
+pub const PALETTE_INK4: u32 = 0x22_22_22;
+/// chalk.
+pub const PALETTE_CHALK: u32 = 0xED_ED_ED;
+/// chalkDim.
+pub const PALETTE_CHALK_DIM: u32 = 0xA3_A3_A3;
+
+/// The palette with the names the mobile resources use (mobile spec 5.1).
+pub const PALETTE: [(&str, u32); 10] = [
+    ("crimson", PALETTE_CRIMSON),
+    ("crimsonBright", PALETTE_CRIMSON_BRIGHT),
+    ("crimsonDeep", PALETTE_CRIMSON_DEEP),
+    ("ink", PALETTE_INK),
+    ("ink1", PALETTE_INK1),
+    ("ink2", PALETTE_INK2),
+    ("ink3", PALETTE_INK3),
+    ("ink4", PALETTE_INK4),
+    ("chalk", PALETTE_CHALK),
+    ("chalkDim", PALETTE_CHALK_DIM),
+];
+
+#[cfg(feature = "gen")]
+pub mod generate;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +235,25 @@ mod tests {
         assert_eq!(PAIR_URI_SCHEME, format!("{BINARY_NAME}-pair"));
         assert_eq!(GRANT_CONTEXT, format!("{PROTOCOL_CONTEXT} grant v1"));
         assert_eq!(ENTITLEMENT_APP, DIR_NAME);
+    }
+
+    #[test]
+    fn phase7_names_derive_from_the_base_names() {
+        assert_eq!(IOS_BUNDLE_ID, APP_ID);
+        assert_eq!(IOS_APP_GROUP, format!("group.{APP_ID}"));
+        assert_eq!(IOS_PUSH_EXTENSION_ID, format!("{APP_ID}.push"));
+        assert_eq!(
+            CREDIT_LINE,
+            format!("{CREDIT_INTRO} {CREDIT_NAME} ({CREDIT_HANDLE})")
+        );
+        assert!(ANDROID_PACKAGE.ends_with(&format!(".{BINARY_NAME}")));
+        assert!(ANDROID_PACKAGE.split('.').all(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        }));
+        assert!(PALETTE.iter().all(|(_, v)| *v <= 0xFF_FF_FF));
+        assert_eq!(PALETTE[1], ("crimsonBright", 0xE5_24_3B));
     }
 
     /// The Go services mirror these constants in `internal/brand`; their
