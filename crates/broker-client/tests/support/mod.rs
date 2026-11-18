@@ -993,7 +993,6 @@ fn log_skip(test: &str, why: &str) {
     }
 }
 
-
 /// How to run the Go broker.
 #[derive(Default)]
 pub struct GoOptions {

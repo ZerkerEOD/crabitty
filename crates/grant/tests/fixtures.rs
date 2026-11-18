@@ -236,7 +236,6 @@ fn log_skip(test: &str, why: &str) {
     }
 }
 
-
 /// The Go service's grant vectors agree with this crate's parse and
 /// verification, case by case.
 #[test]

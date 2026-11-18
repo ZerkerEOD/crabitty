@@ -747,12 +747,7 @@ impl Inner {
 
     /// One grant request for every subject (9.6); the refusals, by
     /// subject (their codes; the service's reasons are not kept).
-    fn request(
-        &self,
-        s: Service,
-        url: &ServiceUrl,
-        daemon: &Identity,
-    ) -> Vec<(KeyId, String)> {
+    fn request(&self, s: Service, url: &ServiceUrl, daemon: &Identity) -> Vec<(KeyId, String)> {
         let mut refused = Vec::new();
         let Some(exchanges) = &self.o.exchanges else {
             return refused;

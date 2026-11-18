@@ -52,7 +52,10 @@ fn a_revoked_device_is_cut_off_before_done_and_the_other_stays() {
         !tcp_established(na.local_addr),
         "A's connection was still open when Done arrived"
     );
-    assert!(tcp_established(nb.local_addr), "B's connection is untouched");
+    assert!(
+        tcp_established(nb.local_addr),
+        "B's connection is untouched"
+    );
     assert!(
         na.closed_within(Duration::from_millis(100)),
         "the revoked device's connection is closed"

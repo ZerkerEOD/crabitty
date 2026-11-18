@@ -448,8 +448,7 @@ fn a_paired_watch_keeps_its_push_flag_across_a_reseal() {
         .watch_paired(&device.public(), "phone", &[0x5a; 32], true)
         .unwrap();
     let pushes = |h: &[u8; 16]| {
-        rig.relay.state.lock().unwrap().watches
-            [&hermitty_relay_client::encoding::hex_encode(h)]
+        rig.relay.state.lock().unwrap().watches[&hermitty_relay_client::encoding::hex_encode(h)]
             .push
     };
     assert!(pushes(&w.handle));
