@@ -15,8 +15,21 @@ reach over SSH. Several clients can show one session at the same time.
 | [The agents plugin](agents.md) | Claude Code and Codex in session panes: what it reads, hooks, permissions |
 | [Security notes](security.md) | Read-only attachments, shared hosts, the access log |
 
-Everything here is a Phase 5 feature. Where something is not built yet, or has never been
-checked against the real thing, the page says so.
+Phase 6 adds devices and network services:
+
+| Page | What it covers |
+|---|---|
+| [Pairing](pairing.md) | Letting another device in: the TLS listener, the broker, invitations, QR, short codes, roles |
+| [Devices](devices.md) | Listing, renaming, changing roles, revoking; rotating the daemon key and the broker route |
+| [Self-hosting the services](self-hosting.md) | Running the relay, sync server and broker yourself, with no key |
+| [Sync](sync.md) | Encrypted settings sync: what is synced, adding devices, conflicts, a lost device |
+| [Push](push.md) | Notifications to devices through the relay |
+
+Nothing hosted is deployed: no public relay, sync server or broker exists yet, and every Phase 6
+page describes instances you run yourself.
+
+The pages above the Phase 6 table describe Phase 5 features. Where something is not built yet,
+or has never been checked against the real thing, the page says so.
 
 Command names below use the launcher `hermitty`. The launcher hands each session command to the
 `hermitty-session` executable: `attach`, `new` (without `-d`) and `tmux attach` run as
