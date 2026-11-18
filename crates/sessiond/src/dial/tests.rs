@@ -1190,3 +1190,139 @@ fn the_learning_connection_sends_nothing() {
     );
     assert_eq!(rx.recv_timeout(T), Ok(true), "not one byte of plaintext");
 }
+
+// ------------------------------------------------------------------ through a real local daemon
+
+/// The whole path once the connection layer hands `Dial` over (the J3
+/// diff): a GUI-kind client asks its local test daemon to pair with
+/// `PairVia`, then dials through it with session-client's `DialDialer`
+/// and lists the remote daemon's sessions. Skips (with a message) while
+/// the local daemon has no dialler in its ports.
+#[test]
+fn a_client_pairs_and_dials_through_its_local_daemon() {
+    let td = remote();
+    let admin = td.connect();
+    let inv = invite(&admin);
+    let dev = Arc::new(Identity::generate().unwrap());
+    let local = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        device_key: Some(dev.clone() as Arc<dyn KeySigner>),
+        ..TestOptions::default()
+    })
+    .expect("local daemon");
+    if local.ports().dial.is_none() {
+        eprintln!("skipped: the local daemon has no dialler in its ports yet (J3 wiring)");
+        return;
+    }
+    let rkey = td.tls_key().unwrap();
+    let t = hermitty_session_transport::connect_local(
+        &local.endpoint(),
+        hermitty_session_transport::Autostart::Never,
+    )
+    .expect("local socket");
+    let mut c = hermitty_session_client::Connection::open(
+        t,
+        hermitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
+    )
+    .expect("local hello");
+    let paired = c
+        .pair_via(
+            &hermitty_session_client::PairTarget::Uri(hermitty_session_client::SecretText(
+                inv.uri.clone(),
+            )),
+            "desk",
+            Platform::Linux,
+            None,
+        )
+        .expect("paired via the local daemon");
+    assert!(
+        matches!(paired, hermitty_session_client::PairedVia::Paired { daemon_key_id, .. } if daemon_key_id == rkey.key_id().0),
+        "{paired:?}"
+    );
+    let dialer = DialDialer {
+        local: local.endpoint(),
+        target: tls_target(td.tls_addr().unwrap(), &rkey),
+    };
+    let mut remote_c = hermitty_session_client::Connection::dial(
+        Arc::new(dialer),
+        hermitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
+        hermitty_session_client::Timing::default(),
+    )
+    .expect("dialled through the local daemon");
+    assert!(remote_c.list(false).expect("list").is_empty());
+    // The local daemon's own connections are unaffected.
+    assert!(c.list(false).is_ok());
+}
+
+/// Exit evidence of the row (22, "keystroke overhead"; not a gate): the
+/// round trip of a ping through `Dial` + TLS against the same over a
+/// direct TLS connection to the same daemon, on loopback. Prints p50 and
+/// p95; run with `--ignored` on the benchmark machine.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn bench_ping_round_trip_through_dial() {
+    let td = remote();
+    let admin = td.connect();
+    let inv = invite(&admin);
+    let l = local();
+    assert!(matches!(
+        pair_uri(&l, &inv.uri, None),
+        ControlMsg::PairedVia { .. }
+    ));
+    let rkey = td.tls_key().unwrap();
+    let rtt = |c: &mut Peer| -> Vec<Duration> {
+        let mut v = Vec::new();
+        for i in 0..2000u64 {
+            let t0 = Instant::now();
+            c.send(ControlMsg::Ping { nonce: i });
+            loop {
+                match c.recv(T) {
+                    Some(ControlMsg::Pong { nonce }) if nonce == i => break,
+                    Some(_) => {}
+                    None => panic!("no pong"),
+                }
+            }
+            v.push(t0.elapsed());
+        }
+        v.sort();
+        v
+    };
+    let pct = |v: &[Duration], p: usize| v[v.len() * p / 100];
+    // Through Dial.
+    let t = dial_through(&l.svc, tls_target(td.tls_addr().unwrap(), &rkey)).unwrap();
+    let mut c = Peer::new(t);
+    c.client_hello(features::OFFERED & !features::ZSTD);
+    let _ = c.recv(T);
+    let via = rtt(&mut c);
+    drop(c);
+    // Direct TLS with the same device key.
+    let sock = std::net::TcpStream::connect(td.tls_addr().unwrap()).unwrap();
+    sock.set_nodelay(true).unwrap();
+    let cfg = hermitty_session_tls::client_config(
+        l.dev.clone() as Arc<dyn KeySigner>,
+        hermitty_session_tls::PinnedKeys::One(rkey),
+    )
+    .unwrap();
+    let tls = TlsTransport::connect_with(
+        Duplex::tcp(sock).unwrap(),
+        cfg,
+        PeerKind::Tls,
+        Instant::now() + T,
+        ConnPolicy::default(),
+    )
+    .unwrap();
+    let mut d = Peer::new(Box::new(tls));
+    d.client_hello(features::OFFERED & !features::ZSTD);
+    let _ = d.recv(T);
+    let direct = rtt(&mut d);
+    eprintln!(
+        "ping round trip: through Dial p50 {:?} p95 {:?}; direct TLS p50 {:?} p95 {:?}; overhead p50 {:?} p95 {:?}",
+        pct(&via, 50),
+        pct(&via, 95),
+        pct(&direct, 50),
+        pct(&direct, 95),
+        pct(&via, 50).saturating_sub(pct(&direct, 50)),
+        pct(&via, 95).saturating_sub(pct(&direct, 95)),
+    );
+}
