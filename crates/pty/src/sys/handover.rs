@@ -126,6 +126,8 @@ pub fn pidfd_info(fd: BorrowedFd<'_>) -> io::Result<PidfdInfo> {
 }
 
 /// A wait status as `waitpid` reports it (`exit_code` of `pidfd_info`).
+/// `pidfd_info` is read on Linux only (unused on phones).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn decode_wait_status(s: i32) -> ExitStatus {
     let sig = s & 0x7f;
     if sig == 0 {
@@ -523,6 +525,7 @@ pub const MAX_FDS: usize = 4;
 
 /// Sends `bytes` on a stream socket with `fds` attached to the first byte
 /// (`SCM_RIGHTS`). The whole buffer is sent.
+#[cfg(not(target_vendor = "apple"))]
 pub fn send_fds(sock: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
     use std::io::IoSlice;
@@ -572,6 +575,7 @@ pub fn send_fds(sock: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::
 /// data that is not `SCM_RIGHTS`, is an error, and every descriptor that
 /// arrived is closed). Received descriptors are close-on-exec. `Ok(0)` at
 /// end of stream.
+#[cfg(not(target_vendor = "apple"))]
 pub fn recv_fds(sock: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> io::Result<usize> {
     use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
     use std::io::IoSliceMut;
@@ -606,6 +610,29 @@ pub fn recv_fds(sock: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> io
     }
     fds.extend(got);
     Ok(msg.bytes)
+}
+
+/// Apple targets have neither `MSG_NOSIGNAL` nor `MSG_CMSG_CLOEXEC`, and
+/// nothing hands panes over there (the iOS library only type-checks this
+/// crate, mobile spec 19.5): the call reports "unsupported", as
+/// [`peer_cred`] does off Linux.
+#[cfg(target_vendor = "apple")]
+pub fn send_fds(sock: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+    let _ = (sock, bytes, fds, MAX_FDS);
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no descriptor hand-over on this platform",
+    ))
+}
+
+/// See the Apple [`send_fds`].
+#[cfg(target_vendor = "apple")]
+pub fn recv_fds(sock: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> io::Result<usize> {
+    let _ = (sock, buf, fds);
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no descriptor hand-over on this platform",
+    ))
 }
 
 /// The peer credentials of a Unix socket (`SO_PEERCRED`). For a

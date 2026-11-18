@@ -191,6 +191,12 @@ fn accept_loop(mut sys: SysListener, tx: &Queues, wake: Wake, app: &str) {
                 failures = 0;
                 if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                     active.fetch_sub(1, Ordering::SeqCst);
+                    // The phones' `sys::other` connection owns nothing to
+                    // close (mobile spec 19.5).
+                    #[cfg_attr(
+                        not(any(target_os = "linux", windows)),
+                        allow(clippy::drop_non_drop)
+                    )]
                     drop(conn);
                     continue;
                 }

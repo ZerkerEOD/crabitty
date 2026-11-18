@@ -214,7 +214,9 @@ impl SecretDir {
         Ok(Some(buf))
     }
 
-    /// Whether `file` exists (as anything).
+    /// Whether `file` exists (as anything). Used by the Linux-only
+    /// `systemd_creds` store.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn exists(&self, file: &str) -> bool {
         let Ok(Some(dir)) = self.open(false) else {
             return false;

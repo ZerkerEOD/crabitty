@@ -361,7 +361,10 @@ fn open_pty(size: WinSize) -> io::Result<(OwnedFd, OwnedFd)> {
 }
 
 fn open_slave(master: &OwnedFd) -> io::Result<OwnedFd> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // rustix exposes `TIOCGPTPEER` on Linux only; Android takes `ptsname`
+    // below (mobile spec 19.5: nothing spawns panes on a phone, this only
+    // keeps the crate compiling there).
+    #[cfg(target_os = "linux")]
     if let Ok(slave) = rustix::pty::ioctl_tiocgptpeer(
         master,
         OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC,
@@ -589,7 +592,13 @@ fn cloexec_above_stdio() -> io::Result<()> {
 /// Sets close-on-exec on every descriptor numbered `first` or above (see
 /// [`cloexec_above_stdio`]). Async-signal-safe.
 pub(crate) fn cloexec_from(first: u32) -> io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // Android's libc bindings lack `CLOSE_RANGE_CLOEXEC`: walk the
+    // descriptor list there (mobile spec 19.5; no pane spawns on a phone).
+    #[cfg(target_os = "android")]
+    {
+        cloexec_listed_descriptors(first)
+    }
+    #[cfg(target_os = "linux")]
     {
         // SAFETY: `close_range` (Linux 5.11+ for CLOSE_RANGE_CLOEXEC) takes
         // three integers and touches no memory; with CLOSE_RANGE_CLOEXEC it
