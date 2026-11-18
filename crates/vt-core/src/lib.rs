@@ -61,9 +61,13 @@ pub use term::{Mode, Terminal};
 /// report the same value (ADR 0115, resume condition 3); otherwise it sends
 /// snapshots (screen mode, remote-sessions spec 6.5).
 ///
-/// Revision 9 (Phase 5): an image's memory charge is fixed when the image is
-/// stored and no longer changes when decoding finishes or fails, so which
+/// Revision 10: reflow rule 8, the live prompt (a shell's prompt and input
+/// line after `OSC 133 ; A` and `B`, before `C`) is cut or padded on a
+/// width change instead of rewrapped (ADR 0132).
+///
+/// Revision 9 (Phase 5): an image's memory charge is fixed when the image
+/// is stored and no longer changes when decoding finishes or fails, so which
 /// image a transmission evicts depends only on the bytes (remote-sessions
 /// spec 6.5). Revision 8: Kitty graphics (APC G). Revision 7: OSC 9;4, 22
 /// and 99.
-pub const CONFORMANCE_REV: u32 = 9;
+pub const CONFORMANCE_REV: u32 = 10;

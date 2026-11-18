@@ -21,12 +21,15 @@
 //!   grows again (spec 6 rule 3).
 //! - When the width does not change, rows are not rewrapped (rule 3 is the
 //!   identity then) and keep their line attributes; only rule 5 applies.
+//! - Rule 8 (live prompt, ADR 0132): see [`live_prompt_start`]. Marks below
+//!   the cursor row never end a live prompt: erasing keeps a row's marks,
+//!   so there they can only be left from earlier content.
 
 use std::collections::VecDeque;
 
 use super::cell::{Cell, CellFlags};
 use super::ops::{Anchor, ReflowMark};
-use super::{Grid, HyperlinkId, LinkSpan, PromptMark, Row, Size};
+use super::{Grid, HyperlinkId, LinkSpan, PromptKind, PromptMark, Row, Size};
 
 /// One logical line with wrap spacers removed. Side-table data is kept
 /// sparse so that a long line costs about what its rows cost.
@@ -250,6 +253,60 @@ fn layout(line: Line, cols: usize, out: &mut Vec<Row>) -> Vec<(usize, usize, usi
     queries
 }
 
+/// Rule 8: the active row where the live prompt starts, if the cursor is in
+/// one. `active` are the active rows in order and `cursor` the cursor's
+/// (active row, column).
+///
+/// The prompt is live when the newest `OSC 133 ; A` at or before the cursor
+/// lies in the active area and no `C` or `D` follows it up to the cursor's
+/// row, and the
+/// shell is known to mark input starts: a `B` arrived after that `A`, or
+/// before it anywhere in `history` or the active area (the shell may be
+/// between the two, redrawing its prompt; an `ED` while it redraws can also
+/// erase the `B` it wrote last). Such a shell is reading a command line,
+/// which it redraws itself on `SIGWINCH` starting from where it left the
+/// cursor and counting rows as it drew them. A shell that sends only `A`
+/// gives no way to tell its prompt from a command's output, so its lines
+/// reflow. Marks of one row are kept in arrival order.
+fn live_prompt_start(
+    history: &[Row],
+    active: &[Row],
+    cursor: Option<(usize, u16)>,
+) -> Option<usize> {
+    let (cursor_row, cursor_col) = cursor?;
+    let mut start: Option<(usize, usize)> = None;
+    for (r, row) in active.iter().enumerate().take(cursor_row + 1) {
+        for (k, m) in row.prompt_marks().iter().enumerate() {
+            if m.kind == PromptKind::PromptStart && (r < cursor_row || m.col <= cursor_col) {
+                start = Some((r, k));
+            }
+        }
+    }
+    let (p, pk) = start?;
+    let is_b = |m: &PromptMark| m.kind == PromptKind::CommandStart;
+    let mut input = history
+        .iter()
+        .chain(&active[..p])
+        .any(|r| r.prompt_marks().iter().any(is_b))
+        || active[p].prompt_marks()[..pk].iter().any(is_b);
+    for (r, row) in active.iter().enumerate().skip(p) {
+        let skip = if r == p { pk + 1 } else { 0 };
+        for m in row.prompt_marks().iter().skip(skip) {
+            match m.kind {
+                PromptKind::CommandStart => input = true,
+                // Below the cursor a mark can only be stale (erasing keeps
+                // a row's marks); up to it, an output or end mark means a
+                // command ran after this prompt.
+                PromptKind::OutputStart | PromptKind::CommandEnd if r <= cursor_row => {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+    }
+    input.then_some(p)
+}
+
 impl Grid {
     /// Puts the ring in logical order (`top == 0`).
     pub(super) fn linearize(&mut self) {
@@ -370,7 +427,44 @@ impl Grid {
             top = 0;
             let mut line = Line::default();
             let total = old_rows.len();
-            for (i, row) in old_rows.into_iter().enumerate() {
+            // Rule 8: the live prompt is cut or padded, not rewrapped.
+            let live = live_prompt_start(
+                &old_rows[..hist_len],
+                &old_rows[hist_len..],
+                abs.first().map(|&(r, c)| (r - hist_len, c)),
+            )
+            .map(|p| hist_len + p);
+            for (i, mut row) in old_rows.into_iter().enumerate() {
+                if live.is_some_and(|p| i >= p) {
+                    let r = rows.len();
+                    let clamp = |c: u16| usize::from(c).min(new_cols - 1);
+                    for (a, &(ar, c)) in abs.iter().enumerate() {
+                        if ar == i {
+                            new_abs[a] = (r, clamp(c));
+                        }
+                    }
+                    while let Some(&m) = mark_order.get(next_mark) {
+                        match mark_abs[m] {
+                            Some((mr, c)) if mr == i => {
+                                mark_new[m] = Some((r, clamp(c)));
+                                next_mark += 1;
+                            }
+                            Some((mr, _)) if mr < i => next_mark += 1,
+                            _ => break,
+                        }
+                    }
+                    if i == hist_len {
+                        top = r;
+                    }
+                    row.truncate_or_pad(size.cols);
+                    row.set_wrapped(false);
+                    rows.push(row);
+                    continue;
+                }
+                if live.is_some_and(|p| i + 1 == p) {
+                    // The line before the prompt ends where the prompt starts.
+                    row.set_wrapped(false);
+                }
                 let mut q: Vec<(usize, u16)> = Vec::new();
                 for (a, &(r, c)) in abs.iter().enumerate() {
                     if r == i {
