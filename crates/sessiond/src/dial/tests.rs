@@ -1230,10 +1230,12 @@ fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
         let adopted = Arc::new(Mutex::new(Vec::new()));
         {
             let adopted = Arc::clone(&adopted);
-            lo.svc.set_join_sink(Arc::new(move |j: &[u8; 32], inv: &[u8; 16], wrap: &[u8]| {
-                adopted.lock().unwrap().push((*j, *inv, wrap.to_vec()));
-                Ok(())
-            }));
+            lo.svc.set_join_sink(Arc::new(
+                move |j: &[u8; 32], inv: &[u8; 16], wrap: &[u8]| {
+                    adopted.lock().unwrap().push((*j, *inv, wrap.to_vec()));
+                    Ok(())
+                },
+            ));
         }
         let inv_id = [0x5a; 16];
         let uri = hermitty_pairing::PairUri {
@@ -1262,15 +1264,12 @@ fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
                 .unwrap(),
             Some(ticket.clone())
         );
-        let t = lo
-            .svc
-            .inner
-            .parse_target(&DialTarget::Broker {
-                url: "ws://127.0.0.1:9/".into(),
-                routing_id: [0x44; 16],
-                daemon_key: key.public().sec1().to_vec(),
-                ticket: Vec::new(),
-            });
+        let t = lo.svc.inner.parse_target(&DialTarget::Broker {
+            url: "ws://127.0.0.1:9/".into(),
+            routing_id: [0x44; 16],
+            daemon_key: key.public().sec1().to_vec(),
+            ticket: Vec::new(),
+        });
         assert!(t.is_ok(), "the stored ticket was found");
         let other = Identity::generate().unwrap();
         let t = lo.svc.inner.parse_target(&DialTarget::Broker {

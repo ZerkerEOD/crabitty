@@ -454,7 +454,10 @@ fn timer(inner: &Arc<Inner>) {
     loop {
         let (interval, enabled) = {
             let e = lock(&inner.engine);
-            (e.settings.interval.max(Duration::from_secs(60)), e.settings.enabled)
+            (
+                e.settings.interval.max(Duration::from_secs(60)),
+                e.settings.enabled,
+            )
         };
         let mut w = lock(&inner.wake);
         loop {
@@ -518,7 +521,7 @@ impl SyncPort for SyncService {
                 if network(peer) =>
             {
                 error(
-                ErrorCode::Forbidden,
+                    ErrorCode::Forbidden,
                     "only on this machine or over SSH: the sync key never crosses a network connection",
                 )
             }

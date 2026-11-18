@@ -375,7 +375,11 @@ impl BrokerService {
     #[must_use]
     pub fn counters(&self) -> DaemonCounters {
         let mut c = self.inner.gates.counters.snapshot();
-        if let Some(l) = lock(&self.inner.state).running.as_ref().map(|r| r.listen.counters()) {
+        if let Some(l) = lock(&self.inner.state)
+            .running
+            .as_ref()
+            .map(|r| r.listen.counters())
+        {
             c.auth_failures = c.auth_failures.saturating_add(l.auth_failures);
             c.rate_limited = c.rate_limited.saturating_add(l.rate_limited);
             c.unpaired_closed = c.unpaired_closed.saturating_add(l.unpaired_closed);

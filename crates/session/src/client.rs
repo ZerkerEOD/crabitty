@@ -292,9 +292,7 @@ pub(crate) fn paired_target(
         Some(PairedVia::Direct) => {
             direct().ok_or_else(|| format!("{name:?} has no direct endpoint"))
         }
-        Some(PairedVia::Hosted) => {
-            hosted().ok_or_else(|| format!("{name:?} has no hosted route"))
-        }
+        Some(PairedVia::Hosted) => hosted().ok_or_else(|| format!("{name:?} has no hosted route")),
         None => direct()
             .or_else(hosted)
             .ok_or_else(|| format!("{name:?} has neither an endpoint nor a hosted route")),

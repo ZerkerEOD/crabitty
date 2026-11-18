@@ -213,9 +213,7 @@ impl DeviceService {
             secret: Secret::new(&*secret),
             expires_ms,
             role,
-            join: join_material
-                .as_ref()
-                .map(|(j, _)| Secret::new(&j[..])),
+            join: join_material.as_ref().map(|(j, _)| Secret::new(&j[..])),
         }
         .to_string();
         if uri.len() > URI_BUILT_MAX || PairUri::parse(&uri).is_err() {

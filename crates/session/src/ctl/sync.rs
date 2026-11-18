@@ -330,7 +330,12 @@ mod tests {
         assert_eq!(io.out().matches("join-uri").count(), 1);
         assert!(!io.err().contains("join-uri"));
         let mut io = Io::new("TESTJOIN-uri-from-stdin\n");
-        assert_eq!(io.run(|con| run(&Op::Join, &c, con, None)), 0, "{}", io.err());
+        assert_eq!(
+            io.run(|con| run(&Op::Join, &c, con, None)),
+            0,
+            "{}",
+            io.err()
+        );
         assert_eq!(
             f.secrets.borrow().last().map(String::as_str),
             Some("TESTJOIN-uri-from-stdin")

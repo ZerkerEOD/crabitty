@@ -652,9 +652,10 @@ fn pairing_with_the_full_form() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     {
         let seen = Arc::clone(&seen);
-        f.svc.on_paired(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
-            seen.lock().unwrap().push(e.name.clone());
-        }));
+        f.svc
+            .on_paired(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+                seen.lock().unwrap().push(e.name.clone());
+            }));
     }
     let inv = invitation(&f.invite(DeviceRole::ReadWrite));
     let dev = Identity::generate().unwrap();
@@ -1080,9 +1081,16 @@ fn an_invitation_with_join_carries_j_and_the_local_sync_keys_wrap() {
         panic!("{m:?}")
     };
     let parsed = hermitty_pairing::PairUri::parse(uri).unwrap();
-    assert_eq!(parsed.join.as_ref().map(|j| j.as_bytes().to_vec()), Some(vec![7; 32]));
+    assert_eq!(
+        parsed.join.as_ref().map(|j| j.as_bytes().to_vec()),
+        Some(vec![7; 32])
+    );
     let inv = invitation(&m);
-    assert_eq!(*src.0.lock().unwrap(), vec![inv.0], "bound to the invitation");
+    assert_eq!(
+        *src.0.lock().unwrap(),
+        vec![inv.0],
+        "bound to the invitation"
+    );
     // Already deposited: a second deposit is refused.
     assert!(matches!(
         f.ask(
@@ -1118,7 +1126,12 @@ fn an_invitation_with_join_carries_j_and_the_local_sync_keys_wrap() {
     let ControlMsg::Invitation { uri, .. } = &m else {
         panic!("{m:?}")
     };
-    assert!(hermitty_pairing::PairUri::parse(uri).unwrap().join.is_none());
+    assert!(
+        hermitty_pairing::PairUri::parse(uri)
+            .unwrap()
+            .join
+            .is_none()
+    );
     assert_eq!(src.0.lock().unwrap().len(), 1);
 }
 

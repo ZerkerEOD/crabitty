@@ -108,10 +108,10 @@ pub use startup::Startup;
 pub use hermitty_pty::ExitStatus;
 pub use hermitty_pty::WinSize;
 pub use hermitty_text::Scale;
-pub use window::{DetachedTab, RenderReport, TerminalWindow};
 /// The session picker's entries for paired daemons (supporter-services
 /// spec 15; WP-GUI6).
 pub use window::session_picker;
+pub use window::{DetachedTab, RenderReport, TerminalWindow};
 
 /// The in-process event list of finished commands (daily-driver spec
 /// section 20: the audit seam Phase 4 subscribes to).

@@ -162,11 +162,10 @@ fn plan(inner: &Inner, target: &PairTarget, expect: Option<[u8; 16]>) -> Result<
                 endpoints: u.endpoints.clone(),
                 broker,
                 learn_only: false,
-                join: u.join.as_ref().and_then(|j| {
-                    <[u8; 32]>::try_from(j.as_bytes())
-                        .ok()
-                        .map(Zeroizing::new)
-                }),
+                join: u
+                    .join
+                    .as_ref()
+                    .and_then(|j| <[u8; 32]>::try_from(j.as_bytes()).ok().map(Zeroizing::new)),
             })
         }
         PairTarget::ShortCode {
@@ -447,9 +446,9 @@ fn exchange(
             ..
         } => {
             return Err(Fail(
-            ErrorCode::Forbidden,
-            "the daemon refused the pairing".into(),
-            DialOutcome::PairFailed,
+                ErrorCode::Forbidden,
+                "the daemon refused the pairing".into(),
+                DialOutcome::PairFailed,
             ));
         }
         _ => return Err(failed("the daemon did not pair this device")),

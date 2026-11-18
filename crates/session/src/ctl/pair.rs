@@ -1589,7 +1589,11 @@ mod tests {
         // `--join` (J3): this machine's daemon only.
         assert!(matches!(
             parse(&words(&["--join"])).unwrap(),
-            Op::Show { join: true, host: None, .. }
+            Op::Show {
+                join: true,
+                host: None,
+                ..
+            }
         ));
         assert!(parse(&words(&["--join", "-H", "box"])).is_err());
         assert!(matches!(
@@ -1622,7 +1626,17 @@ mod tests {
         };
         let c = FakeConnect::new(fake.clone());
         let mut io = Io::new("");
-        let code = io.run(|con| show(&c, con, Some("box"), DeviceRole::ReadOnly, false, 120, false));
+        let code = io.run(|con| {
+            show(
+                &c,
+                con,
+                Some("box"),
+                DeviceRole::ReadOnly,
+                false,
+                120,
+                false,
+            )
+        });
         assert_eq!(code, exit_code::SUCCESS, "{}", io.err());
         let out = io.out();
         let uri = invitation().uri.0;

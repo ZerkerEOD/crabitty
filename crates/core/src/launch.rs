@@ -1058,9 +1058,7 @@ fn parse_attach(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
                     "direct" => PairedVia::Direct,
                     "hosted" => PairedVia::Hosted,
                     o => {
-                        return Err(ArgsError(format!(
-                            "attach: --via {o:?}: direct or hosted"
-                        )));
+                        return Err(ArgsError(format!("attach: --via {o:?}: direct or hosted")));
                     }
                 });
             }
@@ -1820,7 +1818,8 @@ mod session_tests {
         );
         assert_eq!(ok(&["a"]), SessionCommand::Attach(AttachSession::default()));
         // `-D NAME [--via]` (supporter-services 16; J3).
-        let SessionCommand::Attach(a) = ok(&["attach", "-D", "build box", "--via", "hosted"]) else {
+        let SessionCommand::Attach(a) = ok(&["attach", "-D", "build box", "--via", "hosted"])
+        else {
             panic!("attach -D");
         };
         assert_eq!(

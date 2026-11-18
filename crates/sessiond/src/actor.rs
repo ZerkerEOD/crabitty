@@ -4028,10 +4028,7 @@ pub fn daemon_ports(
                 "platform".into(),
                 format!("{:?}", e.platform).to_lowercase().into(),
             );
-            data.insert(
-                "role".into(),
-                crate::devices::role_word(e.role).into(),
-            );
+            data.insert("role".into(), crate::devices::role_word(e.role).into());
             bus.raise(crate::events::host_event(
                 bus.host(),
                 hermitty_notify::EventKind::DevicePaired,
@@ -4219,11 +4216,13 @@ pub fn daemon_ports(
     if let Some(s) = &sync {
         devices.set_join_source(Arc::clone(s) as Arc<dyn crate::devices::JoinSource>);
         let s = Arc::downgrade(s);
-        dial.set_join_sink(Arc::new(move |j: &[u8; 32], inv: &[u8; 16], wrap: &[u8]| {
-            s.upgrade()
-                .ok_or_else(|| "the sync agent stopped".to_owned())?
-                .adopt_join_wrap(j, inv, wrap)
-        }));
+        dial.set_join_sink(Arc::new(
+            move |j: &[u8; 32], inv: &[u8; 16], wrap: &[u8]| {
+                s.upgrade()
+                    .ok_or_else(|| "the sync agent stopped".to_owned())?
+                    .adopt_join_wrap(j, inv, wrap)
+            },
+        ));
     }
     phase6.dial = Some(Arc::clone(&dial));
     let ports = Ports {
