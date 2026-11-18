@@ -706,6 +706,23 @@ fn the_agent_requests_keeps_and_renews_grants() {
     }
 }
 
+/// The renewal thread: a `ServiceSet` wakes it and it asks at once;
+/// `stop` ends it.
+#[test]
+fn the_renewal_thread_asks_after_a_service_set() {
+    let w = World::with("thread", |o| o.agent = true);
+    let c = test_credential();
+    w.fake.require_credential(&c);
+    w.set(ServiceKind::Sync, &format!("http://{c}@127.0.0.1:9/sync"));
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while w.grant_requests() == 0 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(w.grant_requests(), 1);
+    w.svc.stop();
+    assert_eq!(state_of(&w.status(ServiceKind::Sync)), ServiceState::Ready);
+}
+
 /// 9.1: a credential is sent only to the URL it was set with; a URL that
 /// only the configuration names gets no bearer (and so no request).
 #[test]

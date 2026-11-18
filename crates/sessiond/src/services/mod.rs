@@ -363,6 +363,8 @@ struct Inner {
     /// the first request or renewal; never on the actor).
     grants: Mutex<HashMap<(Service, KeyId), Grant>>,
     loaded: Mutex<bool>,
+    /// Whether a credential is held per service (`None`: not looked up).
+    creds: Mutex<[Option<bool>; 3]>,
     state: Mutex<[SvcState; 3]>,
     /// The renewal thread's wake-ups: `(wake, stop)`.
     wake: (Mutex<(bool, bool)>, Condvar),
@@ -400,6 +402,7 @@ impl ServicesService {
             file: Mutex::new(file),
             grants: Mutex::new(HashMap::new()),
             loaded: Mutex::new(false),
+            creds: Mutex::new([None; 3]),
             state: Mutex::new(Default::default()),
             wake: (Mutex::new((false, false)), Condvar::new()),
             thread: Mutex::new(None),
@@ -513,14 +516,29 @@ impl Inner {
             .map(|u| (u, from_set))
     }
 
-    /// The credential of `s` from the key store (wiped on drop).
+    /// The credential of `s` from the key store (wiped on drop). Whether
+    /// one is held is remembered, so the renewal thread does not ask the
+    /// key store again for a service without one.
     fn credential(&self, s: Service) -> Option<Zeroizing<String>> {
-        let store = self.o.key_store.as_ref()?;
-        let v = store.get(&credential_service(), s.as_str()).ok()??;
-        let v = Zeroizing::new(v);
-        std::str::from_utf8(&v)
-            .ok()
-            .map(|c| Zeroizing::new(c.to_owned()))
+        let c = (|| {
+            let store = self.o.key_store.as_ref()?;
+            let v = store.get(&credential_service(), s.as_str()).ok()??;
+            let v = Zeroizing::new(v);
+            std::str::from_utf8(&v)
+                .ok()
+                .map(|c| Zeroizing::new(c.to_owned()))
+        })();
+        lock(&self.creds)[idx(s)] = Some(c.is_some());
+        c
+    }
+
+    /// Whether the agent may renew `s` itself: its URL was set here and a
+    /// credential is (or may be: not looked up yet) held, and the daemon
+    /// has a network path to the service.
+    fn may_renew(&self, s: Service) -> bool {
+        self.o.exchanges.is_some()
+            && lock(&self.creds)[idx(s)] != Some(false)
+            && self.url(s).is_some_and(|(_, from_set)| from_set)
     }
 
     /// The URL with its credential, when both were set with `ServiceSet`.
@@ -678,6 +696,9 @@ impl Inner {
     fn renew_due(&self) {
         self.ensure_loaded();
         for s in Service::ALL {
+            if !self.may_renew(s) {
+                continue;
+            }
             let Some(url) = self.credential_url(s) else {
                 continue;
             };
@@ -819,6 +840,9 @@ impl Inner {
         let st = lock(&self.state).clone();
         let mut next = u64::MAX;
         for s in Service::ALL {
+            if !self.may_renew(s) {
+                continue;
+            }
             let e = &st[idx(s)];
             let at = match self.daemon_grant_cached(s) {
                 Some(g) => {
@@ -873,6 +897,7 @@ impl Inner {
         }
         *file = Ok(next);
         drop(file);
+        lock(&self.creds)[idx(s)] = Some(u.credential().is_some());
         lock(&self.state)[idx(s)] = SvcState::default();
         self.wake();
         ControlMsg::Done
@@ -896,6 +921,7 @@ impl Inner {
             *file = Ok(next);
         }
         drop(file);
+        lock(&self.creds)[idx(s)] = Some(false);
         lock(&self.state)[idx(s)] = SvcState::default();
         ControlMsg::Done
     }
