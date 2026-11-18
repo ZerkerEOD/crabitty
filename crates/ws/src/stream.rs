@@ -6,6 +6,7 @@ use std::any::Any;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::conn::{
     self, CLOSE_INVALID_DATA, CLOSE_PROTOCOL, CLOSE_TOO_BIG, Event, HalfLink, Link, Rx, Shared,
@@ -195,15 +196,69 @@ fn split_tcp(io: Box<dyn ReadWrite>) -> io::Result<SplitIo> {
             "into_halves needs a TcpStream underneath; use into_halves_with",
         )
     })?;
-    let reader = sock.try_clone()?;
+    split_tcp_stream(*sock)
+}
+
+/// The split of a TCP socket for [`WsStream::into_halves_with`]: a read
+/// half, a write half and a shutdown that ends both from any thread.
+///
+/// On Unix `shutdown(Both)` ends a read blocked on another thread; on
+/// Windows it does not (Winsock's `shutdown` with `SD_RECEIVE` affects only
+/// later calls), so there the read half has a short socket read timeout and
+/// a timed-out read looks at the shutdown flag before it reads again. The
+/// read half owns the socket's read timeout.
+pub fn split_tcp_stream(sock: TcpStream) -> io::Result<SplitIo> {
+    let reader = TcpReader::new(sock.try_clone()?)?;
+    let stopped = Arc::clone(&reader.stopped);
     let writer = sock.try_clone()?;
     Ok(SplitIo {
         reader: Box::new(reader),
         writer: Box::new(writer),
         shutdown: WsShutdown::new(move || {
+            stopped.store(true, Ordering::Release);
             let _ = sock.shutdown(Shutdown::Both);
         }),
     })
+}
+
+/// How often a TCP read blocked on Windows looks whether the split stream
+/// was shut down ([`split_tcp_stream`]).
+#[cfg(windows)]
+const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The read half of [`split_tcp_stream`]: the end of the stream once the
+/// shutdown ran.
+struct TcpReader {
+    sock: TcpStream,
+    stopped: Arc<AtomicBool>,
+}
+
+impl TcpReader {
+    fn new(sock: TcpStream) -> io::Result<Self> {
+        #[cfg(windows)]
+        sock.set_read_timeout(Some(STOP_POLL))?;
+        Ok(Self {
+            sock,
+            stopped: Arc::new(AtomicBool::new(false)),
+        })
+    }
+}
+
+impl Read for TcpReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.stopped.load(Ordering::Acquire) {
+                return Ok(0);
+            }
+            match self.sock.read(buf) {
+                Err(e)
+                    if cfg!(windows)
+                        && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(_) if self.stopped.load(Ordering::Acquire) => return Ok(0),
+                r => return r,
+            }
+        }
+    }
 }
 
 impl WsStream {

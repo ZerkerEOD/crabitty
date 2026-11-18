@@ -35,7 +35,7 @@ pub mod fuzz;
 mod handshake;
 mod stream;
 
-pub use stream::{SplitIo, WsReader, WsShutdown, WsStream, WsText, WsWriter};
+pub use stream::{SplitIo, WsReader, WsShutdown, WsStream, WsText, WsWriter, split_tcp_stream};
 
 /// The largest message on a data socket (spec 8.2).
 pub const MAX_MESSAGE: usize = 64 << 10;

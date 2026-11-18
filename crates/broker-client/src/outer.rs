@@ -198,6 +198,9 @@ struct Reader {
     rio: TcpStream,
     buf: Vec<u8>,
     shared: Arc<Shared>,
+    /// A split read half on Windows ([`split`]): a timed-out socket read
+    /// is not the caller's but the poll for `shut`; the read goes on.
+    poll_shut: bool,
 }
 
 impl Read for Reader {
@@ -265,6 +268,12 @@ impl Read for Reader {
             let n = match self.rio.read(&mut self.buf) {
                 Ok(n) => n,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e)
+                    if self.poll_shut
+                        && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    continue;
+                }
                 Err(e) => {
                     if shared.lock().shut {
                         return Ok(0);
@@ -369,6 +378,7 @@ impl OuterTls {
                 rio,
                 buf: vec![0; READ_CHUNK],
                 shared,
+                poll_shut: false,
             },
         })
     }
@@ -396,10 +406,23 @@ pub(crate) fn split(io: Box<dyn ReadWrite>) -> io::Result<SplitIo> {
     let any: Box<dyn std::any::Any + Send> = io;
     let any = match any.downcast::<OuterTls>() {
         Ok(t) => {
-            let shared = t.reader.shared.clone();
+            // On Windows `shutdown(Both)` does not end a read blocked on
+            // another thread (Winsock's `SD_RECEIVE` affects only later
+            // calls): the split read half polls `shut` between short
+            // socket reads instead. The halves own the socket's timeouts.
+            #[cfg(windows)]
+            let reader = {
+                let mut r = t.reader;
+                r.rio.set_read_timeout(Some(STOP_POLL))?;
+                r.poll_shut = true;
+                r
+            };
+            #[cfg(not(windows))]
+            let reader = t.reader;
+            let shared = reader.shared.clone();
             let stop = shared.clone();
             return Ok(SplitIo {
-                reader: Box::new(t.reader),
+                reader: Box::new(reader),
                 writer: Box::new(Writer(shared)),
                 shutdown: WsShutdown::new(move || stop.close()),
             });
@@ -412,16 +435,13 @@ pub(crate) fn split(io: Box<dyn ReadWrite>) -> io::Result<SplitIo> {
             "not a stream this crate opened (TCP or the outer TLS)",
         )
     })?;
-    let reader = sock.try_clone()?;
-    let writer = sock.try_clone()?;
-    Ok(SplitIo {
-        reader: Box::new(reader),
-        writer: Box::new(writer),
-        shutdown: WsShutdown::new(move || {
-            let _ = sock.shutdown(std::net::Shutdown::Both);
-        }),
-    })
+    hermitty_ws::split_tcp_stream(*sock)
 }
+
+/// How often the split read half of the outer TLS looks whether it was
+/// shut down, on Windows ([`split`]).
+#[cfg(windows)]
+const STOP_POLL: Duration = Duration::from_millis(50);
 
 /// A socket timeout no shorter than 1 ms (zero means "none" to the OS
 /// call and is refused by std).
