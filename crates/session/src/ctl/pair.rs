@@ -45,7 +45,7 @@ use super::run::Console;
 /// `pair`'s usage.
 fn usage() -> String {
     format!(
-        "usage: {0} pair [-H HOST | --join] [--role ro|rw|admin] [--broker] [--ttl SECONDS]\n       \
+        "usage: {0} pair [-H HOST] [--join] [--role ro|rw|admin] [--broker] [--ttl SECONDS]\n       \
          {0} pair accept [--address ADDR] [--fingerprint SHA256:…] [--name NAME] [--file FILE]\n       \
          (the pairing URI or short code is read from standard input or FILE, never an argument)",
         hermitty_brand::BINARY_NAME
@@ -137,13 +137,6 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
             o => return Err(common::unexpected(o)),
         }
     }
-    if join && host.is_some() {
-        return Err(
-            "pair --join works for this machine's own daemon only: another host's invitation \
-             cannot carry this device's sync key yet (use `sync invite` after pairing)"
-                .into(),
-        );
-    }
     Ok(Op::Show {
         host,
         role,
@@ -227,6 +220,29 @@ pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>) -> u8 {
     }
 }
 
+/// `pair -H HOST --join` (7.5, 11.3): a join wrap of this desktop's sync
+/// key bound to the host's invitation, made by the local background
+/// session service, deposited with the host; the link gains `&j=`.
+fn join_remote(
+    c: &dyn Connect,
+    remote: &mut dyn common::Daemon,
+    inv: &hermitty_session_client::Invitation,
+) -> Result<String, String> {
+    let mut local = c
+        .connect(None, false)
+        .map_err(|e| format!("this machine's background session service: {e}"))?;
+    let m = local
+        .join_mint(inv.inv_id)
+        .map_err(|e| format!("the sync key could not be wrapped here: {e}"))?;
+    remote
+        .join_deposit(inv.inv_id, m.wrap.expose())
+        .map_err(|e| format!("the host did not take the sync key's wrap: {e}"))?;
+    let mut u = hermitty_pairing::PairUri::parse(inv.uri.expose())
+        .map_err(|_| "the host's pairing link does not parse".to_owned())?;
+    u.join = Some(hermitty_pairing::Secret::new(m.secret.expose()));
+    Ok(u.to_string())
+}
+
 fn show(
     c: &dyn Connect,
     con: &mut Console<'_>,
@@ -247,15 +263,29 @@ fn show(
         Ok(i) => i.daemon_key_id,
         Err(e) => return req_fail(con, &what, e),
     };
+    // Another host's invitation cannot carry this desktop's sync key by
+    // itself: the key is wrapped here (`JoinMint` to this machine's
+    // background session service) and the wrap deposited with the host
+    // (`JoinDeposit`); `j` goes only into the link (7.5, 11.3).
+    let remote_join = join && host.is_some();
     let mut inv = match d.invite(InviteParams {
         role,
         ttl_s,
         via: InviteVia { tls: true, broker },
-        join,
+        join: join && !remote_join,
     }) {
         Ok(i) => i,
         Err(e) => return req_fail(con, "the invitation", e),
     };
+    if remote_join {
+        match join_remote(c, &mut *d, &inv) {
+            Ok(u) => inv.uri.0 = u,
+            Err(m) => {
+                let _ = d.invite_cancel(inv.inv_id);
+                return fail(con, exit_code::FAILURE, &m);
+            }
+        }
+    }
     let uri = Wiped(std::mem::take(&mut inv.uri.0));
     let mut prefix = [0u8; 4];
     prefix.copy_from_slice(&inv.inv_id[..4]);
@@ -652,6 +682,10 @@ pub(crate) mod common {
             let _ = (inv_id, wrap);
             Err(RequestError::Unsupported(Feature::Sync))
         }
+        fn invite_cancel(&mut self, inv_id: [u8; 16]) -> Result<(), RequestError> {
+            let _ = inv_id;
+            Ok(())
+        }
     }
 
     impl Daemon for Connection {
@@ -747,6 +781,9 @@ pub(crate) mod common {
         }
         fn join_deposit(&mut self, inv_id: [u8; 16], wrap: &[u8]) -> Result<(), RequestError> {
             Connection::join_deposit(self, inv_id, wrap)
+        }
+        fn invite_cancel(&mut self, inv_id: [u8; 16]) -> Result<(), RequestError> {
+            Connection::invite_cancel(self, inv_id)
         }
     }
 
@@ -1653,7 +1690,9 @@ mod tests {
                 ..
             }
         ));
-        assert!(parse(&words(&["--join", "-H", "box"])).is_err());
+        // `--join` with a host (after Phase 6): the local service wraps the
+        // sync key for the host's invitation.
+        assert!(parse(&words(&["--join", "-H", "box"])).is_ok());
         assert!(matches!(
             parse(&words(&["accept", "--address", "10.0.0.1:4433"])).unwrap(),
             Op::Accept {
@@ -1665,7 +1704,6 @@ mod tests {
             &["--ttl", "10"][..],
             &["--ttl", "601"],
             &["--role", "root"],
-            &["--join", "-H", "box"],
             &["-H", "-oProxyCommand=x"],
             // The secret is never an argument.
             &["accept", "SCHEME:v1?d=x"],
@@ -1712,6 +1750,62 @@ mod tests {
         );
         // Nothing on standard error carries the secret.
         assert!(!io.err().contains("SECRET"));
+    }
+
+    #[test]
+    fn join_with_a_host_wraps_the_key_here_and_deposits_it_there() {
+        let real = hermitty_pairing::PairUri {
+            daemon_key_id: hermitty_crypto::KeyId([9; 16]),
+            daemon_name: "box".into(),
+            endpoints: vec!["127.0.0.1:4433".into()],
+            broker: None,
+            inv_id: [1; 16],
+            secret: hermitty_pairing::Secret::new(&[0x5a; 32]),
+            expires_ms: 4_000_000_000_000,
+            role: DeviceRole::ReadWrite,
+            join: None,
+        }
+        .to_string();
+        let mut inv = invitation();
+        inv.uri = SecretText(real);
+        let fake = Fake {
+            invitation: Some(inv),
+            info: Some(info()),
+            join: Some(hermitty_session_client::JoinMaterial {
+                secret: Secret([0x33; 32]),
+                wrap: hermitty_session_client::SecretBytes(vec![7; 61]),
+            }),
+            ..Fake::default()
+        };
+        let c = FakeConnect::new(fake.clone());
+        let mut io = Io::new("");
+        let code = io.run(|con| {
+            show(
+                &c,
+                con,
+                Some("box"),
+                DeviceRole::ReadWrite,
+                false,
+                120,
+                true,
+            )
+        });
+        assert_eq!(code, exit_code::SUCCESS, "{}", io.err());
+        let log = fake.log.borrow().clone();
+        // The host's invitation has no join of its own; the local service
+        // made the wrap, the host got it.
+        assert!(log.iter().any(|l| l == "invite ReadWrite 120 false false"), "{log:?}");
+        assert!(log.iter().any(|l| l == "join_mint 1"), "{log:?}");
+        assert!(log.iter().any(|l| l == "join_deposit 1 61"), "{log:?}");
+        assert_eq!(*c.hosts.borrow(), vec![Some("box".to_string()), None]);
+        let printed = io
+            .out()
+            .lines()
+            .find(|l| l.starts_with(hermitty_brand::PAIR_URI_SCHEME))
+            .unwrap()
+            .to_owned();
+        let u = hermitty_pairing::PairUri::parse(&printed).unwrap();
+        assert!(u.join.is_some(), "the link carries j");
     }
 
     #[test]
