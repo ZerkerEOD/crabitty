@@ -99,6 +99,19 @@ limit-guard:
 
 ci: fmt lint test fuzz-regressions deny brand-check plugin-guards session-guards wording-guard limit-guard
 
+# Linux: builds the release binaries and installs the launcher, the helpers
+# and bundled plugins (<prefix>/lib/<dir name>/), the desktop entry,
+# AppStream metainfo, icons, the systemd user unit (not enabled) and the
+# terminfo entry. PREFIX defaults to ~/.local; DESTDIR stages a package
+# (docs/user/install.md).
+install-user:
+    scripts/install-linux.sh install
+
+# Removes what `install-user` installed (same PREFIX and DESTDIR). Settings,
+# sessions and data are kept.
+uninstall-user:
+    scripts/install-linux.sh uninstall
+
 # Type-checks and lints the Windows build from Linux. Needs
 # `rustup target add x86_64-pc-windows-msvc`; nothing is linked, so no Windows
 # SDK is needed. The test-only crates are excluded because ring's build script

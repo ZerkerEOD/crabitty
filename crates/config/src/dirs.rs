@@ -12,7 +12,11 @@
 //!   loader finds it (`<ENV_PREFIX>_CONFIG`, then the platform location), so
 //!   `plugins.lock` sits next to the file `+plugin disable` edits.
 //! - Bundled plugins: `<exe dir>/plugins`, else (Unix)
-//!   `<exe dir>/../lib/<dir>/plugins`, the first that exists.
+//!   `<prefix>/lib/<dir>/plugins`, else `<prefix>/share/<dir>/plugins`,
+//!   the first that exists. `<prefix>` is the parent of the executable's
+//!   directory, or, for a helper installed in `<prefix>/lib/<dir>/` (the GTK
+//!   host, the session and plugin executables), the directory two levels
+//!   up (`docs/user/install.md`).
 //!
 //! - Runtime (Unix only; remote-sessions spec 18.1): `$XDG_RUNTIME_DIR/<dir>`
 //!   when the variable is absolute, else `None` (the session daemon then
@@ -90,11 +94,9 @@ impl AppDirs {
             )
         };
         let bundled = exe.and_then(Path::parent).and_then(|bin| {
-            let mut candidates = vec![bin.join("plugins")];
-            if !windows && let Some(prefix) = bin.parent() {
-                candidates.push(prefix.join("lib").join(dir).join("plugins"));
-            }
-            candidates.into_iter().find(|c| c.is_dir())
+            bundled_candidates(bin, windows)
+                .into_iter()
+                .find(|c| c.is_dir())
         });
         let runtime = if windows {
             None
@@ -110,6 +112,38 @@ impl AppDirs {
             runtime,
         })
     }
+}
+
+/// The directories searched for bundled plugins, in order, for an
+/// executable in `bin` (see the module documentation).
+pub fn bundled_candidates(bin: &Path, windows: bool) -> Vec<PathBuf> {
+    let dir = hermitty_brand::DIR_NAME;
+    let mut candidates = vec![bin.join("plugins")];
+    if windows {
+        return candidates;
+    }
+    // A helper in `<prefix>/lib/<dir>/` has its prefix two levels up.
+    let in_lib_dir = bin.file_name().is_some_and(|n| n == dir)
+        && bin
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "lib");
+    let prefix = if in_lib_dir {
+        bin.parent().and_then(Path::parent)
+    } else {
+        bin.parent()
+    };
+    if let Some(prefix) = prefix {
+        for c in [
+            prefix.join("lib").join(dir).join("plugins"),
+            prefix.join("share").join(dir).join("plugins"),
+        ] {
+            if !candidates.contains(&c) {
+                candidates.push(c);
+            }
+        }
+    }
+    candidates
 }
 
 #[cfg(test)]
@@ -226,6 +260,48 @@ mod tests {
         let exe = base.join("bin").join("x");
         let d = AppDirs::resolve(false, &env(&[("HOME", "/h")]), Some(&exe)).unwrap();
         assert_eq!(d.bundled.as_deref(), Some(lib.as_path()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bundled_candidates_for_launcher_and_helpers() {
+        let dir = hermitty_brand::DIR_NAME;
+        let prefix = Path::new("/p");
+        let lib = prefix.join("lib").join(dir);
+        let share = prefix.join("share").join(dir).join("plugins");
+        // The launcher in <prefix>/bin.
+        assert_eq!(
+            bundled_candidates(&prefix.join("bin"), false),
+            [
+                prefix.join("bin").join("plugins"),
+                lib.join("plugins"),
+                share.clone()
+            ]
+        );
+        // A helper in <prefix>/lib/<dir>: its own plugins directory is the
+        // lib one, and the share one is still searched.
+        assert_eq!(
+            bundled_candidates(&lib, false),
+            [lib.join("plugins"), share]
+        );
+        // Windows: beside the executable only.
+        assert_eq!(
+            bundled_candidates(Path::new(r"C:\P"), true),
+            [Path::new(r"C:\P").join("plugins")]
+        );
+    }
+
+    #[test]
+    fn bundled_plugins_under_share_for_a_helper() {
+        let base = std::env::temp_dir().join(format!("appdirs-share-{}", std::process::id()));
+        let dir = hermitty_brand::DIR_NAME;
+        let share = base.join("share").join(dir).join("plugins");
+        let helper_dir = base.join("lib").join(dir);
+        std::fs::create_dir_all(&share).unwrap();
+        std::fs::create_dir_all(&helper_dir).unwrap();
+        let exe = helper_dir.join("x");
+        let d = AppDirs::resolve(false, &env(&[("HOME", "/h")]), Some(&exe)).unwrap();
+        assert_eq!(d.bundled.as_deref(), Some(share.as_path()));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

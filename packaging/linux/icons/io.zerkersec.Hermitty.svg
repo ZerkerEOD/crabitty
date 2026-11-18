@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Application icon: a crimson shell spiral above a prompt, on black.
+     128 x 128 design grid; scales to any size (hicolor scalable/apps). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a1a1c"/>
+      <stop offset="1" stop-color="#050505"/>
+    </linearGradient>
+    <linearGradient id="shell" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f0294f"/>
+      <stop offset="1" stop-color="#b3122b"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <rect x="10" y="10" width="108" height="108" rx="24" fill="none" stroke="#b3122b" stroke-width="4"/>
+  <!-- Spiral of half circles: radii 32, 24, 16, 8 about two centres,
+       (68,56) above the axis and (76,56) below it, so every turn keeps an
+       8-unit gap. -->
+  <path d="M36 56a32 32 0 0 1 64 0a24 24 0 0 1-48 0a16 16 0 0 1 32 0a8 8 0 0 1-16 0"
+        fill="none" stroke="url(#shell)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Prompt -->
+  <path d="M28 90l12 9-12 9" fill="none" stroke="#f2f2f2" stroke-width="6"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M48 108h20" fill="none" stroke="#f2f2f2" stroke-width="6" stroke-linecap="round"/>
+</svg>
