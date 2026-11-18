@@ -124,8 +124,10 @@ would refuse.
 `devices.json` (daemon, `<state>/sessiond/`), exactly the layout of spec 4.2: at most 64
 devices (no key twice), `platform` one of `linux windows macos ios android other`, `role`
 one of `read-only read-write admin`, `added_by` a key id or `local` or `ssh`, names at most
-64 bytes, `next_key` different from `key`; at most 256 `invitations_burned` (the oldest is
-dropped first) and 1 024 `denied_tickets` (expired ones pruned; never dropped while live).
+64 bytes, `next_key` different from `key`; at most 256 `invitations_burned`, each
+`{ "id": <32 hex>, "at_ms": u64 }` (the time it was burned; on every load and every burn the
+daemon drops the entries older than one day, then the oldest beyond 256; J1), and 1 024
+`denied_tickets` (expired ones pruned; never dropped while live).
 
 `daemons.json` (device, `<state>/device/`), our layout (the spec fixes only the discipline):
 

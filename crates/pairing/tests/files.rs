@@ -58,7 +58,7 @@ fn registry() -> Registry {
     let mut r = Registry::default();
     r.add(entry("laptop")).unwrap();
     r.add(entry("phone")).unwrap();
-    r.burn([7; 16]);
+    r.burn([7; 16], 50);
     r.routing_id = Some([8; 16]);
     r.deny_ticket([9; 16], 100, 0).unwrap();
     r

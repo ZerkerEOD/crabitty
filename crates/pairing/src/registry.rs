@@ -26,6 +26,9 @@ pub const MAX_DEVICES: usize = 64;
 pub const MAX_KNOWN_DAEMONS: usize = 256;
 /// The most burned invitation ids kept (4.2).
 pub const BURNED_MAX: usize = 256;
+/// How long a burned invitation id is kept (4.2 as amended at J1: one
+/// day; an invitation lives at most 600 s, 7.1).
+pub const BURNED_KEEP_MS: u64 = 24 * 60 * 60 * 1000;
 /// The most denied ticket ids kept (4.2).
 pub const DENIED_MAX: usize = 1024;
 /// The most direct endpoints of a known daemon (as in the URI, 7.2).
@@ -109,13 +112,23 @@ pub struct DaemonRotation {
     pub announced_ms: u64,
 }
 
+/// A burned invitation id and when it was burned (4.2 as amended at J1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BurnedInvitation {
+    /// The invitation id.
+    pub id: [u8; 16],
+    /// When it was burned (Unix ms).
+    pub at_ms: u64,
+}
+
 /// A daemon's registry (4.2).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Registry {
     /// The devices (at most [`MAX_DEVICES`]).
     pub devices: Vec<DeviceEntry>,
-    /// Burned invitation ids (at most [`BURNED_MAX`]).
-    pub invitations_burned: Vec<[u8; 16]>,
+    /// Burned invitation ids with their time (at most [`BURNED_MAX`];
+    /// [`Registry::prune_burned`] drops those older than a day).
+    pub invitations_burned: Vec<BurnedInvitation>,
     /// The broker routing id (8.3).
     pub routing_id: Option<[u8; 16]>,
     /// Denied ticket ids with their expiry (at most [`DENIED_MAX`]).
@@ -166,8 +179,13 @@ impl Registry {
             invitations_burned: f
                 .invitations_burned
                 .iter()
-                .map(|h| unhex16(h))
-                .collect::<Result<_, _>>()?,
+                .map(|b| {
+                    Ok(BurnedInvitation {
+                        id: unhex16(&b.id)?,
+                        at_ms: b.at_ms,
+                    })
+                })
+                .collect::<Result<_, PairError>>()?,
             routing_id: f.routing_id.as_deref().map(unhex16).transpose()?,
             denied_tickets: f
                 .denied_tickets
@@ -196,7 +214,14 @@ impl Registry {
         let f = RegistryFile {
             v: 1,
             devices: self.devices.iter().map(DeviceJson::of).collect(),
-            invitations_burned: self.invitations_burned.iter().map(|b| hex(b)).collect(),
+            invitations_burned: self
+                .invitations_burned
+                .iter()
+                .map(|b| BurnedJson {
+                    id: hex(&b.id),
+                    at_ms: b.at_ms,
+                })
+                .collect(),
             routing_id: self.routing_id.as_ref().map(|b| hex(b)),
             denied_tickets: self
                 .denied_tickets
@@ -289,16 +314,36 @@ impl Registry {
         Ok(())
     }
 
-    /// Records a burned invitation id, dropping the oldest beyond
-    /// [`BURNED_MAX`].
-    pub fn burn(&mut self, inv_id: [u8; 16]) {
-        if self.invitations_burned.contains(&inv_id) {
-            return;
+    /// Records a burned invitation id at `now_ms` (4.2 as amended at J1):
+    /// first drops the entries older than a day ([`Registry::prune_burned`]),
+    /// then, beyond [`BURNED_MAX`], the oldest.
+    pub fn burn(&mut self, inv_id: [u8; 16], now_ms: u64) {
+        self.prune_burned(now_ms);
+        if !self.is_burned(&inv_id) {
+            self.invitations_burned.push(BurnedInvitation {
+                id: inv_id,
+                at_ms: now_ms,
+            });
         }
-        if self.invitations_burned.len() >= BURNED_MAX {
-            self.invitations_burned.remove(0);
+        if self.invitations_burned.len() > BURNED_MAX {
+            // Oldest first (stable: equal times keep their order).
+            self.invitations_burned.sort_by_key(|b| b.at_ms);
+            let extra = self.invitations_burned.len() - BURNED_MAX;
+            self.invitations_burned.drain(..extra);
         }
-        self.invitations_burned.push(inv_id);
+    }
+
+    /// Drops the burned ids older than [`BURNED_KEEP_MS`] at `now_ms` (the
+    /// daemon runs it on every load and every burn, 4.2).
+    pub fn prune_burned(&mut self, now_ms: u64) {
+        let cutoff = now_ms.saturating_sub(BURNED_KEEP_MS);
+        self.invitations_burned.retain(|b| b.at_ms >= cutoff);
+    }
+
+    /// Whether `inv_id` is a recorded burned id.
+    #[must_use]
+    pub fn is_burned(&self, inv_id: &[u8; 16]) -> bool {
+        self.invitations_burned.iter().any(|b| b.id == *inv_id)
     }
 
     /// Denies a ticket id until `exp_ms`, after dropping expired entries;
@@ -516,7 +561,7 @@ impl KnownDaemons {
 struct RegistryFile {
     v: u32,
     devices: Vec<DeviceJson>,
-    invitations_burned: Vec<String>,
+    invitations_burned: Vec<BurnedJson>,
     routing_id: Option<String>,
     denied_tickets: Vec<DeniedJson>,
     daemon_rotation: Option<RotationJson>,
@@ -547,6 +592,13 @@ struct PushJson {
     push_id: String,
     relay_url: String,
     enabled: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BurnedJson {
+    id: String,
+    at_ms: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -835,28 +887,35 @@ mod tests {
                 .is_err()
         );
 
+        let id = |i: usize| {
+            let mut b = [0u8; 16];
+            b[0] = (i % 256) as u8;
+            b[1] = (i / 256) as u8;
+            b
+        };
+        // The 256 bound: the oldest go first.
         for i in 0..=BURNED_MAX {
-            r.burn([
-                (i % 256) as u8,
-                (i / 256) as u8,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ]);
+            r.burn(id(i), 1_000 + i as u64);
         }
         assert_eq!(r.invitations_burned.len(), BURNED_MAX);
-        assert_eq!(r.invitations_burned[0][0], 1);
+        assert_eq!(r.invitations_burned[0].id, id(1));
+        assert!(!r.is_burned(&id(0)));
+        assert!(r.is_burned(&id(BURNED_MAX)));
+        // Burning again keeps one entry.
+        r.burn(id(BURNED_MAX), 2_000);
+        assert_eq!(r.invitations_burned.len(), BURNED_MAX);
+        // The day rule: everything older than a day goes at the next burn.
+        r.burn(id(999), 1_000 + BURNED_MAX as u64 + BURNED_KEEP_MS);
+        assert_eq!(r.invitations_burned.len(), 2);
+        assert!(r.is_burned(&id(999)) && r.is_burned(&id(BURNED_MAX)));
+        r.prune_burned(u64::MAX);
+        assert!(r.invitations_burned.is_empty());
+        // A burst within the day still ends at 256.
+        for i in 0..1000 {
+            r.burn(id(i), 5_000);
+        }
+        assert_eq!(r.invitations_burned.len(), BURNED_MAX);
+        assert!(r.is_burned(&id(999)) && !r.is_burned(&id(0)));
 
         for i in 0..DENIED_MAX {
             r.deny_ticket(

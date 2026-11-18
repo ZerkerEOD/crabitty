@@ -624,7 +624,7 @@ fn registry_files() {
     let full = json!({
         "v": 1,
         "devices": [device_json(&a, "laptop"), full_dev],
-        "invitations_burned": [hex(&pattern::<16>(32))],
+        "invitations_burned": [{ "id": hex(&pattern::<16>(32)), "at_ms": 1_763_300_000_000u64 }],
         "routing_id": hex(&pattern::<16>(33)),
         "denied_tickets": [{ "tid": hex(&pattern::<16>(34)), "exp_ms": 1_763_400_000_000u64 }],
         "daemon_rotation": { "next_key_id": c.key_id().hex(), "announced_ms": 1_763_300_000_000u64 },
@@ -736,10 +736,19 @@ fn registry_files() {
             }),
         ),
         (
+            "burned-without-time",
+            mutate(&|v| v["invitations_burned"] = json!([hex(&pattern::<16>(32))])),
+        ),
+        (
             "too-many-burned",
             mutate(&|v| {
-                v["invitations_burned"] =
-                    json!((0..257u32).map(|i| format!("{i:032x}")).collect::<Vec<_>>());
+                v["invitations_burned"] = json!(
+                    (0..257u32)
+                        .map(
+                            |i| json!({ "id": format!("{i:032x}"), "at_ms": 1_763_300_000_000u64 })
+                        )
+                        .collect::<Vec<_>>()
+                );
             }),
         ),
     ];
