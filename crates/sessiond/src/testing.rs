@@ -146,6 +146,20 @@ pub struct TestOptions {
     /// (`None`: spec 6.3's; a test that pairs more than 5 times a minute
     /// from loopback raises the unpaired rate).
     pub net_limits: Option<crate::listen::NetLimits>,
+    /// Phase 6 (EXIT6), with [`services`](Self::services): the plugin
+    /// tool whose `net-fetch` helper makes the relay agent's, the grant
+    /// agent's and (without [`sync_exchanges`](Self::sync_exchanges)) the
+    /// sync agent's exchanges, as in the daemon; see [`built_binary`].
+    /// `None`: no helper (no exchange reaches the network). The same tool
+    /// shows desktop notifications without a client, so a test that sets it
+    /// turns the default rules off (`notify.default_rules = false`).
+    pub helper: Option<PathBuf>,
+    /// Phase 6 (EXIT6): the sync agent's network (in-process exchanges, or
+    /// a loopback HTTP client for a Go sync server); `None`: the helper's.
+    pub sync_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
+    /// Phase 6 (EXIT6): the sync agent's grants; `None`: the grant
+    /// agent's device-subject sync grant, as in the daemon.
+    pub sync_grants: Option<Arc<dyn crate::sync::SyncGrants>>,
 }
 
 impl Default for TestOptions {
@@ -173,6 +187,9 @@ impl Default for TestOptions {
             devices: Vec::new(),
             device_key: None,
             net_limits: None,
+            helper: None,
+            sync_exchanges: None,
+            sync_grants: None,
         }
     }
 }
@@ -420,7 +437,7 @@ impl TestDaemon {
                 Some(key_store),
                 &late,
                 &crate::actor::PortOptions {
-                    helper: None,
+                    helper: o.helper.clone(),
                     test_channels: Some(true),
                     plugin_compiler: o.plugin_compiler.clone(),
                     plugin_tool: o.plugin_tool.clone(),
@@ -431,8 +448,8 @@ impl TestDaemon {
                     // and the managed rules read it (sync stays off unless
                     // the test's config enables it).
                     sources: Some(sources.clone()),
-                    sync_exchanges: None,
-                    sync_grants: None,
+                    sync_exchanges: o.sync_exchanges.clone(),
+                    sync_grants: o.sync_grants.clone(),
                 },
             )?;
             (p, Some(s))

@@ -4,11 +4,14 @@
 //! real TLS; the Phase 5 read-only enforcement points refuse input and
 //! intents from the read-only device; admin-only requests (13.1, 4.3) are
 //! refused for read-write; a revoked device's connection closes and it gets
-//! nothing after; the public-bind refusal without the opt-in.
+//! nothing after; the public-bind refusal without the opt-in; `Dial` from a
+//! GUI-kind client through its own local test daemon (6.5, EXIT6): the
+//! local daemon pairs by the URI (`PairVia`), then splices a TLS
+//! connection made with its device key, over which the client attaches
+//! and types into the remote pane.
 //!
-//! Not here (wave 3): `Dial` from a GUI-kind client through the local test
-//! daemon (DIAL), channel data and grant prompts to a read-only device
-//! (the plugin host in a test daemon has no plugin installed here; the
+//! Not here: channel data and grant prompts to a read-only device (the
+//! plugin host in a test daemon has no plugin installed here; the
 //! enforcement point is the Phase 5 one, unchanged, tested by
 //! `exit_readonly_channel`).
 
@@ -25,6 +28,7 @@ use hermitty_session_proto::msg::{
 };
 use hermitty_session_tls::PinnedKeys;
 use hermitty_sessiond::listen::ListenConfig;
+use hermitty_sessiond::testing::{TestDaemon, TestOptions};
 
 fn forbidden(m: &ControlMsg) -> bool {
     matches!(
@@ -210,4 +214,95 @@ fn the_listener_refuses_public_addresses_without_the_opt_in() {
         w.is_err()
             || hermitty_session_transport::check_bind(w.unwrap().address.unwrap(), false).is_err()
     );
+}
+
+/// `Dial` from a GUI-kind client through its local daemon (6.5): the
+/// client's local daemon (holding the device identity, 13.2) pairs with
+/// the remote daemon by the pairing URI (`PairVia`), then dials it over
+/// TLS; on the splice the client says its own hello to the remote daemon,
+/// which sees the paired device (read-write, not admin), and attaches and
+/// types into the remote pane. The splice is a network connection to the
+/// remote daemon: `Dial` on it is refused.
+#[test]
+fn a_gui_client_dials_through_its_local_daemon() {
+    use std::sync::Arc;
+
+    use exit6_common::half_b::Wire;
+    use hermitty_crypto::KeySigner;
+    use hermitty_session_client::{
+        Connection, DialDialer, HelloOptions, PairTarget, PairedVia, SecretText,
+    };
+    use hermitty_session_proto::msg::{DialTarget, Platform};
+    use hermitty_session_transport::{Autostart, PeerKind, connect_local};
+
+    let td = daemon();
+    let admin = td.connect();
+    let sid = session(&admin, "dialled");
+    let inv = invite(&admin, DeviceRole::ReadWrite);
+    let rkey = daemon_key(&td);
+    let dev = fresh_device();
+    let local = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        device_key: Some(dev.clone() as Arc<dyn KeySigner>),
+        ..TestOptions::default()
+    })
+    .expect("local daemon");
+    // The GUI pairs through its local daemon (7.9).
+    let mut c = Connection::open(
+        connect_local(&local.endpoint(), Autostart::Never).expect("local socket"),
+        HelloOptions::new(ClientKind::Gui, "exit6"),
+    )
+    .expect("local hello");
+    let paired = c
+        .pair_via(
+            &PairTarget::Uri(SecretText(inv.uri.clone())),
+            "desk",
+            Platform::Linux,
+            None,
+        )
+        .expect("paired via the local daemon");
+    assert!(
+        matches!(paired, PairedVia::Paired { daemon_key_id, .. } if daemon_key_id == rkey.key_id().0),
+        "{paired:?}"
+    );
+    let e = td
+        .device_service()
+        .unwrap()
+        .registry()
+        .lookup(&dev.key_id())
+        .cloned()
+        .expect("the local daemon's device key is registered");
+    assert_eq!(e.role, DeviceRole::ReadWrite);
+    assert_eq!(e.platform, Platform::Linux);
+
+    // Dial: the local daemon makes the TLS connection with the device key
+    // and splices it to the client.
+    let target = DialTarget::Tls {
+        addr: hermitty_session_transport::format_endpoint(td.tls_addr().unwrap()),
+        daemon_key: rkey.sec1().to_vec(),
+    };
+    let dialer = DialDialer {
+        local: local.endpoint(),
+        target: target.clone(),
+    };
+    let spliced = dialer
+        .dial_through(connect_local(&local.endpoint(), Autostart::Never).expect("local socket"))
+        .expect("dialled through the local daemon");
+    assert_eq!(spliced.peer().kind, PeerKind::Tls);
+    let mut w = Wire::over(spliced);
+    let (adm, ceiling, f) = w.hello(ClientKind::Gui);
+    assert!(!adm, "a read-write device is no admin");
+    assert_eq!(ceiling, Role::ReadWrite);
+    assert_ne!(f & hermitty_session_proto::features::DEVICES, 0);
+    let pane = w.attach(SessionTarget::Id(sid));
+    w.type_into(pane, b"echo dialled\r");
+    assert!(wait_until(|| td.scripts().written(pane) == b"echo dialled\r"));
+    // The splice is a network connection at the remote daemon: no `Dial`
+    // from there (6.6).
+    w.control(ControlMsg::Dial { target });
+    let m = w.expect("Error", |m| matches!(m, ControlMsg::Error { .. }));
+    assert!(forbidden(&m), "{m:?}");
+    // The local daemon's own connection is unaffected.
+    assert!(c.list(false).is_ok());
 }

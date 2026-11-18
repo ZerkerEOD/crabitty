@@ -12,11 +12,15 @@
 //! - five wrong proofs burn the invitation; a proof replayed on another
 //!   TLS connection fails (exporter binding); an unpaired connection that
 //!   sends anything but `PairRequest` is closed;
-//! - a wrong pin fails the handshake ("daemon key changed").
-//!
-//! Not here: the expired invitation (needs the registry's clock; covered
-//! by the registry's unit tests, `devices::tests`), the invitation with
-//! `join` (the join wrap's deposit and fetch are SYNCD's, wave 3).
+//! - a wrong pin fails the handshake ("daemon key changed");
+//! - an expired invitation pairs nothing over TLS (EXIT6: the daemon's
+//!   real clock; the test waits for the invitation's own expiry, 30 s, the
+//!   shortest `ttl_s`);
+//! - an invitation with `join` end to end (EXIT6): the showing daemon's
+//!   sync agent holds `K_sync` (a first round against an in-process sync
+//!   server); the new desktop's local daemon pairs through `PairVia` with
+//!   the URI, fetches the wrap on that connection and adopts the key; its
+//!   next round brings the showing device's settings.
 
 #![cfg(unix)]
 
@@ -34,6 +38,7 @@ use hermitty_session_proto::msg::{
 };
 use hermitty_session_proto::{Decoder, Encoder, Limits, Message, features};
 use hermitty_session_tls::{PinnedKeys, TlsError};
+use hermitty_sessiond::testing::{TestDaemon, TestOptions};
 
 #[test]
 fn pairing_by_uri_attaches_types_and_detaches() {
@@ -328,4 +333,187 @@ fn send(s: &mut UnixStream, c: ControlMsg) {
         .encode(&Message::Control(c), &mut out)
         .unwrap();
     s.write_all(&out).unwrap();
+}
+
+/// An expired invitation (7.1) over TLS: after its `expires_ms` the right
+/// proof on a fresh connection is refused and nothing is registered.
+#[test]
+fn an_expired_invitation_pairs_nothing() {
+    use exit6_common::half_b::now_ms;
+    let td = daemon();
+    let admin = td.connect();
+    admin.send(ControlMsg::InviteCreate {
+        role: DeviceRole::ReadWrite,
+        ttl_s: 30,
+        via: hermitty_session_proto::msg::InviteVia {
+            tls: true,
+            broker: false,
+        },
+        join: false,
+    });
+    let (inv_id, secret, expires_ms) = match admin.expect("Invitation", |m| {
+        matches!(m, ControlMsg::Invitation { .. } | ControlMsg::Error { .. })
+    }) {
+        ControlMsg::Invitation {
+            inv_id,
+            secret,
+            expires_ms,
+            ..
+        } => (inv_id, secret, expires_ms),
+        m => panic!("{m:?}"),
+    };
+    assert!(expires_ms > now_ms() && expires_ms <= now_ms() + 30_000);
+    // Wait for the invitation's own expiry (the daemon's clock is the
+    // system clock): a deadline, not a guess.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    while now_ms() <= expires_ms + 100 {
+        assert!(
+            std::time::Instant::now() < end,
+            "the clock did not pass the expiry"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let dev = fresh_device();
+    let mut n = connect(
+        td.tls_addr().unwrap(),
+        &dev,
+        PinnedKeys::One(daemon_key(&td)),
+    )
+    .unwrap();
+    n.hello(ClientKind::Mobile);
+    let proof = hermitty_pairing::pair_proof(&secret, &inv_id, &dev.public(), &n.pair_exporter());
+    assert!(matches!(
+        n.pair_request(inv_id, proof),
+        ControlMsg::Error {
+            code: ErrorCode::Forbidden,
+            ..
+        }
+    ));
+    assert!(n.closed_within(T));
+    assert!(
+        td.device_service()
+            .unwrap()
+            .registry()
+            .lookup(&dev.key_id())
+            .is_none()
+    );
+}
+
+/// An invitation with `join` (7.5, 11.3) end to end: the showing daemon's
+/// sync agent holds `K_sync`; its invitation's URI carries `&j=`; the new
+/// desktop's local daemon pairs with that URI through `PairVia`, fetches
+/// the join wrap on the pairing connection and adopts the key (same
+/// epoch); its next round applies the showing device's synced settings.
+/// The sync server is the sync crate's in-process fake (the Go server runs
+/// in exit test 9).
+#[test]
+fn an_invitation_with_join_hands_the_sync_key_to_the_new_desktop() {
+    use std::sync::Arc;
+
+    use exit6_common::half_b::SharedExchanges;
+    use hermitty_crypto::KeySigner;
+    use hermitty_session_client::{Connection, HelloOptions, PairTarget, PairedVia, SecretText};
+    use hermitty_session_transport::{Autostart, connect_local};
+    use hermitty_sync::testing::{Authorizer, FakeSyncServer};
+
+    let server = Arc::new(FakeSyncServer::new(
+        Arc::new(hermitty_relay_client::SystemClock::new()),
+        Authorizer::None,
+    ));
+    let ex: Arc<dyn hermitty_sessiond::relay::Exchanges> = Arc::new(SharedExchanges(
+        server.clone() as Arc<dyn hermitty_relay_client::Exchange>,
+    ));
+    let sync_cfg = "sync.enabled = true\nservices.sync = \"http://127.0.0.1:9\"\nnotify.default_rules = false\n";
+    let shower = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        tls_listen: Some("127.0.0.1:0".parse().unwrap()),
+        net_limits: Some(exit6_common::relaxed()),
+        device_key: Some(fresh_device() as Arc<dyn KeySigner>),
+        sync_exchanges: Some(ex.clone()),
+        config_toml: format!("{sync_cfg}notify.long_command = \"17s\"\n"),
+        ..TestOptions::default()
+    })
+    .expect("showing daemon");
+    let admin = shower.connect();
+    admin.send(ControlMsg::SyncNow);
+    let m = admin.expect("SyncNow answer", |m| {
+        matches!(m, ControlMsg::Done | ControlMsg::Error { .. })
+    });
+    assert_eq!(m, ControlMsg::Done, "the first round makes K_sync");
+    admin.send(ControlMsg::SyncStatus);
+    let epoch = match admin.expect("SyncStatusReply", |m| {
+        matches!(m, ControlMsg::SyncStatusReply(_))
+    }) {
+        ControlMsg::SyncStatusReply(s) => s.epoch.expect("a key"),
+        _ => unreachable!(),
+    };
+    admin.send(ControlMsg::InviteCreate {
+        role: DeviceRole::ReadWrite,
+        ttl_s: 120,
+        via: hermitty_session_proto::msg::InviteVia {
+            tls: true,
+            broker: false,
+        },
+        join: true,
+    });
+    let uri = match admin.expect("Invitation", |m| {
+        matches!(m, ControlMsg::Invitation { .. } | ControlMsg::Error { .. })
+    }) {
+        ControlMsg::Invitation { uri, .. } => uri,
+        m => panic!("{m:?}"),
+    };
+    let parsed = hermitty_pairing::PairUri::parse(&uri).expect("URI");
+    assert!(parsed.join.is_some(), "the URI carries j");
+
+    // The new desktop: its local daemon holds its device key.
+    let joiner_key = fresh_device();
+    let joiner = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        device_key: Some(joiner_key.clone() as Arc<dyn KeySigner>),
+        sync_exchanges: Some(ex),
+        config_toml: sync_cfg.into(),
+        ..TestOptions::default()
+    })
+    .expect("joining daemon");
+    let mut c = Connection::open(
+        connect_local(&joiner.endpoint(), Autostart::Never).expect("local socket"),
+        HelloOptions::new(ClientKind::Gui, "exit6"),
+    )
+    .expect("local hello");
+    let paired = c
+        .pair_via(
+            &PairTarget::Uri(SecretText(uri)),
+            "new desk",
+            Platform::Linux,
+            None,
+        )
+        .expect("paired via the local daemon");
+    assert!(matches!(paired, PairedVia::Paired { .. }), "{paired:?}");
+    assert!(
+        shower
+            .device_service()
+            .unwrap()
+            .registry()
+            .lookup(&joiner_key.key_id())
+            .is_some()
+    );
+    // The joiner holds the same key epoch, and its round brings the
+    // showing device's settings.
+    let local = joiner.connect();
+    local.send(ControlMsg::SyncStatus);
+    match local.expect("SyncStatusReply", |m| {
+        matches!(m, ControlMsg::SyncStatusReply(_))
+    }) {
+        ControlMsg::SyncStatusReply(s) => assert_eq!(s.epoch, Some(epoch), "{s:?}"),
+        _ => unreachable!(),
+    }
+    local.send(ControlMsg::SyncNow);
+    let m = local.expect("SyncNow answer", |m| {
+        matches!(m, ControlMsg::Done | ControlMsg::Error { .. })
+    });
+    assert_eq!(m, ControlMsg::Done);
+    let text = std::fs::read_to_string(joiner.root.join("config.toml")).unwrap();
+    assert!(text.contains("17s"), "the shower's settings arrived: {text}");
 }
