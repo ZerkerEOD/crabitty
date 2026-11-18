@@ -9,6 +9,7 @@
 use std::io::{self, Read, Write};
 use std::mem;
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -46,12 +47,14 @@ pub struct Duplex {
 impl Duplex {
     /// A TCP connection (both halves are clones of the socket).
     pub fn tcp(s: TcpStream) -> io::Result<Self> {
-        let reader = s.try_clone()?;
+        let reader = TcpReader::new(s.try_clone()?)?;
+        let stopped = Arc::clone(&reader.stopped);
         let writer = s.try_clone()?;
         Ok(Self {
             reader: Box::new(reader),
             writer: Box::new(writer),
             shutdown: ShutdownHandle::new(move || {
+                stopped.store(true, Ordering::Release);
                 let _ = s.shutdown(std::net::Shutdown::Both);
             }),
         })
@@ -76,6 +79,52 @@ impl Duplex {
 impl std::fmt::Debug for Duplex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Duplex")
+    }
+}
+
+/// How often a TCP read blocked on Windows looks whether the connection
+/// was shut down (see [`TcpReader`]).
+#[cfg(windows)]
+const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The read half of [`Duplex::tcp`]: after the shutdown it reads the end of
+/// the stream. On Unix `shutdown(Both)` ends a `recv` blocked on another
+/// thread; on Windows it does not (Winsock's `shutdown` with `SD_RECEIVE`
+/// affects only later calls), so there the socket gets a short read
+/// timeout and a timed-out read looks at the shutdown flag and reads again.
+struct TcpReader {
+    sock: TcpStream,
+    stopped: Arc<AtomicBool>,
+}
+
+impl TcpReader {
+    fn new(sock: TcpStream) -> io::Result<Self> {
+        #[cfg(windows)]
+        sock.set_read_timeout(Some(STOP_POLL))?;
+        Ok(Self {
+            sock,
+            stopped: Arc::new(AtomicBool::new(false)),
+        })
+    }
+}
+
+impl Read for TcpReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.stopped.load(Ordering::Acquire) {
+                return Ok(0);
+            }
+            match self.sock.read(buf) {
+                Err(e)
+                    if cfg!(windows)
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) => {}
+                Err(_) if self.stopped.load(Ordering::Acquire) => return Ok(0),
+                r => return r,
+            }
+        }
     }
 }
 

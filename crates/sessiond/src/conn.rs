@@ -728,6 +728,27 @@ struct Shared {
     counters: Counters,
     stream_stats: Mutex<StreamStats>,
     log: LogSink,
+    /// Counts this connection in [`Connections::close_all`] until the
+    /// last holder lets go (with it the transport's shutdown handle, which
+    /// on Windows holds a handle of the pipe instance).
+    _live: Live,
+}
+
+/// One connection's share of [`Connections`]' count of connection states
+/// still held anywhere.
+struct Live(Arc<AtomicUsize>);
+
+impl Live {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Shared {
@@ -932,8 +953,12 @@ impl ConnHandle {
 /// The daemon's live connections by id: [`spawn`] adds one before its
 /// hello can complete and the reader removes it when it ends, so the
 /// actor finds the handle of every `Accepted` it receives.
+///
+/// The second field counts the connection states still held anywhere (a
+/// connection's threads, the actor, a service): it falls to zero only once
+/// every connection's threads ended and its transport is closed.
 #[derive(Clone, Default)]
-pub struct Connections(Arc<Mutex<BTreeMap<ConnId, ConnHandle>>>);
+pub struct Connections(Arc<Mutex<BTreeMap<ConnId, ConnHandle>>>, Arc<AtomicUsize>);
 
 impl std::fmt::Debug for Connections {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -971,6 +996,25 @@ impl Connections {
         for c in self.all() {
             c.wake();
         }
+    }
+
+    /// Shuts every registered connection down and waits until no
+    /// connection's state is held any more (its reader and scheduler ended,
+    /// its transport closed), at most until `deadline`; `false` when some
+    /// still were then. The daemon's stop: on Windows a pipe instance a
+    /// connection still holds keeps the pipe's name taken, so the next
+    /// daemon could not bind it.
+    pub fn close_all(&self, deadline: Instant) -> bool {
+        for c in self.all() {
+            c.shutdown();
+        }
+        while self.1.load(Ordering::SeqCst) > 0 {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
     }
 }
 
@@ -1150,6 +1194,7 @@ pub fn spawn(
         counters: Counters::default(),
         stream_stats: Mutex::new(StreamStats::default()),
         log: cfg.log.clone(),
+        _live: Live::new(&cfg.registry.1),
     });
     let handle = ConnHandle(shared.clone());
     lock(&cfg.registry.0).insert(id, handle.clone());

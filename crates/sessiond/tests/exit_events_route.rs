@@ -259,8 +259,19 @@ fn one_attempt_then_stop(root: &Path, options: &str, wrote: usize) {
     }
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(lines(&state, "out").len(), wrote, "before the restart");
+    let dialer = std::sync::Arc::clone(&a.dialer);
     drop(a);
     let _ = td.stop();
+    // The client's end of the connection goes too before the restart: its
+    // link thread ends on its own (it holds the dialer until then), and the
+    // dialer keeps the last transport's shutdown handle. On Windows any
+    // open handle of the pipe keeps its name taken from the next daemon.
+    let until = Instant::now() + Duration::from_secs(10);
+    while std::sync::Arc::strong_count(&dialer) > 1 {
+        assert!(Instant::now() < until, "the client's link did not end");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(dialer);
 }
 
 /// The same root, the channel healthy again: what the outbox recovered is

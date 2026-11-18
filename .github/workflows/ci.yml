@@ -14,7 +14,23 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    # Disk: the hosted runner has about 14 GB free and the workspace's
+    # debug target with full debug info outgrows it (every integration test
+    # file is an executable linking the whole daemon). The gate host builds
+    # the same way: no debug info (panics still name file and line), no
+    # incremental cache. Nothing in the tests reads debug info.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
+      # Preinstalled toolchains no step uses (Android SDK, .NET, GHC,
+      # CodeQL): about 20 GB more room for the target directory.
+      - name: free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       # The GTK shell links the system GTK 4 dynamically (ADR 0109; 4.14 on
@@ -61,12 +77,25 @@ jobs:
       # The launcher's tests exec the GUI binary of another package.
       - run: cargo build --workspace --all-features --bins
         if: ${{ !cancelled() }}
-      - run: cargo test --workspace --all-features --no-fail-fast
+      # Through the gate's skip lister (as `just test`): a test that skipped
+      # (a missing tool; without the services checkout beside the
+      # repository, the Phase 6 tests that run the Go services) is listed
+      # at the end of the log, not read as a pass. Skips do not fail it.
+      - name: cargo test --workspace --all-features --no-fail-fast
         if: ${{ !cancelled() }}
+        run: scripts/phase5/gate-skips.sh cargo test --workspace --all-features --no-fail-fast
+      # Disk: the test executables are not run again; later steps build
+      # what they need (other feature sets) from the libraries kept.
+      - name: free the test executables
+        if: ${{ !cancelled() }}
+        run: df -h / && scripts/ci-free-test-binaries.sh && df -h /
       # The same script as `just fuzz-regressions`.
       - name: fuzz seeds and regressions replay (stable toolchain)
         if: ${{ !cancelled() }}
         run: scripts/fuzz-regressions.sh
+      - name: free the fuzz replay executables
+        if: ${{ !cancelled() }}
+        run: scripts/ci-free-test-binaries.sh && df -h /
       # Remote sessions (docs/specs/remote-sessions.md 3.1, 3.2, 23.6): each
       # executable's own graph; the same script as `just session-guards`.
       - name: session crates stay where they belong
