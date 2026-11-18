@@ -233,7 +233,12 @@ fn scenario(kind: &str, wrapper: &[&str], env: &[(&str, &str)]) {
             .and_then(|l| l.into_iter().find(|s| s.name == ipc))
             .is_some_and(|s| s.clients == 1);
         if opened && !status.trim().is_empty() {
-            assert_eq!(status.trim(), "0", "{kind}: the second launch's status");
+            let err = std::fs::read_to_string(dir.join("second.status.err")).unwrap_or_default();
+            assert_eq!(
+                status.trim(),
+                "0",
+                "{kind}: the second launch's status (its standard error: {err:?})"
+            );
             break;
         }
         if Instant::now() >= deadline {
