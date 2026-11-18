@@ -27,6 +27,15 @@ const GO_TESTS: &[(&str, &[&str])] = &[
         "./internal/broker",
         &["TestControlFixtures", "TestTicketFixtures"],
     ),
+    // The client's push vectors and hosted-relay samples
+    // (crates/relay-client/tests/fixtures/, WP-RELAYC6; J2).
+    (
+        "./internal/relay",
+        &["TestClientHostedSamples", "TestClientPushVectors"],
+    ),
+    // The client's sync conformance vectors (crates/sync/conformance/
+    // vectors/, WP-SYNCC) against the Go server's handler (J2).
+    ("./internal/sync", &["TestConformanceVectorsShared"]),
     (
         "./internal/brand",
         &[

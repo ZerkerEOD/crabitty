@@ -192,6 +192,47 @@ fn raise(core: &Core, events: Vec<WatcherEvent>, origin: &str) {
     }
 }
 
+/// The diagnostic of spec 9.8 for a watch whose hosted monitoring ends
+/// (the relay's `service_ends`, read through `Watcher::service_ends`; J2):
+/// "hosted monitoring of <host> ends on <UTC date>", so a silent stop is
+/// never mistaken for "host is fine". Raised once per watch and end time.
+pub(crate) fn service_end_text(label: &str, ends_ms: u64) -> String {
+    let when = hermitty_notify::format_rfc3339(ends_ms);
+    let day = when.get(..10).unwrap_or(&when);
+    format!(
+        "hosted monitoring of {} ends on {day} (UTC): its daemon's relay service is ending; after \
+         that this host's alerts stop",
+        hermitty_session_proto::text::sanitize(label, 64)
+    )
+}
+
+/// Raises the 9.8 diagnostic for every watch whose end is new.
+fn raise_service_ends(
+    core: &Core,
+    w: &Watcher,
+    seen: &mut std::collections::HashMap<[u8; 16], u64>,
+) {
+    let ends = w.service_ends();
+    seen.retain(|h, _| ends.iter().any(|(e, _)| e == h));
+    for (handle, ends_ms) in ends {
+        if seen.get(&handle) == Some(&ends_ms) {
+            continue;
+        }
+        seen.insert(handle, ends_ms);
+        let hex: String = handle.iter().map(|b| format!("{b:02x}")).collect();
+        let label = core
+            .state
+            .get()
+            .held
+            .into_iter()
+            .find(|h| h.handle == hex)
+            .map_or_else(|| hex.clone(), |h| h.host_label);
+        let m = service_end_text(&label, ends_ms);
+        log(&m);
+        core.to_actor(RelayMsg::Diagnostic(m));
+    }
+}
+
 /// Logs the first failed exchange of a run of failures (the relay-down
 /// diagnostic comes only after 10 minutes; this says why at once).
 struct Noted {
@@ -228,6 +269,7 @@ fn run(core: &Arc<Core>, relay: RelayUrl, rx: &Receiver<Cmd>) {
         failing: std::sync::atomic::AtomicBool::new(false),
     });
     let mut watcher: Option<Watcher> = None;
+    let mut ends_seen = std::collections::HashMap::new();
     // Commands that arrived before the identity and the stored keys loaded.
     let mut pending: Vec<Cmd> = Vec::new();
     let mut retry_at = core.opts.clock.mono_ms();
@@ -297,6 +339,21 @@ fn run(core: &Arc<Core>, relay: RelayUrl, rx: &Receiver<Cmd>) {
             if !events.is_empty() {
                 raise(core, events, &origin);
             }
+            raise_service_ends(core, w, &mut ends_seen);
         }
+    }
+}
+
+#[cfg(test)]
+mod service_end_tests {
+    /// Spec 9.8 (J2): the diagnostic names the host and the UTC day, and a
+    /// hostile label is sanitised.
+    #[test]
+    fn the_service_end_diagnostic_names_the_host_and_the_day() {
+        // 2025-11-18T00:00:00Z
+        let t = super::service_end_text("build\u{1b}[31m-box", 1_763_424_000_000);
+        assert!(t.contains("ends on 2025-11-18 (UTC)"), "{t}");
+        assert!(t.starts_with("hosted monitoring of build"), "{t}");
+        assert!(!t.contains('\u{1b}'), "{t}");
     }
 }

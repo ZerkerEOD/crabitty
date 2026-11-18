@@ -469,6 +469,27 @@ pub fn parse_push_registration(body: &[u8]) -> Result<[u8; 16], RelayError> {
 mod tests {
     use super::*;
 
+    /// Supporter-services 10.1 (J2): a deny-listed subject gets `402
+    /// not_entitled` from the relay (sync answers 401 for the same case);
+    /// the client reads it as `NotEntitled`, never as a transport failure.
+    #[test]
+    fn a_deny_listed_subject_is_not_entitled() {
+        let r = HttpResponse {
+            status: 402,
+            headers: Vec::new(),
+            body: br#"{"error":"not_entitled"}"#.to_vec(),
+        };
+        let e = expect_status(&r, 202).unwrap_err();
+        assert!(matches!(
+            e,
+            RelayError::Relay {
+                status: 402,
+                code: ErrorCode::NotEntitled
+            }
+        ));
+        assert_eq!(e.code(), Some(ErrorCode::NotEntitled));
+    }
+
     #[test]
     fn shape_check_counts_depth_outside_strings_only() {
         assert!(json_shape_ok(br#"{"a":[{"b":"[[[[[[{{{{"}]}"#, 3));

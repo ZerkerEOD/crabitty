@@ -333,6 +333,7 @@ fn helper_passes_queries(tool: &Path, url: &str) -> bool {
         },
         timeout: Duration::from_secs(5),
         cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        max_body: crate::relay::exchange::MAX_ANSWER_BODY,
     };
     let r = ex.exchange(HttpRequest {
         method: "GET".into(),
