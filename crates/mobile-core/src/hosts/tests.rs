@@ -1225,6 +1225,7 @@ fn start_reads_ticket_expiries_in_the_background() {
 // ---------------------------------------------------------- file discipline
 
 /// A core over `dir` with the real agent (daemons.json from disk).
+#[cfg(unix)]
 fn real_core(dir: &Path) -> (Arc<MobileCore>, Arc<RecordingCoreEvents>) {
     let events = Arc::new(RecordingCoreEvents::default());
     let core = MobileCore::with_clock(
@@ -1239,6 +1240,7 @@ fn real_core(dir: &Path) -> (Arc<MobileCore>, Arc<RecordingCoreEvents>) {
     (core, events)
 }
 
+#[cfg(unix)]
 fn mobile_dir(dir: &Path) -> PathBuf {
     let m = dir.join("state").join("mobile");
     super::files::ensure_dir(&m, super::files::Owner::of(&dir.join("state"))).unwrap();

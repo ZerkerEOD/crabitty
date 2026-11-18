@@ -36,7 +36,8 @@ mod config;
 mod engine;
 mod files;
 
-#[cfg(test)]
+// Against a loopback Go sync server (its key file is written 0600: Unix).
+#[cfg(all(test, unix))]
 mod go_tests;
 #[cfg(test)]
 mod tests;

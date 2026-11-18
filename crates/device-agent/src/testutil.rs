@@ -32,6 +32,7 @@ impl TempDir {
             std::process::id(),
             r.iter().map(|b| format!("{b:02x}")).collect::<String>()
         ));
+        #[cfg_attr(not(unix), allow(unused_mut))] // `mode` is Unix-only
         let mut d = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
