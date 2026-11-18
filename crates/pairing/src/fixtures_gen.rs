@@ -742,10 +742,13 @@ fn registry_files() {
         (
             "too-many-burned",
             mutate(&|v| {
-                v["invitations_burned"] =
-                    json!((0..257u32)
-                        .map(|i| json!({ "id": format!("{i:032x}"), "at_ms": 1_763_300_000_000u64 }))
-                        .collect::<Vec<_>>());
+                v["invitations_burned"] = json!(
+                    (0..257u32)
+                        .map(
+                            |i| json!({ "id": format!("{i:032x}"), "at_ms": 1_763_300_000_000u64 })
+                        )
+                        .collect::<Vec<_>>()
+                );
             }),
         ),
     ];

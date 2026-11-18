@@ -52,8 +52,8 @@ pub use proof::{
     rotate_device_message, rotate_device_verify, short_form, short_inv_id,
 };
 pub use registry::{
-    BURNED_KEEP_MS, BURNED_MAX, BurnedInvitation, DENIED_MAX, DaemonRotation, DeviceEntry, KnownDaemon, KnownDaemons, MAX_DEVICES,
-    MAX_KNOWN_DAEMONS, PushEntry, Registry,
+    BURNED_KEEP_MS, BURNED_MAX, BurnedInvitation, DENIED_MAX, DaemonRotation, DeviceEntry,
+    KnownDaemon, KnownDaemons, MAX_DEVICES, MAX_KNOWN_DAEMONS, PushEntry, Registry,
 };
 pub use uri::{JoinUri, MAX_ENDPOINTS, MAX_URI, PairUri};
 
