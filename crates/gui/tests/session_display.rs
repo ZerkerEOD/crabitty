@@ -176,6 +176,37 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Waits (at most [`LIMIT`]) until the instance under runtime directory
+/// `runtime` confirms an `Activate` request (it only raises the window it
+/// has): its endpoint is served and its UI thread answers.
+fn wait_for_instance(runtime: &Path) -> Result<(), String> {
+    let dir = runtime.join(hermitty_brand::DIR_NAME);
+    let request = hermitty_ipc::Request::Activate {
+        activation_token: None,
+    };
+    let deadline = Instant::now() + LIMIT;
+    let mut last = String::from("no endpoint");
+    while Instant::now() < deadline {
+        let endpoint = std::fs::read_dir(&dir).ok().and_then(|d| {
+            d.flatten().map(|e| e.path()).find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("instance-") && n.ends_with(".sock"))
+            })
+        });
+        if let Some(endpoint) = endpoint {
+            match hermitty_ipc::connect_at(&endpoint, &request, hermitty_launch::APP_VERSION) {
+                Ok(hermitty_ipc::Response::Done) => return Ok(()),
+                r => last = format!("{r:?}"),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!(
+        "the instance never confirmed a request (last: {last})"
+    ))
+}
+
 fn scenario(kind: &str, wrapper: &[&str], env: &[(&str, &str)]) {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let td = TestDaemon::scripted().expect("test daemon");
@@ -219,6 +250,17 @@ fn scenario(kind: &str, wrapper: &[&str], env: &[(&str, &str)]) {
     assert!(cols >= 20 && rows >= 5, "{kind}: window area {cols}x{rows}");
     let p = td.scripts().started()[0];
     td.scripts().output(p, b"from the daemon\r\n");
+    // The instance serves its endpoint only after its first frame, and
+    // starts its per-process services on the UI thread right then
+    // (daily-driver spec 10.2, 19.1); the attach and the window's size
+    // come earlier. A second launch in that stretch gets `Failed` after
+    // the instance's 100 ms (10.4, as specified). So the second launch
+    // starts once the instance has confirmed a request of its own.
+    if let Err(e) = wait_for_instance(&dir.join("run")) {
+        stop(&mut child);
+        let _ = std::fs::remove_dir_all(&dir);
+        panic!("{kind}: {e}");
+    }
     // A second launch's `OpenSession` opens a session window in the first
     // process (replied within the instance's 100 ms; the window attaches
     // on its own thread).
