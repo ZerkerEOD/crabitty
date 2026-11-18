@@ -96,7 +96,8 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     fn push(&mut self, kind: CtlKind, item: Option<ItemId>, text: &str, rect: [i32; 4]) -> usize {
-        let id = FIRST_ID.saturating_add(u16::try_from(self.out.len()).unwrap_or(u16::MAX - FIRST_ID));
+        let id =
+            FIRST_ID.saturating_add(u16::try_from(self.out.len()).unwrap_or(u16::MAX - FIRST_ID));
         self.out.push(Ctl {
             kind,
             id,
@@ -154,8 +155,7 @@ impl Builder<'_> {
             }
             Item::Qr(q) => {
                 let px = q.module_px(u32::try_from(w.min(360)).unwrap_or(0)).max(2);
-                let side = i32::try_from(u32::try_from(q.side()).unwrap_or(0) * px)
-                    .unwrap_or(0);
+                let side = i32::try_from(u32::try_from(q.side()).unwrap_or(0) * px).unwrap_or(0);
                 self.push(CtlKind::Qr(q.clone()), None, "", [x, self.y, side, side]);
                 self.y += side + m.gap();
             }
@@ -292,7 +292,10 @@ mod tests {
             confirm: None,
         };
         let (ctls, h) = layout(&v, &M);
-        let kinds: Vec<_> = ctls.iter().map(|c| std::mem::discriminant(&c.kind)).collect();
+        let kinds: Vec<_> = ctls
+            .iter()
+            .map(|c| std::mem::discriminant(&c.kind))
+            .collect();
         assert_eq!(kinds.len(), 7);
         let qr = &ctls[1];
         // 29 modules of 12 px (360 / 29), placed below the heading.

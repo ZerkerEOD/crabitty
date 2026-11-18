@@ -93,7 +93,11 @@ pub fn entries(daemons: &[KnownDaemon]) -> Vec<Entry> {
                 key_id: d.key_id,
                 via: Via::Direct,
                 title: name.clone(),
-                detail: format!("{} \u{b7} {} \u{b7} {role}", Via::Direct.label(), clean(e, 255)),
+                detail: format!(
+                    "{} \u{b7} {} \u{b7} {role}",
+                    Via::Direct.label(),
+                    clean(e, 255)
+                ),
             });
         }
         if d.hosted {
@@ -219,7 +223,12 @@ mod tests {
     #[test]
     fn key_changed_offers_only_pair_again() {
         let daemon = d(1, "server", &["192.0.2.1:7000"], false);
-        let f = classify(&daemon, "SHA256:old", None, "dial failed (Failed): daemon key changed");
+        let f = classify(
+            &daemon,
+            "SHA256:old",
+            None,
+            "dial failed (Failed): daemon key changed",
+        );
         let (title, lines, action) = failure_view(&f);
         assert_eq!(title, "The key of server changed");
         assert!(lines.contains(&"Known key: SHA256:old".to_owned()));
@@ -231,7 +240,11 @@ mod tests {
             Some("SHA256:new"),
             "the local daemon reached another daemon key",
         );
-        assert!(failure_view(&f).1.contains(&"Presented key: SHA256:new".to_owned()));
+        assert!(
+            failure_view(&f)
+                .1
+                .contains(&"Presented key: SHA256:new".to_owned())
+        );
         let f = classify(&daemon, "x", None, "connection refused");
         assert_eq!(failure_view(&f).2, None);
     }

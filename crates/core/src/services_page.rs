@@ -136,7 +136,8 @@ impl Page for ServicesPage {
                 value: slot.typed.clone(),
                 secret: true,
             });
-            let configured = matches!(&slot.status, Some(Ok(st)) if st.state != ServiceState::Unconfigured);
+            let configured =
+                matches!(&slot.status, Some(Ok(st)) if st.state != ServiceState::Unconfigured);
             items.push(Item::Buttons(vec![
                 Button::new(ItemId::row(SAVE, i), "Save", Tone::Suggested)
                     .enabled(!slot.busy && !slot.typed.is_blank()),
@@ -311,10 +312,16 @@ mod tests {
     fn remove_asks_and_failures_show() {
         let mut p = ServicesPage::new("desk");
         p.start(0);
-        p.answer(Answer::Service(Service::Relay, status(ServiceState::Ready)), 0);
+        p.answer(
+            Answer::Service(Service::Relay, status(ServiceState::Ready)),
+            0,
+        );
         p.activate(ItemId::row(CLEAR, 0), 0);
         assert!(p.view(0).confirm.is_some());
-        assert_eq!(p.confirm(true, 0), vec![Request::ServiceClear(Service::Relay)]);
+        assert_eq!(
+            p.confirm(true, 0),
+            vec![Request::ServiceClear(Service::Relay)]
+        );
         p.answer(
             Answer::Failed(
                 RequestKind::ServiceClear(Service::Relay),

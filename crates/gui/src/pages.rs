@@ -16,9 +16,9 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use gtk4 as gtk;
 
 use crate::connector::Connector;
 use crate::manage::{Context, Executor};
@@ -69,7 +69,11 @@ impl std::fmt::Debug for PageWindow {
 /// "Pair with a host" always talks to the local daemon (7.9). Call on the
 /// GTK main thread.
 pub fn open(kind: PageKind, host: Option<String>, connector: Arc<Connector>) -> PageWindow {
-    let host = if kind == PageKind::PairHost { None } else { host };
+    let host = if kind == PageKind::PairHost {
+        None
+    } else {
+        host
+    };
     let label = host.clone().unwrap_or_else(|| "this computer".to_owned());
     let page = pairing_ui::page(kind, &label);
     let exec = Executor::start(
@@ -319,7 +323,11 @@ fn build(inner: &Rc<Inner>, item: &Item) -> gtk::Widget {
             l.add_css_class("error");
             l.upcast()
         }
-        Item::Reveal { id, label: cap, value } => {
+        Item::Reveal {
+            id,
+            label: cap,
+            value,
+        } => {
             let b = gtk::Box::new(gtk::Orientation::Vertical, 4);
             b.append(&label(cap));
             let v = markup(&format!("<tt>{}</tt>", esc(value.expose())));
@@ -462,9 +470,7 @@ fn qr_widget(q: &QrModules) -> gtk::DrawingArea {
 /// Installs the GTK opener over a connector loaded as `launch` loads its
 /// configuration (the GUI executable, at start).
 pub fn install(launch: &hermitty_core::LaunchOptions) {
-    let _ = pairing_ui::install_opener(Arc::new(GtkOpener::new(Arc::new(Connector::lazy(
-        launch,
-    )))));
+    let _ = pairing_ui::install_opener(Arc::new(GtkOpener::new(Arc::new(Connector::lazy(launch)))));
 }
 
 /// Opens `kind` through the installed opener (the integration owner wires

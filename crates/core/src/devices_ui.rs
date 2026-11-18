@@ -9,9 +9,8 @@
 //! command line drives.
 
 use super::pairing_ui::{
-    Answer, Button, Confirm, DeviceRole, DeviceRow, Item, ItemId, KeyId, Page, PageView,
-    Request, RequestKind, RotationState, RotationStep, SecretString, Tone, ago, clean,
-    failure_text, within,
+    Answer, Button, Confirm, DeviceRole, DeviceRow, Item, ItemId, KeyId, Page, PageView, Request,
+    RequestKind, RotationState, RotationStep, SecretString, Tone, ago, clean, failure_text, within,
 };
 
 const RENAME: u32 = 1000;
@@ -135,8 +134,7 @@ impl DevicesPage {
                 )));
                 items.push(Item::Mono(next.clone()));
                 items.push(Item::Buttons(vec![
-                    Button::new(SWITCH, "Switch now", Tone::Suggested)
-                        .enabled(r.due && !self.busy),
+                    Button::new(SWITCH, "Switch now", Tone::Suggested).enabled(r.due && !self.busy),
                     Button::new(FORCE, "Switch without waiting\u{2026}", Tone::Destructive)
                         .enabled(!r.due && !self.busy),
                     Button::new(REFRESH, "Refresh", Tone::Normal),
@@ -199,8 +197,12 @@ impl Page for DevicesPage {
                             Item::Buttons(vec![
                                 Button::new(ItemId::row(RENAME, i), "Rename", Tone::Normal)
                                     .enabled(!self.busy),
-                                Button::new(ItemId::row(REVOKE, i), "Revoke\u{2026}", Tone::Destructive)
-                                    .enabled(!self.busy),
+                                Button::new(
+                                    ItemId::row(REVOKE, i),
+                                    "Revoke\u{2026}",
+                                    Tone::Destructive,
+                                )
+                                .enabled(!self.busy),
                             ]),
                         ],
                     };
@@ -280,7 +282,12 @@ impl Page for DevicesPage {
 
     fn activate(&mut self, id: ItemId, _now_ms: u64) -> Vec<Request> {
         match id {
-            REFRESH => return vec![Request::ListDevices, Request::Rotation(RotationStep::Status)],
+            REFRESH => {
+                return vec![
+                    Request::ListDevices,
+                    Request::Rotation(RotationStep::Status),
+                ];
+            }
             BEGIN if !self.busy => {
                 self.busy = true;
                 return vec![Request::Rotation(RotationStep::Begin)];
@@ -356,9 +363,14 @@ impl Page for DevicesPage {
                     self.fingerprint = Some(clean(&fp, 64));
                 }
             }
-            Answer::Done(RequestKind::SetRole | RequestKind::RenameDevice | RequestKind::Revoke) => {
+            Answer::Done(
+                RequestKind::SetRole | RequestKind::RenameDevice | RequestKind::Revoke,
+            ) => {
                 self.error = None;
-                return vec![Request::ListDevices, Request::Rotation(RotationStep::Status)];
+                return vec![
+                    Request::ListDevices,
+                    Request::Rotation(RotationStep::Status),
+                ];
             }
             Answer::Failed(RequestKind::Rotation, f) => {
                 self.busy = false;
@@ -468,12 +480,21 @@ mod tests {
                 role: DeviceRole::ReadOnly
             }]
         );
-        assert!(p.choose(ItemId::row(ROLE, 0), 0).is_empty(), "one at a time");
+        assert!(
+            p.choose(ItemId::row(ROLE, 0), 0).is_empty(),
+            "one at a time"
+        );
         assert_eq!(
             p.answer(Answer::Done(RequestKind::SetRole), 0),
-            vec![Request::ListDevices, Request::Rotation(RotationStep::Status)]
+            vec![
+                Request::ListDevices,
+                Request::Rotation(RotationStep::Status)
+            ]
         );
-        p.answer(Answer::Devices(vec![row(2, "phone", DeviceRole::ReadOnly)]), 0);
+        p.answer(
+            Answer::Devices(vec![row(2, "phone", DeviceRole::ReadOnly)]),
+            0,
+        );
         p.activate(ItemId::row(RENAME, 0), 0);
         p.edit(ItemId::row(NAME, 0), "  tablet\u{7}  ");
         assert_eq!(
@@ -494,7 +515,10 @@ mod tests {
         assert!(p.confirm(false, 0).is_empty());
         assert!(p.view(0).confirm.is_none());
         p.activate(ItemId::row(REVOKE, 1), 0);
-        assert_eq!(p.confirm(true, 0), vec![Request::Revoke { key_id: [2; 16] }]);
+        assert_eq!(
+            p.confirm(true, 0),
+            vec![Request::Revoke { key_id: [2; 16] }]
+        );
     }
 
     #[test]
@@ -516,7 +540,11 @@ mod tests {
             0,
         );
         let v = p.view(60_000);
-        assert!(v.items.iter().any(|i| matches!(i, Item::Text(t) if t.contains("1 of 2 devices"))));
+        assert!(
+            v.items
+                .iter()
+                .any(|i| matches!(i, Item::Text(t) if t.contains("1 of 2 devices")))
+        );
         assert!(p.activate(SWITCH, 0).is_empty(), "not due yet");
         assert!(p.activate(FORCE, 0).is_empty());
         let c = p.view(0).confirm.expect("asks before forcing");
@@ -552,7 +580,11 @@ mod tests {
             0,
         );
         let v = p.view(0);
-        assert!(v.items.iter().any(|i| matches!(i, Item::Error(e) if e.starts_with("Not allowed"))));
+        assert!(
+            v.items
+                .iter()
+                .any(|i| matches!(i, Item::Error(e) if e.starts_with("Not allowed")))
+        );
         assert!(!v.items.iter().any(|i| matches!(i, Item::Buttons(_))));
     }
 }

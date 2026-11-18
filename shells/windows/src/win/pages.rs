@@ -100,7 +100,11 @@ pub(crate) fn open(
     host: Option<String>,
     connector: Arc<Connector>,
 ) -> Option<Window<PageWin>> {
-    let host = if kind == PageKind::PairHost { None } else { host };
+    let host = if kind == PageKind::PairHost {
+        None
+    } else {
+        host
+    };
     let label = host.clone().unwrap_or_else(|| "this computer".to_owned());
     let mut page = pairing_ui::page(kind, &label);
     let exec = Executor::start(

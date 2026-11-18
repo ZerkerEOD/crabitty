@@ -21,8 +21,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gtk4 as gtk;
 use gtk::prelude::*;
+use gtk4 as gtk;
 
 use hermitty_config::Config;
 use hermitty_gui::Connector;
@@ -66,7 +66,12 @@ fn pages_on_a_private_x_server() {
     let mut cmd = Command::new(XVFB_PRIVATE);
     cmd.args(["-s", "-screen 0 1280x800x24"])
         .arg(std::env::current_exe().expect("test binary"))
-        .args(["--exact", "pages_on_a_private_x_server", "--nocapture", "--test-threads=1"]);
+        .args([
+            "--exact",
+            "pages_on_a_private_x_server",
+            "--nocapture",
+            "--test-threads=1",
+        ]);
     for k in [
         "WAYLAND_DISPLAY",
         "WAYLAND_SOCKET",
@@ -111,7 +116,13 @@ fn pages_on_a_private_x_server() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(out.status.success(), "the pages child failed:\n{log}");
-    assert!(log.contains("GUI6 PAGES OK"), "the child did not finish:\n{log}");
+    assert!(
+        log.contains("GUI6 PAGES OK"),
+        "the child did not finish:\n{log}"
+    );
+    for l in log.lines().filter(|l| l.starts_with("invite:")) {
+        println!("{l}");
+    }
 }
 
 // ---------------------------------------------------------------- child
@@ -136,7 +147,10 @@ fn window_for(kind: PageKind, c: &Arc<Connector>) -> (PageWindow, Box<dyn pairin
     );
     let page = pairing_ui::page(kind, "test host");
     // The second model is the caller's, to look up button ids by label.
-    (PageWindow::new(page, exec), pairing_ui::page(kind, "test host"))
+    (
+        PageWindow::new(page, exec),
+        pairing_ui::page(kind, "test host"),
+    )
 }
 
 fn spin_until(what: &str, w: &PageWindow, f: impl Fn(&PageView) -> bool) -> PageView {
@@ -194,7 +208,9 @@ fn screenshot(area: &gtk::Widget) -> (usize, usize, Vec<u8>) {
     // Premultiplied BGRA or RGBA: for black and white any channel order
     // gives the same mean.
     let luma = px
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2])) / 3) as u8)
         .collect();
     (tw, th, luma)
@@ -279,7 +295,11 @@ fn child() {
     let (sw, sh, luma) = screenshot(&area);
     let (format, data) = decode(sw, sh, &luma);
     assert_eq!(format.level, 0b00, "error-correction level M");
-    assert_eq!(String::from_utf8(data).expect("UTF-8"), uri, "the URI reads back");
+    assert_eq!(
+        String::from_utf8(data).expect("UTF-8"),
+        uri,
+        "the URI reads back"
+    );
     assert!(
         texts(&v).iter().any(|t| t.starts_with("Expires in")),
         "a countdown"

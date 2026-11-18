@@ -1224,7 +1224,10 @@ impl Page for InviteDialog {
                 items.push(Item::Choice {
                     id: ROLE,
                     label: "Role".to_owned(),
-                    options: DeviceRole::ALL.iter().map(|r| r.label().to_owned()).collect(),
+                    options: DeviceRole::ALL
+                        .iter()
+                        .map(|r| r.label().to_owned())
+                        .collect(),
                     selected: self.role.index(),
                 });
                 items.push(Item::Choice {
@@ -1239,15 +1242,15 @@ impl Page for InviteDialog {
                     Tone::Suggested,
                 )]));
             }
-            InviteState::Creating => items.push(Item::Text("Creating the invitation\u{2026}".into())),
+            InviteState::Creating => {
+                items.push(Item::Text("Creating the invitation\u{2026}".into()))
+            }
             InviteState::Showing {
                 inv, deadline_ms, ..
             } => {
                 match &inv.qr {
                     Some(q) => {
-                        items.push(Item::Text(
-                            "Scan this code with the new device.".to_owned(),
-                        ));
+                        items.push(Item::Text("Scan this code with the new device.".to_owned()));
                         items.push(Item::Qr(q.clone()));
                     }
                     None => items.push(Item::Text(
@@ -1277,7 +1280,9 @@ impl Page for InviteDialog {
                     )));
                 }
                 if inv.hosted {
-                    items.push(Item::Text("Also reachable through the hosted channel.".into()));
+                    items.push(Item::Text(
+                        "Also reachable through the hosted channel.".into(),
+                    ));
                 }
                 self.fingerprint_items(&mut items);
                 let left = deadline_ms.saturating_sub(now_ms) / 1000;
@@ -1294,7 +1299,11 @@ impl Page for InviteDialog {
             }
             InviteState::Paired { name, .. } => {
                 items.push(Item::Text(format!("{name} is paired.")));
-                items.push(Item::Buttons(vec![Button::new(CLOSE, "Close", Tone::Suggested)]));
+                items.push(Item::Buttons(vec![Button::new(
+                    CLOSE,
+                    "Close",
+                    Tone::Suggested,
+                )]));
             }
             InviteState::Expired => {
                 items.push(Item::Text("The invitation expired.".to_owned()));
@@ -1432,7 +1441,9 @@ impl Page for InviteDialog {
                     return vec![Request::ListDevices];
                 }
             }
-            InviteState::Paired { at_ms, .. } if now_ms.saturating_sub(*at_ms) >= CLOSE_AFTER_MS => {
+            InviteState::Paired { at_ms, .. }
+                if now_ms.saturating_sub(*at_ms) >= CLOSE_AFTER_MS =>
+            {
                 self.closed = true;
             }
             _ => {}
@@ -1470,7 +1481,10 @@ const FINISH: ItemId = ItemId(18);
 enum HostState {
     Entry,
     Asking,
-    Compare { key_id: KeyId, fingerprint: String },
+    Compare {
+        key_id: KeyId,
+        fingerprint: String,
+    },
     Pairing,
     Paired {
         name: String,
@@ -1611,8 +1625,12 @@ impl Page for PairHostDialog {
                     !self.link.is_blank()
                 };
                 items.push(Item::Buttons(vec![
-                    Button::new(PAIR, if busy { "Pairing\u{2026}" } else { "Pair" }, Tone::Suggested)
-                        .enabled(ready && !busy),
+                    Button::new(
+                        PAIR,
+                        if busy { "Pairing\u{2026}" } else { "Pair" },
+                        Tone::Suggested,
+                    )
+                    .enabled(ready && !busy),
                     Button::new(FINISH, "Cancel", Tone::Normal),
                 ]));
             }
@@ -1639,7 +1657,11 @@ impl Page for PairHostDialog {
                     role.label()
                 )));
                 items.push(Item::Mono(fingerprint.clone()));
-                items.push(Item::Buttons(vec![Button::new(FINISH, "Close", Tone::Suggested)]));
+                items.push(Item::Buttons(vec![Button::new(
+                    FINISH,
+                    "Close",
+                    Tone::Suggested,
+                )]));
             }
         }
         PageView {
@@ -1912,7 +1934,10 @@ mod tests {
         assert!(d.tick(now + 1000).is_empty());
         assert_eq!(d.tick(now + 2000), vec![Request::ListDevices]);
         assert!(d.tick(now + 4500).is_empty());
-        d.answer(Answer::Devices(vec![device(1, "old"), device(2, "phone")]), now + 4600);
+        d.answer(
+            Answer::Devices(vec![device(1, "old"), device(2, "phone")]),
+            now + 4600,
+        );
         let v = d.view(now + 4600);
         assert!(v.items.contains(&Item::Text("phone is paired.".into())));
         assert!(!d.done());
@@ -1929,7 +1954,11 @@ mod tests {
         // The host's clock is far ahead: the asked lifetime bounds it.
         d.answer(Answer::Invitation(invitation(u64::MAX)), 0);
         d.tick(120_000);
-        assert!(d.view(120_000).items.contains(&Item::Text("The invitation expired.".into())));
+        assert!(
+            d.view(120_000)
+                .items
+                .contains(&Item::Text("The invitation expired.".into()))
+        );
         d.activate(AGAIN, 0);
         d.activate(SHOW, 0);
         d.answer(Answer::Invitation(invitation(60_000)), 0);
@@ -1946,7 +1975,11 @@ mod tests {
         d.answer(Answer::Invitation(inv), 0);
         let v = d.view(0);
         assert!(!v.items.iter().any(|i| matches!(i, Item::Qr(_))));
-        assert!(v.items.iter().any(|i| matches!(i, Item::Reveal { id, .. } if *id == COPY_CODE)));
+        assert!(
+            v.items
+                .iter()
+                .any(|i| matches!(i, Item::Reveal { id, .. } if *id == COPY_CODE))
+        );
         let mut d = InviteDialog::new("desk");
         d.activate(SHOW, 0);
         d.answer(

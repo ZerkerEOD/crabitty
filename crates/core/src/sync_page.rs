@@ -253,7 +253,9 @@ impl Page for SyncPage {
                     self.code = Code::Showing(c);
                 }
             }
-            Answer::Done(k @ (RequestKind::SyncEnable | RequestKind::SyncNow | RequestKind::SyncRotate)) => {
+            Answer::Done(
+                k @ (RequestKind::SyncEnable | RequestKind::SyncNow | RequestKind::SyncRotate),
+            ) => {
                 self.error = None;
                 self.note = Some(
                     match k {
@@ -354,11 +356,16 @@ mod tests {
         p.answer(Answer::Sync(on()), 0);
         p.activate(RECOVERY, 0);
         assert_eq!(p.confirm(true, 0), vec![Request::SyncRecovery]);
-        p.answer(Answer::RecoveryCode(SecretString::new("ABCDE-FGHJK".into())), 0);
+        p.answer(
+            Answer::RecoveryCode(SecretString::new("ABCDE-FGHJK".into())),
+            0,
+        );
         let v = p.view(0);
-        assert!(v.items.iter().any(
-            |i| matches!(i, Item::Reveal { value, .. } if value.expose() == "ABCDE-FGHJK")
-        ));
+        assert!(
+            v.items.iter().any(
+                |i| matches!(i, Item::Reveal { value, .. } if value.expose() == "ABCDE-FGHJK")
+            )
+        );
         assert!(!format!("{v:?}").contains("ABCDE"));
         p.activate(HIDE, 0);
         let v = p.view(0);

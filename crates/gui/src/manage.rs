@@ -23,9 +23,9 @@ use hermitty_session_client::{
 use hermitty_session_proto::msg::{self as m, ErrorCode, InviteVia};
 
 use crate::models::pairing_ui::{
-    Answer, DeviceRole, DeviceRow, FailCode, Failure, Invitation, PairInput, Platform,
-    QrModules, Request, RequestKind, RotationState, RotationStep, SecretString, Service,
-    ServiceState, ServiceStatus, SyncStatus, clean, short_code,
+    Answer, DeviceRole, DeviceRow, FailCode, Failure, Invitation, PairInput, Platform, QrModules,
+    Request, RequestKind, RotationState, RotationStep, SecretString, Service, ServiceState,
+    ServiceStatus, SyncStatus, clean, short_code,
 };
 use crate::models::session_picker::KnownDaemon;
 
@@ -414,11 +414,7 @@ pub struct Executor {
 impl Executor {
     /// Starts the worker; `connect` runs on it, `wake` after each answer.
     #[must_use]
-    pub fn start(
-        mut connect: Connect,
-        ctx: Context,
-        wake: Option<Box<dyn Fn() + Send>>,
-    ) -> Self {
+    pub fn start(mut connect: Connect, ctx: Context, wake: Option<Box<dyn Fn() + Send>>) -> Self {
         let (jobs, rx) = mpsc::channel::<Request>();
         let (tx, answers) = mpsc::channel();
         let _ = std::thread::Builder::new()
@@ -657,7 +653,10 @@ mod tests {
 
     #[test]
     fn qr_for_fits_and_reads_back() {
-        let uri = format!("{}:v1?d=AAAAAAAAAAAAAAAAAAAAAA", hermitty_brand::PAIR_URI_SCHEME);
+        let uri = format!(
+            "{}:v1?d=AAAAAAAAAAAAAAAAAAAAAA",
+            hermitty_brand::PAIR_URI_SCHEME
+        );
         let q = qr_for(&uri).expect("fits");
         let mut m = hermitty_qr::QrMatrix::new(q.size());
         for y in 0..q.size() {
@@ -705,10 +704,16 @@ mod tests {
         let mut key = vec![4u8];
         key.extend((0..64).map(|i| i as u8));
         let got = parse_known_daemons(&known_json(&key)).expect("parses");
-        assert_eq!(got.len(), 1, "the entry whose id does not match is left out");
+        assert_eq!(
+            got.len(),
+            1,
+            "the entry whose id does not match is left out"
+        );
         assert_eq!(got[0].daemon.name, "server");
         assert_eq!(got[0].key, key);
-        assert!(matches!(got[0].direct(), Some(m::DialTarget::Tls { ref addr, .. }) if addr == "192.0.2.1:7000"));
+        assert!(
+            matches!(got[0].direct(), Some(m::DialTarget::Tls { ref addr, .. }) if addr == "192.0.2.1:7000")
+        );
         assert!(parse_known_daemons("{\"v\":2,\"daemons\":[]}").is_err());
         assert!(parse_known_daemons("not json").is_err());
     }
