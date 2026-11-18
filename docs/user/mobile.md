@@ -57,9 +57,11 @@ prompts. Change it later on the host with `hermitty devices role DEVICE ro|rw|ad
 
 A new role takes effect on the phone's next connection. When you lower it, the host closes the
 phone's open connections, so that next connection comes at once: the phone reconnects with
-the new role (view only turns off the keyboard), and the host list shows it. When you raise it again, a
-session that was already open stays view only until you attach to it again. The phone never
-uses more than the role it was paired with; for more, pair it again with the higher role.
+the new role (view only turns off the keyboard), and the host list shows it. When you raise it, the
+host list shows the new role after the phone's next connection, and a session that was already
+open keeps its old role until you attach to it again. The phone follows the role the host gives
+it, also one above the role it was paired with: to make a phone admin, raise its role; there is
+no need to pair it again.
 
 ## Hosts and sessions
 
