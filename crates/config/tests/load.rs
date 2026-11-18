@@ -354,6 +354,71 @@ fn scrollback_limits_accept_unlimited_and_large_values() {
     assert!(apply_edits(old, &[Edit::set("scrollback.lines", "lots")]).is_err());
 }
 
+// ---- tab titles ----
+
+/// `tabs.title` takes "auto", "program", an empty string and templates
+/// whose fields are known.
+#[test]
+fn tab_title_accepts_its_modes_and_templates() {
+    for ok in [
+        "auto",
+        "program",
+        "",
+        "{program} {dir}",
+        "[{title}] {shell} {cwd} {host}",
+        "no braces at all",
+    ] {
+        let c = parse_str(&format!("tabs.title = {ok:?}"), Layer::User)
+            .unwrap_or_else(|r| panic!("{ok:?}: {:#?}", r.diagnostics))
+            .config;
+        assert_eq!(c.tabs.title, ok);
+        assert_eq!(hermitty_config::validate(&c), Ok(()), "{ok:?}");
+    }
+    assert_eq!(Config::default().tabs.title, "auto");
+}
+
+/// A template with a field that does not exist is refused, naming the
+/// field and the ones there are.
+#[test]
+fn tab_title_with_an_unknown_field_is_refused() {
+    let d = only_error(parse_str(
+        "[tabs]\ntitle = \"{program} {folder}\"\n",
+        Layer::User,
+    ));
+    assert_eq!(at(&d), (2, 9), "{d}");
+    assert_eq!(
+        d.message,
+        "`tabs.title`: {folder} is not a field; the fields are {title}, {program}, \
+         {shell}, {dir}, {cwd}, {host}"
+    );
+    let d = only_error(parse_str("tabs.title = \"{}\"", Layer::User));
+    assert!(d.message.contains("{} is not a field"), "{d}");
+    let mut c = Config::default();
+    c.tabs.title = "{folder}".into();
+    assert!(hermitty_config::validate(&c).is_err());
+}
+
+/// A template whose braces do not pair up is refused.
+#[test]
+fn tab_title_with_unbalanced_braces_is_refused() {
+    for (bad, message) in [
+        ("{dir", "`tabs.title`: a \"{\" is not closed with \"}\""),
+        (
+            "{program {dir}",
+            "`tabs.title`: a \"{\" is not closed with \"}\"",
+        ),
+        ("dir}", "`tabs.title`: a \"}\" has no \"{\" before it"),
+        ("{dir}} x", "`tabs.title`: a \"}\" has no \"{\" before it"),
+    ] {
+        let d = only_error(parse_str(&format!("tabs.title = {bad:?}"), Layer::User));
+        assert_eq!(at(&d), (1, 14), "{bad}: {d}");
+        assert_eq!(d.message, message, "{bad}");
+        let mut c = Config::default();
+        c.tabs.title = bad.into();
+        assert!(hermitty_config::validate(&c).is_err(), "{bad}");
+    }
+}
+
 // ---- the documented example ----
 
 const EXAMPLE: &str = include_str!("../example-config.toml");

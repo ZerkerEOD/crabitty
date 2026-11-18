@@ -37,11 +37,12 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"HMTYCF01";
 /// (`[sessiond.listen]`, `[broker]`, `[services]`, `[sync]`) and
 /// `notify.accept_managed` (supporter-services spec 19). 8:
 /// `scrollback.max_memory`, and `scrollback.lines` may be unlimited (its
-/// encoding is unchanged). Version 5 and 6 snapshots are migrated (the
-/// `v5` and `v6` modules: the new keys take their defaults); a version 7
-/// snapshot is not migrated and is simply not used (the header also names
-/// the build, so it only ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 8;
+/// encoding is unchanged). 9: `tabs.title`. Version 5 and 6 snapshots are
+/// migrated (the `v5` and `v6` modules: the new keys take their
+/// defaults); a version 7 or 8 snapshot is not migrated and is simply not
+/// used (the header also names the build, so it only ever served starts of
+/// the same build).
+pub const SNAPSHOT_VERSION: u32 = 9;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -201,7 +202,7 @@ mod v5 {
         clipboard: m::Clipboard,
         mouse: m::Mouse,
         selection: m::Selection,
-        tabs: m::Tabs,
+        tabs: super::Tabs8,
         splits: m::Splits,
         search: m::Search,
         shell_integration: m::ShellIntegration,
@@ -323,7 +324,7 @@ mod v5 {
                 clipboard: c.clipboard,
                 mouse: c.mouse,
                 selection: c.selection,
-                tabs: c.tabs,
+                tabs: c.tabs.into(),
                 splits: c.splits,
                 search: c.search,
                 shell_integration: c.shell_integration,
@@ -382,7 +383,7 @@ mod v6 {
         clipboard: m::Clipboard,
         mouse: m::Mouse,
         selection: m::Selection,
-        tabs: m::Tabs,
+        tabs: super::Tabs8,
         splits: m::Splits,
         search: m::Search,
         shell_integration: m::ShellIntegration,
@@ -477,7 +478,7 @@ mod v6 {
                 clipboard: c.clipboard,
                 mouse: c.mouse,
                 selection: c.selection,
-                tabs: c.tabs,
+                tabs: c.tabs.into(),
                 splits: c.splits,
                 search: c.search,
                 shell_integration: c.shell_integration,
@@ -513,6 +514,27 @@ impl From<Scrollback7> for crate::model::Scrollback {
     fn from(s: Scrollback7) -> Self {
         Self {
             lines: s.lines.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// `[tabs]` up to snapshot version 8: without `title`.
+#[derive(Deserialize)]
+struct Tabs8 {
+    show: crate::model::TabBarMode,
+    new_tab_position: crate::model::NewTabPosition,
+    working_directory: crate::model::NewWorkingDirectory,
+    confirm_close: crate::model::ConfirmClose,
+}
+
+impl From<Tabs8> for crate::model::Tabs {
+    fn from(t: Tabs8) -> Self {
+        Self {
+            show: t.show,
+            new_tab_position: t.new_tab_position,
+            working_directory: t.working_directory,
+            confirm_close: t.confirm_close,
             ..Self::default()
         }
     }
@@ -602,7 +624,11 @@ mod tests {
         let mut h = Header::current(5);
         h.snapshot_version = 7;
         assert_eq!(decode_snapshot(&with_header(&h, &c), 5), None);
-        // A version 7 body behind a version 5 or 6 header is not read as
+        // Nor is version 8 (before `tabs.title`).
+        let mut h = Header::current(5);
+        h.snapshot_version = 8;
+        assert_eq!(decode_snapshot(&with_header(&h, &c), 5), None);
+        // A version 9 body behind a version 5 or 6 header is not read as
         // that version (it does not decode exactly).
         let mut h = Header::current(5);
         h.snapshot_version = 5;

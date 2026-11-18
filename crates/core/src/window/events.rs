@@ -659,6 +659,13 @@ impl TerminalWindow {
                     }
                     self.sync_grid();
                 }
+                // `tabs.title` is live: titles are made when asked for, so
+                // the new mode shows at once; the window title follows.
+                if old.tabs.title != self.config.tabs.title {
+                    let setting = self.config.tabs.title.clone();
+                    self.set_tab_title_mode(&setting);
+                    self.chrome_update(host);
+                }
                 if let Some(text) = banner_text(&warnings) {
                     self.show_banner(text, BannerKind::Warning);
                 }

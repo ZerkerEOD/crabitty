@@ -210,6 +210,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "tabs.new_tab_position" => field!(tabs.new_tab_position),
         "tabs.working_directory" => field!(tabs.working_directory),
         "tabs.confirm_close" => field!(tabs.confirm_close),
+        "tabs.title" => field!(tabs.title),
         "splits.divider_width" => field!(splits.divider_width),
         "splits.inactive_dim" => a.splits.inactive_dim.to_bits() != b.splits.inactive_dim.to_bits(),
         "splits.focus_follows_mouse" => field!(splits.focus_follows_mouse),

@@ -455,10 +455,6 @@ pub struct Shell {
     /// otherwise xterm-256color.
     // `hermitty_brand::TERM_NAME` when its terminfo entry is installed where
     // the child can find it (spec 5.5; daily-driver spec 14.1).
-    // `hermitty_brand::TERM_NAME` when its terminfo entry is installed where
-    // the child can find it (spec 5.5; daily-driver spec 14.1).
-    // `hermitty_brand::TERM_NAME` when its terminfo entry is installed where
-    // the child can find it (spec 5.5; daily-driver spec 14.1).
     pub term: Option<String>,
     /// What happens to a terminal when its program ends. Keeping it open
     /// shows how the program ended until you press a key.
@@ -902,7 +898,7 @@ pub enum ConfirmClose {
 }
 
 /// `[tabs]`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Tabs {
     /// When the tab bar is shown. Where the tab bar is also the title bar,
@@ -917,6 +913,71 @@ pub struct Tabs {
     /// When to ask before closing a tab, pane or window. A program counts
     /// as running when something other than the shell is running in it.
     pub confirm_close: ConfirmClose,
+    /// What each tab shows as its title. "auto" shows the program that is
+    /// running and the folder it is in, such as "vim · notes", unless the
+    /// program's own title says more. "program" shows exactly the title
+    /// the program sets. Anything else is a pattern that can use {title}
+    /// (the program's own title), {program}, {shell}, {dir} (the folder),
+    /// {cwd} (the full path) and {host}, such as "{program} in {dir}". A
+    /// tab you renamed keeps its name.
+    // Read by `window::title::TitleMode::parse` in the core crate: "" also
+    // means auto, a template is anything with a `{`, and other text means
+    // auto. Checked by `tab_title_error`.
+    pub title: String,
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Self {
+            show: TabBarMode::default(),
+            new_tab_position: NewTabPosition::default(),
+            working_directory: NewWorkingDirectory::default(),
+            confirm_close: ConfirmClose::default(),
+            title: DEFAULT_TAB_TITLE.to_owned(),
+        }
+    }
+}
+
+/// The default `tabs.title`.
+pub const DEFAULT_TAB_TITLE: &str = "auto";
+
+/// The fields a `tabs.title` template can use, without their braces.
+pub const TAB_TITLE_FIELDS: &[&str] = &["title", "program", "shell", "dir", "cwd", "host"];
+
+/// Why `title` is not a usable `tabs.title`: a `{` without its `}` (or
+/// with another `{` before it), a `}` without its `{`, or a field that is
+/// not one of [`TAB_TITLE_FIELDS`]. `None` for `"auto"`, `"program"`,
+/// text without braces and a well-formed template.
+pub fn tab_title_error(title: &str) -> Option<String> {
+    const UNOPENED: &str = "a \"}\" has no \"{\" before it";
+    const UNCLOSED: &str = "a \"{\" is not closed with \"}\"";
+    let mut rest = title;
+    loop {
+        match (rest.find('{'), rest.find('}')) {
+            (None, None) => return None,
+            (None, Some(_)) => return Some(UNOPENED.into()),
+            (Some(o), Some(c)) if c < o => return Some(UNOPENED.into()),
+            (Some(_), None) => return Some(UNCLOSED.into()),
+            (Some(o), Some(c)) => {
+                let name = &rest[o + 1..c];
+                if name.contains('{') {
+                    return Some(UNCLOSED.into());
+                }
+                if !TAB_TITLE_FIELDS.contains(&name) {
+                    let shown: String = name.chars().take(32).collect();
+                    let known: Vec<String> = TAB_TITLE_FIELDS
+                        .iter()
+                        .map(|f| format!("{{{f}}}"))
+                        .collect();
+                    return Some(format!(
+                        "{{{shown}}} is not a field; the fields are {}",
+                        known.join(", ")
+                    ));
+                }
+                rest = &rest[c + 1..];
+            }
+        }
+    }
 }
 
 /// `[splits]`.

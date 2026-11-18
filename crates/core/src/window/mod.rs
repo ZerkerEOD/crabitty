@@ -679,6 +679,8 @@ impl TerminalWindow {
             local: local_events::LocalState::new(crate::notify::local_events()),
             config,
         };
+        let title_setting = w.config.tabs.title.clone();
+        w.set_tab_title_mode(&title_setting);
         if let Some(e) = warnings.first() {
             w.show_banner(e.to_string(), BannerKind::Warning);
         }

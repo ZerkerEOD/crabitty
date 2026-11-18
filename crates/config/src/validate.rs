@@ -494,6 +494,9 @@ fn check(
             crate::services::service_url_error(path, s),
             sink,
         ),
+        (Kind::TabTitle, DeValue::String(s)) => {
+            checked_string(text, path, v, crate::model::tab_title_error(s), sink)
+        }
         (Kind::HostTags, DeValue::Array(items)) => string_list(
             text,
             path,
@@ -1266,6 +1269,7 @@ pub fn validate(config: &Config) -> Result<(), String> {
         .chain(c.shell.term.iter())
         .chain(c.shell.env.values())
         .chain(std::iter::once(&c.selection.word_separators))
+        .chain(std::iter::once(&c.tabs.title))
         .chain(c.default_profile.iter())
         .chain(&c.profile_detection.hidden)
         .chain(c.profile.keys());
@@ -1273,6 +1277,9 @@ pub fn validate(config: &Config) -> Result<(), String> {
         if nul(s) {
             return Err("a string contains NUL".into());
         }
+    }
+    if let Some(e) = crate::model::tab_title_error(&c.tabs.title) {
+        return Err(format!("`tabs.title`: {e}"));
     }
     for k in c.shell.env.keys() {
         if k.is_empty() || k.contains(['=', '\0']) {

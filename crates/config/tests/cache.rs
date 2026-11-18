@@ -5,6 +5,7 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use common::TempDir;
+use hermitty_config::model::TabBarMode;
 use hermitty_config::{
     Config, Layer, Sources, decode_snapshot, encode_snapshot, load, parse_str, validate,
 };
@@ -144,7 +145,7 @@ fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
 
 #[test]
 fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
-    assert_eq!(hermitty_config::SNAPSHOT_VERSION, 8);
+    assert_eq!(hermitty_config::SNAPSHOT_VERSION, 9);
     let want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
         .unwrap()
         .config;
@@ -156,6 +157,9 @@ fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
     assert_eq!(migrated.session, Default::default());
     assert_eq!(migrated.colors.letterbox, None);
     assert!(!migrated.profile["work"].persistent);
+    // `[tabs]` keeps what it had and gains `title` at its default.
+    assert_eq!(migrated.tabs.show, TabBarMode::Always);
+    assert_eq!(migrated.tabs.title, "auto");
     // Another fingerprint, or a damaged body, is still "no snapshot".
     assert_eq!(decode_snapshot(&version5_snapshot(11), 12), None);
     let good = version5_snapshot(3);
@@ -203,6 +207,7 @@ fn a_version_6_snapshot_loads_with_the_phase6_keys_at_their_defaults() {
     assert_eq!(migrated.broker, Default::default());
     assert_eq!(migrated.services, Default::default());
     assert_eq!(migrated.sync, Default::default());
+    assert_eq!(migrated.tabs.title, "auto");
     assert_eq!(decode_snapshot(&version6_snapshot(21), 22), None);
     let good = version6_snapshot(3);
     for cut in 0..good.len() {
@@ -247,10 +252,25 @@ interval = "2h"
     assert_eq!(decode_snapshot(&bytes, 4), Some(c));
 }
 
+/// `tabs.title` (snapshot version 9) survives the snapshot.
+#[test]
+fn tab_title_round_trips_through_the_snapshot() {
+    let c = parse_str("[tabs]\ntitle = \"{program} {dir}\"\n", Layer::User)
+        .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+        .config;
+    assert_eq!(c.tabs.title, "{program} {dir}");
+    let bytes = encode_snapshot(4, &c);
+    assert_eq!(decode_snapshot(&bytes, 4), Some(c));
+}
+
 #[test]
 fn snapshot_of_an_invalid_config_is_ignored() {
     let mut c = Config::default();
     c.font.size = 1000.0;
+    assert!(validate(&c).is_err());
+    assert_eq!(decode_snapshot(&encode_snapshot(1, &c), 1), None);
+    let mut c = Config::default();
+    c.tabs.title = "{nope}".into();
     assert!(validate(&c).is_err());
     assert_eq!(decode_snapshot(&encode_snapshot(1, &c), 1), None);
 }

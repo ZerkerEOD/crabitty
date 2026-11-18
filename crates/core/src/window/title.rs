@@ -1,6 +1,6 @@
-//! A tab's default title (daily-driver spec 3.7). The mode comes from
-//! `TerminalWindow::set_tab_title_mode` (the `tabs.title` setting, once the
-//! configuration has it).
+//! A tab's default title (daily-driver spec 3.7). The mode is the
+//! `tabs.title` setting, applied by `TerminalWindow::set_tab_title_mode`
+//! when the window is made and on every reload that changes it (live).
 //!
 //! What a tab shows, first match wins:
 //! 1. the user's name for the tab (rename; handled by the caller);

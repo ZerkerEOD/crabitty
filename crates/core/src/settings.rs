@@ -43,6 +43,8 @@
 //! devices", "Sync" and "Notifications" pages. The scrollback limits
 //! (`scrollback.lines`, `scrollback.max_memory`) are text fields that take
 //! a number or size, or "unlimited" ([`ValueKind::value_from_text`]).
+//! `tabs.title` is a text field too: "auto", "program" or a pattern, all
+//! named in its help text, like the "unlimited" of the scrollback limits.
 
 use hermitty_config::edit::{self, Edit, Table, Value};
 use hermitty_config::{ApplyScope, Config, SETTINGS, Sources};
@@ -1000,6 +1002,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("tabs.new_tab_position", "tabs", "New tab position"),
     ("tabs.working_directory", "tabs", "New tab directory"),
     ("tabs.confirm_close", "tabs", "Confirm closing"),
+    ("tabs.title", "tabs", "Tab titles"),
     ("splits.divider_width", "tabs", "Divider width"),
     ("splits.inactive_dim", "tabs", "Dim inactive panes"),
     ("splits.focus_follows_mouse", "tabs", "Focus follows mouse"),

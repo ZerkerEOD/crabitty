@@ -207,6 +207,11 @@ working_directory = "inherit"
 # Ask before closing: "running" (a program other than the shell runs),
 # "always" or "never". (live)
 confirm_close = "running"
+# Tab titles: "auto" (the foreground program and the directory, unless the
+# program's own title says more), "program" (exactly what the program
+# sets), or a template such as "{program} {dir}" (fields: title, program,
+# shell, dir, cwd, host). A renamed tab keeps its name. (live)
+title = "auto"
 
 [splits]
 # Divider width in logical pixels, 1 to 20. (live)

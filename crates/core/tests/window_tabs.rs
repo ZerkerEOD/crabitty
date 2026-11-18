@@ -728,6 +728,48 @@ fn default_tab_titles_say_more_than_the_bare_directory() {
     assert_eq!(title(&h), "mine");
 }
 
+/// `tabs.title` reaches the window when it is created and is live: a
+/// reload that changes it retitles the tabs that are open, and the window
+/// title follows.
+#[test]
+fn the_tab_title_setting_applies_at_creation_and_on_reload() {
+    let reload = |h: &mut Harness, setting: &str| {
+        let mut c = config();
+        c.tabs.title = setting.into();
+        h.window.config_reloaded(
+            &mut h.host,
+            ReloadEvent::Applied {
+                config: Box::new(c),
+                changes: Vec::new(),
+                warnings: Vec::new(),
+            },
+        );
+    };
+    let mut c = config();
+    c.tabs.title = "<{dir}>".into();
+    let (mut h, _s) = spawning(80, 24, c);
+    let tab = h.window.active_tab();
+    h.output(b"\x1b]7;file:///srv/work/crabshell\x07\x1b]2;~/x\x07");
+    assert_eq!(h.window.tab_title(tab).as_deref(), Some("<crabshell>"));
+
+    reload(&mut h, "program");
+    assert_eq!(h.window.tab_title(tab).as_deref(), Some("~/x"));
+    assert_eq!(h.host.titles.last().map(String::as_str), Some("~/x"));
+    reload(&mut h, "[{dir}]");
+    assert_eq!(h.window.tab_title(tab).as_deref(), Some("[crabshell]"));
+    assert_eq!(
+        h.host.titles.last().map(String::as_str),
+        Some("[crabshell]")
+    );
+    let model = h.window.chrome_model();
+    assert_eq!(model.tabs[0].title, "[crabshell]");
+    // Back to the default: the program's `~/x` is a bare directory, so the
+    // tab shows the directory it knows.
+    reload(&mut h, "auto");
+    assert_eq!(h.window.tab_title(tab).as_deref(), Some("crabshell"));
+    assert_eq!(h.host.titles.last().map(String::as_str), Some("crabshell"));
+}
+
 #[test]
 fn command_records_reach_the_log_with_gaps() {
     let (mut h, _s) = spawning(80, 24, config());
