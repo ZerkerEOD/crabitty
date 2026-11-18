@@ -41,6 +41,19 @@ fn roles_from_the_registry_bind_every_network_connection() {
     let td = daemon();
     let admin = td.connect();
     let sid = session(&admin, "shared");
+    // `DaemonInfo` names the listener's address for an admin (6.4, 13.4).
+    admin.send(ControlMsg::DaemonInfo);
+    match admin.expect("DaemonInfoReply", |m| {
+        matches!(m, ControlMsg::DaemonInfoReply { .. })
+    }) {
+        ControlMsg::DaemonInfoReply {
+            listen, counters, ..
+        } => {
+            assert_eq!(listen, td.tls_addr().map(|a| a.to_string()));
+            assert!(counters.is_some());
+        }
+        _ => unreachable!(),
+    }
 
     // Read-only: attaches and watches, never types or acts.
     let ro = fresh_device();
