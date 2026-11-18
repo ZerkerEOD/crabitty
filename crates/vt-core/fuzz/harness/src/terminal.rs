@@ -39,6 +39,12 @@ pub fn config(h: [u8; 4]) -> Config {
         c.clipboard.read = ClipboardAccess::Allow;
     }
     c.limits.scrollback_rows = [0, 16, 200, 1000][usize::from(h[3] & 3)];
+    // No row limit and a small memory limit: the memory limit alone
+    // evicts.
+    if h[3] & 8 != 0 {
+        c.limits.scrollback_rows = hermitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS;
+        c.limits.scrollback_max_bytes = 24 << 10;
+    }
     // Small caps make overflow paths reachable with short inputs.
     if h[3] & 4 != 0 {
         c.limits.osc_max_bytes = 256;

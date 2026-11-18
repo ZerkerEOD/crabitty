@@ -48,6 +48,45 @@ fn byte_cap_evicts_oldest() {
     ok(&g);
 }
 
+/// No row limit: the memory limit alone evicts, and the ring grows with
+/// the rows kept (nothing is allocated for the unlimited row count).
+#[test]
+fn unlimited_rows_evict_by_memory() {
+    let mut g = grid(10, 2);
+    let per_row = 80 + std::mem::size_of::<crate::grid::Row>() as u64;
+    g.set_history_limits(crate::config::UNLIMITED_SCROLLBACK_ROWS, per_row * 7);
+    assert!(g.memory_bytes() < 64 << 10);
+    scroll_lines(&mut g, 50);
+    assert_eq!(g.history_len(), 7);
+    ok(&g);
+}
+
+/// No memory limit: the row limit alone evicts.
+#[test]
+fn unlimited_memory_evicts_by_rows() {
+    let mut g = grid(10, 2);
+    g.set_history_limits(6, crate::config::UNLIMITED_SCROLLBACK_BYTES);
+    scroll_lines(&mut g, 50);
+    assert_eq!(g.history_len(), 6);
+    ok(&g);
+}
+
+/// Limits above the former hard maxima (1 000 000 rows, 4 GiB) are kept
+/// as given, and both unlimited together keep every row.
+#[test]
+fn limits_above_the_old_maxima_are_honoured() {
+    let mut g = grid(4, 2);
+    g.set_history_limits(2_500_000, 6 << 30);
+    assert_eq!(g.history_limits(), (2_500_000, 6 << 30));
+    g.set_history_limits(
+        crate::config::UNLIMITED_SCROLLBACK_ROWS,
+        crate::config::UNLIMITED_SCROLLBACK_BYTES,
+    );
+    scroll_lines(&mut g, 3000);
+    assert_eq!(g.history_len(), 3000);
+    ok(&g);
+}
+
 #[test]
 fn evicted_row_buffer_is_reused() {
     let mut g = grid(16, 2);

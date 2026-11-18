@@ -222,6 +222,48 @@ fn resize_resets_pending_wrap_and_applies_history_cap() {
     assert_eq!(t.primary_grid().history_limits().0, 2);
 }
 
+/// A terminal with no line limit and a small memory limit keeps as many
+/// rows as fit the memory limit; one with a small line limit and no memory
+/// limit keeps that many rows; a line limit above 1 000 000 is kept.
+#[test]
+fn scrollback_limits_by_lines_by_memory_and_unlimited() {
+    use hermitty_vt_core::config::{UNLIMITED_SCROLLBACK_BYTES, UNLIMITED_SCROLLBACK_ROWS};
+    let feed = |t: &mut Terminal| {
+        for i in 0..400 {
+            t.advance(format!("line {i:04} xxxxxxxxxxxxxxxxxxxx\r\n").as_bytes());
+        }
+    };
+    let make = |rows: u32, bytes: u64| {
+        let mut c = Config {
+            size: Size::new(40, 5),
+            ..Config::default()
+        };
+        c.limits.scrollback_rows = rows;
+        c.limits.scrollback_max_bytes = bytes;
+        Terminal::new(c)
+    };
+    // By memory: no line limit, about 16 KiB of history.
+    let mut t = make(UNLIMITED_SCROLLBACK_ROWS, 16 << 10);
+    feed(&mut t);
+    let kept = t.primary_grid().history_len();
+    assert!(kept > 0 && kept < 396, "{kept} rows kept under 16 KiB");
+    assert_eq!(
+        t.primary_grid().history_limits(),
+        (UNLIMITED_SCROLLBACK_ROWS, 16 << 10)
+    );
+    // By lines: no memory limit, 25 lines.
+    let mut t = make(25, UNLIMITED_SCROLLBACK_BYTES);
+    feed(&mut t);
+    assert_eq!(t.primary_grid().history_len(), 25);
+    // Above the former maximum: honoured, and every row is kept.
+    let mut t = make(1_500_000, UNLIMITED_SCROLLBACK_BYTES);
+    feed(&mut t);
+    assert_eq!(t.primary_grid().history_len(), 396);
+    assert_eq!(t.config().limits.scrollback_rows, 1_500_000);
+    t.resize(Size::new(30, 5));
+    assert_eq!(t.primary_grid().history_limits().0, 1_500_000);
+}
+
 #[test]
 fn input_modes_default_mouse_off() {
     let t = term(10, 3);

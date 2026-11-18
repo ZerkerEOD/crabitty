@@ -82,8 +82,8 @@ impl Grid {
         {
             return Err(GridError::Row(RowError::BadWidth));
         }
-        let max_rows = parts.max_history_rows.min(1_000_000);
-        let max_bytes = parts.max_history_bytes.min(4 << 30);
+        let max_rows = parts.max_history_rows;
+        let max_bytes = parts.max_history_bytes;
         let skip = parts
             .history
             .len()

@@ -32,16 +32,30 @@ pub const MAX_INTERMEDIATES: usize = 2;
 /// clamps similarly). Handlers clamp further to the grid.
 pub const MAX_PARAM_VALUE: u16 = u16::MAX;
 
-/// Size limits. Every field has a default and a hard maximum.
+/// `Limits::scrollback_rows` value that sets no row limit: scrollback is
+/// then bounded by `scrollback_max_bytes` alone.
+pub const UNLIMITED_SCROLLBACK_ROWS: u32 = u32::MAX;
+
+/// `Limits::scrollback_max_bytes` value that sets no memory limit:
+/// scrollback is then bounded by `scrollback_rows` alone.
+pub const UNLIMITED_SCROLLBACK_BYTES: u64 = u64::MAX;
+
+/// Size limits. Every field has a default and, except the two scrollback
+/// limits, a hard maximum.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Scrollback rows kept for the primary screen. Default 10 000, hard
-    /// maximum 1 000 000. The oldest row is evicted when full. The alternate
-    /// screen never has scrollback.
+    /// Scrollback rows kept for the primary screen. Default 10 000; any
+    /// value is honoured, and [`UNLIMITED_SCROLLBACK_ROWS`] sets no row
+    /// limit. The oldest row is evicted when full. The alternate screen
+    /// never has scrollback. Scrollback is never allocated ahead: it grows
+    /// with the rows actually kept.
     pub scrollback_rows: u32,
     /// Byte cap for scrollback storage (cells plus per-row extras), checked
     /// together with `scrollback_rows`; whichever is reached first evicts.
-    /// Default 128 MiB, hard maximum 4 GiB.
+    /// Default 128 MiB; any value is honoured, and
+    /// [`UNLIMITED_SCROLLBACK_BYTES`] sets no byte limit. These two limits
+    /// have no hard maximum because output cannot raise them: only the
+    /// embedder sets them (from the user's own configuration).
     pub scrollback_max_bytes: u64,
     /// OSC payload cap in bytes (after the introducer, before the terminator).
     /// Default 1 MiB, which admits a 750 KiB OSC 52 clipboard write. On
@@ -179,10 +193,9 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// Clamps every field into its hard range.
+    /// Clamps every field into its hard range. The scrollback limits have
+    /// none and are kept as given.
     pub fn sanitized(mut self) -> Self {
-        self.scrollback_rows = self.scrollback_rows.min(1_000_000);
-        self.scrollback_max_bytes = self.scrollback_max_bytes.min(4 << 30);
         self.osc_max_bytes = self.osc_max_bytes.clamp(256, 16 << 20);
         self.dcs_max_bytes = self.dcs_max_bytes.clamp(64, 1 << 20);
         self.apc_max_bytes = self.apc_max_bytes.clamp(64, 16 << 20);
@@ -517,12 +530,15 @@ mod tests {
             ..Config::default()
         };
         c.limits.osc_max_bytes = usize::MAX;
-        c.limits.scrollback_rows = u32::MAX;
+        c.limits.scrollback_rows = 5_000_000;
+        c.limits.scrollback_max_bytes = UNLIMITED_SCROLLBACK_BYTES;
         c.hyperlink_schemes = vec!["HTTPS".into()];
         let c = c.sanitized();
         assert_eq!(c.size, Size::new(1, MAX_ROWS));
         assert_eq!(c.limits.osc_max_bytes, 16 << 20);
-        assert_eq!(c.limits.scrollback_rows, 1_000_000);
+        // The scrollback limits are the user's own and are kept.
+        assert_eq!(c.limits.scrollback_rows, 5_000_000);
+        assert_eq!(c.limits.scrollback_max_bytes, UNLIMITED_SCROLLBACK_BYTES);
         assert_eq!(c.hyperlink_schemes, ["https"]);
     }
 

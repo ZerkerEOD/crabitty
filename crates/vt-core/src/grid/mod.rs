@@ -425,6 +425,12 @@ impl Grid {
         (self.max_history_rows, self.max_history_bytes)
     }
 
+    /// What the scrollback rows held count against the byte cap (their
+    /// heap bytes plus their ring slots); at most `history_limits().1`.
+    pub fn history_bytes(&self) -> u64 {
+        self.history_bytes
+    }
+
     /// Approximate heap bytes owned by the grid: the cells and side tables
     /// of every row, the row structs held by the active ring and the
     /// scrollback ring (by capacity), the style table and the damage bits.
