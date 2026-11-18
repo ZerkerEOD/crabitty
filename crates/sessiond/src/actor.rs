@@ -3126,6 +3126,10 @@ impl Actor {
             p.flush();
         }
         self.stop_phase6();
+        // The handle outlives the actor (services and their threads keep
+        // clones): the connections' ports go now, so nothing but their own
+        // threads holds a connection after the stop (`Running::join`).
+        lock(&self.h.0.conns).clear();
     }
 }
 
@@ -3142,6 +3146,12 @@ pub trait ConnServer: Send + Sync {
         h: ActorHandle,
     );
 }
+
+/// How long a stopping daemon waits for its connections' threads to end
+/// (a reader notices the shutdown at once on Unix, within a quarter of a
+/// second on a Windows pipe; one waiting for a plugin hook's reply may
+/// take longer and is left behind).
+const CONN_CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// What a running daemon gives back: its handle and how to stop it.
 pub struct Running {
@@ -3184,6 +3194,20 @@ impl Running {
         }
         if let Some(a) = self.accept.take() {
             let _ = a.join();
+        }
+        // Every connection ends and lets its transport go before the
+        // daemon counts as stopped: on Windows an open pipe instance keeps
+        // the pipe's name from the next daemon.
+        if !self
+            .handle
+            .connections()
+            .close_all(Instant::now() + CONN_CLOSE_WAIT)
+        {
+            eprintln!(
+                "{}: connections still open {} s after the stop",
+                hermitty_brand::SESSION_BINARY_NAME,
+                CONN_CLOSE_WAIT.as_secs()
+            );
         }
         self.wake.stop();
         if let Some(p) = self.pump.take() {
