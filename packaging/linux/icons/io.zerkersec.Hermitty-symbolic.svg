@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Symbolic application icon: the spiral and prompt of the full icon as
+     filled shapes on a 16 x 16 grid (fills only, one colour, so the
+     toolkit can recolour it). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <g fill="#2e3436">
+    <path d="M3.5 6.5A4.5 4.5 0 0 1 12.5 6.5L11.5 6.5A3.5 3.5 0 0 0 4.5 6.5Z"/>
+    <path d="M12.5 6.5A3.5 3.5 0 0 1 5.5 6.5L6.5 6.5A2.5 2.5 0 0 0 11.5 6.5Z"/>
+    <path d="M5.5 6.5A2.5 2.5 0 0 1 10.5 6.5L9.5 6.5A1.5 1.5 0 0 0 6.5 6.5Z"/>
+    <path d="M10.5 6.5A1.5 1.5 0 0 1 7.5 6.5L8.5 6.5A0.5 0.5 0 0 0 9.5 6.5Z"/>
+    <path d="M1 10.8L5.2 13L1 15.2V13.8L2.6 13L1 12.2Z"/>
+    <rect x="6.5" y="13.8" width="4" height="1.4"/>
+  </g>
+</svg>
