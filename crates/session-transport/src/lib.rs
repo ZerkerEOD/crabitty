@@ -45,7 +45,10 @@ pub mod preamble;
 mod ssh;
 
 pub use local::detach;
-pub use net::{NetEndpoint, check_bind};
+pub use net::{
+    BindClass, MAX_ENDPOINT_BYTES, NetEndpoint, check_bind, classify_bind, connect_tcp,
+    format_endpoint, parse_endpoint,
+};
 pub use ssh::{
     SshOptions, connect_ssh_with, remote_words, ssh_args, ssh_env, ssh_failure,
     validate_remote_command,
@@ -206,8 +209,17 @@ impl PeerInfo {
     /// reader (WP-STREAM) calls this once it has parsed the preamble. The
     /// address is same-uid input: for the access log only, never a
     /// decision input.
+    ///
+    /// Only a [`PeerKind::Local`] peer can come through the bridge: for any
+    /// other peer (a TLS or broker connection whose first bytes look like
+    /// a preamble) the peer is returned unchanged, so a network peer can
+    /// never make itself an SSH peer (supporter-services spec 6.6 refuses
+    /// `EnrollOverSsh` and friends on network paths by kind).
     #[must_use]
     pub fn via_bridge(&self, p: &preamble::Preamble) -> Self {
+        if self.kind != PeerKind::Local {
+            return self.clone();
+        }
         Self {
             kind: PeerKind::Ssh,
             bridge_addr: (!p.addr.is_empty()).then(|| p.addr.clone()),
