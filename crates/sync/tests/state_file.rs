@@ -2,7 +2,7 @@
 //! a planted, linked, foreign-mode or damaged file refused and left as it
 //! is.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use hermitty_sync::{SyncError, SyncKey, SyncState};
 
@@ -25,6 +25,7 @@ fn sample() -> SyncState {
     s
 }
 
+#[cfg(unix)]
 fn refused(r: Result<impl std::fmt::Debug, SyncError>) -> bool {
     matches!(r, Err(SyncError::Refused(_)))
 }
@@ -51,7 +52,7 @@ fn round_trip_atomic_and_private() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = |q: &Path| std::fs::metadata(q).unwrap().permissions().mode() & 0o777;
+        let mode = |q: &std::path::Path| std::fs::metadata(q).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&p), 0o600);
         assert_eq!(mode(p.parent().unwrap()), 0o700);
     }
