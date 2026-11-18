@@ -28,6 +28,9 @@
 //! the grant service then refuses the device's subject (4.4, 9.3).
 
 #![cfg(target_os = "linux")]
+// Both helper modules load the sync suite's loopback HTTP client (each is
+// also used alone by other exit tests), so this binary has it twice.
+#![allow(clippy::duplicate_mod)]
 
 mod exit6_common;
 mod exit6_go;

@@ -169,8 +169,12 @@ fn entry(key: PublicKey, epoch: u32, started_ms: u64) -> DeviceEntry {
 #[derive(Default)]
 struct Relay {
     presented: Mutex<Vec<String>>,
-    watched: Mutex<Vec<(PublicKey, String, [u8; 32], bool)>>,
+    watched: Mutex<Vec<Watched>>,
 }
+
+/// A paired watch as the fake relay link saw it: device, label,
+/// `K_notify`, push.
+type Watched = (PublicKey, String, [u8; 32], bool);
 
 impl RelayLink for Relay {
     fn enrolled(&self) -> Option<String> {
