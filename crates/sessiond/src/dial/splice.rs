@@ -40,8 +40,8 @@ use super::wire::{self, Frame, kinds};
 const PONGS_MAX: usize = 16;
 
 /// A device renews its broker ticket when less than this is left (8.4:
-/// 6 hours).
-pub const RENEW_BELOW_MS: u64 = 6 * 60 * 60 * 1000;
+/// 6 hours); the one definition the phone's device agent uses too.
+pub use hermitty_broker_client::RENEW_BELOW_MS;
 
 /// The text of the refusal a daemon without a broker registration
 /// answers `TicketRenew` with (`actor::phase6`'s `unsupported`).
@@ -86,6 +86,14 @@ pub(crate) struct Renew {
     pub daemon: hermitty_crypto::KeyId,
     /// The known route's routing id.
     pub routing_id: [u8; 16],
+    /// The keys a renewed ticket may be signed by: the pinned key and,
+    /// during a rotation, the announced next key.
+    pub keys: Vec<PublicKey>,
+    /// The stored ticket's expiry, if one parses (a renewed ticket must
+    /// run later).
+    pub stored_exp_ms: Option<u64>,
+    /// The wall clock when the dial started (Unix ms).
+    pub now_ms: u64,
 }
 
 /// Whether the ticket `stored` (the key store's bytes, if any) is due for
@@ -93,10 +101,8 @@ pub(crate) struct Renew {
 /// [`RENEW_BELOW_MS`] left.
 #[must_use]
 pub fn renewal_due(stored: Option<&[u8]>, now_ms: u64) -> bool {
-    match stored.map(hermitty_broker_client::Ticket::from_bytes) {
-        Some(Ok(t)) => t.exp_ms < now_ms.saturating_add(RENEW_BELOW_MS),
-        _ => true,
-    }
+    let t = stored.and_then(|b| hermitty_broker_client::Ticket::from_bytes(b).ok());
+    hermitty_broker_client::renewal_due_within(t.as_ref(), now_ms, RENEW_BELOW_MS)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -397,8 +403,11 @@ fn consume(frames: &[u8], hello: Hello, up: &Mutex<Up>, ctx: &SpliceCtx) -> Resu
 /// A renewed ticket (8.4): kept in the key store where the paired ticket
 /// is, `ticket-<daemon key id>`; a ticket for another routing id (the
 /// daemon took a new route, `devices rotate-route`) also records that
-/// route in the known-daemons file. A ticket that does not parse is
-/// dropped; the splice goes on either way.
+/// route in the known-daemons file. A ticket that does not parse or fails
+/// the bounds the phone's device agent applies too (multi-use, signed by
+/// the daemon, expiry ahead, at most 24 h + 60 s ahead and later than the
+/// stored one; `hermitty_broker_client::renewed_ticket_ok`) is dropped;
+/// the splice goes on either way.
 fn store_ticket(bytes: &[u8], broker_url: &str, ctx: &SpliceCtx) {
     let (Some(r), Some(store)) = (&ctx.renew, &ctx.key_store) else {
         return;
@@ -406,6 +415,10 @@ fn store_ticket(bytes: &[u8], broker_url: &str, ctx: &SpliceCtx) {
     let Ok(t) = hermitty_broker_client::Ticket::from_bytes(bytes) else {
         return;
     };
+    let keys: Vec<&PublicKey> = r.keys.iter().collect();
+    if !hermitty_broker_client::renewed_ticket_ok(&t, &keys, r.now_ms, r.stored_exp_ms) {
+        return;
+    }
     if t.routing_id != r.routing_id
         && ctx
             .known

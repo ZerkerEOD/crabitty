@@ -26,7 +26,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn failed(m: impl Into<String>) -> PlatformError {
-    PlatformError::Failed { message: m.into() }
+    PlatformError::Failed { detail: m.into() }
 }
 
 /// A `CoreConfig` for tests under `dir`.
@@ -416,11 +416,11 @@ mod tests {
         )
         .unwrap();
         assert!(core.hosts().is_empty());
-        assert_eq!(core.device_fingerprint(), Err(CoreError::NotImplemented));
-        assert_eq!(
+        assert!(core.device_fingerprint().unwrap().starts_with("SHA256:"));
+        assert!(matches!(
             crate::hosts::pair(core.ctx(), "x".into()).wait(Duration::from_secs(1)),
-            Err(CoreError::NotImplemented)
-        );
+            Err(CoreError::Invalid { .. })
+        ));
         core.on_foreground();
         core.on_network_changed(crate::api::NetworkKind::Wifi);
         core.on_background();
@@ -445,9 +445,13 @@ mod tests {
             Arc::new(ManualClock::new(1_800_000_000_000)),
         )
         .unwrap();
-        let a = core.ctx().agent().unwrap() as *const _;
-        let b = core.ctx().agent().unwrap() as *const _;
-        assert_eq!(a, b);
+        let a = core.ctx().agent().unwrap();
+        let b = core.ctx().agent().unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        // Forgetting drops the agent: the next use makes a new one.
+        core.ctx().reset_agent();
+        let c = core.ctx().agent().unwrap();
+        assert!(!Arc::ptr_eq(&a, &c));
         core.shutdown();
     }
 

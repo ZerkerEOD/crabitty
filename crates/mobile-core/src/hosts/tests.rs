@@ -193,8 +193,9 @@ impl AgentOps for FakeAgent {
         pref: AgentPref,
         _: Instant,
         now_ms: u64,
+        within_ms: u64,
     ) -> Result<bool, AgentError> {
-        self.call(format!("renew {} {pref:?} {now_ms}", d.hex()));
+        self.call(format!("renew {} {pref:?} {now_ms} {within_ms}", d.hex()));
         let r = self
             .renew_result
             .lock()
@@ -530,7 +531,7 @@ fn pair_refuses_bad_expired_and_join_codes_before_dialling() {
     }
     .to_string();
     match e.core.pair_sync(j) {
-        Err(CoreError::Invalid { message }) => assert!(message.contains("theme sync")),
+        Err(CoreError::Invalid { detail: message }) => assert!(message.contains("theme sync")),
         other => panic!("{other:?}"),
     }
     assert!(e.fake.calls().is_empty());
@@ -543,18 +544,18 @@ fn pairing_errors_are_the_cores_own_sentences() {
     let uri = e.uri(&k, "desk", T0 + H, false);
     *e.fake.pair_error.lock().unwrap() = Some(AgentError::Exists);
     match e.core.pair_sync(uri.clone()) {
-        Err(CoreError::Exists { message }) => assert!(message.contains("forget it first")),
+        Err(CoreError::Exists { detail: message }) => assert!(message.contains("forget it first")),
         other => panic!("{other:?}"),
     }
     *e.fake.pair_error.lock().unwrap() =
         Some(AgentError::Refused("DAEMON-TEXT from the host".into()));
     match e.core.pair_sync(uri.clone()) {
-        Err(CoreError::Refused { message }) => assert!(!message.contains("DAEMON-TEXT")),
+        Err(CoreError::Refused { detail: message }) => assert!(!message.contains("DAEMON-TEXT")),
         other => panic!("{other:?}"),
     }
     *e.fake.pair_error.lock().unwrap() = Some(AgentError::Unreachable("10.9.8.7".into()));
     match e.core.pair_sync(uri.clone()) {
-        Err(CoreError::Unreachable { message }) => assert!(!message.contains("10.9.8.7")),
+        Err(CoreError::Unreachable { detail: message }) => assert!(!message.contains("10.9.8.7")),
         other => panic!("{other:?}"),
     }
     *e.fake.pair_error.lock().unwrap() = Some(AgentError::Expired);
@@ -796,6 +797,45 @@ fn forget_everything_removes_hosts_keys_and_state() {
 // ------------------------------------------------------------------ settings
 
 #[test]
+fn a_settings_file_without_the_read_aloud_switch_stays_valid() {
+    let mut j: serde_json::Value =
+        serde_json::from_slice(&model::SettingsFile::default().to_json().unwrap()).unwrap();
+    j.as_object_mut().unwrap().remove("read_new_output");
+    let old = serde_json::to_vec(&j).unwrap();
+    let f = model::SettingsFile::from_json(&old).unwrap();
+    assert!(!f.read_new_output);
+}
+
+#[test]
+fn a_promoted_rotation_rekeys_the_host_list_and_the_last_view() {
+    let e = env("rekey");
+    let d = e.fake.add_known("a", &["10.0.0.1:7000"], false);
+    reload(e.ctx());
+    let old = d.key.key_id().hex();
+    set_host_label(e.ctx(), old.clone(), Some("desk".into())).unwrap();
+    let view = LastView {
+        host: old.clone(),
+        session: "1f".into(),
+        pane: Some(3),
+    };
+    save_last_view(e.ctx(), Some(&view), Some(9)).unwrap();
+    // The agent promoted the next key (daemons.json moved to it).
+    let next = e.fake.add_key();
+    let new = next.key_id().hex();
+    e.fake.known.lock().unwrap().daemons[0].key = next;
+    e.ctx().broadcast(&Signal::HostRekeyed {
+        old: old.clone(),
+        new: new.clone(),
+    });
+    let h = e.core.host(new.clone()).expect("listed under the new id");
+    assert_eq!(h.label.as_deref(), Some("desk"));
+    assert!(e.core.host(old.clone()).is_none());
+    assert_eq!(e.core.last_view().map(|v| v.host), Some(new.clone()));
+    let body = std::fs::read_to_string(e.state("mobile/hosts.json")).unwrap();
+    assert!(body.contains(&new) && !body.contains(&old));
+}
+
+#[test]
 fn settings_are_checked_saved_and_read_back() {
     let e = env("settings");
     let mut s = e.core.settings();
@@ -806,8 +846,11 @@ fn settings_are_checked_saved_and_read_back() {
     s.app_lock = true;
     s.app_lock_after_s = 300;
     s.push_enabled = true;
+    s.read_new_output = true;
     s.relay_url_redacted = Some("https://ignored.example.org".into());
     e.core.update_settings(s.clone()).unwrap();
+    // The user's name is the one pairing sends (5.3 item 5).
+    assert_eq!(device_name(e.ctx()), "My phone");
     let mut want = s.clone();
     want.relay_url_redacted = None;
     assert_eq!(e.core.settings(), want);
@@ -1047,18 +1090,18 @@ fn renew_tickets_renews_what_expires_within_12_hours() {
         }
     );
     let calls = e.fake.calls();
-    // Asked as of 6 h later, so the agent's 6-hour rule renews it.
+    // Asked now, with the scheduled job's 12-hour window.
     assert_eq!(
         calls,
         vec![format!(
-            "renew {} Auto {}",
+            "renew {} Auto {T0} {}",
             due.key.key_id().hex(),
-            T0 + 6 * H
+            12 * H
         )]
     );
     let _ = direct_only;
     let h = e.core.host(due.key.key_id().hex()).unwrap();
-    assert_eq!(h.ticket_expires_ms, Some(T0 + 30 * H));
+    assert_eq!(h.ticket_expires_ms, Some(T0 + 24 * H));
 }
 
 #[test]
@@ -1074,9 +1117,9 @@ fn an_expired_ticket_uses_a_direct_route_or_counts_as_expired() {
     assert_eq!(
         e.fake.calls(),
         vec![format!(
-            "renew {} DirectOnly {}",
+            "renew {} DirectOnly {T0} {}",
             with_direct.key.key_id().hex(),
-            T0 + 6 * H
+            12 * H
         )]
     );
     assert!(
@@ -1126,10 +1169,10 @@ fn foreground_reloads_and_renews_due_tickets_at_most_every_10_minutes() {
     wait_until(|| e.fake.calls().iter().any(|c| c.starts_with("renew")));
     wait_until(|| !inner(e.ctx()).renewing);
     assert_eq!(e.core.hosts().len(), 1);
-    // The agent's own 6-hour rule: asked as of now.
+    // The agent's own 6-hour rule.
     assert_eq!(
         e.fake.calls(),
-        vec![format!("renew {} Auto {T0}", a.key.key_id().hex())]
+        vec![format!("renew {} Auto {T0} {}", a.key.key_id().hex(), 6 * H)]
     );
     ticket(&e, &a, T0 + 2 * H);
     e.core.on_foreground();

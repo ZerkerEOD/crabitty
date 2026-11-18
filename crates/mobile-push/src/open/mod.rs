@@ -190,8 +190,26 @@ fn open_sealed(
     PushOpen::Unreadable
 }
 
+/// Records the notice `id` delivered for a firing at `event_ms` (the
+/// inbox entry's `fired_at`, or a push's arrival): `Duplicate` only for a
+/// repeat of the same firing ([`seen::NOTICE_REPEAT_MS`]), so a second
+/// outage of a host the same day shows again.
+pub fn record_notice(
+    dir: &Path,
+    id: &str,
+    event_ms: u64,
+    now_ms: u64,
+    content: NotificationContent,
+) -> PushOpen {
+    match seen::check_and_record_notice(dir, id, event_ms, now_ms) {
+        seen::Seen::Duplicate => PushOpen::Duplicate,
+        seen::Seen::New | seen::Seen::Unavailable => PushOpen::Notification { content },
+    }
+}
+
 /// The id a notice is remembered by: notices are sealed once per watch
-/// and delivered at every outage, so the sealed bytes name it.
+/// and delivered at every outage, so the sealed bytes name the notice (and
+/// the firing's time tells outages apart, [`record_notice`]).
 fn notice_id(sealed: &[u8]) -> String {
     let h = hermitty_crypto::sha256(sealed);
     format!("n-{}", hex_encode(&h[..16]))
@@ -251,7 +269,7 @@ pub fn open_push_at(dir: &Path, store: &dyn PushKeyStore, payload: &[u8], now_ms
             match open_notice_with(&file, store, &handle, &sealed, now_ms) {
                 Some(c) => {
                     let id = c.event_id.clone();
-                    record(dir, &id, now_ms, now_ms, c)
+                    record_notice(dir, &id, now_ms, now_ms, c)
                 }
                 None => PushOpen::Unreadable,
             }

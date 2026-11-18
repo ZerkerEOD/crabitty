@@ -497,7 +497,7 @@ fn decide_is_refused_locally_unless_the_host_said_this_device_may_decide() {
         assert_eq!(
             decide(f.c(), "3".into(), true),
             Err(CoreError::Refused {
-                message: NOT_ADMIN.into()
+                detail: NOT_ADMIN.into()
             })
         );
         assert!(f.pipe.take().is_empty(), "nothing reached the plugin");

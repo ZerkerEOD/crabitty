@@ -525,11 +525,17 @@ pub struct PromptInfo {
     pub accept: String,
 }
 
-/// An OSC 52 clipboard write waiting for the user (policy Ask).
+/// An OSC 52 clipboard write by a program (5.5), under the policies Ask
+/// and Allow (only the shell can write the platform clipboard). With
+/// `allowed` false (Ask) the shell asks the user and answers with
+/// `TerminalSession::allow_clipboard`, one request at a time; with
+/// `allowed` true (Allow) it writes the text at once and answers nothing.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ClipboardRequest {
     /// The text.
     pub text: String,
+    /// The policy is Allow: write without asking.
+    pub allowed: bool,
 }
 
 /// What programs' clipboard writes do (5.8).
@@ -601,6 +607,20 @@ pub struct ThemeInfo {
     pub source: ThemeSource,
 }
 
+/// The relay's push information (18.5: `GET /v1/push/providers` and
+/// `GET /v1/push/vapid` at the configured relay), so the shells never
+/// fetch it themselves.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct RelayPushInfo {
+    /// The providers the relay has enabled (`apns`, `fcm`, `webpush`,
+    /// ...); `None` when the relay predates the route (it may still accept
+    /// a registration).
+    pub providers: Option<Vec<String>>,
+    /// The relay's VAPID public key (base64url of 65 bytes), when it has
+    /// one.
+    pub vapid_key: Option<String>,
+}
+
 /// The settings of 5.8 (the relay credential is never here).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Settings {
@@ -632,6 +652,9 @@ pub struct Settings {
     pub push_enabled: bool,
     /// This device's name.
     pub device_name: String,
+    /// "Read new output" (14.4): the shell has the screen reader announce
+    /// new output (`TerminalSession::visible_text`); off by default.
+    pub read_new_output: bool,
 }
 
 /// A push provider (8.1).

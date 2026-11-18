@@ -9,29 +9,26 @@
 //! ticket and the route (URL, and a new routing id when the daemon took
 //! one) are stored.
 //!
-//! The decision and storage are the ones the desktop dialler uses
-//! (`sessiond::dial::splice::renewal_due`, DIALREN in wave 2).
+//! The decision, the bounds and the constants are the ones the desktop
+//! dialler uses (`hermitty_broker_client::{renewal_due_within,
+//! renewed_ticket_ok}`; `sessiond::dial::splice`).
 
-use hermitty_broker_client::{BrokerUrl, Ticket};
+use hermitty_broker_client::{BrokerUrl, Ticket, renewal_due_within, renewed_ticket_ok};
 use hermitty_crypto::KeyId;
 use hermitty_session_client::{ClientError, Connection, RequestError};
 use hermitty_session_proto::msg::ErrorCode;
 
 use crate::{AgentError, DeviceAgent, store};
 
-/// Renew when less than this is left (Phase 6 spec 8.4: 6 hours).
-pub(crate) const RENEW_BELOW_MS: u64 = 6 * 60 * 60 * 1000;
-/// The longest a renewed ticket may run (the broker's 24 h + 60 s).
-pub(crate) const TICKET_MAX_AHEAD_MS: u64 = 24 * 60 * 60 * 1000 + 60_000;
+pub use hermitty_broker_client::{RENEW_BELOW_MS, TICKET_MAX_AHEAD_MS};
 
 /// Whether the ticket `stored` is due for renewal at `now_ms`: missing,
-/// unreadable, or less than [`RENEW_BELOW_MS`] left.
+/// unreadable, or less than [`RENEW_BELOW_MS`] left (the decision at a
+/// connection; the scheduled job passes its own window to
+/// [`DeviceAgent::renew_ticket_within`]).
 #[must_use]
-pub(crate) fn renewal_due(stored: Option<&Ticket>, now_ms: u64) -> bool {
-    match stored {
-        Some(t) => t.exp_ms < now_ms.saturating_add(RENEW_BELOW_MS),
-        None => true,
-    }
+pub fn renewal_due(stored: Option<&Ticket>, now_ms: u64) -> bool {
+    renewal_due_within(stored, now_ms, RENEW_BELOW_MS)
 }
 
 pub(crate) fn renew_if_due(
@@ -39,6 +36,7 @@ pub(crate) fn renew_if_due(
     daemon: &KeyId,
     conn: &mut Connection,
     now_ms: u64,
+    within_ms: u64,
 ) -> Result<bool, AgentError> {
     let d = a
         .known
@@ -50,7 +48,8 @@ pub(crate) fn renew_if_due(
         return Ok(false);
     };
     let current = d.key.key_id();
-    if !renewal_due(store::ticket(&*a.keys, &current).as_ref(), now_ms) {
+    let stored = store::ticket(&*a.keys, &current);
+    if !renewal_due_within(stored.as_ref(), now_ms, within_ms) {
         return Ok(false);
     }
     let issued = match conn.ticket_renew() {
@@ -80,15 +79,12 @@ pub(crate) fn renew_if_due(
     let bytes = issued.ticket.expose();
     let bad = |m: &str| AgentError::Refused(format!("the host answered {m}"));
     let t = Ticket::from_bytes(bytes).map_err(|_| bad("a malformed ticket"))?;
-    if t.single_use() {
-        return Err(bad("a single-use ticket"));
-    }
-    let signed = t.verify(&d.key) || d.next_key.as_ref().is_some_and(|n| t.verify(n));
-    if !signed {
-        return Err(bad("a ticket it did not sign"));
-    }
-    if t.exp_ms <= now_ms || t.exp_ms > now_ms.saturating_add(TICKET_MAX_AHEAD_MS) {
-        return Err(bad("a ticket with an impossible expiry"));
+    let mut keys = vec![&d.key];
+    keys.extend(d.next_key.as_ref());
+    if !renewed_ticket_ok(&t, &keys, now_ms, stored.map(|s| s.exp_ms)) {
+        return Err(bad(
+            "a ticket that is single-use, not signed by it, or has an impossible expiry",
+        ));
     }
     let url_ok = BrokerUrl::parse(
         &issued.broker_url,

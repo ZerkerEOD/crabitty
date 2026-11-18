@@ -46,7 +46,10 @@ pub use link::{
     SystemLinkClock,
 };
 pub use policy::{AddressPolicy, TrustRoots};
-pub use ticket::{FLAG_SINGLE_USE, TICKET_LEN, TICKET_VERSION, Ticket};
+pub use ticket::{
+    FLAG_SINGLE_USE, RENEW_BELOW_MS, TICKET_LEN, TICKET_MAX_AHEAD_MS, TICKET_VERSION, Ticket,
+    renewal_due_within, renewed_ticket_ok,
+};
 pub use url::BrokerUrl;
 
 /// A WebSocket close code from the broker, by meaning (the Go broker's

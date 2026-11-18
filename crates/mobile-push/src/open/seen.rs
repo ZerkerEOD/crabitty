@@ -115,6 +115,33 @@ fn lock(state_dir: &Path) -> Option<Locked> {
 /// dropped, and the oldest beyond [`MAX_SEEN`].
 #[must_use]
 pub fn check_and_record(state_dir: &Path, id: &str, at_ms: u64, now_ms: u64) -> Seen {
+    record_inner(state_dir, id, at_ms, now_ms, None)
+}
+
+/// A dead-man's-switch notice is sealed once per watch and delivered at
+/// every outage with the same bytes, so its id alone cannot tell a repeat
+/// of one outage from the next outage: deliveries of one id whose times
+/// are less than this apart are one outage (the provider's push and the
+/// inbox entry of the same firing, a provider retry); further apart, a new
+/// outage (a recovery lies between two firings).
+pub const NOTICE_REPEAT_MS: u64 = 15 * 60 * 1000;
+
+/// Records the notice `id` delivered for a firing at `event_ms` (the
+/// inbox entry's `fired_at`, or the arrival time of a push): a duplicate
+/// only when the same id was recorded for a firing less than
+/// [`NOTICE_REPEAT_MS`] away.
+#[must_use]
+pub fn check_and_record_notice(state_dir: &Path, id: &str, event_ms: u64, now_ms: u64) -> Seen {
+    record_inner(state_dir, id, event_ms, now_ms, Some(NOTICE_REPEAT_MS))
+}
+
+fn record_inner(
+    state_dir: &Path,
+    id: &str,
+    at_ms: u64,
+    now_ms: u64,
+    repeat_ms: Option<u64>,
+) -> Seen {
     if !id_ok(id) {
         return Seen::Unavailable;
     }
@@ -135,14 +162,22 @@ pub fn check_and_record(state_dir: &Path, id: &str, at_ms: u64, now_ms: u64) -> 
     };
     let cutoff = now_ms.saturating_sub(KEEP_MS);
     f.seen.retain(|e| e.at >= cutoff);
-    if f.seen.iter().any(|e| e.id == id) {
+    let dup = f.seen.iter().any(|e| {
+        e.id == id && repeat_ms.is_none_or(|w| e.at.abs_diff(at_ms) < w)
+    });
+    if dup {
         return Seen::Duplicate;
     }
     // Kept by the later of the event's time and now, so an event dated a
-    // little ahead is not forgotten early and an old one stays a day.
+    // little ahead is not forgotten early and an old one stays a day; a
+    // notice by its firing's time (the repeat window compares those).
     f.seen.push(Entry {
         id: id.to_owned(),
-        at: at_ms.max(now_ms),
+        at: if repeat_ms.is_some() {
+            at_ms
+        } else {
+            at_ms.max(now_ms)
+        },
     });
     if f.seen.len() > MAX_SEEN {
         f.seen.sort_by_key(|e| e.at);
@@ -191,6 +226,25 @@ mod tests {
         assert_eq!(check_and_record(&d, "a", NOW, NOW + KEEP_MS + 1), Seen::New);
         assert_eq!(check_and_record(&d, "", NOW, NOW), Seen::Unavailable);
         assert_eq!(check_and_record(&d, "x y", NOW, NOW), Seen::Unavailable);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_notice_repeats_within_one_firing_only() {
+        let d = temp("notice");
+        assert_eq!(check_and_record_notice(&d, "n-1", NOW, NOW), Seen::New);
+        // The same firing again (the inbox entry, a provider retry).
+        assert_eq!(
+            check_and_record_notice(&d, "n-1", NOW - 3_000, NOW + 60_000),
+            Seen::Duplicate
+        );
+        // A second outage of the same host later the same day shows.
+        let later = NOW + 2 * 60 * 60 * 1000;
+        assert_eq!(check_and_record_notice(&d, "n-1", later, later), Seen::New);
+        assert_eq!(
+            check_and_record_notice(&d, "n-1", later + 1, later + 1),
+            Seen::Duplicate
+        );
         let _ = fs::remove_dir_all(&d);
     }
 

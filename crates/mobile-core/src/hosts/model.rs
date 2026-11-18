@@ -245,6 +245,16 @@ impl HostsFile {
         &mut self.hosts[last]
     }
 
+    /// Moves the entry of `old` to `new` (a promoted rotation, 7.3), its
+    /// fields kept; an entry already under `new` stays and `old`'s goes.
+    pub fn rekey(&mut self, old: &str, new: &str) {
+        if self.get(new).is_some() {
+            self.remove(old);
+        } else if let Some(e) = self.hosts.iter_mut().find(|h| h.id == old) {
+            e.id = new.to_owned();
+        }
+    }
+
     /// Removes the entry of `id`.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.hosts.len();
@@ -389,6 +399,10 @@ pub struct SettingsFile {
     pub push_enabled: bool,
     /// The user's device label (`None`: the platform's device name).
     pub device_label: Option<String>,
+    /// "Read new output" (14.4): screen readers announce new output.
+    /// Absent in files written before it existed (off).
+    #[serde(default)]
+    pub read_new_output: bool,
 }
 
 /// The default key row (5.5).
@@ -439,6 +453,7 @@ impl Default for SettingsFile {
             osc52: Osc52Json::Ask,
             push_enabled: false,
             device_label: None,
+            read_new_output: false,
         }
     }
 }
@@ -538,6 +553,7 @@ impl SettingsFile {
                 .device_label
                 .clone()
                 .unwrap_or_else(|| platform_name.to_owned()),
+            read_new_output: self.read_new_output,
         }
     }
 
@@ -564,6 +580,7 @@ impl SettingsFile {
             },
             push_enabled: s.push_enabled,
             device_label: (name != platform_name.trim()).then(|| name.to_owned()),
+            read_new_output: s.read_new_output,
             ..self.clone()
         }
     }

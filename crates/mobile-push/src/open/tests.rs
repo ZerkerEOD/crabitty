@@ -246,6 +246,13 @@ fn notices_open_under_the_watch_key() {
     assert_eq!(c.at_ms, NOW);
     assert!(c.event_id.starts_with("n-"));
     assert_eq!(open(&d, &s, &n, NOW + 1), PushOpen::Duplicate);
+    // The same notice for a second outage hours later is shown again.
+    let later = NOW + 2 * 60 * 60 * 1000;
+    assert!(matches!(
+        open(&d, &s, &n, later),
+        PushOpen::Notification { .. }
+    ));
+    assert_eq!(open(&d, &s, &n, later + 1), PushOpen::Duplicate);
     // The previous epoch also opens; a handle the index does not know is
     // tried against every host.
     let n = notice_json(1, 4, [9; 16], NoticeKind::Recovered);

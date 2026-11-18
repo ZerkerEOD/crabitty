@@ -45,7 +45,8 @@ pub(crate) fn pane_key(p: &Pane) -> usize {
 pub(crate) enum Emit {
     Selection(Option<SelectionInfo>),
     Cursor(Rect),
-    Clipboard(String),
+    /// The text, and whether the policy is Allow (written without asking).
+    Clipboard(String, bool),
 }
 
 /// A selection of one pane in one geometry epoch.
@@ -154,7 +155,9 @@ impl SessionInput {
             match e {
                 Emit::Selection(s) => events.on_selection(s),
                 Emit::Cursor(r) => events.on_cursor(r),
-                Emit::Clipboard(text) => events.on_clipboard(ClipboardRequest { text }),
+                Emit::Clipboard(text, allowed) => {
+                    events.on_clipboard(ClipboardRequest { text, allowed });
+                }
             }
         }
     }
@@ -299,13 +302,14 @@ impl SessionInput {
     /// An OSC 52 write from the program (module docs: Ask and Allow
     /// offer it to the shell, Never drops it; one at a time).
     pub(crate) fn clipboard_write(&self, data: &[u8]) -> ClipboardOutcome {
-        if data.is_empty()
-            || data.len() > MAX_CLIPBOARD_BYTES
-            || self.osc52_policy() == Osc52Policy::Never
-        {
+        let policy = self.osc52_policy();
+        if data.is_empty() || data.len() > MAX_CLIPBOARD_BYTES || policy == Osc52Policy::Never {
             return ClipboardOutcome::Refused;
         }
-        {
+        // Allow: the shell writes at once and answers nothing, so nothing
+        // waits; Ask: one question at a time.
+        let allowed = policy == Osc52Policy::Allow;
+        if !allowed {
             let mut inner = self.lock();
             if inner.clipboard_pending {
                 return ClipboardOutcome::Busy;
@@ -313,7 +317,7 @@ impl SessionInput {
             inner.clipboard_pending = true;
         }
         let text = String::from_utf8_lossy(data).into_owned();
-        self.emit(vec![Emit::Clipboard(text)]);
+        self.emit(vec![Emit::Clipboard(text, allowed)]);
         ClipboardOutcome::Offered
     }
 

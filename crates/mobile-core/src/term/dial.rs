@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use hermitty_crypto::KeyId;
 use hermitty_device_agent::{AgentError, NoticeAction, Route};
-use hermitty_session_client::{DaemonNotice, Dialer, NoticeReply, NoticeSink};
+use hermitty_session_client::{Connection, DaemonNotice, Dialer, NoticeReply, NoticeSink};
 use hermitty_session_transport::{ShutdownHandle, Transport, TransportError};
 
 use crate::api::ctx::{Ctx, Signal};
@@ -79,6 +79,17 @@ pub(crate) trait Connector: Send + Sync {
     fn epoch(&self, host: &str, epoch: u32) {
         let _ = (host, epoch);
     }
+    /// A connection found a key other than the pin, or a notice was an
+    /// invalid rotation (6.5: the hosts module marks the host).
+    fn key_changed(&self, host: &str) {
+        let _ = host;
+    }
+    /// Renews `host`'s broker ticket over `conn` when due (7.4: after each
+    /// connection; failures are only logged, the next connection tries
+    /// again).
+    fn renew_ticket(&self, host: &str, conn: &mut Connection) {
+        let _ = (host, conn);
+    }
 }
 
 /// A host id (32 lowercase hex digits) as a key id.
@@ -86,7 +97,7 @@ pub(crate) fn key_id(host: &str) -> Result<KeyId, CoreError> {
     let b = host.as_bytes();
     if b.len() != 32 {
         return Err(CoreError::Invalid {
-            message: "a host id is 32 hex digits".into(),
+            detail: "a host id is 32 hex digits".into(),
         });
     }
     let mut out = [0u8; 16];
@@ -100,7 +111,7 @@ pub(crate) fn key_id(host: &str) -> Result<KeyId, CoreError> {
             (Some(h), Some(l)) => *o = h << 4 | l,
             _ => {
                 return Err(CoreError::Invalid {
-                    message: "a host id is 32 lowercase hex digits".into(),
+                    detail: "a host id is 32 lowercase hex digits".into(),
                 });
             }
         }
@@ -112,22 +123,22 @@ pub(crate) fn key_id(host: &str) -> Result<KeyId, CoreError> {
 /// never a daemon's).
 pub(crate) fn agent_error(host: &str, e: AgentError) -> CoreError {
     match e {
-        AgentError::Invalid(m) => CoreError::Invalid { message: m },
-        AgentError::Unreachable(m) => CoreError::Unreachable { message: m },
+        AgentError::Invalid(m) => CoreError::Invalid { detail: m },
+        AgentError::Unreachable(m) => CoreError::Unreachable { detail: m },
         AgentError::KeyChanged => CoreError::KeyChanged { host: host.into() },
         AgentError::Expired => CoreError::Expired {
-            message: "the hosted route expired: connect once over a direct route, or pair again"
+            detail: "the hosted route expired: connect once over a direct route, or pair again"
                 .into(),
         },
-        AgentError::Refused(m) => CoreError::Refused { message: m },
+        AgentError::Refused(m) => CoreError::Refused { detail: m },
         AgentError::Exists => CoreError::Exists {
-            message: e.to_string(),
+            detail: e.to_string(),
         },
         AgentError::Limited => CoreError::Limited {
-            message: e.to_string(),
+            detail: e.to_string(),
         },
-        AgentError::Storage(m) => CoreError::Storage { message: m },
-        AgentError::Platform(m) => CoreError::Platform { message: m },
+        AgentError::Storage(m) => CoreError::Storage { detail: m },
+        AgentError::Platform(m) => CoreError::Platform { detail: m },
     }
 }
 
@@ -148,6 +159,7 @@ impl AgentConnector {
 impl Connector for AgentConnector {
     fn host_info(&self, host: &str) -> Result<HostInfo, CoreError> {
         let ctx = self.ctx()?;
+        let host = &ctx.term.current_id(host);
         // The hosts module's own read (the same summary the shell sees):
         // role, route preference and the key-changed mark of 6.5.
         let h = crate::hosts::host(&ctx, host.to_owned()).ok_or_else(|| CoreError::NotPaired {
@@ -173,16 +185,28 @@ impl Connector for AgentConnector {
         deadline: Instant,
     ) -> Result<Dialed, CoreError> {
         let ctx = self.ctx()?;
+        let host = &ctx.term.current_id(host);
         let key = key_id(host)?;
         let pref = match pref {
             RoutePref::Auto => hermitty_device_agent::RoutePref::Auto,
             RoutePref::DirectOnly => hermitty_device_agent::RoutePref::DirectOnly,
             RoutePref::HostedOnly => hermitty_device_agent::RoutePref::HostedOnly,
         };
-        let c = ctx
-            .agent()?
-            .connect(&key, pref, prefer, deadline)
-            .map_err(|e| agent_error(host, e))?;
+        let c = match ctx.agent()?.connect(&key, pref, prefer, deadline) {
+            Ok(c) => c,
+            Err(AgentError::KeyChanged) => {
+                ctx.broadcast(&Signal::KeyChanged {
+                    host: host.to_owned(),
+                });
+                return Err(agent_error(host, AgentError::KeyChanged));
+            }
+            Err(e) => return Err(agent_error(host, e)),
+        };
+        // A promoted rotation changed the host's id (7.3): every module
+        // re-keys before this connection's `HostConnected`.
+        ctx.key_seen(&key, &c.daemon_key);
+        ctx.flush_rekeys();
+        let key = c.daemon_key.key_id();
         let kind = match c.route {
             Route::Direct(_) => RouteKind::Direct,
             Route::Broker { .. } => RouteKind::Hosted,
@@ -205,7 +229,7 @@ impl Connector for AgentConnector {
     fn connected(&self, host: &str) {
         if let Ok(ctx) = self.ctx() {
             ctx.broadcast(&Signal::HostConnected {
-                host: host.to_owned(),
+                host: ctx.term.current_id(host),
             });
         }
     }
@@ -213,9 +237,38 @@ impl Connector for AgentConnector {
     fn epoch(&self, host: &str, epoch: u32) {
         if let Ok(ctx) = self.ctx() {
             ctx.broadcast(&Signal::NotifyEpoch {
-                host: host.to_owned(),
+                host: ctx.term.current_id(host),
                 epoch,
             });
+        }
+    }
+
+    fn key_changed(&self, host: &str) {
+        if let Ok(ctx) = self.ctx() {
+            ctx.broadcast(&Signal::KeyChanged {
+                host: ctx.term.current_id(host),
+            });
+        }
+    }
+
+    fn renew_ticket(&self, host: &str, conn: &mut Connection) {
+        let Ok(ctx) = self.ctx() else { return };
+        let Ok(key) = key_id(&ctx.term.current_id(host)) else {
+            return;
+        };
+        let renewed = ctx
+            .agent()
+            .map_err(|e| e.to_string())
+            .and_then(|a| {
+                a.renew_ticket_if_due(&key, conn, ctx.clock.now_ms())
+                    .map_err(|e| e.to_string())
+            });
+        if renewed.is_err() {
+            ctx.events.on_log(
+                crate::api::LogLevel::Info,
+                "the hosted route's ticket was not renewed: the next connection tries again"
+                    .to_owned(),
+            );
         }
     }
 }
@@ -402,6 +455,9 @@ impl NoticeSink for Sink {
             }
             NoticeAction::Ack { next_key_id } => NoticeReply::Ack { next_key_id },
             NoticeAction::Close { key_changed } => {
+                if key_changed {
+                    self.connector.key_changed(&self.host);
+                }
                 *lock(&self.closed) = Some(if key_changed {
                     "the host's key changed: pair again".into()
                 } else {

@@ -44,6 +44,12 @@ mod pair;
 mod store;
 mod ticket;
 
+/// The renewal decision and bounds of 7.4, shared with the desktop dialler
+/// (18.6; one definition in `hermitty_broker_client`): renew when no usable
+/// ticket is stored or less than [`RENEW_BELOW_MS`] are left; a renewed
+/// ticket may run at most [`TICKET_MAX_AHEAD_MS`] ahead.
+pub use ticket::{RENEW_BELOW_MS, TICKET_MAX_AHEAD_MS, renewal_due};
+
 #[cfg(test)]
 mod testutil;
 
@@ -349,14 +355,27 @@ impl DeviceAgent {
     }
 
     /// Renews the stored ticket over `conn` when less than 6 h remain
-    /// (7.4); `Ok(true)` when renewed.
+    /// (7.4: after each connection); `Ok(true)` when renewed.
     pub fn renew_ticket_if_due(
         &self,
         daemon: &KeyId,
         conn: &mut Connection,
         now_ms: u64,
     ) -> Result<bool, AgentError> {
-        ticket::renew_if_due(self, daemon, conn, now_ms)
+        ticket::renew_if_due(self, daemon, conn, now_ms, RENEW_BELOW_MS)
+    }
+
+    /// Renews the stored ticket over `conn` when it expires within
+    /// `within_ms` (7.4: the scheduled job's 12 h window); the renewed
+    /// ticket's checks use the real `now_ms`. `Ok(true)` when renewed.
+    pub fn renew_ticket_within(
+        &self,
+        daemon: &KeyId,
+        conn: &mut Connection,
+        now_ms: u64,
+        within_ms: u64,
+    ) -> Result<bool, AgentError> {
+        ticket::renew_if_due(self, daemon, conn, now_ms, within_ms)
     }
 
     /// `K_notify` of `daemon` at `epoch`, from the key store.

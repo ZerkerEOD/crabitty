@@ -71,6 +71,110 @@ pub enum NativeTarget {
     },
 }
 
+/// A native target the surface crate holds (11.2), made from the handle
+/// the shell passed to `RenderSurface::android` / `RenderSurface::ios`:
+///
+/// - **Android:** the handle is `NativeSurface.acquire`'s `ANativeWindow*`;
+///   [`HeldTarget::android`] takes this crate's own reference at once
+///   (`ANativeWindow_acquire`), so the shell may release its handle right
+///   after the constructor returns; the reference goes when the target
+///   drops.
+/// - **iOS:** the handle is an unretained `CAMetalLayer*` the shell keeps
+///   alive until `RenderSurface::release` (the 11.2 contract); nothing is
+///   retained here.
+///
+/// On a platform the target does not belong to (host tests), the handle is
+/// only recorded and [`SurfaceRenderer::on_held`] refuses it before
+/// anything dereferences it.
+pub struct HeldTarget {
+    held: Held,
+}
+
+enum Held {
+    #[cfg(target_os = "android")]
+    Android(ndk::native_window::NativeWindow),
+    #[cfg(not(target_os = "android"))]
+    Android(NonNull<c_void>),
+    Ios(NonNull<c_void>),
+}
+
+impl std::fmt::Debug for HeldTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self.held {
+            Held::Android(_) => "android",
+            Held::Ios(_) => "ios",
+        };
+        f.debug_struct("HeldTarget")
+            .field("kind", &kind)
+            .finish_non_exhaustive()
+    }
+}
+
+// SAFETY: the held value is a native handle, not Rust data: on Android a
+// counted `ANativeWindow` reference (thread-safe in the NDK: acquire and
+// release may happen on any thread), on iOS a pointer this crate never
+// dereferences except on the render thread through wgpu's Metal surface
+// (which wgpu itself treats as `Send + Sync`). The shells' contract
+// (mobile spec 11.2) keeps the iOS layer alive while the target exists.
+#[allow(unsafe_code)]
+unsafe impl Send for HeldTarget {}
+// SAFETY: as for `Send`; no method mutates through a shared reference.
+#[allow(unsafe_code)]
+unsafe impl Sync for HeldTarget {}
+
+fn handle_ptr(handle: u64) -> Result<NonNull<c_void>, SurfaceError> {
+    let addr = usize::try_from(handle)
+        .map_err(|_| SurfaceError::Surface("the native handle is out of range".into()))?;
+    NonNull::new(std::ptr::with_exposed_provenance_mut::<c_void>(addr))
+        .ok_or_else(|| SurfaceError::Surface("no native surface".into()))
+}
+
+impl HeldTarget {
+    /// `NativeSurface.acquire(surface)`'s handle (an `ANativeWindow*`);
+    /// takes this crate's own reference now (11.2).
+    ///
+    /// The handle must be one the shell acquired and has not released yet
+    /// (the 11.2 contract the exported constructor states); a zero handle
+    /// is refused.
+    pub fn android(window: u64) -> Result<Self, SurfaceError> {
+        let ptr = handle_ptr(window)?;
+        #[cfg(target_os = "android")]
+        {
+            // SAFETY: under the 11.2 contract `ptr` is a live
+            // `ANativeWindow*` the shell holds a reference to for the
+            // duration of this call; `clone_from_ptr` takes our own
+            // reference (`ANativeWindow_acquire`), released on drop.
+            #[allow(unsafe_code)]
+            let own = unsafe { ndk::native_window::NativeWindow::clone_from_ptr(ptr.cast()) };
+            Ok(Self {
+                held: Held::Android(own),
+            })
+        }
+        #[cfg(not(target_os = "android"))]
+        Ok(Self {
+            held: Held::Android(ptr),
+        })
+    }
+
+    /// An unretained `CAMetalLayer*` the shell keeps alive until
+    /// `RenderSurface::release` (11.2); a zero handle is refused.
+    pub fn ios(layer: u64) -> Result<Self, SurfaceError> {
+        Ok(Self {
+            held: Held::Ios(handle_ptr(layer)?),
+        })
+    }
+
+    fn native(&self) -> NativeTarget {
+        match &self.held {
+            #[cfg(target_os = "android")]
+            Held::Android(w) => NativeTarget::Android { window: w.ptr().cast() },
+            #[cfg(not(target_os = "android"))]
+            Held::Android(p) => NativeTarget::Android { window: *p },
+            Held::Ios(p) => NativeTarget::Ios { layer: *p },
+        }
+    }
+}
+
 /// The terminal font (13.2): the bundled family in `dir`, with the
 /// platform's fallback for missing glyphs.
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +257,30 @@ impl SurfaceRenderer {
         // SAFETY: forwarded from this function's own contract.
         let (device, backend) = unsafe { gpu::open(target, width, height) }?;
         Self::start(device, backend, system, fonts, (width, height, scale))
+    }
+
+    /// [`SurfaceRenderer::new`] on a [`HeldTarget`]: safe, because the
+    /// target's liveness is the held reference (Android) or the shells'
+    /// 11.2 contract (iOS) that the target's constructor took on. The
+    /// renderer takes a further window reference of its own on Android, so
+    /// the target may drop before or after the renderer. A target of
+    /// another platform is refused before it is dereferenced.
+    pub fn on_held(
+        target: &HeldTarget,
+        width: u32,
+        height: u32,
+        scale: f32,
+        fonts: FontSetup,
+    ) -> Result<Self, SurfaceError> {
+        // SAFETY: `HeldTarget` keeps the Android window alive (its own
+        // reference) for the duration of this call, after which the device
+        // holds another; the iOS layer stays alive under the 11.2 contract
+        // `HeldTarget::ios` documents; `gpu::open` refuses a target of
+        // another platform without dereferencing it.
+        #[allow(unsafe_code)]
+        unsafe {
+            Self::new(target.native(), width, height, scale, fonts)
+        }
     }
 
     /// Starts the render thread over any device (the wgpu surface, or the
@@ -245,6 +373,34 @@ mod tests {
         // dereferences it.
         #[allow(unsafe_code)]
         let r = unsafe { SurfaceRenderer::new(target, 1, 1, 1.0, fonts) };
+        assert!(matches!(r, Err(SurfaceError::Surface(_))));
+    }
+
+    #[test]
+    fn a_held_target_is_shareable_and_refuses_a_zero_handle() {
+        fn shareable<T: Send + Sync>() {}
+        shareable::<HeldTarget>();
+        assert!(matches!(
+            HeldTarget::android(0),
+            Err(SurfaceError::Surface(_))
+        ));
+        assert!(matches!(HeldTarget::ios(0), Err(SurfaceError::Surface(_))));
+    }
+
+    #[cfg(not(any(target_os = "android", target_vendor = "apple")))]
+    #[test]
+    fn a_held_target_of_another_platform_is_refused_safely() {
+        let fonts = || FontSetup {
+            dir: hermitty_text::test_fonts::dir(),
+            family: "TestMono".into(),
+            size_pt: 12.0,
+            system_fallback: false,
+        };
+        let a = HeldTarget::android(0x1000).expect("recorded");
+        let r = SurfaceRenderer::on_held(&a, 1, 1, 1.0, fonts());
+        assert!(matches!(r, Err(SurfaceError::Surface(_))));
+        let i = HeldTarget::ios(0x1000).expect("recorded");
+        let r = SurfaceRenderer::on_held(&i, 1, 1, 1.0, fonts());
         assert!(matches!(r, Err(SurfaceError::Surface(_))));
     }
 

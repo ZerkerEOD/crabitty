@@ -115,6 +115,9 @@ impl Backend for Live {
                 Instant::now() + CONNECT_DEADLINE,
             )
             .map_err(|e| agent_error(&e))?;
+        // A promoted rotation changed the host's id (7.3).
+        ctx.key_seen(host, &c.daemon_key);
+        ctx.flush_rekeys();
         let conn = Connection::open(
             c.transport,
             HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version),
@@ -144,11 +147,11 @@ pub fn backend(ctx: &Arc<Ctx>) -> Arc<dyn Backend> {
 impl From<LinkError> for CoreError {
     fn from(e: LinkError) -> Self {
         match e {
-            LinkError::Unreachable(m) => CoreError::Unreachable { message: m },
+            LinkError::Unreachable(m) => CoreError::Unreachable { detail: m },
             LinkError::AnotherRelay => CoreError::Refused {
-                message: super::failure_text(super::FAIL_ANOTHER_RELAY).into(),
+                detail: super::failure_text(super::FAIL_ANOTHER_RELAY).into(),
             },
-            LinkError::Refused(m) => CoreError::Refused { message: m },
+            LinkError::Refused(m) => CoreError::Refused { detail: m },
         }
     }
 }

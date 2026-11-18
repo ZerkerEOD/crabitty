@@ -126,7 +126,7 @@ fn a_reconnect_waits_while_there_is_no_network_and_gives_up_on_detach() {
         epochs: Mutex::new(Vec::new()),
         make: Box::new(|| {
             Err(CoreError::Unreachable {
-                message: "nobody".into(),
+                detail: "nobody".into(),
             })
         }),
     });

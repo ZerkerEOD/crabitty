@@ -32,13 +32,13 @@ pub(crate) fn key_id(host: &str) -> Result<hermitty_crypto::KeyId, CoreError> {
             .any(|b| !matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
         return Err(CoreError::Invalid {
-            message: "not a host id".into(),
+            detail: "not a host id".into(),
         });
     }
     hermitty_relay_client::encoding::hex_decode::<16>(host)
         .map(hermitty_crypto::KeyId)
         .ok_or_else(|| CoreError::Invalid {
-            message: "not a host id".into(),
+            detail: "not a host id".into(),
         })
 }
 
@@ -58,13 +58,13 @@ impl ChannelPipe for Pipe {
     fn send(&self, message: Vec<u8>) -> Result<(), CoreError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(CoreError::Unreachable {
-                message: "the agents channel is closed".into(),
+                detail: "the agents channel is closed".into(),
             });
         }
         lock(&self.tx)
             .send(Cmd::Send(message))
             .map_err(|_| CoreError::Unreachable {
-                message: "the agents channel is closed".into(),
+                detail: "the agents channel is closed".into(),
             })
     }
 
@@ -109,20 +109,23 @@ pub(crate) fn connect(
                 host: host.to_owned(),
             },
             other => CoreError::Unreachable {
-                message: other.to_string(),
+                detail: other.to_string(),
             },
         })?;
+    // A promoted rotation changed the host's id (7.3).
+    ctx.key_seen(&id, &connected.daemon_key);
+    ctx.flush_rekeys();
     let mut conn = Connection::open(
         connected.transport,
         HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version),
     )
     .map_err(|e| CoreError::Unreachable {
-        message: e.to_string(),
+        detail: e.to_string(),
     })?;
     let chan = conn
         .open_channel(AGENTS_PLUGIN, AGENTS_CHANNEL)
         .map_err(|e| CoreError::Refused {
-            message: format!("the host's agents channel: {e}"),
+            detail: format!("the host's agents channel: {e}"),
         })?;
     let (tx, rx) = mpsc::channel();
     let pipe = Arc::new(Pipe {

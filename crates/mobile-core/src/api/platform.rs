@@ -23,10 +23,10 @@ pub struct ForeignKeychain(pub Arc<dyn PlatformKeyStore>);
 
 fn keychain_error(e: PlatformError) -> KeychainError {
     match e {
-        PlatformError::Unavailable { message } => KeychainError::Unavailable(message),
+        PlatformError::Unavailable { detail: message } => KeychainError::Unavailable(message),
         PlatformError::Cancelled => KeychainError::Cancelled,
-        PlatformError::Denied { message } => KeychainError::Locked(message),
-        PlatformError::Failed { message } => KeychainError::Failed(message),
+        PlatformError::Denied { detail: message } => KeychainError::Locked(message),
+        PlatformError::Failed { detail: message } => KeychainError::Failed(message),
     }
 }
 
