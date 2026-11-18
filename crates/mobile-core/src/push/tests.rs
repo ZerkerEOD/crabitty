@@ -365,6 +365,8 @@ pub(super) fn world_at(tag: &str, relay: Arc<FakeRelay>, names: &[&str], wall_ms
         calls: Arc::new(Mutex::new(Vec::new())),
     });
     set_backend(core.ctx(), backend.clone());
+    // 8.2: registration follows the setting (`push_is_off_*` turns it off).
+    set_push_enabled(&core, true);
     World {
         core,
         dir,
@@ -376,6 +378,12 @@ pub(super) fn world_at(tag: &str, relay: Arc<FakeRelay>, names: &[&str], wall_ms
 }
 
 const WAIT: Duration = Duration::from_secs(10);
+
+fn set_push_enabled(core: &MobileCore, on: bool) {
+    let mut s = crate::hosts::settings(core.ctx());
+    s.push_enabled = on;
+    crate::hosts::update_settings(core.ctx(), s).unwrap();
+}
 
 fn register(w: &World, provider: PushProvider, token: &str) -> Result<(), CoreError> {
     push_register(
@@ -683,6 +691,52 @@ fn unregistering_tells_the_hosts_and_deletes_everything() {
             .any(|(_, c)| matches!(c, HostCall::Target(_, _, false)))
     );
     assert_eq!(registration(w.core.ctx()).map(|r| r.provider), None);
+}
+
+/// 8.2: registration follows `Settings.push_enabled`: a token handed over
+/// while push is off is kept but reaches no relay and no host; turning it
+/// on registers and sets the hosts up; turning it off tells the hosts and
+/// deletes the relay registration, keeping the token for the next time.
+#[test]
+fn push_is_off_registers_nothing_until_turned_on_and_off_withdraws() {
+    let relay = FakeRelay::new(Some(vec!["fake"]));
+    let w = world("setting", relay.clone(), &["one"]);
+    set_push_enabled(&w.core, false);
+    wait_until("the setting applied", || file(&w).current.is_none());
+    register(&w, PushProvider::Fake, "fake:off").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(posts(&relay), 0, "nothing reaches the relay");
+    assert!(w.backend.calls.lock().unwrap().is_empty(), "nor a host");
+    assert_eq!(state(&w, 0), PushState::Off);
+    assert!(file(&w).current.is_none());
+    assert_eq!(
+        registration(w.core.ctx()).map(|r| r.provider),
+        Some(PushProvider::Fake),
+        "the token is kept"
+    );
+    // A host turned on while push is off sets nothing up either.
+    set_host_push(w.core.ctx(), w.hosts[0].clone(), true).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(w.backend.calls.lock().unwrap().is_empty());
+    // On: registered, the host set up.
+    set_push_enabled(&w.core, true);
+    wait_until("registered", || state(&w, 0) == PushState::On);
+    assert_eq!(posts(&relay), 1);
+    let push_id: [u8; 16] =
+        hermitty_relay_client::encoding::hex_decode(&file(&w).relays[0].push_id).unwrap();
+    // Off: the host told, the registration deleted, the token kept.
+    set_push_enabled(&w.core, false);
+    wait_until("withdrawn", || file(&w).relays.is_empty());
+    assert!(relay.log.lock().unwrap().registrations.is_empty());
+    assert!(w.backend.calls.lock().unwrap().contains(&(
+        w.hosts[0].clone(),
+        HostCall::Target(push_id, RELAY.into(), false)
+    )));
+    assert_eq!(state(&w, 0), PushState::Off);
+    assert!(registration(w.core.ctx()).is_some());
+    // A new token while off: kept, still nothing registered.
+    register(&w, PushProvider::Fake, "fake:off2").unwrap();
+    assert_eq!(posts(&relay), 1);
 }
 
 #[test]
