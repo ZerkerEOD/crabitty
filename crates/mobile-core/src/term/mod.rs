@@ -266,6 +266,12 @@ pub struct Attached {
 
 #[allow(dead_code)] // seams for the input module (MINPUT)
 impl Attached {
+    /// The attachment as the surface's frame source (`testing::draw_soft`).
+    #[cfg(feature = "testing")]
+    pub(crate) fn frame_source(&self) -> Arc<dyn hermitty_mobile_surface::FrameSource> {
+        self.inner.clone()
+    }
+
     /// The session's events (the input module's `on_selection`,
     /// `on_cursor`; contract item 2).
     pub(crate) fn events(&self) -> &Arc<dyn TerminalEvents> {
@@ -552,6 +558,15 @@ pub fn sessions(ctx: &Arc<Ctx>, host: String) -> Completion<Vec<SessionSummary>>
         let d = c.connect(&host, info.pref, None, Instant::now() + CONNECT_BUDGET)?;
         let mut conn = Connection::open_with(d.transport, hello(&info), timing())
             .map_err(|e| client_error(&e))?;
+        // 18.4: this connection's notices too (an epoch or a rotation the
+        // daemon announces on it is handled and acknowledged here).
+        let notice = d.notice;
+        conn.set_notice_sink(crate::conn::HostSink::new(
+            host.clone(),
+            Box::new(move || notice.clone()),
+            dial::report(Arc::clone(&c)),
+            None,
+        ));
         let list = conn.list(true).map_err(|e| client_error(&e))?;
         // 7.4: the ticket is renewed after each connection when due.
         c.renew_ticket(&host, &mut conn);

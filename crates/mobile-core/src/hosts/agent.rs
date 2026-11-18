@@ -4,21 +4,16 @@
 //! never creates the device key); tests put a fake in its place.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use hermitty_crypto::KeyId;
-use hermitty_device_agent::{AgentError, PairOutcome, Route, RoutePref};
+use hermitty_device_agent::{AgentError, PairOutcome, RoutePref};
 use hermitty_pairing::KnownDaemons;
-use hermitty_session_client::{Connection, HelloOptions};
-use hermitty_session_proto::msg::ClientKind;
+use hermitty_session_client::Connection;
 
 use crate::api::ctx::Ctx;
 use crate::api::{CoreError, RoutePref as ApiRoutePref};
-
-/// The frame cap over direct TLS (7.1).
-const MAX_FRAME_DIRECT: u32 = 256 << 10;
-/// The frame cap through the broker (7.3).
-const MAX_FRAME_HOSTED: u32 = 64 << 10;
 
 /// The device-agent operations the hosts module uses.
 pub trait AgentOps: Send + Sync {
@@ -52,7 +47,7 @@ pub trait AgentOps: Send + Sync {
     /// Connects and sends `DeviceLeave` (18.2).
     fn leave(
         &self,
-        ctx: &Ctx,
+        ctx: &Arc<Ctx>,
         daemon: &KeyId,
         pref: RoutePref,
         deadline: Instant,
@@ -62,7 +57,7 @@ pub trait AgentOps: Send + Sync {
     /// renewed.
     fn renew(
         &self,
-        ctx: &Ctx,
+        ctx: &Arc<Ctx>,
         daemon: &KeyId,
         pref: RoutePref,
         deadline: Instant,
@@ -91,15 +86,14 @@ fn agent_of(ctx: &Ctx) -> Result<std::sync::Arc<hermitty_device_agent::DeviceAge
     ctx.agent().map_err(|e| AgentError::Platform(e.to_string()))
 }
 
-/// A connection over a dialled transport (7.1: client kind `Mobile`,
-/// every feature this build offers, the route's frame cap).
-fn open(ctx: &Ctx, c: hermitty_device_agent::Connected) -> Result<Connection, AgentError> {
-    let mut h = HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version);
-    h.max_frame = match c.route {
-        Route::Direct(_) => MAX_FRAME_DIRECT,
-        Route::Broker { .. } => MAX_FRAME_HOSTED,
-    };
-    Connection::open(c.transport, h)
+/// A phone connection to `daemon` over a dialled transport
+/// (`crate::conn::open`: the hello of 7.1 and the notice sink of 18.4).
+fn open(
+    ctx: &Arc<Ctx>,
+    daemon: &KeyId,
+    c: hermitty_device_agent::Connected,
+) -> Result<Connection, AgentError> {
+    crate::conn::open(ctx, daemon, c)
         .map_err(|_| AgentError::Unreachable("the host did not answer".to_owned()))
 }
 
@@ -141,22 +135,21 @@ impl AgentOps for RealAgent {
 
     fn leave(
         &self,
-        ctx: &Ctx,
+        ctx: &Arc<Ctx>,
         daemon: &KeyId,
         pref: RoutePref,
         deadline: Instant,
     ) -> Result<(), AgentError> {
         let a = agent_of(ctx)?;
         let c = a.connect(daemon, pref, None, deadline)?;
-        ctx.key_seen(daemon, &c.daemon_key);
-        let mut conn = open(ctx, c)?;
+        let mut conn = open(ctx, daemon, c)?;
         conn.device_leave()
             .map_err(|_| AgentError::Refused("the host did not take the leave".to_owned()))
     }
 
     fn renew(
         &self,
-        ctx: &Ctx,
+        ctx: &Arc<Ctx>,
         daemon: &KeyId,
         pref: RoutePref,
         deadline: Instant,
@@ -165,9 +158,8 @@ impl AgentOps for RealAgent {
     ) -> Result<bool, AgentError> {
         let a = agent_of(ctx)?;
         let c = a.connect(daemon, pref, None, deadline)?;
-        ctx.key_seen(daemon, &c.daemon_key);
         let current = c.daemon_key.key_id();
-        let mut conn = open(ctx, c)?;
+        let mut conn = open(ctx, daemon, c)?;
         a.renew_ticket_within(&current, &mut conn, now_ms, within_ms)
     }
 

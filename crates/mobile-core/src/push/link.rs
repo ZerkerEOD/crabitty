@@ -12,10 +12,8 @@ use hermitty_crypto::KeyId;
 use hermitty_device_agent::{AgentError, RoutePref};
 use hermitty_mobile_net::{ExchangePolicy, HttpsExchange, PlatformVerifier};
 use hermitty_relay_client::{Exchange, RelayUrl};
-use hermitty_session_client::{
-    ClientError, Connection, HelloOptions, RequestError, WatchPairedGrant,
-};
-use hermitty_session_proto::msg::{ClientKind, ErrorCode};
+use hermitty_session_client::{ClientError, Connection, RequestError, WatchPairedGrant};
+use hermitty_session_proto::msg::ErrorCode;
 
 use crate::api::CoreError;
 use crate::api::ctx::Ctx;
@@ -115,16 +113,11 @@ impl Backend for Live {
                 Instant::now() + CONNECT_DEADLINE,
             )
             .map_err(|e| agent_error(&e))?;
-        // A promoted rotation changed the host's id (7.3).
-        ctx.key_seen(host, &c.daemon_key);
-        ctx.flush_rekeys();
-        let mut hello = HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version);
-        // 7.3: frames through the broker are capped at 64 KiB.
-        if matches!(c.route, hermitty_device_agent::Route::Broker { .. }) {
-            hello.max_frame = 64 << 10;
-        }
-        let conn = Connection::open(c.transport, hello)
-            .map_err(|e| LinkError::Unreachable(e.to_string()))?;
+        // 7.1, 7.3, 18.4: a promoted rotation re-keys the host first; the
+        // notice sink takes an epoch announced on this connection (the
+        // first after a rollover is often this one).
+        let conn =
+            crate::conn::open(ctx, host, c).map_err(|e| LinkError::Unreachable(e.to_string()))?;
         Ok(Box::new(LiveLink(conn)))
     }
 

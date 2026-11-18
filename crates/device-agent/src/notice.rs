@@ -10,8 +10,12 @@
 //!   and closes the connection.
 //! - A new epoch must be above the stored one: `K_notify(epoch)` from this
 //!   connection's own exporter goes to the key store, the epoch to the
-//!   file, the previous epoch's key is kept and older ones go. An epoch not
-//!   above the stored one closes the connection.
+//!   file, the previous epoch's key is kept and older ones go, and the
+//!   epoch is acknowledged. The stored epoch announced again (a daemon
+//!   repeats an epoch until the device acknowledges it; supporter-services
+//!   10.2 as amended in Phase 7) replaces that epoch's key with this
+//!   connection's, which the daemon derived too, and is acknowledged
+//!   again. An epoch below the stored one closes the connection.
 //! - A daemon this device has no entry for: nothing to record, nothing to
 //!   answer.
 
@@ -59,7 +63,8 @@ pub(crate) fn on_notice(
         }
         DaemonNotice::NotifyEpoch(epoch) => {
             let stored = d.notify_epoch;
-            if epoch <= stored {
+            let again = epoch == stored && stored > 0;
+            if epoch < stored || (epoch == stored && !again) {
                 return close;
             }
             let Ok(k) = exporter.exporter(
@@ -72,12 +77,15 @@ pub(crate) fn on_notice(
             if store::put_k_notify(&*a.keys, daemon, epoch, &k).is_err() {
                 return close;
             }
+            if again {
+                return NoticeAction::AckEpoch { epoch };
+            }
             match a.known.set_epoch(daemon, epoch) {
                 Ok(true) => {}
                 _ => return close,
             }
             store::prune_k_notify(&*a.keys, daemon, stored.saturating_sub(1), epoch);
-            NoticeAction::Forward
+            NoticeAction::AckEpoch { epoch }
         }
     }
 }

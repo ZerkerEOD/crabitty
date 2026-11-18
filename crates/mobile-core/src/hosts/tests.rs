@@ -178,7 +178,7 @@ impl AgentOps for FakeAgent {
         Ok(self.paired(key, "short host", vec![endpoint.to_owned()], Role::Admin))
     }
 
-    fn leave(&self, _: &Ctx, d: &KeyId, _: AgentPref, _: Instant) -> Result<(), AgentError> {
+    fn leave(&self, _: &Arc<Ctx>, d: &KeyId, _: AgentPref, _: Instant) -> Result<(), AgentError> {
         self.call(format!("leave {}", d.hex()));
         match self.leave_error.lock().unwrap().clone() {
             Some(e) => Err(e),
@@ -188,7 +188,7 @@ impl AgentOps for FakeAgent {
 
     fn renew(
         &self,
-        _: &Ctx,
+        _: &Arc<Ctx>,
         d: &KeyId,
         pref: AgentPref,
         _: Instant,

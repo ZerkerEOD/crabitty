@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use hermitty_crypto::KeyId;
 use hermitty_device_agent::{AgentError, NoticeAction, Route};
-use hermitty_session_client::{Connection, DaemonNotice, Dialer, NoticeReply, NoticeSink};
+use hermitty_session_client::{Connection, Dialer};
 use hermitty_session_transport::{ShutdownHandle, Transport, TransportError};
 
 use crate::api::ctx::{Ctx, Signal};
@@ -39,9 +39,8 @@ pub(crate) struct HostInfo {
     pub hosted: bool,
 }
 
-/// Handles one `DaemonRotation` or `NotifyEpoch` of the current connection
-/// (`DeviceAgent::on_notice` with that connection's exporter, 7.3).
-pub(crate) type NoticeFn = dyn Fn(DaemonNotice) -> NoticeAction + Send + Sync;
+pub(crate) use crate::conn::NoticeFn;
+use crate::conn::{HostSink, NoticeReport};
 
 /// A connected transport and what goes with it.
 pub(crate) struct Dialed {
@@ -425,43 +424,39 @@ impl Dialer for MobileDialer {
     }
 }
 
-/// The connection's notice sink (18.4, 7.3): a rotation or an epoch goes
-/// to `DeviceAgent::on_notice` with the current connection's exporter; an
-/// invalid one closes the link for good.
-pub(crate) struct Sink {
-    pub host: String,
-    pub state: Arc<DialState>,
-    pub connector: Arc<dyn Connector>,
-    /// Set when a notice closed the link (the reason shown, 6.5).
-    pub closed: Arc<Mutex<Option<String>>>,
+/// The terminal link's notice sink (18.4, 7.3; the one sink type of every
+/// phone connection, `crate::conn`): a rotation or an epoch goes to
+/// `DeviceAgent::on_notice` with the current connection's exporter (it
+/// changes with each reconnect); an invalid one closes the link for good
+/// and leaves its reason in `closed`.
+pub(crate) fn sink(
+    host: String,
+    state: Arc<DialState>,
+    connector: Arc<dyn Connector>,
+    closed: Arc<Mutex<Option<String>>>,
+) -> Arc<HostSink> {
+    HostSink::new(
+        host,
+        Box::new(move || state.notice()),
+        report(connector),
+        Some(closed),
+    )
 }
 
-impl NoticeSink for Sink {
-    fn notice(&self, n: DaemonNotice) -> NoticeReply {
-        let epoch = match n {
-            DaemonNotice::NotifyEpoch(e) => Some(e),
-            DaemonNotice::Rotation { .. } => None,
-        };
-        let action = self.state.notice().map_or(NoticeAction::Forward, |f| f(n));
-        match action {
-            NoticeAction::Forward => {
-                if let Some(e) = epoch {
-                    self.connector.epoch(&self.host, e);
-                }
-                NoticeReply::Continue
-            }
-            NoticeAction::Ack { next_key_id } => NoticeReply::Ack { next_key_id },
-            NoticeAction::Close { key_changed } => {
-                if key_changed {
-                    self.connector.key_changed(&self.host);
-                }
-                *lock(&self.closed) = Some(if key_changed {
-                    "the host's key changed: pair again".into()
-                } else {
-                    "the host sent an invalid notice".into()
-                });
-                NoticeReply::Close
-            }
-        }
+/// A [`Connector`]'s hooks as a sink's report.
+pub(crate) fn report(connector: Arc<dyn Connector>) -> Arc<dyn NoticeReport> {
+    Arc::new(Report(connector))
+}
+
+/// A [`Connector`]'s hooks as a sink's report.
+struct Report(Arc<dyn Connector>);
+
+impl NoticeReport for Report {
+    fn epoch(&self, host: &str, epoch: u32) {
+        self.0.epoch(host, epoch);
+    }
+
+    fn key_changed(&self, host: &str) {
+        self.0.key_changed(host);
     }
 }

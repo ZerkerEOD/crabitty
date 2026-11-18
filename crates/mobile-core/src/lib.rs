@@ -31,6 +31,7 @@ mod sanitize;
 mod schema;
 
 mod agents;
+mod conn;
 mod hosts;
 mod input;
 mod push;

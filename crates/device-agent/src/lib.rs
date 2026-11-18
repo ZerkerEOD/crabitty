@@ -155,6 +155,13 @@ pub enum NoticeAction {
         /// The verified next key's id.
         next_key_id: [u8; 16],
     },
+    /// `K_notify(epoch)` from this connection is stored: answer
+    /// `NotifyEpochAck { epoch }` (sent only when the daemon granted
+    /// `EPOCH_ACK`; supporter-services 10.2 as amended in Phase 7).
+    AckEpoch {
+        /// The epoch now held.
+        epoch: u32,
+    },
     /// Close the connection for good (an invalid rotation or epoch).
     Close {
         /// The host is marked "key changed" (6.5).
