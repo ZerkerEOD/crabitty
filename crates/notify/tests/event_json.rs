@@ -128,6 +128,14 @@ fn samples() -> Vec<Event> {
             json!({"name": "phone", "platform": "android", "role": "read-write"}),
         ),
         data(
+            base(K::DeviceRevoked, Origin::Daemon, &id(21)),
+            json!({"name": "phone", "platform": "android", "role": "read-write", "reason": "revoked"}),
+        ),
+        data(
+            base(K::DeviceAuthFailed, Origin::Daemon, &id(22)),
+            json!({"source": "listener", "failures": 7, "rate_limited": 30, "unpaired_closed": 1, "seconds": 600}),
+        ),
+        data(
             base(K::ServiceGrantFailed, Origin::Daemon, &id(18)),
             json!({"service": "relay", "reason": "503 unavailable"}),
         ),
