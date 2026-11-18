@@ -6,8 +6,8 @@ read, tells you when something you care about happens, and shows the agents runn
 Everything happens between your phone and your own hosts; the app has no account.
 
 **Status.** The app is not published in any store and has not been installed on a real phone
-yet: the Android version has been built in parts but not run, and the iPhone version has never
-been compiled (that needs a Mac). Nothing hosted is deployed either: there is no public relay,
+yet. The Android version has been built and run on an emulator against a real host; the iPhone
+version has never been compiled (that needs a Mac). Nothing hosted is deployed either: there is no public relay,
 broker or sync server; every service mentioned below is one you run yourself
 ([Self-hosting the services](self-hosting.md)). This page describes how the app is built to
 behave; where something has only been tested without a phone, it says so.
@@ -37,11 +37,14 @@ host's name, its **fingerprint** (`SHA256:` followed by 22 characters), the role
 only, full access or admin), how the phone will reach it (directly, through the broker, or
 both), and how long the invitation is still valid. "Pair" goes ahead.
 
-With the short code the phone first connects without trusting anything and shows the
+With the short code the phone first connects to the address you typed and shows the
 fingerprint the host presented, in large type, with the question "Does the host show the same
-fingerprint?". Compare it with what `hermitty pair` printed on the host. Only "Same" sends the
-proof; if the fingerprints differ, someone may be between you and the host: choose "Different"
-and nothing is sent.
+fingerprint?". Compare it with what `hermitty pair` printed on the host. That first connection
+shows the host your phone's public key, as every connection does, and sends nothing else: not
+the code, not the phone's name. This screen shows the address, not the host's name, because
+the phone has not learned the name yet. Only "Same" connects again and sends the proof; if the
+fingerprints differ, someone may be between you and the host: choose "Different" and nothing
+more is sent.
 
 What can go wrong, in the app's words: the invitation has expired, the code is wrong (the host
 counts the failure), the host cannot be reached, "this host is already paired with another key:
@@ -52,16 +55,30 @@ pastes and creates sessions; **admin** may also answer agent permission requests
 prompts. Change it later on the host with `hermitty devices role DEVICE ro|rw|admin`
 ([Devices](devices.md)).
 
+A new role takes effect on the phone's next connection. When you lower it, the host closes the
+phone's open connections, so that next connection comes at once: the phone reconnects with
+the new role (view only turns off the keyboard), and the host list shows it. When you raise it again, a
+session that was already open stays view only until you attach to it again. The phone never
+uses more than the role it was paired with; for more, pair it again with the higher role.
+
 ## Hosts and sessions
 
 The home screen lists your paired hosts: name, how they are reached (direct, hosted, both), the
-phone's role, and a warning when something needs you: "key changed", "hosted route expired",
-"push not set up". Per host you can rename it on the phone, choose the route (automatic, direct
+phone's role, and a warning when something needs you: "key changed", "No longer paired",
+"hosted route expired", "push not set up". Per host you can rename it on the phone, choose the route (automatic, direct
 only, hosted only), turn its notifications on or off, and forget it.
 
 Tap a host to see its sessions: name, tabs and panes, size, who else is attached, and markers
 for dormant and tmux sessions. Tap one to attach; "New session" makes one (not for view-only
 phones). "Agents" opens the agent screens.
+
+**When a host removes this phone.** After `hermitty devices revoke` on the host, the phone's
+connections close. The next time the phone tries to connect, the host answers that it does not
+know this phone, and the app marks the host "No longer paired". Its session list then says the
+host removed this phone and offers two buttons: **Pair again** (a new invitation from the host)
+and **Remove host** (forgets it on this phone only; the host already dropped it). Until you do
+one of these the app does not try to connect to that host again, also after a restart. A
+phone whose pairing expired on the host looks the same.
 
 **Direct or hosted.** A host you reach over your own network or a VPN (WireGuard, Tailscale and
 the like) is reached directly, with end-to-end TLS pinned to the host's key. A host behind a
@@ -104,6 +121,11 @@ When you leave the app, the attachment stays for a short while (about 30 seconds
 to 25 seconds on an iPhone) so a quick switch to another app does not disconnect you. After that
 the phone detaches; the session keeps running on the host. When you come back the app attaches
 again to the same session and pane. After the phone closed the app, it reopens where you were.
+
+On Android 15 the system closes the app's connections about 5 seconds after you leave it, even
+within those 30 seconds. When you come back the app reconnects by itself and you lose nothing,
+but you may see "reconnecting" for a moment. Keeping the connection open would need a
+permanent notification while the app is in the background; that is not decided yet.
 
 ## Notifications
 
@@ -168,8 +190,8 @@ anything. "Leave" removes the sync key and the synced themes from the phone.
 
 ## Settings worth knowing
 
-- **Relay URL**: one field. If your relay needs it, the access part goes in the URL
-  (`https://<access>@relay.example.org`); once saved, it is shown hidden. There is no other
+- **Relay URL**: one field. If your relay gave you an access code, put it in the URL:
+  `https://CODE@relay.example.org`. Once saved, the code is shown hidden. There is no other
   service field: broker routes come from pairing.
 - **Privacy**: hide the terminal in the app switcher and in screenshots (on by default); app
   lock with your fingerprint, face or the phone's passcode, immediately or after 1, 5 or 15
@@ -178,7 +200,9 @@ anything. "Leave" removes the sync key and the synced themes from the phone.
   requests from programs (ask, allow, never).
 - **Appearance**: the terminal theme, the font size, the cursor, the key row.
 - **This device**: the name hosts see, the fingerprint of this phone's key, and where the key
-  lives (a security chip, the phone's protected hardware, or software on phones without either).
+  is stored. Before the first pairing there is no key, and the row says "No key yet". After
+  that it says where the key actually is: "Stored in StrongBox", "Stored in the phone's secure
+  hardware", "Stored in the Secure Enclave", or "Stored in software, not in secure hardware".
 - **About**: version, licences, "Show welcome screen", and "Copy diagnostics", a short text
   without host names, addresses, keys or session names that you can attach to a bug report.
 
@@ -213,7 +237,13 @@ notifications and renews hosted-route tickets.
 ## Not checked yet
 
 Everything above was tested with the phone's shared code on a computer, against a real host
-daemon and the real relay and broker running locally. Not yet tried on a real phone: the camera
-scan, the keyboards (Gboard, SwiftKey, Samsung Keyboard, the iPhone keyboard, Chinese and
+daemon and the real relay and broker running locally. The Android app was also run on an
+emulator against a real host: pairing with the short code, view-only pairing, the session list,
+attaching and typing, coming back from the background, reopening after the app was closed, a
+host removing the phone, the app lock, rotation, the key row, copy and paste. On the emulator
+the terminal was drawn with OpenGL ES 3.1; phones that only have OpenGL ES 3.0 should work but
+have not been tried. Not tried on the emulator: notifications, the hosted route through a
+broker, theme sync, and the agent screens with real agents. Not yet tried on a real phone: the
+camera scan, the keyboards (Gboard, SwiftKey, Samsung Keyboard, the iPhone keyboard, Chinese and
 Japanese input), TalkBack and VoiceOver, notifications on a locked phone, the app lock, the
 app-switcher cover, battery and memory use, and every iPhone behaviour.

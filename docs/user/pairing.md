@@ -7,8 +7,8 @@ would on the same machine.
 
 > **Nothing hosted is deployed yet.** Every path on this page works with programs you run
 > yourself: the daemon's own TLS listener, and a broker you start from the `hermitty-services`
-> repository ([Self-hosting the services](self-hosting.md)). The phone apps come later; today a
-> "device" is another machine with Hermitty installed, or a test program.
+> repository ([Self-hosting the services](self-hosting.md)). A "device" is another machine with
+> Hermitty installed, or the phone app, which is not published yet ([The phone app](mobile.md)).
 
 ## Roles
 
@@ -20,6 +20,11 @@ would on the same machine.
 
 A local client and an SSH client of the daemon are always admin. Give a device the least role it
 needs; you can change it later ([Devices](devices.md)).
+
+A changed role applies from the device's next connection. Lowering it closes the device's open
+connections, so it reconnects at once with the new role; a session it resumes never gets more
+than it had, so after a role is raised again the device attaches again to use it. The phone app
+never goes above the role it was paired with: to give a phone more, pair it again.
 
 ## Let devices reach the daemon
 
@@ -100,8 +105,10 @@ hermitty attach -D build-server --via hosted
 When you cannot scan or paste, `pair` also shows a short code such as
 `XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXX` and the daemon's key fingerprint (`SHA256:` and 22
 characters). Give the code to `pair accept` on standard input together with the daemon's address
-(`--address ADDR`); the device then shows the fingerprint it received and asks you to compare it
-with the one the daemon shows, and sends nothing until you confirm. Without a terminal to ask on,
+(`--address ADDR`); the device then connects, shows the fingerprint it received and asks you to
+compare it with the one the daemon shows. That connection shows the daemon the device's public
+key, as every connection does, and nothing else is sent until you confirm: not the code, not
+the device's name. Without a terminal to ask on,
 pass the fingerprint you read on the daemon with `--fingerprint SHA256:…`; a different one stops
 the pairing. A short-code address must be an IP address, not a host name.
 
@@ -122,6 +129,15 @@ anyway) and records the daemon's key; the daemon is then reached by its SSH alia
 join secret to the invitation, so the new device also joins sync. It works only for the local
 daemon (`-H` with `--join` is refused). The secret is only in the QR or URI; neither the daemon nor
 the sync server sees it.
+
+## When a device is removed
+
+`hermitty devices revoke DEVICE` closes the device's connections at once ([Devices](devices.md)).
+The device learns why on its next try: the daemon answers that it does not know this device, the
+same answer a device that never paired gets, and closes. A terminal command on that device fails
+with "this device is not paired with this host". The phone app shows the host as "No longer
+paired" and offers "Pair again" or "Remove host", and stops connecting to it until you choose.
+To use the daemon again, the device needs a new invitation.
 
 ## What can go wrong
 
