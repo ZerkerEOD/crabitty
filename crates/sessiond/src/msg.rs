@@ -451,6 +451,22 @@ pub enum AccessAction {
     Watch,
     /// A refused connection or request.
     Refused,
+    /// Phase 6 (supporter-services spec 4.2): a device paired.
+    Pair,
+    /// A device revoked or expired.
+    Revoke,
+    /// A device's role, name or expiry changed.
+    RoleChange,
+    /// A device rotated its key.
+    DeviceKeyRotate,
+    /// The daemon key rotation was announced or completed.
+    DaemonKeyRotate,
+    /// The TLS listener's address changed.
+    BindChange,
+    /// A grant was deposited.
+    GrantDeposit,
+    /// Failed authentications and rate-limit hits, summarised.
+    AuthFailureSummary,
 }
 
 /// One access-log record (spec 16.5); the hash chain is added by
@@ -584,8 +600,42 @@ pub trait DevicesPort: Send + Sync {
         tls: Option<&dyn ExporterSource>,
     ) -> ControlMsg;
     /// Registers what runs when a device is revoked (4.4): the actor
-    /// closes its connections before the revocation is answered.
+    /// closes its connections before the revocation is answered. More
+    /// than one may be registered (the broker link, the grant agent); each
+    /// also runs when a device's role is lowered or its expiry passes, so a
+    /// listener that does more than close connections checks
+    /// [`DevicesPort::registered`] first.
     fn on_revoke(&self, f: Box<dyn Fn(KeyId) + Send + Sync>);
+    /// The unpaired path (7.3): an unpaired `Tls` or `Broker` connection's
+    /// one `PairRequest`, with the key its handshake proved and its
+    /// exporter. Returns the answer and, on success, the connection's new
+    /// `PeerInfo` (the connection then continues as an attach
+    /// connection); any failure is `Error{Forbidden}` and the caller
+    /// closes. Blocking: never on the actor.
+    fn pair(
+        &self,
+        key: &PublicKey,
+        peer: &PeerInfo,
+        c: ControlMsg,
+        tls: &dyn ExporterSource,
+    ) -> (ControlMsg, Option<PeerInfo>);
+    /// Why `devices.json` was refused (4.2); `Some` keeps the TLS listener
+    /// and the broker link off.
+    fn refused(&self) -> Option<String>;
+    /// Whether a device key id is registered and unexpired.
+    fn registered(&self, id: &KeyId) -> bool;
+    /// The denied broker ticket ids and their expiry (8.5), for the deny
+    /// list after a reconnection.
+    fn denied_tickets(&self) -> Vec<([u8; 16], u64)>;
+    /// The `DaemonRotation` to send a device as it connects (7.7), if a
+    /// daemon key rotation is running.
+    fn daemon_rotation(&self) -> Option<ControlMsg>;
+    /// Records a device's push target (10.3; `None` removes it): the
+    /// service agent answers `PushTarget`, the registry owns the file.
+    fn set_push(&self, id: &KeyId, push: Option<hermitty_pairing::PushEntry>)
+    -> Result<(), String>;
+    /// Records a device's new `K_notify` epoch (10.2; only forward).
+    fn set_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<(), String>;
 }
 
 /// The grant agent, service URLs, deposits, paired-device watches and push

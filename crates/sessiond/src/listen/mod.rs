@@ -89,16 +89,9 @@ pub trait ConnSink: Send + Sync {
 }
 
 /// The daemon's connection layer as a [`ConnSink`]: the actor's handle and
-/// its `ConnServer`.
-///
-/// The exporter does not reach `ConnInfo.exporter` yet: the actor builds
-/// `ConnInfo` itself when the hello completes (`actor.rs`, `accepted`)
-/// and offers no way in; the integration owner's change for that is in
-/// the package report (an `ActorHandle::set_exporter` the actor reads in
-/// `accepted`). Until then the exporter is dropped here, and the requests
-/// that need it after pairing (`RotateDeviceKey`, `JoinFetch`,
-/// `WatchPaired`) see none; `PairRequest` itself gets it on the unpaired
-/// path.
+/// its `ConnServer`. The exporter reaches `ConnInfo.exporter` through
+/// [`ActorHandle::set_exporter`] and is forgotten when the connection layer
+/// drops the transport.
 #[derive(Clone)]
 pub struct ActorSink {
     /// The actor.
@@ -127,8 +120,57 @@ impl ConnSink for ActorSink {
     }
 
     fn serve(&self, conn: ConnId, t: Box<dyn Transport>, exporter: Arc<dyn ExporterSource>) {
-        drop(exporter);
+        self.handle.set_exporter(conn, exporter);
+        let t = Box::new(ClearExporter {
+            t,
+            handle: self.handle.clone(),
+            conn,
+        });
         self.server.serve(conn, t, self.handle.clone());
+    }
+}
+
+/// Clears the actor's exporter entry when the connection layer drops the
+/// transport.
+struct ClearExporter {
+    t: Box<dyn Transport>,
+    handle: ActorHandle,
+    conn: ConnId,
+}
+
+impl Drop for ClearExporter {
+    fn drop(&mut self) {
+        self.handle.clear_exporter(self.conn);
+    }
+}
+
+impl std::io::Read for ClearExporter {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.t.read(b)
+    }
+}
+
+impl std::io::Write for ClearExporter {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.t.write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.t.flush()
+    }
+}
+
+impl Transport for ClearExporter {
+    fn split_writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>> {
+        self.t.split_writer()
+    }
+    fn shutdown(&self) {
+        self.t.shutdown();
+    }
+    fn shutdown_handle(&self) -> ShutdownHandle {
+        self.t.shutdown_handle()
+    }
+    fn peer(&self) -> &PeerInfo {
+        self.t.peer()
     }
 }
 
@@ -934,7 +976,7 @@ impl Inner {
         let server = self.sink.server_info();
         let outcome = unpaired::run(
             &mut t,
-            conn,
+            &key,
             &server,
             &peer,
             self.devices.as_ref(),
@@ -944,15 +986,12 @@ impl Inner {
         drop(live);
         drop(slot);
         match outcome {
-            unpaired::Outcome::Paired { hello } => match self.devices.lookup(&key) {
-                Some((role, admin)) => {
-                    self.hand_on(t, &key, from, role, admin, conn, exporter, Some(hello));
-                }
-                None => {
-                    self.summary.note(summary::Event::UnpairedClosed);
-                    t.shutdown();
-                }
-            },
+            unpaired::Outcome::Paired { hello, peer } => {
+                // The registry's answer for this connection (7.3 step 4):
+                // the role it was paired with.
+                let (role, admin) = (peer.role_ceiling, peer.admin);
+                self.hand_on(t, &key, from, role, admin, conn, exporter, Some(hello));
+            }
             unpaired::Outcome::Refused => {
                 self.summary.note(summary::Event::AuthFailure);
                 self.summary.note(summary::Event::UnpairedClosed);

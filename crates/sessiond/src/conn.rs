@@ -826,6 +826,24 @@ impl ConnHandle {
             .clone()
     }
 
+    /// Writes `bytes` to `pane`'s input sink while the routing table
+    /// cannot change, if the table in force still routes that pane for a
+    /// read-write client; `false` otherwise. A route the actor cleared (a
+    /// detach, a revocation: supporter-services spec 4.4, 23.2) is never
+    /// written through once `set_routes` returned, however long the input
+    /// waited for its rate before.
+    pub(crate) fn write_routed(&self, pane: PaneId, bytes: Vec<u8>) -> bool {
+        let g = self.0.routes.read().unwrap_or_else(PoisonError::into_inner);
+        if g.client.is_none() || g.role != Role::ReadWrite {
+            return false;
+        }
+        let Some(sink) = g.panes.get(&pane) else {
+            return false;
+        };
+        sink.write(bytes);
+        true
+    }
+
     /// Starts (or restarts) streaming a pane: a snapshot at an exact
     /// sequence number, or a replay for a resumed pane (6.10), then its
     /// records within credits.
@@ -1298,6 +1316,15 @@ impl Reader {
             prefix = classify_prefix(&head, &self.cfg.limits);
         }
         let len = match prefix {
+            // Supporter-services 6.6: the SSH bridge preamble is the local
+            // SSH bridge's alone. From a network peer (TLS, broker) it would
+            // turn the connection into an SSH peer (admin, `EnrollOverSsh`),
+            // so it is refused whatever `PeerInfo::via_bridge` would do.
+            Some(Prefix::Bridge(_))
+                if lock(&self.shared.peer).kind != hermitty_session_transport::PeerKind::Local =>
+            {
+                return Err(protocol("a bridge preamble on a network connection"));
+            }
             Some(Prefix::Bridge(p)) => {
                 {
                     let mut peer = lock(&self.shared.peer);
@@ -1513,7 +1540,12 @@ impl Reader {
                 return Err(CloseReason::Closed);
             }
         }
-        sink.write(bytes);
+        // Re-checked under the table's lock: the route may have gone while
+        // this input waited (a revocation answers only after it is gone).
+        if !self.handle().write_routed(pane, bytes) {
+            c.input_unrouted.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
         c.input_bytes.fetch_add(len, Ordering::Relaxed);
         lock(&self.shared.input_acks).insert(pane, input_seq);
         Ok(())
@@ -2698,6 +2730,41 @@ mod tests {
         assert_eq!(r.h.peer(), peer);
     }
 
+    /// Supporter-services 6.6 (the LISTEN security finding, defended here
+    /// too): a TLS or broker peer that sends the SSH bridge preamble is
+    /// closed before its hello and never becomes an SSH peer.
+    #[test]
+    fn a_bridge_preamble_from_a_network_peer_is_refused() {
+        for kind in [PeerKind::Tls, PeerKind::Broker] {
+            let peer = PeerInfo {
+                kind,
+                admin: false,
+                pid: None,
+                uid: None,
+                bridge_addr: (kind == PeerKind::Tls).then(|| "100.64.0.9:5000".to_owned()),
+                device: None,
+                role_ceiling: Role::ReadOnly,
+            };
+            let mut r = rig_raw(|_| {}, peer.clone());
+            let mut bytes = preamble::encode(Some("203.0.113.5 50000 192.0.2.1 22")).to_vec();
+            bytes.extend(hello_bytes(features::OFFERED, MAX_MAX_FRAME));
+            r.c.s.write_all(&bytes).unwrap();
+            let rest = r.c.rest();
+            assert!(
+                !rest
+                    .iter()
+                    .any(|m| matches!(m, Message::Control(ControlMsg::ServerHello { .. }))),
+                "{kind:?}: {rest:?}"
+            );
+            // Nothing reached the actor: no `Accepted` for an SSH peer.
+            assert!(
+                r.actor.recv_timeout(Duration::from_millis(200)).is_err(),
+                "{kind:?}"
+            );
+            assert_eq!(r.h.peer(), peer, "{kind:?}: the peer is unchanged");
+        }
+    }
+
     #[test]
     fn a_malformed_preamble_closes_without_a_reply() {
         for mutate in [9usize, 10, 63] {
@@ -3153,6 +3220,31 @@ mod tests {
             c.recv(T),
             Some(Message::Control(ControlMsg::Pong { nonce: 1 }))
         ));
+    }
+
+    /// Supporter-services 4.4 and 23.2: input that was waiting for its pane
+    /// writer when the route went (a detach, a revocation) is dropped, never
+    /// written through the route it was decoded under.
+    #[test]
+    fn input_waiting_when_the_route_goes_is_dropped() {
+        let r = rig();
+        let mut c = r.c;
+        let sink = Arc::new(Capture::default());
+        sink.1.store(INPUT_QUEUE_MAX + 1, Ordering::Release);
+        r.h.set_routes(routes(Role::ReadWrite, PaneId(1), sink.clone()));
+        c.send(&Message::Input(InputMsg::Input {
+            pane: PaneId(1),
+            input_seq: 1,
+            bytes: b"after revoke".to_vec(),
+        }));
+        // The reader holds the input (the queue is full) while the actor
+        // clears the route, then the queue drains.
+        std::thread::sleep(Duration::from_millis(100));
+        r.h.set_routes(Routes::detached());
+        sink.1.store(0, Ordering::Release);
+        assert!(wait_for(|| r.h.stats().input_unrouted == 1));
+        assert!(lock(&sink.0).is_empty());
+        assert_eq!(r.h.stats().input_bytes, 0);
     }
 
     // ------------------------------------------------------------ rates

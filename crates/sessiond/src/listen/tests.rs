@@ -179,10 +179,12 @@ fn an_unpaired_device_pairs_and_goes_on_with_its_hello_replayed() {
         dev.key_id().hex()
     );
     assert_eq!(seen[0].exporter, c.exporter("pair v1", None).ok());
-    // The connection layer gets the connection with the paired peer, the
-    // same id, and reads the hello again.
+    // The registry got the full key the handshake proved (J2: the seam gap
+    // of the key id alone is closed).
+    assert_eq!(seen[0].key, dev.public());
+    // The connection layer gets the connection with the paired peer and
+    // reads the hello again.
     let mut s = rig.serve();
-    assert_eq!(s.conn, seen[0].conn);
     assert_eq!(s.t.peer().role_ceiling, Role::ReadWrite);
     let _ds = Deadline::arm(s.t.shutdown_handle(), T);
     assert_eq!(read_frame(&mut s.t).unwrap(), hello);

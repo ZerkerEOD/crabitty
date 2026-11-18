@@ -242,6 +242,10 @@ struct Shared {
     stopping: AtomicBool,
     /// A [`ActorHandle::nudge`] is queued or its work not done yet.
     nudged: Arc<AtomicBool>,
+    /// Phase 6: the TLS exporters of network connections served by
+    /// `crate::conn`, set by the listener (or the broker link) before
+    /// `ConnServer::serve`; `accepted` copies one into `ConnInfo.exporter`.
+    exporters: Mutex<HashMap<ConnId, Arc<dyn crate::msg::ExporterSource>>>,
 }
 
 /// The way into the actor from other threads. Cloning is cheap.
@@ -259,6 +263,18 @@ impl ActorHandle {
     #[must_use]
     pub fn next_conn_id(&self) -> ConnId {
         ConnId(self.0.next_conn.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Phase 6 (supporter-services spec 5.1, 27.3): the TLS exporter of
+    /// `conn` for its `ConnInfo.exporter`. Set before the connection is
+    /// served; [`ActorHandle::clear_exporter`] when it ends.
+    pub fn set_exporter(&self, conn: ConnId, e: Arc<dyn crate::msg::ExporterSource>) {
+        lock(&self.0.exporters).insert(conn, e);
+    }
+
+    /// Forgets the exporter of an ended connection (idempotent).
+    pub fn clear_exporter(&self, conn: ConnId) {
+        lock(&self.0.exporters).remove(&conn);
     }
 
     /// What the daemon says in `ServerHello`.
@@ -727,9 +743,8 @@ impl Actor {
                     conformance_rev: hello.conformance_rev,
                     saved_state_version: hello.saved_state_version,
                     peer: peer.clone(),
-                    // Phase 6: the TLS connection layer (WP-LISTEN,
-                    // WP-BROKERD) registers its exporter itself.
-                    exporter: None,
+                    // Phase 6: set by the listener or the broker link.
+                    exporter: lock(&self.h.0.exporters).get(&conn).cloned(),
                 },
             );
         }
@@ -3226,6 +3241,7 @@ pub fn start(
         stamps: Arc::new(AtomicU64::new(0)),
         stopping: AtomicBool::new(false),
         nudged: Arc::new(AtomicBool::new(false)),
+        exporters: Mutex::new(HashMap::new()),
     });
     let handle = ActorHandle(shared);
     let wake = Arc::new(WakeQueue::default());
@@ -3544,6 +3560,9 @@ pub struct PortOptions {
     /// `~` of service plugins (`None`: `HOME`); with it brokered programs
     /// get no agent socket and a runtime directory below it.
     pub plugin_service_home: Option<PathBuf>,
+    /// The device identity this daemon holds for its device
+    /// (supporter-services 13.2; `None`: from the key store).
+    pub device_key: Option<Arc<dyn hermitty_crypto::KeySigner>>,
 }
 
 impl std::fmt::Debug for PortOptions {
@@ -3554,6 +3573,7 @@ impl std::fmt::Debug for PortOptions {
             .field("plugin_compiler", &self.plugin_compiler.is_some())
             .field("plugin_tool", &self.plugin_tool)
             .field("plugin_service_home", &self.plugin_service_home)
+            .field("device_key", &self.device_key.is_some())
             .finish()
     }
 }
@@ -3686,6 +3706,22 @@ pub fn daemon_ports(
             key_store: key_store.clone(),
         }));
     }
+    // Phase 6: the device registry (WP-DEVICES), the only owner of
+    // `devices.json` (supporter-services 27.4). A refused file is reported
+    // here and keeps the TLS listener and the broker link off (4.2).
+    let devices = {
+        let mut d = crate::devices::DeviceOptions::new(
+            dirs.state.join(crate::persist::SESSIOND_DIR),
+            key_store.clone(),
+        );
+        d.daemon_name = cfg.info.host_label.clone();
+        d.app_version = cfg.info.app_version.clone();
+        d.device_key = o.device_key.clone();
+        d.log = Some(Arc::new(crate::devices::PersistLog(
+            files.clone() as Arc<dyn Persist>
+        )));
+        crate::devices::DeviceService::start(d)
+    };
     let ports = Ports {
         bus: events.clone().map(|e| e as Arc<dyn Bus>),
         persist: Some(files.clone() as Arc<dyn Persist>),
@@ -3699,7 +3735,7 @@ pub fn daemon_ports(
         key_store,
         // Phase 6: each package's port joins here at its integration pass
         // (spec 27.4).
-        devices: None,
+        devices: Some(devices as Arc<dyn crate::msg::DevicesPort>),
         services: None,
         sync: None,
         dial: None,

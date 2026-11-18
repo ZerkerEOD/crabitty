@@ -249,6 +249,12 @@ impl Actor {
                 ErrorAbout::Request,
             );
             self.close_conn(c);
+            // Forget the connection now, not when its reader ends: until
+            // then the reader may still deliver messages it decoded, and
+            // its input route would stay open (23.2: nothing from the
+            // device after the revoke's `Done`). The reader's own
+            // `ConnClosed` later finds nothing left to do.
+            self.conn_closed(c, &crate::msg::CloseReason::Closed);
         }
         let _ = done.send(());
     }

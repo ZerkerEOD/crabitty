@@ -2,15 +2,17 @@
 //! whose key is not in the registry may send its `ClientHello` and then
 //! exactly one `PairRequest`, within the unpaired lifetime (10 s); anything
 //! else closes the connection. The device registry answers the request
-//! (`DevicesPort::answer`, with this connection's exporter); after
-//! `Paired` the connection goes on as an ordinary attach connection (the
-//! caller hands it to the connection layer with the hello replayed).
+//! (`DevicesPort::pair`, with the key the handshake proved and this
+//! connection's exporter); after `Paired` the connection goes on as an
+//! ordinary attach connection with the `PeerInfo` the registry returned
+//! (the caller hands it to the connection layer with the hello replayed).
 //!
 //! The deadline is the caller's: it shuts the transport down, which ends
 //! the reads here.
 
 use std::io::{Read, Write};
 
+use hermitty_crypto::PublicKey;
 use hermitty_session_proto::msg::ControlMsg;
 use hermitty_session_proto::{
     Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Lane, Limits, Message, kind_of,
@@ -18,7 +20,7 @@ use hermitty_session_proto::{
 use hermitty_session_transport::PeerInfo;
 
 use crate::conn::{HelloOutcome, ServerInfo, check_hello_header, negotiate};
-use crate::msg::{ConnId, DevicesPort, ExporterSource};
+use crate::msg::{DevicesPort, ExporterSource};
 
 /// The largest `PairRequest` body accepted (its fields are at most about
 /// 140 bytes; our bound).
@@ -27,10 +29,13 @@ pub(crate) const PAIR_REQUEST_MAX: u32 = 1024;
 /// How the unpaired exchange ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// The registry answered `Paired`: the `ClientHello` frame to replay.
+    /// The registry answered `Paired`: the `ClientHello` frame to replay
+    /// and the connection's new peer.
     Paired {
         /// The hello frame (header and body).
         hello: Vec<u8>,
+        /// The paired peer (role ceiling and admin from the registry).
+        peer: Box<PeerInfo>,
     },
     /// The registry refused the proof (its `Error` was sent).
     Refused,
@@ -66,23 +71,23 @@ fn pair_request_kind() -> u8 {
 }
 
 /// Runs the exchange on `t` (an unpaired TLS connection whose peer grants
-/// nothing). `conn` is the id the connection keeps afterwards.
+/// nothing) whose handshake proved `key`.
 pub(crate) fn run<T: Read + Write>(
     t: &mut T,
-    conn: ConnId,
+    key: &PublicKey,
     server: &ServerInfo,
     peer: &PeerInfo,
     devices: &dyn DevicesPort,
     exporter: &dyn ExporterSource,
 ) -> Outcome {
-    match exchange(t, conn, server, peer, devices, exporter) {
+    match exchange(t, key, server, peer, devices, exporter) {
         Ok(o) | Err(o) => o,
     }
 }
 
 fn exchange<T: Read + Write>(
     t: &mut T,
-    conn: ConnId,
+    key: &PublicKey,
     server: &ServerInfo,
     peer: &PeerInfo,
     devices: &dyn DevicesPort,
@@ -138,12 +143,14 @@ fn exchange<T: Read + Write>(
         Ok(Some(Message::Control(m @ ControlMsg::PairRequest { .. }))) => m,
         _ => return Err(Outcome::Closed("a malformed PairRequest")),
     };
-    let answer = devices.answer(peer, conn, req, Some(exporter));
-    let paired = matches!(answer, ControlMsg::Paired { .. });
+    let (answer, paired) = devices.pair(key, peer, req, exporter);
+    let paired = paired.filter(|_| matches!(answer, ControlMsg::Paired { .. }));
     send(t, answer, info.max_frame)?;
-    Ok(if paired {
-        Outcome::Paired { hello }
-    } else {
-        Outcome::Refused
+    Ok(match paired {
+        Some(p) => Outcome::Paired {
+            hello,
+            peer: Box::new(p),
+        },
+        None => Outcome::Refused,
     })
 }

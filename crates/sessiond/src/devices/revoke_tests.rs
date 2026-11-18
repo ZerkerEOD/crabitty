@@ -369,16 +369,12 @@ fn a_revoke_closes_forgets_and_denies_before_it_is_answered() {
     cases(false);
 }
 
-/// The full property of 23.2 (the WP-DEVICES exit evidence). It needs
-/// the actor to forget the device's connections when it closes them
-/// (`device_revoked` calling `conn_closed`), and the connection reader to
-/// re-check its route under the table's lock before writing input: the
-/// two diffs of the WP-DEVICES report (`actor-revoke.diff`,
-/// `conn-input-after-revoke.diff`). Without them the actor still runs a
-/// request the device's reader had decoded, and still routes its input,
-/// after the admin got `Done`.
+/// The full property of 23.2 (the WP-DEVICES exit evidence): the actor
+/// forgets the device's connections when it closes them (`device_revoked`
+/// calls `conn_closed`, so a request the reader had already decoded finds
+/// no accepted connection), and the connection reader re-checks its route
+/// under the table's lock before writing input (`ConnHandle::write_routed`).
 #[test]
-#[ignore = "needs the actor change requested in the WP-DEVICES report"]
 fn after_a_revoke_is_acknowledged_nothing_from_the_device_is_processed() {
     cases(true);
 }

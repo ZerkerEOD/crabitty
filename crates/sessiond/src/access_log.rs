@@ -94,6 +94,14 @@ enum ActionJson {
     Enroll,
     Watch,
     Refused,
+    Pair,
+    Revoke,
+    RoleChange,
+    DeviceKeyRotate,
+    DaemonKeyRotate,
+    BindChange,
+    GrantDeposit,
+    AuthFailureSummary,
 }
 
 impl From<AccessAction> for ActionJson {
@@ -109,6 +117,14 @@ impl From<AccessAction> for ActionJson {
             AccessAction::Enroll => Self::Enroll,
             AccessAction::Watch => Self::Watch,
             AccessAction::Refused => Self::Refused,
+            AccessAction::Pair => Self::Pair,
+            AccessAction::Revoke => Self::Revoke,
+            AccessAction::RoleChange => Self::RoleChange,
+            AccessAction::DeviceKeyRotate => Self::DeviceKeyRotate,
+            AccessAction::DaemonKeyRotate => Self::DaemonKeyRotate,
+            AccessAction::BindChange => Self::BindChange,
+            AccessAction::GrantDeposit => Self::GrantDeposit,
+            AccessAction::AuthFailureSummary => Self::AuthFailureSummary,
         }
     }
 }

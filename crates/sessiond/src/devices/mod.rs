@@ -1576,4 +1576,42 @@ impl DevicesPort for DeviceService {
     fn on_revoke(&self, f: Box<dyn Fn(KeyId) + Send + Sync>) {
         lock(&self.inner.revoke).push(Arc::from(f));
     }
+
+    fn pair(
+        &self,
+        key: &PublicKey,
+        peer: &PeerInfo,
+        c: ControlMsg,
+        tls: &dyn ExporterSource,
+    ) -> (ControlMsg, Option<PeerInfo>) {
+        DeviceService::pair(self, key, peer, c, tls)
+    }
+
+    fn refused(&self) -> Option<String> {
+        DeviceService::refused(self)
+    }
+
+    fn registered(&self, id: &KeyId) -> bool {
+        self.is_registered(id)
+    }
+
+    fn denied_tickets(&self) -> Vec<([u8; 16], u64)> {
+        DeviceService::denied_tickets(self)
+    }
+
+    fn daemon_rotation(&self) -> Option<ControlMsg> {
+        self.daemon_rotation_message()
+    }
+
+    fn set_push(
+        &self,
+        id: &KeyId,
+        push: Option<hermitty_pairing::PushEntry>,
+    ) -> Result<(), String> {
+        DeviceService::set_push(self, id, push)
+    }
+
+    fn set_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<(), String> {
+        DeviceService::set_notify_epoch(self, id, epoch)
+    }
 }

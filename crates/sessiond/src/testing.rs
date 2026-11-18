@@ -379,6 +379,18 @@ impl TestDaemon {
             };
             let key_store: Arc<dyn hermitty_crypto::KeyStore> =
                 Arc::new(hermitty_crypto::MemoryKeyStore::default());
+            // Phase 6 (23.3): a pre-filled device registry.
+            if !o.devices.is_empty() {
+                let reg = hermitty_pairing::Registry {
+                    devices: o.devices.clone(),
+                    ..hermitty_pairing::Registry::default()
+                };
+                let dir = state.join(crate::persist::SESSIOND_DIR);
+                crate::persist::ensure_private_dir(&dir)
+                    .map_err(|e| DaemonError::Failed(e.to_string()))?;
+                reg.save(&dir.join(crate::devices::DEVICES_FILE))
+                    .map_err(|e| DaemonError::Failed(e.to_string()))?;
+            }
             let (p, s) = crate::actor::daemon_ports(
                 &dirs,
                 &startup_config,
@@ -391,6 +403,7 @@ impl TestDaemon {
                     plugin_compiler: o.plugin_compiler.clone(),
                     plugin_tool: o.plugin_tool.clone(),
                     plugin_service_home: o.plugin_service_home.clone(),
+                    device_key: o.device_key.clone(),
                 },
             )?;
             (p, Some(s))
