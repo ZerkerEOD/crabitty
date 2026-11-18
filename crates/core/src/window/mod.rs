@@ -397,6 +397,9 @@ enum Pending {
     KillSession,
     /// An SSH yes/no prompt (spec 7.2).
     Askpass(u64),
+    /// "Pair again" for a paired daemon whose key changed
+    /// (supporter-services 7.7): opens the pairing dialog.
+    PairAgain,
 }
 
 /// The palette while it is open.

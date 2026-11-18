@@ -1466,6 +1466,15 @@ pub fn session_target(
         };
     }
     let launch = launch.filter(|_| w.new);
+    if let Some(daemon) = &w.paired {
+        return AttachTarget::PairedByName {
+            daemon: daemon.clone(),
+            via: w.via,
+            session: w.session.clone(),
+            new: w.new,
+            launch,
+        };
+    }
     match &w.host {
         Some(alias) => AttachTarget::Ssh {
             alias: alias.clone(),
@@ -1677,6 +1686,7 @@ pub fn session_request(o: &hermitty_ipc::OpenSessionWindow) -> WindowRequest {
             tmux: o.tmux,
             read_only: o.read_only,
             independent: o.independent,
+            ..crate::launch::SessionWindow::default()
         }),
     }
 }

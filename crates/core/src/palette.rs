@@ -101,6 +101,9 @@ pub enum TextPrompt {
     SessionName {
         /// SSH alias.
         host: Option<String>,
+        /// A paired daemon instead (supporter-services 15): its key id,
+        /// the path and its name.
+        paired: Option<(String, crate::launch::PairedVia, String)>,
     },
     /// An SSH prompt (remote-sessions spec 7.2): `label` is what `ssh`
     /// asks (untrusted, sanitised); a secret is not echoed.

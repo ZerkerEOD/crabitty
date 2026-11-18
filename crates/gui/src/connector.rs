@@ -357,6 +357,26 @@ impl Connector {
         }))
     }
 
+    /// The local daemon's known daemons (`KnownDaemons`), never starting
+    /// it.
+    fn known(&self) -> Result<Vec<hermitty_session_client::KnownDaemon>, String> {
+        let mut c = self.connection(None, false)?;
+        c.known_daemons().map_err(|e| e.to_string())
+    }
+
+    /// The dial target of the paired daemon `daemon` names (its key id in
+    /// 32 hex digits, else its name, which must be unique) by `via`
+    /// (`None`: direct when it has an endpoint, else hosted), as `attach
+    /// -D` resolves it. A daemon whose key changed is refused here, with
+    /// both fingerprints (7.7).
+    fn paired_target(
+        &self,
+        daemon: &str,
+        via: Option<hermitty_core::launch::PairedVia>,
+    ) -> Result<(hermitty_session_proto::msg::DialTarget, String), String> {
+        resolve_paired(&self.known()?, daemon, via)
+    }
+
     fn connection(&self, alias: Option<&str>, start: bool) -> Result<Connection, String> {
         self.connection_with(self.dialer(alias, start)?)
     }
@@ -416,6 +436,21 @@ impl Connector {
                 *new,
                 launch.clone(),
             ),
+            AttachTarget::PairedByName {
+                daemon,
+                via,
+                session,
+                new,
+                launch,
+            } => {
+                let (target, _) = self.paired_target(daemon, *via)?;
+                (
+                    self.connection_with(self.paired_dialer(target)?)?,
+                    session.clone(),
+                    *new,
+                    launch.clone(),
+                )
+            }
             AttachTarget::Tmux { alias, session } => {
                 return self.tmux(alias.as_deref(), session.as_deref());
             }
@@ -511,6 +546,139 @@ impl Connector {
     }
 }
 
+/// Whether `s` is a key id as the picker names a daemon (32 hex digits).
+fn is_key_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// What a paired session window shows as its host: the name, or a short
+/// form of a key id.
+fn paired_label(daemon: &str) -> String {
+    if is_key_id(daemon) {
+        format!("paired host {}", &daemon[..8])
+    } else {
+        daemon.to_owned()
+    }
+}
+
+/// The dial target and name of the paired daemon `daemon` names in
+/// `known` (its key id, else its unique name) by `via` (`None`: direct
+/// when it has an endpoint, else hosted). A daemon whose key changed is
+/// refused with both fingerprints (7.7): it must be paired again.
+pub fn resolve_paired(
+    known: &[hermitty_session_client::KnownDaemon],
+    daemon: &str,
+    via: Option<hermitty_core::launch::PairedVia>,
+) -> Result<(hermitty_session_proto::msg::DialTarget, String), String> {
+    use hermitty_core::launch::PairedVia;
+    let d = if is_key_id(daemon) {
+        let id = daemon.to_ascii_lowercase();
+        known.iter().find(|k| {
+            k.key_id
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                == id
+        })
+    } else {
+        let mut hits = known.iter().filter(|k| k.name == daemon);
+        let first = hits.next();
+        if hits.next().is_some() {
+            return Err(format!("more than one paired host is named {daemon:?}"));
+        }
+        first
+    }
+    .ok_or_else(|| format!("no paired host is named {daemon:?} (pair with it first)"))?;
+    if let Some((presented, _)) = d.key_changed {
+        return Err(format!(
+            "the key of {} changed (known key {}, presented key {}): check the host's fingerprint on the host itself, then pair again",
+            d.name,
+            hermitty_session_client::fingerprint(&d.key_id),
+            presented.map_or_else(
+                || "not reported".to_owned(),
+                |p| hermitty_session_client::fingerprint(&p)
+            ),
+        ));
+    }
+    let target = match via {
+        Some(PairedVia::Direct) => d
+            .direct()
+            .ok_or_else(|| format!("{:?} has no direct address", d.name))?,
+        Some(PairedVia::Hosted) => d
+            .hosted()
+            .ok_or_else(|| format!("{:?} has no Tunnel service route", d.name))?,
+        None => d.direct().or_else(|| d.hosted()).ok_or_else(|| {
+            format!(
+                "{:?} has neither a direct address nor a Tunnel service route",
+                d.name
+            )
+        })?,
+    };
+    Ok((target, d.name.clone()))
+}
+
+#[cfg(test)]
+mod paired_tests {
+    use super::*;
+    use hermitty_core::launch::PairedVia;
+    use hermitty_session_proto::msg::{DeviceRole, DialTarget};
+
+    fn known(name: &str, b: u8, direct: bool, hosted: bool) -> hermitty_session_client::KnownDaemon {
+        let mut key = [b; 65];
+        key[0] = 4;
+        hermitty_session_client::KnownDaemon {
+            key_id: hermitty_session_client::key_id(&key),
+            daemon_key: key,
+            next_key_id: None,
+            name: name.into(),
+            endpoints: if direct {
+                vec!["192.0.2.1:7420".into()]
+            } else {
+                Vec::new()
+            },
+            broker: hosted.then(|| ("https://broker.example".to_owned(), [b; 16])),
+            role: DeviceRole::ReadWrite,
+            key_changed: None,
+        }
+    }
+
+    #[test]
+    fn paired_daemons_resolve_by_name_or_key_id_and_path() {
+        let k = vec![
+            known("build", 1, true, true),
+            known("phone-only", 2, false, true),
+            known("twin", 3, true, false),
+            known("twin", 5, true, false),
+        ];
+        let (t, name) = resolve_paired(&k, "build", None).unwrap();
+        assert!(matches!(t, DialTarget::Tls { .. }) && name == "build");
+        assert!(matches!(
+            resolve_paired(&k, "build", Some(PairedVia::Hosted)).unwrap().0,
+            DialTarget::Broker { ref ticket, .. } if ticket.is_empty()
+        ));
+        assert!(matches!(
+            resolve_paired(&k, "phone-only", None).unwrap().0,
+            DialTarget::Broker { .. }
+        ));
+        assert!(resolve_paired(&k, "phone-only", Some(PairedVia::Direct)).is_err());
+        assert!(resolve_paired(&k, "twin", None).is_err());
+        let id: String = k[3].key_id.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(resolve_paired(&k, &id, None).unwrap().1, "twin");
+        assert!(resolve_paired(&k, "nobody", None).is_err());
+        assert_eq!(paired_label(&id), format!("paired host {}", &id[..8]));
+    }
+
+    #[test]
+    fn a_key_changed_daemon_is_not_dialled() {
+        let mut d = known("box", 1, true, true);
+        d.key_changed = Some((Some([9; 16]), 1));
+        let e = resolve_paired(&[d.clone()], "box", None).unwrap_err();
+        assert!(e.contains("changed") && e.contains("pair again"), "{e}");
+        assert!(e.contains(&hermitty_session_client::fingerprint(&d.key_id)));
+        assert!(e.contains(&hermitty_session_client::fingerprint(&[9; 16])));
+    }
+}
+
 /// A client error as the window shows it.
 fn text(e: &ClientError) -> String {
     match e {
@@ -527,6 +695,26 @@ impl SessionConnector for Connector {
         conn.list(true).map_err(|e| text(&e))
     }
 
+    fn known_daemons(
+        &self,
+    ) -> Result<Vec<hermitty_core::session_picker::KnownDaemon>, String> {
+        Ok(self
+            .known()?
+            .iter()
+            .map(crate::manage::picker_daemon)
+            .collect())
+    }
+
+    fn list_paired(
+        &self,
+        daemon: &str,
+        via: Option<hermitty_core::launch::PairedVia>,
+    ) -> Result<Vec<SessionInfo>, String> {
+        let (target, _) = self.paired_target(daemon, via)?;
+        let mut conn = self.connection_with(self.paired_dialer(target)?)?;
+        conn.list(true).map_err(|e| text(&e))
+    }
+
     fn attach(
         &self,
         target: AttachTarget,
@@ -537,7 +725,9 @@ impl SessionConnector for Connector {
         let o = Open { target, role, view };
         // What needs no network is refused at once (spec 7.2's alias rule).
         let alias = match &o.target {
-            AttachTarget::Local { .. } | AttachTarget::Paired { .. } => None,
+            AttachTarget::Local { .. }
+            | AttachTarget::Paired { .. }
+            | AttachTarget::PairedByName { .. } => None,
             AttachTarget::Ssh { alias, .. } => Some(alias.as_str()),
             AttachTarget::Tmux { alias, .. } => alias.as_deref(),
         };
@@ -550,10 +740,12 @@ impl SessionConnector for Connector {
             AttachTarget::Local { session, .. }
             | AttachTarget::Ssh { session, .. }
             | AttachTarget::Paired { session, .. }
+            | AttachTarget::PairedByName { session, .. }
             | AttachTarget::Tmux { session, .. } => session.clone().unwrap_or_default(),
         };
         let host = match &o.target {
             AttachTarget::Paired { name, .. } => name.clone(),
+            AttachTarget::PairedByName { daemon, .. } => paired_label(daemon),
             _ => alias.unwrap_or("").to_owned(),
         };
         let pending = PendingLink::new(SessionInfoView {

@@ -98,6 +98,14 @@ pub struct SessionWindow {
     pub read_only: bool,
     /// `--independent`: the window keeps its own focus and active tab.
     pub independent: bool,
+    /// `-D NAME` (`attach -D NAME --window`, or the session picker): a
+    /// paired daemon reached through the local daemon's `Dial`
+    /// (supporter-services 6.5, 15), by its name or its key id (32 hex
+    /// digits) in the known-daemons file. Excludes `host` and `tmux`.
+    pub paired: Option<String>,
+    /// `--via`: how the paired daemon is reached (`None`: direct when it
+    /// has an endpoint, else hosted).
+    pub via: Option<PairedVia>,
 }
 
 impl SessionWindow {
@@ -111,6 +119,12 @@ impl SessionWindow {
         }
         if let Some(s) = &self.session {
             a.extend(["--session-name".into(), s.into()]);
+        }
+        if let Some(d) = &self.paired {
+            a.extend(["--session-paired".into(), d.into()]);
+        }
+        if let Some(v) = self.via {
+            a.extend(["--session-via".into(), v.word().into()]);
         }
         for (on, flag) in [
             (self.new, "--session-new"),
@@ -133,6 +147,10 @@ impl LaunchOptions {
     /// caller from the configuration.
     pub fn bypasses_instance(&self) -> bool {
         self.new_instance
+            // A paired daemon's session window: the instance protocol's
+            // `OpenSession` (version 2) has no field for it, so it opens
+            // in a process of its own.
+            || self.session.as_ref().is_some_and(|w| w.paired.is_some())
             || self.config.is_some()
             || !self.overrides.is_empty()
             || self.startup_trace.is_some()
@@ -192,6 +210,7 @@ pub fn usage() -> String {
          \x20      [--profile NAME] [--tab] [--new-instance]\n\
          \x20      [--startup-trace[=PATH]] [--exit-after first-frame|first-content]\n\
          \x20      [--session [--session-host HOST] [--session-name NAME] [--session-new]\n\
+         \x20       [--session-paired NAME [--session-via direct|hosted]]\n\
          \x20       [--session-tmux] [--session-read-only] [--session-independent]]\n\
          \x20      [-e PROGRAM [ARGS...]]\n\
          \x20      {0} +import-theme FILE [--name NAME] [--force]\n\
@@ -308,6 +327,18 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
                 check_target(s, &v)?;
                 opts.session.get_or_insert_default().session = Some(v);
             }
+            "--session-paired" => {
+                let v = utf8(value(s)?, s)?;
+                check_paired(&v)?;
+                opts.session.get_or_insert_default().paired = Some(v);
+            }
+            "--session-via" => {
+                let v = utf8(value(s)?, s)?;
+                opts.session.get_or_insert_default().via = Some(
+                    PairedVia::from_word(&v)
+                        .ok_or_else(|| ArgsError(format!("{s} {v:?}: direct or hosted")))?,
+                );
+            }
             "--session-new" => opts.session.get_or_insert_default().new = true,
             "--session-tmux" => opts.session.get_or_insert_default().tmux = true,
             "--session-read-only" => opts.session.get_or_insert_default().read_only = true,
@@ -340,6 +371,16 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
         return Err(ArgsError(
             "--session-tmux and --session-new exclude each other".into(),
         ));
+    }
+    if let Some(w) = &opts.session {
+        if w.paired.is_some() && (w.host.is_some() || w.tmux) {
+            return Err(ArgsError(
+                "--session-paired excludes --session-host and --session-tmux".into(),
+            ));
+        }
+        if w.via.is_some() && w.paired.is_none() {
+            return Err(ArgsError("--session-via needs --session-paired".into()));
+        }
     }
     Ok(Invocation::Run(opts))
 }
@@ -447,12 +488,42 @@ pub struct AttachSession {
 }
 
 /// How `attach -D` reaches the paired daemon (supporter-services 16).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PairedVia {
     /// Direct TLS to one of its endpoints.
     Direct,
     /// Through the hosted channel (the broker).
     Hosted,
+}
+
+impl PairedVia {
+    /// The word of `--via`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Hosted => "hosted",
+        }
+    }
+
+    /// Parses the word of `--via`.
+    #[must_use]
+    pub fn from_word(w: &str) -> Option<Self> {
+        match w {
+            "direct" => Some(Self::Direct),
+            "hosted" => Some(Self::Hosted),
+            _ => None,
+        }
+    }
+}
+
+/// A paired daemon's name or key id as `-D` takes it: 1 to 255 bytes, no
+/// control characters.
+fn check_paired(n: &str) -> Result<(), ArgsError> {
+    if n.is_empty() || n.len() > 255 || n.chars().any(char::is_control) {
+        return Err(ArgsError(format!("-D {n:?}: not a paired daemon name")));
+    }
+    Ok(())
 }
 
 /// `detach [-s NAME]` (`-a` is refused: not built).
@@ -1048,19 +1119,14 @@ fn parse_attach(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
             "--nested" => a.nested = true,
             "-D" => {
                 let n = w.value("-D")?;
-                if n.is_empty() || n.len() > 255 || n.chars().any(char::is_control) {
-                    return Err(ArgsError(format!("attach: -D {n:?}: not a daemon name")));
-                }
+                check_paired(&n).map_err(|e| ArgsError(format!("attach: {}", e.0)))?;
                 a.paired = Some(n);
             }
             "--via" => {
-                a.via = Some(match w.value("--via")?.as_str() {
-                    "direct" => PairedVia::Direct,
-                    "hosted" => PairedVia::Hosted,
-                    o => {
-                        return Err(ArgsError(format!("attach: --via {o:?}: direct or hosted")));
-                    }
-                });
+                let v = w.value("--via")?;
+                a.via = Some(PairedVia::from_word(&v).ok_or_else(|| {
+                    ArgsError(format!("attach: --via {v:?}: direct or hosted"))
+                })?);
             }
             o => return Err(w.unknown(o)),
         }
@@ -1070,13 +1136,6 @@ fn parse_attach(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
     }
     if a.via.is_some() && a.paired.is_none() {
         return Err(ArgsError("attach: --via needs -D NAME".into()));
-    }
-    if a.paired.is_some() && a.window {
-        // The window's picker lists paired daemons (spec 15); the command
-        // line opens them in the terminal client only (J3).
-        return Err(ArgsError(
-            "attach: -D opens the terminal client; use the window's session picker".into(),
-        ));
     }
     Ok(SessionCommand::Attach(a))
 }
@@ -1278,17 +1337,17 @@ impl SessionCommand {
                 host: n.host.clone(),
                 session: n.name.clone(),
                 new: true,
-                tmux: false,
                 read_only: n.read_only,
-                independent: false,
+                ..SessionWindow::default()
             }),
             Self::Attach(a) if a.window => Some(SessionWindow {
                 host: a.host.clone(),
                 session: a.target.clone(),
-                new: false,
-                tmux: false,
                 read_only: a.read_only,
                 independent: a.independent,
+                paired: a.paired.clone(),
+                via: a.via,
+                ..SessionWindow::default()
             }),
             Self::TmuxAttach {
                 host,
@@ -1297,10 +1356,8 @@ impl SessionCommand {
             } => Some(SessionWindow {
                 host: host.clone(),
                 session: session.clone(),
-                new: false,
                 tmux: true,
-                read_only: false,
-                independent: false,
+                ..SessionWindow::default()
             }),
             _ => None,
         }
@@ -1826,11 +1883,23 @@ mod session_tests {
             (a.paired.as_deref(), a.via),
             (Some("build box"), Some(PairedVia::Hosted))
         );
+        // `attach -D NAME --window`: a session window on the paired
+        // daemon, whose options parse back to the same request.
+        let w = ok(&["attach", "-D", "build box", "--via", "direct", "--window"])
+            .window()
+            .expect("a window");
+        assert_eq!(
+            (w.paired.as_deref(), w.via, w.host.as_deref()),
+            (Some("build box"), Some(PairedVia::Direct), None)
+        );
+        let Ok(Invocation::Run(o)) = parse_args(w.gui_args()) else {
+            panic!("gui args")
+        };
+        assert_eq!(o.session, Some(w));
         for bad in [
             &["attach", "-D", "x", "-H", "y"][..],
             &["attach", "--via", "direct"],
             &["attach", "-D", "x", "--via", "ssh"],
-            &["attach", "-D", "x", "--window"],
             &["attach", "-D", ""],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
@@ -2194,6 +2263,8 @@ mod session_tests {
                 tmux: false,
                 read_only: true,
                 independent: true,
+                paired: None,
+                via: None,
             }
         );
         let n = ok(&["new", "-s", "x", "--window"]).window().unwrap();

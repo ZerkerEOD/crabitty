@@ -6,9 +6,8 @@
 //! (`PairVia`), the QR symbol comes from the QR crate (no cryptography),
 //! and the fingerprint from the session client.
 //!
-//! Also the known-daemons reader for the session picker
-//! ([`read_known_daemons`], `<state>/device/daemons.json`, 7.3 step 5,
-//! the pairing crate's `WIRE.md` layout).
+//! Also the session picker's view of a paired daemon ([`picker_daemon`],
+//! from the local daemon's `KnownDaemons`, 7.3 step 5).
 //!
 //! Secrets: a pasted link or code, a service address and a recovery code
 //! cross here only inside `SecretString`/`SecretText`; nothing is logged.
@@ -506,145 +505,28 @@ fn sync_enable(ctx: &Context, on: bool) -> Answer {
 
 // ----------------------------------------------------------- known daemons
 
-/// The largest `daemons.json` read (256 entries of at most a few hundred
-/// bytes each).
-pub const KNOWN_DAEMONS_MAX: u64 = 1 << 20;
-
-/// A known daemon with what a direct `Dial` needs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KnownEntry {
-    /// What the picker shows.
-    pub daemon: KnownDaemon,
-    /// The pinned key (65-byte SEC1 point).
-    pub key: Vec<u8>,
-}
-
-impl KnownEntry {
-    /// The `Dial` target for the direct path (its first endpoint); `None`
-    /// without one. The hosted path needs a broker ticket, which the
-    /// known-daemons file does not hold (spec 17 leaves where open).
-    #[must_use]
-    pub fn direct(&self) -> Option<m::DialTarget> {
-        let addr = self.daemon.endpoints.first()?.clone();
-        Some(m::DialTarget::Tls {
-            addr,
-            daemon_key: self.key.clone(),
-        })
-    }
-}
-
-/// The known-daemons file: `<state>/device/daemons.json`.
+/// A paired daemon as the session picker shows it (supporter-services
+/// 6.5, 15 "Connect"), from the local daemon's `KnownDaemons` answer:
+/// fingerprints computed here (the core holds no hash), texts already
+/// sanitised by the session client.
 #[must_use]
-pub fn known_daemons_path() -> Option<PathBuf> {
-    hermitty_config::dirs::AppDirs::from_env().map(|d| d.state.join("device").join("daemons.json"))
-}
-
-fn b64url(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
-    let (mut acc, mut n) = (0u32, 0u32);
-    for c in s.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'-' => 62,
-            b'_' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        n += 6;
-        if n >= 8 {
-            n -= 8;
-            out.push((acc >> n) as u8);
+pub fn picker_daemon(k: &hermitty_session_client::KnownDaemon) -> KnownDaemon {
+    KnownDaemon {
+        key_id: k.key_id,
+        name: clean(&k.name, 255),
+        endpoints: k.endpoints.iter().take(4).map(|e| clean(e, 255)).collect(),
+        hosted: k.broker.is_some(),
+        role: match k.role {
+            m::DeviceRole::ReadOnly => "read-only",
+            m::DeviceRole::ReadWrite => "read-write",
+            m::DeviceRole::Admin => "admin",
         }
+        .to_owned(),
+        fingerprint: fingerprint(&k.key_id),
+        key_changed: k
+            .key_changed
+            .map(|(presented, _)| presented.map(|p| fingerprint(&p))),
     }
-    Some(out)
-}
-
-fn hex16(s: &str) -> Option<[u8; 16]> {
-    if s.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(out)
-}
-
-/// Parses `daemons.json` (the pairing crate's `WIRE.md` layout); an entry
-/// whose key or key id is malformed, or whose key does not hash to its id,
-/// is left out. The local daemon owns the file; this is a reader only.
-pub fn parse_known_daemons(text: &str) -> Result<Vec<KnownEntry>, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(text).map_err(|_| "the known-daemons file is damaged".to_owned())?;
-    if v.get("v").and_then(serde_json::Value::as_u64) != Some(1) {
-        return Err("the known-daemons file has an unknown version".to_owned());
-    }
-    let list = v
-        .get("daemons")
-        .and_then(serde_json::Value::as_array)
-        .ok_or("the known-daemons file is damaged")?;
-    let mut out = Vec::new();
-    for d in list.iter().take(crate::models::session_picker::MAX_DAEMONS) {
-        let s = |k: &str| d.get(k).and_then(serde_json::Value::as_str);
-        let (Some(key), Some(key_id)) = (s("key").and_then(b64url), s("key_id").and_then(hex16))
-        else {
-            continue;
-        };
-        if key.len() != 65 || hermitty_session_client::key_id(&key) != key_id {
-            continue;
-        }
-        let endpoints = d
-            .get("endpoints")
-            .and_then(serde_json::Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .take(4)
-                    .map(|e| clean(e, 255))
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.push(KnownEntry {
-            daemon: KnownDaemon {
-                key_id,
-                name: clean(s("name").unwrap_or(""), 255),
-                endpoints,
-                hosted: d.get("broker").is_some_and(|b| !b.is_null()),
-                role: clean(s("role").unwrap_or(""), 16),
-            },
-            key,
-        });
-    }
-    Ok(out)
-}
-
-/// Reads the known-daemons file at `path`: a missing file is an empty
-/// list; a link, a non-regular or oversized file is refused (the file
-/// discipline of 17, as a reader).
-pub fn read_known_daemons(path: &Path) -> Result<Vec<KnownEntry>, String> {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err("the known-daemons file cannot be read".to_owned()),
-    };
-    if !meta.file_type().is_file() || meta.len() > KNOWN_DAEMONS_MAX {
-        return Err("the known-daemons file is not a plain file of ours".to_owned());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if meta.mode() & 0o077 != 0 {
-            return Err("the known-daemons file is readable by others".to_owned());
-        }
-    }
-    let bytes = std::fs::read(path).map_err(|_| "the known-daemons file cannot be read")?;
-    if bytes.len() as u64 > KNOWN_DAEMONS_MAX {
-        return Err("the known-daemons file is too large".to_owned());
-    }
-    let text = String::from_utf8(bytes).map_err(|_| "the known-daemons file is damaged")?;
-    parse_known_daemons(&text)
 }
 
 #[cfg(test)]
@@ -674,68 +556,25 @@ mod tests {
         assert_eq!(f, "SHA256:AAAAAAAAAAAAAAAAAAAAAA");
     }
 
-    fn known_json(key: &[u8]) -> String {
-        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        let mut k = String::new();
-        for c in key.chunks(3) {
-            let n = c
-                .iter()
-                .enumerate()
-                .fold(0u32, |a, (i, b)| a | u32::from(*b) << (16 - 8 * i));
-            for i in 0..=c.len() {
-                k.push(char::from(A[((n >> (18 - 6 * i)) & 63) as usize]));
-            }
-        }
-        let id: String = hermitty_session_client::key_id(key)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        format!(
-            r#"{{"v":1,"daemons":[
-              {{"key":"{k}","key_id":"{id}","next_key":null,"name":"server\u001b","endpoints":["192.0.2.1:7000"],
-                "broker":null,"role":"admin","notify_epoch":1}},
-              {{"key":"{k}","key_id":"00000000000000000000000000000000","next_key":null,"name":"forged",
-                "endpoints":[],"broker":null,"role":"admin","notify_epoch":1}}]}}"#
-        )
-    }
-
     #[test]
-    fn known_daemons_parse_and_check_ids() {
-        let mut key = vec![4u8];
-        key.extend((0..64).map(|i| i as u8));
-        let got = parse_known_daemons(&known_json(&key)).expect("parses");
-        assert_eq!(
-            got.len(),
-            1,
-            "the entry whose id does not match is left out"
-        );
-        assert_eq!(got[0].daemon.name, "server");
-        assert_eq!(got[0].key, key);
-        assert!(
-            matches!(got[0].direct(), Some(m::DialTarget::Tls { ref addr, .. }) if addr == "192.0.2.1:7000")
-        );
-        assert!(parse_known_daemons("{\"v\":2,\"daemons\":[]}").is_err());
-        assert!(parse_known_daemons("not json").is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn known_daemons_file_discipline() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("gui6-known-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("dir");
-        let p = dir.join("daemons.json");
-        assert_eq!(read_known_daemons(&p), Ok(Vec::new()));
-        std::fs::write(&p, "{\"v\":1,\"daemons\":[]}").expect("write");
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).expect("mode");
-        assert!(read_known_daemons(&p).is_err());
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).expect("mode");
-        assert_eq!(read_known_daemons(&p), Ok(Vec::new()));
-        let link = dir.join("link.json");
-        std::os::unix::fs::symlink(&p, &link).expect("link");
-        assert!(read_known_daemons(&link).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
+    fn picker_daemons_carry_fingerprints_and_the_key_changed_mark() {
+        let mut key = [4u8; 65];
+        key[1] = 9;
+        let k = hermitty_session_client::KnownDaemon {
+            key_id: hermitty_session_client::key_id(&key),
+            daemon_key: key,
+            next_key_id: None,
+            name: "server".into(),
+            endpoints: vec!["192.0.2.1:7000".into()],
+            broker: Some(("https://broker.example".into(), [1; 16])),
+            role: m::DeviceRole::Admin,
+            key_changed: Some((Some([7; 16]), 5)),
+        };
+        let d = picker_daemon(&k);
+        assert_eq!(d.fingerprint, fingerprint(&k.key_id));
+        assert_eq!(d.key_changed, Some(Some(fingerprint(&[7; 16]))));
+        assert!(d.hosted);
+        assert_eq!(d.role, "admin");
     }
 
     #[test]

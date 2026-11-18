@@ -368,6 +368,22 @@ pub enum AttachTarget {
         /// A new session's first pane, as for `Local`.
         launch: Option<Launch>,
     },
+    /// A paired daemon named by its name or key id (32 hex digits) in the
+    /// local daemon's known-daemons file (`attach -D NAME --window`, the
+    /// session picker): the connector asks the local daemon for the list
+    /// (`KnownDaemons`) and dials it as [`AttachTarget::Paired`].
+    PairedByName {
+        /// The daemon's name or key id.
+        daemon: String,
+        /// How to reach it (`None`: direct when it has an endpoint).
+        via: Option<crate::launch::PairedVia>,
+        /// Session name or prefix, as for `Local`.
+        session: Option<String>,
+        /// Create it.
+        new: bool,
+        /// A new session's first pane, as for `Local`.
+        launch: Option<Launch>,
+    },
     /// A tmux server through control mode (spec 11.1).
     Tmux {
         /// SSH alias; `None`: this host.
@@ -383,6 +399,22 @@ pub trait SessionConnector: Send + Sync {
     /// Lists a host's sessions (`None`: the local daemon, never started for
     /// a list).
     fn list(&self, host: Option<&str>) -> Result<Vec<SessionInfo>, String>;
+    /// The daemons this desktop paired with, from the local daemon
+    /// (`KnownDaemons`; supporter-services 6.5, 15 "Connect"); empty when
+    /// the local daemon does not run (never started for it).
+    fn known_daemons(&self) -> Result<Vec<crate::window::session_picker::KnownDaemon>, String> {
+        Ok(Vec::new())
+    }
+    /// Lists a paired daemon's sessions through the local daemon's `Dial`
+    /// (`daemon`: its name or key id, as [`AttachTarget::PairedByName`]).
+    fn list_paired(
+        &self,
+        daemon: &str,
+        via: Option<crate::launch::PairedVia>,
+    ) -> Result<Vec<SessionInfo>, String> {
+        let _ = (daemon, via);
+        Err("paired hosts are not available in this build".into())
+    }
     /// Attaches. Returns at once with a link in the `Connecting` state, or
     /// an error that needs no network to find (a bad alias).
     fn attach(

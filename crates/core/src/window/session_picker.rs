@@ -1,14 +1,14 @@
 //! The session picker's entries for paired daemons
 //! (`docs/specs/supporter-services.md` 6.5, 7.7, 15 "Connect"; WP-GUI6):
-//! the known daemons of this desktop's local daemon (`daemons.json`, 7.3
-//! step 5, read by the GUI executable) listed with their paths (direct,
-//! hosted), and the "daemon key changed" failure, which shows the old and
-//! new fingerprints and offers only "pair again" (never an automatic
-//! acceptance of the new key, 7.7).
+//! the known daemons of this desktop's local daemon (`KnownDaemons`, 7.3
+//! step 5, asked by the GUI executable's connector) listed with their
+//! paths (direct, hosted), and the "daemon key changed" state, which shows
+//! the old and new fingerprints and offers only "pair again" (never an
+//! automatic acceptance of the new key, 7.7).
 //!
-//! Plain data and pure functions: the GUI executable reads the file and
-//! dials (`Dial` through the local daemon, 6.5); this module decides what
-//! the picker lists and what a failure shows.
+//! Plain data and pure functions: the GUI executable asks the local daemon
+//! and dials (`Dial` through the local daemon, 6.5); this module decides
+//! what the picker lists and what a failure shows.
 
 /// A daemon key id.
 pub type KeyId = [u8; 16];
@@ -33,8 +33,8 @@ impl Via {
     }
 }
 
-/// A known daemon as the picker needs it (from `daemons.json`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A known daemon as the picker needs it (from `KnownDaemons`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KnownDaemon {
     /// Its key id.
     pub key_id: KeyId,
@@ -44,8 +44,22 @@ pub struct KnownDaemon {
     pub endpoints: Vec<String>,
     /// A broker route is known.
     pub hosted: bool,
-    /// This device's role there, as the file names it.
+    /// This device's role there.
     pub role: String,
+    /// The pinned key's fingerprint (7.6).
+    pub fingerprint: String,
+    /// "Daemon key changed" (7.7): `Some(presented)`, with the presented
+    /// key's fingerprint when the local daemon knows it.
+    pub key_changed: Option<Option<String>>,
+}
+
+impl KnownDaemon {
+    /// The key id as the connector's daemon selector takes it (32
+    /// lowercase hex digits).
+    #[must_use]
+    pub fn selector(&self) -> String {
+        self.key_id.iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 /// One picker row: a daemon and a path.
@@ -57,8 +71,10 @@ pub struct Entry {
     pub via: Via,
     /// Title (the daemon's name, sanitised).
     pub title: String,
-    /// Detail (path, first endpoint, role).
+    /// Detail (path, first endpoint, role; or the key-changed state).
     pub detail: String,
+    /// The daemon's key changed: the row offers only "pair again".
+    pub key_changed: bool,
 }
 
 /// The longest name the picker shows.
@@ -88,6 +104,24 @@ pub fn entries(daemons: &[KnownDaemon]) -> Vec<Entry> {
             name = "unnamed host".to_owned();
         }
         let role = clean(&d.role, 16);
+        if d.key_changed.is_some() {
+            // One row: no path is offered until the user pairs again.
+            if d.endpoints.is_empty() && !d.hosted {
+                continue;
+            }
+            out.push(Entry {
+                key_id: d.key_id,
+                via: if d.endpoints.is_empty() {
+                    Via::Hosted
+                } else {
+                    Via::Direct
+                },
+                title: name,
+                detail: "key changed \u{b7} pair again".to_owned(),
+                key_changed: true,
+            });
+            continue;
+        }
         if let Some(e) = d.endpoints.first() {
             out.push(Entry {
                 key_id: d.key_id,
@@ -98,6 +132,7 @@ pub fn entries(daemons: &[KnownDaemon]) -> Vec<Entry> {
                     Via::Direct.label(),
                     clean(e, 255)
                 ),
+                key_changed: false,
             });
         }
         if d.hosted {
@@ -106,6 +141,7 @@ pub fn entries(daemons: &[KnownDaemon]) -> Vec<Entry> {
                 via: Via::Hosted,
                 title: name,
                 detail: format!("{} \u{b7} {role}", Via::Hosted.label()),
+                key_changed: false,
             });
         }
     }
@@ -159,6 +195,18 @@ pub fn classify(
     }
 }
 
+/// The failure a key-changed daemon shows before anything is dialled
+/// (the local daemon kept the mark, 7.7).
+#[must_use]
+pub fn key_changed_failure(d: &KnownDaemon) -> Option<ConnectFailure> {
+    let presented = d.key_changed.as_ref()?;
+    Some(ConnectFailure::KeyChanged {
+        name: clean(&d.name, NAME_MAX),
+        old: clean(&d.fingerprint, 64),
+        new: presented.as_ref().map(|p| clean(p, 64)),
+    })
+}
+
 /// What the failure shows: a heading, lines of text and the one action's
 /// label (`None`: only "close").
 #[must_use]
@@ -195,7 +243,26 @@ mod tests {
             endpoints: endpoints.iter().map(|e| (*e).to_owned()).collect(),
             hosted,
             role: "read-write".into(),
+            fingerprint: format!("SHA256:{id}"),
+            key_changed: None,
         }
+    }
+
+    #[test]
+    fn a_key_changed_daemon_has_one_row_and_shows_both_fingerprints() {
+        let mut k = d(4, "box", &["192.0.2.4:7420"], true);
+        k.key_changed = Some(Some("SHA256:new".into()));
+        let e = entries(&[k.clone()]);
+        assert_eq!(e.len(), 1);
+        assert!(e[0].key_changed);
+        let f = key_changed_failure(&k).expect("failure");
+        let (title, lines, action) = failure_view(&f);
+        assert_eq!(title, "The key of box changed");
+        assert!(lines.contains(&"Known key: SHA256:4".to_owned()));
+        assert!(lines.contains(&"Presented key: SHA256:new".to_owned()));
+        assert_eq!(action, Some("Pair again\u{2026}"));
+        assert_eq!(key_changed_failure(&d(5, "x", &[], true)), None);
+        assert_eq!(k.selector(), "04".repeat(16));
     }
 
     #[test]

@@ -1,7 +1,11 @@
 //! The attach UI (`docs/specs/remote-sessions.md` 10.1, 10.2): the
 //! palette's "Sessions: attach…", "Sessions: new…" and "Sessions on
 //! host…", the session picker, the `<scheme>://session/<alias>` link and
-//! the reattach banner.
+//! the reattach banner. The local picker also lists the daemons this
+//! desktop paired with (supporter-services 6.5, 15 "Connect"; the local
+//! daemon's `KnownDaemons`) with their paths; picking one lists its
+//! sessions through the local daemon's `Dial`, and a daemon whose key
+//! changed offers only "pair again" (7.7).
 //!
 //! Listing a daemon's sessions blocks (a socket, or `ssh` with its
 //! prompts), so it runs on a thread through the installed connector
@@ -18,18 +22,60 @@ use hermitty_session_proto::intent::SizePolicy;
 use super::{BannerKind, Pending, TerminalWindow};
 use crate::Host;
 use crate::instance::WindowRequest;
-use crate::launch::SessionWindow;
+use crate::launch::{PairedVia, SessionWindow};
 use crate::palette::{Palette, PaletteMode, TextPrompt};
 use crate::session::{SessionInfo, ViewMode};
 
 /// The prompt id of the session picker's pick lists.
 const PICKER: u64 = 1;
 
+/// Which daemon a picker lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Daemon {
+    /// The local daemon.
+    Local,
+    /// A host over SSH (its alias).
+    Ssh(String),
+    /// A paired daemon through the local daemon's `Dial`: its key id (32
+    /// hex digits), the path and its name (shown).
+    Paired {
+        sel: String,
+        via: PairedVia,
+        name: String,
+    },
+}
+
+impl Daemon {
+    /// The SSH alias, if any.
+    fn alias(&self) -> Option<String> {
+        match self {
+            Self::Ssh(a) => Some(a.clone()),
+            _ => None,
+        }
+    }
+
+    /// A session window on this daemon.
+    fn window(&self, session: Option<String>, new: bool) -> SessionWindow {
+        let (paired, via) = match self {
+            Self::Paired { sel, via, .. } => (Some(sel.clone()), Some(*via)),
+            _ => (None, None),
+        };
+        SessionWindow {
+            host: self.alias(),
+            session,
+            new,
+            paired,
+            via,
+            ..SessionWindow::default()
+        }
+    }
+}
+
 /// Why a listing runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Purpose {
-    /// The picker for `host` (`None`: the local daemon).
-    Picker(Option<String>),
+    /// The picker for a daemon.
+    Picker(Daemon),
     /// The reattach banner (spec 10.2).
     Reattach,
 }
@@ -37,16 +83,24 @@ enum Purpose {
 /// One row of the picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Row {
-    Attach { host: Option<String>, name: String },
-    New { host: Option<String> },
+    Attach { daemon: Daemon, name: String },
+    New { daemon: Daemon },
+    /// A paired daemon's sessions (a further listing).
+    Paired(Daemon),
+    /// A paired daemon whose key changed: the failure and "pair again".
+    KeyChanged(super::session_picker::KnownDaemon),
     Detach,
     Kill,
     View(ViewMode),
     Policy(SizePolicy),
 }
 
-/// A daemon's sessions, or why they could not be listed.
-type Listed = Result<Vec<SessionInfo>, String>;
+/// A daemon's sessions, or why they could not be listed, and (for the
+/// local picker) the paired daemons.
+type Listed = (
+    Result<Vec<SessionInfo>, String>,
+    Vec<super::session_picker::KnownDaemon>,
+);
 
 /// The attach UI's state in one window.
 #[derive(Default)]
@@ -110,9 +164,15 @@ impl TerminalWindow {
         match mode {
             PaletteMode::SessionHosts => self.open_text(host, TextPrompt::SessionHost),
             PaletteMode::SessionNew => {
-                self.open_text(host, TextPrompt::SessionName { host: None });
+                self.open_text(
+                    host,
+                    TextPrompt::SessionName {
+                        host: None,
+                        paired: None,
+                    },
+                );
             }
-            _ => self.start_listing(Purpose::Picker(None)),
+            _ => self.start_listing(Purpose::Picker(Daemon::Local)),
         }
         host.request_redraw();
     }
@@ -132,15 +192,28 @@ impl TerminalWindow {
             return;
         };
         let (tx, rx) = mpsc::channel();
-        let host = match &purpose {
-            Purpose::Picker(h) => h.clone(),
-            Purpose::Reattach => None,
+        let daemon = match &purpose {
+            Purpose::Picker(d) => d.clone(),
+            Purpose::Reattach => Daemon::Local,
         };
+        let with_paired = purpose == Purpose::Picker(Daemon::Local);
         let waker = self.pane().waker().clone();
         let spawned = std::thread::Builder::new()
             .name("session-list".into())
             .spawn(move || {
-                let _ = tx.send(c.list(host.as_deref()));
+                let listed = match &daemon {
+                    Daemon::Local => c.list(None),
+                    Daemon::Ssh(a) => c.list(Some(a)),
+                    Daemon::Paired { sel, via, .. } => c.list_paired(sel, Some(*via)),
+                };
+                // The paired daemons come from the local daemon, which is
+                // not started for them; a failure leaves the list empty.
+                let paired = if with_paired {
+                    c.known_daemons().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let _ = tx.send((listed, paired));
                 waker.wake();
             });
         if spawned.is_ok() {
@@ -159,11 +232,11 @@ impl TerminalWindow {
                 self.sessions_ui.listing = Some((purpose, rx));
                 return false;
             }
-            Err(TryRecvError::Disconnected) => Err("the listing failed".into()),
+            Err(TryRecvError::Disconnected) => (Err("the listing failed".into()), Vec::new()),
         };
         match purpose {
-            Purpose::Picker(h) => self.sessions_listed(host, h, r),
-            Purpose::Reattach => self.reattach_listed(r),
+            Purpose::Picker(d) => self.sessions_listed_with(host, d, r.0, &r.1),
+            Purpose::Reattach => self.reattach_listed(r.0),
         }
         true
     }
@@ -175,8 +248,24 @@ impl TerminalWindow {
         alias: Option<String>,
         r: Result<Vec<SessionInfo>, String>,
     ) {
+        let d = alias.map_or(Daemon::Local, Daemon::Ssh);
+        self.sessions_listed_with(host, d, r, &[]);
+    }
+
+    /// Shows the picker for `daemon`'s sessions, and for the local daemon
+    /// the paired daemons with their paths after them.
+    pub(super) fn sessions_listed_with(
+        &mut self,
+        host: &mut dyn Host,
+        daemon: Daemon,
+        r: Result<Vec<SessionInfo>, String>,
+        paired: &[super::session_picker::KnownDaemon],
+    ) {
+        // A local daemon that does not run still lists its paired daemons
+        // (the list then is empty: it is never started for a listing).
         let list = match r {
             Ok(l) => l,
+            Err(_) if daemon == Daemon::Local && !paired.is_empty() => Vec::new(),
             Err(e) => {
                 self.show_banner(
                     format!("Cannot list sessions: {}", super::strip_controls(&e)),
@@ -195,14 +284,35 @@ impl TerminalWindow {
             }
             titles.push((title, name.clone()));
             rows.push(Row::Attach {
-                host: alias.clone(),
+                daemon: daemon.clone(),
                 name,
             });
         }
         titles.push(("New session\u{2026}".into(), "new create".into()));
         rows.push(Row::New {
-            host: alias.clone(),
+            daemon: daemon.clone(),
         });
+        for e in super::session_picker::entries(paired) {
+            let Some(d) = paired.iter().find(|d| d.key_id == e.key_id) else {
+                continue;
+            };
+            titles.push((
+                format!("{}  \u{b7}  {}", e.title, e.detail),
+                format!("paired host {}", e.title),
+            ));
+            rows.push(if e.key_changed {
+                Row::KeyChanged(d.clone())
+            } else {
+                Row::Paired(Daemon::Paired {
+                    sel: d.selector(),
+                    via: match e.via {
+                        super::session_picker::Via::Direct => PairedVia::Direct,
+                        super::session_picker::Via::Hosted => PairedVia::Hosted,
+                    },
+                    name: e.title.clone(),
+                })
+            });
+        }
         if let Some(s) = &self.session {
             let follow = s.info.view == ViewMode::Independent;
             for (title, row) in [
@@ -237,9 +347,10 @@ impl TerminalWindow {
                 rows.push(row);
             }
         }
-        let header = match &alias {
-            Some(a) => format!("Sessions on {a}"),
-            None => "Sessions".to_owned(),
+        let header = match &daemon {
+            Daemon::Ssh(a) => format!("Sessions on {a}"),
+            Daemon::Paired { name, .. } => format!("Sessions on {name}"),
+            Daemon::Local => "Sessions".to_owned(),
         };
         self.sessions_ui.rows = rows;
         self.palette = Some(super::PaletteState {
@@ -280,15 +391,27 @@ impl TerminalWindow {
             return;
         };
         match row {
-            Row::Attach { host: h, name } => self.request_session(
-                host,
-                SessionWindow {
-                    host: h,
-                    session: Some(name),
-                    ..SessionWindow::default()
-                },
-            ),
-            Row::New { host: h } => self.open_text(host, TextPrompt::SessionName { host: h }),
+            Row::Attach { daemon, name } => {
+                self.request_session(host, daemon.window(Some(name), false));
+            }
+            Row::New { daemon } => {
+                let paired = match &daemon {
+                    Daemon::Paired { sel, via, name } => Some((sel.clone(), *via, name.clone())),
+                    _ => None,
+                };
+                self.open_text(
+                    host,
+                    TextPrompt::SessionName {
+                        host: daemon.alias(),
+                        paired,
+                    },
+                );
+            }
+            Row::Paired(d) => {
+                self.start_listing(Purpose::Picker(d));
+                host.request_redraw();
+            }
+            Row::KeyChanged(d) => self.show_key_changed(host, &d),
             Row::Detach => {
                 self.detach_session();
                 host.close(None);
@@ -326,9 +449,9 @@ impl TerminalWindow {
                     host.request_redraw();
                     return;
                 }
-                self.start_listing(Purpose::Picker(Some(text.to_owned())));
+                self.start_listing(Purpose::Picker(Daemon::Ssh(text.to_owned())));
             }
-            TextPrompt::SessionName { host: h } => {
+            TextPrompt::SessionName { host: h, paired } => {
                 if !text.is_empty() && !name_ok(text) {
                     self.show_banner(
                         "A session name is 1 to 64 letters, digits, '.', '_' or '-'".into(),
@@ -337,17 +460,38 @@ impl TerminalWindow {
                     host.request_redraw();
                     return;
                 }
+                let daemon = match (paired, h) {
+                    (Some((sel, via, name)), _) => Daemon::Paired { sel, via, name },
+                    (None, Some(a)) => Daemon::Ssh(a),
+                    (None, None) => Daemon::Local,
+                };
                 self.request_session(
                     host,
-                    SessionWindow {
-                        host: h,
-                        session: (!text.is_empty()).then(|| text.to_owned()),
-                        new: true,
-                        ..SessionWindow::default()
-                    },
+                    daemon.window((!text.is_empty()).then(|| text.to_owned()), true),
                 );
             }
             _ => {}
+        }
+    }
+
+    /// A paired daemon whose key changed (7.7): both fingerprints and the
+    /// one action, "pair again", which opens the pairing dialog; nothing
+    /// is dialled and the new key is never accepted here.
+    fn show_key_changed(&mut self, host: &mut dyn Host, d: &super::session_picker::KnownDaemon) {
+        let Some(f) = super::session_picker::key_changed_failure(d) else {
+            return;
+        };
+        let (title, lines, action) = super::session_picker::failure_view(&f);
+        let pid = crate::PromptId(self.next_token);
+        self.next_token += 1;
+        let request = crate::ConfirmRequest {
+            title,
+            detail: lines.join("\n"),
+            accept: action.unwrap_or("Close").to_owned(),
+            destructive: false,
+        };
+        if host.confirm(pid, &request) {
+            self.closes.insert(pid, super::Pending::PairAgain);
         }
     }
 
@@ -376,7 +520,7 @@ impl TerminalWindow {
                 BannerKind::Warning,
             );
         } else {
-            self.start_listing(Purpose::Picker(Some(alias)));
+            self.start_listing(Purpose::Picker(Daemon::Ssh(alias)));
         }
         host.request_redraw();
         true

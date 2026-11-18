@@ -19,6 +19,7 @@ use hermitty_core::palette::PaletteMode;
 use hermitty_core::session::{
     AttachTarget, Role, SessionConnector, SessionInfo, SessionLink, ViewMode,
 };
+use hermitty_core::session_picker::KnownDaemon;
 use hermitty_core::{InputEvent, KeyInput, MouseInput, MouseInputKind, Waker};
 use hermitty_session_proto::ids::SessionId;
 use hermitty_session_proto::intent::SizePolicy;
@@ -28,6 +29,33 @@ use support::{Harness, config};
 #[derive(Default)]
 struct FakeConnector {
     listed: Mutex<Vec<Option<String>>>,
+    /// Paired daemons listed: (selector, path).
+    paired: Mutex<Vec<(String, Option<hermitty_core::launch::PairedVia>)>>,
+}
+
+/// The fake's paired daemons: one reachable both ways, one whose key
+/// changed.
+fn known() -> Vec<KnownDaemon> {
+    vec![
+        KnownDaemon {
+            key_id: [0xab; 16],
+            name: "buildbox".into(),
+            endpoints: vec!["192.0.2.7:7420".into()],
+            hosted: true,
+            role: "read-write".into(),
+            fingerprint: "SHA256:old-build".into(),
+            key_changed: None,
+        },
+        KnownDaemon {
+            key_id: [0xcd; 16],
+            name: "moved".into(),
+            endpoints: vec!["192.0.2.8:7420".into()],
+            hosted: false,
+            role: "admin".into(),
+            fingerprint: "SHA256:old-moved".into(),
+            key_changed: Some(Some("SHA256:new-moved".into())),
+        },
+    ]
 }
 
 fn info(name: &str, clients: u32) -> SessionInfo {
@@ -51,6 +79,17 @@ impl SessionConnector for FakeConnector {
     fn list(&self, host: Option<&str>) -> Result<Vec<SessionInfo>, String> {
         self.listed.lock().unwrap().push(host.map(str::to_owned));
         Ok(vec![info("work", 0), info("build", 1)])
+    }
+    fn known_daemons(&self) -> Result<Vec<KnownDaemon>, String> {
+        Ok(known())
+    }
+    fn list_paired(
+        &self,
+        daemon: &str,
+        via: Option<hermitty_core::launch::PairedVia>,
+    ) -> Result<Vec<SessionInfo>, String> {
+        self.paired.lock().unwrap().push((daemon.to_owned(), via));
+        Ok(vec![info("remote-work", 0)])
     }
     fn attach(
         &self,
@@ -208,6 +247,90 @@ fn sessions_attach_lists_the_local_daemon_and_a_pick_opens_a_window() {
     assert!(!s.new);
 }
 
+/// supporter-services 15 "Connect": the local picker lists the paired
+/// daemons with their paths; picking one lists its sessions through the
+/// local daemon and a pick opens a session window on it; a daemon whose
+/// key changed shows both fingerprints and offers only "pair again".
+#[test]
+fn the_picker_lists_paired_daemons_and_attaches_through_them() {
+    let mut h = harness();
+    run_palette_entry(&mut h, "Sessions: Attach\u{2026}");
+    until(&mut h, "the picker", |h| {
+        h.window
+            .palette()
+            .is_some_and(|p| p.header.as_deref() == Some("Sessions"))
+    });
+    let titles: Vec<String> = h
+        .window
+        .palette()
+        .unwrap()
+        .rows()
+        .iter()
+        .map(|e| e.title.to_string())
+        .collect();
+    assert!(
+        titles
+            .iter()
+            .any(|t| t.starts_with("buildbox") && t.contains("direct") && t.contains("192.0.2.7")),
+        "{titles:?}"
+    );
+    assert!(
+        titles
+            .iter()
+            .any(|t| t.starts_with("buildbox") && !t.contains("direct")),
+        "the hosted path has a row too: {titles:?}"
+    );
+    assert!(
+        titles
+            .iter()
+            .any(|t| t.starts_with("moved") && t.contains("key changed")),
+        "{titles:?}"
+    );
+    // The direct path of buildbox: its sessions, through the local daemon.
+    type_text(&mut h, "buildbox direct");
+    enter(&mut h);
+    until(&mut h, "the paired picker", |h| {
+        h.window
+            .palette()
+            .is_some_and(|p| p.header.as_deref() == Some("Sessions on buildbox"))
+    });
+    let sel = "ab".repeat(16);
+    assert!(
+        connector().paired.lock().unwrap().contains(&(
+            sel.clone(),
+            Some(hermitty_core::launch::PairedVia::Direct)
+        ))
+    );
+    type_text(&mut h, "remote-work");
+    enter(&mut h);
+    let s = h
+        .host
+        .window_requests
+        .last()
+        .and_then(|r| r.session.clone())
+        .expect("a session window");
+    assert_eq!(s.paired.as_deref(), Some(sel.as_str()));
+    assert_eq!(s.via, Some(hermitty_core::launch::PairedVia::Direct));
+    assert_eq!(s.session.as_deref(), Some("remote-work"));
+    assert_eq!(s.host, None);
+    // The key-changed daemon: the failure, never a dial.
+    run_palette_entry(&mut h, "Sessions: Attach\u{2026}");
+    until(&mut h, "the picker again", |h| {
+        h.window
+            .palette()
+            .is_some_and(|p| p.header.as_deref() == Some("Sessions"))
+    });
+    let dialled = connector().paired.lock().unwrap().len();
+    type_text(&mut h, "moved");
+    enter(&mut h);
+    let (_, c) = h.host.confirms.last().expect("the key-changed dialog").clone();
+    assert_eq!(c.title, "The key of moved changed");
+    assert!(c.detail.contains("Known key: SHA256:old-moved"), "{}", c.detail);
+    assert!(c.detail.contains("Presented key: SHA256:new-moved"), "{}", c.detail);
+    assert_eq!(c.accept, "Pair again\u{2026}");
+    assert_eq!(connector().paired.lock().unwrap().len(), dialled);
+}
+
 #[test]
 fn sessions_new_asks_a_name_and_opens_a_new_session_window() {
     let mut h = harness();
@@ -215,7 +338,10 @@ fn sessions_new_asks_a_name_and_opens_a_new_session_window() {
     let p = h.window.palette().expect("the name prompt");
     assert_eq!(
         p.prompt,
-        Some(hermitty_core::palette::TextPrompt::SessionName { host: None })
+        Some(hermitty_core::palette::TextPrompt::SessionName {
+            host: None,
+            paired: None
+        })
     );
     type_text(&mut h, "notes");
     enter(&mut h);

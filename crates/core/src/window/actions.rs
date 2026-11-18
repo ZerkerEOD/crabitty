@@ -467,6 +467,15 @@ impl TerminalWindow {
                 self.plugin_write(host, pane, &text, true);
             }
             Some(Pending::KillSession) if yes => self.kill_session(),
+            Some(Pending::PairAgain) if yes => {
+                if !crate::pairing_ui::open_page(crate::pairing_ui::PageKind::PairHost, None) {
+                    self.show_banner(
+                        "Pairing is not available in this build".into(),
+                        super::BannerKind::Warning,
+                    );
+                    host.request_redraw();
+                }
+            }
             Some(Pending::Askpass(id)) => {
                 crate::instance::askpass_answer(id, yes.then(String::new));
             }
