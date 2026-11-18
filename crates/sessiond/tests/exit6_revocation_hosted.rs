@@ -9,8 +9,11 @@
 //! attaches there, opens a second brokered connection with its own ticket
 //! and renews a ticket (`TicketRenew`). Revoking both:
 //!
-//! - every connection of each device is closed within 100 ms of the
-//!   admin's `Done` (the daemon closes them before it answers, 4.4);
+//! - A's TLS socket is no longer established at the moment the admin's
+//!   `Done` is read (the daemon shuts it down before it answers, 4.4);
+//!   B's brokered connections are closed within 100 ms of `Done` (the
+//!   broker relays the daemon's close to B asynchronously, so the order
+//!   is shown on the direct connection);
 //! - B's tickets (the one from `Paired` and the renewed one) are refused
 //!   at the broker (`401`) once the daemon's `deny` reached it (8.5; the
 //!   link sends it within its poll, 5 s);
@@ -19,11 +22,10 @@
 //!   asking to resume its attachment is refused the same way;
 //! - the registry lists neither.
 //!
-//! Not here: `POST /v1/deny` reaching the grant service (4.4, 9.3). The
-//! daemon sends it only for services it holds a credential for, through
-//! its exchanges, and the test daemon has none (`PortOptions.helper:
-//! None`); the EXIT6 report carries the `TestOptions` change that lets this
-//! test add it.
+//! `a_revocation_deny_lists_the_device_at_the_grant_service`: a daemon
+//! holding the tunnel credential (its grant agent's exchanges reach the Go
+//! broker's grant endpoint) sends `POST /v1/deny` at the revocation, and
+//! the grant service then refuses the device's subject (4.4, 9.3).
 
 #![cfg(target_os = "linux")]
 
@@ -111,6 +113,12 @@ fn revoked_devices_are_cut_off_over_tls_and_at_the_broker() {
         key_id: a.key_id().0,
     });
     h.admin.expect("Done", |m| matches!(m, ControlMsg::Done));
+    // At the moment `Done` is in hand, the daemon's shutdown already
+    // reached A's socket (4.4: closed before the answer).
+    assert!(
+        !exit6_common::tcp_established(na.local_addr),
+        "A's TLS connection was still open when Done arrived"
+    );
     assert!(
         na.closed_within(Duration::from_millis(100)),
         "A's TLS connection is closed within 100 ms of Done"

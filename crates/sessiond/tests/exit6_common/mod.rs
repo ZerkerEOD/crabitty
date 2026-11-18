@@ -94,6 +94,9 @@ pub fn invite(admin: &TestConn, role: DeviceRole) -> Inv {
 
 /// A device's TLS connection with an attach-protocol reader on a thread.
 pub struct Net {
+    /// The device end's local TCP address (its socket's state is read
+    /// from `/proc/net/tcp`, [`tcp_established`]).
+    pub local_addr: SocketAddr,
     pub tls_exporter: hermitty_session_tls::ExporterHandle,
     pub peer_key: PublicKey,
     w: Box<dyn Write + Send>,
@@ -112,6 +115,7 @@ impl Drop for Net {
 /// Connects to `addr` as `dev`, verifying the daemon by `pin`.
 pub fn connect(addr: SocketAddr, dev: &Arc<Identity>, pin: PinnedKeys) -> Result<Net, TlsError> {
     let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    let local_addr = sock.local_addr()?;
     let cfg = hermitty_session_tls::client_config(dev.clone() as Arc<dyn KeySigner>, pin)?;
     let mut t = TlsTransport::connect_with(
         Duplex::tcp(sock)?,
@@ -155,6 +159,7 @@ pub fn connect(addr: SocketAddr, dev: &Arc<Identity>, pin: PinnedKeys) -> Result
         })
         .expect("reader thread");
     Ok(Net {
+        local_addr,
         tls_exporter,
         peer_key,
         w,
@@ -342,6 +347,28 @@ pub fn session(admin: &TestConn, name: &str) -> hermitty_session_proto::ids::Ses
         ControlMsg::Created { session, .. } => session,
         _ => unreachable!(),
     }
+}
+
+/// Whether the IPv4 TCP socket bound to `local` is still `ESTABLISHED`
+/// (Linux `/proc/net/tcp`). Once the peer shut the connection down, the
+/// socket is in `CLOSE_WAIT` (or gone after this side closed it too), so a
+/// `false` read at some moment proves the peer's close came before it. On
+/// loopback the peer's FIN reaches this socket before its `shutdown(2)`
+/// returns.
+pub fn tcp_established(local: SocketAddr) -> bool {
+    let SocketAddr::V4(v4) = local else {
+        panic!("an IPv4 loopback socket was expected: {local}");
+    };
+    let want = format!(
+        "{:08X}:{:04X}",
+        u32::from_le_bytes(v4.ip().octets()),
+        v4.port()
+    );
+    let table = std::fs::read_to_string("/proc/net/tcp").expect("/proc/net/tcp");
+    table.lines().skip(1).any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.len() > 3 && f[1] == want && f[3] == "01"
+    })
 }
 
 /// Waits until `f` holds, at most [`T`].
