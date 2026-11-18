@@ -8,5 +8,14 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The `brand-gen` binary and its generators (mobile spec 19.3): only the
+# mobile build scripts enable it.
+gen = []
+
+[[bin]]
+name = "brand-gen"
+required-features = ["gen"]
+
 [lints]
 workspace = true
