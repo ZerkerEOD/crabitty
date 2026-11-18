@@ -1199,3 +1199,42 @@ fn a_new_notify_epoch_on_the_first_attach_after_thirty_days() {
     assert!(w.store.get(&svc_name, &name(1)).unwrap().is_none());
     assert_eq!(w.devices.device(&id).unwrap().notify_epoch, 3);
 }
+
+/// 11.4 (J3): the sync agent's grant is the device subject's; a renewal
+/// after a sync `401` reports that subject's `not_entitled` as such while
+/// the daemon's own subject keeps its grant.
+#[test]
+fn the_sync_grant_is_the_device_subjects_and_its_refusal_is_reported() {
+    use crate::sync::Renewal;
+    let device = Arc::new(Identity::generate().unwrap());
+    let dev = Arc::clone(&device);
+    let w = World::with("sync-grant", move |o| {
+        o.device_key = Some(Arc::new(move || {
+            Some(Arc::clone(&dev) as Arc<dyn KeySigner>)
+        }));
+    });
+    let c = test_credential();
+    w.fake.require_credential(&c);
+    assert!(w.svc.sync_grant().is_none());
+    assert!(matches!(w.svc.renew_sync_grant(), Renewal::Unavailable(_)));
+    w.set(ServiceKind::Sync, &format!("http://{c}@127.0.0.1:9/sync"));
+    match w.svc.renew_sync_grant() {
+        Renewal::Renewed(g) => assert_eq!((g.svc, g.sub), (Service::Sync, device.key_id())),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(w.svc.sync_grant().unwrap().sub, device.key_id());
+    w.fake
+        .refuse(device.key_id(), "not_entitled", "no sync for this device");
+    match w.svc.renew_sync_grant() {
+        Renewal::NotEntitled(r) => assert!(r.contains("no sync for this device"), "{r}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        state_of(&w.status(ServiceKind::Sync)),
+        ServiceState::Ready,
+        "the daemon's subject is still served"
+    );
+    // A daemon without a device identity has no sync grant to give.
+    let w2 = World::new("sync-grant-none");
+    assert!(matches!(w2.svc.renew_sync_grant(), Renewal::Unavailable(_)));
+}

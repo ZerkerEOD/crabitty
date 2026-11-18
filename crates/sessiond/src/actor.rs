@@ -4012,41 +4012,6 @@ pub fn daemon_ports(
         }));
     }
     phase6.devices = Some(Arc::clone(&devices));
-    // The sync agent (supporter-services 11): only with configuration
-    // sources (a daemon started without them has no synced files).
-    let sync = o.sources.clone().map(|sources| {
-        let mut so = crate::sync::SyncOptions::new(
-            dirs.state.clone(),
-            sources,
-            config.clone(),
-            key_store.clone(),
-        );
-        so.device_key = o.device_key.clone();
-        so.exchanges = o.sync_exchanges.clone().or_else(|| {
-            sync_tool.map(|tool| {
-                Arc::new(crate::relay::exchange::HelperExchanges {
-                    tool,
-                    allow_http_private: config.relay.allow_http_private,
-                    resolver: Arc::new(crate::relay::exchange::SystemResolver),
-                    cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                }) as Arc<dyn crate::relay::exchange::Exchanges>
-            })
-        });
-        so.grants = o.sync_grants.clone();
-        // Until a `sync.conflict` event kind exists (spec 15), the daemon
-        // log says it; `SyncStatus` counts it.
-        so.on_conflict = Some(Arc::new(|logical: &str, copy: &std::path::Path| {
-            eprintln!(
-                "{}: sync: {logical}: changed here and on another device; this device's version was kept as {}",
-                hermitty_brand::SESSION_BINARY_NAME,
-                copy.display()
-            );
-        }));
-        crate::sync::SyncService::start(so)
-    });
-    phase6.sync = sync.clone();
-    phase6.managed = Some(Arc::clone(&managed));
-    phase6.sources = o.sources.clone();
     // The dialler (WP-DIAL): the device identity, `<state>/device`, the
     // access log's `dial` records.
     let dial = {
@@ -4150,6 +4115,46 @@ pub fn daemon_ports(
     }
     // The broker link's tunnel grant comes from the grant agent (8.3, 9.6).
     broker.set_services(services.clone() as Arc<dyn crate::msg::ServicesPort>);
+    // The sync agent (supporter-services 11): only with configuration
+    // sources (a daemon started without them has no synced files).
+    let sync = o.sources.clone().map(|sources| {
+        let mut so = crate::sync::SyncOptions::new(
+            dirs.state.clone(),
+            sources,
+            config.clone(),
+            key_store.clone(),
+        );
+        so.device_key = o.device_key.clone();
+        so.exchanges = o.sync_exchanges.clone().or_else(|| {
+            sync_tool.map(|tool| {
+                Arc::new(crate::relay::exchange::HelperExchanges {
+                    tool,
+                    allow_http_private: config.relay.allow_http_private,
+                    resolver: Arc::new(crate::relay::exchange::SystemResolver),
+                    cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                }) as Arc<dyn crate::relay::exchange::Exchanges>
+            })
+        });
+        // The device's sync grant from the grant agent (9.6, 11.4).
+        so.grants = o.sync_grants.clone().or_else(|| {
+            Some(Arc::new(ServicesSyncGrants(
+                services.clone() as Arc<dyn crate::msg::ServicesPort>
+            )) as Arc<dyn crate::sync::SyncGrants>)
+        });
+        // Until a `sync.conflict` event kind exists (spec 15), the daemon
+        // log says it; `SyncStatus` counts it.
+        so.on_conflict = Some(Arc::new(|logical: &str, copy: &std::path::Path| {
+            eprintln!(
+                "{}: sync: {logical}: changed here and on another device; this device's version was kept as {}",
+                hermitty_brand::SESSION_BINARY_NAME,
+                copy.display()
+            );
+        }));
+        crate::sync::SyncService::start(so)
+    });
+    phase6.sync = sync.clone();
+    phase6.managed = Some(Arc::clone(&managed));
+    phase6.sources = o.sources.clone();
     let ports = Ports {
         bus: events.clone().map(|e| e as Arc<dyn Bus>),
         persist: Some(files.clone() as Arc<dyn Persist>),
@@ -4181,6 +4186,20 @@ pub fn daemon_ports(
             phase6,
         },
     ))
+}
+
+/// The sync agent's grants from the grant agent (WP-SERVICES holds the
+/// device subject's sync grant; 9.6, 11.4).
+struct ServicesSyncGrants(Arc<dyn crate::msg::ServicesPort>);
+
+impl crate::sync::SyncGrants for ServicesSyncGrants {
+    fn current(&self) -> Option<hermitty_grant::Grant> {
+        self.0.sync_grant()
+    }
+
+    fn renew(&self) -> crate::sync::Renewal {
+        self.0.renew_sync_grant()
+    }
 }
 
 /// The connection server of a daemon with these settings: pending

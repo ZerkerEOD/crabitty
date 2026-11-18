@@ -663,6 +663,17 @@ pub trait ServicesPort: Send + Sync {
     fn answer(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
     /// The deposited or requested tunnel grant, for the broker link.
     fn tunnel_grant(&self) -> Option<hermitty_grant::Grant>;
+    /// The sync grant of the device subject this daemon holds (11.4, 13.2;
+    /// J3), unexpired. Blocking (the key store).
+    fn sync_grant(&self) -> Option<hermitty_grant::Grant> {
+        None
+    }
+    /// Asks the sync service's grant endpoint now for the device subject
+    /// (after a sync `401`, 11.4; J3): `not_entitled` for that subject is
+    /// reported as such. Blocking (the network).
+    fn renew_sync_grant(&self) -> crate::sync::Renewal {
+        crate::sync::Renewal::Unavailable("no grant agent in this daemon".into())
+    }
     /// A device connected over TLS or the broker (10.2; J3): the
     /// `NotifyEpoch` to send on that connection when its `K_notify` epoch
     /// rolled over (derived from this connection's exporter). Blocking (the
