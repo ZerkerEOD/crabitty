@@ -633,7 +633,11 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         | C::GrantDeposit { .. }
         // J2.
         | C::SyncNow
-        | C::SyncRotate => |m| matches!(m, C::Done),
+        | C::SyncRotate
+        // J3.
+        | C::SyncJoin { .. }
+        | C::RotateRoute => |m| matches!(m, C::Done),
+        C::SyncInvite => |m| matches!(m, C::SyncInviteUri { .. }),
         C::PairVia { .. } => |m| matches!(m, C::PairedVia { .. } | C::PairViaCheck { .. }),
         C::RotateDaemonKey { .. } => |m| matches!(m, C::DaemonKeyRotation { .. }),
         C::SyncRecovery => |m| matches!(m, C::RecoveryCode { .. }),
@@ -691,6 +695,7 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::PairViaCheck { .. }
             | C::DaemonKeyRotation { .. }
             | C::RecoveryCode { .. }
+            | C::SyncInviteUri { .. }
     )
 }
 

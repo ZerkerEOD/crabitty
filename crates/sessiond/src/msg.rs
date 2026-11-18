@@ -731,6 +731,14 @@ pub trait BrokerPort: Send + Sync {
     fn ticket(&self, device: &KeyId) -> Option<(hermitty_broker_client::Ticket, String)>;
     /// Sends ticket ids to the broker's deny list (8.5).
     fn deny(&self, tids: Vec<[u8; 16]>);
+    /// `RotateRoute` (8.3, 8.5; J3): a new routing id; the link
+    /// re-registers with it.
+    ///
+    /// # Errors
+    /// No broker link is configured.
+    fn rotate_route(&self) -> Result<(), String> {
+        Err("this daemon has no broker link".into())
+    }
     /// The brokered path's failure counters (6.3; `DaemonInfo`, J3).
     fn counters(&self) -> hermitty_session_proto::msg::DaemonCounters {
         hermitty_session_proto::msg::DaemonCounters::default()

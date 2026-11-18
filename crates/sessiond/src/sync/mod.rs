@@ -500,10 +500,33 @@ impl SyncPort for SyncService {
                 Ok(_) => ControlMsg::Done,
                 Err(m) => error(ErrorCode::Failed, clip(&m)),
             },
-            ControlMsg::SyncRotate | ControlMsg::SyncRecovery if network(peer) => error(
+            ControlMsg::SyncRotate
+            | ControlMsg::SyncRecovery
+            | ControlMsg::SyncInvite
+            | ControlMsg::SyncJoin { .. }
+                if network(peer) =>
+            {
+                error(
                 ErrorCode::Forbidden,
-                "only on this machine or over SSH: the sync key never crosses a network connection",
-            ),
+                    "only on this machine or over SSH: the sync key never crosses a network connection",
+                )
+            }
+            // `sync invite` and `sync join` (11.3; J3): the URI is a secret
+            // (never logged).
+            ControlMsg::SyncInvite => match self.invite() {
+                Ok(u) => ControlMsg::SyncInviteUri { uri: u.to_string() },
+                Err(m) => error(ErrorCode::Failed, clip(&m)),
+            },
+            ControlMsg::SyncJoin { uri } => {
+                let uri = hermitty_crypto::zeroize::Zeroizing::new(uri);
+                match hermitty_pairing::JoinUri::parse(uri.trim()) {
+                    Ok(u) => match self.join(&u) {
+                        Ok(()) => ControlMsg::Done,
+                        Err(m) => error(ErrorCode::Failed, clip(&m)),
+                    },
+                    Err(_) => error(ErrorCode::Invalid, "a malformed join URI"),
+                }
+            }
             ControlMsg::SyncRotate => match self.rotate() {
                 Ok(()) => ControlMsg::Done,
                 Err(m) => error(ErrorCode::Failed, clip(&m)),

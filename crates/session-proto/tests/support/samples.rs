@@ -780,6 +780,15 @@ fn phase6() -> Vec<ControlMsg> {
         C::RecoveryCode {
             recovery_code: "TESTRECOVERY-0123456789".into(),
         },
+        // J3 additions.
+        C::SyncInvite,
+        C::SyncInviteUri {
+            uri: "pair:v1?k=join&m=https%3A%2F%2Fsync.example&i=AAAAAAAAAAAAAAAAAAAAAA".into(),
+        },
+        C::SyncJoin {
+            uri: "pair:v1?k=join&m=https%3A%2F%2Fsync.example&i=AAAAAAAAAAAAAAAAAAAAAA".into(),
+        },
+        C::RotateRoute,
     ]
 }
 

@@ -36,7 +36,10 @@ fn cooperative(c: &ControlMsg) -> Option<Vec<u8>> {
             devices: 2,
             due: false,
         },
-        C::SyncNow | C::SyncRotate => C::Done,
+        C::SyncNow | C::SyncRotate | C::SyncJoin { .. } | C::RotateRoute => C::Done,
+        C::SyncInvite => C::SyncInviteUri {
+            uri: "join-uri-text".into(),
+        },
         C::SyncRecovery => C::RecoveryCode {
             recovery_code: "ABCDE-FGHJK".into(),
         },
@@ -156,6 +159,12 @@ fn rotation_and_sync_commands_get_their_typed_answers() {
     let code = c.sync_recovery().unwrap();
     assert_eq!(code.expose(), "ABCDE-FGHJK");
     assert!(!format!("{code:?}").contains("ABCDE"));
+    // J3: `sync invite`, `sync join`, `devices rotate-route`.
+    let invite = c.sync_invite().unwrap();
+    assert_eq!(invite.expose(), "join-uri-text");
+    assert!(!format!("{invite:?}").contains("join-uri"));
+    c.sync_join(&SecretText("join-uri-text".into())).unwrap();
+    c.rotate_route().unwrap();
     drop(c);
     let seen = h.join().unwrap();
     for m in [
@@ -165,6 +174,11 @@ fn rotation_and_sync_commands_get_their_typed_answers() {
         ControlMsg::RotateDaemonKey {
             step: RotationStep::Switch { force: true },
         },
+        ControlMsg::SyncInvite,
+        ControlMsg::SyncJoin {
+            uri: "join-uri-text".into(),
+        },
+        ControlMsg::RotateRoute,
     ] {
         assert!(seen.contains(&m), "{m:?}");
     }

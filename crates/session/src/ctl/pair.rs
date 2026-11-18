@@ -45,7 +45,7 @@ use super::run::Console;
 /// `pair`'s usage.
 fn usage() -> String {
     format!(
-        "usage: {0} pair [-H HOST] [--role ro|rw|admin] [--broker] [--ttl SECONDS]\n       \
+        "usage: {0} pair [-H HOST | --join] [--role ro|rw|admin] [--broker] [--ttl SECONDS]\n       \
          {0} pair accept [--address ADDR] [--fingerprint SHA256:…] [--name NAME] [--file FILE]\n       \
          (the pairing URI or short code is read from standard input or FILE, never an argument)",
         hermitty_brand::BINARY_NAME
@@ -68,6 +68,8 @@ pub(crate) enum Op {
         role: DeviceRole,
         broker: bool,
         ttl_s: u32,
+        /// With this device's sync key for the new device (7.5, 11.3).
+        join: bool,
     },
     /// Pair this device with the daemon a URI or short code names.
     Accept {
@@ -110,6 +112,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
         });
     }
     let (mut host, mut role, mut broker, mut ttl_s) = (None, DeviceRole::ReadWrite, false, 120);
+    let mut join = false;
     while let Some(a) = w.next() {
         match a.as_str() {
             "-H" => host = Some(w.host()?),
@@ -119,13 +122,10 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
                     .ok_or_else(|| format!("--role {r:?}: ro, rw or admin"))?;
             }
             "--broker" => broker = true,
-            "--join" => {
-                return Err(
-                    "pair --join is not available yet: the join secret needs this device's sync \
-                     key, which no control request hands out"
-                        .into(),
-                );
-            }
+            // 7.5, 11.3 (J3): the local daemon wraps its own sync key; a
+            // remote host's invitation cannot carry it yet (no request
+            // hands the local key's wrap to another daemon).
+            "--join" => join = true,
             "--ttl" => {
                 let v = w.value("--ttl")?;
                 ttl_s = v
@@ -137,11 +137,19 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
             o => return Err(common::unexpected(o)),
         }
     }
+    if join && host.is_some() {
+        return Err(
+            "pair --join works for this machine's own daemon only: another host's invitation \
+             cannot carry this device's sync key yet (use `sync invite` after pairing)"
+                .into(),
+        );
+    }
     Ok(Op::Show {
         host,
         role,
         broker,
         ttl_s,
+        join,
     })
 }
 
@@ -201,7 +209,8 @@ pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>) -> u8 {
             role,
             broker,
             ttl_s,
-        } => show(c, con, host.as_deref(), *role, *broker, *ttl_s),
+            join,
+        } => show(c, con, host.as_deref(), *role, *broker, *ttl_s, *join),
         Op::Accept {
             address,
             fingerprint,
@@ -225,6 +234,7 @@ fn show(
     role: DeviceRole,
     broker: bool,
     ttl_s: u32,
+    join: bool,
 ) -> u8 {
     let what = common::daemon_word(host);
     let mut d = match c.connect(host, host.is_none()) {
@@ -241,7 +251,7 @@ fn show(
         role,
         ttl_s,
         via: InviteVia { tls: true, broker },
-        join: false,
+        join,
     }) {
         Ok(i) => i,
         Err(e) => return req_fail(con, "the invitation", e),
@@ -619,6 +629,9 @@ pub(crate) mod common {
         fn sync_now(&mut self) -> Result<(), RequestError>;
         fn sync_rotate(&mut self) -> Result<(), RequestError>;
         fn sync_recovery(&mut self) -> Result<SecretText, RequestError>;
+        fn sync_invite(&mut self) -> Result<SecretText, RequestError>;
+        fn sync_join(&mut self, uri: &SecretText) -> Result<(), RequestError>;
+        fn rotate_route(&mut self) -> Result<(), RequestError>;
         fn managed_apply(&mut self, doc: &str) -> Result<Vec<String>, RequestError>;
     }
 
@@ -691,6 +704,15 @@ pub(crate) mod common {
         }
         fn sync_recovery(&mut self) -> Result<SecretText, RequestError> {
             Connection::sync_recovery(self)
+        }
+        fn sync_invite(&mut self) -> Result<SecretText, RequestError> {
+            Connection::sync_invite(self)
+        }
+        fn sync_join(&mut self, uri: &SecretText) -> Result<(), RequestError> {
+            Connection::sync_join(self, uri)
+        }
+        fn rotate_route(&mut self) -> Result<(), RequestError> {
+            Connection::rotate_route(self)
         }
         fn managed_apply(&mut self, doc: &str) -> Result<Vec<String>, RequestError> {
             Connection::managed_apply(self, doc)
@@ -1337,6 +1359,18 @@ pub(crate) mod common {
                     .clone()
                     .map_or_else(|| missing("recovery"), |r| Ok(SecretText(r)))
             }
+            fn sync_invite(&mut self) -> Result<SecretText, RequestError> {
+                self.note("sync_invite")?;
+                Ok(SecretText("join-uri".into()))
+            }
+            fn sync_join(&mut self, uri: &SecretText) -> Result<(), RequestError> {
+                self.note("sync_join")?;
+                self.secrets.borrow_mut().push(uri.expose().to_owned());
+                Ok(())
+            }
+            fn rotate_route(&mut self) -> Result<(), RequestError> {
+                self.note("rotate_route")
+            }
             fn managed_apply(&mut self, doc: &str) -> Result<Vec<String>, RequestError> {
                 self.note(format!("managed_apply {}", doc.len()))?;
                 self.secrets.borrow_mut().push(doc.to_owned());
@@ -1538,7 +1572,8 @@ mod tests {
                 host: Some("box".into()),
                 role: DeviceRole::ReadOnly,
                 broker: true,
-                ttl_s: 300
+                ttl_s: 300,
+                join: false,
             }
         );
         assert_eq!(
@@ -1547,9 +1582,16 @@ mod tests {
                 host: None,
                 role: DeviceRole::ReadWrite,
                 broker: false,
-                ttl_s: 120
+                ttl_s: 120,
+                join: false,
             }
         );
+        // `--join` (J3): this machine's daemon only.
+        assert!(matches!(
+            parse(&words(&["--join"])).unwrap(),
+            Op::Show { join: true, host: None, .. }
+        ));
+        assert!(parse(&words(&["--join", "-H", "box"])).is_err());
         assert!(matches!(
             parse(&words(&["accept", "--address", "10.0.0.1:4433"])).unwrap(),
             Op::Accept {
@@ -1561,7 +1603,7 @@ mod tests {
             &["--ttl", "10"][..],
             &["--ttl", "601"],
             &["--role", "root"],
-            &["--join"],
+            &["--join", "-H", "box"],
             &["-H", "-oProxyCommand=x"],
             // The secret is never an argument.
             &["accept", "SCHEME:v1?d=x"],
@@ -1580,7 +1622,7 @@ mod tests {
         };
         let c = FakeConnect::new(fake.clone());
         let mut io = Io::new("");
-        let code = io.run(|con| show(&c, con, Some("box"), DeviceRole::ReadOnly, false, 120));
+        let code = io.run(|con| show(&c, con, Some("box"), DeviceRole::ReadOnly, false, 120, false));
         assert_eq!(code, exit_code::SUCCESS, "{}", io.err());
         let out = io.out();
         let uri = invitation().uri.0;
@@ -1616,7 +1658,7 @@ mod tests {
         let c = FakeConnect::new(fake);
         let mut io = Io::new("");
         assert_eq!(
-            io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 120)),
+            io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 120, false)),
             0
         );
         assert!(!io.out().contains('\u{2588}'));
@@ -1631,7 +1673,7 @@ mod tests {
         };
         let c = FakeConnect::new(fake);
         let mut io = Io::new("");
-        let code = io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 120));
+        let code = io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 120, false));
         assert_eq!(code, exit_code::FAILURE);
         assert!(io.err().contains("admin only"));
         assert!(!io.err().contains('\x1b'), "sanitised");
@@ -1829,7 +1871,7 @@ mod tests {
         };
         let c = DaemonConnect(td.endpoint());
         let mut io = Io::new("");
-        let code = io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 60));
+        let code = io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 60, false));
         assert_eq!(code, 0, "{}", io.err());
         let out = io.out();
         assert!(

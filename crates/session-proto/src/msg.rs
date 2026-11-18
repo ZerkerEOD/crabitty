@@ -1578,6 +1578,26 @@ pub enum ControlMsg {
         /// The recovery code (Crockford Base32 with separators, 11.3).
         recovery_code: String,
     },
+    /// `sync invite`: a re-join URI for another device (admin on a local
+    /// or SSH peer only; 11.3; J3). The daemon puts the wrap in the sync
+    /// server's mailbox. Answered `SyncInviteUri`, or `Error`.
+    SyncInvite,
+    /// The answer to `SyncInvite`: the re-join URI (a secret: shown once,
+    /// never logged; at most 1 024 B).
+    SyncInviteUri {
+        /// The URI (`<scheme>:v1?k=join&…`, 11.3).
+        uri: String,
+    },
+    /// `sync join`: adopt the sync key a re-join URI opens (admin on a
+    /// local or SSH peer only; 11.3; J3). Answered `Done`, or `Error`.
+    SyncJoin {
+        /// The re-join URI (a secret; at most 1 024 B).
+        uri: String,
+    },
+    /// `devices rotate-route`: a new broker routing id (admin on a local
+    /// or SSH peer only; 8.3, 8.5; J3). Every device then needs a ticket
+    /// for the new route. Answered `Done`, or `Error`.
+    RotateRoute,
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -1904,7 +1924,8 @@ impl ControlMsg {
             | Self::PairedVia { .. }
             | Self::PairViaCheck { .. }
             | Self::RotateDaemonKey { .. }
-            | Self::DaemonKeyRotation { .. } => features::DEVICES,
+            | Self::DaemonKeyRotation { .. }
+            | Self::RotateRoute => features::DEVICES,
             Self::ServiceSet { .. }
             | Self::ServiceClear { .. }
             | Self::ServiceStatus { .. }
@@ -1922,7 +1943,10 @@ impl ControlMsg {
             | Self::SyncNow
             | Self::SyncRotate
             | Self::SyncRecovery
-            | Self::RecoveryCode { .. } => features::SYNC,
+            | Self::RecoveryCode { .. }
+            | Self::SyncInvite
+            | Self::SyncInviteUri { .. }
+            | Self::SyncJoin { .. } => features::SYNC,
             _ => 0,
         }
     }

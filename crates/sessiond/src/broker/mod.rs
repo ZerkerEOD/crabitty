@@ -486,6 +486,14 @@ impl BrokerPort for BrokerService {
         Self::counters(self)
     }
 
+    fn rotate_route(&self) -> Result<(), String> {
+        if lock(&self.inner.state).running.is_none() {
+            return Err("the broker link is off ([broker] and services.tunnel)".into());
+        }
+        Self::rotate_route(self);
+        Ok(())
+    }
+
     fn deny(&self, tids: Vec<[u8; 16]>) {
         if let Some(l) = self.link() {
             l.deny(tids);

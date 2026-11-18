@@ -68,6 +68,7 @@ enum Route {
     Dial,
     PairVia,
     Rotate,
+    NewRoutingId,
 }
 
 fn route(c: &ControlMsg) -> Option<Route> {
@@ -95,7 +96,13 @@ fn route(c: &ControlMsg) -> Option<Route> {
         | C::GrantNeeds
         | C::WatchPaired { .. }
         | C::PushTarget { .. } => Route::Services,
-        C::SyncStatus | C::SyncNow | C::SyncRotate | C::SyncRecovery => Route::Sync,
+        C::SyncStatus
+        | C::SyncNow
+        | C::SyncRotate
+        | C::SyncRecovery
+        | C::SyncInvite
+        | C::SyncJoin { .. } => Route::Sync,
+        C::RotateRoute => Route::NewRoutingId,
         C::ManagedApply { .. } => Route::Managed,
         C::TicketRenew => Route::Ticket,
         C::Dial { .. } => Route::Dial,
@@ -130,6 +137,7 @@ fn daemon_to_client(c: &ControlMsg) -> bool {
             | C::PairViaCheck { .. }
             | C::DaemonKeyRotation { .. }
             | C::RecoveryCode { .. }
+            | C::SyncInviteUri { .. }
     )
 }
 
@@ -158,6 +166,9 @@ fn admin_only(c: &ControlMsg) -> bool {
             | C::SyncNow
             | C::SyncRotate
             | C::SyncRecovery
+            | C::SyncInvite
+            | C::SyncJoin { .. }
+            | C::RotateRoute
     )
 }
 
@@ -191,6 +202,9 @@ fn transport_refusal(c: &ControlMsg, p: &PeerInfo) -> Option<&'static str> {
         | C::RotateDaemonKey { .. }
         | C::SyncRotate
         | C::SyncRecovery
+        | C::SyncInvite
+        | C::SyncJoin { .. }
+        | C::RotateRoute
             if network(p) =>
         {
             Some("not over a network connection")
@@ -413,9 +427,24 @@ impl Actor {
             // `DialPort::dial` takes the local connection over, which the
             // connection layer holds, not the actor: the Dial path is wired
             // there by WP-DIAL at the J3 integration pass.
+            // A local client's `Dial` is taken over by the connection
+            // layer (6.5); one that reaches the actor found no dialler.
             Route::Dial => {
-                self.send(conn, unsupported("dialler (not built yet)"));
+                self.send(conn, unsupported("dialler"));
             }
+            Route::NewRoutingId => match self.ports.broker.clone() {
+                Some(b) => self.on_worker(conn, move || match b.rotate_route() {
+                    Ok(()) => ControlMsg::Done,
+                    Err(m) => ControlMsg::Error {
+                        code: ErrorCode::Unsupported,
+                        message: m,
+                        about: ErrorAbout::Request,
+                    },
+                }),
+                None => {
+                    self.send(conn, unsupported("broker link"));
+                }
+            },
             Route::PairVia => match self.ports.dial.clone() {
                 Some(d) => self.on_worker(conn, move || d.pair_via(&peer, c)),
                 None => {
@@ -658,7 +687,16 @@ mod tests {
         let rotate = ControlMsg::RotateDaemonKey {
             step: RotationStep::Begin,
         };
-        for c in [&rotate, &ControlMsg::SyncRotate, &ControlMsg::SyncRecovery] {
+        // J3: `SyncInvite`, `SyncJoin` and `RotateRoute` likewise.
+        let join = ControlMsg::SyncJoin { uri: "x".into() };
+        for c in [
+            &rotate,
+            &ControlMsg::SyncRotate,
+            &ControlMsg::SyncRecovery,
+            &ControlMsg::SyncInvite,
+            &join,
+            &ControlMsg::RotateRoute,
+        ] {
             for p in [&tls, &broker] {
                 assert!(transport_refusal(c, p).is_some(), "{c:?} {:?}", p.kind);
             }

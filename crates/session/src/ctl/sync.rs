@@ -11,10 +11,10 @@
 //!   device must join again.
 //! - `recovery`: `SyncRecovery`; the code is printed once, to standard
 //!   output only, and never logged (11.3, J2).
-//! - `invite` and `join` have no control request yet (the re-join URI and
-//!   the mailbox exchange of 11.3 need this device's sync key, which no
-//!   request hands out): they say so and exit 1. `join` will read its URI
-//!   from standard input (spec 16).
+//! - `invite`: `SyncInvite` (11.3, J3): the re-join URI, printed once to
+//!   standard output (a secret; valid 10 minutes).
+//! - `join`: `SyncJoin` with the re-join URI read from standard input
+//!   (never an argument; spec 16).
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -27,7 +27,8 @@ use super::run::Console;
 
 fn usage() -> String {
     format!(
-        "usage: {0} sync status | now | enable | rotate [-y] | recovery",
+        "usage: {0} sync status | now | enable | rotate [-y] | recovery | invite | join\n       \
+         (join reads the URI from standard input)",
         hermitty_brand::BINARY_NAME
     )
 }
@@ -40,7 +41,8 @@ pub(crate) enum Op {
     Enable,
     Rotate { yes: bool },
     Recovery,
-    NotBuilt(&'static str),
+    Invite,
+    Join,
 }
 
 /// Parses the words after `sync`.
@@ -60,13 +62,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
         "enable" => Op::Enable,
         "rotate" => Op::Rotate { yes },
         "recovery" => Op::Recovery,
-        "invite" => Op::NotBuilt(
-            "sync invite is not available yet: no control request builds the re-join URI \
-             (it needs this device's sync key)",
-        ),
-        "join" => Op::NotBuilt(
-            "sync join is not available yet: no control request joins with a re-join URI",
-        ),
+        "invite" => Op::Invite,
+        "join" => Op::Join,
         o => return Err(format!("unknown subcommand {o:?}")),
     })
 }
@@ -84,7 +81,6 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
 /// `enable`). Returns the exit status (spec 8.4).
 pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>, config: Option<&Path>) -> u8 {
     match op {
-        Op::NotBuilt(m) => return fail(con, exit_code::FAILURE, m),
         Op::Enable => return enable(con, config),
         Op::Rotate { yes } => {
             let q = "Rotate the sync key? Every synced file is encrypted again, and every other \
@@ -171,7 +167,38 @@ pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>, config: Optio
             }
             Err(e) => req_fail(con, "sync recovery", e),
         },
-        Op::Enable | Op::NotBuilt(_) => unreachable!("handled above"),
+        Op::Invite => match d.sync_invite() {
+            Ok(uri) => {
+                // Shown once, here only: never in a log or an error.
+                let uri = Wiped(uri.0);
+                let _ = writeln!(
+                    con.out,
+                    "On the other device run `{} sync join` and paste this (valid 10 minutes; \
+                     anyone who has it can read your synced settings until then):",
+                    hermitty_brand::BINARY_NAME
+                );
+                let _ = writeln!(con.out, "{}", uri.0);
+                exit_code::SUCCESS
+            }
+            Err(e) => req_fail(con, "sync invite", e),
+        },
+        Op::Join => {
+            let uri = match common::read_secret(con, None, "Join URI (not shown): ", 1024) {
+                Ok(s) => s,
+                Err(m) => return fail(con, exit_code::USAGE, &m),
+            };
+            let uri = hermitty_session_client::SecretText(uri.0.clone());
+            let r = d.sync_join(&uri);
+            drop(Wiped(uri.0));
+            match r {
+                Ok(()) => {
+                    let _ = writeln!(con.out, "joined; this device now syncs with the others");
+                    exit_code::SUCCESS
+                }
+                Err(e) => req_fail(con, "sync join", e),
+            }
+        }
+        Op::Enable => unreachable!("handled above"),
     }
 }
 
@@ -219,7 +246,8 @@ mod tests {
             parse(&words(&["rotate", "-y"])).unwrap(),
             Op::Rotate { yes: true }
         );
-        assert!(matches!(parse(&words(&["join"])).unwrap(), Op::NotBuilt(_)));
+        assert_eq!(parse(&words(&["join"])).unwrap(), Op::Join);
+        assert_eq!(parse(&words(&["invite"])).unwrap(), Op::Invite);
         for bad in [&["now", "-y"][..], &["join", "SCHEME:v1?k=join"], &["x"]] {
             assert!(parse(&words(bad)).is_err(), "{bad:?}");
         }
@@ -291,6 +319,26 @@ mod tests {
         assert!(io.out().is_empty());
     }
 
+    /// J3: `invite` prints the URI once to standard output; `join` reads
+    /// it from standard input, never from an argument.
+    #[test]
+    fn invite_prints_once_and_join_reads_standard_input() {
+        let f = Fake::default();
+        let c = FakeConnect::new(f.clone());
+        let mut io = Io::new("");
+        assert_eq!(io.run(|con| run(&Op::Invite, &c, con, None)), 0);
+        assert_eq!(io.out().matches("join-uri").count(), 1);
+        assert!(!io.err().contains("join-uri"));
+        let mut io = Io::new("TESTJOIN-uri-from-stdin\n");
+        assert_eq!(io.run(|con| run(&Op::Join, &c, con, None)), 0, "{}", io.err());
+        assert_eq!(
+            f.secrets.borrow().last().map(String::as_str),
+            Some("TESTJOIN-uri-from-stdin")
+        );
+        assert!(!io.out().contains("TESTJOIN") && !io.err().contains("TESTJOIN"));
+        assert!(c.hosts.borrow().iter().all(Option::is_none), "local only");
+    }
+
     #[test]
     fn enable_edits_the_user_file() {
         let dir = hermitty_sessiond::testing::private_root().expect("dir");
@@ -319,9 +367,14 @@ mod tests {
         let c = DaemonConnect(td.endpoint());
         let mut io = Io::new("");
         let code = io.run(|con| run(&Op::Status, &c, con, None));
-        // No sync agent is wired in this tree yet: an answer or a refusal
-        // that says so, never a hang.
-        assert!(code == 0 || code == 1, "{code}: {}", io.err());
+        // The daemon's sync agent answers (J3): sync is off in the test's
+        // configuration.
+        assert_eq!(code, 0, "{}", io.err());
+        assert!(io.out().contains("enabled: no"), "{}", io.out());
+        // `invite` without a sync key is refused with the reason.
+        let mut io = Io::new("");
+        assert_eq!(io.run(|con| run(&Op::Invite, &c, con, None)), 1);
+        assert!(!io.err().is_empty());
         let _ = td.stop();
     }
 }

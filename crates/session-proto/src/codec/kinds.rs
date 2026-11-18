@@ -205,9 +205,15 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xA8, "SyncRotate", Cap::Control),
     (0xA9, "SyncRecovery", Cap::Control),
     (0xAA, "RecoveryCode", Cap::Control),
+    // J3 additions (feature SYNC).
+    (0xAB, "SyncInvite", Cap::Control),
+    (0xAC, "SyncInviteUri", Cap::Control),
+    (0xAD, "SyncJoin", Cap::Control),
     // J2 additions (feature DEVICES).
     (0xB0, "RotateDaemonKey", Cap::Control),
     (0xB1, "DaemonKeyRotation", Cap::Control),
+    // J3 addition (feature DEVICES).
+    (0xB2, "RotateRoute", Cap::Control),
 ];
 
 /// Lane 1.

@@ -520,11 +520,15 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::RotateDaemonKey { .. }
             | ControlMsg::SyncNow
             | ControlMsg::SyncRotate
-            | ControlMsg::SyncRecovery => true,
+            | ControlMsg::SyncRecovery
+            | ControlMsg::SyncInvite
+            | ControlMsg::SyncJoin { .. }
+            | ControlMsg::RotateRoute => true,
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
             | ControlMsg::DaemonKeyRotation { .. }
-            | ControlMsg::RecoveryCode { .. } => false,
+            | ControlMsg::RecoveryCode { .. }
+            | ControlMsg::SyncInviteUri { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }

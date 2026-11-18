@@ -263,12 +263,21 @@ fn local_peer(kind: PeerKind) -> PeerInfo {
     }
 }
 
-/// A second desktop joins the first through the mailbox (11.3).
+/// A second desktop joins the first through the mailbox (11.3), with the
+/// control requests `sync invite` and `sync join` send (J3).
 fn join(a: &Desk, b: &Desk) {
-    let uri = a.svc.invite().unwrap();
-    let text = uri.to_string();
-    let parsed = hermitty_pairing::JoinUri::parse(&text).unwrap();
-    b.svc.join(&parsed).unwrap();
+    let ControlMsg::SyncInviteUri { uri } = a
+        .svc
+        .answer(&local_peer(PeerKind::Local), ControlMsg::SyncInvite)
+    else {
+        panic!("no invitation")
+    };
+    assert!(hermitty_pairing::JoinUri::parse(&uri).is_ok());
+    assert_eq!(
+        b.svc
+            .answer(&local_peer(PeerKind::Ssh), ControlMsg::SyncJoin { uri }),
+        ControlMsg::Done
+    );
 }
 
 #[test]
@@ -602,7 +611,12 @@ fn rotate_and_recovery_never_answer_a_network_peer() {
     let a = plain(&srv, &clock, "a");
     a.svc.round().unwrap();
     for kind in [PeerKind::Tls, PeerKind::Broker] {
-        for c in [ControlMsg::SyncRotate, ControlMsg::SyncRecovery] {
+        for c in [
+            ControlMsg::SyncRotate,
+            ControlMsg::SyncRecovery,
+            ControlMsg::SyncInvite,
+            ControlMsg::SyncJoin { uri: "x".into() },
+        ] {
             match a.svc.answer(&local_peer(kind), c) {
                 ControlMsg::Error {
                     code: ErrorCode::Forbidden,
