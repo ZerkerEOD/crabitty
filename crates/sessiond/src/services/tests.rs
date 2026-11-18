@@ -1228,7 +1228,12 @@ fn the_sync_grant_is_the_device_subjects_and_its_refusal_is_reported() {
     w.fake
         .refuse(device.key_id(), "not_entitled", "no sync for this device");
     match w.svc.renew_sync_grant() {
-        Renewal::NotEntitled(r) => assert!(r.contains("no sync for this device"), "{r}"),
+        // The code with our own text; the service's words are not passed
+        // on (threat model item 16).
+        Renewal::NotEntitled(r) => {
+            assert!(r.contains("not_entitled"), "{r}");
+            assert!(!r.contains("no sync for this device"), "{r}");
+        }
         other => panic!("{other:?}"),
     }
     assert_eq!(
