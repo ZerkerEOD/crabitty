@@ -1030,6 +1030,8 @@ pub fn pair_check(
             key_id: KeyId(key).hex(),
             fingerprint: hermitty_session_client::fingerprint(&key),
             endpoint,
+            // Nothing sent, nothing named (see the field).
+            daemon_name: None,
         })
     })
 }

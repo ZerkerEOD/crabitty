@@ -611,6 +611,8 @@ fn the_short_code_needs_the_fingerprint_step_before_any_proof() {
     assert_eq!(c.key_id, id);
     assert_eq!(c.fingerprint, fingerprint_of(id.clone()).unwrap());
     assert_eq!(c.endpoint, ep);
+    // Nothing was sent, so nothing named the host.
+    assert_eq!(c.daemon_name, None);
     assert_eq!(e.fake.calls(), vec![format!("check {ep}")]);
     assert!(e.core.hosts().is_empty());
     // Another key than the one shown: refused before any dial.

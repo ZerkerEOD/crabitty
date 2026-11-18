@@ -222,6 +222,14 @@ pub struct FingerprintCheck {
     pub fingerprint: String,
     /// The endpoint dialled.
     pub endpoint: String,
+    /// The host's own name, when the check learned one before the user
+    /// confirms (unauthenticated display text: sanitised, at most 64
+    /// bytes). The short-code check sends nothing on its unpinned
+    /// connection and the TLS handshake (raw public keys) carries no
+    /// name, so it is `None` today; a pairing link or QR code shows the
+    /// invitation's name through `PairPreview::daemon_name` instead.
+    #[uniffi(default = None)]
+    pub daemon_name: Option<String>,
 }
 
 /// One session on a host (5.4).
