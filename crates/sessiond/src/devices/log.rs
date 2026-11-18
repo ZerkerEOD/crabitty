@@ -99,10 +99,7 @@ impl DeviceLogKind {
             Self::BindChange => AccessAction::BindChange,
             Self::GrantDeposit => AccessAction::GrantDeposit,
             Self::AuthFailureSummary => AccessAction::AuthFailureSummary,
-            // The access log has no `device_leave` action yet (its kinds
-            // are `crate::msg`'s): written as a revocation whose detail
-            // says `(left)` until the integration owner adds it.
-            Self::DeviceLeave => AccessAction::Revoke,
+            Self::DeviceLeave => AccessAction::DeviceLeave,
         }
     }
 }
