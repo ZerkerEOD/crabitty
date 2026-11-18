@@ -26,3 +26,9 @@ pub fn persisted_layout(data: &[u8]) {
 pub fn handover(data: &[u8]) {
     crate::upgrade::fuzz_handover(data);
 }
+
+/// Managed notification-rule documents (supporter-services 23.4;
+/// WP-SYNCD).
+pub fn managed_doc(data: &[u8]) {
+    crate::managed::fuzz_managed_doc(data);
+}

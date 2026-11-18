@@ -1,0 +1,4 @@
+[notify]
+long_command = "42s"
+default_rules = false
+log_text = true

@@ -61,3 +61,10 @@ path = "fuzz_targets/handover.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "managed_doc"
+path = "fuzz_targets/managed_doc.rs"
+test = false
+doc = false
+bench = false

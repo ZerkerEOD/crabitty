@@ -427,6 +427,12 @@ impl TestDaemon {
                     plugin_service_home: o.plugin_service_home.clone(),
                     device_key: o.device_key.clone(),
                     net_limits: o.net_limits,
+                    // The test's own private config file: the sync agent
+                    // and the managed rules read it (sync stays off unless
+                    // the test's config enables it).
+                    sources: Some(sources.clone()),
+                    sync_exchanges: None,
+                    sync_grants: None,
                 },
             )?;
             (p, Some(s))
@@ -453,19 +459,18 @@ impl TestDaemon {
             s
         });
         // As `run_daemon`: hot reload of the services' configuration.
-        let late_listen = services
+        let late_phase6 = services
             .as_ref()
-            .map_or_else(Default::default, |s| Arc::clone(&s.phase6.listen));
+            .map_or_else(crate::actor::Phase6Wiring::default, |s| s.phase6.clone());
         let watcher = if o.services {
             crate::actor::watch_config(
                 sources,
                 startup_config.clone(),
                 ports.events.clone(),
                 ports.relay.clone(),
-                ports.broker.clone(),
                 ports.services.clone(),
                 &late,
-                &late_listen,
+                &late_phase6,
             )
         } else {
             None

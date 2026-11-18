@@ -1,0 +1,21 @@
+[notify]
+log_text = true
+[[notify.channel]]
+name = "pager"
+kind = "slack"
+secret = "PAGER_TOKEN"
+[[notify.channel]]
+name = "h"
+kind = "test"
+[[notify.rule]]
+name = "r"
+events = ["bell"]
+channels = ["pager"]
+[[notify.rule]]
+name = "away"
+events = ["command.finished"]
+channels = ["h"]
+when.any = [{ session_focused = false }, { app_running = false }]
+[[notify.trigger]]
+name = "t"
+regex = "error: (.+)"

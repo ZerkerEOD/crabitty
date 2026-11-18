@@ -475,6 +475,9 @@ pub enum AccessAction {
     /// A dial for a local client (supporter-services 6.5): target kind,
     /// daemon key id, outcome.
     Dial,
+    /// Managed notification rules applied or removed (supporter-services
+    /// 12; the detail carries the document's SHA-256).
+    ManagedApply,
 }
 
 /// One access-log record (spec 16.5); the hash chain is added by
