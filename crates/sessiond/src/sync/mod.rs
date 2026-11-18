@@ -234,7 +234,11 @@ impl SyncService {
             device_dir.clone(),
         ))));
         let files = Self::file_set(&o.sources, o.plugin_files.as_ref());
-        let engine = Engine::new(Settings::of(&o.config), files, seq);
+        let settings = Settings::of(&o.config);
+        // A first round shortly after start (the debounce) when sync is
+        // on; while it is off nothing wakes the agent but a change.
+        let first = settings.enabled.then(Instant::now);
+        let engine = Engine::new(settings, files, seq);
         let inner = Arc::new(Inner {
             ctx: Ctx {
                 device_dir,
@@ -250,10 +254,8 @@ impl SyncService {
             debounce: o.debounce,
             engine: Mutex::new(engine),
             status: Mutex::new(Status::default()),
-            // A first round shortly after start (the debounce), then on
-            // the triggers.
             wake: Mutex::new(Wake {
-                changed: Some(Instant::now()),
+                changed: first,
                 now: false,
             }),
             cv: Condvar::new(),
