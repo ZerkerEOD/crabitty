@@ -87,6 +87,7 @@ pub const SETTINGS: &[Setting] = &[
     s("shell.term", NewSurface),
     s("shell.on_exit", Live),
     s("scrollback.lines", NewSurface),
+    s("scrollback.max_memory", NewSurface),
     s("clipboard.osc52_write", Live),
     s("clipboard.osc52_read", Live),
     s("clipboard.copy_on_select", Live),

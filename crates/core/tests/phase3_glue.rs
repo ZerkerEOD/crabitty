@@ -765,7 +765,8 @@ fn settings_model_and_apply_setting_write_the_user_file_and_reload() {
     assert!(text.contains("# keep this comment"), "lossless: {text}");
     assert!(text.contains("lines = 777"), "{text}");
     t.until("the reload in both windows", |t| {
-        t.a.window.config().scrollback.lines == 777 && t.b.window.config().scrollback.lines == 777
+        t.a.window.config().scrollback.lines.get() == Some(777)
+            && t.b.window.config().scrollback.lines.get() == Some(777)
     });
     // The model follows the reload.
     let model = t.instance.settings_model();
@@ -842,11 +843,11 @@ fn open_config_file_creates_it_and_reload_config_reads_it() {
     // reload_config reads the files now (no watcher needed).
     std::fs::write(&user, format!("{BASE}[scrollback]\nlines = 4321\n")).unwrap();
     l.act("reload_config").unwrap();
-    assert_eq!(l.window.config().scrollback.lines, 4321);
+    assert_eq!(l.window.config().scrollback.lines.get(), Some(4321));
     // A broken file: the error banner, the old configuration stays.
     std::fs::write(&user, "[scrollback]\nlines = \"many\"\n").unwrap();
     l.act("reload_config").unwrap();
-    assert_eq!(l.window.config().scrollback.lines, 4321);
+    assert_eq!(l.window.config().scrollback.lines.get(), Some(4321));
     assert!(l.window.banner().is_some_and(|b| b.contains("config.toml")));
     l.window.shutdown();
 

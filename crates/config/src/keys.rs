@@ -82,6 +82,11 @@ pub(crate) enum Kind {
     /// `services.sync` and `services.tunnel`: an address without a
     /// credential.
     ServiceUrl,
+    /// `scrollback.lines`: an integer from 0 to `u32::MAX`, or
+    /// `"unlimited"`.
+    LineLimit,
+    /// `scrollback.max_memory`: a size string, or `"unlimited"`.
+    MemoryLimit,
 }
 
 impl Kind {
@@ -109,6 +114,8 @@ impl Kind {
                 "a string".into()
             }
             Self::ListenAddress => "a string like \"192.168.1.5:7443\"".into(),
+            Self::LineLimit => "a number of lines or \"unlimited\"".into(),
+            Self::MemoryLimit => "a size like \"128MiB\" or \"unlimited\"".into(),
             Self::HostTags | Self::Adopt => "an array of strings".into(),
             Self::Hosts => "a table of SSH host tables".into(),
             Self::PrefixKeys => "a table of keys to actions".into(),
@@ -257,13 +264,8 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
         "shell.on_exit",
         Kind::Enum(&["close", "hold", "hold_on_error"]),
     ),
-    (
-        "scrollback.lines",
-        Int {
-            min: 0,
-            max: 1_000_000,
-        },
-    ),
+    ("scrollback.lines", Kind::LineLimit),
+    ("scrollback.max_memory", Kind::MemoryLimit),
     ("clipboard.osc52_write", Kind::Enum(&["allow", "deny"])),
     (
         "clipboard.osc52_read",
@@ -641,6 +643,25 @@ mod tests {
                         Some("^[0-9]{1,12}(B|KiB|MiB|GiB)$"),
                         "{path}"
                     );
+                }
+                Kind::LineLimit => {
+                    let alts = n["anyOf"].as_array().expect("anyOf");
+                    assert_eq!(alts[0]["minimum"].as_u64(), Some(0), "{path}");
+                    assert_eq!(
+                        alts[0]["maximum"].as_u64(),
+                        Some(u64::from(u32::MAX)),
+                        "{path}"
+                    );
+                    assert_eq!(alts[1]["const"].as_str(), Some("unlimited"), "{path}");
+                }
+                Kind::MemoryLimit => {
+                    let alts = n["anyOf"].as_array().expect("anyOf");
+                    assert_eq!(
+                        alts[0]["pattern"].as_str(),
+                        Some("^[0-9]{1,12}(B|KiB|MiB|GiB)$"),
+                        "{path}"
+                    );
+                    assert_eq!(alts[1]["const"].as_str(), Some("unlimited"), "{path}");
                 }
                 Kind::Cap => {
                     assert_eq!(enum_values(root, n), ["auto", "true", "false"], "{path}");

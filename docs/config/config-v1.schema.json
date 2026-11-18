@@ -82,7 +82,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Mica Alt where available (ADR 0110), Acrylic when `window.blur` is\nset, otherwise opaque.",
+          "description": "Mica Alt where available, Acrylic when blur is on, otherwise\nopaque.",
           "type": "string"
         },
         {
@@ -127,12 +127,12 @@
       "properties": {
         "allow_plain_private": {
           "default": false,
-          "description": "Allow plain `ws://` to private and link-local addresses (a broker on\nyour own network without a certificate this machine trusts). Risk:\nconnection metadata crosses that network unencrypted; the sessions\nthemselves stay encrypted end to end.",
+          "description": "Allow an unencrypted \"ws://\" tunnel address on a private or\nlink-local network, for a tunnel service without a trusted\ncertificate. Connection details then cross that network unencrypted;\nsessions stay encrypted end to end.",
           "type": "boolean"
         },
         "enabled": {
           "default": false,
-          "description": "Register this daemon with the tunnel service of `[services]`, so\npaired devices can reach it from anywhere. The broker sees only\nencrypted traffic.",
+          "description": "Register with the tunnel service above, so paired devices can reach\nthis computer from any network. The service only passes on encrypted\ntraffic.",
           "type": "boolean"
         }
       },
@@ -170,7 +170,7 @@
         "bell": {
           "$ref": "#/$defs/Bell",
           "default": "forward",
-          "description": "A bell in a pane: \"forward\" rings the outer terminal, \"ignore\" does\nnothing."
+          "description": "What a bell in a pane does."
         },
         "caps": {
           "$ref": "#/$defs/ClientCaps",
@@ -185,22 +185,22 @@
         },
         "copy_on_select": {
           "default": true,
-          "description": "Copy to the clipboard when a selection ends.",
+          "description": "Copy text to the clipboard as soon as you finish selecting it.",
           "type": "boolean"
         },
         "desktop_notifications": {
           "default": false,
-          "description": "Show desktop notifications through the outer terminal when no\nwindow of the application is attached.",
+          "description": "Show desktop notifications through the outer terminal while no\napplication window is attached to the session.",
           "type": "boolean"
         },
         "direct_bindings": {
           "default": true,
-          "description": "Your `[keybinds]` chords also work without the prefix when the outer\nterminal reports keys precisely (Kitty keyboard protocol).",
+          "description": "Let your key bindings work without the prefix key when the outer\nterminal reports keys precisely (Kitty keyboard protocol).",
           "type": "boolean"
         },
         "prefix": {
           "default": "ctrl+b",
-          "description": "The prefix key: after it, one key picks an action from\n`prefix_keys`. A key chord such as \"ctrl+b\", or \"none\" to turn the\nprefix off. Pressing it twice sends it to the program.",
+          "description": "The key you press before a command key, such as \"ctrl+b\", or \"none\"\nfor no prefix. Press it twice to send it to the program.",
           "type": "string"
         },
         "prefix_keys": {
@@ -208,13 +208,13 @@
             "$ref": "#/$defs/ClientAction"
           },
           "default": {},
-          "description": "Keys after the prefix to actions, for example `\"d\" = \"detach\"`;\nmerged over the built-in table, `\"none\"` removes a key. At most 256.",
+          "description": "Keys you press after the prefix and the actions they run, such as\n\"d\" to detach. Your entries add to or replace the built-in ones;\n\"none\" removes one. At most 256.",
           "type": "object"
         },
         "status": {
           "$ref": "#/$defs/StatusPosition",
           "default": "bottom",
-          "description": "Where the status line is: \"top\", \"bottom\" or \"off\"."
+          "description": "Where the status line appears. When hidden, important notices still\nappear."
         }
       },
       "type": "object"
@@ -312,27 +312,27 @@
         "hyperlinks": {
           "$ref": "#/$defs/Capability",
           "default": "auto",
-          "description": "Hyperlinks (OSC 8)."
+          "description": "Whether the outer terminal supports links that programs mark (OSC\n8). Detect asks the terminal; choose On or Off if detection gets it\nwrong."
         },
         "kitty_graphics": {
           "$ref": "#/$defs/Capability",
           "default": "auto",
-          "description": "Kitty graphics (inline images)."
+          "description": "Whether the outer terminal can show images with the Kitty graphics\nprotocol. Detect asks the terminal; choose On or Off if detection\ngets it wrong."
         },
         "kitty_keyboard": {
           "$ref": "#/$defs/Capability",
           "default": "auto",
-          "description": "The Kitty keyboard protocol."
+          "description": "Whether the outer terminal supports the Kitty keyboard protocol,\nwhich reports keys precisely. Detect asks the terminal; choose On or\nOff if detection gets it wrong."
         },
         "osc52": {
           "$ref": "#/$defs/Capability",
           "default": "true",
-          "description": "Copying to the clipboard through the outer terminal (OSC 52). No\nterminal reports it, so \"auto\" counts as on."
+          "description": "Whether copied text can reach your clipboard through the outer\nterminal (OSC 52). Terminals do not report this, so Detect counts as\nOn."
         },
         "truecolor": {
           "$ref": "#/$defs/Capability",
           "default": "auto",
-          "description": "Direct (24-bit) colour."
+          "description": "Whether the outer terminal shows 24-bit colour. Detect asks the\nterminal; choose On or Off if detection gets it wrong."
         }
       },
       "type": "object"
@@ -342,27 +342,27 @@
       "properties": {
         "confirm_multiline_paste": {
           "default": true,
-          "description": "Ask before pasting text with a line break while the program has not\nenabled bracketed paste. Phase 3.",
+          "description": "Ask before pasting text that contains a line break into a program\nthat would run each line at once.",
           "type": "boolean"
         },
         "copy_on_select": {
           "default": false,
-          "description": "Copy to the clipboard when a selection ends. The primary selection\n(Linux) is always set.",
+          "description": "Copy text to the clipboard as soon as you finish selecting it. On\nLinux the primary selection is always set.",
           "type": "boolean"
         },
         "osc52_read": {
           "$ref": "#/$defs/Osc52Read",
           "default": "ask",
-          "description": "OSC 52 reads from programs (spec 5.5, 7: prompt by default)."
+          "description": "Whether programs in the terminal may read your clipboard. Copied\ntext can include passwords, so the default is to ask each time."
         },
         "osc52_write": {
           "$ref": "#/$defs/Osc52Write",
           "default": "allow",
-          "description": "OSC 52 writes from programs (spec 5.5: allowed by default)."
+          "description": "Whether programs in the terminal, including programs on other\ncomputers over SSH, may put text on your clipboard."
         },
         "trim_trailing_spaces": {
           "default": true,
-          "description": "Strip trailing spaces from copied lines.",
+          "description": "Remove spaces from the end of each copied line.",
           "type": "boolean"
         }
       },
@@ -386,16 +386,16 @@
             }
           ],
           "default": "#b3001b",
-          "description": "Accent: active tab marker, focused-pane border, palette selection.\nUnset takes the theme's. Phase 3."
+          "description": "Colour of the active tab marker, the focused pane's border and the\nhighlighted entry in the command palette. When not set, the theme's\ncolour is used."
         },
         "background": {
           "$ref": "#/$defs/Color",
           "default": "#000000",
-          "description": "Default background."
+          "description": "Colour behind ordinary text."
         },
         "bold_is_bright": {
           "default": false,
-          "description": "Draw bold text in the bright variant of palette colours 0-7.",
+          "description": "Show bold text in the bright version of the first eight palette\ncolours, as many older programs expect.",
           "type": "boolean"
         },
         "cursor": {
@@ -408,7 +408,7 @@
             }
           ],
           "default": "#e5243b",
-          "description": "Cursor colour; unset uses the foreground of the cell under it."
+          "description": "Colour of the cursor. When not set, it takes the colour of the text\nunder it."
         },
         "cursor_text": {
           "anyOf": [
@@ -420,7 +420,7 @@
             }
           ],
           "default": "#000000",
-          "description": "Text colour under a block cursor; unset uses the cell background."
+          "description": "Colour of the character under a block cursor. When not set, it takes\nthe background colour."
         },
         "divider": {
           "anyOf": [
@@ -432,12 +432,12 @@
             }
           ],
           "default": "#222222",
-          "description": "Split dividers. Unset takes the theme's. Phase 3."
+          "description": "Colour of the lines between split panes. When not set, the theme's\ncolour is used."
         },
         "foreground": {
           "$ref": "#/$defs/Color",
           "default": "#ededed",
-          "description": "Default foreground."
+          "description": "Colour of ordinary text."
         },
         "letterbox": {
           "anyOf": [
@@ -449,7 +449,7 @@
             }
           ],
           "default": null,
-          "description": "Area of a session window beyond the session's size. Unset: the\nbackground mixed 8 % towards the foreground. Phase 5."
+          "description": "Colour of the part of a window that a session does not fill, which\nhappens when a smaller screen shows the same session. When not set,\na shade between the background and text colours is used."
         },
         "palette": {
           "default": [
@@ -470,7 +470,7 @@
             "#87d7d7",
             "#ededed"
           ],
-          "description": "Palette entries 0 upwards (at most 256). Missing entries keep the\nxterm defaults.",
+          "description": "The numbered colours programs choose from, starting at colour 0, up\nto 256. Colours you leave out keep their standard values.",
           "items": {
             "$ref": "#/$defs/Color"
           },
@@ -487,7 +487,7 @@
             }
           ],
           "default": "#e5243b",
-          "description": "Current search match background. Unset takes the theme's. Phase 3."
+          "description": "Background of the search match you are on. When not set, the theme's\ncolour is used."
         },
         "search_current_foreground": {
           "anyOf": [
@@ -499,7 +499,7 @@
             }
           ],
           "default": "#000000",
-          "description": "Current search match text. Unset keeps each cell's colour. Phase 3."
+          "description": "Colour of the search match you are on. When not set, it keeps its\nown colour."
         },
         "search_match_background": {
           "anyOf": [
@@ -511,7 +511,7 @@
             }
           ],
           "default": "#7a0012",
-          "description": "Search match background. Unset takes the theme's. Phase 3."
+          "description": "Background of text that matches a search. When not set, the theme's\ncolour is used."
         },
         "search_match_foreground": {
           "anyOf": [
@@ -523,12 +523,12 @@
             }
           ],
           "default": "#ededed",
-          "description": "Search match text. Unset keeps each cell's colour. Phase 3."
+          "description": "Colour of text that matches a search. When not set, matched text\nkeeps its own colour."
         },
         "selection_background": {
           "$ref": "#/$defs/Color",
           "default": "#7a0012",
-          "description": "Selection background."
+          "description": "Background of selected text."
         },
         "selection_foreground": {
           "anyOf": [
@@ -540,7 +540,7 @@
             }
           ],
           "default": "#ededed",
-          "description": "Selection foreground; unset keeps each cell's colour."
+          "description": "Colour of selected text. When not set, selected text keeps its own\ncolour."
         },
         "tab_active_background": {
           "anyOf": [
@@ -552,7 +552,7 @@
             }
           ],
           "default": "#181818",
-          "description": "Active tab background. Unset takes the theme's. Phase 3."
+          "description": "Background of the selected tab. When not set, the theme's colour is\nused."
         },
         "tab_active_foreground": {
           "anyOf": [
@@ -564,7 +564,7 @@
             }
           ],
           "default": "#ededed",
-          "description": "Active tab text. Unset takes the theme's. Phase 3."
+          "description": "Text colour of the selected tab. When not set, the theme's colour is\nused."
         },
         "tab_bar_background": {
           "anyOf": [
@@ -576,7 +576,7 @@
             }
           ],
           "default": "#0a0a0a",
-          "description": "Tab strip background. Unset takes the theme's. Phase 3."
+          "description": "Background of the tab bar. When not set, the theme's colour is used."
         },
         "tab_inactive_foreground": {
           "anyOf": [
@@ -588,7 +588,7 @@
             }
           ],
           "default": "#a3a3a3",
-          "description": "Inactive tab text. Unset takes the theme's. Phase 3."
+          "description": "Text colour of the other tabs. When not set, the theme's colour is\nused."
         }
       },
       "type": "object"
@@ -618,12 +618,12 @@
       "properties": {
         "blink": {
           "default": true,
-          "description": "The cursor blinks unless the program chose a steady shape; false\nnever blinks, whatever the program asks.",
+          "description": "Let the cursor blink unless a program asks for a steady one. When\noff, the cursor never blinks, whatever a program asks.",
           "type": "boolean"
         },
         "blink_interval_ms": {
           "default": 600,
-          "description": "Half period of the blink, in milliseconds. 100..=5000.",
+          "description": "How long the cursor stays on, and then off, when it blinks, in\nmilliseconds, from 100 to 5000.",
           "format": "uint32",
           "maximum": 5000,
           "minimum": 100,
@@ -632,7 +632,7 @@
         "shape": {
           "$ref": "#/$defs/CursorShape",
           "default": "block",
-          "description": "The shape used until the program chooses one with DECSCUSR 1-6\n(and again after DECSCUSR 0 or a full reset)."
+          "description": "The cursor's shape until a program asks for another."
         }
       },
       "type": "object"
@@ -662,12 +662,12 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Linux: server-side when the compositor offers them, else our\nrenderer-drawn caption (ADR 0126; Phase 2 used GTK's header bar).\nWindows: our drawn caption (ADR 0110).",
+          "description": "A title bar and frame: the system's where it offers them,\notherwise the terminal's own.",
           "type": "string"
         },
         {
           "const": "none",
-          "description": "No title bar or frame (tiling users, spec 5.3).",
+          "description": "No title bar or frame, for tiling window managers.",
           "type": "string"
         }
       ]
@@ -682,12 +682,12 @@
       "properties": {
         "builtin_box_drawing": {
           "default": true,
-          "description": "Draw box-drawing and block characters procedurally.",
+          "description": "Draw line and block characters, such as borders and progress bars,\nwith built-in shapes that join without gaps, instead of taking them\nfrom the font.",
           "type": "boolean"
         },
         "family": {
           "default": [],
-          "description": "Families in preference order. Empty means the platform's default\nmonospace face.",
+          "description": "Fonts to use, in order of preference. When empty, the system's\nmonospace font is used.",
           "items": {
             "type": "string"
           },
@@ -695,7 +695,7 @@
         },
         "features": {
           "default": [],
-          "description": "Extra OpenType features: `\"ss01\"`, `\"-calt\"`, `\"cv05=2\"`.",
+          "description": "Extra OpenType features to turn on or off, such as \"ss01\" for a\nstylistic set, \"-calt\" to turn off contextual alternates, or\n\"cv05=2\".",
           "items": {
             "type": "string"
           },
@@ -704,16 +704,16 @@
         "hinting": {
           "$ref": "#/$defs/Hinting",
           "default": "auto",
-          "description": "Outline hinting."
+          "description": "How letter outlines are fitted to screen pixels. Automatic uses\nlight hinting on standard screens and none on high-resolution\nscreens."
         },
         "ligatures": {
           "default": true,
-          "description": "Programming ligatures (`calt`, `liga`).",
+          "description": "Join character sequences such as -> and >= into single symbols when\nthe font provides them.",
           "type": "boolean"
         },
         "size": {
           "default": 11.0,
-          "description": "Size in points (1 pt = 96/72 logical pixels). 4..=200.",
+          "description": "Text size in points, from 4 to 200.",
           "format": "float",
           "maximum": 200.0,
           "minimum": 4.0,
@@ -753,12 +753,12 @@
         "mode": {
           "$ref": "#/$defs/InstanceMode",
           "default": "single",
-          "description": "Single-instance mode."
+          "description": "Whether launching the application again uses the copy that is\nalready running or starts another one. One copy for all windows uses\nless memory."
         },
         "open": {
           "$ref": "#/$defs/InstanceOpen",
           "default": "window",
-          "description": "What a second launch opens."
+          "description": "What launching the application again opens while a copy is running.\nApplies when one copy serves all windows."
         }
       },
       "type": "object"
@@ -798,16 +798,29 @@
       "properties": {
         "enabled": {
           "default": true,
-          "description": "Let the shell integration report the shell's job table (bash, zsh,\nfish) for the jobs indicator and the foreground/background actions.",
+          "description": "Let shell integration report background jobs in bash, zsh and fish,\nfor the jobs indicator and the actions that move a job to the\nforeground or background.",
           "type": "boolean"
         },
         "notify": {
           "default": true,
-          "description": "Notify when a background job finishes while another command runs,\nthe pane is not focused or the window is unfocused.",
+          "description": "Notify when a background job finishes while another command runs, or\nwhile its pane or window does not have focus.",
           "type": "boolean"
         }
       },
       "type": "object"
+    },
+    "LineLimit": {
+      "anyOf": [
+        {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "const": "unlimited"
+        }
+      ],
+      "description": "A number of lines, or \"unlimited\"."
     },
     "LinkConfirm": {
       "description": "`links.confirm`.",
@@ -860,32 +873,44 @@
         "confirm": {
           "$ref": "#/$defs/LinkConfirm",
           "default": "non_web",
-          "description": "When opening asks first."
+          "description": "When to ask before opening a link. A link whose visible text shows a\ndifferent address than it opens always asks."
         },
         "detect_urls": {
           "default": true,
-          "description": "Also treat URLs in plain text as links.",
+          "description": "Make web addresses in plain text clickable, as well as links that\nprograms mark.",
           "type": "boolean"
         },
         "modifier": {
           "$ref": "#/$defs/LinkModifier",
           "default": "ctrl",
-          "description": "Modifier for opening a link with the mouse."
+          "description": "How you click to open a link. A plain click does not open links\nwhile a program uses the mouse."
         }
       },
       "type": "object"
+    },
+    "MemoryLimit": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9]{1,12}(B|KiB|MiB|GiB)$",
+          "type": "string"
+        },
+        {
+          "const": "unlimited"
+        }
+      ],
+      "description": "A size with a unit, B, KiB, MiB or GiB (\"512MiB\", \"2GiB\"), or \"unlimited\"."
     },
     "Mouse": {
       "description": "`[mouse]`.",
       "properties": {
         "hide_while_typing": {
           "default": true,
-          "description": "Hide the pointer while typing.",
+          "description": "Hide the mouse pointer while you type.",
           "type": "boolean"
         },
         "scroll_lines": {
           "default": 3,
-          "description": "Lines scrolled per wheel notch. 1..=100.",
+          "description": "How many lines one step of the mouse wheel scrolls, from 1 to 100.",
           "format": "uint16",
           "maximum": 100,
           "minimum": 1,
@@ -934,12 +959,12 @@
       "properties": {
         "bell": {
           "default": false,
-          "description": "A bell in a pane the user is not looking at notifies.",
+          "description": "Notify when a pane you are not looking at rings the bell.",
           "type": "boolean"
         },
         "command_finished_seconds": {
           "default": 10,
-          "description": "Notify when a command that ran at least this many seconds finishes\n(needs shell integration), 0..=86400; 0 turns it off.",
+          "description": "Notify when a command that ran for at least this many seconds\nfinishes, from 0 to 86400. 0 turns this off. Needs shell\nintegration.",
           "format": "uint32",
           "maximum": 86400,
           "minimum": 0,
@@ -947,18 +972,18 @@
         },
         "enabled": {
           "default": true,
-          "description": "Show local desktop notifications at all.",
+          "description": "Show desktop notifications. When off, none are shown, whatever the\nother notification settings say.",
           "type": "boolean"
         },
         "osc": {
           "default": true,
-          "description": "Programs may notify with OSC 9, OSC 99 and OSC 777.",
+          "description": "Let programs show desktop notifications through the terminal, with\nthe OSC 9, 99 and 777 escape sequences.",
           "type": "boolean"
         },
         "when": {
           "$ref": "#/$defs/NotifyWhen",
           "default": "unfocused",
-          "description": "When."
+          "description": "Whether to notify about every pane, or only about panes you are not\nlooking at: in another tab, or in a window without focus."
         }
       },
       "type": "object"
@@ -968,12 +993,12 @@
       "properties": {
         "accept_managed": {
           "default": true,
-          "description": "Accept notification rules and channels that an administrator's\ndevice sends to this host (they apply after this host's own; a\nrule of the same name here wins). Channel secrets are never sent\nwith them.",
+          "description": "Accept notification rules and channels sent to this computer by an\nadministrator's device. They apply after your own, and a rule of\nyours with the same name wins. Channel secrets are never sent.",
           "type": "boolean"
         },
         "channel": {
           "default": [],
-          "description": "Notification channels (`[[notify.channel]]`), at most 64.",
+          "description": "Places notifications can be sent besides the desktop. At most 64.",
           "items": {
             "type": "object"
           },
@@ -982,22 +1007,22 @@
         },
         "default_rules": {
           "default": true,
-          "description": "Built-in rules that keep the earlier behaviour: a finished command\nor a bell while you look elsewhere, and notifications from programs,\ngo to the desktop (following `[notifications]`).",
+          "description": "Keep the standard notifications: a finished command or a bell in a\npane you are not looking at, and notifications from programs, go to\nthe desktop as the settings above say.",
           "type": "boolean"
         },
         "log_text": {
           "default": false,
-          "description": "Write event text (titles, matched output) into the event log; off,\nthe log holds only the event types and times.",
+          "description": "Also record the text of each event, such as titles and matched\noutput, in the event log. When off, the log holds only the kind and\ntime of each event.",
           "type": "boolean"
         },
         "long_command": {
           "$ref": "#/$defs/Duration",
           "default": "10s",
-          "description": "A command that ran at least this long raises \"command finished\"\n(needs shell integration); \"0s\" turns it off. \"0s\" to \"24h\"."
+          "description": "How long a command must run before its end counts as a \"command\nfinished\" event for notification rules, such as \"30s\", up to \"24h\".\n\"0s\" turns these events off. Needs shell integration."
         },
         "rule": {
           "default": [],
-          "description": "Notification rules (`[[notify.rule]]`), at most 256. Checked when\nloaded; problems are listed on this page.",
+          "description": "Rules that decide which events notify you, and how. At most 256.",
           "items": {
             "type": "object"
           },
@@ -1006,7 +1031,7 @@
         },
         "trigger": {
           "default": [],
-          "description": "Output triggers (`[[notify.trigger]]`), at most 32.",
+          "description": "Text patterns in a pane's output that raise an event for\nnotification rules. At most 32.",
           "items": {
             "type": "object"
           },
@@ -1091,22 +1116,22 @@
       "properties": {
         "ctrl_z": {
           "default": false,
-          "description": "Ctrl+Z on a running command parks the pane instead of suspending\nthe program (needs shell integration; full-screen programs always\nget the key; a second Ctrl+Z within a second suspends as usual).",
+          "description": "Pressing Ctrl+Z while a command runs parks the pane instead of\nsuspending the command. Full-screen programs still get Ctrl+Z, and\npressing it twice within a second suspends as usual. Needs shell\nintegration.",
           "type": "boolean"
         },
         "notify": {
           "default": true,
-          "description": "Notify when a parked task finishes or its program ends.",
+          "description": "Notify when a command in a parked pane finishes or its program ends.",
           "type": "boolean"
         },
         "preview": {
           "default": true,
-          "description": "Show a live preview of each parked pane's last lines in the tray.",
+          "description": "Show the last lines of each parked pane in the tray, updated as\noutput arrives. Parked panes keep running out of view.",
           "type": "boolean"
         },
         "preview_rows": {
           "default": 3,
-          "description": "Lines of preview per parked pane, 1..=20.",
+          "description": "How many lines each preview in the tray shows, from 1 to 20.",
           "format": "uint16",
           "maximum": 20,
           "minimum": 1,
@@ -1115,7 +1140,7 @@
         "restore_replaces": {
           "$ref": "#/$defs/RestoreReplaces",
           "default": "close_idle",
-          "description": "What restoring into the focused pane's place does with that pane:\n\"close_idle\" closes it when it is an idle shell, else parks it;\n\"park\" always parks it."
+          "description": "What happens to the focused pane when a parked pane is restored in\nits place."
         }
       },
       "type": "object"
@@ -1155,12 +1180,12 @@
       "properties": {
         "allow_untrusted": {
           "default": true,
-          "description": "Allow plugins without an endorsed signature (\"untrusted\": unsigned\nor signed by a key the project has not endorsed). `false` blocks\ninstalling them and disables installed ones.",
+          "description": "Allow plugins that are unsigned or signed by a key the project has\nnot endorsed. When off, they cannot be installed and installed ones\nare turned off.",
           "type": "boolean"
         },
         "call_timeout_ms": {
           "default": 1000,
-          "description": "Longest a plugin may run for one call before it is stopped, in\nmilliseconds.",
+          "description": "The longest a plugin may run for one call before it is stopped, in\nmilliseconds, from 50 to 10000.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 50,
@@ -1168,12 +1193,12 @@
         },
         "developer_mode": {
           "default": false,
-          "description": "Developer mode: load unpacked plugins from directories added with\n`+plugin dev`, and reload them when their files change.",
+          "description": "Load unpacked plugins from directories added with \"+plugin dev\", and\nreload them when their files change.",
           "type": "boolean"
         },
         "disabled": {
           "default": [],
-          "description": "Ids of installed plugins that are switched off.",
+          "description": "Ids of installed plugins that are turned off.",
           "items": {
             "type": "string"
           },
@@ -1181,12 +1206,12 @@
         },
         "enabled": {
           "default": true,
-          "description": "Load plugins at all. `false` runs no plugin code, bundled ones\nincluded; their contributions disappear.",
+          "description": "Load plugins. When off, no plugin code runs, including the bundled\nplugins, and everything they add disappears.",
           "type": "boolean"
         },
         "memory_limit_mb": {
           "default": 64,
-          "description": "Memory limit per plugin, in MiB.",
+          "description": "Memory each plugin may use, in MiB, from 8 to 1024.",
           "format": "uint32",
           "maximum": 1024,
           "minimum": 8,
@@ -1194,7 +1219,7 @@
         },
         "registry_url": {
           "default": "",
-          "description": "Base URL of the plugin registry (`https://...`). Empty: no registry,\nand no network request is ever made for plugins.",
+          "description": "Address of the plugin registry, starting with \"https://\". When\nempty, there is no registry and no network request is made for\nplugins.",
           "type": "string"
         }
       },
@@ -1305,15 +1330,16 @@
           ]
         },
         "scrollback_lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": null,
-          "description": "`scrollback.lines`, 0..=1000000.",
-          "format": "uint32",
-          "maximum": 1000000,
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+          "description": "`scrollback.lines`: a number, or \"unlimited\"."
         },
         "shell_integration": {
           "default": null,
@@ -1367,12 +1393,12 @@
       "properties": {
         "enabled": {
           "default": true,
-          "description": "Offer detected shells (Linux: `/etc/shells` and the login shell;\nWindows: PowerShell 7, Windows PowerShell, cmd, Git Bash, WSL\ndistributions) as profiles.",
+          "description": "List the shells found on this computer as profiles: on Linux those\nin /etc/shells and your login shell; on Windows PowerShell, Command\nPrompt, Git Bash and WSL distributions.",
           "type": "boolean"
         },
         "hidden": {
           "default": [],
-          "description": "Detected profile ids to leave out, for example `[\"auto:cmd\"]`.",
+          "description": "Found shells to leave out of that list, by profile id, such as\n\"auto:cmd\".",
           "items": {
             "type": "string"
           },
@@ -1420,27 +1446,27 @@
       "properties": {
         "alert_on_clean_stop": {
           "default": false,
-          "description": "Alert watchers even when the daemon stops cleanly (planned\nreboots).",
+          "description": "Also alert when reporting stops normally, for example when this\ncomputer restarts for updates.",
           "type": "boolean"
         },
         "allow_http_private": {
           "default": false,
-          "description": "Allow plain `http` to private and link-local addresses (a LAN relay\nwithout a trusted certificate). Risk: the enrolment token and\nheartbeats cross the network unencrypted.",
+          "description": "Allow an unencrypted \"http://\" relay address on a private or\nlink-local network, for a relay without a trusted certificate. The\nenrolment token and the reports then cross that network unencrypted.",
           "type": "boolean"
         },
         "deadline": {
           "$ref": "#/$defs/Duration",
           "default": "180s",
-          "description": "Watchers are alerted after no report for this long; at least twice\n`interval`, at most \"24h\"."
+          "description": "How long the relay waits without a report before it alerts you: at\nleast twice the report interval, at most \"24h\"."
         },
         "interval": {
           "$ref": "#/$defs/Duration",
           "default": "60s",
-          "description": "How often this host reports that it is alive, \"1s\" to \"1h\" (a relay\naccepts less than \"10s\" only in its test mode)."
+          "description": "How often this computer tells the relay that it is running, from\n\"1s\" to \"1h\". Relays usually need at least \"10s\"."
         },
         "url": {
           "default": "",
-          "description": "The relay's address (`https://...`; `http://` only to this machine,\nor to private addresses with `allow_http_private`). Empty: not\nenrolled, and no request is ever made to a relay.",
+          "description": "Address of your relay server, which alerts you when this computer\nstops reporting in. It starts with \"https://\"; \"http://\" works only\nfor this computer, or for a private network when allowed below. When\nempty, no request is ever made to a relay.",
           "type": "string"
         }
       },
@@ -1485,12 +1511,14 @@
       "description": "`[scrollback]`.",
       "properties": {
         "lines": {
+          "$ref": "#/$defs/LineLimit",
           "default": 10000,
-          "description": "Lines kept per terminal. 0..=1000000 (vt-core's hard cap).",
-          "format": "uint32",
-          "maximum": 1000000,
-          "minimum": 0,
-          "type": "integer"
+          "description": "How many lines each terminal keeps for scrolling back: a number, or\n\"unlimited\". History is kept in memory; when it reaches this limit\nor the memory limit, whichever comes first, the oldest lines are\nremoved. Default 10,000."
+        },
+        "max_memory": {
+          "$ref": "#/$defs/MemoryLimit",
+          "default": "128MiB",
+          "description": "How much memory each terminal may use for its history, such as\n\"128MiB\" or \"2GiB\", or \"unlimited\". When history reaches this limit\nor the line limit, whichever comes first, the oldest lines are\nremoved. Default 128 MiB."
         }
       },
       "type": "object"
@@ -1501,11 +1529,11 @@
         "case": {
           "$ref": "#/$defs/SearchCase",
           "default": "smart",
-          "description": "Case rule."
+          "description": "Whether searches tell upper and lower case apart."
         },
         "max_matches": {
           "default": 100000,
-          "description": "Stop counting after this many matches, 1..=1000000.",
+          "description": "Stop counting matches after this many, from 1 to 1,000,000. Each\nmatch found uses a little memory.",
           "format": "uint32",
           "maximum": 1000000,
           "minimum": 1,
@@ -1513,12 +1541,12 @@
         },
         "regex": {
           "default": false,
-          "description": "Treat the query as a regular expression (per logical line).",
+          "description": "Treat the search text as a regular expression. A line that wraps on\nscreen counts as one line.",
           "type": "boolean"
         },
         "wrap": {
           "default": true,
-          "description": "Wrap around at the oldest and newest match.",
+          "description": "After the last match, continue from the first, and the other way\nround.",
           "type": "boolean"
         }
       },
@@ -1549,7 +1577,7 @@
       "properties": {
         "word_separators": {
           "default": "'\"`()[]{}<>|;,",
-          "description": "Characters that end a word for double-click selection, besides\nwhite space.",
+          "description": "Characters that end a word when you double-click to select, in\naddition to spaces.",
           "type": "string"
         }
       },
@@ -1560,12 +1588,12 @@
       "properties": {
         "sync": {
           "default": "",
-          "description": "The settings sync service (`https://host[:port][/path]`; `http://`\nonly to this machine). Empty: sync is not set up and no request is\never made. Paste an address with a credential on the services page\ninstead: the credential is then kept in the system key store.",
+          "description": "Address of the settings sync service. It starts with \"https://\";\n\"http://\" works only for this computer. When empty, sync is off and\nno request is made. To use an address that includes an access key,\npaste it on the Services page, which keeps the key in the system key\nstore.",
           "type": "string"
         },
         "tunnel": {
           "default": "",
-          "description": "The tunnel service for the hosted channel (`https://host[:port]\n[/path]`; `http://` only to this machine). Empty: no hosted\nchannel. Paste an address with a credential on the services page\ninstead: the credential is then kept in the system key store.",
+          "description": "Address of the tunnel service that lets paired devices reach this\ncomputer from any network. It starts with \"https://\"; \"http://\"\nworks only for this computer. When empty, no tunnel is used. To use\nan address that includes an access key, paste it on the Services\npage, which keeps the key in the system key store.",
           "type": "string"
         }
       },
@@ -1579,22 +1607,22 @@
             "$ref": "#/$defs/SessionHost"
           },
           "default": {},
-          "description": "Per SSH host alias (`[session.host.\"<alias>\"]`): how to reach and use\nsessions on that host. At most 256 hosts.",
+          "description": "Settings for sessions on other computers reached over SSH, one entry\nper host alias. At most 256.",
           "type": "object"
         },
         "lost_after": {
           "$ref": "#/$defs/Duration",
           "default": "15s",
-          "description": "With nothing received from the daemon for this long, the connection\ncounts as lost: input is paused, a banner shows and reconnecting\nstarts. \"5s\" to \"300s\"."
+          "description": "If nothing arrives from a session for this long, the connection\ncounts as lost: typing pauses, a banner appears and reconnecting\nstarts. From \"5s\" to \"300s\"."
         },
         "reattach_banner": {
           "default": true,
-          "description": "Offer to reattach the local daemon's detached sessions when the\napplication starts.",
+          "description": "When the application starts, offer to reattach sessions that kept\nrunning.",
           "type": "boolean"
         },
         "snapshot_history_rows": {
           "default": 1000,
-          "description": "Scrollback rows sent with each pane when attaching, 0 to 10000;\nolder rows are fetched when you scroll to them.",
+          "description": "Lines of scrollback sent with each pane when you attach to a\nsession, from 0 to 10000. Older lines are fetched when you scroll up\nto them.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 0,
@@ -1603,7 +1631,7 @@
         "subscribe": {
           "$ref": "#/$defs/Subscribe",
           "default": "all",
-          "description": "Which panes stream their output: \"all\" panes of the session, or only\nthe \"visible\" ones (others are refreshed when shown). Applies at the\nnext attach."
+          "description": "Which panes of an attached session receive output as it happens.\nWith visible panes only, the others are brought up to date when\nshown, which saves bandwidth. Applies the next time you attach."
         }
       },
       "type": "object"
@@ -1632,12 +1660,12 @@
       "properties": {
         "default_persistent": {
           "default": false,
-          "description": "New windows are sessions of the local daemon, so they survive the\napplication closing (a profile can also set `persistent`).",
+          "description": "Open new windows as sessions that keep running after the application\ncloses, so you can attach to them again. A profile can turn this on\nfor its own windows.",
           "type": "boolean"
         },
         "dormant_days": {
           "default": 7,
-          "description": "Days a saved session stays available after a daemon restart, 0 to\n365.",
+          "description": "How many days a saved session stays available after a restart, from\n0 to 365.",
           "format": "uint32",
           "maximum": 365,
           "minimum": 0,
@@ -1646,16 +1674,16 @@
         "exit_when_idle": {
           "$ref": "#/$defs/Duration",
           "default": "60s",
-          "description": "The daemon exits after having no sessions and no clients for this\nlong; \"0s\" never exits. \"0s\" to \"24h\"."
+          "description": "Stop the background session service when it has had no sessions and\nno connections for this long, such as \"60s\", up to \"24h\". \"0s\" keeps\nit running."
         },
         "host_label": {
           "default": "",
-          "description": "The name this host shows to clients and in notifications, at most\n255 bytes; empty uses the host name.",
+          "description": "The name this computer shows to other devices and in notifications,\nup to 255 bytes. When empty, the system's host name is used.",
           "type": "string"
         },
         "host_tags": {
           "default": [],
-          "description": "Tags for notification rules (`host_tag`), at most 32 of 1 to 64\nbytes without spaces.",
+          "description": "Tags that notification rules can match, up to 32, each 1 to 64 bytes\nwithout spaces.",
           "items": {
             "type": "string"
           },
@@ -1688,27 +1716,27 @@
         "output_ring": {
           "$ref": "#/$defs/ByteSize",
           "default": "4MiB",
-          "description": "Output kept per pane for clients that reconnect, \"64KiB\" to \"64MiB\".\nApplies to new panes."
+          "description": "Output each pane keeps for windows and devices that reconnect, from\n\"64KiB\" to \"64MiB\". More lets an interrupted connection catch up\nwithout a full refresh."
         },
         "persist_scrollback": {
           "default": false,
-          "description": "Save each pane's screen and scrollback to disk (unencrypted) so a\nresurrected session shows them.",
+          "description": "Save each session's screen and recent scrollback to disk,\nunencrypted, so a session brought back after a restart shows them.",
           "type": "boolean"
         },
         "plugins": {
           "default": true,
-          "description": "Run plugins in the daemon (agents, notification channels, audit\nlog).",
+          "description": "Run plugins alongside sessions that keep running, so plugin agents,\nnotification channels and the audit log work while no window is\nopen.",
           "type": "boolean"
         },
         "resurrect": {
           "$ref": "#/$defs/Resurrect",
           "default": "shells",
-          "description": "After a daemon restart: \"shells\" brings saved sessions back with\nfresh shells when attached, \"ask\" only lists them, \"never\" discards\nthem. Applies after the daemon restarts."
+          "description": "What happens to saved sessions after a restart, such as a reboot.\nPrograms other than the shell cannot be brought back; a new shell\nstarts in their place."
         },
         "size_policy": {
           "$ref": "#/$defs/SizePolicy",
           "default": "smallest",
-          "description": "How a session is sized when several clients show it: \"smallest\"\nfits every client, \"active\" follows the client that last typed or\ngained focus, \"largest\" fits the biggest one. Applies to new\nsessions."
+          "description": "How a session is sized when it is shown on several screens at once.\nFitting the largest screen shows smaller screens only part of it.\nApplies to new sessions."
         }
       },
       "type": "object"
@@ -1718,7 +1746,7 @@
       "properties": {
         "clients": {
           "default": 64,
-          "description": "Most clients connected to the daemon, 1 to 256.",
+          "description": "The most windows and devices connected at once, from 1 to 256.",
           "format": "uint32",
           "maximum": 256,
           "minimum": 1,
@@ -1726,7 +1754,7 @@
         },
         "clients_per_session": {
           "default": 16,
-          "description": "Most clients attached to one session, 1 to 64.",
+          "description": "The most windows and devices attached to one session at once, from 1\nto 64.",
           "format": "uint32",
           "maximum": 64,
           "minimum": 1,
@@ -1734,7 +1762,7 @@
         },
         "event_rate": {
           "default": 100,
-          "description": "Events per second into the notification bus (more are coalesced),\n1 to 1000.",
+          "description": "How many events per second notification rules handle, from 1 to\n1000. Events past the limit are combined.",
           "format": "uint32",
           "maximum": 1000,
           "minimum": 1,
@@ -1743,11 +1771,11 @@
         "image_budget": {
           "$ref": "#/$defs/ByteSize",
           "default": "1GiB",
-          "description": "Memory for decoded images in the whole daemon, \"16MiB\" to \"4GiB\"."
+          "description": "Memory for images in all sessions together, from \"16MiB\" to \"4GiB\".\nImages past the limit are not shown."
         },
         "panes": {
           "default": 1024,
-          "description": "Most panes in the whole daemon, 1 to 4096.",
+          "description": "The most panes in all sessions together, from 1 to 4096.",
           "format": "uint32",
           "maximum": 4096,
           "minimum": 1,
@@ -1755,7 +1783,7 @@
         },
         "panes_per_session": {
           "default": 256,
-          "description": "Most panes in one session (tabs and parked), 1 to 1024.",
+          "description": "The most panes in one session, parked panes included, from 1 to\n1024.",
           "format": "uint32",
           "maximum": 1024,
           "minimum": 1,
@@ -1763,7 +1791,7 @@
         },
         "pending_connections": {
           "default": 16,
-          "description": "Most connections still in their handshake, 1 to 64.",
+          "description": "The most connections still being set up at once, from 1 to 64.",
           "format": "uint32",
           "maximum": 64,
           "minimum": 1,
@@ -1771,7 +1799,7 @@
         },
         "sessions": {
           "default": 64,
-          "description": "Most sessions, 1 to 1024.",
+          "description": "The most sessions that can run at once, from 1 to 1024. A new\nsession past the limit is refused; running ones are never closed.",
           "format": "uint32",
           "maximum": 1024,
           "minimum": 1,
@@ -1779,7 +1807,7 @@
         },
         "tabs_per_session": {
           "default": 128,
-          "description": "Most tabs in one session, 1 to 512.",
+          "description": "The most tabs in one session, from 1 to 512.",
           "format": "uint32",
           "maximum": 512,
           "minimum": 1,
@@ -1793,17 +1821,17 @@
       "properties": {
         "address": {
           "default": "",
-          "description": "The address to listen on, an explicit \"ip:port\" (IPv6 as\n\"[addr]:port\"); empty while the listener is off. Loopback, private\n(RFC 1918), shared (100.64.0.0/10, common for mesh VPNs), IPv6\nunique-local and link-local addresses are accepted; others need\n`allow_public_bind`.",
+          "description": "The address and port to accept connections on, such as\n\"192.168.1.5:7443\" or \"[fd00::5]:7443\". Local, private and VPN\naddresses are accepted; any other address needs \"Allow public\naddresses\".",
           "type": "string"
         },
         "allow_public_bind": {
           "$ref": "#/$defs/PublicBind",
           "default": "",
-          "description": "Allow a wildcard (\"0.0.0.0\", \"::\") or public `address`: \"\" refuses\nthem, \"i-understand\" allows them."
+          "description": "Allow listening on every network interface (\"0.0.0.0\" or \"::\") or on\na public address. This computer may then be reachable from the\ninternet."
         },
         "enabled": {
           "default": false,
-          "description": "Accept connections from paired devices over the network (TLS with\nmutual keys). Turning it on binds `address`; turning it off closes\nthe listener and every connection it accepted.",
+          "description": "Let paired devices connect to sessions on this computer over the\nnetwork. Connections are encrypted, and only paired devices are\naccepted. Turning this off closes every such connection.",
           "type": "boolean"
         }
       },
@@ -1814,13 +1842,13 @@
       "properties": {
         "enabled": {
           "default": false,
-          "description": "Sync this device's settings, themes and the files plugins declare\nthrough the sync service, encrypted on this device. Host-specific\ntables and `local.toml` are never synced.",
+          "description": "Sync your settings, themes and the files plugins choose with your\nother devices through the sync service. Everything is encrypted on\nthis device first. Settings that describe this computer, and\nlocal.toml, are never synced.",
           "type": "boolean"
         },
         "interval": {
           "$ref": "#/$defs/Duration",
           "default": "600s",
-          "description": "How often to look for changes made on other devices, \"1m\" to \"24h\";\na local change is sent within seconds."
+          "description": "How often to look for changes made on your other devices, from \"1m\"\nto \"24h\". Changes made here are sent within seconds."
         }
       },
       "type": "object"
@@ -1830,7 +1858,7 @@
       "properties": {
         "args": {
           "default": [],
-          "description": "Arguments.",
+          "description": "Arguments passed to the shell program.",
           "items": {
             "type": "string"
           },
@@ -1841,22 +1869,22 @@
             "type": "string"
           },
           "default": {},
-          "description": "Extra environment variables for the child.",
+          "description": "Extra environment variables for programs started in new terminals.",
           "type": "object"
         },
         "login": {
           "default": false,
-          "description": "Unix: start as a login shell (`argv[0]` prefixed with `-`).",
+          "description": "Start the shell as a login shell, so it reads your login files.\nLinux only.",
           "type": "boolean"
         },
         "on_exit": {
           "$ref": "#/$defs/OnExit",
           "default": "close",
-          "description": "What happens when the program exits."
+          "description": "What happens to a terminal when its program ends. Keeping it open\nshows how the program ended until you press a key."
         },
         "program": {
           "default": null,
-          "description": "Program; unset uses `$SHELL` then `/bin/sh` on Unix, and `pwsh.exe`,\n`powershell.exe`, then `%COMSPEC%` on Windows.",
+          "description": "The program new terminals run. When not set: on Linux the SHELL\nenvironment variable, then /bin/sh; on Windows PowerShell 7, then\nWindows PowerShell, then Command Prompt.",
           "type": [
             "string",
             "null"
@@ -1864,7 +1892,7 @@
         },
         "term": {
           "default": null,
-          "description": "`TERM` for the child; unset uses our own terminfo name (`hermitty_brand::TERM_NAME`) when that terminfo\nentry is installed where the child can find it, else\n`xterm-256color` (spec 5.5; daily-driver spec section 14.1).",
+          "description": "The TERM environment variable programs see. When not set, the\nterminal's own name is used if its terminfo entry is installed,\notherwise xterm-256color.",
           "type": [
             "string",
             "null"
@@ -1872,7 +1900,7 @@
         },
         "working_directory": {
           "default": null,
-          "description": "Working directory; unset uses the home directory.",
+          "description": "The directory new terminals start in. When not set, your home\ndirectory.",
           "type": [
             "string",
             "null"
@@ -1886,7 +1914,7 @@
       "properties": {
         "enabled": {
           "default": true,
-          "description": "Inject our scripts into bash, zsh, fish, PowerShell and nushell (and\nset prompt marks for cmd) when the program is one of them, without\nediting the user's files.",
+          "description": "Load the terminal's helper scripts into bash, zsh, fish, PowerShell\nand nushell, and mark prompts in Command Prompt, without changing\nyour own files. Notifications for long commands, parking with Ctrl+Z\nand the jobs list need it.",
           "type": "boolean"
         }
       },
@@ -1917,7 +1945,7 @@
       "properties": {
         "divider_width": {
           "default": 1,
-          "description": "Divider width in logical pixels, 1..=20.",
+          "description": "Width of the line between split panes, in pixels before display\nscaling, from 1 to 20.",
           "format": "uint16",
           "maximum": 20,
           "minimum": 1,
@@ -1925,12 +1953,12 @@
         },
         "focus_follows_mouse": {
           "default": false,
-          "description": "Focus the pane under the pointer.",
+          "description": "Give focus to the pane under the mouse pointer without clicking.",
           "type": "boolean"
         },
         "inactive_dim": {
           "default": 0.0,
-          "description": "Dim inactive panes by this much, 0..=0.8 (0 = off).",
+          "description": "How much to darken panes that do not have focus, from 0 (not at all)\nto 0.8.",
           "format": "float",
           "maximum": 0.8,
           "minimum": 0.0,
@@ -1939,7 +1967,7 @@
         "working_directory": {
           "$ref": "#/$defs/NewWorkingDirectory",
           "default": "inherit",
-          "description": "Working directory of a new split."
+          "description": "The directory a new split pane starts in. When the current pane's\ndirectory is not known, the profile's start directory is used."
         }
       },
       "type": "object"
@@ -2005,22 +2033,22 @@
         "confirm_close": {
           "$ref": "#/$defs/ConfirmClose",
           "default": "running",
-          "description": "When closing a tab, pane or window asks first."
+          "description": "When to ask before closing a tab, pane or window. A program counts\nas running when something other than the shell is running in it."
         },
         "new_tab_position": {
           "$ref": "#/$defs/NewTabPosition",
           "default": "end",
-          "description": "Where new tabs go."
+          "description": "Where a new tab is placed."
         },
         "show": {
           "$ref": "#/$defs/TabBarMode",
           "default": "auto",
-          "description": "When the tab strip is shown."
+          "description": "When the tab bar is shown. Where the tab bar is also the title bar,\nas on Windows, it is always shown. Without it, switch tabs with keys\nor the command palette."
         },
         "working_directory": {
           "$ref": "#/$defs/NewWorkingDirectory",
           "default": "inherit",
-          "description": "Working directory of a new tab."
+          "description": "The directory a new tab starts in. When the current pane's directory\nis not known, the profile's start directory is used."
         }
       },
       "type": "object"
@@ -2057,7 +2085,7 @@
       "properties": {
         "adopt": {
           "default": [],
-          "description": "tmux sessions the daemon adopts (shows as its own sessions): their\nnames, or `[\"*\"]` for all. At most 64.",
+          "description": "Names of tmux sessions to show and use like your own sessions, or\n\"*\" for all. At most 64.",
           "items": {
             "type": "string"
           },
@@ -2065,13 +2093,13 @@
         },
         "path": {
           "default": "tmux",
-          "description": "The tmux program: a bare name looked up on PATH, or a path. Resolved\nto an absolute path when the daemon starts.",
+          "description": "The tmux program to use: a name found on PATH, or a full path.",
           "type": "string"
         },
         "pause_after": {
           "$ref": "#/$defs/Duration",
           "default": "5s",
-          "description": "tmux pauses a pane whose output is this far behind and resumes it\nwith a fresh capture, \"1s\" to \"1h\" (whole seconds)."
+          "description": "When a tmux pane's output falls this far behind, tmux pauses it and\nthe pane is redrawn from a fresh copy, from \"1s\" to \"1h\" in whole\nseconds."
         }
       },
       "type": "object"
@@ -2082,16 +2110,16 @@
         "backdrop": {
           "$ref": "#/$defs/Backdrop",
           "default": "auto",
-          "description": "Windows 11 system backdrop behind the caption and translucent\nareas. Ignored elsewhere. Phase 3."
+          "description": "The Windows 11 material behind the title bar and see-through areas.\nAutomatic uses Mica Alt, or Acrylic when blur is on. Has no effect\non other systems."
         },
         "blur": {
           "default": false,
-          "description": "Ask the compositor to blur what is behind a translucent window\n(Wayland `ext-background-effect` through GTK; Windows Acrylic).\nPhase 3.",
+          "description": "Blur what shows through a see-through background. On Linux this\nneeds a compositor that supports it.",
           "type": "boolean"
         },
         "columns": {
           "default": 80,
-          "description": "Initial columns. 2..=4096.",
+          "description": "Width of a new window in characters, from 2 to 4096.",
           "format": "uint16",
           "maximum": 4096,
           "minimum": 2,
@@ -2100,11 +2128,11 @@
         "decorations": {
           "$ref": "#/$defs/Decorations",
           "default": "auto",
-          "description": "Window decorations."
+          "description": "Show the window's title bar and frame. Hiding them suits tiling\nwindow managers."
         },
         "opacity": {
           "default": 1.0,
-          "description": "Opacity of the default background, 0.05..=1. Text and coloured\ncells stay opaque. Phase 3.",
+          "description": "How opaque the window's background is, from 0.05 (almost clear) to 1\n(opaque). Text and coloured areas stay opaque.",
           "format": "float",
           "maximum": 1.0,
           "minimum": 0.05,
@@ -2112,7 +2140,7 @@
         },
         "padding": {
           "default": 2,
-          "description": "Padding around the grid in logical pixels. 0..=200.",
+          "description": "Space between the window's edge and the text, in pixels before\ndisplay scaling, from 0 to 200.",
           "format": "uint16",
           "maximum": 200,
           "minimum": 0,
@@ -2120,7 +2148,7 @@
         },
         "rows": {
           "default": 24,
-          "description": "Initial rows. 1..=4096.",
+          "description": "Height of a new window in lines, from 1 to 4096.",
           "format": "uint16",
           "maximum": 4096,
           "minimum": 1,
@@ -2139,7 +2167,7 @@
         "allow_plain_private": false,
         "enabled": false
       },
-      "description": "This daemon's link to a hosted channel. Phase 6."
+      "description": "This daemon's link to a hosted channel."
     },
     "client": {
       "$ref": "#/$defs/Client",
@@ -2159,7 +2187,7 @@
         "prefix_keys": {},
         "status": "bottom"
       },
-      "description": "The in-terminal client. Phase 5."
+      "description": "The in-terminal client."
     },
     "clipboard": {
       "$ref": "#/$defs/Clipboard",
@@ -2225,7 +2253,7 @@
     },
     "default_profile": {
       "default": null,
-      "description": "The profile new tabs and windows use when none is named; unset uses\n`[shell]`. Phase 3.",
+      "description": "The profile new tabs and windows use when you do not choose one.\nWhen not set, the shell settings on this page are used.",
       "type": [
         "string",
         "null"
@@ -2249,7 +2277,7 @@
         "mode": "single",
         "open": "window"
       },
-      "description": "Single-instance mode. Phase 3."
+      "description": "Single-instance mode."
     },
     "jobs": {
       "$ref": "#/$defs/Jobs",
@@ -2257,14 +2285,14 @@
         "enabled": true,
         "notify": true
       },
-      "description": "The shell jobs list (`docs/specs/background-tasks.md` section 7).\nPhase 4."
+      "description": "The shell jobs list (`docs/specs/background-tasks.md` section 7)."
     },
     "keybinds": {
       "additionalProperties": {
         "$ref": "#/$defs/ActionRef"
       },
       "default": {},
-      "description": "Key chords to actions, for example `\"ctrl+shift+c\" = \"copy\"` or\n`\"ctrl+alt+1\" = \"new_tab:Ubuntu\"`. Merged over the built-in defaults;\n`\"none\"` removes a default binding.",
+      "description": "Key combinations and the actions they run, such as \"ctrl+shift+c\" =\n\"copy\". Your entries add to or replace the built-in ones; \"none\"\nremoves one.",
       "type": "object"
     },
     "links": {
@@ -2274,7 +2302,7 @@
         "detect_urls": true,
         "modifier": "ctrl"
       },
-      "description": "Hyperlinks (OSC 8) and detected URLs. Phase 3."
+      "description": "Hyperlinks (OSC 8) and detected URLs."
     },
     "mouse": {
       "$ref": "#/$defs/Mouse",
@@ -2293,7 +2321,7 @@
         "osc": true,
         "when": "unfocused"
       },
-      "description": "Local desktop notifications. Phase 3."
+      "description": "Local desktop notifications."
     },
     "notify": {
       "$ref": "#/$defs/Notify",
@@ -2306,7 +2334,7 @@
         "rule": [],
         "trigger": []
       },
-      "description": "Events and notification rules. Phase 5."
+      "description": "Events and notification rules."
     },
     "parking": {
       "$ref": "#/$defs/Parking",
@@ -2317,14 +2345,14 @@
         "preview_rows": 3,
         "restore_replaces": "close_idle"
       },
-      "description": "Parked panes and their tray (`docs/specs/background-tasks.md`).\nPhase 4."
+      "description": "Parked panes and their tray (`docs/specs/background-tasks.md`)."
     },
     "plugin": {
       "additionalProperties": {
         "$ref": "#/$defs/PluginSettings"
       },
       "default": {},
-      "description": "Each plugin's settings, `[plugin.\"<plugin id>\"]`: the keys its\nmanifest declares, edited on the plugin's settings page. Tables of\nplugins that are not installed are kept. Phase 4.",
+      "description": "Each plugin's settings, `[plugin.\"<plugin id>\"]`: the keys its\nmanifest declares, edited on the plugin's settings page. Tables of\nplugins that are not installed are kept.",
       "type": "object"
     },
     "plugins": {
@@ -2338,14 +2366,14 @@
         "memory_limit_mb": 64,
         "registry_url": ""
       },
-      "description": "Plugins (`docs/specs/plugins.md` section 9.3). Phase 4."
+      "description": "Plugins (`docs/specs/plugins.md` section 9.3)."
     },
     "profile": {
       "additionalProperties": {
         "$ref": "#/$defs/Profile"
       },
       "default": {},
-      "description": "Named profiles: each overrides `[shell]`, `[font]`, `[colors]`,\n`[cursor]`, `[scrollback]`, `theme` and shell integration for the\ntabs it opens. Phase 3.",
+      "description": "Named sets of shell, font, colour, cursor and scrollback settings\nthat you can open new tabs with.",
       "type": "object"
     },
     "profile_detection": {
@@ -2354,7 +2382,7 @@
         "enabled": true,
         "hidden": []
       },
-      "description": "Detected shells offered as profiles. Phase 3."
+      "description": "Detected shells offered as profiles."
     },
     "relay": {
       "$ref": "#/$defs/Relay",
@@ -2365,12 +2393,13 @@
         "interval": "60s",
         "url": ""
       },
-      "description": "The self-hosted relay (alerts when this host goes silent). Phase 5."
+      "description": "The self-hosted relay (alerts when this host goes silent)."
     },
     "scrollback": {
       "$ref": "#/$defs/Scrollback",
       "default": {
-        "lines": 10000
+        "lines": 10000,
+        "max_memory": "128MiB"
       },
       "description": "Scrollback."
     },
@@ -2382,14 +2411,14 @@
         "regex": false,
         "wrap": true
       },
-      "description": "Search in scrollback. Phase 3."
+      "description": "Search in scrollback."
     },
     "selection": {
       "$ref": "#/$defs/Selection",
       "default": {
         "word_separators": "'\"`()[]{}<>|;,"
       },
-      "description": "Selection. Phase 3."
+      "description": "Selection."
     },
     "services": {
       "$ref": "#/$defs/Services",
@@ -2397,7 +2426,7 @@
         "sync": "",
         "tunnel": ""
       },
-      "description": "Addresses of the sync and tunnel services (never a credential).\nPhase 6."
+      "description": "Addresses of the sync and tunnel services (never a credential)."
     },
     "session": {
       "$ref": "#/$defs/Session",
@@ -2408,7 +2437,7 @@
         "snapshot_history_rows": 1000,
         "subscribe": "all"
       },
-      "description": "Attaching to sessions: session windows and the in-terminal client.\nPhase 5."
+      "description": "Attaching to sessions: session windows and the in-terminal client."
     },
     "sessiond": {
       "$ref": "#/$defs/Sessiond",
@@ -2440,7 +2469,7 @@
         "resurrect": "shells",
         "size_policy": "smallest"
       },
-      "description": "The session daemon on this host. Phase 5."
+      "description": "The session daemon on this host."
     },
     "shell": {
       "$ref": "#/$defs/Shell",
@@ -2460,7 +2489,7 @@
       "default": {
         "enabled": true
       },
-      "description": "Shell integration scripts. Phase 3."
+      "description": "Shell integration scripts."
     },
     "splits": {
       "$ref": "#/$defs/Splits",
@@ -2470,7 +2499,7 @@
         "inactive_dim": 0.0,
         "working_directory": "inherit"
       },
-      "description": "Splits. Phase 3."
+      "description": "Splits."
     },
     "sync": {
       "$ref": "#/$defs/SettingsSync",
@@ -2478,7 +2507,7 @@
         "enabled": false,
         "interval": "600s"
       },
-      "description": "Encrypted settings sync on this device. Phase 6."
+      "description": "Encrypted settings sync on this device."
     },
     "tabs": {
       "$ref": "#/$defs/Tabs",
@@ -2488,12 +2517,12 @@
         "show": "auto",
         "working_directory": "inherit"
       },
-      "description": "Tabs. Phase 3."
+      "description": "Tabs."
     },
     "theme": {
       "$ref": "#/$defs/ThemeSetting",
       "default": "hermit-crimson",
-      "description": "Colour theme: a theme name, or `{ dark = \"...\", light = \"...\" }` to\nfollow the system's light or dark preference. Explicit `[colors]`\nkeys override the theme. Phase 3."
+      "description": "The colour theme. To follow the system's light or dark mode, name a\ndark and a light theme in the config file. Colours you set one by\none override the theme's."
     },
     "tmux": {
       "$ref": "#/$defs/Tmux",
@@ -2502,11 +2531,11 @@
         "path": "tmux",
         "pause_after": "5s"
       },
-      "description": "tmux control mode. Phase 5."
+      "description": "tmux control mode."
     },
     "version": {
       "default": 1,
-      "description": "Schema version of the file. Missing means 1. A file with a larger\nversion than this build understands is rejected with a diagnostic.",
+      "description": "The version of the config file format. A file without it is read as\nversion 1; a file from a newer version of the application is refused\nwith an explanation.",
       "format": "uint32",
       "maximum": 1,
       "minimum": 1,

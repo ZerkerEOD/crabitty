@@ -85,7 +85,7 @@ fn main() -> ExitCode {
     cfg.shell.program = Some("/bin/sh".into());
     cfg.shell.login = false;
     cfg.shell.env.insert("PS1".into(), "$ ".into());
-    cfg.scrollback.lines = 10_000;
+    cfg.scrollback.lines = 10_000.into();
     let fc = FontConfig {
         families: vec!["TestMono".into()],
         size_pt: 12.0,

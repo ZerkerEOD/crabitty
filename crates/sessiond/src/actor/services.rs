@@ -1098,8 +1098,12 @@ impl Actor {
             let Some(sid) = st.session else { continue };
             // An unchanged pane's saved state is still right.
             if let Some(h) = self.h.panes().get(*p).filter(|h| h.take_unsaved()) {
-                let (state, params, _) =
-                    h.snapshot(&hermitty_vt_core::snapshot::SaveOptions { history_rows: None });
+                // Only the newest rows a resurrected pane can show are
+                // copied: scrollback may be unlimited, and the copy is
+                // made under the pane's lock.
+                let (state, params, _) = h.snapshot(&hermitty_vt_core::snapshot::SaveOptions {
+                    history_rows: Some(RESTORED_ROWS_MAX),
+                });
                 f.save_scrollback(sid, *p, state, params);
             }
         }

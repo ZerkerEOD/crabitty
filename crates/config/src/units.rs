@@ -1,6 +1,8 @@
 //! Value types of the Phase 5 tables (`docs/specs/remote-sessions.md`
 //! section 21): durations (`"15s"`), byte sizes (`"4MiB"`) and the
-//! three-state capability override (`"auto" | true | false`).
+//! three-state capability override (`"auto" | true | false`); and the
+//! scrollback limits, a line count or a size that may also be
+//! `"unlimited"` ([`LineLimit`], [`MemoryLimit`]).
 //!
 //! In TOML (and every human-readable format) a duration and a size are
 //! strings in one canonical spelling; in the startup snapshot (postcard)
@@ -361,6 +363,219 @@ impl JsonSchema for Cap {
     }
 }
 
+// ------------------------------------------------------------ limits
+
+/// The word that sets no limit, in [`LineLimit`] and [`MemoryLimit`].
+pub const UNLIMITED: &str = "unlimited";
+
+/// A number of lines, or no limit: in TOML a whole number from 0 to
+/// 4294967295, or the string `"unlimited"` (written back as such). The
+/// largest number means no limit too (it is the engine's own "no limit"
+/// value), so every integer of the type has one meaning. In the startup
+/// snapshot it is a plain `u32`, the layout the earlier `u32` field had.
+///
+/// Why a string beside integers rather than a sentinel such as `-1` or
+/// `0`: `0` already means "no scrollback", a negative number reads as an
+/// error, and a word says what it does; files that hold a number stay
+/// valid unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LineLimit(u32);
+
+impl LineLimit {
+    /// No limit.
+    pub const UNLIMITED: Self = Self(u32::MAX);
+
+    /// At most `n` lines (`u32::MAX` is no limit).
+    pub const fn lines(n: u32) -> Self {
+        Self(n)
+    }
+
+    /// The limit, or `None` for no limit.
+    pub const fn get(self) -> Option<u32> {
+        if self.is_unlimited() {
+            None
+        } else {
+            Some(self.0)
+        }
+    }
+
+    /// Whether there is no limit.
+    pub const fn is_unlimited(self) -> bool {
+        self.0 == u32::MAX
+    }
+
+    /// The engine's form: the count, `u32::MAX` for no limit (the engine's
+    /// `UNLIMITED_SCROLLBACK_ROWS`).
+    pub const fn as_engine_rows(self) -> u32 {
+        self.0
+    }
+}
+
+impl From<u32> for LineLimit {
+    fn from(n: u32) -> Self {
+        Self(n)
+    }
+}
+
+impl fmt::Display for LineLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.get() {
+            Some(n) => write!(f, "{n}"),
+            None => f.write_str(UNLIMITED),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CountText<'a> {
+    Count(i64),
+    #[serde(borrow)]
+    Text(Cow<'a, str>),
+}
+
+impl Serialize for LineLimit {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if !s.is_human_readable() {
+            return s.serialize_u32(self.0);
+        }
+        match self.get() {
+            Some(n) => s.serialize_u32(n),
+            None => s.serialize_str(UNLIMITED),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LineLimit {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        if !d.is_human_readable() {
+            return u32::deserialize(d).map(Self);
+        }
+        match CountText::deserialize(d)? {
+            CountText::Count(n) => u32::try_from(n)
+                .map(Self)
+                .map_err(|_| D::Error::custom("expected 0 to 4294967295 lines, or \"unlimited\"")),
+            CountText::Text(t) if t == UNLIMITED => Ok(Self::UNLIMITED),
+            CountText::Text(t) => Err(D::Error::custom(format!(
+                "expected a number of lines or \"unlimited\", found \"{}\"",
+                clip(&t)
+            ))),
+        }
+    }
+}
+
+impl JsonSchema for LineLimit {
+    fn schema_name() -> Cow<'static, str> {
+        "LineLimit".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A number of lines, or \"unlimited\".",
+            "anyOf": [
+                { "type": "integer", "minimum": 0, "maximum": u32::MAX },
+                { "const": UNLIMITED }
+            ]
+        })
+    }
+}
+
+/// A memory size, or no limit: in TOML a size string (`"128MiB"`, as
+/// [`ByteSize`]) or `"unlimited"`. In the startup snapshot it is a plain
+/// `u64` with `u64::MAX` for no limit (a size string cannot reach that
+/// value: at most 12 digits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MemoryLimit(u64);
+
+impl MemoryLimit {
+    /// No limit.
+    pub const UNLIMITED: Self = Self(u64::MAX);
+
+    /// At most `size`.
+    pub const fn size(size: ByteSize) -> Self {
+        Self(size.as_bytes())
+    }
+
+    /// The limit, or `None` for no limit.
+    pub const fn get(self) -> Option<ByteSize> {
+        if self.is_unlimited() {
+            None
+        } else {
+            Some(ByteSize::from_bytes(self.0))
+        }
+    }
+
+    /// Whether there is no limit.
+    pub const fn is_unlimited(self) -> bool {
+        self.0 == u64::MAX
+    }
+
+    /// The engine's form: bytes, `u64::MAX` for no limit (the engine's
+    /// `UNLIMITED_SCROLLBACK_BYTES`).
+    pub const fn as_engine_bytes(self) -> u64 {
+        self.0
+    }
+
+    /// Parses a size string or `"unlimited"`.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        if s == UNLIMITED {
+            return Ok(Self::UNLIMITED);
+        }
+        ByteSize::parse(s).map(Self::size).map_err(|_| {
+            format!(
+                "expected a size like \"512MiB\" or \"2GiB\", or \"unlimited\", found \"{}\"",
+                clip(s)
+            )
+        })
+    }
+}
+
+impl fmt::Display for MemoryLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.get() {
+            Some(b) => b.fmt(f),
+            None => f.write_str(UNLIMITED),
+        }
+    }
+}
+
+impl Serialize for MemoryLimit {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if s.is_human_readable() {
+            s.collect_str(self)
+        } else {
+            s.serialize_u64(self.0)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MemoryLimit {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        if d.is_human_readable() {
+            let s = Cow::<str>::deserialize(d)?;
+            Self::parse(&s).map_err(D::Error::custom)
+        } else {
+            u64::deserialize(d).map(Self)
+        }
+    }
+}
+
+impl JsonSchema for MemoryLimit {
+    fn schema_name() -> Cow<'static, str> {
+        "MemoryLimit".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A size with a unit, B, KiB, MiB or GiB (\"512MiB\", \"2GiB\"), or \"unlimited\".",
+            "anyOf": [
+                { "type": "string", "pattern": "^[0-9]{1,12}(B|KiB|MiB|GiB)$" },
+                { "const": UNLIMITED }
+            ]
+        })
+    }
+}
+
 /// At most 40 characters of `s`, for messages.
 fn clip(s: &str) -> String {
     let mut out: String = s.chars().take(40).collect();
@@ -463,6 +678,61 @@ mod tests {
             assert_eq!(postcard::from_bytes::<Cap>(&b).unwrap(), c);
         }
         assert!(postcard::from_bytes::<Cap>(&[3]).is_err());
+    }
+
+    #[test]
+    fn limits_read_numbers_sizes_and_unlimited() {
+        #[derive(Deserialize, Serialize)]
+        struct T {
+            lines: LineLimit,
+            memory: MemoryLimit,
+        }
+        let t: T = toml::from_str("lines = 2500000\nmemory = \"6GiB\"").unwrap();
+        assert_eq!(t.lines.get(), Some(2_500_000));
+        assert_eq!(t.memory.get(), Some(ByteSize::gib(6)));
+        let t: T = toml::from_str("lines = \"unlimited\"\nmemory = \"unlimited\"").unwrap();
+        assert!(t.lines.is_unlimited() && t.memory.is_unlimited());
+        assert_eq!(t.lines.as_engine_rows(), u32::MAX);
+        assert_eq!(t.memory.as_engine_bytes(), u64::MAX);
+        // Written back in the same forms.
+        assert_eq!(
+            serde_json::to_string(&t).unwrap(),
+            r#"{"lines":"unlimited","memory":"unlimited"}"#
+        );
+        let t = T {
+            lines: LineLimit::lines(10_000),
+            memory: MemoryLimit::size(ByteSize::mib(128)),
+        };
+        assert_eq!(
+            serde_json::to_string(&t).unwrap(),
+            r#"{"lines":10000,"memory":"128MiB"}"#
+        );
+        // The largest count is the engine's "no limit" and reads as such.
+        let t: T = toml::from_str("lines = 4294967295\nmemory = \"0B\"").unwrap();
+        assert!(t.lines.is_unlimited());
+        assert_eq!(t.memory.get(), Some(ByteSize::from_bytes(0)));
+        for bad in [
+            "lines = -1\nmemory = \"1MiB\"",
+            "lines = 4294967296\nmemory = \"1MiB\"",
+            "lines = \"lots\"\nmemory = \"1MiB\"",
+            "lines = 1\nmemory = \"Unlimited\"",
+            "lines = 1\nmemory = 1024",
+        ] {
+            assert!(toml::from_str::<T>(bad).is_err(), "{bad}");
+        }
+        // The snapshot forms are the plain integers.
+        for l in [LineLimit::lines(7), LineLimit::UNLIMITED] {
+            let b = postcard::to_stdvec(&l).unwrap();
+            assert_eq!(b, postcard::to_stdvec(&l.as_engine_rows()).unwrap());
+            assert_eq!(postcard::from_bytes::<LineLimit>(&b).unwrap(), l);
+        }
+        for m in [
+            MemoryLimit::size(ByteSize::mib(128)),
+            MemoryLimit::UNLIMITED,
+        ] {
+            let b = postcard::to_stdvec(&m).unwrap();
+            assert_eq!(postcard::from_bytes::<MemoryLimit>(&b).unwrap(), m);
+        }
     }
 
     #[test]

@@ -58,6 +58,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("shell.term", "\"xterm\""),
     ("shell.on_exit", "\"hold\""),
     ("scrollback.lines", "5"),
+    ("scrollback.max_memory", "\"1GiB\""),
     ("clipboard.osc52_write", "\"deny\""),
     ("clipboard.osc52_read", "\"deny\""),
     ("clipboard.copy_on_select", "true"),

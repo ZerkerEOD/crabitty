@@ -416,6 +416,42 @@ fn check(
                 }
             }
         }
+        (Kind::LineLimit, DeValue::Integer(i)) => match integer(i) {
+            Some(n) if (0..=i64::from(u32::MAX)).contains(&n) => Some(V::Integer(n)),
+            _ => {
+                sink.error(
+                    text,
+                    at(v),
+                    format!(
+                        "`{path}` must be between 0 and {}, or \"unlimited\", found {i}",
+                        u32::MAX
+                    ),
+                );
+                None
+            }
+        },
+        (Kind::LineLimit, DeValue::String(s)) => {
+            if s.as_ref() == crate::units::UNLIMITED {
+                Some(V::String(s.to_string()))
+            } else {
+                sink.error(
+                    text,
+                    at(v),
+                    format!(
+                        "`{path}` must be a number of lines or \"unlimited\", found \"{}\"",
+                        clip(s)
+                    ),
+                );
+                None
+            }
+        }
+        (Kind::MemoryLimit, DeValue::String(s)) => match crate::units::MemoryLimit::parse(s) {
+            Ok(_) => Some(V::String(s.to_string())),
+            Err(e) => {
+                sink.error(text, at(v), format!("`{path}`: {e}"));
+                None
+            }
+        },
         (Kind::Cap, DeValue::Boolean(b)) => Some(V::Boolean(*b)),
         (Kind::Cap, DeValue::String(s)) => {
             if crate::units::Cap::from_str_value(s).is_some() {
@@ -1134,14 +1170,7 @@ fn validate_profile(name: &str, p: &crate::model::Profile) -> Result<(), String>
     };
     float("font.size", p.font_size)?;
     float("window.opacity", p.opacity)?;
-    if let Some(n) = p.scrollback_lines {
-        let (min, max) = keys::int_range("scrollback.lines");
-        if !(min..=max).contains(&i64::from(n)) {
-            return Err(format!(
-                "a profile's `scrollback.lines` must be between {min} and {max}"
-            ));
-        }
-    }
+    // `scrollback_lines`: every value of its type is valid.
     let nul = |s: &String| s.contains('\0');
     let strings = p
         .title
@@ -1200,7 +1229,8 @@ pub fn validate(config: &Config) -> Result<(), String> {
     int("window.columns", i64::from(c.window.columns))?;
     int("window.rows", i64::from(c.window.rows))?;
     int("window.padding", i64::from(c.window.padding))?;
-    int("scrollback.lines", i64::from(c.scrollback.lines))?;
+    // `scrollback.lines` and `scrollback.max_memory`: every value of their
+    // types is valid (a number of lines or bytes, or no limit).
     int("mouse.scroll_lines", i64::from(c.mouse.scroll_lines))?;
     int("splits.divider_width", i64::from(c.splits.divider_width))?;
     int("search.max_matches", i64::from(c.search.max_matches))?;
@@ -1298,7 +1328,6 @@ mod tests {
             Box::new(|c| c.window.columns = 1),
             Box::new(|c| c.window.rows = 0),
             Box::new(|c| c.window.padding = 201),
-            Box::new(|c| c.scrollback.lines = 1_000_001),
             Box::new(|c| c.mouse.scroll_lines = 0),
             Box::new(|c| c.colors.palette = vec![ColorValue::default(); 257]),
             Box::new(|c| c.shell.program = Some("a\0b".into())),
