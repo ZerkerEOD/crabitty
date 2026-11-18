@@ -216,6 +216,46 @@ pub fn run_session_command(cmd: &SessionCommand, args: &[std::ffi::OsString]) ->
     exec_session(&exe, &argv, hook)
 }
 
+/// The first words of the Phase 6 commands (supporter-services spec 16)
+/// that the launcher hands to the session executable's `ctl` unparsed:
+/// their own parser there owns the words (and reads every secret from
+/// standard input, never from an argument). `notify push` joins them; the
+/// other `notify` words stay the launcher's session commands.
+pub const PHASE6_WORDS: &[&str] = &["pair", "devices", "service", "sync", "remote"];
+
+/// The session executable's argument vector for a Phase 6 command line
+/// (`ctl` and the words unchanged), or `None` when `args` is not one.
+pub fn phase6_ctl_argv(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
+    let first = args.first()?.to_str()?;
+    let push = first == "notify" && args.get(1).and_then(|a| a.to_str()) == Some("push");
+    if !PHASE6_WORDS.contains(&first) && !push {
+        return None;
+    }
+    let mut v: Vec<std::ffi::OsString> = vec!["ctl".into()];
+    v.extend(args.iter().cloned());
+    Some(v)
+}
+
+/// Runs a Phase 6 command ([`phase6_ctl_argv`]): `exec`s the session
+/// executable (Unix) or runs it and waits (Windows). The launcher links no
+/// session code and parses none of these words.
+pub fn run_phase6_command(argv: &[std::ffi::OsString]) -> ExitCode {
+    use hermitty_core::launch::exit_code;
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|exe| session_binary_near(&exe));
+    let Some(exe) = exe else {
+        eprintln!(
+            "{}: {} not found next to the launcher or in <prefix>/lib/{}",
+            hermitty_brand::BINARY_NAME,
+            hermitty_brand::SESSION_BINARY_NAME,
+            hermitty_brand::DIR_NAME
+        );
+        return ExitCode::from(exit_code::FAILURE);
+    };
+    exec_session(&exe, argv, false)
+}
+
 /// Replaces this process with the session executable (Unix), or runs it
 /// and returns its status (Windows).
 fn exec_session(exe: &Path, argv: &[std::ffi::OsString], hook: bool) -> ExitCode {
@@ -611,6 +651,44 @@ pub fn run_plugin_tool(args: &[std::ffi::OsString]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn os(w: &[&str]) -> Vec<std::ffi::OsString> {
+        w.iter().map(std::ffi::OsString::from).collect()
+    }
+
+    #[test]
+    fn phase6_words_go_to_ctl_unparsed() {
+        for w in [
+            &["pair"][..],
+            &["pair", "accept", "--address", "10.0.0.1:4433"],
+            &["devices", "revoke", "phone", "-H", "box"],
+            &["service", "set", "relay"],
+            &["sync", "recovery"],
+            &["remote", "add", "box"],
+            &["notify", "push", "-H", "box"],
+        ] {
+            let mut want = os(&["ctl"]);
+            want.extend(os(w));
+            assert_eq!(phase6_ctl_argv(&os(w)), Some(want), "{w:?}");
+        }
+        for w in [
+            &[][..],
+            &["ls"],
+            &["notify", "test", "x"],
+            &["notify"],
+            &["relay", "status"],
+            &["--pair"],
+        ] {
+            assert_eq!(phase6_ctl_argv(&os(w)), None, "{w:?}");
+        }
+        // Not a word any other launcher parser takes first.
+        for w in PHASE6_WORDS {
+            assert!(
+                hermitty_core::launch::session_command_word(w).is_none(),
+                "{w}"
+            );
+        }
+    }
 
     #[test]
     fn request_carries_only_what_the_spec_lists() {
