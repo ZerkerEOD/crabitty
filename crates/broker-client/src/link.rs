@@ -670,6 +670,11 @@ fn serve(
     }
     sh.registrations.fetch_add(1, Ordering::Relaxed);
     backoff.reset();
+    // Writes (pings, denies) give up as a data socket's do; the handshake's
+    // write timeout was only what was left of the connect deadline.
+    if sock.set_write_timeout(Some(DATA_WRITE_TIMEOUT)).is_err() {
+        return End::Retry;
+    }
     // 4. Serve: pings, denies, rendezvous, the silence rule.
     let t = &o.timing;
     let mut next_ping = o.clock.now() + t.ping;
