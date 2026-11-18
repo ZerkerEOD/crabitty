@@ -30,6 +30,8 @@ pub struct FailureSummary {
     pub unpaired_closed: u64,
     /// The interval the counts cover.
     pub span: Duration,
+    /// The configured summary interval (6.3: 10 minutes).
+    pub window: Duration,
 }
 
 /// Where summaries go as events (`device.auth_failed`); called on the
@@ -212,6 +214,7 @@ fn emit(t: &Shared, p: [u64; 3], span: Duration) {
             rate_limited: p[1],
             unpaired_closed: p[2],
             span,
+            window: t.every,
         });
     }
 }

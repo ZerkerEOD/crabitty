@@ -37,11 +37,13 @@ pub enum EventKind {
     /// `device.paired` (supporter-services 15: a device paired with this
     /// daemon).
     DevicePaired,
-    /// `device.revoked` (supporter-services 4.4, 15: a device was removed
-    /// from this daemon's registry, by a revocation or its expiry).
+    /// `device.revoked` (supporter-services 4.4, 15; mobile spec 18.3: a
+    /// device was removed from this daemon's registry by `DeviceRevoke` or
+    /// its expiry).
     DeviceRevoked,
-    /// `device.auth_failed` (supporter-services 6.3, 15: the 10-minute
-    /// summary of failed authentications, never one event per attempt).
+    /// `device.auth_failed` (supporter-services 6.3, 15; mobile spec 18.3:
+    /// with the 10-minute access-log summary of failed authentications,
+    /// never one event per attempt).
     DeviceAuthFailed,
     /// `service.grant_failed` (supporter-services 9.6, 15).
     ServiceGrantFailed,
@@ -398,19 +400,9 @@ fn data_schema(k: &EventKind) -> &'static [(&'static str, Ty)] {
         EventKind::OscNotify => &[("title", Str), ("body", Str)],
         // Supporter-services 15 (J3).
         EventKind::DevicePaired => &[("name", Str), ("platform", Str), ("role", Str)],
-        EventKind::DeviceRevoked => &[
-            ("name", Str),
-            ("platform", Str),
-            ("role", Str),
-            ("reason", Str),
-        ],
-        EventKind::DeviceAuthFailed => &[
-            ("source", Str),
-            ("failures", Uint),
-            ("rate_limited", Uint),
-            ("unpaired_closed", Uint),
-            ("seconds", Uint),
-        ],
+        // Mobile spec 18.3.
+        EventKind::DeviceRevoked => &[("key_id", Str), ("name", Str), ("by", Str)],
+        EventKind::DeviceAuthFailed => &[("path", Str), ("count", Uint), ("window_s", Uint)],
         EventKind::ServiceGrantFailed => &[("service", Str), ("reason", Str)],
         EventKind::ServiceEnding => &[("service", Str), ("ends_ms", Uint)],
         EventKind::SyncConflict => &[("file", Str), ("copy", Str)],

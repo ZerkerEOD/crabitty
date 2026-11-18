@@ -592,7 +592,7 @@ impl TestDaemon {
                     server: Arc::clone(server),
                 }),
                 access,
-                alert: crate::actor::auth_failed_alert(ports.events.clone(), "listener"),
+                alert: crate::actor::auth_failed_alert(ports.events.clone(), "tls"),
                 log: Arc::new(|_: &str| {}),
                 limits,
                 clock: Arc::new(std::time::Instant::now),

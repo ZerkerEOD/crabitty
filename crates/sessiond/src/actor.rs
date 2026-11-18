@@ -3422,7 +3422,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         let sink: crate::listen::AccessSink = Arc::new(move |r| p.access(r));
         sink
     });
-    let listen_alert = auth_failed_alert(ports.events.clone(), "listener");
+    let listen_alert = auth_failed_alert(ports.events.clone(), "tls");
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
     let running = start(cfg, ports, factory, Some(listener), Arc::clone(&server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
@@ -4090,18 +4090,6 @@ pub fn daemon_ports(
             },
         ));
     }
-    // `device.auth_failed` (15): the 10-minute summary of refused pairing
-    // proofs.
-    if let Some(alert) = auth_failed_alert(events.clone(), "pairing") {
-        devices.on_refusals(Arc::new(move |n: u64, span_ms: u64| {
-            alert(crate::listen::FailureSummary {
-                auth_failures: n,
-                rate_limited: 0,
-                unpaired_closed: 0,
-                span: std::time::Duration::from_millis(span_ms),
-            });
-        }));
-    }
     // The dialler (WP-DIAL): the device identity, `<state>/device`, the
     // access log's `dial` records.
     let dial = {
@@ -4482,41 +4470,48 @@ fn host_name() -> String {
     }
 }
 
-/// `device.auth_failed` (supporter-services 15) from a failure summary of
-/// `source` (`listener`, `broker` or `pairing`): one event per non-empty
-/// 10-minute summary, never one per attempt (6.3). `None` without a bus.
+/// `device.auth_failed` (supporter-services 15; mobile spec 18.3) from the
+/// access-log failure summary of `path` (`tls`: the listener, `broker`:
+/// the broker link's data sockets): one event per summary with failed
+/// authentications, never one per attempt (6.3). `None` without a bus.
 pub(crate) fn auth_failed_alert(
     bus: Option<Arc<crate::events::Events>>,
-    source: &'static str,
+    path: &'static str,
 ) -> Option<crate::listen::AlertSink> {
     let bus = bus?;
     Some(Arc::new(move |f: crate::listen::FailureSummary| {
-        bus.raise(auth_failed_event(bus.host(), source, f, now_ms()));
+        if let Some(e) = auth_failed_event(bus.host(), path, f, now_ms()) {
+            bus.raise(e);
+        }
     }))
 }
 
-/// The `device.auth_failed` event of one summary.
+/// The `device.auth_failed` event of one summary: `count` failed
+/// authentications in `window_s`; `None` when the summary has none (it
+/// was only rate-limit hits or unpaired closes).
 pub(crate) fn auth_failed_event(
     host: &hermitty_notify::HostRef,
-    source: &str,
+    path: &str,
     f: crate::listen::FailureSummary,
     now_ms: u64,
-) -> hermitty_notify::Event {
+) -> Option<hermitty_notify::Event> {
+    if f.auth_failures == 0 {
+        return None;
+    }
     let mut data = serde_json::Map::new();
-    data.insert("source".into(), source.into());
-    data.insert("failures".into(), f.auth_failures.into());
-    data.insert("rate_limited".into(), f.rate_limited.into());
-    data.insert("unpaired_closed".into(), f.unpaired_closed.into());
-    data.insert("seconds".into(), f.span.as_secs().into());
-    crate::events::host_event(
+    data.insert("path".into(), path.into());
+    data.insert("count".into(), f.auth_failures.into());
+    data.insert("window_s".into(), f.window.as_secs().into());
+    Some(crate::events::host_event(
         host,
         hermitty_notify::EventKind::DeviceAuthFailed,
         data,
         now_ms,
-    )
+    ))
 }
 
-/// The `device.revoked` event of a removed entry (15).
+/// The `device.revoked` event of a removed entry (15; mobile spec 18.3:
+/// `key_id`, `name`, `by`).
 pub(crate) fn device_revoked_event(
     host: &hermitty_notify::HostRef,
     e: &hermitty_pairing::DeviceEntry,
@@ -4524,13 +4519,9 @@ pub(crate) fn device_revoked_event(
     now_ms: u64,
 ) -> hermitty_notify::Event {
     let mut data = serde_json::Map::new();
+    data.insert("key_id".into(), e.key_id().hex().into());
     data.insert("name".into(), e.name.clone().into());
-    data.insert(
-        "platform".into(),
-        format!("{:?}", e.platform).to_lowercase().into(),
-    );
-    data.insert("role".into(), crate::devices::role_word(e.role).into());
-    data.insert("reason".into(), cause.word().into());
+    data.insert("by".into(), cause.word().into());
     crate::events::host_event(
         host,
         hermitty_notify::EventKind::DeviceRevoked,
@@ -4557,25 +4548,24 @@ mod tests {
     #[test]
     fn device_events_carry_their_schema_and_untrusted_name() {
         let l = hermitty_notify::EventLimits::default();
-        let e = auth_failed_event(
-            &test_host(),
-            "listener",
-            crate::listen::FailureSummary {
-                auth_failures: 3,
-                rate_limited: 4,
-                unpaired_closed: 5,
-                span: Duration::from_secs(600),
-            },
-            1_700_000_000_000,
-        );
+        let summary = |auth_failures| crate::listen::FailureSummary {
+            auth_failures,
+            rate_limited: 4,
+            unpaired_closed: 5,
+            span: Duration::from_secs(601),
+            window: Duration::from_secs(600),
+        };
+        let e = auth_failed_event(&test_host(), "tls", summary(3), 1_700_000_000_000)
+            .expect("failures");
         assert_eq!(e.kind, hermitty_notify::EventKind::DeviceAuthFailed);
-        assert_eq!(e.data["source"], "listener");
-        assert_eq!(e.data["failures"], 3);
-        assert_eq!(e.data["rate_limited"], 4);
-        assert_eq!(e.data["unpaired_closed"], 5);
-        assert_eq!(e.data["seconds"], 600);
+        assert_eq!(e.data["path"], "tls");
+        assert_eq!(e.data["count"], 3);
+        assert_eq!(e.data["window_s"], 600);
+        assert_eq!(e.data.len(), 3);
         assert!(e.untrusted.is_empty());
         assert!(hermitty_notify::Event::from_json(&e.to_json(), &l).is_ok());
+        // Rate-limit hits alone are no failed authentication.
+        assert!(auth_failed_event(&test_host(), "broker", summary(0), 1).is_none());
 
         let key = hermitty_crypto::Identity::generate().unwrap();
         let entry = hermitty_pairing::DeviceEntry {
@@ -4600,9 +4590,9 @@ mod tests {
             1_700_000_000_000,
         );
         assert_eq!(e.kind, hermitty_notify::EventKind::DeviceRevoked);
-        assert_eq!(e.data["platform"], "android");
-        assert_eq!(e.data["role"], "read-write");
-        assert_eq!(e.data["reason"], "revoked");
+        assert_eq!(e.data["key_id"], entry.key_id().hex());
+        assert_eq!(e.data["by"], "admin");
+        assert_eq!(e.data.len(), 3);
         assert_eq!(e.untrusted, vec!["data.name".to_owned()]);
         let back = hermitty_notify::Event::from_json(&e.to_json(), &l).unwrap();
         assert!(!back.data["name"].as_str().unwrap().contains('\u{1b}'));

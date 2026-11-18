@@ -104,7 +104,7 @@ fn key_field(k: &EventKind) -> Option<&'static str> {
         EventKind::Silence => "seconds",
         EventKind::OscNotify => "body",
         EventKind::DevicePaired | EventKind::DeviceRevoked => "name",
-        EventKind::DeviceAuthFailed => "failures",
+        EventKind::DeviceAuthFailed => "count",
         EventKind::ServiceGrantFailed => "reason",
         EventKind::ServiceEnding => "service",
         EventKind::SyncConflict => "file",
