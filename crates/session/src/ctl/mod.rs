@@ -39,6 +39,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         Some("relay") => return relay::main(&args[1..]),
         // Phase 6 (supporter-services spec 16; WP-CLI6).
         Some("pair") => return pair::main(&args[1..]),
+        Some("remote") => return pair::remote_main(&args[1..]),
         Some("devices") => return devices::main(&args[1..]),
         Some("service") => return service::main(&args[1..]),
         Some("sync") => return sync::main(&args[1..]),

@@ -155,7 +155,6 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
 
 /// `ctl remote …` (dispatched from `ctl/mod.rs`; see the integration note
 /// in the package report).
-#[allow(dead_code)] // until the dispatch line in `ctl/mod.rs` exists
 pub(crate) fn remote_main(args: &[OsString]) -> ExitCode {
     let (alias, name) = match parse_remote(args) {
         Ok(v) => v,

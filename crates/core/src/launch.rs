@@ -223,6 +223,12 @@ pub fn session_usage() -> String {
          \x20      {0} notify test CHANNEL [-H HOST] | notify secret set|delete NAME [-H HOST]\n\
          \x20      {0} relay enroll URL | status | watch -H HOST | unwatch -H HOST\n\
          \x20      {0} hook PLUGIN-ID [ARGS...] | hook-env\n\
+         \x20      {0} pair [-H HOST] [--role ro|rw|admin] [--broker] [--join] [--ttl S] | pair accept\n\
+         \x20      {0} remote add ALIAS\n\
+         \x20      {0} devices [ls|rename|role|revoke|rotate-key|rotate-daemon-key|rotate-route] [-H HOST]\n\
+         \x20      {0} service set|show|clear|deposit|needs relay|sync|tunnel [-H HOST]\n\
+         \x20      {0} sync status|now|enable|invite|join|rotate|recovery\n\
+         \x20      {0} notify push -H HOST [--remove]\n\
          exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 daemon not running,\n\
          5 version mismatch, 6 transport failure\n",
         hermitty_brand::BINARY_NAME
