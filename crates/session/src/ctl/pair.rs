@@ -1411,6 +1411,29 @@ pub(crate) mod common {
                 self.secrets.borrow_mut().push(doc.to_owned());
                 Ok(self.missing.clone())
             }
+            fn broker_link_status(
+                &mut self,
+            ) -> Result<hermitty_session_client::BrokerLinkStatus, RequestError> {
+                self.note("broker_link_status")?;
+                self.link.clone().map_or_else(|| missing("link"), Ok)
+            }
+            fn rotate_own_key(
+                &mut self,
+                finish: bool,
+            ) -> Result<hermitty_session_client::OwnKeyRotation, RequestError> {
+                self.note(format!("rotate_own_key {finish}"))?;
+                self.own_key.clone().map_or_else(|| missing("own key"), Ok)
+            }
+            fn join_mint(
+                &mut self,
+                inv_id: [u8; 16],
+            ) -> Result<hermitty_session_client::JoinMaterial, RequestError> {
+                self.note(format!("join_mint {}", inv_id[0]))?;
+                self.join.clone().map_or_else(|| missing("join"), Ok)
+            }
+            fn join_deposit(&mut self, inv_id: [u8; 16], wrap: &[u8]) -> Result<(), RequestError> {
+                self.note(format!("join_deposit {} {}", inv_id[0], wrap.len()))
+            }
         }
 
         /// Hands out clones of one fake; records the hosts connected to.

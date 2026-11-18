@@ -138,6 +138,9 @@ pub(crate) fn run(op: &Op, host: Option<&str>, c: &dyn Connect, con: &mut Consol
                 if let Err(code) = show_one(&mut *d, con, *k) {
                     return code;
                 }
+                if *k == ServiceKind::Tunnel {
+                    show_link(&mut *d, con);
+                }
             }
             exit_code::SUCCESS
         }
@@ -279,6 +282,53 @@ fn show_one(d: &mut dyn Daemon, con: &mut Console<'_>, kind: ServiceKind) -> Res
     Ok(())
 }
 
+/// The Tunnel service's link lines (8.6, 9.4): its state, the named
+/// limits the service announced and the last refusal. A daemon that does
+/// not answer `BrokerLinkStatus` (an older one) adds nothing.
+fn show_link(d: &mut dyn Daemon, con: &mut Console<'_>) {
+    use hermitty_session_proto::msg::BrokerState;
+    let Ok(l) = d.broker_link_status() else {
+        return;
+    };
+    let state = match &l.state {
+        BrokerState::Off => "off".to_owned(),
+        BrokerState::Connecting => "connecting".to_owned(),
+        BrokerState::Registered { .. } => "registered".to_owned(),
+        BrokerState::NeedsGrant => "waiting for a grant".to_owned(),
+        BrokerState::Refused { reason, limit } => match limit {
+            Some(n) => format!("refused: {} (limit {})", common::clean(reason), common::clean(n)),
+            None => format!("refused: {}", common::clean(reason)),
+        },
+    };
+    let _ = writeln!(con.out, "  link: {state}");
+    if !l.limits.is_empty() {
+        let named: Vec<String> = l
+            .limits
+            .iter()
+            .map(|(n, v)| format!("{} {v}", common::clean(n)))
+            .collect();
+        let _ = writeln!(con.out, "  limits: {}", named.join(", "));
+    }
+    if let Some((reason, limit)) = &l.last_refusal {
+        match limit {
+            Some(n) => {
+                let _ = writeln!(
+                    con.out,
+                    "  last refusal: {} (limit {})",
+                    common::clean(reason),
+                    common::clean(n)
+                );
+            }
+            None => {
+                let _ = writeln!(con.out, "  last refusal: {}", common::clean(reason));
+            }
+        }
+    }
+    if let Some(e) = &l.error {
+        let _ = writeln!(con.out, "  not running: {}", common::clean(e));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use hermitty_session_client::{GrantNeeds, ServiceStatus};
@@ -389,7 +439,7 @@ mod tests {
             0
         );
         let out = io.out();
-        assert_eq!(out.lines().count(), 3, "{out}");
+        assert_eq!(out.lines().count(), 3, "no link lines without an answer: {out}");
         assert!(out.contains("grant expires in 3 h"), "{out}");
         for word in ["price", "tier", "level", "supporter"] {
             assert!(!out.to_lowercase().contains(word), "{out}");
@@ -412,6 +462,33 @@ mod tests {
         let mut io = Io::new("");
         assert_eq!(io.run(|con| run(&Op::Needs, Some("box"), &c, con)), 0);
         assert!(io.out().contains("relay, tunnel"));
+    }
+
+    #[test]
+    fn show_tunnel_adds_the_link_state_limits_and_last_refusal() {
+        let f = Fake {
+            link: Some(hermitty_session_client::BrokerLinkStatus {
+                state: hermitty_session_proto::msg::BrokerState::Registered {
+                    routing_id: [1; 16],
+                },
+                limits: vec![("max_devices".into(), 64)],
+                last_refusal: Some(("busy\x1b[2J".into(), Some("max_conns".into()))),
+                error: None,
+            }),
+            ..fake()
+        };
+        let c = FakeConnect::new(f);
+        let mut io = Io::new("");
+        let op = Op::Show {
+            kind: Some(ServiceKind::Tunnel),
+        };
+        assert_eq!(io.run(|con| run(&op, None, &c, con)), 0);
+        let out = io.out();
+        assert!(out.contains("  link: registered"), "{out}");
+        assert!(out.contains("  limits: max_devices 64"), "{out}");
+        assert!(out.contains("  last refusal: busy"), "{out}");
+        assert!(out.contains("(limit max_conns)"), "{out}");
+        assert!(!out.contains('\x1b'), "{out}");
     }
 
     #[test]
