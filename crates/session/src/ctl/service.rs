@@ -39,7 +39,7 @@ fn usage() -> String {
          {0} service clear relay|sync|tunnel [-H HOST]\n       \
          {0} service deposit relay|sync|tunnel -H HOST [--file FILE]\n       \
          {0} service needs [-H HOST]\n       \
-         (the URL and the grant are read from standard input or FILE, never an argument)",
+         (the address and the access token are read from standard input or FILE, never an argument)",
         hermitty_brand::BINARY_NAME
     )
 }
@@ -165,14 +165,14 @@ pub(crate) fn run(op: &Op, host: Option<&str>, c: &dyn Connect, con: &mut Consol
             match d.grant_needs() {
                 Ok(n) => {
                     if n.wanted.is_empty() {
-                        let _ = writeln!(con.out, "{what} wants no grants");
+                        let _ = writeln!(con.out, "{what} needs no access from any service");
                     } else {
                         let names: Vec<&str> = n.wanted.iter().map(|k| service_name(*k)).collect();
-                        let _ = writeln!(con.out, "{what} wants grants for: {}", names.join(", "));
+                        let _ = writeln!(con.out, "{what} needs access from: {}", names.join(", "));
                     }
                     exit_code::SUCCESS
                 }
-                Err(e) => req_fail(con, "grant needs", e),
+                Err(e) => req_fail(con, "access needs", e),
             }
         }
     }
@@ -222,7 +222,7 @@ fn deposit(
     kind: ServiceKind,
     file: Option<&Path>,
 ) -> u8 {
-    let prompt = format!("{} grant (not shown): ", service_name(kind));
+    let prompt = format!("{} access token (not shown): ", service_name(kind));
     let grant = match common::read_secret(con, file, &prompt, SECRET_MAX) {
         Ok(g) => g,
         Err(m) => return fail(con, exit_code::USAGE, &m),
@@ -238,7 +238,7 @@ fn deposit(
         Ok(()) => {
             let _ = writeln!(
                 con.out,
-                "{}: grant deposited with {what}",
+                "{}: access token handed to {what}",
                 service_name(kind)
             );
             exit_code::SUCCESS
@@ -250,9 +250,9 @@ fn deposit(
 fn state_text(s: ServiceState) -> &'static str {
     match s {
         ServiceState::Unconfigured => "not configured",
-        ServiceState::NoGrant => "configured, no grant yet",
+        ServiceState::NoGrant => "set up; waiting for access from the service",
         ServiceState::Ready => "ready",
-        ServiceState::Renewing => "renewing the grant",
+        ServiceState::Renewing => "renewing access",
         ServiceState::Failed => "the last request failed",
         ServiceState::Ending => "the service ends access",
     }
@@ -270,9 +270,9 @@ fn show_one(d: &mut dyn Daemon, con: &mut Console<'_>, kind: ServiceKind) -> Res
     if let Some(t) = s.grant_exp_ms {
         let when = common::within(con.now_ms, t);
         if when == "passed" {
-            line.push_str(", grant expired");
+            line.push_str(", access expired");
         } else {
-            line.push_str(&format!(", grant expires {when}"));
+            line.push_str(&format!(", access expires {when}"));
         }
     }
     if let Some(r) = &s.reason {
@@ -294,7 +294,7 @@ fn show_link(d: &mut dyn Daemon, con: &mut Console<'_>) {
         BrokerState::Off => "off".to_owned(),
         BrokerState::Connecting => "connecting".to_owned(),
         BrokerState::Registered { .. } => "registered".to_owned(),
-        BrokerState::NeedsGrant => "waiting for a grant".to_owned(),
+        BrokerState::NeedsGrant => "waiting for access from the service".to_owned(),
         BrokerState::Refused { reason, limit } => match limit {
             Some(n) => format!("refused: {} (limit {})", common::clean(reason), common::clean(n)),
             None => format!("refused: {}", common::clean(reason)),
@@ -440,7 +440,7 @@ mod tests {
         );
         let out = io.out();
         assert_eq!(out.lines().count(), 3, "no link lines without an answer: {out}");
-        assert!(out.contains("grant expires in 3 h"), "{out}");
+        assert!(out.contains("access expires in 3 h"), "{out}");
         for word in ["price", "tier", "level", "supporter"] {
             assert!(!out.to_lowercase().contains(word), "{out}");
         }

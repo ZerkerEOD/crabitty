@@ -265,13 +265,13 @@ pub(crate) fn paired_target(
     use hermitty_session_proto::msg::DialTarget;
     let file = device_dir.join(hermitty_sessiond::dial::KNOWN_FILE);
     let known = hermitty_pairing::KnownDaemons::load(&file)
-        .map_err(|e| format!("the known-daemons file: {e}"))?;
+        .map_err(|e| format!("the paired-hosts file: {e}"))?;
     let mut hits = known.daemons.iter().filter(|d| d.name == name);
     let d = hits
         .next()
-        .ok_or_else(|| format!("no paired daemon is named {name:?} (pair with it first)"))?;
+        .ok_or_else(|| format!("no paired host is named {name:?} (pair with it first)"))?;
     if hits.next().is_some() {
-        return Err(format!("more than one paired daemon is named {name:?}"));
+        return Err(format!("more than one paired host is named {name:?}"));
     }
     let key = d.key.sec1().to_vec();
     let direct = || {
@@ -292,10 +292,10 @@ pub(crate) fn paired_target(
         Some(PairedVia::Direct) => {
             direct().ok_or_else(|| format!("{name:?} has no direct endpoint"))
         }
-        Some(PairedVia::Hosted) => hosted().ok_or_else(|| format!("{name:?} has no hosted route")),
+        Some(PairedVia::Hosted) => hosted().ok_or_else(|| format!("{name:?} has no tunnel service route")),
         None => direct()
             .or_else(hosted)
-            .ok_or_else(|| format!("{name:?} has neither an endpoint nor a hosted route")),
+            .ok_or_else(|| format!("{name:?} has neither a direct address nor a tunnel service route")),
     }
 }
 
@@ -333,7 +333,7 @@ fn attach(
             let (name, via) = paired.unwrap_or_default();
             let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
                 exit_code::FAILURE,
-                "no home directory to find the session daemon in".to_owned(),
+                "no home directory to find the background session service in".to_owned(),
             ))?;
             let target = paired_target(&dirs.state.join("device"), name, via)
                 .map_err(|m| (exit_code::FAILURE, m))?;
@@ -347,7 +347,7 @@ fn attach(
         None => {
             let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
                 exit_code::FAILURE,
-                "no home directory to find the session daemon in".to_owned(),
+                "no home directory to find the background session service in".to_owned(),
             ))?;
             let e =
                 tr::Endpoint::from_env_or(&dirs).map_err(|e| fail(&ClientError::Transport(e)))?;
@@ -488,7 +488,7 @@ fn attach(
 /// 11.3): the session daemon adopts it, and its session is attached.
 pub(crate) fn local_tmux_refusal() -> String {
     format!(
-        "tmux on this host is attached through the session daemon: run `{0} tmux adopt -t NAME`, \
+        "tmux on this host is attached through the background session service: run `{0} tmux adopt -t NAME`, \
          then `{0} attach -t tmux:NAME`; `-H HOST` attaches a remote tmux server",
         hermitty_brand::BINARY_NAME
     )

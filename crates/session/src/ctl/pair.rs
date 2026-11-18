@@ -386,17 +386,17 @@ fn show(
     }
     match key {
         Some(k) => {
-            let _ = writeln!(out, "Daemon key fingerprint: {}", fingerprint(&k));
+            let _ = writeln!(out, "Host key fingerprint: {}", fingerprint(&k));
         }
         None => {
             let _ = writeln!(
                 out,
-                "Daemon key fingerprint: unknown (the daemon has no key yet)"
+                "Host key fingerprint: unknown (the host has no key yet)"
             );
         }
     }
     if let Some(r) = route.as_mut() {
-        let _ = writeln!(out, "Hosted route: {}", sanitize(&r.url, 2048));
+        let _ = writeln!(out, "Tunnel service route: {}", sanitize(&r.url, 2048));
         r.ticket.0.fill(0);
     }
     let _ = writeln!(
@@ -409,7 +409,7 @@ fn show(
         let _ = writeln!(
             out,
             "Warning: the invitation names no address. Turn on the listener \
-             ([sessiond.listen]) or the hosted channel (--broker with [broker] enabled)."
+             ([sessiond.listen]) or the tunnel service (--broker with [broker] enabled)."
         );
     }
     let _ = out.flush();
@@ -514,7 +514,7 @@ fn accept(
     drop(secret);
     let mut d = match c.connect(None, true) {
         Ok(d) => d,
-        Err(e) => return common::client_fail(con, "the local daemon", &e),
+        Err(e) => return common::client_fail(con, "this computer's background session service", &e),
     };
     let first = match d.pair_via(&target.0, &name, platform, None) {
         Ok(p) => p,
@@ -529,7 +529,7 @@ fn accept(
                 None if con.interactive => {
                     let _ = writeln!(
                         con.err,
-                        "The daemon at {} presents the key\n  {fp}\nCompare it with the \
+                        "The host at {} presents the key\n  {fp}\nCompare it with the \
                          fingerprint `{} pair` shows on that host.",
                         sanitize(addr, 255),
                         hermitty_brand::BINARY_NAME
@@ -541,7 +541,7 @@ fn accept(
                         con,
                         exit_code::FAILURE,
                         &format!(
-                            "the daemon presents the key {fp}; cannot ask to compare it \
+                            "the host presents the key {fp}; cannot ask to compare it \
                              without a terminal: give --fingerprint (nothing was sent)"
                         ),
                     );
@@ -616,7 +616,7 @@ pub(crate) fn remote_add(
     };
     let mut local = match c.connect(None, true) {
         Ok(d) => d,
-        Err(e) => return common::client_fail(con, "the local daemon", &e),
+        Err(e) => return common::client_fail(con, "this computer's background session service", &e),
     };
     let daemon = match remote.identity(IdentityWhich::Daemon) {
         Ok(k) => k,
@@ -676,7 +676,7 @@ pub(crate) fn remote_add(
     {
         let _ = writeln!(
             con.err,
-            "{}: the known-daemons file was not updated: {e}",
+            "{}: the paired-hosts file was not updated: {e}",
             hermitty_brand::BINARY_NAME
         );
     }
@@ -691,7 +691,7 @@ fn record_known(
     p: &hermitty_session_client::Paired,
 ) -> Result<(), String> {
     let key = hermitty_crypto::PublicKey::from_sec1(public)
-        .map_err(|_| "the daemon key is not a P-256 point".to_owned())?;
+        .map_err(|_| "the host key is not a P-256 point".to_owned())?;
     let store = hermitty_sessiond::dial::KnownStore::new(device_dir.to_path_buf());
     let entry = hermitty_pairing::KnownDaemon {
         key,
@@ -706,7 +706,7 @@ fn record_known(
     };
     match store.add(entry) {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(_)) => Err("this daemon is already known with another key".into()),
+        Ok(Err(_)) => Err("this host is already known with another key".into()),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -991,7 +991,7 @@ pub(crate) mod common {
     fn local_endpoint() -> Result<Endpoint, TransportError> {
         let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or_else(|| {
             TransportError::Io(std::io::Error::other(
-                "no home directory: cannot find the session daemon's endpoint",
+                "no home directory: cannot find the background session service's endpoint",
             ))
         })?;
         Endpoint::from_env_or(&dirs)
@@ -1081,7 +1081,7 @@ pub(crate) mod common {
                 con,
                 exit_code::FAILURE,
                 &format!(
-                    "{what}: {} (an older daemon, or this part is not built in it)",
+                    "{what}: {} (an older session service, or this part is not built in it)",
                     f.not_granted()
                 ),
             ),
@@ -1089,11 +1089,11 @@ pub(crate) mod common {
         }
     }
 
-    /// "the local daemon" or "HOST's daemon".
+    /// "this computer's background session service" or "HOST's daemon".
     pub(crate) fn daemon_word(host: Option<&str>) -> String {
         match host {
-            Some(h) => format!("{}'s daemon", sanitize(h, 255)),
-            None => "the local daemon".into(),
+            Some(h) => format!("{}'s session service", sanitize(h, 255)),
+            None => "this computer's background session service".into(),
         }
     }
 

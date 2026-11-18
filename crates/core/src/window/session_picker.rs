@@ -28,7 +28,7 @@ impl Via {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Direct => "direct",
-            Self::Hosted => "hosted channel",
+            Self::Hosted => "tunnel service",
         }
     }
 }

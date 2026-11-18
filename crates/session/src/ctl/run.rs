@@ -121,7 +121,7 @@ fn unexpected(reply: ControlMsg) -> Fail {
         }
         _ => Fail::Client(ClientError::Daemon {
             code: ErrorCode::Protocol,
-            message: "unexpected reply from the daemon".into(),
+            message: "unexpected reply from the session service".into(),
         }),
     }
 }
@@ -258,7 +258,7 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             let Some(path) = c.local_endpoint() else {
                 return Err(Fail::Code(con.fail(
                     exit_code::NOT_RUNNING,
-                    "cannot find the session daemon's endpoint",
+                    "cannot find the background session service's endpoint",
                 )));
             };
             let e = hermitty_session_transport::Endpoint { path };
@@ -353,7 +353,7 @@ fn hook_env(c: &dyn Connector, con: &mut Console<'_>, tmux: Option<u32>) -> Resu
     let Some(socket) = c.local_endpoint() else {
         return Err(Fail::Code(con.fail(
             exit_code::FAILURE,
-            "cannot find the session daemon's endpoint",
+            "cannot find the background session service's endpoint",
         )));
     };
     let mut p = c.connect(None, None, false)?;
@@ -366,7 +366,7 @@ fn hook_env(c: &dyn Connector, con: &mut Console<'_>, tmux: Option<u32>) -> Resu
         if matches!(reply, ControlMsg::TmuxPaneIs { .. }) {
             return Err(Fail::Code(con.fail(
                 exit_code::FAILURE,
-                "this tmux pane is not in a tmux session the session daemon adopted",
+                "this tmux pane is not in a tmux session the background session service adopted",
             )));
         }
         return Err(unexpected(reply));
@@ -393,7 +393,7 @@ fn kill_server(
     let mut p = c.connect(host, None, false)?;
     let sessions = p.list(false)?;
     let q = format!(
-        "end all {} sessions and stop the session daemon? [y/N] ",
+        "end all {} sessions and stop the background session service? [y/N] ",
         sessions.len()
     );
     con.confirm(yes, &q).map_err(Fail::Code)?;
@@ -595,13 +595,13 @@ pub(crate) fn logind_note(f: &LogindFacts) -> Option<String> {
     Some(if f.unit_installed {
         format!(
             "note: logind ends your processes at logout (KillUserProcesses=yes); \
-             sessions survive it when the daemon runs as the user unit {unit} with \
+             sessions survive it when the background session service runs as the user unit {unit} with \
              lingering on: loginctl enable-linger"
         )
     } else {
         format!(
             "note: logind ends your processes at logout (KillUserProcesses=yes), \
-             which would end an on-demand daemon and its sessions; install the user \
+             which would end an on-demand background session service and its sessions; install the user \
              unit {unit} and run loginctl enable-linger"
         )
     })

@@ -269,7 +269,7 @@ fn enroll(
     let token_text = String::from_utf8_lossy(&token.0).into_owned();
     let mut local = match c.connect(None, None, true) {
         Ok(p) => p,
-        Err(e) => return client_fail(con, "the local daemon", &e),
+        Err(e) => return client_fail(con, "this computer's background session service", &e),
     };
     let r = local.control(ControlMsg::RelayEnroll {
         url: url.to_owned(),
@@ -307,7 +307,7 @@ fn local_status(local: &mut dyn Port) -> Result<RelayStatusReply, ClientError> {
 fn status(c: &dyn Connector, con: &mut Console<'_>) -> u8 {
     let mut local = match c.connect(None, None, false) {
         Ok(p) => p,
-        Err(e) => return client_fail(con, "the local daemon", &e),
+        Err(e) => return client_fail(con, "this computer's background session service", &e),
     };
     let s = match local_status(&mut *local) {
         Ok(s) => s,
@@ -386,12 +386,12 @@ fn local_host_name() -> String {
 fn watch(c: &dyn Connector, con: &mut Console<'_>, host: &str, me: &str) -> u8 {
     let mut local = match c.connect(None, None, true) {
         Ok(p) => p,
-        Err(e) => return client_fail(con, "the local daemon", &e),
+        Err(e) => return client_fail(con, "this computer's background session service", &e),
     };
     let public = match local.control(ControlMsg::IdentityRequest) {
         Ok(ControlMsg::IdentityKey { public, .. }) => public,
         Ok(_) => return fail(con, exit_code::FAILURE, "unexpected reply"),
-        Err(e) => return client_fail(con, "this daemon's key", &e),
+        Err(e) => return client_fail(con, "this computer's session service key", &e),
     };
     let own = match local_status(&mut *local) {
         Ok(s) => s.enrollment.map(|e| e.url),
@@ -415,7 +415,7 @@ fn watch(c: &dyn Connector, con: &mut Console<'_>, host: &str, me: &str) -> u8 {
         let ok = con.interactive
             && (con.ask)(&format!(
                 "{host} ({label}) reports its relay as {origin}.\n\
-                 This daemon will poll that address for {host}'s alerts. Use it? [y/N] "
+                 This computer will poll that address for {host}'s alerts. Use it? [y/N] "
             ));
         if !ok {
             let _ = remote.control(ControlMsg::Unwatch { handle: g.handle });
@@ -454,7 +454,7 @@ fn is_host_id(s: &str) -> bool {
 fn unwatch(c: &dyn Connector, con: &mut Console<'_>, host: &str) -> u8 {
     let mut local = match c.connect(None, None, false) {
         Ok(p) => p,
-        Err(e) => return client_fail(con, "the local daemon", &e),
+        Err(e) => return client_fail(con, "this computer's background session service", &e),
     };
     let held = match local_status(&mut *local) {
         Ok(s) => s.watching,

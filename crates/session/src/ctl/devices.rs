@@ -278,7 +278,7 @@ pub(crate) fn run(op: &Op, host: Option<&str>, c: &dyn Connect, con: &mut Consol
         Op::RotateDaemonKey { step, yes } => rotate(&mut *d, con, *step, *yes, &what),
         Op::RotateRoute { yes } => {
             let q = "Use a new broker routing id? Every device must get a new ticket (over a \
-                     direct or SSH connection) before it can use the hosted channel again. [y/N] ";
+                     direct or SSH connection) before it can use the tunnel service again. [y/N] ";
             if !common::confirm(con, *yes, q) {
                 return fail(
                     con,
@@ -468,7 +468,7 @@ fn rotate(
             );
         }
         RotationStep::Switch { .. } => {
-            let _ = writeln!(con.out, "switched: the daemon presents the new key");
+            let _ = writeln!(con.out, "switched: this host presents the new key");
         }
         RotationStep::Status => {}
     }

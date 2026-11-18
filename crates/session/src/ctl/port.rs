@@ -95,12 +95,12 @@ pub(crate) fn message_for(e: &ClientError) -> String {
     use hermitty_session_proto::text::{MESSAGE_MAX, sanitize};
     match e {
         ClientError::Transport(TransportError::NotRunning) => {
-            "the session daemon is not running".into()
+            "the background session service is not running".into()
         }
         ClientError::Transport(TransportError::Ssh(f)) => format!("ssh failed: {}", ssh_text(f)),
         ClientError::Daemon { message, .. } => sanitize(message, MESSAGE_MAX),
         ClientError::Refused { message, .. } => {
-            format!("the daemon refused: {}", sanitize(message, MESSAGE_MAX))
+            format!("the session service refused: {}", sanitize(message, MESSAGE_MAX))
         }
         other => sanitize(&other.to_string(), MESSAGE_MAX),
     }
@@ -227,7 +227,7 @@ impl Connector for Live {
 fn local_endpoint() -> Result<Endpoint, TransportError> {
     let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or_else(|| {
         TransportError::Io(std::io::Error::other(
-            "no home directory: cannot find the session daemon's endpoint",
+            "no home directory: cannot find the background session service's endpoint",
         ))
     })?;
     Endpoint::from_env_or(&dirs)

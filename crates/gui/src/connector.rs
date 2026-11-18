@@ -271,7 +271,7 @@ impl Connector {
             return Ok(e.clone());
         }
         let dirs = hermitty_config::dirs::AppDirs::from_env()
-            .ok_or("no home directory to find the session daemon in")?;
+            .ok_or("no home directory to find the background session service in")?;
         Endpoint::from_env_or(&dirs).map_err(|e| e.to_string())
     }
 
@@ -530,7 +530,7 @@ impl Connector {
             // No direct local transport (spec 11.1, 11.3): the session
             // daemon adopts a local tmux server.
             return Err(format!(
-                "tmux on this host is attached through the session daemon: run `{0} tmux adopt -t NAME`, then `{0} attach -t tmux:NAME --window`; a host alias attaches a remote tmux server",
+                "tmux on this host is attached through the background session service: run `{0} tmux adopt -t NAME`, then `{0} attach -t tmux:NAME --window`; a host alias attaches a remote tmux server",
                 hermitty_brand::BINARY_NAME
             ));
         };
@@ -701,7 +701,7 @@ mod paired_tests {
 fn text(e: &ClientError) -> String {
     match e {
         ClientError::Transport(TransportError::NotRunning) => {
-            "the session daemon is not running".into()
+            "the background session service is not running".into()
         }
         other => other.to_string(),
     }
