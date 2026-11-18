@@ -17,10 +17,12 @@ publish.workspace = true
 crate-type = ["lib", "staticlib"]
 
 [dependencies]
+# ECDH P-256 and AES-128-GCM for RFC 8291 (`open::webpush`); already in the
+# graph through hermitty-crypto, so the extension gains nothing new.
+aws-lc-rs.workspace = true
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-crypto = { version = "0.0.0", path = "../crypto" }
 hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
-base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uniffi.workspace = true

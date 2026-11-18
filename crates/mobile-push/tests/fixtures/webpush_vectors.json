@@ -1,0 +1,58 @@
+{
+  "comment": "RFC 8291 aes128gcm Web Push bodies as the relay's webpush provider builds them (internal/push/webpush/WIRE.md). All binary values base64url without padding. plaintext is what is encrypted: for relay vectors the ASCII of base64url(payload); the receiver decrypts body with ua_private and auth and gets plaintext. Test keys only.",
+  "vectors": [
+    {
+      "name": "rfc8291_appendix_a",
+      "note": "inputs of RFC 8291 Appendix A as remembered; every intermediate value the appendix lists matched (TestRFC8291AppendixA); body is computed here, the appendix's own body text was not re-read",
+      "ua_private": "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94",
+      "ua_public": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+      "auth": "BTBZMqHH6r4Tts7J_aSIgg",
+      "as_private": "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw",
+      "as_public": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8",
+      "salt": "DGv6ra1nlYgDCS1FRnbzlw",
+      "plaintext": "When I grow up, I want to be a watermelon",
+      "token": "{\"endpoint\":\"https://push.example.org/wpush/v2/TESTKEY-endpoint\",\"p256dh\":\"BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4\",\"auth\":\"BTBZMqHH6r4Tts7J_aSIgg\"}",
+      "cek": "oIhVW04MRdy2XN9CiKLxTg",
+      "nonce": "4h_95klXJ5E_qnoN",
+      "body": "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN",
+      "record_size": 4096,
+      "description": "aes128gcm, one record, delimiter 0x02, no padding"
+    },
+    {
+      "name": "relay_sealed_push",
+      "note": "a sealed push payload (0x01 ‖ nonce ‖ ciphertext ‖ tag; filler bytes)",
+      "ua_private": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "ua_public": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+      "auth": "EREREREREREREREREREREQ",
+      "as_private": "ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA",
+      "as_public": "BA5TngETBKBq1VIiemd6OIzuJRz-FUhuWuAiMKedWQ7g3ncquBGlH9Xx41U76ZfcoItYxl0ln5Q4aVROA6npW2I",
+      "salt": "MzMzMzMzMzMzMzMzMzMzMw",
+      "payload": "AaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWl",
+      "plaintext": "AaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWl",
+      "token": "{\"endpoint\":\"https://push.example.org/wpush/v2/TESTKEY-endpoint\",\"p256dh\":\"BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q\",\"auth\":\"EREREREREREREREREREREQ\"}",
+      "cek": "pPzimC9SeqZbW_klA-9MLg",
+      "nonce": "xPyOtz7plDw7uTcZ",
+      "body": "MzMzMzMzMzMzMzMzMzMzMwAAEABBBA5TngETBKBq1VIiemd6OIzuJRz-FUhuWuAiMKedWQ7g3ncquBGlH9Xx41U76ZfcoItYxl0ln5Q4aVROA6npW2LriFSccc2BLcbrqoq1mx_qG7sre_1lSsJK-3-okNc6dR_p1oWoBTEyC-EgekIoYyq7S90MYU-P_URIb1NOI4O6GiRpmOxG4ioKDhIc8x-Wh9cMZg2O7tte6777aSolK7eHbrI23sO6nD4x0lpm",
+      "record_size": 4096,
+      "description": "aes128gcm, one record, delimiter 0x02, no padding"
+    },
+    {
+      "name": "relay_notice_push",
+      "note": "a dead-man's-switch notice payload (supporter-services spec 10.4)",
+      "ua_private": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "ua_public": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+      "auth": "EREREREREREREREREREREQ",
+      "as_private": "QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEA",
+      "as_public": "BInA1DsI4JFz7-hsgJDlEFpE4TTEzHYCXpjlyWq79XKEiqmndo-H5qkQckevj77eeHSOC4S0sRoAogKZjKImCTY",
+      "salt": "VVVVVVVVVVVVVVVVVVVVVQ",
+      "payload": "eyJ2IjoxLCJub3RpY2UiOiJBUSIsImhhbmRsZSI6IjAwMDEwMjAzMDQwNTA2MDcwODA5MGEwYjBjMGQwZTBmIn0",
+      "plaintext": "eyJ2IjoxLCJub3RpY2UiOiJBUSIsImhhbmRsZSI6IjAwMDEwMjAzMDQwNTA2MDcwODA5MGEwYjBjMGQwZTBmIn0",
+      "token": "{\"endpoint\":\"https://push.example.org/wpush/v2/TESTKEY-endpoint\",\"p256dh\":\"BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q\",\"auth\":\"EREREREREREREREREREREQ\"}",
+      "cek": "6jIrBLtl_gVSp3lUPdwmNw",
+      "nonce": "C10VKzcKkjbuiEBj",
+      "body": "VVVVVVVVVVVVVVVVVVVVVQAAEABBBInA1DsI4JFz7-hsgJDlEFpE4TTEzHYCXpjlyWq79XKEiqmndo-H5qkQckevj77eeHSOC4S0sRoAogKZjKImCTYilT3KApRivzjVnCHLQyTqElUwKAf4Vcw04QOefGpV_svRo1JF0WkpgyIh9eQYMdSozUSVWjSxCQGuFKyQMKx-s7NcPBkHAPTJD2PfYz5nUr72YphYRWaIJGIApbj_J3Sq-byCYq8hkw",
+      "record_size": 4096,
+      "description": "aes128gcm, one record, delimiter 0x02, no padding"
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+# cargo-fuzz project for hermitty-mobile-push (docs/specs/mobile.md 20.1).
+#
+# Kept out of the repository workspace like the other fuzz projects: it
+# declares its own workspace, so the root `cargo` commands, `cargo deny`
+# and `just ci` never see libFuzzer. Each target's body is
+# `hermitty_mobile_push::open::fuzz::<target>`, which the crate's stable
+# replay test (`tests/fuzz_replay.rs`) also runs over `seeds/` and
+# `regressions/`.
+#
+#   cargo +nightly fuzz run push_open --fuzz-dir crates/mobile-push/fuzz -- \
+#       -max_total_time=600 crates/mobile-push/fuzz/corpus/push_open \
+#       crates/mobile-push/fuzz/seeds/push_open
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-mobile-push-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-mobile-push = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "push_open"
+path = "fuzz_targets/push_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webpush_body"
+path = "fuzz_targets/webpush_body.rs"
+test = false
+doc = false
+bench = false
