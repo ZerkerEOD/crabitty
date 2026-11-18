@@ -162,6 +162,7 @@ fn desktop(server: &Server, tls: bool, extra: &str) -> TestDaemon {
     .expect("desktop daemon")
 }
 
+#[track_caller]
 fn sync_now(c: &TestConn) {
     c.send(ControlMsg::SyncNow);
     let m = c.expect("SyncNow answer", |m| {
@@ -424,7 +425,17 @@ fn two_desktops_join_sync_conflict_rotate_and_refuse_a_rollback() {
     std::fs::remove_dir_all(server.data()).unwrap();
     copy_dir(&old.0.join("data"), &server.data());
     server.run();
-    sync_now(&cb);
+    // The listing already offers the older version: the round stops and
+    // says so (the status keeps the reason).
+    cb.send(ControlMsg::SyncNow);
+    match cb.expect("SyncNow answer", |m| {
+        matches!(m, ControlMsg::Done | ControlMsg::Error { .. })
+    }) {
+        ControlMsg::Error { message, .. } => {
+            assert!(message.contains("refused"), "{message}");
+        }
+        m => panic!("a rollback was accepted: {m:?}"),
+    }
     wait_status(&cb, "the rollback is reported", |s| {
         s.error.as_deref().is_some_and(|e| e.contains("refused"))
     });
