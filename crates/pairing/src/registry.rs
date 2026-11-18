@@ -110,6 +110,11 @@ pub struct DaemonRotation {
     pub next_key_id: KeyId,
     /// When it was announced (Unix ms).
     pub announced_ms: u64,
+    /// The registered devices that acknowledged the next key (`RotationAck`;
+    /// at most [`MAX_DEVICES`], each once; J2). Written only when not empty,
+    /// so a file without acknowledgements is byte-for-byte the earlier
+    /// format.
+    pub acked: Vec<KeyId>,
 }
 
 /// A burned invitation id and when it was burned (4.2 as amended at J1).
@@ -199,6 +204,11 @@ impl Registry {
                     Ok::<_, PairError>(DaemonRotation {
                         next_key_id: KeyId(unhex16(&r.next_key_id)?),
                         announced_ms: r.announced_ms,
+                        acked: r
+                            .acked
+                            .iter()
+                            .map(|h| Ok(KeyId(unhex16(h)?)))
+                            .collect::<Result<_, PairError>>()?,
                     })
                 })
                 .transpose()?,
@@ -234,6 +244,7 @@ impl Registry {
             daemon_rotation: self.daemon_rotation.as_ref().map(|r| RotationJson {
                 next_key_id: r.next_key_id.hex(),
                 announced_ms: r.announced_ms,
+                acked: r.acked.iter().map(KeyId::hex).collect(),
             }),
         };
         let b = serde_json::to_vec_pretty(&f).map_err(|_| PairError::Invalid("registry"))?;
@@ -255,6 +266,16 @@ impl Registry {
             let id = d.key_id();
             if self.devices[..i].iter().any(|o| o.key_id() == id) {
                 return Err(PairError::Invalid("registry (a device key twice)"));
+            }
+        }
+        if let Some(r) = &self.daemon_rotation {
+            if r.acked.len() > MAX_DEVICES {
+                return Err(PairError::Invalid("registry (list too long)"));
+            }
+            for (i, a) in r.acked.iter().enumerate() {
+                if r.acked[..i].contains(a) {
+                    return Err(PairError::Invalid("registry (an acknowledgement twice)"));
+                }
             }
         }
         Ok(())
@@ -613,6 +634,8 @@ struct DeniedJson {
 struct RotationJson {
     next_key_id: String,
     announced_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    acked: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]

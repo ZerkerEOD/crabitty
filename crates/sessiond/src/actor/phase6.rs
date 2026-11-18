@@ -5,9 +5,14 @@
 //! The actor enforces what the spec fixes per kind before a port sees a
 //! request, so no port can forget it (threat model 9 items 6 and 7):
 //! - daemon-to-client kinds sent by a client are protocol errors;
-//! - `ServiceSet`, `EnrollNonce`, `EnrollOverSsh` and `Dial` never on a
-//!   `Tls` or `Broker` connection (6.6); `DeviceProof` and `Dial` only from
-//!   a local peer (7.4, 6.5);
+//! - `ServiceSet`, `EnrollNonce`, `EnrollOverSsh`, `Dial`,
+//!   `RotateDaemonKey`, `SyncRotate` and `SyncRecovery` never on a `Tls` or
+//!   `Broker` connection (6.6; the last three decided at J2);
+//!   `DeviceProof`, `Dial` and `PairVia` only from a local peer (7.4, 6.5,
+//!   J2);
+//! - a `PushTarget` naming a relay other than the one this daemon is
+//!   enrolled with is refused (10.3, decided at J2): the daemon can send
+//!   pushes only through its own relay;
 //! - the admin kinds of 6.4 only from an admin peer with a read-write
 //!   ceiling and no read-only attachment (the Phase 5 rule, 4.3, 6.6);
 //! - the paired-device kinds ("for itself") only on a connection
@@ -61,6 +66,8 @@ enum Route {
     Managed,
     Ticket,
     Dial,
+    PairVia,
+    Rotate,
 }
 
 fn route(c: &ControlMsg) -> Option<Route> {
@@ -88,10 +95,12 @@ fn route(c: &ControlMsg) -> Option<Route> {
         | C::GrantNeeds
         | C::WatchPaired { .. }
         | C::PushTarget { .. } => Route::Services,
-        C::SyncStatus => Route::Sync,
+        C::SyncStatus | C::SyncNow | C::SyncRotate | C::SyncRecovery => Route::Sync,
         C::ManagedApply { .. } => Route::Managed,
         C::TicketRenew => Route::Ticket,
         C::Dial { .. } => Route::Dial,
+        C::PairVia { .. } => Route::PairVia,
+        C::RotateDaemonKey { .. } => Route::Rotate,
         _ => return None,
     })
 }
@@ -117,6 +126,10 @@ fn daemon_to_client(c: &ControlMsg) -> bool {
             | C::SyncStatusReply(_)
             | C::JoinWrap { .. }
             | C::ManagedApplied { .. }
+            | C::PairedVia { .. }
+            | C::PairViaCheck { .. }
+            | C::DaemonKeyRotation { .. }
+            | C::RecoveryCode { .. }
     )
 }
 
@@ -140,6 +153,11 @@ fn admin_only(c: &ControlMsg) -> bool {
             | C::GrantNeeds
             | C::SyncStatus
             | C::ManagedApply { .. }
+            | C::PairVia { .. }
+            | C::RotateDaemonKey { .. }
+            | C::SyncNow
+            | C::SyncRotate
+            | C::SyncRecovery
     )
 }
 
@@ -166,12 +184,20 @@ fn transport_refusal(c: &ControlMsg, p: &PeerInfo) -> Option<&'static str> {
     use ControlMsg as C;
     match c {
         C::PairRequest { .. } => Some("this connection is already past pairing"),
-        C::ServiceSet { .. } | C::EnrollNonce | C::EnrollOverSsh { .. } | C::Dial { .. }
+        C::ServiceSet { .. }
+        | C::EnrollNonce
+        | C::EnrollOverSsh { .. }
+        | C::Dial { .. }
+        | C::RotateDaemonKey { .. }
+        | C::SyncRotate
+        | C::SyncRecovery
             if network(p) =>
         {
             Some("not over a network connection")
         }
-        C::DeviceProof { .. } | C::Dial { .. } if p.kind != PeerKind::Local => {
+        C::DeviceProof { .. } | C::Dial { .. } | C::PairVia { .. }
+            if p.kind != PeerKind::Local =>
+        {
             Some("only from this machine's own clients")
         }
         _ => None,
@@ -319,7 +345,17 @@ impl Actor {
                 }
             },
             Route::Services => match self.ports.services.clone() {
-                Some(s) => self.on_worker(conn, move || s.answer(&peer, c)),
+                Some(s) => {
+                    let relay = self.ports.relay.clone();
+                    self.on_worker(conn, move || {
+                        if let ControlMsg::PushTarget { relay_url, .. } = &c
+                            && let Some(refusal) = push_relay_refusal(relay.as_deref(), relay_url)
+                        {
+                            return refusal;
+                        }
+                        s.answer(&peer, c)
+                    });
+                }
                 None => {
                     self.send(conn, unsupported("service agent (not built yet)"));
                 }
@@ -372,7 +408,68 @@ impl Actor {
             Route::Dial => {
                 self.send(conn, unsupported("dialler (not built yet)"));
             }
+            Route::PairVia => match self.ports.dial.clone() {
+                Some(d) => self.on_worker(conn, move || d.pair_via(&peer, c)),
+                None => {
+                    self.send(conn, unsupported("dialler (not built yet)"));
+                }
+            },
+            Route::Rotate => match (self.ports.devices.clone(), c) {
+                (Some(d), ControlMsg::RotateDaemonKey { step }) => {
+                    let h = self.h.clone();
+                    self.on_worker(conn, move || {
+                        let answer = d.rotate_daemon(step);
+                        // 7.7: the devices connected now learn the next key
+                        // at once; those connecting later get it from the
+                        // registry as they connect.
+                        if step == hermitty_session_proto::msg::RotationStep::Begin
+                            && matches!(answer, ControlMsg::DaemonKeyRotation { .. })
+                            && let Some(m) = d.daemon_rotation()
+                        {
+                            h.post(ActorMsg::DaemonRotationAnnounce(m));
+                        }
+                        answer
+                    });
+                }
+                _ => {
+                    self.send(conn, unsupported("device registry"));
+                }
+            },
         }
+    }
+
+    /// `ActorMsg::DaemonRotationAnnounce`: the next daemon key to every
+    /// connected device that negotiated `DEVICES` (7.7).
+    pub(super) fn announce_rotation(&self, m: &ControlMsg) {
+        for c in &self.accepted {
+            if let Some(i) = self.h.port(*c)
+                && key_id_of(&i.peer).is_some()
+                && i.features & hermitty_session_proto::features::DEVICES != 0
+            {
+                self.send(*c, m.clone());
+            }
+        }
+    }
+
+    /// A device connection was accepted: while a daemon key rotation runs,
+    /// it gets the `DaemonRotation` (7.7; built off the actor, since it
+    /// reads the key store).
+    pub(super) fn rotation_on_connect(&self, conn: ConnId) {
+        let (Some(d), Some(info)) = (self.ports.devices.clone(), self.h.port(conn)) else {
+            return;
+        };
+        if key_id_of(&info.peer).is_none()
+            || info.features & hermitty_session_proto::features::DEVICES == 0
+        {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("sessiond-rotation".into())
+            .spawn(move || {
+                if let Some(m) = d.daemon_rotation() {
+                    info.port.send(hermitty_session_proto::Message::Control(m));
+                }
+            });
     }
 
     /// Answers `f()` on a request worker, at most [`PHASE6_WORKERS`] at
@@ -394,6 +491,53 @@ impl Actor {
             let _slot = slot;
             f()
         });
+    }
+}
+
+/// 10.3 (decided at J2): a daemon sends pushes only through the relay it
+/// is enrolled with (`POST /v1/push/{id}/send` is signed by the daemon key
+/// the relay knows), so a `PushTarget` naming another relay could never be
+/// served and is refused with a clear error. Origins and paths compare
+/// after the service-URL parse (scheme and host case, default port).
+fn push_relay_refusal(
+    relay: Option<&dyn crate::msg::RelayPort>,
+    asked: &str,
+) -> Option<ControlMsg> {
+    let refuse = |m: &str| {
+        Some(ControlMsg::Error {
+            code: ErrorCode::Invalid,
+            message: m.into(),
+            about: ErrorAbout::Request,
+        })
+    };
+    let Ok(asked) = hermitty_grant::ServiceUrl::parse(asked, hermitty_grant::Service::Relay) else {
+        return refuse("the push target's relay URL is not a service URL");
+    };
+    let enrolled = relay.and_then(|r| r.status().enrollment.map(|e| e.url));
+    let Some(enrolled) = enrolled else {
+        return refuse(
+            "this daemon is not enrolled with a relay, so it cannot send pushes; enrol it with the \
+             relay the device registered with",
+        );
+    };
+    // Scheme and host case and the default port do not tell relays apart.
+    let norm = |u: &hermitty_grant::ServiceUrl| {
+        let (base, origin) = (u.base(), u.origin());
+        let path = base[origin.len()..].to_owned();
+        let mut o = origin.to_ascii_lowercase();
+        for (scheme, port) in [("https://", ":443"), ("http://", ":80")] {
+            if o.starts_with(scheme) && o.ends_with(port) {
+                o.truncate(o.len() - port.len());
+            }
+        }
+        o + &path
+    };
+    match hermitty_grant::ServiceUrl::parse(&enrolled, hermitty_grant::Service::Relay) {
+        Ok(e) if norm(&e) == norm(&asked) => None,
+        _ => refuse(
+            "the push target names a relay other than the one this daemon is enrolled with; a \
+             daemon sends pushes only through its own relay",
+        ),
     }
 }
 
@@ -473,6 +617,110 @@ mod tests {
         }
         assert!(route(&ControlMsg::Nonce { nonce: [0; 32] }).is_none());
         assert!(daemon_to_client(&ControlMsg::Nonce { nonce: [0; 32] }));
+    }
+
+    /// J2: `PairVia` only from a local peer; `RotateDaemonKey`,
+    /// `SyncRotate` and `SyncRecovery` never over a network connection;
+    /// `SyncNow` from any admin.
+    #[test]
+    fn the_j2_kinds_follow_their_transport_rules() {
+        use hermitty_session_proto::msg::{PairTarget, Platform, RotationStep};
+        let tls = peer(PeerKind::Tls, Some(&"ab".repeat(16)));
+        let broker = peer(PeerKind::Broker, Some(&"ab".repeat(16)));
+        let ssh = peer(PeerKind::Ssh, None);
+        let local = peer(PeerKind::Local, None);
+        let via = ControlMsg::PairVia {
+            target: PairTarget::Uri { uri: "x".into() },
+            name: "desk".into(),
+            platform: Platform::Linux,
+            expect_key_id: None,
+        };
+        for p in [&tls, &broker, &ssh] {
+            assert!(transport_refusal(&via, p).is_some(), "{:?}", p.kind);
+        }
+        assert!(transport_refusal(&via, &local).is_none());
+        let rotate = ControlMsg::RotateDaemonKey {
+            step: RotationStep::Begin,
+        };
+        for c in [&rotate, &ControlMsg::SyncRotate, &ControlMsg::SyncRecovery] {
+            for p in [&tls, &broker] {
+                assert!(transport_refusal(c, p).is_some(), "{c:?} {:?}", p.kind);
+            }
+            for p in [&ssh, &local] {
+                assert!(transport_refusal(c, p).is_none(), "{c:?} {:?}", p.kind);
+            }
+            assert!(admin_only(c));
+            assert!(route(c).is_some());
+        }
+        assert!(transport_refusal(&ControlMsg::SyncNow, &tls).is_none());
+        assert!(admin_only(&ControlMsg::SyncNow) && admin_only(&via));
+        for c in [
+            ControlMsg::PairViaCheck {
+                daemon_key_id: [0; 16],
+            },
+            ControlMsg::RecoveryCode {
+                recovery_code: String::new(),
+            },
+        ] {
+            assert!(daemon_to_client(&c) && route(&c).is_none());
+        }
+    }
+
+    /// 10.3 (J2): a push target must name the relay the daemon is enrolled
+    /// with.
+    #[test]
+    fn a_push_target_on_another_relay_is_refused() {
+        use hermitty_session_proto::msg::{
+            HeartbeatResult, RelayEnrollment, RelayStatusReply, WatchGranted, WatchRequest,
+        };
+        struct Relay(Option<&'static str>);
+        impl crate::msg::RelayPort for Relay {
+            fn watch_request(&self, _r: WatchRequest) -> Result<WatchGranted, String> {
+                Err(String::new())
+            }
+            fn install(&self, _g: WatchGranted) -> Result<(), String> {
+                Ok(())
+            }
+            fn enroll(&self, _u: &str, _t: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn status(&self) -> RelayStatusReply {
+                RelayStatusReply {
+                    enrollment: self.0.map(|u| RelayEnrollment {
+                        url: u.into(),
+                        key_id: String::new(),
+                        interval_s: 60,
+                        deadline_s: 180,
+                        last: HeartbeatResult::Never,
+                        watchers: 0,
+                    }),
+                    watching: Vec::new(),
+                }
+            }
+        }
+        let ours = Relay(Some("https://relay.example/base"));
+        assert!(push_relay_refusal(Some(&ours), "https://relay.example/base").is_none());
+        assert!(push_relay_refusal(Some(&ours), "HTTPS://RELAY.example:443/base").is_none());
+        for other in [
+            "https://other.example/base",
+            "https://relay.example/other",
+            "https://relay.example:8443/base",
+            "not a url",
+        ] {
+            let r = push_relay_refusal(Some(&ours), other);
+            assert!(
+                matches!(
+                    r,
+                    Some(ControlMsg::Error {
+                        code: ErrorCode::Invalid,
+                        ..
+                    })
+                ),
+                "{other}: {r:?}"
+            );
+        }
+        assert!(push_relay_refusal(Some(&Relay(None)), "https://relay.example/base").is_some());
+        assert!(push_relay_refusal(None, "https://relay.example/base").is_some());
     }
 
     #[test]

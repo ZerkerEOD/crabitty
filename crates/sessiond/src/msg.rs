@@ -261,6 +261,11 @@ pub enum ActorMsg {
         /// Answered once the connections are closed.
         done: SyncSender<()>,
     },
+    /// Phase 6 (supporter-services 7.7): a daemon key rotation began; the
+    /// actor sends this `DaemonRotation` to every connected device that
+    /// negotiated `DEVICES` (each device that connects later gets it from
+    /// the registry).
+    DaemonRotationAnnounce(ControlMsg),
     /// Stop.
     Shutdown(ShutdownReason),
 }
@@ -636,6 +641,11 @@ pub trait DevicesPort: Send + Sync {
     -> Result<(), String>;
     /// Records a device's new `K_notify` epoch (10.2; only forward).
     fn set_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<(), String>;
+    /// `RotateDaemonKey` (7.7; J2): the actor has checked the peer (admin
+    /// on a local or SSH connection). Answers `DaemonKeyRotation` or
+    /// `Error`; `Switch` only when due or forced. Blocking: on a request
+    /// worker.
+    fn rotate_daemon(&self, step: hermitty_session_proto::msg::RotationStep) -> ControlMsg;
 }
 
 /// The grant agent, service URLs, deposits, paired-device watches and push
@@ -674,6 +684,12 @@ pub trait DialPort: Send + Sync {
         target: DialTarget,
         local: Box<dyn hermitty_session_transport::Transport>,
     );
+    /// `PairVia` (supporter-services 6.4, 7.3, 7.6, 13.2; J2): pairs this
+    /// desktop's device identity with the daemon `c` names, stores the
+    /// pinned daemon in the known-daemons file, and answers `PairedVia`,
+    /// `PairViaCheck` or `Error`. The actor has checked that `peer` is a
+    /// local peer. Blocking: on a request worker.
+    fn pair_via(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
 }
 
 /// The daemon's broker link (WP-BROKERD; `crate::broker`).

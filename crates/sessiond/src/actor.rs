@@ -634,6 +634,7 @@ impl Actor {
                 let _ = reply.send(failed);
             }
             ActorMsg::DeviceRevoked { key_id, done } => self.device_revoked(key_id, &done),
+            ActorMsg::DaemonRotationAnnounce(m) => self.announce_rotation(&m),
             ActorMsg::Shutdown(r) => {
                 self.stop.get_or_insert(r);
             }
@@ -763,6 +764,7 @@ impl Actor {
         let _ = peer;
         self.accepted.insert(conn);
         self.idle_since = None;
+        self.rotation_on_connect(conn);
     }
 
     fn conn_closed(&mut self, conn: ConnId, why: &CloseReason) {

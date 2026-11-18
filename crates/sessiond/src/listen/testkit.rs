@@ -237,6 +237,14 @@ impl DevicesPort for FakeDevices {
     fn set_notify_epoch(&self, _id: &KeyId, _epoch: u32) -> Result<(), String> {
         Err("fake registry".into())
     }
+
+    fn rotate_daemon(&self, _step: hermitty_session_proto::msg::RotationStep) -> ControlMsg {
+        ControlMsg::Error {
+            code: ErrorCode::Unsupported,
+            message: "fake registry".into(),
+            about: ErrorAbout::Request,
+        }
+    }
 }
 
 /// A fresh identity.
