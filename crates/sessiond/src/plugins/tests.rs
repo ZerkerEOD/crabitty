@@ -479,6 +479,9 @@ fn confirm(prompt: u64) -> PluginRequest {
 
 #[test]
 fn prompts_go_to_a_read_write_client_or_are_denied() {
+    // The daemon's `prompt_target` picks only admin peers (13.3; tested in
+    // `actor::tests` and over TLS in `exit6_vpn_attach`); here the host
+    // also refuses an approval from a non-admin or read-only answer.
     let fake = Fake::default();
     let p = plugins(&fake);
     let (c, _) = call(&["claude"], None, None);
@@ -502,20 +505,22 @@ fn prompts_go_to_a_read_write_client_or_are_denied() {
     fake.requests
         .lock()
         .unwrap()
-        .extend([confirm(2), confirm(3), confirm(5)]);
+        .extend([confirm(2), confirm(3), confirm(6), confirm(5)]);
     p.serve(&clients);
     assert!(matches!(
         clients.sent.lock().unwrap().first(),
         Some((ConnId(4), Message::Control(ControlMsg::ConfirmRequest(c)))) if c.id == 2 && !c.always
     ));
-    p.confirm_answer(ConnId(7), Role::ReadWrite, 2, ConfirmChoice::Accept);
+    p.confirm_answer(ConnId(7), Role::ReadWrite, true, 2, ConfirmChoice::Accept);
     assert_eq!(
         fake.seen.lock().unwrap().ui.len(),
         1,
         "another client's answer is ignored"
     );
-    p.confirm_answer(ConnId(4), Role::ReadWrite, 2, ConfirmChoice::Accept);
-    p.confirm_answer(ConnId(4), Role::ReadOnly, 3, ConfirmChoice::Accept);
+    p.confirm_answer(ConnId(4), Role::ReadWrite, true, 2, ConfirmChoice::Accept);
+    // A read-write answer from a peer that is not an admin is a refusal.
+    p.confirm_answer(ConnId(4), Role::ReadWrite, false, 3, ConfirmChoice::Accept);
+    p.confirm_answer(ConnId(4), Role::ReadOnly, true, 6, ConfirmChoice::Accept);
     p.conn_closed(ConnId(4));
     let ui = fake.seen.lock().unwrap().ui.clone();
     assert_eq!(
@@ -525,6 +530,10 @@ fn prompts_go_to_a_read_write_client_or_are_denied() {
             (
                 "dev.example.agents".to_owned(),
                 UiEvent::Confirmed(3, false)
+            ),
+            (
+                "dev.example.agents".to_owned(),
+                UiEvent::Confirmed(6, false)
             ),
             (
                 "dev.example.agents".to_owned(),

@@ -237,11 +237,15 @@ impl PaneAccess for DaemonPanes {
 struct Clients<'a>(RefCell<&'a mut Actor>);
 
 impl crate::plugins::DaemonClients for Clients<'_> {
+    /// Supporter-services 13.3: only an admin peer (local, SSH, an admin
+    /// device) attached read-write is asked; a paired read-write device
+    /// that is not an admin never is.
     fn prompt_target(&self) -> Option<ConnId> {
         let a = self.0.borrow();
         a.clients
             .values()
             .filter(|c| c.connected() && c.read_write())
+            .filter(|c| c.conn.is_some_and(|conn| a.peer_is_admin(conn)))
             .max_by_key(|c| c.last_active)
             .and_then(|c| c.conn)
     }
@@ -1184,7 +1188,13 @@ impl Actor {
             .attachment_role(conn)
             .or_else(|| self.h.port(conn).map(|i| i.peer.role_ceiling))
             .unwrap_or(Role::ReadOnly);
-        host.confirm_answer(conn, role, id, choice);
+        host.confirm_answer(conn, role, self.peer_is_admin(conn), id, choice);
+    }
+
+    /// Whether the connection's peer is an admin of this daemon (every
+    /// local and SSH peer; a device paired as admin, 4.3).
+    pub(super) fn peer_is_admin(&self, conn: ConnId) -> bool {
+        self.h.port(conn).is_some_and(|i| i.peer.admin)
     }
 
     pub(super) fn conn_gone_from_services(&mut self, conn: ConnId) {

@@ -3736,6 +3736,9 @@ pub struct PortOptions {
     /// specification's; tests that connect often through one broker relax
     /// them).
     pub net_limits: Option<crate::listen::NetLimits>,
+    /// The plugin host's factory (`None`: the platform's; tests pass a
+    /// scripted host to drive grant prompts, 13.3).
+    pub plugin_factory: Option<Arc<dyn hermitty_core::plugins::BridgeFactory>>,
 }
 
 impl std::fmt::Debug for PortOptions {
@@ -3752,6 +3755,7 @@ impl std::fmt::Debug for PortOptions {
             .field("sync_exchanges", &self.sync_exchanges.is_some())
             .field("service_exchanges", &self.service_exchanges.is_some())
             .field("sync_grants", &self.sync_grants.is_some())
+            .field("plugin_factory", &self.plugin_factory.is_some())
             .finish()
     }
 }
@@ -3905,7 +3909,9 @@ pub fn daemon_ports(
     let panes_view = Arc::new(DaemonPanes::new(&cfg.info.host_label));
     let plugins = Arc::new(crate::plugins::DaemonPlugins::new(
         crate::plugins::DaemonPluginsOptions {
-            factory: {
+            factory: if let Some(f) = &o.plugin_factory {
+                Arc::clone(f)
+            } else {
                 let mut f = hermitty_plugin_host::platform::PlatformFactory::daemon(
                     dirs.clone(),
                     &dirs.state,

@@ -164,6 +164,10 @@ pub struct TestOptions {
     /// exchanges, so the [`helper`](Self::helper)'s or none; exit tests pass
     /// in-process exchanges to the Go services).
     pub service_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
+    /// With [`services`](Self::services): the plugin host's factory
+    /// instead of the platform's (a scripted host that asks for grants,
+    /// supporter-services 13.3).
+    pub plugin_factory: Option<Arc<dyn hermitty_core::plugins::BridgeFactory>>,
 }
 
 impl Default for TestOptions {
@@ -195,6 +199,7 @@ impl Default for TestOptions {
             sync_exchanges: None,
             sync_grants: None,
             service_exchanges: None,
+            plugin_factory: None,
         }
     }
 }
@@ -456,6 +461,7 @@ impl TestDaemon {
                     sync_exchanges: o.sync_exchanges.clone(),
                     sync_grants: o.sync_grants.clone(),
                     service_exchanges: o.service_exchanges.clone(),
+                    plugin_factory: o.plugin_factory.clone(),
                 },
             )?;
             (p, Some(s))
