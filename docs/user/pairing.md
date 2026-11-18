@@ -68,6 +68,10 @@ invitation is single use, lasts 120 seconds by default (`--ttl`, at most 600), a
 five wrong proofs. A daemon keeps at most four open invitations, in memory only: restarting the
 daemon cancels them.
 
+`pair` then waits until a device pairs, prints its name, platform and role, and exits; if the
+invitation expires first it exits with status 1. `--no-wait` prints the invitation and exits at
+once. The GUI's "Pair a device" dialog closes the same way when the device has paired.
+
 The URI contains a secret. Treat it like a password: show it, paste it into the device, then let
 it expire. It is never sent over a network connection; the device uses it to prove that it saw
 the invitation, bound to the TLS connection it is pairing on.
