@@ -455,10 +455,6 @@ pub struct Shell {
     /// otherwise xterm-256color.
     // `hermitty_brand::TERM_NAME` when its terminfo entry is installed where
     // the child can find it (spec 5.5; daily-driver spec 14.1).
-    // `hermitty_brand::TERM_NAME` when its terminfo entry is installed where
-    // the child can find it (spec 5.5; daily-driver spec 14.1).
-    // `hermitty_brand::TERM_NAME` when its terminfo entry is installed where
-    // the child can find it (spec 5.5; daily-driver spec 14.1).
     pub term: Option<String>,
     /// What happens to a terminal when its program ends. Keeping it open
     /// shows how the program ended until you press a key.
