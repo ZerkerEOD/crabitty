@@ -291,3 +291,40 @@ fn partial_history_keeps_placements_on_rows_left_out() {
     assert_eq!(placements(&r).len(), 1);
     assert_eq!(placements(&r)[0].row, -6);
 }
+
+/// Regression (fuzz `restore`, `regressions/restore/crash-ed8b1d825d3fd516`):
+/// a mirror restored from a partial snapshot and not paged completely saved
+/// `history_omitted` as only the rows the save itself cut, forgetting the
+/// rows it never held. Restoring that save dropped the placements on those
+/// rows, so the digest changed by a save and restore. Both partial saves of a
+/// mirror and full ones must now keep the scrollback extent and placements.
+#[test]
+fn mirror_save_keeps_rows_it_never_held() {
+    let mut t = Terminal::new(config());
+    t.advance(cmd("a=T,i=1,f=24,s=1,v=1,q=2", "AAAA").as_bytes());
+    t.advance(b"\n\n\n\n\n\n\n\n\n\n");
+    let partial = t.save_state(&SaveOptions {
+        history_rows: Some(2),
+    });
+    let mut mirror = Terminal::restore_state(&partial, config()).unwrap();
+    // New output scrolls more rows into the mirror's scrollback.
+    mirror.advance(b"\n\n\n");
+    assert_eq!(placements(&mirror)[0].row, -9);
+    for history_rows in [None, Some(1), Some(0)] {
+        let s = mirror.save_state(&SaveOptions { history_rows });
+        let held = s.primary.history.len() as u64;
+        assert_eq!(
+            s.primary.history_omitted + held,
+            partial.primary.history_omitted + 2 + 3,
+            "every scrollback row counted ({history_rows:?})"
+        );
+        assert_eq!(s.primary.oldest_row_id, partial.primary.oldest_row_id);
+        let again = Terminal::restore_state(&s, config()).unwrap();
+        assert_eq!(placements(&again).len(), 1, "{history_rows:?}");
+        assert_eq!(placements(&again)[0].row, -9);
+        assert_eq!(again.digest(), mirror.digest(), "{history_rows:?}");
+        if history_rows.is_none() {
+            assert_eq!(save(&again), s);
+        }
+    }
+}
