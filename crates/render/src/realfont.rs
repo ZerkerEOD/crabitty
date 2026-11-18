@@ -264,6 +264,55 @@ fn positive_y_offset_moves_glyphs_down() {
     assert_eq!(y_of(-2), y_of(0) - 2.0);
 }
 
+/// Private-use icons (an icon font found as a fallback): drawn from the
+/// font, not as the replacement box, in the BMP and the supplementary PUA;
+/// an icon wider than its room is shrunk into it.
+#[test]
+fn private_use_icons_draw_from_a_fallback_face() {
+    let mut fs = FontSystem::new(&font_config(), Scale(1.0), Some(&test_fonts::mono_record()))
+        .expect("TestMono loads");
+    let files = vec![test_fonts::path("TestSymbols-Regular.ttf")];
+    let mut job = Discovery::spawn_from_files(&font_config(), files);
+    let end = Instant::now() + Duration::from_secs(10);
+    let result = loop {
+        if let Some(r) = job.try_take() {
+            break r.expect("discovery over the symbols font");
+        }
+        assert!(Instant::now() < end, "discovery timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    fs.install_discovery(result);
+    let mut r = renderer(fs, 6, 1);
+    let (cw, base) = {
+        let m = r.metrics();
+        (f32::from(m.cell_width), u32::from(m.baseline))
+    };
+    let (ox, oy) = r.geometry().origin;
+    // U+F0E7 (one cell), a space, U+F0001 (wider than two cells) followed
+    // by text, so it has one cell; the cursor is hidden.
+    let mut t = term(6, 1, "\u{F0E7} \u{F0001}x\x1b[?25l".as_bytes());
+    let (img, glyphs) = draw(&mut r, &mut t);
+    assert_eq!(glyphs.len(), 3, "{glyphs:?}");
+    // TestSymbols' U+F0E7 is a solid block (units 50..550 x 0..700): its
+    // middle is lit. The replacement box is hollow there.
+    let lit = |x: u32, y: u32| {
+        let i = ((y * img.width + x) * 4) as usize;
+        img.pixels[i] > 0x80
+    };
+    assert!(
+        lit(ox + 4, oy + base - 5),
+        "U+F0E7 drew the replacement box"
+    );
+    // U+F0001 stays within its cell (column 2).
+    let g = glyphs[1];
+    let ox = ox as f32;
+    assert!(
+        g[0] >= ox + 2.0 * cw && g[0] + g[2] <= ox + 3.0 * cw,
+        "U+F0001 overflows its cell: {g:?}"
+    );
+    assert!(lit((g[0] + g[2] / 2.0) as u32, (g[1] + g[3] / 2.0) as u32));
+}
+
 // -------------------------------------------------------------- goldens
 
 #[test]
