@@ -272,13 +272,17 @@ impl Row {
     /// rows. [`Row::reset`] keeps a buffer's capacity within twice the
     /// width, which bounds what the charge leaves out.
     pub(crate) fn storage_bytes(&self) -> usize {
-        let extras = self.extras.as_ref().filter(|e| !e.is_empty()).map_or(0, |e| {
-            std::mem::size_of::<RowExtras>()
-                + e.graphemes.len() * std::mem::size_of::<(u16, Box<str>)>()
-                + e.graphemes.iter().map(|(_, s)| s.len()).sum::<usize>()
-                + e.links.len() * std::mem::size_of::<LinkSpan>()
-                + e.marks.len() * std::mem::size_of::<PromptMark>()
-        });
+        let extras = self
+            .extras
+            .as_ref()
+            .filter(|e| !e.is_empty())
+            .map_or(0, |e| {
+                std::mem::size_of::<RowExtras>()
+                    + e.graphemes.len() * std::mem::size_of::<(u16, Box<str>)>()
+                    + e.graphemes.iter().map(|(_, s)| s.len()).sum::<usize>()
+                    + e.links.len() * std::mem::size_of::<LinkSpan>()
+                    + e.marks.len() * std::mem::size_of::<PromptMark>()
+            });
         self.cells.len() * std::mem::size_of::<Cell>() + extras
     }
 

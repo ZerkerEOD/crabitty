@@ -580,6 +580,14 @@ impl Grid {
         if self.history_bytes > self.max_history_bytes {
             return Err("history byte cap".into());
         }
+        if self.omitted > self.first_id
+            || self.history.len() as u64 + self.omitted > u64::from(self.max_history_rows)
+        {
+            return Err(format!(
+                "{} rows not held break their invariant",
+                self.omitted
+            ));
+        }
         let sum: u64 = self.history.iter().map(Self::history_row_cost).sum();
         if sum != self.history_bytes {
             return Err(format!("history bytes {} != {}", self.history_bytes, sum));
