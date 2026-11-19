@@ -419,6 +419,7 @@ impl TerminalWindow {
             self.background.fallback = None;
             self.background.fallback_since = None;
             if changed {
+                crate::trace::mark_once("font_fallback_installed");
                 self.renderer.invalidate_rows();
                 redraw = true;
             }
