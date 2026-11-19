@@ -166,6 +166,14 @@ fn check_install(prefix: Option<&str>, tag: &str) {
             .join(format!("{app_id}-symbolic.svg"))
             .is_file()
     );
+    // The small sizes have their own drawing.
+    let sized = |size: u32| {
+        root.join(format!("share/icons/hicolor/{size}x{size}/apps"))
+            .join(format!("{app_id}.svg"))
+    };
+    for size in [16, 22, 24, 32, 48] {
+        assert!(sized(size).is_file(), "{size} px icon");
+    }
     let unit_dir = if prefix.is_none() {
         root.join("share/systemd/user")
     } else {
@@ -198,6 +206,9 @@ fn check_install(prefix: Option<&str>, tag: &str) {
             .join(format!("{app_id}.desktop"))
             .exists()
     );
+    for size in [16, 22, 24, 32, 48] {
+        assert!(!sized(size).exists(), "{size} px icon left behind");
+    }
     let _ = std::fs::remove_dir_all(&base);
 }
 

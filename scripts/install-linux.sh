@@ -9,6 +9,7 @@
 #   <prefix>/share/applications/<APP_ID>.desktop
 #   <prefix>/share/metainfo/<APP_ID>.metainfo.xml
 #   <prefix>/share/icons/hicolor/scalable/apps/<APP_ID>.svg
+#   <prefix>/share/icons/hicolor/<N>x<N>/apps/<APP_ID>.svg   N = 16 22 24 32 48
 #   <prefix>/share/icons/hicolor/symbolic/apps/<APP_ID>-symbolic.svg
 #   <systemd user dir>/<unit>                        not enabled
 #   <terminfo dir>/<letter>/<TERM_NAME>              compiled with tic
@@ -85,6 +86,12 @@ desktop="$d/share/applications/$app_id.desktop"
 metainfo="$d/share/metainfo/$app_id.metainfo.xml"
 icon="$d/share/icons/hicolor/scalable/apps/$app_id.svg"
 symbolic="$d/share/icons/hicolor/symbolic/apps/$app_id-symbolic.svg"
+# The sizes with their own drawing (packaging/linux/icons/hicolor/): the
+# scalable icon is too detailed below 64 pixels.
+icon_sizes=(16 22 24 32 48)
+sized_icon() {
+    echo "share/icons/hicolor/${1}x${1}/apps/$app_id.svg"
+}
 
 # The release binaries, each package built on its own so that features do
 # not unify across them (`just session-guards`: the launcher links
@@ -104,9 +111,13 @@ refresh_caches() {
     if command -v update-desktop-database >/dev/null; then
         update-desktop-database -q "$d/share/applications" 2>/dev/null || true
     fi
+    # Toolkits compare an icon cache with the time of the theme directory
+    # itself, which a file added deeper down does not change.
+    local theme="$d/share/icons/hicolor"
+    touch -c "$theme" 2>/dev/null || true
     if command -v gtk4-update-icon-cache >/dev/null &&
-        [[ -f "$d/share/icons/hicolor/index.theme" ]]; then
-        gtk4-update-icon-cache -q -t "$d/share/icons/hicolor" 2>/dev/null || true
+        [[ -f "$theme/index.theme" || -f "$theme/icon-theme.cache" ]]; then
+        gtk4-update-icon-cache -q -t "$theme" 2>/dev/null || true
     fi
     if command -v systemctl >/dev/null && [[ "$unit_dir" == "$user_prefix"/* ]]; then
         systemctl --user daemon-reload 2>/dev/null || true
@@ -145,6 +156,11 @@ install_all() {
     install -Dm644 "$root/packaging/linux/$app_id.metainfo.xml" "$metainfo"
     install -Dm644 "$root/packaging/linux/icons/$app_id.svg" "$icon"
     install -Dm644 "$root/packaging/linux/icons/$app_id-symbolic.svg" "$symbolic"
+    local s
+    for s in "${icon_sizes[@]}"; do
+        install -Dm644 "$root/packaging/linux/icons/hicolor/${s}x${s}/apps/$app_id.svg" \
+            "$d/$(sized_icon "$s")"
+    done
 
     # The user unit, pointed at this prefix; installed, never enabled.
     install -d "$destdir$unit_dir"
@@ -165,6 +181,10 @@ install_all() {
 
 uninstall_all() {
     rm -f "$d/bin/$binary" "$desktop" "$metainfo" "$icon" "$symbolic"
+    local s
+    for s in "${icon_sizes[@]}"; do
+        rm -f "$d/$(sized_icon "$s")"
+    done
     # Only our own directory under lib: never a parent.
     if [[ -n "$dir" && -d "$lib" ]]; then
         rm -rf "$lib"

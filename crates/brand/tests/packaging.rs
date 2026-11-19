@@ -84,6 +84,23 @@ fn icons_are_named_by_the_app_id() {
     assert!(!symbolic.contains("stroke"), "symbolic icon uses strokes");
 }
 
+/// The sizes `scripts/install-linux.sh` installs beside the scalable icon,
+/// each drawn for its own pixel grid.
+#[test]
+fn sized_icons_are_named_by_the_app_id() {
+    for size in [16, 22, 24, 32, 48] {
+        let rel = format!(
+            "packaging/linux/icons/hicolor/{size}x{size}/apps/{}.svg",
+            crabitty_brand::APP_ID
+        );
+        let svg = read(&rel);
+        assert!(
+            svg.contains(&format!("width=\"{size}\" height=\"{size}\"")),
+            "{rel} is not {size} pixels"
+        );
+    }
+}
+
 #[test]
 fn systemd_unit_names_the_session_executable() {
     let unit = read(&format!(

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Application icon at 48 pixels: the claw as the prompt's chevron, and
+     the cursor; drawn on the 24 x 24 pixel grid, shown at twice that. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24">
+  <rect width="24" height="24" rx="5" fill="#0a0a0a"/>
+  <path d="M2 4.5C6.5 2.5 12.8 5 15.6 9.8C17 12.6 16.2 15.4 13.8 16.2L3 21L9.6 12.8Z" fill="#e5243b"/>
+  <rect x="16" y="18" width="6" height="3" fill="#ededed"/>
+</svg>
