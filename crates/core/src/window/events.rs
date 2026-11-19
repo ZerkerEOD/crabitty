@@ -14,7 +14,9 @@ use hermitty_vt_core::event::ProgressState;
 use hermitty_vt_core::grid::PromptKind;
 
 use super::strip_controls;
-use super::{ACTIVITY_GRACE, BannerKind, DISCOVERY_POLL, PromptTiming, TerminalWindow};
+use super::{
+    ACTIVITY_GRACE, BannerKind, DISCOVERY_OVERDUE, DISCOVERY_POLL, PromptTiming, TerminalWindow,
+};
 use crate::chrome::TabProgress;
 use crate::instance::CommandRecord;
 use crate::layout::PaneId;
@@ -88,15 +90,33 @@ impl TerminalWindow {
             match d.try_take() {
                 Some(result) => {
                     self.background.discovery = None;
+                    self.background.discovery_since = None;
                     trace::mark_once("font_discovery_done");
-                    if let Ok(r) = result
-                        && self.renderer.fonts_mut().install_discovery(r)
-                    {
-                        self.renderer.invalidate_rows();
-                        redraw = true;
+                    match result {
+                        Ok(r) => {
+                            if self.renderer.fonts_mut().install_discovery(r) {
+                                self.renderer.invalidate_rows();
+                                redraw = true;
+                            }
+                            self.remember_fallbacks();
+                        }
+                        // Targeted searches serve what waited for it.
+                        Err(_) => self.renderer.fonts_mut().discovery_failed(),
                     }
                 }
-                None => host.schedule_wake(now + DISCOVERY_POLL),
+                None => {
+                    if self
+                        .background
+                        .discovery_since
+                        .is_some_and(|t| now.saturating_duration_since(t) >= DISCOVERY_OVERDUE)
+                    {
+                        // Keep the job (its faces still help when they
+                        // come), but stop waiting for it.
+                        self.background.discovery_since = None;
+                        self.renderer.fonts_mut().discovery_failed();
+                    }
+                    host.schedule_wake(now + DISCOVERY_POLL);
+                }
             }
         }
         redraw |= self.fallback_wake(host, now);

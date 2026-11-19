@@ -937,11 +937,12 @@ fn targeted_font_fallback_loop_in_the_window() {
         std::thread::sleep(Duration::from_millis(20));
     }
     h.window.set_discovery_files(test_fonts::all());
-    // α is in TestFallback; U+0E01 is in no test font.
+    // α is in TestFallback; U+0E01 is in no test font; column 3 is empty.
     h.output("\u{3b1}\u{e01}".as_bytes());
     let cells = [
         h.window.geometry().cell_rect(0, 0),
         h.window.geometry().cell_rect(1, 0),
+        h.window.geometry().cell_rect(3, 0),
     ];
     let pixels = |img: &Image, cell: [u32; 4]| -> Vec<u8> {
         let mut out = Vec::new();
@@ -952,24 +953,89 @@ fn targeted_font_fallback_loop_in_the_window() {
         out
     };
     let before = h.render();
-    let boxed = pixels(&before, cells[1]);
+    let blank = pixels(&before, cells[2]);
     assert_eq!(
         pixels(&before, cells[0]),
-        boxed,
-        "both clusters draw the replacement box after discovery"
+        blank,
+        "a cluster waiting for its search is blank, not the box"
     );
+    assert_eq!(pixels(&before, cells[1]), blank);
     let end = Instant::now() + TIMEOUT;
     let mut img = before;
-    while Instant::now() < end && pixels(&img, cells[0]) == boxed {
+    while Instant::now() < end && pixels(&img, cells[0]) == blank {
         h.wake();
         img = h.render();
         std::thread::sleep(Duration::from_millis(20));
     }
+    let boxed = pixels(&img, cells[1]);
+    assert_ne!(
+        boxed, blank,
+        "no face covers the second: the box once answered"
+    );
     assert_ne!(
         pixels(&img, cells[0]),
-        boxed,
+        blank,
         "the targeted search installed a face for the first cluster"
     );
-    assert_eq!(pixels(&img, cells[1]), boxed, "no face covers the second");
+    assert_ne!(pixels(&img, cells[0]), boxed);
+    h.window.shutdown();
+}
+
+/// Daily-driver spec 14.3: an icon (private-use code point) printed before
+/// the first frame is blank in it, never the replacement box, and is drawn
+/// from the icon font once the search by code point answers, without
+/// waiting for a later wake; a code point no font has turns into the box
+/// only then.
+#[test]
+fn an_icon_is_blank_until_its_face_is_found_never_a_box() {
+    use hermitty_text::test_fonts;
+    let mut h = support::Harness::new(20, 3);
+    h.window.set_discovery_files(vec![
+        test_fonts::path("TestMono-Regular.ttf"),
+        test_fonts::path("TestSymbols-Regular.ttf"),
+    ]);
+    // U+F0E7 is in TestSymbols; U+E999 is in no test font; then text, so
+    // neither may spread into the next cell.
+    h.output("\u{F0E7}x\u{E999}x\x1b[?25l".as_bytes());
+    let cell = |h: &support::Harness, col| h.window.geometry().cell_rect(col, 0);
+    let pixels = |img: &Image, cell: [u32; 4]| -> Vec<u8> {
+        let mut out = Vec::new();
+        for y in cell[1]..cell[1] + cell[3] {
+            let s = ((y * img.width + cell[0]) * 4) as usize;
+            out.extend_from_slice(&img.pixels[s..s + (cell[2] * 4) as usize]);
+        }
+        out
+    };
+    let (icon, unknown, empty) = (cell(&h, 0), cell(&h, 2), cell(&h, 6));
+    let first = h.render();
+    let blank = pixels(&first, empty);
+    assert_eq!(
+        pixels(&first, icon),
+        blank,
+        "first frame: no box for the icon"
+    );
+    assert_eq!(pixels(&first, unknown), blank, "nor for the unknown one");
+    let end = Instant::now() + TIMEOUT;
+    let mut img = first;
+    let mut frames = 1;
+    while Instant::now() < end && (pixels(&img, icon) == blank || pixels(&img, unknown) == blank) {
+        // Every frame in between: the icon is blank or the glyph.
+        h.wake();
+        img = h.render();
+        frames += 1;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let boxed = pixels(&img, unknown);
+    assert_ne!(boxed, blank, "U+E999 draws the box once answered");
+    assert_ne!(
+        pixels(&img, icon),
+        blank,
+        "U+F0E7 drawn after {frames} frames"
+    );
+    assert_ne!(
+        pixels(&img, icon),
+        boxed,
+        "U+F0E7 from TestSymbols, not the box"
+    );
     h.window.shutdown();
 }

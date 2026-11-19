@@ -21,6 +21,8 @@
 
 mod actions;
 mod events;
+#[cfg(test)]
+mod fallback_tests;
 mod input;
 mod local_events;
 #[cfg(test)]
@@ -109,8 +111,18 @@ const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Most lines one autoscroll step moves.
 const AUTOSCROLL_MAX_LINES: i64 = 20;
 
-/// Poll interval for background font discovery.
+/// Poll interval for background font discovery (a backstop: finished
+/// jobs wake the window themselves).
 const DISCOVERY_POLL: Duration = Duration::from_millis(50);
+
+/// A font discovery or fallback job running longer than this is given up
+/// on for drawing: clusters waiting for it draw the replacement box
+/// (daily-driver spec 14.3: a waiting cluster never stays blank).
+const DISCOVERY_OVERDUE: Duration = Duration::from_secs(10);
+
+/// The remembered-fallback cache, next to the startup cache (text crate
+/// `remember`; daily-driver spec 14.3).
+pub const FALLBACK_CACHE_FILE_NAME: &str = "font-fallback-v1.txt";
 
 /// Output in a tab hidden for less than this does not set its activity
 /// marker (spec section 3.7, our choice: a prompt redraw is not activity).
@@ -178,8 +190,14 @@ struct Background {
     plan: DiscoveryPlan,
     started: bool,
     discovery: Option<Discovery>,
-    /// A targeted fallback search (daily-driver spec 14.3).
+    /// When `discovery` started, and whether it was declared overdue.
+    discovery_since: Option<Instant>,
+    /// A targeted fallback search, or the load of remembered fallback
+    /// faces (daily-driver spec 14.3), and when it started.
     fallback: Option<Discovery>,
+    fallback_since: Option<Instant>,
+    /// The remembered-fallback cache file (`None`: nothing remembered).
+    fallback_cache: Option<PathBuf>,
     /// Attached to an instance: the process runs the watcher and the
     /// cache verifier.
     managed: bool,
@@ -687,6 +705,11 @@ impl TerminalWindow {
         if let Some(e) = warnings.first() {
             w.show_banner(e.to_string(), BannerKind::Warning);
         }
+        // Discovery runs after the first frame: until it and the fallback
+        // searches answer, clusters no face covers draw blank, also in the
+        // first frame (daily-driver spec 14.3). `disable_discovery` undoes
+        // it.
+        w.renderer.fonts_mut().expect_discovery(true);
         w.sync_grid();
         w
     }
@@ -730,6 +753,10 @@ impl TerminalWindow {
             .cache_path
             .as_ref()
             .map(|p| p.with_file_name(crate::profile::CACHE_FILE_NAME));
+        w.background.fallback_cache = startup
+            .cache_path
+            .as_ref()
+            .map(|p| p.with_file_name(FALLBACK_CACHE_FILE_NAME));
         w.background.startup = Some(StartupInfo::of(&startup));
         w
     }
@@ -746,11 +773,16 @@ impl TerminalWindow {
     /// first frame.
     pub fn set_discovery_files(&mut self, files: Vec<PathBuf>) {
         self.background.plan = DiscoveryPlan::Files(files);
+        self.renderer.fonts_mut().expect_discovery(true);
     }
 
-    /// Disables background font discovery (tests).
+    /// Disables background font discovery (tests): missing clusters draw
+    /// the replacement box at once.
     pub fn disable_discovery(&mut self) {
         self.background.plan = DiscoveryPlan::Off;
+        if self.renderer.fonts_mut().expect_discovery(false) {
+            self.renderer.invalidate_rows();
+        }
     }
 
     // ------------------------------------------------- Phase 3: identity
@@ -1680,6 +1712,15 @@ impl TerminalWindow {
             // Start the after-first-frame work on the next wake.
             self.pane().waker().wake();
         }
+        // Clusters this frame queued for a fallback search: ask for them
+        // on the next wake rather than on whatever wakes the window next
+        // (daily-driver spec 14.3).
+        if self.background.started
+            && self.background.fallback.is_none()
+            && self.renderer.fonts().fallback_ready(now)
+        {
+            self.pane().waker().wake();
+        }
         let first_content = had_output && !self.first_content_done && !outcome.held_by_sync;
         if first_content {
             self.first_content_done = true;
@@ -1946,14 +1987,37 @@ impl TerminalWindow {
 
     fn start_discovery(&mut self) {
         let fc = apply::font_config(&self.config, self.font_size);
-        self.background.discovery = match &self.background.plan {
+        let waker = self.pane().waker().clone();
+        let bg = &mut self.background;
+        bg.discovery = match &bg.plan {
             DiscoveryPlan::System => Some(Discovery::spawn(&fc)),
             DiscoveryPlan::Files(files) => Some(Discovery::spawn_from_files(&fc, files.clone())),
             DiscoveryPlan::Off => None,
         };
-        if self.background.discovery.is_some() {
-            self.pane().waker().wake();
+        let Some(job) = bg.discovery.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let w = waker.clone();
+        job.notify_when_done(move || w.wake());
+        bg.discovery_since = Some(now);
+        // The faces that drew fallback clusters last time, loaded on their
+        // own thread beside the discovery (daily-driver spec 14.3); the
+        // file is read there, never here.
+        if bg.fallback.is_none()
+            && let Some(cache) = bg.fallback_cache.clone()
+        {
+            trace::mark_once("font_remembered_start");
+            let mut job = Discovery::spawn_remembered(&fc, cache);
+            let w = waker.clone();
+            job.notify_when_done(move || w.wake());
+            bg.fallback = Some(job);
+            bg.fallback_since = Some(now);
         }
+        // Clusters no face covers wait for the searches (blank, not the
+        // box) from now on.
+        self.renderer.fonts_mut().expect_discovery(true);
+        waker.wake();
     }
 
     /// Terminates every pane (window closing) and writes the startup trace

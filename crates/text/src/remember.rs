@@ -260,6 +260,10 @@ fn parse_line(line: &str) -> Option<Entry> {
 /// The records in the file at `path` for `families`; empty when it is
 /// missing, not a regular file, too large or of another format.
 pub(crate) fn load(path: &Path, families: &[String]) -> Vec<Entry> {
+    // Checked before opening: opening a FIFO for reading would block.
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return Vec::new();
+    }
     let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();
     };
