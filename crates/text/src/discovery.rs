@@ -13,12 +13,17 @@
 //! first by script (fontique's fallback families), then, for what is still
 //! missing, by code point ([`crate::coverage`]: the installed faces whose
 //! character map holds it, which is how icon fonts in the Private Use Area
-//! are found).
+//! are found). Clusters made only of private-use code points have no
+//! script and skip the first stage.
+//!
+//! Faces that drew fallback clusters before are remembered across runs
+//! ([`crate::remember`]) and loaded right after the first frame by
+//! [`Discovery::spawn_remembered`].
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 
 use fontique::{
     Blob, Collection, CollectionOptions, FallbackKey, FamilyId, FamilyInfo, FontInfo, FontStyle,
@@ -26,7 +31,7 @@ use fontique::{
 };
 
 use crate::coverage;
-use crate::loaded::Face;
+use crate::loaded::{Face, is_default_ignorable};
 use crate::resolve::{self, Location};
 use crate::sys::FontData;
 use crate::{FaceRecord, FaceSet, FontConfig, TextError};
@@ -39,9 +44,13 @@ pub struct DiscoveryResult {
     pub faces: FaceSet,
     /// The loaded faces behind `faces` and the fallback chain.
     pub(crate) loaded: Discovered,
-    /// A targeted fallback result ([`Discovery::spawn_fallback`]): only
-    /// fallback faces, counted against the extra-face budget.
+    /// A targeted fallback result ([`Discovery::spawn_fallback`],
+    /// [`Discovery::spawn_remembered`]): only fallback faces, counted
+    /// against the extra-face budget.
     pub(crate) targeted: bool,
+    /// The clusters the search was asked for (targeted searches): when
+    /// installed, those no face covers draw the replacement box.
+    pub(crate) answered: Vec<String>,
 }
 
 /// Clusters that drew the replacement box after discovery finished, for a
@@ -95,10 +104,27 @@ pub(crate) struct Discovered {
 
 /// A discovery job running on its own thread. Started after the first
 /// frame (spec 5.2, section 9 of the renderer spec); polled by the UI thread
-/// on wake-ups.
+/// on wake-ups, or woken by [`Discovery::notify_when_done`].
 #[derive(Debug)]
 pub struct Discovery {
     rx: Option<Receiver<Result<DiscoveryResult, TextError>>>,
+    notify: Arc<Mutex<Notify>>,
+}
+
+/// Who to tell when the job's result is ready.
+#[derive(Default)]
+struct Notify {
+    done: bool,
+    then: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl std::fmt::Debug for Notify {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Notify")
+            .field("done", &self.done)
+            .field("then", &self.then.is_some())
+            .finish()
+    }
 }
 
 /// Scripts whose fallback families are looked up (ISO 15924), covering the
@@ -112,6 +138,19 @@ const SCRIPTS: [&[u8; 4]; 33] = [
 
 /// At most this many fallback faces are installed.
 const MAX_FALLBACKS: usize = 32;
+
+/// fontconfig answers the search by code point (no collection needed).
+const FONTCONFIG: bool = cfg!(all(
+    any(target_os = "linux", target_os = "freebsd"),
+    not(target_env = "ohos")
+));
+
+/// Whether every code point of `text` that needs a glyph is a private-use
+/// one (and there is one): such a cluster has no script.
+pub(crate) fn private_use_only(text: &str) -> bool {
+    let mut chars = text.chars().filter(|c| !is_default_ignorable(*c));
+    chars.next().is_some_and(coverage::is_private_use) && chars.all(coverage::is_private_use)
+}
 
 impl Discovery {
     /// Starts discovering the families in `config` and the system fallback
@@ -143,12 +182,24 @@ impl Discovery {
     /// cover their code points ([`crate::coverage`]: configured families
     /// first, then monospaced faces, preferring a glyph that fits one
     /// cell). Only faces that cover a requested cluster are loaded, at
-    /// most the request's budget. Install the result with
+    /// most the request's budget. Clusters made only of private-use code
+    /// points (icon fonts) have no script and go straight to the search by
+    /// code point. Install the result with
     /// [`FontSystem::install_discovery`](crate::FontSystem::install_discovery).
     /// Never blocks.
     pub fn spawn_fallback(request: FallbackRequest) -> Self {
         Self::start(move || {
-            let coll = resolve::system_collection();
+            // Clusters of private-use code points only skip the search by
+            // script; where fontconfig answers the search by code point,
+            // such a request needs no collection of the system's fonts.
+            let coll = if FONTCONFIG && request.clusters.iter().all(|t| private_use_only(t)) {
+                Collection::new(CollectionOptions {
+                    shared: false,
+                    system_fonts: false,
+                })
+            } else {
+                resolve::system_collection()
+            };
             Ok(discover_fallback(
                 &request,
                 coll,
@@ -168,20 +219,75 @@ impl Discovery {
         })
     }
 
+    /// Loads the fallback faces remembered from earlier runs in the cache
+    /// file `cache` for `config`'s families ([`crate::remember`]: checked
+    /// against the files on disk and, on Linux, fontconfig's list of
+    /// installed fonts). Start it with the full discovery, after the first
+    /// frame; the file is read on the job's thread. The result is a
+    /// targeted one (it counts against the extra-face budget) that answers
+    /// no request. Elsewhere than Linux it finds nothing. Never blocks.
+    pub fn spawn_remembered(config: &FontConfig, cache: PathBuf) -> Self {
+        let families = config.families.clone();
+        Self::start(move || {
+            let mut result = DiscoveryResult {
+                targeted: true,
+                ..DiscoveryResult::default()
+            };
+            result.loaded.fallbacks = crate::remember::remembered(&cache, &families);
+            Ok(result)
+        })
+    }
+
     fn start(job: impl FnOnce() -> Result<DiscoveryResult, TextError> + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
+        let notify = Arc::new(Mutex::new(Notify::default()));
+        let theirs = notify.clone();
         let spawned = std::thread::Builder::new()
             .name("font-discovery".into())
             .spawn(move || {
                 let _ = tx.send(job());
+                // After the send, so a woken caller finds the result.
+                let then = theirs.lock().ok().and_then(|mut n| {
+                    n.done = true;
+                    n.then.take()
+                });
+                if let Some(f) = then {
+                    f();
+                }
             });
         match spawned {
-            Ok(_) => Self { rx: Some(rx) },
+            Ok(_) => Self {
+                rx: Some(rx),
+                notify,
+            },
             Err(e) => {
                 let (tx, rx) = mpsc::channel();
                 let _ = tx.send(Err(TextError::Discovery(format!("thread: {e}"))));
-                Self { rx: Some(rx) }
+                if let Ok(mut n) = notify.lock() {
+                    n.done = true;
+                }
+                Self {
+                    rx: Some(rx),
+                    notify,
+                }
             }
+        }
+    }
+
+    /// Calls `f` (on the job's thread, or here when the job has already
+    /// finished) once the result is ready to take, so the caller can wake
+    /// its UI thread instead of polling. Replaces an earlier `f` not yet
+    /// called.
+    pub fn notify_when_done(&mut self, f: impl FnOnce() + Send + 'static) {
+        let now = match self.notify.lock() {
+            Ok(mut n) if !n.done => {
+                n.then = Some(Box::new(f));
+                None
+            }
+            _ => Some(f),
+        };
+        if let Some(f) = now {
+            f();
         }
     }
 
@@ -436,15 +542,19 @@ fn discover_fallback(
 ) -> DiscoveryResult {
     let mut result = DiscoveryResult {
         targeted: true,
+        answered: request.clusters.clone(),
         ..DiscoveryResult::default()
     };
     let mut wanted: Vec<&str> = request.clusters.iter().map(String::as_str).collect();
+    // With the system's fonts, private-use clusters go straight to the
+    // search by code point (no script finds them).
+    let by_script = !system || wanted.iter().any(|t| !private_use_only(t));
     let mut candidates: Vec<(Location, String)> = Vec::new();
     for family in &files.order {
         push_family(&mut coll, files, *family, &mut candidates);
     }
     let mut keys: Vec<FallbackKey> = Vec::new();
-    for text in &wanted {
+    for text in wanted.iter().filter(|_| by_script) {
         if let Some(script) = script_of(text) {
             let key = FallbackKey::new(script, locale);
             if !keys.contains(&key) {
@@ -452,7 +562,9 @@ fn discover_fallback(
             }
         }
     }
-    keys.push(FallbackKey::new(Script::from_bytes(*b"Zsym"), locale));
+    if by_script {
+        keys.push(FallbackKey::new(Script::from_bytes(*b"Zsym"), locale));
+    }
     for key in keys {
         let ids: Vec<_> = coll.fallback_families(key).take(4).collect();
         for id in ids {
@@ -463,7 +575,10 @@ fn discover_fallback(
         GenericFamily::Emoji,
         GenericFamily::SansSerif,
         GenericFamily::Monospace,
-    ] {
+    ]
+    .into_iter()
+    .filter(|_| by_script)
+    {
         let ids: Vec<_> = coll.generic_families(generic).take(2).collect();
         for id in ids {
             push_family(&mut coll, files, id, &mut candidates);

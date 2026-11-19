@@ -1060,6 +1060,237 @@ fn arbitrary_input_never_panics() {
     shape(&mut fs, &edge, &[]);
 }
 
+// ------------------------------------- waiting clusters draw blank (14.3)
+
+/// A font system whose caller runs discovery and reports its end
+/// (`expect_discovery`), before the full discovery.
+fn expecting() -> FontSystem {
+    let mut fs = system();
+    assert!(!fs.expect_discovery(true));
+    fs
+}
+
+/// What `text` (one cluster per character) draws: `None` blank, else
+/// whether every glyph is a font glyph (not the box).
+fn drawn(fs: &mut FontSystem, text: &str) -> Option<bool> {
+    let out = shape(fs, &char_clusters(text), &[]);
+    if out.is_empty() {
+        return None;
+    }
+    Some(out.iter().all(|g| g.key.face != FaceId::MISSING))
+}
+
+fn from_files(fs: &mut FontSystem, request: crate::FallbackRequest, files: &[&str]) -> bool {
+    let files = files.iter().map(|f| font(f)).collect();
+    fs.install_discovery(finish(Discovery::spawn_fallback_from_files(request, files)))
+}
+
+#[test]
+fn a_waiting_cluster_is_blank_until_a_face_is_found() {
+    let mut fs = expecting();
+    let now = std::time::Instant::now();
+    // Before any discovery: blank, not the box.
+    assert_eq!(drawn(&mut fs, "α"), None);
+    assert!(
+        !fs.fallback_ready(now),
+        "α has a script: the discovery may cover it"
+    );
+    assert!(fs.request_fallback(now).is_none());
+    // The full discovery does not cover it: still blank, now requested.
+    install(&mut fs, &config(), &["TestMono-Regular.ttf"]);
+    assert_eq!(drawn(&mut fs, "α"), None);
+    assert!(fs.fallback_ready(now));
+    let request = fs.request_fallback(now).unwrap();
+    assert_eq!(request.clusters(), ["α"]);
+    assert!(!fs.fallback_ready(now));
+    // In flight: blank.
+    assert_eq!(drawn(&mut fs, "α"), None);
+    assert!(from_files(&mut fs, request, &all_fonts()), "rows re-shaped");
+    assert_eq!(drawn(&mut fs, "α"), Some(true));
+    // The face is learned for the next start, with the configuration.
+    let learned = fs.take_learned_fallbacks().expect("α learned");
+    assert_eq!(learned.families, config().families);
+    assert_eq!(learned.entries.len(), 1);
+    assert_eq!(learned.entries[0].c, 'α');
+    assert_eq!(learned.entries[0].path, font("TestFallback-Regular.ttf"));
+    assert!(fs.take_learned_fallbacks().is_none());
+}
+
+#[test]
+fn a_cluster_no_search_finds_draws_the_box_once_answered() {
+    let mut fs = expecting();
+    install(&mut fs, &config(), &["TestMono-Regular.ttf"]);
+    let now = std::time::Instant::now();
+    assert_eq!(drawn(&mut fs, "\u{0E01}"), None);
+    let request = fs.request_fallback(now).unwrap();
+    assert!(
+        from_files(&mut fs, request, &all_fonts()),
+        "the box must replace the blank"
+    );
+    assert_eq!(drawn(&mut fs, "\u{0E01}"), Some(false));
+    assert!(fs.request_fallback(now).is_none(), "not asked again");
+    assert!(fs.take_learned_fallbacks().is_none());
+}
+
+#[test]
+fn failed_searches_and_discovery_end_the_wait() {
+    let mut fs = expecting();
+    let now = std::time::Instant::now();
+    assert_eq!(drawn(&mut fs, "α"), None);
+    // The full discovery failed: the queue is served by targeted searches.
+    fs.discovery_failed();
+    let _request = fs.request_fallback(now).expect("served after the failure");
+    assert_eq!(drawn(&mut fs, "α"), None);
+    // The search's thread is gone: the box.
+    assert!(fs.fallback_failed());
+    assert_eq!(drawn(&mut fs, "α"), Some(false));
+    assert!(!fs.fallback_failed(), "nothing more in flight");
+}
+
+#[test]
+fn turning_expectation_off_shows_the_box() {
+    let mut fs = expecting();
+    assert_eq!(drawn(&mut fs, "α"), None);
+    assert!(fs.expect_discovery(false));
+    assert_eq!(drawn(&mut fs, "α"), Some(false));
+    assert!(!fs.expect_discovery(false));
+}
+
+#[test]
+fn without_expectation_missing_clusters_draw_the_box_at_once() {
+    let mut fs = armed();
+    assert_eq!(drawn(&mut fs, "α"), Some(false));
+    let request = fs.request_fallback(std::time::Instant::now()).unwrap();
+    assert_eq!(drawn(&mut fs, "α"), Some(false));
+    assert!(from_files(&mut fs, request, &all_fonts()));
+    assert_eq!(drawn(&mut fs, "α"), Some(true));
+}
+
+#[test]
+fn a_spent_budget_ends_the_wait() {
+    let mut fs = expecting();
+    install(&mut fs, &config(), &["TestMono-Regular.ttf"]);
+    let now = std::time::Instant::now();
+    assert_eq!(drawn(&mut fs, "α"), None);
+    let request = fs.request_fallback(now).unwrap();
+    // β waits behind the request in flight.
+    assert_eq!(drawn(&mut fs, "β"), None);
+    fs.spend_fallback_budget_for_test();
+    // The answer arrives with the budget spent: everything draws the box.
+    assert!(from_files(&mut fs, request, &all_fonts()));
+    assert_eq!(drawn(&mut fs, "αβ"), Some(false));
+    // Clusters queued afterwards are not waited for.
+    assert_eq!(drawn(&mut fs, "γ"), Some(false));
+}
+
+#[test]
+fn private_use_clusters_are_requested_before_the_full_discovery() {
+    let mut fs = expecting();
+    let now = std::time::Instant::now();
+    assert_eq!(drawn(&mut fs, "α\u{F0E7}"), None);
+    assert!(fs.fallback_ready(now));
+    let request = fs.request_fallback(now).unwrap();
+    assert_eq!(
+        request.clusters(),
+        ["\u{F0E7}"],
+        "α waits for the discovery"
+    );
+    assert!(from_files(&mut fs, request, &["TestSymbols-Regular.ttf"]));
+    assert_eq!(drawn(&mut fs, "\u{F0E7}"), Some(true));
+    assert_eq!(drawn(&mut fs, "α"), None);
+    // The full discovery arrives and finds α; the icon face it also lists
+    // joins its chain and no longer counts as an extra face.
+    assert!(install(
+        &mut fs,
+        &config(),
+        &[
+            "TestMono-Regular.ttf",
+            "TestFallback-Regular.ttf",
+            "TestSymbols-Regular.ttf"
+        ],
+    ));
+    assert_eq!(drawn(&mut fs, "α\u{F0E7}"), Some(true));
+    assert_eq!(drawn(&mut fs, "\u{0E01}"), None);
+    let request = fs.request_fallback(now + Duration::from_secs(2)).unwrap();
+    assert_eq!(request.max_faces, crate::discovery::MAX_EXTRA_FACES);
+}
+
+#[test]
+fn remembered_faces_never_change_what_the_chain_draws() {
+    // Primary TestSymbols (no `A`); TestMono and TestFallback both have
+    // `A`. A face found by a targeted search (TestFallback) is installed
+    // before the full discovery, as remembered faces are; the chain
+    // installed later (TestMono) goes first, so `A` is drawn as on a start
+    // without the earlier face.
+    let cfg = FontConfig {
+        families: vec!["TestSymbols".into()],
+        ..config()
+    };
+    let record = FaceRecord::from_path(font("TestSymbols-Regular.ttf"), 0, "TestSymbols").unwrap();
+    let mut fs = FontSystem::new(&cfg, Scale(1.0), Some(&record)).unwrap();
+    fs.expect_discovery(true);
+    fs.discovery_failed();
+    assert_eq!(drawn(&mut fs, "A"), None);
+    let request = fs.request_fallback(std::time::Instant::now()).unwrap();
+    assert!(from_files(&mut fs, request, &["TestFallback-Regular.ttf"]));
+    const FALLBACK_A: u32 = 4;
+    assert_eq!(shape(&mut fs, &clusters("A"), &[])[0].key.glyph, FALLBACK_A);
+    assert!(install(
+        &mut fs,
+        &cfg,
+        &["TestSymbols-Regular.ttf", "TestMono-Regular.ttf"],
+    ));
+    assert_eq!(
+        shape(&mut fs, &clusters("A"), &[])[0].key.glyph,
+        mono_gid(b'A'),
+        "the chain's face first"
+    );
+}
+
+#[test]
+fn a_job_notifies_when_done() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut job = Discovery::spawn_from_files(&config(), vec![font("TestMono-Regular.ttf")]);
+    let t = tx.clone();
+    job.notify_when_done(move || {
+        let _ = t.send(1);
+    });
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(1));
+    assert!(
+        job.try_take().is_some(),
+        "the result is ready when notified"
+    );
+    // Asked after the job finished: called at once.
+    job.notify_when_done(move || {
+        let _ = tx.send(2);
+    });
+    assert_eq!(rx.try_recv(), Ok(2));
+}
+
+#[test]
+fn remembered_faces_load_from_the_cache_file() {
+    let dir = std::env::temp_dir().join(format!("text-remembered-{}", std::process::id()));
+    let path = dir.join("fallback");
+    let mut fs = expecting();
+    install(&mut fs, &config(), &["TestMono-Regular.ttf"]);
+    assert_eq!(drawn(&mut fs, "α"), None);
+    let request = fs.request_fallback(std::time::Instant::now()).unwrap();
+    from_files(&mut fs, request, &all_fonts());
+    fs.take_learned_fallbacks().unwrap().store(&path).unwrap();
+    // The next start: loaded by the job, checked against the files only
+    // here (the test fonts are not installed for fontconfig).
+    let faces =
+        crate::remember::remembered_with(&path, &config().families, |p| vec![true; p.len()]);
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].0.path, font("TestFallback-Regular.ttf"));
+    // The job itself: on Linux fontconfig does not list the test fonts, so
+    // nothing is opened; elsewhere nothing is remembered.
+    let result = finish(Discovery::spawn_remembered(&config(), path.clone()));
+    assert!(result.targeted && result.answered.is_empty());
+    assert!(result.loaded.fallbacks.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ------------------------------------------------- private-use icons
 
 /// One cluster per character, one column each (`clusters` numbers columns

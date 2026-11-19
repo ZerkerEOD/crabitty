@@ -10,7 +10,7 @@
 //!
 //! Called on the font-discovery thread only (targeted fallback, spec 14.3).
 
-use std::ffi::{CStr, OsStr, c_char, c_int};
+use std::ffi::{CStr, CString, OsStr, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
@@ -107,6 +107,58 @@ pub(crate) fn covering(chars: &[char]) -> Vec<Vec<FcFace>> {
                 if !pattern.is_null() {
                     (lib.FcPatternDestroy)(pattern);
                 }
+            }
+            (lib.FcObjectSetDestroy)(os);
+        }
+        (lib.FcConfigDestroy)(config);
+    }
+    out
+}
+
+/// Whether fontconfig lists each of `paths` as an installed font file (one
+/// answer per input; all `false` when fontconfig is missing or fails).
+/// Guards paths read from the remembered-fallback cache
+/// ([`crate::remember`]): only files fontconfig itself would offer are
+/// opened.
+pub(crate) fn lists_files(paths: &[PathBuf]) -> Vec<bool> {
+    let mut out = vec![false; paths.len()];
+    let Ok(lib) = LIB_RESULT.as_ref() else {
+        return out;
+    };
+    // SAFETY: as in `covering`: function pointers from the loaded library;
+    // every object created here is null-checked and destroyed exactly once
+    // before return, the configuration last. `FcPatternAddString` copies
+    // the string (fontconfig documentation), which is a NUL-terminated
+    // `CString` alive for the call; only the font set's count is read.
+    unsafe {
+        let config: *mut FcConfig = (lib.FcInitLoadConfigAndFonts)();
+        if config.is_null() {
+            return out;
+        }
+        let os = (lib.FcObjectSetCreate)();
+        if !os.is_null() {
+            (lib.FcObjectSetAdd)(os, FC_FILE.as_ptr());
+            for (slot, path) in out.iter_mut().zip(paths) {
+                let Ok(file) = CString::new(path.as_os_str().as_bytes()) else {
+                    continue;
+                };
+                let pattern = (lib.FcPatternCreate)();
+                if pattern.is_null() {
+                    continue;
+                }
+                if (lib.FcPatternAddString)(
+                    pattern,
+                    FC_FILE.as_ptr(),
+                    file.as_ptr() as *const FcChar8,
+                ) != 0
+                {
+                    let set: *mut FcFontSet = (lib.FcFontList)(config, pattern, os);
+                    if !set.is_null() {
+                        *slot = (*set).nfont > 0;
+                        (lib.FcFontSetDestroy)(set);
+                    }
+                }
+                (lib.FcPatternDestroy)(pattern);
             }
             (lib.FcObjectSetDestroy)(os);
         }
