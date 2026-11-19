@@ -8,15 +8,15 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use hermitty_core::env::SessionEnv;
-use hermitty_core::launch::{SessionCommand, exit_code, parse_session_command};
-use hermitty_session_client::ClientError;
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_session_proto::intent::{Launch, SizePolicy};
-use hermitty_session_proto::msg::{
+use crabitty_core::env::SessionEnv;
+use crabitty_core::launch::{SessionCommand, exit_code, parse_session_command};
+use crabitty_session_client::ClientError;
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::intent::{Launch, SizePolicy};
+use crabitty_session_proto::msg::{
     ControlMsg, ErrorAbout, ErrorCode, LogVerdict, SessionInfo, SessionTarget,
 };
-use hermitty_session_transport::{SshFailure, TransportError};
+use crabitty_session_transport::{SshFailure, TransportError};
 
 use super::port::{Connector, Port};
 use super::run::{self, Console, LogindFacts, MAX_SECRET_BYTES};
@@ -269,7 +269,7 @@ fn failures_map_to_the_exit_statuses_of_8_4() {
     let cases: Vec<(MakeError, u8)> = vec![
         (
             Box::new(|| ClientError::Refused {
-                reason: hermitty_session_proto::msg::RefuseReason::Version,
+                reason: crabitty_session_proto::msg::RefuseReason::Version,
                 message: "version 2 only".into(),
             }),
             exit_code::VERSION,
@@ -290,7 +290,7 @@ fn failures_map_to_the_exit_statuses_of_8_4() {
         (
             Box::new(|| {
                 ClientError::Transport(TransportError::BadAlias(
-                    hermitty_session_transport::BadAlias::LeadingDash,
+                    crabitty_session_transport::BadAlias::LeadingDash,
                 ))
             }),
             exit_code::USAGE,
@@ -690,7 +690,7 @@ fn logind_settings_and_the_advice() {
         ..LogindFacts::default()
     };
     let note = run::logind_note(&f).unwrap();
-    assert!(note.contains("enable-linger") && note.contains(hermitty_brand::SESSIOND_UNIT_NAME));
+    assert!(note.contains("enable-linger") && note.contains(crabitty_brand::SESSIOND_UNIT_NAME));
     f.linger = true;
     assert_eq!(run::logind_note(&f), None);
     f.linger = false;
@@ -854,8 +854,8 @@ fn hook_env_prints_the_daemon_pane_of_an_adopted_tmux_pane() {
     assert_eq!(r.code, exit_code::SUCCESS, "{}", r.err);
     assert_eq!(f.sent(), [ControlMsg::TmuxPane { pane: 17 }]);
     assert_eq!(f.connects(), [(None, None, false)]);
-    let s = hermitty_core::env::session_variable();
-    let p = hermitty_core::env::pane_variable();
+    let s = crabitty_core::env::session_variable();
+    let p = crabitty_core::env::pane_variable();
     assert_eq!(
         r.out,
         format!("{s}='/run/user/1000/app/sessiond.sock,4,99'; export {s}\n{p}='9'; export {p}\n")
@@ -931,7 +931,7 @@ fn the_nesting_check_before_an_attach() {
 #[test]
 fn every_command_answers_help() {
     let w = |a: &[&str]| -> Vec<OsString> { a.iter().map(OsString::from).collect() };
-    let b = hermitty_brand::BINARY_NAME;
+    let b = crabitty_brand::BINARY_NAME;
     for (args, want) in [
         (
             &["devices", "--help"][..],

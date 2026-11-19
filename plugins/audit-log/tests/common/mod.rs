@@ -2,12 +2,12 @@
 //! into memory, and ways to take them apart.
 #![allow(dead_code)]
 
-use hermitty_plugin_audit_log::chain::Signer;
-use hermitty_plugin_audit_log::clock::{DAY_MS, ManualClock};
-use hermitty_plugin_audit_log::log::{AuditLog, LogConfig, segments};
-use hermitty_plugin_audit_log::record::body;
-use hermitty_plugin_audit_log::store::{MemStore, Store};
-use hermitty_plugin_audit_log::verify::{self, Mode, Options, Report};
+use crabitty_plugin_audit_log::chain::Signer;
+use crabitty_plugin_audit_log::clock::{DAY_MS, ManualClock};
+use crabitty_plugin_audit_log::log::{AuditLog, LogConfig, segments};
+use crabitty_plugin_audit_log::record::body;
+use crabitty_plugin_audit_log::store::{MemStore, Store};
+use crabitty_plugin_audit_log::verify::{self, Mode, Options, Report};
 
 /// 2026-11-16 00:00 UTC.
 pub const T0: u64 = 20_773 * DAY_MS;

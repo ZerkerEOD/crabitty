@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hermitty_relay_client::encoding::{b64_encode, hex_encode};
-use hermitty_relay_client::push::{PushPayload, k_push, seal_push};
-use hermitty_relay_client::{Notice, NoticeHost, NoticeKind, NotifyKey, seal_notice};
+use crabitty_relay_client::encoding::{b64_encode, hex_encode};
+use crabitty_relay_client::push::{PushPayload, k_push, seal_push};
+use crabitty_relay_client::{Notice, NoticeHost, NoticeKind, NotifyKey, seal_notice};
 
 use super::fuzz::MemoryStore;
 use super::state::{HostEntry, PushFile, RelayEntry};

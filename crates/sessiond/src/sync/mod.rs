@@ -50,11 +50,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{KeySigner, KeyStore};
-use hermitty_grant::Grant;
-use hermitty_relay_client::{Clock, Sequencer, SystemClock};
-use hermitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, SyncStatusInfo};
-use hermitty_session_transport::{PeerInfo, PeerKind};
+use crabitty_crypto::{KeySigner, KeyStore};
+use crabitty_grant::Grant;
+use crabitty_relay_client::{Clock, Sequencer, SystemClock};
+use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, SyncStatusInfo};
+use crabitty_session_transport::{PeerInfo, PeerKind};
 
 pub use engine::{ConflictFn, Ctx, Engine, KeyParts, RoundReport, Settings, key_name, key_service};
 pub use files::{ConfigFiles, PluginSync};
@@ -99,9 +99,9 @@ pub struct SyncOptions {
     pub state_dir: PathBuf,
     /// The configuration files (the user file is the synced `config`; the
     /// theme directory beside it).
-    pub sources: hermitty_config::Sources,
+    pub sources: crabitty_config::Sources,
     /// The configuration as loaded at start.
-    pub config: hermitty_config::Config,
+    pub config: crabitty_config::Config,
     /// The key store (`K_sync`, the device identity).
     pub key_store: Option<Arc<dyn KeyStore>>,
     /// The device identity (`None`: from the key store, as DEVICES loads
@@ -131,8 +131,8 @@ impl SyncOptions {
     #[must_use]
     pub fn new(
         state_dir: PathBuf,
-        sources: hermitty_config::Sources,
-        config: hermitty_config::Config,
+        sources: crabitty_config::Sources,
+        config: crabitty_config::Config,
         key_store: Option<Arc<dyn KeyStore>>,
     ) -> Self {
         Self {
@@ -179,7 +179,7 @@ struct Wake {
 
 struct Inner {
     ctx: Ctx,
-    sources: hermitty_config::Sources,
+    sources: crabitty_config::Sources,
     plugin_files: Option<PluginFilesFn>,
     debounce: Duration,
     engine: Mutex<Engine>,
@@ -275,7 +275,7 @@ impl SyncService {
     }
 
     fn file_set(
-        sources: &hermitty_config::Sources,
+        sources: &crabitty_config::Sources,
         plugins: Option<&PluginFilesFn>,
     ) -> ConfigFiles {
         let f = ConfigFiles::new(sources);
@@ -302,7 +302,7 @@ impl SyncService {
 
     /// Re-reads `[sync]` and `[services] sync` (a configuration change).
     fn reload_settings(&self) {
-        if let Ok(l) = hermitty_config::load(&self.inner.sources) {
+        if let Ok(l) = crabitty_config::load(&self.inner.sources) {
             lock(&self.inner.engine).settings = Settings::of(&l.config);
         }
     }
@@ -357,11 +357,11 @@ impl SyncService {
 
     /// The recovery code of the current key (11.3). A secret: never
     /// logged.
-    pub fn recovery_code(&self) -> Result<hermitty_crypto::zeroize::Zeroizing<String>, String> {
+    pub fn recovery_code(&self) -> Result<crabitty_crypto::zeroize::Zeroizing<String>, String> {
         self.with_engine(|e, ctx| {
             e.load(ctx);
             let (ns, epoch, k) = e.key_parts()?;
-            Ok(hermitty_pairing::recovery_code_encode(&ns, epoch, &k))
+            Ok(crabitty_pairing::recovery_code_encode(&ns, epoch, &k))
         })
     }
 
@@ -384,7 +384,7 @@ impl SyncService {
     pub fn join_material(
         &self,
         inv_id: &[u8; 16],
-    ) -> Result<(hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String> {
+    ) -> Result<(crabitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String> {
         self.with_engine(|e, ctx| e.join_material(ctx, inv_id))
     }
 
@@ -403,12 +403,12 @@ impl SyncService {
 
     /// `sync invite` (11.3): the re-join URI (a secret: shown, never
     /// logged).
-    pub fn invite(&self) -> Result<hermitty_pairing::JoinUri, String> {
+    pub fn invite(&self) -> Result<crabitty_pairing::JoinUri, String> {
         self.with_engine(|e, ctx| e.invite(ctx))
     }
 
     /// `sync join` with a re-join URI (11.3).
-    pub fn join(&self, uri: &hermitty_pairing::JoinUri) -> Result<(), String> {
+    pub fn join(&self, uri: &crabitty_pairing::JoinUri) -> Result<(), String> {
         self.with_engine(|e, ctx| e.join(ctx, uri))?;
         self.wake_now();
         Ok(())
@@ -549,8 +549,8 @@ impl SyncPort for SyncService {
                 Err(m) => error(ErrorCode::Failed, clip(&m)),
             },
             ControlMsg::SyncJoin { uri } => {
-                let uri = hermitty_crypto::zeroize::Zeroizing::new(uri);
-                match hermitty_pairing::JoinUri::parse(uri.trim()) {
+                let uri = crabitty_crypto::zeroize::Zeroizing::new(uri);
+                match crabitty_pairing::JoinUri::parse(uri.trim()) {
                     Ok(u) => match self.join(&u) {
                         Ok(()) => ControlMsg::Done,
                         Err(m) => error(ErrorCode::Failed, clip(&m)),

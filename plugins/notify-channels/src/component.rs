@@ -5,10 +5,10 @@
 //! speaks TLS with the system roots). Compiled on every target so the
 //! workspace's lints check it; only the WebAssembly build exports it.
 
-use hermitty_plugin_sdk::Plugin;
-use hermitty_plugin_sdk::host::net as wit_net;
-use hermitty_plugin_sdk::notify;
-use hermitty_plugin_sdk::types::KeyValue;
+use crabitty_plugin_sdk::Plugin;
+use crabitty_plugin_sdk::host::net as wit_net;
+use crabitty_plugin_sdk::notify;
+use crabitty_plugin_sdk::types::KeyValue;
 
 use crate::http::{Fetch, FetchError, Request, Response, Secret};
 use crate::kinds;
@@ -56,8 +56,8 @@ impl Fetch for HostFetch {
 
 /// A broker error as a delivery failure: refusals (`denied`, `invalid`,
 /// `unsupported`) are not retried, the rest is.
-pub fn fetch_error(e: hermitty_plugin_sdk::Error) -> FetchError {
-    use hermitty_plugin_sdk::Error as E;
+pub fn fetch_error(e: crabitty_plugin_sdk::Error) -> FetchError {
+    use crabitty_plugin_sdk::Error as E;
     let retryable = !matches!(e, E::Denied(_) | E::Invalid(_) | E::Unsupported(_));
     FetchError {
         retryable,
@@ -113,5 +113,5 @@ impl Plugin for Channels {
 #[allow(unsafe_code)]
 mod export {
     use super::Channels;
-    hermitty_plugin_sdk::export!(Channels);
+    crabitty_plugin_sdk::export!(Channels);
 }

@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-crypto"
+name = "crabitty-crypto"
 description = "Identity keys (P-256), fixed-format signatures, sealing (ChaCha20-Poly1305), SHA-256 hash chains and key storage for the session daemon (remote-sessions spec 15, 18.4; ADR 0113)."
 version.workspace = true
 edition.workspace = true
@@ -11,14 +11,14 @@ publish.workspace = true
 # aws-lc-rs 1.19.0 / aws-lc-sys 0.47.0 (ADR 0113; licences ISC, Apache-2.0,
 # MIT, BSD-3-Clause, checked by `cargo deny`). Not type-checkable for
 # Windows from Linux; Windows CI checks this crate (ADR 0130).
-# `hermitty-keychain` without its default `gio` feature, so the daemon's
+# `crabitty-keychain` without its default `gio` feature, so the daemon's
 # graph stays free of gio (spec 3.2). zeroize 1.9.1 (Apache-2.0 OR MIT) is
 # already in the graph through aws-lc-rs.
 [dependencies]
 aws-lc-rs.workspace = true
 # `PROTOCOL_CONTEXT` for the Phase 6 context strings (`context`).
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
 zeroize = "1.9.1"
 
 [lints]

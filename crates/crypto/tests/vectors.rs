@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use hermitty_crypto::{
+use crabitty_crypto::{
     HashChain, Identity, KeyId, KeyStore, MemoryKeyStore, NONCE_LEN, PublicKey, SEAL_OVERHEAD,
     SIGNATURE_LEN, open, seal, seal_with_nonce, sha256, verify,
 };
@@ -141,7 +141,7 @@ fn hex(b: &[u8]) -> String {
 #[test]
 fn sign_verify_and_pkcs8_round_trip() {
     let id = Identity::generate().unwrap();
-    let der = hermitty_crypto::zeroize::Zeroizing::new(id.pkcs8());
+    let der = crabitty_crypto::zeroize::Zeroizing::new(id.pkcs8());
     assert!(!der.is_empty());
     let back = Identity::from_pkcs8(&der).unwrap();
     assert_eq!(back.public(), id.public());
@@ -241,7 +241,7 @@ fn key_ids_are_sha256_prefixes() {
 }
 
 fn notice_aad(handle: &[u8]) -> Vec<u8> {
-    let mut a = format!("{} notice v1", hermitty_brand::PROTOCOL_CONTEXT).into_bytes();
+    let mut a = format!("{} notice v1", crabitty_brand::PROTOCOL_CONTEXT).into_bytes();
     a.push(0);
     a.extend_from_slice(handle);
     a
@@ -326,7 +326,7 @@ fn random_nonces() {
     assert_ne!(a, b);
     assert_ne!(a[1..=NONCE_LEN], b[1..=NONCE_LEN]);
     assert_eq!(a.len(), SEAL_OVERHEAD + 4);
-    assert_eq!(a[0], hermitty_crypto::SEAL_VERSION);
+    assert_eq!(a[0], crabitty_crypto::SEAL_VERSION);
     assert_eq!(open(&k, &aad, &a).as_deref(), Some(&b"same"[..]));
     assert_eq!(open(&k, &aad, &b).as_deref(), Some(&b"same"[..]));
     let empty = seal(&k, &aad, b"");
@@ -399,9 +399,9 @@ fn identities_are_created_once_and_never_overwritten() {
 #[cfg(unix)]
 #[test]
 fn keychain_store_over_the_file_backend() {
-    use hermitty_crypto::KeychainStore;
-    use hermitty_keychain::Keychain as _;
-    use hermitty_keychain::file::FileStore;
+    use crabitty_crypto::KeychainStore;
+    use crabitty_keychain::Keychain as _;
+    use crabitty_keychain::file::FileStore;
 
     let dir = std::env::temp_dir().join(format!("crypto-ks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

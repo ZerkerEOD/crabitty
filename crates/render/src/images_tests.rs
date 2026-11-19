@@ -4,9 +4,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use hermitty_text::Scale;
-use hermitty_vt_core::graphics::OwnedPixels;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_text::Scale;
+use crabitty_vt_core::graphics::OwnedPixels;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::testfont::FakeFonts;
 use crate::{

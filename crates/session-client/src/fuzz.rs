@@ -6,8 +6,8 @@
 
 use std::io::{Read, Write};
 
-use hermitty_session_proto::msg::{ControlMsg, DialTarget, InviteVia};
-use hermitty_session_proto::{Decoder, Limits, Message, features, text};
+use crabitty_session_proto::msg::{ControlMsg, DialTarget, InviteVia};
+use crabitty_session_proto::{Decoder, Limits, Message, features, text};
 
 use crate::phase6::{INVITATION_URI_MAX, answer, key_id, notice};
 
@@ -23,7 +23,7 @@ pub fn answers(data: &[u8]) {
     };
     let mut dec = Decoder::new(Limits::default());
     dec.set_features(features::OFFERED);
-    dec.set_max_frame(hermitty_session_proto::MAX_MAX_FRAME);
+    dec.set_max_frame(crabitty_session_proto::MAX_MAX_FRAME);
     if dec.push(rest).is_err() {
         return;
     }

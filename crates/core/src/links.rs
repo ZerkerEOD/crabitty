@@ -51,10 +51,10 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use hermitty_config::model::{LinkConfirm, LinkModifier};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::{HyperlinkId, RowRef};
-use hermitty_vt_core::input::Modifiers;
+use crabitty_config::model::{LinkConfirm, LinkModifier};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::{HyperlinkId, RowRef};
+use crabitty_vt_core::input::Modifiers;
 
 use crate::host::PointerShape;
 
@@ -84,7 +84,7 @@ pub const BUILT_IN_SCHEMES: [&str; 5] = ["http", "https", "mailto", "file", "ftp
 
 /// The scheme of session links, `<BINARY_NAME>://session/<alias>`
 /// (remote-sessions spec 10.1).
-pub const SESSION_SCHEME: &str = hermitty_brand::BINARY_NAME;
+pub const SESSION_SCHEME: &str = crabitty_brand::BINARY_NAME;
 
 /// The SSH alias of a `<BINARY_NAME>://session/<alias>` link (spec 10.1),
 /// checked with the alias rule of spec 7.2 ([`alias_ok`]).
@@ -993,7 +993,7 @@ pub fn pointer_shape(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_vt_core::{Config, Size};
+    use crabitty_vt_core::{Config, Size};
 
     // -------------------------------------------------------- plugin schemes
 
@@ -1087,7 +1087,7 @@ mod tests {
         ));
         // OSC 8 targets with the scheme attach (the engine allow-list).
         let cfg =
-            crate::apply::engine_config(&hermitty_config::Config::default(), Size::new(10, 2));
+            crate::apply::engine_config(&crabitty_config::Config::default(), Size::new(10, 2));
         assert!(cfg.hyperlink_schemes.iter().any(|x| x == s));
     }
 

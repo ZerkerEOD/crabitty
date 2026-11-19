@@ -30,13 +30,13 @@ mod exit7_common;
 
 use std::time::Duration;
 
+use crabitty_mobile_core::api::rt::Clock as _;
+use crabitty_mobile_core::testing::CoreEvent;
+use crabitty_mobile_core::{AttachTarget, ConnState, DeviceRole, HostAlert, RouteKind};
 use exit7_common::{
     Hosted, Phone, SLOW, Search, T, canaries, invite, last_pane, read_tap, session, until,
     until_some, wait,
 };
-use hermitty_mobile_core::api::rt::Clock as _;
-use hermitty_mobile_core::testing::CoreEvent;
-use hermitty_mobile_core::{AttachTarget, ConnState, DeviceRole, HostAlert, RouteKind};
 
 const TEST: &str = "exit7_hosted_attach";
 const HOUR: Duration = Duration::from_secs(3600);

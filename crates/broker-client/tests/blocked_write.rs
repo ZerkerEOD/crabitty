@@ -16,8 +16,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{AddressPolicy, Ticket, connect_client, duplex};
-use hermitty_crypto::Identity;
+use crabitty_broker_client::{AddressPolicy, Ticket, connect_client, duplex};
+use crabitty_crypto::Identity;
 use support::{FakeBroker, Script, TestCa, WAIT, now_ms};
 
 /// This thread's id under `/proc/self/task`.

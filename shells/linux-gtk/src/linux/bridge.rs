@@ -17,10 +17,10 @@
 use std::ffi::OsString;
 use std::sync::Arc;
 
+use crabitty_core::render::SurfaceSize;
+use crabitty_core::{CoreError, LaunchOptions, Pane, Scale, Startup, TerminalWindow, Waker};
 use gtk4::gdk;
 use gtk4::prelude::*;
-use hermitty_core::render::SurfaceSize;
-use hermitty_core::{CoreError, LaunchOptions, Pane, Scale, Startup, TerminalWindow, Waker};
 
 /// The config is loaded and the pane started; the toolkit is not up yet.
 #[derive(Debug)]
@@ -32,7 +32,7 @@ pub(crate) struct Prepared {
     /// A session window (remote-sessions spec 8.3, 10.2): the pane is a
     /// placeholder until the window is bound with
     /// `TerminalWindow::open_session_window`.
-    pub(crate) session: Option<hermitty_core::instance::WindowRequest>,
+    pub(crate) session: Option<crabitty_core::instance::WindowRequest>,
 }
 
 /// Loads the config and spawns the pane (before `gtk::init`). A spawn
@@ -54,7 +54,7 @@ pub(crate) fn prepare_from(
     waker: Arc<dyn Waker>,
 ) -> Prepared {
     // A session window spawns nothing locally (remote-sessions 10.1).
-    if let Some(session) = hermitty_core::instance::launch_session(options, &startup.config) {
+    if let Some(session) = crabitty_core::instance::launch_session(options, &startup.config) {
         let pane = TerminalWindow::session_placeholder(&startup.config, "", waker);
         return Prepared {
             startup,
@@ -71,7 +71,7 @@ pub(crate) fn prepare_from(
             session: None,
         },
         Err(e) => {
-            eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+            eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
             let pane = startup.failed_pane(options, &e, waker);
             Prepared {
                 startup,
@@ -118,7 +118,7 @@ fn build_from(
 ) -> Result<(TerminalWindow, (i32, i32)), CoreError> {
     let scale = Scale(initial_scale(display) as f32);
     let fonts = startup.load_fonts(scale)?;
-    let decorated = startup.config.window.decorations == hermitty_config::model::Decorations::Auto;
+    let decorated = startup.config.window.decorations == crabitty_config::model::Decorations::Auto;
     let caption = super::chrome::display_caption_mode(display, decorated);
     let (w, h) = startup.surface_size_for(&fonts, scale, caption);
     let logical = logical_size((w, h), f64::from(scale.0));

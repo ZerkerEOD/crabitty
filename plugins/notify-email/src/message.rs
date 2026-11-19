@@ -180,7 +180,7 @@ pub fn compose(c: &Config, event_id: &str, channel: &str, text: &str, now_s: u64
     if let Some(id) = header_safe_id(event_id) {
         m.push_str(&format!(
             "X-{}-Event-Id: {id}\r\n",
-            hermitty_brand::PROTOCOL_HEADER_PREFIX
+            crabitty_brand::PROTOCOL_HEADER_PREFIX
         ));
     }
     m.push_str("MIME-Version: 1.0\r\n");
@@ -260,7 +260,7 @@ mod tests {
                 "Subject",
                 "Message-ID",
                 "Auto-Submitted",
-                &format!("X-{}-Event-Id", hermitty_brand::PROTOCOL_HEADER_PREFIX),
+                &format!("X-{}-Event-Id", crabitty_brand::PROTOCOL_HEADER_PREFIX),
                 "MIME-Version",
                 "Content-Type"
             ]

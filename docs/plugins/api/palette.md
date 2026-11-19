@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/palette@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/palette@1.0.0-draft.1`.
 
 Dynamic palette entries (for example one per SSH host). Static actions,
 key bindings, menu entries and status items are declared in the manifest
@@ -10,7 +10,7 @@ and exist before the plugin activates (spec 5).
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::palette` |
+| Rust | `crabitty_plugin_sdk::palette` |
 | Go | `host/palette` |
 
 ## Types

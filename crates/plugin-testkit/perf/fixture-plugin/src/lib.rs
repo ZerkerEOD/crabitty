@@ -2,7 +2,7 @@
 //! SDK template plus 200 dynamic palette entries set at activation, so the
 //! host caches them in the manifest index (`perf/fixture20.sh`).
 
-use hermitty_plugin_sdk::{ActionContext, Activation, Plugin, log, palette, ui};
+use crabitty_plugin_sdk::{ActionContext, Activation, Plugin, log, palette, ui};
 
 struct Fixture;
 
@@ -31,4 +31,4 @@ impl Plugin for Fixture {
     }
 }
 
-hermitty_plugin_sdk::export!(Fixture);
+crabitty_plugin_sdk::export!(Fixture);

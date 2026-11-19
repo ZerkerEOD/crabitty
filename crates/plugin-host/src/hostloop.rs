@@ -17,26 +17,26 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use hermitty_config::ActionRef;
-use hermitty_core::action::{Category, Entry};
-use hermitty_core::events::{CommandEvent, CommandLog};
-use hermitty_core::layout::{PaneId, WindowId};
-use hermitty_core::plugins::{
+use crabitty_config::ActionRef;
+use crabitty_core::action::{Category, Entry};
+use crabitty_core::events::{CommandEvent, CommandLog};
+use crabitty_core::layout::{PaneId, WindowId};
+use crabitty_core::plugins::{
     BusEvent, ChannelOpen, CommandStart, Contributions, CoreEvent, HookReplier, HookRequest,
     Invocation, MenuContribution, MenuPlace, OutputSink, PluginRequest, PluginState, PluginSummary,
     ProfileContribution, StatusSegment, Tone, UiEvent,
 };
-use hermitty_plugin_api::index::{
+use crabitty_plugin_api::index::{
     CachedEntry, CachedProfile, FileStamp, IndexEntry, ManifestIndex,
 };
-use hermitty_plugin_api::manifest::{
+use crabitty_plugin_api::manifest::{
     ActivationEvent, HostKind, MenuLocation, Priority, StatusSide,
 };
-use hermitty_plugin_api::{Capability, Manifest, PluginKind};
+use crabitty_plugin_api::{Capability, Manifest, PluginKind};
 
 use crate::activation::{Failure, Lifecycle};
 use crate::aot::AotCache;
-use crate::bindings::plugin::hermitty::plugin::events::{self as ev, Kinds};
+use crate::bindings::plugin::crabitty::plugin::events::{self as ev, Kinds};
 use crate::caps::GrantSet;
 use crate::ctx::INDICATOR;
 use crate::env::{HostEnv, PluginShared, lock};
@@ -127,7 +127,7 @@ pub enum HostMsg {
     },
     /// `[plugins]` changed (live limits for the next activation,
     /// `allow_untrusted`, developer mode).
-    Configure(hermitty_config::model::Plugins),
+    Configure(crabitty_config::model::Plugins),
     /// The grants file changed in this process: re-read it now.
     ReloadGrants,
     /// The UI went idle (start the `idle` band now).
@@ -254,7 +254,7 @@ pub enum HostMsg {
         chan: u64,
         /// Why (`Normal`: the client closed it; `Detached`: the client
         /// detached or was lost).
-        reason: hermitty_core::plugins::ChannelEnd,
+        reason: crabitty_core::plugins::ChannelEnd,
     },
     /// Bus events (`events2`, `onEvent:<pattern>`).
     Bus(Vec<BusEvent>),
@@ -271,7 +271,7 @@ pub enum HostMsg {
         /// On or off.
         on: bool,
         /// The outcome.
-        reply: Sender<Result<(), crate::bindings::plugin::hermitty::plugin::types::Error>>,
+        reply: Sender<Result<(), crate::bindings::plugin::crabitty::plugin::types::Error>>,
     },
     /// A recorded pane's recording ended (the pane closed).
     RecordingEnded {
@@ -433,7 +433,7 @@ pub struct LoopConfig {
     /// Environment.
     pub env: Arc<HostEnv>,
     /// `[plugins]`.
-    pub config: hermitty_config::model::Plugins,
+    pub config: crabitty_config::model::Plugins,
     /// The command log (audit seam).
     pub commands: Arc<CommandLog>,
     /// Published contributions.
@@ -447,7 +447,7 @@ pub struct LoopConfig {
 /// The host thread's state.
 pub struct HostLoop {
     env: Arc<HostEnv>,
-    config: hermitty_config::model::Plugins,
+    config: crabitty_config::model::Plugins,
     commands: Arc<CommandLog>,
     contributions: Arc<Mutex<Arc<Contributions>>>,
     logs: Arc<Mutex<HashMap<String, Arc<PluginLog>>>>,
@@ -478,11 +478,11 @@ pub struct HostLoop {
     pub(crate) remote: remote_loop::LoopRemote,
 }
 
-fn stored_grants(env: &HostEnv, id: &hermitty_plugin_api::PluginId) -> Vec<Capability> {
+fn stored_grants(env: &HostEnv, id: &crabitty_plugin_api::PluginId) -> Vec<Capability> {
     let path = env.layout.state.join("plugins").join("grants.toml");
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|t| toml::from_str::<hermitty_plugin_package::grants::Grants>(&t).ok())
+        .and_then(|t| toml::from_str::<crabitty_plugin_package::grants::Grants>(&t).ok())
         .map(|g| g.of(id))
         .unwrap_or_default()
 }
@@ -495,7 +495,7 @@ impl HostLoop {
     /// Reads the index and prepares the slots (on the host thread).
     pub fn new(cfg: LoopConfig) -> Self {
         let (index, rebuilt) = crate::indexio::load_or_rebuild(&cfg.env.layout);
-        hermitty_core::trace::mark_once("plugin_index_loaded");
+        crabitty_core::trace::mark_once("plugin_index_loaded");
         let aot = AotCache::new(cfg.env.layout.aot_dir());
         let mut me = Self {
             env: cfg.env.clone(),
@@ -551,7 +551,7 @@ impl HostLoop {
     /// API ranges, trust policy, tiers and load order (spec 4.4, 5.3,
     /// 7.3).
     fn check_availability(&mut self) {
-        let host_api = hermitty_plugin_api::version::host_api();
+        let host_api = crabitty_plugin_api::version::host_api();
         let host_kind = self.env.mode.host_kind();
         for s in &mut self.slots {
             s.unavailable = None;
@@ -571,7 +571,7 @@ impl HostLoop {
             {
                 s.unavailable = Some(why);
             } else if s.manifest.priority == Priority::Critical
-                && s.entry.trust != hermitty_plugin_api::TrustLevel::Bundled
+                && s.entry.trust != crabitty_plugin_api::TrustLevel::Bundled
             {
                 s.unavailable = Some("only bundled plugins may use the critical band".into());
             }
@@ -681,7 +681,7 @@ impl HostLoop {
 
     fn current_index(&self) -> ManifestIndex {
         ManifestIndex {
-            api_version: hermitty_plugin_api::API_VERSION.into(),
+            api_version: crabitty_plugin_api::API_VERSION.into(),
             entries: self
                 .slots
                 .iter()
@@ -1010,7 +1010,7 @@ impl HostLoop {
     }
 
     fn run_action(&mut self, action: ActionRef, context: Invocation) {
-        let Some((plugin, name)) = hermitty_plugin_api::id::split_action(action.id()) else {
+        let Some((plugin, name)) = crabitty_plugin_api::id::split_action(action.id()) else {
             return;
         };
         let id = plugin.as_str().to_owned();
@@ -1023,7 +1023,7 @@ impl HostLoop {
             });
             return;
         };
-        use hermitty_plugin_api::manifest::ArgumentKind;
+        use crabitty_plugin_api::manifest::ArgumentKind;
         let arg = action.arg().map(str::to_owned);
         match (decl.argument, &arg) {
             (ArgumentKind::None, Some(_)) | (ArgumentKind::Required, None) => {
@@ -1175,7 +1175,7 @@ impl HostLoop {
                         .cloned()
                         .map(|p| crate::ctx::pane_info(p, own))
                         .unwrap_or(
-                            crate::bindings::plugin::hermitty::plugin::terminal::PaneInfo {
+                            crate::bindings::plugin::crabitty::plugin::terminal::PaneInfo {
                                 id: pane.0,
                                 tab: tab.0,
                                 window: window.0,
@@ -1321,7 +1321,7 @@ impl HostLoop {
                         sh.ext.push_loss(
                             cmd,
                             *missed,
-                            hermitty_plugin_rpc::remote::LossReason::PluginInactive,
+                            crabitty_plugin_rpc::remote::LossReason::PluginInactive,
                         );
                     }
                     CommandEvent::Gap { missed } => lock(&sh.events).add_lost(*missed, cmd),
@@ -1419,11 +1419,11 @@ impl HostLoop {
         }
         match event {
             WorkerEvent::Activated { us } => {
-                hermitty_core::trace::mark_with(
+                crabitty_core::trace::mark_with(
                     "plugin_activated",
                     &[
-                        hermitty_core::trace::Field::Int("us", us as i64),
-                        hermitty_core::trace::Field::Int("ms", (us / 1000) as i64),
+                        crabitty_core::trace::Field::Int("us", us as i64),
+                        crabitty_core::trace::Field::Int("ms", (us / 1000) as i64),
                     ],
                 );
                 let s = &mut self.slots[i];
@@ -1688,7 +1688,7 @@ impl HostLoop {
         let Some((dir, _, _)) = self.slots[i].dev.clone() else {
             return;
         };
-        let entry = match crate::indexio::scan_dir(&dir, hermitty_plugin_api::TrustLevel::Unsigned)
+        let entry = match crate::indexio::scan_dir(&dir, crabitty_plugin_api::TrustLevel::Unsigned)
         {
             Ok(e) => e,
             Err(e) => {
@@ -1740,12 +1740,12 @@ impl HostLoop {
             return Err("developer mode is off (plugins.developer_mode)".into());
         }
         let dir = dir.canonicalize().map_err(|e| e.to_string())?;
-        let entry = crate::indexio::scan_dir(&dir, hermitty_plugin_api::TrustLevel::Unsigned)?;
+        let entry = crate::indexio::scan_dir(&dir, crabitty_plugin_api::TrustLevel::Unsigned)?;
         let id = entry.manifest.id.to_string();
         if self
             .slots
             .iter()
-            .any(|s| s.id() == id && s.entry.trust == hermitty_plugin_api::TrustLevel::Bundled)
+            .any(|s| s.id() == id && s.entry.trust == crabitty_plugin_api::TrustLevel::Bundled)
         {
             return Err("bundled plugins cannot be replaced in developer mode".into());
         }
@@ -1866,7 +1866,7 @@ impl HostLoop {
             for a in &s.manifest.activation {
                 if let ActivationEvent::Uri(scheme) = a {
                     let scheme = scheme.to_ascii_lowercase();
-                    if !hermitty_core::links::BUILT_IN_SCHEMES.contains(&scheme.as_str())
+                    if !crabitty_core::links::BUILT_IN_SCHEMES.contains(&scheme.as_str())
                         && !c.uri_schemes.contains(&scheme)
                     {
                         c.uri_schemes.push(scheme);

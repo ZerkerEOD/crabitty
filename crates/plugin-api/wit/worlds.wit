@@ -1,4 +1,4 @@
-package hermitty:plugin@1.0.0-draft.1;
+package crabitty:plugin@1.0.0-draft.1;
 
 /// What every plugin exports. All calls are synchronous (ADR 0103: WIT v1 has
 /// no `async`, `stream` or `future`) and bounded by the host's per-call

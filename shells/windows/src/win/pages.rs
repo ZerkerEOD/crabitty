@@ -88,7 +88,7 @@ impl PageOpener for WinOpener {
 }
 
 /// Installs the opener over a connector loaded as `launch` loads it.
-pub(crate) fn install(launch: &hermitty_core::LaunchOptions) {
+pub(crate) fn install(launch: &crabitty_core::LaunchOptions) {
     let _ = pairing_ui::install_opener(Arc::new(WinOpener {
         connector: Arc::new(Connector::lazy(launch)),
     }));
@@ -135,7 +135,7 @@ pub(crate) fn open(
     let win = CLASS.with(|c| {
         let mut c = c.borrow_mut();
         if c.is_none() {
-            *c = WindowClass::register(&format!("{}.Page", hermitty_brand::APP_ID)).ok();
+            *c = WindowClass::register(&format!("{}.Page", crabitty_brand::APP_ID)).ok();
         }
         c.as_ref()?
             .create(

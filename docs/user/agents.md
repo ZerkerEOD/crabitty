@@ -26,7 +26,7 @@ default 120), `workspaces` (absolute globs; `~` is not expanded), `launcher`, `d
 "Agents: Install Hooks (Claude Code)" shows the exact change to `~/.claude/settings.json` first
 and writes it only if the file is still the one you reviewed. It adds one hook group each for
 SessionStart, UserPromptSubmit, Notification, Stop, SessionEnd and PermissionRequest, each
-running `hermitty hook io.zerkersec.agents claude` (status hooks with a 10 s timeout, the
+running `crabitty hook io.zerkersec.agents claude` (status hooks with a 10 s timeout, the
 permission hook with `permission_timeout` + 10 s). For Codex it adds a `notify` entry to
 `~/.codex/config.toml`, never replacing one that is not the plugin's. Disabling the plugin does
 not remove the hooks: use "Agents: Remove Hooks".

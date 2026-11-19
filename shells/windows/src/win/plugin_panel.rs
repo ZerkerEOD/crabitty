@@ -20,8 +20,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use hermitty_core::plugin_ui::clamp_panel;
-use hermitty_core::plugins::{FieldKind, PanelContent, PanelModel, UiEvent};
+use crabitty_core::plugin_ui::clamp_panel;
+use crabitty_core::plugins::{FieldKind, PanelContent, PanelModel, UiEvent};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WM_CLOSE, WM_COMMAND, WM_DPICHANGED, WM_PAINT, WM_SIZE, WS_OVERLAPPEDWINDOW,
@@ -84,7 +84,7 @@ pub(crate) struct PanelWin {
 
 /// Registers the window class.
 pub(crate) fn register() -> windows::core::Result<WindowClass<PanelWin>> {
-    WindowClass::register(&format!("{}.PluginPanel", hermitty_brand::APP_ID))
+    WindowClass::register(&format!("{}.PluginPanel", crabitty_brand::APP_ID))
 }
 
 fn title(model: &PanelModel, who: &str) -> String {
@@ -212,7 +212,7 @@ impl PanelWin {
             PanelContent::Text(t) => {
                 self.content = self.add(hwnd, Kind::TextView, ID_CONTENT, "");
                 if let Some(c) = self.content {
-                    ui::set_text_limit(c, hermitty_core::plugin_ui::limits::TEXT_BYTES * 2);
+                    ui::set_text_limit(c, crabitty_core::plugin_ui::limits::TEXT_BYTES * 2);
                     ui::set_text(c, &plugin_view::crlf(&t));
                     if let Some(m) = &self.mono {
                         ui::set_font(c, m.0);

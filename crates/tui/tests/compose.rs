@@ -5,13 +5,13 @@
 
 mod support;
 
-use hermitty_tui::PaneId;
-use hermitty_tui::caps::{ColorDepth, OuterCaps};
-use hermitty_tui::encode::{self, CellWidth, OuterColor};
-use hermitty_tui::{
+use crabitty_tui::PaneId;
+use crabitty_tui::caps::{ColorDepth, OuterCaps};
+use crabitty_tui::encode::{self, CellWidth, OuterColor};
+use crabitty_tui::{
     Compositor, CursorSpot, PaneView, StatusLine, StatusSegment, TrayBand, TuiScene,
 };
-use hermitty_vt_core::Terminal;
+use crabitty_vt_core::Terminal;
 use support::{assert_outer_matches, assert_outer_untouched, golden, outer, pane, rect};
 
 fn caps(color: ColorDepth, rich: bool) -> OuterCaps {
@@ -101,7 +101,7 @@ fn through_outer(
 ) -> Vec<u8> {
     let mut out = Vec::new();
     comp.frame(scene, caps, &mut out);
-    hermitty_tui::fuzz::check_output(&out, caps.kitty_graphics, false).unwrap();
+    crabitty_tui::fuzz::check_output(&out, caps.kitty_graphics, false).unwrap();
     outer.advance(&out);
     assert_outer_matches(outer, comp.last_frame().unwrap(), caps);
     assert_outer_untouched(outer);
@@ -269,8 +269,8 @@ fn borders_and_junctions() {
     assert_ne!(f.cell(10, 5).unwrap().style, accent);
 }
 
-fn compose_accent() -> hermitty_tui::encode::OuterStyle {
-    hermitty_tui::compose::Theme::default().accent
+fn compose_accent() -> crabitty_tui::encode::OuterStyle {
+    crabitty_tui::compose::Theme::default().accent
 }
 
 #[test]
@@ -504,7 +504,7 @@ fn resize_repaints_fully_and_zoom_shows_one_pane() {
     big.size = (40, 10);
     big.letterbox = vec![rect(32, 0, 8, 9), rect(0, 7, 32, 2)];
     big.status.row = Some(9);
-    o.resize(hermitty_vt_core::Size::new(40, 10));
+    o.resize(crabitty_vt_core::Size::new(40, 10));
     let out = through_outer(&mut comp, &big, &caps, &mut o);
     assert!(
         out.windows(4).any(|w| w == b"\x1b[2J"),
@@ -542,7 +542,7 @@ fn resize_repaints_fully_and_zoom_shows_one_pane() {
         row: 30,
         visible: true,
     });
-    o.resize(hermitty_vt_core::Size::new(12, 4));
+    o.resize(crabitty_vt_core::Size::new(12, 4));
     through_outer(&mut comp, &small, &caps, &mut o);
     assert!(!o.cursor().visible, "a cursor outside the screen is hidden");
 }

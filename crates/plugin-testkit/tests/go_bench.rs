@@ -15,15 +15,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use hermitty_core::plugins::NoPanes;
-use hermitty_plugin_api::{Manifest, TrustLevel};
-use hermitty_plugin_host::bindings::plugin::exports::hermitty::plugin::guest::ActionContext;
-use hermitty_plugin_host::caps::GrantSet;
-use hermitty_plugin_host::ctx::PluginCtx;
-use hermitty_plugin_host::env::{HostEnv, HostServices, PluginShared, RequestQueue};
-use hermitty_plugin_host::pluginlog::PluginLog;
-use hermitty_plugin_host::runtime::Limits;
-use hermitty_plugin_testkit::{InProcessCompiler, Testkit, author, fixtures_dir};
+use crabitty_core::plugins::NoPanes;
+use crabitty_plugin_api::{Manifest, TrustLevel};
+use crabitty_plugin_host::bindings::plugin::exports::crabitty::plugin::guest::ActionContext;
+use crabitty_plugin_host::caps::GrantSet;
+use crabitty_plugin_host::ctx::PluginCtx;
+use crabitty_plugin_host::env::{HostEnv, HostServices, PluginShared, RequestQueue};
+use crabitty_plugin_host::pluginlog::PluginLog;
+use crabitty_plugin_host::runtime::Limits;
+use crabitty_plugin_testkit::{InProcessCompiler, Testkit, author, fixtures_dir};
 
 fn median(mut v: Vec<f64>) -> (f64, f64, f64) {
     v.sort_by(f64::total_cmp);
@@ -116,18 +116,18 @@ fn measure(label: &str, wasm: &Path, manifest: &str) {
     let dir = std::env::temp_dir().join(format!("go-bench-mem-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let rt = hermitty_plugin_host::runtime::Runtime::new().unwrap();
+    let rt = crabitty_plugin_host::runtime::Runtime::new().unwrap();
     let engine = rt.engine().clone();
-    let cache = hermitty_plugin_host::aot::AotCache::new(&dir);
-    let key = hermitty_plugin_host::aot::AotKey {
-        component: hermitty_plugin_host::aot::sha256(&bytes),
-        fingerprint: hermitty_plugin_host::runtime::fingerprint(),
+    let cache = crabitty_plugin_host::aot::AotCache::new(&dir);
+    let key = crabitty_plugin_host::aot::AotKey {
+        component: crabitty_plugin_host::aot::sha256(&bytes),
+        fingerprint: crabitty_plugin_host::runtime::fingerprint(),
     };
     std::fs::write(cache.artefact(&key), &cwasm).unwrap();
     cache.seal(&key).unwrap();
     let pss0 = pss_kib();
     let component = cache.load(&engine, &key).unwrap();
-    let pre = hermitty_plugin_host::worker::Linked::new(
+    let pre = crabitty_plugin_host::worker::Linked::new(
         rt.linker().unwrap().instantiate_pre(&component).unwrap(),
     )
     .unwrap();
@@ -138,7 +138,7 @@ fn measure(label: &str, wasm: &Path, manifest: &str) {
         Arc::new(NoPanes),
         HostServices::default(),
         tx,
-        hermitty_plugin_package::store::Layout {
+        crabitty_plugin_package::store::Layout {
             data: dir.join("d"),
             state: dir.join("s"),
             cache: dir.join("c"),
@@ -201,8 +201,8 @@ fn measure(label: &str, wasm: &Path, manifest: &str) {
 #[test]
 #[ignore = "benchmark: run with --release -- --ignored --nocapture --test-threads 1"]
 fn go_and_rust_templates_on_wasmtime_48() {
-    if !hermitty_core::trace::first_frame_presented() {
-        hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "bench");
+    if !crabitty_core::trace::first_frame_presented() {
+        crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "bench");
     }
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let rust_manifest =

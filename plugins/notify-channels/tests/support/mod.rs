@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use hermitty_plugin_notify_channels::http::{Fetch, FetchError, Request, Response};
-use hermitty_plugin_notify_channels::options::Url;
+use crabitty_plugin_notify_channels::http::{Fetch, FetchError, Request, Response};
+use crabitty_plugin_notify_channels::options::Url;
 
 /// A request as the fake received it.
 #[derive(Clone, Debug)]

@@ -6,7 +6,7 @@
 //!
 //! - **Apply** (`ManagedApply`, admin; the actor checks): the document is
 //!   at most 1 MiB − 3 bytes, parsed with
-//!   `hermitty_config::placement::parse_managed` (only `[notify]`'s rule,
+//!   `crabitty_config::placement::parse_managed` (only `[notify]`'s rule,
 //!   trigger and channel arrays and its scalar keys; never
 //!   `accept_managed`), then checked with `RuleSet::load`; any invalid
 //!   entry refuses the whole document. It is stored as
@@ -45,9 +45,9 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use hermitty_config::model::Notify;
-use hermitty_crypto::KeyStore;
-use hermitty_notify::{Diagnostic, RuleSet};
+use crabitty_config::model::Notify;
+use crabitty_crypto::KeyStore;
+use crabitty_notify::{Diagnostic, RuleSet};
 
 use crate::msg::ManagedPort;
 
@@ -214,7 +214,7 @@ impl ManagedPort for ManagedService {
                 "a managed document is at most {MAX_DOC} bytes"
             ))]);
         }
-        let sha = hermitty_crypto::sha256(doc.as_bytes());
+        let sha = crabitty_crypto::sha256(doc.as_bytes());
         let path = self.o.sessiond_dir.join(MANAGED_FILE);
         if doc.trim().is_empty() {
             remove(&path).map_err(|e| vec![diag(e)])?;
@@ -264,7 +264,7 @@ fn notify_of(table: &toml::Table) -> toml::Table {
 /// Checks a document as `apply` does: the placement rules, then the rule
 /// set; any invalid entry refuses it whole.
 pub fn check(doc: &str) -> Result<toml::Table, Vec<Diagnostic>> {
-    let table = hermitty_config::placement::parse_managed(doc).map_err(|ds| {
+    let table = crabitty_config::placement::parse_managed(doc).map_err(|ds| {
         ds.into_iter()
             .take(64)
             .map(|d| {
@@ -327,9 +327,9 @@ pub fn fuzz_managed_doc(data: &[u8]) {
         return;
     }
     if let Ok(table) = check(&text) {
-        let host = hermitty_config::parse_str(
+        let host = crabitty_config::parse_str(
             "[notify]\nlog_text = true\n[[notify.channel]]\nname = \"h\"\nkind = \"test\"\n[[notify.rule]]\nname = \"r\"\nevents = [\"bell\"]\nchannels = [\"h\"]\n",
-            hermitty_config::Layer::User,
+            crabitty_config::Layer::User,
         )
         .map(|l| l.config.notify)
         .unwrap_or_default();
@@ -367,7 +367,7 @@ pub fn effective_notify(
         return out;
     };
     let m = notify_of(m);
-    use hermitty_config::model::RawTables;
+    use crabitty_config::model::RawTables;
     let merge = |own: &RawTables, key: &str, cap: usize, builtin: &[&str]| -> RawTables {
         let mut names: BTreeSet<String> = own
             .entries()
@@ -394,23 +394,23 @@ pub fn effective_notify(
         }
         RawTables(all)
     };
-    out.rule = merge(&host.rule, "rule", hermitty_config::remote::MAX_RULES, &[]);
+    out.rule = merge(&host.rule, "rule", crabitty_config::remote::MAX_RULES, &[]);
     out.channel = merge(
         &host.channel,
         "channel",
-        hermitty_config::remote::MAX_CHANNELS,
+        crabitty_config::remote::MAX_CHANNELS,
         &BUILTIN_CHANNELS,
     );
     out.trigger = merge(
         &host.trigger,
         "trigger",
-        hermitty_config::remote::MAX_TRIGGERS,
+        crabitty_config::remote::MAX_TRIGGERS,
         &[],
     );
     let unset = |k: &str| !host_set.contains(&format!("notify.{k}"));
     if unset("long_command")
         && let Some(s) = m.get("long_command").and_then(toml::Value::as_str)
-        && let Ok(d) = hermitty_config::units::Duration::parse(s)
+        && let Ok(d) = crabitty_config::units::Duration::parse(s)
     {
         out.long_command = d;
     }
@@ -432,7 +432,7 @@ pub fn effective_notify(
 /// `local.toml`, or a `-o` override. Unreadable files count as setting
 /// nothing (the loader reports them).
 #[must_use]
-pub fn host_set_scalars(sources: &hermitty_config::Sources) -> BTreeSet<String> {
+pub fn host_set_scalars(sources: &crabitty_config::Sources) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let files = sources
         .system
@@ -441,15 +441,15 @@ pub fn host_set_scalars(sources: &hermitty_config::Sources) -> BTreeSet<String> 
         .cloned()
         .chain(sources.local_file());
     for f in files {
-        let Ok(cf) = hermitty_config::edit::read_config_file(&f) else {
+        let Ok(cf) = crabitty_config::edit::read_config_file(&f) else {
             continue;
         };
-        let Some(t) = hermitty_config::edit::parse_table(&cf.text) else {
+        let Some(t) = crabitty_config::edit::parse_table(&cf.text) else {
             continue;
         };
         for k in SCALARS {
             let p = format!("notify.{k}");
-            if hermitty_config::edit::lookup(&t, &p).is_some() {
+            if crabitty_config::edit::lookup(&t, &p).is_some() {
                 out.insert(p);
             }
         }

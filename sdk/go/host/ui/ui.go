@@ -11,9 +11,9 @@ package ui
 import (
 	witTypes "go.bytecodealliance.org/pkg/wit/types"
 
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	wu "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_ui"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	wu "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_ui"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Tone is a visual weight.

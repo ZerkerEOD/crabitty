@@ -15,11 +15,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use hermitty_session_client::{
+use crabitty_session_client::{
     ClientError, Connection, DeviceChange, InviteParams, PairTarget, PairedVia, RequestError,
     SecretText, fingerprint,
 };
-use hermitty_session_proto::msg::{self as m, ErrorCode, InviteVia};
+use crabitty_session_proto::msg::{self as m, ErrorCode, InviteVia};
 
 use crate::models::pairing_ui::{
     Answer, BrokerLink, DeviceRole, DeviceRow, FailCode, Failure, Invitation, PairInput, Platform,
@@ -47,7 +47,7 @@ impl Context {
         Self {
             device_name: host_name(),
             platform: platform(),
-            user_config: hermitty_config::Sources::platform_default(None).user,
+            user_config: crabitty_config::Sources::platform_default(None).user,
         }
     }
 }
@@ -141,10 +141,10 @@ fn step_out(s: RotationStep) -> m::RotationStep {
 /// The QR symbol of `uri`, when it fits one (7.2, 7.8).
 #[must_use]
 pub fn qr_for(uri: &str) -> Option<QrModules> {
-    if uri.len() > hermitty_qr::MAX_BYTES {
+    if uri.len() > crabitty_qr::MAX_BYTES {
         return None;
     }
-    let q = hermitty_qr::encode(uri.as_bytes()).ok()?;
+    let q = crabitty_qr::encode(uri.as_bytes()).ok()?;
     let mut dark = Vec::with_capacity(q.size * q.size);
     for y in 0..q.size {
         for x in 0..q.size {
@@ -200,7 +200,7 @@ fn broken(f: &Failure) -> bool {
 /// Writes `[sync] enabled = on` to the user config file through the
 /// lossless editor (spec 19; the running config watcher applies it).
 pub fn set_sync_enabled(path: &Path, on: bool) -> Result<(), String> {
-    use hermitty_config::edit::{Edit, EditError, read_config_file, write_user_file};
+    use crabitty_config::edit::{Edit, EditError, read_config_file, write_user_file};
     let edits = [Edit::set("sync.enabled", on)];
     for _ in 0..2 {
         let f = read_config_file(path).map_err(|e| e.to_string())?;
@@ -449,7 +449,7 @@ fn run_inner(conn: &mut Connection, ctx: &Context, r: Request) -> Result<Answer,
 
 /// The Tunnel service link as the services page shows it (8.6, 9.4).
 #[must_use]
-pub fn broker_link(s: &hermitty_session_client::BrokerLinkStatus) -> BrokerLink {
+pub fn broker_link(s: &crabitty_session_client::BrokerLinkStatus) -> BrokerLink {
     BrokerLink {
         state: match &s.state {
             m::BrokerState::Off => "off".to_owned(),
@@ -629,7 +629,7 @@ impl Paired {
 /// The known-daemons file: `<state>/device/daemons.json`.
 #[must_use]
 pub fn known_daemons_path() -> Option<PathBuf> {
-    hermitty_config::dirs::AppDirs::from_env().map(|d| d.state.join("device").join("daemons.json"))
+    crabitty_config::dirs::AppDirs::from_env().map(|d| d.state.join("device").join("daemons.json"))
 }
 
 /// The largest `daemons.json` read.
@@ -686,7 +686,7 @@ pub fn parse_known_pins(text: &str) -> Result<Vec<KnownPins>, String> {
         else {
             continue;
         };
-        if key.len() != 65 || hermitty_session_client::key_id(&key) != key_id {
+        if key.len() != 65 || crabitty_session_client::key_id(&key) != key_id {
             continue;
         }
         out.push(KnownPins {
@@ -781,17 +781,17 @@ mod tests {
     fn qr_for_fits_and_reads_back() {
         let uri = format!(
             "{}:v1?d=AAAAAAAAAAAAAAAAAAAAAA",
-            hermitty_brand::PAIR_URI_SCHEME
+            crabitty_brand::PAIR_URI_SCHEME
         );
         let q = qr_for(&uri).expect("fits");
-        let mut m = hermitty_qr::QrMatrix::new(q.size());
+        let mut m = crabitty_qr::QrMatrix::new(q.size());
         for y in 0..q.size() {
             for x in 0..q.size() {
                 m.set(x, y, q.get(x, y));
             }
         }
-        assert_eq!(hermitty_qr::read::data(&m).expect("reads"), uri.as_bytes());
-        assert!(qr_for(&"x".repeat(hermitty_qr::MAX_BYTES + 1)).is_none());
+        assert_eq!(crabitty_qr::read::data(&m).expect("reads"), uri.as_bytes());
+        assert!(qr_for(&"x".repeat(crabitty_qr::MAX_BYTES + 1)).is_none());
     }
 
     #[test]
@@ -804,7 +804,7 @@ mod tests {
     fn picker_daemons_join_the_answer_with_the_file() {
         let mut key = vec![4u8];
         key.extend((0..64).map(|i| i as u8));
-        let id = hermitty_session_client::key_id(&key);
+        let id = crabitty_session_client::key_id(&key);
         let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
         let json = format!(
             r#"{{"v":1,"daemons":[

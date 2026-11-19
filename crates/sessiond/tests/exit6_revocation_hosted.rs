@@ -38,19 +38,19 @@ mod exit6_go;
 
 use std::time::{Duration, Instant};
 
-use exit6_go::{Dev, Hosted, through_broker, wait_for};
-use hermitty_broker_client::{AddressPolicy, BrokerError, Ticket, connect_client};
-use hermitty_session_proto::msg::{
+use crabitty_broker_client::{AddressPolicy, BrokerError, Ticket, connect_client};
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, DeviceRole, RefuseReason, Role, SessionTarget,
 };
-use hermitty_session_tls::PinnedKeys;
-use hermitty_sessiond::testing::attach_params;
+use crabitty_session_tls::PinnedKeys;
+use crabitty_sessiond::testing::attach_params;
+use exit6_go::{Dev, Hosted, through_broker, wait_for};
 
 const TEST: &str = "exit6_revocation_hosted";
 
 /// Whether the broker refuses `t` with the same empty `401` as any bad
 /// ticket.
-fn refused(burl: &hermitty_broker_client::BrokerUrl, t: &Ticket) -> bool {
+fn refused(burl: &crabitty_broker_client::BrokerUrl, t: &Ticket) -> bool {
     matches!(
         connect_client(
             burl,
@@ -174,15 +174,15 @@ fn revoked_devices_are_cut_off_over_tls_and_at_the_broker() {
     let mut again =
         exit6_common::connect(addr, &a, PinnedKeys::One(h.daemon_key.clone())).expect("TLS");
     again.control(ControlMsg::ClientHello {
-        magic: hermitty_brand::SESSION_PROTO_MAGIC,
+        magic: crabitty_brand::SESSION_PROTO_MAGIC,
         versions: [1, 1],
         app_version: "exit6".into(),
         client_kind: ClientKind::Mobile,
-        features: hermitty_session_proto::features::OFFERED
-            & !hermitty_session_proto::features::ZSTD,
-        conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-        saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
-        max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+        features: crabitty_session_proto::features::OFFERED
+            & !crabitty_session_proto::features::ZSTD,
+        conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+        saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
+        max_frame: crabitty_session_proto::DEFAULT_MAX_FRAME,
         resume: true,
     });
     match again.expect("Refused", |m| {
@@ -214,12 +214,12 @@ fn revoked_devices_are_cut_off_over_tls_and_at_the_broker() {
 /// (its grant endpoint) over loopback HTTP.
 struct ToBroker(String);
 
-impl hermitty_sessiond::relay::exchange::Exchanges for ToBroker {
+impl crabitty_sessiond::relay::exchange::Exchanges for ToBroker {
     fn pinned(
         &self,
-        _origin: &hermitty_relay_client::RelayUrl,
+        _origin: &crabitty_relay_client::RelayUrl,
         _t: Duration,
-    ) -> std::sync::Arc<dyn hermitty_relay_client::Exchange> {
+    ) -> std::sync::Arc<dyn crabitty_relay_client::Exchange> {
         std::sync::Arc::new(exit6_go::http::Http {
             addr: self.0.clone(),
         })
@@ -235,14 +235,14 @@ fn a_revocation_deny_lists_the_device_at_the_grant_service() {
     let (broker_bin, fake_bin) = match bins {
         Ok(b) => b,
         Err(why) => {
-            hermitty_sessiond::testing::skip("exit6_revocation_hosted (deny)", &why);
+            crabitty_sessiond::testing::skip("exit6_revocation_hosted (deny)", &why);
             return;
         }
     };
     let fake = exit6_go::Fake::start(&fake_bin);
     let broker = exit6_go::start_broker(&broker_bin, &fake.authorizer(), false);
-    let td = hermitty_sessiond::testing::TestDaemon::start_with(
-        hermitty_sessiond::testing::TestOptions {
+    let td = crabitty_sessiond::testing::TestDaemon::start_with(
+        crabitty_sessiond::testing::TestOptions {
             scripted: true,
             services: true,
             net_limits: Some(exit6_go::relaxed()),
@@ -252,7 +252,7 @@ fn a_revocation_deny_lists_the_device_at_the_grant_service() {
             ),
             broker_url: Some(broker.url()),
             service_exchanges: Some(std::sync::Arc::new(ToBroker(broker.addr.to_string()))),
-            ..hermitty_sessiond::testing::TestOptions::default()
+            ..crabitty_sessiond::testing::TestOptions::default()
         },
     )
     .expect("test daemon");
@@ -260,7 +260,7 @@ fn a_revocation_deny_lists_the_device_at_the_grant_service() {
     // The daemon holds the credential: its own grant agent gets the tunnel
     // grant (9.6) and the link registers with it.
     admin.send(ControlMsg::ServiceSet {
-        service: hermitty_session_proto::msg::ServiceKind::Tunnel,
+        service: crabitty_session_proto::msg::ServiceKind::Tunnel,
         url: format!("http://{}@{}", fake.key, broker.addr),
     });
     assert_eq!(
@@ -278,17 +278,17 @@ fn a_revocation_deny_lists_the_device_at_the_grant_service() {
     let uri = exit6_go::invite_broker(&admin, DeviceRole::ReadWrite, false);
     let (d, _, _, _) = exit6_go::pair_through_broker(&uri, &dev);
     let ask = || {
-        hermitty_grant::request_grants(
+        crabitty_grant::request_grants(
             &broker.http(),
-            &hermitty_grant::ServiceUrl::parse(
+            &crabitty_grant::ServiceUrl::parse(
                 &format!("http://{}@{}", fake.key, broker.addr),
-                hermitty_grant::Service::Tunnel,
+                crabitty_grant::Service::Tunnel,
             )
             .expect("URL"),
-            &[hermitty_grant::Subject {
+            &[crabitty_grant::Subject {
                 key: dev.public(),
-                class: hermitty_grant::SubjectClass::Device,
-                platform: hermitty_grant::Platform::Android,
+                class: crabitty_grant::SubjectClass::Device,
+                platform: crabitty_grant::Platform::Android,
                 install_id: [0x42; 16],
                 name: None,
             }],
@@ -296,7 +296,7 @@ fn a_revocation_deny_lists_the_device_at_the_grant_service() {
         .expect("POST /v1/grant")
     };
     assert!(
-        matches!(ask().as_slice(), [hermitty_grant::GrantOutcome::Granted(_)]),
+        matches!(ask().as_slice(), [crabitty_grant::GrantOutcome::Granted(_)]),
         "the device's subject is granted before"
     );
 
@@ -308,7 +308,7 @@ fn a_revocation_deny_lists_the_device_at_the_grant_service() {
     assert!(
         wait_for(exit6_go::SLOW, || matches!(
             ask().as_slice(),
-            [hermitty_grant::GrantOutcome::Refused { code, .. }] if code == "not_entitled"
+            [crabitty_grant::GrantOutcome::Refused { code, .. }] if code == "not_entitled"
         )),
         "the grant service deny-listed the revoked device\n{}",
         broker.log_text()

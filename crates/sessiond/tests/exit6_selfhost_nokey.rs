@@ -47,18 +47,18 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use exit6_go::{Authorizer, Dev, Dir, GoService, Proc, SLOW, files_under, wait_for};
-use hermitty_crypto::{Identity, KeySigner, MemoryKeyStore};
-use hermitty_grant::{Grant, GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
-use hermitty_relay_client::{Exchange, RelayUrl};
-use hermitty_session_client::{Connection, HelloOptions};
-use hermitty_session_proto::msg::{
+use crabitty_crypto::{Identity, KeySigner, MemoryKeyStore};
+use crabitty_grant::{Grant, GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
+use crabitty_relay_client::{Exchange, RelayUrl};
+use crabitty_session_client::{Connection, HelloOptions};
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, DeviceRole, HeartbeatResult, SessionTarget, WatchRequest,
 };
-use hermitty_session_tls::PinnedKeys;
-use hermitty_session_transport::{Autostart, Endpoint, connect_local};
-use hermitty_sessiond::sync::{Renewal, SyncGrants, SyncOptions, SyncService};
-use hermitty_sessiond::testing::{attach_params, built_binary, private_root};
+use crabitty_session_tls::PinnedKeys;
+use crabitty_session_transport::{Autostart, Endpoint, connect_local};
+use crabitty_sessiond::sync::{Renewal, SyncGrants, SyncOptions, SyncService};
+use crabitty_sessiond::testing::{attach_params, built_binary, private_root};
+use exit6_go::{Authorizer, Dev, Dir, GoService, Proc, SLOW, files_under, wait_for};
 
 /// Heartbeat interval and deadline of the host (seconds), and the
 /// watcher's long-poll wait (as the Phase 5 test).
@@ -78,19 +78,19 @@ struct Bins {
 }
 
 fn bins() -> Result<Bins, String> {
-    let session = built_binary(hermitty_brand::SESSION_BINARY_NAME).ok_or_else(|| {
+    let session = built_binary(crabitty_brand::SESSION_BINARY_NAME).ok_or_else(|| {
         format!(
             "{} is not built (`cargo build --workspace --bins` first)",
-            hermitty_brand::SESSION_BINARY_NAME
+            crabitty_brand::SESSION_BINARY_NAME
         )
     })?;
     let tool = session
         .parent()
-        .map(|d| d.join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME));
+        .map(|d| d.join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME));
     if !tool.as_deref().is_some_and(Path::is_file) {
         return Err(format!(
             "{} is not built beside the session executable (its net-fetch helper makes the relay exchanges)",
-            hermitty_brand::PLUGIN_TOOL_BINARY_NAME
+            crabitty_brand::PLUGIN_TOOL_BINARY_NAME
         ));
     }
     Ok(Bins {
@@ -120,7 +120,7 @@ impl OperatorGrants {
             Service::Sync,
         )
         .map_err(|e| e.to_string())?;
-        let out = hermitty_grant::request_grants(
+        let out = crabitty_grant::request_grants(
             &exit6_go::http::Http {
                 addr: self.addr.clone(),
             },
@@ -128,8 +128,8 @@ impl OperatorGrants {
             &[Subject {
                 key: self.key.public(),
                 class: SubjectClass::Device,
-                platform: hermitty_grant::Platform::Linux,
-                install_id: hermitty_crypto::random().map_err(|e| e.to_string())?,
+                platform: crabitty_grant::Platform::Linux,
+                install_id: crabitty_crypto::random().map_err(|e| e.to_string())?,
                 name: None,
             }],
         )
@@ -166,7 +166,7 @@ impl SyncGrants for OperatorGrants {
 /// Exchanges onto the loopback HTTP client.
 struct Loopback(String);
 
-impl hermitty_sessiond::relay::exchange::Exchanges for Loopback {
+impl crabitty_sessiond::relay::exchange::Exchanges for Loopback {
     fn pinned(&self, _origin: &RelayUrl, _t: Duration) -> Arc<dyn Exchange> {
         Arc::new(exit6_go::http::Http {
             addr: self.0.clone(),
@@ -194,19 +194,19 @@ impl SyncDevice {
             ),
         )
         .expect("config");
-        let sources = hermitty_config::Sources {
+        let sources = crabitty_config::Sources {
             system: None,
             user: Some(user),
             overrides: Vec::new(),
             prefers_dark: None,
         };
-        let config = hermitty_config::load(&sources).expect("config").config;
+        let config = crabitty_config::load(&sources).expect("config").config;
         let key = Arc::new(Identity::generate().expect("key"));
         let mut so = SyncOptions::new(
             dir.path("state"),
             sources,
             config,
-            Some(Arc::new(MemoryKeyStore::default()) as Arc<dyn hermitty_crypto::KeyStore>),
+            Some(Arc::new(MemoryKeyStore::default()) as Arc<dyn crabitty_crypto::KeyStore>),
         );
         so.device_key = Some(key.clone() as Arc<dyn KeySigner>);
         so.exchanges = Some(Arc::new(Loopback(sync.addr.to_string())));
@@ -278,7 +278,7 @@ fn sync_round_trip(sync: &GoService, credential: Option<&str>) -> Vec<Dir> {
 fn pair_and_attach(
     broker: &GoService,
     credential: Option<&str>,
-) -> hermitty_sessiond::testing::TestDaemon {
+) -> crabitty_sessiond::testing::TestDaemon {
     let td = exit6_go::broker_daemon(broker, true);
     let admin = td.connect();
     if let Some(c) = credential {
@@ -337,7 +337,7 @@ impl Root {
         for sub in ["home", "config", "state", "data", "cache", "run", "s"] {
             mkdir_private(&dir.path(sub));
         }
-        let cfg = dir.path("config").join(hermitty_brand::DIR_NAME);
+        let cfg = dir.path("config").join(crabitty_brand::DIR_NAME);
         mkdir_private(&cfg);
         std::fs::write(
             cfg.join("config.toml"),
@@ -368,14 +368,14 @@ channels = ["t"]
         Self {
             socket: dir
                 .path("s")
-                .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME)),
+                .join(format!("{}.sock", crabitty_brand::SESSION_SOCKET_NAME)),
             dir,
         }
     }
 
     fn env(&self) -> Vec<(String, String)> {
         let d = |s: &str| self.dir.path(s).display().to_string();
-        let p = hermitty_brand::ENV_PREFIX;
+        let p = crabitty_brand::ENV_PREFIX;
         vec![
             ("HOME".into(), d("home")),
             ("XDG_CONFIG_HOME".into(), d("config")),
@@ -392,7 +392,7 @@ channels = ["t"]
             ),
             (format!("{p}_TEST_CHANNELS"), "1".into()),
             (
-                hermitty_sessiond::relay::poll_wait_variable(),
+                crabitty_sessiond::relay::poll_wait_variable(),
                 POLL_S.to_string(),
             ),
         ]
@@ -445,7 +445,7 @@ channels = ["t"]
         std::fs::read_to_string(
             self.dir
                 .path("state")
-                .join(hermitty_brand::DIR_NAME)
+                .join(crabitty_brand::DIR_NAME)
                 .join("sessiond")
                 .join("test-channels")
                 .join("t.jsonl"),
@@ -614,7 +614,7 @@ fn run(test: &str, operator: bool) {
     let b = match bins() {
         Ok(b) => b,
         Err(why) => {
-            hermitty_sessiond::testing::skip(test, &why);
+            crabitty_sessiond::testing::skip(test, &why);
             return;
         }
     };

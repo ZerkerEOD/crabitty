@@ -18,8 +18,8 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use hermitty_crypto::KeyId;
-use hermitty_relay_client::SeqStore;
+use crabitty_crypto::KeyId;
+use crabitty_relay_client::SeqStore;
 use serde::{Deserialize, Serialize};
 
 /// Largest `theme-sync.json`.
@@ -91,10 +91,10 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .and_then(|n| n.to_str())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
     let nonce: [u8; 8] =
-        hermitty_crypto::random().map_err(|_| io::Error::other("no random source"))?;
+        crabitty_crypto::random().map_err(|_| io::Error::other("no random source"))?;
     let tmp = dir.join(format!(
         ".{name}.{}.tmp",
-        hermitty_relay_client::encoding::hex_encode(&nonce)
+        crabitty_relay_client::encoding::hex_encode(&nonce)
     ));
     let mut o = OpenOptions::new();
     o.write(true).create_new(true);
@@ -170,7 +170,7 @@ impl ModuleState {
         };
         let s: Self = serde_json::from_slice(&b)
             .map_err(|_| "theme sync state: damaged (not repaired)".to_owned())?;
-        if s.v != 1 || s.themes.len() > hermitty_sync::MAX_THEME_FILES {
+        if s.v != 1 || s.themes.len() > crabitty_sync::MAX_THEME_FILES {
             return Err("theme sync state: damaged (not repaired)".into());
         }
         Ok(Some(s))

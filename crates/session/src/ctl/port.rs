@@ -8,11 +8,11 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_core::launch::exit_code;
-use hermitty_session_client::{ClientError, Connection, HelloOptions};
-use hermitty_session_proto::features;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, RefuseReason, SessionInfo};
-use hermitty_session_transport::{Autostart, Endpoint, SshTarget, TransportError};
+use crabitty_core::launch::exit_code;
+use crabitty_session_client::{ClientError, Connection, HelloOptions};
+use crabitty_session_proto::features;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, RefuseReason, SessionInfo};
+use crabitty_session_transport::{Autostart, Endpoint, SshTarget, TransportError};
 
 /// One connection to a daemon after the hello exchange.
 pub(crate) trait Port {
@@ -28,7 +28,7 @@ pub(crate) trait Port {
         match self.control(ControlMsg::EventsSubscribe { filter })? {
             ControlMsg::Done => Ok(()),
             _ => Err(ClientError::Protocol(
-                hermitty_session_proto::ProtoError::Malformed("reply"),
+                crabitty_session_proto::ProtoError::Malformed("reply"),
             )),
         }
     }
@@ -92,7 +92,7 @@ pub(crate) fn exit_for(e: &ClientError) -> u8 {
 /// The message for a failure, for standard error. Daemon text is
 /// sanitised (a remote daemon is untrusted, spec 7.2).
 pub(crate) fn message_for(e: &ClientError) -> String {
-    use hermitty_session_proto::text::{MESSAGE_MAX, sanitize};
+    use crabitty_session_proto::text::{MESSAGE_MAX, sanitize};
     match e {
         ClientError::Transport(TransportError::NotRunning) => {
             "the background session service is not running".into()
@@ -110,8 +110,8 @@ pub(crate) fn message_for(e: &ClientError) -> String {
 }
 
 /// The classifier's verdict in words, the SSH exit status kept (spec 8.4).
-fn ssh_text(f: &hermitty_session_transport::SshFailure) -> String {
-    use hermitty_session_transport::SshFailure as F;
+fn ssh_text(f: &crabitty_session_transport::SshFailure) -> String {
+    use crabitty_session_transport::SshFailure as F;
     match f {
         F::HostKeyUnknown => {
             "the host key is not known (connect once with ssh to check and accept it)".into()
@@ -125,7 +125,7 @@ fn ssh_text(f: &hermitty_session_transport::SshFailure) -> String {
         F::NameNotResolved => "host name not resolved".into(),
         F::CommandNotFound => format!(
             "{} is not installed on the host (or not on its PATH; see session.host.<alias>.remote_command)",
-            hermitty_brand::BINARY_NAME
+            crabitty_brand::BINARY_NAME
         ),
         F::Other { message, exit } => match exit {
             Some(c) => format!("{message} (ssh exit status {c})"),
@@ -164,8 +164,8 @@ impl Live {
 /// `[session.host."<alias>"] remote_command` from the user's configuration
 /// (a configuration that does not load is ignored: the default applies).
 fn remote_command(alias: &str) -> Option<String> {
-    let sources = hermitty_config::Sources::platform_default(None);
-    let loaded = hermitty_config::load(&sources).ok()?;
+    let sources = crabitty_config::Sources::platform_default(None);
+    let loaded = crabitty_config::load(&sources).ok()?;
     loaded
         .config
         .session
@@ -193,7 +193,7 @@ impl Connector for Live {
                     tool: PathBuf::new(),
                     extra: Vec::new(),
                 };
-                hermitty_session_transport::connect_ssh(&t)
+                crabitty_session_transport::connect_ssh(&t)
             }
             None => {
                 let e = match endpoint {
@@ -211,7 +211,7 @@ impl Connector for Live {
                 } else {
                     Autostart::Never
                 };
-                hermitty_session_transport::connect_local(&e, start)
+                crabitty_session_transport::connect_local(&e, start)
             }
         }
         .map_err(ClientError::Transport)?;
@@ -228,7 +228,7 @@ impl Connector for Live {
 
 /// `<P>_SESSIOND_SOCKET`, else the user's endpoint (spec 4.1).
 fn local_endpoint() -> Result<Endpoint, TransportError> {
-    let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or_else(|| {
+    let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or_else(|| {
         TransportError::Io(std::io::Error::other(
             "no home directory: cannot find the background session service's endpoint",
         ))

@@ -11,11 +11,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use hermitty_render::{
+use crabitty_render::{
     BackendCaps, BackendError, Frame, FrameStats, GridGeometry, RenderOptions, Renderer,
     SurfaceSize,
 };
-use hermitty_text::{FontSystem, Scale};
+use crabitty_text::{FontSystem, Scale};
 
 use crate::FrameSource;
 use crate::fonts::Fonts;

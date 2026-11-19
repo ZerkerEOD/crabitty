@@ -87,6 +87,70 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-config"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-theme",
+ "notify",
+ "postcard",
+ "schemars",
+ "serde",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
+name = "crabitty-plugin-api"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "postcard",
+ "semver",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "crabitty-plugin-package"
+version = "0.0.0"
+dependencies = [
+ "blake2",
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-plugin-api",
+ "ed25519-dalek",
+ "flate2",
+ "minisign-verify",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
+name = "crabitty-plugin-package-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-plugin-package",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-theme"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -236,70 +300,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-config"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-theme",
- "notify",
- "postcard",
- "schemars",
- "serde",
- "toml",
- "toml_edit",
-]
-
-[[package]]
-name = "hermitty-plugin-api"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "postcard",
- "semver",
- "serde",
- "toml",
-]
-
-[[package]]
-name = "hermitty-plugin-package"
-version = "0.0.0"
-dependencies = [
- "blake2",
- "ed25519-dalek",
- "flate2",
- "hermitty-brand",
- "hermitty-config",
- "hermitty-plugin-api",
- "minisign-verify",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "toml",
-]
-
-[[package]]
-name = "hermitty-plugin-package-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-plugin-package",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "hermitty-theme"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "toml",
-]
 
 [[package]]
 name = "hybrid-array"

@@ -23,11 +23,11 @@
 
 use std::sync::Arc;
 
-use hermitty_crypto::{Identity, KeyId, KeySigner, KeyStore};
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, OwnKeyOutcome, OwnKeyResult};
-use hermitty_session_proto::{MIN_MAX_FRAME, PROTO_VERSION, features, text};
-use hermitty_session_tls::TlsTransport;
-use hermitty_session_transport::Transport;
+use crabitty_crypto::{Identity, KeyId, KeySigner, KeyStore};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, OwnKeyOutcome, OwnKeyResult};
+use crabitty_session_proto::{MIN_MAX_FRAME, PROTO_VERSION, features, text};
+use crabitty_session_tls::TlsTransport;
+use crabitty_session_transport::Transport;
 
 use super::connect::{self, ConnectError, Route};
 use super::pair::Reader;
@@ -52,7 +52,7 @@ impl Inner {
         let der = store
             .get(crate::access_log::identity_service(), NEXT_IDENTITY_NAME)
             .ok()??;
-        let der = hermitty_crypto::zeroize::Zeroizing::new(der);
+        let der = crabitty_crypto::zeroize::Zeroizing::new(der);
         let id = Identity::from_pkcs8(&der).ok()?;
         Some(Arc::new(id))
     }
@@ -81,11 +81,11 @@ impl Inner {
 }
 
 /// The routes of a known daemon, as a `Dial` would take them.
-fn routes(inner: &Inner, d: &hermitty_pairing::KnownDaemon) -> Vec<Route> {
+fn routes(inner: &Inner, d: &crabitty_pairing::KnownDaemon) -> Vec<Route> {
     let mut out: Vec<Route> = d
         .endpoints
         .iter()
-        .filter_map(|e| hermitty_session_transport::parse_endpoint(e).ok())
+        .filter_map(|e| crabitty_session_transport::parse_endpoint(e).ok())
         .map(Route::Tls)
         .collect();
     if let (Some((url, rid)), Some(store)) = (&d.broker, &inner.o.key_store)
@@ -94,7 +94,7 @@ fn routes(inner: &Inner, d: &hermitty_pairing::KnownDaemon) -> Vec<Route> {
             &crate::relay::watch_key_service(),
             &ticket_name(&d.key.key_id()),
         )
-        && let Ok(ticket) = hermitty_broker_client::Ticket::from_bytes(&t)
+        && let Ok(ticket) = crabitty_broker_client::Ticket::from_bytes(&t)
     {
         out.push(Route::Broker {
             url,
@@ -117,13 +117,13 @@ fn rotate_one(tls: &mut TlsTransport, old: &KeyId, next: &Identity) -> Result<()
     wire::send(
         &mut *w,
         ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [PROTO_VERSION.0; 2],
             app_version: text::sanitize(env!("CARGO_PKG_VERSION"), text::NAME_MAX),
             client_kind: ClientKind::Ctl,
             features: features::DEVICES,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
             max_frame: MIN_MAX_FRAME,
             resume: false,
         },
@@ -137,11 +137,11 @@ fn rotate_one(tls: &mut TlsTransport, old: &KeyId, next: &Identity) -> Result<()
         _ => return Err(refused("the daemon refused the connection")),
     }
     let exporter = tls
-        .exporter(hermitty_crypto::context::exporter::ROTATE, None)
+        .exporter(crabitty_crypto::context::exporter::ROTATE, None)
         .map_err(|_| refused("the rotation exporter failed"))?;
     let daemon = tls.peer_key().key_id();
     let new = next.public();
-    let m = hermitty_pairing::rotate_device_message(&daemon, old, &new, &exporter);
+    let m = crabitty_pairing::rotate_device_message(&daemon, old, &new, &exporter);
     wire::send(
         &mut *w,
         ControlMsg::RotateDeviceKey {
@@ -246,7 +246,7 @@ fn promote(inner: &Inner, store: &dyn KeyStore, next: &Identity) -> Result<(), S
         .get(service, NEXT_IDENTITY_NAME)
         .map_err(|e| e.to_string())?
         .ok_or("the next key is gone")?;
-    let der = hermitty_crypto::zeroize::Zeroizing::new(der);
+    let der = crabitty_crypto::zeroize::Zeroizing::new(der);
     store
         .put(service, crate::devices::DEVICE_IDENTITY_NAME, &der)
         .map_err(|e| e.to_string())?;

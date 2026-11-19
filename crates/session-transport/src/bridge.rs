@@ -167,7 +167,7 @@ mod tests {
         let mut pre = [0u8; preamble::PREAMBLE_LEN];
         daemon.read_exact(&mut pre).unwrap();
         let mut golden = [0u8; 64];
-        golden[..8].copy_from_slice(b"HMTYBRG\0");
+        golden[..8].copy_from_slice(b"CRBTBRG\0");
         golden[8..11].copy_from_slice(&[1, 1, 9]);
         golden[11..20].copy_from_slice(b"192.0.2.7");
         assert_eq!(pre, golden);
@@ -180,14 +180,14 @@ mod tests {
         assert_eq!(got, garbage);
 
         daemon
-            .write_all(b"\x00\xffHMTYBRG\0 from the daemon")
+            .write_all(b"\x00\xffCRBTBRG\0 from the daemon")
             .unwrap();
         // The daemon closes: the bridge returns after the last bytes.
         daemon.shutdown(std::net::Shutdown::Both).unwrap();
         t.join().unwrap().unwrap();
         assert_eq!(
             &*sink.0.lock().unwrap(),
-            b"\x00\xffHMTYBRG\0 from the daemon"
+            b"\x00\xffCRBTBRG\0 from the daemon"
         );
         drop(tx);
     }

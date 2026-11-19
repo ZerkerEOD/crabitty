@@ -15,7 +15,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use hermitty_notify::{
+use crabitty_notify::{
     Cooldowns, Event, EventKind, Facts, HostRef, Origin, PaneRef, RuleSet, SessionRef, Zone,
 };
 use serde_json::json;

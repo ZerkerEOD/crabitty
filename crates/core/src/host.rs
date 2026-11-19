@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use hermitty_pty::ExitStatus;
+use crabitty_pty::ExitStatus;
 
 /// Wakes the UI thread from any thread. The shell implements it on top of
 /// its main loop (GTK: `glib::MainContext::invoke`; Win32: `PostMessageW`
@@ -489,7 +489,7 @@ pub enum MenuItem {
         /// Label.
         label: String,
         /// What runs.
-        action: hermitty_config::ActionRef,
+        action: crabitty_config::ActionRef,
         /// Chord shown as the accelerator text.
         chord: Option<String>,
         /// Greyed out.

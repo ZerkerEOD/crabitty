@@ -16,11 +16,11 @@ mod support;
 
 use std::time::Duration;
 
-use hermitty_core::session::{Presence, SessionLink, ViewMode};
-use hermitty_session_proto::ids::{PaneId, TabId};
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch, SizePolicy};
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, Role, SessionTarget};
-use hermitty_sessiond::testing::{TestDaemon, TestEvent, TestOptions, attach_params, eventually};
+use crabitty_core::session::{Presence, SessionLink, ViewMode};
+use crabitty_session_proto::ids::{PaneId, TabId};
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch, SizePolicy};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, Role, SessionTarget};
+use crabitty_sessiond::testing::{TestDaemon, TestEvent, TestOptions, attach_params, eventually};
 use support::{Client, daemon_doc};
 
 fn applied(o: &IntentOutcome) -> bool {

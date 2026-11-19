@@ -37,7 +37,7 @@ pub(crate) struct Halves {
 /// The file name of the socket (`sessiond.sock`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn socket_file_name() -> String {
-    format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME)
+    format!("{}.sock", crabitty_brand::SESSION_SOCKET_NAME)
 }
 
 /// How long a starter waits for the daemon's socket (spec 4.2).

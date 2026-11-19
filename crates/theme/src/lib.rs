@@ -111,7 +111,7 @@ pub struct ThemeColors {
 pub struct Theme {
     /// Name as written in `theme = "..."`: lower-case words joined by `-`.
     pub name: String,
-    /// Title for menus ("Hermit Crimson").
+    /// Title for menus ("Crab Crimson").
     pub title: String,
     /// Light or dark.
     pub variant: Variant,
@@ -151,7 +151,7 @@ pub const MAX_THEME_BYTES: usize = 64 * 1024;
 
 /// The default theme's name (ADR 0001: crimson on black). The config's
 /// `DEFAULT_THEME` names the same theme.
-pub const DEFAULT_THEME: &str = "hermit-crimson";
+pub const DEFAULT_THEME: &str = "crab-crimson";
 
 /// A theme compiled into the binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,8 +173,8 @@ impl Bundled {
 
 const BUNDLED: [Bundled; 7] = [
     Bundled {
-        name: "hermit-crimson",
-        source: include_str!("../themes/hermit-crimson.toml"),
+        name: "crab-crimson",
+        source: include_str!("../themes/crab-crimson.toml"),
     },
     Bundled {
         name: "tidepool",
@@ -202,7 +202,7 @@ const BUNDLED: [Bundled; 7] = [
     },
 ];
 
-/// The bundled themes (hermit-crab names; the default, `hermit-crimson`,
+/// The bundled themes (sea-life names; the default, `crab-crimson`,
 /// is crimson on black, ADR 0001), the default first. Spec section 9.3.
 pub fn bundled() -> &'static [Bundled] {
     &BUNDLED
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn the_default_theme_is_bundled() {
         let b = bundled();
-        assert!(b.iter().any(|t| t.name == "hermit-crimson"));
+        assert!(b.iter().any(|t| t.name == "crab-crimson"));
         assert_eq!(b[0].name, DEFAULT_THEME);
         for t in b {
             assert!(t.source.len() <= MAX_THEME_BYTES);

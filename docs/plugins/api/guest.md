@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/guest@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/guest@1.0.0-draft.1`.
 
 What every plugin exports. All calls are synchronous (ADR 0103: WIT v1 has
 no `async`, `stream` or `future`) and bounded by the host's per-call

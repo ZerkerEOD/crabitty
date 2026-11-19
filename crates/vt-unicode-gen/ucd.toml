@@ -1,7 +1,7 @@
 # Pinned Unicode Character Database files for the vt-core Unicode tables
 # (docs/specs/vt-core.md section 10, ADR 0124). Committed; the files are not.
 #
-# `cargo run -p hermitty-vt-unicode-gen -- fetch` downloads each entry from
+# `cargo run -p crabitty-vt-unicode-gen -- fetch` downloads each entry from
 # `base_url` into the user cache directory and checks size and SHA-256 against
 # the pins below. `generate` and `check` re-check every cached file before use
 # and never touch the network.

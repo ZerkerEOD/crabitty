@@ -14,13 +14,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::Ticket;
-use hermitty_crypto::{Identity, KeyStore, MemoryKeyStore};
-use hermitty_session_proto::features;
-use hermitty_session_proto::msg::{
+use crabitty_broker_client::Ticket;
+use crabitty_crypto::{Identity, KeyStore, MemoryKeyStore};
+use crabitty_session_proto::features;
+use crabitty_session_proto::msg::{
     BrokerState, ClientKind, ControlMsg, ErrorCode, Message, Platform, Role,
 };
-use hermitty_session_transport::PeerKind;
+use crabitty_session_transport::PeerKind;
 
 use super::*;
 use crate::actor::Ports;
@@ -92,7 +92,7 @@ impl BrokerPort for Broker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend(tids);
     }
-    fn reconfigure(&self, _c: &hermitty_config::Config) {}
+    fn reconfigure(&self, _c: &crabitty_config::Config) {}
     fn stop(&self) {}
 }
 
@@ -148,12 +148,12 @@ fn device_leave_answers_done_closes_denies_and_raises_device_left() {
     let events = crate::events::Events::start_with(
         crate::events::EventsConfig::new(
             events_dir.clone(),
-            hermitty_notify::HostRef {
+            crabitty_notify::HostRef {
                 id: "3f9c0a1e5b7d2c48".into(),
                 label: "host".into(),
                 tags: Vec::new(),
             },
-            &hermitty_config::Config::default(),
+            &crabitty_config::Config::default(),
             None,
         ),
         Arc::new(|_| {}),
@@ -174,7 +174,7 @@ fn device_leave_answers_done_closes_denies_and_raises_device_left() {
 
     // The device enrols over SSH (its `Paired` carries a broker ticket).
     let dev = Identity::generate().unwrap();
-    let ssh = hermitty_session_transport::PeerInfo {
+    let ssh = crabitty_session_transport::PeerInfo {
         kind: PeerKind::Ssh,
         admin: true,
         pid: None,
@@ -189,7 +189,7 @@ fn device_leave_answers_done_closes_denies_and_raises_device_left() {
         panic!("nonce")
     };
     let daemon_id = svc.inner.o.daemon_keys.current(false).unwrap().key_id();
-    let m = hermitty_pairing::enroll_ssh_message(&nonce, &daemon_id, &dev.public());
+    let m = crabitty_pairing::enroll_ssh_message(&nonce, &daemon_id, &dev.public());
     let paired = svc.answer(
         &ssh,
         ConnId(u64::MAX),
@@ -226,8 +226,8 @@ fn device_leave_answers_done_closes_denies_and_raises_device_left() {
                 port,
                 kind: ClientKind::Mobile,
                 features: features::OFFERED,
-                conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-                saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+                conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+                saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
                 peer: device_peer(PeerKind::Tls, Some("100.64.0.9:5000".into()), &entry),
                 exporter: None,
             },
@@ -346,15 +346,15 @@ fn known_daemons_is_refused_on_network_and_ssh_peers() {
                 port,
                 kind: ClientKind::Gui,
                 features: features::OFFERED,
-                conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-                saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
-                peer: hermitty_session_transport::PeerInfo {
+                conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+                saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
+                peer: crabitty_session_transport::PeerInfo {
                     kind,
                     admin: true,
                     pid: None,
                     uid: None,
                     bridge_addr: None,
-                    device: device.map(|key_id| hermitty_session_transport::DeviceRef { key_id }),
+                    device: device.map(|key_id| crabitty_session_transport::DeviceRef { key_id }),
                     role_ceiling: Role::ReadWrite,
                 },
                 exporter: None,

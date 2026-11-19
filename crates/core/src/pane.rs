@@ -36,11 +36,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use hermitty_pty::{Command, ExitStatus, PtyControl, WinSize};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::config::EngineRole;
+use crabitty_pty::{Command, ExitStatus, PtyControl, WinSize};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::config::EngineRole;
 
-use hermitty_session_proto::records::Record;
+use crabitty_session_proto::records::Record;
 
 use crate::layout::PaneId;
 use crate::plugins::{OutputSink, RecordSink};
@@ -102,7 +102,7 @@ pub trait PaneSource: Send + Sync {
     /// foreground process group (`tpgid` in `/proc/<pid>/stat`, which is
     /// what `tcgetpgrp` on the master returns) differs from the shell's
     /// process group. On Windows the shell has a descendant process (a
-    /// Toolhelp snapshot, `hermitty_pty::has_child_processes`). Elsewhere:
+    /// Toolhelp snapshot, `crabitty_pty::has_child_processes`). Elsewhere:
     /// `None`.
     fn program_running(&self) -> Option<bool> {
         self.process_id().and_then(proc_info::program_running)
@@ -144,7 +144,7 @@ pub(crate) mod proc_info {
     /// the pty crate; type-checked here, verified on Windows CI).
     #[cfg(windows)]
     pub fn program_running(pid: u32) -> Option<bool> {
-        hermitty_pty::has_child_processes(pid)
+        crabitty_pty::has_child_processes(pid)
     }
 
     #[cfg(not(any(target_os = "linux", windows)))]
@@ -221,7 +221,7 @@ pub(crate) mod proc_info {
 pub enum PaneEvent {
     /// An engine event (title, bell, OSC 52, notifications, size, mode
     /// changes), in order.
-    Engine(hermitty_vt_core::Event),
+    Engine(crabitty_vt_core::Event),
     /// The program exited; no more output will arrive.
     Exited(Option<ExitStatus>),
     /// The source failed (read error, daemon gone).
@@ -237,7 +237,7 @@ pub struct PaneOptions {
     pub size: WinSize,
     /// Engine configuration (limits, policies, identity from the brand
     /// crate, theme colours).
-    pub engine: hermitty_vt_core::Config,
+    pub engine: crabitty_vt_core::Config,
 }
 
 /// Flags shared between a pane's threads and the UI thread.
@@ -271,7 +271,7 @@ pub struct PaneInput {
     waker: Arc<dyn Waker>,
     replies: Box<dyn FnMut(Vec<u8>) + Send>,
     reply_buf: Vec<u8>,
-    event_buf: Vec<hermitty_vt_core::Event>,
+    event_buf: Vec<crabitty_vt_core::Event>,
     seen_output: bool,
     /// Inline-image decode jobs (`crate::images`).
     images: crate::images::ImageGlue,
@@ -646,15 +646,15 @@ impl Pane {
         prelude: &[u8],
     ) -> Result<Self, CoreError> {
         let mut engine = options.engine;
-        engine.size = hermitty_vt_core::Size::new(options.size.cols, options.size.rows);
+        engine.size = crabitty_vt_core::Size::new(options.size.cols, options.size.rows);
         engine.role = EngineRole::Owner;
         let terminal = Terminal::new(engine);
-        let pty = hermitty_pty::spawn(&hermitty_pty::SpawnOptions {
+        let pty = crabitty_pty::spawn(&crabitty_pty::SpawnOptions {
             command: options.command,
             size: options.size,
-            conpty: hermitty_pty::ConptySource::Auto,
+            conpty: crabitty_pty::ConptySource::Auto,
         })?;
-        let hermitty_pty::Pty {
+        let crabitty_pty::Pty {
             mut reader,
             mut writer,
             control,
@@ -695,7 +695,7 @@ impl Pane {
                 .name(name.into())
                 .spawn(f)
                 .map(|_| ())
-                .map_err(|e| CoreError::Pty(hermitty_pty::PtyError::Io(e)))
+                .map_err(|e| CoreError::Pty(crabitty_pty::PtyError::Io(e)))
         };
 
         let wshared = shared.clone();
@@ -800,7 +800,7 @@ impl Pane {
     pub fn message(
         text: &str,
         status: &str,
-        engine: hermitty_vt_core::Config,
+        engine: crabitty_vt_core::Config,
         waker: Arc<dyn Waker>,
     ) -> Self {
         let (pane, mut input) =
@@ -997,10 +997,10 @@ impl Pane {
     /// pane that is not streamed.
     pub fn snapshot(
         &self,
-        options: &hermitty_vt_core::snapshot::SaveOptions,
+        options: &crabitty_vt_core::snapshot::SaveOptions,
     ) -> (
-        hermitty_vt_core::snapshot::SavedState,
-        hermitty_vt_core::EngineParams,
+        crabitty_vt_core::snapshot::SavedState,
+        crabitty_vt_core::EngineParams,
         u64,
     ) {
         let t = self.lock();
@@ -1016,7 +1016,7 @@ impl Pane {
     pub fn resize_recorded(&self, size: WinSize) {
         {
             let mut t = self.lock();
-            t.resize(hermitty_vt_core::Size::new(size.cols, size.rows));
+            t.resize(crabitty_vt_core::Size::new(size.cols, size.rows));
             let cell = |px: u16, n: u16| px.checked_div(n).unwrap_or(0);
             let (cell_w, cell_h) = (
                 cell(size.pixel_width, size.cols),
@@ -1295,8 +1295,8 @@ mod tests {
         // The DSR reply went to the source.
         assert_eq!(&*lock(&sink.0), b"\x1b[1;3R");
         let events: Vec<_> = std::iter::from_fn(|| pane.try_event()).collect();
-        assert!(events.contains(&PaneEvent::Engine(hermitty_vt_core::Event::Bell)));
-        assert!(events.contains(&PaneEvent::Engine(hermitty_vt_core::Event::TitleChanged)));
+        assert!(events.contains(&PaneEvent::Engine(crabitty_vt_core::Event::Bell)));
+        assert!(events.contains(&PaneEvent::Engine(crabitty_vt_core::Event::TitleChanged)));
         pane.wake_handled();
         input.feed(b"x");
         assert_eq!(waker.0.load(Ordering::SeqCst), 2);
@@ -1345,7 +1345,7 @@ mod tests {
     #[test]
     fn mirror_engine_sends_no_replies() {
         let sink = Arc::new(Sink::default());
-        let term = Terminal::new(hermitty_vt_core::Config {
+        let term = Terminal::new(crabitty_vt_core::Config {
             role: EngineRole::Mirror,
             ..Default::default()
         });
@@ -1359,17 +1359,17 @@ mod tests {
 
     use crate::stream::tests::split;
     use crate::stream::{MIN_RING_BYTES, Overwritten, RingConfig};
-    use hermitty_session_proto::records::{
+    use crabitty_session_proto::records::{
         TAG_DATA, TAG_DIGEST, TAG_IMAGE_UPLOAD_ABORTED, TAG_RESIZED,
     };
-    use hermitty_vt_core::graphics::{DecodeJob, ImagePixels, ImageState};
-    use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
+    use crabitty_vt_core::graphics::{DecodeJob, ImagePixels, ImageState};
+    use crabitty_vt_core::snapshot::{SaveOptions, SavedState};
 
     const FULL: SaveOptions = SaveOptions { history_rows: None };
 
-    fn daemon_config(cols: u16, rows: u16) -> hermitty_vt_core::Config {
-        let mut c = hermitty_vt_core::Config {
-            size: hermitty_vt_core::Size::new(cols, rows),
+    fn daemon_config(cols: u16, rows: u16) -> crabitty_vt_core::Config {
+        let mut c = crabitty_vt_core::Config {
+            size: crabitty_vt_core::Size::new(cols, rows),
             cell_pixels: (8, 16),
             ..Default::default()
         };
@@ -1404,12 +1404,12 @@ mod tests {
         seq: u64,
         digests: usize,
         aborts: usize,
-        budget: Arc<hermitty_image::Budget>,
+        budget: Arc<crabitty_image::Budget>,
     }
 
     impl Replay {
-        fn new((state, params, seq): (SavedState, hermitty_vt_core::EngineParams, u64)) -> Self {
-            let (config, adopted) = hermitty_vt_core::Config {
+        fn new((state, params, seq): (SavedState, crabitty_vt_core::EngineParams, u64)) -> Self {
+            let (config, adopted) = crabitty_vt_core::Config {
                 role: EngineRole::Mirror,
                 ..Default::default()
             }
@@ -1420,7 +1420,7 @@ mod tests {
                 seq,
                 digests: 0,
                 aborts: 0,
-                budget: hermitty_image::Budget::new(1 << 30),
+                budget: crabitty_image::Budget::new(1 << 30),
             };
             r.decode();
             r
@@ -1431,7 +1431,7 @@ mod tests {
             self.t.take_image_decodes(&mut jobs);
             for j in jobs {
                 let result =
-                    hermitty_image::decode(&j, &self.budget).map(|p| -> Arc<dyn ImagePixels> { p });
+                    crabitty_image::decode(&j, &self.budget).map(|p| -> Arc<dyn ImagePixels> { p });
                 self.t.finish_image_decode(j.key, result);
             }
         }
@@ -1445,7 +1445,7 @@ mod tests {
                     }
                     TAG_RESIZED => {
                         let v = |i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
-                        self.t.resize(hermitty_vt_core::Size::new(v(0), v(2)));
+                        self.t.resize(crabitty_vt_core::Size::new(v(0), v(2)));
                         self.t.set_cell_pixels(v(4), v(6));
                     }
                     TAG_DIGEST => {
@@ -1722,7 +1722,7 @@ mod tests {
     fn a_mirror_never_runs_its_own_stall_timer() {
         let start = b"\x1b_Gi=2,f=32,s=1,v=1,m=1;AQID\x1b\\";
         for (role, aborted) in [(EngineRole::Owner, true), (EngineRole::Mirror, false)] {
-            let term = Terminal::new(hermitty_vt_core::Config {
+            let term = Terminal::new(crabitty_vt_core::Config {
                 role,
                 ..Default::default()
             });
@@ -1838,7 +1838,7 @@ mod tests {
     #[test]
     fn spawn_streamed_records_a_real_program() {
         let options = |args: &[&str]| PaneOptions {
-            command: hermitty_pty::Command {
+            command: crabitty_pty::Command {
                 program: "/bin/sh".into(),
                 args: args.iter().map(Into::into).collect(),
                 inherit_env: true,
@@ -1902,7 +1902,7 @@ mod tests {
         prelude.extend_from_slice(b"\x1b[0;2m--- separator ---\x1b[m\r\n");
         let pane = Pane::spawn_streamed_with_prelude(
             PaneOptions {
-                command: hermitty_pty::Command {
+                command: crabitty_pty::Command {
                     program: "/bin/sh".into(),
                     args: vec!["-c".into(), "printf first-out; sleep 1".into()],
                     inherit_env: true,
@@ -1933,7 +1933,7 @@ mod tests {
             assert_eq!(row(1).trim_end(), "--- separator ---");
             assert!(row(2).starts_with("first-out"), "{:?}", row(2));
             let red = t.grid().active_row(0).unwrap().cell(0).unwrap();
-            assert_eq!(red.style().fg, hermitty_vt_core::grid::Color::Palette(1));
+            assert_eq!(red.style().fg, crabitty_vt_core::grid::Color::Palette(1));
         }
         let data: Vec<u8> = split(&stream.read_from(0, usize::MAX).unwrap())
             .into_iter()

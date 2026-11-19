@@ -17,9 +17,9 @@
 
 use std::sync::Arc;
 
-use hermitty_vt_core::graphics::{DecodeError, OwnedPixels};
-use hermitty_vt_core::snapshot::SaveOptions;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::graphics::{DecodeError, OwnedPixels};
+use crabitty_vt_core::snapshot::SaveOptions;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::reader::Reader;
 

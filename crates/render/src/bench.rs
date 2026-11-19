@@ -11,8 +11,8 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_text::Scale;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_text::Scale;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::testfont::FakeFonts;
 use crate::{

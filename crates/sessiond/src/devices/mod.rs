@@ -9,7 +9,7 @@
 //!
 //! # Shape
 //! [`DeviceService::start`] loads the registry through
-//! `hermitty_pairing::Registry` (the 4.2 file discipline). A refused file
+//! `crabitty_pairing::Registry` (the 4.2 file discipline). A refused file
 //! (damaged, planted, linked, foreign, wrong mode) is reported once at
 //! start and never repaired: the service then answers every lookup with
 //! "unknown" and refuses pairing and every registry change, and
@@ -54,15 +54,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{Identity, KeySigner, KeyStore};
-use hermitty_pairing::{DeviceEntry, Registry};
-use hermitty_session_proto::msg::{
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{Identity, KeySigner, KeyStore};
+use crabitty_pairing::{DeviceEntry, Registry};
+use crabitty_session_proto::msg::{
     BrokerState, ControlMsg, DaemonCounters, DeviceInfo, DeviceRole, ErrorAbout, ErrorCode,
     IdentityWhich, Platform, ProofPurpose, Role,
 };
-use hermitty_session_proto::text::{HOST_LABEL_MAX, NAME_MAX, sanitize};
-use hermitty_session_transport::{DeviceRef, PeerInfo, PeerKind};
+use crabitty_session_proto::text::{HOST_LABEL_MAX, NAME_MAX, sanitize};
+use crabitty_session_transport::{DeviceRef, PeerInfo, PeerKind};
 
 pub use log::{DeviceLog, DeviceLogKind, DeviceLogRecord, PersistLog, access_record};
 
@@ -217,7 +217,7 @@ pub trait ListenInfo: Send + Sync {
 /// A TLS connection's exporter (`session-tls`'s handle) as an
 /// [`ExporterSource`], for `ConnInfo.exporter`.
 #[derive(Clone, Debug)]
-pub struct TlsExporter(pub hermitty_session_tls::ExporterHandle);
+pub struct TlsExporter(pub crabitty_session_tls::ExporterHandle);
 
 impl ExporterSource for TlsExporter {
     fn exporter(&self, label_suffix: &str, context: Option<&[u8]>) -> Option<[u8; 32]> {
@@ -411,14 +411,14 @@ pub trait JoinSource: Send + Sync {
     fn join_material(
         &self,
         inv_id: &[u8; 16],
-    ) -> Result<(hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String>;
+    ) -> Result<(crabitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String>;
 }
 
 impl JoinSource for crate::sync::SyncService {
     fn join_material(
         &self,
         inv_id: &[u8; 16],
-    ) -> Result<(hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String> {
+    ) -> Result<(crabitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String> {
         crate::sync::SyncService::join_material(self, inv_id)
     }
 }
@@ -540,7 +540,7 @@ impl DeviceService {
                 let why = e.to_string();
                 eprintln!(
                     "{}: the device registry was refused, so the TLS listener and the broker link stay off: {why}",
-                    hermitty_brand::SESSION_BINARY_NAME
+                    crabitty_brand::SESSION_BINARY_NAME
                 );
                 (Registry::default(), Some(why))
             }
@@ -580,7 +580,7 @@ impl DeviceService {
             if let Err(e) = spawned {
                 eprintln!(
                     "{}: the device expiry timer did not start: {e}",
-                    hermitty_brand::SESSION_BINARY_NAME
+                    crabitty_brand::SESSION_BINARY_NAME
                 );
             }
         }
@@ -672,7 +672,7 @@ impl DeviceService {
             .registry
             .denied_tickets
             .iter()
-            .any(|(t, e)| *e > now && hermitty_crypto::ct_eq(t, tid))
+            .any(|(t, e)| *e > now && crabitty_crypto::ct_eq(t, tid))
     }
 
     /// Whether `id` is a registered, unexpired device.
@@ -695,7 +695,7 @@ impl DeviceService {
     pub fn set_push(
         &self,
         id: &KeyId,
-        push: Option<hermitty_pairing::PushEntry>,
+        push: Option<crabitty_pairing::PushEntry>,
     ) -> Result<(), String> {
         let mut st = self.state();
         self.mutate(&mut st, |r| {
@@ -798,7 +798,7 @@ impl DeviceService {
         if !rotate && let Some(r) = st.registry.routing_id {
             return Ok(r);
         }
-        let fresh: [u8; 16] = hermitty_crypto::random().map_err(|e| e.to_string())?;
+        let fresh: [u8; 16] = crabitty_crypto::random().map_err(|e| e.to_string())?;
         self.mutate(&mut st, |r| {
             r.routing_id = Some(fresh);
             Ok(())
@@ -1201,7 +1201,7 @@ impl DeviceService {
                 if r.deny_ticket(*tid, *exp, now).is_err() {
                     eprintln!(
                         "{}: devices: the ticket deny list is full",
-                        hermitty_brand::SESSION_BINARY_NAME
+                        crabitty_brand::SESSION_BINARY_NAME
                     );
                 }
             }
@@ -1248,7 +1248,7 @@ impl DeviceService {
         if let Err(e) = self.inner.o.daemon_keys.current(true) {
             return err(ErrorCode::Failed, &format!("daemon identity: {e}"));
         }
-        let Ok(nonce) = hermitty_crypto::random::<32>() else {
+        let Ok(nonce) = crabitty_crypto::random::<32>() else {
             return err(ErrorCode::Failed, "no random source");
         };
         let now = self.now();
@@ -1299,7 +1299,7 @@ impl DeviceService {
             Ok(d) => d,
             Err(e) => return err(ErrorCode::Failed, &format!("daemon identity: {e}")),
         };
-        if !hermitty_pairing::enroll_ssh_verify(&nonce, &daemon.key_id(), &key, sig) {
+        if !crabitty_pairing::enroll_ssh_verify(&nonce, &daemon.key_id(), &key, sig) {
             return err(
                 ErrorCode::Forbidden,
                 "the enrolment signature does not verify",
@@ -1371,7 +1371,7 @@ impl DeviceService {
         };
         // The signed bytes are built here from the typed fields: never an
         // oracle for arbitrary data (7.4).
-        let m = hermitty_pairing::enroll_ssh_message(&nonce, &KeyId(daemon_key_id), &k.public());
+        let m = crabitty_pairing::enroll_ssh_message(&nonce, &KeyId(daemon_key_id), &k.public());
         match k.sign(&m) {
             Ok(sig) => ControlMsg::Proof {
                 device_key: k.public().sec1().to_vec(),
@@ -1402,12 +1402,12 @@ impl DeviceService {
 
     fn daemon_info(&self, peer: &PeerInfo) -> ControlMsg {
         let o = &self.inner.o;
-        let install_id = match hermitty_grant::install_id(&o.sessiond_dir.join(INSTALL_ID_FILE)) {
+        let install_id = match crabitty_grant::install_id(&o.sessiond_dir.join(INSTALL_ID_FILE)) {
             Ok(id) => id,
             Err(e) => {
                 eprintln!(
                     "{}: devices: the install id: {e}",
-                    hermitty_brand::SESSION_BINARY_NAME
+                    crabitty_brand::SESSION_BINARY_NAME
                 );
                 [0; 16]
             }
@@ -1463,7 +1463,7 @@ impl DeviceService {
             return err(ErrorCode::Forbidden, "only a paired device, for itself");
         };
         let Some(exporter) =
-            tls.and_then(|t| t.exporter(hermitty_crypto::context::exporter::ROTATE, None))
+            tls.and_then(|t| t.exporter(crabitty_crypto::context::exporter::ROTATE, None))
         else {
             return err(
                 ErrorCode::Forbidden,
@@ -1477,7 +1477,7 @@ impl DeviceService {
             Ok(d) => d,
             Err(e) => return err(ErrorCode::Failed, &format!("daemon identity: {e}")),
         };
-        if !hermitty_pairing::rotate_device_verify(&daemon.key_id(), &old, &new, &exporter, sig_new)
+        if !crabitty_pairing::rotate_device_verify(&daemon.key_id(), &old, &new, &exporter, sig_new)
         {
             return err(
                 ErrorCode::Forbidden,
@@ -1553,7 +1553,7 @@ impl DeviceService {
             // Asking again for the same next key keeps the announcement
             // and the acknowledgements so far.
             if r.daemon_rotation.is_none() {
-                r.daemon_rotation = Some(hermitty_pairing::DaemonRotation {
+                r.daemon_rotation = Some(crabitty_pairing::DaemonRotation {
                     next_key_id: next_id,
                     announced_ms: now,
                     acked: Vec::new(),
@@ -1585,7 +1585,7 @@ impl DeviceService {
         if next.key_id() != rot.next_key_id {
             return None;
         }
-        let m = hermitty_pairing::rotate_daemon_message(&current.key_id(), &next.key_id());
+        let m = crabitty_pairing::rotate_daemon_message(&current.key_id(), &next.key_id());
         let sig_old = KeySigner::sign(&*current, &m).ok()?;
         let sig_next = KeySigner::sign(&next, &m).ok()?;
         Some(ControlMsg::DaemonRotation {
@@ -1603,7 +1603,7 @@ impl DeviceService {
         let Some(rot) = st.registry.daemon_rotation.clone() else {
             return err(ErrorCode::NotFound, "no daemon key rotation is running");
         };
-        if !hermitty_crypto::ct_eq(&rot.next_key_id.0, &next_key_id) {
+        if !crabitty_crypto::ct_eq(&rot.next_key_id.0, &next_key_id) {
             return err(ErrorCode::Invalid, "not the announced key");
         }
         if st.registry.lookup(&dev).is_none() {
@@ -1698,7 +1698,7 @@ fn save(r: &Registry, path: &Path) -> Result<(), Fail> {
     r.save(path).map_err(|e| {
         eprintln!(
             "{}: devices: cannot write the registry: {e}",
-            hermitty_brand::SESSION_BINARY_NAME
+            crabitty_brand::SESSION_BINARY_NAME
         );
         fail(
             ErrorCode::Failed,
@@ -1878,7 +1878,7 @@ impl DevicesPort for DeviceService {
     fn set_push(
         &self,
         id: &KeyId,
-        push: Option<hermitty_pairing::PushEntry>,
+        push: Option<crabitty_pairing::PushEntry>,
     ) -> Result<(), String> {
         DeviceService::set_push(self, id, push)
     }
@@ -1887,7 +1887,7 @@ impl DevicesPort for DeviceService {
         DeviceService::set_notify_epoch(self, id, epoch)
     }
 
-    fn rotate_daemon(&self, step: hermitty_session_proto::msg::RotationStep) -> ControlMsg {
+    fn rotate_daemon(&self, step: crabitty_session_proto::msg::RotationStep) -> ControlMsg {
         self.rotate_daemon_step(step)
     }
 }
@@ -1928,9 +1928,9 @@ impl DeviceService {
     /// again).
     pub fn rotate_daemon_step(
         &self,
-        step: hermitty_session_proto::msg::RotationStep,
+        step: crabitty_session_proto::msg::RotationStep,
     ) -> ControlMsg {
-        use hermitty_session_proto::msg::RotationStep as S;
+        use crabitty_session_proto::msg::RotationStep as S;
         match step {
             S::Status => {}
             S::Begin => {

@@ -18,7 +18,7 @@
 //!   service did not sign itself (the registry's file, from before this
 //!   start) are sent until the first rotation of this run.
 
-use hermitty_crypto::KeyId;
+use crabitty_crypto::KeyId;
 
 /// The longest life of a device's ticket (8.4: at most 24 h).
 pub const DEVICE_TICKET_MS: u64 = 24 * 60 * 60 * 1000;

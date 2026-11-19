@@ -42,6 +42,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-config"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-theme",
+ "notify",
+ "postcard",
+ "schemars",
+ "serde",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
+name = "crabitty-config-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-config",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-theme"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -87,41 +122,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-config"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-theme",
- "notify",
- "postcard",
- "schemars",
- "serde",
- "toml",
- "toml_edit",
-]
-
-[[package]]
-name = "hermitty-config-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-config",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "hermitty-theme"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "toml",
-]
 
 [[package]]
 name = "indexmap"

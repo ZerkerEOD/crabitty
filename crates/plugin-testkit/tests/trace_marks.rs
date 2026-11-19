@@ -3,9 +3,9 @@
 //! only after `first_frame_presented`, in that order. Its own test binary:
 //! tracing is process-wide.
 
-use hermitty_core::trace;
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_testkit::{Testkit, fixtures_dir};
+use crabitty_core::trace;
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_testkit::{Testkit, fixtures_dir};
 
 #[test]
 fn plugin_marks_follow_the_first_frame() {

@@ -15,24 +15,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use hermitty_config::{ActionRef, Config};
-use hermitty_core::layout::PaneId;
-use hermitty_core::plugins::{
+use crabitty_config::{ActionRef, Config};
+use crabitty_core::layout::PaneId;
+use crabitty_core::plugins::{
     BoundedOutput, BridgeError, BridgeStart, ChannelEnd, ChannelOpen, Contributions, CoreEvent,
     Invocation, PaneAccess, PluginBridge, PluginRequest, RecordSink, RemoteRequest, UiEvent,
 };
-use hermitty_core::render::{Image, Renderer, SoftBackend, SurfaceSize};
-use hermitty_core::session::{AttachTarget, Role, SessionConnector, ViewMode};
-use hermitty_core::{
+use crabitty_core::render::{Image, Renderer, SoftBackend, SurfaceSize};
+use crabitty_core::session::{AttachTarget, Role, SessionConnector, ViewMode};
+use crabitty_core::{
     ClipboardKind, ClipboardToken, ExitStatus, Host, PointerShape, PromptId, Scale, TerminalWindow,
     Waker,
 };
-use hermitty_gui::Connector;
-use hermitty_session_proto::msg::PluginMsg as WirePluginMsg;
-use hermitty_sessiond::actor::Ports;
-use hermitty_sessiond::msg::{ActorMsg, ChannelMsg, HookCall, HookReplyTx, PluginMsg, PluginsPort};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
-use hermitty_text::{FontConfig, FontSystem, Hinting};
+use crabitty_gui::Connector;
+use crabitty_session_proto::msg::PluginMsg as WirePluginMsg;
+use crabitty_sessiond::actor::Ports;
+use crabitty_sessiond::msg::{ActorMsg, ChannelMsg, HookCall, HookReplyTx, PluginMsg, PluginsPort};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
+use crabitty_text::{FontConfig, FontSystem, Hinting};
 
 const T: Duration = Duration::from_secs(20);
 
@@ -69,12 +69,12 @@ impl Host for TestHost {
 /// with an `echo:` prefix, and records what reached it.
 #[derive(Default)]
 struct DaemonPlugin {
-    actor: OnceLock<hermitty_sessiond::actor::ActorHandle>,
+    actor: OnceLock<crabitty_sessiond::actor::ActorHandle>,
     seen: Mutex<Vec<String>>,
 }
 
 impl DaemonPlugin {
-    fn to_client(&self, conn: hermitty_sessiond::msg::ConnId, msg: WirePluginMsg) {
+    fn to_client(&self, conn: crabitty_sessiond::msg::ConnId, msg: WirePluginMsg) {
         if let Some(a) = self.actor.get() {
             a.post(ActorMsg::Plugin(PluginMsg::ToClient { conn, msg }));
         }
@@ -113,7 +113,7 @@ impl PluginsPort for DaemonPlugin {
             ChannelMsg::Close { .. } => self.seen.lock().unwrap().push("close".into()),
         }
     }
-    fn bus_events(&self, _: &[hermitty_notify::Event]) {}
+    fn bus_events(&self, _: &[crabitty_notify::Event]) {}
 }
 
 // ------------------------------------------------- the GUI's plugin host
@@ -149,7 +149,7 @@ impl PluginBridge for FakeHost {
         &mut self,
         _: &ActionRef,
         _: Invocation,
-    ) -> Result<(), hermitty_core::action::ActionError> {
+    ) -> Result<(), crabitty_core::action::ActionError> {
         Ok(())
     }
     fn ui_event(&mut self, _: &str, _: UiEvent) {}
@@ -215,7 +215,7 @@ impl Gui {
         let fonts = FontSystem::new(
             &fc,
             Scale(1.0),
-            Some(&hermitty_text::test_fonts::mono_record()),
+            Some(&crabitty_text::test_fonts::mono_record()),
         )
         .expect("test font");
         let surface = SurfaceSize {
@@ -227,7 +227,7 @@ impl Gui {
         let pane = TerminalWindow::session_placeholder(&config, "", waker.clone());
         let renderer = Renderer::new(
             fonts,
-            hermitty_core::apply::render_options(&config),
+            crabitty_core::apply::render_options(&config),
             surface,
         );
         let connector = Connector::new(&config).with_endpoint(td.endpoint());
@@ -287,7 +287,7 @@ impl Gui {
             .unwrap();
     }
 
-    fn panes(&self) -> Arc<hermitty_core::pane_access::PaneRegistry> {
+    fn panes(&self) -> Arc<crabitty_core::pane_access::PaneRegistry> {
         self.window.process_state().plugin_panes()
     }
 }

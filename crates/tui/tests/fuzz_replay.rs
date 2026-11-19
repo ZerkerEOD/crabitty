@@ -8,8 +8,8 @@ use std::path::Path;
 type Body = fn(&[u8]);
 
 const TARGETS: &[(&str, Body)] = &[
-    ("outer_input", hermitty_tui::fuzz::outer_input),
-    ("compose", hermitty_tui::fuzz::compose),
+    ("outer_input", crabitty_tui::fuzz::outer_input),
+    ("compose", crabitty_tui::fuzz::compose),
 ];
 
 #[test]

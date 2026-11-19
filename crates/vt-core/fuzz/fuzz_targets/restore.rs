@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_vt_core_fuzz_harness::restore::run(data);
+    crabitty_vt_core_fuzz_harness::restore::run(data);
 });

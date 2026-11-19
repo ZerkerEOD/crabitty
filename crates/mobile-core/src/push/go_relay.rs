@@ -16,7 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse, RelayUrl};
+use crabitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse, RelayUrl};
 
 use super::tests::{FakeBackend, FakeRelay, HostCall, world_at};
 use super::*;
@@ -27,14 +27,14 @@ fn skip(why: &str) {
 }
 
 fn services_repo() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os(format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX)) {
+    if let Some(p) = std::env::var_os(format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX)) {
         return Some(PathBuf::from(p));
     }
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()?
         .parent()?
         .parent()?
-        .join(format!("{}-services", hermitty_brand::BINARY_NAME));
+        .join(format!("{}-services", crabitty_brand::BINARY_NAME));
     p.join("cmd/relay").is_dir().then_some(p)
 }
 
@@ -54,7 +54,7 @@ fn wait_child(mut c: Child, limit: Duration) -> Option<bool> {
 }
 
 fn build_relay(repo: &Path, out: &Path) -> Result<PathBuf, String> {
-    let bin = out.join(hermitty_brand::RELAY_BINARY_NAME);
+    let bin = out.join(crabitty_brand::RELAY_BINARY_NAME);
     let child = Command::new("go")
         .args(["build", "-trimpath", "-o"])
         .arg(&bin)
@@ -201,7 +201,7 @@ impl Backend for GoBackend {
     fn link(
         &self,
         ctx: &Arc<Ctx>,
-        host: &hermitty_crypto::KeyId,
+        host: &crabitty_crypto::KeyId,
     ) -> Result<Box<dyn HostLink>, LinkError> {
         self.hosts.link(ctx, host)
     }
@@ -276,7 +276,7 @@ fn registration_against_the_go_relay_with_the_fake_provider() {
         std::fs::read_to_string(dir.join("relay.log"))
     );
     let push_id: [u8; 16] =
-        hermitty_relay_client::encoding::hex_decode(&f.relays[0].push_id).unwrap();
+        crabitty_relay_client::encoding::hex_decode(&f.relays[0].push_id).unwrap();
     assert!(w.backend.calls.lock().unwrap().contains(&(
         w.hosts[0].clone(),
         HostCall::Target(push_id, url.clone(), true)

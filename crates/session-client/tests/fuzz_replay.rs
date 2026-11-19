@@ -6,20 +6,20 @@
 
 use std::path::Path;
 
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::msg::{
     BrokerRoute, BrokerState, ControlMsg, DaemonCounters, DeviceInfo, DeviceRole, ErrorAbout,
     ErrorCode, KnownDaemonInfo, LimitSummary, NamedLimit, OwnKeyOutcome, OwnKeyResult, Platform,
     Role, ServiceKind, ServiceState, SyncStatusInfo,
 };
-use hermitty_session_proto::{Encoder, MIN_MAX_FRAME, Message, features};
+use crabitty_session_proto::{Encoder, MIN_MAX_FRAME, Message, features};
 
 type Body = fn(&[u8]);
 
 const TARGETS: &[(&str, Body)] = &[
-    ("answers", hermitty_session_client::fuzz::answers),
+    ("answers", crabitty_session_client::fuzz::answers),
     (
         "dial_preamble",
-        hermitty_session_client::fuzz::dial_preamble,
+        crabitty_session_client::fuzz::dial_preamble,
     ),
 ];
 
@@ -82,7 +82,7 @@ fn device(k: u8, this: bool) -> DeviceInfo {
 fn answers() -> Vec<(u8, ControlMsg)> {
     let ticket: Vec<u8> = (0..106).map(|i| i as u8).collect();
     let k = key(7);
-    let id = hermitty_session_client::key_id(&k);
+    let id = crabitty_session_client::key_id(&k);
     vec![
         (
             0xE0,
@@ -96,7 +96,7 @@ fn answers() -> Vec<(u8, ControlMsg)> {
                     routing_id: [4; 16],
                     ticket: ticket.clone(),
                 }),
-                uri: format!("{}:v1?d=x&i=y", hermitty_brand::PAIR_URI_SCHEME),
+                uri: format!("{}:v1?d=x&i=y", crabitty_brand::PAIR_URI_SCHEME),
             },
         ),
         (
@@ -202,7 +202,7 @@ fn answers() -> Vec<(u8, ControlMsg)> {
             ControlMsg::PairedVia {
                 daemon_key_id: [7; 16],
                 daemon_name: "h".into(),
-                role: hermitty_session_proto::msg::DeviceRole::ReadWrite,
+                role: crabitty_session_proto::msg::DeviceRole::ReadWrite,
             },
         ),
         (
@@ -300,8 +300,8 @@ fn answers() -> Vec<(u8, ControlMsg)> {
 /// starts from the accepting paths.
 #[test]
 fn the_seed_answers_are_valid() {
-    use hermitty_session_client::phase6::answer as a;
-    use hermitty_session_proto::msg::InviteVia;
+    use crabitty_session_client::phase6::answer as a;
+    use crabitty_session_proto::msg::InviteVia;
     let via = InviteVia {
         tls: true,
         broker: true,
@@ -343,8 +343,8 @@ fn server_hello(features: u64) -> ControlMsg {
         daemon_epoch: 1,
         host_label: "h".into(),
         daemon_key_id: None,
-        conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-        saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+        conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+        saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
         features,
         max_frame: MIN_MAX_FRAME,
         admin: true,
@@ -384,7 +384,7 @@ fn write_seeds() {
     for sel in [0u8, 1] {
         let mut k = vec![4u8; 65];
         k[1] = sel;
-        let id = hermitty_session_client::key_id(&k);
+        let id = crabitty_session_client::key_id(&k);
         let mut b = vec![sel];
         b.extend(enc(1 << 20, &[server_hello(features::DEVICES)]));
         b.extend(enc(

@@ -9,13 +9,13 @@
 
 use std::sync::Mutex;
 
-use hermitty_crypto::{Identity, KeyId};
-use hermitty_grant::testing::FakeGrantService;
-use hermitty_grant::{
+use crabitty_crypto::{Identity, KeyId};
+use crabitty_grant::testing::FakeGrantService;
+use crabitty_grant::{
     GrantError, GrantOutcome, Platform, Service, ServiceUrl, Subject, SubjectClass, deny,
     request_grants,
 };
-use hermitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
+use crabitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
 
 /// A credential with no piece in common with any URL part below.
 const CRED: &str = "TESTKEY-Zq8vR3wX9mK2pL7nB4cJ6hT1yF5dG0sA";

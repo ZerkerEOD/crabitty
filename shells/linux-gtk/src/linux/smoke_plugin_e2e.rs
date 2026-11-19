@@ -10,8 +10,8 @@
 
 use std::rc::Rc;
 
+use crabitty_config::ActionRef;
 use gtk4::prelude::*;
-use hermitty_config::ActionRef;
 
 use super::super::window::Shell;
 use super::{Lines, Plan, patient, say, wait};
@@ -22,11 +22,11 @@ const ID: &str = "dev.example.hello";
 /// Installs the GUI's plugin host factory (as the GUI binary's `main`
 /// does), with the plugin tool the test names.
 pub(crate) fn install_host() {
-    let mut f = hermitty_plugin_host::platform::PlatformFactory::new();
+    let mut f = crabitty_plugin_host::platform::PlatformFactory::new();
     if let Some(t) = std::env::var_os("SMOKE_PLUGIN_TOOL") {
         f = f.with_tool(t.into());
     }
-    hermitty_core::plugins::set_bridge_factory(std::sync::Arc::new(f));
+    crabitty_core::plugins::set_bridge_factory(std::sync::Arc::new(f));
 }
 
 fn listed(shell: &Rc<Shell>, action: &ActionRef) -> bool {

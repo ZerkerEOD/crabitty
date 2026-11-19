@@ -47,15 +47,15 @@ mod exit6_common;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crabitty_crypto::{KeyId, KeyStore};
+use crabitty_grant::Service;
+use crabitty_grant::testing::Claims;
+use crabitty_session_proto::msg::{ControlMsg, HeartbeatResult, ServiceKind, ServiceState};
+use crabitty_sessiond::testing::{TestConn, TestDaemon, TestOptions};
 use exit6_common::half_b::{
     GoProc, Supporter, fixture_key, go_relay, holding, now_ms, plugin_tool, skip, test_key,
     wait_channel, wait_for,
 };
-use hermitty_crypto::{KeyId, KeyStore};
-use hermitty_grant::Service;
-use hermitty_grant::testing::Claims;
-use hermitty_session_proto::msg::{ControlMsg, HeartbeatResult, ServiceKind, ServiceState};
-use hermitty_sessiond::testing::{TestConn, TestDaemon, TestOptions};
 
 const W: Duration = Duration::from_secs(30);
 /// Distinctive limit values (test data only; the product holds none).
@@ -220,8 +220,8 @@ fn store(td: &TestDaemon) -> std::sync::Arc<dyn KeyStore> {
 fn stored_grant(td: &TestDaemon) -> Option<String> {
     let v = store(td)
         .get(
-            &hermitty_sessiond::services::grant_service(),
-            &hermitty_sessiond::services::grant_name(Service::Relay, &daemon_id(td)),
+            &crabitty_sessiond::services::grant_service(),
+            &crabitty_sessiond::services::grant_name(Service::Relay, &daemon_id(td)),
         )
         .ok()??;
     String::from_utf8(v).ok()
@@ -232,7 +232,7 @@ fn files_holding(root: &Path, needles: &[&[u8]]) -> Vec<(PathBuf, String)> {
 }
 
 fn period_end_in(ms: u64) -> String {
-    hermitty_notify::format_rfc3339((now_ms() + ms) / 1000 * 1000)
+    crabitty_notify::format_rfc3339((now_ms() + ms) / 1000 * 1000)
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn an_active_grant_enrols_and_no_limit_value_or_credential_reaches_the_client() 
     // The credential only in the key store.
     let held = store(&td)
         .get(
-            &hermitty_sessiond::services::credential_service(),
+            &crabitty_sessiond::services::credential_service(),
             Service::Relay.as_str(),
         )
         .unwrap();

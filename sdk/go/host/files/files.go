@@ -4,8 +4,8 @@
 package files
 
 import (
-	wf "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_files"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	wf "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_files"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Read reads the whole file (at most 64 MiB).

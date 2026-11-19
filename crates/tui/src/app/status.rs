@@ -3,8 +3,8 @@
 //! prefix indicator on the right. Every program-controlled text (titles,
 //! names) is sanitised and clipped here; the compositor draws it.
 
-use hermitty_core::park::TaskState;
-use hermitty_core::session::ConnectionState;
+use crabitty_core::park::TaskState;
+use crabitty_core::session::ConnectionState;
 
 use crate::encode::sanitize_text;
 use crate::{StatusLine, StatusSegment};
@@ -80,12 +80,12 @@ fn is_bidi_control(c: char) -> bool {
 /// The width of `s` in cells, as the compositor counts it.
 #[must_use]
 pub fn width(s: &str) -> u16 {
-    let w: usize = hermitty_vt_core::unicode::graphemes(s)
+    let w: usize = crabitty_vt_core::unicode::graphemes(s)
         .map(|g| {
             if g.chars().next().is_some_and(char::is_control) {
                 1
             } else {
-                usize::from(hermitty_vt_core::unicode::cluster_width(g, false).min(2))
+                usize::from(crabitty_vt_core::unicode::cluster_width(g, false).min(2))
             }
         })
         .sum();

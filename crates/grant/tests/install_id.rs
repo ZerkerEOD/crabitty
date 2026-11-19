@@ -7,18 +7,18 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use hermitty_grant::install_id;
+use crabitty_grant::install_id;
 
 /// A private scratch directory for one test, removed on drop.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let tag: [u8; 8] = hermitty_crypto::random().unwrap();
+        let tag: [u8; 8] = crabitty_crypto::random().unwrap();
         let p = std::env::temp_dir().join(format!(
             "grant-install-id-{name}-{}-{}",
             std::process::id(),
-            hermitty_relay_client::encoding::hex_encode(&tag)
+            crabitty_relay_client::encoding::hex_encode(&tag)
         ));
         std::fs::create_dir(&p).unwrap();
         #[cfg(unix)]
@@ -41,7 +41,7 @@ impl Drop for Scratch {
 }
 
 fn hex(id: &[u8; 16]) -> String {
-    hermitty_relay_client::encoding::hex_encode(id)
+    crabitty_relay_client::encoding::hex_encode(id)
 }
 
 #[test]

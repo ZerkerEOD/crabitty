@@ -1,4 +1,4 @@
-package hermitty:plugin@1.0.0-draft.1;
+package crabitty:plugin@1.0.0-draft.1;
 
 /// Panes, tabs and windows: what is open, reading and writing a pane, opening
 /// new tabs and splits (spec 6.4). Raw PTY bytes are never exposed.

@@ -9,11 +9,11 @@ All of these commands need admin rights on the daemon: run them on its machine, 
 its key id in hex.
 
 ```sh
-hermitty devices                          # list (same as `devices ls`)
-hermitty devices -H build-server
-hermitty devices rename DEVICE "work phone"
-hermitty devices role DEVICE ro           # ro | rw | admin
-hermitty devices revoke DEVICE            # asks first; -y to skip the question
+crabitty devices                          # list (same as `devices ls`)
+crabitty devices -H build-server
+crabitty devices rename DEVICE "work phone"
+crabitty devices role DEVICE ro           # ro | rw | admin
+crabitty devices revoke DEVICE            # asks first; -y to skip the question
 ```
 
 The GUI's devices page shows the same list per daemon (your local daemon and every paired or SSH
@@ -34,16 +34,16 @@ The device's key is then an unknown key to the daemon: it can only pair again wi
 invitation. Revoking one device leaves the others untouched.
 
 If the device also took part in [settings sync](sync.md), it still holds the sync key: run
-`hermitty sync rotate` on a remaining device so it cannot read future settings.
+`crabitty sync rotate` on a remaining device so it cannot read future settings.
 
 ## Rotating the daemon's key
 
 The daemon's own key identifies it to every paired device. To replace it:
 
 ```sh
-hermitty devices rotate-daemon-key            # starts the rotation window
-hermitty devices rotate-daemon-key --status   # which devices acknowledged the new key
-hermitty devices rotate-daemon-key --switch   # switch once they did (--force to switch anyway)
+crabitty devices rotate-daemon-key            # starts the rotation window
+crabitty devices rotate-daemon-key --status   # which devices acknowledged the new key
+crabitty devices rotate-daemon-key --switch   # switch once they did (--force to switch anyway)
 ```
 
 While the window is open, each device that connects learns the new key over its authenticated
@@ -57,7 +57,7 @@ Devices reach a daemon through the broker by a random **route** id. If you think
 (for example in a screenshot of a broker log), give the daemon a new one:
 
 ```sh
-hermitty devices rotate-route        # asks first; -y to skip the question
+crabitty devices rotate-route        # asks first; -y to skip the question
 ```
 
 Every device then needs the new route, which it receives the next time it connects to this

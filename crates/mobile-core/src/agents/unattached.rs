@@ -9,8 +9,8 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use hermitty_device_agent::RoutePref;
-use hermitty_session_client::{Connection, UnattachedChannel};
+use crabitty_device_agent::RoutePref;
+use crabitty_session_client::{Connection, UnattachedChannel};
 
 use super::channel::Shared;
 use super::{AGENTS_CHANNEL, AGENTS_PLUGIN, ChannelPipe, lock};
@@ -23,7 +23,7 @@ const CONNECT_DEADLINE: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(50);
 
 /// A host id (32 lowercase hex digits) as a key id.
-pub(crate) fn key_id(host: &str) -> Result<hermitty_crypto::KeyId, CoreError> {
+pub(crate) fn key_id(host: &str) -> Result<crabitty_crypto::KeyId, CoreError> {
     if host.len() != 32
         || host
             .bytes()
@@ -33,8 +33,8 @@ pub(crate) fn key_id(host: &str) -> Result<hermitty_crypto::KeyId, CoreError> {
             detail: "not a host id".into(),
         });
     }
-    hermitty_relay_client::encoding::hex_decode::<16>(host)
-        .map(hermitty_crypto::KeyId)
+    crabitty_relay_client::encoding::hex_decode::<16>(host)
+        .map(crabitty_crypto::KeyId)
         .ok_or_else(|| CoreError::Invalid {
             detail: "not a host id".into(),
         })
@@ -100,7 +100,7 @@ pub(crate) fn connect(
             Instant::now() + CONNECT_DEADLINE,
         )
         .map_err(|e| match e {
-            hermitty_device_agent::AgentError::KeyChanged => {
+            crabitty_device_agent::AgentError::KeyChanged => {
                 // 6.5: the hosts module marks the host and tells the shell.
                 ctx.broadcast(&crate::api::ctx::Signal::KeyChanged {
                     host: host.to_owned(),

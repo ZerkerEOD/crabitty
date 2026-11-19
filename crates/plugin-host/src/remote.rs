@@ -20,14 +20,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use hermitty_core::layout::PaneId;
-use hermitty_core::plugins::{ChannelEnd, HookReplier, RemoteRequest};
-use hermitty_plugin_api::Capability;
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::remote as r;
-use hermitty_plugin_rpc::value::Value;
+use crabitty_core::layout::PaneId;
+use crabitty_core::plugins::{ChannelEnd, HookReplier, RemoteRequest};
+use crabitty_plugin_api::Capability;
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::remote as r;
+use crabitty_plugin_rpc::value::Value;
 
-use crate::bindings::plugin::hermitty::plugin::{
+use crate::bindings::plugin::crabitty::plugin::{
     channels, events2, hooks, sessions, terminal, terminal2, types,
 };
 use crate::ctx::{OPEN_WAIT, PluginCtx};
@@ -238,7 +238,7 @@ impl HostEnv {
     /// sibling of the GUI's (`<plugins>/<id>/data@sessiond`), outside the
     /// GUI instance's sandbox: two processes never write one audit log or
     /// one storage at once.
-    pub fn data_dir(&self, id: &hermitty_plugin_api::PluginId) -> std::path::PathBuf {
+    pub fn data_dir(&self, id: &crabitty_plugin_api::PluginId) -> std::path::PathBuf {
         let d = self.layout.data_dir(id);
         if self.mode.is_headless() {
             let mut name = d.file_name().unwrap_or_default().to_os_string();
@@ -449,7 +449,7 @@ pub fn ulid() -> String {
 
 /// Whether `data` is a JSON object of at most `bus::MAX_EMIT_DATA` bytes.
 pub fn valid_emit_data(data: &str) -> bool {
-    data.len() <= hermitty_plugin_api::bus::MAX_EMIT_DATA
+    data.len() <= crabitty_plugin_api::bus::MAX_EMIT_DATA
         && matches!(
             serde_json::from_str::<serde_json::Value>(data),
             Ok(serde_json::Value::Object(_))
@@ -465,7 +465,7 @@ impl PluginCtx {
 
     /// `events2.subscribe`.
     pub(crate) fn bus_subscribe(&mut self, patterns: Vec<String>) -> R<()> {
-        use hermitty_plugin_api::bus;
+        use crabitty_plugin_api::bus;
         if patterns.len() > bus::MAX_PATTERNS {
             return Err(Error::Invalid(format!(
                 "at most {} patterns",
@@ -499,7 +499,7 @@ impl PluginCtx {
     /// `events2.emit`.
     pub(crate) fn bus_emit(&mut self, name: String, data_json: String) -> R<String> {
         self.need(Capability::EventsEmit)?;
-        if !hermitty_plugin_api::bus::valid_emit_name(&name) {
+        if !crabitty_plugin_api::bus::valid_emit_name(&name) {
             return Err(Error::Invalid(
                 "name: 1 to 64 bytes of a-z, 0-9, '-', '_', '.'".into(),
             ));
@@ -525,7 +525,7 @@ impl PluginCtx {
         }
         let id = ulid();
         let event_type =
-            hermitty_plugin_api::bus::plugin_event_type(&self.shared.manifest.id, &name);
+            crabitty_plugin_api::bus::plugin_event_type(&self.shared.manifest.id, &name);
         self.used("events.emit", &event_type);
         let queued = self.shared.env.push_remote(RemoteRequest::Emit {
             plugin: self.shared.id.clone(),

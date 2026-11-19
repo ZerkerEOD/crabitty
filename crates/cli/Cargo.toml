@@ -1,7 +1,7 @@
 [package]
 # ADR 0119: the binary crate is named after the product; every library crate
 # carries the product prefix.
-name = "hermitty"
+name = "crabitty"
 description = "The executable. Linux: the small launcher that hands a launch to the running instance or execs the GTK host (daily-driver spec 10.1). Windows: the one executable."
 version.workspace = true
 edition.workspace = true
@@ -14,23 +14,23 @@ publish.workspace = true
 # the same steps (argument handling, the instance client, binding the
 # endpoint) without duplicating them.
 [lib]
-name = "hermitty_launch"
+name = "crabitty_launch"
 path = "src/lib.rs"
 
 [[bin]]
-name = "hermitty"
+name = "crabitty"
 path = "src/main.rs"
 
-# Linux: no toolkit, GPU or font code is linked (spec 10.1). hermitty-core
+# Linux: no toolkit, GPU or font code is linked (spec 10.1). crabitty-core
 # is used for argument parsing, the startup cache and the startup trace
 # only; the linker drops the rest (fontique loads fontconfig with dlopen,
 # so nothing of it reaches `ldd`).
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-config = { version = "0.0.0", path = "../config" }
-hermitty-core = { version = "0.0.0", path = "../core" }
-hermitty-ipc = { version = "0.0.0", path = "../ipc" }
-hermitty-theme = { version = "0.0.0", path = "../theme" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-config = { version = "0.0.0", path = "../config" }
+crabitty-core = { version = "0.0.0", path = "../core" }
+crabitty-ipc = { version = "0.0.0", path = "../ipc" }
+crabitty-theme = { version = "0.0.0", path = "../theme" }
 
 # build.rs embeds the Windows application manifest (PerMonitorV2, UTF-8 code
 # page, longPathAware, SegmentHeap, comctl32 v6, supportedOS; ADR 0110) with
@@ -40,11 +40,11 @@ hermitty-theme = { version = "0.0.0", path = "../theme" }
 # build-dependencies would be matched against the host.
 [build-dependencies]
 embed-resource = "3.0.12"
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 
 # Windows keeps one executable (spec 10.1): the shell is linked here.
 [target.'cfg(windows)'.dependencies]
-hermitty-shell-windows = { version = "0.0.0", path = "../../shells/windows" }
+crabitty-shell-windows = { version = "0.0.0", path = "../../shells/windows" }
 
 [lints]
 workspace = true

@@ -22,18 +22,18 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{BrokerUrl, Ticket};
-use hermitty_crypto::KeyId;
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_pairing::{KnownDaemon, PairUri, Secret};
-use hermitty_session_client::phase6::Secret as Fixed;
-use hermitty_session_client::{
+use crabitty_broker_client::{BrokerUrl, Ticket};
+use crabitty_crypto::KeyId;
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_pairing::{KnownDaemon, PairUri, Secret};
+use crabitty_session_client::phase6::Secret as Fixed;
+use crabitty_session_client::{
     ClientError, Connection, HelloOptions, PairArgs, RequestError, Timing,
 };
-use hermitty_session_proto::msg::{ClientKind, ErrorCode};
-use hermitty_session_proto::{MIN_MAX_FRAME, features, text};
-use hermitty_session_tls::{PinnedKeys, TlsTransport};
-use hermitty_session_transport::{ShutdownHandle, Transport};
+use crabitty_session_proto::msg::{ClientKind, ErrorCode};
+use crabitty_session_proto::{MIN_MAX_FRAME, features, text};
+use crabitty_session_tls::{PinnedKeys, TlsTransport};
+use crabitty_session_transport::{ShutdownHandle, Transport};
 
 use crate::dial::{self, DialError, Hop};
 use crate::endpoint::Endpoint;
@@ -87,7 +87,7 @@ struct Plan {
 }
 
 fn short_code(code: &str) -> Result<([u8; 4], Zeroizing<[u8; 16]>), AgentError> {
-    let (prefix, s16) = hermitty_pairing::short_code_decode(code.trim())
+    let (prefix, s16) = crabitty_pairing::short_code_decode(code.trim())
         .map_err(|_| AgentError::Invalid("a malformed short code".into()))?;
     Ok((prefix, Zeroizing::new(s16)))
 }
@@ -280,22 +280,22 @@ fn run(a: &DeviceAgent, plan: Plan, deadline: Instant) -> Result<PairOutcome, Ag
         Ok(true) => return Err(close(AgentError::Exists)),
         Err(e) => return Err(close(AgentError::Storage(e.to_string()))),
     }
-    let install_id = hermitty_grant::install_id(&a.device_dir().join(INSTALL_ID_FILE))
+    let install_id = crabitty_grant::install_id(&a.device_dir().join(INSTALL_ID_FILE))
         .map_err(|e| close(install_id_error(&e)))?;
     let exporter = tls.exporter_handle();
     let pair_x = Zeroizing::new(
-        tls.exporter(hermitty_crypto::context::exporter::PAIR, None)
+        tls.exporter(crabitty_crypto::context::exporter::PAIR, None)
             .map_err(|_| close(AgentError::Platform("the pairing exporter failed".into())))?,
     );
     let public = a.signer.public();
     let (inv_id, proof) = match &plan.proof {
         Proof::Full { inv_id, secret } => (
             *inv_id,
-            hermitty_pairing::pair_proof(secret.as_bytes(), inv_id, &public, &pair_x),
+            crabitty_pairing::pair_proof(secret.as_bytes(), inv_id, &public, &pair_x),
         ),
         Proof::Short { prefix, secret16 } => (
-            hermitty_pairing::short_inv_id(*prefix),
-            hermitty_pairing::pair_proof_short(secret16, *prefix, &public, &pair_x),
+            crabitty_pairing::short_inv_id(*prefix),
+            crabitty_pairing::pair_proof_short(secret16, *prefix, &public, &pair_x),
         ),
     };
     let args = PairArgs {
@@ -343,7 +343,7 @@ fn run(a: &DeviceAgent, plan: Plan, deadline: Instant) -> Result<PairOutcome, Ag
     let k = Zeroizing::new(
         exporter
             .exporter(
-                hermitty_crypto::context::exporter::NOTIFY,
+                crabitty_crypto::context::exporter::NOTIFY,
                 Some(&paired.notify_epoch.to_be_bytes()),
             )
             .map_err(|_| {
@@ -534,7 +534,7 @@ mod tests {
             short_code("not a code"),
             Err(AgentError::Invalid(_))
         ));
-        let code = hermitty_pairing::short_code_encode([1, 2, 3, 4], &[9; 16]);
+        let code = crabitty_pairing::short_code_encode([1, 2, 3, 4], &[9; 16]);
         let (p, s) = short_code(&format!("  {code} ")).unwrap();
         assert_eq!((p, *s), ([1, 2, 3, 4], [9; 16]));
         assert!(matches!(address("nope"), Err(AgentError::Invalid(_))));

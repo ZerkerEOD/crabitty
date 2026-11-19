@@ -17,15 +17,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_api::{Capability, TrustLevel};
-use hermitty_plugin_host::activation::Failure;
-use hermitty_plugin_host::service::{
+use crabitty_plugin_api::{Capability, TrustLevel};
+use crabitty_plugin_host::activation::Failure;
+use crabitty_plugin_host::service::{
     CallError, LaunchPlan, SERVICE_MEMORY, ServiceContext, ServiceError, ServiceHandle,
     ServiceProcess, Timing, launch_with,
 };
-use hermitty_plugin_host::service_broker::{Broker, BrokerConfig, MemoryAudit};
-use hermitty_plugin_rpc::api::{ActionContext, Activation};
-use hermitty_plugin_testkit::author::have_program;
+use crabitty_plugin_host::service_broker::{Broker, BrokerConfig, MemoryAudit};
+use crabitty_plugin_rpc::api::{ActionContext, Activation};
+use crabitty_plugin_testkit::author::have_program;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -46,7 +46,7 @@ fn go_service() -> Option<PathBuf> {
                 println!("SKIPPED: Go is not installed; the Go service SDK test needs `go`");
                 return None;
             }
-            let launcher = bin_dir().join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
+            let launcher = bin_dir().join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
             if !launcher.is_file() {
                 println!(
                     "SKIPPED: {} is missing: build the workspace binaries first \
@@ -138,7 +138,7 @@ impl Fixture {
             memory: SERVICE_MEMORY,
             deny_network: true,
             plugin_id: "dev.example.gosvc".into(),
-            launcher: bin_dir().join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME),
+            launcher: bin_dir().join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME),
             require_strong_sandbox: true,
             lpac: false,
         }
@@ -149,7 +149,7 @@ impl Fixture {
             .iter()
             .map(|s| Capability::parse(s).unwrap())
             .collect();
-        let layout = hermitty_plugin_package::store::Layout {
+        let layout = crabitty_plugin_package::store::Layout {
             data: self.path("app/data"),
             state: self.path("app/state"),
             cache: self.path("app/cache"),
@@ -244,7 +244,7 @@ fn go_service_end_to_end_in_the_sandbox() {
 
     let info = Activation {
         reason: "onStartupFinished".into(),
-        api_version: hermitty_plugin_api::API_VERSION.into(),
+        api_version: crabitty_plugin_api::API_VERSION.into(),
         host_version: "0.0.0".into(),
         granted: granted.iter().map(|s| (*s).to_owned()).collect(),
         restored_state: None,
@@ -369,8 +369,8 @@ fn go_service_handshake_failures_and_dead_pings() {
     // A service that stops reading its channel misses its pings and dies.
     let mut h = f.start(&[], Arc::new(MemoryAudit::default()));
     let r = h.call(
-        hermitty_plugin_rpc::api::names::GUEST_RUN_ACTION,
-        &hermitty_plugin_rpc::value::Value::to_bytes(&(
+        crabitty_plugin_rpc::api::names::GUEST_RUN_ACTION,
+        &crabitty_plugin_rpc::value::Value::to_bytes(&(
             "stop-answering".to_owned(),
             None::<String>,
             ActionContext::default(),

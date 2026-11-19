@@ -3,50 +3,50 @@
   "cases": [
     {
       "name": "single-use, 10 minutes (pairing)",
-      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
-      "ticket": "AQERERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBqfg",
+      "daemon_key": "BAtmXmsefvk-GJ5yOjWFzCwkOIL9Nnt7-Sw9sQXSVEReH6IZjHw7ybexR35JFv3GwRm89gs2SXSPgSVWG9BzqQ8",
+      "ticket": "AQERERERERERERERERERERERZkPh7X11zoofljNz1vi4jAAAAZqM5-jAESWvkqjr1pFOiAGadd_BANltwESHtaXzUss0capwbH_0Kih66ThQRwyizEepLoLJxe17OHZiIwdvfz9U3M77BQ",
       "valid": true
     },
     {
       "name": "multi-use, 24 hours",
-      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
-      "ticket": "AQAiIiIiIiIiIiIiIiIiIiIis3sZQXhNasHhjfeSwARnYwAAAZqSBR0AfybZjaYlccV5mcAvkrYwPLbU1CpQAmiYuSRRZdaim3urU-3KT56Ll1fzMssB8vrQFWOrGnw_NQ0wiQSr-206Lg",
+      "daemon_key": "BAtmXmsefvk-GJ5yOjWFzCwkOIL9Nnt7-Sw9sQXSVEReH6IZjHw7ybexR35JFv3GwRm89gs2SXSPgSVWG9BzqQ8",
+      "ticket": "AQAiIiIiIiIiIiIiIiIiIiIinl4oBhGIpvHUQMwoRyas0wAAAZqSBR0Aw9ehiF9jaJQwImgZr10nHfD7kGsTpVrtfZJtPIbmQpG6O9cdPKCQIJLBBC2wQTerENhZXdlLrKW56Ql-ltGM7Q",
       "valid": true
     },
     {
       "name": "another daemon's key",
-      "daemon_key": "BOc6_9NIki5jKWyOMz0klocj0Iy0pQDfNnpXW9L19OHshStlftlsLJerebCIZyU4RqvmL-Fy9_FrbsCxZHq4K-A",
-      "ticket": "AQERERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBqfg",
+      "daemon_key": "BMpX1_Yk4RPm4tXaMaJ9xiwEU3KCNMgI0ZdFLiZIuXZ6DgvyLEV6K6dewKBQRsEGadmbagODD8vE4UNlAXjIeGM",
+      "ticket": "AQERERERERERERERERERERERZkPh7X11zoofljNz1vi4jAAAAZqM5-jAESWvkqjr1pFOiAGadd_BANltwESHtaXzUss0capwbH_0Kih66ThQRwyizEepLoLJxe17OHZiIwdvfz9U3M77BQ",
       "valid": false
     },
     {
       "name": "signature bit flipped",
-      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
-      "ticket": "AQERERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBqfw",
+      "daemon_key": "BAtmXmsefvk-GJ5yOjWFzCwkOIL9Nnt7-Sw9sQXSVEReH6IZjHw7ybexR35JFv3GwRm89gs2SXSPgSVWG9BzqQ8",
+      "ticket": "AQERERERERERERERERERERERZkPh7X11zoofljNz1vi4jAAAAZqM5-jAESWvkqjr1pFOiAGadd_BANltwESHtaXzUss0capwbH_0Kih66ThQRwyizEepLoLJxe17OHZiIwdvfz9U3M77BA",
       "valid": false
     },
     {
       "name": "routing id bit flipped",
-      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
-      "ticket": "AQCiIiIiIiIiIiIiIiIiIiIis3sZQXhNasHhjfeSwARnYwAAAZqSBR0AfybZjaYlccV5mcAvkrYwPLbU1CpQAmiYuSRRZdaim3urU-3KT56Ll1fzMssB8vrQFWOrGnw_NQ0wiQSr-206Lg",
+      "daemon_key": "BAtmXmsefvk-GJ5yOjWFzCwkOIL9Nnt7-Sw9sQXSVEReH6IZjHw7ybexR35JFv3GwRm89gs2SXSPgSVWG9BzqQ8",
+      "ticket": "AQCiIiIiIiIiIiIiIiIiIiIinl4oBhGIpvHUQMwoRyas0wAAAZqSBR0Aw9ehiF9jaJQwImgZr10nHfD7kGsTpVrtfZJtPIbmQpG6O9cdPKCQIJLBBC2wQTerENhZXdlLrKW56Ql-ltGM7Q",
       "valid": false
     },
     {
       "name": "unknown version",
-      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
-      "ticket": "AgERERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBqfg",
+      "daemon_key": "BAtmXmsefvk-GJ5yOjWFzCwkOIL9Nnt7-Sw9sQXSVEReH6IZjHw7ybexR35JFv3GwRm89gs2SXSPgSVWG9BzqQ8",
+      "ticket": "AgERERERERERERERERERERERZkPh7X11zoofljNz1vi4jAAAAZqM5-jAESWvkqjr1pFOiAGadd_BANltwESHtaXzUss0capwbH_0Kih66ThQRwyizEepLoLJxe17OHZiIwdvfz9U3M77BQ",
       "valid": false
     },
     {
       "name": "unknown flag",
-      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
-      "ticket": "AQMRERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBqfg",
+      "daemon_key": "BAtmXmsefvk-GJ5yOjWFzCwkOIL9Nnt7-Sw9sQXSVEReH6IZjHw7ybexR35JFv3GwRm89gs2SXSPgSVWG9BzqQ8",
+      "ticket": "AQMRERERERERERERERERERERZkPh7X11zoofljNz1vi4jAAAAZqM5-jAESWvkqjr1pFOiAGadd_BANltwESHtaXzUss0capwbH_0Kih66ThQRwyizEepLoLJxe17OHZiIwdvfz9U3M77BQ",
       "valid": false
     },
     {
       "name": "truncated",
-      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
-      "ticket": "AQERERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBq",
+      "daemon_key": "BAtmXmsefvk-GJ5yOjWFzCwkOIL9Nnt7-Sw9sQXSVEReH6IZjHw7ybexR35JFv3GwRm89gs2SXSPgSVWG9BzqQ8",
+      "ticket": "AQERERERERERERERERERERERZkPh7X11zoofljNz1vi4jAAAAZqM5-jAESWvkqjr1pFOiAGadd_BANltwESHtaXzUss0capwbH_0Kih66ThQRwyizEepLoLJxe17OHZiIwdvfz9U3M77",
       "valid": false
     }
   ]

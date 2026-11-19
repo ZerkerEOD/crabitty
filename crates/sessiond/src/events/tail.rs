@@ -7,7 +7,7 @@
 //! never evaluated, on the client (no double delivery). [`tail_line`]
 //! renders the human form of `events tail` (without `--json`).
 
-use hermitty_notify::{Event, EventKind, EventLimits, kind_is_valid, sanitize};
+use crabitty_notify::{Event, EventKind, EventLimits, kind_is_valid, sanitize};
 
 /// Most patterns (`EventsSubscribe`).
 pub const MAX_PATTERNS: usize = 64;
@@ -83,7 +83,7 @@ pub fn tail_line(json: &str) -> Option<String> {
     let e = Event::from_json(json, &EventLimits::default()).ok()?;
     let mut out = format!(
         "{} {}",
-        hermitty_notify::format_rfc3339(e.time_ms),
+        crabitty_notify::format_rfc3339(e.time_ms),
         e.kind.as_type()
     );
     if let Some(s) = &e.session {

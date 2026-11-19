@@ -9,15 +9,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 use std::time::Duration;
 
-use hermitty_config::dirs::AppDirs;
-use hermitty_session_proto::ids::{ChanId, ClientId, PaneId, SessionId};
-use hermitty_session_proto::layout::LayoutDoc;
-use hermitty_session_proto::msg::{
+use crabitty_config::dirs::AppDirs;
+use crabitty_session_proto::ids::{ChanId, ClientId, PaneId, SessionId};
+use crabitty_session_proto::layout::LayoutDoc;
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, HeartbeatResult, Notification, RelayStatusReply, Role,
 };
-use hermitty_session_transport::{Endpoint, PeerInfo, PeerKind};
+use crabitty_session_transport::{Endpoint, PeerInfo, PeerKind};
 
-pub use hermitty_session_proto::msg::{WatchGranted, WatchRequest};
+pub use crabitty_session_proto::msg::{WatchGranted, WatchRequest};
 
 /// The `relay status` answer.
 pub type RelayStatus = RelayStatusReply;
@@ -36,7 +36,7 @@ pub enum CloseReason {
     /// The peer closed (end of stream).
     Eof,
     /// The peer sent `Bye`.
-    Bye(hermitty_session_proto::msg::ByeReason),
+    Bye(crabitty_session_proto::msg::ByeReason),
     /// A protocol violation (logged once per connection with the peer).
     Protocol(String),
     /// No frame for 30 s (spec 6.11).
@@ -140,7 +140,7 @@ pub enum PluginMsg {
         /// Connection.
         conn: ConnId,
         /// The lane 4 message.
-        msg: hermitty_session_proto::msg::PluginMsg,
+        msg: crabitty_session_proto::msg::PluginMsg,
     },
     /// The host stopped (crash or disabled); its channels are closed.
     HostStopped(String),
@@ -224,7 +224,7 @@ pub enum ActorMsg {
     /// A connection closed.
     ConnClosed(ConnId, CloseReason),
     /// A pane event from a pane's threads.
-    Pane(PaneId, hermitty_core::PaneEvent),
+    Pane(PaneId, crabitty_core::PaneEvent),
     /// A timer fired.
     Timer(TimerId),
     /// From the plugin host.
@@ -284,9 +284,9 @@ pub enum StreamCmd {
         /// The pane.
         pane: crate::panes::PaneHandle,
         /// Byte or screen mode as asked.
-        mode: hermitty_session_proto::msg::SubscribeMode,
+        mode: crabitty_session_proto::msg::SubscribeMode,
         /// What the client holds of it after a dropped transport.
-        resume: Option<hermitty_session_proto::msg::ResumePane>,
+        resume: Option<crabitty_session_proto::msg::ResumePane>,
     },
     /// Stop streaming this pane; the scheduler sends `PaneGone` with the
     /// reason (after anything already queued for it).
@@ -294,7 +294,7 @@ pub enum StreamCmd {
         /// The pane.
         pane: PaneId,
         /// Why.
-        reason: hermitty_session_proto::msg::GoneReason,
+        reason: crabitty_session_proto::msg::GoneReason,
     },
 }
 
@@ -304,7 +304,7 @@ pub enum StreamCmd {
 pub trait ConnPort: Send + Sync {
     /// Queues a message (any lane) for the connection; `false` when the
     /// connection is gone.
-    fn send(&self, m: hermitty_session_proto::msg::Message) -> bool;
+    fn send(&self, m: crabitty_session_proto::msg::Message) -> bool;
     /// A stream instruction for the scheduler.
     fn stream(&self, c: StreamCmd);
     /// Publishes the attached client's input routes (role and the panes it
@@ -376,7 +376,7 @@ pub struct FactsUpdate {
 /// The event bus (WP-EVENTS implements; WP-DAEMON calls).
 pub trait Bus: Send + Sync {
     /// Raises an event (rate-limited into the bus, spec 4.5).
-    fn raise(&self, e: hermitty_notify::Event);
+    fn raise(&self, e: crabitty_notify::Event);
     /// Updates the presence facts.
     fn facts(&self, f: FactsUpdate);
 }
@@ -389,7 +389,7 @@ pub trait PluginsPort: Send + Sync {
     /// Routes a channel message.
     fn channel(&self, m: ChannelMsg);
     /// Events for plugins that subscribed (`events2`).
-    fn bus_events(&self, e: &[hermitty_notify::Event]);
+    fn bus_events(&self, e: &[crabitty_notify::Event]);
 }
 
 /// The relay agent and watchers (WP-RELAYD implements).
@@ -410,9 +410,9 @@ pub trait RelayPort: Send + Sync {
     fn answer(&self, admin: bool, c: ControlMsg) -> ControlMsg {
         let _ = (admin, c);
         ControlMsg::Error {
-            code: hermitty_session_proto::msg::ErrorCode::Unsupported,
+            code: crabitty_session_proto::msg::ErrorCode::Unsupported,
             message: "the relay agent is not in this build of the daemon".into(),
-            about: hermitty_session_proto::msg::ErrorAbout::Request,
+            about: crabitty_session_proto::msg::ErrorAbout::Request,
         }
     }
     /// The daemon stops; `clean` (not a live upgrade) sends `bye`.
@@ -420,7 +420,7 @@ pub trait RelayPort: Send + Sync {
         let _ = clean;
     }
     /// The configuration was reloaded: the new `[relay]` table.
-    fn reconfigure(&self, relay: &hermitty_config::remote::Relay) {
+    fn reconfigure(&self, relay: &crabitty_config::remote::Relay) {
         let _ = relay;
     }
 }
@@ -562,7 +562,7 @@ pub enum DaemonError {
     /// A directory failed the checks (spec 18.1).
     UnsafePath(PathBuf),
     /// The transport failed.
-    Transport(hermitty_session_transport::TransportError),
+    Transport(crabitty_session_transport::TransportError),
     /// Anything else.
     Failed(String),
     /// Not implemented by this build (WP-0 skeleton).
@@ -592,8 +592,8 @@ impl std::error::Error for DaemonError {}
 // `crate::actor::Ports`, and a kind whose port is absent answers
 // `Error{Unsupported}`.
 
-pub use hermitty_crypto::{KeyId, PublicKey};
-pub use hermitty_session_proto::msg::{BrokerState, DialTarget};
+pub use crabitty_crypto::{KeyId, PublicKey};
+pub use crabitty_session_proto::msg::{BrokerState, DialTarget};
 
 /// A connection's TLS exporter (RFC 8446 7.5): label `PROTOCOL_CONTEXT ‖
 /// " " ‖ label_suffix`, 32 bytes; `None` when the connection has no TLS
@@ -653,7 +653,7 @@ pub trait DevicesPort: Send + Sync {
     fn daemon_rotation(&self) -> Option<ControlMsg>;
     /// Records a device's push target (10.3; `None` removes it): the
     /// service agent answers `PushTarget`, the registry owns the file.
-    fn set_push(&self, id: &KeyId, push: Option<hermitty_pairing::PushEntry>)
+    fn set_push(&self, id: &KeyId, push: Option<crabitty_pairing::PushEntry>)
     -> Result<(), String>;
     /// Records a device's new `K_notify` epoch (10.2; only forward).
     fn set_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<(), String>;
@@ -661,7 +661,7 @@ pub trait DevicesPort: Send + Sync {
     /// on a local or SSH connection). Answers `DaemonKeyRotation` or
     /// `Error`; `Switch` only when due or forced. Blocking: on a request
     /// worker.
-    fn rotate_daemon(&self, step: hermitty_session_proto::msg::RotationStep) -> ControlMsg;
+    fn rotate_daemon(&self, step: crabitty_session_proto::msg::RotationStep) -> ControlMsg;
 }
 
 /// The grant agent, service URLs, deposits, paired-device watches and push
@@ -672,10 +672,10 @@ pub trait ServicesPort: Send + Sync {
     /// Blocking: on a request worker.
     fn answer(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
     /// The deposited or requested tunnel grant, for the broker link.
-    fn tunnel_grant(&self) -> Option<hermitty_grant::Grant>;
+    fn tunnel_grant(&self) -> Option<crabitty_grant::Grant>;
     /// The sync grant of the device subject this daemon holds (11.4, 13.2;
     /// J3), unexpired. Blocking (the key store).
-    fn sync_grant(&self) -> Option<hermitty_grant::Grant> {
+    fn sync_grant(&self) -> Option<crabitty_grant::Grant> {
         None
     }
     /// Asks the sync service's grant endpoint now for the device subject
@@ -705,7 +705,7 @@ pub trait ServicesPort: Send + Sync {
         let _ = (peer, epoch, tls);
     }
     /// The configuration was reloaded.
-    fn reconfigure(&self, cfg: &hermitty_config::Config);
+    fn reconfigure(&self, cfg: &crabitty_config::Config);
     /// The daemon stops.
     fn stop(&self);
 }
@@ -729,7 +729,7 @@ pub trait DialPort: Send + Sync {
         &self,
         peer: &PeerInfo,
         target: DialTarget,
-        local: Box<dyn hermitty_session_transport::Transport>,
+        local: Box<dyn crabitty_session_transport::Transport>,
     );
     /// `PairVia` (supporter-services 6.4, 7.3, 7.6, 13.2; J2): pairs this
     /// desktop's device identity with the daemon `c` names, stores the
@@ -742,9 +742,9 @@ pub trait DialPort: Send + Sync {
     /// is local. Blocking: on a request worker.
     fn known_daemons(&self) -> ControlMsg {
         ControlMsg::Error {
-            code: hermitty_session_proto::msg::ErrorCode::Unsupported,
+            code: crabitty_session_proto::msg::ErrorCode::Unsupported,
             message: "this daemon has no known-daemons file".into(),
-            about: hermitty_session_proto::msg::ErrorAbout::Request,
+            about: crabitty_session_proto::msg::ErrorAbout::Request,
         }
     }
     /// `RotateOwnKey` (7.7, `devices rotate-key`): moves every known
@@ -753,9 +753,9 @@ pub trait DialPort: Send + Sync {
     fn rotate_own_key(&self, finish: bool) -> ControlMsg {
         let _ = finish;
         ControlMsg::Error {
-            code: hermitty_session_proto::msg::ErrorCode::Unsupported,
+            code: crabitty_session_proto::msg::ErrorCode::Unsupported,
             message: "this daemon cannot rotate the device key".into(),
-            about: hermitty_session_proto::msg::ErrorAbout::Request,
+            about: crabitty_session_proto::msg::ErrorAbout::Request,
         }
     }
     /// The daemon stops (before it waits for its connections): later
@@ -775,7 +775,7 @@ pub trait BrokerPort: Send + Sync {
     /// A fresh ticket for a paired device and the broker URL it is for
     /// (without credential), for `TicketRenew` (8.4); `None` without a
     /// registration.
-    fn ticket(&self, device: &KeyId) -> Option<(hermitty_broker_client::Ticket, String)>;
+    fn ticket(&self, device: &KeyId) -> Option<(crabitty_broker_client::Ticket, String)>;
     /// Sends ticket ids to the broker's deny list (8.5).
     fn deny(&self, tids: Vec<[u8; 16]>);
     /// `RotateRoute` (8.3, 8.5; J3): a new routing id; the link
@@ -800,11 +800,11 @@ pub trait BrokerPort: Send + Sync {
         None
     }
     /// The brokered path's failure counters (6.3; `DaemonInfo`, J3).
-    fn counters(&self) -> hermitty_session_proto::msg::DaemonCounters {
-        hermitty_session_proto::msg::DaemonCounters::default()
+    fn counters(&self) -> crabitty_session_proto::msg::DaemonCounters {
+        crabitty_session_proto::msg::DaemonCounters::default()
     }
     /// The configuration was reloaded.
-    fn reconfigure(&self, cfg: &hermitty_config::Config);
+    fn reconfigure(&self, cfg: &crabitty_config::Config);
     /// The daemon stops.
     fn stop(&self);
 }
@@ -813,14 +813,14 @@ pub trait BrokerPort: Send + Sync {
 pub trait PushPort: Send + Sync {
     /// Seals and sends one delivery to every paired device with an
     /// enabled push target.
-    fn deliver(&self, d: &hermitty_notify::Delivery) -> Result<(), hermitty_notify::DeliveryError>;
+    fn deliver(&self, d: &crabitty_notify::Delivery) -> Result<(), crabitty_notify::DeliveryError>;
 }
 
 /// Managed notification rules (12; WP-SYNCD; `crate::managed`).
 pub trait ManagedPort: Send + Sync {
     /// Validates and stores a document (empty removes the rules): the
     /// channel secrets the host is missing, or the diagnostics.
-    fn apply(&self, doc: &str) -> Result<Vec<String>, Vec<hermitty_notify::Diagnostic>>;
+    fn apply(&self, doc: &str) -> Result<Vec<String>, Vec<crabitty_notify::Diagnostic>>;
     /// The stored document, parsed.
     fn current(&self) -> Option<toml::Table>;
 }

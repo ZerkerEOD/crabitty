@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_registry::key_fingerprint;
+use crabitty_plugin_registry::key_fingerprint;
 
 use crate::registry_env;
 

@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_config::Config;
-use hermitty_core::env::SpawnEnv;
-use hermitty_core::instance::{PaneRequest, spawn_request_with};
-use hermitty_core::{Pane, PaneEvent, Waker};
-use hermitty_vt_core::Event;
-use hermitty_vt_core::grid::PromptKind;
+use crabitty_config::Config;
+use crabitty_core::env::SpawnEnv;
+use crabitty_core::instance::{PaneRequest, spawn_request_with};
+use crabitty_core::{Pane, PaneEvent, Waker};
+use crabitty_vt_core::Event;
+use crabitty_vt_core::grid::PromptKind;
 
 const TIMEOUT: Duration = Duration::from_secs(40);
 
@@ -75,7 +75,7 @@ impl Session {
         config.shell.program = Some(program.display().to_string());
         config.shell.working_directory = Some(dir.display().to_string());
         config.shell_integration.enabled = integration;
-        let size = hermitty_pty::WinSize {
+        let size = crabitty_pty::WinSize {
             cols: 120,
             rows: 30,
             pixel_width: 0,
@@ -230,7 +230,7 @@ fn powershell_marks(program: &Path, tag: &str) {
     println!("OBSERVED: {tag} OSC 7 cwd {:?}", s.cwd());
     assert!(ok, "OSC 7 after Set-Location");
     // Our variables are gone before the first prompt (spec 7.2).
-    let prefix = hermitty_brand::ENV_PREFIX;
+    let prefix = crabitty_brand::ENV_PREFIX;
     s.line(&format!(
         "Write-Output (\"leaked=\" + @(Get-ChildItem env: | Where-Object {{ $_.Name -like '{prefix}_*' }}).Count)"
     ));
@@ -368,7 +368,7 @@ fn powershell_profile_still_runs() {
 #[test]
 fn profile_detection_observation() {
     let t = Instant::now();
-    let found = hermitty_core::profile::detect();
+    let found = crabitty_core::profile::detect();
     println!("OBSERVED: detection took {:?}", t.elapsed());
     for d in &found {
         println!(

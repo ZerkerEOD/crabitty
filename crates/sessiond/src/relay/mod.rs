@@ -48,16 +48,16 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use hermitty_crypto::PublicKey;
-use hermitty_notify::HostRef;
-use hermitty_relay_client::encoding::hex_encode;
-use hermitty_relay_client::{
+use crabitty_crypto::PublicKey;
+use crabitty_notify::HostRef;
+use crabitty_relay_client::encoding::hex_encode;
+use crabitty_relay_client::{
     Clock, EnrollToken, Exchange, Intervals, NotifyKey, RelayUrl, Sequencer,
 };
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::msg::{
     ControlMsg, ErrorAbout, ErrorCode, RelayStatusReply, WatchGranted, WatchRequest,
 };
-use hermitty_session_proto::text;
+use crabitty_session_proto::text;
 
 use crate::msg::{Bus, RelayMsg, RelayPort, RelayStatus};
 
@@ -87,14 +87,14 @@ pub const HOST_LABEL_MAX: usize = 255;
 /// watcher (18.3).
 #[must_use]
 pub fn watch_key_service() -> String {
-    format!("{}.relay", hermitty_brand::APP_ID)
+    format!("{}.relay", crabitty_brand::APP_ID)
 }
 
 /// The test-only long-poll wait, `<ENV_PREFIX>_RELAY_POLL_WAIT` (0 to 25 s;
 /// the exit tests shorten it with a short heartbeat interval).
 #[must_use]
 pub fn poll_wait_variable() -> String {
-    format!("{}_RELAY_POLL_WAIT", hermitty_brand::ENV_PREFIX)
+    format!("{}_RELAY_POLL_WAIT", crabitty_brand::ENV_PREFIX)
 }
 
 /// The identity key id recorded in the state file of `<state>/sessiond`
@@ -114,12 +114,12 @@ pub struct RelayOptions {
     /// `<state>/sessiond` (the state file lives here).
     pub sessiond_dir: PathBuf,
     /// The key store (identity, watch keys).
-    pub key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
+    pub key_store: Option<Arc<dyn crabitty_crypto::KeyStore>>,
     /// This daemon's host as its events name it (sealed into granted
     /// notices).
     pub host: HostRef,
     /// `[relay]`.
-    pub config: hermitty_config::remote::Relay,
+    pub config: crabitty_config::remote::Relay,
     /// The plugin tool (`net-fetch`); `None`: the one beside this
     /// executable.
     pub tool: Option<PathBuf>,
@@ -158,15 +158,15 @@ impl RelayOptions {
     #[must_use]
     pub fn new(
         sessiond_dir: PathBuf,
-        key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
+        key_store: Option<Arc<dyn crabitty_crypto::KeyStore>>,
         host: HostRef,
-        config: hermitty_config::remote::Relay,
+        config: crabitty_config::remote::Relay,
     ) -> Self {
         let poll = std::env::var(poll_wait_variable())
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
-            .map_or(hermitty_relay_client::watcher::POLL_WAIT_S, |v| {
-                v.min(hermitty_relay_client::watcher::POLL_WAIT_S)
+            .map_or(crabitty_relay_client::watcher::POLL_WAIT_S, |v| {
+                v.min(crabitty_relay_client::watcher::POLL_WAIT_S)
             });
         Self {
             sessiond_dir,
@@ -175,7 +175,7 @@ impl RelayOptions {
             config,
             tool: None,
             exchanges: None,
-            clock: Arc::new(hermitty_relay_client::SystemClock::new()),
+            clock: Arc::new(crabitty_relay_client::SystemClock::new()),
             bus: None,
             to_actor: Arc::new(|_| {}),
             poll_wait_s: poll,
@@ -190,8 +190,8 @@ impl RelayOptions {
     }
 }
 
-fn intervals_of(c: &hermitty_config::remote::Relay) -> Intervals {
-    let s = |d: hermitty_config::units::Duration| d.as_millis().div_ceil(1000).max(1);
+fn intervals_of(c: &crabitty_config::remote::Relay) -> Intervals {
+    let s = |d: crabitty_config::units::Duration| d.as_millis().div_ceil(1000).max(1);
     Intervals {
         interval_s: s(c.interval),
         deadline_s: s(c.deadline),
@@ -207,11 +207,11 @@ struct LivePinned {
     timeout: Duration,
 }
 
-impl hermitty_relay_client::Exchange for LivePinned {
+impl crabitty_relay_client::Exchange for LivePinned {
     fn exchange(
         &self,
-        r: hermitty_relay_client::HttpRequest,
-    ) -> Result<hermitty_relay_client::HttpResponse, hermitty_relay_client::ExchangeError> {
+        r: crabitty_relay_client::HttpRequest,
+    ) -> Result<crabitty_relay_client::HttpResponse, crabitty_relay_client::ExchangeError> {
         let ex = Arc::clone(&*lock(&self.exchanges));
         ex.pinned(&self.origin, self.timeout).exchange(r)
     }
@@ -222,7 +222,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn log(m: &str) {
-    eprintln!("{}: relay: {m}", hermitty_brand::SESSION_BINARY_NAME);
+    eprintln!("{}: relay: {m}", crabitty_brand::SESSION_BINARY_NAME);
 }
 
 /// A request's failure as the control reply carries it.
@@ -257,7 +257,7 @@ impl Refusal {
 pub(crate) struct Core {
     /// The options at start; `config` holds `[relay]` as last reloaded.
     pub opts: RelayOptions,
-    pub config: Mutex<hermitty_config::remote::Relay>,
+    pub config: Mutex<crabitty_config::remote::Relay>,
     pub state: Arc<StateFile>,
     pub ids: Arc<identity::Identities>,
     pub seqs: Arc<Sequencer>,
@@ -266,12 +266,12 @@ pub(crate) struct Core {
     /// A problem the status shows when nothing else does.
     pub problem: Mutex<Option<String>>,
     /// The agent's last heartbeat result.
-    pub last_beat: Mutex<hermitty_session_proto::msg::HeartbeatResult>,
+    pub last_beat: Mutex<crabitty_session_proto::msg::HeartbeatResult>,
 }
 
 impl Core {
     /// `[relay]` as last reloaded.
-    pub fn config(&self) -> hermitty_config::remote::Relay {
+    pub fn config(&self) -> crabitty_config::remote::Relay {
         lock(&self.config).clone()
     }
 
@@ -304,7 +304,7 @@ impl Core {
             .get(&watch_key_service(), name)
             .map_err(|e| format!("watch key: {e}"))?
             .ok_or("the watch key is missing from the key store")?;
-        let v = hermitty_crypto::zeroize::Zeroizing::new(v);
+        let v = crabitty_crypto::zeroize::Zeroizing::new(v);
         let k: [u8; 32] = v
             .as_slice()
             .try_into()
@@ -321,7 +321,7 @@ impl Core {
         }
     }
 
-    pub fn raise(&self, e: hermitty_notify::Event) {
+    pub fn raise(&self, e: crabitty_notify::Event) {
         if let Some(b) = &self.opts.bus {
             b.raise(e);
         }
@@ -353,7 +353,7 @@ impl std::fmt::Debug for RelayService {
 }
 
 fn hex16(s: &str) -> Option<[u8; 16]> {
-    hermitty_relay_client::encoding::hex_decode::<16>(s)
+    crabitty_relay_client::encoding::hex_decode::<16>(s)
 }
 
 impl RelayService {
@@ -380,8 +380,8 @@ impl RelayService {
             tool: opts.tool.clone().unwrap_or_else(|| {
                 std::env::current_exe()
                     .ok()
-                    .and_then(|e| Some(e.parent()?.join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME)))
-                    .unwrap_or_else(|| PathBuf::from(hermitty_brand::PLUGIN_TOOL_BINARY_NAME))
+                    .and_then(|e| Some(e.parent()?.join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)))
+                    .unwrap_or_else(|| PathBuf::from(crabitty_brand::PLUGIN_TOOL_BINARY_NAME))
             }),
             allow_http_private: opts.config.allow_http_private,
             resolver: Arc::new(SystemResolver),
@@ -403,7 +403,7 @@ impl RelayService {
             exchanges: Arc::new(Mutex::new(exchanges)),
             status: Mutex::new(RelayStatusReply::default()),
             problem: Mutex::new(None),
-            last_beat: Mutex::new(hermitty_session_proto::msg::HeartbeatResult::Never),
+            last_beat: Mutex::new(crabitty_session_proto::msg::HeartbeatResult::Never),
             config: Mutex::new(opts.config.clone()),
             state,
             opts,
@@ -606,7 +606,7 @@ impl RelayService {
         watch::refresh_status(&self.core);
         self.send_watch(
             relay.origin(),
-            watch::Cmd::Hold(hermitty_relay_client::HeldWatch {
+            watch::Cmd::Hold(crabitty_relay_client::HeldWatch {
                 handle: g.handle,
                 key,
                 host_id: g.host_id.clone(),
@@ -677,7 +677,7 @@ impl RelayService {
                 self.unwatch_host(&host_id).map(|()| ControlMsg::Done)
             }
             ControlMsg::RelayEnroll { url, token } => {
-                let token = hermitty_crypto::zeroize::Zeroizing::new(token);
+                let token = crabitty_crypto::zeroize::Zeroizing::new(token);
                 self.enroll_with(&url, &token).map(|()| ControlMsg::Done)
             }
             _ => Err(Refusal::new(ErrorCode::Invalid, "not a relay request")),
@@ -744,7 +744,7 @@ impl RelayService {
     /// them); a changed `url` makes the agent check the recorded enrolment
     /// against it again, as at start (a mismatch stops the heartbeats with
     /// a status problem until the host enrols with that relay).
-    pub fn reconfigure(&self, c: &hermitty_config::remote::Relay) {
+    pub fn reconfigure(&self, c: &crabitty_config::remote::Relay) {
         let old = std::mem::replace(&mut *lock(&self.core.config), c.clone());
         if old == *c {
             return;
@@ -773,9 +773,9 @@ impl RelayService {
 
     fn agent_send<T: Send + 'static>(
         &self,
-        make: impl FnOnce(SyncSender<Result<T, hermitty_relay_client::RelayError>>) -> agent::Cmd,
-    ) -> Result<T, hermitty_relay_client::RelayError> {
-        use hermitty_relay_client::RelayError;
+        make: impl FnOnce(SyncSender<Result<T, crabitty_relay_client::RelayError>>) -> agent::Cmd,
+    ) -> Result<T, crabitty_relay_client::RelayError> {
+        use crabitty_relay_client::RelayError;
         if self.stopped.load(Ordering::Acquire) {
             return Err(RelayError::NotEnrolled);
         }
@@ -787,7 +787,7 @@ impl RelayService {
         tx.try_send(make(rtx)).map_err(|_| RelayError::Busy)?;
         rrx.recv_timeout(REPLY_WAIT)
             .unwrap_or(Err(RelayError::Exchange(
-                hermitty_relay_client::ExchangeError::Timeout,
+                crabitty_relay_client::ExchangeError::Timeout,
             )))
     }
 
@@ -842,7 +842,7 @@ impl RelayPort for RelayService {
         Self::stop(self, clean);
     }
 
-    fn reconfigure(&self, relay: &hermitty_config::remote::Relay) {
+    fn reconfigure(&self, relay: &crabitty_config::remote::Relay) {
         Self::reconfigure(self, relay);
     }
 }
@@ -868,7 +868,7 @@ impl RelayService {
     /// just advanced: its `K_notify` of that epoch comes from the key
     /// store (the service agent stored it before recording the epoch).
     /// Failures are logged; the next rollover tries again.
-    pub fn reseal_on_epoch(&self, e: &hermitty_pairing::DeviceEntry) {
+    pub fn reseal_on_epoch(&self, e: &crabitty_pairing::DeviceEntry) {
         let Some(store) = self.core.ids.store() else {
             return;
         };
@@ -899,7 +899,7 @@ impl crate::push::RelayLink for RelayService {
         push_id: &[u8; 16],
         sealed: &[u8],
         collapse: Option<&[u8; 16]>,
-    ) -> Result<hermitty_relay_client::PushOutcome, hermitty_relay_client::RelayError> {
+    ) -> Result<crabitty_relay_client::PushOutcome, crabitty_relay_client::RelayError> {
         let (push_id, sealed, collapse) = (*push_id, sealed.to_vec(), collapse.copied());
         self.agent_send(|reply| agent::Cmd::SendPush {
             push_id,
@@ -909,8 +909,8 @@ impl crate::push::RelayLink for RelayService {
         })
     }
 
-    fn present_grant(&self, grant: &str) -> Result<(), hermitty_relay_client::RelayError> {
-        let grant = hermitty_crypto::zeroize::Zeroizing::new(grant.to_owned());
+    fn present_grant(&self, grant: &str) -> Result<(), crabitty_relay_client::RelayError> {
+        let grant = crabitty_crypto::zeroize::Zeroizing::new(grant.to_owned());
         self.agent_send(|reply| agent::Cmd::PresentGrant { grant, reply })
     }
 

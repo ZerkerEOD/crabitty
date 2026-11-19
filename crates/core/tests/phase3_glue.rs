@@ -22,16 +22,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::model::Profile;
-use hermitty_config::{ActionRef, Sources};
-use hermitty_core::action::ActionError;
-use hermitty_core::events::CommandEvent;
-use hermitty_core::instance::{Instance, PaneRequest};
-use hermitty_core::layout::PaneId;
-use hermitty_core::profile::{Detected, ShellKind};
-use hermitty_core::render::{Image, SoftBackend};
-use hermitty_core::{LaunchOptions, Pane, PaneLaunch, PaneOptions, Startup, TerminalWindow};
-use hermitty_vt_core::Size;
+use crabitty_config::model::Profile;
+use crabitty_config::{ActionRef, Sources};
+use crabitty_core::action::ActionError;
+use crabitty_core::events::CommandEvent;
+use crabitty_core::instance::{Instance, PaneRequest};
+use crabitty_core::layout::PaneId;
+use crabitty_core::profile::{Detected, ShellKind};
+use crabitty_core::render::{Image, SoftBackend};
+use crabitty_core::{LaunchOptions, Pane, PaneLaunch, PaneOptions, Startup, TerminalWindow};
+use crabitty_vt_core::Size;
 use support::{RecordingHost, TestWaker, fonts, surface_for};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -216,7 +216,7 @@ fn a_window_started_with_a_profile_runs_it_and_an_unknown_one_falls_back() {
         Some("Work")
     );
     // The profile's theme is this pane's colours, not the window's.
-    let coral = hermitty_config::parse_str("theme = \"coral-reef\"", hermitty_config::Layer::User)
+    let coral = crabitty_config::parse_str("theme = \"coral-reef\"", crabitty_config::Layer::User)
         .unwrap()
         .config
         .colors
@@ -320,15 +320,15 @@ fn detection_runs_after_the_first_frame_and_fills_its_cache() {
     let cache = dir.path("cache/startup.bin");
     std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
     let mut l = Live::start(&user, &LaunchOptions::default(), Some(cache.clone()));
-    let profiles = cache.with_file_name(hermitty_core::profile::CACHE_FILE_NAME);
+    let profiles = cache.with_file_name(crabitty_core::profile::CACHE_FILE_NAME);
     assert!(!profiles.exists(), "nothing before the first frame");
     l.pump();
     l.until("the detection cache", |_| profiles.is_file());
     // What was cached is what detection found on this machine.
     let cached =
-        hermitty_core::profile::load_cache(&profiles, hermitty_core::profile::inputs_fingerprint())
+        crabitty_core::profile::load_cache(&profiles, crabitty_core::profile::inputs_fingerprint())
             .expect("a valid cache");
-    assert_eq!(cached, hermitty_core::profile::detect());
+    assert_eq!(cached, crabitty_core::profile::detect());
     l.window.shutdown();
 }
 
@@ -341,7 +341,7 @@ fn integrated_spawner(
     scratch: &Scratch,
     waker: Arc<TestWaker>,
     requests: Arc<Mutex<Vec<PaneRequest>>>,
-) -> hermitty_core::instance::PaneSpawner {
+) -> crabitty_core::instance::PaneSpawner {
     let home = scratch.home();
     let scripts = scratch.path("shell-integration");
     let mut base: BTreeMap<String, String> = BTreeMap::new();
@@ -369,11 +369,11 @@ fn integrated_spawner(
             command: req.command.clone(),
             ..LaunchOptions::default()
         };
-        let pc = hermitty_core::env::pane_command_with(
+        let pc = crabitty_core::env::pane_command_with(
             &req.config,
             &launch,
             &[],
-            &hermitty_core::env::SpawnEnv {
+            &crabitty_core::env::SpawnEnv {
                 windows: false,
                 var: &var,
                 scripts_dir: Some(scripts.clone()),
@@ -393,7 +393,7 @@ fn integrated_spawner(
             PaneOptions {
                 command,
                 size: req.size,
-                engine: hermitty_core::apply::engine_config(&req.config, size),
+                engine: crabitty_core::apply::engine_config(&req.config, size),
             },
             waker.clone(),
         )?;
@@ -709,9 +709,9 @@ fn prefers_dark_changes_the_colours_of_every_window() {
     );
     std::fs::write(&t.user, text).unwrap();
     let theme_bg = |name: &str| {
-        let c = hermitty_config::parse_str(
+        let c = crabitty_config::parse_str(
             &format!("theme = \"{name}\""),
-            hermitty_config::Layer::User,
+            crabitty_config::Layer::User,
         )
         .unwrap()
         .config
@@ -755,11 +755,11 @@ fn settings_model_and_apply_setting_write_the_user_file_and_reload() {
     let row = model.row("scrollback.lines").expect("a row per key");
     assert_eq!(
         row.source,
-        hermitty_core::settings::ValueSource::User,
+        crabitty_core::settings::ValueSource::User,
         "{row:?}"
     );
     t.instance
-        .apply_setting(&[hermitty_config::edit::Edit::set("scrollback.lines", 777)])
+        .apply_setting(&[crabitty_config::edit::Edit::set("scrollback.lines", 777)])
         .unwrap();
     let text = std::fs::read_to_string(&t.user).unwrap();
     assert!(text.contains("# keep this comment"), "lossless: {text}");
@@ -772,13 +772,13 @@ fn settings_model_and_apply_setting_write_the_user_file_and_reload() {
     let model = t.instance.settings_model();
     assert_eq!(
         model.row("scrollback.lines").unwrap().current,
-        Some(hermitty_config::edit::Value::Integer(777))
+        Some(crabitty_config::edit::Value::Integer(777))
     );
     // An invalid value is refused and the file is untouched.
     let before = std::fs::read(&t.user).unwrap();
     assert!(
         t.instance
-            .apply_setting(&[hermitty_config::edit::Edit::set("scrollback.lines", "lots")])
+            .apply_setting(&[crabitty_config::edit::Edit::set("scrollback.lines", "lots")])
             .is_err()
     );
     assert_eq!(std::fs::read(&t.user).unwrap(), before);
@@ -792,7 +792,7 @@ fn settings_model_and_apply_setting_write_the_user_file_and_reload() {
 /// saves it to the file and drops the session choice.
 #[test]
 fn the_settings_theme_picker_saves_and_replaces_the_session_theme() {
-    use hermitty_core::settings::ValueSource;
+    use crabitty_core::settings::ValueSource;
     let mut t = TwoWindows::new("theme-session", "", None);
     let source = |t: &TwoWindows| t.instance.settings_model().row("theme").unwrap().source;
     assert_eq!(
@@ -801,7 +801,7 @@ fn the_settings_theme_picker_saves_and_replaces_the_session_theme() {
         "the test config names a theme"
     );
     let theme_of = |w: &TerminalWindow| match &w.config().theme {
-        hermitty_config::model::ThemeSetting::Name(n) => n.clone(),
+        crabitty_config::model::ThemeSetting::Name(n) => n.clone(),
         other => format!("{other:?}"),
     };
     t.a.act("set_theme:tidepool").unwrap();
@@ -812,7 +812,7 @@ fn the_settings_theme_picker_saves_and_replaces_the_session_theme() {
     assert_eq!(row.source, ValueSource::Session);
     assert!(row.editable);
     t.instance
-        .apply_setting(&[hermitty_config::edit::Edit::set("theme", "abyssal")])
+        .apply_setting(&[crabitty_config::edit::Edit::set("theme", "abyssal")])
         .unwrap();
     assert!(
         std::fs::read_to_string(&t.user)
@@ -887,7 +887,7 @@ fn import_theme_from_a_picked_fixture_file() {
     let mut l = Live::start(&user, &LaunchOptions::default(), None);
     l.act("import_theme").unwrap();
     let (token, purpose) = *l.host.picks.last().expect("a file request");
-    assert_eq!(purpose, hermitty_core::FilePurpose::ImportTheme);
+    assert_eq!(purpose, crabitty_core::FilePurpose::ImportTheme);
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../theme/tests/fixtures/kelp.itermcolors");
     l.window.file_picked(&mut l.host, token, Some(fixture));
@@ -925,7 +925,7 @@ fn import_theme_from_a_picked_fixture_file() {
 
 #[test]
 fn targeted_font_fallback_loop_in_the_window() {
-    use hermitty_text::test_fonts;
+    use crabitty_text::test_fonts;
     let mut h = support::Harness::new(20, 3);
     // Discovery finds TestMono only; afterwards the targeted search may look
     // at every test font (the window uses its one file plan for both).
@@ -988,7 +988,7 @@ fn targeted_font_fallback_loop_in_the_window() {
 /// only then.
 #[test]
 fn an_icon_is_blank_until_its_face_is_found_never_a_box() {
-    use hermitty_text::test_fonts;
+    use crabitty_text::test_fonts;
     let mut h = support::Harness::new(20, 3);
     h.window.set_discovery_files(vec![
         test_fonts::path("TestMono-Regular.ttf"),

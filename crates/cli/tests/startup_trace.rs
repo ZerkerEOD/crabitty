@@ -65,13 +65,13 @@ fn skip_unless(tools: &[&str]) -> bool {
 fn binary() -> PathBuf {
     let exe = std::env::current_exe().expect("test binary");
     let dir = exe.parent().and_then(Path::parent).expect("target dir");
-    let gui = dir.join(hermitty_brand::GUI_BINARY_NAME);
+    let gui = dir.join(crabitty_brand::GUI_BINARY_NAME);
     assert!(
         gui.is_file(),
         "{} missing: build the GTK host package (cargo test --workspace builds it)",
         gui.display()
     );
-    dir.join(hermitty_brand::BINARY_NAME)
+    dir.join(crabitty_brand::BINARY_NAME)
 }
 
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());

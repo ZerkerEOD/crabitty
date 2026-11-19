@@ -29,10 +29,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_session_proto::layout::LayoutDoc;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, Message, Role, SessionInfo};
-use hermitty_session_transport::{
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::layout::LayoutDoc;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, Message, Role, SessionInfo};
+use crabitty_session_transport::{
     Endpoint, Listener, ListenerStopper, PeerInfo, PeerKind, ShutdownHandle, TransportError,
 };
 
@@ -50,7 +50,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn log(m: &str) {
-    eprintln!("{}: upgrade: {m}", hermitty_brand::SESSION_BINARY_NAME);
+    eprintln!("{}: upgrade: {m}", crabitty_brand::SESSION_BINARY_NAME);
 }
 
 /// How long the old daemon waits for the new one's hello.
@@ -77,7 +77,7 @@ fn fail_point(step: &str) -> Result<(), String> {
     if !cfg!(debug_assertions) {
         return Ok(());
     }
-    let var = format!("{}_TEST_UPGRADE_FAIL_FILE", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_TEST_UPGRADE_FAIL_FILE", crabitty_brand::ENV_PREFIX);
     let Some(p) = std::env::var_os(var) else {
         return Ok(());
     };
@@ -91,11 +91,11 @@ fn fail_point(step: &str) -> Result<(), String> {
 /// build's, or (debug builds only, tests of a revision change, spec 4.4)
 /// `<ENV_PREFIX>_TEST_UPGRADE_REV`.
 fn reported_rev() -> u32 {
-    let own = hermitty_vt_core::CONFORMANCE_REV;
+    let own = crabitty_vt_core::CONFORMANCE_REV;
     if !cfg!(debug_assertions) {
         return own;
     }
-    std::env::var(format!("{}_TEST_UPGRADE_REV", hermitty_brand::ENV_PREFIX))
+    std::env::var(format!("{}_TEST_UPGRADE_REV", crabitty_brand::ENV_PREFIX))
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(own)
@@ -109,7 +109,7 @@ fn report_fds() {
     if !cfg!(debug_assertions) {
         return;
     }
-    let var = format!("{}_TEST_UPGRADE_FDS", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_TEST_UPGRADE_FDS", crabitty_brand::ENV_PREFIX);
     let Some(p) = std::env::var_os(var) else {
         return;
     };
@@ -218,8 +218,8 @@ impl ControlConn {
                 port: Arc::new(LocalPort { tx: Mutex::new(tx) }),
                 kind: ClientKind::Ctl,
                 features: 0,
-                conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-                saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+                conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+                saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
                 peer: PeerInfo {
                     kind: PeerKind::Local,
                     admin: true,
@@ -361,7 +361,7 @@ fn bind(e: &Endpoint, wait: Duration) -> Result<Listener, DaemonError> {
 // -------------------------------------------------------- request endpoint
 
 /// First bytes of an upgrade request.
-pub const REQUEST_MAGIC: [u8; 8] = *b"HMTYUPR\0";
+pub const REQUEST_MAGIC: [u8; 8] = *b"CRBTUPR\0";
 
 struct RequestServer {
     path: PathBuf,
@@ -400,7 +400,7 @@ impl RequestServer {
                     }
                     let Ok(mut c) = c else { continue };
                     // Our uid only (the directory is private as well).
-                    let ok = hermitty_pty::handover::peer_cred(&c).is_ok_and(|p| p.uid == me);
+                    let ok = crabitty_pty::handover::peer_cred(&c).is_ok_and(|p| p.uid == me);
                     if !ok {
                         continue;
                     }
@@ -462,7 +462,7 @@ pub fn request(path: &Path, wait: Duration) -> Result<String, String> {
         return Err(format!("{}: not our daemon's socket", path.display()));
     }
     let mut c = UnixStream::connect(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    match hermitty_pty::handover::peer_cred(&c) {
+    match crabitty_pty::handover::peer_cred(&c) {
         Ok(p) if p.uid == me => {}
         _ => return Err("the upgrade endpoint is not our daemon's".into()),
     }
@@ -520,22 +520,22 @@ pub fn run(o: DaemonOptions, channel: Option<UnixStream>) -> Result<(), DaemonEr
         if let Err(e) = s.result {
             eprintln!(
                 "{}: hardening step {} failed: {e}",
-                hermitty_brand::SESSION_BINARY_NAME,
+                crabitty_brand::SESSION_BINARY_NAME,
                 s.what
             );
         }
     }
     let binary = super::binary::own_executable();
-    let mut sources = hermitty_config::Sources::platform_default(o.config.clone());
+    let mut sources = crabitty_config::Sources::platform_default(o.config.clone());
     sources.overrides = Vec::new();
     match channel {
         None => {
             let listener = bind(&o.endpoint, Duration::ZERO)?;
             // ---- everything below is after the bind ----
             crate::hardening::check_daemon_dirs(&o.dirs.state)?;
-            let startup = hermitty_core::Startup::load_from(sources.clone(), None);
+            let startup = crabitty_core::Startup::load_from(sources.clone(), None);
             for d in &startup.diagnostics {
-                eprintln!("{}: config: {d}", hermitty_brand::SESSION_BINARY_NAME);
+                eprintln!("{}: config: {d}", crabitty_brand::SESSION_BINARY_NAME);
             }
             let start = Start {
                 listener,
@@ -552,12 +552,12 @@ pub fn run(o: DaemonOptions, channel: Option<UnixStream>) -> Result<(), DaemonEr
 fn serve(
     o: DaemonOptions,
     binary: Option<PathBuf>,
-    sources: hermitty_config::Sources,
-    startup: hermitty_core::Startup,
+    sources: crabitty_config::Sources,
+    startup: crabitty_core::Startup,
     start: Start,
     after_start: Option<AfterStart>,
 ) -> Result<(), DaemonError> {
-    let key_store: Arc<dyn hermitty_crypto::KeyStore> =
+    let key_store: Arc<dyn crabitty_crypto::KeyStore> =
         Arc::new(crate::actor::open_key_store(&o.dirs.state));
     let mut cfg = crate::actor::actor_config(&startup.config, &o, start.epoch);
     cfg.info.key_id = crate::relay::cached_key_id(&o.dirs.state.join(crate::persist::SESSIOND_DIR));
@@ -785,7 +785,7 @@ fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
         .stdout(std::process::Stdio::null())
         .current_dir("/");
     let theirs: std::os::fd::OwnedFd = theirs.into();
-    let mut child = hermitty_pty::handover::spawn_with_channel(&mut cmd, &theirs)
+    let mut child = crabitty_pty::handover::spawn_with_channel(&mut cmd, &theirs)
         .map_err(|e| format!("cannot start {}: {e}", binary.display()))?;
     drop(theirs);
     drop(file);
@@ -855,7 +855,7 @@ fn hand_over(ctx: &Arc<Ctx>, ch: &Channel, child: u32) -> Result<(), String> {
     if let Msg::Hello(x) = &hello {
         log(&format!(
             "process {child} ({} {}) takes over",
-            hermitty_brand::SESSION_BINARY_NAME,
+            crabitty_brand::SESSION_BINARY_NAME,
             x.app_version
         ));
     }
@@ -1007,20 +1007,20 @@ fn send_all(
         let q = quiet.0.iter().find(|(id, _, _)| *id == p);
         let (state, params, seq) = match &handle {
             Some(ph) => {
-                ph.snapshot(&hermitty_vt_core::snapshot::SaveOptions { history_rows: None })
+                ph.snapshot(&crabitty_vt_core::snapshot::SaveOptions { history_rows: None })
             }
             None => return Err(format!("pane {} is not in the pane table", p.0)),
         };
         let mut state = state;
-        state.conformance_rev = if rev == hermitty_vt_core::CONFORMANCE_REV {
+        state.conformance_rev = if rev == crabitty_vt_core::CONFORMANCE_REV {
             state.conformance_rev
         } else {
             rev
         };
-        let snap = hermitty_session_proto::snapshot::encode(
+        let snap = crabitty_session_proto::snapshot::encode(
             &state,
             &params,
-            &hermitty_session_proto::snapshot::EncodeOptions {
+            &crabitty_session_proto::snapshot::EncodeOptions {
                 history_rows: None,
                 inline_images: true,
                 seq,
@@ -1036,7 +1036,7 @@ fn send_all(
             Some((_, l, _)) => l.size(),
             None => {
                 let (c, r) = handle.as_ref().map_or((80, 24), |ph| ph.size());
-                hermitty_pty::WinSize {
+                crabitty_pty::WinSize {
                     cols: c,
                     rows: r,
                     pixel_width: 0,
@@ -1195,7 +1195,7 @@ fn check_peer(o: &DaemonOptions, ch: &Channel) -> Result<(), String> {
         .map(|p| p.as_raw_nonzero().get().unsigned_abs())
         .ok_or("no parent process")?;
     let me = rustix::process::geteuid().as_raw();
-    let peer = hermitty_pty::handover::peer_cred(ch.socket()).map_err(|e| e.to_string())?;
+    let peer = crabitty_pty::handover::peer_cred(ch.socket()).map_err(|e| e.to_string())?;
     if peer.uid != me || peer.pid != parent {
         return Err("the hand-over channel is not our parent's".into());
     }
@@ -1209,13 +1209,13 @@ fn check_peer(o: &DaemonOptions, ch: &Channel) -> Result<(), String> {
 fn take_over(
     o: DaemonOptions,
     binary: Option<PathBuf>,
-    sources: hermitty_config::Sources,
+    sources: crabitty_config::Sources,
     ch: Channel,
 ) -> Result<(), DaemonError> {
     let refuse = |m: String| DaemonError::Failed(format!("take-over refused: {m}"));
     check_peer(&o, &ch).map_err(refuse)?;
     crate::hardening::check_daemon_dirs(&o.dirs.state)?;
-    let startup = hermitty_core::Startup::load_from(sources.clone(), None);
+    let startup = crabitty_core::Startup::load_from(sources.clone(), None);
     let fail = |ch: &Channel, m: String| {
         let _ = ch.send(&Msg::Failed(clip(&m)), &[]);
         DaemonError::Failed(format!("take-over failed: {m}"))
@@ -1229,8 +1229,8 @@ fn take_over(
             version: wire::VERSION,
             pid: std::process::id(),
             app_version: env!("CARGO_PKG_VERSION").into(),
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
         }),
         &[],
     )
@@ -1347,7 +1347,7 @@ struct Received {
     display: usize,
 }
 
-fn receive(ch: &Channel, startup: &hermitty_core::Startup) -> Result<Received, String> {
+fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<Received, String> {
     let manifest = match ch.recv().map_err(|e| e.to_string())? {
         (Msg::Manifest(m), _) => m,
         (Msg::Failed(e), _) => return Err(format!("the running daemon stopped: {e}")),
@@ -1369,9 +1369,9 @@ fn receive(ch: &Channel, startup: &hermitty_core::Startup) -> Result<Received, S
     }
     let adopted = Adoptions::default();
     let mut display = 0;
-    let limits = hermitty_session_proto::Limits {
+    let limits = crabitty_session_proto::Limits {
         snapshot_bytes: wire::MAX_FRAME,
-        ..hermitty_session_proto::Limits::default()
+        ..crabitty_session_proto::Limits::default()
     };
     for _ in 0..manifest.panes {
         let (m, mut fds) = ch.recv().map_err(|e| e.to_string())?;
@@ -1383,7 +1383,7 @@ fn receive(ch: &Channel, startup: &hermitty_core::Startup) -> Result<Received, S
             return Err("a pane of a session that was not handed over".into());
         }
         fail_point("pane")?;
-        let snap = hermitty_session_proto::snapshot::decode(&p.snapshot, &limits)
+        let snap = crabitty_session_proto::snapshot::decode(&p.snapshot, &limits)
             .map_err(|e| format!("pane {}: {e}", p.pane))?;
         if !snap.blobs.is_empty() {
             return Err(format!("pane {}: the snapshot refers to blobs", p.pane));
@@ -1401,7 +1401,7 @@ fn receive(ch: &Channel, startup: &hermitty_core::Startup) -> Result<Received, S
             let pidfd = fds.pop().ok_or("no pidfd")?;
             let master = fds.pop().ok_or("no master")?;
             Some(
-                super::pane::adopt_pty(hermitty_pty::handover::PtyHandover {
+                super::pane::adopt_pty(crabitty_pty::handover::PtyHandover {
                     master,
                     pidfd,
                     pid: p.pid,
@@ -1411,7 +1411,7 @@ fn receive(ch: &Channel, startup: &hermitty_core::Startup) -> Result<Received, S
         } else {
             None
         };
-        let launch = hermitty_core::PaneLaunch {
+        let launch = crabitty_core::PaneLaunch {
             profile: p.launch.profile.take(),
             integrated: p.launch.integrated,
             integration_error: p.launch.integration_error.take(),
@@ -1421,7 +1421,7 @@ fn receive(ch: &Channel, startup: &hermitty_core::Startup) -> Result<Received, S
                 .launch
                 .jobs_token
                 .as_deref()
-                .and_then(hermitty_core::jobs::JobsToken::from_text),
+                .and_then(crabitty_core::jobs::JobsToken::from_text),
         };
         let a = Adopted {
             pty,
@@ -1430,8 +1430,8 @@ fn receive(ch: &Channel, startup: &hermitty_core::Startup) -> Result<Received, S
             pending: std::mem::take(&mut p.pending_input),
             exit: p
                 .exited
-                .map(|(code, signal)| hermitty_pty::ExitStatus { code, signal }),
-            size: hermitty_pty::WinSize {
+                .map(|(code, signal)| crabitty_pty::ExitStatus { code, signal }),
+            size: crabitty_pty::WinSize {
                 cols: p.size[0],
                 rows: p.size[1],
                 pixel_width: p.size[2],

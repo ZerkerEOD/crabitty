@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use hermitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
-use hermitty_session_client::Timing;
-use hermitty_session_proto::ids::{ClientId, PaneId, SessionId};
-use hermitty_session_proto::msg::{
+use crabitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
+use crabitty_session_client::Timing;
+use crabitty_session_proto::ids::{ClientId, PaneId, SessionId};
+use crabitty_session_proto::msg::{
     ByeReason, ControlMsg, ErrorAbout, ErrorCode, Role, SessionTarget,
 };
-use hermitty_session_proto::{Message, features};
+use crabitty_session_proto::{Message, features};
 use support::{
     EPOCH, EventLog, FakeDaemon, QueueDialer, attach_with, doc, pair, server_hello, timing,
     wait_for,
@@ -28,7 +28,7 @@ fn quick() -> Timing {
 }
 
 struct Setup {
-    link: hermitty_session_client::AttachedSession,
+    link: crabitty_session_client::AttachedSession,
     d: FakeDaemon,
     dialer: Arc<QueueDialer>,
     events: Arc<EventLog>,
@@ -130,7 +130,7 @@ fn the_same_resume_token_is_used_on_every_reconnect() {
     });
     let dialer = Arc::new(QueueDialer::default());
     let mut c =
-        hermitty_session_client::Connection::open_with(t, support::hello(), quick()).unwrap();
+        crabitty_session_client::Connection::open_with(t, support::hello(), quick()).unwrap();
     c.set_dialer(dialer.clone());
     let link = c
         .attach(
@@ -254,12 +254,12 @@ fn unacknowledged_input_is_reported_while_reconnecting() {
     }
     d.send(support::snapshot(
         PaneId(100),
-        hermitty_session_proto::ids::Instance(1),
+        crabitty_session_proto::ids::Instance(1),
         0,
     ));
     d.send(support::output(
         PaneId(100),
-        hermitty_session_proto::ids::Instance(1),
+        crabitty_session_proto::ids::Instance(1),
         0,
         b"x",
         1,
@@ -383,14 +383,14 @@ fn a_refused_reconnect_for_version_closes_and_shutting_down_retries() {
     s.d.close();
     d2.recv(T).unwrap();
     d2.control(ControlMsg::Refused {
-        reason: hermitty_session_proto::msg::RefuseReason::ShuttingDown,
+        reason: crabitty_session_proto::msg::RefuseReason::ShuttingDown,
         daemon_versions: [1, 1],
         message: String::new(),
     });
     let mut d3 = next_daemon(&s.dialer);
     d3.recv(T).unwrap();
     d3.control(ControlMsg::Refused {
-        reason: hermitty_session_proto::msg::RefuseReason::Version,
+        reason: crabitty_session_proto::msg::RefuseReason::Version,
         daemon_versions: [2, 2],
         message: String::new(),
     });
@@ -413,7 +413,7 @@ fn a_reconnect_refused_forbidden_closes_and_names_the_reason() {
     s.d.close();
     d2.recv(T).unwrap();
     d2.control(ControlMsg::Refused {
-        reason: hermitty_session_proto::msg::RefuseReason::Forbidden,
+        reason: crabitty_session_proto::msg::RefuseReason::Forbidden,
         daemon_versions: [1, 1],
         message: "not paired".into(),
     });
@@ -423,7 +423,7 @@ fn a_reconnect_refused_forbidden_closes_and_names_the_reason() {
     });
     assert_eq!(
         s.link.refused(),
-        Some(hermitty_session_proto::msg::RefuseReason::Forbidden)
+        Some(crabitty_session_proto::msg::RefuseReason::Forbidden)
     );
 }
 

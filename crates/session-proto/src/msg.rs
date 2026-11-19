@@ -813,7 +813,7 @@ pub struct SyncStatusInfo {
 pub enum ControlMsg {
     /// The client's first frame (at most 4 KiB, within 5 s).
     ClientHello {
-        /// [`hermitty_brand::SESSION_PROTO_MAGIC`].
+        /// [`crabitty_brand::SESSION_PROTO_MAGIC`].
         magic: [u8; 8],
         /// Major versions spoken, `[min, max]`.
         versions: [u16; 2],
@@ -2159,7 +2159,7 @@ mod tests {
         };
         let msgs = [
             Message::Control(ControlMsg::ClientHello {
-                magic: hermitty_brand::SESSION_PROTO_MAGIC,
+                magic: crabitty_brand::SESSION_PROTO_MAGIC,
                 versions: [1, 1],
                 app_version: "0.0.0".into(),
                 client_kind: ClientKind::Tui,

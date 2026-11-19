@@ -1,0 +1,66 @@
+[session]
+lost_after = "15s"
+snapshot_history_rows = 1000
+subscribe = "all"
+reattach_banner = true
+[session.host."prod1"]
+remote_command = "~/.local/bin/crabitty"
+read_only = false
+
+[sessiond]
+size_policy = "smallest"
+exit_when_idle = "60s"
+output_ring = "4MiB"
+persist_scrollback = false
+resurrect = "shells"
+dormant_days = 7
+default_persistent = false
+host_label = ""
+host_tags = []
+plugins = true
+[sessiond.limits]
+sessions = 64
+panes_per_session = 256
+panes = 1024
+tabs_per_session = 128
+clients_per_session = 16
+clients = 64
+pending_connections = 16
+image_budget = "1GiB"
+event_rate = 100
+
+[client]
+prefix = "ctrl+b"
+status = "bottom"
+direct_bindings = true
+copy_on_select = true
+bell = "forward"
+desktop_notifications = false
+[client.prefix_keys]
+"d" = "detach"
+[client.caps]
+truecolor = "auto"
+kitty_keyboard = "auto"
+kitty_graphics = "auto"
+hyperlinks = "auto"
+osc52 = true
+
+[notify]
+long_command = "10s"
+default_rules = true
+log_text = false
+[[notify.rule]]
+[[notify.channel]]
+[[notify.trigger]]
+
+[relay]
+url = ""
+interval = "60s"
+deadline = "180s"
+alert_on_clean_stop = false
+allow_http_private = false
+
+[tmux]
+path = "tmux"
+adopt = []
+pause_after = "5s"

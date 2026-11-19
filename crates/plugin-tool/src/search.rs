@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_registry::{RegistryError, RegistryIndex};
+use crabitty_plugin_registry::{RegistryError, RegistryIndex};
 
 use crate::registry_env;
 
@@ -70,7 +70,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let host = hermitty_plugin_api::version::host_api();
+    let host = crabitty_plugin_api::version::host_api();
     let hits = idx.search(&terms.join(" "));
     if hits.is_empty() {
         println!("no plugins match");

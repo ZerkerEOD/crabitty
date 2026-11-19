@@ -19,7 +19,7 @@ the sandbox is strong (Linux with Landlock, Windows AppContainer); macOS is not 
 
 ## The Go SDK
 
-Package `github.com/ZerkerEOD/hermitty/sdk/go/service` (standard library only). Template:
+Package `github.com/ZerkerEOD/crabitty/sdk/go/service` (standard library only). Template:
 `sdk/go/templates/service`.
 
 ```go
@@ -29,7 +29,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/ZerkerEOD/hermitty/sdk/go/service"
+	"github.com/ZerkerEOD/crabitty/sdk/go/service"
 )
 
 func main() {
@@ -104,9 +104,9 @@ executable is marked executable in the package.
   install directory and the system libraries, read and write on its data directory), seccomp (no
   `ptrace`, no new processes, no sockets except Unix, no `execve`), no new privileges, its own
   session, and killed with the terminal. The channel is a Unix socket at descriptor 3
-  (`HERMITTY_RPC_FD=3`); the environment is otherwise empty and the working directory unspecified.
+  (`CRABITTY_RPC_FD=3`); the environment is otherwise empty and the working directory unspecified.
 - Windows: an AppContainer with no capabilities, a job object (one process, a memory limit, killed
-  when the terminal exits), and two inherited pipe handles (`HERMITTY_RPC_HANDLES=<read>,<write>`).
+  when the terminal exits), and two inherited pipe handles (`CRABITTY_RPC_HANDLES=<read>,<write>`).
 - Memory: 256 MiB. Standard output and standard error go to the plugin's log (last 1000 lines).
 - The host pings every 5 s; `Shutdown` gives 2 s to exit; a crash or a protocol error ends the
   process, and the next activation event starts it again (3 failures in 5 minutes: off for the

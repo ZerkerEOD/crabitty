@@ -31,15 +31,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_rpc::api::{ActionContext, Activation, GuestResult, names};
-use hermitty_plugin_rpc::call::{
+use crabitty_plugin_rpc::api::{ActionContext, Activation, GuestResult, names};
+use crabitty_plugin_rpc::call::{
     Assembled, Assembler, ChannelIds, MAX_OPEN_CHANNELS, Response, Side, frames, parse_request,
     request_payload,
 };
-use hermitty_plugin_rpc::client::control_frame;
-use hermitty_plugin_rpc::conn::{ConnError, ConnReader, ConnWriter};
-use hermitty_plugin_rpc::value::Value;
-use hermitty_plugin_rpc::{Control, Frame, PROTOCOL_VERSION, ProtocolError, flags};
+use crabitty_plugin_rpc::client::control_frame;
+use crabitty_plugin_rpc::conn::{ConnError, ConnReader, ConnWriter};
+use crabitty_plugin_rpc::value::Value;
+use crabitty_plugin_rpc::{Control, Frame, PROTOCOL_VERSION, ProtocolError, flags};
 
 use crate::activation::{Failure, Lifecycle};
 use crate::pluginlog::PluginLog;
@@ -234,7 +234,7 @@ pub enum ServiceError {
     /// Spawning failed.
     Spawn(std::io::Error),
     /// The handshake failed.
-    Protocol(hermitty_plugin_rpc::ProtocolError),
+    Protocol(crabitty_plugin_rpc::ProtocolError),
     /// Not implemented on this platform.
     NotImplemented,
     /// Failed too often; suspended for the session (spec 4.7).
@@ -704,7 +704,7 @@ pub fn launch_with(
     let n = nonce();
     let hello = Control::Hello {
         protocol: PROTOCOL_VERSION,
-        api: hermitty_plugin_api::API_VERSION.to_owned(),
+        api: crabitty_plugin_api::API_VERSION.to_owned(),
         granted: granted.to_vec(),
         nonce: n,
     };
@@ -712,9 +712,9 @@ pub fn launch_with(
         .send(&control_frame(&hello))
         .map_err(|e| ServiceError::Exited(e.to_string()))
         .and_then(|()| match first_rx.recv_timeout(timing.handshake) {
-            Ok(Ok(ready)) => hermitty_plugin_rpc::check_ready(n, &ready, |api| {
-                hermitty_plugin_api::ApiRange::parse(api)
-                    .is_ok_and(|r| r.accepts(&hermitty_plugin_api::version::host_api()))
+            Ok(Ok(ready)) => crabitty_plugin_rpc::check_ready(n, &ready, |api| {
+                crabitty_plugin_api::ApiRange::parse(api)
+                    .is_ok_and(|r| r.accepts(&crabitty_plugin_api::version::host_api()))
             })
             .map(|()| match ready {
                 Control::Ready { sdk, .. } => sdk,
@@ -1043,7 +1043,7 @@ fn serve_call(shared: &Arc<Shared>, channel: u32, name: &str, args: &[u8]) {
                     // error case is index 1 of the result, then the
                     // `unsupported` case (6) of `error`.
                     {
-                        use hermitty_plugin_rpc::api::WitError;
+                        use crabitty_plugin_rpc::api::WitError;
                         Err::<(), WitError>(WitError::Unsupported("no broker".into())).to_bytes()
                     },
                 ),
@@ -1067,12 +1067,12 @@ fn serve_call(shared: &Arc<Shared>, channel: u32, name: &str, args: &[u8]) {
         match shared.child.lock().map(|c| c.pass_handle(f)) {
             Ok(Ok(v)) => {
                 payload_resp =
-                    Response::Returned(Ok::<u32, hermitty_plugin_rpc::api::WitError>(v).to_bytes());
+                    Response::Returned(Ok::<u32, crabitty_plugin_rpc::api::WitError>(v).to_bytes());
             }
             _ => {
                 payload_resp = Response::Returned(
-                    Err::<u32, hermitty_plugin_rpc::api::WitError>(
-                        hermitty_plugin_rpc::api::WitError::Other("could not pass the file".into()),
+                    Err::<u32, crabitty_plugin_rpc::api::WitError>(
+                        crabitty_plugin_rpc::api::WitError::Other("could not pass the file".into()),
                     )
                     .to_bytes(),
                 );

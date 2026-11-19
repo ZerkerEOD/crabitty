@@ -1153,7 +1153,7 @@ pub fn short_code_ok(code: &str) -> bool {
 pub fn uri_ok(s: &str) -> bool {
     let s = s.trim();
     s.len() <= 1024
-        && s.strip_prefix(hermitty_brand::PAIR_URI_SCHEME)
+        && s.strip_prefix(crabitty_brand::PAIR_URI_SCHEME)
             .and_then(|r| r.strip_prefix(":v1?"))
             .is_some_and(|r| !r.is_empty() && !r.contains(char::is_whitespace))
 }
@@ -1965,7 +1965,7 @@ mod tests {
     fn invitation(expires_ms: u64) -> Invitation {
         Invitation {
             inv_id: [7; 16],
-            uri: SecretString::new(format!("{}:v1?d=AAAA", hermitty_brand::PAIR_URI_SCHEME)),
+            uri: SecretString::new(format!("{}:v1?d=AAAA", crabitty_brand::PAIR_URI_SCHEME)),
             short_code: short_code([1, 2, 3, 4], &[9; 16]),
             expires_ms,
             qr: Some(qr21()),
@@ -2038,7 +2038,7 @@ mod tests {
 
     #[test]
     fn link_and_address_checks() {
-        let scheme = hermitty_brand::PAIR_URI_SCHEME;
+        let scheme = crabitty_brand::PAIR_URI_SCHEME;
         assert!(uri_ok(&format!(" {scheme}:v1?d=x\n")));
         assert!(!uri_ok(&format!("{scheme}:v2?d=x")));
         assert!(!uri_ok("https://example.test/"));
@@ -2315,7 +2315,7 @@ mod tests {
         d.edit(LINK, "not a link");
         assert!(d.activate(PAIR, 0).is_empty());
         assert!(d.view(0).items.iter().any(|i| matches!(i, Item::Error(_))));
-        let link = format!("  {}:v1?d=AAAA&s=BBBB \n", hermitty_brand::PAIR_URI_SCHEME);
+        let link = format!("  {}:v1?d=AAAA&s=BBBB \n", crabitty_brand::PAIR_URI_SCHEME);
         d.edit(LINK, &link);
         let r = d.activate(PAIR, 0);
         let Some(Request::PairVia {

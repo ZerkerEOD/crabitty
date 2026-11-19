@@ -3,12 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_core::plugins::{PluginBridge, PluginRequest, PluginState};
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_host::limits::{LimitHit, StoreLimiter};
-use hermitty_plugin_testkit::{InProcessCompiler, Testkit, fixtures_dir};
+use crabitty_core::plugins::{PluginBridge, PluginRequest, PluginState};
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_host::limits::{LimitHit, StoreLimiter};
+use crabitty_plugin_testkit::{InProcessCompiler, Testkit, fixtures_dir};
 
-fn probe(f: impl FnOnce(&mut hermitty_config::model::Plugins)) -> Testkit {
+fn probe(f: impl FnOnce(&mut crabitty_config::model::Plugins)) -> Testkit {
     Testkit::load(fixtures_dir().join("probe.wasm"))
         .manifest_file(fixtures_dir().join("probe/plugin.toml"))
         .trust(TrustLevel::Bundled)
@@ -63,7 +63,7 @@ fn a_memory_bomb_hits_the_limit() {
 }
 
 fn instantiate(wat: &str) -> (wasmtime::Result<()>, Option<LimitHit>) {
-    let engine = wasmtime::Engine::new(&hermitty_plugin_host::runtime::engine_config()).unwrap();
+    let engine = wasmtime::Engine::new(&crabitty_plugin_host::runtime::engine_config()).unwrap();
     let component = wasmtime::component::Component::new(&engine, wat).unwrap();
     let mut store = wasmtime::Store::new(&engine, StoreLimiter::new(16 << 20));
     store.limiter(|l| l);
@@ -115,7 +115,7 @@ fn ui_calls_are_rate_limited() {
 
 #[test]
 fn log_lines_are_rate_limited() {
-    use hermitty_plugin_host::limits::LOG_LINES_PER_SECOND;
+    use crabitty_plugin_host::limits::LOG_LINES_PER_SECOND;
     let mut kit = probe(|_| {});
     // The limiter is a token bucket: one second of lines at once, then
     // the rate. What it promises, on a machine of any speed or load, is

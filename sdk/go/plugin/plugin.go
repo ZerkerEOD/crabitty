@@ -6,8 +6,8 @@
 //	package main
 //
 //	import (
-//		"github.com/ZerkerEOD/hermitty/sdk/go/host/ui"
-//		"github.com/ZerkerEOD/hermitty/sdk/go/plugin"
+//		"github.com/ZerkerEOD/crabitty/sdk/go/host/ui"
+//		"github.com/ZerkerEOD/crabitty/sdk/go/plugin"
 //	)
 //
 //	func init() {
@@ -38,29 +38,29 @@ import (
 
 	witTypes "go.bytecodealliance.org/pkg/wit/types"
 
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/bus"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/channels"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/events"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/hooks"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/notify"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/terminal2"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/ui"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/registry"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/bus"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/channels"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/events"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/hooks"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/notify"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/terminal2"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/ui"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/registry"
 
-	wcg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_channels_guest"
-	we "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events"
-	weg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events2_guest"
-	wg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_guest"
-	whg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_hooks_guest"
-	wn "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_notify_channel"
-	wtg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_terminal2_guest"
-	wu "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_ui"
+	wcg "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_channels_guest"
+	we "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_events"
+	weg "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_events2_guest"
+	wg "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_guest"
+	whg "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_hooks_guest"
+	wn "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_notify_channel"
+	wtg "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_terminal2_guest"
+	wu "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_ui"
 
 	// The generated export glue: linking this package makes the
 	// component export the `guest` interface.
-	_ "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/exports/wit_exports"
+	_ "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/exports/wit_exports"
 )
 
 // APIVersion is the WIT package version these bindings were generated

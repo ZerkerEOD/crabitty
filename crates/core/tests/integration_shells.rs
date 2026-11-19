@@ -15,11 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use hermitty_config::Config;
-use hermitty_core::LaunchOptions;
-use hermitty_core::env::{SpawnEnv, pane_command_with};
-use hermitty_vt_core::grid::PromptKind;
-use hermitty_vt_core::{Event, Terminal};
+use crabitty_config::Config;
+use crabitty_core::LaunchOptions;
+use crabitty_core::env::{SpawnEnv, pane_command_with};
+use crabitty_vt_core::grid::PromptKind;
+use crabitty_vt_core::{Event, Terminal};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -77,15 +77,15 @@ impl Drop for Scratch {
 }
 
 struct Session {
-    writer: hermitty_pty::PtyWriter,
-    _control: hermitty_pty::PtyControl,
+    writer: crabitty_pty::PtyWriter,
+    _control: crabitty_pty::PtyControl,
     rx: Receiver<Vec<u8>>,
     term: Terminal,
     marks: Vec<(PromptKind, Option<i32>)>,
     raw: Vec<u8>,
     /// The job reports as the window would track them
     /// (background-tasks spec 7), with this pane's token.
-    jobs: hermitty_core::jobs::PaneJobs,
+    jobs: crabitty_core::jobs::PaneJobs,
     /// Reports seen (accepted or not).
     reports: usize,
 }
@@ -141,7 +141,7 @@ impl Session {
         );
         assert!(pane.error.is_none(), "{:?}", pane.error);
         assert_eq!(pane.integrated, spec.integration);
-        let jobs = hermitty_core::jobs::PaneJobs::with_token(pane.jobs_token.clone());
+        let jobs = crabitty_core::jobs::PaneJobs::with_token(pane.jobs_token.clone());
         let mut command = pane.command;
         command.inherit_env = false;
         let mut env: Vec<(OsString, Option<OsString>)> = base
@@ -150,9 +150,9 @@ impl Session {
             .collect();
         env.append(&mut command.env);
         command.env = env;
-        let pty = hermitty_pty::spawn(&hermitty_pty::SpawnOptions {
+        let pty = crabitty_pty::spawn(&crabitty_pty::SpawnOptions {
             command,
-            size: hermitty_pty::WinSize {
+            size: crabitty_pty::WinSize {
                 cols: 120,
                 rows: 30,
                 pixel_width: 0,
@@ -171,8 +171,8 @@ impl Session {
                 }
             }
         });
-        let cfg = hermitty_vt_core::config::Config {
-            size: hermitty_vt_core::Size::new(120, 30),
+        let cfg = crabitty_vt_core::config::Config {
+            size: crabitty_vt_core::Size::new(120, 30),
             ..Default::default()
         };
         Self {
@@ -304,15 +304,15 @@ impl Session {
         self.jobs.check_typing(
             number,
             background,
-            hermitty_core::jobs::TypingFacts {
+            crabitty_core::jobs::TypingFacts {
                 cursor: (self.term.grid().active_row_id(c.row).0, c.col),
-                alternate_screen: self.term.active_screen() != hermitty_vt_core::Screen::Primary,
+                alternate_screen: self.term.active_screen() != crabitty_vt_core::Screen::Primary,
                 exited: false,
             },
         )
     }
 
-    fn table(&self) -> Vec<(u16, hermitty_core::jobs::JobState, String)> {
+    fn table(&self) -> Vec<(u16, crabitty_core::jobs::JobState, String)> {
         self.jobs
             .table
             .iter()
@@ -331,7 +331,7 @@ impl Session {
 /// report, and `fg` typed only at an empty prompt. `text` maps the command
 /// to what the shell reports for it.
 fn check_jobs(s: &mut Session, running_text: &str, stopped_text: &str) {
-    use hermitty_core::jobs::JobState::{Running, Stopped};
+    use crabitty_core::jobs::JobState::{Running, Stopped};
     s.wait_prompt();
     assert!(s.jobs.token.is_some(), "a token was handed out");
     assert!(s.reports > 0, "the first prompt reports");
@@ -386,7 +386,7 @@ fn check_jobs(s: &mut Session, running_text: &str, stopped_text: &str) {
     // Typing `fg %2` resumes the stopped job in the foreground.
     let n = s.typing(Some(2), false).unwrap();
     s.writer
-        .write_all(&hermitty_core::jobs::command_bytes(n, false))
+        .write_all(&crabitty_core::jobs::command_bytes(n, false))
         .unwrap();
     s.jobs.used();
     assert_eq!(
@@ -464,7 +464,7 @@ fn check_marks_status_and_cwd(s: &mut Session, scratch: &Scratch) {
 fn check_private_variables(s: &mut Session) {
     s.run(&format!(
         "env | grep -c -e '^{}_' -e shell-integration > count.txt; echo done",
-        hermitty_brand::ENV_PREFIX
+        crabitty_brand::ENV_PREFIX
     ));
     let count = std::fs::read_to_string(find_count(s)).unwrap_or_default();
     assert_eq!(count.trim(), "0", "private variables leaked");
@@ -564,7 +564,7 @@ fn jobs_disabled_hands_out_no_token() {
     );
     assert!(pane.integrated);
     assert!(pane.jobs_token.is_none());
-    let name = hermitty_core::integration::jobs_token_variable();
+    let name = crabitty_core::integration::jobs_token_variable();
     assert!(!pane.command.env.iter().any(|(k, _)| *k == *name));
     config.jobs.enabled = true;
     let pane = pane_command_with(
@@ -654,7 +654,7 @@ fn bash_without_integration_injects_nothing() {
     s.wait_output("plain> ");
     s.type_line(&format!(
         "echo X${{{}_BASH_LOGIN-none}}Y",
-        hermitty_brand::ENV_PREFIX
+        crabitty_brand::ENV_PREFIX
     ));
     s.wait_output("XnoneY");
     s.settle();
@@ -874,7 +874,7 @@ fn check_script(tool: &str, args: &[&str], text: &str, ext: &str) {
 }
 
 fn rendered(prefix: &str) -> String {
-    hermitty_core::integration::script_files()
+    crabitty_core::integration::script_files()
         .into_iter()
         .find(|(p, _)| p.starts_with(prefix))
         .unwrap()
@@ -895,11 +895,11 @@ fn scripts_pass_their_shells_syntax_checks() {
     check_script(
         "nu",
         &["--ide-check", "100"],
-        &hermitty_core::integration::nushell_script(),
+        &crabitty_core::integration::nushell_script(),
         "nu",
     );
     // PowerShell: the parser, without running the script.
-    let ps = hermitty_core::integration::powershell_script();
+    let ps = crabitty_core::integration::powershell_script();
     {
         let shell = "pwsh";
         if let Some(p) = which(shell) {

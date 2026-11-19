@@ -1,6 +1,6 @@
 # Frozen plugin API versions
 
-Each released version of the WIT package `hermitty:plugin` is kept here, byte for byte, in a
+Each released version of the WIT package `crabitty:plugin` is kept here, byte for byte, in a
 directory named after the version (`1.0.0/`, later `1.1.0/`, ...), as plugins spec 6.10 requires.
 Nothing is frozen yet: the owner freezes `1.0.0` at the Phase 4 exit (spec 15.3 item 3). Until
 then the live package in `../wit/` is `1.0.0-draft.N` and may change freely.
@@ -23,7 +23,7 @@ then the live package in `../wit/` is `1.0.0-draft.N` and may change freely.
 1. Set the version in every `../wit/*.wit` `package` line (for example `1.0.0`) and update
    `API_VERSION` constants as the spec describes.
 2. `mkdir crates/plugin-api/wit-frozen/1.0.0 && cp crates/plugin-api/wit/*.wit crates/plugin-api/wit-frozen/1.0.0/`
-3. `cargo test -p hermitty-plugin-api --test wit_stability -- --nocapture print_digests` prints
+3. `cargo test -p crabitty-plugin-api --test wit_stability -- --nocapture print_digests` prints
    the lines to paste into `FROZEN`.
 4. Commit the directory and the digests together, in their own commit.
 

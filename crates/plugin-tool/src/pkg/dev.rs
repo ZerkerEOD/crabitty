@@ -13,7 +13,7 @@ pub fn run(args: &[String]) -> Outcome {
     let ctx = Ctx::new()?;
     let mut inst = ctx.installer()?;
     if let Some(id) = a.value("remove") {
-        let id = hermitty_plugin_api::PluginId::parse(id).map_err(|e| e.to_string())?;
+        let id = crabitty_plugin_api::PluginId::parse(id).map_err(|e| e.to_string())?;
         return if inst.dev_unregister(&id).map_err(|e| e.to_string())? {
             println!("{id} is no longer loaded from its directory");
             Ok(ExitCode::SUCCESS)

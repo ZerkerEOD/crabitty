@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use hermitty_core::plugins::{NotifyDelivery, PluginBridge, PluginState};
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_testkit::Testkit;
+use crabitty_core::plugins::{NotifyDelivery, PluginBridge, PluginState};
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_testkit::Testkit;
 
 const MANIFEST: &str = include_str!("../plugin.toml");
 
@@ -79,7 +79,7 @@ fn server(starttls: bool) -> (SocketAddr, Arc<Mutex<Seen>>) {
 
 fn kit(port: u16) -> Testkit {
     assert!(
-        hermitty_plugin_testkit::default_tool().is_some(),
+        crabitty_plugin_testkit::default_tool().is_some(),
         "the plugin tool is missing: build the workspace binaries first"
     );
     let manifest = MANIFEST

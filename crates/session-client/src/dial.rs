@@ -15,14 +15,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, DialTarget, ErrorAbout, ErrorCode, RefuseReason, Role,
 };
-use hermitty_session_proto::{
+use crabitty_session_proto::{
     DEFAULT_MAX_FRAME, Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Limits, MAX_MAX_FRAME,
     MIN_MAX_FRAME, Message, ProtoError, features, text,
 };
-use hermitty_session_transport::{
+use crabitty_session_transport::{
     Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError,
 };
 
@@ -193,7 +193,7 @@ impl DialDialer {
 
 impl Dialer for DialDialer {
     fn dial(&self) -> Result<Box<dyn Transport>, TransportError> {
-        let t = hermitty_session_transport::connect_local(&self.local, Autostart::Never)?;
+        let t = crabitty_session_transport::connect_local(&self.local, Autostart::Never)?;
         self.dial_through(t).map_err(TransportError::from)
     }
 }
@@ -244,7 +244,7 @@ pub(crate) fn preamble<S: Read + Write + ?Sized>(
         target: target.clone(),
     });
     // A target over a cap would close the local connection: refused here.
-    hermitty_session_proto::check_message(&dial, &Limits::default())?;
+    crabitty_session_proto::check_message(&dial, &Limits::default())?;
     let pinned = match target {
         DialTarget::Tls { daemon_key, .. } | DialTarget::Broker { daemon_key, .. } => {
             key_id(daemon_key)
@@ -256,12 +256,12 @@ pub(crate) fn preamble<S: Read + Write + ?Sized>(
         io,
         &mut enc,
         &Message::Control(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
-            versions: [hermitty_session_proto::PROTO_VERSION.0; 2],
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
+            versions: [crabitty_session_proto::PROTO_VERSION.0; 2],
             app_version: text::sanitize(env!("CARGO_PKG_VERSION"), text::NAME_MAX),
             client_kind: ClientKind::Ctl,
             features: offered,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
             saved_state_versions: crate::wire::SAVED_STATE_VERSIONS.to_vec(),
             max_frame: MIN_MAX_FRAME,
             resume: false,
@@ -275,7 +275,7 @@ pub(crate) fn preamble<S: Read + Write + ?Sized>(
             max_frame,
             ..
         }) => {
-            if version != hermitty_session_proto::PROTO_VERSION.0
+            if version != crabitty_session_proto::PROTO_VERSION.0
                 || f & !offered != 0
                 || !(MIN_MAX_FRAME..=MIN_MAX_FRAME).contains(&max_frame)
             {

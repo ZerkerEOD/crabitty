@@ -11,16 +11,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hermitty_crypto::{Identity, KeySigner, MemoryKeyStore};
-use hermitty_grant::testing::{Claims, TestGrantKey};
-use hermitty_grant::{Grant, Service};
-use hermitty_relay_client::{
+use crabitty_crypto::{Identity, KeySigner, MemoryKeyStore};
+use crabitty_grant::testing::{Claims, TestGrantKey};
+use crabitty_grant::{Grant, Service};
+use crabitty_relay_client::{
     Exchange, ExchangeError, HttpRequest, HttpResponse, ManualClock, RelayUrl,
 };
-use hermitty_session_proto::msg::{ControlMsg, ErrorCode, Role};
-use hermitty_session_transport::{PeerInfo, PeerKind};
-use hermitty_sync::testing::{Authorizer, FakeSyncServer, Shared};
-use hermitty_sync::{SyncState, blob_id};
+use crabitty_session_proto::msg::{ControlMsg, ErrorCode, Role};
+use crabitty_session_transport::{PeerInfo, PeerKind};
+use crabitty_sync::testing::{Authorizer, FakeSyncServer, Shared};
+use crabitty_sync::{SyncState, blob_id};
 
 use super::*;
 use crate::msg::SyncPort as _;
@@ -33,7 +33,7 @@ pub(super) struct TempDir(pub PathBuf);
 
 impl TempDir {
     pub(super) fn new(tag: &str) -> Self {
-        let r: [u8; 8] = hermitty_crypto::random().unwrap();
+        let r: [u8; 8] = crabitty_crypto::random().unwrap();
         let p = std::env::temp_dir().join(format!(
             "syncd-{tag}-{}-{}",
             std::process::id(),
@@ -96,7 +96,7 @@ fn answer(status: u16, code: &str) -> HttpResponse {
 /// Grants minted by the test, renewals counted and scripted.
 struct Grants {
     key: TestGrantKey,
-    sub: hermitty_crypto::KeyId,
+    sub: crabitty_crypto::KeyId,
     clock: Arc<ManualClock>,
     current: Mutex<Option<Grant>>,
     renewals: AtomicUsize,
@@ -194,13 +194,13 @@ pub(super) fn desk(o: Opts, tag: &str) -> Desk {
         )
         .unwrap();
     }
-    let sources = hermitty_config::Sources {
+    let sources = crabitty_config::Sources {
         system: None,
         user: Some(user),
         overrides: Vec::new(),
         prefers_dark: None,
     };
-    let config = hermitty_config::load(&sources).unwrap().config;
+    let config = crabitty_config::load(&sources).unwrap().config;
     let store = Arc::new(MemoryKeyStore::default());
     let key = o
         .key
@@ -210,7 +210,7 @@ pub(super) fn desk(o: Opts, tag: &str) -> Desk {
         dir.0.join("state"),
         sources,
         config,
-        Some(store.clone() as Arc<dyn hermitty_crypto::KeyStore>),
+        Some(store.clone() as Arc<dyn crabitty_crypto::KeyStore>),
     );
     so.device_key = Some(key as Arc<dyn KeySigner>);
     so.exchanges = Some(Arc::new(Pinned(o.exchange)));
@@ -272,7 +272,7 @@ fn join(a: &Desk, b: &Desk) {
     else {
         panic!("no invitation")
     };
-    assert!(hermitty_pairing::JoinUri::parse(&uri).is_ok());
+    assert!(crabitty_pairing::JoinUri::parse(&uri).is_ok());
     assert_eq!(
         b.svc
             .answer(&local_peer(PeerKind::Ssh), ControlMsg::SyncJoin { uri }),
@@ -427,7 +427,7 @@ fn rotation_needs_a_rejoin_and_the_old_namespace_is_gone() {
     // matches.
     let code = a.svc.recovery_code().unwrap();
     assert_ne!(*code, *old_code);
-    let (ns, epoch, _) = hermitty_pairing::recovery_code_decode(&code).unwrap();
+    let (ns, epoch, _) = crabitty_pairing::recovery_code_decode(&code).unwrap();
     assert_eq!((ns, epoch), (new.ns, 2));
     // B re-joins through the mailbox and sees A's files.
     std::fs::remove_file(b.theme("t.toml")).unwrap();
@@ -632,7 +632,7 @@ fn rotate_and_recovery_never_answer_a_network_peer() {
     {
         ControlMsg::RecoveryCode { recovery_code } => {
             assert!(recovery_code.len() <= 128);
-            let (ns, epoch, _) = hermitty_pairing::recovery_code_decode(&recovery_code).unwrap();
+            let (ns, epoch, _) = crabitty_pairing::recovery_code_decode(&recovery_code).unwrap();
             assert_eq!((ns, epoch), (a.state().ns, 1));
         }
         other => panic!("{other:?}"),
@@ -799,7 +799,7 @@ fn a_blob_moved_to_another_name_is_refused() {
         .find(|r| {
             r.method == "PUT"
                 && r.url
-                    .ends_with(&hermitty_relay_client::encoding::hex_encode(&one.id))
+                    .ends_with(&crabitty_relay_client::encoding::hex_encode(&one.id))
         })
         .unwrap()
         .body;
@@ -815,20 +815,20 @@ fn a_blob_moved_to_another_name_is_refused() {
 struct SyncKeyFor;
 
 impl SyncKeyFor {
-    fn key(d: &Desk) -> hermitty_sync::SyncKey {
+    fn key(d: &Desk) -> crabitty_sync::SyncKey {
         let st = d.state();
         let k = d
             .store
             .get(&key_service(), &key_name(st.epoch))
             .unwrap()
             .unwrap();
-        hermitty_sync::SyncKey::new(k.try_into().unwrap(), st.epoch, st.ns)
+        crabitty_sync::SyncKey::new(k.try_into().unwrap(), st.epoch, st.ns)
     }
 }
 
 #[test]
 fn the_plaintext_frame_binds_the_name() {
-    let k = hermitty_sync::SyncKey::new([3; 32], 1, [4; 16]);
+    let k = crabitty_sync::SyncKey::new([3; 32], 1, [4; 16]);
     let id = blob_id(&k, "theme:a.toml");
     let p = engine::frame("theme:a.toml", b"x").unwrap();
     let (l, c) = engine::unframe(&k, &id, &p).unwrap();
@@ -841,7 +841,7 @@ fn the_plaintext_frame_binds_the_name() {
     let mut bad = p.clone();
     bad[0] = 2;
     assert!(engine::unframe(&k, &id, &bad).is_err());
-    assert!(engine::frame("config", &vec![0; hermitty_sync::MAX_PLAINTEXT]).is_err());
+    assert!(engine::frame("config", &vec![0; crabitty_sync::MAX_PLAINTEXT]).is_err());
     // Any byte string never panics.
     for n in 0..64usize {
         let v: Vec<u8> = (0..n).map(|i| (i * 37 + n) as u8).collect();
@@ -861,13 +861,13 @@ fn a_local_change_wakes_the_timer_after_the_debounce() {
         format!("[sync]\nenabled = true\n\n[services]\nsync = \"{URL}\"\n"),
     )
     .unwrap();
-    let sources = hermitty_config::Sources {
+    let sources = crabitty_config::Sources {
         system: None,
         user: Some(user.clone()),
         overrides: Vec::new(),
         prefers_dark: None,
     };
-    let config = hermitty_config::load(&sources).unwrap().config;
+    let config = crabitty_config::load(&sources).unwrap().config;
     let mut so = SyncOptions::new(
         dir.0.join("state"),
         sources,
@@ -926,13 +926,13 @@ fn the_exchange_is_pinned_to_the_sync_origin() {
         "[sync]\nenabled = true\n\n[services]\nsync = \"http://127.0.0.1:9/base/\"\n",
     )
     .unwrap();
-    let sources = hermitty_config::Sources {
+    let sources = crabitty_config::Sources {
         system: None,
         user: Some(user),
         overrides: Vec::new(),
         prefers_dark: None,
     };
-    let config = hermitty_config::load(&sources).unwrap().config;
+    let config = crabitty_config::load(&sources).unwrap().config;
     let mut so = SyncOptions::new(
         dir.0.join("state"),
         sources,

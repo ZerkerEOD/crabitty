@@ -70,7 +70,7 @@ const MAX_THEME_FILES: usize = 256;
 
 impl Sources {
     /// The platform's default locations for the directory named by
-    /// `hermitty_brand::DIR_NAME`, plus `explicit_user` (`--config`) when
+    /// `crabitty_brand::DIR_NAME`, plus `explicit_user` (`--config`) when
     /// given, which replaces the user file. Reads environment variables
     /// only; no file system access.
     ///
@@ -160,19 +160,19 @@ impl Sources {
 
     /// Every available theme for the palette and the settings screen:
     /// bundled ones, replaced by name by valid user themes, then the other
-    /// user themes (spec 9; `hermitty_theme::catalog`). Invalid user theme
+    /// user themes (spec 9; `crabitty_theme::catalog`). Invalid user theme
     /// files are left out (selecting one by name shows its errors). Reads
     /// the theme directory: call it after the first frame.
-    pub fn list_themes(&self) -> Vec<hermitty_theme::Listed> {
+    pub fn list_themes(&self) -> Vec<crabitty_theme::Listed> {
         let user = self.theme_files().into_iter().filter_map(|p| {
-            let bytes = read_capped_to(&p, hermitty_theme::MAX_THEME_BYTES as u64)
+            let bytes = read_capped_to(&p, crabitty_theme::MAX_THEME_BYTES as u64)
                 .ok()
                 .flatten()?;
-            let theme = hermitty_theme::parse(std::str::from_utf8(&bytes).ok()?).ok()?;
+            let theme = crabitty_theme::parse(std::str::from_utf8(&bytes).ok()?).ok()?;
             // The file name is what `theme = "..."` finds.
             (Some(theme.name.as_str()) == theme_stem(&p)).then_some(theme)
         });
-        hermitty_theme::catalog(user)
+        crabitty_theme::catalog(user)
     }
 
     /// Writes a theme file `<theme dir>/<name>.toml` (the `import_theme`
@@ -182,13 +182,13 @@ impl Sources {
     /// the path written.
     pub fn write_theme(&self, name: &str, text: &str, overwrite: bool) -> Result<PathBuf, String> {
         use std::io::Write;
-        if !hermitty_theme::is_valid_name(name) {
+        if !crabitty_theme::is_valid_name(name) {
             return Err(format!(
                 "\"{}\" is not a valid theme name (lower-case words joined by `-`)",
                 clip(name, 80)
             ));
         }
-        let theme = hermitty_theme::parse(text).map_err(|e| format!("not a valid theme: {e}"))?;
+        let theme = crabitty_theme::parse(text).map_err(|e| format!("not a valid theme: {e}"))?;
         if theme.name != name {
             return Err(format!(
                 "the theme is named \"{}\", not \"{name}\"",
@@ -233,7 +233,7 @@ impl Sources {
 fn theme_stem(path: &Path) -> Option<&str> {
     let name = path.file_name()?.to_str()?;
     let stem = name.strip_suffix(".toml")?;
-    hermitty_theme::is_valid_name(stem).then_some(stem)
+    crabitty_theme::is_valid_name(stem).then_some(stem)
 }
 
 /// [`Sources::platform_default`] with the environment and platform passed
@@ -243,7 +243,7 @@ pub(crate) fn platform_sources(
     windows: bool,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Sources {
-    let dir = hermitty_brand::DIR_NAME;
+    let dir = crabitty_brand::DIR_NAME;
     let var = |name: &str| env(name).filter(|v| !v.is_empty());
     let absolute = |name: &str| {
         var(name)
@@ -252,7 +252,7 @@ pub(crate) fn platform_sources(
     };
     let config_file = |base: PathBuf| base.join(dir).join(FILE_NAME);
 
-    let env_override = var(&format!("{}_CONFIG", hermitty_brand::ENV_PREFIX)).map(PathBuf::from);
+    let env_override = var(&format!("{}_CONFIG", crabitty_brand::ENV_PREFIX)).map(PathBuf::from);
     let (platform_user, system) = if windows {
         (
             absolute("APPDATA").map(config_file),
@@ -573,7 +573,7 @@ fn resolve_theme(
             message,
         });
     };
-    let name = if hermitty_theme::is_valid_name(&wanted) {
+    let name = if crabitty_theme::is_valid_name(&wanted) {
         wanted
     } else {
         warn(
@@ -600,7 +600,7 @@ fn resolve_theme(
         }
     }
     let theme = theme
-        .or_else(|| hermitty_theme::find_bundled(&name).and_then(|b| b.theme()))
+        .or_else(|| crabitty_theme::find_bundled(&name).and_then(|b| b.theme()))
         .or_else(|| {
             diags.push(Diagnostic {
                 severity: Severity::Warning,
@@ -610,7 +610,7 @@ fn resolve_theme(
                 column: 0,
                 message: format!("`theme`: no theme named \"{name}\"; using \"{default}\""),
             });
-            hermitty_theme::find_bundled(default).and_then(|b| b.theme())
+            crabitty_theme::find_bundled(default).and_then(|b| b.theme())
         })
         .unwrap_or_default();
 
@@ -651,7 +651,7 @@ fn load_theme_file(
     path: &Path,
     layer: &Layer,
     diags: &mut Vec<Diagnostic>,
-) -> Result<Option<hermitty_theme::Theme>, ()> {
+) -> Result<Option<crabitty_theme::Theme>, ()> {
     let diag = |severity, line, column, message| Diagnostic {
         severity,
         layer: layer.clone(),
@@ -660,7 +660,7 @@ fn load_theme_file(
         column,
         message,
     };
-    let bytes = match read_capped_to(path, hermitty_theme::MAX_THEME_BYTES as u64) {
+    let bytes = match read_capped_to(path, crabitty_theme::MAX_THEME_BYTES as u64) {
         Ok(None) => return Ok(None),
         Ok(Some(b)) => b,
         Err(message) => {
@@ -684,10 +684,10 @@ fn load_theme_file(
         }
     };
     let severity = |s| match s {
-        hermitty_theme::ProblemSeverity::Error => Severity::Error,
-        hermitty_theme::ProblemSeverity::Warning => Severity::Warning,
+        crabitty_theme::ProblemSeverity::Error => Severity::Error,
+        crabitty_theme::ProblemSeverity::Warning => Severity::Warning,
     };
-    match hermitty_theme::parse_checked(text) {
+    match crabitty_theme::parse_checked(text) {
         Ok((theme, warnings)) => {
             for w in warnings {
                 diags.push(diag(severity(w.severity), w.line, w.column, w.message));
@@ -1039,7 +1039,7 @@ mod tests {
 
     fn file(base: &str) -> PathBuf {
         PathBuf::from(base)
-            .join(hermitty_brand::DIR_NAME)
+            .join(crabitty_brand::DIR_NAME)
             .join(FILE_NAME)
     }
 
@@ -1088,7 +1088,7 @@ mod tests {
 
     #[test]
     fn explicit_then_env_var_then_platform() {
-        let var = format!("{}_CONFIG", hermitty_brand::ENV_PREFIX);
+        let var = format!("{}_CONFIG", crabitty_brand::ENV_PREFIX);
         let e = env(&[("HOME", "/home/u"), (var.as_str(), "/env/c.toml")]);
         let s = platform_sources(Some("/cli/c.toml".into()), false, &e);
         assert_eq!(s.user, Some(PathBuf::from("/cli/c.toml")));

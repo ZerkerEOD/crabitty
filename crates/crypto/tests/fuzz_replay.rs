@@ -7,7 +7,7 @@ use std::path::Path;
 
 type Body = fn(&[u8]);
 
-const TARGETS: &[(&str, Body)] = &[("crypto_inputs", hermitty_crypto::fuzz::crypto_inputs)];
+const TARGETS: &[(&str, Body)] = &[("crypto_inputs", crabitty_crypto::fuzz::crypto_inputs)];
 
 #[test]
 fn fuzz_seeds_and_regressions_replay() {
@@ -35,14 +35,14 @@ fn fuzz_seeds_and_regressions_replay() {
 /// verifies.
 #[test]
 fn seeds_cover_the_accepting_paths() {
-    use hermitty_crypto::fuzz::{FUZZ_AAD, FUZZ_KEY};
+    use crabitty_crypto::fuzz::{FUZZ_AAD, FUZZ_KEY};
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/crypto_inputs");
     let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
-    assert!(hermitty_crypto::open(&FUZZ_KEY, FUZZ_AAD, &read("sealed")).is_some());
-    assert!(hermitty_crypto::Identity::from_pkcs8(&read("pkcs8")).is_ok());
-    assert!(hermitty_crypto::PublicKey::from_sec1(&read("sec1")).is_ok());
+    assert!(crabitty_crypto::open(&FUZZ_KEY, FUZZ_AAD, &read("sealed")).is_some());
+    assert!(crabitty_crypto::Identity::from_pkcs8(&read("pkcs8")).is_ok());
+    assert!(crabitty_crypto::PublicKey::from_sec1(&read("sec1")).is_ok());
     let ed = read("ed25519_rfc8032_test2");
-    assert!(hermitty_crypto::ed25519_verify(
+    assert!(crabitty_crypto::ed25519_verify(
         ed[..32].try_into().unwrap(),
         &ed[96..],
         ed[32..96].try_into().unwrap()

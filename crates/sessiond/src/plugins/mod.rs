@@ -28,15 +28,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use hermitty_core::Waker;
-use hermitty_core::layout::PaneId;
-use hermitty_core::plugins::{
+use crabitty_core::Waker;
+use crabitty_core::layout::PaneId;
+use crabitty_core::plugins::{
     BridgeFactory, BridgeStart, BusEvent, ChannelEnd, ChannelOpen, CommandStart, HookReplier,
     HookRequest, NotifyKinds, PaneAccess, PluginBridge, PluginRequest, PluginsConfig,
     RemoteRequest, UiEvent,
 };
-use hermitty_session_proto::ids::ChanId;
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::ids::ChanId;
+use crabitty_session_proto::msg::{
     ChannelCloseReason, ConfirmChoice, ConfirmPrompt, ControlMsg, Message,
     PluginMsg as ProtoPluginMsg, Role,
 };
@@ -87,7 +87,7 @@ pub trait DaemonClients {
     /// Types or pastes into a pane (`pty.write`, already checked).
     fn send_text(&self, pane: u64, text: &str, paste: bool);
     /// Raises a plugin's event on the bus (`events2.emit`).
-    fn raise(&self, e: hermitty_notify::Event);
+    fn raise(&self, e: crabitty_notify::Event);
     /// One line for the daemon's log (a plugin problem; never content).
     fn log(&self, line: &str);
 }
@@ -102,11 +102,11 @@ pub struct DaemonPluginsOptions {
     /// `sessions`, `pane_pid` and `host_label` filled).
     pub panes: Arc<dyn PaneAccess>,
     /// The daemon's command log (the audit seam, spec 16.5).
-    pub commands: Arc<hermitty_core::events::CommandLog>,
+    pub commands: Arc<crabitty_core::events::CommandLog>,
     /// Posts `ActorMsg::Plugin(PluginMsg::RequestsReady)`.
     pub waker: Arc<dyn Waker>,
     /// The host reference of plugin-raised events (id and label).
-    pub host: hermitty_notify::HostRef,
+    pub host: crabitty_notify::HostRef,
 }
 
 impl std::fmt::Debug for DaemonPluginsOptions {
@@ -297,7 +297,7 @@ impl DaemonPlugins {
     /// reaches the named pane's shell.
     pub fn verify(
         &self,
-        pane: Option<hermitty_session_proto::ids::PaneId>,
+        pane: Option<crabitty_session_proto::ids::PaneId>,
         pid: Option<u32>,
     ) -> bool {
         let (Some(pane), Some(pid)) = (pane, pid) else {
@@ -348,7 +348,7 @@ impl DaemonPlugins {
         };
         if let Some(h) = lock(&self.bridge).as_mut() {
             for id in ids {
-                h.channel_ended(id, hermitty_core::plugins::ChannelEnd::Detached);
+                h.channel_ended(id, crabitty_core::plugins::ChannelEnd::Detached);
             }
         }
         let gone: Vec<(u64, String)> = {
@@ -412,7 +412,7 @@ impl DaemonPlugins {
             None => return,
         };
         let mut answers: Vec<(String, UiEvent)> = Vec::new();
-        let mut opened: Vec<(String, u64, Result<hermitty_core::layout::PaneId, String>)> =
+        let mut opened: Vec<(String, u64, Result<crabitty_core::layout::PaneId, String>)> =
             Vec::new();
         for r in requests {
             match r {
@@ -472,7 +472,7 @@ impl DaemonPlugins {
                 } => {
                     let r = clients
                         .open_pane(window.map(|w| w.0), profile, argv, cwd)
-                        .map(hermitty_core::layout::PaneId);
+                        .map(crabitty_core::layout::PaneId);
                     opened.push((plugin, token, r));
                 }
                 PluginRequest::SendText { pane, text, paste } => {
@@ -594,7 +594,7 @@ impl DaemonPlugins {
 }
 
 fn clip(s: &str, max: usize) -> String {
-    hermitty_core::plugins::clip_to(s, max)
+    crabitty_core::plugins::clip_to(s, max)
 }
 
 /// The bus event of an `events2.emit` (spec 12.1): type
@@ -602,13 +602,13 @@ fn clip(s: &str, max: usize) -> String {
 /// object with every field marked untrusted. `None` when anything does not
 /// fit (the host checked it already; checked again here).
 pub fn plugin_event(
-    host: &hermitty_notify::HostRef,
+    host: &crabitty_notify::HostRef,
     plugin: &str,
     id: &str,
     event_type: &str,
     data_json: &str,
     time_ms: u64,
-) -> Option<hermitty_notify::Event> {
+) -> Option<crabitty_notify::Event> {
     let name = event_type
         .strip_prefix("plugin:")?
         .strip_prefix(plugin)?
@@ -619,12 +619,12 @@ pub fn plugin_event(
     let serde_json::Value::Object(data) = serde_json::from_str(data_json).ok()? else {
         return None;
     };
-    let mut e = hermitty_notify::Event::new(
-        hermitty_notify::EventKind::Plugin {
+    let mut e = crabitty_notify::Event::new(
+        crabitty_notify::EventKind::Plugin {
             id: plugin.to_owned(),
             name: name.to_owned(),
         },
-        hermitty_notify::Origin::Plugin(plugin.to_owned()),
+        crabitty_notify::Origin::Plugin(plugin.to_owned()),
         host.clone(),
         time_ms,
     );
@@ -637,7 +637,7 @@ pub fn plugin_event(
 }
 
 /// A bus event as plugins receive it.
-pub fn bus_event(e: &hermitty_notify::Event) -> BusEvent {
+pub fn bus_event(e: &crabitty_notify::Event) -> BusEvent {
     BusEvent {
         id: e.id.clone(),
         event_type: e.kind.as_type(),
@@ -770,14 +770,14 @@ impl PluginsPort for DaemonPlugins {
 
     /// Bus events for `events2` subscriptions and `onEvent`/`onSession`
     /// activation (they start the host: an activation event, spec 16.1).
-    fn bus_events(&self, e: &[hermitty_notify::Event]) {
+    fn bus_events(&self, e: &[crabitty_notify::Event]) {
         if e.is_empty() {
             return;
         }
         let list: Vec<BusEvent> = e.iter().map(bus_event).collect();
         let sessions: Vec<u64> = e
             .iter()
-            .filter(|x| x.kind == hermitty_notify::EventKind::SessionCreated)
+            .filter(|x| x.kind == crabitty_notify::EventKind::SessionCreated)
             .filter_map(|x| x.session.as_ref().map(|s| s.id))
             .collect();
         if let Some(h) = self.host().as_mut() {
@@ -816,10 +816,10 @@ pub fn fuzz_hook_payload(data: &[u8]) {
     let plugins = DaemonPlugins::new(DaemonPluginsOptions {
         factory: Arc::new(NoHost),
         config: PluginsConfig::default(),
-        panes: Arc::new(hermitty_core::plugins::NoPanes),
-        commands: Arc::new(hermitty_core::events::CommandLog::new()),
+        panes: Arc::new(crabitty_core::plugins::NoPanes),
+        commands: Arc::new(crabitty_core::events::CommandLog::new()),
         waker: Arc::new(NoWake),
-        host: hermitty_notify::HostRef::default(),
+        host: crabitty_notify::HostRef::default(),
     });
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     plugins.hook(
@@ -828,7 +828,7 @@ pub fn fuzz_hook_payload(data: &[u8]) {
             plugin: plugin.clone(),
             args: words.clone(),
             payload: payload.clone(),
-            pane: Some(hermitty_session_proto::ids::PaneId(1)),
+            pane: Some(crabitty_session_proto::ids::PaneId(1)),
             verified: true,
             pid: Some(1),
         },
@@ -839,7 +839,7 @@ pub fn fuzz_hook_payload(data: &[u8]) {
     let name = words.first().map_or("", String::as_str);
     let json = String::from_utf8_lossy(&payload);
     if let Some(e) = plugin_event(
-        &hermitty_notify::HostRef::default(),
+        &crabitty_notify::HostRef::default(),
         "dev.example.x",
         "01J00000000000000000000000",
         &format!("plugin:dev.example.x/{name}"),
@@ -858,7 +858,7 @@ pub struct NoHost;
 
 impl BridgeFactory for NoHost {
     fn create(&self, _config: &PluginsConfig) -> Box<dyn PluginBridge> {
-        Box::new(hermitty_core::plugins::NullBridge::default())
+        Box::new(crabitty_core::plugins::NullBridge::default())
     }
 }
 

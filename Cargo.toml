@@ -9,7 +9,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
-repository = "https://github.com/ZerkerEOD/hermitty"
+repository = "https://github.com/ZerkerEOD/crabitty"
 publish = false
 
 [workspace.lints.rust]
@@ -27,7 +27,7 @@ all = { level = "warn", priority = -1 }
 # Phase 5 (docs/specs/remote-sessions.md 3.2, 26.1; ADR 0130 and its ADR 0108
 # amendment). Versions are the ones in the local registry cache on
 # 2026-11-16, so builds stay offline. aws-lc-rs is reached only by
-# hermitty-crypto, -relay-client, -sessiond and the hermitty-session binary
+# crabitty-crypto, -relay-client, -sessiond and the crabitty-session binary
 # (`just session-guards`); `prebuilt-nasm` lets a Windows build without NASM
 # use the crate's pre-assembled objects (ADR 0130, "aws-lc-sys and Windows").
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
@@ -43,8 +43,8 @@ rustls-native-certs = "0.8.5"
 # registry cache on 2026-11-18. UniFFI is MPL-2.0 (a scoped `deny.toml`
 # exception, owner item O10); without default features so product builds
 # link neither `cargo_metadata` nor `clap` (the binding generator turns
-# them on: `hermitty-mobile-core`'s `bindgen` feature). `jni` and `ndk`
-# are Android-only dependencies of `hermitty-mobile-surface`.
+# them on: `crabitty-mobile-core`'s `bindgen` feature). `jni` and `ndk`
+# are Android-only dependencies of `crabitty-mobile-surface`.
 uniffi = { version = "=0.32.2", default-features = false }
 jni = "0.22.4"
 ndk = "0.9.0"
@@ -85,13 +85,13 @@ codegen-units = 1
 opt-level = "z"
 strip = "symbols"
 
-[profile.mobile-release.package.hermitty-vt-core]
+[profile.mobile-release.package.crabitty-vt-core]
 opt-level = "s"
-[profile.mobile-release.package.hermitty-render]
+[profile.mobile-release.package.crabitty-render]
 opt-level = "s"
-[profile.mobile-release.package.hermitty-render-wgpu]
+[profile.mobile-release.package.crabitty-render-wgpu]
 opt-level = "s"
-[profile.mobile-release.package.hermitty-text]
+[profile.mobile-release.package.crabitty-text]
 opt-level = "s"
 [profile.mobile-release.package.harfrust]
 opt-level = "s"

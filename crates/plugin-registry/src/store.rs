@@ -105,8 +105,8 @@ pub(crate) fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, Re
 }
 
 impl Store {
-    /// The directories of a [`Layout`](hermitty_plugin_package::store::Layout).
-    pub fn for_layout(layout: &hermitty_plugin_package::store::Layout) -> Self {
+    /// The directories of a [`Layout`](crabitty_plugin_package::store::Layout).
+    pub fn for_layout(layout: &crabitty_plugin_package::store::Layout) -> Self {
         Self {
             state_dir: layout.state.join("plugins"),
             cache_dir: layout.cache.join("plugins").join("registry"),
@@ -126,7 +126,7 @@ impl Store {
     /// The index cache directory of one registry URL.
     pub fn index_dir(&self, url: &str) -> PathBuf {
         let h = Sha256::digest(url.as_bytes());
-        self.cache_dir.join(hermitty_plugin_package::hex(&h[..12]))
+        self.cache_dir.join(crabitty_plugin_package::hex(&h[..12]))
     }
 
     /// Where a downloaded archive is cached.

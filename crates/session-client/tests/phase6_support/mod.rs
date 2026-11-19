@@ -6,11 +6,11 @@
 
 use std::time::Duration;
 
-use hermitty_session_client::{Connection, RequestError};
-use hermitty_session_proto::msg::{
+use crabitty_session_client::{Connection, RequestError};
+use crabitty_session_proto::msg::{
     BrokerRoute, ControlMsg, DeviceInfo, DeviceRole, ErrorCode, Platform, Role,
 };
-use hermitty_session_proto::{Encoder, Lane, Message, features};
+use crabitty_session_proto::{Encoder, Lane, Message, features};
 
 use crate::support::{FakeDaemon, frame, hello, pair, server_hello, timing};
 
@@ -25,7 +25,7 @@ pub fn daemon_key() -> Vec<u8> {
 }
 
 pub fn daemon_key_id() -> [u8; 16] {
-    hermitty_session_client::key_id(&daemon_key())
+    crabitty_session_client::key_id(&daemon_key())
 }
 
 /// Every Phase 6 bit.
@@ -117,7 +117,7 @@ fn serving_with(
 /// (postcard without the variant index; the kind taken from `template`,
 /// a valid message of the same variant).
 pub fn raw6(template: &ControlMsg, m: &ControlMsg) -> Vec<u8> {
-    let (_, kind, _) = hermitty_session_proto::kind_of(&Message::Control(template.clone()));
+    let (_, kind, _) = crabitty_session_proto::kind_of(&Message::Control(template.clone()));
     assert_ne!(kind, 0, "the template encodes");
     let b = postcard::to_stdvec(m).expect("serialises");
     // Strip the variant index varint (one or two bytes).
@@ -143,7 +143,7 @@ pub fn error(code: ErrorCode, message: &str) -> ControlMsg {
     ControlMsg::Error {
         code,
         message: message.into(),
-        about: hermitty_session_proto::msg::ErrorAbout::Request,
+        about: crabitty_session_proto::msg::ErrorAbout::Request,
     }
 }
 
@@ -165,7 +165,7 @@ pub fn invitation() -> ControlMsg {
         }),
         uri: format!(
             "{}:v1?d=AAAA&n=h&e=100.64.0.1%3A7000&i=x&s=SECRETSECRET&x=1&r=rw",
-            hermitty_brand::PAIR_URI_SCHEME
+            crabitty_brand::PAIR_URI_SCHEME
         ),
     }
 }
@@ -214,6 +214,6 @@ pub fn is_protocol(e: &RequestError) -> bool {
     matches!(
         e,
         RequestError::Answer(_)
-            | RequestError::Client(hermitty_session_client::ClientError::Protocol(_))
+            | RequestError::Client(crabitty_session_client::ClientError::Protocol(_))
     )
 }

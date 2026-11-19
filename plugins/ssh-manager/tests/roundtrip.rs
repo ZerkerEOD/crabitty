@@ -6,7 +6,7 @@
 //! mutation run. Then the editor: every edit keeps the bytes of every
 //! line it does not change.
 
-use hermitty_plugin_ssh_manager::config::{Document, Kind};
+use crabitty_plugin_ssh_manager::config::{Document, Kind};
 
 fn roundtrip(bytes: &[u8]) {
     let d = Document::parse(bytes).expect("within the size limit");
@@ -149,14 +149,14 @@ fn odd_inputs_are_byte_identical() {
     assert!(
         Document::parse(&vec![
             b'a';
-            hermitty_plugin_ssh_manager::config::MAX_BYTES + 1
+            crabitty_plugin_ssh_manager::config::MAX_BYTES + 1
         ])
         .is_err()
     );
     assert!(
         Document::parse(&vec![
             b'\n';
-            hermitty_plugin_ssh_manager::config::MAX_LINES + 1
+            crabitty_plugin_ssh_manager::config::MAX_LINES + 1
         ])
         .is_err()
     );
@@ -190,12 +190,12 @@ fn mutations_are_byte_identical() {
 
 /// Edits on every block of every corpus file (and its CRLF variant) keep
 /// the bytes of every line outside the block (the body is
-/// `hermitty_plugin_ssh_manager::fuzz::config`, which asserts it).
+/// `crabitty_plugin_ssh_manager::fuzz::config`, which asserts it).
 #[test]
 fn edits_preserve_untouched_bytes() {
     for (_, bytes) in corpus() {
-        hermitty_plugin_ssh_manager::fuzz::config(&bytes);
-        hermitty_plugin_ssh_manager::fuzz::config(&to_crlf(&bytes));
+        crabitty_plugin_ssh_manager::fuzz::config(&bytes);
+        crabitty_plugin_ssh_manager::fuzz::config(&to_crlf(&bytes));
     }
 }
 

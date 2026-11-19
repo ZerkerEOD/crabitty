@@ -4,13 +4,13 @@
 
 mod term_support;
 
-use hermitty_vt_core::grid::CellFlags;
-use hermitty_vt_core::{Color, Underline};
+use crabitty_vt_core::grid::CellFlags;
+use crabitty_vt_core::{Color, Underline};
 use term_support::*;
 
 const FILL: &str = "abcdef\r\nghijkl\r\nmnopqr\r\nstuvwx";
 
-fn t(seq: &str) -> hermitty_vt_core::Terminal {
+fn t(seq: &str) -> crabitty_vt_core::Terminal {
     with(6, 4, &format!("{FILL}{seq}"))
 }
 
@@ -130,7 +130,7 @@ fn deccara_rectangle_and_stream() {
     // DECCARA: CSI Pt;Pl;Pb;Pr;Ps.. $ r with SGR 0, 1, 4, 5, 7, 22, 24,
     // 25, 27. DECSACE 2: exact rectangle; 0/1 (default): stream.
     let tt = t("\x1b[2*x\x1b[2;2;3;3;1;4$r");
-    let bold = |tt: &hermitty_vt_core::Terminal, r: u16, c: u16| {
+    let bold = |tt: &crabitty_vt_core::Terminal, r: u16, c: u16| {
         tt.grid()
             .active_row(r)
             .unwrap()

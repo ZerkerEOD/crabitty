@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use hermitty_config::dirs::AppDirs;
+use crabitty_config::dirs::AppDirs;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -82,14 +82,14 @@ fn check_install(prefix: Option<&str>, tag: &str) {
     let destdir = base.join("stage");
     let bin = base.join("bin");
     std::fs::create_dir_all(&home).unwrap();
-    let dir = hermitty_brand::DIR_NAME;
-    let app_id = hermitty_brand::APP_ID;
+    let dir = crabitty_brand::DIR_NAME;
+    let app_id = crabitty_brand::APP_ID;
 
     for name in [
-        hermitty_brand::BINARY_NAME,
-        hermitty_brand::GUI_BINARY_NAME,
-        hermitty_brand::SESSION_BINARY_NAME,
-        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        crabitty_brand::BINARY_NAME,
+        crabitty_brand::GUI_BINARY_NAME,
+        crabitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
     ] {
         stub(&bin.join(name));
     }
@@ -110,11 +110,11 @@ fn check_install(prefix: Option<&str>, tag: &str) {
     let lib = root.join("lib").join(dir);
 
     // The launcher and its helpers where the launcher looks for them.
-    assert!(root.join("bin").join(hermitty_brand::BINARY_NAME).is_file());
+    assert!(root.join("bin").join(crabitty_brand::BINARY_NAME).is_file());
     for h in [
-        hermitty_brand::GUI_BINARY_NAME,
-        hermitty_brand::SESSION_BINARY_NAME,
-        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        crabitty_brand::GUI_BINARY_NAME,
+        crabitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
     ] {
         assert!(lib.join(h).is_file(), "{h} not in {}", lib.display());
     }
@@ -123,9 +123,9 @@ fn check_install(prefix: Option<&str>, tag: &str) {
     // is there with its manifest and entry.
     let env = |k: &str| (k == "HOME").then(|| OsString::from(&home));
     for h in [
-        hermitty_brand::GUI_BINARY_NAME,
-        hermitty_brand::SESSION_BINARY_NAME,
-        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        crabitty_brand::GUI_BINARY_NAME,
+        crabitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
     ] {
         let d = AppDirs::resolve(false, &env, Some(&lib.join(h))).unwrap();
         assert_eq!(d.bundled.as_deref(), Some(lib.join("plugins").as_path()));
@@ -144,7 +144,7 @@ fn check_install(prefix: Option<&str>, tag: &str) {
             .join(format!("{app_id}.desktop")),
     )
     .unwrap();
-    let launcher = prefix_path.join("bin").join(hermitty_brand::BINARY_NAME);
+    let launcher = prefix_path.join("bin").join(crabitty_brand::BINARY_NAME);
     assert!(
         desktop
             .lines()
@@ -173,8 +173,8 @@ fn check_install(prefix: Option<&str>, tag: &str) {
     };
     let unit_name = format!(
         "{}-{}.service",
-        hermitty_brand::BINARY_NAME,
-        hermitty_brand::SESSION_SOCKET_NAME
+        crabitty_brand::BINARY_NAME,
+        crabitty_brand::SESSION_SOCKET_NAME
     );
     let unit = std::fs::read_to_string(unit_dir.join(&unit_name)).unwrap();
     let exec = format!(
@@ -182,7 +182,7 @@ fn check_install(prefix: Option<&str>, tag: &str) {
         prefix_path
             .join("lib")
             .join(dir)
-            .join(hermitty_brand::SESSION_BINARY_NAME)
+            .join(crabitty_brand::SESSION_BINARY_NAME)
             .display()
     );
     assert!(unit.lines().any(|l| l == exec), "{unit}");
@@ -190,7 +190,7 @@ fn check_install(prefix: Option<&str>, tag: &str) {
     // Uninstall removes all of it.
     run("uninstall", &home, &destdir, prefix.map(Path::new), &bin);
     assert!(!lib.exists());
-    assert!(!root.join("bin").join(hermitty_brand::BINARY_NAME).exists());
+    assert!(!root.join("bin").join(crabitty_brand::BINARY_NAME).exists());
     assert!(!unit_dir.join(&unit_name).exists());
     assert!(
         !root

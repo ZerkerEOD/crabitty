@@ -26,7 +26,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ZerkerEOD/hermitty/sdk/go/service"
+	"github.com/ZerkerEOD/crabitty/sdk/go/service"
 )
 
 const sdkName = "go-test/0"

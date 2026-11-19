@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-plugin-testkit"
+name = "crabitty-plugin-testkit"
 description = "Test harness for component plugins (docs/specs/plugins.md 11.1): loads a component into the real plugin host with fake panes, a recording UI, fake keychain, clipboard and network, and scripted events, so a plugin's tests and the SDK conformance plugins run the real component against the real host code."
 version.workspace = true
 edition.workspace = true
@@ -9,12 +9,12 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-config = { version = "0.0.0", path = "../config" }
-hermitty-core = { version = "0.0.0", path = "../core" }
-hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
-hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host" }
-hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-config = { version = "0.0.0", path = "../config" }
+crabitty-core = { version = "0.0.0", path = "../core" }
+crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+crabitty-plugin-host = { version = "0.0.0", path = "../plugin-host" }
+crabitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 toml = { workspace = true, features = ["display"] }
 # Compiles components in-process for the tests (the GUI never does: it
 # runs the plugin tool). Same pinned version and configuration as the host;
@@ -25,13 +25,13 @@ wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime
 [dev-dependencies]
 # The Go service test (tests/go_service.rs) drives the supervisor directly;
 # the service tests encode host-call arguments with the RPC value encoding.
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
 
 # The keychain tests: the Secret Service client against a fake service on
 # a private bus.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-hermitty-keychain = { version = "0.0.0", path = "../keychain", features = ["fake-service"] }
+crabitty-keychain = { version = "0.0.0", path = "../keychain", features = ["fake-service"] }
 
 [lints]
 workspace = true

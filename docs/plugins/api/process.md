@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/process@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/process@1.0.0-draft.1`.
 
 Brokered process spawning for service-tier plugins (ADR 0114: the host
 spawns, never the plugin). Only executables on the manifest's

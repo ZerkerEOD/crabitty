@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
 )
 
 func TestParse(t *testing.T) {

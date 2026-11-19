@@ -1,8 +1,8 @@
 //! Shared helpers for the `term_*` integration tests.
 #![allow(dead_code)]
 
-use hermitty_vt_core::grid::CellFlags;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::grid::CellFlags;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 /// A terminal of `cols` x `rows` with DECRQCRA enabled.
 pub fn term(cols: u16, rows: u16) -> Terminal {

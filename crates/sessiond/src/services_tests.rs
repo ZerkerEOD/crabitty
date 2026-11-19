@@ -6,10 +6,10 @@
 
 use std::time::Duration;
 
-use hermitty_session_proto::features;
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Role, SessionTarget};
+use crabitty_session_proto::features;
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Role, SessionTarget};
 
 use crate::testing::{TestConn, TestDaemon, TestOptions, attach_params, eventually, private_root};
 
@@ -96,7 +96,7 @@ fn daemon_events_reach_channels_and_tail_subscribers() {
             .iter()
             .all(|e| !matches!(
                 e,
-                crate::testing::TestEvent::Msg(hermitty_session_proto::Message::Control(
+                crate::testing::TestEvent::Msg(crabitty_session_proto::Message::Control(
                     ControlMsg::EventNotice { json }
                 )) if json.contains("\"bell\"")
             ))
@@ -418,7 +418,7 @@ fn hooks_without_a_plugin_fail_open_and_stray_confirm_answers_are_ignored() {
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(None));
     c.send(ControlMsg::ConfirmAnswer {
         id: 99,
-        choice: hermitty_session_proto::msg::ConfirmChoice::Accept,
+        choice: crabitty_session_proto::msg::ConfirmChoice::Accept,
     });
     c.send(ControlMsg::Ping { nonce: 5 });
     c.expect("Pong", |m| matches!(m, ControlMsg::Pong { nonce: 5 }));
@@ -434,9 +434,9 @@ fn parked_panes_send_tray_previews_while_a_tray_is_expanded() {
     c.send(ControlMsg::Intent {
         id: 1,
         rev: 0,
-        intent: hermitty_session_proto::intent::Intent::Park {
+        intent: crabitty_session_proto::intent::Intent::Park {
             pane: p,
-            reason: hermitty_session_proto::intent::ParkReason::User,
+            reason: crabitty_session_proto::intent::ParkReason::User,
         },
     });
     // Collapsed: nothing is computed.
@@ -445,13 +445,13 @@ fn parked_panes_send_tray_previews_while_a_tray_is_expanded() {
             .iter()
             .all(|e| !matches!(
                 e,
-                crate::testing::TestEvent::Msg(hermitty_session_proto::Message::Control(
+                crate::testing::TestEvent::Msg(crabitty_session_proto::Message::Control(
                     ControlMsg::TrayPreview { .. }
                 ))
             ))
     );
     c.send(ControlMsg::Presence(
-        hermitty_session_proto::msg::Presence {
+        crabitty_session_proto::msg::Presence {
             focused: true,
             tray_expanded: true,
             ..Default::default()
@@ -512,12 +512,12 @@ fn a_late_tray_gets_the_previews_without_new_output() {
     a.send(ControlMsg::Intent {
         id: 1,
         rev: 0,
-        intent: hermitty_session_proto::intent::Intent::Park {
+        intent: crabitty_session_proto::intent::Intent::Park {
             pane: p,
-            reason: hermitty_session_proto::intent::ParkReason::User,
+            reason: crabitty_session_proto::intent::ParkReason::User,
         },
     });
-    let expanded = hermitty_session_proto::msg::Presence {
+    let expanded = crabitty_session_proto::msg::Presence {
         focused: true,
         tray_expanded: true,
         ..Default::default()
@@ -572,20 +572,20 @@ struct Collected {
     ended: std::sync::Mutex<Vec<u64>>,
 }
 
-impl hermitty_core::plugins::OutputSink for Collected {
-    fn lines(&self, _: hermitty_core::layout::PaneId, lines: &[String]) {
+impl crabitty_core::plugins::OutputSink for Collected {
+    fn lines(&self, _: crabitty_core::layout::PaneId, lines: &[String]) {
         self.lines.lock().unwrap().extend(lines.iter().cloned());
     }
 }
 
-impl hermitty_core::plugins::RecordSink for Collected {
-    fn bytes(&self, _: hermitty_core::layout::PaneId, _: u64, data: &[u8]) {
+impl crabitty_core::plugins::RecordSink for Collected {
+    fn bytes(&self, _: crabitty_core::layout::PaneId, _: u64, data: &[u8]) {
         self.bytes.lock().unwrap().extend_from_slice(data);
     }
-    fn ended(&self, _: hermitty_core::layout::PaneId, total: u64) {
+    fn ended(&self, _: crabitty_core::layout::PaneId, total: u64) {
         self.ended.lock().unwrap().push(total);
     }
-    fn resized(&self, _: hermitty_core::layout::PaneId, rows: u16, cols: u16) {
+    fn resized(&self, _: crabitty_core::layout::PaneId, rows: u16, cols: u16) {
         self.resized.lock().unwrap().push((cols, rows));
     }
 }
@@ -599,7 +599,7 @@ fn matched_lines(td: &TestDaemon) -> Vec<String> {
 
 #[test]
 fn a_trigger_matches_a_completed_line_of_a_daemon_pane() {
-    use hermitty_core::plugins::PaneAccess as _;
+    use crabitty_core::plugins::PaneAccess as _;
     let td = daemon(TRIGGER_TO_TEST);
     let c = td.connect();
     let (_, p) = session(&c, "deploy");
@@ -613,8 +613,8 @@ fn a_trigger_matches_a_completed_line_of_a_daemon_pane() {
     let plugin = std::sync::Arc::new(Collected::default());
     let view = td.ports().panes_view.clone().unwrap();
     assert!(view.subscribe_output(
-        hermitty_core::layout::PaneId(p.0),
-        Some(plugin.clone() as std::sync::Arc<dyn hermitty_core::plugins::OutputSink>)
+        crabitty_core::layout::PaneId(p.0),
+        Some(plugin.clone() as std::sync::Arc<dyn crabitty_core::plugins::OutputSink>)
     ));
     td.scripts()
         .output(p, b"\x1b[32mDeployment succeeded\x1b[m\r\n$ ");
@@ -638,7 +638,7 @@ fn a_trigger_matches_a_completed_line_of_a_daemon_pane() {
         "{m:?}"
     );
     // The plugin unsubscribes: the trigger keeps its tap.
-    assert!(view.subscribe_output(hermitty_core::layout::PaneId(p.0), None));
+    assert!(view.subscribe_output(crabitty_core::layout::PaneId(p.0), None));
     assert!(h.has_lines(crate::panes::LineTap::Events));
     assert!(!h.has_lines(crate::panes::LineTap::Plugins));
     // Renamed out of the trigger's filter: the tap goes.
@@ -650,21 +650,21 @@ fn a_trigger_matches_a_completed_line_of_a_daemon_pane() {
         !h.has_lines(crate::panes::LineTap::Events)
     });
     // A gone pane cannot be subscribed.
-    assert!(!view.subscribe_output(hermitty_core::layout::PaneId(9_999_999), None));
+    assert!(!view.subscribe_output(crabitty_core::layout::PaneId(9_999_999), None));
 }
 
 #[test]
 fn a_plugin_records_a_daemon_panes_output_and_resizes() {
-    use hermitty_core::plugins::PaneAccess as _;
+    use crabitty_core::plugins::PaneAccess as _;
     let td = daemon("");
     let c = td.connect();
     let (_, p) = session(&c, "rec");
     let view = td.ports().panes_view.clone().unwrap();
     let rec = std::sync::Arc::new(Collected::default());
-    let cp = hermitty_core::layout::PaneId(p.0);
+    let cp = crabitty_core::layout::PaneId(p.0);
     assert!(view.record_output(
         cp,
-        Some(rec.clone() as std::sync::Arc<dyn hermitty_core::plugins::RecordSink>)
+        Some(rec.clone() as std::sync::Arc<dyn crabitty_core::plugins::RecordSink>)
     ));
     td.scripts().output(p, b"\x1b[1mbold\x1b[m out\r\n");
     eventually("the recorded bytes", || {
@@ -686,7 +686,7 @@ fn a_plugin_records_a_daemon_panes_output_and_resizes() {
     td.scripts().output(p, b"after\r\n");
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(rec.bytes.lock().unwrap().len(), 17);
-    assert!(!view.record_output(hermitty_core::layout::PaneId(9_999_999), None));
+    assert!(!view.record_output(crabitty_core::layout::PaneId(9_999_999), None));
 }
 
 // ------------------------------------------------------------- monitors
@@ -710,11 +710,11 @@ channels = ["t"]
 "#;
 
 /// The `test` channel's events of `kind` for pane `p`.
-fn monitor_events(td: &TestDaemon, kind: hermitty_notify::EventKind, p: PaneId) -> usize {
+fn monitor_events(td: &TestDaemon, kind: crabitty_notify::EventKind, p: PaneId) -> usize {
     test_channel_lines(td)
         .iter()
         .filter_map(|l| {
-            hermitty_notify::Event::from_json(l, &hermitty_notify::EventLimits::default()).ok()
+            crabitty_notify::Event::from_json(l, &crabitty_notify::EventLimits::default()).ok()
         })
         .filter(|e| e.kind == kind && e.pane.as_ref().map(|r| r.id) == Some(p.0))
         .count()
@@ -738,7 +738,7 @@ fn after_a_quiet_stretch(td: &TestDaemon, p: PaneId) {
 
 #[test]
 fn monitors_of_a_profile_and_of_the_intent_raise_activity_and_silence() {
-    use hermitty_notify::EventKind;
+    use crabitty_notify::EventKind;
     let td = daemon(MONITORS);
     let c = td.connect();
     // A pane of the monitoring profile.
@@ -776,7 +776,7 @@ fn monitors_of_a_profile_and_of_the_intent_raise_activity_and_silence() {
     other.send(ControlMsg::Intent {
         id: 1,
         rev: 0,
-        intent: hermitty_session_proto::intent::Intent::SetMonitor {
+        intent: crabitty_session_proto::intent::Intent::SetMonitor {
             pane: q,
             activity: true,
             silence_s: 0,
@@ -884,9 +884,9 @@ include_command = true
     let e = test_channel_lines(&td)
         .iter()
         .filter_map(|l| {
-            hermitty_notify::Event::from_json(l, &hermitty_notify::EventLimits::default()).ok()
+            crabitty_notify::Event::from_json(l, &crabitty_notify::EventLimits::default()).ok()
         })
-        .find(|e| e.kind == hermitty_notify::EventKind::CommandFinished)
+        .find(|e| e.kind == crabitty_notify::EventKind::CommandFinished)
         .unwrap();
     assert_eq!(e.data["command"], "make \u{4e2d}\u{6587} all", "{e:?}");
 }

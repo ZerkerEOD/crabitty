@@ -11,8 +11,8 @@
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use hermitty_core::Waker;
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_core::Waker;
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 
 use crate::encode::sanitize_text;
 
@@ -128,7 +128,7 @@ fn is_enter(ev: &KeyEvent) -> bool {
     matches!(
         ev.key,
         Key::Named(NamedKey::Enter)
-            | Key::Named(NamedKey::Keypad(hermitty_vt_core::input::KeypadKey::Enter))
+            | Key::Named(NamedKey::Keypad(crabitty_vt_core::input::KeypadKey::Enter))
     )
 }
 

@@ -3,8 +3,8 @@
 
 mod parser_support;
 
-use hermitty_vt_core::config::{C1Policy, Limits, MAX_INTERMEDIATES, MAX_PARAM_VALUE, MAX_PARAMS};
-use hermitty_vt_core::parser::{Parser, StringKind, Terminator};
+use crabitty_vt_core::config::{C1Policy, Limits, MAX_INTERMEDIATES, MAX_PARAM_VALUE, MAX_PARAMS};
+use crabitty_vt_core::parser::{Parser, StringKind, Terminator};
 use parser_support::{Action, Recorder, normalize, parse, parse_with};
 
 fn csi_params(n: usize) -> Vec<u8> {

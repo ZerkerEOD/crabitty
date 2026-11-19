@@ -5,10 +5,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use hermitty_crypto::KeyId;
-use hermitty_mobile_push::open::state::{HostEntry, MAX_HOSTS, MAX_NAME, PushFile, StateError};
-use hermitty_pairing::KnownDaemons;
-use hermitty_relay_client::SeqStore;
+use crabitty_crypto::KeyId;
+use crabitty_mobile_push::open::state::{HostEntry, MAX_HOSTS, MAX_NAME, PushFile, StateError};
+use crabitty_pairing::KnownDaemons;
+use crabitty_relay_client::SeqStore;
 
 use crate::api::CoreError;
 use crate::api::ctx::Ctx;
@@ -47,7 +47,7 @@ pub fn update<R>(ctx: &Ctx, f: impl FnOnce(&mut PushFile) -> R) -> Result<R, Cor
 /// A known daemon's name as the index keeps it (no control characters,
 /// at most 255 bytes).
 fn clean_name(s: &str) -> String {
-    let mut out = hermitty_relay_client::notice::sanitise(s);
+    let mut out = crabitty_relay_client::notice::sanitise(s);
     while out.len() > MAX_NAME {
         out.pop();
     }
@@ -144,7 +144,7 @@ impl SeqStore for FileSeq {
 
 #[cfg(test)]
 mod tests {
-    use hermitty_mobile_push::open::state::RelayEntry;
+    use crabitty_mobile_push::open::state::RelayEntry;
 
     use super::*;
 

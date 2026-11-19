@@ -7,7 +7,7 @@
 //! ASCII keys" and "C0 controls" tables, which describe the same legacy
 //! behaviour; DEC STD 070 / VT100 User Guide table 3-5 for the Ctrl mapping.
 
-use hermitty_vt_core::input::{
+use crabitty_vt_core::input::{
     InputModes, Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, NamedKey, encode_key,
 };
 

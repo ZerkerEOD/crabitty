@@ -1,7 +1,7 @@
 //! Every manifest in the repository parses: the bundled plugins and the
 //! SDK template (plugins spec 12, 11).
 
-use hermitty_plugin_api::{Manifest, PluginKind};
+use crabitty_plugin_api::{Manifest, PluginKind};
 
 fn read(rel: &str) -> Manifest {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

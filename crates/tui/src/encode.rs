@@ -19,7 +19,7 @@
 //! (clipboard write, base64), `OSC 9`/`99`/`777` (notifications), `BEL`,
 //! and Kitty graphics `APC G` from [`crate::image`].
 
-use hermitty_vt_core::Underline;
+use crabitty_vt_core::Underline;
 
 use crate::CursorSpot;
 use crate::caps::{ColorDepth, NotifyProtocol, OuterCaps};
@@ -724,12 +724,12 @@ pub(crate) fn base64(data: &[u8], out: &mut Vec<u8>) {
 // ------------------------------------------------------------------ colours
 
 /// The xterm 256-colour palette's RGB values (used to pick nearest colours).
-fn palette() -> &'static [hermitty_vt_core::grid::Rgb; 256] {
-    static P: std::sync::OnceLock<[hermitty_vt_core::grid::Rgb; 256]> = std::sync::OnceLock::new();
-    P.get_or_init(hermitty_vt_core::grid::xterm_palette)
+fn palette() -> &'static [crabitty_vt_core::grid::Rgb; 256] {
+    static P: std::sync::OnceLock<[crabitty_vt_core::grid::Rgb; 256]> = std::sync::OnceLock::new();
+    P.get_or_init(crabitty_vt_core::grid::xterm_palette)
 }
 
-fn dist(a: (u8, u8, u8), b: hermitty_vt_core::grid::Rgb) -> u32 {
+fn dist(a: (u8, u8, u8), b: crabitty_vt_core::grid::Rgb) -> u32 {
     // Weighted squared distance (a common perceptual approximation).
     let dr = i32::from(a.0) - i32::from(b.r);
     let dg = i32::from(a.1) - i32::from(b.g);

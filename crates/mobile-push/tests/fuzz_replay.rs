@@ -11,10 +11,10 @@ use std::path::Path;
 type Body = fn(&[u8]);
 
 const TARGETS: &[(&str, Body)] = &[
-    ("push_open", hermitty_mobile_push::open::fuzz::push_open),
+    ("push_open", crabitty_mobile_push::open::fuzz::push_open),
     (
         "webpush_body",
-        hermitty_mobile_push::open::fuzz::webpush_body,
+        crabitty_mobile_push::open::fuzz::webpush_body,
     ),
 ];
 
@@ -22,7 +22,7 @@ const TARGETS: &[(&str, Body)] = &[
 fn fuzz_seeds_and_regressions_replay() {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");
     if std::env::var_os("MOBILE_PUSH_WRITE_SEEDS").is_some() {
-        for (target, name, data) in hermitty_mobile_push::open::fuzz::seeds() {
+        for (target, name, data) in crabitty_mobile_push::open::fuzz::seeds() {
             let dir = base.join("seeds").join(target);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(name), data).unwrap();

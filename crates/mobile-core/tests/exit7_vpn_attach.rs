@@ -3,8 +3,8 @@
 //! against the real daemon (`TestDaemon` with its device registry and its
 //! TLS listener on loopback, real TLS 1.3 pinned to the daemon key, the
 //! "VPN or LAN" path of 7.1):
-//! - the pairing URI the daemon made goes through a QR code (`hermitty_qr::encode`,
-//!   then its reader, `hermitty_qr::read::data`), is read offline as the
+//! - the pairing URI the daemon made goes through a QR code (`crabitty_qr::encode`,
+//!   then its reader, `crabitty_qr::read::data`), is read offline as the
 //!   confirmation sheet does (`parse_pair_input`: name, fingerprint,
 //!   endpoint) and the phone pairs with it through the device agent;
 //! - the phone lists the host's sessions, attaches to one through its
@@ -29,12 +29,12 @@ mod exit7_common;
 
 use std::time::Duration;
 
-use exit7_common::{Phone, T, invite, last_pane, session, tls_daemon, until, wait};
-use hermitty_mobile_core::testing::TerminalEvent;
-use hermitty_mobile_core::{
+use crabitty_mobile_core::testing::TerminalEvent;
+use crabitty_mobile_core::{
     AttachTarget, ConnState, DeviceRole, KeyCode, KeyEvent, Modifiers, NetworkKind, PairInputKind,
     RouteKind, fingerprint_of, parse_pair_input,
 };
+use exit7_common::{Phone, T, invite, last_pane, session, tls_daemon, until, wait};
 
 fn enter() -> KeyEvent {
     KeyEvent {
@@ -59,8 +59,8 @@ fn pairs_over_tls_lists_attaches_types_survives_roaming_and_detaches() {
     // The confirmation sheet, offline (5.3 item 1).
     let inv = invite(&admin, DeviceRole::ReadWrite, true, false, false);
     // The QR code the host shows, read back as the phone's scanner does.
-    let qr = hermitty_qr::encode(inv.uri.as_bytes()).expect("the URI fits a QR code");
-    let scanned = String::from_utf8(hermitty_qr::read::data(&qr).expect("decoded")).expect("text");
+    let qr = crabitty_qr::encode(inv.uri.as_bytes()).expect("the URI fits a QR code");
+    let scanned = String::from_utf8(crabitty_qr::read::data(&qr).expect("decoded")).expect("text");
     assert_eq!(scanned, inv.uri);
     let preview = parse_pair_input(scanned.clone());
     assert_eq!(preview.kind, PairInputKind::Invitation);
@@ -115,7 +115,7 @@ fn pairs_over_tls_lists_attaches_types_survives_roaming_and_detaches() {
     until("the history on screen", T, || {
         t.visible_text().contains("history before the phone")
     });
-    let before = hermitty_mobile_core::testing::draw_soft(&t).expect("a frame");
+    let before = crabitty_mobile_core::testing::draw_soft(&t).expect("a frame");
 
     // Typing reaches the program; its echo comes back.
     t.text("echo phone".into());
@@ -131,7 +131,7 @@ fn pairs_over_tls_lists_attaches_types_survives_roaming_and_detaches() {
     });
     // The echo in a captured frame (20.4): drawn, and other pixels than
     // before it.
-    let after = hermitty_mobile_core::testing::draw_soft(&t).expect("a frame");
+    let after = crabitty_mobile_core::testing::draw_soft(&t).expect("a frame");
     let mut colours: Vec<&[u8]> = after.pixels.chunks(4).collect();
     colours.sort_unstable();
     colours.dedup();

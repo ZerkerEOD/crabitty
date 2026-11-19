@@ -35,8 +35,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::ids as wire;
-use hermitty_session_proto::intent::{Intent, Launch};
+use crabitty_session_proto::ids as wire;
+use crabitty_session_proto::intent::{Intent, Launch};
 
 use super::PaneState;
 use crate::jobs::TypingFacts;
@@ -61,8 +61,8 @@ pub(super) fn wt(t: TabId) -> wire::TabId {
 }
 
 /// The wire form of a direction.
-pub(super) fn wdir(d: Direction) -> hermitty_session_proto::intent::Dir {
-    use hermitty_session_proto::intent::Dir;
+pub(super) fn wdir(d: Direction) -> crabitty_session_proto::intent::Dir {
+    use crabitty_session_proto::intent::Dir;
     match d {
         Direction::Left => Dir::Left,
         Direction::Right => Dir::Right,
@@ -375,7 +375,7 @@ impl Model {
     #[cfg(test)]
     pub(super) fn set_tree(&mut self, tab: TabId, tree: &SplitTree) -> bool {
         use crate::session_layout::IdentityIds;
-        let facts = |p: PaneId| hermitty_session_proto::layout::PaneFacts {
+        let facts = |p: PaneId| crabitty_session_proto::layout::PaneFacts {
             pane: wp(p),
             instance: wire::Instance(0),
             profile: None,
@@ -434,7 +434,7 @@ mod tests {
             .apply(
                 &Intent::Split {
                     pane: wp(a),
-                    axis: hermitty_session_proto::intent::Axis::Horizontal,
+                    axis: crabitty_session_proto::intent::Axis::Horizontal,
                     launch: no_launch(),
                 },
                 &HashMap::new(),

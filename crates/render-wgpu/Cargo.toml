@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-render-wgpu"
+name = "crabitty-render-wgpu"
 description = "wgpu backend for the renderer: DX12 with DirectComposition on Windows (ADR 0110), Vulkan for offscreen tests on Linux, Metal and Vulkan on mobile later (ADR 0116)."
 version.workspace = true
 edition.workspace = true
@@ -10,9 +10,9 @@ publish.workspace = true
 
 # wgpu is pinned exactly and upgraded quarterly (ADR 0102). Features: DX12
 # (Windows product path) and Vulkan (Linux developer machines and offscreen
-# tests); no GLES (Linux ships hermitty-render-gl), no WebGPU.
+# tests); no GLES (Linux ships crabitty-render-gl), no WebGPU.
 [dependencies]
-hermitty-render = { version = "0.0.0", path = "../render" }
+crabitty-render = { version = "0.0.0", path = "../render" }
 bytemuck.workspace = true
 raw-window-handle.workspace = true
 wgpu.workspace = true

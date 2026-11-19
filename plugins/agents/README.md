@@ -101,6 +101,6 @@ Still Unverified (each isolated in one place, with hand-written fixtures in `tes
   host), `tests/fuzz_replay.rs`.
 - `tests/exit_agents.rs`: spec 23.5 item 8 in the real headless plugin host with the real
   supervisor, sandbox launcher and broker; `long_permission_hold_is_not_cut` (125 s hold) is
-  ignored by default: `cargo test -p hermitty-plugin-agents --test exit_agents -- --ignored
+  ignored by default: `cargo test -p crabitty-plugin-agents --test exit_agents -- --ignored
   long_permission_hold` after `cargo build --workspace --bins`.
 - Fuzz: `fuzz/` (`claude_transcript`, `codex_rollout`, `hook_json`).

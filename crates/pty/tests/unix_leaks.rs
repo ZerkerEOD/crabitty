@@ -7,7 +7,7 @@
 mod common;
 
 use common::{Collector, command, options, with_timeout};
-use hermitty_pty::spawn;
+use crabitty_pty::spawn;
 
 fn open_fds() -> usize {
     std::fs::read_dir("/proc/self/fd").unwrap().count()
@@ -63,7 +63,7 @@ fn spawn_kill_loops_leak_nothing() {
             // Drop reader, writer and control without reading, then wait.
             1 => {
                 let pty = spawn(&options(command("sleep", &["1000"]))).unwrap();
-                let hermitty_pty::Pty {
+                let crabitty_pty::Pty {
                     reader,
                     writer,
                     control,

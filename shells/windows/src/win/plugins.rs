@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use hermitty_plugin_host::platform::PlatformFactory;
+use crabitty_plugin_host::platform::PlatformFactory;
 
 /// `clipboard.read` for plugins (after the host's first-use prompt, spec
 /// 6.8): `CF_UNICODETEXT` read on the plugin's worker thread. Without a
@@ -14,7 +14,7 @@ use hermitty_plugin_host::platform::PlatformFactory;
 /// calling task, which Win32 allows from any thread.
 struct WinClipboard;
 
-impl hermitty_plugin_host::seams::ClipboardSource for WinClipboard {
+impl crabitty_plugin_host::seams::ClipboardSource for WinClipboard {
     fn read_text(&self) -> Result<String, String> {
         let units = super::sys::clipboard_get(windows::Win32::Foundation::HWND::default())
             .ok_or_else(|| "the clipboard holds no text or is busy".to_owned())?;
@@ -25,7 +25,7 @@ impl hermitty_plugin_host::seams::ClipboardSource for WinClipboard {
 
 /// Installs the factory (cheap: no plugin code runs).
 pub(crate) fn install() {
-    hermitty_core::plugins::set_bridge_factory(Arc::new(
+    crabitty_core::plugins::set_bridge_factory(Arc::new(
         PlatformFactory::new().with_clipboard(Arc::new(WinClipboard)),
     ));
 }

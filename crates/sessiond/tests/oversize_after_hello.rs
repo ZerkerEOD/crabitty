@@ -13,10 +13,10 @@ use std::io::{Read as _, Write as _};
 use std::sync::mpsc;
 use std::time::Instant;
 
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Message};
-use hermitty_session_proto::{Decoder, Encoder, FrameHeader, Lane, Limits, kind_of};
-use hermitty_session_transport::{Autostart, connect_local};
-use hermitty_sessiond::testing::TestDaemon;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Message};
+use crabitty_session_proto::{Decoder, Encoder, FrameHeader, Lane, Limits, kind_of};
+use crabitty_session_transport::{Autostart, connect_local};
+use crabitty_sessiond::testing::TestDaemon;
 
 /// The `max_frame` this client offers (below the daemon's default, so the
 /// negotiated value is this one).
@@ -24,13 +24,13 @@ const OFFERED_MAX_FRAME: u32 = 64 << 10;
 
 fn hello() -> Message {
     Message::Control(ControlMsg::ClientHello {
-        magic: hermitty_brand::SESSION_PROTO_MAGIC,
+        magic: crabitty_brand::SESSION_PROTO_MAGIC,
         versions: [1, 1],
         app_version: "test".into(),
         client_kind: ClientKind::Gui,
         features: 0,
-        conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-        saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+        conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+        saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
         max_frame: OFFERED_MAX_FRAME,
         resume: false,
     })
@@ -42,7 +42,7 @@ fn an_oversize_control_message_after_the_hello_closes_only_that_connection() {
     let mut reader = connect_local(&td.endpoint(), Autostart::Never).expect("connect");
     let mut t = reader.split_writer().expect("a writer");
     let mut out = Vec::new();
-    Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false)
+    Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false)
         .encode(&hello(), &mut out)
         .unwrap();
     t.write_all(&out).unwrap();

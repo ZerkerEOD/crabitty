@@ -1,4 +1,4 @@
-package hermitty:plugin@1.0.0-draft.1;
+package crabitty:plugin@1.0.0-draft.1;
 
 /// Events from the terminal (spec 6.5). A plugin subscribes to kinds; each kind
 /// needs a capability. Events arrive in batches through `guest.on-events`, on

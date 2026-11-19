@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::Identity;
+use crabitty_crypto::Identity;
 use rustls::RootCertStore;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::ServerCertVerifier;
@@ -45,7 +45,7 @@ pub fn config(dir: &std::path::Path) -> CoreConfig {
 
 // ------------------------------------------------------------------ signer
 
-/// [`PlatformSigner`] with software keys (`hermitty_crypto::Identity`),
+/// [`PlatformSigner`] with software keys (`crabitty_crypto::Identity`),
 /// answering DER as a platform does.
 #[derive(Default)]
 pub struct SoftwareSigner {
@@ -402,9 +402,9 @@ impl Clock for ManualClock {
 /// mobile spec 20.4); `None` when there is nothing to draw.
 #[cfg(feature = "testing")]
 #[must_use]
-pub fn draw_soft(t: &crate::api::TerminalSession) -> Option<hermitty_render::Image> {
-    use hermitty_render::{Backend, Image, RenderOptions, Renderer, SoftBackend, SurfaceSize};
-    use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
+pub fn draw_soft(t: &crate::api::TerminalSession) -> Option<crabitty_render::Image> {
+    use crabitty_render::{Backend, Image, RenderOptions, Renderer, SoftBackend, SurfaceSize};
+    use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
     let fc = FontConfig {
         families: vec!["TestMono".into()],
         size_pt: 12.0,
@@ -414,7 +414,7 @@ pub fn draw_soft(t: &crate::api::TerminalSession) -> Option<hermitty_render::Ima
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .ok()?;
     let mut r = Renderer::new(
@@ -462,7 +462,7 @@ mod tests {
         core.on_foreground();
         core.on_network_changed(crate::api::NetworkKind::Wifi);
         core.on_background();
-        assert_eq!(crate::brand().product_name, hermitty_brand::PRODUCT_NAME);
+        assert_eq!(crate::brand().product_name, crabitty_brand::PRODUCT_NAME);
         assert_eq!(
             crate::parse_pair_input("hello".into()).kind,
             crate::api::PairInputKind::Unknown

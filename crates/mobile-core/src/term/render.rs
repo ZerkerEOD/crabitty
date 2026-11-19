@@ -6,9 +6,9 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use hermitty_mobile_surface::FrameSource;
-use hermitty_render::{BackendCaps, GridGeometry, PreparedFrame, Renderer, ViewInput};
-use hermitty_vt_core::grid::RowId;
+use crabitty_mobile_surface::FrameSource;
+use crabitty_render::{BackendCaps, GridGeometry, PreparedFrame, Renderer, ViewInput};
+use crabitty_vt_core::grid::RowId;
 
 use super::dial::lock;
 use super::session::Inner;

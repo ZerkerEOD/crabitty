@@ -9,10 +9,10 @@
 
 use std::hash::{Hash, Hasher};
 
-use hermitty_text::FaceStyle;
-use hermitty_vt_core::grid::{CellFlags, LineAttr, RowRef};
+use crabitty_text::FaceStyle;
+use crabitty_vt_core::grid::{CellFlags, LineAttr, RowRef};
 
-use hermitty_vt_core::grid::Underline;
+use crabitty_vt_core::grid::Underline;
 
 use crate::color::{Colors, Paint, resolve_marked};
 use crate::view::HighlightColors;
@@ -75,7 +75,7 @@ impl RowContent {
         let mut h = FastHasher::default();
         h.write_usize(self.paints.len());
         for p in &self.paints {
-            let rgb = |c: hermitty_vt_core::grid::Rgb| {
+            let rgb = |c: crabitty_vt_core::grid::Rgb| {
                 u64::from(c.r) | u64::from(c.g) << 8 | u64::from(c.b) << 16
             };
             let w =
@@ -159,7 +159,7 @@ impl RowContent {
             let squeezed = !wide && {
                 let first = cell.cell().ch().unwrap_or(' ');
                 !first.is_ascii()
-                    && hermitty_vt_core::unicode::cluster_width(
+                    && crabitty_vt_core::unicode::cluster_width(
                         &self.text[start as usize..],
                         ambiguous_wide,
                     ) >= 2
@@ -262,7 +262,7 @@ impl Hasher for FastHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_vt_core::{Config, Size, Terminal};
+    use crabitty_vt_core::{Config, Size, Terminal};
 
     fn term(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {
         let mut t = Terminal::new(Config {

@@ -3,11 +3,11 @@
 //! `guest.on-ui`) over the RPC channel (WIRE.md), calling back into the
 //! host through [`crate::host::RpcHost`] while it handles one.
 
-use hermitty_plugin_rpc::api::{ActivateArgs, GuestResult, RunActionArgs, names};
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::client::{Incoming, PluginConn};
-use hermitty_plugin_rpc::conn::ConnError;
-use hermitty_plugin_rpc::value::Value;
+use crabitty_plugin_rpc::api::{ActivateArgs, GuestResult, RunActionArgs, names};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::client::{Incoming, PluginConn};
+use crabitty_plugin_rpc::conn::ConnError;
+use crabitty_plugin_rpc::value::Value;
 
 use crate::app::App;
 use crate::host::{RpcHost, Store};

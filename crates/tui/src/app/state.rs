@@ -8,15 +8,15 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use hermitty_config::remote::StatusPosition;
-use hermitty_core::keybind::Chord;
-use hermitty_core::layout::{Axis, PaneId, SplitPath, TabId};
-use hermitty_core::session::{
+use crabitty_config::remote::StatusPosition;
+use crabitty_core::keybind::Chord;
+use crabitty_core::layout::{Axis, PaneId, SplitPath, TabId};
+use crabitty_core::session::{
     ConnectionState, IntentId, Presence, Role, SessionInfoView, ViewMode,
 };
-use hermitty_core::session_layout::{CELL_PARAMS, ClientView, client_view, task_elapsed};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::input::{
+use crabitty_core::session_layout::{CELL_PARAMS, ClientView, client_view, task_elapsed};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::input::{
     Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind, MouseTracking,
     NamedKey,
 };
@@ -65,7 +65,7 @@ pub struct AppConfig {
     /// Programs may set the clipboard (`clipboard.osc52_write`).
     pub osc52_write: bool,
     /// Search rules.
-    pub search: hermitty_config::model::Search,
+    pub search: crabitty_config::model::Search,
     /// Chrome colours.
     pub theme: Theme,
 }
@@ -85,7 +85,7 @@ impl Default for AppConfig {
             bell_forward: true,
             desktop_notifications: false,
             osc52_write: true,
-            search: hermitty_config::model::Search::default(),
+            search: crabitty_config::model::Search::default(),
             theme: Theme::default(),
         }
     }
@@ -105,7 +105,7 @@ impl AppConfig {
     /// The client's settings from a loaded configuration; warnings for
     /// entries that do not apply (a bad prefix key is skipped, never fatal).
     #[must_use]
-    pub fn from_config(c: &hermitty_config::Config, caps: &OuterCaps) -> (Self, Vec<String>) {
+    pub fn from_config(c: &crabitty_config::Config, caps: &OuterCaps) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
         let client = &c.client;
         let mut bindings = PrefixBindings::defaults();
@@ -150,9 +150,9 @@ impl AppConfig {
             help,
             status: client.status,
             copy_on_select: client.copy_on_select,
-            bell_forward: client.bell == hermitty_config::remote::Bell::Forward,
+            bell_forward: client.bell == crabitty_config::remote::Bell::Forward,
             desktop_notifications: client.desktop_notifications,
-            osc52_write: c.clipboard.osc52_write == hermitty_config::model::Osc52Write::Allow,
+            osc52_write: c.clipboard.osc52_write == crabitty_config::model::Osc52Write::Allow,
             search: c.search.clone(),
             theme,
         };

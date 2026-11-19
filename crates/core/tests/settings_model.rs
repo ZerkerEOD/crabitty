@@ -5,9 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use hermitty_config::edit::{self, Edit, Table, Value};
-use hermitty_config::{ApplyScope, Config, Layer, SETTINGS, Sources, parse_str};
-use hermitty_core::settings::{LayerValues, SettingsModel, ValueKind, ValueSource, Widget};
+use crabitty_config::edit::{self, Edit, Table, Value};
+use crabitty_config::{ApplyScope, Config, Layer, SETTINGS, Sources, parse_str};
+use crabitty_core::settings::{LayerValues, SettingsModel, ValueKind, ValueSource, Widget};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../config/tests/edit-corpus");
 
@@ -27,7 +27,7 @@ fn one_row_per_key_in_screen_order() {
     assert_eq!(unique.len(), rows.len());
     assert_eq!(unique, table);
     // Screen order is the layout's, not the config table's.
-    let layout: Vec<_> = hermitty_core::settings::LAYOUT
+    let layout: Vec<_> = crabitty_core::settings::LAYOUT
         .iter()
         .map(|(p, _, _)| *p)
         .collect();
@@ -97,7 +97,7 @@ fn titles_are_short_labels_without_code() {
         assert_eq!(m.row(p).unwrap().read_only_reason(), None, "{p}");
     }
     let c = Config {
-        theme: hermitty_config::model::ThemeSetting::FollowSystem {
+        theme: crabitty_config::model::ThemeSetting::FollowSystem {
             dark: "abyssal".into(),
             light: "sand-dollar".into(),
         },
@@ -227,7 +227,7 @@ fn every_scalar_list_and_colour_key_is_editable() {
 fn defaults_and_current_values() {
     let mut c = Config::default();
     c.font.size = 15.0;
-    c.colors.cursor = Some(hermitty_config::ColorValue::new(1, 2, 3));
+    c.colors.cursor = Some(crabitty_config::ColorValue::new(1, 2, 3));
     let m = SettingsModel::build(&c);
     let r = |p: &str| m.row(p).unwrap();
     assert_eq!(r("font.size").default, Some(Value::Float(11.0)));
@@ -240,7 +240,7 @@ fn defaults_and_current_values() {
         "the default theme's cursor colour"
     );
     assert_eq!(r("colors.cursor").current, Some(Value::from("#010203")));
-    assert_eq!(r("theme").default, Some(Value::from("hermit-crimson")));
+    assert_eq!(r("theme").default, Some(Value::from("crab-crimson")));
     assert_eq!(r("keybinds").default, Some(Value::Table(Table::new())));
     assert_eq!(r("cursor.shape").current, Some(Value::from("block")));
 }
@@ -383,7 +383,7 @@ fn layers_are_read_from_the_sources() {
         prefers_dark: None,
     };
     let layers = LayerValues::read(&sources);
-    let loaded = hermitty_config::load(&Sources {
+    let loaded = crabitty_config::load(&Sources {
         overrides: vec!["cursor.blink=false".into()],
         ..sources.clone()
     })
@@ -565,7 +565,7 @@ fn unset_optional_colour_goes_back_to_the_theme() {
 /// configured value that does not fit the declaration shows the default.
 #[test]
 fn plugin_pages_write_their_table() {
-    use hermitty_core::plugins::{PluginSetting, PluginSettingKind, PluginSettingsPage};
+    use crabitty_core::plugins::{PluginSetting, PluginSettingKind, PluginSettingsPage};
     let page = PluginSettingsPage {
         plugin: "com.example.tool".into(),
         name: "Tool".into(),

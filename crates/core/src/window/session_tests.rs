@@ -7,11 +7,11 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use hermitty_config::{ActionRef, Config};
-use hermitty_pty::ExitStatus;
-use hermitty_render::{Renderer, SurfaceSize};
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch, SizePolicy};
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_config::{ActionRef, Config};
+use crabitty_pty::ExitStatus;
+use crabitty_render::{Renderer, SurfaceSize};
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch, SizePolicy};
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
 
 use super::TerminalWindow;
 use crate::layout::{PaneId, TabId};
@@ -172,7 +172,7 @@ fn window_with(config: Config, link: &FakeLink) -> (TerminalWindow, TestHost) {
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .expect("test font loads");
     let surface = SurfaceSize {
@@ -225,7 +225,7 @@ fn split_layout() -> (SessionLayout, PaneId, PaneId) {
     let fx = ctx_apply(
         &mut l,
         &Intent::Split {
-            pane: hermitty_session_proto::ids::PaneId(a.0),
+            pane: crabitty_session_proto::ids::PaneId(a.0),
             axis: Axis::Horizontal,
             launch: Launch {
                 profile: None,
@@ -369,8 +369,8 @@ fn layout_actions_become_intents_and_change_nothing_locally() {
     run(&mut w, &mut host, "resize_pane:right");
     run(&mut w, &mut host, "park_pane");
     let got = link.intents();
-    let wp = |p: PaneId| hermitty_session_proto::ids::PaneId(p.0);
-    let wt = hermitty_session_proto::ids::TabId(tab.0);
+    let wp = |p: PaneId| crabitty_session_proto::ids::PaneId(p.0);
+    let wt = crabitty_session_proto::ids::TabId(tab.0);
     assert!(matches!(&got[0], Intent::Split { pane, axis: Axis::Vertical, .. } if *pane == wp(b)));
     assert_eq!(got[1], Intent::ToggleZoom { tab: wt });
     assert!(matches!(&got[2], Intent::NewTab(_)));
@@ -386,7 +386,7 @@ fn layout_actions_become_intents_and_change_nothing_locally() {
 fn a_close_the_daemon_wants_confirmed_is_asked_then_resent() {
     let (mut w, mut host, link, _, b) = attached();
     run(&mut w, &mut host, "close_pane");
-    let wb = hermitty_session_proto::ids::PaneId(b.0);
+    let wb = crabitty_session_proto::ids::PaneId(b.0);
     assert_eq!(
         link.intents(),
         vec![Intent::ClosePane {
@@ -536,7 +536,7 @@ fn clipboard_reads_are_always_asked_and_writes_follow_the_policy() {
     link.push(SessionUpdate::ClipboardRead {
         id: 7,
         pane: b,
-        kind: hermitty_session_proto::msg::ClipboardKind::Clipboard,
+        kind: crabitty_session_proto::msg::ClipboardKind::Clipboard,
     });
     w.on_wake(&mut host, Instant::now());
     let (pid, _) = host.confirms.pop().expect("a read is asked");
@@ -555,7 +555,7 @@ fn clipboard_reads_are_always_asked_and_writes_follow_the_policy() {
     link.push(SessionUpdate::ClipboardRead {
         id: 8,
         pane: b,
-        kind: hermitty_session_proto::msg::ClipboardKind::Clipboard,
+        kind: crabitty_session_proto::msg::ClipboardKind::Clipboard,
     });
     w.on_wake(&mut host, Instant::now());
     let (pid, _) = host.confirms.pop().unwrap();
@@ -566,7 +566,7 @@ fn clipboard_reads_are_always_asked_and_writes_follow_the_policy() {
     );
     link.push(SessionUpdate::ClipboardWrite {
         pane: b,
-        kind: hermitty_session_proto::msg::ClipboardKind::Clipboard,
+        kind: crabitty_session_proto::msg::ClipboardKind::Clipboard,
         data: b"copied".to_vec(),
     });
     w.on_wake(&mut host, Instant::now());
@@ -584,14 +584,14 @@ fn osc52_write_deny_drops_session_pane_writes() {
     let link = FakeLink::default();
     let mut c = Config::default();
     c.window.padding = 0;
-    c.clipboard.osc52_write = hermitty_config::model::Osc52Write::Deny;
+    c.clipboard.osc52_write = crabitty_config::model::Osc52Write::Deny;
     let (mut w, mut host) = window_with(c, &link);
     let (l, _, b) = split_layout();
     link.push(layout_update(l, 1));
     w.on_wake(&mut host, Instant::now());
     for kind in [
-        hermitty_session_proto::msg::ClipboardKind::Clipboard,
-        hermitty_session_proto::msg::ClipboardKind::Primary,
+        crabitty_session_proto::msg::ClipboardKind::Clipboard,
+        crabitty_session_proto::msg::ClipboardKind::Primary,
     ] {
         link.push(SessionUpdate::ClipboardWrite {
             pane: b,
@@ -604,7 +604,7 @@ fn osc52_write_deny_drops_session_pane_writes() {
     link.push(SessionUpdate::ClipboardRead {
         id: 9,
         pane: b,
-        kind: hermitty_session_proto::msg::ClipboardKind::Clipboard,
+        kind: crabitty_session_proto::msg::ClipboardKind::Clipboard,
     });
     w.on_wake(&mut host, Instant::now());
     assert_eq!(host.confirms.len(), 1, "reads are still asked");
@@ -623,7 +623,7 @@ fn a_pane_gone_from_the_layout_is_dropped() {
             80,
             24,
         );
-        let tab = hermitty_session_proto::ids::TabId(l.tabs()[0].id().0);
+        let tab = crabitty_session_proto::ids::TabId(l.tabs()[0].id().0);
         let _ = ctx_apply(&mut l, &Intent::Equalize { tab });
         let Effect::Spawn { pane, .. } = fx else {
             panic!()
@@ -641,7 +641,7 @@ fn a_pane_gone_from_the_layout_is_dropped() {
 fn persistent_profiles_open_session_windows() {
     let mut c = Config::default();
     assert_eq!(crate::instance::persistent_session(&c, None), None);
-    let p = hermitty_config::model::Profile {
+    let p = crabitty_config::model::Profile {
         persistent: true,
         ..Default::default()
     };
@@ -657,7 +657,7 @@ fn persistent_profiles_open_session_windows() {
 fn a_tab_of_a_persistent_profile_opens_a_session_window() {
     use crate::Pane;
     let mut c = Config::default();
-    let p = hermitty_config::model::Profile {
+    let p = crabitty_config::model::Profile {
         persistent: true,
         ..Default::default()
     };
@@ -671,7 +671,7 @@ fn a_tab_of_a_persistent_profile_opens_a_session_window() {
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .unwrap();
     let surface = SurfaceSize {
@@ -682,7 +682,7 @@ fn a_tab_of_a_persistent_profile_opens_a_session_window() {
     let pane = Pane::message(
         "",
         "test",
-        crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24)),
+        crate::apply::engine_config(&c, crabitty_vt_core::Size::new(80, 24)),
         Arc::new(NoWake),
     );
     let renderer = Renderer::new(fonts, crate::apply::render_options(&c), surface);
@@ -734,14 +734,14 @@ fn an_output_start_mark_tells_the_plugins_a_command_started() {
         fn write(&self, _: Vec<u8>) {}
         fn resize(&self, _: crate::WinSize) {}
         fn terminate(&self) {}
-        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
-            hermitty_vt_core::config::EngineRole::Owner
+        fn engine_role(&self) -> crabitty_vt_core::config::EngineRole {
+            crabitty_vt_core::config::EngineRole::Owner
         }
     }
     let c = Config::default();
-    let engine = crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+    let engine = crate::apply::engine_config(&c, crabitty_vt_core::Size::new(80, 24));
     let (pane, mut input) = Pane::from_source(
-        hermitty_vt_core::Terminal::new(engine),
+        crabitty_vt_core::Terminal::new(engine),
         Arc::new(Sink),
         Arc::new(NoWake),
     );
@@ -754,7 +754,7 @@ fn an_output_start_mark_tells_the_plugins_a_command_started() {
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .unwrap();
     let surface = SurfaceSize {
@@ -785,8 +785,8 @@ fn a_parked_session_panes_preview_is_the_daemons() {
     ctx_apply(
         &mut l,
         &Intent::Park {
-            pane: hermitty_session_proto::ids::PaneId(b.0),
-            reason: hermitty_session_proto::intent::ParkReason::User,
+            pane: crabitty_session_proto::ids::PaneId(b.0),
+            reason: crabitty_session_proto::intent::ParkReason::User,
         },
     );
     link.push(layout_update(l, 2));
@@ -909,13 +909,13 @@ fn local_window(c: Config) -> TerminalWindow {
         fn write(&self, _: Vec<u8>) {}
         fn resize(&self, _: crate::WinSize) {}
         fn terminate(&self) {}
-        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
-            hermitty_vt_core::config::EngineRole::Owner
+        fn engine_role(&self) -> crabitty_vt_core::config::EngineRole {
+            crabitty_vt_core::config::EngineRole::Owner
         }
     }
-    let engine = crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+    let engine = crate::apply::engine_config(&c, crabitty_vt_core::Size::new(80, 24));
     let (pane, _input) = Pane::from_source(
-        hermitty_vt_core::Terminal::new(engine),
+        crabitty_vt_core::Terminal::new(engine),
         Arc::new(Sink),
         Arc::new(NoWake),
     );
@@ -928,7 +928,7 @@ fn local_window(c: Config) -> TerminalWindow {
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .unwrap();
     let surface = SurfaceSize {
@@ -950,8 +950,8 @@ fn a_session_panes_commands_feed_no_local_capture_hook() {
         fn write(&self, _: Vec<u8>) {}
         fn resize(&self, _: crate::WinSize) {}
         fn terminate(&self) {}
-        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
-            hermitty_vt_core::config::EngineRole::Mirror
+        fn engine_role(&self) -> crabitty_vt_core::config::EngineRole {
+            crabitty_vt_core::config::EngineRole::Mirror
         }
         fn owns_geometry(&self) -> bool {
             false
@@ -961,9 +961,9 @@ fn a_session_panes_commands_feed_no_local_capture_hook() {
     let log = StartLog::default();
     w.process_state().set_plugin_bridge(Box::new(log.clone()));
     let c = Config::default();
-    let engine = crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+    let engine = crate::apply::engine_config(&c, crabitty_vt_core::Size::new(80, 24));
     let (mirror, mut input) = Pane::from_source(
-        hermitty_vt_core::Terminal::new(engine),
+        crabitty_vt_core::Terminal::new(engine),
         Arc::new(Sink),
         Arc::new(NoWake),
     );

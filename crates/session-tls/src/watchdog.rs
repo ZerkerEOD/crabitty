@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, Once, PoisonError};
 use std::time::Instant;
 
-use hermitty_session_transport::ShutdownHandle;
+use crabitty_session_transport::ShutdownHandle;
 
 struct Timers {
     armed: Mutex<BTreeMap<(Instant, u64), ShutdownHandle>>,

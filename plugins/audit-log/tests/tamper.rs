@@ -5,16 +5,16 @@
 mod common;
 
 use common::*;
-use hermitty_plugin_audit_log::chain::{self, GENESIS, Signer};
-use hermitty_plugin_audit_log::record::{self, Record};
-use hermitty_plugin_audit_log::verify::{BreakKind, Mode, Options, verify_segments};
+use crabitty_plugin_audit_log::chain::{self, GENESIS, Signer};
+use crabitty_plugin_audit_log::record::{self, Record};
+use crabitty_plugin_audit_log::verify::{BreakKind, Mode, Options, verify_segments};
 
-fn kind(r: &hermitty_plugin_audit_log::verify::Report) -> Option<BreakKind> {
+fn kind(r: &crabitty_plugin_audit_log::verify::Report) -> Option<BreakKind> {
     r.broken.as_ref().map(|b| b.kind)
 }
 
 fn one_segment(n: u64) -> Vec<(String, Vec<u8>)> {
-    let (store, _) = build(n, hermitty_plugin_audit_log::log::LogConfig::default());
+    let (store, _) = build(n, crabitty_plugin_audit_log::log::LogConfig::default());
     let s = segs(&store);
     assert_eq!(s.len(), 1);
     s
@@ -184,7 +184,7 @@ fn removed_reordered_and_duplicated_records() {
 
 #[test]
 fn truncation_at_the_tail() {
-    let (store, _) = build(30, hermitty_plugin_audit_log::log::LogConfig::default());
+    let (store, _) = build(30, crabitty_plugin_audit_log::log::LogConfig::default());
     let s = segs(&store);
     let base = lines(&s[0].1);
     let last = base.last().unwrap();
@@ -403,8 +403,8 @@ fn malformed_and_version() {
 
 #[test]
 fn unsigned_logs_verify_as_chains_only() {
-    let store = hermitty_plugin_audit_log::store::MemStore::new();
-    let clock = hermitty_plugin_audit_log::clock::ManualClock::new(T0);
+    let store = crabitty_plugin_audit_log::store::MemStore::new();
+    let clock = crabitty_plugin_audit_log::clock::ManualClock::new(T0);
     let mut log = open(&store, &clock, small(), None);
     for i in 0..30 {
         log.append(&record::body::command(&command(i))).unwrap();
@@ -449,8 +449,8 @@ fn unsigned_logs_verify_as_chains_only() {
 
 #[test]
 fn key_change_with_a_key_record_is_accepted() {
-    let store = hermitty_plugin_audit_log::store::MemStore::new();
-    let clock = hermitty_plugin_audit_log::clock::ManualClock::new(T0);
+    let store = crabitty_plugin_audit_log::store::MemStore::new();
+    let clock = crabitty_plugin_audit_log::clock::ManualClock::new(T0);
     let mut log = open(&store, &clock, small(), Some(signer()));
     log.append(&record::body::command(&command(1))).unwrap();
     log.close().unwrap();

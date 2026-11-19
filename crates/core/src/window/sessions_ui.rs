@@ -17,7 +17,7 @@
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use hermitty_session_proto::intent::SizePolicy;
+use crabitty_session_proto::intent::SizePolicy;
 
 use super::{BannerKind, Pending, TerminalWindow};
 use crate::Host;
@@ -428,7 +428,7 @@ impl TerminalWindow {
             }
             Row::Policy(p) => {
                 self.session_intent(
-                    hermitty_session_proto::intent::Intent::SetSizePolicy { policy: p },
+                    crabitty_session_proto::intent::Intent::SetSizePolicy { policy: p },
                     std::time::Instant::now(),
                 );
             }
@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn session_links_take_only_valid_aliases() {
-        let s = hermitty_brand::BINARY_NAME;
+        let s = crabitty_brand::BINARY_NAME;
         assert_eq!(
             session_link_alias(&format!("{s}://session/build-01")),
             Some("build-01".into())

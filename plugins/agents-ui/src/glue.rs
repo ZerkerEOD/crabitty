@@ -8,11 +8,11 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 
-use hermitty_plugin_sdk::channels::{self, ChannelEvent};
-use hermitty_plugin_sdk::ui::{
+use crabitty_plugin_sdk::channels::{self, ChannelEvent};
+use crabitty_plugin_sdk::ui::{
     self, Button, Confirm, ListPanel, PromptId, Row, TextPanel, TextPrompt, Tone, UiEvent,
 };
-use hermitty_plugin_sdk::{ActionContext, Activation, Plugin, sessions, terminal, timers};
+use crabitty_plugin_sdk::{ActionContext, Activation, Plugin, sessions, terminal, timers};
 
 use crate::model::{Effect, Model};
 use crate::schema::{Agent, ClientMsg, SCHEMA};

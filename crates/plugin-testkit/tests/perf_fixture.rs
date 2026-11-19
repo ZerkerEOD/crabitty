@@ -12,15 +12,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hermitty_config::ActionRef;
-use hermitty_core::events::CommandLog;
-use hermitty_core::plugins::{BridgeStart, Invocation, NoPanes, PluginBridge};
-use hermitty_plugin_host::{HostOptions, HostServices, PluginHost};
-use hermitty_plugin_package::store::Layout;
-use hermitty_plugin_testkit::InProcessCompiler;
+use crabitty_config::ActionRef;
+use crabitty_core::events::CommandLog;
+use crabitty_core::plugins::{BridgeStart, Invocation, NoPanes, PluginBridge};
+use crabitty_plugin_host::{HostOptions, HostServices, PluginHost};
+use crabitty_plugin_package::store::Layout;
+use crabitty_plugin_testkit::InProcessCompiler;
 
 struct NoWake;
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }
 
@@ -43,12 +43,12 @@ fn warm_palette_cache() {
             _ => None,
         }
     };
-    let dirs = hermitty_config::dirs::AppDirs::resolve(false, &env, None).expect("dirs");
+    let dirs = crabitty_config::dirs::AppDirs::resolve(false, &env, None).expect("dirs");
     let layout = Layout::from_dirs(dirs);
     println!("layout: {layout:?}");
     // The tool installs and touches the generation file; the index is
     // built from the store, as the host does on its first start.
-    let (index, _) = hermitty_plugin_host::indexio::load_or_rebuild(&layout);
+    let (index, _) = crabitty_plugin_host::indexio::load_or_rebuild(&layout);
     let ids: Vec<String> = index
         .entries
         .iter()
@@ -56,8 +56,8 @@ fn warm_palette_cache() {
         .collect();
     assert_eq!(ids.len(), 20, "{ids:?}");
 
-    hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "fixture");
-    let mut options = HostOptions::new(layout.clone(), hermitty_config::model::Plugins::default());
+    crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "fixture");
+    let mut options = HostOptions::new(layout.clone(), crabitty_config::model::Plugins::default());
     options.services = HostServices {
         compiler: Arc::new(InProcessCompiler),
         ..HostServices::default()
@@ -85,7 +85,7 @@ fn warm_palette_cache() {
     }
     host.shutdown();
     drop(host);
-    let index = hermitty_plugin_api::index::ManifestIndex::read(&layout.index_file()).unwrap();
+    let index = crabitty_plugin_api::index::ManifestIndex::read(&layout.index_file()).unwrap();
     let cached: Vec<usize> = index.entries.iter().map(|e| e.palette.len()).collect();
     println!(
         "index: {} plugins, cached palette entries {cached:?}, {} bytes",

@@ -8,7 +8,7 @@
 //! directory mode, split into segments at `\x00`; 3: the event decoder; 4:
 //! the UI-event decoder; 5: the redactor.
 
-use hermitty_plugin_rpc::value::Value;
+use crabitty_plugin_rpc::value::Value;
 
 use crate::record;
 use crate::verify::{self, Mode, Options};

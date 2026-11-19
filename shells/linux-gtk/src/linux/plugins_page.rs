@@ -1,13 +1,13 @@
 //! The installed-plugins part of the settings window's **Plugins** page
 //! (`docs/specs/plugins.md` 9.5, 7.2, 4.8), built from
-//! `hermitty_plugin_ui::page`: per plugin its name, version, trust badge
+//! `crabitty_plugin_ui::page`: per plugin its name, version, trust badge
 //! and state, an enable switch, the indicator note while it uses a
 //! high-risk capability, problems, its grants with how and when they were
 //! given and **Revoke**, the last lines of its log, and "Open plugin
 //! folder". The `[plugins]` keys follow as ordinary settings rows.
 //!
 //! **Install from file…** stages a package with the same installer path
-//! as `+plugin install FILE` (`hermitty_plugin_ui::install`): the
+//! as `+plugin install FILE` (`crabitty_plugin_ui::install`): the
 //! signature beside it, key pinning, the downgrade and key-change
 //! questions, then the install consent dialog; the host sees the new
 //! plugin at once (`PluginBridge::grants_changed` also re-reads the
@@ -21,11 +21,11 @@
 
 use std::rc::Rc;
 
+use crabitty_config::edit::{Edit, Value};
+use crabitty_plugin_api::Risk;
+use crabitty_plugin_ui::page::{self, PluginEntry};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
-use hermitty_config::edit::{Edit, Value};
-use hermitty_plugin_api::Risk;
-use hermitty_plugin_ui::page::{self, PluginEntry};
 
 use super::app::App;
 
@@ -57,7 +57,7 @@ pub(crate) fn section(app: &Rc<App>, refresh: Rc<dyn Fn()>) -> gtk4::Widget {
                 .with_plugin_bridge(|b| b.log_tail(id))
                 .unwrap_or_default()
         };
-        let view = hermitty_plugin_ui::WithLogs {
+        let view = crabitty_plugin_ui::WithLogs {
             inner: admin.as_ref(),
             logs: &logs,
         };
@@ -292,7 +292,7 @@ fn set_enabled(app: &Rc<App>, id: &str, disabled: &[String], on: bool) {
     process.with_plugin_bridge(|b| b.set_enabled(id, on));
 }
 
-fn revoke(app: &Rc<App>, id: &str, cap: &hermitty_plugin_api::Capability, enabled: bool) {
+fn revoke(app: &Rc<App>, id: &str, cap: &crabitty_plugin_api::Capability, enabled: bool) {
     let result = app.plugin_admin.borrow_mut().revoke(id, cap);
     match result {
         Ok(true) if enabled => {
@@ -309,7 +309,7 @@ fn revoke(app: &Rc<App>, id: &str, cap: &hermitty_plugin_api::Capability, enable
 fn choose_package(app: &Rc<App>, parent: Option<gtk4::Window>, refresh: Rc<dyn Fn()>) {
     let filter = gtk4::FileFilter::new();
     filter.set_name(Some("Plugin packages"));
-    filter.add_suffix(hermitty_brand::PLUGIN_PACKAGE_EXTENSION);
+    filter.add_suffix(crabitty_brand::PLUGIN_PACKAGE_EXTENSION);
     let filters = gio::ListStore::new::<gtk4::FileFilter>();
     filters.append(&filter);
     let dialog = gtk4::FileDialog::builder()
@@ -323,7 +323,7 @@ fn choose_package(app: &Rc<App>, parent: Option<gtk4::Window>, refresh: Rc<dyn F
         let (Some(app), Some(path)) = (weak.upgrade(), res.ok().and_then(|f| f.path())) else {
             return;
         };
-        let Some(layout) = hermitty_plugin_package::store::Layout::platform() else {
+        let Some(layout) = crabitty_plugin_package::store::Layout::platform() else {
             report(
                 &app,
                 "Not installed: there is no plugin store (no home directory)",
@@ -334,7 +334,7 @@ fn choose_package(app: &Rc<App>, parent: Option<gtk4::Window>, refresh: Rc<dyn F
             .config_in_force()
             .map(|c| c.plugins.allow_untrusted)
             .unwrap_or(false);
-        match hermitty_plugin_ui::install::FileInstall::stage(layout, &path, allow) {
+        match crabitty_plugin_ui::install::FileInstall::stage(layout, &path, allow) {
             Ok(f) => install_step(&app, p, f, refresh),
             Err(e) => report(&app, &format!("Not installed: {e}")),
         }
@@ -346,10 +346,10 @@ fn choose_package(app: &Rc<App>, parent: Option<gtk4::Window>, refresh: Rc<dyn F
 fn install_step(
     app: &Rc<App>,
     parent: Option<gtk4::Window>,
-    mut f: hermitty_plugin_ui::install::FileInstall,
+    mut f: crabitty_plugin_ui::install::FileInstall,
     refresh: Rc<dyn Fn()>,
 ) {
-    use hermitty_plugin_ui::install::Step;
+    use crabitty_plugin_ui::install::Step;
     match f.next() {
         Step::AlreadyInstalled => report(app, "This version is installed already."),
         Step::Confirm(c) => {

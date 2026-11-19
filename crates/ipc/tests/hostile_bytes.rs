@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use hermitty_ipc::{
+use crabitty_ipc::{
     ClientHello, IpcError, OpenRequest, OsBytes, Request, ServerHello, fuzz_server_input,
     read_frame, write_frame,
 };
@@ -56,7 +56,7 @@ fn random_bytes_never_panic() {
         }
         fuzz_server_input(&data);
         let _ = read_frame::<ServerHello>(&mut data.as_slice());
-        let _ = read_frame::<hermitty_ipc::Response>(&mut data.as_slice());
+        let _ = read_frame::<crabitty_ipc::Response>(&mut data.as_slice());
     }
 }
 

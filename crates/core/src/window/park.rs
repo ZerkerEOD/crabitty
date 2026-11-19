@@ -6,16 +6,16 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_config::model::{ConfirmClose, RestoreReplaces};
-use hermitty_pty::{ExitStatus, WinSize};
-use hermitty_render::{ChromeItem, ChromeText, RectKind, TextAlign};
-use hermitty_session_proto::intent::{
+use crabitty_config::ActionRef;
+use crabitty_config::model::{ConfirmClose, RestoreReplaces};
+use crabitty_pty::{ExitStatus, WinSize};
+use crabitty_render::{ChromeItem, ChromeText, RectKind, TextAlign};
+use crabitty_session_proto::intent::{
     Intent, ParkReason, RestoreHow, TaskSelector as WireSelector,
 };
-use hermitty_vt_core::Screen;
-use hermitty_vt_core::grid::PromptKind;
-use hermitty_vt_core::input::{Key, KeyEvent, Modifiers, MouseButton, MouseTracking};
+use crabitty_vt_core::Screen;
+use crabitty_vt_core::grid::PromptKind;
+use crabitty_vt_core::input::{Key, KeyEvent, Modifiers, MouseButton, MouseTracking};
 
 use super::actions::intent_text;
 use super::model::{spawned, wp};

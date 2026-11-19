@@ -7,14 +7,14 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 
-use hermitty_plugin_rpc::api::{
+use crabitty_plugin_rpc::api::{
     FsListResult, FsOpenResult, FsReplaceIfResult, FsStatResult, KeyValue, OpenMode, WitError,
     names,
 };
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::client::PluginConn;
-use hermitty_plugin_rpc::remote::{self as rr, names as rn};
-use hermitty_plugin_rpc::value::{Bytes, Value, Writer};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::client::PluginConn;
+use crabitty_plugin_rpc::remote::{self as rr, names as rn};
+use crabitty_plugin_rpc::value::{Bytes, Value, Writer};
 
 /// `log.write` levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +136,7 @@ impl RpcHost {
         &mut self,
         name: &str,
         args: &[u8],
-    ) -> Option<(Vec<u8>, Option<hermitty_plugin_rpc::conn::OsHandle>)> {
+    ) -> Option<(Vec<u8>, Option<crabitty_plugin_rpc::conn::OsHandle>)> {
         match self.conn.call(name, args) {
             Ok((Response::Returned(b), h)) => Some((b, h)),
             _ => None,
@@ -168,7 +168,7 @@ impl RpcHost {
 
 #[cfg(unix)]
 fn file_from(
-    handle: Option<hermitty_plugin_rpc::conn::OsHandle>,
+    handle: Option<crabitty_plugin_rpc::conn::OsHandle>,
     _value: u32,
 ) -> Result<std::fs::File, FsError> {
     handle
@@ -179,7 +179,7 @@ fn file_from(
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn file_from(
-    _handle: Option<hermitty_plugin_rpc::conn::OsHandle>,
+    _handle: Option<crabitty_plugin_rpc::conn::OsHandle>,
     value: u32,
 ) -> Result<std::fs::File, FsError> {
     use std::os::windows::io::{FromRawHandle, RawHandle};
@@ -197,7 +197,7 @@ fn file_from(
 
 #[cfg(not(any(unix, windows)))]
 fn file_from(
-    _handle: Option<hermitty_plugin_rpc::conn::OsHandle>,
+    _handle: Option<crabitty_plugin_rpc::conn::OsHandle>,
     _value: u32,
 ) -> Result<std::fs::File, FsError> {
     Err(FsError::Other("no service plugins on this platform".into()))

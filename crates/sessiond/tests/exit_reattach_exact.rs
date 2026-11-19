@@ -16,10 +16,10 @@
 
 mod support;
 
-use hermitty_session_proto::ids::{PaneId, TabId};
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch, ParkReason, SizePolicy};
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, SessionTarget};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
+use crabitty_session_proto::ids::{PaneId, TabId};
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch, ParkReason, SizePolicy};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, SessionTarget};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
 use support::{Client, assert_pane_equal, body, corpus_lines, daemon_doc, image};
 
 fn applied(o: &IntentOutcome) -> bool {

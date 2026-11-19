@@ -12,8 +12,8 @@ mod common;
 use std::path::Path;
 
 use common::TempDir;
-use hermitty_config::model::ThemeSetting;
-use hermitty_config::{ColorValue, Config, Layer, Severity, Sources, load, parse_str};
+use crabitty_config::model::ThemeSetting;
+use crabitty_config::{ColorValue, Config, Layer, Severity, Sources, load, parse_str};
 
 fn rgb(hex: &str) -> ColorValue {
     let h = hex.trim_start_matches('#');
@@ -77,9 +77,9 @@ palette = ["#a0b000", "#a0b001"]
 "##;
 
 #[test]
-fn defaults_resolve_to_hermit_crimson_and_equal_config_default() {
+fn defaults_resolve_to_crab_crimson_and_equal_config_default() {
     let c = load(&Sources::default()).unwrap().config;
-    assert_eq!(c.theme, ThemeSetting::Name("hermit-crimson".into()));
+    assert_eq!(c.theme, ThemeSetting::Name("crab-crimson".into()));
     assert_eq!(c.colors.foreground, rgb("#ededed"));
     assert_eq!(c.colors.background, rgb("#000000"));
     assert_eq!(c.colors.accent, Some(rgb("#b3001b")));
@@ -91,7 +91,7 @@ fn defaults_resolve_to_hermit_crimson_and_equal_config_default() {
         "Config::default() is the resolved default theme"
     );
     // The bundled source and the model default agree key by key.
-    let t = hermitty_theme::find_bundled("hermit-crimson")
+    let t = crabitty_theme::find_bundled("crab-crimson")
         .unwrap()
         .theme()
         .unwrap();
@@ -107,7 +107,7 @@ fn precedence_table() {
     /// (foreground, background, accent) expected.
     type Want = (&'static str, &'static str, Option<&'static str>);
     let cases: &[(&str, &str, &[&str], Want)] = &[
-        // Defaults: hermit-crimson.
+        // Defaults: crab-crimson.
         ("", "", &[], ("#ededed", "#000000", Some("#b3001b"))),
         // Theme from the user file.
         (
@@ -351,7 +351,7 @@ fn listing_combines_bundled_and_user_themes() {
     assert_eq!(
         names,
         [
-            "hermit-crimson",
+            "crab-crimson",
             "tidepool",
             "abyssal",
             "moon-snail",
@@ -361,15 +361,15 @@ fn listing_combines_bundled_and_user_themes() {
             "kelp"
         ]
     );
-    assert_eq!(list[1].origin, hermitty_theme::Origin::User);
+    assert_eq!(list[1].origin, crabitty_theme::Origin::User);
     assert_eq!(
         list[7].preview.background,
-        hermitty_theme::Rgb(0x10, 0x11, 0x12)
+        crabitty_theme::Rgb(0x10, 0x11, 0x12)
     );
     // No user directory: the bundled list.
     assert_eq!(
         Sources::default().list_themes().len(),
-        hermitty_theme::bundled().len()
+        crabitty_theme::bundled().len()
     );
 }
 
@@ -391,9 +391,9 @@ fn write_theme_never_overwrites_without_permission() {
     assert!(sources.write_theme("other", KELP, true).is_err());
     assert!(!rig.dir.join("user/x.toml").exists());
     // Imported output is accepted as written.
-    let imported = hermitty_theme::import::import_report(
+    let imported = crabitty_theme::import::import_report(
         b"background #000000\nforeground #ffffff\n",
-        hermitty_theme::import::Format::Kitty,
+        crabitty_theme::import::Format::Kitty,
         "my-import",
     )
     .unwrap();

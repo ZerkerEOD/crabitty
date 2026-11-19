@@ -36,8 +36,8 @@ use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 
-use hermitty_relay_client::answers::json_shape_ok;
-use hermitty_relay_client::encoding::{hex_decode, hex_encode};
+use crabitty_relay_client::answers::json_shape_ok;
+use crabitty_relay_client::encoding::{hex_decode, hex_encode};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{MAX_LIST_ENTRIES, MAX_VERSION, RESERVED_NS};
@@ -425,7 +425,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
     if let Some(f) = open_nofollow(path)? {
         check_open_file(path, &f)?;
     }
-    let r: [u8; 8] = hermitty_crypto::random().map_err(|_| SyncError::Invalid("random source"))?;
+    let r: [u8; 8] = crabitty_crypto::random().map_err(|_| SyncError::Invalid("random source"))?;
     let tmp = dir.join(format!(".{name}.{:016x}.tmp", u64::from_le_bytes(r)));
     let res = (|| -> io::Result<()> {
         let mut o = std::fs::OpenOptions::new();

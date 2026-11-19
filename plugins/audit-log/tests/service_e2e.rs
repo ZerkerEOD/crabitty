@@ -19,17 +19,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_audit_log::chain;
-use hermitty_plugin_audit_log::keys::{ANCHOR_NAME, KEY_NAME};
-use hermitty_plugin_audit_log::record;
-use hermitty_plugin_audit_log::verify::{self, Mode, Options};
-use hermitty_plugin_audit_log::wit::{self, Event, PaneInfo, UiEvent};
-use hermitty_plugin_host::service::{
+use crabitty_plugin_audit_log::chain;
+use crabitty_plugin_audit_log::keys::{ANCHOR_NAME, KEY_NAME};
+use crabitty_plugin_audit_log::record;
+use crabitty_plugin_audit_log::verify::{self, Mode, Options};
+use crabitty_plugin_audit_log::wit::{self, Event, PaneInfo, UiEvent};
+use crabitty_plugin_host::service::{
     HostCalls, LaunchPlan, SERVICE_MEMORY, ServiceContext, ServiceHandle, Timing, launch_with,
 };
-use hermitty_plugin_rpc::api::{ActionContext, Activation, WitError};
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::value::{Reader, Value};
+use crabitty_plugin_rpc::api::{ActionContext, Activation, WitError};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::value::{Reader, Value};
 
 const SECRET: &str = "ghp_E2Esecret0123456789abcdefghijklmnopqr";
 
@@ -128,7 +128,7 @@ fn bin_dir() -> PathBuf {
 }
 
 fn launcher() -> PathBuf {
-    let p = bin_dir().join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
+    let p = bin_dir().join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
     assert!(
         p.is_file(),
         "{} is missing: build the workspace binaries first (`cargo build --workspace --all-features --bins`, as `just test` does)",
@@ -192,7 +192,7 @@ impl Fixture {
         let h = launch_with(&plan, &granted, ctx).unwrap_or_else(|e| panic!("launch: {e}"));
         let info = Activation {
             reason: "onStartupFinished".into(),
-            api_version: hermitty_plugin_api::API_VERSION.into(),
+            api_version: crabitty_plugin_api::API_VERSION.into(),
             host_version: "0.0.0".into(),
             granted,
             restored_state: None,

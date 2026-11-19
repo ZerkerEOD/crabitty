@@ -12,12 +12,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use hermitty_crypto::Identity;
-use hermitty_grant::{Service, ServiceUrl};
-use hermitty_pairing::{JoinUri, Secret, join_wrap};
-use hermitty_relay_client::{Exchange, HttpRequest, Sequencer};
-use hermitty_sync::testing::{Authorizer, FakeSyncServer, Shared};
-use hermitty_sync::{SyncClient, SyncKey, blob_id, seal_blob};
+use crabitty_crypto::Identity;
+use crabitty_grant::{Service, ServiceUrl};
+use crabitty_pairing::{JoinUri, Secret, join_wrap};
+use crabitty_relay_client::{Exchange, HttpRequest, Sequencer};
+use crabitty_sync::testing::{Authorizer, FakeSyncServer, Shared};
+use crabitty_sync::{SyncClient, SyncKey, blob_id, seal_blob};
 
 use super::*;
 use crate::api::MobileCore;
@@ -51,7 +51,7 @@ impl Desk {
     pub(super) fn new(
         ex: Arc<dyn Exchange>,
         url: &str,
-        clock: Arc<dyn hermitty_relay_client::Clock>,
+        clock: Arc<dyn crabitty_relay_client::Clock>,
     ) -> Self {
         let client = SyncClient::new(
             ex,
@@ -82,8 +82,8 @@ impl Desk {
 
     /// `sync invite`: the wrap in the mailbox and its URI.
     pub(super) fn invite(&self, now_ms: u64) -> String {
-        let mailbox: [u8; 16] = hermitty_crypto::random().unwrap();
-        let j: [u8; 32] = hermitty_crypto::random().unwrap();
+        let mailbox: [u8; 16] = crabitty_crypto::random().unwrap();
+        let j: [u8; 32] = crabitty_crypto::random().unwrap();
         let wrap = join_wrap(&j, &mailbox, &self.key.ns, self.key.epoch, self.key.key());
         self.client
             .mailbox_put_in(&self.key.ns, &mailbox, &wrap)
@@ -173,7 +173,7 @@ impl Phone {
 }
 
 fn setup() -> (Arc<FakeSyncServer>, Desk, Phone) {
-    let sclock = Arc::new(hermitty_relay_client::ManualClock::new(T0));
+    let sclock = Arc::new(crabitty_relay_client::ManualClock::new(T0));
     let server = Arc::new(FakeSyncServer::new(sclock.clone(), Authorizer::None));
     let ex: Arc<dyn Exchange> = Arc::new(Shared(Arc::clone(&server)));
     let desk = Desk::new(Arc::clone(&ex), "http://127.0.0.1:9", sclock);
@@ -216,7 +216,7 @@ fn join_by_uri_reads_themes_and_the_theme_table_and_never_writes() {
             .contains(&CoreEvent::Sync(info.clone()))
     );
     // The key is in the key store, nowhere in the files.
-    let k_hex = hermitty_relay_client::encoding::hex_encode(desk.key.key());
+    let k_hex = crabitty_relay_client::encoding::hex_encode(desk.key.key());
     assert!(phone.store.contains_value(&k_hex));
     for f in ["device/sync.json", "mobile/theme-sync.json"] {
         let t = std::fs::read_to_string(Path::new(&phone.ctx().config.state_dir).join(f)).unwrap();
@@ -362,24 +362,24 @@ fn a_rollback_is_refused_and_nothing_is_written() {
 fn joining_at_pairing_waits_for_the_service_url() {
     let (_server, desk, phone) = setup();
     desk.put("theme:tidepool.toml", 0, TIDEPOOL.as_bytes());
-    let inv_id: [u8; 16] = hermitty_crypto::random().unwrap();
-    let j: [u8; 32] = hermitty_crypto::random().unwrap();
+    let inv_id: [u8; 16] = crabitty_crypto::random().unwrap();
+    let j: [u8; 32] = crabitty_crypto::random().unwrap();
     let wrap = join_wrap(&j, &inv_id, &desk.key.ns, desk.key.epoch, desk.key.key());
     // A wrong secret is refused and joins nothing.
-    let bad = hermitty_device_agent::JoinMaterial {
+    let bad = crabitty_device_agent::JoinMaterial {
         j: Secret::new(&[9u8; 32]),
         inv_id,
-        wrap: hermitty_session_client::SecretBytes(wrap.clone()),
+        wrap: crabitty_session_client::SecretBytes(wrap.clone()),
     };
     assert!(matches!(
         join_from_pairing(phone.ctx(), bad),
         Err(CoreError::Invalid { .. })
     ));
     assert!(!sync_info(phone.ctx()).joined);
-    let m = hermitty_device_agent::JoinMaterial {
+    let m = crabitty_device_agent::JoinMaterial {
         j: Secret::new(&j),
         inv_id,
-        wrap: hermitty_session_client::SecretBytes(wrap),
+        wrap: crabitty_session_client::SecretBytes(wrap),
     };
     let info = join_from_pairing(phone.ctx(), m).unwrap();
     assert!(info.joined);
@@ -404,7 +404,7 @@ fn leaving_forgets_the_key_the_state_and_the_themes() {
     assert!(
         !phone
             .store
-            .contains_value(&hermitty_relay_client::encoding::hex_encode(desk.key.key()))
+            .contains_value(&crabitty_relay_client::encoding::hex_encode(desk.key.key()))
     );
     assert!(phone.theme("tidepool.toml").is_none());
     let state = Path::new(&phone.ctx().config.state_dir);
@@ -474,9 +474,9 @@ fn sync_requests_count_on_from_the_stored_seq() {
     let dir = std::env::temp_dir().join(format!("msync-seq-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("sync-seq.json");
-    let key = hermitty_crypto::KeyId([3; 16]);
+    let key = crabitty_crypto::KeyId([3; 16]);
     let s = files::FileSeqStore::new(path.clone());
-    use hermitty_relay_client::SeqStore as _;
+    use crabitty_relay_client::SeqStore as _;
     assert_eq!(s.load(&key).unwrap(), 0);
     s.store(&key, 1).unwrap();
     s.store(&key, 2).unwrap();

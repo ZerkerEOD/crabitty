@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, KeyId, PublicKey};
-use hermitty_device_agent::{AgentError, JoinMaterial, PairOutcome, RoutePref as AgentPref};
-use hermitty_pairing::{JoinUri, KnownDaemon, KnownDaemons, PairUri, Role, Secret};
+use crabitty_crypto::{Identity, KeyId, PublicKey};
+use crabitty_device_agent::{AgentError, JoinMaterial, PairOutcome, RoutePref as AgentPref};
+use crabitty_pairing::{JoinUri, KnownDaemon, KnownDaemons, PairUri, Role, Secret};
 
 use super::agent::AgentOps;
 use super::*;
@@ -108,7 +108,7 @@ impl FakeAgent {
         let join = (*self.with_join.lock().unwrap()).then(|| JoinMaterial {
             j: Secret::new(&[9; 32]),
             inv_id: [1; 16],
-            wrap: hermitty_session_client::SecretBytes(vec![0; 8]),
+            wrap: crabitty_session_client::SecretBytes(vec![0; 8]),
         });
         PairOutcome {
             daemon: d,
@@ -396,7 +396,7 @@ fn start_succeeds_with_nothing_stored_and_creates_no_key() {
     assert_eq!(e.core.host("00".repeat(16)), None);
     assert_eq!(e.core.last_view(), None);
     let s = e.core.settings();
-    assert_eq!(s.theme, hermitty_theme::DEFAULT_THEME);
+    assert_eq!(s.theme, crabitty_theme::DEFAULT_THEME);
     assert_eq!(s.device_name, "test phone");
     assert_eq!(s.osc52, Osc52Policy::Ask);
     assert!(s.secure_screen && s.clipboard_clear && !s.app_lock && !s.push_enabled);
@@ -469,7 +469,7 @@ fn parse_pair_input_previews_invitations_and_join_codes_offline() {
 #[test]
 fn fingerprint_of_takes_a_key_id() {
     let f = fingerprint_of("ab".repeat(16)).unwrap();
-    assert_eq!(f, hermitty_session_client::fingerprint(&[0xab; 16]));
+    assert_eq!(f, crabitty_session_client::fingerprint(&[0xab; 16]));
     for bad in [
         "",
         "ab",
@@ -581,7 +581,7 @@ fn the_short_code_needs_the_fingerprint_step_before_any_proof() {
     let e = env("short");
     let k = e.fake.add_key();
     *e.fake.check_key.lock().unwrap() = Some(k.clone());
-    let code = hermitty_pairing::short_code_encode([1, 2, 3, 4], &[5; 16]);
+    let code = crabitty_pairing::short_code_encode([1, 2, 3, 4], &[5; 16]);
     let ep = "desk.lan:7000".to_owned();
     let id = k.key_id().hex();
     // Confirmed without a check: refused, nothing dialled.
@@ -621,7 +621,7 @@ fn the_short_code_needs_the_fingerprint_step_before_any_proof() {
         Err(CoreError::Invalid { .. })
     ));
     // Another code or address than the one checked: refused too.
-    let other = hermitty_pairing::short_code_encode([9, 9, 9, 9], &[5; 16]);
+    let other = crabitty_pairing::short_code_encode([9, 9, 9, 9], &[5; 16]);
     assert!(matches!(
         pair_confirmed(e.ctx(), ep.clone(), other, id.clone()).wait(WAIT),
         Err(CoreError::Invalid { .. })
@@ -650,7 +650,7 @@ fn a_fingerprint_check_expires() {
     let e = env("shortexp");
     let k = e.fake.add_key();
     *e.fake.check_key.lock().unwrap() = Some(k.clone());
-    let code = hermitty_pairing::short_code_encode([1, 2, 3, 4], &[5; 16]);
+    let code = crabitty_pairing::short_code_encode([1, 2, 3, 4], &[5; 16]);
     pair_check(e.ctx(), "10.0.0.2:7000".into(), code.clone())
         .wait(WAIT)
         .unwrap();
@@ -664,7 +664,7 @@ fn a_fingerprint_check_expires() {
 #[test]
 fn a_failed_check_records_nothing() {
     let e = env("shortfail");
-    let code = hermitty_pairing::short_code_encode([1, 2, 3, 4], &[5; 16]);
+    let code = crabitty_pairing::short_code_encode([1, 2, 3, 4], &[5; 16]);
     assert!(matches!(
         pair_check(e.ctx(), "10.0.0.2:7000".into(), code).wait(WAIT),
         Err(CoreError::Unreachable { .. })
@@ -774,7 +774,7 @@ fn forget_everything_removes_hosts_keys_and_state() {
     assert!(!e.store.is_empty());
     e.store
         .set(
-            format!("{}.relay", hermitty_brand::APP_ID),
+            format!("{}.relay", crabitty_brand::APP_ID),
             "ticket-x".into(),
             "TESTKEY-t".into(),
         )
@@ -909,7 +909,7 @@ fn settings_are_checked_saved_and_read_back() {
 #[test]
 fn service_urls_keep_their_credential_in_the_key_store_only() {
     let e = env("urls");
-    let svc = format!("{}.services", hermitty_brand::APP_ID);
+    let svc = format!("{}.services", crabitty_brand::APP_ID);
     set_relay_url(
         e.ctx(),
         Some(" https://TESTKEY-cred@relay.example.org/r ".into()),
@@ -968,7 +968,7 @@ fn themes_list_bundled_then_synced() {
     let t = e.core.themes();
     assert!(
         t.iter()
-            .any(|t| t.name == hermitty_theme::DEFAULT_THEME && t.source == ThemeSource::Bundled)
+            .any(|t| t.name == crabitty_theme::DEFAULT_THEME && t.source == ThemeSource::Bundled)
     );
     let dir = e.state("mobile/themes");
     super::files::ensure_dir(&dir, super::files::Owner::of(&e.state(""))).unwrap();
@@ -997,7 +997,7 @@ fn diagnostics_are_redacted() {
     .wait(WAIT)
     .unwrap();
     let d = e.core.diagnostics();
-    assert!(d.contains(hermitty_brand::PRODUCT_NAME));
+    assert!(d.contains(crabitty_brand::PRODUCT_NAME));
     assert!(d.contains("hosts: 1"), "{d}");
     assert!(d.contains("relay yes"), "{d}");
     for secret in [
@@ -1447,7 +1447,7 @@ fn a_damaged_settings_file_shows_defaults_and_refuses_changes() {
     let p = m.join("settings.json");
     private(&p, b"[]");
     let (core, _) = real_core(&dir);
-    assert_eq!(core.settings().theme, hermitty_theme::DEFAULT_THEME);
+    assert_eq!(core.settings().theme, crabitty_theme::DEFAULT_THEME);
     assert!(matches!(
         core.update_settings(core.settings()),
         Err(CoreError::Storage { .. })

@@ -38,11 +38,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::KeyId;
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_device_agent::{AgentError, PairOutcome};
-use hermitty_grant::{Service, ServiceUrl};
-use hermitty_pairing::{JoinUri, KnownDaemon, PairUri, Role};
+use crabitty_crypto::KeyId;
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_device_agent::{AgentError, PairOutcome};
+use crabitty_grant::{Service, ServiceUrl};
+use crabitty_pairing::{JoinUri, KnownDaemon, PairUri, Role};
 
 use crate::api::ctx::{Ctx, Signal};
 use crate::api::rt::Completion;
@@ -69,7 +69,7 @@ const RENEW_HOST_BUDGET: Duration = Duration::from_secs(10);
 const RENEW_SCHEDULED_MS: u64 = 12 * HOUR_MS;
 /// A ticket is due when less than 6 h remain (7.4, Phase 6 spec 8.4): the
 /// device agent's own threshold.
-const RENEW_DUE_MS: u64 = hermitty_device_agent::RENEW_BELOW_MS;
+const RENEW_DUE_MS: u64 = crabitty_device_agent::RENEW_BELOW_MS;
 /// The foreground renewal pass runs at most this often.
 const FOREGROUND_RENEW_EVERY_MS: u64 = 10 * 60 * 1000;
 /// A fingerprint check stays valid this long (5.3 item 3).
@@ -532,7 +532,7 @@ fn summary(i: &Inner, d: &KnownDaemon) -> HostSummary {
         id: hex.clone(),
         name: d.name.clone(),
         label: entry.and_then(|e| e.label.clone()),
-        fingerprint: hermitty_session_client::fingerprint(&id.0),
+        fingerprint: crabitty_session_client::fingerprint(&id.0),
         // 7.3: the host is authoritative: what it last reported (raised or
         // lowered, after a restart too), else the pairing's role.
         role: entry.and_then(|e| e.role).map_or(role(d.role), Into::into),
@@ -734,7 +734,7 @@ fn host_route(ctx: &Ctx, id: &str) -> RoutePref {
 /// (6.1).
 pub fn device_fingerprint(ctx: &Arc<Ctx>) -> Result<String, CoreError> {
     let s = ctx.signer.signer()?;
-    Ok(hermitty_session_client::fingerprint(&s.key_id().0))
+    Ok(crabitty_session_client::fingerprint(&s.key_id().0))
 }
 
 /// See `MobileCore::device_hardware`.
@@ -745,7 +745,7 @@ pub fn device_hardware(ctx: &Arc<Ctx>) -> HardwareLevel {
 /// The key-store services the core writes (6.2), purged by "Forget all
 /// hosts and keys" (6.4).
 fn key_services() -> [String; 5] {
-    let app = hermitty_brand::APP_ID;
+    let app = crabitty_brand::APP_ID;
     ["relay", "services", "grants", "sync", "push"].map(|s| format!("{app}.{s}"))
 }
 
@@ -982,7 +982,7 @@ fn check_endpoint(endpoint: &str) -> Result<String, CoreError> {
 }
 
 fn check_code(code: &str) -> Result<[u8; 4], CoreError> {
-    hermitty_pairing::short_code_decode(code.trim())
+    crabitty_pairing::short_code_decode(code.trim())
         .map(|(prefix, secret)| {
             drop(Zeroizing::new(secret));
             prefix
@@ -1027,7 +1027,7 @@ pub fn pair_check(
         }
         Ok(FingerprintCheck {
             key_id: KeyId(key).hex(),
-            fingerprint: hermitty_session_client::fingerprint(&key),
+            fingerprint: crabitty_session_client::fingerprint(&key),
             endpoint,
             // Nothing sent, nothing named (see the field).
             daemon_name: None,
@@ -1098,7 +1098,7 @@ pub fn parse_pair_input(text: String) -> PairPreview {
     if let Ok(u) = PairUri::parse(t) {
         p.kind = PairInputKind::Invitation;
         p.daemon_name = Some(u.daemon_name.clone());
-        p.fingerprint = Some(hermitty_session_client::fingerprint(&u.daemon_key_id.0));
+        p.fingerprint = Some(crabitty_session_client::fingerprint(&u.daemon_key_id.0));
         p.role = Some(role(u.role));
         p.expires_ms = Some(u.expires_ms);
         p.direct = u.endpoints.clone();
@@ -1114,7 +1114,7 @@ pub fn parse_pair_input(text: String) -> PairPreview {
 /// See `api::fingerprint_of`.
 pub fn fingerprint_of(key_id: String) -> Result<String, CoreError> {
     let k = host_id(key_id.trim())?;
-    Ok(hermitty_session_client::fingerprint(&k.0))
+    Ok(crabitty_session_client::fingerprint(&k.0))
 }
 
 // --------------------------------------------------------------- last view
@@ -1172,9 +1172,9 @@ pub(crate) fn save_last_view(
 // ---------------------------------------------------------------- settings
 
 fn platform_name(ctx: &Ctx) -> String {
-    let n = hermitty_session_proto::text::sanitize(&ctx.config.device_name, model::LABEL_MAX);
+    let n = crabitty_session_proto::text::sanitize(&ctx.config.device_name, model::LABEL_MAX);
     if n.trim().is_empty() {
-        hermitty_brand::PRODUCT_NAME.to_owned()
+        crabitty_brand::PRODUCT_NAME.to_owned()
     } else {
         n
     }
@@ -1223,7 +1223,7 @@ fn set_service_url(ctx: &Ctx, kind: Service, url: Option<&str>) -> Result<(), Co
             "the settings file was refused ({w}): forget everything to start again"
         )));
     }
-    let svc = format!("{}.services", hermitty_brand::APP_ID);
+    let svc = format!("{}.services", crabitty_brand::APP_ID);
     let name = kind.as_str();
     let cred = parsed.as_ref().and_then(|p| p.credential());
     match cred {
@@ -1277,7 +1277,7 @@ pub fn set_sync_url(ctx: &Arc<Ctx>, url: Option<String>) -> Completion<()> {
 /// See `MobileCore::themes`: the bundled themes, then the synced ones in
 /// `<state>/mobile/themes/` (`<name>.toml`, written by the sync module).
 pub fn themes(ctx: &Arc<Ctx>) -> Vec<ThemeInfo> {
-    let mut out: Vec<ThemeInfo> = hermitty_theme::bundled()
+    let mut out: Vec<ThemeInfo> = crabitty_theme::bundled()
         .iter()
         .map(|b| ThemeInfo {
             name: b.name.to_owned(),
@@ -1328,9 +1328,9 @@ pub fn diagnostics(ctx: &Arc<Ctx>) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "{} core {}, app {}, {platform}\n",
-        hermitty_brand::PRODUCT_NAME,
+        crabitty_brand::PRODUCT_NAME,
         env!("CARGO_PKG_VERSION"),
-        hermitty_session_proto::text::sanitize(&ctx.config.app_version, 32),
+        crabitty_session_proto::text::sanitize(&ctx.config.app_version, 32),
     ));
     out.push_str(&format!("device key: {hardware}\n"));
     out.push_str(&format!(

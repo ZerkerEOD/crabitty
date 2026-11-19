@@ -6,18 +6,18 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::ConfirmRequest;
-use hermitty_core::layout::{PaneId, WindowId};
-use hermitty_core::plugins::{
+use crabitty_config::ActionRef;
+use crabitty_core::ConfirmRequest;
+use crabitty_core::layout::{PaneId, WindowId};
+use crabitty_core::plugins::{
     FieldKind, FormField, PaneAccessError, PaneSnapshot, PanelContent, PanelModel, PanelRow,
     PluginRequest, Tone,
 };
-use hermitty_plugin_api::Capability;
-use hermitty_plugin_api::index::{CachedEntry, CachedProfile};
+use crabitty_plugin_api::Capability;
+use crabitty_plugin_api::index::{CachedEntry, CachedProfile};
 use wasmtime::component::{Linker, ResourceTable};
 
-use crate::bindings::plugin::hermitty::plugin::{
+use crate::bindings::plugin::crabitty::plugin::{
     clipboard, events, files, log, net, palette, profiles, secrets, settings, storage, terminal,
     timers, types, ui,
 };
@@ -1188,7 +1188,7 @@ impl settings::Host for PluginCtx {
             // that does not fit falls back to the default (spec 9.3).
             let page = crate::activation::settings_page(&self.shared.manifest);
             let (values, problems) =
-                hermitty_core::plugins::effective_settings(&page, Some(&table));
+                crabitty_core::plugins::effective_settings(&page, Some(&table));
             for p in problems {
                 self.shared.log.host(&format!("setting {p}"));
             }

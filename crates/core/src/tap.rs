@@ -21,8 +21,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::RowId;
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::RowId;
 
 use crate::layout::PaneId;
 use crate::plugins::{OUTPUT_LINE_BYTES, OutputSink, RecordSink, clip_to};

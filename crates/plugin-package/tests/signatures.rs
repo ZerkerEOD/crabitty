@@ -5,11 +5,11 @@
 //! test-only keys.
 
 use blake2::{Blake2b512, Digest};
-use ed25519_dalek::{Signer, SigningKey};
-use hermitty_plugin_api::{PluginId, TrustLevel};
-use hermitty_plugin_package::signature::{
+use crabitty_plugin_api::{PluginId, TrustLevel};
+use crabitty_plugin_package::signature::{
     PublisherList, Statement, VerifyError, verify_detached, verify_package,
 };
+use ed25519_dalek::{Signer, SigningKey};
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -90,7 +90,7 @@ fn signed_and_endorsed() {
     let sig = publisher.sign(&archive, &statement("dev.example.x", "1.0.0"));
     let list = PublisherList {
         serial: 1,
-        publisher: vec![hermitty_plugin_package::signature::Publisher {
+        publisher: vec![crabitty_plugin_package::signature::Publisher {
             name: "Example".into(),
             key: publisher.public(),
             ids: vec!["dev.example.".into()],

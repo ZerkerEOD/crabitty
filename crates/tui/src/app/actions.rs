@@ -3,7 +3,7 @@
 //! [`CLIENT_ACTION_IDS`](crate::input::CLIENT_ACTION_IDS)), with an optional
 //! `:argument`.
 
-use hermitty_core::layout::Direction;
+use crabitty_core::layout::Direction;
 
 /// What an action id asks the client to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,7 +159,7 @@ pub fn parse(action: &str) -> Option<Action> {
         "open_palette" => Action::Palette,
         "redraw" => Action::Redraw,
         "key_help" => Action::KeyHelp,
-        other if hermitty_config::BUILTIN_ACTION_IDS.contains(&other) => {
+        other if crabitty_config::BUILTIN_ACTION_IDS.contains(&other) => {
             Action::Unavailable(other.to_owned())
         }
         _ => return None,

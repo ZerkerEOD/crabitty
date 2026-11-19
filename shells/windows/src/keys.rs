@@ -22,8 +22,8 @@
 //! because a pending dead key would combine into that answer; then the
 //! `MapVirtualKeyExW(MAPVK_VK_TO_CHAR)` character is used instead.
 
-use hermitty_core::input::{Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, NamedKey};
-use hermitty_core::{KeyInput, PhysicalKey};
+use crabitty_core::input::{Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, NamedKey};
+use crabitty_core::{KeyInput, PhysicalKey};
 
 /// Virtual-key codes used here (Microsoft Learn, "Virtual-Key Codes").
 #[allow(missing_docs, dead_code)]

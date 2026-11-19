@@ -61,9 +61,9 @@ pub(crate) fn repository() -> &'static str {
 pub(crate) fn content(version: &str) -> Content {
     let repo = repository().trim_end_matches('/');
     Content {
-        name: hermitty_brand::PRODUCT_NAME.to_owned(),
+        name: crabitty_brand::PRODUCT_NAME.to_owned(),
         version: format!("Version {version}"),
-        credit: hermitty_brand::CREDIT_LINE.to_owned(),
+        credit: crabitty_brand::CREDIT_LINE.to_owned(),
         licence: format!("Licensed under {}", env!("CARGO_PKG_LICENSE")),
         links: vec![
             Link {
@@ -154,8 +154,8 @@ mod tests {
     #[test]
     fn content_uses_brand_constants_and_safe_links() {
         let c = content("1.2.3");
-        assert_eq!(c.name, hermitty_brand::PRODUCT_NAME);
-        assert_eq!(c.credit, hermitty_brand::CREDIT_LINE);
+        assert_eq!(c.name, crabitty_brand::PRODUCT_NAME);
+        assert_eq!(c.credit, crabitty_brand::CREDIT_LINE);
         assert_eq!(c.version, "Version 1.2.3");
         assert!(c.licence.contains("Apache-2.0"));
         for l in &c.links {

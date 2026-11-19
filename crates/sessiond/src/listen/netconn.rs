@@ -14,10 +14,10 @@
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use hermitty_session_proto::{FRAME_HEADER_LEN, FrameHeader};
-use hermitty_session_tls::TlsTransport;
-use hermitty_session_transport::preamble::is_preamble_magic;
-use hermitty_session_transport::{PeerInfo, ShutdownHandle, Transport};
+use crabitty_session_proto::{FRAME_HEADER_LEN, FrameHeader};
+use crabitty_session_tls::TlsTransport;
+use crabitty_session_transport::preamble::is_preamble_magic;
+use crabitty_session_transport::{PeerInfo, ShutdownHandle, Transport};
 
 /// Released when the connection ends.
 pub(crate) type Release = Box<dyn Send>;
@@ -246,7 +246,7 @@ impl Transport for NetConn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_session_proto::Lane;
+    use crabitty_session_proto::Lane;
 
     fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
         let mut v = FrameHeader {

@@ -84,7 +84,7 @@ pub(crate) fn spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
         logs.push(Box::new(e));
     }
     let (reader, writer) =
-        hermitty_plugin_rpc::conn::from_socket(host).map_err(ServiceError::Spawn)?;
+        crabitty_plugin_rpc::conn::from_socket(host).map_err(ServiceError::Spawn)?;
     Ok(Spawned {
         child: Box::new(LinuxChild(child)),
         reader,

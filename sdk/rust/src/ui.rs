@@ -7,7 +7,7 @@
 //! as [`UiEvent`] through [`crate::Plugin::on_ui`].
 //!
 //! ```ignore
-//! use hermitty_plugin_sdk::ui::{self, Button, ListPanel, Row, Tone};
+//! use crabitty_plugin_sdk::ui::{self, Button, ListPanel, Row, Tone};
 //! ui::Status::new("3 failed").tone(Tone::Warning).action("reset").set("failed")?;
 //! ListPanel::new("hosts", "Hosts")
 //!     .row(Row::new("web1", "web1").detail("10.0.0.1").group("prod"))
@@ -16,7 +16,7 @@
 //! ```
 
 use crate::error::{Result, r};
-use crate::generated::hermitty::plugin::ui as wit;
+use crate::generated::crabitty::plugin::ui as wit;
 use crate::types::WindowId;
 
 pub use wit::{FileDialogMode, FormEvent, PromptId, RowEvent, Tone, UiEvent, Urgency};

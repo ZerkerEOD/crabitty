@@ -7,15 +7,15 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::layout::{PaneId, TabId, WindowId};
-use hermitty_core::plugins::{
+use crabitty_core::layout::{PaneId, TabId, WindowId};
+use crabitty_core::plugins::{
     HookReplier, PaneAccess, PaneAccessError, PaneSnapshot, RemoteRequest, SessionSnapshot,
 };
-use hermitty_plugin_api::{Capability, Manifest, TrustLevel};
-use hermitty_plugin_package::store::Layout;
-use hermitty_plugin_rpc::remote as rr;
+use crabitty_plugin_api::{Capability, Manifest, TrustLevel};
+use crabitty_plugin_package::store::Layout;
+use crabitty_plugin_rpc::remote as rr;
 
-use crate::bindings::plugin::hermitty::plugin::types::Error;
+use crate::bindings::plugin::crabitty::plugin::types::Error;
 use crate::bridge::HostMode;
 use crate::caps::GrantSet;
 use crate::ctx::PluginCtx;
@@ -153,7 +153,7 @@ fn denied<T: std::fmt::Debug>(r: Result<T, Error>) {
 fn the_daemon_instance_has_its_own_data_and_secrets() {
     let g = fixture(HostMode::Gui, "", &[]);
     let d = fixture(HostMode::Headless, "", &[]);
-    let id = hermitty_plugin_api::PluginId::parse("dev.example.remote").unwrap();
+    let id = crabitty_plugin_api::PluginId::parse("dev.example.remote").unwrap();
     let gd = g.env.data_dir(&id);
     let dd = d.env.data_dir(&id);
     assert_ne!(gd, dd);
@@ -358,7 +358,7 @@ impl PaneAccess for ReadOnlyPanes {
 
 #[test]
 fn pty_write_to_a_read_only_session_is_denied_to_the_plugin() {
-    use crate::bindings::plugin::hermitty::plugin::terminal::{self, Host as _};
+    use crate::bindings::plugin::crabitty::plugin::terminal::{self, Host as _};
     let mut f = fixture_over(
         HostMode::Gui,
         "",
@@ -544,7 +544,7 @@ fn set_recording_needs_terminal_record_and_an_open_pane() {
 
 #[test]
 fn ui_interfaces_answer_unsupported_in_the_daemon() {
-    use crate::bindings::plugin::hermitty::plugin::{clipboard, palette, ui};
+    use crate::bindings::plugin::crabitty::plugin::{clipboard, palette, ui};
     let mut f = fixture(
         HostMode::Headless,
         "",
@@ -648,8 +648,8 @@ impl crate::seams::SecretStore for Keychain {
 /// `service_fs::tests::the_daemons_secret_files_are_protected`.)
 #[test]
 fn plugins_cannot_reach_the_channel_secret_store() {
-    use crate::bindings::plugin::hermitty::plugin::secrets::Host as _;
-    let channels = format!("{}.notify-channels", hermitty_brand::APP_ID);
+    use crate::bindings::plugin::crabitty::plugin::secrets::Host as _;
+    let channels = format!("{}.notify-channels", crabitty_brand::APP_ID);
     let every_cap = [
         "secrets",
         "net:*",

@@ -20,7 +20,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hermitty_core::launch::exit_code;
+use crabitty_core::launch::exit_code;
 
 use super::pair::common::{self, Args, Connect, Wiped, fail, req_fail};
 use super::run::Console;
@@ -29,7 +29,7 @@ pub(super) fn usage() -> String {
     format!(
         "usage: {0} sync status | now | enable | rotate [-y] | recovery | invite | join\n       \
          (join reads the URI from standard input)",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     )
 }
 
@@ -73,7 +73,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         Ok(v) => v,
         Err(e) => return common::usage_error(&e, &usage()),
     };
-    let config = hermitty_config::Sources::platform_default(None).user;
+    let config = crabitty_config::Sources::platform_default(None).user;
     common::with_console(|con| run(&op, &common::Live, con, config.as_deref()))
 }
 
@@ -177,7 +177,7 @@ pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>, config: Optio
                     con.out,
                     "On the other device run `{} sync join` and paste this (valid 10 minutes; \
                      anyone who has it can read your synced settings until then):",
-                    hermitty_brand::BINARY_NAME
+                    crabitty_brand::BINARY_NAME
                 );
                 let _ = writeln!(con.out, "{}", uri.0);
                 exit_code::SUCCESS
@@ -189,7 +189,7 @@ pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>, config: Optio
                 Ok(s) => s,
                 Err(m) => return fail(con, exit_code::USAGE, &m),
             };
-            let uri = hermitty_session_client::SecretText(uri.0.clone());
+            let uri = crabitty_session_client::SecretText(uri.0.clone());
             let r = d.sync_join(&uri);
             drop(Wiped(uri.0));
             match r {
@@ -212,12 +212,12 @@ fn enable(con: &mut Console<'_>, config: Option<&Path>) -> u8 {
             "no configuration directory: cannot enable sync",
         );
     };
-    let file = match hermitty_config::edit::read_config_file(path) {
+    let file = match crabitty_config::edit::read_config_file(path) {
         Ok(f) => f,
         Err(e) => return fail(con, exit_code::FAILURE, &format!("{}: {e}", path.display())),
     };
-    let edit = hermitty_config::edit::Edit::set("sync.enabled", true);
-    if let Err(e) = hermitty_config::edit::write_user_file(path, file.stamp, &[edit]) {
+    let edit = crabitty_config::edit::Edit::set("sync.enabled", true);
+    if let Err(e) = crabitty_config::edit::write_user_file(path, file.stamp, &[edit]) {
         return fail(con, exit_code::FAILURE, &format!("{}: {e}", path.display()));
     }
     let _ = writeln!(
@@ -225,7 +225,7 @@ fn enable(con: &mut Console<'_>, config: Option<&Path>) -> u8 {
         "sync enabled in {}; set the sync service with `{1} service set sync`, then print \
          the recovery code once with `{1} sync recovery`",
         path.display(),
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     );
     exit_code::SUCCESS
 }
@@ -234,7 +234,7 @@ fn enable(con: &mut Console<'_>, config: Option<&Path>) -> u8 {
 mod tests {
     use std::collections::VecDeque;
 
-    use hermitty_session_proto::msg::{ErrorCode, SyncStatusInfo};
+    use crabitty_session_proto::msg::{ErrorCode, SyncStatusInfo};
 
     use super::super::pair::common::testing::{
         DaemonConnect, Fake, FakeConnect, Io, test_daemon, words,
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn enable_edits_the_user_file() {
-        let dir = hermitty_sessiond::testing::private_root().expect("dir");
+        let dir = crabitty_sessiond::testing::private_root().expect("dir");
         let path = dir.join("config.toml");
         std::fs::write(&path, "# mine\nfont.size = 12\n").expect("write");
         let c = FakeConnect::new(Fake::default());

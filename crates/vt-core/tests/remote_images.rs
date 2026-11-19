@@ -7,14 +7,14 @@ mod graphics_support;
 
 use std::sync::Arc;
 
-use graphics_support::*;
-use hermitty_vt_core::config::{C1Policy, EngineRole};
-use hermitty_vt_core::graphics::{ImageState, OwnedPixels, PlacementView};
-use hermitty_vt_core::snapshot::{
+use crabitty_vt_core::config::{C1Policy, EngineRole};
+use crabitty_vt_core::graphics::{ImageState, OwnedPixels, PlacementView};
+use crabitty_vt_core::snapshot::{
     DeferredPayload, RestoreError, RestoreMode, SAVED_STATE_VERSION, SaveOptions, SavedImageData,
     SavedImages, SavedState,
 };
-use hermitty_vt_core::{CONFORMANCE_REV, Config, Size, Terminal};
+use crabitty_vt_core::{CONFORMANCE_REV, Config, Size, Terminal};
+use graphics_support::*;
 
 fn save(t: &Terminal) -> SavedState {
     t.save_state(&SaveOptions::default())
@@ -77,8 +77,8 @@ fn charge_is_fixed_when_stored_and_saved() {
     let mut jobs = Vec::new();
     t.take_image_decodes(&mut jobs);
     for j in &jobs {
-        if j.format == hermitty_vt_core::graphics::ImageFormat::Png {
-            t.finish_image_decode(j.key, Err(hermitty_vt_core::graphics::DecodeError::Corrupt));
+        if j.format == crabitty_vt_core::graphics::ImageFormat::Png {
+            t.finish_image_decode(j.key, Err(crabitty_vt_core::graphics::DecodeError::Corrupt));
         } else {
             t.finish_image_decode(
                 j.key,

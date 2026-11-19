@@ -1,5 +1,5 @@
 //! `RenderSurface`'s bodies (MTERM, over MSURF's
-//! `hermitty_mobile_surface::SurfaceRenderer`; mobile spec 11.2, 13).
+//! `crabitty_mobile_surface::SurfaceRenderer`; mobile spec 11.2, 13).
 //!
 //! The constructors receive no core context, so they only record the
 //! native target and its size; the renderer (which needs the fonts
@@ -8,7 +8,7 @@
 //! visibility given before are applied then.
 //!
 //! The native handle is held by the surface crate from the constructor on
-//! (`hermitty_mobile_surface::HeldTarget`: on Android its own window
+//! (`crabitty_mobile_surface::HeldTarget`: on Android its own window
 //! reference, taken before the shell releases its handle; on iOS the
 //! layer the shell keeps alive, 11.2), and the renderer is created over it
 //! with the safe `SurfaceRenderer::on_held`: every `unsafe` block stays in
@@ -17,7 +17,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hermitty_mobile_surface::{FontSetup, FrameSource, HeldTarget, SurfaceRenderer};
+use crabitty_mobile_surface::{FontSetup, FrameSource, HeldTarget, SurfaceRenderer};
 
 use super::dial::lock;
 use crate::api::CoreError;

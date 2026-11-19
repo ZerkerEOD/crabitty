@@ -10,8 +10,8 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::ids::{ClientId, PaneId, ResumeToken, SessionId, TabId};
-use hermitty_session_proto::msg::{Area, LimitSummary, Presence, Role, Subscription, ViewMode};
+use crabitty_session_proto::ids::{ClientId, PaneId, ResumeToken, SessionId, TabId};
+use crabitty_session_proto::msg::{Area, LimitSummary, Presence, Role, Subscription, ViewMode};
 
 pub use crate::msg::{ConnInfo, ConnPort, StreamCmd};
 
@@ -115,7 +115,7 @@ pub struct ClientSlot {
     /// When the transport dropped (resume grace).
     pub dropped_at: Option<Instant>,
     /// The client's kind (from its hello; events name it).
-    pub kind: hermitty_session_proto::msg::ClientKind,
+    pub kind: crabitty_session_proto::msg::ClientKind,
 }
 
 impl ClientSlot {

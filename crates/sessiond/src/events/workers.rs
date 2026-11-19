@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-use hermitty_notify::{ChannelSink, Delivery, DeliveryError, Outbox, Settlement};
+use crabitty_notify::{ChannelSink, Delivery, DeliveryError, Outbox, Settlement};
 
 use super::log::EventLog;
 

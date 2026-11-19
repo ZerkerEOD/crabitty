@@ -1,6 +1,6 @@
 # Phase 5 tables (remote-sessions spec 21), written the way people do:
 # comments, dotted keys, inline tables, arrays of tables.
-theme = "hermit-crimson"
+theme = "crab-crimson"
 
 [colors]
 letterbox = "#141414"   # a little lighter than the background

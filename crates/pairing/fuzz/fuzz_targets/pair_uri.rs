@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_pairing::fuzz::pair_uri(data);
+    crabitty_pairing::fuzz::pair_uri(data);
 });

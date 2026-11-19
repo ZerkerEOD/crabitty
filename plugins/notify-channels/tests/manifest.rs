@@ -3,9 +3,9 @@
 //! every option a kind accepts declared (and nothing else), and the
 //! fixed public endpoints covered by the `net:` grant.
 
-use hermitty_plugin_api::manifest::HostKind;
-use hermitty_plugin_api::{Capability, Manifest, PluginKind};
-use hermitty_plugin_notify_channels::KINDS;
+use crabitty_plugin_api::manifest::HostKind;
+use crabitty_plugin_api::{Capability, Manifest, PluginKind};
+use crabitty_plugin_notify_channels::KINDS;
 
 const MANIFEST: &str = include_str!("../plugin.toml");
 
@@ -50,14 +50,14 @@ fn declared_options_are_the_accepted_ones() {
             opts.insert(o.key.clone(), v);
         }
         let json = serde_json::Value::Object(opts).to_string();
-        hermitty_plugin_notify_channels::validate(&k.id, &json)
+        crabitty_plugin_notify_channels::validate(&k.id, &json)
             .unwrap_or_else(|e| panic!("{}: {e}", k.id));
         // Required options really are required.
         for o in k.options.iter().filter(|o| o.required) {
             let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
             v.as_object_mut().unwrap().remove(&o.key);
             assert!(
-                hermitty_plugin_notify_channels::validate(&k.id, &v.to_string()).is_err(),
+                crabitty_plugin_notify_channels::validate(&k.id, &v.to_string()).is_err(),
                 "{}.{} is required",
                 k.id,
                 o.key

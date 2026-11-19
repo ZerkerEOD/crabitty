@@ -18,8 +18,8 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use hermitty_config::edit::Edit;
-use hermitty_core::settings::{SettingsModel, ValueKind};
+use crabitty_config::edit::Edit;
+use crabitty_core::settings::{SettingsModel, ValueKind};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HFONT;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -32,7 +32,7 @@ use crate::plugin_view::{self, PluginRowKind};
 use crate::settings_ui::{self, Control};
 
 /// The process's grants and logs for the Plugins page.
-pub(crate) type Admin = Rc<RefCell<Box<dyn hermitty_plugin_ui::PluginAdmin>>>;
+pub(crate) type Admin = Rc<RefCell<Box<dyn crabitty_plugin_ui::PluginAdmin>>>;
 use crate::{geometry, mouse, shellexec};
 
 /// What the window is built from (the process's `Instance`).
@@ -48,7 +48,7 @@ pub(crate) struct Input {
     pub themes: Vec<String>,
     /// The process's shared state: saving `theme` here drops the session's
     /// theme choice (the palette's `set_theme`).
-    pub process: hermitty_core::instance::ProcessState,
+    pub process: crabitty_core::instance::ProcessState,
     /// Grants and logs (the Plugins page).
     pub admin: Admin,
     /// `plugins.disabled` in force.
@@ -89,7 +89,7 @@ struct RowCtl {
 pub(crate) struct Settings {
     user_config: Option<PathBuf>,
     themes: Vec<String>,
-    process: hermitty_core::instance::ProcessState,
+    process: crabitty_core::instance::ProcessState,
     admin: Admin,
     disabled: Vec<String>,
     model: SettingsModel,
@@ -110,7 +110,7 @@ pub(crate) struct Settings {
 
 /// Registers the window class.
 pub(crate) fn register() -> windows::core::Result<WindowClass<Settings>> {
-    WindowClass::register(&format!("{}.Settings", hermitty_brand::APP_ID))
+    WindowClass::register(&format!("{}.Settings", crabitty_brand::APP_ID))
 }
 
 /// Creates and shows the window.
@@ -149,7 +149,7 @@ pub(crate) fn open(class: &WindowClass<Settings>, input: Input) -> Option<Window
         scroll: 0,
         content: 0,
     };
-    let title = format!("{} Settings", hermitty_brand::PRODUCT_NAME);
+    let title = format!("{} Settings", crabitty_brand::PRODUCT_NAME);
     let win = class
         .create(
             &title,
@@ -333,11 +333,11 @@ impl Settings {
                     .with_plugin_bridge(|b| b.log_tail(id))
                     .unwrap_or_default()
             };
-            let view = hermitty_plugin_ui::WithLogs {
+            let view = crabitty_plugin_ui::WithLogs {
                 inner: admin.as_ref(),
                 logs: &logs,
             };
-            hermitty_plugin_ui::page::entries(&c.plugins, &self.disabled, &view)
+            crabitty_plugin_ui::page::entries(&c.plugins, &self.disabled, &view)
         };
         // Spec 9.5: Install from file… (the same installer path as
         // `+plugin install FILE`).
@@ -429,11 +429,11 @@ impl Settings {
         match kind {
             PluginRowKind::Plugin { id, .. } if !reset => {
                 let on = ui::checked(ctl);
-                let list = hermitty_plugin_ui::page::disabled_after(&self.disabled, &id, on);
-                let value = hermitty_config::edit::Value::Array(
+                let list = crabitty_plugin_ui::page::disabled_after(&self.disabled, &id, on);
+                let value = crabitty_config::edit::Value::Array(
                     list.iter()
                         .cloned()
-                        .map(hermitty_config::edit::Value::String)
+                        .map(crabitty_config::edit::Value::String)
                         .collect(),
                 );
                 self.apply(Edit::set("plugins.disabled", value));
@@ -479,7 +479,7 @@ impl Settings {
         let Some(path) = sys::dialogs::pick_package(hwnd) else {
             return;
         };
-        let Some(layout) = hermitty_plugin_package::store::Layout::platform() else {
+        let Some(layout) = crabitty_plugin_package::store::Layout::platform() else {
             self.status("Not installed: there is no plugin store (no home directory)");
             return;
         };
@@ -487,15 +487,15 @@ impl Settings {
             .model
             .row("plugins.allow_untrusted")
             .and_then(|r| r.current.clone().or_else(|| r.default.clone()))
-            .is_some_and(|v| matches!(v, hermitty_config::edit::Value::Boolean(true)));
-        let mut f = match hermitty_plugin_ui::install::FileInstall::stage(layout, &path, allow) {
+            .is_some_and(|v| matches!(v, crabitty_config::edit::Value::Boolean(true)));
+        let mut f = match crabitty_plugin_ui::install::FileInstall::stage(layout, &path, allow) {
             Ok(f) => f,
             Err(e) => {
                 self.status(&format!("Not installed: {e}"));
                 return;
             }
         };
-        use hermitty_plugin_ui::install::Step;
+        use crabitty_plugin_ui::install::Step;
         loop {
             match f.next() {
                 Step::AlreadyInstalled => {
@@ -630,7 +630,7 @@ impl Settings {
             return;
         };
         let theme = e.path == ["theme"];
-        match hermitty_core::instance::apply_edits_to(&path, &[e]) {
+        match crabitty_core::instance::apply_edits_to(&path, &[e]) {
             Ok(()) => {
                 // The saved theme replaces the session's choice (as
                 // `Instance::apply_setting` does).
@@ -703,11 +703,11 @@ impl Settings {
                 } else {
                     match (&r.kind, code) {
                         (ValueKind::Bool, BN_CLICKED) => {
-                            Some(row.set(hermitty_config::edit::Value::Boolean(ui::checked(ctl))))
+                            Some(row.set(crabitty_config::edit::Value::Boolean(ui::checked(ctl))))
                         }
                         (_, CBN_SELCHANGE) if !r.options.is_empty() => ui::combo_selected(ctl)
                             .and_then(|i| r.options.get(i))
-                            .map(|v| row.set(hermitty_config::edit::Value::String(v.clone()))),
+                            .map(|v| row.set(crabitty_config::edit::Value::String(v.clone()))),
                         (_, EN_KILLFOCUS) => {
                             let t = ui::text(ctl);
                             if t == r.text {

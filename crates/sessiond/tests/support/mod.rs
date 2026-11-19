@@ -11,25 +11,25 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::layout::PaneId as CorePaneId;
-use hermitty_core::session::{ConnectionState, IntentId, LayoutView, SessionLink, SessionUpdate};
-use hermitty_core::{Pane, Waker};
-use hermitty_session_client::{
+use crabitty_core::layout::PaneId as CorePaneId;
+use crabitty_core::session::{ConnectionState, IntentId, LayoutView, SessionLink, SessionUpdate};
+use crabitty_core::{Pane, Waker};
+use crabitty_session_client::{
     AttachKind, AttachRequest, AttachedSession, Connection, Dialer, HelloOptions, Timing,
     TransportEvents,
 };
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::intent::{Intent, IntentOutcome, Launch};
-use hermitty_session_proto::layout::LayoutDoc;
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::intent::{Intent, IntentOutcome, Launch};
+use crabitty_session_proto::layout::LayoutDoc;
+use crabitty_session_proto::msg::{
     AttachParams, ClientKind, ControlMsg, Role, SessionTarget, ViewMode,
 };
-use hermitty_session_transport::{
+use crabitty_session_transport::{
     Autostart, Endpoint, ShutdownHandle, Transport, TransportError, connect_local,
 };
-use hermitty_sessiond::testing::{TestDaemon, attach_params};
-use hermitty_vt_core::graphics::ImageState;
-use hermitty_vt_core::snapshot::SaveOptions;
+use crabitty_sessiond::testing::{TestDaemon, attach_params};
+use crabitty_vt_core::graphics::ImageState;
+use crabitty_vt_core::snapshot::SaveOptions;
 
 /// Everything, all history (vt-core spec 8).
 pub const FULL: SaveOptions = SaveOptions { history_rows: None };
@@ -43,12 +43,12 @@ pub const T: Duration = Duration::from_secs(30);
 /// end of the run instead of passing silently.
 #[must_use]
 pub fn skip_log_variable() -> String {
-    hermitty_sessiond::testing::skip_log_variable()
+    crabitty_sessiond::testing::skip_log_variable()
 }
 
-/// [`hermitty_sessiond::testing::skip`].
+/// [`crabitty_sessiond::testing::skip`].
 pub fn skip(test: &str, why: &str) {
-    hermitty_sessiond::testing::skip(test, why);
+    crabitty_sessiond::testing::skip(test, why);
 }
 
 /// A waker that does nothing (the tests poll).
@@ -157,7 +157,7 @@ impl HelloState {
     /// (the hello, one frame), returns the bytes to send instead: the
     /// hello re-encoded with `rev`, then the rest unchanged.
     fn rewrite(&mut self, buf: &[u8]) -> std::io::Result<Option<Vec<u8>>> {
-        use hermitty_session_proto::{FRAME_HEADER_LEN, FrameHeader, Limits, msg::Message};
+        use crabitty_session_proto::{FRAME_HEADER_LEN, FrameHeader, Limits, msg::Message};
         if self.done {
             return Ok(Some(buf.to_vec()));
         }
@@ -173,7 +173,7 @@ impl HelloState {
         if self.pending.len() < end {
             return Ok(None);
         }
-        let mut dec = hermitty_session_proto::Decoder::new(Limits::default());
+        let mut dec = crabitty_session_proto::Decoder::new(Limits::default());
         dec.push(&self.pending[..end])
             .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         let Some(Message::Control(ControlMsg::ClientHello {
@@ -204,7 +204,7 @@ impl HelloState {
             resume,
         });
         let mut out = Vec::new();
-        hermitty_session_proto::Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false)
+        crabitty_session_proto::Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false)
             .encode(&hello, &mut out)
             .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         out.extend_from_slice(&self.pending[end..]);
@@ -285,7 +285,7 @@ impl Transport for HelloRewrite {
     fn shutdown_handle(&self) -> ShutdownHandle {
         self.inner.shutdown_handle()
     }
-    fn peer(&self) -> &hermitty_session_transport::PeerInfo {
+    fn peer(&self) -> &crabitty_session_transport::PeerInfo {
         self.inner.peer()
     }
 }
@@ -331,15 +331,15 @@ pub struct Client {
     /// Intent outcomes by id.
     pub outcomes: BTreeMap<u64, IntentOutcome>,
     /// The last `PaneMeta` of each pane (this process's ids).
-    pub metas: BTreeMap<CorePaneId, hermitty_session_proto::layout::PaneMetaDoc>,
+    pub metas: BTreeMap<CorePaneId, crabitty_session_proto::layout::PaneMetaDoc>,
     /// OSC 52 writes routed to this client: pane, selection, bytes.
     pub clip_writes: Vec<(
         CorePaneId,
-        hermitty_session_proto::msg::ClipboardKind,
+        crabitty_session_proto::msg::ClipboardKind,
         Vec<u8>,
     )>,
     /// OSC 52 reads offered to this client: id, pane, selection.
-    pub clip_reads: Vec<(u64, CorePaneId, hermitty_session_proto::msg::ClipboardKind)>,
+    pub clip_reads: Vec<(u64, CorePaneId, crabitty_session_proto::msg::ClipboardKind)>,
     /// Every other update, in order (debugging, assertions).
     pub other: Vec<String>,
     /// `transport.lost` / `restored` counters.
@@ -549,7 +549,7 @@ pub fn daemon_doc(td: &TestDaemon, name: &str, cols: u16, rows: u16) -> LayoutDo
     let mut p = attach_params(cols, rows);
     p.role = Role::ReadOnly;
     p.view = ViewMode::Independent;
-    p.subscribe = hermitty_session_proto::msg::Subscription::None;
+    p.subscribe = crabitty_session_proto::msg::Subscription::None;
     c.send(ControlMsg::Attach {
         target: SessionTarget::Name(name.into()),
         params: p,
@@ -569,18 +569,18 @@ pub fn daemon_doc(td: &TestDaemon, name: &str, cols: u16, rows: u16) -> LayoutDo
 pub fn body(mut d: LayoutDoc) -> LayoutDoc {
     d.rev = 0;
     d.daemon_now_ms = 0;
-    d.session = hermitty_session_proto::ids::SessionId(0);
+    d.session = crabitty_session_proto::ids::SessionId(0);
     d.name.clear();
     d.cols = 0;
     d.rows = 0;
-    d.policy = hermitty_session_proto::intent::SizePolicy::default();
+    d.policy = crabitty_session_proto::intent::SizePolicy::default();
     d.panes.sort_by_key(|f| f.pane.0);
     d
 }
 
 /// The daemon's pane `w`: its full saved state.
 #[must_use]
-pub fn daemon_state(td: &TestDaemon, w: PaneId) -> hermitty_vt_core::snapshot::SavedState {
+pub fn daemon_state(td: &TestDaemon, w: PaneId) -> crabitty_vt_core::snapshot::SavedState {
     let h = td.handle().panes().get(w).expect("the daemon's pane");
     h.snapshot(&FULL).0
 }
@@ -645,8 +645,8 @@ pub fn assert_pane_equal(td: &TestDaemon, c: &mut Client, w: PaneId, what: &str)
 
 /// Which parts of two saved states differ (a failure's summary).
 fn differences(
-    a: &hermitty_vt_core::snapshot::SavedState,
-    b: &hermitty_vt_core::snapshot::SavedState,
+    a: &crabitty_vt_core::snapshot::SavedState,
+    b: &crabitty_vt_core::snapshot::SavedState,
 ) -> String {
     let mut out = Vec::new();
     let mut f = |n: &str, x: String, y: String| {
@@ -681,7 +681,7 @@ fn differences(
         format!("{:?}{:?}", a.parser_mode, a.parser_tail),
         format!("{:?}{:?}", b.parser_mode, b.parser_tail),
     );
-    let imgs = |s: &hermitty_vt_core::snapshot::SavedState| {
+    let imgs = |s: &crabitty_vt_core::snapshot::SavedState| {
         let i = &s.images;
         format!(
             "images {:?} placements {:?} upload {} tick {} seq {}",

@@ -1,5 +1,5 @@
 //! Linux: a Unix stream socket in a private directory (spec 4.1), built on
-//! `hermitty_ipc::endpoint` (the single-instance endpoint's checks, lock,
+//! `crabitty_ipc::endpoint` (the single-instance endpoint's checks, lock,
 //! stale-socket rule and `SO_PEERCRED`). No `unsafe`: std and rustix's
 //! safe wrappers.
 
@@ -18,9 +18,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hermitty_config::dirs::AppDirs;
-use hermitty_ipc::IpcError;
-use hermitty_ipc::endpoint as ipc;
+use crabitty_config::dirs::AppDirs;
+use crabitty_ipc::IpcError;
+use crabitty_ipc::endpoint as ipc;
 use rustix::fs::FlockOperation;
 use rustix::io::Errno;
 
@@ -53,7 +53,7 @@ fn endpoint_dir_for(dirs: &AppDirs, host: &[u8]) -> PathBuf {
         Some(r) => r.clone(),
         None => dirs
             .state
-            .join(format!("run-{}", hermitty_ipc::display_key(host))),
+            .join(format!("run-{}", crabitty_ipc::display_key(host))),
     }
 }
 
@@ -452,7 +452,7 @@ pub(crate) fn unit_applies(
     let Some(xdg) = abs("XDG_RUNTIME_DIR") else {
         return false;
     };
-    if path != xdg.join(hermitty_brand::DIR_NAME).join(socket_file_name()) {
+    if path != xdg.join(crabitty_brand::DIR_NAME).join(socket_file_name()) {
         return false;
     }
     if !exists(&xdg.join("systemd").join("private")) {
@@ -464,7 +464,7 @@ pub(crate) fn unit_applies(
 /// `systemctl --user start <unit>`, bounded.
 fn start_unit() -> bool {
     let Ok(mut child) = Command::new("systemctl")
-        .args(["--user", "start", "--", hermitty_brand::SESSIOND_UNIT_NAME])
+        .args(["--user", "start", "--", crabitty_brand::SESSIOND_UNIT_NAME])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(
             a,
             Path::new("/home/u/.local/state/x")
-                .join(format!("run-{}", hermitty_ipc::display_key(b"alpha")))
+                .join(format!("run-{}", crabitty_ipc::display_key(b"alpha")))
         );
         assert_eq!(a.file_name().unwrap().len(), "run-".len() + 16);
         let p = for_user(&d).unwrap().path;
@@ -572,11 +572,11 @@ mod tests {
             _ => None,
         };
         let default = Path::new("/run/user/1000")
-            .join(hermitty_brand::DIR_NAME)
+            .join(crabitty_brand::DIR_NAME)
             .join("sessiond.sock");
         let unit = format!(
             "/home/u/.config/systemd/user/{}",
-            hermitty_brand::SESSIOND_UNIT_NAME
+            crabitty_brand::SESSIOND_UNIT_NAME
         );
         let all =
             |p: &Path| p == Path::new("/run/user/1000/systemd/private") || p == Path::new(&unit);
@@ -606,7 +606,7 @@ mod tests {
         assert!(!unit_applies(&default, &no_runtime, &all));
         let packaged = format!(
             "/usr/lib/systemd/user/{}",
-            hermitty_brand::SESSIOND_UNIT_NAME
+            crabitty_brand::SESSIOND_UNIT_NAME
         );
         assert!(unit_applies(&default, &base, &|p: &Path| p
             == Path::new("/run/user/1000/systemd/private")

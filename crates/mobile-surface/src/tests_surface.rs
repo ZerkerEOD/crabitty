@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-use hermitty_render::{
+use crabitty_render::{
     Backend, BackendCaps, BackendError, Frame, FrameStats, GridGeometry, Image, PreparedFrame,
     Renderer, SoftBackend,
 };
-use hermitty_text::{FontSystem, Scale, test_fonts};
+use crabitty_text::{FontSystem, Scale, test_fonts};
 
 use crate::fonts::Fonts;
 use crate::worker::Device;
@@ -205,13 +205,13 @@ fn expected(width: u32, height: u32, scale: f32, pt: f32) -> GridGeometry {
     let (system, _) = Fonts::load(&setup(pt), scale).expect("test font");
     let fs: FontSystem = system;
     GridGeometry::compute(
-        hermitty_render::SurfaceSize {
+        crabitty_render::SurfaceSize {
             width,
             height,
             scale: Scale(scale),
         },
         &fs.metrics(),
-        hermitty_render::RenderOptions::default().padding,
+        crabitty_render::RenderOptions::default().padding,
     )
 }
 

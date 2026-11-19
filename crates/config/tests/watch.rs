@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
 use common::TempDir;
-use hermitty_config::{Config, ReloadEvent, Severity, Sources, Watcher, load};
+use crabitty_config::{Config, ReloadEvent, Severity, Sources, Watcher, load};
 
 const WAIT: Duration = Duration::from_secs(15);
 /// How long "nothing else happens" is watched for.

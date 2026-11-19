@@ -208,7 +208,7 @@ pub fn write(path: &Path, bytes: &[u8], cap: usize, owner: Owner) -> Result<(), 
     };
     ensure_dir(&dir, owner)?;
     let r: [u8; 8] =
-        hermitty_crypto::random().map_err(|_| FileError(format!("{name}: no random source")))?;
+        crabitty_crypto::random().map_err(|_| FileError(format!("{name}: no random source")))?;
     let tmp = dir.join(format!(".{name}.{:016x}.tmp", u64::from_le_bytes(r)));
     let res = (|| -> io::Result<()> {
         let mut o = std::fs::OpenOptions::new();

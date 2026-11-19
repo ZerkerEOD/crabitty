@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
-use hermitty_session_transport::{
+use crabitty_session_transport::{
     Autostart, Endpoint, Listener, PeerKind, Role, Transport, TransportError, connect_local,
     preamble,
 };
@@ -39,7 +39,7 @@ impl Runtime {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let endpoint = Endpoint {
-            path: dir.join(hermitty_brand::DIR_NAME).join("sessiond.sock"),
+            path: dir.join(crabitty_brand::DIR_NAME).join("sessiond.sock"),
         };
         Self { dir, endpoint }
     }
@@ -327,7 +327,7 @@ fn hostile_peers_do_not_block_accept() {
     garbage.write_all(&[0xff; 4096]).unwrap();
     let mut staller = raw();
     staller
-        .write_all(&hermitty_brand::BRIDGE_PREAMBLE_MAGIC[..5])
+        .write_all(&crabitty_brand::BRIDGE_PREAMBLE_MAGIC[..5])
         .unwrap();
     let mut bad_preamble = raw();
     let mut p = preamble::encode(Some("192.0.2.1 1 2 3"));
@@ -345,7 +345,7 @@ fn hostile_peers_do_not_block_accept() {
     assert_eq!(first, [0xff; 8]);
     let mut part = [0u8; 5];
     accepted[1].read_exact(&mut part).unwrap();
-    assert_eq!(&part, &hermitty_brand::BRIDGE_PREAMBLE_MAGIC[..5]);
+    assert_eq!(&part, &crabitty_brand::BRIDGE_PREAMBLE_MAGIC[..5]);
     let mut whole = [0u8; preamble::PREAMBLE_LEN];
     accepted[2].read_exact(&mut whole).unwrap();
     assert_eq!(
@@ -449,13 +449,13 @@ fn the_ssh_peer_is_derived_from_the_preamble() {
 fn a_network_peer_never_becomes_an_ssh_peer() {
     let p = preamble::parse(&preamble::encode(Some("192.0.2.7 50022 198.51.100.1 22"))).unwrap();
     for kind in [PeerKind::Tls, PeerKind::Broker, PeerKind::Ssh] {
-        let peer = hermitty_session_transport::PeerInfo {
+        let peer = crabitty_session_transport::PeerInfo {
             kind,
             admin: false,
             pid: None,
             uid: None,
             bridge_addr: Some("203.0.113.9:4000".into()),
-            device: Some(hermitty_session_transport::DeviceRef {
+            device: Some(crabitty_session_transport::DeviceRef {
                 key_id: "00".repeat(16),
             }),
             role_ceiling: Role::ReadOnly,
@@ -486,13 +486,13 @@ fn the_stopper_ends_accept_now_and_later() {
         }
     }
     // A default stopper does nothing.
-    hermitty_session_transport::ListenerStopper::default().stop();
+    crabitty_session_transport::ListenerStopper::default().stop();
 }
 
 #[test]
 fn the_override_variable_names_a_private_endpoint() {
     let rt = Runtime::new("override");
-    let dirs = hermitty_config::dirs::AppDirs {
+    let dirs = crabitty_config::dirs::AppDirs {
         data: rt.dir.join("data"),
         state: rt.dir.join("state"),
         cache: rt.dir.join("cache"),

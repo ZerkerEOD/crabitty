@@ -5,7 +5,7 @@
 /// Capability: none. At most 100 lines per second; lines over 4 KiB are
 /// cut. Standard output and error also end up there.
 pub mod log {
-    use crate::generated::hermitty::plugin::log as wit;
+    use crate::generated::crabitty::plugin::log as wit;
     pub use crate::types::LogLevel;
 
     /// Writes one line.
@@ -39,7 +39,7 @@ pub mod log {
 /// Capability: `ui.file-dialog`.
 pub mod files {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::files as wit;
+    use crate::generated::crabitty::plugin::files as wit;
 
     /// Reads the whole file (at most 64 MiB).
     pub fn read(handle: u64) -> Result<Vec<u8>> {
@@ -56,7 +56,7 @@ pub mod files {
 /// 8 KiB. Never keep secrets in [`crate::storage`].
 pub mod secrets {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::secrets as wit;
+    use crate::generated::crabitty::plugin::secrets as wit;
 
     /// A secret, if it exists.
     pub fn get(name: &str) -> Result<Option<String>> {
@@ -77,7 +77,7 @@ pub mod secrets {
 /// never get sockets.
 pub mod net {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::net as wit;
+    use crate::generated::crabitty::plugin::net as wit;
     use crate::types::KeyValue;
 
     pub use wit::{Request, Response};
@@ -142,7 +142,7 @@ pub mod net {
 /// The clipboard (WIT interface `clipboard`).
 pub mod clipboard {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::clipboard as wit;
+    use crate::generated::crabitty::plugin::clipboard as wit;
 
     /// Puts text on the clipboard (at most 1 MiB).
     /// Capability: `clipboard.write`.
@@ -161,7 +161,7 @@ pub mod clipboard {
 /// none; at most 16 timers, at least 100 ms.
 pub mod timers {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::timers as wit;
+    use crate::generated::crabitty::plugin::timers as wit;
 
     /// A one-shot timer.
     pub fn after(delay_ms: u32) -> Result<u64> {
@@ -180,7 +180,7 @@ pub mod timers {
 /// Dynamic palette entries (WIT interface `palette`). Capability: none.
 pub mod palette {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::palette as wit;
+    use crate::generated::crabitty::plugin::palette as wit;
 
     pub use wit::Entry;
 

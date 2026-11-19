@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-mobile-push"
+name = "crabitty-mobile-push"
 description = "Opens sealed push payloads on a phone: small enough for the iOS Notification Service Extension."
 version.workspace = true
 edition.workspace = true
@@ -9,20 +9,20 @@ repository.workspace = true
 publish.workspace = true
 
 # docs/specs/mobile.md 4.1, 8.3, 11.3; ADR 0134. Links neither rustls, wgpu,
-# hermitty-core, hermitty-render nor hermitty-pairing (the iOS extension's
+# crabitty-core, crabitty-render nor crabitty-pairing (the iOS extension's
 # size; `just mobile-guards` checks its own graph). Its own UniFFI
-# namespace; `hermitty-mobile-core` depends on it and re-exports
+# namespace; `crabitty-mobile-core` depends on it and re-exports
 # `open_push` and `open_webpush`, so Android links one library.
 [lib]
 crate-type = ["lib", "staticlib"]
 
 [dependencies]
 # ECDH P-256 and AES-128-GCM for RFC 8291 (`open::webpush`); already in the
-# graph through hermitty-crypto, so the extension gains nothing new.
+# graph through crabitty-crypto, so the extension gains nothing new.
 aws-lc-rs.workspace = true
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-crypto = { version = "0.0.0", path = "../crypto" }
-hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-crypto = { version = "0.0.0", path = "../crypto" }
+crabitty-relay-client = { version = "0.0.0", path = "../relay-client" }
 serde.workspace = true
 serde_json.workspace = true
 uniffi.workspace = true

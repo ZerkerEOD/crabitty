@@ -10,18 +10,18 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::layout::PaneId;
-use hermitty_core::plugins::{
+use crabitty_core::layout::PaneId;
+use crabitty_core::plugins::{
     BusEvent, ChannelEnd, ChannelOpen, CommandStart, HookReplier, HookRequest, NotifyDelivery,
     NotifyFailure, NotifyKinds, RecordSink, RemoteRequest,
 };
-use hermitty_plugin_api::Manifest;
-use hermitty_plugin_api::manifest::{ActivationEvent, ChannelReadOnly, MAX_HOOK_TIMEOUT_S};
-use hermitty_plugin_rpc::remote as rr;
+use crabitty_plugin_api::Manifest;
+use crabitty_plugin_api::manifest::{ActivationEvent, ChannelReadOnly, MAX_HOOK_TIMEOUT_S};
+use crabitty_plugin_rpc::remote as rr;
 
 use super::{HostLoop, HostMsg, SlotState};
-use crate::bindings::plugin::hermitty::plugin::events::{self as ev, Kinds};
-use crate::bindings::plugin::hermitty::plugin::types::Error;
+use crate::bindings::plugin::crabitty::plugin::events::{self as ev, Kinds};
+use crate::bindings::plugin::crabitty::plugin::types::Error;
 use crate::ctx::INDICATOR;
 use crate::env::{HostEnv, PluginShared, lock};
 use crate::events::bit;
@@ -267,7 +267,7 @@ impl NotifyKinds for HostNotify {
         if lock(&self.tx).send(msg).is_err() {
             return Err("the plugin host stopped".into());
         }
-        rx.recv_timeout(hermitty_core::plugins::NOTIFY_DEADLINE + NOTIFY_SLACK)
+        rx.recv_timeout(crabitty_core::plugins::NOTIFY_DEADLINE + NOTIFY_SLACK)
             .unwrap_or_else(|_| Err("the plugin did not answer in time".into()))
     }
 
@@ -300,7 +300,7 @@ impl NotifyKinds for HostNotify {
                 message: "the plugin host stopped".into(),
             });
         }
-        match rx.recv_timeout(hermitty_core::plugins::NOTIFY_DEADLINE + NOTIFY_SLACK) {
+        match rx.recv_timeout(crabitty_core::plugins::NOTIFY_DEADLINE + NOTIFY_SLACK) {
             Ok(Ok(d)) => Ok(d.receipt),
             Ok(Err(e)) => Err(NotifyFailure {
                 retryable: e.retryable,
@@ -315,7 +315,7 @@ impl NotifyKinds for HostNotify {
 }
 
 fn clip_line(s: &str, max: usize) -> String {
-    hermitty_core::plugins::clip_to(s, max)
+    crabitty_core::plugins::clip_to(s, max)
 }
 
 impl HostLoop {
@@ -602,7 +602,7 @@ impl HostLoop {
     /// Bus events: `onEvent:<pattern>` activation, then fan-out to
     /// `events2` subscriptions.
     pub(super) fn bus(&mut self, events: Vec<BusEvent>) {
-        use hermitty_plugin_api::bus;
+        use crabitty_plugin_api::bus;
         for e in &events {
             let ids: Vec<(String, String)> = self
                 .slots
@@ -877,7 +877,7 @@ impl HostLoop {
                     let Some(sh) = &s.shared else { continue };
                     if lock(&sh.ext.t2).kinds & rr::Kinds2::CAPABILITY_USE != 0
                         && s.grants.holds(|c| {
-                            matches!(c, hermitty_plugin_api::Capability::PluginsCapabilityLog)
+                            matches!(c, crabitty_plugin_api::Capability::PluginsCapabilityLog)
                         })
                     {
                         sh.ext.push_t2(
@@ -905,11 +905,11 @@ impl HostLoop {
 mod tests {
     use std::sync::mpsc::Receiver;
 
-    use hermitty_core::layout::{TabId, WindowId};
-    use hermitty_core::plugins::{OutputSink, PaneAccess, PaneAccessError, PaneSnapshot};
-    use hermitty_plugin_api::TrustLevel;
-    use hermitty_plugin_api::index::{FileStamp, IndexEntry};
-    use hermitty_plugin_package::store::Layout;
+    use crabitty_core::layout::{TabId, WindowId};
+    use crabitty_core::plugins::{OutputSink, PaneAccess, PaneAccessError, PaneSnapshot};
+    use crabitty_plugin_api::TrustLevel;
+    use crabitty_plugin_api::index::{FileStamp, IndexEntry};
+    use crabitty_plugin_package::store::Layout;
 
     use super::*;
     use crate::bridge::HostMode;
@@ -1010,8 +1010,8 @@ mod tests {
         env.mode = mode;
         let cfg = LoopConfig {
             env: Arc::new(env),
-            config: hermitty_config::model::Plugins::default(),
-            commands: Arc::new(hermitty_core::events::CommandLog::new()),
+            config: crabitty_config::model::Plugins::default(),
+            commands: Arc::new(crabitty_core::events::CommandLog::new()),
             contributions: Arc::default(),
             logs: Arc::default(),
             published: Arc::default(),

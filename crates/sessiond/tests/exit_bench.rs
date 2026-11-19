@@ -26,12 +26,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::{Pane, PaneOptions};
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
-use hermitty_session_proto::msg::ClientKind;
-use hermitty_sessiond::testing::{TestDaemon, TestOptions, built_binary, private_root};
-use hermitty_vt_core::Terminal;
+use crabitty_core::{Pane, PaneOptions};
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+use crabitty_session_proto::msg::ClientKind;
+use crabitty_sessiond::testing::{TestDaemon, TestOptions, built_binary, private_root};
+use crabitty_vt_core::Terminal;
 use support::{Client, LocalDialer, NoWake, corpus_lines};
 
 fn report(metric: &str, value: &str, budget: &str, note: &str) {
@@ -145,7 +145,7 @@ fn outer(td: &TestDaemon, exe: &Path, name: &str, cols: u16, rows: u16) -> Pane 
         ("TERM".to_owned(), "xterm-256color".to_owned()),
         ("LANG".to_owned(), "C.UTF-8".to_owned()),
         (
-            format!("{}_SESSIOND_SOCKET", hermitty_brand::ENV_PREFIX),
+            format!("{}_SESSIOND_SOCKET", crabitty_brand::ENV_PREFIX),
             td.socket.display().to_string(),
         ),
     ] {
@@ -156,19 +156,19 @@ fn outer(td: &TestDaemon, exe: &Path, name: &str, cols: u16, rows: u16) -> Pane 
     line.push_str(&quote(&exe.display().to_string()));
     line.push_str(" client attach -t ");
     line.push_str(&quote(name));
-    let mut shell = hermitty_config::model::Shell {
+    let mut shell = crabitty_config::model::Shell {
         program: Some("/bin/sh".into()),
         args: vec!["-c".into(), line],
-        ..hermitty_config::model::Shell::default()
+        ..crabitty_config::model::Shell::default()
     };
     shell.term = Some("xterm-256color".into());
     let mut command =
-        hermitty_core::env::child_command(&shell, &hermitty_core::LaunchOptions::default(), &[]);
+        crabitty_core::env::child_command(&shell, &crabitty_core::LaunchOptions::default(), &[]);
     command.cwd = Some(home);
     let mut opts = PaneOptions {
         command,
         size: Default::default(),
-        engine: hermitty_vt_core::Config::default(),
+        engine: crabitty_vt_core::Config::default(),
     };
     opts.size.cols = cols;
     opts.size.rows = rows;
@@ -190,7 +190,7 @@ fn screen_has(t: &Terminal, needles: &[String]) -> bool {
 #[test]
 #[ignore = "benchmark: scripts/phase5/bench.sh"]
 fn in_terminal_attach() {
-    let Some(exe) = built_binary(hermitty_brand::SESSION_BINARY_NAME) else {
+    let Some(exe) = built_binary(crabitty_brand::SESSION_BINARY_NAME) else {
         report(
             "in-terminal attach",
             "not run",
@@ -278,16 +278,16 @@ fn keystroke_overhead() {
     let n = 400;
     // Direct: a core pane on a PTY running cat.
     let mut opts = PaneOptions {
-        command: hermitty_core::env::child_command(
-            &hermitty_config::model::Shell {
+        command: crabitty_core::env::child_command(
+            &crabitty_config::model::Shell {
                 program: Some("/bin/cat".into()),
-                ..hermitty_config::model::Shell::default()
+                ..crabitty_config::model::Shell::default()
             },
-            &hermitty_core::LaunchOptions::default(),
+            &crabitty_core::LaunchOptions::default(),
             &[],
         ),
         size: Default::default(),
-        engine: hermitty_vt_core::Config::default(),
+        engine: crabitty_vt_core::Config::default(),
     };
     opts.size.cols = 80;
     opts.size.rows = 24;
@@ -380,17 +380,17 @@ fn flood_throughput() {
 
     // Direct: a core pane.
     let mut opts = PaneOptions {
-        command: hermitty_core::env::child_command(
-            &hermitty_config::model::Shell {
+        command: crabitty_core::env::child_command(
+            &crabitty_config::model::Shell {
                 program: Some("/bin/sh".into()),
                 args: vec!["-c".into(), script.clone()],
-                ..hermitty_config::model::Shell::default()
+                ..crabitty_config::model::Shell::default()
             },
-            &hermitty_core::LaunchOptions::default(),
+            &crabitty_core::LaunchOptions::default(),
             &[],
         ),
         size: Default::default(),
-        engine: hermitty_vt_core::Config::default(),
+        engine: crabitty_vt_core::Config::default(),
     };
     opts.size.cols = 200;
     opts.size.rows = 60;
@@ -456,9 +456,9 @@ fn flood_throughput() {
 #[test]
 #[ignore = "benchmark: scripts/phase5/bench.sh"]
 fn snapshot_size_and_time() {
-    let mut t = Terminal::new(hermitty_vt_core::Config {
-        size: hermitty_vt_core::Size::new(200, 60),
-        ..hermitty_vt_core::Config::default()
+    let mut t = Terminal::new(crabitty_vt_core::Config {
+        size: crabitty_vt_core::Size::new(200, 60),
+        ..crabitty_vt_core::Config::default()
     });
     t.advance(&corpus_lines(0, 1060));
     let params = t.engine_params();
@@ -467,10 +467,10 @@ fn snapshot_size_and_time() {
     for _ in 0..50 {
         let start = Instant::now();
         let s = t.save_state(&support::FULL);
-        let e = hermitty_session_proto::snapshot::encode(
+        let e = crabitty_session_proto::snapshot::encode(
             &s,
             &params,
-            &hermitty_session_proto::snapshot::EncodeOptions {
+            &crabitty_session_proto::snapshot::EncodeOptions {
                 history_rows: Some(1000),
                 inline_images: false,
                 seq: 0,
@@ -478,7 +478,7 @@ fn snapshot_size_and_time() {
             },
         )
         .expect("encode");
-        let z = hermitty_session_proto::compress_body(&e.bytes);
+        let z = crabitty_session_proto::compress_body(&e.bytes);
         times.push(ms(start.elapsed()));
         sizes = (e.bytes.len(), z.len());
     }
@@ -574,7 +574,7 @@ fn clock_ticks() -> f64 {
 #[test]
 #[ignore = "benchmark: scripts/phase5/bench.sh"]
 fn daemon_idle_cpu_and_memory() {
-    let Some(exe) = built_binary(hermitty_brand::SESSION_BINARY_NAME) else {
+    let Some(exe) = built_binary(crabitty_brand::SESSION_BINARY_NAME) else {
         report("daemon idle", "not run", "", "session executable not built");
         return;
     };
@@ -587,7 +587,7 @@ fn daemon_idle_cpu_and_memory() {
             .create(root.join(sub))
             .unwrap();
     }
-    let cfg = root.join("config").join(hermitty_brand::DIR_NAME);
+    let cfg = root.join("config").join(crabitty_brand::DIR_NAME);
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -600,7 +600,7 @@ fn daemon_idle_cpu_and_memory() {
     .unwrap();
     let socket = root
         .join("s")
-        .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME));
+        .join(format!("{}.sock", crabitty_brand::SESSION_SOCKET_NAME));
     let d = |s: &str| root.join(s);
     let child = Command::new(&exe)
         .args(["daemon", "--foreground"])
@@ -613,7 +613,7 @@ fn daemon_idle_cpu_and_memory() {
         .env("XDG_RUNTIME_DIR", d("run"))
         .env("PATH", "/usr/bin:/bin")
         .env(
-            format!("{}_SESSIOND_SOCKET", hermitty_brand::ENV_PREFIX),
+            format!("{}_SESSIOND_SOCKET", crabitty_brand::ENV_PREFIX),
             &socket,
         )
         .stdin(Stdio::null())

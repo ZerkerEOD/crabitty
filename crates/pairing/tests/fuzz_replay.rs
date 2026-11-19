@@ -8,10 +8,10 @@ use std::path::Path;
 type Body = fn(&[u8]);
 
 const TARGETS: &[(&str, Body)] = &[
-    ("pair_uri", hermitty_pairing::fuzz::pair_uri),
-    ("short_code", hermitty_pairing::fuzz::short_code),
-    ("registry_file", hermitty_pairing::fuzz::registry_file),
-    ("join_wrap", hermitty_pairing::fuzz::join_wrap),
+    ("pair_uri", crabitty_pairing::fuzz::pair_uri),
+    ("short_code", crabitty_pairing::fuzz::short_code),
+    ("registry_file", crabitty_pairing::fuzz::registry_file),
+    ("join_wrap", crabitty_pairing::fuzz::join_wrap),
 ];
 
 #[test]

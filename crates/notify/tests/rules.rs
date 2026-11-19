@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hermitty_notify::{
+use crabitty_notify::{
     Cooldowns, Delivery, Event, EventKind, Facts, HostRef, Origin, PaneRef, RateLimit, RuleSet,
     SessionRef, TabRef, Template, Zone,
 };

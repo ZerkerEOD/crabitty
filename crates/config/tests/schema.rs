@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use hermitty_config::{SETTINGS, json_schema};
+use crabitty_config::{SETTINGS, json_schema};
 use serde_json::Value;
 
 const COMMITTED: &str = concat!(

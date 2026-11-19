@@ -1,8 +1,8 @@
 //! `Terminal::digest` and `SaveOptions` (spec 8; ADR 0115 `Digest` record
 //! and history paging).
 
-use hermitty_vt_core::snapshot::SaveOptions;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::snapshot::SaveOptions;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 fn term(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {
     let mut c = Config {

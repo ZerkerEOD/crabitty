@@ -15,17 +15,17 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use hermitty_config::{ActionRef, Config, ReloadEvent};
-use hermitty_core::action::{Category, Entry};
-use hermitty_core::layout::PaneId;
-use hermitty_core::plugins::{
+use crabitty_config::{ActionRef, Config, ReloadEvent};
+use crabitty_core::action::{Category, Entry};
+use crabitty_core::layout::PaneId;
+use crabitty_core::plugins::{
     BridgeError, BridgeFactory, BridgeStart, Contributions, CoreEvent, Invocation,
     MenuContribution, MenuPlace, PaneAccess, PluginBridge, PluginRequest, PluginSetting,
     PluginSettingKind, PluginSettingsPage, PluginState, PluginSummary, PluginsConfig,
     ProfileContribution, StatusSegment, Tone, UiEvent,
 };
-use hermitty_core::{ConfirmRequest, InputEvent, KeyInput, MenuItem, MouseInput, MouseInputKind};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
+use crabitty_core::{ConfirmRequest, InputEvent, KeyInput, MenuItem, MouseInput, MouseInputKind};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
 use support::{Harness, config};
 
 const ID: &str = "com.example.demo";
@@ -42,7 +42,7 @@ struct Fake {
     created: usize,
     started: usize,
     shut_down: usize,
-    waker: Option<Arc<dyn hermitty_core::Waker>>,
+    waker: Option<Arc<dyn crabitty_core::Waker>>,
     panes: Option<Arc<dyn PaneAccess>>,
     /// The contributions of the plugin while enabled.
     full: Contributions,
@@ -89,7 +89,7 @@ struct FakeBridge(Shared);
 
 impl PluginBridge for FakeBridge {
     fn start(&mut self, start: BridgeStart) -> Result<(), BridgeError> {
-        assert!(hermitty_core::trace::first_frame_presented());
+        assert!(crabitty_core::trace::first_frame_presented());
         let mut f = self.0.lock().unwrap();
         f.started += 1;
         f.waker = Some(start.waker);
@@ -103,7 +103,7 @@ impl PluginBridge for FakeBridge {
         &mut self,
         action: &ActionRef,
         context: Invocation,
-    ) -> Result<(), hermitty_core::action::ActionError> {
+    ) -> Result<(), crabitty_core::action::ActionError> {
         self.0
             .lock()
             .unwrap()
@@ -227,7 +227,7 @@ fn started(cfg: Config) -> (Harness, Shared) {
     h.window
         .process_state()
         .set_plugin_factory(Arc::new(FakeFactory(shared.clone())));
-    hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "test");
+    crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "test");
     h.render();
     h.window.first_frame_presented(&mut h.host);
     (h, shared)
@@ -427,9 +427,9 @@ fn plugin_settings_reach_the_host_and_the_settings_model() {
     f.lock().unwrap().publish();
     h.wake();
     // A changed table reaches the host live.
-    cfg = hermitty_config::parse_str(
+    cfg = crabitty_config::parse_str(
         "[plugin.\"com.example.demo\"]\nlabel = \"Broken\"\n",
-        hermitty_config::Layer::User,
+        crabitty_config::Layer::User,
     )
     .unwrap()
     .config;
@@ -441,16 +441,16 @@ fn plugin_settings_reach_the_host_and_the_settings_model() {
     // The page and its effective value.
     let pages = h.window.plugin_contributions().settings.clone();
     let (values, problems) =
-        hermitty_core::plugins::effective_settings(&pages[0], with.plugin.get(ID));
+        crabitty_core::plugins::effective_settings(&pages[0], with.plugin.get(ID));
     assert_eq!(
         values,
         [(
             "label".to_owned(),
-            hermitty_config::plugin::PluginValue::String("Broken".into())
+            crabitty_config::plugin::PluginValue::String("Broken".into())
         )]
     );
     assert!(problems.is_empty());
-    let model = hermitty_core::settings::SettingsModel::build_with_plugins(
+    let model = crabitty_core::settings::SettingsModel::build_with_plugins(
         &with,
         &Default::default(),
         &pages,
@@ -470,7 +470,7 @@ fn plugin_settings_reach_the_host_and_the_settings_model() {
 #[test]
 fn requests_are_applied_and_answered() {
     let mut cfg = config();
-    cfg.notifications.when = hermitty_config::model::NotifyWhen::Always;
+    cfg.notifications.when = crabitty_config::model::NotifyWhen::Always;
     let (mut h, f) = started(cfg);
     f.lock().unwrap().publish();
     h.wake();

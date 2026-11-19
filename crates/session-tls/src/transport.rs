@@ -12,8 +12,8 @@ use std::net::TcpStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use hermitty_crypto::{PublicKey, context};
-use hermitty_session_transport::{DeviceRef, PeerInfo, PeerKind, Role, ShutdownHandle};
+use crabitty_crypto::{PublicKey, context};
+use crabitty_session_transport::{DeviceRef, PeerInfo, PeerKind, Role, ShutdownHandle};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, Connection, ServerConfig, ServerConnection};
 
@@ -46,11 +46,11 @@ pub struct Duplex {
 impl Duplex {
     /// A TCP connection: halves of the socket that the shutdown ends on
     /// every platform, a blocked read and a blocked write alike
-    /// (`hermitty_ws::sock`; on Windows they wait with `WSAPoll` and own
+    /// (`crabitty_ws::sock`; on Windows they wait with `WSAPoll` and own
     /// the socket's blocking mode, and a short write continues where it
     /// stopped, so a record is never sent twice).
     pub fn tcp(s: TcpStream) -> io::Result<Self> {
-        let h = hermitty_ws::sock::tcp_halves(s)?;
+        let h = crabitty_ws::sock::tcp_halves(s)?;
         let stop = h.stop;
         Ok(Self {
             reader: Box::new(h.reader),
@@ -225,7 +225,7 @@ impl Engine {
                 let mut m = label.to_vec();
                 m.push(0);
                 m.extend_from_slice(context.unwrap_or_default());
-                Ok(hermitty_crypto::sha256(&m))
+                Ok(crabitty_crypto::sha256(&m))
             }
         }
     }

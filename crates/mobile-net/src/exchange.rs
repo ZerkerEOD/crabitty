@@ -14,7 +14,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_relay_client::{ExchangeError, HttpResponse, RelayUrl};
+use crabitty_relay_client::{ExchangeError, HttpResponse, RelayUrl};
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};

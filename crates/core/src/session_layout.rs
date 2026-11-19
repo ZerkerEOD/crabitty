@@ -42,15 +42,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use hermitty_session_proto::ProtoError;
-use hermitty_session_proto::ids as wire;
-use hermitty_session_proto::intent::{
+use crabitty_session_proto::ProtoError;
+use crabitty_session_proto::ids as wire;
+use crabitty_session_proto::intent::{
     self as pi, Intent, IntentOutcome, Launch, ParkReason, RestoreHow, SizePolicy, TaskSelector,
 };
-use hermitty_session_proto::layout::{
+use crabitty_session_proto::layout::{
     self as pl, LayoutDoc, PaneFacts, Progress, TabDoc, TaskStateDoc, TrayDoc,
 };
-use hermitty_session_proto::text;
+use crabitty_session_proto::text;
 
 use crate::jobs::PaneJobs;
 use crate::layout::{
@@ -247,7 +247,7 @@ fn refused(s: impl Into<String>) -> IntentError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutError {
     /// The document failed validation.
-    Invalid(hermitty_session_proto::ProtoError),
+    Invalid(crabitty_session_proto::ProtoError),
     /// Not implemented by this build (WP-0 skeleton; no longer returned).
     Unimplemented,
 }
@@ -520,7 +520,7 @@ pub struct LayoutRules {
 
 impl Default for LayoutRules {
     fn default() -> Self {
-        let l = hermitty_session_proto::Limits::default();
+        let l = crabitty_session_proto::Limits::default();
         Self {
             new_tab_after_current: false,
             restore_close_idle: true,
@@ -1956,7 +1956,7 @@ impl SessionLayout {
     /// refused whole if invalid. Jobs tables, the undo slot and the rules
     /// start empty and default.
     pub fn from_doc(doc: &LayoutDoc, ids: &mut dyn WireIds) -> Result<Self, LayoutError> {
-        doc.validate(&hermitty_session_proto::Limits::default())
+        doc.validate(&crabitty_session_proto::Limits::default())
             .map_err(LayoutError::Invalid)?;
         let bad = |w: &'static str| LayoutError::Invalid(ProtoError::Layout(w));
         let mut tabs = Vec::with_capacity(doc.tabs.len());
@@ -2325,9 +2325,9 @@ mod tests {
     use super::*;
     use crate::jobs::{JobsToken, TypingFacts};
     use crate::layout::SplitTree;
-    use hermitty_session_proto::Limits;
-    use hermitty_session_proto::ids::Instance;
-    use hermitty_vt_core::grid::PromptKind;
+    use crabitty_session_proto::Limits;
+    use crabitty_session_proto::ids::Instance;
+    use crabitty_vt_core::grid::PromptKind;
 
     // ------------------------------------------------------------ helpers
 

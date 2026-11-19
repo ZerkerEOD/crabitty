@@ -7,12 +7,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hermitty_plugin_agents::fake::FakeHost;
-use hermitty_plugin_agents::schema::{Agent, ClientMsg, Outcome, ServerMsg, State};
-use hermitty_plugin_agents::service::{DECIDE_NEEDS_ADMIN, Service};
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::remote as rr;
-use hermitty_plugin_rpc::value::Value;
+use crabitty_plugin_agents::fake::FakeHost;
+use crabitty_plugin_agents::schema::{Agent, ClientMsg, Outcome, ServerMsg, State};
+use crabitty_plugin_agents::service::{DECIDE_NEEDS_ADMIN, Service};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::remote as rr;
+use crabitty_plugin_rpc::value::Value;
 
 const SID: &str = "5f2c1d7e-8a9b-4c3d-9e0f-1a2b3c4d5e6f";
 const KEY: &str = "claude:5f2c1d7e-8a9b-4c3d-9e0f-1a2b3c4d5e6f";

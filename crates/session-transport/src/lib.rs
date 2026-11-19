@@ -8,7 +8,7 @@
 //! TCP. Phase 6 adds TLS and broker transports behind the same trait.
 //!
 //! - **Local endpoint** ([`Endpoint`], [`Listener`], [`connect_local`]):
-//!   Linux reuses `hermitty_ipc::endpoint` (directory checks, `flock`,
+//!   Linux reuses `crabitty_ipc::endpoint` (directory checks, `flock`,
 //!   stale socket handling, `SO_PEERCRED`); Windows reuses its named pipe
 //!   (first instance, remote clients rejected, a DACL for the user's SID,
 //!   identity and integrity checks). Every accepted peer is checked before
@@ -34,8 +34,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hermitty_config::dirs::AppDirs;
-pub use hermitty_session_proto::msg::Role;
+use crabitty_config::dirs::AppDirs;
+pub use crabitty_session_proto::msg::Role;
 
 pub mod askpass;
 mod bridge;
@@ -141,7 +141,7 @@ impl Endpoint {
     /// `<ENV_PREFIX>_SESSIOND_SOCKET`, the override variable's name.
     #[must_use]
     pub fn env_var() -> String {
-        format!("{}_SESSIOND_SOCKET", hermitty_brand::ENV_PREFIX)
+        format!("{}_SESSIOND_SOCKET", crabitty_brand::ENV_PREFIX)
     }
 }
 
@@ -426,7 +426,7 @@ pub fn connect_local(e: &Endpoint, start: Autostart) -> Result<Box<dyn Transport
 }
 
 /// The systemd user unit directories in which the daemon's unit
-/// ([`hermitty_brand::SESSIOND_UNIT_NAME`]) counts as installed, in
+/// ([`crabitty_brand::SESSIOND_UNIT_NAME`]) counts as installed, in
 /// systemd's order: `$XDG_CONFIG_HOME/systemd/user` (else
 /// `~/.config/systemd/user`), `/etc/systemd/user`,
 /// `$XDG_DATA_HOME/systemd/user` (else `~/.local/share/systemd/user`),
@@ -462,7 +462,7 @@ pub fn user_unit_installed(
 ) -> bool {
     user_unit_dirs(env)
         .iter()
-        .any(|d| exists(&d.join(hermitty_brand::SESSIOND_UNIT_NAME)))
+        .any(|d| exists(&d.join(crabitty_brand::SESSIOND_UNIT_NAME)))
 }
 
 /// Runs `ssh` with pipes (spec 7.2's argv) and returns its stdio as a
@@ -587,7 +587,7 @@ mod unit_dir_tests {
         .collect();
         assert_eq!(super::user_unit_dirs(&env), want);
         let unit =
-            Path::new("/home/u/.local/share/systemd/user").join(hermitty_brand::SESSIOND_UNIT_NAME);
+            Path::new("/home/u/.local/share/systemd/user").join(crabitty_brand::SESSIOND_UNIT_NAME);
         assert!(super::user_unit_installed(&env, &|p| p == unit));
         assert!(!super::user_unit_installed(&env, &|_| false));
     }

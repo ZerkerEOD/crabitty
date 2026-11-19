@@ -10,9 +10,9 @@ type Body = fn(&[u8]);
 const TARGETS: &[(&str, Body)] = &[
     (
         "broker_control",
-        hermitty_broker_client::fuzz::broker_control,
+        crabitty_broker_client::fuzz::broker_control,
     ),
-    ("ticket", hermitty_broker_client::fuzz::ticket),
+    ("ticket", crabitty_broker_client::fuzz::ticket),
 ];
 
 #[test]

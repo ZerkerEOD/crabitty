@@ -27,6 +27,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "crabitty-plugin-tool-fuzz"
+version = "0.0.0"
+dependencies = [
+ "libfuzzer-sys",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -41,13 +48,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
-]
-
-[[package]]
-name = "hermitty-plugin-tool-fuzz"
-version = "0.0.0"
-dependencies = [
- "libfuzzer-sys",
 ]
 
 [[package]]

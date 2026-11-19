@@ -6,7 +6,7 @@
 
 mod common;
 
-use hermitty_plugin_package::archive::{
+use crabitty_plugin_package::archive::{
     ArchiveError, Limits, MANIFEST_NAME, PackEntry, check_component, extract, fuzz_check, gzip,
     pack, raw, scan,
 };

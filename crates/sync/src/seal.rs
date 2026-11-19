@@ -12,8 +12,8 @@
 
 use std::io::Read as _;
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{NONCE_LEN, SEAL_OVERHEAD, context, hkdf_sha256};
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{NONCE_LEN, SEAL_OVERHEAD, context, hkdf_sha256};
 use ruzstd::decoding::StreamingDecoder;
 use ruzstd::encoding::{CompressionLevel, compress};
 
@@ -59,7 +59,7 @@ pub fn seal_blob(
     plaintext: &[u8],
 ) -> Result<Vec<u8>, SyncError> {
     let nonce: [u8; NONCE_LEN] =
-        hermitty_crypto::random().map_err(|_| SyncError::Invalid("random source"))?;
+        crabitty_crypto::random().map_err(|_| SyncError::Invalid("random source"))?;
     seal_blob_with_nonce(k, id, version, plaintext, &nonce)
 }
 
@@ -94,7 +94,7 @@ pub fn seal_blob_with_nonce(
     }
     let key = blob_key(k, id);
     let out =
-        hermitty_crypto::seal_with_nonce(&key, nonce, &aad(&k.ns, id, version, k.epoch), &packed);
+        crabitty_crypto::seal_with_nonce(&key, nonce, &aad(&k.ns, id, version, k.epoch), &packed);
     if out.is_empty() {
         return Err(SyncError::Invalid("blob (the cipher failed)"));
     }
@@ -115,7 +115,7 @@ pub fn open_blob(
     }
     let key = blob_key(k, id);
     let packed = Zeroizing::new(
-        hermitty_crypto::open(&key, &aad(&k.ns, id, version, k.epoch), sealed)
+        crabitty_crypto::open(&key, &aad(&k.ns, id, version, k.epoch), sealed)
             .ok_or(SyncError::Invalid("blob (does not open)"))?,
     );
     decompress(&packed)

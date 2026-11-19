@@ -45,7 +45,7 @@ pub(crate) fn client(
     headers: &[(String, String)],
     deadline: Instant,
 ) -> Result<WsStream, WsError> {
-    let key = hermitty_crypto::random::<16>()
+    let key = crabitty_crypto::random::<16>()
         .map_err(|_| WsError::Io(io::Error::other("no random source for the WebSocket key")))?;
     client_with_key(io, host, path, headers, deadline, key)
 }
@@ -78,7 +78,7 @@ pub(crate) fn accept_for(key_b64: &str) -> String {
     let mut m = Vec::with_capacity(key_b64.len() + ACCEPT_GUID.len());
     m.extend_from_slice(key_b64.as_bytes());
     m.extend_from_slice(ACCEPT_GUID.as_bytes());
-    STANDARD.encode(hermitty_crypto::sha1_legacy(&m))
+    STANDARD.encode(crabitty_crypto::sha1_legacy(&m))
 }
 
 fn timeout() -> WsError {

@@ -60,7 +60,7 @@ cooldown = "1m"
 
 Triggers on local panes in the GUI work whether plugins are on or off.
 
-Watch events live with `hermitty events tail` (`--json`, `--type PATTERN`, `-H HOST`).
+Watch events live with `crabitty events tail` (`--json`, `--type PATTERN`, `-H HOST`).
 
 ## Channels
 
@@ -94,7 +94,7 @@ The service kinds come from the bundled notification plugins. Their request form
 from each service's documentation and have not been tried against the real services yet; the
 e-mail channel has not been tried against a real SMTP server and is not available on Windows.
 
-Test a channel without rules: `hermitty notify test phone`.
+Test a channel without rules: `crabitty notify test phone`.
 
 ## Secrets
 
@@ -102,8 +102,8 @@ Store a channel's secret on the host whose daemon delivers, from standard input 
 argument, and never typed on the terminal):
 
 ```sh
-pass show ntfy | hermitty notify secret set ntfy-token
-hermitty notify secret delete ntfy-token
+pass show ntfy | crabitty notify secret set ntfy-token
+crabitty notify secret delete ntfy-token
 ```
 
 They go to the keyring (Secret Service) when one is available and unlocked, else

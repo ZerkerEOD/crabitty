@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use hermitty_crypto::{KeyId, KeySigner, PublicKey};
+use crabitty_crypto::{KeyId, KeySigner, PublicKey};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{
     CryptoProvider, WebPkiSupportedAlgorithms, aws_lc_rs, verify_tls13_signature_with_raw_key,

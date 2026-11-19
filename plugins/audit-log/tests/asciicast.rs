@@ -9,16 +9,16 @@
 mod common;
 
 use common::*;
-use hermitty_plugin_audit_log::cast::CastWriter;
-use hermitty_plugin_audit_log::clock::ManualClock;
-use hermitty_plugin_audit_log::keys::KeyState;
-use hermitty_plugin_audit_log::log::{AuditLog, LogConfig};
-use hermitty_plugin_audit_log::recorder::Recorder;
-use hermitty_plugin_audit_log::redact::Redactor;
-use hermitty_plugin_audit_log::settings::Settings;
-use hermitty_plugin_audit_log::store::{MemStore, Store};
-use hermitty_plugin_audit_log::verify::Options;
-use hermitty_plugin_audit_log::wit::{Event, PaneInfo};
+use crabitty_plugin_audit_log::cast::CastWriter;
+use crabitty_plugin_audit_log::clock::ManualClock;
+use crabitty_plugin_audit_log::keys::KeyState;
+use crabitty_plugin_audit_log::log::{AuditLog, LogConfig};
+use crabitty_plugin_audit_log::recorder::Recorder;
+use crabitty_plugin_audit_log::redact::Redactor;
+use crabitty_plugin_audit_log::settings::Settings;
+use crabitty_plugin_audit_log::store::{MemStore, Store};
+use crabitty_plugin_audit_log::verify::Options;
+use crabitty_plugin_audit_log::wit::{Event, PaneInfo};
 use serde_json::Value;
 
 /// Validates one recording; returns the output text and the event codes.

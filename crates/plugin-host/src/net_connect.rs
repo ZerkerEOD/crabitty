@@ -18,7 +18,7 @@
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_rpc::api::WitError;
+use crabitty_plugin_rpc::api::WitError;
 
 use crate::net::{Resolver, is_special};
 

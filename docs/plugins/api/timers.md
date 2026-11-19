@@ -2,13 +2,13 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/timers@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/timers@1.0.0-draft.1`.
 
 Host-driven timers: plugins never need threads of their own (ADR 0103).
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::timers` |
+| Rust | `crabitty_plugin_sdk::timers` |
 | Go | `host/timers` |
 
 ## Types

@@ -7,9 +7,9 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use hermitty_config::model::Notify;
-use hermitty_crypto::{KeyStore as _, MemoryKeyStore};
-use hermitty_notify::RuleSet;
+use crabitty_config::model::Notify;
+use crabitty_crypto::{KeyStore as _, MemoryKeyStore};
+use crabitty_notify::RuleSet;
 
 use super::*;
 use crate::msg::ManagedPort as _;
@@ -18,7 +18,7 @@ struct Dir(std::path::PathBuf);
 
 impl Dir {
     fn new() -> Self {
-        let r: [u8; 8] = hermitty_crypto::random().unwrap();
+        let r: [u8; 8] = crabitty_crypto::random().unwrap();
         let p = std::env::temp_dir().join(format!(
             "managed-{}-{}",
             std::process::id(),
@@ -74,7 +74,7 @@ struct Rig {
 }
 
 fn host(text: &str) -> Notify {
-    hermitty_config::parse_str(text, hermitty_config::Layer::User)
+    crabitty_config::parse_str(text, crabitty_config::Layer::User)
         .unwrap()
         .config
         .notify
@@ -131,7 +131,7 @@ fn a_valid_document_is_stored_privately_and_lists_missing_secrets() {
     assert_eq!(
         audits,
         vec![ManagedAudit {
-            sha256: hermitty_crypto::sha256(DOC.as_bytes()),
+            sha256: crabitty_crypto::sha256(DOC.as_bytes()),
             removed: false
         }]
     );
@@ -218,7 +218,7 @@ fn host_entries_win_by_name_and_managed_ones_follow() {
     let set: BTreeSet<String> = ["notify.long_command".to_owned()].into();
     r.svc.set_host(&h, set);
     let eff = r.svc.effective();
-    let names = |t: &hermitty_config::model::RawTables| -> Vec<String> {
+    let names = |t: &crabitty_config::model::RawTables| -> Vec<String> {
         t.entries()
             .iter()
             .map(|e| e["name"].as_str().unwrap().to_owned())
@@ -242,7 +242,7 @@ fn host_entries_win_by_name_and_managed_ones_follow() {
     r.svc.set_host(&h, BTreeSet::new());
     assert_eq!(
         r.svc.effective().long_command,
-        hermitty_config::units::Duration::from_secs(42)
+        crabitty_config::units::Duration::from_secs(42)
     );
 }
 
@@ -258,7 +258,7 @@ fn managed_entries_stop_at_the_rule_sets_caps() {
     let eff = effective_notify(
         &h,
         &BTreeSet::new(),
-        Some(&hermitty_config::placement::parse_managed(DOC).unwrap()),
+        Some(&crabitty_config::placement::parse_managed(DOC).unwrap()),
     );
     assert_eq!(eff.channel.entries().len(), 64);
     let (rs, _) = RuleSet::load(&eff.rules_table());
@@ -271,7 +271,7 @@ fn the_hosts_explicit_scalars_are_found_in_every_layer() {
     let user = d.0.join("config.toml");
     std::fs::write(&user, "[notify]\nlog_text = false\n").unwrap();
     std::fs::write(d.0.join("local.toml"), "notify.default_rules = true\n").unwrap();
-    let sources = hermitty_config::Sources {
+    let sources = crabitty_config::Sources {
         system: None,
         user: Some(user),
         overrides: vec!["notify.long_command=\"3s\"".into(), "font.size=12".into()],
@@ -287,7 +287,7 @@ fn the_hosts_explicit_scalars_are_found_in_every_layer() {
         ]
         .into()
     );
-    assert!(host_set_scalars(&hermitty_config::Sources::default()).is_empty());
+    assert!(host_set_scalars(&crabitty_config::Sources::default()).is_empty());
 }
 
 #[test]

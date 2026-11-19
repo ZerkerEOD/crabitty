@@ -21,12 +21,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use hermitty_core::plugins::{BridgeStart, ChannelEnd, ChannelOpen, PluginBridge, RemoteRequest};
-use hermitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
-use hermitty_plugin_api::{Manifest, TrustLevel};
-use hermitty_plugin_host::{HostOptions, HostServices, PluginHost};
-use hermitty_plugin_package::store::Layout;
-use hermitty_plugin_testkit::{FakePanes, FakeSecrets, FakeSettings, RecordingLog};
+use crabitty_core::plugins::{BridgeStart, ChannelEnd, ChannelOpen, PluginBridge, RemoteRequest};
+use crabitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
+use crabitty_plugin_api::{Manifest, TrustLevel};
+use crabitty_plugin_host::{HostOptions, HostServices, PluginHost};
+use crabitty_plugin_package::store::Layout;
+use crabitty_plugin_testkit::{FakePanes, FakeSecrets, FakeSettings, RecordingLog};
 
 const ID: &str = "dev.example.oldservice";
 /// Activation starts a sandboxed process; generous for a loaded CI host.
@@ -53,7 +53,7 @@ readonly = "observe"
 "#;
 
 struct NoWake;
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }
 
@@ -80,7 +80,7 @@ impl Drop for Harness {
 impl Harness {
     fn start() -> Option<Self> {
         let (Some(tool), Some(service)) = (
-            hermitty_plugin_testkit::default_tool(),
+            crabitty_plugin_testkit::default_tool(),
             workspace_bin("plugin-rpc-test-service"),
         ) else {
             eprintln!(
@@ -115,19 +115,19 @@ impl Harness {
             std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let index = ManifestIndex {
-            api_version: hermitty_plugin_api::API_VERSION.into(),
+            api_version: crabitty_plugin_api::API_VERSION.into(),
             entries: vec![IndexEntry {
                 manifest: manifest.clone(),
                 trust: TrustLevel::Bundled,
                 enabled: true,
                 dir: dir.clone(),
                 manifest_stamp: FileStamp::of(&dir.join("plugin.toml")).unwrap_or_default(),
-                entry_sha256: hermitty_plugin_host::aot::sha256(&exe),
+                entry_sha256: crabitty_plugin_host::aot::sha256(&exe),
                 palette: Vec::new(),
                 profiles: Vec::new(),
             }],
         };
-        hermitty_plugin_host::indexio::write(&layout, &index).unwrap();
+        crabitty_plugin_host::indexio::write(&layout, &index).unwrap();
         std::fs::create_dir_all(root.join("home")).unwrap();
         std::fs::create_dir_all(root.join("bin")).unwrap();
         let mut services = HostServices {
@@ -142,13 +142,13 @@ impl Harness {
         services.service.runtime_dir = Some(root.join("run"));
         services.service.agent = false;
         let mut options =
-            HostOptions::new(layout, hermitty_config::model::Plugins::default()).headless();
+            HostOptions::new(layout, crabitty_config::model::Plugins::default()).headless();
         options.services = services;
         let mut host = PluginHost::new(options);
         host.start(BridgeStart {
             waker: Arc::new(NoWake),
             panes: Arc::new(FakePanes::default()),
-            commands: Arc::new(hermitty_core::events::CommandLog::new()),
+            commands: Arc::new(crabitty_core::events::CommandLog::new()),
         })
         .unwrap();
         let end = Instant::now() + SLOW;

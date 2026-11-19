@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_tui::fuzz::outer_input(data);
+    crabitty_tui::fuzz::outer_input(data);
 });

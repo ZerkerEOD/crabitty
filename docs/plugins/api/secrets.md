@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/secrets@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/secrets@1.0.0-draft.1`.
 
 Secrets in the OS keychain (Secret Service on Linux, Credential Manager on
 Windows), scoped to this plugin: names are stored under the plugin's id and
@@ -10,7 +10,7 @@ one plugin can never read another's (spec 6.8).
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::secrets` |
+| Rust | `crabitty_plugin_sdk::secrets` |
 | Go | `host/secrets` |
 
 ## Types

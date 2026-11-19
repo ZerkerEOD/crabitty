@@ -18,7 +18,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use hermitty_crypto::Identity;
+use crabitty_crypto::Identity;
 
 use crate::answers::{self, NoticeKind, expect_status};
 use crate::notice::{NoticeHost, NotifyKey, open_notice};

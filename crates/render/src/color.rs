@@ -22,8 +22,8 @@
 //!
 //! There is no minimum-contrast adjustment: the spec does not define one.
 
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::{Color, Rgb, Style, Underline};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::{Color, Rgb, Style, Underline};
 
 use crate::RenderOptions;
 
@@ -40,7 +40,7 @@ pub(crate) struct Colors {
 
 impl Default for Colors {
     fn default() -> Self {
-        let d = hermitty_vt_core::config::DefaultColors::default();
+        let d = crabitty_vt_core::config::DefaultColors::default();
         Self {
             palette: d.palette,
             fg: d.foreground,
@@ -63,7 +63,7 @@ impl Colors {
             bg: term.background_color(),
             cursor: term.cursor_color(),
             reverse: term
-                .mode(hermitty_vt_core::Mode::Dec(5))
+                .mode(crabitty_vt_core::Mode::Dec(5))
                 .as_bool()
                 .unwrap_or(false),
         }
@@ -218,7 +218,7 @@ pub(crate) fn resolve_marked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_vt_core::grid::Attributes;
+    use crabitty_vt_core::grid::Attributes;
 
     fn colors() -> Colors {
         Colors::default()
@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn colors_from_terminal_follow_osc() {
-        let mut t = Terminal::new(hermitty_vt_core::Config::default());
+        let mut t = Terminal::new(crabitty_vt_core::Config::default());
         t.advance(b"\x1b]4;1;rgb:12/34/56\x07\x1b]10;rgb:01/02/03\x07\x1b]11;rgb:04/05/06\x07");
         t.advance(b"\x1b]12;rgb:07/08/09\x07\x1b[?5h");
         let c = Colors::from_terminal(&t);

@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-shell-gtk"
+name = "crabitty-shell-gtk"
 description = "The Linux shell: a GTK4 window with a GtkGLArea drawn by the shared renderer (ADR 0109), GTK input, IME and clipboard."
 version.workspace = true
 edition.workspace = true
@@ -9,19 +9,19 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
-hermitty-core = { version = "0.0.0", path = "../../crates/core" }
+crabitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+crabitty-core = { version = "0.0.0", path = "../../crates/core" }
 # The single-instance listener `run_with_instance` takes (daily-driver
 # spec 10), and the config types the settings window and the IPC
 # request validation use. Both are workspace crates.
-hermitty-config = { version = "0.0.0", path = "../../crates/config" }
-hermitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
+crabitty-config = { version = "0.0.0", path = "../../crates/config" }
+crabitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
 # Plugin dialogs and the plugins page (docs/specs/plugins.md 6.6, 7.2,
 # 9.5): the shared model and the capability and grant types it shows.
 # Workspace crates without a WebAssembly runtime.
-hermitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
-hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
-hermitty-plugin-ui = { version = "0.0.0", path = "../../crates/plugin-ui" }
+crabitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+crabitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
+crabitty-plugin-ui = { version = "0.0.0", path = "../../crates/plugin-ui" }
 
 # GTK is a system library, LGPL-2.1-or-later, linked dynamically and never
 # bundled (AGENTS.md exception; ADR 0108, 0109). gtk4-rs itself is MIT.
@@ -31,12 +31,12 @@ hermitty-plugin-ui = { version = "0.0.0", path = "../../crates/plugin-ui" }
 [target.'cfg(target_os = "linux")'.dependencies]
 glow.workspace = true
 gtk4.workspace = true
-hermitty-render-gl = { version = "0.0.0", path = "../../crates/render-gl" }
+crabitty-render-gl = { version = "0.0.0", path = "../../crates/render-gl" }
 libloading.workspace = true
 # The plugin end-to-end smoke scenario installs the GUI's host factory
 # (the GUI binary links the host anyway; ADR 0127, `just plugin-guards`
 # allows this crate).
-hermitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
+crabitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
 
 [lints]
 workspace = true

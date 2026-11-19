@@ -13,13 +13,13 @@
 
 use std::io::Read;
 
-use hermitty_plugin_rpc::api::{
+use crabitty_plugin_rpc::api::{
     Command, FsOpenResult, FsReplaceResult, FsStatResult, OpenMode, Output, ProcessRunResult,
     WitError, names,
 };
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::client::PluginConn;
-use hermitty_plugin_rpc::value::{Bytes, Value};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::client::PluginConn;
+use crabitty_plugin_rpc::value::{Bytes, Value};
 
 /// Why a host call failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,7 +248,7 @@ impl HostApi for RpcHost<'_> {
 
 #[cfg(unix)]
 fn file_from(
-    handle: Option<hermitty_plugin_rpc::conn::OsHandle>,
+    handle: Option<crabitty_plugin_rpc::conn::OsHandle>,
     _value: u32,
 ) -> Result<std::fs::File, HostError> {
     handle
@@ -259,7 +259,7 @@ fn file_from(
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn file_from(
-    _handle: Option<hermitty_plugin_rpc::conn::OsHandle>,
+    _handle: Option<crabitty_plugin_rpc::conn::OsHandle>,
     value: u32,
 ) -> Result<std::fs::File, HostError> {
     use std::os::windows::io::{FromRawHandle, RawHandle};
@@ -277,7 +277,7 @@ fn file_from(
 
 #[cfg(not(any(unix, windows)))]
 fn file_from(
-    _handle: Option<hermitty_plugin_rpc::conn::OsHandle>,
+    _handle: Option<crabitty_plugin_rpc::conn::OsHandle>,
     _value: u32,
 ) -> Result<std::fs::File, HostError> {
     Err(HostError::Io("no service plugins on this platform".into()))

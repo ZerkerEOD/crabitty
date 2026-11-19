@@ -3,15 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use hermitty_config::ActionRef;
-use hermitty_core::action::{ActionRegistry, Category, Entry};
-use hermitty_core::keybind::Keymap;
-use hermitty_core::palette::{
+use crabitty_config::ActionRef;
+use crabitty_core::action::{ActionRegistry, Category, Entry};
+use crabitty_core::keybind::Keymap;
+use crabitty_core::palette::{
     MAX_PALETTE_QUERY, OverlayMetrics, OverlayStyle, PALETTE_ROWS, Palette, PaletteMode,
     PaletteOutcome, TextPrompt,
 };
-use hermitty_render::{ChromeItem, RectKind};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_render::{ChromeItem, RectKind};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 
 fn named(k: NamedKey) -> KeyEvent {
     KeyEvent {

@@ -8,13 +8,13 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_tui::PaneId;
-use hermitty_tui::caps::{ColorDepth, OuterCaps};
-use hermitty_tui::fuzz::check_output;
-use hermitty_tui::image::{visible_part, visible_part_at};
-use hermitty_tui::{Compositor, PaneView, StatusLine, TuiScene};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::graphics::{ImageFormat, OwnedPixels};
+use crabitty_tui::PaneId;
+use crabitty_tui::caps::{ColorDepth, OuterCaps};
+use crabitty_tui::fuzz::check_output;
+use crabitty_tui::image::{visible_part, visible_part_at};
+use crabitty_tui::{Compositor, PaneView, StatusLine, TuiScene};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::graphics::{ImageFormat, OwnedPixels};
 use support::{golden, outer, pane, rect};
 
 /// A pane showing a `w`×`h` red image over `cols`×`rows` cells at the
@@ -199,8 +199,8 @@ fn crop_a_pane_clipped_on_the_left_and_top() {
     assert_eq!((v.cols, v.rows), (v0.cols - 1, v0.rows - 1));
     assert!(v.src[0] > v0.src[0] && v.src[1] > v0.src[1]);
     assert!(v.src[2] < v0.src[2] && v.src[3] < v0.src[3]);
-    let right = |v: &hermitty_tui::image::Visible| v.src[0] + v.src[2];
-    let bottom = |v: &hermitty_tui::image::Visible| v.src[1] + v.src[3];
+    let right = |v: &crabitty_tui::image::Visible| v.src[0] + v.src[2];
+    let bottom = |v: &crabitty_tui::image::Visible| v.src[1] + v.src[3];
     assert!(right(&v0).abs_diff(right(&v)) <= 1);
     assert!(bottom(&v0).abs_diff(bottom(&v)) <= 1);
     // A view past the image shows none of it.

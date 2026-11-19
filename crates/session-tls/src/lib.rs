@@ -45,8 +45,8 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{KeyId, KeySigner, PublicKey};
-use hermitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport};
+use crabitty_crypto::{KeyId, KeySigner, PublicKey};
+use crabitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport};
 
 mod config;
 mod policy;
@@ -63,7 +63,7 @@ pub use profile::TlsProfile;
 pub use rustls::{CipherSuite, HandshakeKind, NamedGroup, ProtocolVersion};
 pub use transport::Duplex;
 
-/// A byte stream TLS runs over: a TCP socket, or `hermitty_ws::WsStream`
+/// A byte stream TLS runs over: a TCP socket, or `crabitty_ws::WsStream`
 /// for the broker (spec 5.2). Complete.
 pub trait ReadWrite: Read + Write + Send {}
 

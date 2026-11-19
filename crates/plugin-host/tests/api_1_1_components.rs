@@ -11,21 +11,21 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::plugins::{HookReplier, NoPanes};
-use hermitty_plugin_api::{Manifest, TrustLevel};
-use hermitty_plugin_host::HostMode;
-use hermitty_plugin_host::activation::Failure;
-use hermitty_plugin_host::aot::{AotCache, sha256};
-use hermitty_plugin_host::caps::GrantSet;
-use hermitty_plugin_host::env::{HostEnv, HostServices, PluginShared, RequestQueue};
-use hermitty_plugin_host::hostloop::HostMsg;
-use hermitty_plugin_host::pluginlog::PluginLog;
-use hermitty_plugin_host::remote::PendingHook;
-use hermitty_plugin_host::runtime::{Limits, Runtime, engine_config};
-use hermitty_plugin_host::seams::Compiler;
-use hermitty_plugin_host::worker::{self, Call, PreCache, Spec, WorkerEvent, WorkerMsg};
-use hermitty_plugin_package::store::Layout;
-use hermitty_plugin_rpc::remote as rr;
+use crabitty_core::plugins::{HookReplier, NoPanes};
+use crabitty_plugin_api::{Manifest, TrustLevel};
+use crabitty_plugin_host::HostMode;
+use crabitty_plugin_host::activation::Failure;
+use crabitty_plugin_host::aot::{AotCache, sha256};
+use crabitty_plugin_host::caps::GrantSet;
+use crabitty_plugin_host::env::{HostEnv, HostServices, PluginShared, RequestQueue};
+use crabitty_plugin_host::hostloop::HostMsg;
+use crabitty_plugin_host::pluginlog::PluginLog;
+use crabitty_plugin_host::remote::PendingHook;
+use crabitty_plugin_host::runtime::{Limits, Runtime, engine_config};
+use crabitty_plugin_host::seams::Compiler;
+use crabitty_plugin_host::worker::{self, Call, PreCache, Spec, WorkerEvent, WorkerMsg};
+use crabitty_plugin_package::store::Layout;
+use crabitty_plugin_rpc::remote as rr;
 
 struct Cranelift;
 
@@ -122,7 +122,7 @@ fn start_as(
     // A GUI-mode environment, so the fixtures' UI calls work as they did
     // (the worker path of hook calls is the same in both modes).
     if mode == HostMode::Gui {
-        hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "test");
+        crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "test");
     }
     let rt = Runtime::for_mode(mode).expect("engine");
     let bytes = std::fs::read(component).unwrap();

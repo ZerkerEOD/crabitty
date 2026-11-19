@@ -104,7 +104,7 @@ fn platform_cache_base() -> Option<PathBuf> {
 pub fn default_cache_dir(version: &str) -> Result<PathBuf, BoxError> {
     let base = platform_cache_base().ok_or("cannot determine the user cache directory")?;
     Ok(base
-        .join(hermitty_brand::DIR_NAME)
+        .join(crabitty_brand::DIR_NAME)
         .join("unicode")
         .join(version))
 }

@@ -20,12 +20,12 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{RendezvousSink, duplex};
-use hermitty_crypto::KeySigner;
-use hermitty_session_proto::msg::DaemonCounters;
-use hermitty_session_tls::{Accepted, ConnPolicy, Duplex, TlsError, TlsTransport};
-use hermitty_session_transport::PeerKind;
-use hermitty_ws::WsStream;
+use crabitty_broker_client::{RendezvousSink, duplex};
+use crabitty_crypto::KeySigner;
+use crabitty_session_proto::msg::DaemonCounters;
+use crabitty_session_tls::{Accepted, ConnPolicy, Duplex, TlsError, TlsTransport};
+use crabitty_session_transport::PeerKind;
+use crabitty_ws::WsStream;
 
 use crate::listen::{Listen, NetLimits, Origin, Rate};
 
@@ -173,7 +173,7 @@ pub(crate) type AcceptFn = Box<dyn Fn(Duplex, Instant) -> Result<Accepted, TlsEr
 /// The server handshake of `key` (5.1, 5.2): the TLS profile's server
 /// configuration, `PeerKind::Broker`, the default rekey and lifetime.
 pub(crate) fn accept_fn(key: Arc<dyn KeySigner>) -> Result<AcceptFn, String> {
-    let cfg = hermitty_session_tls::server_config(key)
+    let cfg = crabitty_session_tls::server_config(key)
         .map_err(|e| format!("TLS server configuration: {e}"))?;
     Ok(Box::new(move |io, deadline| {
         TlsTransport::accept_with(

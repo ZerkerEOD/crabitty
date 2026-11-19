@@ -1,7 +1,7 @@
 # Cookbook
 
 Short, complete shapes. Each lists the manifest lines it needs. Rust uses
-`hermitty_plugin_sdk::*`, Go `github.com/ZerkerEOD/hermitty/sdk/go/...`.
+`crabitty_plugin_sdk::*`, Go `github.com/ZerkerEOD/crabitty/sdk/go/...`.
 
 ## A status item updated by a timer
 
@@ -20,7 +20,7 @@ title = "Uptime"
 
 ```rust
 use std::cell::Cell;
-use hermitty_plugin_sdk::{Activation, Plugin, timers, ui};
+use crabitty_plugin_sdk::{Activation, Plugin, timers, ui};
 
 thread_local! { static TICKS: Cell<u64> = const { Cell::new(0) }; }
 
@@ -35,7 +35,7 @@ impl Plugin for Uptime {
         let _ = ui::Status::new(format!("up {} s", n * 5)).set("uptime");
     }
 }
-hermitty_plugin_sdk::export!(Uptime);
+crabitty_plugin_sdk::export!(Uptime);
 ```
 
 ```go
@@ -75,7 +75,7 @@ title = "Bookmarks"
 ```
 
 ```rust
-fn show() -> hermitty_plugin_sdk::Result<()> {
+fn show() -> crabitty_plugin_sdk::Result<()> {
     ListPanel::new("bookmarks", "Bookmarks")
         .row(Row::new("1", "Repository").detail("https://example.com/repo").group("work"))
         .row(Row::new("2", "Notes").detail("https://example.com/notes").group("home"))

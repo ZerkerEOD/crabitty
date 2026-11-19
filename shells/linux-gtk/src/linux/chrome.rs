@@ -18,8 +18,8 @@
 //! (GTK's documented switch in "Running and debugging GTK
 //! applications").
 
+use crabitty_core::chrome::{CaptionMode, Edge};
 use gtk4::gdk;
-use hermitty_core::chrome::{CaptionMode, Edge};
 
 /// The windowing system of the display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -98,7 +98,7 @@ pub enum RegistryError {
     /// Transport failure.
     Fetch(TransportError),
     /// Signature check failed.
-    Verify(hermitty_plugin_package::signature::VerifyError),
+    Verify(crabitty_plugin_package::signature::VerifyError),
     /// A signature file the index requires is missing.
     MissingSignature(String),
     /// The index is older than the last one seen.

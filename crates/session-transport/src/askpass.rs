@@ -60,8 +60,8 @@ pub const MAX_PROMPTS: usize = 8;
 /// The full variable names: `<ENV_PREFIX>_ASKPASS_SOCKET`, `..._TOKEN`.
 pub fn env_names() -> (String, String) {
     (
-        format!("{}{ENV_SOCKET}", hermitty_brand::ENV_PREFIX),
-        format!("{}{ENV_TOKEN}", hermitty_brand::ENV_PREFIX),
+        format!("{}{ENV_SOCKET}", crabitty_brand::ENV_PREFIX),
+        format!("{}{ENV_TOKEN}", crabitty_brand::ENV_PREFIX),
     )
 }
 

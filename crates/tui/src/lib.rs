@@ -27,12 +27,12 @@ pub mod probe;
 
 pub use caps::OuterCaps;
 pub use compose::Compositor;
-pub use hermitty_core::layout::PaneId;
-pub use hermitty_core::session_layout::CellRect;
+pub use crabitty_core::layout::PaneId;
+pub use crabitty_core::session_layout::CellRect;
 pub use input::{InputDecoder, OuterInput};
 pub use probe::{Probe, ProbeState};
 
-use hermitty_vt_core::Terminal;
+use crabitty_vt_core::Terminal;
 
 /// One pane as the compositor draws it.
 pub struct PaneView<'a> {

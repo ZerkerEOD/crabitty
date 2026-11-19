@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/ui@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/ui@1.0.0-draft.1`.
 
 What a plugin can show without native UI code (spec 6.6): notifications,
 status items, prompts, panels (text, list, form) and file dialogs. The host
@@ -12,7 +12,7 @@ characters are removed, and everything a plugin shows carries its name.
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::ui` |
+| Rust | `crabitty_plugin_sdk::ui` |
 | Go | `host/ui` |
 
 ## Types

@@ -15,9 +15,9 @@
 //!   last accepted report, and only when [`PaneJobs::check_typing`] agrees
 //!   that the shell itself is at an empty prompt.
 //!
-//! [`Event::ShellJobs`]: hermitty_vt_core::Event::ShellJobs
+//! [`Event::ShellJobs`]: crabitty_vt_core::Event::ShellJobs
 
-use hermitty_vt_core::grid::PromptKind;
+use crabitty_vt_core::grid::PromptKind;
 
 /// Most entries in one report; more refuses the report.
 pub const MAX_JOBS: usize = 64;

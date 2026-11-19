@@ -5,9 +5,9 @@
 //! drives, device names and hidden files are refused, and the list is
 //! capped.
 
-use hermitty_plugin_api::Manifest;
-use hermitty_plugin_api::index::{FileStamp, INDEX_VERSION, IndexEntry, ManifestIndex};
-use hermitty_plugin_api::manifest::{
+use crabitty_plugin_api::Manifest;
+use crabitty_plugin_api::index::{FileStamp, INDEX_VERSION, IndexEntry, ManifestIndex};
+use crabitty_plugin_api::manifest::{
     MAX_SYNC_FILE_BYTES, MAX_SYNC_FILES, MAX_SYNC_PATH_BYTES, ManifestError, sync_path,
 };
 
@@ -149,7 +149,7 @@ fn sync_survives_the_index() {
         api_version: "x".into(),
         entries: vec![IndexEntry {
             manifest: m,
-            trust: hermitty_plugin_api::TrustLevel::Unsigned,
+            trust: crabitty_plugin_api::TrustLevel::Unsigned,
             enabled: true,
             dir: "/p".into(),
             manifest_stamp: FileStamp::default(),

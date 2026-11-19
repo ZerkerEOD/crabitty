@@ -10,16 +10,16 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::plugins::{Invocation, UiEvent};
+use crabitty_core::plugins::{Invocation, UiEvent};
 use wasmtime::component::Linker;
 use wasmtime::{Store, UpdateDeadline};
 
 use crate::activation::Failure;
 use crate::aot::{AotCache, AotError, AotKey};
-use crate::bindings::plugin::exports::hermitty::plugin::{
+use crate::bindings::plugin::crabitty::plugin::{events as ev, ui};
+use crate::bindings::plugin::exports::crabitty::plugin::{
     channels_guest, events2_guest, guest, hooks_guest, links, notify_channel, terminal2_guest,
 };
-use crate::bindings::plugin::hermitty::plugin::{events as ev, ui};
 use crate::ctx::PluginCtx;
 use crate::env::{PluginShared, lock};
 use crate::events::{BATCH_INTERVAL, bit, kinds};
@@ -27,7 +27,7 @@ use crate::hostloop::HostMsg;
 use crate::limits::LimitHit;
 use crate::runtime::{EpochTicker, LIFECYCLE_TIMEOUT, ticks};
 use crate::seams::Compiler;
-use hermitty_plugin_rpc::remote as rr;
+use crabitty_plugin_rpc::remote as rr;
 
 /// Largest state handed over by `save-state`.
 pub const MAX_SAVED_STATE: usize = 1 << 20;
@@ -482,7 +482,7 @@ fn activate(spec: &Spec) -> Result<Instance, Failure> {
     };
     let info = guest::Activation {
         reason: spec.reason.clone(),
-        api_version: hermitty_plugin_api::API_VERSION.to_owned(),
+        api_version: crabitty_plugin_api::API_VERSION.to_owned(),
         host_version: env!("CARGO_PKG_VERSION").to_owned(),
         granted: spec.shared.grants.granted_strings(),
         restored_state: spec.restored.clone(),
@@ -675,7 +675,7 @@ pub(crate) trait Guest {
 }
 
 /// Deadline of a `notify-channel` call (remote-sessions spec 14.3).
-pub const NOTIFY_DEADLINE: Duration = hermitty_core::plugins::NOTIFY_DEADLINE;
+pub const NOTIFY_DEADLINE: Duration = crabitty_core::plugins::NOTIFY_DEADLINE;
 
 impl Guest for Instance {
     fn run_call(&mut self, call: &Call) -> Result<Option<String>, Failure> {

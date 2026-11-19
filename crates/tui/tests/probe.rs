@@ -6,10 +6,10 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use hermitty_tui::caps::{CapsOverrides, ColorDepth, NotifyProtocol, OuterCaps};
-use hermitty_tui::probe::{MAX_UNCONSUMED_BYTES, ProbeContext};
-use hermitty_tui::{InputDecoder, OuterInput, Probe, ProbeState};
-use hermitty_vt_core::{Config, Terminal};
+use crabitty_tui::caps::{CapsOverrides, ColorDepth, NotifyProtocol, OuterCaps};
+use crabitty_tui::probe::{MAX_UNCONSUMED_BYTES, ProbeContext};
+use crabitty_tui::{InputDecoder, OuterInput, Probe, ProbeState};
+use crabitty_vt_core::{Config, Terminal};
 use support::Rng;
 
 fn done(s: ProbeState) -> OuterCaps {
@@ -36,7 +36,7 @@ fn our_own_engine_as_the_outer_terminal() {
         ..Config::default()
     };
     // The GUI sets its identity; the engine's default answers no XTVERSION.
-    cfg.identity.xtversion = format!("{} 0.0.0", hermitty_brand::PRODUCT_NAME);
+    cfg.identity.xtversion = format!("{} 0.0.0", crabitty_brand::PRODUCT_NAME);
     let mut term = Terminal::new(cfg);
     term.advance(&probe.request_bytes());
     let mut replies = Vec::new();
@@ -49,7 +49,7 @@ fn our_own_engine_as_the_outer_terminal() {
     assert!(
         caps.version.as_deref().is_some_and(|v| v
             .to_ascii_lowercase()
-            .starts_with(&hermitty_brand::PRODUCT_NAME.to_ascii_lowercase())),
+            .starts_with(&crabitty_brand::PRODUCT_NAME.to_ascii_lowercase())),
         "{caps:?}"
     );
     assert!(caps.sync_output && caps.bracketed_paste && caps.focus_events && caps.sgr_mouse);

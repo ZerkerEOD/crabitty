@@ -7,8 +7,8 @@
 //! 2026-11-16); the shell applies that rectangle with `SetWindowPos` and
 //! then calls `TerminalWindow::surface_changed`.
 
-use hermitty_core::Scale;
-use hermitty_core::render::SurfaceSize;
+use crabitty_core::Scale;
+use crabitty_core::render::SurfaceSize;
 
 /// Performance-counter ticks to nanoseconds without overflow (the counter
 /// runs at `freq` ticks per second; Microsoft Learn, "Acquiring
@@ -68,7 +68,7 @@ pub(crate) fn ime_rect(cell: [u32; 4]) -> [i32; 4] {
 pub(crate) fn window_title(program: &str) -> String {
     let t: String = program.chars().filter(|c| !c.is_control()).collect();
     if t.trim().is_empty() {
-        hermitty_brand::PRODUCT_NAME.to_owned()
+        crabitty_brand::PRODUCT_NAME.to_owned()
     } else {
         t
     }
@@ -121,8 +121,8 @@ mod tests {
 
     #[test]
     fn client_rect_to_grid() {
-        use hermitty_core::render::GridGeometry;
-        use hermitty_text::CellMetrics;
+        use crabitty_core::render::GridGeometry;
+        use crabitty_text::CellMetrics;
         let m = CellMetrics {
             cell_width: 9,
             cell_height: 19,
@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(ime_rect([10, 20, 9, 19]), [10, 20, 19, 39]);
         assert_eq!(ime_rect([u32::MAX, 0, 1, 1])[2], i32::MAX);
         assert_eq!(window_title("vim\u{7}x"), "vimx");
-        assert_eq!(window_title(" \u{1b}"), hermitty_brand::PRODUCT_NAME);
+        assert_eq!(window_title(" \u{1b}"), crabitty_brand::PRODUCT_NAME);
     }
 
     #[test]

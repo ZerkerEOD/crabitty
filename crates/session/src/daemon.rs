@@ -7,13 +7,13 @@
 //! `session_transport::detach()` (`setsid`; nothing on Windows), before
 //! anything else; `--foreground` (the user unit, where systemd already
 //! made the daemon a session leader) never calls it. Under `--take-over`
-//! the hand-over channel (descriptor 3, `hermitty_pty::handover`) is
+//! the hand-over channel (descriptor 3, `crabitty_pty::handover`) is
 //! claimed next, before anything opens a file. Then inherited descriptors
 //! above 2 (the channel excepted) are closed (Unix), then the options are
-//! read and the daemon runs: `hermitty_sessiond::upgrade::run_daemon`
+//! read and the daemon runs: `crabitty_sessiond::upgrade::run_daemon`
 //! (root refusal, hardening, the endpoint bound before any other side
 //! effect, and the daemon itself, able to hand over on Linux) or, taking
-//! over, `hermitty_sessiond::upgrade::run_take_over`.
+//! over, `crabitty_sessiond::upgrade::run_take_over`.
 //!
 //! `daemon --upgrade` asks the running daemon to hand over to a new one
 //! (spec 4.4) and prints the outcome.
@@ -70,17 +70,17 @@ pub(crate) trait Steps {
     /// Closes inherited descriptors above 2 (the claimed channel excepted).
     fn close_inherited(&mut self);
     /// The daemon's options (directories, endpoint).
-    fn options(&mut self, a: &Args) -> Result<hermitty_sessiond::DaemonOptions, String>;
+    fn options(&mut self, a: &Args) -> Result<crabitty_sessiond::DaemonOptions, String>;
     /// Runs the daemon until it stops.
     fn run(
         &mut self,
-        o: hermitty_sessiond::DaemonOptions,
-    ) -> Result<(), hermitty_sessiond::DaemonError>;
+        o: crabitty_sessiond::DaemonOptions,
+    ) -> Result<(), crabitty_sessiond::DaemonError>;
 }
 
 /// Runs the start in order.
 pub(crate) fn start(a: &Args, s: &mut dyn Steps) -> ExitCode {
-    let name = hermitty_brand::SESSION_BINARY_NAME;
+    let name = crabitty_brand::SESSION_BINARY_NAME;
     if a.detach
         && let Err(e) = s.detach()
     {
@@ -118,13 +118,13 @@ struct Real {
 
 impl Steps for Real {
     fn detach(&mut self) -> std::io::Result<()> {
-        hermitty_session_transport::detach()
+        crabitty_session_transport::detach()
     }
 
     fn claim_channel(&mut self) -> std::io::Result<()> {
         #[cfg(unix)]
         {
-            self.channel = Some(hermitty_sessiond::upgrade::claim_channel()?);
+            self.channel = Some(crabitty_sessiond::upgrade::claim_channel()?);
             Ok(())
         }
         #[cfg(not(unix))]
@@ -141,7 +141,7 @@ impl Steps for Real {
         #[cfg(unix)]
         {
             let keep = self.channel.as_ref().map(std::os::fd::AsRawFd::as_raw_fd);
-            for fd in hermitty_sessiond::hardening::inherited_fds() {
+            for fd in crabitty_sessiond::hardening::inherited_fds() {
                 if Some(fd) == keep {
                     continue;
                 }
@@ -159,12 +159,12 @@ impl Steps for Real {
         }
     }
 
-    fn options(&mut self, a: &Args) -> Result<hermitty_sessiond::DaemonOptions, String> {
-        let dirs = hermitty_config::dirs::AppDirs::from_env()
+    fn options(&mut self, a: &Args) -> Result<crabitty_sessiond::DaemonOptions, String> {
+        let dirs = crabitty_config::dirs::AppDirs::from_env()
             .ok_or("no home or application data directory")?;
         let endpoint =
-            hermitty_session_transport::Endpoint::from_env_or(&dirs).map_err(|e| e.to_string())?;
-        Ok(hermitty_sessiond::DaemonOptions {
+            crabitty_session_transport::Endpoint::from_env_or(&dirs).map_err(|e| e.to_string())?;
+        Ok(crabitty_sessiond::DaemonOptions {
             endpoint,
             dirs,
             config: None,
@@ -178,13 +178,13 @@ impl Steps for Real {
 
     fn run(
         &mut self,
-        o: hermitty_sessiond::DaemonOptions,
-    ) -> Result<(), hermitty_sessiond::DaemonError> {
+        o: crabitty_sessiond::DaemonOptions,
+    ) -> Result<(), crabitty_sessiond::DaemonError> {
         #[cfg(unix)]
         if let Some(c) = self.channel.take() {
-            return hermitty_sessiond::upgrade::run_take_over(o, c);
+            return crabitty_sessiond::upgrade::run_take_over(o, c);
         }
-        hermitty_sessiond::upgrade::run_daemon(o)
+        crabitty_sessiond::upgrade::run_daemon(o)
     }
 }
 
@@ -194,19 +194,19 @@ impl Steps for Real {
 /// daemon then still serves). For `daemon --upgrade` and `sessiond
 /// --upgrade`.
 pub(crate) fn request_upgrade() -> Result<String, String> {
-    let endpoint = hermitty_config::dirs::AppDirs::from_env()
+    let endpoint = crabitty_config::dirs::AppDirs::from_env()
         .ok_or_else(|| "no home or application data directory".to_owned())
         .and_then(|d| {
-            hermitty_session_transport::Endpoint::from_env_or(&d).map_err(|e| e.to_string())
+            crabitty_session_transport::Endpoint::from_env_or(&d).map_err(|e| e.to_string())
         })?;
-    hermitty_sessiond::upgrade::request_upgrade(&endpoint)
+    crabitty_sessiond::upgrade::request_upgrade(&endpoint)
 }
 
 /// `daemon --upgrade` (spec 4.4): asks the running daemon to hand over and
 /// says how it went. Exit 0 once the new daemon serves; 1 when the running
 /// daemon refused or the hand-over failed (it then still serves).
 fn upgrade() -> ExitCode {
-    let name = hermitty_brand::SESSION_BINARY_NAME;
+    let name = crabitty_brand::SESSION_BINARY_NAME;
     match request_upgrade() {
         Ok(m) => {
             println!("{name}: {m}");
@@ -223,7 +223,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
     let a = match parse(args) {
         Ok(a) => a,
         Err(m) => {
-            eprintln!("{}: daemon: {m}", hermitty_brand::SESSION_BINARY_NAME);
+            eprintln!("{}: daemon: {m}", crabitty_brand::SESSION_BINARY_NAME);
             return ExitCode::from(crate::EXIT_USAGE);
         }
     };
@@ -252,13 +252,13 @@ mod tests {
         fn close_inherited(&mut self) {
             self.0.push("close");
         }
-        fn options(&mut self, a: &Args) -> Result<hermitty_sessiond::DaemonOptions, String> {
+        fn options(&mut self, a: &Args) -> Result<crabitty_sessiond::DaemonOptions, String> {
             self.0.push("options");
-            Ok(hermitty_sessiond::DaemonOptions {
-                endpoint: hermitty_session_transport::Endpoint {
+            Ok(crabitty_sessiond::DaemonOptions {
+                endpoint: crabitty_session_transport::Endpoint {
                     path: "/nonexistent/s.sock".into(),
                 },
-                dirs: hermitty_config::dirs::AppDirs {
+                dirs: crabitty_config::dirs::AppDirs {
                     data: "/d".into(),
                     state: "/s".into(),
                     cache: "/c".into(),
@@ -274,8 +274,8 @@ mod tests {
         }
         fn run(
             &mut self,
-            o: hermitty_sessiond::DaemonOptions,
-        ) -> Result<(), hermitty_sessiond::DaemonError> {
+            o: crabitty_sessiond::DaemonOptions,
+        ) -> Result<(), crabitty_sessiond::DaemonError> {
             self.0.push(match (o.foreground, o.take_over) {
                 (_, true) => "run-take-over",
                 (true, false) => "run-fg",
@@ -332,14 +332,14 @@ mod tests {
             fn close_inherited(&mut self) {
                 self.0.push("close");
             }
-            fn options(&mut self, _: &Args) -> Result<hermitty_sessiond::DaemonOptions, String> {
+            fn options(&mut self, _: &Args) -> Result<crabitty_sessiond::DaemonOptions, String> {
                 self.0.push("options");
                 Err("x".into())
             }
             fn run(
                 &mut self,
-                _: hermitty_sessiond::DaemonOptions,
-            ) -> Result<(), hermitty_sessiond::DaemonError> {
+                _: crabitty_sessiond::DaemonOptions,
+            ) -> Result<(), crabitty_sessiond::DaemonError> {
                 self.0.push("run");
                 Ok(())
             }

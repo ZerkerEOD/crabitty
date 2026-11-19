@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_package::store::Installer as _;
+use crabitty_plugin_package::store::Installer as _;
 
 use super::{Args, Ctx, Outcome, confirm, plugin_id};
 
@@ -24,14 +24,14 @@ pub fn run(args: &[String]) -> Outcome {
     println!("removed {id}{}", if purge { " and its data" } else { "" });
     if purge {
         // Its keychain entries (spec 6.8): only its own service.
-        let service = hermitty_plugin_host::seams::secret_service(id.as_str());
-        match hermitty_keychain::platform().purge(&service) {
+        let service = crabitty_plugin_host::seams::secret_service(id.as_str());
+        match crabitty_keychain::platform().purge(&service) {
             Ok(0) => {}
             Ok(n) => println!(
                 "removed {n} keychain entr{}",
                 if n == 1 { "y" } else { "ies" }
             ),
-            Err(hermitty_keychain::KeychainError::Unavailable(why)) => {
+            Err(crabitty_keychain::KeychainError::Unavailable(why)) => {
                 println!("keychain not checked ({why})");
             }
             Err(e) => eprintln!("warning: its keychain entries were not removed: {e}"),

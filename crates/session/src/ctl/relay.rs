@@ -24,13 +24,13 @@ use std::ffi::OsString;
 use std::io::{BufRead as _, IsTerminal as _, Read, Write as _};
 use std::process::ExitCode;
 
-use hermitty_core::launch::exit_code;
-use hermitty_session_client::ClientError;
-use hermitty_session_proto::features;
-use hermitty_session_proto::msg::{
+use crabitty_core::launch::exit_code;
+use crabitty_session_client::ClientError;
+use crabitty_session_proto::features;
+use crabitty_session_proto::msg::{
     ControlMsg, ErrorCode, HeartbeatResult, RelayStatusReply, WatchGranted, WatchRequest,
 };
-use hermitty_session_proto::text::sanitize;
+use crabitty_session_proto::text::sanitize;
 
 use super::port::{self, Connector, Port};
 use super::run::Console;
@@ -59,7 +59,7 @@ pub(crate) enum Op {
 pub(super) fn usage() -> String {
     format!(
         "usage: {0} relay enroll URL [--token-file FILE] | status | watch -H HOST | unwatch -H HOST",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     )
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
             if url.is_empty() {
                 return Err("relay enroll needs a URL".into());
             }
-            if let Some(e) = hermitty_config::remote::relay_url_error(&url) {
+            if let Some(e) = crabitty_config::remote::relay_url_error(&url) {
                 return Err(format!("relay enroll: {e}"));
             }
             Op::Enroll { url, token_file }
@@ -110,7 +110,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
                 match a {
                     "-H" => {
                         let h = w.next().ok_or("-H needs a host")?;
-                        hermitty_session_transport::validate_alias(h)
+                        crabitty_session_transport::validate_alias(h)
                             .map_err(|e| format!("-H {h}: {e:?}"))?;
                         host = Some(h.to_owned());
                     }
@@ -133,7 +133,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
     let op = match parse(args) {
         Ok(op) => op,
         Err(e) => {
-            eprintln!("{}: {e}\n{}", hermitty_brand::BINARY_NAME, usage());
+            eprintln!("{}: {e}\n{}", crabitty_brand::BINARY_NAME, usage());
             return ExitCode::from(exit_code::USAGE);
         }
     };
@@ -172,7 +172,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
 }
 
 fn fail(con: &mut Console<'_>, code: u8, msg: &str) -> u8 {
-    let _ = writeln!(con.err, "{}: {msg}", hermitty_brand::BINARY_NAME);
+    let _ = writeln!(con.err, "{}: {msg}", crabitty_brand::BINARY_NAME);
     code
 }
 
@@ -299,7 +299,7 @@ fn local_status(local: &mut dyn Port) -> Result<RelayStatusReply, ClientError> {
     match local.control(ControlMsg::RelayStatus)? {
         ControlMsg::RelayStatusReply(s) => Ok(s),
         _ => Err(ClientError::Protocol(
-            hermitty_session_proto::ProtoError::Malformed("reply"),
+            crabitty_session_proto::ProtoError::Malformed("reply"),
         )),
     }
 }
@@ -486,7 +486,7 @@ fn unwatch(c: &dyn Connector, con: &mut Console<'_>, host: &str) -> u8 {
             let _ = writeln!(
                 con.err,
                 "{}: {host} not reached ({}): the watch is removed here only; the relay keeps it until that host removes it",
-                hermitty_brand::BINARY_NAME,
+                crabitty_brand::BINARY_NAME,
                 port::message_for(&e)
             );
             host_ids.push(host.to_owned());
@@ -505,7 +505,7 @@ fn unwatch(c: &dyn Connector, con: &mut Console<'_>, host: &str) -> u8 {
             let _ = writeln!(
                 con.err,
                 "{}: to remove a watch here without the host, use -H with its host id: {}",
-                hermitty_brand::BINARY_NAME,
+                crabitty_brand::BINARY_NAME,
                 ids.join(", ")
             );
             return client_fail(con, host, &e);
@@ -543,12 +543,12 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    use hermitty_session_client::ClientError;
-    use hermitty_session_proto::msg::{
+    use crabitty_session_client::ClientError;
+    use crabitty_session_proto::msg::{
         ControlMsg, ErrorAbout, ErrorCode, RelayEnrollment, RelayStatusReply, SessionInfo,
         WatchGranted, WatchInfo,
     };
-    use hermitty_session_transport::TransportError;
+    use crabitty_session_transport::TransportError;
 
     use super::super::port::{Connector, Port};
     use super::super::run::Console;

@@ -11,21 +11,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::Waker;
-use hermitty_core::session::{SessionLink, SessionUpdate};
-use hermitty_session_client::{
+use crabitty_core::Waker;
+use crabitty_core::session::{SessionLink, SessionUpdate};
+use crabitty_session_client::{
     AttachKind, AttachRequest, AttachedSession, Connection, Dialer, HelloOptions, Timing,
     TransportEvents,
 };
-use hermitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
-use hermitty_session_proto::intent::SizePolicy;
-use hermitty_session_proto::layout::{LayoutDoc, Node, PaneFacts, Progress, TabDoc};
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
+use crabitty_session_proto::intent::SizePolicy;
+use crabitty_session_proto::layout::{LayoutDoc, Node, PaneFacts, Progress, TabDoc};
+use crabitty_session_proto::msg::{
     Area, AttachParams, ClientKind, ControlMsg, LimitSummary, PaneHeader, Presence, Role,
     SessionTarget, Subscription, ViewMode,
 };
-use hermitty_session_proto::{Decoder, Encoder, FrameHeader, Lane, Limits, Message, features};
-use hermitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError};
+use crabitty_session_proto::{Decoder, Encoder, FrameHeader, Lane, Limits, Message, features};
+use crabitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError};
 
 // ------------------------------------------------------------------ pipes
 
@@ -166,7 +166,7 @@ pub fn pair() -> (Box<dyn Transport>, FakeDaemon) {
         inbound: to_daemon,
         outbound: to_client,
         dec: Decoder::new(Limits::default()),
-        enc: Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false),
+        enc: Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false),
     };
     (Box::new(t), d)
 }
@@ -358,8 +358,8 @@ pub fn server_hello(features: u64, epoch: u64) -> ControlMsg {
         daemon_epoch: epoch,
         host_label: "testhost".into(),
         daemon_key_id: None,
-        conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-        saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+        conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+        saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
         features,
         max_frame: 1 << 20,
         admin: true,
@@ -373,7 +373,7 @@ pub fn server_hello(features: u64, epoch: u64) -> ControlMsg {
 /// The wire body of a control message (postcard without the variant
 /// index) and its kind number, for frames the encoder would refuse.
 pub fn raw_control(c: &ControlMsg) -> (u8, Vec<u8>) {
-    let (_, kind, _) = hermitty_session_proto::kind_of(&Message::Control(c.clone()));
+    let (_, kind, _) = crabitty_session_proto::kind_of(&Message::Control(c.clone()));
     let b = postcard::to_stdvec(c).expect("serialises");
     (kind, b[1..].to_vec())
 }
@@ -397,7 +397,7 @@ pub fn fragments(lane: Lane, kind: u8, body: &[u8], frag: usize) -> Vec<u8> {
     let chunks: Vec<&[u8]> = body.chunks(frag).collect();
     for (i, c) in chunks.iter().enumerate() {
         let more = if i + 1 < chunks.len() {
-            hermitty_session_proto::FLAG_MORE
+            crabitty_session_proto::FLAG_MORE
         } else {
             0
         };
@@ -413,7 +413,7 @@ pub fn doc(rev: u64, n: u64) -> LayoutDoc {
     let mut root = Node::Leaf(PaneId(100));
     for p in 1..n {
         root = Node::Split {
-            axis: hermitty_session_proto::intent::Axis::Vertical,
+            axis: crabitty_session_proto::intent::Axis::Vertical,
             ratio_bits: 0.5f32.to_bits(),
             first: Box::new(root),
             second: Box::new(Node::Leaf(PaneId(100 + p))),
@@ -560,7 +560,7 @@ pub fn open_with<R: Send + 'static>(
     timing: Timing,
     script: impl FnOnce(FakeDaemon) -> R + Send + 'static,
 ) -> (
-    Result<Connection, hermitty_session_client::ClientError>,
+    Result<Connection, crabitty_session_client::ClientError>,
     std::thread::JoinHandle<R>,
 ) {
     let (t, d) = pair();
@@ -624,10 +624,10 @@ impl Dialer for QueueDialer {
 
 /// A byte-mode snapshot of an empty 80×24 engine at `seq`.
 pub fn snapshot(pane: PaneId, instance: Instance, seq: u64) -> Message {
-    use hermitty_session_proto::msg::{SnapshotMode, StreamMsg};
-    use hermitty_session_proto::snapshot::{EncodeOptions, encode};
-    let t = hermitty_vt_core::Terminal::new(hermitty_vt_core::Config::default());
-    let s = t.save_state(&hermitty_vt_core::snapshot::SaveOptions::default());
+    use crabitty_session_proto::msg::{SnapshotMode, StreamMsg};
+    use crabitty_session_proto::snapshot::{EncodeOptions, encode};
+    let t = crabitty_vt_core::Terminal::new(crabitty_vt_core::Config::default());
+    let s = t.save_state(&crabitty_vt_core::snapshot::SaveOptions::default());
     let e = encode(
         &s,
         &t.engine_params(),
@@ -651,8 +651,8 @@ pub fn snapshot(pane: PaneId, instance: Instance, seq: u64) -> Message {
 
 /// `Output` with one `Data` record of `text`.
 pub fn output(pane: PaneId, instance: Instance, seq: u64, text: &[u8], input_ack: u32) -> Message {
-    use hermitty_session_proto::msg::StreamMsg;
-    use hermitty_session_proto::records::{Record, append};
+    use crabitty_session_proto::msg::StreamMsg;
+    use crabitty_session_proto::records::{Record, append};
     let mut records = Vec::new();
     append(&mut records, &Record::Data(text));
     Message::Stream(StreamMsg::Output {

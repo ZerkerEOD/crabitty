@@ -1,18 +1,18 @@
 # Sessions from a terminal
 
-These commands work in any terminal, including a plain SSH login on a server where Hermitty
+These commands work in any terminal, including a plain SSH login on a server where Crabitty
 is installed. Nothing else needs to run first: the session daemon starts on demand.
 
 ## Start, list, attach, kill
 
 ```sh
-hermitty new -s work          # create session "work" and attach to it
-hermitty new -s build -d      # create it detached (no terminal needed)
-hermitty new -s logs -- tail -f /var/log/syslog   # run a program instead of the shell
-hermitty ls                   # list sessions
-hermitty attach -t work       # attach (an exact name or a unique prefix)
-hermitty attach               # attach the session attached most recently
-hermitty kill -t work         # end it (asks first; -y skips the question)
+crabitty new -s work          # create session "work" and attach to it
+crabitty new -s build -d      # create it detached (no terminal needed)
+crabitty new -s logs -- tail -f /var/log/syslog   # run a program instead of the shell
+crabitty ls                   # list sessions
+crabitty attach -t work       # attach (an exact name or a unique prefix)
+crabitty attach               # attach the session attached most recently
+crabitty kill -t work         # end it (asks first; -y skips the question)
 ```
 
 | Command | Options |
@@ -29,15 +29,15 @@ hermitty kill -t work         # end it (asks first; -y skips the question)
 
 Session names are 1 to 64 characters of letters, digits, `.`, `_` and `-`.
 
-`hermitty ls --json` prints `{"v":1,"sessions":[…]}`; the fields are described by
+`crabitty ls --json` prints `{"v":1,"sessions":[…]}`; the fields are described by
 `crates/session/src/ctl/ls-schema.json`.
 
 `detach -a` is not built: it is refused. Use the detach key in the client, or `detach -s NAME`.
 
-Every command prints its usage with `--help` or `-h` (`hermitty ls --help`,
-`hermitty devices -h`) and exits 0 without doing anything else. Words after `--` belong to the
-program you start, so `hermitty new -s x -- grep --help` runs `grep --help` in the session.
-`hook` passes its words to a plugin, so only `hermitty hook --help` on its own shows the usage.
+Every command prints its usage with `--help` or `-h` (`crabitty ls --help`,
+`crabitty devices -h`) and exits 0 without doing anything else. Words after `--` belong to the
+program you start, so `crabitty new -s x -- grep --help` runs `grep --help` in the session.
+`hook` passes its words to a plugin, so only `crabitty hook --help` on its own shows the usage.
 
 ### Exit codes
 
@@ -59,18 +59,18 @@ When a session ends while you are attached, `attach` exits with the code of its 
 Add `-H HOST` to run the command against the daemon on another machine over SSH:
 
 ```sh
-hermitty ls -H build-server
-hermitty attach -H build-server -t work
+crabitty ls -H build-server
+crabitty attach -H build-server -t work
 ```
 
 `HOST` is an `ssh_config` alias or `[user@]host`; it must be letters, digits, `.`, `_`, `-` (and
-one `@`), or a bracketed IPv6 address. Hermitty runs `ssh` with agent and X11 forwarding off and
-`--` before the alias, and starts `hermitty sessiond --stdio` on the other side. If the remote
+one `@`), or a bracketed IPv6 address. Crabitty runs `ssh` with agent and X11 forwarding off and
+`--` before the alias, and starts `crabitty sessiond --stdio` on the other side. If the remote
 command is installed elsewhere, set it per host:
 
 ```toml
 [session.host."build-server"]
-remote_command = "~/.local/bin/hermitty"
+remote_command = "~/.local/bin/crabitty"
 read_only = false
 ```
 
@@ -144,7 +144,7 @@ mouse reports, the mouse goes to it unless you hold `Shift`. The wheel scrolls b
 
 ## Inside a session pane
 
-A pane knows it runs in a session through `HERMITTY_SESSION` and `HERMITTY_PANE`. Attaching to
+A pane knows it runs in a session through `CRABITTY_SESSION` and `CRABITTY_PANE`. Attaching to
 the same session from inside one of its own panes is refused (use `--nested` to force it);
 attaching another session from inside a pane works, shown nested.
 

@@ -7,11 +7,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use hermitty_config::{ActionRef, Config};
-use hermitty_pty::ExitStatus;
-use hermitty_render::{Renderer, SurfaceSize};
-use hermitty_session_proto::layout::PaneFacts;
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_config::{ActionRef, Config};
+use crabitty_pty::ExitStatus;
+use crabitty_render::{Renderer, SurfaceSize};
+use crabitty_session_proto::layout::PaneFacts;
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
 
 use super::TerminalWindow;
 use crate::layout::PaneId;
@@ -42,7 +42,7 @@ impl Host for NoHost {
 }
 
 fn pane(config: &Config) -> Pane {
-    let size = hermitty_vt_core::Size::new(80, 24);
+    let size = crabitty_vt_core::Size::new(80, 24);
     Pane::message(
         "",
         "test",
@@ -56,7 +56,7 @@ fn window() -> TerminalWindow {
     // program, but a parked pane without shell integration counts as
     // running).
     let mut config = Config::default();
-    config.tabs.confirm_close = hermitty_config::model::ConfirmClose::Never;
+    config.tabs.confirm_close = crabitty_config::model::ConfirmClose::Never;
     let fc = FontConfig {
         families: vec!["TestMono".into()],
         size_pt: 12.0,
@@ -66,7 +66,7 @@ fn window() -> TerminalWindow {
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .expect("test font loads");
     let surface = SurfaceSize {
@@ -112,8 +112,8 @@ fn assert_agrees(w: &TerminalWindow) {
     assert_eq!(model, window, "the window's panes are the model's");
     // A local window's model is a valid session document.
     let facts = |p: PaneId| PaneFacts {
-        pane: hermitty_session_proto::ids::PaneId(p.0),
-        instance: hermitty_session_proto::ids::Instance(0),
+        pane: crabitty_session_proto::ids::PaneId(p.0),
+        instance: crabitty_session_proto::ids::Instance(0),
         profile: None,
         program: String::new(),
         integrated: false,

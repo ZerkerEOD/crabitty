@@ -32,11 +32,11 @@ use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use hermitty_crypto::zeroize::{Zeroize, Zeroizing};
+use crabitty_crypto::zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize};
 
 /// First bytes of a hello.
-pub const MAGIC: [u8; 8] = *b"HMTYUPG\0";
+pub const MAGIC: [u8; 8] = *b"CRBTUPG\0";
 /// This build's hand-over version.
 pub const VERSION: u32 = 1;
 /// The largest frame (a pane's full saved state with inline images).
@@ -357,7 +357,7 @@ impl Channel {
         if fds.is_empty() {
             (&self.sock).write_all(&f)?;
         } else {
-            hermitty_pty::handover::send_fds(&self.sock, &f, fds)?;
+            crabitty_pty::handover::send_fds(&self.sock, &f, fds)?;
         }
         Ok(())
     }
@@ -377,12 +377,12 @@ impl Channel {
         let mut chunk = Zeroizing::new(vec![0u8; 256 << 10]);
         while body.len() < n {
             let want = (n - body.len()).min(chunk.len());
-            let got = hermitty_pty::handover::recv_fds(&self.sock, &mut chunk[..want], &mut fds)?;
+            let got = crabitty_pty::handover::recv_fds(&self.sock, &mut chunk[..want], &mut fds)?;
             if got == 0 {
                 return Err(WireError::Io(io::ErrorKind::UnexpectedEof.into()));
             }
             body.extend_from_slice(&chunk[..got]);
-            if fds.len() > hermitty_pty::handover::MAX_FDS {
+            if fds.len() > crabitty_pty::handover::MAX_FDS {
                 return Err(WireError::Invalid("descriptor count"));
             }
         }
@@ -393,7 +393,7 @@ impl Channel {
     fn fill(&self, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> Result<(), WireError> {
         let mut at = 0;
         while at < buf.len() {
-            let got = hermitty_pty::handover::recv_fds(&self.sock, &mut buf[at..], fds)?;
+            let got = crabitty_pty::handover::recv_fds(&self.sock, &mut buf[at..], fds)?;
             if got == 0 {
                 return Err(WireError::Io(io::ErrorKind::UnexpectedEof.into()));
             }

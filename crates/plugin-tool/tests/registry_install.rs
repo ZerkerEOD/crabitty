@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use hermitty_plugin_package::sign::SecretKey;
+use crabitty_plugin_package::sign::SecretKey;
 use sha2::Digest as _;
 
 fn bin() -> PathBuf {
@@ -16,7 +16,7 @@ fn bin() -> PathBuf {
         .expect("target dir")
         .join(format!(
             "{}{}",
-            hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+            crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
             std::env::consts::EXE_SUFFIX
         ))
 }
@@ -48,7 +48,7 @@ impl Env {
         c.args(args)
             .env_clear()
             .env(
-                format!("{}_CONFIG", hermitty_brand::ENV_PREFIX),
+                format!("{}_CONFIG", crabitty_brand::ENV_PREFIX),
                 self.root.join("config/config.toml"),
             )
             .env("HOME", self.root.join("home"))
@@ -90,7 +90,7 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let _ = hermitty_plugin_package::fsutil::remove_tree(&self.root);
+        let _ = crabitty_plugin_package::fsutil::remove_tree(&self.root);
     }
 }
 
@@ -132,13 +132,13 @@ fn pack(env: &Env, version: &str) -> Vec<u8> {
 /// Writes the registry: the archives (relative URLs below the base) and a
 /// signed index at `serial`.
 fn publish(env: &Env, key: &SecretKey, serial: u64, versions: &[(&str, &[u8])]) {
-    let ext = hermitty_brand::PLUGIN_PACKAGE_EXTENSION;
+    let ext = crabitty_brand::PLUGIN_PACKAGE_EXTENSION;
     let reg = env.root.join("registry");
     std::fs::create_dir_all(reg.join("v1")).unwrap();
     std::fs::create_dir_all(reg.join("archives")).unwrap();
     let mut releases = Vec::new();
     for (v, archive) in versions {
-        let sha = hermitty_plugin_package::hex(&sha2::Sha256::digest(archive));
+        let sha = crabitty_plugin_package::hex(&sha2::Sha256::digest(archive));
         std::fs::write(reg.join(format!("archives/{sha}.{ext}")), archive).unwrap();
         releases.push(serde_json::json!({
             "version": v,
@@ -167,7 +167,7 @@ fn publish(env: &Env, key: &SecretKey, serial: u64, versions: &[(&str, &[u8])]) 
     let sig = key
         .sign(
             &bytes,
-            &hermitty_plugin_registry::index::trusted_comment(serial),
+            &crabitty_plugin_registry::index::trusted_comment(serial),
             "test registry",
         )
         .unwrap();
@@ -222,8 +222,8 @@ fn install_by_id_and_update_through_the_registry() {
     assert!(err.contains("--allow-downgrade"), "{err}");
 
     // A tampered archive (hash no longer the signed index's) is refused.
-    let sha = hermitty_plugin_package::hex(&sha2::Sha256::digest(&v1));
-    let ext = hermitty_brand::PLUGIN_PACKAGE_EXTENSION;
+    let sha = crabitty_plugin_package::hex(&sha2::Sha256::digest(&v1));
+    let ext = crabitty_brand::PLUGIN_PACKAGE_EXTENSION;
     let mut bad = v1.clone();
     let last = bad.len() - 1;
     bad[last] ^= 1;
@@ -234,7 +234,7 @@ fn install_by_id_and_update_through_the_registry() {
     let _ = std::fs::remove_dir_all(
         env.root
             .join("local")
-            .join(hermitty_brand::DIR_NAME)
+            .join(crabitty_brand::DIR_NAME)
             .join("cache"),
     );
     let err = env.fails(&[

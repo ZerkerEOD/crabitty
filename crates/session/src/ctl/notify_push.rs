@@ -3,7 +3,7 @@
 //!
 //! Sends this desktop's notification rules to HOST's daemon
 //! (`ManagedApply`): the `[notify]` keys a managed document may carry
-//! (`hermitty_config::placement::MANAGED_KEYS`: the rule, trigger and
+//! (`crabitty_config::placement::MANAGED_KEYS`: the rule, trigger and
 //! channel arrays and the scalars, never `accept_managed`) taken from the
 //! user's configuration file, checked locally with the same validator the
 //! daemon uses before anything is sent. Channels name secrets but never
@@ -16,10 +16,10 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
-use hermitty_config::edit::{self, Edit};
-use hermitty_config::placement;
-use hermitty_core::launch::exit_code;
-use hermitty_session_proto::text::sanitize;
+use crabitty_config::edit::{self, Edit};
+use crabitty_config::placement;
+use crabitty_core::launch::exit_code;
+use crabitty_session_proto::text::sanitize;
 
 use super::pair::common::{self, Args, Connect, fail, req_fail};
 use super::run::Console;
@@ -27,7 +27,7 @@ use super::run::Console;
 pub(super) fn usage() -> String {
     format!(
         "usage: {} notify push -H HOST [--remove]",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     )
 }
 
@@ -51,7 +51,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         Ok(v) => v,
         Err(e) => return common::usage_error(&e, &usage()),
     };
-    let config = hermitty_config::Sources::platform_default(None).user;
+    let config = crabitty_config::Sources::platform_default(None).user;
     common::with_console(|con| run(&host, remove, config.as_deref(), &common::Live, con))
 }
 
@@ -148,7 +148,7 @@ pub(crate) fn run(
             con.out,
             "{h} lacks the secret {}: set it with `{} notify secret set {} -H {h}`",
             sanitize(name, 64),
-            hermitty_brand::BINARY_NAME,
+            crabitty_brand::BINARY_NAME,
             sanitize(name, 64)
         );
     }
@@ -157,7 +157,7 @@ pub(crate) fn run(
 
 #[cfg(test)]
 mod tests {
-    use hermitty_session_proto::msg::ErrorCode;
+    use crabitty_session_proto::msg::ErrorCode;
 
     use super::super::pair::common::testing::{
         DaemonConnect, Fake, FakeConnect, Io, test_daemon, words,
@@ -209,7 +209,7 @@ channels = ["phone"]
 
     #[test]
     fn push_and_remove() {
-        let dir = hermitty_sessiond::testing::private_root().expect("dir");
+        let dir = crabitty_sessiond::testing::private_root().expect("dir");
         let path = dir.join("config.toml");
         std::fs::write(&path, "[notify]\nlong_command = \"30s\"\n").expect("write");
         let f = Fake {

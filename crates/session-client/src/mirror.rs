@@ -41,17 +41,17 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hermitty_core::{Pane, PaneInput};
-use hermitty_session_proto::ids::Instance;
-use hermitty_session_proto::msg::SnapshotMode;
-use hermitty_session_proto::records::{Record, RecordReader};
-use hermitty_session_proto::snapshot::{self, BlobRef, Decoded};
-use hermitty_session_proto::{Limits, ProtoError};
-use hermitty_vt_core::config::{EngineRole, MAX_COLS, MAX_ROWS};
-use hermitty_vt_core::snapshot::{
+use crabitty_core::{Pane, PaneInput};
+use crabitty_session_proto::ids::Instance;
+use crabitty_session_proto::msg::SnapshotMode;
+use crabitty_session_proto::records::{Record, RecordReader};
+use crabitty_session_proto::snapshot::{self, BlobRef, Decoded};
+use crabitty_session_proto::{Limits, ProtoError};
+use crabitty_vt_core::config::{EngineRole, MAX_COLS, MAX_ROWS};
+use crabitty_vt_core::snapshot::{
     DeferredPayload, RestoreError, RestoreMode, SavedHistoryPage, SavedImageData,
 };
-use hermitty_vt_core::{CONFORMANCE_REV, Config, Event, Size, Terminal};
+use crabitty_vt_core::{CONFORMANCE_REV, Config, Event, Size, Terminal};
 
 use crate::blobs::{BlobCache, VerifiedBlob};
 use crate::history::{HistoryPager, PAGE_ROWS, PageCheck};
@@ -70,9 +70,9 @@ pub const EVENT_QUEUE: usize = 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MirrorError {
     /// A record or snapshot over its cap or malformed.
-    Protocol(hermitty_session_proto::ProtoError),
+    Protocol(crabitty_session_proto::ProtoError),
     /// The engine refused the restored state.
-    Restore(hermitty_vt_core::snapshot::RestoreError),
+    Restore(crabitty_vt_core::snapshot::RestoreError),
     /// Records for another instance or not at the expected `seq`.
     OutOfOrder,
     /// The daemon's digest differs from the mirror's: resync.
@@ -1053,9 +1053,9 @@ impl Mirror {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_session_proto::records::append;
-    use hermitty_session_proto::snapshot::{EncodeOptions, encode};
-    use hermitty_vt_core::snapshot::SaveOptions;
+    use crabitty_session_proto::records::append;
+    use crabitty_session_proto::snapshot::{EncodeOptions, encode};
+    use crabitty_vt_core::snapshot::SaveOptions;
 
     const FULL: SaveOptions = SaveOptions { history_rows: None };
 
@@ -1130,7 +1130,7 @@ mod tests {
         d.advance(b"one\r\n");
         let screen_of = |d: &Terminal, seq: u64| {
             let mut s = snap(d, seq);
-            s.state.conformance_rev = hermitty_vt_core::CONFORMANCE_REV + 1;
+            s.state.conformance_rev = crabitty_vt_core::CONFORMANCE_REV + 1;
             s
         };
         let mut m = Mirror::new(screen_of(&d, 7), Config::default()).unwrap();

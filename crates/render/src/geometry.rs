@@ -1,9 +1,9 @@
 //! Surface, grid and cell geometry: physical pixels in, columns and rows
 //! out, and the reverse for hit testing and IME placement.
 
-use hermitty_text::{CellMetrics, Scale};
-use hermitty_vt_core::Size;
-use hermitty_vt_core::config::{MAX_COLS, MAX_ROWS};
+use crabitty_text::{CellMetrics, Scale};
+use crabitty_vt_core::Size;
+use crabitty_vt_core::config::{MAX_COLS, MAX_ROWS};
 
 /// The drawable surface as the shell reports it.
 #[derive(Clone, Copy, Debug, PartialEq)]

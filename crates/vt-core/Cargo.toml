@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-vt-core"
+name = "crabitty-vt-core"
 description = "VT engine: parser, executor, grid, input encoding, Unicode tables. Phase 1 step 1: fixed interfaces with stub bodies."
 version.workspace = true
 edition.workspace = true

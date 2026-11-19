@@ -43,7 +43,7 @@ impl AotKey {
     pub fn stem(&self) -> String {
         format!(
             "{}-{:016x}",
-            hermitty_plugin_package::hex(&self.component),
+            crabitty_plugin_package::hex(&self.component),
             self.fingerprint
         )
     }
@@ -94,7 +94,7 @@ impl AotCache {
         let bytes = std::fs::read(self.artefact(key)).map_err(AotError::Io)?;
         std::fs::write(
             self.sidecar(key),
-            hermitty_plugin_package::hex(&sha256(&bytes)),
+            crabitty_plugin_package::hex(&sha256(&bytes)),
         )
         .map_err(AotError::Io)
     }
@@ -109,7 +109,7 @@ impl AotCache {
             Err(e) => return Err(AotError::Io(e)),
         };
         let expected = std::fs::read_to_string(self.sidecar(key)).unwrap_or_default();
-        if expected.trim() != hermitty_plugin_package::hex(&sha256(&bytes)) {
+        if expected.trim() != crabitty_plugin_package::hex(&sha256(&bytes)) {
             let _ = std::fs::remove_file(&art);
             let _ = std::fs::remove_file(self.sidecar(key));
             return Err(AotError::Corrupt);

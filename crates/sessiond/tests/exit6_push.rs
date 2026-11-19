@@ -35,21 +35,21 @@ mod exit6_common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crabitty_crypto::{Identity, KeySigner};
+use crabitty_grant::{GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
+use crabitty_relay_client::encoding::b64_decode;
+use crabitty_relay_client::{
+    PushDelivery, PushProvider, PushReceiver, PushToken, RelayUrl, Sequencer, SignedBy,
+    SystemClock, register_push,
+};
+use crabitty_session_proto::msg::{ControlMsg, DeviceRole, HeartbeatResult, ServiceKind};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
 use exit6_common::half_b::{
     GoProc, Supporter, fixture_key, go_relay, holding, now_ms, plugin_tool, skip, test_key,
     wait_channel, wait_for,
 };
 use exit6_common::sync_http::Http;
 use exit6_common::{Net, invite, pair_by_uri, relaxed, session};
-use hermitty_crypto::{Identity, KeySigner};
-use hermitty_grant::{GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
-use hermitty_relay_client::encoding::b64_decode;
-use hermitty_relay_client::{
-    PushDelivery, PushProvider, PushReceiver, PushToken, RelayUrl, Sequencer, SignedBy,
-    SystemClock, register_push,
-};
-use hermitty_session_proto::msg::{ControlMsg, DeviceRole, HeartbeatResult, ServiceKind};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
 
 const W: Duration = Duration::from_secs(30);
 const SESSION: &str = "CANARYSESS-pushname";
@@ -174,7 +174,7 @@ fn pair(s: &Stack) -> Device {
     let k_notify = net
         .tls_exporter
         .exporter(
-            hermitty_crypto::context::exporter::NOTIFY,
+            crabitty_crypto::context::exporter::NOTIFY,
             Some(&1u32.to_be_bytes()),
         )
         .expect("K_notify");
@@ -192,14 +192,14 @@ fn register(s: &Stack, dev: &Device) -> [u8; 16] {
         false,
     )
     .expect("service URL");
-    let install_id: [u8; 16] = hermitty_crypto::random().expect("random");
-    let out = hermitty_grant::request_grants(
+    let install_id: [u8; 16] = crabitty_crypto::random().expect("random");
+    let out = crabitty_grant::request_grants(
         &http,
         &url,
         &[Subject {
             key: dev.key.public(),
             class: SubjectClass::Device,
-            platform: hermitty_grant::Platform::Android,
+            platform: crabitty_grant::Platform::Android,
             install_id,
             name: None,
         }],
@@ -368,7 +368,7 @@ fn a_dead_mans_switch_firing_reaches_the_device_by_push() {
         td,
         ..
     } = s;
-    let k = hermitty_relay_client::NotifyKey::from_bytes(dev.k_notify);
+    let k = crabitty_relay_client::NotifyKey::from_bytes(dev.k_notify);
     let token = format!("fake:{}", dev.key.key_id().hex());
     // The daemon stops without `bye` (its heartbeats end; the relay's
     // deadline is 3 s).
@@ -388,6 +388,6 @@ fn a_dead_mans_switch_firing_reaches_the_device_by_push() {
                 _ => None,
             })
     });
-    let n = hermitty_relay_client::open_notice(&k, &handle, &sealed).expect("K_notify opens it");
+    let n = crabitty_relay_client::open_notice(&k, &handle, &sealed).expect("K_notify opens it");
     assert!(format!("{:?}", n.kind).contains("Unreachable"), "{n:?}");
 }

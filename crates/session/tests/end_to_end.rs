@@ -309,7 +309,7 @@ fn tool(name: &str) -> Option<std::path::PathBuf> {
 /// password database, not `HOME`), which must never be the owner's.
 fn sshd_allowed() -> bool {
     let opted =
-        std::env::var(format!("{}_TEST_SSHD", hermitty_brand::ENV_PREFIX)).is_ok_and(|v| v == "1");
+        std::env::var(format!("{}_TEST_SSHD", crabitty_brand::ENV_PREFIX)).is_ok_and(|v| v == "1");
     opted
         || std::path::Path::new("/.dockerenv").exists()
         || std::path::Path::new("/run/.containerenv").exists()
@@ -408,7 +408,7 @@ fn client_over_a_private_sshd() {
     // in the root's environment: sshd gives the account's own.
     let rbin = root.dir.join("rbin");
     std::fs::create_dir(&rbin).expect("rbin");
-    let launcher = rbin.join(hermitty_brand::BINARY_NAME);
+    let launcher = rbin.join(crabitty_brand::BINARY_NAME);
     let mut env = String::from("env -i");
     for (k, v) in root.env() {
         env.push(' ');

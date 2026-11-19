@@ -10,19 +10,19 @@
 //! near the declared geometry, mostly valid indices) so that inputs get past
 //! the first validation checks and exercise the deeper ones.
 
-use hermitty_vt_core::grid::{
+use crabitty_vt_core::grid::{
     Attributes, Cell, CellFlags, Color, Hyperlink, HyperlinkId, LineAttr, LinkSpan, PromptKind,
     PromptMark, Row, Style, StyleId, Underline,
 };
-use hermitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
-use hermitty_vt_core::parser::ParserMode;
-use hermitty_vt_core::snapshot::{
+use crabitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
+use crabitty_vt_core::parser::ParserMode;
+use crabitty_vt_core::snapshot::{
     DeferredPayload, SAVED_STATE_VERSION, SaveOptions, SavedCharsets, SavedCursor, SavedGrid,
     SavedImage, SavedImageData, SavedImages, SavedLastPrint, SavedPlacement, SavedState,
     SavedUpload,
 };
-use hermitty_vt_core::term::{Charset, CursorShape, WorkingDirectory};
-use hermitty_vt_core::{CONFORMANCE_REV, Config, Mode, Screen, Size, Terminal};
+use crabitty_vt_core::term::{Charset, CursorShape, WorkingDirectory};
+use crabitty_vt_core::{CONFORMANCE_REV, Config, Mode, Screen, Size, Terminal};
 
 use crate::check::{self, Origin};
 use crate::reader::Reader;
@@ -262,8 +262,8 @@ fn mode(r: &mut Reader<'_>) -> (Mode, bool) {
     (m, r.bool())
 }
 
-fn rgb(r: &mut Reader<'_>) -> hermitty_vt_core::grid::Rgb {
-    hermitty_vt_core::grid::Rgb::new(r.u8(), r.u8(), r.u8())
+fn rgb(r: &mut Reader<'_>) -> crabitty_vt_core::grid::Rgb {
+    crabitty_vt_core::grid::Rgb::new(r.u8(), r.u8(), r.u8())
 }
 
 /// Decodes a [`SavedState`].

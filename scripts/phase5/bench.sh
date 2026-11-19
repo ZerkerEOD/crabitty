@@ -28,9 +28,9 @@ run() {
     echo "== $*" >&2
     "$@" -- --ignored --nocapture --test-threads=1 >>"$out" 2>&1 || echo "BENCH|$*|FAILED|||see the log" >>"$out"
 }
-run cargo test --release -q -p hermitty-sessiond --all-features --test exit_bench
-run cargo test --release -q -p hermitty-tui --all-features --test bench
-run cargo test --release -q -p hermitty-notify --all-features --test rules_bench
+run cargo test --release -q -p crabitty-sessiond --all-features --test exit_bench
+run cargo test --release -q -p crabitty-tui --all-features --test bench
+run cargo test --release -q -p crabitty-notify --all-features --test rules_bench
 
 {
     printf '%s\n' "BENCH|metric|value|budget|note"

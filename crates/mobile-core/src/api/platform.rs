@@ -3,10 +3,10 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use hermitty_crypto::{CryptoError, KeyId, KeySigner, PublicKey, SIGNATURE_LEN};
-use hermitty_keychain::{Keychain, KeychainError};
-use hermitty_mobile_net::{CertificateDer, ChainVerifier};
-use hermitty_mobile_push::PushKeyStore;
+use crabitty_crypto::{CryptoError, KeyId, KeySigner, PublicKey, SIGNATURE_LEN};
+use crabitty_keychain::{Keychain, KeychainError};
+use crabitty_mobile_net::{CertificateDer, ChainVerifier};
+use crabitty_mobile_push::PushKeyStore;
 
 use super::error::{CoreError, PlatformError};
 use super::traits::{PlatformKeyStore, PlatformSigner, PlatformTrust};
@@ -17,8 +17,8 @@ pub const DEVICE_KEY_ALIAS: &str = "device-identity";
 
 // --------------------------------------------------------------- key store
 
-/// `hermitty_keychain::Keychain` over the shell's [`PlatformKeyStore`]
-/// (6.2); `hermitty_crypto::KeychainStore` sits on top as on the desktop.
+/// `crabitty_keychain::Keychain` over the shell's [`PlatformKeyStore`]
+/// (6.2); `crabitty_crypto::KeychainStore` sits on top as on the desktop.
 pub struct ForeignKeychain(pub Arc<dyn PlatformKeyStore>);
 
 fn keychain_error(e: PlatformError) -> KeychainError {
@@ -32,28 +32,28 @@ fn keychain_error(e: PlatformError) -> KeychainError {
 
 impl Keychain for ForeignKeychain {
     fn get(&self, service: &str, name: &str) -> Result<Option<String>, KeychainError> {
-        hermitty_keychain::check(service, Some(name))?;
+        crabitty_keychain::check(service, Some(name))?;
         self.0
             .get(service.to_owned(), name.to_owned())
             .map_err(keychain_error)
     }
 
     fn set(&self, service: &str, name: &str, value: &str) -> Result<(), KeychainError> {
-        hermitty_keychain::check(service, Some(name))?;
+        crabitty_keychain::check(service, Some(name))?;
         self.0
             .set(service.to_owned(), name.to_owned(), value.to_owned())
             .map_err(keychain_error)
     }
 
     fn delete(&self, service: &str, name: &str) -> Result<(), KeychainError> {
-        hermitty_keychain::check(service, Some(name))?;
+        crabitty_keychain::check(service, Some(name))?;
         self.0
             .delete(service.to_owned(), name.to_owned())
             .map_err(keychain_error)
     }
 
     fn purge(&self, service: &str) -> Result<usize, KeychainError> {
-        hermitty_keychain::check(service, None)?;
+        crabitty_keychain::check(service, None)?;
         self.0
             .purge(service.to_owned())
             .map(|n| n as usize)
@@ -240,7 +240,7 @@ pub fn hardware_level(s: &DeviceSigner) -> HardwareLevel {
 
 // ------------------------------------------------------------------- trust
 
-/// `hermitty_mobile_net::ChainVerifier` over [`PlatformTrust`] (7.6).
+/// `crabitty_mobile_net::ChainVerifier` over [`PlatformTrust`] (7.6).
 pub struct ForeignTrust(pub Arc<dyn PlatformTrust>);
 
 impl ChainVerifier for ForeignTrust {
@@ -284,7 +284,7 @@ mod tests {
         let d = DeviceSigner::new(platform);
         let s = d.signer().unwrap();
         let sig = s.sign(b"message").unwrap();
-        assert!(hermitty_crypto::verify(&s.public(), b"message", &sig));
+        assert!(crabitty_crypto::verify(&s.public(), b"message", &sig));
         // Cached: the same key.
         assert_eq!(d.signer().unwrap().key_id(), s.key_id());
         d.delete().unwrap();
@@ -295,7 +295,7 @@ mod tests {
     fn the_foreign_keychain_checks_and_maps() {
         let store = Arc::new(crate::testing::MemoryKeyStore::default());
         let k = ForeignKeychain(store);
-        let svc = format!("{}.relay", hermitty_brand::APP_ID);
+        let svc = format!("{}.relay", crabitty_brand::APP_ID);
         k.set(&svc, "ticket-ab", "v").unwrap();
         assert_eq!(k.get(&svc, "ticket-ab").unwrap().as_deref(), Some("v"));
         assert_eq!(k.purge(&svc).unwrap(), 1);

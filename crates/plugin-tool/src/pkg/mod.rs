@@ -8,8 +8,8 @@ use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use hermitty_plugin_package::installer::FsInstaller;
-use hermitty_plugin_package::store::Layout;
+use crabitty_plugin_package::installer::FsInstaller;
+use crabitty_plugin_package::store::Layout;
 
 mod dev;
 mod enable;
@@ -41,7 +41,7 @@ pub fn dispatch(cmd: &str, args: &[String]) -> Option<ExitCode> {
         _ => return None,
     };
     Some(r.unwrap_or_else(|e| {
-        eprintln!("{}: {e}", hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
+        eprintln!("{}: {e}", crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
         ExitCode::from(1)
     }))
 }
@@ -56,13 +56,13 @@ pub struct Ctx {
     /// The user's config file (it need not exist).
     pub config_file: PathBuf,
     /// The resolved configuration, or why it does not load.
-    pub config: Result<hermitty_config::Config, String>,
+    pub config: Result<crabitty_config::Config, String>,
 }
 
 impl Ctx {
     /// From the environment, like the GUI finds its files.
     pub fn new() -> Result<Self, String> {
-        let sources = hermitty_config::Sources::platform_default(None);
+        let sources = crabitty_config::Sources::platform_default(None);
         let config_file = sources
             .user
             .clone()
@@ -70,7 +70,7 @@ impl Ctx {
         // The same resolver as the GUI's plugin host (plugins spec 7.6).
         let layout = Layout::platform()
             .ok_or("cannot find the data, state and cache directories (set HOME)")?;
-        let config = hermitty_config::load(&sources)
+        let config = crabitty_config::load(&sources)
             .map(|l| l.config)
             .map_err(|r| {
                 r.diagnostics.first().map_or_else(
@@ -86,7 +86,7 @@ impl Ctx {
     }
 
     /// `[plugins]` of the configuration (defaults when it does not load).
-    pub fn plugins(&self) -> hermitty_config::model::Plugins {
+    pub fn plugins(&self) -> crabitty_config::model::Plugins {
         self.config
             .as_ref()
             .map(|c| c.plugins.clone())
@@ -198,9 +198,9 @@ pub fn confirm(question: &str) -> bool {
 }
 
 /// A plugin id argument.
-pub fn plugin_id(s: Option<&String>, usage: &str) -> Result<hermitty_plugin_api::PluginId, String> {
+pub fn plugin_id(s: Option<&String>, usage: &str) -> Result<crabitty_plugin_api::PluginId, String> {
     let s = s.ok_or_else(|| format!("usage: {usage}"))?;
-    hermitty_plugin_api::PluginId::parse(s).map_err(|e| e.to_string())
+    crabitty_plugin_api::PluginId::parse(s).map_err(|e| e.to_string())
 }
 
 /// A public key given as base64 or as a minisign `.pub` file.

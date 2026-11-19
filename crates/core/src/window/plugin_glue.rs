@@ -12,7 +12,7 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
+use crabitty_config::ActionRef;
 
 use super::{BannerKind, PaletteState, Pending, TerminalWindow};
 use crate::chrome::StatusChrome;

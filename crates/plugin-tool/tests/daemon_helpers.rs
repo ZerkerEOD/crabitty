@@ -1,6 +1,6 @@
 //! The session daemon's helpers (`docs/specs/remote-sessions.md` 14.4,
-//! 18.3, 26.2): `secret` serves `hermitty_keychain::tool_wire` and
-//! `notify-desktop` serves `hermitty_notify::desktop_helper`. Each helper
+//! 18.3, 26.2): `secret` serves `crabitty_keychain::tool_wire` and
+//! `notify-desktop` serves `crabitty_notify::desktop_helper`. Each helper
 //! runs as a real child process with a cleared environment that names only
 //! a private `dbus-daemon` (no service directories, so nothing is
 //! activated) and a private, empty `XDG_RUNTIME_DIR`: never the user's
@@ -20,18 +20,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crabitty_keychain::fake::{Fake, FakeItem, PrivateBus};
+use crabitty_keychain::tool_wire::{self, SecretRequest, SecretResponse, SecretStatus};
+use crabitty_notify::desktop_helper::{self, DesktopRequest, DesktopResponse, DesktopStatus};
 use gio::glib;
 use gio::prelude::*;
-use hermitty_keychain::fake::{Fake, FakeItem, PrivateBus};
-use hermitty_keychain::tool_wire::{self, SecretRequest, SecretResponse, SecretStatus};
-use hermitty_notify::desktop_helper::{self, DesktopRequest, DesktopResponse, DesktopStatus};
 
 /// The tool built next to this test (`target/<profile>/`).
 fn tool() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.parent().and_then(Path::parent).unwrap().join(format!(
         "{}{}",
-        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ))
 }
@@ -151,7 +151,7 @@ fn secret_gets_sets_and_deletes_in_the_secret_service() {
     );
     assert_eq!(
         items[0].attributes.get("xdg:schema"),
-        Some(&hermitty_keychain::schema())
+        Some(&crabitty_keychain::schema())
     );
 
     let got = secret(&d, a, &get("token"));
@@ -242,7 +242,7 @@ fn secret_reports_a_missing_service_as_unavailable_and_a_locked_keyring_as_locke
         vec![FakeItem {
             path: String::new(),
             attributes: [
-                ("xdg:schema".to_owned(), hermitty_keychain::schema()),
+                ("xdg:schema".to_owned(), crabitty_keychain::schema()),
                 ("service".to_owned(), SVC.to_owned()),
                 ("account".to_owned(), "k".to_owned()),
             ]
@@ -557,14 +557,14 @@ fn notify_desktop_calls_the_freedesktop_notify_method() {
     assert_eq!(
         shown[0],
         Shown {
-            app: hermitty_brand::PRODUCT_NAME.into(),
+            app: crabitty_brand::PRODUCT_NAME.into(),
             replaces: 0,
-            icon: hermitty_brand::APP_ID.into(),
+            icon: crabitty_brand::APP_ID.into(),
             summary: "Build done".into(),
             // The server takes markup: the body is escaped.
             body: "exit 0 &lt;b&gt;&amp;&lt;/b&gt;".into(),
             actions: Vec::new(),
-            desktop_entry: Some(hermitty_brand::APP_ID.into()),
+            desktop_entry: Some(crabitty_brand::APP_ID.into()),
             urgency: Some(2),
             timeout: -1,
         }

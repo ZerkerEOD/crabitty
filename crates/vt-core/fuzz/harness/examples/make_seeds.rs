@@ -186,7 +186,7 @@ fn main() {
     // grid_ops: every opcode once with mid-range arguments on 20x6, then a
     // pseudo-random sequence on 80x24.
     let mut ops = vec![19u8, 5];
-    for op in 0..hermitty_vt_core_fuzz_harness::grid_ops::OPS {
+    for op in 0..crabitty_vt_core_fuzz_harness::grid_ops::OPS {
         ops.extend_from_slice(&[op, 5, 3, 1, 2, 3, 4, 5, 6]);
     }
     write(&seeds.join("grid_ops"), "every-op", &ops);
@@ -314,7 +314,7 @@ fn main() {
         );
     }
 
-    for (name, _) in hermitty_vt_core_fuzz_harness::TARGETS {
+    for (name, _) in crabitty_vt_core_fuzz_harness::TARGETS {
         let d = fuzz.join("regressions").join(name);
         fs::create_dir_all(&d).expect("create regressions directory");
         let keep = d.join(".gitkeep");

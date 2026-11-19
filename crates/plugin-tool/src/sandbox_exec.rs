@@ -377,10 +377,10 @@ mod linux {
         cmd.env_clear().env(
             format!(
                 "{}{}",
-                hermitty_brand::ENV_PREFIX,
-                hermitty_plugin_rpc::RPC_FD_ENV_SUFFIX
+                crabitty_brand::ENV_PREFIX,
+                crabitty_plugin_rpc::RPC_FD_ENV_SUFFIX
             ),
-            hermitty_plugin_rpc::RPC_FD.to_string(),
+            crabitty_plugin_rpc::RPC_FD.to_string(),
         );
         for (k, v) in &a.env {
             cmd.env(k, v);
@@ -645,8 +645,8 @@ mod linux {
             // has opened nothing that is still open, and whatever was
             // inherited at 3 belongs to no one here (it was just marked
             // close-on-exec); `dup2` replaces it atomically.
-            let r = unsafe { libc::dup2(0, hermitty_plugin_rpc::RPC_FD) };
-            if r == hermitty_plugin_rpc::RPC_FD {
+            let r = unsafe { libc::dup2(0, crabitty_plugin_rpc::RPC_FD) };
+            if r == crabitty_plugin_rpc::RPC_FD {
                 Ok(())
             } else {
                 Err(io::Error::last_os_error())

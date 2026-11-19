@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_session_proto::fuzz::zstd_bounded(data);
+    crabitty_session_proto::fuzz::zstd_bounded(data);
 });

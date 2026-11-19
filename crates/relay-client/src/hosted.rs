@@ -10,8 +10,8 @@
 //! other way round). Push tokens are the provider's address of one app
 //! installation and are kept out of `Debug` and errors too.
 
-use hermitty_crypto::KeySigner;
-use hermitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::KeySigner;
+use crabitty_crypto::zeroize::Zeroizing;
 use serde::Serialize;
 
 use crate::agent::Intervals;
@@ -340,9 +340,9 @@ pub fn send_push(
     sealed: &[u8],
     collapse: Option<&[u8; 16]>,
 ) -> Result<PushOutcome, RelayError> {
-    if sealed.len() < hermitty_crypto::SEAL_OVERHEAD
+    if sealed.len() < crabitty_crypto::SEAL_OVERHEAD
         || sealed.len() > MAX_SEALED_PUSH
-        || sealed[0] != hermitty_crypto::SEAL_VERSION
+        || sealed[0] != crabitty_crypto::SEAL_VERSION
     {
         return Err(RelayError::Invalid("sealed push payload"));
     }

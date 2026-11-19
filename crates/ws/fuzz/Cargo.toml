@@ -3,7 +3,7 @@
 #
 # Kept out of the repository workspace like crates/vt-core/fuzz: it declares
 # its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
-# never see libFuzzer. Each target's body is `hermitty_ws::fuzz::<target>`,
+# never see libFuzzer. Each target's body is `crabitty_ws::fuzz::<target>`,
 # which the crate's stable replay test (`tests/fuzz_replay.rs`) also runs over
 # `seeds/` and `regressions/`. The first input byte selects the decode cap, the
 # text view, read stalls and the read size (see `src/fuzz.rs`).
@@ -15,7 +15,7 @@
 # `regressions/<target>/`.
 
 [package]
-name = "hermitty-ws-fuzz"
+name = "crabitty-ws-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -27,7 +27,7 @@ cargo-fuzz = true
 [dependencies]
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
-hermitty-ws = { path = ".." }
+crabitty-ws = { path = ".." }
 
 [workspace]
 members = ["."]

@@ -3,11 +3,11 @@
 use std::ops::Range;
 use std::time::Instant;
 
-use hermitty_text::{CellMetrics, FontSystem, ShapedGlyph};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::{LineAttr, Rgb, Underline};
-use hermitty_vt_core::term::CursorShape;
-use hermitty_vt_core::{Size, unicode};
+use crabitty_text::{CellMetrics, FontSystem, ShapedGlyph};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::{LineAttr, Rgb, Underline};
+use crabitty_vt_core::term::CursorShape;
+use crabitty_vt_core::{Size, unicode};
 
 use crate::atlas::Atlas;
 use crate::build::{GlyphCache, Layout, RowCache, RowInstances, build_row, shape};
@@ -993,7 +993,7 @@ impl<F: GlyphSource> Renderer<F> {
         cols: u16,
         ambiguous_wide: bool,
         paint: Paint,
-        style: hermitty_text::FaceStyle,
+        style: crabitty_text::FaceStyle,
     ) -> (RowContent, Vec<(usize, u16)>) {
         let mut content = RowContent {
             paints: vec![
@@ -1058,7 +1058,7 @@ impl<F: GlyphSource> Renderer<F> {
         let layout = self.layout(cols);
         let fg = colors.screen_fg();
         let bg = colors.screen_bg();
-        let regular = hermitty_text::FaceStyle::Regular;
+        let regular = crabitty_text::FaceStyle::Regular;
         if let Some(banner) = banner {
             // Our choice: palette 1 (red) background, palette 15 text.
             let paint = Paint {
@@ -1282,9 +1282,9 @@ impl<F: GlyphSource> Renderer<F> {
             bits: BG_DEFAULT,
         };
         let style = if t.bold {
-            hermitty_text::FaceStyle::Bold
+            crabitty_text::FaceStyle::Bold
         } else {
-            hermitty_text::FaceStyle::Regular
+            crabitty_text::FaceStyle::Regular
         };
         let (content, _) = Self::overlay_content(&fitted, 0, cols, false, paint, style);
         let layout = self.layout(cols);

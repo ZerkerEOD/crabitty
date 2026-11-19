@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_ws::fuzz::ws_frames(data);
+    crabitty_ws::fuzz::ws_frames(data);
 });

@@ -5,9 +5,9 @@
 
 mod term_support;
 
-use hermitty_vt_core::grid::CellFlags;
-use hermitty_vt_core::snapshot::SaveOptions;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::grid::CellFlags;
+use crabitty_vt_core::snapshot::SaveOptions;
+use crabitty_vt_core::{Config, Size, Terminal};
 use term_support::*;
 
 /// Logical lines of the primary grid, scrollback included: wrap spacers
@@ -175,7 +175,7 @@ fn reset_in_vt52_mode_returns_the_parser_to_ansi() {
     let mut t = with(10, 3, "\x1b[?2l");
     assert!(
         t.save_state(&SaveOptions::default()).parser_mode
-            == hermitty_vt_core::parser::ParserMode::Vt52
+            == crabitty_vt_core::parser::ParserMode::Vt52
     );
     t.reset();
     assert_restores(&t);

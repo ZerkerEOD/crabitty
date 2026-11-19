@@ -12,13 +12,13 @@
 
 use std::time::Instant;
 
-use hermitty_core::jobs::TypingFacts;
-use hermitty_core::layout::PaneId as CorePane;
-use hermitty_core::session_layout::{Effect, IntentCtx, IntentError};
-use hermitty_session_proto::ids::{IntentId, PaneId, SessionId};
-use hermitty_session_proto::intent::{Intent, IntentOutcome, RestoreHow};
-use hermitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, ViewMode};
-use hermitty_vt_core::Screen;
+use crabitty_core::jobs::TypingFacts;
+use crabitty_core::layout::PaneId as CorePane;
+use crabitty_core::session_layout::{Effect, IntentCtx, IntentError};
+use crabitty_session_proto::ids::{IntentId, PaneId, SessionId};
+use crabitty_session_proto::intent::{Intent, IntentOutcome, RestoreHow};
+use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, ViewMode};
+use crabitty_vt_core::Screen;
 
 use crate::actor::{Actor, wire_pane};
 use crate::clients::StreamCmd;
@@ -178,7 +178,7 @@ impl Actor {
         };
         let add = new_panes_upper_bound(intent, &|tab| {
             s.layout
-                .tab(hermitty_core::layout::TabId(tab))
+                .tab(crabitty_core::layout::TabId(tab))
                 .map_or(0, |t| t.tree().panes().len())
         });
         self.cfg_limits()
@@ -276,7 +276,7 @@ impl Actor {
                     conn,
                     StreamCmd::Start {
                         pane: h,
-                        mode: hermitty_session_proto::msg::SubscribeMode::Auto,
+                        mode: crabitty_session_proto::msg::SubscribeMode::Auto,
                         resume: None,
                     },
                 );
@@ -308,8 +308,8 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_session_proto::ids::{PaneId as WP, TabId as WT};
-    use hermitty_session_proto::intent::{Axis, Launch, ParkReason, TaskSelector};
+    use crabitty_session_proto::ids::{PaneId as WP, TabId as WT};
+    use crabitty_session_proto::intent::{Axis, Launch, ParkReason, TaskSelector};
 
     #[test]
     fn navigation_and_pane_bounds() {

@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_qr::fuzz::qr_input(data);
+    crabitty_qr::fuzz::qr_input(data);
 });

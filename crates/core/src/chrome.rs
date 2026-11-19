@@ -4,7 +4,7 @@
 //! Tabs and, where the platform has no title bar of its own, the caption
 //! are drawn by the renderer on both platforms. The core owns the model
 //! ([`ChromeModel`]), lays the strip out ([`StripLayout`]), turns it into
-//! [`ChromeItem`](hermitty_render::ChromeItem)s and handles clicks on it.
+//! [`ChromeItem`](crabitty_render::ChromeItem)s and handles clicks on it.
 //! A shell needs only two things from it:
 //!
 //! - **hit testing** ([`TerminalWindow::chrome_hit`](crate::TerminalWindow)
@@ -49,8 +49,8 @@
 //! the top-right corner, last in the overlay layer
 //! ([`floating_indicator`]).
 
-use hermitty_config::model::Colors;
-use hermitty_render::{ChromeIcon, ChromeItem, ChromeText, RectKind, TextAlign};
+use crabitty_config::model::Colors;
+use crabitty_render::{ChromeIcon, ChromeItem, ChromeText, RectKind, TextAlign};
 
 use crate::layout::{Rect, TabId};
 use crate::plugins::Tone;
@@ -284,13 +284,13 @@ pub mod metrics {
 /// a drawn caption shows it always (outside full screen), otherwise
 /// `tabs.show` decides (spec 4.2). 0 when hidden.
 pub fn strip_height(
-    show: hermitty_config::model::TabBarMode,
+    show: crabitty_config::model::TabBarMode,
     caption: CaptionMode,
     fullscreen: bool,
     tabs: usize,
     scale: f32,
 ) -> u32 {
-    use hermitty_config::model::TabBarMode;
+    use crabitty_config::model::TabBarMode;
     let drawn = caption == CaptionMode::Drawn && !fullscreen;
     let visible = drawn
         || match show {
@@ -597,7 +597,7 @@ pub const INDICATOR_BACKGROUND: [u8; 4] = [0xc4, 0x2b, 0x1c, 255];
 /// The indicator's text and icon.
 pub const INDICATOR_FOREGROUND: [u8; 4] = [0xff, 0xff, 0xff, 255];
 
-fn rgba(c: hermitty_config::ColorValue) -> [u8; 4] {
+fn rgba(c: crabitty_config::ColorValue) -> [u8; 4] {
     [c.r, c.g, c.b, 255]
 }
 

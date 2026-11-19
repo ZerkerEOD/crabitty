@@ -31,14 +31,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_agents::schema::{ClientMsg, Outcome, ServerMsg, State};
-use hermitty_session_proto::ids::{ClientId, PaneId};
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{
+use crabitty_plugin_agents::schema::{ClientMsg, Outcome, ServerMsg, State};
+use crabitty_session_proto::ids::{ClientId, PaneId};
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{
     AttachParams, ControlMsg, Message, PluginMsg, Role, SessionTarget,
 };
-use hermitty_sessiond::msg::{ChannelMsg, PluginsPort};
-use hermitty_sessiond::testing::{
+use crabitty_sessiond::msg::{ChannelMsg, PluginsPort};
+use crabitty_sessiond::testing::{
     TestConn, TestDaemon, TestEvent, TestOptions, attach_params, built_binary, private_root,
 };
 
@@ -77,7 +77,7 @@ fn fixture(p: &str) -> Vec<u8> {
 
 /// The session executable cargo built for these tests.
 fn session_exe() -> PathBuf {
-    let exe = built_binary(hermitty_brand::SESSION_BINARY_NAME)
+    let exe = built_binary(crabitty_brand::SESSION_BINARY_NAME)
         .expect("cargo builds the session executable for its own tests");
     assert!(exe.is_file());
     exe
@@ -160,10 +160,10 @@ impl Fixture {
     /// with a real `/bin/sh` pane. `None` (with a message) when the
     /// binaries are not built.
     fn start(timeout_s: u32) -> Option<Self> {
-        let tool = built_binary(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
+        let tool = built_binary(crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
         let agents = built_binary("agents");
         let (Some(tool), Some(agents)) = (tool, agents) else {
-            hermitty_sessiond::testing::skip(
+            crabitty_sessiond::testing::skip(
                 "exit_agents_daemon",
                 "the plugin tool or the agents plugin's executable is not built \
                  beside the tests (`cargo build --workspace --bins`, as `just test` does)",
@@ -312,7 +312,7 @@ impl Fixture {
                         continue;
                     }
                     if sandbox_unavailable(&message) {
-                        hermitty_sessiond::testing::skip(
+                        crabitty_sessiond::testing::skip(
                             "exit_agents_daemon",
                             &format!("the service plugin cannot start here: {message}"),
                         );

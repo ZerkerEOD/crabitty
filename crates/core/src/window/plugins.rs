@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
+use crabitty_config::ActionRef;
 
 use super::{BannerKind, Pending, TerminalWindow};
 use crate::action::ActionError;

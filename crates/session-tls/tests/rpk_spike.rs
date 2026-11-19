@@ -12,7 +12,7 @@
 //! - no early data (`max_early_data_size = 0`), no tickets
 //!   (`send_tls13_tickets = 0`, no resumption store on the client);
 //! - ALPN `TLS_ALPN`, SNI the constant `TLS_SNI`;
-//! - the private keys are `hermitty_crypto::Identity` behind the
+//! - the private keys are `crabitty_crypto::Identity` behind the
 //!   `KeySigner` seam (fixed `r ‖ s` signatures re-encoded as DER for TLS).
 //!
 //! It also checks that both ends derive the same exporter value and that a
@@ -25,7 +25,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
 
-use hermitty_crypto::{Identity, KeySigner, PublicKey, context};
+use crabitty_crypto::{Identity, KeySigner, PublicKey, context};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{
     CryptoProvider, WebPkiSupportedAlgorithms, aws_lc_rs, verify_tls13_signature_with_raw_key,
@@ -287,7 +287,7 @@ fn server_config(daemon: Arc<dyn KeySigner>) -> Arc<ServerConfig> {
         .with_cert_resolver(Arc::new(
             rustls::server::AlwaysResolvesServerRawPublicKeys::new(certified(daemon)),
         ));
-    c.alpn_protocols = vec![hermitty_brand::TLS_ALPN.as_bytes().to_vec()];
+    c.alpn_protocols = vec![crabitty_brand::TLS_ALPN.as_bytes().to_vec()];
     c.max_early_data_size = 0;
     c.send_tls13_tickets = 0;
     c.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
@@ -308,7 +308,7 @@ fn client_config(device: Arc<dyn KeySigner>, daemon: &PublicKey) -> Arc<ClientCo
         .with_client_cert_resolver(Arc::new(
             rustls::client::AlwaysResolvesClientRawPublicKeys::new(certified(device)),
         ));
-    c.alpn_protocols = vec![hermitty_brand::TLS_ALPN.as_bytes().to_vec()];
+    c.alpn_protocols = vec![crabitty_brand::TLS_ALPN.as_bytes().to_vec()];
     c.resumption = rustls::client::Resumption::disabled();
     c.enable_early_data = false;
     Arc::new(c)
@@ -375,7 +375,7 @@ fn run(
         Ok((seen(&tls.conn, exp), sni))
     });
     let ccfg = client_config(device, pin);
-    let name = ServerName::try_from(hermitty_brand::TLS_SNI).unwrap();
+    let name = ServerName::try_from(crabitty_brand::TLS_SNI).unwrap();
     let sock = TcpStream::connect(addr).unwrap();
     let mut tls = StreamOwned::new(ClientConnection::new(ccfg, name).unwrap(), sock);
     let client = (|| -> Result<Seen, String> {
@@ -420,7 +420,7 @@ fn mutual_raw_public_key_tls13_handshake_with_the_section_5_profile() {
         assert_eq!(end.group, Some(NamedGroup::X25519MLKEM768));
         assert_eq!(
             end.alpn.as_deref(),
-            Some(hermitty_brand::TLS_ALPN.as_bytes())
+            Some(crabitty_brand::TLS_ALPN.as_bytes())
         );
     }
     // Raw public keys both ways: each end holds the other's SPKI, not a
@@ -434,7 +434,7 @@ fn mutual_raw_public_key_tls13_handshake_with_the_section_5_profile() {
     // Same exporter on both ends; the constant SNI arrived.
     assert_eq!(c.exporter, s.exporter);
     assert_ne!(c.exporter, [0; 32]);
-    assert_eq!(sni.as_deref(), Some(hermitty_brand::TLS_SNI));
+    assert_eq!(sni.as_deref(), Some(crabitty_brand::TLS_SNI));
 }
 
 #[test]

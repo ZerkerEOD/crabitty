@@ -24,12 +24,12 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk4 as gtk;
 
-use hermitty_config::Config;
-use hermitty_gui::Connector;
-use hermitty_gui::manage::{Context, Executor};
-use hermitty_gui::models::pairing_ui::{self, Item, PageKind, PageView};
-use hermitty_gui::pages::{PageWindow, find};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
+use crabitty_config::Config;
+use crabitty_gui::Connector;
+use crabitty_gui::manage::{Context, Executor};
+use crabitty_gui::models::pairing_ui::{self, Item, PageKind, PageView};
+use crabitty_gui::pages::{PageWindow, find};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
 
 const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
 const CHILD: &str = "GUI6_PAGES_CHILD";
@@ -92,7 +92,7 @@ fn pages_on_a_private_x_server() {
             "DBUS_SESSION_BUS_ADDRESS",
             "unix:path=/nonexistent/session-bus",
         )
-        .env(hermitty_session_transport::Endpoint::env_var(), &td.socket);
+        .env(crabitty_session_transport::Endpoint::env_var(), &td.socket);
     for (k, sub) in [
         ("HOME", "home"),
         ("XDG_CONFIG_HOME", "config"),
@@ -105,7 +105,7 @@ fn pages_on_a_private_x_server() {
         let _ = std::fs::DirBuilder::new().mode(0o700).create(&d);
         cmd.env(k, d);
     }
-    for (k, v) in hermitty_shell_gtk::smoke_gtk_env(false) {
+    for (k, v) in crabitty_shell_gtk::smoke_gtk_env(false) {
         cmd.env(k, v);
     }
     let out = cmd.output().expect("the display wrapper runs");
@@ -129,12 +129,12 @@ fn pages_on_a_private_x_server() {
 
 fn connector() -> Arc<Connector> {
     assert!(
-        std::env::var_os(hermitty_session_transport::Endpoint::env_var()).is_some(),
+        std::env::var_os(crabitty_session_transport::Endpoint::env_var()).is_some(),
         "the daemon's socket"
     );
-    let dirs = hermitty_config::dirs::AppDirs::from_env().expect("private dirs");
+    let dirs = crabitty_config::dirs::AppDirs::from_env().expect("private dirs");
     let endpoint =
-        hermitty_session_transport::Endpoint::from_env_or(&dirs).expect("endpoint from the env");
+        crabitty_session_transport::Endpoint::from_env_or(&dirs).expect("endpoint from the env");
     Arc::new(Connector::new(&Config::default()).with_endpoint(endpoint))
 }
 
@@ -219,7 +219,7 @@ fn screenshot(area: &gtk::Widget) -> (usize, usize, Vec<u8>) {
 /// Finds the symbol in the screenshot (the dark bounding box), checks the
 /// quiet zone, samples each module's centre, and reads it back with the QR
 /// crate's own reader.
-fn decode(w: usize, h: usize, luma: &[u8]) -> (hermitty_qr::read::Format, Vec<u8>) {
+fn decode(w: usize, h: usize, luma: &[u8]) -> (crabitty_qr::read::Format, Vec<u8>) {
     let dark = |x: usize, y: usize| luma[y * w + x] < 128;
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
     for y in 0..h {
@@ -245,14 +245,14 @@ fn decode(w: usize, h: usize, luma: &[u8]) -> (hermitty_qr::read::Format, Vec<u8
         w - 1 - x1 >= 4 * m && h - 1 - y1 >= 4 * m,
         "a quiet zone of four modules"
     );
-    let mut q = hermitty_qr::QrMatrix::new(size);
+    let mut q = crabitty_qr::QrMatrix::new(size);
     for my in 0..size {
         for mx in 0..size {
             q.set(mx, my, dark(x0 + mx * m + m / 2, y0 + my * m + m / 2));
         }
     }
-    let f = hermitty_qr::read::format(&q).expect("format information decodes");
-    let data = hermitty_qr::read::data(&q).expect("the symbol reads back");
+    let f = crabitty_qr::read::format(&q).expect("format information decodes");
+    let data = crabitty_qr::read::data(&q).expect("the symbol reads back");
     (f, data)
 }
 
@@ -278,7 +278,7 @@ fn child() {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no invitation: {v:#?}"));
-    assert!(uri.starts_with(hermitty_brand::PAIR_URI_SCHEME));
+    assert!(uri.starts_with(crabitty_brand::PAIR_URI_SCHEME));
     let ctx = gtk::glib::MainContext::default();
     let end = Instant::now() + LIMIT;
     let area = loop {

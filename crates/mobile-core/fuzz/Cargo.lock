@@ -258,6 +258,378 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-broker-client"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "crabitty-brand",
+ "crabitty-crypto",
+ "crabitty-session-proto",
+ "crabitty-session-tls",
+ "crabitty-session-transport",
+ "crabitty-ws",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crabitty-config"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-theme",
+ "notify",
+ "postcard",
+ "schemars",
+ "serde",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
+name = "crabitty-core"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-image",
+ "crabitty-ipc",
+ "crabitty-pty",
+ "crabitty-render",
+ "crabitty-session-proto",
+ "crabitty-text",
+ "crabitty-theme",
+ "crabitty-vt-core",
+ "getrandom 0.2.17",
+ "postcard",
+ "regex",
+ "rustix",
+ "serde",
+]
+
+[[package]]
+name = "crabitty-crypto"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "crabitty-brand",
+ "crabitty-keychain",
+ "zeroize",
+]
+
+[[package]]
+name = "crabitty-device-agent"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-broker-client",
+ "crabitty-crypto",
+ "crabitty-grant",
+ "crabitty-pairing",
+ "crabitty-session-client",
+ "crabitty-session-proto",
+ "crabitty-session-tls",
+ "crabitty-session-transport",
+ "crabitty-ws",
+]
+
+[[package]]
+name = "crabitty-grant"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "crabitty-brand",
+ "crabitty-crypto",
+ "crabitty-relay-client",
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crabitty-image"
+version = "0.0.0"
+dependencies = [
+ "crabitty-vt-core",
+ "miniz_oxide 0.8.9",
+ "png",
+]
+
+[[package]]
+name = "crabitty-ipc"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "postcard",
+ "rustix",
+ "serde",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "crabitty-keychain"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "rustix",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "crabitty-mobile-core"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-broker-client",
+ "crabitty-core",
+ "crabitty-crypto",
+ "crabitty-device-agent",
+ "crabitty-grant",
+ "crabitty-keychain",
+ "crabitty-mobile-net",
+ "crabitty-mobile-push",
+ "crabitty-mobile-surface",
+ "crabitty-pairing",
+ "crabitty-relay-client",
+ "crabitty-render",
+ "crabitty-session-client",
+ "crabitty-session-proto",
+ "crabitty-session-transport",
+ "crabitty-sync",
+ "crabitty-text",
+ "crabitty-theme",
+ "crabitty-vt-core",
+ "rustls",
+ "serde",
+ "serde_json",
+ "uniffi",
+]
+
+[[package]]
+name = "crabitty-mobile-core-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-mobile-core",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-mobile-net"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-crypto",
+ "crabitty-relay-client",
+ "rustls",
+]
+
+[[package]]
+name = "crabitty-mobile-push"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "crabitty-brand",
+ "crabitty-crypto",
+ "crabitty-relay-client",
+ "serde",
+ "serde_json",
+ "uniffi",
+]
+
+[[package]]
+name = "crabitty-mobile-surface"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-render",
+ "crabitty-render-wgpu",
+ "crabitty-text",
+ "jni",
+ "ndk",
+ "raw-window-handle",
+ "wgpu",
+]
+
+[[package]]
+name = "crabitty-pairing"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "crabitty-brand",
+ "crabitty-broker-client",
+ "crabitty-crypto",
+ "crabitty-grant",
+ "crabitty-session-proto",
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crabitty-plugin-api"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "postcard",
+ "semver",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "crabitty-pty"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "crabitty-relay-client"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-crypto",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crabitty-render"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "crabitty-text",
+ "crabitty-vt-core",
+]
+
+[[package]]
+name = "crabitty-render-wgpu"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "crabitty-render",
+ "raw-window-handle",
+ "wgpu",
+]
+
+[[package]]
+name = "crabitty-session-client"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-core",
+ "crabitty-pty",
+ "crabitty-session-proto",
+ "crabitty-session-transport",
+ "crabitty-tmux-cc",
+ "crabitty-vt-core",
+ "getrandom 0.2.17",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
+name = "crabitty-session-proto"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-vt-core",
+ "postcard",
+ "ruzstd",
+ "serde",
+ "sha2",
+]
+
+[[package]]
+name = "crabitty-session-tls"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-crypto",
+ "crabitty-session-transport",
+ "crabitty-ws",
+ "rustls",
+]
+
+[[package]]
+name = "crabitty-session-transport"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-ipc",
+ "crabitty-session-proto",
+ "getrandom 0.2.17",
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "crabitty-sync"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-crypto",
+ "crabitty-grant",
+ "crabitty-plugin-api",
+ "crabitty-relay-client",
+ "rustix",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "toml_edit",
+]
+
+[[package]]
+name = "crabitty-text"
+version = "0.0.0"
+dependencies = [
+ "fontique",
+ "harfrust",
+ "memmap2",
+ "png",
+ "skrifa",
+ "yeslogic-fontconfig-sys",
+ "zeno",
+]
+
+[[package]]
+name = "crabitty-theme"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "crabitty-tmux-cc"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-vt-core"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-ws"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "crabitty-crypto",
+ "rustix",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -596,377 +968,6 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-broker-client"
-version = "0.0.0"
-dependencies = [
- "base64",
- "hermitty-brand",
- "hermitty-crypto",
- "hermitty-session-proto",
- "hermitty-session-tls",
- "hermitty-session-transport",
- "hermitty-ws",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hermitty-config"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-theme",
- "notify",
- "postcard",
- "schemars",
- "serde",
- "toml",
- "toml_edit",
-]
-
-[[package]]
-name = "hermitty-core"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "hermitty-brand",
- "hermitty-config",
- "hermitty-image",
- "hermitty-ipc",
- "hermitty-pty",
- "hermitty-render",
- "hermitty-session-proto",
- "hermitty-text",
- "hermitty-theme",
- "hermitty-vt-core",
- "postcard",
- "regex",
- "rustix",
- "serde",
-]
-
-[[package]]
-name = "hermitty-crypto"
-version = "0.0.0"
-dependencies = [
- "aws-lc-rs",
- "hermitty-brand",
- "hermitty-keychain",
- "zeroize",
-]
-
-[[package]]
-name = "hermitty-device-agent"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-broker-client",
- "hermitty-crypto",
- "hermitty-grant",
- "hermitty-pairing",
- "hermitty-session-client",
- "hermitty-session-proto",
- "hermitty-session-tls",
- "hermitty-session-transport",
- "hermitty-ws",
-]
-
-[[package]]
-name = "hermitty-grant"
-version = "0.0.0"
-dependencies = [
- "aws-lc-rs",
- "hermitty-brand",
- "hermitty-crypto",
- "hermitty-relay-client",
- "rustix",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hermitty-image"
-version = "0.0.0"
-dependencies = [
- "hermitty-vt-core",
- "miniz_oxide 0.8.9",
- "png",
-]
-
-[[package]]
-name = "hermitty-ipc"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "postcard",
- "rustix",
- "serde",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "hermitty-keychain"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "rustix",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "hermitty-mobile-core"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-broker-client",
- "hermitty-core",
- "hermitty-crypto",
- "hermitty-device-agent",
- "hermitty-grant",
- "hermitty-keychain",
- "hermitty-mobile-net",
- "hermitty-mobile-push",
- "hermitty-mobile-surface",
- "hermitty-pairing",
- "hermitty-relay-client",
- "hermitty-render",
- "hermitty-session-client",
- "hermitty-session-proto",
- "hermitty-session-transport",
- "hermitty-sync",
- "hermitty-text",
- "hermitty-theme",
- "hermitty-vt-core",
- "rustls",
- "serde",
- "serde_json",
- "uniffi",
-]
-
-[[package]]
-name = "hermitty-mobile-core-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-mobile-core",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "hermitty-mobile-net"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-crypto",
- "hermitty-relay-client",
- "rustls",
-]
-
-[[package]]
-name = "hermitty-mobile-push"
-version = "0.0.0"
-dependencies = [
- "aws-lc-rs",
- "hermitty-brand",
- "hermitty-crypto",
- "hermitty-relay-client",
- "serde",
- "serde_json",
- "uniffi",
-]
-
-[[package]]
-name = "hermitty-mobile-surface"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-render",
- "hermitty-render-wgpu",
- "hermitty-text",
- "jni",
- "ndk",
- "raw-window-handle",
- "wgpu",
-]
-
-[[package]]
-name = "hermitty-pairing"
-version = "0.0.0"
-dependencies = [
- "base64",
- "hermitty-brand",
- "hermitty-broker-client",
- "hermitty-crypto",
- "hermitty-grant",
- "hermitty-session-proto",
- "rustix",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hermitty-plugin-api"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "postcard",
- "semver",
- "serde",
- "toml",
-]
-
-[[package]]
-name = "hermitty-pty"
-version = "0.0.0"
-dependencies = [
- "libc",
- "rustix",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "hermitty-relay-client"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-crypto",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hermitty-render"
-version = "0.0.0"
-dependencies = [
- "bytemuck",
- "hermitty-text",
- "hermitty-vt-core",
-]
-
-[[package]]
-name = "hermitty-render-wgpu"
-version = "0.0.0"
-dependencies = [
- "bytemuck",
- "hermitty-render",
- "raw-window-handle",
- "wgpu",
-]
-
-[[package]]
-name = "hermitty-session-client"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "hermitty-brand",
- "hermitty-core",
- "hermitty-pty",
- "hermitty-session-proto",
- "hermitty-session-transport",
- "hermitty-tmux-cc",
- "hermitty-vt-core",
- "sha2",
- "zeroize",
-]
-
-[[package]]
-name = "hermitty-session-proto"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-vt-core",
- "postcard",
- "ruzstd",
- "serde",
- "sha2",
-]
-
-[[package]]
-name = "hermitty-session-tls"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-crypto",
- "hermitty-session-transport",
- "hermitty-ws",
- "rustls",
-]
-
-[[package]]
-name = "hermitty-session-transport"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "hermitty-brand",
- "hermitty-config",
- "hermitty-ipc",
- "hermitty-session-proto",
- "rustix",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "hermitty-sync"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-config",
- "hermitty-crypto",
- "hermitty-grant",
- "hermitty-plugin-api",
- "hermitty-relay-client",
- "rustix",
- "ruzstd",
- "serde",
- "serde_json",
- "toml_edit",
-]
-
-[[package]]
-name = "hermitty-text"
-version = "0.0.0"
-dependencies = [
- "fontique",
- "harfrust",
- "memmap2",
- "png",
- "skrifa",
- "zeno",
-]
-
-[[package]]
-name = "hermitty-theme"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "hermitty-tmux-cc"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-vt-core"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-ws"
-version = "0.0.0"
-dependencies = [
- "base64",
- "hermitty-crypto",
- "rustix",
-]
 
 [[package]]
 name = "indexmap"

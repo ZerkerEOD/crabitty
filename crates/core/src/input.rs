@@ -8,7 +8,7 @@
 //! translations against the same expectations.
 
 // Re-exported so shells need not depend on vt-core for these.
-pub use hermitty_vt_core::input::{
+pub use crabitty_vt_core::input::{
     Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, MouseButton, NamedKey,
 };
 
@@ -231,7 +231,7 @@ pub struct KeyInput {
     /// The vt-core key event (logical key, modifiers, kind, shifted key,
     /// text). The shell leaves `base_layout` empty; the core fills it from
     /// `physical`.
-    pub event: hermitty_vt_core::input::KeyEvent,
+    pub event: crabitty_vt_core::input::KeyEvent,
     /// The physical key, when the platform reports one.
     pub physical: Option<PhysicalKey>,
 }

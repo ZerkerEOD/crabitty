@@ -1,8 +1,8 @@
 //! The registry client (plugins spec 10.2).
 
-use hermitty_plugin_api::{Capability, PluginId};
-use hermitty_plugin_package::signature::{MAX_SIGNATURE_BYTES, PublisherList};
-use hermitty_plugin_package::store::{Installer, Staged};
+use crabitty_plugin_api::{Capability, PluginId};
+use crabitty_plugin_package::signature::{MAX_SIGNATURE_BYTES, PublisherList};
+use crabitty_plugin_package::store::{Installer, Staged};
 use sha2::{Digest, Sha256};
 
 use crate::RegistryError;
@@ -12,7 +12,7 @@ use crate::transport::{ErrorKind, Fetched, Transport, TransportError, Validators
 use crate::url::{Scheme, Url};
 
 /// Largest publisher list fetched.
-const MAX_PUBLISHERS: usize = hermitty_plugin_package::signature::MAX_PUBLISHER_LIST_BYTES;
+const MAX_PUBLISHERS: usize = crabitty_plugin_package::signature::MAX_PUBLISHER_LIST_BYTES;
 
 /// The fingerprint shown for a minisign public key: its 8-byte key id in
 /// upper-case hex, as `minisign` prints it. `None` if `key` is not a
@@ -25,7 +25,7 @@ pub fn key_fingerprint(key: &str) -> Option<String> {
     }
     let mut id = bytes[2..10].to_vec();
     id.reverse();
-    Some(hermitty_plugin_package::hex(&id).to_uppercase())
+    Some(crabitty_plugin_package::hex(&id).to_uppercase())
 }
 
 fn decode_base64(s: &str) -> Option<Vec<u8>> {
@@ -316,7 +316,7 @@ impl<T: Transport> Client<T> {
                 };
                 let sig = String::from_utf8(sig).map_err(|_| {
                     RegistryError::Verify(
-                        hermitty_plugin_package::signature::VerifyError::Malformed,
+                        crabitty_plugin_package::signature::VerifyError::Malformed,
                     )
                 })?;
                 let idx = RegistryIndex::verify(&bytes, &sig, &key, self.record.serial)?;
@@ -364,7 +364,7 @@ impl<T: Transport> Client<T> {
         let text = get(&url, MAX_PUBLISHERS)?;
         let sig_url = self.url("v1/publishers.toml.minisig")?;
         let sig = String::from_utf8(get(&sig_url, MAX_SIGNATURE_BYTES)?).map_err(|_| {
-            RegistryError::Verify(hermitty_plugin_package::signature::VerifyError::Malformed)
+            RegistryError::Verify(crabitty_plugin_package::signature::VerifyError::Malformed)
         })?;
         let list = PublisherList::verify(&text, &sig, root_keys, self.record.publishers_serial)
             .map_err(RegistryError::Verify)?;
@@ -479,7 +479,7 @@ impl<T: Transport> Client<T> {
                 Ok(Fetched::Body { bytes, .. }) => {
                     Some(String::from_utf8(bytes).map_err(|_| {
                         RegistryError::Verify(
-                            hermitty_plugin_package::signature::VerifyError::Malformed,
+                            crabitty_plugin_package::signature::VerifyError::Malformed,
                         )
                     })?)
                 }

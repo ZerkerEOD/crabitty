@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_api::{Capability, GrantMode};
+use crabitty_plugin_api::{Capability, GrantMode};
 
 use super::{Args, Ctx, Outcome, plugin_id, print_json, when};
 
@@ -41,8 +41,8 @@ pub fn run(args: &[String]) -> Outcome {
         .find(|d| d.id == id)
     {
         (
-            hermitty_plugin_api::TrustLevel::Unsigned,
-            hermitty_plugin_package::installer::read_dev_manifest(std::path::Path::new(&d.path))
+            crabitty_plugin_api::TrustLevel::Unsigned,
+            crabitty_plugin_package::installer::read_dev_manifest(std::path::Path::new(&d.path))
                 .map_err(|e| e.to_string())?,
         )
     } else {

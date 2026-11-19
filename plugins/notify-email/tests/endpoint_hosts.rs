@@ -4,7 +4,7 @@
 //! parser here and against the session daemon's `channel_endpoint` in
 //! `crates/sessiond` (`events::endpoint`), so the two stay the same.
 
-use hermitty_plugin_notify_email::options::Config;
+use crabitty_plugin_notify_email::options::Config;
 use serde_json::Value;
 
 const TABLE: &str = include_str!("endpoint_hosts.json");

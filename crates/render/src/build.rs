@@ -9,8 +9,8 @@
 
 use std::collections::HashMap;
 
-use hermitty_text::{CellMetrics, GlyphFormat, GlyphKey, ShapeCluster, ShapeRow, ShapedGlyph};
-use hermitty_vt_core::grid::{LineAttr, Underline};
+use crabitty_text::{CellMetrics, GlyphFormat, GlyphKey, ShapeCluster, ShapeRow, ShapedGlyph};
+use crabitty_vt_core::grid::{LineAttr, Underline};
 
 use crate::atlas::{Atlas, InsertError, Slot};
 use crate::capture::RowContent;

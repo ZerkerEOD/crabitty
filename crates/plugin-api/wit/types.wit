@@ -1,4 +1,4 @@
-// The plugin API, WIT package `hermitty:plugin` (docs/specs/plugins.md section 6;
+// The plugin API, WIT package `crabitty:plugin` (docs/specs/plugins.md section 6;
 // ADR 0127). This directory is the public contract for plugin authors.
 //
 // Version: 1.0.0-draft.1. A pre-release version: nothing is promised until the
@@ -16,7 +16,7 @@
 // host links more than one package version, the 1.1 interfaces carry the
 // package's current pre-release version.
 
-package hermitty:plugin@1.0.0-draft.1;
+package crabitty:plugin@1.0.0-draft.1;
 
 /// Shared types.
 interface types {

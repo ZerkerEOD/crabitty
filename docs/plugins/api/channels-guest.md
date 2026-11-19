@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/channels-guest@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/channels-guest@1.0.0-draft.1`.
 
 Channel events. Optional: the SDKs export it with an empty default. Its
 types are its own.

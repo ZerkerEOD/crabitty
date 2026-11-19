@@ -20,8 +20,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hermitty_crypto::zeroize::Zeroize as _;
-use hermitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse, RelayUrl};
+use crabitty_crypto::zeroize::Zeroize as _;
+use crabitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse, RelayUrl};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
 pub use rustls::pki_types::CertificateDer;

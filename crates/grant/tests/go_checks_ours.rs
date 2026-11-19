@@ -46,11 +46,11 @@ const GO_TESTS: &[(&str, &[&str])] = &[
 ];
 
 fn services_repo() -> Option<PathBuf> {
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     if let Some(repo) = std::env::var_os(&var) {
         return Some(PathBuf::from(repo)).filter(|p| p.join("go.mod").is_file());
     }
-    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    let dir = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&dir))
@@ -64,7 +64,7 @@ fn go_services_accept_our_shared_fixtures_when_present() {
         let why = format!(
             "the services checkout was not found next to this one \
              (set {}_SERVICES_REPO to run the Go side of the cross-checks)",
-            hermitty_brand::ENV_PREFIX
+            crabitty_brand::ENV_PREFIX
         );
         eprintln!("skipping: {why}");
         log_skip(test, &why);
@@ -86,7 +86,7 @@ fn go_services_accept_our_shared_fixtures_when_present() {
         .args(GO_TESTS.iter().map(|(p, _)| *p))
         .current_dir(&repo)
         .env(
-            format!("{}_CLIENT_REPO", hermitty_brand::ENV_PREFIX),
+            format!("{}_CLIENT_REPO", crabitty_brand::ENV_PREFIX),
             &client,
         )
         .env("GOPROXY", "off")
@@ -120,10 +120,10 @@ fn go_services_accept_our_shared_fixtures_when_present() {
 
 /// Records a skip in the gate's skip log (`<ENV_PREFIX>_TEST_SKIP_LOG`,
 /// `scripts/phase5/gate-skips.sh`; the same format as
-/// `hermitty_sessiond::testing::skip`), so a gate run without the services
+/// `crabitty_sessiond::testing::skip`), so a gate run without the services
 /// checkout lists this test instead of passing it silently.
 fn log_skip(test: &str, why: &str) {
-    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)) {
+    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", crabitty_brand::ENV_PREFIX)) {
         use std::io::Write as _;
         let line = format!("{test}\t{}\n", why.replace(['\n', '\t'], " "));
         if let Ok(mut f) = std::fs::OpenOptions::new()

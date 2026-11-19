@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use hermitty_tmux_cc::{Commands, ControlParser, Notification, ServerModel, TmuxVersion};
+use crabitty_tmux_cc::{Commands, ControlParser, Notification, ServerModel, TmuxVersion};
 
 fn tmux_version() -> Option<TmuxVersion> {
     let out = Command::new("tmux").arg("-V").output().ok()?;
@@ -44,12 +44,12 @@ fn pump_until(
     false
 }
 
-/// As `hermitty_sessiond::testing::skip` (this crate is below the daemon):
+/// As `crabitty_sessiond::testing::skip` (this crate is below the daemon):
 /// a `skipping:` line, and `<test>\t<why>` in the skip log the gate lists
 /// (`<ENV_PREFIX>_TEST_SKIP_LOG`, `scripts/phase5/gate-skips.sh`).
 fn skip(test: &str, why: &str) {
     eprintln!("skipping: {test}: {why}");
-    let var = format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_TEST_SKIP_LOG", crabitty_brand::ENV_PREFIX);
     if let Some(p) = std::env::var_os(var) {
         use std::io::Write as _;
         if let Ok(mut f) = std::fs::OpenOptions::new()

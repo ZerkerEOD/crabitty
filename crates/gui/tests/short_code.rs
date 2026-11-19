@@ -5,7 +5,7 @@
 
 #![cfg(target_os = "linux")]
 
-use hermitty_gui::models::pairing_ui::{short_code, short_code_ok};
+use crabitty_gui::models::pairing_ui::{short_code, short_code_ok};
 
 #[test]
 fn short_code_matches_the_pairing_crate() {
@@ -29,9 +29,9 @@ fn short_code_matches_the_pairing_crate() {
     }
     for (p, s) in cases {
         let ours = short_code(p, &s);
-        assert_eq!(ours.expose(), hermitty_pairing::short_code_encode(p, &s));
+        assert_eq!(ours.expose(), crabitty_pairing::short_code_encode(p, &s));
         assert!(short_code_ok(ours.expose()));
-        let (dp, ds) = hermitty_pairing::short_code_decode(ours.expose()).expect("decodes");
+        let (dp, ds) = crabitty_pairing::short_code_decode(ours.expose()).expect("decodes");
         assert_eq!((dp, ds), (p, s));
     }
 }

@@ -5,8 +5,8 @@
 //! character between matches (at most 8 per gap), +32 when the first match
 //! is the candidate's first character.
 
-use hermitty_config::ActionRef;
-use hermitty_core::action::{
+use crabitty_config::ActionRef;
+use crabitty_core::action::{
     ActionRegistry, Category, Entry, FUZZY_MAX_CANDIDATE, FUZZY_MAX_QUERY, fuzzy_score, rank,
     simple_lowercase,
 };

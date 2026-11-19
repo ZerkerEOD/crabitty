@@ -11,8 +11,8 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_mobile_core::PairInputKind;
-use hermitty_mobile_core::fuzz;
+use crabitty_mobile_core::PairInputKind;
+use crabitty_mobile_core::fuzz;
 
 type Body = fn(&[u8]);
 
@@ -72,14 +72,14 @@ fn state_file_seeds_are_what_their_names_say() {
 
 #[test]
 fn pair_input_seeds_preview_as_their_names_say() {
-    let scheme = hermitty_brand::PAIR_URI_SCHEME;
+    let scheme = crabitty_brand::PAIR_URI_SCHEME;
     let mut seen = [0; 3];
     for (file, data) in files(&base().join("seeds").join("pair_input")) {
         let Some(rest) = file.strip_prefix("uri-") else {
             continue;
         };
         let text = format!("{scheme}:{}", String::from_utf8_lossy(&data));
-        let kind = hermitty_mobile_core::parse_pair_input(text).kind;
+        let kind = crabitty_mobile_core::parse_pair_input(text).kind;
         let want = if rest.starts_with("valid") {
             PairInputKind::Invitation
         } else if rest.starts_with("join") {

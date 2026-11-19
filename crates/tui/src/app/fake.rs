@@ -5,12 +5,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use hermitty_core::layout::{Axis, PaneId, SplitTree, TabId};
-use hermitty_core::session::{
+use crabitty_core::layout::{Axis, PaneId, SplitTree, TabId};
+use crabitty_core::session::{
     ConnectionState, IntentId, Presence, Role, SessionInfoView, ViewMode,
 };
-use hermitty_core::session_layout::CELL_PARAMS;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_core::session_layout::CELL_PARAMS;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use super::link::{Answer, AppPane, ClientLink, Cmd, Outcome, Update, ViewLayout, ViewTab, lock};
 

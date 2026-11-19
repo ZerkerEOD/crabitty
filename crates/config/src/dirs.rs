@@ -63,7 +63,7 @@ impl AppDirs {
         env: &dyn Fn(&str) -> Option<OsString>,
         exe: Option<&Path>,
     ) -> Option<Self> {
-        let dir = hermitty_brand::DIR_NAME;
+        let dir = crabitty_brand::DIR_NAME;
         let abs = |name: &str| {
             env(name)
                 .filter(|v| !v.is_empty())
@@ -117,7 +117,7 @@ impl AppDirs {
 /// The directories searched for bundled plugins, in order, for an
 /// executable in `bin` (see the module documentation).
 pub fn bundled_candidates(bin: &Path, windows: bool) -> Vec<PathBuf> {
-    let dir = hermitty_brand::DIR_NAME;
+    let dir = crabitty_brand::DIR_NAME;
     let mut candidates = vec![bin.join("plugins")];
     if windows {
         return candidates;
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn unix_directories_follow_xdg() {
-        let dir = hermitty_brand::DIR_NAME;
+        let dir = crabitty_brand::DIR_NAME;
         let d = AppDirs::resolve(
             false,
             &env(&[
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn runtime_directory_needs_an_absolute_xdg_runtime_dir() {
-        let dir = hermitty_brand::DIR_NAME;
+        let dir = crabitty_brand::DIR_NAME;
         let d = AppDirs::resolve(
             false,
             &env(&[("HOME", "/h"), ("XDG_RUNTIME_DIR", "/run/user/1000")]),
@@ -218,7 +218,7 @@ mod tests {
     #[test]
     fn the_config_directory_follows_the_config_override() {
         let var: &'static str =
-            Box::leak(format!("{}_CONFIG", hermitty_brand::ENV_PREFIX).into_boxed_str());
+            Box::leak(format!("{}_CONFIG", crabitty_brand::ENV_PREFIX).into_boxed_str());
         let pairs: &'static [(&'static str, &'static str)] =
             Box::leak(vec![("HOME", "/h"), (var, "/elsewhere/my.toml")].into_boxed_slice());
         let d = AppDirs::resolve(false, &env(pairs), None).unwrap();
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn windows_directories_are_local() {
-        let dir = hermitty_brand::DIR_NAME;
+        let dir = crabitty_brand::DIR_NAME;
         let d = AppDirs::resolve(
             true,
             &env(&[("APPDATA", r"C:\R"), ("LOCALAPPDATA", r"C:\L")]),
@@ -253,7 +253,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("appdirs-bundled-{}", std::process::id()));
         let lib = base
             .join("lib")
-            .join(hermitty_brand::DIR_NAME)
+            .join(crabitty_brand::DIR_NAME)
             .join("plugins");
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::create_dir_all(base.join("bin")).unwrap();
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn bundled_candidates_for_launcher_and_helpers() {
-        let dir = hermitty_brand::DIR_NAME;
+        let dir = crabitty_brand::DIR_NAME;
         let prefix = Path::new("/p");
         let lib = prefix.join("lib").join(dir);
         let share = prefix.join("share").join(dir).join("plugins");
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn bundled_plugins_under_share_for_a_helper() {
         let base = std::env::temp_dir().join(format!("appdirs-share-{}", std::process::id()));
-        let dir = hermitty_brand::DIR_NAME;
+        let dir = crabitty_brand::DIR_NAME;
         let share = base.join("share").join(dir).join("plugins");
         let helper_dir = base.join("lib").join(dir);
         std::fs::create_dir_all(&share).unwrap();

@@ -3,8 +3,8 @@
 //! parser of the answer from a server that is not trusted with anything
 //! beyond its status, headers and a bounded body.
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_relay_client::{HttpResponse, RelayUrl};
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_relay_client::{HttpResponse, RelayUrl};
 
 /// Largest response head (status line and headers).
 pub(crate) const MAX_HEAD: usize = 64 << 10;

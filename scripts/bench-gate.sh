@@ -86,7 +86,7 @@ build_side() { # name rev
   rm -rf "$src/crates/vt-core/examples/common"
   cp -r "$work/harness/common" "$src/crates/vt-core/examples/common"
   cp "$work/harness/throughput.rs" "$src/crates/vt-core/examples/throughput.rs"
-  (cd "$src" && cargo build --quiet --release -p hermitty-vt-core --example throughput \
+  (cd "$src" && cargo build --quiet --release -p crabitty-vt-core --example throughput \
      --target-dir "$work/target-$1")
   cp "$work/target-$1/release/examples/throughput" "$work/bin-$1"
 }

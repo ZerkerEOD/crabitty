@@ -12,7 +12,7 @@
 //!   registry reports unknown ones as warnings, because a plugin may be
 //!   disabled.
 //! - An invocation may carry one argument after a colon, `new_tab:Ubuntu`,
-//!   `goto_tab:3`, `set_theme:hermit-crimson`. [`ArgKind`] says what a
+//!   `goto_tab:3`, `set_theme:crab-crimson`. [`ArgKind`] says what a
 //!   built-in accepts.
 //!
 //! - Arguments are checked by [`ActionRegistry::resolve`], which also
@@ -27,7 +27,7 @@
 
 use std::borrow::Cow;
 
-use hermitty_config::ActionRef;
+use crabitty_config::ActionRef;
 
 use crate::keybind::Keymap;
 use crate::layout::Direction;
@@ -117,7 +117,7 @@ use Category as C;
 
 /// Every built-in action. Ids are the `[keybinds]` values; the Phase 2
 /// ids keep their meaning. A test checks this list against
-/// `hermitty_config::BUILTIN_ACTION_IDS` (the validator's list).
+/// `crabitty_config::BUILTIN_ACTION_IDS` (the validator's list).
 pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
     a("none", "Unbind", C::App, K::None, &[]),
     // Phase 2.
@@ -1071,7 +1071,7 @@ mod tests {
     fn ids_are_unique_and_match_the_config_list() {
         let ids: BTreeSet<_> = BUILTIN_ACTIONS.iter().map(|s| s.id).collect();
         assert_eq!(ids.len(), BUILTIN_ACTIONS.len(), "duplicate id");
-        let config: BTreeSet<_> = hermitty_config::BUILTIN_ACTION_IDS
+        let config: BTreeSet<_> = crabitty_config::BUILTIN_ACTION_IDS
             .iter()
             .copied()
             .collect();

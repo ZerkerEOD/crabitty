@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use hermitty_plugin_rpc::remote as rr;
+use crabitty_plugin_rpc::remote as rr;
 
 use crate::host::{FsError, Host, Level};
 use crate::schema::ServerMsg;

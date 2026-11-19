@@ -7,9 +7,9 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use hermitty_crypto::{Identity, KeySigner};
-use hermitty_grant::{Service, ServiceUrl};
-use hermitty_relay_client::{
+use crabitty_crypto::{Identity, KeySigner};
+use crabitty_grant::{Service, ServiceUrl};
+use crabitty_relay_client::{
     Exchange, ExchangeError, HttpRequest, HttpResponse, ManualClock, Sequencer,
 };
 

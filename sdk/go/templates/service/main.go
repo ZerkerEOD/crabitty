@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/ZerkerEOD/hermitty/sdk/go/service"
+	"github.com/ZerkerEOD/crabitty/sdk/go/service"
 )
 
 func main() {

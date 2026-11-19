@@ -1,4 +1,4 @@
-# Rust plugin SDK (`hermitty-plugin-sdk`)
+# Rust plugin SDK (`crabitty-plugin-sdk`)
 
 Component plugins in Rust: `wit-bindgen` 0.63 bindings generated at build time from
 `crates/plugin-api/wit` (no copy of the WIT; a change there is picked up by the next build), a
@@ -15,9 +15,9 @@ carry their own types, so a plugin that uses no 1.1 interface also runs on hosts
 - Install the target: `rustup target add wasm32-wasip2`.
 - Start from `template/` (manifest plus 25 lines). `just plugin-template` builds and checks it.
 - Build: `cargo build --release --target wasm32-wasip2`.
-- Try: `hermitty +plugin dev DIR` (with `plugins.developer_mode = true`).
+- Try: `crabitty +plugin dev DIR` (with `plugins.developer_mode = true`).
 - Test with the test kit (`crates/plugin-testkit`, `docs/plugins/testing.md`).
-- Package and sign: `hermitty-plugin pack DIR OUT`, `hermitty-plugin sign OUT --key KEY`.
+- Package and sign: `crabitty-plugin pack DIR OUT`, `crabitty-plugin sign OUT --key KEY`.
 
 | Directory | What |
 |---|---|

@@ -13,12 +13,12 @@ mod support;
 
 use std::time::Instant;
 
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
-use hermitty_session_proto::msg::ClientKind;
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
-use hermitty_vt_core::graphics::ImageState;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+use crabitty_session_proto::msg::ClientKind;
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
+use crabitty_vt_core::graphics::ImageState;
+use crabitty_vt_core::{Config, Size, Terminal};
 use support::{Client, T};
 
 const BUDGET: u64 = 16 << 20;
@@ -79,7 +79,7 @@ fn images(td: &TestDaemon, p: PaneId) -> Vec<(u32, ImageState)> {
 }
 
 fn decoder_used() -> u64 {
-    hermitty_image::Decoder::global().budget().used()
+    crabitty_image::Decoder::global().budget().used()
 }
 
 /// Waits until no image of `p` is still being decoded, checking the
@@ -108,7 +108,7 @@ fn a_small_image_budget_caps_engines_and_the_decoder() {
         ..TestOptions::default()
     })
     .expect("daemon");
-    let budget = hermitty_image::Decoder::global().budget();
+    let budget = crabitty_image::Decoder::global().budget();
     assert_eq!(
         budget.max(),
         BUDGET,

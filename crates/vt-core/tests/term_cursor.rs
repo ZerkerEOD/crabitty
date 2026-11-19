@@ -119,7 +119,7 @@ fn hts_sets_a_stop() {
 fn tab_stops_survive_resize_and_new_columns_get_defaults() {
     // Spec 6: keep stops on existing columns, defaults every 8 on new ones.
     let mut t = with(10, 2, "\x1b[1;4H\x1bH");
-    t.resize(hermitty_vt_core::Size::new(30, 2));
+    t.resize(crabitty_vt_core::Size::new(30, 2));
     t.advance(b"\r\t");
     assert_eq!(cur(&t).1, 3);
     t.advance(b"\t");

@@ -27,14 +27,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{AddressPolicy, BrokerUrl, Ticket, connect_client, duplex};
-use hermitty_core::session::SessionLink as _;
-use hermitty_crypto::{Identity, KeySigner, PublicKey};
-use hermitty_grant::{GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
-use hermitty_session_proto::msg::{ControlMsg, Platform, ServiceKind};
-use hermitty_session_tls::{ConnPolicy, PinnedKeys, TlsTransport};
-use hermitty_session_transport::{PeerKind, Transport, TransportError};
-use hermitty_sessiond::testing::{TestConn, private_root};
+use crabitty_broker_client::{AddressPolicy, BrokerUrl, Ticket, connect_client, duplex};
+use crabitty_core::session::SessionLink as _;
+use crabitty_crypto::{Identity, KeySigner, PublicKey};
+use crabitty_grant::{GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
+use crabitty_session_proto::msg::{ControlMsg, Platform, ServiceKind};
+use crabitty_session_tls::{ConnPolicy, PinnedKeys, TlsTransport};
+use crabitty_session_transport::{PeerKind, Transport, TransportError};
+use crabitty_sessiond::testing::{TestConn, private_root};
 
 /// How long a step may take on a loaded CI host (a Go build, a service
 /// start, a registration with its first backoff).
@@ -63,11 +63,11 @@ pub fn wait_for(limit: Duration, mut f: impl FnMut() -> bool) -> bool {
 /// `<dir>-services` beside an ancestor of this crate.
 pub fn services_repo() -> Option<PathBuf> {
     let ok = |p: &Path| p.join("go.mod").is_file() && p.join("cmd").join("broker").is_dir();
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     if let Some(repo) = std::env::var_os(&var) {
         return Some(PathBuf::from(repo)).filter(|p| ok(p));
     }
-    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    let dir = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&dir))
@@ -77,7 +77,7 @@ pub fn services_repo() -> Option<PathBuf> {
 fn build_dir() -> PathBuf {
     std::env::temp_dir().join(format!(
         "{}-exit6-go-{}",
-        hermitty_brand::DIR_NAME,
+        crabitty_brand::DIR_NAME,
         std::process::id()
     ))
 }
@@ -93,7 +93,7 @@ pub fn go_build(cmd: &str, tags: &str, out_name: &str) -> Result<PathBuf, String
     let Some(repo) = services_repo() else {
         return Err(format!(
             "the services checkout was not found (set {}_SERVICES_REPO)",
-            hermitty_brand::ENV_PREFIX
+            crabitty_brand::ENV_PREFIX
         ));
     };
     if Command::new("go")
@@ -151,7 +151,7 @@ pub fn broker_bin(tap: bool) -> Result<PathBuf, String> {
     go_build(
         "broker",
         if tap { "brokertap" } else { "" },
-        hermitty_brand::BROKER_BINARY_NAME,
+        crabitty_brand::BROKER_BINARY_NAME,
     )
 }
 
@@ -162,12 +162,12 @@ pub fn fake_bin() -> Result<PathBuf, String> {
 
 /// The sync server.
 pub fn sync_bin() -> Result<PathBuf, String> {
-    go_build("sync", "", hermitty_brand::SYNC_BINARY_NAME)
+    go_build("sync", "", crabitty_brand::SYNC_BINARY_NAME)
 }
 
 /// The relay.
 pub fn relay_bin() -> Result<PathBuf, String> {
-    go_build("relay", "", hermitty_brand::RELAY_BINARY_NAME)
+    go_build("relay", "", crabitty_brand::RELAY_BINARY_NAME)
 }
 
 // ------------------------------------------------------------ processes
@@ -455,15 +455,15 @@ pub fn start_relay(bin: &Path, auth: Option<&Authorizer>, tokens: &[&str]) -> Go
 /// A per-run test key (9.7: the only credential format in either
 /// repository): `TESTKEY-` and 32 random base64url characters.
 pub fn test_key() -> String {
-    let b: [u8; 24] = hermitty_crypto::random().expect("random");
+    let b: [u8; 24] = crabitty_crypto::random().expect("random");
     format!(
         "TESTKEY-{}",
-        hermitty_relay_client::encoding::b64_encode(&b)
+        crabitty_relay_client::encoding::b64_encode(&b)
     )
 }
 
 fn sha256_hex(s: &str) -> String {
-    hermitty_relay_client::encoding::hex_encode(&hermitty_crypto::sha256(s.as_bytes()))
+    crabitty_relay_client::encoding::hex_encode(&crabitty_crypto::sha256(s.as_bytes()))
 }
 
 /// The fake entitlement server, its bearer and the key it knows.
@@ -482,12 +482,12 @@ impl Fake {
         let key = test_key();
         let bearer = format!(
             "bearer-{}",
-            hermitty_relay_client::encoding::hex_encode(
-                &hermitty_crypto::random::<16>().expect("random")
+            crabitty_relay_client::encoding::hex_encode(
+                &crabitty_crypto::random::<16>().expect("random")
             )
         );
-        let acct = hermitty_relay_client::encoding::hex_encode(
-            &hermitty_crypto::random::<16>().expect("random"),
+        let acct = crabitty_relay_client::encoding::hex_encode(
+            &crabitty_crypto::random::<16>().expect("random"),
         );
         let svc = r#"{"active": true, "reason": null, "limits": {}}"#;
         let fixture = format!(
@@ -546,14 +546,14 @@ impl Fake {
 
 // ------------------------------------------------------------ grant flow
 
-fn grant_platform(p: Platform) -> hermitty_grant::Platform {
+fn grant_platform(p: Platform) -> crabitty_grant::Platform {
     match p {
-        Platform::Linux => hermitty_grant::Platform::Linux,
-        Platform::Windows => hermitty_grant::Platform::Windows,
-        Platform::Macos => hermitty_grant::Platform::Macos,
-        Platform::Ios => hermitty_grant::Platform::Ios,
-        Platform::Android => hermitty_grant::Platform::Android,
-        Platform::Other => hermitty_grant::Platform::Other,
+        Platform::Linux => crabitty_grant::Platform::Linux,
+        Platform::Windows => crabitty_grant::Platform::Windows,
+        Platform::Macos => crabitty_grant::Platform::Macos,
+        Platform::Ios => crabitty_grant::Platform::Ios,
+        Platform::Android => crabitty_grant::Platform::Android,
+        Platform::Other => crabitty_grant::Platform::Other,
     }
 }
 
@@ -602,7 +602,7 @@ pub fn grant_and_deposit(
         None => service.url(),
     };
     let url = ServiceUrl::parse(&url, svc).expect("service URL");
-    let out = hermitty_grant::request_grants(
+    let out = crabitty_grant::request_grants(
         &service.http(),
         &url,
         &[Subject {
@@ -649,7 +649,7 @@ pub fn through_broker(
         Instant::now() + Duration::from_secs(10),
     )
     .map_err(|e| e.to_string())?;
-    let cfg = hermitty_session_tls::client_config(dev.clone() as Arc<dyn KeySigner>, pin)
+    let cfg = crabitty_session_tls::client_config(dev.clone() as Arc<dyn KeySigner>, pin)
         .map_err(|e| format!("{e:?}"))?;
     TlsTransport::connect_with(
         duplex(ws).map_err(|e| e.to_string())?,
@@ -672,7 +672,7 @@ pub struct BrokerDialer {
     pub dials: std::sync::atomic::AtomicUsize,
 }
 
-impl hermitty_session_client::Dialer for BrokerDialer {
+impl crabitty_session_client::Dialer for BrokerDialer {
     fn dial(&self) -> Result<Box<dyn Transport>, TransportError> {
         self.dials
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -775,7 +775,7 @@ pub fn canaries(n: usize) -> Vec<Vec<u8>> {
     const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     (0..n)
         .map(|_| {
-            let r: [u8; 32] = hermitty_crypto::random().expect("random");
+            let r: [u8; 32] = crabitty_crypto::random().expect("random");
             r.iter().map(|b| A[usize::from(*b) % A.len()]).collect()
         })
         .collect()
@@ -925,7 +925,7 @@ impl Search {
         {
             let mut out = Vec::new();
             let _ =
-                hermitty_session_proto::decompress_bounded(&hay[pos..], 8 << 20, 4096, &mut out);
+                crabitty_session_proto::decompress_bounded(&hay[pos..], 8 << 20, 4096, &mut out);
             self.raw(&out, "zstd", what, &mut hits);
         }
         hits
@@ -963,10 +963,10 @@ pub fn contains(hay: &[u8], needle: &[u8]) -> bool {
 /// pairing step, and the raw checks of revocation), with a reader thread.
 pub struct Dev {
     w: Box<dyn std::io::Write + Send>,
-    enc: hermitty_session_proto::Encoder,
-    rx: std::sync::mpsc::Receiver<hermitty_session_proto::Message>,
-    stop: hermitty_session_transport::ShutdownHandle,
-    pub exporter: hermitty_session_tls::ExporterHandle,
+    enc: crabitty_session_proto::Encoder,
+    rx: std::sync::mpsc::Receiver<crabitty_session_proto::Message>,
+    stop: crabitty_session_transport::ShutdownHandle,
+    pub exporter: crabitty_session_tls::ExporterHandle,
     seq: u32,
 }
 
@@ -978,7 +978,7 @@ impl Drop for Dev {
 
 impl Dev {
     pub fn new(mut t: TlsTransport) -> Self {
-        use hermitty_session_proto::{Decoder, FRAME_HEADER_LEN, FrameHeader, Limits, Message};
+        use crabitty_session_proto::{Decoder, FRAME_HEADER_LEN, FrameHeader, Limits, Message};
         let w = t.split_writer().expect("split writer");
         let stop = t.shutdown_handle();
         let exporter = t.exporter_handle();
@@ -987,7 +987,7 @@ impl Dev {
             .name("exit6-dev".into())
             .spawn(move || {
                 let mut dec = Decoder::new(Limits::default());
-                dec.set_max_frame(hermitty_session_proto::MAX_MAX_FRAME);
+                dec.set_max_frame(crabitty_session_proto::MAX_MAX_FRAME);
                 loop {
                     let mut head = [0u8; FRAME_HEADER_LEN];
                     if t.read_exact(&mut head).is_err() {
@@ -1014,8 +1014,8 @@ impl Dev {
             .expect("reader thread");
         Self {
             w,
-            enc: hermitty_session_proto::Encoder::new(
-                hermitty_session_proto::DEFAULT_MAX_FRAME,
+            enc: crabitty_session_proto::Encoder::new(
+                crabitty_session_proto::DEFAULT_MAX_FRAME,
                 false,
             ),
             rx,
@@ -1025,14 +1025,14 @@ impl Dev {
         }
     }
 
-    pub fn send(&mut self, m: hermitty_session_proto::Message) {
+    pub fn send(&mut self, m: crabitty_session_proto::Message) {
         let mut out = Vec::new();
         self.enc.encode(&m, &mut out).expect("encodes");
         let _ = self.w.write_all(&out).and_then(|()| self.w.flush());
     }
 
     pub fn control(&mut self, c: ControlMsg) {
-        self.send(hermitty_session_proto::Message::Control(c));
+        self.send(crabitty_session_proto::Message::Control(c));
     }
 
     /// Skips messages until one matches; panics on a close or after 30 s.
@@ -1043,7 +1043,7 @@ impl Dev {
                 .rx
                 .recv_timeout(end.saturating_duration_since(Instant::now()))
             {
-                Ok(hermitty_session_proto::Message::Control(c)) if f(&c) => return c,
+                Ok(crabitty_session_proto::Message::Control(c)) if f(&c) => return c,
                 Ok(_) => {}
                 Err(e) => panic!("no {what}: {e:?}"),
             }
@@ -1068,15 +1068,15 @@ impl Dev {
     /// `ClientHello` (Mobile) and the daemon's answer; `resume` asks to
     /// resume.
     pub fn hello(&mut self, resume: bool) -> ControlMsg {
-        use hermitty_session_proto::{DEFAULT_MAX_FRAME, features};
+        use crabitty_session_proto::{DEFAULT_MAX_FRAME, features};
         self.control(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "exit6".into(),
-            client_kind: hermitty_session_proto::msg::ClientKind::Mobile,
+            client_kind: crabitty_session_proto::msg::ClientKind::Mobile,
             features: features::OFFERED & !features::ZSTD,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
             max_frame: DEFAULT_MAX_FRAME,
             resume,
         });
@@ -1091,9 +1091,9 @@ impl Dev {
     /// Attaches to `target`: the first pane.
     pub fn attach(
         &mut self,
-        target: hermitty_session_proto::msg::SessionTarget,
-        params: hermitty_session_proto::msg::AttachParams,
-    ) -> hermitty_session_proto::ids::PaneId {
+        target: crabitty_session_proto::msg::SessionTarget,
+        params: crabitty_session_proto::msg::AttachParams,
+    ) -> crabitty_session_proto::ids::PaneId {
         self.control(ControlMsg::Attach { target, params });
         match self.expect("Attached", |m| {
             matches!(m, ControlMsg::Attached { .. } | ControlMsg::Error { .. })
@@ -1104,11 +1104,11 @@ impl Dev {
     }
 
     /// Types `bytes` into `pane`.
-    pub fn type_into(&mut self, pane: hermitty_session_proto::ids::PaneId, bytes: &[u8]) {
+    pub fn type_into(&mut self, pane: crabitty_session_proto::ids::PaneId, bytes: &[u8]) {
         self.seq += 1;
         let input_seq = self.seq;
-        self.send(hermitty_session_proto::Message::Input(
-            hermitty_session_proto::msg::InputMsg::Input {
+        self.send(crabitty_session_proto::Message::Input(
+            crabitty_session_proto::msg::InputMsg::Input {
                 pane,
                 input_seq,
                 bytes: bytes.to_vec(),
@@ -1126,19 +1126,19 @@ pub fn pair_through_broker(
     dev: &Arc<Identity>,
 ) -> (
     Dev,
-    hermitty_session_proto::msg::DeviceRole,
+    crabitty_session_proto::msg::DeviceRole,
     Ticket,
     BrokerUrl,
 ) {
-    let uri = hermitty_pairing::PairUri::parse(uri).expect("pairing URI");
+    let uri = crabitty_pairing::PairUri::parse(uri).expect("pairing URI");
     let (burl, inv) = uri.broker.clone().expect("a broker route in the URI");
-    assert_eq!(inv.flags, hermitty_broker_client::FLAG_SINGLE_USE);
+    assert_eq!(inv.flags, crabitty_broker_client::FLAG_SINGLE_USE);
     let burl = BrokerUrl::parse(&burl, false).expect("broker URL");
     let t = through_broker(&burl, &inv, dev, PinnedKeys::KeyId(uri.daemon_key_id))
         .expect("through the broker");
     let mut d = Dev::new(t);
     assert!(matches!(d.hello(false), ControlMsg::ServerHello { .. }));
-    let proof = hermitty_pairing::pair_proof(
+    let proof = crabitty_pairing::pair_proof(
         uri.secret.as_bytes(),
         &uri.inv_id,
         &dev.public(),
@@ -1168,13 +1168,13 @@ pub fn pair_through_broker(
 /// URI.
 pub fn invite_broker(
     admin: &TestConn,
-    role: hermitty_session_proto::msg::DeviceRole,
+    role: crabitty_session_proto::msg::DeviceRole,
     tls: bool,
 ) -> String {
     admin.send(ControlMsg::InviteCreate {
         role,
         ttl_s: 120,
-        via: hermitty_session_proto::msg::InviteVia { tls, broker: true },
+        via: crabitty_session_proto::msg::InviteVia { tls, broker: true },
         join: false,
     });
     match admin.expect("Invitation", |m| {
@@ -1189,39 +1189,39 @@ pub fn invite_broker(
 
 /// Loopback limits for tests that pair and connect many times a minute
 /// (the spec's own limits are exit test 12's subject).
-pub fn relaxed() -> hermitty_sessiond::listen::NetLimits {
-    let r = hermitty_sessiond::listen::Rate {
+pub fn relaxed() -> crabitty_sessiond::listen::NetLimits {
+    let r = crabitty_sessiond::listen::Rate {
         per_minute: 600,
         burst: 200,
     };
-    hermitty_sessiond::listen::NetLimits {
+    crabitty_sessiond::listen::NetLimits {
         per_addr_handshakes: r,
         per_addr_unpaired: r,
-        ..hermitty_sessiond::listen::NetLimits::default()
+        ..crabitty_sessiond::listen::NetLimits::default()
     }
 }
 
 /// Waits until the daemon's broker link is registered.
-pub fn wait_registered(td: &hermitty_sessiond::testing::TestDaemon, broker: &GoService) {
+pub fn wait_registered(td: &crabitty_sessiond::testing::TestDaemon, broker: &GoService) {
     let link = td
         .phase6()
         .and_then(|w| w.broker.clone())
         .expect("the daemon's broker link");
     assert!(
         wait_for(SLOW, || matches!(
-            hermitty_sessiond::msg::BrokerPort::state(&*link),
-            hermitty_session_proto::msg::BrokerState::Registered { .. }
+            crabitty_sessiond::msg::BrokerPort::state(&*link),
+            crabitty_session_proto::msg::BrokerState::Registered { .. }
         )),
         "not registered: {:?}\n{}",
-        hermitty_sessiond::msg::BrokerPort::state(&*link),
+        crabitty_sessiond::msg::BrokerPort::state(&*link),
         broker.log_text()
     );
 }
 
 /// A test daemon (scripted panes, its own registry, loopback TLS with
 /// `tls`) whose broker link registers with `broker`.
-pub fn broker_daemon(broker: &GoService, tls: bool) -> hermitty_sessiond::testing::TestDaemon {
-    hermitty_sessiond::testing::TestDaemon::start_with(hermitty_sessiond::testing::TestOptions {
+pub fn broker_daemon(broker: &GoService, tls: bool) -> crabitty_sessiond::testing::TestDaemon {
+    crabitty_sessiond::testing::TestDaemon::start_with(crabitty_sessiond::testing::TestOptions {
         scripted: true,
         services: true,
         tls_listen: tls.then(|| "127.0.0.1:0".parse().expect("address")),
@@ -1233,7 +1233,7 @@ pub fn broker_daemon(broker: &GoService, tls: bool) -> hermitty_sessiond::testin
             broker.url()
         ),
         broker_url: Some(broker.url()),
-        ..hermitty_sessiond::testing::TestOptions::default()
+        ..crabitty_sessiond::testing::TestOptions::default()
     })
     .expect("test daemon")
 }
@@ -1243,7 +1243,7 @@ pub fn broker_daemon(broker: &GoService, tls: bool) -> hermitty_sessiond::testin
 /// test daemon whose broker link registered with the tunnel grant a device
 /// obtained with the `TESTKEY-` credential and deposited (9.6).
 pub struct Hosted {
-    pub td: hermitty_sessiond::testing::TestDaemon,
+    pub td: crabitty_sessiond::testing::TestDaemon,
     pub admin: TestConn,
     pub daemon_key: PublicKey,
     pub broker: GoService,
@@ -1257,7 +1257,7 @@ impl Hosted {
         let (broker_bin, fake_bin) = match bins {
             Ok(b) => b,
             Err(why) => {
-                hermitty_sessiond::testing::skip(test, &why);
+                crabitty_sessiond::testing::skip(test, &why);
                 return None;
             }
         };
@@ -1277,13 +1277,13 @@ impl Hosted {
     }
 
     /// The broker as the daemon's link sees it.
-    pub fn link_state(&self) -> hermitty_session_proto::msg::BrokerState {
+    pub fn link_state(&self) -> crabitty_session_proto::msg::BrokerState {
         let link = self
             .td
             .phase6()
             .and_then(|w| w.broker.clone())
             .expect("the daemon's broker link");
-        hermitty_sessiond::msg::BrokerPort::state(&*link)
+        crabitty_sessiond::msg::BrokerPort::state(&*link)
     }
 }
 
@@ -1293,35 +1293,35 @@ impl Hosted {
 /// `AttachedSession`) and what it received (the Phase 5 exit tests'
 /// `support::Client`, over any dialer).
 pub struct Remote {
-    pub link: hermitty_session_client::AttachedSession,
-    pub panes: BTreeMap<hermitty_core::layout::PaneId, Box<hermitty_core::Pane>>,
-    pub view: Option<Box<hermitty_core::session::LayoutView>>,
+    pub link: crabitty_session_client::AttachedSession,
+    pub panes: BTreeMap<crabitty_core::layout::PaneId, Box<crabitty_core::Pane>>,
+    pub view: Option<Box<crabitty_core::session::LayoutView>>,
     pub size: Option<(u16, u16)>,
-    pub metas: BTreeMap<hermitty_core::layout::PaneId, hermitty_session_proto::layout::PaneMetaDoc>,
+    pub metas: BTreeMap<crabitty_core::layout::PaneId, crabitty_session_proto::layout::PaneMetaDoc>,
     pub clip_writes: Vec<Vec<u8>>,
     pub other: Vec<String>,
 }
 
 struct NoWake;
 
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }
 
 /// Full history (vt-core spec 8).
-pub const FULL: hermitty_vt_core::snapshot::SaveOptions =
-    hermitty_vt_core::snapshot::SaveOptions { history_rows: None };
+pub const FULL: crabitty_vt_core::snapshot::SaveOptions =
+    crabitty_vt_core::snapshot::SaveOptions { history_rows: None };
 
 impl Remote {
     /// Attaches to session `name` (it exists) through `dialer` as `kind`.
     pub fn attach(
-        dialer: Arc<dyn hermitty_session_client::Dialer>,
-        kind: hermitty_session_proto::msg::ClientKind,
+        dialer: Arc<dyn crabitty_session_client::Dialer>,
+        kind: crabitty_session_proto::msg::ClientKind,
         name: &str,
         cols: u16,
         rows: u16,
     ) -> Self {
-        let timing = hermitty_session_client::Timing {
+        let timing = crabitty_session_client::Timing {
             hello: Duration::from_secs(10),
             request: Duration::from_secs(30),
             ping_after: Duration::from_secs(5),
@@ -1330,19 +1330,19 @@ impl Remote {
             backoff_max: Duration::from_millis(500),
             prompt_expiry: Duration::from_secs(5),
         };
-        let c = hermitty_session_client::Connection::dial(
+        let c = crabitty_session_client::Connection::dial(
             dialer,
-            hermitty_session_client::HelloOptions::new(kind, "0.0.0"),
+            crabitty_session_client::HelloOptions::new(kind, "0.0.0"),
             timing,
         )
         .expect("hello through the broker");
         let link = c
             .attach(
-                hermitty_session_client::AttachRequest {
-                    kind: hermitty_session_client::AttachKind::Existing(
-                        hermitty_session_proto::msg::SessionTarget::Name(name.into()),
+                crabitty_session_client::AttachRequest {
+                    kind: crabitty_session_client::AttachKind::Existing(
+                        crabitty_session_proto::msg::SessionTarget::Name(name.into()),
                     ),
-                    params: hermitty_sessiond::testing::attach_params(cols, rows),
+                    params: crabitty_sessiond::testing::attach_params(cols, rows),
                     detach_others: false,
                 },
                 Arc::new(NoWake),
@@ -1362,7 +1362,7 @@ impl Remote {
     }
 
     pub fn pump(&mut self) {
-        use hermitty_core::session::SessionUpdate;
+        use crabitty_core::session::SessionUpdate;
         for u in self.link.take_updates() {
             match u {
                 SessionUpdate::Layout(v) => self.view = Some(v),
@@ -1399,12 +1399,12 @@ impl Remote {
         }
     }
 
-    pub fn view(&self) -> &hermitty_core::session::LayoutView {
+    pub fn view(&self) -> &crabitty_core::session::LayoutView {
         self.view.as_deref().expect("a layout")
     }
 
     /// This process's id of wire pane `w`.
-    pub fn core_of(&self, w: hermitty_session_proto::ids::PaneId) -> hermitty_core::layout::PaneId {
+    pub fn core_of(&self, w: crabitty_session_proto::ids::PaneId) -> crabitty_core::layout::PaneId {
         self.view()
             .facts
             .iter()
@@ -1414,7 +1414,7 @@ impl Remote {
     }
 
     /// Types `bytes` into wire pane `w`.
-    pub fn type_into(&self, w: hermitty_session_proto::ids::PaneId, bytes: &[u8]) {
+    pub fn type_into(&self, w: crabitty_session_proto::ids::PaneId, bytes: &[u8]) {
         self.link
             .input_sink(self.core_of(w))
             .expect("an input sink")
@@ -1424,9 +1424,9 @@ impl Remote {
 
 /// The daemon's pane `w`: its full saved state.
 pub fn daemon_state(
-    td: &hermitty_sessiond::testing::TestDaemon,
-    w: hermitty_session_proto::ids::PaneId,
-) -> hermitty_vt_core::snapshot::SavedState {
+    td: &crabitty_sessiond::testing::TestDaemon,
+    w: crabitty_session_proto::ids::PaneId,
+) -> crabitty_vt_core::snapshot::SavedState {
     let h = td.handle().panes().get(w).expect("the daemon's pane");
     h.snapshot(&FULL).0
 }
@@ -1435,9 +1435,9 @@ pub fn daemon_state(
 /// client's pane equals the daemon's exactly (the Phase 5 equality check,
 /// remote-sessions 23.5 test 1).
 pub fn assert_pane_equal(
-    td: &hermitty_sessiond::testing::TestDaemon,
+    td: &crabitty_sessiond::testing::TestDaemon,
     c: &mut Remote,
-    w: hermitty_session_proto::ids::PaneId,
+    w: crabitty_session_proto::ids::PaneId,
     what: &str,
 ) {
     let core = c.core_of(w);
@@ -1469,14 +1469,14 @@ pub fn assert_pane_equal(
 /// independent read-only attachment), with the header fields a client
 /// fills from other messages cleared.
 pub fn daemon_doc_body(
-    td: &hermitty_sessiond::testing::TestDaemon,
+    td: &crabitty_sessiond::testing::TestDaemon,
     name: &str,
     cols: u16,
     rows: u16,
-) -> (u64, hermitty_session_proto::layout::LayoutDoc) {
-    use hermitty_session_proto::msg::{Role, SessionTarget, Subscription, ViewMode};
+) -> (u64, crabitty_session_proto::layout::LayoutDoc) {
+    use crabitty_session_proto::msg::{Role, SessionTarget, Subscription, ViewMode};
     let c = td.connect();
-    let mut p = hermitty_sessiond::testing::attach_params(cols, rows);
+    let mut p = crabitty_sessiond::testing::attach_params(cols, rows);
     p.role = Role::ReadOnly;
     p.view = ViewMode::Independent;
     p.subscribe = Subscription::None;
@@ -1496,15 +1496,15 @@ pub fn daemon_doc_body(
 
 /// The parts of a layout document a client and the daemon must agree on.
 pub fn doc_body(
-    mut d: hermitty_session_proto::layout::LayoutDoc,
-) -> hermitty_session_proto::layout::LayoutDoc {
+    mut d: crabitty_session_proto::layout::LayoutDoc,
+) -> crabitty_session_proto::layout::LayoutDoc {
     d.rev = 0;
     d.daemon_now_ms = 0;
-    d.session = hermitty_session_proto::ids::SessionId(0);
+    d.session = crabitty_session_proto::ids::SessionId(0);
     d.name.clear();
     d.cols = 0;
     d.rows = 0;
-    d.policy = hermitty_session_proto::intent::SizePolicy::default();
+    d.policy = crabitty_session_proto::intent::SizePolicy::default();
     d.panes.sort_by_key(|f| f.pane.0);
     d
 }
@@ -1513,7 +1513,7 @@ pub fn doc_body(
 /// daemon may publish a change after the output that caused it, so the
 /// client waits for the daemon's revision).
 pub fn assert_layout_equal(
-    td: &hermitty_sessiond::testing::TestDaemon,
+    td: &crabitty_sessiond::testing::TestDaemon,
     c: &mut Remote,
     name: &str,
     what: &str,

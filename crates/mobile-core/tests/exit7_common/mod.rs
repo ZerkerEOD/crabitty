@@ -11,7 +11,7 @@
 //!
 //! Skips: without the services checkout (`<ENV_PREFIX>_SERVICES_REPO`, else
 //! the sibling checkout) or without Go, a test says why on a `skipping:`
-//! line through `hermitty_sessiond::testing::skip` and returns. With both,
+//! line through `crabitty_sessiond::testing::skip` and returns. With both,
 //! a failed build fails the test (the remote runner has both).
 
 #![allow(
@@ -36,19 +36,19 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, PublicKey};
-use hermitty_grant::{GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
-use hermitty_mobile_core::api::rt::{Clock, SystemClock};
-use hermitty_mobile_core::testing::{
+use crabitty_crypto::{Identity, PublicKey};
+use crabitty_grant::{GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
+use crabitty_mobile_core::api::rt::{Clock, SystemClock};
+use crabitty_mobile_core::testing::{
     ManualClock, RecordingCoreEvents, RecordingTerminalEvents, TestTrust, config,
 };
-use hermitty_mobile_core::{
+use crabitty_mobile_core::{
     AttachOptions, AttachTarget, HardwareLevel, HostSummary, MobileCore, PlatformError,
     PlatformKeyStore, PlatformSigner, TerminalSession,
 };
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{ControlMsg, DeviceRole, InviteVia, Platform, ServiceKind};
-use hermitty_sessiond::testing::{TestConn, TestDaemon, TestOptions, private_root};
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{ControlMsg, DeviceRole, InviteVia, Platform, ServiceKind};
+use crabitty_sessiond::testing::{TestConn, TestDaemon, TestOptions, private_root};
 
 /// How long one step may take on a loaded CI host (a Go build, a service
 /// start, a dial with its backoff).
@@ -120,7 +120,7 @@ pub fn now_ms() -> u64 {
 
 /// Says why a test skips (the exit script reports it; never a pass).
 pub fn skip(test: &str, why: &str) {
-    hermitty_sessiond::testing::skip(test, why);
+    crabitty_sessiond::testing::skip(test, why);
 }
 
 // ------------------------------------------------------- platform fakes
@@ -141,7 +141,7 @@ impl TestSigner {
 
     /// The device key (`api::platform::DEVICE_KEY_ALIAS`).
     pub fn device(&self) -> Arc<Identity> {
-        self.identity(hermitty_mobile_core::api::platform::DEVICE_KEY_ALIAS)
+        self.identity(crabitty_mobile_core::api::platform::DEVICE_KEY_ALIAS)
             .expect("the device key was made")
     }
 }
@@ -163,7 +163,7 @@ impl PlatformSigner for TestSigner {
     fn sign(&self, alias: String, message: Vec<u8>) -> Result<Vec<u8>, PlatformError> {
         let id = self.identity(&alias).ok_or_else(|| failed("no such key"))?;
         let sig = id.try_sign(&message).map_err(|e| failed(e.to_string()))?;
-        Ok(hermitty_mobile_core::api::platform::fixed_to_der(&sig))
+        Ok(crabitty_mobile_core::api::platform::fixed_to_der(&sig))
     }
 
     fn delete_key(&self, alias: String) -> Result<(), PlatformError> {
@@ -305,7 +305,7 @@ impl Phone {
         host: &str,
         target: AttachTarget,
         read_only: bool,
-    ) -> Result<(Arc<TerminalSession>, Arc<RecordingTerminalEvents>), hermitty_mobile_core::CoreError>
+    ) -> Result<(Arc<TerminalSession>, Arc<RecordingTerminalEvents>), crabitty_mobile_core::CoreError>
     {
         let ev = Arc::new(RecordingTerminalEvents::default());
         let t = wait(self.core.attach(
@@ -339,15 +339,15 @@ impl Phone {
 // ------------------------------------------------------------- the daemon
 
 /// Loopback limits for tests that pair and connect many times a minute.
-pub fn relaxed() -> hermitty_sessiond::listen::NetLimits {
-    let r = hermitty_sessiond::listen::Rate {
+pub fn relaxed() -> crabitty_sessiond::listen::NetLimits {
+    let r = crabitty_sessiond::listen::Rate {
         per_minute: 600,
         burst: 200,
     };
-    hermitty_sessiond::listen::NetLimits {
+    crabitty_sessiond::listen::NetLimits {
         per_addr_handshakes: r,
         per_addr_unpaired: r,
-        ..hermitty_sessiond::listen::NetLimits::default()
+        ..crabitty_sessiond::listen::NetLimits::default()
     }
 }
 
@@ -366,11 +366,11 @@ pub fn tls_daemon(extra: impl FnOnce(&mut TestOptions)) -> TestDaemon {
 }
 
 /// The wire role of the interface's role.
-pub fn wire_role(r: hermitty_mobile_core::DeviceRole) -> DeviceRole {
+pub fn wire_role(r: crabitty_mobile_core::DeviceRole) -> DeviceRole {
     match r {
-        hermitty_mobile_core::DeviceRole::ReadOnly => DeviceRole::ReadOnly,
-        hermitty_mobile_core::DeviceRole::ReadWrite => DeviceRole::ReadWrite,
-        hermitty_mobile_core::DeviceRole::Admin => DeviceRole::Admin,
+        crabitty_mobile_core::DeviceRole::ReadOnly => DeviceRole::ReadOnly,
+        crabitty_mobile_core::DeviceRole::ReadWrite => DeviceRole::ReadWrite,
+        crabitty_mobile_core::DeviceRole::Admin => DeviceRole::Admin,
     }
 }
 
@@ -384,7 +384,7 @@ pub struct Inv {
 /// `InviteCreate` with these routes.
 pub fn invite(
     admin: &TestConn,
-    role: hermitty_mobile_core::DeviceRole,
+    role: crabitty_mobile_core::DeviceRole,
     tls: bool,
     broker: bool,
     join: bool,
@@ -413,7 +413,7 @@ pub fn invite(
 }
 
 /// A detached session named `name`; its id.
-pub fn session(admin: &TestConn, name: &str) -> hermitty_session_proto::ids::SessionId {
+pub fn session(admin: &TestConn, name: &str) -> crabitty_session_proto::ids::SessionId {
     admin.send(ControlMsg::NewSession {
         name: Some(name.into()),
         launch: Launch::default(),
@@ -429,7 +429,7 @@ pub fn session(admin: &TestConn, name: &str) -> hermitty_session_proto::ids::Ses
 }
 
 /// The newest scripted pane.
-pub fn last_pane(td: &TestDaemon) -> hermitty_session_proto::ids::PaneId {
+pub fn last_pane(td: &TestDaemon) -> crabitty_session_proto::ids::PaneId {
     *td.scripts().started().last().expect("a pane")
 }
 
@@ -463,11 +463,11 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
 /// `<dir>-services` beside an ancestor of this crate.
 pub fn services_repo() -> Option<PathBuf> {
     let ok = |p: &Path| p.join("go.mod").is_file() && p.join("cmd").is_dir();
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     if let Some(p) = std::env::var_os(var) {
         return Some(PathBuf::from(p)).filter(|p| ok(p));
     }
-    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    let dir = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&dir))
@@ -493,7 +493,7 @@ pub fn go_binary(cmd: &str, tags: &str) -> Result<PathBuf, String> {
     let Some(repo) = services_repo() else {
         return Err(format!(
             "the services checkout was not found (set {}_SERVICES_REPO)",
-            hermitty_brand::ENV_PREFIX
+            crabitty_brand::ENV_PREFIX
         ));
     };
     if !repo.join("cmd").join(cmd).is_dir() {
@@ -682,15 +682,15 @@ fn grant_key(bin: &Path, dir: &Dir) -> PathBuf {
 /// A per-run test key (the only credential format in either repository):
 /// `TESTKEY-` and 32 random base64url characters.
 pub fn test_key() -> String {
-    let b: [u8; 24] = hermitty_crypto::random().expect("random");
+    let b: [u8; 24] = crabitty_crypto::random().expect("random");
     format!(
         "TESTKEY-{}",
-        hermitty_relay_client::encoding::b64_encode(&b)
+        crabitty_relay_client::encoding::b64_encode(&b)
     )
 }
 
 fn sha256_hex(s: &str) -> String {
-    hermitty_relay_client::encoding::hex_encode(&hermitty_crypto::sha256(s.as_bytes()))
+    crabitty_relay_client::encoding::hex_encode(&crabitty_crypto::sha256(s.as_bytes()))
 }
 
 /// The fake entitlement server with one active key for every service, no
@@ -712,8 +712,8 @@ impl Supporter {
         let bearer = test_key();
         let bearer_file = dir.path("bearer");
         write_private(&bearer_file, bearer.as_bytes());
-        let acct = hermitty_relay_client::encoding::hex_encode(
-            &hermitty_crypto::random::<16>().expect("random"),
+        let acct = crabitty_relay_client::encoding::hex_encode(
+            &crabitty_crypto::random::<16>().expect("random"),
         );
         let svc = serde_json::json!({ "active": true, "reason": null, "limits": {} });
         let fixture = serde_json::json!({
@@ -834,7 +834,7 @@ pub fn relay_record(relay: &GoService) -> Vec<(String, Vec<u8>)> {
             let v: serde_json::Value = serde_json::from_str(l).ok()?;
             Some((
                 v["token"].as_str()?.to_owned(),
-                hermitty_relay_client::encoding::b64_decode(v["payload"].as_str()?)?,
+                crabitty_relay_client::encoding::b64_decode(v["payload"].as_str()?)?,
             ))
         })
         .collect()
@@ -848,14 +848,14 @@ fn kind_of(s: Service) -> ServiceKind {
     }
 }
 
-fn grant_platform(p: Platform) -> hermitty_grant::Platform {
+fn grant_platform(p: Platform) -> crabitty_grant::Platform {
     match p {
-        Platform::Linux => hermitty_grant::Platform::Linux,
-        Platform::Windows => hermitty_grant::Platform::Windows,
-        Platform::Macos => hermitty_grant::Platform::Macos,
-        Platform::Ios => hermitty_grant::Platform::Ios,
-        Platform::Android => hermitty_grant::Platform::Android,
-        Platform::Other => hermitty_grant::Platform::Other,
+        Platform::Linux => crabitty_grant::Platform::Linux,
+        Platform::Windows => crabitty_grant::Platform::Windows,
+        Platform::Macos => crabitty_grant::Platform::Macos,
+        Platform::Ios => crabitty_grant::Platform::Ios,
+        Platform::Android => crabitty_grant::Platform::Android,
+        Platform::Other => crabitty_grant::Platform::Other,
     }
 }
 
@@ -886,7 +886,7 @@ pub fn grant_and_deposit(
     let key = PublicKey::from_sec1(&key).expect("daemon key");
     let url = ServiceUrl::parse(&format!("http://{credential}@{}", service.addr), svc)
         .expect("service URL");
-    let out = hermitty_grant::request_grants(
+    let out = crabitty_grant::request_grants(
         &service.http(),
         &url,
         &[Subject {
@@ -921,13 +921,13 @@ pub fn wait_registered(td: &TestDaemon, broker: &GoService) {
         .expect("the daemon's broker link");
     let end = Instant::now() + SLOW;
     while !matches!(
-        hermitty_sessiond::msg::BrokerPort::state(&*link),
-        hermitty_session_proto::msg::BrokerState::Registered { .. }
+        crabitty_sessiond::msg::BrokerPort::state(&*link),
+        crabitty_session_proto::msg::BrokerState::Registered { .. }
     ) {
         assert!(
             Instant::now() < end,
             "not registered: {:?}\n{}",
-            hermitty_sessiond::msg::BrokerPort::state(&*link),
+            crabitty_sessiond::msg::BrokerPort::state(&*link),
             broker.log_text()
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -1029,7 +1029,7 @@ pub fn canaries(n: usize) -> Vec<Vec<u8>> {
     const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     (0..n)
         .map(|_| {
-            let r: [u8; 32] = hermitty_crypto::random().expect("random");
+            let r: [u8; 32] = crabitty_crypto::random().expect("random");
             r.iter().map(|b| A[usize::from(*b) % A.len()]).collect()
         })
         .collect()
@@ -1175,7 +1175,7 @@ impl Search {
         {
             let mut out = Vec::new();
             let _ =
-                hermitty_session_proto::decompress_bounded(&hay[pos..], 8 << 20, 4096, &mut out);
+                crabitty_session_proto::decompress_bounded(&hay[pos..], 8 << 20, 4096, &mut out);
             self.raw(&out, "zstd", what, &mut hits);
         }
         hits
@@ -1187,7 +1187,7 @@ impl Search {
 /// A workspace binary built beside the tests (`cargo build --workspace
 /// --bins`, which `scripts/phase7/exit.sh` runs first).
 pub fn workspace_binary(name: &str) -> Result<PathBuf, String> {
-    hermitty_sessiond::testing::built_binary(name).ok_or_else(|| {
+    crabitty_sessiond::testing::built_binary(name).ok_or_else(|| {
         format!("{name} is not built beside the tests (cargo build --workspace --bins)")
     })
 }
@@ -1195,7 +1195,7 @@ pub fn workspace_binary(name: &str) -> Result<PathBuf, String> {
 /// A clock for the daemon's device registry (`TestOptions::device_clock`)
 /// that runs `back` milliseconds behind the wall clock; the test moves
 /// `back`.
-pub fn lagging_clock(back: Arc<AtomicU64>) -> hermitty_sessiond::devices::WallClock {
+pub fn lagging_clock(back: Arc<AtomicU64>) -> crabitty_sessiond::devices::WallClock {
     Arc::new(move || now_ms().saturating_sub(back.load(Ordering::SeqCst)))
 }
 
@@ -1262,7 +1262,7 @@ impl Drop for AgentsWorld {
 /// plugin's TOML table body. `None` (after saying why) without the built
 /// binaries.
 pub fn agents_world(test: &str, scripted: bool, settings: &str) -> Option<AgentsWorld> {
-    let bins = workspace_binary(hermitty_brand::PLUGIN_TOOL_BINARY_NAME)
+    let bins = workspace_binary(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)
         .and_then(|t| Ok((t, workspace_binary("agents")?)));
     let (tool, agents) = match bins {
         Ok(b) => b,
@@ -1341,8 +1341,8 @@ pub fn sandbox_unavailable(message: &str) -> bool {
 pub fn open_agents(
     phone: &Phone,
     host: &str,
-    events: Arc<hermitty_mobile_core::testing::RecordingAgentsEvents>,
-) -> Result<Arc<hermitty_mobile_core::AgentsChannel>, String> {
+    events: Arc<crabitty_mobile_core::testing::RecordingAgentsEvents>,
+) -> Result<Arc<crabitty_mobile_core::AgentsChannel>, String> {
     let end = Instant::now() + SLOW;
     loop {
         match wait(phone.core.agents(host.to_owned(), events.clone())) {

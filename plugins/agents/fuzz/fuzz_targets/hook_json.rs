@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_plugin_agents::fuzz::hook_json(data);
+    crabitty_plugin_agents::fuzz::hook_json(data);
 });

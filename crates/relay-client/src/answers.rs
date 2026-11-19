@@ -19,7 +19,7 @@ pub const MAX_ERROR_ANSWER: usize = 256;
 /// Most notices in one inbox page (spec 15.3.1).
 pub const MAX_PAGE: usize = 100;
 /// Largest sealed notice: an empty-plaintext seal plus 1 KiB of plaintext.
-pub const MAX_SEALED: usize = hermitty_crypto::SEAL_OVERHEAD + MAX_NOTICE_PLAINTEXT;
+pub const MAX_SEALED: usize = crabitty_crypto::SEAL_OVERHEAD + MAX_NOTICE_PLAINTEXT;
 /// Largest notice plaintext (spec 15.3).
 pub const MAX_NOTICE_PLAINTEXT: usize = 1 << 10;
 /// Largest inbox page: 100 notices, each with a base64url sealed notice of
@@ -387,8 +387,8 @@ struct InboxJson<'a> {
 /// length between an empty and a 1 KiB plaintext.
 #[must_use]
 pub fn sealed_framing_ok(b: &[u8]) -> bool {
-    (hermitty_crypto::SEAL_OVERHEAD..=MAX_SEALED).contains(&b.len())
-        && b[0] == hermitty_crypto::SEAL_VERSION
+    (crabitty_crypto::SEAL_OVERHEAD..=MAX_SEALED).contains(&b.len())
+        && b[0] == crabitty_crypto::SEAL_VERSION
 }
 
 /// Parses a `200` inbox page for a request with `after`. The whole page

@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use hermitty_keychain::fake::{Fake, FakeItem, PrivateBus};
-use hermitty_keychain::secret_service::SecretService;
-use hermitty_keychain::{Keychain, KeychainError, schema};
+use crabitty_keychain::fake::{Fake, FakeItem, PrivateBus};
+use crabitty_keychain::secret_service::SecretService;
+use crabitty_keychain::{Keychain, KeychainError, schema};
 
 fn dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("kc-{}-{tag}", std::process::id()));

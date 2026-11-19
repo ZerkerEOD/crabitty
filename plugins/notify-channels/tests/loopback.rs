@@ -8,9 +8,9 @@
 
 mod support;
 
-use hermitty_plugin_notify_channels::http::Secret;
-use hermitty_plugin_notify_channels::sign;
-use hermitty_plugin_notify_channels::{Delivery, deliver, validate};
+use crabitty_plugin_notify_channels::http::Secret;
+use crabitty_plugin_notify_channels::sign;
+use crabitty_plugin_notify_channels::{Delivery, deliver, validate};
 use serde_json::json;
 use support::{Answer, Fake, HOSTILE, Loopback, Seen, no_plain_links};
 

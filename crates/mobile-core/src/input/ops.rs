@@ -5,13 +5,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::links::{self, LinkSource, OpenDecision};
-use hermitty_core::search::{Query, Searcher};
-use hermitty_core::selection::{GridPoint, Selection, SelectionMode};
-use hermitty_render::CellHit;
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::{RowId, RowRef};
-use hermitty_vt_core::input::{
+use crabitty_core::links::{self, LinkSource, OpenDecision};
+use crabitty_core::search::{Query, Searcher};
+use crabitty_core::selection::{GridPoint, Selection, SelectionMode};
+use crabitty_render::CellHit;
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::{RowId, RowRef};
+use crabitty_vt_core::input::{
     Modifiers as VtMods, MouseButton, MouseEvent, MouseEventKind, MouseTracking, NamedKey,
 };
 
@@ -58,7 +58,7 @@ pub(super) fn no_pane() -> PasteOutcome {
 /// and when MTERM draws, so nothing needs waking.
 struct NoWake;
 
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }
 
@@ -622,7 +622,7 @@ fn reveal(input: &SessionInput, fp: &FocusedPane<'_>, row: RowId) {
     let scroll_top = input.lock().scroll_top;
     let new_top = {
         let t = fp.pane.lock();
-        if t.active_screen() != hermitty_vt_core::Screen::Primary {
+        if t.active_screen() != crabitty_vt_core::Screen::Primary {
             return;
         }
         let g = t.grid();

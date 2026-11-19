@@ -1,6 +1,6 @@
 //! `net-fetch` (internal): one `net.fetch` exchange for the GUI's network
 //! broker (ADR 0127 amendment "Plugin network fetches out of the GUI
-//! process"). Reads one request in `hermitty_plugin_host::net_helper`'s
+//! process"). Reads one request in `crabitty_plugin_host::net_helper`'s
 //! format from standard input, performs it with the registry's HTTPS
 //! transport (platform TLS and roots, the system proxy setting, never a
 //! redirect: the broker checks and follows them), connecting only to the
@@ -18,10 +18,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_host::net::Url;
-use hermitty_plugin_host::net_helper::{HelperErrorKind, HelperRequest, HelperResponse, MAX_BODY};
-use hermitty_plugin_registry::http::{PlainHttp, ProxyMode};
-use hermitty_plugin_registry::{ErrorKind, HttpOptions, HttpRequest, HttpsTransport};
+use crabitty_plugin_host::net::Url;
+use crabitty_plugin_host::net_helper::{HelperErrorKind, HelperRequest, HelperResponse, MAX_BODY};
+use crabitty_plugin_registry::http::{PlainHttp, ProxyMode};
+use crabitty_plugin_registry::{ErrorKind, HttpOptions, HttpRequest, HttpsTransport};
 
 mod plain_http;
 

@@ -20,12 +20,12 @@ mod exit6_go;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crabitty_crypto::{Identity, KeySigner, MemoryKeyStore};
+use crabitty_device_agent::{AgentConfig, DeviceAgent, Route, RoutePref};
+use crabitty_pairing::{Platform, Role};
+use crabitty_session_client::{Connection, HelloOptions};
+use crabitty_session_proto::msg::{ClientKind, DeviceRole};
 use exit6_go::{Hosted, invite_broker};
-use hermitty_crypto::{Identity, KeySigner, MemoryKeyStore};
-use hermitty_device_agent::{AgentConfig, DeviceAgent, Route, RoutePref};
-use hermitty_pairing::{Platform, Role};
-use hermitty_session_client::{Connection, HelloOptions};
-use hermitty_session_proto::msg::{ClientKind, DeviceRole};
 
 const TEST: &str = "device_agent_hosted";
 const HOUR_MS: u64 = 3_600_000;
@@ -39,14 +39,14 @@ fn pairs_connects_and_renews_through_the_broker() {
     let Some(h) = Hosted::start(TEST, false, false) else {
         return;
     };
-    let state = hermitty_sessiond::testing::private_root().expect("state");
+    let state = crabitty_sessiond::testing::private_root().expect("state");
     let device = Arc::new(Identity::generate().expect("device key"));
     let agent = DeviceAgent::new(
         AgentConfig {
             state_dir: state.clone(),
             platform: Platform::Ios,
             device_name: "hosted phone".into(),
-            broker_policy: hermitty_broker_client::AddressPolicy::default(),
+            broker_policy: crabitty_broker_client::AddressPolicy::default(),
             connect_step: Duration::from_secs(4),
         },
         device.clone() as Arc<dyn KeySigner>,
@@ -92,7 +92,7 @@ fn pairs_connects_and_renews_through_the_broker() {
 
     // The renewed ticket opens the hosted route; `Auto` preferring it.
     let prefer = Route::Broker {
-        url: hermitty_broker_client::BrokerUrl::parse(&url, false).expect("URL"),
+        url: crabitty_broker_client::BrokerUrl::parse(&url, false).expect("URL"),
         routing_id: rid,
     };
     let c = agent

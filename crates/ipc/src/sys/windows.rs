@@ -269,7 +269,7 @@ pub(crate) fn endpoint_from(_env: &dyn Fn(&str) -> Option<OsString>) -> Result<P
     let me = our_identity()?;
     Ok(PathBuf::from(format!(
         r"\\.\pipe\{}-instance-{}-{}",
-        hermitty_brand::DIR_NAME,
+        crabitty_brand::DIR_NAME,
         me.sid,
         session_id()?
     )))

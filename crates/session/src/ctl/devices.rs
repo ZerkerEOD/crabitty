@@ -26,10 +26,10 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use hermitty_core::launch::exit_code;
-use hermitty_session_client::{DaemonKeyRotation, DeviceChange, fingerprint};
-use hermitty_session_proto::msg::{DeviceInfo, DeviceRole, RotationStep};
-use hermitty_session_proto::text::sanitize;
+use crabitty_core::launch::exit_code;
+use crabitty_session_client::{DaemonKeyRotation, DeviceChange, fingerprint};
+use crabitty_session_proto::msg::{DeviceInfo, DeviceRole, RotationStep};
+use crabitty_session_proto::text::sanitize;
 
 use super::pair::common::{
     self, Args, Connect, Daemon, ago, fail, hex, platform_name, req_fail, role_name,
@@ -46,7 +46,7 @@ pub(super) fn usage() -> String {
          {0} devices rotate-route [-H HOST] [-y]\n       \
          {0} devices rotate-key [--finish] [-y]\n       \
          (DEVICE: a name, a SHA256: fingerprint or a key id in hex)",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     )
 }
 
@@ -301,7 +301,7 @@ pub(crate) fn run(op: &Op, host: Option<&str>, c: &dyn Connect, con: &mut Consol
 
 /// `devices rotate-key` (7.7): one line per paired host.
 fn rotate_key(d: &mut dyn Daemon, con: &mut Console<'_>, finish: bool, yes: bool) -> u8 {
-    use hermitty_session_proto::msg::OwnKeyOutcome as O;
+    use crabitty_session_proto::msg::OwnKeyOutcome as O;
     if finish {
         let q = "Make the new key this device's own now? Paired hosts that were not reached \
                  refuse this device afterwards and must be paired again. [y/N] ";
@@ -356,7 +356,7 @@ fn rotate_key(d: &mut dyn Daemon, con: &mut Console<'_>, finish: bool, yes: bool
             con.out,
             "{left} host{} still on the old key: run `{} devices rotate-key` again when {} reachable, or add --finish",
             if left == 1 { " is" } else { "s are" },
-            hermitty_brand::BINARY_NAME,
+            crabitty_brand::BINARY_NAME,
             if left == 1 { "it is" } else { "they are" },
         );
         exit_code::FAILURE
@@ -467,7 +467,7 @@ fn rotate(
                 con.out,
                 "Paired devices acknowledge the next key as they connect. Switch with \
                  `{} devices rotate-daemon-key --switch` once all did (or after 30 days).",
-                hermitty_brand::BINARY_NAME
+                crabitty_brand::BINARY_NAME
             );
         }
         RotationStep::Switch { .. } => {
@@ -510,7 +510,7 @@ fn print_rotation(con: &mut Console<'_>, r: &DaemonKeyRotation) {
 mod tests {
     use std::collections::VecDeque;
 
-    use hermitty_session_proto::msg::{ErrorCode, Platform};
+    use crabitty_session_proto::msg::{ErrorCode, Platform};
 
     use super::super::pair::common::testing::{
         DaemonConnect, Fake, FakeConnect, Io, test_daemon, words,
@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn rotate_key_lists_each_host_and_finishes_on_request() {
-        use hermitty_session_proto::msg::OwnKeyOutcome as O;
+        use crabitty_session_proto::msg::OwnKeyOutcome as O;
         assert_eq!(
             parse(&words(&["rotate-key"])).unwrap(),
             (
@@ -772,7 +772,7 @@ mod tests {
         assert!(parse(&words(&["rotate-key", "-H", "box"])).is_err());
         assert!(parse(&words(&["rotate-key", "--switch"])).is_err());
         let f = Fake {
-            own_key: Some(hermitty_session_client::OwnKeyRotation {
+            own_key: Some(crabitty_session_client::OwnKeyRotation {
                 current_key_id: [1; 16],
                 next_key_id: Some([2; 16]),
                 results: vec![
@@ -842,7 +842,7 @@ mod tests {
         );
         assert!(io.err().contains("broker link is off"), "{}", io.err());
         // Register this device over the bootstrap, then manage it.
-        let dir = hermitty_sessiond::testing::private_root().expect("dir");
+        let dir = crabitty_sessiond::testing::private_root().expect("dir");
         let path = dir.join("device").join("install-id");
         let mut io = Io::new("");
         assert_eq!(

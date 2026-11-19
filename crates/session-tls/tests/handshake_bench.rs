@@ -18,11 +18,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::Identity;
-use hermitty_session_tls::{
+use crabitty_crypto::Identity;
+use crabitty_session_tls::{
     ConnPolicy, Duplex, PinnedKeys, TlsTransport, client_config, server_config,
 };
-use hermitty_session_transport::PeerKind;
+use crabitty_session_transport::PeerKind;
 
 const N: usize = 300;
 const WARMUP: usize = 20;

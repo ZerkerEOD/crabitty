@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use hermitty_relay_client::Exchange;
+use crabitty_relay_client::Exchange;
 
 use super::tests::{ABYSSAL, CONFIG, Desk, Phone, TIDEPOOL};
 
@@ -22,12 +22,12 @@ use super::tests::{ABYSSAL, CONFIG, Desk, Phone, TIDEPOOL};
 mod http;
 
 fn services_repo() -> Option<PathBuf> {
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     let ok = |p: &Path| p.join("go.mod").is_file() && p.join("cmd").join("sync").is_dir();
     if let Some(repo) = std::env::var_os(&var) {
         return Some(PathBuf::from(repo)).filter(|p| ok(p));
     }
-    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    let dir = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&dir))
@@ -36,7 +36,7 @@ fn services_repo() -> Option<PathBuf> {
 
 fn skip(test: &str, why: &str) {
     eprintln!("skipping: {why}");
-    let var = format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_TEST_SKIP_LOG", crabitty_brand::ENV_PREFIX);
     if let Some(p) = std::env::var_os(var) {
         use std::io::Write as _;
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -54,7 +54,7 @@ fn binary() -> Result<PathBuf, String> {
     let Some(repo) = services_repo() else {
         return Err(format!(
             "the services checkout was not found (set {}_SERVICES_REPO to run theme sync against the Go server)",
-            hermitty_brand::ENV_PREFIX
+            crabitty_brand::ENV_PREFIX
         ));
     };
     if Command::new("go").arg("version").output().is_err() {
@@ -63,7 +63,7 @@ fn binary() -> Result<PathBuf, String> {
     let r = BUILT.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("msync-go-{}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let bin = dir.join(hermitty_brand::SYNC_BINARY_NAME);
+        let bin = dir.join(crabitty_brand::SYNC_BINARY_NAME);
         let out = Command::new("go")
             .args(["build", "-trimpath", "-o"])
             .arg(&bin)
@@ -138,14 +138,14 @@ fn start(test: &str) -> Option<GoSync> {
     let dir = std::env::temp_dir().join(format!(
         "msync-go-run-{}-{}",
         std::process::id(),
-        hermitty_relay_client::encoding::hex_encode(&hermitty_crypto::random::<4>().unwrap())
+        crabitty_relay_client::encoding::hex_encode(&crabitty_crypto::random::<4>().unwrap())
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let mut der = vec![
         0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
         0x20,
     ];
-    der.extend_from_slice(&hermitty_crypto::random::<32>().unwrap());
+    der.extend_from_slice(&crabitty_crypto::random::<32>().unwrap());
     let key_path = dir.join("grant.pem");
     {
         use std::io::Write as _;
@@ -231,7 +231,7 @@ fn a_phone_joins_and_reads_themes_from_the_go_server() {
             .as_millis(),
     )
     .unwrap();
-    let clock = Arc::new(hermitty_relay_client::ManualClock::new(now));
+    let clock = Arc::new(crabitty_relay_client::ManualClock::new(now));
     let desk = Desk::new(Arc::clone(&ex), &format!("http://{}", g.addr), clock);
     desk.put("theme:tidepool.toml", 0, TIDEPOOL.as_bytes());
     desk.put("theme:abyssal.toml", 0, ABYSSAL.as_bytes());

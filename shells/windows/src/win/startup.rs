@@ -15,11 +15,11 @@
 
 use std::sync::Arc;
 
-use hermitty_core::render::SurfaceSize;
-use hermitty_core::{CoreError, LaunchOptions, Pane, ScrollInput, Startup, TerminalWindow, Waker};
-use hermitty_text::FontSystem;
+use crabitty_core::render::SurfaceSize;
+use crabitty_core::{CoreError, LaunchOptions, Pane, ScrollInput, Startup, TerminalWindow, Waker};
+use crabitty_text::FontSystem;
 
-pub(crate) type ExitStatus = hermitty_core::ExitStatus;
+pub(crate) type ExitStatus = crabitty_core::ExitStatus;
 
 /// Loads the configuration and spawns the pane, as early as possible. A
 /// session window (`--session`, a persistent profile; remote-sessions
@@ -31,10 +31,10 @@ pub(crate) fn load_and_spawn(
 ) -> (
     Startup,
     Pane,
-    Option<hermitty_core::instance::WindowRequest>,
+    Option<crabitty_core::instance::WindowRequest>,
 ) {
     let startup = Startup::load(options);
-    if let Some(r) = hermitty_core::instance::launch_session(options, &startup.config) {
+    if let Some(r) = crabitty_core::instance::launch_session(options, &startup.config) {
         let pane = TerminalWindow::session_placeholder(&startup.config, "", waker);
         return (startup, pane, Some(r));
     }
@@ -81,7 +81,7 @@ pub(crate) fn horizontal_scroll(
     columns: f64,
     x: f64,
     y: f64,
-    mods: hermitty_core::input::Modifiers,
+    mods: crabitty_core::input::Modifiers,
     precise: bool,
 ) -> Option<ScrollInput> {
     Some(ScrollInput {

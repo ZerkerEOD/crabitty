@@ -1,9 +1,9 @@
 //! `[plugin."<id>"]` tables (`docs/specs/plugins.md` section 9.3): parsing,
 //! the generic checks, the startup snapshot, diffing and lossless editing.
 
-use hermitty_config::edit::{self, Edit};
-use hermitty_config::plugin::{PluginTable, PluginValue};
-use hermitty_config::{
+use crabitty_config::edit::{self, Edit};
+use crabitty_config::plugin::{PluginTable, PluginValue};
+use crabitty_config::{
     Config, Layer, Section, decode_snapshot, diff, encode_snapshot, parse_str, validate,
 };
 

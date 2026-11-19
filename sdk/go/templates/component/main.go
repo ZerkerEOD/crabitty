@@ -2,9 +2,9 @@
 package main
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/log"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/ui"
-	"github.com/ZerkerEOD/hermitty/sdk/go/plugin"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/log"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/ui"
+	"github.com/ZerkerEOD/crabitty/sdk/go/plugin"
 )
 
 func init() {

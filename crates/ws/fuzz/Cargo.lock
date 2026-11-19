@@ -71,6 +71,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-crypto"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "crabitty-brand",
+ "crabitty-keychain",
+ "zeroize",
+]
+
+[[package]]
+name = "crabitty-keychain"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "rustix",
+ "windows-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "crabitty-ws"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "crabitty-crypto",
+ "rustix",
+]
+
+[[package]]
+name = "crabitty-ws-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-ws",
+ "libfuzzer-sys",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -107,46 +148,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
-]
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-crypto"
-version = "0.0.0"
-dependencies = [
- "aws-lc-rs",
- "hermitty-brand",
- "hermitty-keychain",
- "zeroize",
-]
-
-[[package]]
-name = "hermitty-keychain"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "rustix",
- "windows-sys",
- "zeroize",
-]
-
-[[package]]
-name = "hermitty-ws"
-version = "0.0.0"
-dependencies = [
- "base64",
- "hermitty-crypto",
-]
-
-[[package]]
-name = "hermitty-ws-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-ws",
- "libfuzzer-sys",
 ]
 
 [[package]]

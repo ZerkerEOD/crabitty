@@ -16,13 +16,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, KeyId, KeySigner, MemoryKeyStore};
-use hermitty_device_agent::{AgentConfig, AgentError, DeviceAgent, Route, RoutePref};
-use hermitty_pairing::{KnownDaemon, KnownDaemons, Platform, Role};
-use hermitty_session_client::{Connection, HelloOptions};
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, DeviceRole, InviteVia};
-use hermitty_sessiond::listen::{NetLimits, Rate};
-use hermitty_sessiond::testing::{TestConn, TestDaemon, TestOptions, private_root};
+use crabitty_crypto::{Identity, KeyId, KeySigner, MemoryKeyStore};
+use crabitty_device_agent::{AgentConfig, AgentError, DeviceAgent, Route, RoutePref};
+use crabitty_pairing::{KnownDaemon, KnownDaemons, Platform, Role};
+use crabitty_session_client::{Connection, HelloOptions};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, DeviceRole, InviteVia};
+use crabitty_sessiond::listen::{NetLimits, Rate};
+use crabitty_sessiond::testing::{TestConn, TestDaemon, TestOptions, private_root};
 
 const T: Duration = Duration::from_secs(20);
 
@@ -102,7 +102,7 @@ fn phone() -> Phone {
             state_dir: state.clone(),
             platform: Platform::Android,
             device_name: "agent phone".into(),
-            broker_policy: hermitty_broker_client::AddressPolicy::default(),
+            broker_policy: crabitty_broker_client::AddressPolicy::default(),
             connect_step: Duration::from_secs(4),
         },
         device.clone() as Arc<dyn KeySigner>,
@@ -171,8 +171,8 @@ fn pairs_by_short_code_with_a_host_name() {
     let td = daemon();
     let admin = td.connect();
     let inv = invite(&admin, DeviceRole::ReadOnly);
-    let (prefix, secret16) = hermitty_pairing::short_form(&inv.inv_id, &inv.secret);
-    let code = hermitty_pairing::short_code_encode(prefix, &secret16);
+    let (prefix, secret16) = crabitty_pairing::short_form(&inv.inv_id, &inv.secret);
+    let code = crabitty_pairing::short_code_encode(prefix, &secret16);
     let addr = td.tls_addr().expect("listener");
     let typed = format!("localhost:{}", addr.port());
     let p = phone();
@@ -196,7 +196,7 @@ fn pairs_by_short_code_with_a_host_name() {
     let conn = Connection::open(c.transport, mobile_hello()).expect("hello");
     assert_eq!(
         conn.server().role_ceiling,
-        hermitty_session_proto::msg::Role::ReadOnly
+        crabitty_session_proto::msg::Role::ReadOnly
     );
 }
 
@@ -205,8 +205,8 @@ fn a_wrong_short_code_is_refused() {
     let td = daemon();
     let admin = td.connect();
     let inv = invite(&admin, DeviceRole::ReadWrite);
-    let (prefix, _) = hermitty_pairing::short_form(&inv.inv_id, &inv.secret);
-    let code = hermitty_pairing::short_code_encode(prefix, &[0x11; 16]);
+    let (prefix, _) = crabitty_pairing::short_form(&inv.inv_id, &inv.secret);
+    let code = crabitty_pairing::short_code_encode(prefix, &[0x11; 16]);
     let addr = td.tls_addr().unwrap().to_string();
     let p = phone();
     let id = p.agent.pair_check(&addr, &code, soon()).unwrap();
@@ -218,7 +218,7 @@ fn a_wrong_short_code_is_refused() {
 }
 
 /// Writes a known-daemons file naming `key` at `endpoint`.
-fn plant(p: &Phone, key: &hermitty_crypto::PublicKey, endpoint: String) {
+fn plant(p: &Phone, key: &crabitty_crypto::PublicKey, endpoint: String) {
     let mut d = KnownDaemon::new(key.clone(), "planted".into(), Role::ReadWrite);
     d.endpoints = vec![endpoint];
     d.notify_epoch = 1;

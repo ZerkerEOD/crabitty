@@ -4,10 +4,10 @@
 package sessions
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/terminal"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	ws "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_sessions"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/terminal"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	ws "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_sessions"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Session is one session.

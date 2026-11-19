@@ -1,6 +1,6 @@
 //! The known-daemons file, `<state>/device/daemons.json` (mobile spec
 //! 6.3; Phase 6 spec 7.3 step 5, 7.9 step 3, 6.5 item 3, 17), through
-//! `hermitty_pairing::KnownDaemons` (the 4.2 file discipline). The agent is
+//! `crabitty_pairing::KnownDaemons` (the 4.2 file discipline). The agent is
 //! its only writer on a phone: every change is a read, a change and an
 //! atomic write under one lock. A refused file (damaged, planted, linked,
 //! foreign) is never repaired: connecting and pairing then fail with a
@@ -14,9 +14,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use hermitty_crypto::{KeyId, PublicKey};
-use hermitty_pairing::{KnownDaemon, KnownDaemons, PairError};
-use hermitty_session_tls::PinnedKeys;
+use crabitty_crypto::{KeyId, PublicKey};
+use crabitty_pairing::{KnownDaemon, KnownDaemons, PairError};
+use crabitty_session_tls::PinnedKeys;
 
 /// The file's name in `<state>/device`.
 pub(crate) const KNOWN_FILE: &str = "daemons.json";
@@ -176,7 +176,7 @@ impl KnownStore {
             if d.key_changed.is_some() {
                 return Ok((false, true));
             }
-            d.key_changed = Some(hermitty_pairing::KeyChanged { presented, at_ms });
+            d.key_changed = Some(crabitty_pairing::KeyChanged { presented, at_ms });
             Ok((true, true))
         })
     }
@@ -209,7 +209,7 @@ impl KnownStore {
             name: String::new(),
             endpoints: endpoints.to_vec(),
             broker: routing_id.map(|r| (String::new(), r)),
-            role: hermitty_pairing::Role::ReadOnly,
+            role: crabitty_pairing::Role::ReadOnly,
             notify_epoch: 0,
             key_changed: None,
             device_key: None,
@@ -249,7 +249,7 @@ fn conflict(k: &KnownDaemons, d: &KnownDaemon) -> Option<KeyId> {
 mod tests {
     use super::*;
     use crate::testutil::{TempDir, key};
-    use hermitty_pairing::Role;
+    use crabitty_pairing::Role;
 
     fn entry(k: &PublicKey, ep: &str) -> KnownDaemon {
         KnownDaemon {
@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(d.notify_epoch, 2);
         assert_eq!(
             d.key_changed,
-            Some(hermitty_pairing::KeyChanged {
+            Some(crabitty_pairing::KeyChanged {
                 presented: Some(KeyId([3; 16])),
                 at_ms: 5
             })

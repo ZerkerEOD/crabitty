@@ -469,7 +469,7 @@ fn qr_widget(q: &QrModules) -> gtk::DrawingArea {
 
 /// Installs the GTK opener over a connector loaded as `launch` loads its
 /// configuration (the GUI executable, at start).
-pub fn install(launch: &hermitty_core::LaunchOptions) {
+pub fn install(launch: &crabitty_core::LaunchOptions) {
     let _ = pairing_ui::install_opener(Arc::new(GtkOpener::new(Arc::new(Connector::lazy(launch)))));
 }
 

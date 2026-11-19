@@ -5,9 +5,9 @@
 
 use std::path::Path;
 
-use hermitty_plugin_host::service_argv::{PathRules, check};
-use hermitty_plugin_host::service_fs::{glob_matches, wildcard};
-use hermitty_plugin_rpc::api::WitError;
+use crabitty_plugin_host::service_argv::{PathRules, check};
+use crabitty_plugin_host::service_fs::{glob_matches, wildcard};
+use crabitty_plugin_rpc::api::WitError;
 
 struct Rng(u64);
 

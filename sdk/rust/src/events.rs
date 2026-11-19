@@ -11,7 +11,7 @@
 //! | `SETTINGS`, `APPEARANCE` | none |
 
 use crate::error::{Result, r};
-use crate::generated::hermitty::plugin::events as wit;
+use crate::generated::crabitty::plugin::events as wit;
 use crate::types::PaneId;
 
 pub use wit::{Command, Event, Kinds, LostEvents, OutputLines, RecordedOutput};

@@ -10,7 +10,7 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_host::service_askpass::{self, AskKind};
+use crabitty_plugin_host::service_askpass::{self, AskKind};
 
 /// Whether this process was started as the askpass helper.
 pub fn requested() -> bool {

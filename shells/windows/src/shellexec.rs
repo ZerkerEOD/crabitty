@@ -18,7 +18,7 @@
 
 use std::path::Path;
 
-use hermitty_core::chrome::TabProgress;
+use crabitty_core::chrome::TabProgress;
 
 /// Longest URI handed to the shell (the core's link rule caps detected
 /// URLs at 2048 bytes; OSC 8 targets are capped by vt-core).

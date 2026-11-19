@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use hermitty_plugin_audit_log::redact::{MARK_PREFIX, Redactor};
+use crabitty_plugin_audit_log::redact::{MARK_PREFIX, Redactor};
 
 fn corpus(name: &str) -> Vec<String> {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

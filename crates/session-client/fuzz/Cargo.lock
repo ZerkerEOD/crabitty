@@ -95,6 +95,162 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-config"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-theme",
+ "notify",
+ "postcard",
+ "schemars",
+ "serde",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
+name = "crabitty-core"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-image",
+ "crabitty-ipc",
+ "crabitty-pty",
+ "crabitty-render",
+ "crabitty-session-proto",
+ "crabitty-text",
+ "crabitty-theme",
+ "crabitty-vt-core",
+ "getrandom 0.2.17",
+ "postcard",
+ "regex",
+ "rustix",
+ "serde",
+]
+
+[[package]]
+name = "crabitty-image"
+version = "0.0.0"
+dependencies = [
+ "crabitty-vt-core",
+ "miniz_oxide 0.8.9",
+ "png",
+]
+
+[[package]]
+name = "crabitty-ipc"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "postcard",
+ "rustix",
+ "serde",
+ "windows-sys",
+]
+
+[[package]]
+name = "crabitty-pty"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "windows-sys",
+]
+
+[[package]]
+name = "crabitty-render"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "crabitty-text",
+ "crabitty-vt-core",
+]
+
+[[package]]
+name = "crabitty-session-client"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-core",
+ "crabitty-pty",
+ "crabitty-session-proto",
+ "crabitty-session-transport",
+ "crabitty-tmux-cc",
+ "crabitty-vt-core",
+ "getrandom 0.2.17",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
+name = "crabitty-session-client-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-session-client",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-session-proto"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-vt-core",
+ "postcard",
+ "ruzstd",
+ "serde",
+ "sha2",
+]
+
+[[package]]
+name = "crabitty-session-transport"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-ipc",
+ "crabitty-session-proto",
+ "getrandom 0.2.17",
+ "rustix",
+ "windows-sys",
+]
+
+[[package]]
+name = "crabitty-text"
+version = "0.0.0"
+dependencies = [
+ "fontique",
+ "harfrust",
+ "memmap2",
+ "png",
+ "skrifa",
+ "yeslogic-fontconfig-sys",
+ "zeno",
+]
+
+[[package]]
+name = "crabitty-theme"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "crabitty-tmux-cc"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-vt-core"
+version = "0.0.0"
+
+[[package]]
 name = "crc32fast"
 version = "1.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -282,161 +438,6 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
  "foldhash",
 ]
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-config"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-theme",
- "notify",
- "postcard",
- "schemars",
- "serde",
- "toml",
- "toml_edit",
-]
-
-[[package]]
-name = "hermitty-core"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "hermitty-brand",
- "hermitty-config",
- "hermitty-image",
- "hermitty-ipc",
- "hermitty-pty",
- "hermitty-render",
- "hermitty-session-proto",
- "hermitty-text",
- "hermitty-theme",
- "hermitty-vt-core",
- "postcard",
- "regex",
- "rustix",
- "serde",
-]
-
-[[package]]
-name = "hermitty-image"
-version = "0.0.0"
-dependencies = [
- "hermitty-vt-core",
- "miniz_oxide 0.8.9",
- "png",
-]
-
-[[package]]
-name = "hermitty-ipc"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "postcard",
- "rustix",
- "serde",
- "windows-sys",
-]
-
-[[package]]
-name = "hermitty-pty"
-version = "0.0.0"
-dependencies = [
- "libc",
- "rustix",
- "windows-sys",
-]
-
-[[package]]
-name = "hermitty-render"
-version = "0.0.0"
-dependencies = [
- "bytemuck",
- "hermitty-text",
- "hermitty-vt-core",
-]
-
-[[package]]
-name = "hermitty-session-client"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "hermitty-brand",
- "hermitty-core",
- "hermitty-pty",
- "hermitty-session-proto",
- "hermitty-session-transport",
- "hermitty-tmux-cc",
- "hermitty-vt-core",
- "sha2",
- "zeroize",
-]
-
-[[package]]
-name = "hermitty-session-client-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-session-client",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "hermitty-session-proto"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-vt-core",
- "postcard",
- "ruzstd",
- "serde",
- "sha2",
-]
-
-[[package]]
-name = "hermitty-session-transport"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "hermitty-brand",
- "hermitty-config",
- "hermitty-ipc",
- "hermitty-session-proto",
- "rustix",
- "windows-sys",
-]
-
-[[package]]
-name = "hermitty-text"
-version = "0.0.0"
-dependencies = [
- "fontique",
- "harfrust",
- "memmap2",
- "png",
- "skrifa",
- "zeno",
-]
-
-[[package]]
-name = "hermitty-theme"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "hermitty-tmux-cc"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-vt-core"
-version = "0.0.0"
 
 [[package]]
 name = "indexmap"

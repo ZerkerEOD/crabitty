@@ -34,10 +34,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hermitty_crypto::{HashChain, Identity, KeyStore, PublicKey, SIGNATURE_LEN};
-use hermitty_session_proto::msg::{ClientKind, LogVerdict, Role};
-use hermitty_session_proto::text::{HOST_LABEL_MAX, MESSAGE_MAX, sanitize};
-use hermitty_session_transport::PeerKind;
+use crabitty_crypto::{HashChain, Identity, KeyStore, PublicKey, SIGNATURE_LEN};
+use crabitty_session_proto::msg::{ClientKind, LogVerdict, Role};
+use crabitty_session_proto::text::{HOST_LABEL_MAX, MESSAGE_MAX, sanitize};
+use crabitty_session_transport::PeerKind;
 use serde::{Deserialize, Serialize};
 
 use crate::msg::{AccessAction, AccessRecord};
@@ -68,14 +68,14 @@ pub const IDENTITY_NAME: &str = "sessiond-identity";
 /// The key-store service of the daemon identity.
 #[must_use]
 pub fn identity_service() -> &'static str {
-    hermitty_brand::APP_ID
+    crabitty_brand::APP_ID
 }
 
 /// The domain-separation prefix of [`checkpoint_message`].
 fn checkpoint_context() -> String {
     format!(
         "{}-access-log-checkpoint-v1",
-        hermitty_brand::PROTOCOL_CONTEXT
+        crabitty_brand::PROTOCOL_CONTEXT
     )
 }
 
@@ -506,7 +506,7 @@ fn tail_of(b: &[u8]) -> Tail {
     let mut next: Option<u64> = None;
     for (i, raw) in lines.iter().enumerate() {
         t.lines += 1;
-        t.last_hash = hermitty_crypto::sha256(raw);
+        t.last_hash = crabitty_crypto::sha256(raw);
         let parsed: Option<Line> = (raw.len() <= LINE_MAX)
             .then(|| serde_json::from_slice(raw).ok())
             .flatten();
@@ -1021,7 +1021,7 @@ fn check_checkpoint(
             }
             let sig = unhex::<SIGNATURE_LEN>(sig).ok_or("bad checkpoint signature")?;
             let msg = checkpoint_message(l.seq, l.time_ms, prev, cp.reason, cp.deleted.as_ref());
-            if !hermitty_crypto::verify(&key, &msg, &sig) {
+            if !crabitty_crypto::verify(&key, &msg, &sig) {
                 return Err("checkpoint signature does not verify");
             }
             Ok(Some(key_id.clone()))
@@ -1037,7 +1037,7 @@ fn check_checkpoint(
 pub fn verify_log_with_store(dir: &Path, store: &dyn KeyStore) -> LogVerdict {
     let key = match store.get(identity_service(), IDENTITY_NAME) {
         Ok(Some(der)) => {
-            let der = hermitty_crypto::zeroize::Zeroizing::new(der);
+            let der = crabitty_crypto::zeroize::Zeroizing::new(der);
             Identity::from_pkcs8(&der).ok().map(|i| i.public())
         }
         _ => None,
@@ -1058,8 +1058,8 @@ pub fn verify_log_with_store(dir: &Path, store: &dyn KeyStore) -> LogVerdict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_crypto::MemoryKeyStore;
-    use hermitty_session_proto::ids::SessionId;
+    use crabitty_crypto::MemoryKeyStore;
+    use crabitty_session_proto::ids::SessionId;
 
     struct TempDir(PathBuf);
 

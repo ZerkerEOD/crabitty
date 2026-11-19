@@ -10,17 +10,17 @@
 //! one) are stored.
 //!
 //! The decision, the bounds and the constants are the ones the desktop
-//! dialler uses (`hermitty_broker_client::{renewal_due_within,
+//! dialler uses (`crabitty_broker_client::{renewal_due_within,
 //! renewed_ticket_ok}`; `sessiond::dial::splice`).
 
-use hermitty_broker_client::{BrokerUrl, Ticket, renewal_due_within, renewed_ticket_ok};
-use hermitty_crypto::KeyId;
-use hermitty_session_client::{ClientError, Connection, RequestError};
-use hermitty_session_proto::msg::ErrorCode;
+use crabitty_broker_client::{BrokerUrl, Ticket, renewal_due_within, renewed_ticket_ok};
+use crabitty_crypto::KeyId;
+use crabitty_session_client::{ClientError, Connection, RequestError};
+use crabitty_session_proto::msg::ErrorCode;
 
 use crate::{AgentError, DeviceAgent, store};
 
-pub use hermitty_broker_client::{RENEW_BELOW_MS, TICKET_MAX_AHEAD_MS};
+pub use crabitty_broker_client::{RENEW_BELOW_MS, TICKET_MAX_AHEAD_MS};
 
 /// The refusal of a renewal the daemon answered `Forbidden`: `TicketRenew`
 /// is refused that way only to a key it does not know (not paired, or
@@ -129,7 +129,7 @@ mod tests {
     use super::*;
 
     fn t(exp_ms: u64) -> Ticket {
-        let id = hermitty_crypto::Identity::generate().unwrap();
+        let id = crabitty_crypto::Identity::generate().unwrap();
         Ticket::sign(&id, 0, [1; 16], exp_ms).unwrap()
     }
 

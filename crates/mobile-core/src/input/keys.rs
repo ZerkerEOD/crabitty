@@ -10,8 +10,8 @@
 //! physical key positions, so the Kitty base-layout key stays empty, as
 //! on the desktop for a US layout.
 
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::input::{
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::input::{
     Key, KeyEvent as VtKey, KeyEventKind, Modifiers as VtMods, NamedKey,
 };
 

@@ -2,8 +2,8 @@
 
 Plugins add actions, status items, panels, prompts, settings, profiles and event handling to the
 terminal without changing it. This directory is the author documentation; it is enough to write,
-test, package and publish a plugin. (The product is called Hermitty below; the command-line tool is
-`hermitty +plugin ...`, also available as the stand-alone `hermitty-plugin`.)
+test, package and publish a plugin. (The product is called Crabitty below; the command-line tool is
+`crabitty +plugin ...`, also available as the stand-alone `crabitty-plugin`.)
 
 | Page | What it covers |
 |---|---|
@@ -34,7 +34,7 @@ Start with a component plugin unless you need what only a service plugin can do.
 
 ## How a plugin runs
 
-1. The user installs it (`hermitty +plugin install FILE`). The installer shows the capabilities the
+1. The user installs it (`crabitty +plugin install FILE`). The installer shows the capabilities the
    manifest declares and asks for consent; the component is compiled ahead of time.
 2. At start the terminal paints its first frame first. Only then it reads the list of installed
    plugins and shows their actions, menus, status items and settings, without running any plugin

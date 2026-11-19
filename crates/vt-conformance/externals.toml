@@ -2,7 +2,7 @@
 #
 # These are EXTERNAL TEST TOOLS. They are never vendored, copied or bundled
 # into this Apache-2.0 tree, and their test logic is never re-implemented
-# here. `cargo run -p hermitty-vt-conformance -- fetch-externals` downloads
+# here. `cargo run -p crabitty-vt-conformance -- fetch-externals` downloads
 # each archive into the user cache, checks its SHA-256 against `sha256`
 # below, unpacks it with the system `tar`, and (vttest only) builds it there
 # with the system C compiler. The suites then run as separate processes on a

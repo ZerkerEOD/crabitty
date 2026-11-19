@@ -5,7 +5,7 @@
 //! the daemon identity over `PROTOCOL_CONTEXT ‖ " broker ticket v1" ‖ 0x00 ‖
 //! the first 42 bytes`. No device identifier.
 
-use hermitty_crypto::{CryptoError, KeySigner, PublicKey, context};
+use crabitty_crypto::{CryptoError, KeySigner, PublicKey, context};
 
 /// The ticket's length.
 pub const TICKET_LEN: usize = 106;
@@ -58,7 +58,7 @@ impl Ticket {
         let mut t = Self {
             flags,
             routing_id: rid,
-            ticket_id: hermitty_crypto::random()?,
+            ticket_id: crabitty_crypto::random()?,
             exp_ms,
             sig: [0; 64],
         };
@@ -146,7 +146,7 @@ impl Ticket {
     /// the deny list are the caller's checks).
     #[must_use]
     pub fn verify(&self, daemon: &PublicKey) -> bool {
-        hermitty_crypto::verify(daemon, &self.signed_message(), &self.sig)
+        crabitty_crypto::verify(daemon, &self.signed_message(), &self.sig)
     }
 }
 
@@ -192,7 +192,7 @@ pub fn renewed_ticket_ok(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_crypto::Identity;
+    use crabitty_crypto::Identity;
 
     #[test]
     fn renewal_window_and_renewed_bounds() {

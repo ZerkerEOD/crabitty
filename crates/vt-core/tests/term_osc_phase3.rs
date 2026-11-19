@@ -21,10 +21,10 @@
 
 mod term_support;
 
-use hermitty_vt_core::config::EngineRole;
-use hermitty_vt_core::event::{Event, NotificationSource, PointerShapeName, ProgressState};
-use hermitty_vt_core::snapshot::SaveOptions;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::config::EngineRole;
+use crabitty_vt_core::event::{Event, NotificationSource, PointerShapeName, ProgressState};
+use crabitty_vt_core::snapshot::SaveOptions;
+use crabitty_vt_core::{Config, Size, Terminal};
 use term_support::*;
 
 fn cfg() -> Config {
@@ -516,7 +516,7 @@ fn osc99_query_reply() {
     assert_eq!(replies(&mut t), "");
     // 8-bit replies after S8C1T.
     let mut c = cfg();
-    c.c1 = hermitty_vt_core::config::C1Policy::Execute;
+    c.c1 = crabitty_vt_core::config::C1Policy::Execute;
     let mut t = Terminal::new(c);
     t.advance(b"\x1b G\x1b]99;p=?;\x1b\\");
     assert_eq!(

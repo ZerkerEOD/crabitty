@@ -7,11 +7,11 @@
 
 use std::sync::Arc;
 
-use hermitty_crypto::{Identity, KeySigner, sha256};
-use hermitty_grant::{Service, ServiceUrl};
-use hermitty_relay_client::{ManualClock, Sequencer};
-use hermitty_sync::testing::{Authorizer, FakeSyncServer, Shared};
-use hermitty_sync::{
+use crabitty_crypto::{Identity, KeySigner, sha256};
+use crabitty_grant::{Service, ServiceUrl};
+use crabitty_relay_client::{ManualClock, Sequencer};
+use crabitty_sync::testing::{Authorizer, FakeSyncServer, Shared};
+use crabitty_sync::{
     Plan, Resolution, SyncClient, SyncError, SyncKey, SyncState, blob_id, open_blob, plan,
     resolve_fetched, seal_blob,
 };

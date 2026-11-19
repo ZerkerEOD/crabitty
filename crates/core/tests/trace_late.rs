@@ -4,7 +4,7 @@
 //! `trace::MAX_LATE_MARKS` of them. Alone in its own test binary: the
 //! tracer is per process.
 
-use hermitty_core::trace;
+use crabitty_core::trace;
 
 #[test]
 fn late_marks_are_appended_and_bounded() {

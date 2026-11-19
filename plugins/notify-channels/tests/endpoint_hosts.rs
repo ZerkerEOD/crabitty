@@ -12,7 +12,7 @@
 //! whole (the daemon reads only the endpoint keys; the delivery fails
 //! the plugin's validation before any request is made).
 
-use hermitty_plugin_notify_channels::endpoint_host;
+use crabitty_plugin_notify_channels::endpoint_host;
 use serde_json::Value;
 
 const TABLE: &str = include_str!("endpoint_hosts.json");

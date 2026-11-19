@@ -5,13 +5,13 @@
 use std::collections::HashSet;
 use std::time::{Instant, SystemTime};
 
-use hermitty_config::model::OnExit;
-use hermitty_config::{ApplyScope, ReloadEvent, Section};
-use hermitty_pty::ExitStatus;
-use hermitty_render::GridGeometry;
-use hermitty_vt_core::Event;
-use hermitty_vt_core::event::ProgressState;
-use hermitty_vt_core::grid::PromptKind;
+use crabitty_config::model::OnExit;
+use crabitty_config::{ApplyScope, ReloadEvent, Section};
+use crabitty_pty::ExitStatus;
+use crabitty_render::GridGeometry;
+use crabitty_vt_core::Event;
+use crabitty_vt_core::event::ProgressState;
+use crabitty_vt_core::grid::PromptKind;
 
 use super::strip_controls;
 use super::{
@@ -372,7 +372,7 @@ impl TerminalWindow {
                     let m = self.renderer.metrics();
                     let g = self.renderer.geometry();
                     let (w, h) = GridGeometry::surface_for(
-                        hermitty_vt_core::Size::new(cols, rows),
+                        crabitty_vt_core::Size::new(cols, rows),
                         &m,
                         self.config.window.padding,
                         g.surface.scale,
@@ -490,7 +490,7 @@ impl TerminalWindow {
         &mut self,
         id: PaneId,
         kind: PromptKind,
-        row: hermitty_vt_core::grid::RowId,
+        row: crabitty_vt_core::grid::RowId,
         exit_code: Option<i32>,
         now: Instant,
     ) {
@@ -615,7 +615,7 @@ impl TerminalWindow {
                 // older than ours (the cache verifier applies too), so the
                 // change list is recomputed here as well.
                 let mut changes = changes;
-                changes.extend(hermitty_config::diff(&old, &self.config));
+                changes.extend(crabitty_config::diff(&old, &self.config));
                 let live: HashSet<Section> = changes
                     .iter()
                     .filter(|c| c.scope == ApplyScope::Live)
@@ -642,7 +642,7 @@ impl TerminalWindow {
                 }
                 if old.window.decorations != self.config.window.decorations {
                     host.set_decorations(
-                        self.config.window.decorations == hermitty_config::model::Decorations::Auto,
+                        self.config.window.decorations == crabitty_config::model::Decorations::Auto,
                     );
                 }
                 // Profiles may have changed; the theme directory may have.

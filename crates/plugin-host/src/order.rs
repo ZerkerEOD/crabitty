@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hermitty_plugin_api::Manifest;
+use crabitty_plugin_api::Manifest;
 
 /// Why a plugin cannot load.
 #[derive(Clone, Debug, PartialEq, Eq)]

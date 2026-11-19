@@ -1,7 +1,7 @@
 # vttest golden snapshots (ADR 0118; spec docs/specs/vt-core.md section 13 item 2).
 #
 # Each menu directory holds one file per pause, captured by
-#   cargo run -p hermitty-vt-conformance -- vttest bless --engine oracle
+#   cargo run -p crabitty-vt-conformance -- vttest bless --engine oracle
 # Goldens generated from an engine are CANDIDATES. `reviewed` lists the pauses a
 # person compared with vttest's on-screen description (`vttest review`); a menu is
 # `REVIEWED` only when every pause is listed. A `[[menu.rebless]]` entry records a

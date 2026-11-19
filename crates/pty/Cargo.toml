@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-pty"
+name = "crabitty-pty"
 description = "Pseudoterminals: Unix PTY and Windows ConPTY (bundled conpty.dll with inbox fallback). Spawns the child, resizes, reads, writes and reports exit."
 version.workspace = true
 edition.workspace = true
@@ -34,7 +34,7 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # Only for `tests/shell_resize.rs`: a real shell's output drawn by the
 # engine through a window drag.
-hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+crabitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 
 [lints]
 workspace = true

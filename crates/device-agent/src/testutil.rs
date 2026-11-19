@@ -11,13 +11,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, KeySigner, MemoryKeyStore, PublicKey};
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, Role};
-use hermitty_session_proto::{
+use crabitty_crypto::{Identity, KeySigner, MemoryKeyStore, PublicKey};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, Role};
+use crabitty_session_proto::{
     Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Limits, MIN_MAX_FRAME, Message, features,
 };
-use hermitty_session_tls::{ConnPolicy, Duplex, ExporterHandle, TlsTransport};
-use hermitty_session_transport::{PeerKind, ShutdownHandle, Transport as _};
+use crabitty_session_tls::{ConnPolicy, Duplex, ExporterHandle, TlsTransport};
+use crabitty_session_transport::{PeerKind, ShutdownHandle, Transport as _};
 
 use crate::{AgentConfig, DeviceAgent, Platform};
 
@@ -26,7 +26,7 @@ pub(crate) struct TempDir(pub PathBuf);
 
 impl TempDir {
     pub(crate) fn new() -> Self {
-        let r: [u8; 8] = hermitty_crypto::random().expect("random");
+        let r: [u8; 8] = crabitty_crypto::random().expect("random");
         let p = std::env::temp_dir().join(format!(
             "devagent-{}-{}",
             std::process::id(),
@@ -75,7 +75,7 @@ pub(crate) fn agent_with_clock(clock: Option<fn() -> u64>) -> TestAgent {
             state_dir: dir.0.clone(),
             platform: Platform::Android,
             device_name: "test phone".into(),
-            broker_policy: hermitty_broker_client::AddressPolicy {
+            broker_policy: crabitty_broker_client::AddressPolicy {
                 allow_plain_private: true,
                 ..Default::default()
             },
@@ -186,7 +186,7 @@ fn serve(
     stops: Arc<Mutex<Vec<ShutdownHandle>>>,
     tx: Sender<Accepted>,
 ) {
-    let Ok(cfg) = hermitty_session_tls::server_config(key.clone() as Arc<dyn KeySigner>) else {
+    let Ok(cfg) = crabitty_session_tls::server_config(key.clone() as Arc<dyn KeySigner>) else {
         return;
     };
     let Ok(io) = Duplex::tcp(s) else { return };
@@ -233,13 +233,13 @@ fn serve(
             if let ControlMsg::ClientHello { features: f, .. } = &c {
                 let f = f & granted;
                 send(ControlMsg::ServerHello {
-                    version: hermitty_session_proto::PROTO_VERSION.0,
+                    version: crabitty_session_proto::PROTO_VERSION.0,
                     app_version: "fake".into(),
                     daemon_epoch: Default::default(),
                     host_label: "fake host".into(),
                     daemon_key_id: Some(key.key_id().0),
-                    conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-                    saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+                    conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+                    saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
                     features: f,
                     max_frame: MIN_MAX_FRAME,
                     admin: false,
@@ -263,6 +263,6 @@ pub(crate) fn offered() -> u64 {
 }
 
 /// `HelloOptions` of a phone's connection.
-pub(crate) fn hello() -> hermitty_session_client::HelloOptions {
-    hermitty_session_client::HelloOptions::new(ClientKind::Mobile, "test")
+pub(crate) fn hello() -> crabitty_session_client::HelloOptions {
+    crabitty_session_client::HelloOptions::new(ClientKind::Mobile, "test")
 }

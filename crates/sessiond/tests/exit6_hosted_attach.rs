@@ -29,9 +29,9 @@ mod exit6_go;
 
 use std::sync::Arc;
 
+use crabitty_crypto::Identity;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, DeviceRole};
 use exit6_go::{BrokerDialer, Hosted, Remote, assert_layout_equal, assert_pane_equal, wait_for};
-use hermitty_crypto::Identity;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, DeviceRole};
 
 const TEST: &str = "exit6_hosted_attach";
 
@@ -92,7 +92,7 @@ fn a_device_attaches_types_detaches_and_reattaches_through_the_hosted_channel() 
     let sid = {
         h.admin.send(ControlMsg::NewSession {
             name: Some("hosted".into()),
-            launch: hermitty_session_proto::intent::Launch::default(),
+            launch: crabitty_session_proto::intent::Launch::default(),
             size: None,
             attach: None,
         });
@@ -164,6 +164,6 @@ fn a_device_attaches_types_detaches_and_reattaches_through_the_hosted_channel() 
     // Still registered after all of it.
     assert!(matches!(
         h.link_state(),
-        hermitty_session_proto::msg::BrokerState::Registered { .. }
+        crabitty_session_proto::msg::BrokerState::Registered { .. }
     ));
 }

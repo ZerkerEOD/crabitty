@@ -9,7 +9,7 @@ implementation (Python: the standard library's HMAC, pyca/cryptography's HKDF an
 ChaCha20-Poly1305, and a Crockford encoder written from the published description).
 
 Notation: `‖` concatenation; `CTX(s)` = `PROTOCOL_CONTEXT ‖ " " ‖ s` (the brand constant;
-`hermitty_crypto::context::ctx`); base64url is RFC 4648 section 5 without padding, and a
+`crabitty_crypto::context::ctx`); base64url is RFC 4648 section 5 without padding, and a
 decoder refuses padding and non-zero trailing bits (one spelling per value); hex is
 lowercase.
 

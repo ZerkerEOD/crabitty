@@ -6,9 +6,9 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use hermitty_core::plugins::{Invocation, PluginRequest, PluginState, UiEvent};
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_testkit::{Testkit, fixtures_dir};
+use crabitty_core::plugins::{Invocation, PluginRequest, PluginState, UiEvent};
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_testkit::{Testkit, fixtures_dir};
 
 fn manifest() -> String {
     std::fs::read_to_string(fixtures_dir().join("probe/plugin.toml")).unwrap()
@@ -186,8 +186,8 @@ fn live_disable_and_enable() {
         PluginRequest::ClosePanel { panel, .. } if panel == "main"
     )));
     // A disabled plugin's actions are refused at once.
-    let action = hermitty_config::ActionRef::parse("dev.test.probe.echo").unwrap();
-    use hermitty_core::plugins::PluginBridge as _;
+    let action = crabitty_config::ActionRef::parse("dev.test.probe.echo").unwrap();
+    use crabitty_core::plugins::PluginBridge as _;
     assert!(
         kit.host()
             .run_action(&action, Invocation::default())
@@ -229,8 +229,8 @@ fn developer_reload_hands_over_saved_state() {
         .unwrap();
     let id = kit.host().add_dev(dir.clone()).unwrap();
     assert_eq!(id, "dev.test.probe");
-    let action = hermitty_config::ActionRef::parse("dev.test.probe.echo:first").unwrap();
-    use hermitty_core::plugins::PluginBridge as _;
+    let action = crabitty_config::ActionRef::parse("dev.test.probe.echo:first").unwrap();
+    use crabitty_core::plugins::PluginBridge as _;
     kit.host()
         .run_action(&action, Invocation::default())
         .unwrap();
@@ -428,7 +428,7 @@ fn dynamic_palette_entries_and_profiles() {
     assert_eq!(p.argv, ["ssh", "--", "box"]);
     // Cached in the index for the next session.
     kit.shutdown();
-    let idx = hermitty_plugin_api::index::ManifestIndex::read(&kit.layout().index_file()).unwrap();
+    let idx = crabitty_plugin_api::index::ManifestIndex::read(&kit.layout().index_file()).unwrap();
     let e = idx.get("dev.test.probe").unwrap();
     assert_eq!(e.palette.len(), 1);
     assert_eq!(e.profiles.len(), 1);
@@ -447,7 +447,7 @@ fn settings_have_defaults_and_user_values() {
 
 #[test]
 fn configured_tables_reach_settings_and_are_checked() {
-    use hermitty_core::plugins::{PluginBridge, PluginTable, PluginValue, PluginsConfig};
+    use crabitty_core::plugins::{PluginBridge, PluginTable, PluginValue, PluginsConfig};
     let mut kit = Testkit::load(fixtures_dir().join("probe.wasm"))
         .manifest(manifest())
         .start()
@@ -491,7 +491,7 @@ fn uri_links_reach_on_uri_and_an_error_is_a_banner() {
         "activation = [\"onCommand:echo\", \"onUri:plugtest\"]",
     );
     let mut kit = probe_with(m);
-    kit.core_event(hermitty_core::plugins::CoreEvent::UriOpened(
+    kit.core_event(crabitty_core::plugins::CoreEvent::UriOpened(
         "plugtest://h/x".into(),
     ));
     kit.wait_for("the link", |k| {
@@ -499,7 +499,7 @@ fn uri_links_reach_on_uri_and_an_error_is_a_banner() {
     });
     assert_eq!(kit.state(), Some(PluginState::Active));
     kit.take_requests();
-    kit.core_event(hermitty_core::plugins::CoreEvent::UriOpened(
+    kit.core_event(crabitty_core::plugins::CoreEvent::UriOpened(
         "plugtest://fail".into(),
     ));
     kit.wait_request("the banner", |r| match r {
@@ -527,7 +527,7 @@ fn uri_links_activate_and_a_missing_export_is_harmless() {
     // Built-in schemes are never taken over.
     assert_eq!(kit.contributions().uri_schemes, ["plugtest"]);
     assert_eq!(kit.state(), Some(PluginState::Idle));
-    kit.core_event(hermitty_core::plugins::CoreEvent::UriOpened(
+    kit.core_event(crabitty_core::plugins::CoreEvent::UriOpened(
         "plugtest://h/x".into(),
     ));
     kit.wait_for("activation", |k| k.state() == Some(PluginState::Active));
@@ -539,7 +539,7 @@ fn uri_links_activate_and_a_missing_export_is_harmless() {
     });
     // A scheme it did not register does nothing.
     kit.take_requests();
-    kit.core_event(hermitty_core::plugins::CoreEvent::UriOpened(
+    kit.core_event(crabitty_core::plugins::CoreEvent::UriOpened(
         "other://h/x".into(),
     ));
     kit.wait_idle();

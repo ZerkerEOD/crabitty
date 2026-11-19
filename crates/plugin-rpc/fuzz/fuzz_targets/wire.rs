@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_plugin_rpc::fuzz::wire(data);
+    crabitty_plugin_rpc::fuzz::wire(data);
 });

@@ -28,14 +28,14 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use hermitty_config::Config;
-use hermitty_config::model::InstanceMode;
-use hermitty_core::instance::{Instance, OpenTarget, WindowRequest};
-use hermitty_core::layout::WindowId;
-use hermitty_core::notify::{DesktopNotification, NotificationId};
-use hermitty_core::render::Renderer;
-use hermitty_core::{DetachedTab, TerminalWindow, Waker, trace};
-use hermitty_ipc::{InstanceRequest, Listener, Response, Server};
+use crabitty_config::Config;
+use crabitty_config::model::InstanceMode;
+use crabitty_core::instance::{Instance, OpenTarget, WindowRequest};
+use crabitty_core::layout::WindowId;
+use crabitty_core::notify::{DesktopNotification, NotificationId};
+use crabitty_core::render::Renderer;
+use crabitty_core::{DetachedTab, TerminalWindow, Waker, trace};
+use crabitty_ipc::{InstanceRequest, Listener, Response, Server};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_TIMER};
 
@@ -74,7 +74,7 @@ pub(crate) enum AppEvent {
     /// `WM_SETTINGCHANGE` with `ImmersiveColorSet`.
     SettingChange,
     /// `Host::show_plugin_panel` (plugins spec 6.6).
-    ShowPanel(hermitty_core::plugins::PanelModel),
+    ShowPanel(crabitty_core::plugins::PanelModel),
     /// `Host::close_plugin_panel`: (plugin, panel).
     ClosePanel(String, String),
 }
@@ -159,9 +159,9 @@ impl App {
             panel_class: None,
             panels: Vec::new(),
             plugin_admin: Rc::new(RefCell::new(
-                match hermitty_plugin_ui::GrantsFile::platform() {
-                    Some(f) => Box::new(f) as Box<dyn hermitty_plugin_ui::PluginAdmin>,
-                    None => Box::new(hermitty_plugin_ui::MemoryAdmin::default()),
+                match crabitty_plugin_ui::GrantsFile::platform() {
+                    Some(f) => Box::new(f) as Box<dyn crabitty_plugin_ui::PluginAdmin>,
+                    None => Box::new(crabitty_plugin_ui::MemoryAdmin::default()),
                 },
             )),
             retry: Vec::new(),
@@ -268,13 +268,13 @@ impl App {
             .with_plugin_bridge(|b| b.contributions())
             .and_then(|c| c.plugins.iter().find(|s| s.id == plugin).cloned());
         (
-            hermitty_core::plugin_ui::attribution(summary.as_ref(), plugin),
-            hermitty_core::plugin_ui::badge(summary.as_ref()),
+            crabitty_core::plugin_ui::attribution(summary.as_ref(), plugin),
+            crabitty_core::plugin_ui::badge(summary.as_ref()),
         )
     }
 
     /// Opens or replaces a plugin panel.
-    fn show_panel(&mut self, model: &hermitty_core::plugins::PanelModel) {
+    fn show_panel(&mut self, model: &crabitty_core::plugins::PanelModel) {
         self.panels.retain(|(_, w)| sys::is_window(w.hwnd));
         let (who, badge) = self.who(&model.plugin);
         let key = (model.plugin.clone(), model.panel.clone());
@@ -331,7 +331,7 @@ impl App {
             faces,
             Arc::clone(&self.waker) as Arc<dyn Waker>,
         ) {
-            eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+            eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
         }
         self.appearance();
         // Which prompt this process can show (TaskDialogIndirect needs the
@@ -353,7 +353,7 @@ impl App {
         let target = sys::hwnd_raw(self.hwnd);
         // `OpenSession` (IPC version 2, remote-sessions 8.3) is queued for
         // `ipc`.
-        let options = hermitty_ipc::ServeOptions { sessions: true };
+        let options = crabitty_ipc::ServeOptions { sessions: true };
         match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
             sys::post_message(target, WM_APP_IPC);
         }) {
@@ -363,7 +363,7 @@ impl App {
             }
             Err(e) => eprintln!(
                 "{}: single-instance server: {e}",
-                hermitty_brand::BINARY_NAME
+                crabitty_brand::BINARY_NAME
             ),
         }
     }
@@ -431,7 +431,7 @@ impl App {
         let mut startup = match self.instance.startup_for(&request) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
+                eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME);
                 return None;
             }
         };
@@ -444,7 +444,7 @@ impl App {
         // A session window spawns nothing locally (remote-sessions 10).
         let session = match &detached {
             Some(_) => None,
-            None => hermitty_core::instance::launch_session(&launch, &startup.config),
+            None => crabitty_core::instance::launch_session(&launch, &startup.config),
         };
         let pane = match &detached {
             Some(_) => None,
@@ -470,7 +470,7 @@ impl App {
         let win = self
             .class
             .create(
-                hermitty_brand::PRODUCT_NAME,
+                crabitty_brand::PRODUCT_NAME,
                 window::STYLE,
                 window::EX_STYLE,
                 shell,
@@ -493,7 +493,7 @@ impl App {
             (Some(tab), _) => {
                 let renderer = Renderer::new(
                     fonts,
-                    hermitty_core::apply::render_options(&startup.config),
+                    crabitty_core::apply::render_options(&startup.config),
                     surface,
                 );
                 TerminalWindow::from_detached_tab(
@@ -512,7 +512,7 @@ impl App {
         let gpu = match Gpu::new(hwnd, ctx, w.max(1), h.max(1)) {
             Ok(g) => g,
             Err(e) => {
-                eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+                eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
                 self.instance.remove_window(id);
                 terminal.shutdown();
                 sys::destroy(hwnd);
@@ -547,7 +547,7 @@ impl App {
         // connector attaches on its own thread.
         while let Some(inc) = self.server.as_ref().and_then(Server::try_next_session) {
             trace::mark_instant("ipc_request_received", inc.received, &[]);
-            let request = hermitty_core::instance::session_request(&inc.request);
+            let request = crabitty_core::instance::session_request(&inc.request);
             inc.reply(Response::Done);
             if let Some(id) = self.new_window(Some(request), None) {
                 self.mapping.push(id);
@@ -604,7 +604,7 @@ impl App {
                         return;
                     }
                     Some(Err(e)) => {
-                        eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+                        eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
                         return;
                     }
                     // The window could not take part (busy in a modal

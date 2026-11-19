@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use hermitty_vt_core::{CellState, Engine, Size};
+use crabitty_vt_core::{CellState, Engine, Size};
 use serde::Deserialize;
 
 use crate::BoxError;
@@ -251,7 +251,7 @@ fn fmt_bytes(b: &[u8]) -> String {
     s
 }
 
-fn fmt_attrs(a: &hermitty_vt_core::Attributes) -> String {
+fn fmt_attrs(a: &crabitty_vt_core::Attributes) -> String {
     let names = [
         (a.bold, "bold"),
         (a.faint, "faint"),

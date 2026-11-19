@@ -7,8 +7,8 @@
 use std::fmt::Write as _;
 use std::time::Instant;
 
-use hermitty_plugin_api::Manifest;
-use hermitty_plugin_api::index::{CachedEntry, FileStamp, IndexEntry, ManifestIndex};
+use crabitty_plugin_api::Manifest;
+use crabitty_plugin_api::index::{CachedEntry, FileStamp, IndexEntry, ManifestIndex};
 
 fn manifest(n: usize) -> Manifest {
     let mut t = format!(
@@ -43,7 +43,7 @@ fn twenty_plugin_index() {
     let entries: Vec<IndexEntry> = (0..20)
         .map(|n| IndexEntry {
             manifest: manifest(n),
-            trust: hermitty_plugin_api::TrustLevel::Signed,
+            trust: crabitty_plugin_api::TrustLevel::Signed,
             enabled: true,
             dir: format!("/home/u/.local/share/x/plugins/p{n}/1.0.0").into(),
             manifest_stamp: FileStamp::default(),
@@ -61,7 +61,7 @@ fn twenty_plugin_index() {
         .collect();
     let parse_ms = t.elapsed().as_secs_f64() * 1e3;
     let idx = ManifestIndex {
-        api_version: hermitty_plugin_api::API_VERSION.into(),
+        api_version: crabitty_plugin_api::API_VERSION.into(),
         entries,
     };
     let bytes = idx.encode().unwrap();

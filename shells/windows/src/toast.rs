@@ -25,12 +25,12 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use hermitty_core::notify::{DesktopNotification, NotificationId};
+use crabitty_core::notify::{DesktopNotification, NotificationId};
 
 /// The AppUserModelID: the brand's application id (ADR 0119). Checked by
 /// a test against the documented limits.
 pub(crate) fn aumid() -> &'static str {
-    hermitty_brand::APP_ID
+    crabitty_brand::APP_ID
 }
 
 /// Whether `id` meets the documented AUMID limits (1 to 128 characters, no
@@ -47,7 +47,7 @@ pub(crate) fn registration_key() -> String {
 
 /// `DisplayName`: the name toasts show as their source.
 pub(crate) fn display_name() -> &'static str {
-    hermitty_brand::PRODUCT_NAME
+    crabitty_brand::PRODUCT_NAME
 }
 
 /// The toast group: one per process kind (all ours).
@@ -209,7 +209,7 @@ mod tests {
         );
         assert_eq!(delivery(Some(9)), Delivery::default());
     }
-    use hermitty_core::layout::{PaneId, TabId, WindowId};
+    use crabitty_core::layout::{PaneId, TabId, WindowId};
 
     fn n(id: u64, title: &str, body: &str, replaces: Option<u64>) -> DesktopNotification {
         DesktopNotification {

@@ -7,10 +7,10 @@
 //!
 //! As the daemon does, each plugin delivery gets the channel's
 //! `allow_private` host and the per-delivery grant for exactly the
-//! channel's own endpoint (`hermitty_notify::endpoint::DeliveryEndpoint`,
+//! channel's own endpoint (`crabitty_notify::endpoint::DeliveryEndpoint`,
 //! spec 14.1, owner question 32), and a plugin's failure message is
 //! logged without URL paths, queries or the secret
-//! (`hermitty_notify::endpoint::redact_message`). The attempt number is
+//! (`crabitty_notify::endpoint::redact_message`). The attempt number is
 //! 1 for the first attempt (`NotifyDelivery::attempt`).
 
 use std::fs;
@@ -18,11 +18,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
-use hermitty_core::layout::{PaneId, WindowId};
-use hermitty_core::notify::{RuleDesktop, Trigger, shown_inline};
-use hermitty_core::plugins::{NotifyDelivery, NotifyKinds};
-use hermitty_notify::endpoint::{DeliveryEndpoint, redact_message};
-use hermitty_notify::{BUILTIN_PREFIX, ChannelSink, Delivery, DeliveryError, EventKind, RuleSet};
+use crabitty_core::layout::{PaneId, WindowId};
+use crabitty_core::notify::{RuleDesktop, Trigger, shown_inline};
+use crabitty_core::plugins::{NotifyDelivery, NotifyKinds};
+use crabitty_notify::endpoint::{DeliveryEndpoint, redact_message};
+use crabitty_notify::{BUILTIN_PREFIX, ChannelSink, Delivery, DeliveryError, EventKind, RuleSet};
 use serde_json::Value;
 
 use super::store::{EventLog, open_private};
@@ -37,7 +37,7 @@ pub const STALE_AFTER_MS: u64 = 60_000;
 /// `actor::services::channel_secret_service`; `notify secret set` writes
 /// there).
 pub fn channel_secret_service() -> String {
-    format!("{}.notify-channels", hermitty_brand::APP_ID)
+    format!("{}.notify-channels", crabitty_brand::APP_ID)
 }
 
 /// Reads a channel's secret (the GUI executable's keychain).
@@ -48,7 +48,7 @@ pub trait SecretLookup: Send + Sync {
 
 /// Whether `<ENV_PREFIX>_TEST_CHANNELS=1` (14.1).
 pub fn test_channels_enabled(env: &dyn Fn(&str) -> Option<String>) -> bool {
-    env(&format!("{}_TEST_CHANNELS", hermitty_brand::ENV_PREFIX)).as_deref() == Some("1")
+    env(&format!("{}_TEST_CHANNELS", crabitty_brand::ENV_PREFIX)).as_deref() == Some("1")
 }
 
 fn failed(retryable: bool, m: impl Into<String>) -> DeliveryError {
@@ -152,7 +152,7 @@ impl Router {
                 false,
                 format!(
                     "`test` channels need {}_TEST_CHANNELS=1",
-                    hermitty_brand::ENV_PREFIX
+                    crabitty_brand::ENV_PREFIX
                 ),
             ));
         }
@@ -281,11 +281,11 @@ pub(super) type PaneWindows = std::collections::HashMap<u64, WindowId>;
 #[cfg(test)]
 mod endpoint_tests {
     //! The GUI's plugin channels follow the daemon's endpoint rules
-    //! (`hermitty_notify::endpoint`) and number attempts from 1.
+    //! (`crabitty_notify::endpoint`) and number attempts from 1.
 
     use super::*;
-    use hermitty_core::plugins::NotifyFailure;
-    use hermitty_notify::{Event, HostRef, Origin, Template};
+    use crabitty_core::plugins::NotifyFailure;
+    use crabitty_notify::{Event, HostRef, Origin, Template};
 
     #[derive(Default)]
     struct Kinds(Mutex<Vec<NotifyDelivery>>);

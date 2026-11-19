@@ -16,10 +16,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::Identity;
-use hermitty_grant::testing::{Claims, TestGrantKey};
-use hermitty_grant::{Grant, Service};
-use hermitty_relay_client::ManualClock;
+use crabitty_crypto::Identity;
+use crabitty_grant::testing::{Claims, TestGrantKey};
+use crabitty_grant::{Grant, Service};
+use crabitty_relay_client::ManualClock;
 
 use super::tests::{Opts, TempDir, desk};
 use super::{Renewal, SyncGrants};
@@ -28,12 +28,12 @@ use super::{Renewal, SyncGrants};
 mod http;
 
 fn services_repo() -> Option<PathBuf> {
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     let ok = |p: &Path| p.join("go.mod").is_file() && p.join("cmd").join("sync").is_dir();
     if let Some(repo) = std::env::var_os(&var) {
         return Some(PathBuf::from(repo)).filter(|p| ok(p));
     }
-    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    let dir = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&dir))
@@ -43,7 +43,7 @@ fn services_repo() -> Option<PathBuf> {
 /// Says why a test did not run, where the gate lists skipped tests.
 fn skip(test: &str, why: &str) {
     eprintln!("skipping: {why}");
-    let var = format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_TEST_SKIP_LOG", crabitty_brand::ENV_PREFIX);
     if let Some(p) = std::env::var_os(var) {
         use std::io::Write as _;
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -62,7 +62,7 @@ fn binary() -> Result<PathBuf, String> {
     let Some(repo) = services_repo() else {
         return Err(format!(
             "the services checkout was not found (set {}_SERVICES_REPO to run the sync agent against the Go server)",
-            hermitty_brand::ENV_PREFIX
+            crabitty_brand::ENV_PREFIX
         ));
     };
     if Command::new("go").arg("version").output().is_err() {
@@ -71,7 +71,7 @@ fn binary() -> Result<PathBuf, String> {
     let r = BUILT.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("syncd-go-{}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let bin = dir.join(hermitty_brand::SYNC_BINARY_NAME);
+        let bin = dir.join(crabitty_brand::SYNC_BINARY_NAME);
         let out = Command::new("go")
             .args(["build", "-trimpath", "-o"])
             .arg(&bin)
@@ -162,7 +162,7 @@ fn start(test: &str, seed: Option<[u8; 32]>) -> Option<GoSync> {
         }
     };
     let dir = TempDir::new("go-sync");
-    let key_seed = seed.unwrap_or_else(|| hermitty_crypto::random().unwrap());
+    let key_seed = seed.unwrap_or_else(|| crabitty_crypto::random().unwrap());
     let mut der = vec![
         0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
         0x20,
@@ -193,7 +193,7 @@ fn start(test: &str, seed: Option<[u8; 32]>) -> Option<GoSync> {
         .stderr(std::fs::File::create(&log).unwrap());
     if seed.is_some() {
         let creds = dir.0.join("credentials");
-        let h = hermitty_crypto::sha256(&hermitty_crypto::random::<32>().unwrap());
+        let h = crabitty_crypto::sha256(&crabitty_crypto::random::<32>().unwrap());
         let line: String = h.iter().map(|b| format!("{b:02x}")).collect();
         write_private(&creds, format!("{line} syncd\n").as_bytes());
         cmd.args(["--authorizer", "static", "--credentials"])
@@ -243,7 +243,7 @@ fn two_desktops_converge_through_the_go_server() {
     let Some(g) = start("two_desktops_go", None) else {
         return;
     };
-    let ex: Arc<dyn hermitty_relay_client::Exchange> = Arc::new(http::Http {
+    let ex: Arc<dyn crabitty_relay_client::Exchange> = Arc::new(http::Http {
         addr: g.addr.clone(),
     });
     let url = format!("http://{}", g.addr);
@@ -326,7 +326,7 @@ fn two_desktops_converge_through_the_go_server() {
 
 struct GoGrants {
     key: TestGrantKey,
-    sub: hermitty_crypto::KeyId,
+    sub: crabitty_crypto::KeyId,
     current: Mutex<Option<Grant>>,
     renewals: AtomicUsize,
 }
@@ -369,11 +369,11 @@ impl SyncGrants for GoGrants {
 
 #[test]
 fn an_expired_grant_is_renewed_after_the_go_servers_401() {
-    let seed: [u8; 32] = hermitty_crypto::random().unwrap();
+    let seed: [u8; 32] = crabitty_crypto::random().unwrap();
     let Some(g) = start("grant_renewal_go", Some(seed)) else {
         return;
     };
-    let ex: Arc<dyn hermitty_relay_client::Exchange> = Arc::new(http::Http {
+    let ex: Arc<dyn crabitty_relay_client::Exchange> = Arc::new(http::Http {
         addr: g.addr.clone(),
     });
     let key = Arc::new(Identity::generate().unwrap());

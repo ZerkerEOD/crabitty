@@ -9,7 +9,7 @@
 //! `{"v":1,"id":<event ULID>,"kind":<event type>,"session":<name>,
 //! "title":<pane title>,"at":<ms>}` sealed with ChaCha20-Poly1305 under
 //! `K_push = HKDF(K_notify(epoch), "push key v1")` with the `push_id` in
-//! the AAD (`hermitty_relay_client::seal_push`); never command or output
+//! the AAD (`crabitty_relay_client::seal_push`); never command or output
 //! text (ADR 0113 7.1): the event's `data` (where `command`, excerpts and
 //! bodies live) is never read here. The collapse id is
 //! `HMAC(K_collapse, session id)[0..16]` (`collapse_id`), so the relay and
@@ -30,9 +30,9 @@ mod tests;
 
 use std::sync::Arc;
 
-use hermitty_crypto::{KeyId, KeyStore, PublicKey};
-use hermitty_notify::{Delivery, DeliveryError};
-use hermitty_relay_client::{
+use crabitty_crypto::{KeyId, KeyStore, PublicKey};
+use crabitty_notify::{Delivery, DeliveryError};
+use crabitty_relay_client::{
     ErrorCode, PushOutcome, PushPayload, RelayError, collapse_id, k_push, seal_push,
 };
 
@@ -104,17 +104,17 @@ pub(crate) fn load_k_notify(
     store: &dyn KeyStore,
     id: &KeyId,
     epoch: u32,
-) -> Result<hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, String> {
+) -> Result<crabitty_crypto::zeroize::Zeroizing<[u8; 32]>, String> {
     let v = store
         .get(&crate::relay::watch_key_service(), &notify_name(id, epoch))
         .map_err(|e| format!("the key store: {e}"))?
         .ok_or("no notify key is stored for this device")?;
-    let v = hermitty_crypto::zeroize::Zeroizing::new(v);
+    let v = crabitty_crypto::zeroize::Zeroizing::new(v);
     let k: [u8; 32] = v
         .as_slice()
         .try_into()
         .map_err(|_| "the stored notify key is not 32 bytes")?;
-    Ok(hermitty_crypto::zeroize::Zeroizing::new(k))
+    Ok(crabitty_crypto::zeroize::Zeroizing::new(k))
 }
 
 /// Relay URLs compared as the actor compares a `PushTarget`'s (10.3):
@@ -195,7 +195,7 @@ pub struct PushService {
 }
 
 fn log(m: &str) {
-    eprintln!("{}: push: {m}", hermitty_brand::SESSION_BINARY_NAME);
+    eprintln!("{}: push: {m}", crabitty_brand::SESSION_BINARY_NAME);
 }
 
 fn failed(retryable: bool, m: impl Into<String>) -> DeliveryError {
@@ -311,7 +311,7 @@ impl PushPort for PushService {
                     continue;
                 }
             };
-            let kp = hermitty_crypto::zeroize::Zeroizing::new(k_push(&k));
+            let kp = crabitty_crypto::zeroize::Zeroizing::new(k_push(&k));
             let sealed = match seal_push(&kp, &p.push_id, &payload) {
                 Ok(s) => s,
                 Err(e) => {

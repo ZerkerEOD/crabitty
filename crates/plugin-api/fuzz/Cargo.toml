@@ -1,4 +1,4 @@
-# cargo-fuzz project for hermitty-plugin-api's manifest parser
+# cargo-fuzz project for crabitty-plugin-api's manifest parser
 # (docs/specs/plugins.md 5.6 and 14.2).
 #
 # Kept out of the repository workspace like crates/vt-core/fuzz: it declares
@@ -9,7 +9,7 @@
 # regressions/ in every CI run; see README.md.
 
 [package]
-name = "hermitty-plugin-api-fuzz"
+name = "crabitty-plugin-api-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -22,7 +22,7 @@ cargo-fuzz = true
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer
 # runtime), as in crates/vt-core/fuzz.
 libfuzzer-sys = "0.4.13"
-hermitty-plugin-api = { path = ".." }
+crabitty-plugin-api = { path = ".." }
 
 [workspace]
 members = ["."]

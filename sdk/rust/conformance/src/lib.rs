@@ -9,13 +9,13 @@
 
 use std::cell::{Cell, RefCell};
 
-use hermitty_plugin_sdk::events::{self, Event, Kinds};
-use hermitty_plugin_sdk::terminal::{self, Open, PaneInfo, Placement, SendMode};
-use hermitty_plugin_sdk::ui::{
+use crabitty_plugin_sdk::events::{self, Event, Kinds};
+use crabitty_plugin_sdk::terminal::{self, Open, PaneInfo, Placement, SendMode};
+use crabitty_plugin_sdk::ui::{
     self, Button, Confirm, Field, FileDialogMode, FormPanel, ListPanel, Notification, Pick,
     PickItem, Row, Status, TextPanel, TextPrompt, Tone, UiEvent, Urgency,
 };
-use hermitty_plugin_sdk::{
+use crabitty_plugin_sdk::{
     ActionContext, Activation, Plugin, Result, clipboard, files, log, net, palette, profiles,
     secrets, settings, storage, timers,
 };
@@ -420,4 +420,4 @@ impl Plugin for Conformance {
     }
 }
 
-hermitty_plugin_sdk::export!(Conformance);
+crabitty_plugin_sdk::export!(Conformance);

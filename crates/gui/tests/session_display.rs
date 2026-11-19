@@ -17,10 +17,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use hermitty_config::Config;
-use hermitty_core::session::SessionConnector;
-use hermitty_gui::Connector;
-use hermitty_sessiond::testing::TestDaemon;
+use crabitty_config::Config;
+use crabitty_core::session::SessionConnector;
+use crabitty_gui::Connector;
+use crabitty_sessiond::testing::TestDaemon;
 
 const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
 
@@ -37,7 +37,7 @@ fn gui_binary() -> PathBuf {
     let dir = exe.parent().and_then(Path::parent).expect("target dir");
     dir.join(format!(
         "{}{}",
-        hermitty_brand::GUI_BINARY_NAME,
+        crabitty_brand::GUI_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ))
 }
@@ -130,7 +130,7 @@ fn start_script(
         "unix:path=/nonexistent/session-bus",
     )
     .env("GTK_A11Y", "test")
-    .env(hermitty_session_transport::Endpoint::env_var(), &td.socket);
+    .env(crabitty_session_transport::Endpoint::env_var(), &td.socket);
     for (k, sub) in [
         ("HOME", "home"),
         ("XDG_CONFIG_HOME", "config"),
@@ -149,7 +149,7 @@ fn start_script(
     } else {
         cmd.env("XDG_RUNTIME_DIR", &runtime);
     }
-    for (k, v) in hermitty_shell_gtk::smoke_gtk_env(false) {
+    for (k, v) in crabitty_shell_gtk::smoke_gtk_env(false) {
         cmd.env(k, v);
     }
     for (k, v) in env {
@@ -180,8 +180,8 @@ fn stop(child: &mut Child) {
 /// `runtime` confirms an `Activate` request (it only raises the window it
 /// has): its endpoint is served and its UI thread answers.
 fn wait_for_instance(runtime: &Path) -> Result<(), String> {
-    let dir = runtime.join(hermitty_brand::DIR_NAME);
-    let request = hermitty_ipc::Request::Activate {
+    let dir = runtime.join(crabitty_brand::DIR_NAME);
+    let request = crabitty_ipc::Request::Activate {
         activation_token: None,
     };
     let deadline = Instant::now() + LIMIT;
@@ -195,8 +195,8 @@ fn wait_for_instance(runtime: &Path) -> Result<(), String> {
             })
         });
         if let Some(endpoint) = endpoint {
-            match hermitty_ipc::connect_at(&endpoint, &request, hermitty_launch::APP_VERSION) {
-                Ok(hermitty_ipc::Response::Done) => return Ok(()),
+            match crabitty_ipc::connect_at(&endpoint, &request, crabitty_launch::APP_VERSION) {
+                Ok(crabitty_ipc::Response::Done) => return Ok(()),
                 r => last = format!("{r:?}"),
             }
         }
@@ -378,14 +378,14 @@ fn the_palette_attaches_a_session_on_a_private_x_server() {
     // A detached session to attach.
     {
         let conn = td.connect();
-        conn.send(hermitty_session_proto::msg::ControlMsg::NewSession {
+        conn.send(crabitty_session_proto::msg::ControlMsg::NewSession {
             name: Some("work".into()),
-            launch: hermitty_session_proto::intent::Launch::default(),
+            launch: crabitty_session_proto::intent::Launch::default(),
             size: None,
             attach: None,
         });
         conn.expect("the session is created", |m| {
-            matches!(m, hermitty_session_proto::msg::ControlMsg::Created { .. })
+            matches!(m, crabitty_session_proto::msg::ControlMsg::Created { .. })
         });
     }
     let dir = scratch("palette");

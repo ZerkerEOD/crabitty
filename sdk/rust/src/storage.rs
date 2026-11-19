@@ -5,7 +5,7 @@
 //! components.
 
 use crate::error::{Result, r};
-use crate::generated::hermitty::plugin::storage as wit;
+use crate::generated::crabitty::plugin::storage as wit;
 
 /// A key's value.
 pub fn get(key: &str) -> Result<Option<Vec<u8>>> {

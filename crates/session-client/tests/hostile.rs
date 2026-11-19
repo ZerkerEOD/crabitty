@@ -8,16 +8,16 @@ mod support;
 
 use std::time::Duration;
 
-use hermitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
-use hermitty_session_client::AttachedSession;
-use hermitty_session_proto::ids::{Instance, PaneId, TabId};
-use hermitty_session_proto::intent::IntentOutcome;
-use hermitty_session_proto::layout::{LayoutDoc, Node, PaneMetaDoc, TaskStateDoc, TrayDoc};
-use hermitty_session_proto::msg::Role;
-use hermitty_session_proto::msg::{
+use crabitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
+use crabitty_session_client::AttachedSession;
+use crabitty_session_proto::ids::{Instance, PaneId, TabId};
+use crabitty_session_proto::intent::IntentOutcome;
+use crabitty_session_proto::layout::{LayoutDoc, Node, PaneMetaDoc, TaskStateDoc, TrayDoc};
+use crabitty_session_proto::msg::Role;
+use crabitty_session_proto::msg::{
     ClipboardKind, ConfirmPrompt, ControlMsg, ErrorAbout, ErrorCode, Notification, StreamMsg,
 };
-use hermitty_session_proto::{FLAG_MORE, FLAG_ZSTD, Lane, Message, features};
+use crabitty_session_proto::{FLAG_MORE, FLAG_ZSTD, Lane, Message, features};
 use support::{FakeDaemon, attach, doc, facts, fragments, frame, raw_control, wait_for};
 
 const T: Duration = Duration::from_secs(5);
@@ -91,7 +91,7 @@ fn noise(n: usize, symbols: u8) -> Vec<u8> {
 #[test]
 fn a_frame_over_the_negotiated_max_frame_closes() {
     // Negotiated: 1 MiB. Only the header is needed.
-    let h = hermitty_session_proto::FrameHeader {
+    let h = crabitty_session_proto::FrameHeader {
         len: (1 << 20) + 1,
         lane: Lane::Control,
         kind: raw_control(&ControlMsg::Done).0,
@@ -149,14 +149,14 @@ fn a_fragment_of_another_kind_closes() {
 #[test]
 fn compression_without_the_feature_closes() {
     let (kind, body) = raw_control(&ControlMsg::Ping { nonce: 1 });
-    let z = hermitty_session_proto::compress_body(&body);
+    let z = crabitty_session_proto::compress_body(&body);
     hostile(0, &frame(Lane::Control, kind, FLAG_ZSTD, &z));
 }
 
 #[test]
 fn a_zstd_ratio_over_256_closes() {
     let (kind, _) = raw_control(&ControlMsg::LayoutUpdate { doc: doc(1, 1) });
-    let z = hermitty_session_proto::compress_body(&vec![0u8; 1 << 20]);
+    let z = crabitty_session_proto::compress_body(&vec![0u8; 1 << 20]);
     assert!(z.len() * 256 < 1 << 20, "the bomb is compressible enough");
     hostile(features::ZSTD, &frame(Lane::Control, kind, FLAG_ZSTD, &z));
 }
@@ -168,7 +168,7 @@ fn zstd_output_over_the_kinds_cap_closes() {
     let (kind, _) = raw_control(&ControlMsg::Ping { nonce: 1 });
     let block = noise(4 << 10, 255);
     let body: Vec<u8> = block.iter().copied().cycle().take(200 << 10).collect();
-    let z = hermitty_session_proto::compress_body(&body);
+    let z = crabitty_session_proto::compress_body(&body);
     assert!(z.len() < 64 << 10 && z.len() * 256 > 200 << 10);
     hostile(features::ZSTD, &frame(Lane::Control, kind, FLAG_ZSTD, &z));
 }
@@ -288,7 +288,7 @@ fn balanced(panes: &[PaneId]) -> Node {
     }
     let (a, b) = panes.split_at(panes.len() / 2);
     Node::Split {
-        axis: hermitty_session_proto::intent::Axis::Horizontal,
+        axis: crabitty_session_proto::intent::Axis::Horizontal,
         ratio_bits: 0.5f32.to_bits(),
         first: Box::new(balanced(a)),
         second: Box::new(balanced(b)),
@@ -435,13 +435,13 @@ fn one_confirmation_at_a_time() {
         .collect();
     assert_eq!(shown, vec![1]);
     // An answer to the dropped one is not sent; the outstanding one is.
-    link.answer(hermitty_core::session::ClientAnswer::Confirm {
+    link.answer(crabitty_core::session::ClientAnswer::Confirm {
         id: 2,
-        choice: hermitty_session_proto::msg::ConfirmChoice::Accept,
+        choice: crabitty_session_proto::msg::ConfirmChoice::Accept,
     });
-    link.answer(hermitty_core::session::ClientAnswer::Confirm {
+    link.answer(crabitty_core::session::ClientAnswer::Confirm {
         id: 1,
-        choice: hermitty_session_proto::msg::ConfirmChoice::Decline,
+        choice: crabitty_session_proto::msg::ConfirmChoice::Decline,
     });
     let a = d.recv_control(T, |c| matches!(c, ControlMsg::ConfirmAnswer { .. }));
     assert!(matches!(a, Some(ControlMsg::ConfirmAnswer { id: 1, .. })));
@@ -523,9 +523,9 @@ fn messages_of_unnegotiated_features_close() {
             lines: vec![],
         }),
     );
-    let m = Message::Plugin(hermitty_session_proto::msg::PluginMsg::ChannelOpened { chan: 1 });
-    let (lane, kind, _) = hermitty_session_proto::kind_of(&m);
-    let b = postcard::to_stdvec(&hermitty_session_proto::msg::PluginMsg::ChannelOpened { chan: 1 })
+    let m = Message::Plugin(crabitty_session_proto::msg::PluginMsg::ChannelOpened { chan: 1 });
+    let (lane, kind, _) = crabitty_session_proto::kind_of(&m);
+    let b = postcard::to_stdvec(&crabitty_session_proto::msg::PluginMsg::ChannelOpened { chan: 1 })
         .unwrap();
     hostile(0, &frame(lane, kind, 0, &b[1..]));
 }
@@ -538,7 +538,7 @@ fn trailing_or_truncated_postcard_closes() {
     let (kind, body) = raw_control(&ControlMsg::SessionSize {
         cols: 1,
         rows: 1,
-        policy: hermitty_session_proto::intent::SizePolicy::Smallest,
+        policy: crabitty_session_proto::intent::SizePolicy::Smallest,
     });
     hostile(0, &frame(Lane::Control, kind, 0, &body[..body.len() - 1]));
 }
@@ -547,12 +547,12 @@ fn trailing_or_truncated_postcard_closes() {
 fn replies_and_requests_the_daemon_must_not_send_close() {
     hostile(0, &raw(&ControlMsg::Done));
     hostile(0, &raw(&ControlMsg::ListSessions { dormant: false }));
-    let m = hermitty_session_proto::msg::InputMsg::Input {
+    let m = crabitty_session_proto::msg::InputMsg::Input {
         pane: PaneId(100),
         input_seq: 1,
         bytes: b"rm -rf ~\r".to_vec(),
     };
-    let (lane, kind, _) = hermitty_session_proto::kind_of(&Message::Input(m.clone()));
+    let (lane, kind, _) = crabitty_session_proto::kind_of(&Message::Input(m.clone()));
     let b = postcard::to_stdvec(&m).unwrap();
     hostile(0, &frame(lane, kind, 0, &b[1..]));
 }
@@ -608,14 +608,14 @@ fn a_bad_record_stream_closes() {
         input_ack: 0,
         records: vec![9],
     };
-    let (lane, kind, _) = hermitty_session_proto::kind_of(&Message::Stream(m.clone()));
+    let (lane, kind, _) = crabitty_session_proto::kind_of(&Message::Stream(m.clone()));
     let b = postcard::to_stdvec(&m).unwrap();
     hostile(0, &frame(lane, kind, 0, &b[1..]));
     // A resize outside the engine's limits.
     let mut records = Vec::new();
-    hermitty_session_proto::records::append(
+    crabitty_session_proto::records::append(
         &mut records,
-        &hermitty_session_proto::records::Record::Resized {
+        &crabitty_session_proto::records::Record::Resized {
             cols: 0,
             rows: 24,
             cell_w: 8,
@@ -641,7 +641,7 @@ fn a_bad_snapshot_resyncs_once_then_closes() {
             pane: PaneId(100),
             instance: Instance(1),
             seq: 0,
-            mode: hermitty_session_proto::msg::SnapshotMode::Bytes,
+            mode: crabitty_session_proto::msg::SnapshotMode::Bytes,
             input_ack: 0,
             container: b"HMSSnot a container".to_vec(),
         })

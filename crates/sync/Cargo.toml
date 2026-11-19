@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-sync"
+name = "crabitty-sync"
 description = "The settings-sync client (supporter-services spec 11): blob naming, sealing, the manifest, conflict rules, the synced file set and the HTTP client over the relay client's exchange seam; the server conformance suite lives in conformance/."
 version.workspace = true
 edition.workspace = true
@@ -10,18 +10,18 @@ publish.workspace = true
 
 [dependencies]
 # The header prefix and the names the conformance runner needs.
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 # `placement::{HOST_ONLY, is_host_only}`: what never leaves the device
 # (spec 11.5). No TLS, no cryptography.
-hermitty-config = { version = "0.0.0", path = "../config" }
-hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+crabitty-config = { version = "0.0.0", path = "../config" }
+crabitty-crypto = { version = "0.0.0", path = "../crypto" }
 # `ServiceUrl` and `Grant` (spec 9); `testing::Claims` for the in-process
 # fake server's grant check.
-hermitty-grant = { version = "0.0.0", path = "../grant" }
+crabitty-grant = { version = "0.0.0", path = "../grant" }
 # `manifest::{sync_path, MAX_SYNC_FILE_BYTES}` and `PluginId` (spec 11.5).
-hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 # `Exchange` and `Sequencer` (the Phase 5 signed-request format, 11.4).
-hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+crabitty-relay-client = { version = "0.0.0", path = "../relay-client" }
 # zstd before sealing (11.1), as the attach protocol already does.
 ruzstd.workspace = true
 serde.workspace = true
@@ -40,7 +40,7 @@ rustix = { workspace = true, features = ["fs", "process", "std"] }
 # would put a TLS stack under this crate (spec 3.5's guard), so the join
 # flow is tested here and composed by the daemon's sync agent.
 [dev-dependencies]
-hermitty-pairing = { version = "0.0.0", path = "../pairing" }
+crabitty-pairing = { version = "0.0.0", path = "../pairing" }
 
 [[test]]
 name = "conformance"

@@ -51,25 +51,25 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crabitty_broker_client::{
+    AddressPolicy, BrokerError, BrokerUrl, Ticket, connect_client, duplex,
+};
+use crabitty_crypto::{Identity, KeySigner, PublicKey};
+use crabitty_grant::Service;
+use crabitty_grant::testing::{Claims, TestGrantKey};
+use crabitty_session_proto::msg::{
+    BrokerState, ClientKind, ControlMsg, DeviceRole, ErrorCode, Role, RotationStep, ServiceKind,
+    SessionTarget,
+};
+use crabitty_session_tls::{ConnPolicy, PinnedKeys, TlsError, TlsTransport};
+use crabitty_session_transport::PeerKind;
+use crabitty_sessiond::listen::{ActorSink, ListenService, ServiceDeps};
+use crabitty_sessiond::msg::BrokerPort as _;
+use crabitty_sessiond::testing::{TestConn, TestDaemon, TestOptions};
 use exit6_common::half_b::{self, GoProc, TempDir, Wire, hex, test_key, wait_for};
 use exit6_common::{
     T, connect, daemon, daemon_key, fresh_device, invite, pair_by_uri, session, wait_until,
 };
-use hermitty_broker_client::{
-    AddressPolicy, BrokerError, BrokerUrl, Ticket, connect_client, duplex,
-};
-use hermitty_crypto::{Identity, KeySigner, PublicKey};
-use hermitty_grant::Service;
-use hermitty_grant::testing::{Claims, TestGrantKey};
-use hermitty_session_proto::msg::{
-    BrokerState, ClientKind, ControlMsg, DeviceRole, ErrorCode, Role, RotationStep, ServiceKind,
-    SessionTarget,
-};
-use hermitty_session_tls::{ConnPolicy, PinnedKeys, TlsError, TlsTransport};
-use hermitty_session_transport::PeerKind;
-use hermitty_sessiond::listen::{ActorSink, ListenService, ServiceDeps};
-use hermitty_sessiond::msg::BrokerPort as _;
-use hermitty_sessiond::testing::{TestConn, TestDaemon, TestOptions};
 
 /// A free loopback port (the listener configuration cannot name port 0).
 fn free_port() -> u16 {
@@ -91,13 +91,13 @@ fn reloading_listener(td: &TestDaemon) -> (Arc<ListenService>, SocketAddr) {
             devices: td.ports().devices.clone(),
             sink: Arc::new(ActorSink {
                 handle: td.handle().clone(),
-                server: Arc::new(hermitty_sessiond::conn::StreamServer::new(64)),
+                server: Arc::new(crabitty_sessiond::conn::StreamServer::new(64)),
             }),
             access: None,
             alert: None,
             log: Arc::new(|_: &str| {}),
         },
-        &hermitty_config::services::SessiondListen {
+        &crabitty_config::services::SessiondListen {
             enabled: true,
             address: format!("127.0.0.1:{port}"),
             ..Default::default()
@@ -176,10 +176,10 @@ fn begin_and_ack(admin: &TestConn, n: &mut exit6_common::Net, old: &PublicKey) -
     let next = PublicKey::from_sec1(&next_public).expect("a P-256 point");
     assert_eq!(next.key_id().0, next_id);
     assert!(
-        hermitty_pairing::daemon_rotation_verify(old, &next, &sig_old, &sig_next),
+        crabitty_pairing::daemon_rotation_verify(old, &next, &sig_old, &sig_next),
         "both keys signed the announcement"
     );
-    assert!(!hermitty_pairing::daemon_rotation_verify(
+    assert!(!crabitty_pairing::daemon_rotation_verify(
         &next, old, &sig_old, &sig_next
     ));
     // The device keeps the next key as a second pin and says so.
@@ -219,7 +219,7 @@ fn a_device_key_rotates_on_each_daemon_it_is_paired_with() {
             .expect("exporter");
         let other = daemons[1 - i].tls_key().unwrap().key_id();
         let wrong =
-            hermitty_pairing::rotate_device_message(&other, &old.key_id(), &new.public(), &exp);
+            crabitty_pairing::rotate_device_message(&other, &old.key_id(), &new.public(), &exp);
         n.control(ControlMsg::RotateDeviceKey {
             new_public: new.public().sec1().to_vec(),
             sig_new: new.sign(&wrong).to_vec(),
@@ -238,7 +238,7 @@ fn a_device_key_rotates_on_each_daemon_it_is_paired_with() {
             "{m:?}"
         );
         // The right one.
-        let msg = hermitty_pairing::rotate_device_message(
+        let msg = crabitty_pairing::rotate_device_message(
             &n.peer_key.key_id(),
             &old.key_id(),
             &new.public(),
@@ -266,7 +266,7 @@ fn a_device_key_rotates_on_each_daemon_it_is_paired_with() {
         assert!(!adm && ceiling == Role::ReadOnly, "the old key is unpaired");
         o.control(ControlMsg::Attach {
             target: SessionTarget::Id(sid),
-            params: hermitty_sessiond::testing::attach_params(80, 24),
+            params: crabitty_sessiond::testing::attach_params(80, 24),
         });
         assert!(o.closed_within(T), "the old key gets nothing");
         // The new key attaches and types.
@@ -396,7 +396,7 @@ fn a_daemon_key_switch_after_the_window_needs_no_force_and_the_misser_fails_clos
     ));
     // Thirty days later.
     now.fetch_add(
-        hermitty_sessiond::devices::ROTATION_WINDOW_MS,
+        crabitty_sessiond::devices::ROTATION_WINDOW_MS,
         std::sync::atomic::Ordering::SeqCst,
     );
     assert!(matches!(
@@ -448,7 +448,7 @@ fn static_broker(test: &str) -> Option<(GoProc, TestGrantKey)> {
         &creds,
         format!(
             "{} exit6-rotation\n",
-            hex(&hermitty_crypto::sha256(test_key().as_bytes()))
+            hex(&crabitty_crypto::sha256(test_key().as_bytes()))
         )
         .as_bytes(),
     );
@@ -552,7 +552,7 @@ fn via_broker(url: &BrokerUrl, t: &Ticket, dev: &Arc<Identity>, pin: &PublicKey)
         Instant::now() + T,
     )
     .expect("the broker forwards the ticket");
-    let cfg = hermitty_session_tls::client_config(
+    let cfg = crabitty_session_tls::client_config(
         dev.clone() as Arc<dyn KeySigner>,
         PinnedKeys::One(pin.clone()),
     )

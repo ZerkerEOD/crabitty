@@ -1,8 +1,8 @@
 //! The SDK's template plugin in the real host (spec 11.1, 13.2).
 
-use hermitty_core::plugins::{PluginRequest, PluginState};
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_testkit::{Testkit, fixtures_dir};
+use crabitty_core::plugins::{PluginRequest, PluginState};
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_testkit::{Testkit, fixtures_dir};
 use std::sync::atomic::Ordering;
 
 fn template_manifest() -> String {

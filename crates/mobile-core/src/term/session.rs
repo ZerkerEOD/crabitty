@@ -10,23 +10,23 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use hermitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
-use hermitty_core::session::{
+use crabitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
+use crabitty_core::session::{
     ClientAnswer, ConnectionState, Presence, SessionLink, SessionUpdate, ViewMode,
 };
-use hermitty_core::session_layout::SessionLayout;
-use hermitty_core::{Pane, PaneEvent, Waker};
-use hermitty_render::GridGeometry;
-use hermitty_session_client::{
+use crabitty_core::session_layout::SessionLayout;
+use crabitty_core::{Pane, PaneEvent, Waker};
+use crabitty_render::GridGeometry;
+use crabitty_session_client::{
     AttachKind, AttachRequest, AttachedSession, ClientError, Connection, HelloOptions, Timing,
 };
-use hermitty_session_proto::ids::SessionId;
-use hermitty_session_proto::intent::{Intent, Launch};
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::intent::{Intent, Launch};
+use crabitty_session_proto::msg::{
     Area, AttachParams, ClientKind, ConfirmChoice, ControlMsg, ErrorCode, RefuseReason, Role,
     SessionTarget, Subscription,
 };
-use hermitty_session_proto::{features, text};
+use crabitty_session_proto::{features, text};
 
 use super::dial::{Connector, DialState, HostInfo, MobileDialer, lock, sink};
 use crate::agents::ChannelFeed;
@@ -518,7 +518,7 @@ impl Inner {
             cell_px: cell,
             // 12.3: only what the phone shows is streamed.
             subscribe: Subscription::Visible,
-            presence: hermitty_session_proto::msg::Presence {
+            presence: crabitty_session_proto::msg::Presence {
                 focused: true,
                 ..Default::default()
             },
@@ -893,7 +893,7 @@ impl Inner {
             for (id, p) in &m.panes {
                 while let Some(e) = p.try_event() {
                     if Some(*id) == focused
-                        && let PaneEvent::Engine(hermitty_vt_core::Event::Bell) = e
+                        && let PaneEvent::Engine(crabitty_vt_core::Event::Bell) = e
                     {
                         bell = true;
                     }
@@ -1085,10 +1085,10 @@ impl Inner {
             cell_width: cw,
             cell_height: ch,
             origin: (0, 0),
-            surface: hermitty_render::SurfaceSize {
+            surface: crabitty_render::SurfaceSize {
                 width: u32::from(size.cols) * u32::from(cw),
                 height: u32::from(size.rows) * u32::from(ch),
-                scale: hermitty_text::Scale(1.0),
+                scale: crabitty_text::Scale(1.0),
             },
         }
     }
@@ -1108,7 +1108,7 @@ impl Inner {
             }
         } else if let Some(l) = self.link() {
             l.send_intent(Intent::FocusPane {
-                pane: hermitty_session_proto::ids::PaneId(core.0),
+                pane: crabitty_session_proto::ids::PaneId(core.0),
             });
         }
     }
@@ -1172,7 +1172,7 @@ impl Inner {
             self.navigate_local(target.0, target.1);
         } else if let Some(l) = self.link() {
             l.send_intent(Intent::GotoTab {
-                tab: hermitty_session_proto::ids::TabId(target.0.0),
+                tab: crabitty_session_proto::ids::TabId(target.0.0),
             });
         }
     }

@@ -12,13 +12,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hermitty_mobile_push::open::fuzz::MemoryStore;
-use hermitty_mobile_push::open::state::{HostEntry, PushFile, RelayEntry};
-use hermitty_mobile_push::open::{
+use crabitty_mobile_push::open::fuzz::MemoryStore;
+use crabitty_mobile_push::open::state::{HostEntry, PushFile, RelayEntry};
+use crabitty_mobile_push::open::{
     WEBPUSH_AUTH, WEBPUSH_PRIVATE, k_notify_name, push_service, relay_service, webpush,
 };
-use hermitty_mobile_push::{PushKeyStore, PushOpen};
-use hermitty_relay_client::encoding::{b64_decode, b64_encode, hex_decode};
+use crabitty_mobile_push::{PushKeyStore, PushOpen};
+use crabitty_relay_client::encoding::{b64_decode, b64_encode, hex_decode};
 use serde_json::Value;
 
 fn fixture(p: &str) -> Value {
@@ -73,7 +73,7 @@ fn web_push_vectors_decrypt_and_reencrypt() {
         if let Some(p) = v.get("payload") {
             let field = String::from_utf8(plain.to_vec()).unwrap();
             assert_eq!(
-                hermitty_mobile_push::decode_field(field),
+                crabitty_mobile_push::decode_field(field),
                 Some(bytes(p)),
                 "{name} payload"
             );
@@ -137,7 +137,7 @@ fn phase_6_push_vectors_open_through_push_json() {
         let pl = &p["payload"];
         let at = pl["at_ms"].as_u64().unwrap();
         let sealed = bytes(&p["sealed"]);
-        let got = hermitty_mobile_push::open_push(
+        let got = crabitty_mobile_push::open_push(
             d.to_string_lossy().into_owned(),
             Arc::clone(&store) as Arc<dyn PushKeyStore>,
             sealed.clone(),
@@ -159,7 +159,7 @@ fn phase_6_push_vectors_open_through_push_json() {
         }
         // The provider field form decodes to the same payload.
         assert_eq!(
-            hermitty_mobile_push::decode_field(b64_encode(&sealed)),
+            crabitty_mobile_push::decode_field(b64_encode(&sealed)),
             Some(sealed)
         );
         let _ = std::fs::remove_dir_all(&d);
@@ -179,22 +179,22 @@ fn a_relay_vector_body_opens_end_to_end_when_its_keys_are_stored() {
     store.put(
         &push_service(),
         WEBPUSH_PRIVATE,
-        &hermitty_relay_client::encoding::hex_encode(&ua),
+        &crabitty_relay_client::encoding::hex_encode(&ua),
     );
     store.put(
         &push_service(),
         WEBPUSH_AUTH,
-        &hermitty_relay_client::encoding::hex_encode(&auth),
+        &crabitty_relay_client::encoding::hex_encode(&auth),
     );
     let body = bytes(&v["body"]);
     assert_eq!(
-        hermitty_mobile_push::open::webpush_payload(&*store, &body),
+        crabitty_mobile_push::open::webpush_payload(&*store, &body),
         Some(bytes(&v["payload"]))
     );
     let d = temp("relay-vec");
     PushFile::default().save(&d).unwrap();
     assert_eq!(
-        hermitty_mobile_push::open_webpush(
+        crabitty_mobile_push::open_webpush(
             d.to_string_lossy().into_owned(),
             store as Arc<dyn PushKeyStore>,
             body,

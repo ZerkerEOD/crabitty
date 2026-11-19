@@ -5,10 +5,10 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_config::{Action, ActionRef};
-use hermitty_render::{CellHit, SurfaceSize};
-use hermitty_vt_core::grid::RowId;
-use hermitty_vt_core::input::{
+use crabitty_config::{Action, ActionRef};
+use crabitty_render::{CellHit, SurfaceSize};
+use crabitty_vt_core::grid::RowId;
+use crabitty_vt_core::input::{
     KeyEventKind, Modifiers, MouseButton, MouseEncoding, MouseEvent, MouseEventKind, MouseTracking,
 };
 
@@ -89,7 +89,7 @@ impl TerminalWindow {
         let ev = &mut k.event;
         if ev.base_layout.is_none()
             && let Some(c) = k.physical.and_then(|p| p.us_base_char())
-            && ev.key != hermitty_vt_core::input::Key::Char(c)
+            && ev.key != crabitty_vt_core::input::Key::Char(c)
         {
             ev.base_layout = Some(c);
         }
@@ -329,7 +329,7 @@ impl TerminalWindow {
                     let ok = |b: usize| b <= text.len() && text.is_char_boundary(b);
                     let caret = caret.filter(|&c| ok(c));
                     let highlight = highlight.filter(|&(a, b)| a <= b && ok(a) && ok(b));
-                    self.preedit = Some(hermitty_render::Preedit {
+                    self.preedit = Some(crabitty_render::Preedit {
                         text: strip_controls(&text),
                         caret: caret.filter(|_| !text.chars().any(char::is_control)),
                         highlight: highlight.filter(|_| !text.chars().any(char::is_control)),
@@ -417,7 +417,7 @@ impl TerminalWindow {
         }
     }
 
-    fn pane_geom(&self, id: PaneId) -> hermitty_render::GridGeometry {
+    fn pane_geom(&self, id: PaneId) -> crabitty_render::GridGeometry {
         self.pane_geometry(id)
             .unwrap_or_else(|| self.renderer.geometry())
     }
@@ -534,7 +534,7 @@ impl TerminalWindow {
         };
         // In the window's pixels (`model`).
         let before = t.tree().clone();
-        let drag = hermitty_session_proto::intent::Intent::DragDivider {
+        let drag = crabitty_session_proto::intent::Intent::DragDivider {
             tab: super::model::wt(tab),
             path: path.0.clone(),
             pos: pos.clamp(0.0, f64::from(u16::MAX)) as u16,
@@ -560,7 +560,7 @@ impl TerminalWindow {
                         // selects it); the selection follows it.
                         let index = u16::try_from(to).unwrap_or(u16::MAX);
                         let tab = super::model::wt(dragged);
-                        let mv = hermitty_session_proto::intent::Intent::MoveTab { tab, index };
+                        let mv = crabitty_session_proto::intent::Intent::MoveTab { tab, index };
                         let _ = self.apply_intent(&mv, Instant::now());
                         host.request_redraw();
                     }
@@ -1107,7 +1107,7 @@ impl TerminalWindow {
     pub(super) fn answer_read(
         &mut self,
         id: PaneId,
-        req: hermitty_vt_core::event::ClipboardRequestId,
+        req: crabitty_vt_core::event::ClipboardRequestId,
         data: Option<&[u8]>,
     ) {
         if let Some(st) = self.panes.get(&id) {
@@ -1143,7 +1143,7 @@ impl TerminalWindow {
         &mut self,
         host: &mut dyn Host,
         pane: PaneId,
-        req: hermitty_vt_core::event::ClipboardRequestId,
+        req: crabitty_vt_core::event::ClipboardRequestId,
         kind: ClipboardKind,
     ) {
         let pid = PromptId(self.next_token);
@@ -1156,7 +1156,7 @@ impl TerminalWindow {
         &mut self,
         host: &mut dyn Host,
         pane: PaneId,
-        req: hermitty_vt_core::event::ClipboardRequestId,
+        req: crabitty_vt_core::event::ClipboardRequestId,
         kind: ClipboardKind,
     ) {
         self.request_read(host, pane, kind, ReadPurpose::Osc52(req));

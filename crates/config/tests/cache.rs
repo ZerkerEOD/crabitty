@@ -5,8 +5,8 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use common::TempDir;
-use hermitty_config::model::TabBarMode;
-use hermitty_config::{
+use crabitty_config::model::TabBarMode;
+use crabitty_config::{
     Config, Layer, Sources, decode_snapshot, encode_snapshot, load, parse_str, validate,
 };
 
@@ -131,10 +131,10 @@ fn phase5_tables_round_trip_through_the_snapshot() {
 /// `tests/fixtures/snapshot-v5.bin`, which a build at `SNAPSHOT_VERSION`
 /// 5 encoded from `tests/fixtures/snapshot-v5.toml`.
 fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
-    let mut out = hermitty_config::SNAPSHOT_MAGIC.to_vec();
+    let mut out = crabitty_config::SNAPSHOT_MAGIC.to_vec();
     let header = (
         5u32,
-        hermitty_config::SCHEMA_VERSION,
+        crabitty_config::SCHEMA_VERSION,
         env!("CARGO_PKG_VERSION").to_owned(),
         fingerprint,
     );
@@ -145,7 +145,7 @@ fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
 
 #[test]
 fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
-    assert_eq!(hermitty_config::SNAPSHOT_VERSION, 9);
+    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 9);
     let want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
         .unwrap()
         .config;
@@ -179,10 +179,10 @@ fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
 /// encoded by a build at `SNAPSHOT_VERSION` 6 from
 /// `tests/fixtures/snapshot-v6.toml`), behind a version 6 header.
 fn version6_snapshot(fingerprint: u64) -> Vec<u8> {
-    let mut out = hermitty_config::SNAPSHOT_MAGIC.to_vec();
+    let mut out = crabitty_config::SNAPSHOT_MAGIC.to_vec();
     let header = (
         6u32,
-        hermitty_config::SCHEMA_VERSION,
+        crabitty_config::SCHEMA_VERSION,
         env!("CARGO_PKG_VERSION").to_owned(),
         fingerprint,
     );

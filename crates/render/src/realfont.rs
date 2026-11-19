@@ -8,11 +8,11 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_text::{
+use crabitty_text::{
     CellMetrics, Discovery, FontConfig, FontSystem, GlyphKey, Hinting, RasterizedGlyph, Scale,
     ShapeRow, ShapedGlyph, TextError, test_fonts,
 };
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::{
     Backend, BackendCaps, GlyphSource, GridGeometry, Image, RenderOptions, Renderer, SoftBackend,
@@ -343,7 +343,7 @@ fn draw_on<F: GlyphSource>(
 }
 
 /// Waits for a fallback job.
-fn finish(mut job: Discovery) -> hermitty_text::DiscoveryResult {
+fn finish(mut job: Discovery) -> crabitty_text::DiscoveryResult {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(r) = job.try_take() {

@@ -5,11 +5,11 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use hermitty_config::{ActionRef, Config};
-use hermitty_pty::ExitStatus;
-use hermitty_render::{ChromeIcon, ChromeItem, Renderer, SurfaceSize};
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_config::{ActionRef, Config};
+use crabitty_pty::ExitStatus;
+use crabitty_render::{ChromeIcon, ChromeItem, Renderer, SurfaceSize};
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 
 use super::TerminalWindow;
 use crate::action::ActionError;
@@ -144,7 +144,7 @@ fn window() -> (TerminalWindow, Fake) {
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .expect("test font loads");
     let surface = SurfaceSize {
@@ -152,7 +152,7 @@ fn window() -> (TerminalWindow, Fake) {
         height: 400,
         scale: Scale(1.0),
     };
-    let size = hermitty_vt_core::Size::new(80, 24);
+    let size = crabitty_vt_core::Size::new(80, 24);
     let pane = Pane::message(
         "",
         "test",
@@ -170,8 +170,8 @@ fn window() -> (TerminalWindow, Fake) {
 fn click(w: &mut TerminalWindow, host: &mut Rec, x: f64, y: f64) {
     for kind in [
         MouseInputKind::Motion,
-        MouseInputKind::Press(hermitty_vt_core::input::MouseButton::Left),
-        MouseInputKind::Release(hermitty_vt_core::input::MouseButton::Left),
+        MouseInputKind::Press(crabitty_vt_core::input::MouseButton::Left),
+        MouseInputKind::Release(crabitty_vt_core::input::MouseButton::Left),
     ] {
         w.handle_input(
             host,
@@ -250,7 +250,7 @@ fn status_segment_shows_and_its_click_runs_the_action() {
 fn indicator_is_drawn_in_the_strip_or_floating_and_opens_settings() {
     let (mut w, fake) = window();
     let mut host = Rec::default();
-    let alpha_rgb = |img: &hermitty_render::Image, (x, y): (u32, u32)| {
+    let alpha_rgb = |img: &crabitty_render::Image, (x, y): (u32, u32)| {
         let i = ((y * img.width + x) * 4) as usize;
         [img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]]
     };
@@ -272,8 +272,8 @@ fn indicator_is_drawn_in_the_strip_or_floating_and_opens_settings() {
             ..
         }
     ));
-    let mut backend = hermitty_render::SoftBackend::new();
-    let mut img = hermitty_render::Image::new(1, 1);
+    let mut backend = crabitty_render::SoftBackend::new();
+    let mut img = crabitty_render::Image::new(1, 1);
     w.render(&mut backend, &mut img, Instant::now()).unwrap();
     // The label's left padding, inside the floating box.
     let ChromeItem::Rect { rect, .. } = overlay[n - 3] else {
@@ -432,11 +432,11 @@ mod session {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
-    use hermitty_config::{ActionRef, Config};
-    use hermitty_render::{Renderer, SurfaceSize};
-    use hermitty_session_proto::msg::{Role, ViewMode};
-    use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
-    use hermitty_vt_core::config::EngineRole;
+    use crabitty_config::{ActionRef, Config};
+    use crabitty_render::{Renderer, SurfaceSize};
+    use crabitty_session_proto::msg::{Role, ViewMode};
+    use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+    use crabitty_vt_core::config::EngineRole;
 
     use super::{NoWake, Rec};
     use crate::action::ActionError;
@@ -470,7 +470,7 @@ mod session {
                 self.sent.lock().unwrap().extend(bytes);
             }
         }
-        fn resize(&self, _: hermitty_pty::WinSize) {}
+        fn resize(&self, _: crabitty_pty::WinSize) {}
         fn terminate(&self) {}
         fn engine_role(&self) -> EngineRole {
             EngineRole::Mirror
@@ -577,7 +577,7 @@ mod session {
                 tmux: false,
             }
         }
-        fn send_intent(&self, _: hermitty_session_proto::intent::Intent) -> IntentId {
+        fn send_intent(&self, _: crabitty_session_proto::intent::Intent) -> IntentId {
             IntentId(0)
         }
         fn take_updates(&self) -> Vec<SessionUpdate> {
@@ -627,7 +627,7 @@ mod session {
             let fonts = FontSystem::new(
                 &fc,
                 Scale(1.0),
-                Some(&hermitty_text::test_fonts::mono_record()),
+                Some(&crabitty_text::test_fonts::mono_record()),
             )
             .expect("test font loads");
             let surface = SurfaceSize {
@@ -635,7 +635,7 @@ mod session {
                 height: 400,
                 scale: Scale(1.0),
             };
-            let size = hermitty_vt_core::Size::new(80, 24);
+            let size = crabitty_vt_core::Size::new(80, 24);
             let mut engine = crate::apply::engine_config(&config, size);
             engine.role = EngineRole::Mirror;
             let typed = Arc::new(Mutex::new(Vec::new()));
@@ -644,7 +644,7 @@ mod session {
                 read_only: role == Role::ReadOnly,
             });
             let (pane, input) = Pane::from_source(
-                hermitty_vt_core::Terminal::new(engine),
+                crabitty_vt_core::Terminal::new(engine),
                 source,
                 Arc::new(NoWake),
             );
@@ -792,10 +792,10 @@ mod session {
         assert_eq!(texts(&core), ["one", "two"]);
         // The link delivers a new mirror for the pane.
         let mut engine =
-            crate::apply::engine_config(&Config::default(), hermitty_vt_core::Size::new(80, 24));
+            crate::apply::engine_config(&Config::default(), crabitty_vt_core::Size::new(80, 24));
         engine.role = EngineRole::Mirror;
         let (pane, mut input) = Pane::from_source(
-            hermitty_vt_core::Terminal::new(engine),
+            crabitty_vt_core::Terminal::new(engine),
             Arc::new(RemoteSource {
                 sent: Arc::new(Mutex::new(Vec::new())),
                 read_only: false,
@@ -835,7 +835,7 @@ mod session {
         // new size before the first bytes parsed at it.
         {
             let mut t = f.w.pane().lock();
-            t.resize(hermitty_vt_core::Size::new(100, 30));
+            t.resize(crabitty_vt_core::Size::new(100, 30));
         }
         f.input.engine_changed();
         f.input.feed(b"wide");

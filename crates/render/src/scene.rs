@@ -37,10 +37,10 @@
 
 use std::time::Instant;
 
-use hermitty_text::CellMetrics;
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::config::{MAX_COLS, MAX_ROWS};
-use hermitty_vt_core::{Size, unicode};
+use crabitty_text::CellMetrics;
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::config::{MAX_COLS, MAX_ROWS};
+use crabitty_vt_core::{Size, unicode};
 
 use crate::{
     BackendCaps, CaptureOutcome, GlyphSource, GridGeometry, PreparedFrame, RectKind, Renderer,
@@ -298,7 +298,7 @@ pub(crate) use icons::icon_mask;
 #[cfg(test)]
 mod geometry_tests {
     use super::*;
-    use hermitty_text::Scale;
+    use crabitty_text::Scale;
 
     fn metrics() -> CellMetrics {
         CellMetrics {

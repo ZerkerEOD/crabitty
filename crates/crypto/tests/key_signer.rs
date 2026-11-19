@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use hermitty_crypto::{
+use crabitty_crypto::{
     CryptoError, Identity, KeyId, KeySigner, PublicKey, SIGNATURE_LEN, context, verify,
 };
 
@@ -106,7 +106,7 @@ fn a_failing_signer_reports_its_error() {
 #[test]
 fn no_key_material_in_debug_or_errors() {
     let id = Identity::generate().unwrap();
-    let der = hermitty_crypto::zeroize::Zeroizing::new(id.pkcs8());
+    let der = crabitty_crypto::zeroize::Zeroizing::new(id.pkcs8());
     let shown = format!("{id:?}");
     // The P-256 PKCS#8 v1 DER holds the 32-byte private scalar after the
     // `04 20` OCTET STRING header; no 8-byte window of it may appear in

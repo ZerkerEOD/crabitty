@@ -8,10 +8,10 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_package::fsutil::{read_capped, write_atomic};
-use hermitty_plugin_package::installer::sig_path;
-use hermitty_plugin_package::sign::{SecretKey, sign_package};
-use hermitty_plugin_package::store::limits;
+use crabitty_plugin_package::fsutil::{read_capped, write_atomic};
+use crabitty_plugin_package::installer::sig_path;
+use crabitty_plugin_package::sign::{SecretKey, sign_package};
+use crabitty_plugin_package::store::limits;
 
 use super::{Args, Outcome};
 

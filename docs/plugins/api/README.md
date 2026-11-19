@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-The plugin API is the WIT package `hermitty:plugin@1.0.0-draft.1`. One page per interface; every
+The plugin API is the WIT package `crabitty:plugin@1.0.0-draft.1`. One page per interface; every
 function names the capability it needs in a `Capability:` line ("none": every plugin may call
 it). A call without its capability returns `error::denied`. Version `1.0.0-draft.1` is a
 pre-release: nothing is promised until 1.0.0 is frozen.

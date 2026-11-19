@@ -1,6 +1,6 @@
 # Phase 6 context strings (docs/specs/supporter-services.md 27.2.2):
 # <use> TAB <suffix>; the full string is PROTOCOL_CONTEXT, a space and the suffix.
-# Read by hermitty-crypto (src/context.rs) and the Go services (internal/brand).
+# Read by crabitty-crypto (src/context.rs) and the Go services (internal/brand).
 exporter	pair v1
 exporter	notify v1
 exporter	join v1

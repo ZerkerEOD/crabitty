@@ -1,7 +1,7 @@
 # The signed webhook (`kind = "webhook"`)
 
 What a receiver gets from a channel of kind `webhook` (remote-sessions spec 12.1 and 14.2).
-`<Brand>` below is the product's header prefix (`hermitty_brand::PROTOCOL_HEADER_PREFIX`).
+`<Brand>` below is the product's header prefix (`crabitty_brand::PROTOCOL_HEADER_PREFIX`).
 
 ## Request
 

@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_mobile_core::fuzz::mobile_state_files(data);
+    crabitty_mobile_core::fuzz::mobile_state_files(data);
 });

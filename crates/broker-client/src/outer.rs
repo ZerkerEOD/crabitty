@@ -19,8 +19,8 @@ use std::net::TcpStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use hermitty_ws::sock::{TcpStop, tcp_halves};
-use hermitty_ws::{ReadWrite, SplitIo, WsShutdown};
+use crabitty_ws::sock::{TcpStop, tcp_halves};
+use crabitty_ws::{ReadWrite, SplitIo, WsShutdown};
 use rustls::client::WantsClientCert;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, ConfigBuilder, RootCertStore, WantsVerifier};
@@ -431,7 +431,7 @@ pub(crate) fn split(io: Box<dyn ReadWrite>) -> io::Result<SplitIo> {
             // platform, a blocked read and a blocked write alike: on
             // Windows Winsock's `shutdown` wakes neither, so there they
             // wait with `WSAPoll` and own the socket's blocking mode
-            // (`hermitty_ws::sock`). A short write continues where it
+            // (`crabitty_ws::sock`). A short write continues where it
             // stopped: wire bytes of a record are never sent twice.
             let mut reader = t.reader;
             let h = tcp_halves(reader.shared.sock.try_clone()?)?;
@@ -458,7 +458,7 @@ pub(crate) fn split(io: Box<dyn ReadWrite>) -> io::Result<SplitIo> {
             "not a stream this crate opened (TCP or the outer TLS)",
         )
     })?;
-    hermitty_ws::split_tcp_stream(*sock)
+    crabitty_ws::split_tcp_stream(*sock)
 }
 
 /// A socket timeout no shorter than 1 ms (zero means "none" to the OS
@@ -523,7 +523,7 @@ mod tests {
 
     /// A random positive serial number.
     fn serial() -> rcgen::SerialNumber {
-        let mut b: [u8; 8] = hermitty_crypto::random().unwrap();
+        let mut b: [u8; 8] = crabitty_crypto::random().unwrap();
         b[0] &= 0x7f;
         b[0] |= 0x01;
         rcgen::SerialNumber::from(b.to_vec())

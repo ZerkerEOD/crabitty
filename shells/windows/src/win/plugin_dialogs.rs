@@ -17,8 +17,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use hermitty_plugin_ui::consent::ARM_DELAY;
-use hermitty_plugin_ui::{FirstUse, InstallConsent};
+use crabitty_plugin_ui::consent::ARM_DELAY;
+use crabitty_plugin_ui::{FirstUse, InstallConsent};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WM_CLOSE, WM_COMMAND, WM_PAINT, WM_TIMER, WS_CAPTION, WS_SYSMENU,
@@ -67,7 +67,7 @@ pub(crate) struct ConsentWin {
 
 /// Registers the window class.
 pub(crate) fn register() -> windows::core::Result<WindowClass<ConsentWin>> {
-    WindowClass::register(&format!("{}.PluginConsent", hermitty_brand::APP_ID))
+    WindowClass::register(&format!("{}.PluginConsent", crabitty_brand::APP_ID))
 }
 
 thread_local! {

@@ -8,15 +8,15 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{
+use crabitty_broker_client::{
     AddressPolicy, BrokerError, BrokerUrl, FLAG_SINGLE_USE, LinkTiming, Ticket, connect_client,
     duplex,
 };
-use hermitty_crypto::{Identity, KeyId, KeySigner};
-use hermitty_grant::testing::TestGrantKey;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg};
-use hermitty_session_tls::{ConnPolicy, PinnedKeys, TlsTransport, client_config};
-use hermitty_session_transport::{PeerKind, Role};
+use crabitty_crypto::{Identity, KeyId, KeySigner};
+use crabitty_grant::testing::TestGrantKey;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg};
+use crabitty_session_tls::{ConnPolicy, PinnedKeys, TlsTransport, client_config};
+use crabitty_session_transport::{PeerKind, Role};
 
 use super::testkit::{
     Devices, FakeConnector, FakeRoutes, FakeServices, GoBroker, go_broker, skip_go, tunnel_grant,
@@ -31,8 +31,8 @@ use crate::msg::{BrokerPort, BrokerState};
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn config(tunnel: Option<&str>) -> hermitty_config::Config {
-    let mut c = hermitty_config::Config::default();
+fn config(tunnel: Option<&str>) -> crabitty_config::Config {
+    let mut c = crabitty_config::Config::default();
     if let Some(t) = tunnel {
         c.broker.enabled = true;
         c.services.tunnel = t.into();
@@ -156,7 +156,7 @@ fn devices_get_the_service_url_form_of_the_broker() {
         // pairing URI's service-URL check takes it (7.2).
         assert_eq!(BrokerUrl::parse(&d, false).unwrap(), u);
         assert!(
-            hermitty_grant::ServiceUrl::parse_with(&d, hermitty_grant::Service::Tunnel, true)
+            crabitty_grant::ServiceUrl::parse_with(&d, crabitty_grant::Service::Tunnel, true)
                 .is_ok(),
             "{d}"
         );
@@ -340,8 +340,8 @@ fn only_a_tunnel_grant_for_this_key_reaches_the_link() {
     assert!(wait_until(WAIT, || h.services.asked.load(Ordering::SeqCst) > asked + 2));
     // A renewed grant (another expiry, so another token).
     let now = crate::persist::now_ms() / 1000;
-    let g2 = gk.sign(&hermitty_grant::testing::Claims {
-        svc: hermitty_grant::Service::Tunnel,
+    let g2 = gk.sign(&crabitty_grant::testing::Claims {
+        svc: crabitty_grant::Service::Tunnel,
         sub: h.key().key_id(),
         acct: [0; 16],
         iat: now,
@@ -354,8 +354,8 @@ fn only_a_tunnel_grant_for_this_key_reaches_the_link() {
         == Some(&Some(g2.clone()))));
     // A relay grant is not a tunnel grant.
     let now = crate::persist::now_ms() / 1000;
-    let relay = gk.sign(&hermitty_grant::testing::Claims {
-        svc: hermitty_grant::Service::Relay,
+    let relay = gk.sign(&crabitty_grant::testing::Claims {
+        svc: crabitty_grant::Service::Relay,
         sub: h.key().key_id(),
         acct: [0; 16],
         iat: now,
@@ -413,7 +413,7 @@ fn a_daemon_key_switch_registers_the_new_key_on_the_same_route() {
 }
 
 /// The device's side of a brokered connection over `ws`.
-fn device_tls(ws: hermitty_ws::WsStream, device: Arc<Identity>, daemon: &Identity) -> TlsTransport {
+fn device_tls(ws: crabitty_ws::WsStream, device: Arc<Identity>, daemon: &Identity) -> TlsTransport {
     let cfg = client_config(device, PinnedKeys::One(daemon.public())).unwrap();
     TlsTransport::connect_with(
         duplex(ws).unwrap(),
@@ -533,7 +533,7 @@ fn attach_through(
     url: &BrokerUrl,
     rid: [u8; 16],
     t: &Ticket,
-) -> Result<hermitty_ws::WsStream, BrokerError> {
+) -> Result<crabitty_ws::WsStream, BrokerError> {
     connect_client(
         url,
         rid,

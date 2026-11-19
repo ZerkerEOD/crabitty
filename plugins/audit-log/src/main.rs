@@ -13,10 +13,10 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_audit_log::chain;
-use hermitty_plugin_audit_log::service::Service;
-use hermitty_plugin_audit_log::verify::{self, Options};
-use hermitty_plugin_rpc::client::{Incoming, PluginConn, env_var};
+use crabitty_plugin_audit_log::chain;
+use crabitty_plugin_audit_log::service::Service;
+use crabitty_plugin_audit_log::verify::{self, Options};
+use crabitty_plugin_rpc::client::{Incoming, PluginConn, env_var};
 
 const USAGE: &str = "usage: audit-log verify <data-dir|log-dir|export-file> [--pubkey HEX | --pubkey-file FILE] [--anchor SEQ:HASH] [--require-signed]";
 
@@ -90,10 +90,10 @@ fn verify_cli(args: &[String]) -> ExitCode {
 }
 
 fn serve() -> ExitCode {
-    let sdk = format!("audit-log/{}", hermitty_plugin_audit_log::VERSION);
+    let sdk = format!("audit-log/{}", crabitty_plugin_audit_log::VERSION);
     let mut conn = match PluginConn::from_env(
-        hermitty_brand::ENV_PREFIX,
-        hermitty_plugin_api::API_VERSION,
+        crabitty_brand::ENV_PREFIX,
+        crabitty_plugin_api::API_VERSION,
         &sdk,
     ) {
         Ok(c) => c,
@@ -136,7 +136,7 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("verify") {
         return verify_cli(&args[1..]);
     }
-    if std::env::var_os(env_var(hermitty_brand::ENV_PREFIX)).is_some() {
+    if std::env::var_os(env_var(crabitty_brand::ENV_PREFIX)).is_some() {
         return serve();
     }
     eprintln!("{USAGE}\n(without arguments it is a service plugin the host starts)");

@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hermitty_pty::{Command, ConptySource, PtyReader, PtyWriter, SpawnOptions, WinSize};
+use crabitty_pty::{Command, ConptySource, PtyReader, PtyWriter, SpawnOptions, WinSize};
 
 /// Generous: CI runners are slow and shared.
 pub const TIMEOUT: Duration = Duration::from_secs(20);

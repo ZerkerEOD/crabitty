@@ -13,8 +13,8 @@ mod support;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use hermitty_session_proto::msg::ControlMsg;
-use hermitty_session_proto::{
+use crabitty_session_proto::msg::ControlMsg;
+use crabitty_session_proto::{
     Decoder, Encoder, FRAME_HEADER_LEN, Lane, Limits, Message, features, kind_of, kind_table,
 };
 
@@ -76,7 +76,7 @@ fn every_kind_has_a_golden_fixture() {
         let bytes = frame(m);
         assert_eq!(bytes.len() - FRAME_HEADER_LEN, {
             let h =
-                hermitty_session_proto::FrameHeader::parse(bytes.first_chunk().unwrap()).unwrap();
+                crabitty_session_proto::FrameHeader::parse(bytes.first_chunk().unwrap()).unwrap();
             assert_eq!((h.lane, h.kind, h.flags), (lane, kind, 0));
             h.len as usize
         });
@@ -165,7 +165,7 @@ fn other_fuzz_seeds() {
     let doc = postcard::to_stdvec(&samples::layout()).unwrap();
     let mut records = Vec::new();
     {
-        use hermitty_session_proto::records::{Record, append};
+        use crabitty_session_proto::records::{Record, append};
         append(&mut records, &Record::Data(b"hello\r\n"));
         append(
             &mut records,
@@ -181,7 +181,7 @@ fn other_fuzz_seeds() {
     }
     let text = b"drwxr-xr-x 2 user user 4096 Nov 16 src\r\n".repeat(100);
     let mut zstd_text = vec![64, 0];
-    zstd_text.extend(hermitty_session_proto::compress_body(&text));
+    zstd_text.extend(crabitty_session_proto::compress_body(&text));
     // An RLE bomb: 16 blocks of 128 KiB of one byte, 4 bytes each.
     let mut bomb = vec![64, 0, 0x28, 0xB5, 0x2F, 0xFD, 0x00, 7 << 3];
     for i in 0..16u32 {

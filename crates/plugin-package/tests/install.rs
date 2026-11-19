@@ -11,14 +11,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use common::{TempDir, installer, key, layout, package, signed, tree};
-use hermitty_plugin_api::{Capability, PluginId, TrustLevel};
-use hermitty_plugin_package::grants::CapabilityLedger;
-use hermitty_plugin_package::installer::{AotHook, Failpoint, FsInstaller, SyncAction};
-use hermitty_plugin_package::lockfile::Source;
-use hermitty_plugin_package::rollback::UpdateCheck;
-use hermitty_plugin_package::sign::SecretKey;
-use hermitty_plugin_package::signature::{Statement, VerifyError};
-use hermitty_plugin_package::store::{InstallError, Installer};
+use crabitty_plugin_api::{Capability, PluginId, TrustLevel};
+use crabitty_plugin_package::grants::CapabilityLedger;
+use crabitty_plugin_package::installer::{AotHook, Failpoint, FsInstaller, SyncAction};
+use crabitty_plugin_package::lockfile::Source;
+use crabitty_plugin_package::rollback::UpdateCheck;
+use crabitty_plugin_package::sign::SecretKey;
+use crabitty_plugin_package::signature::{Statement, VerifyError};
+use crabitty_plugin_package::store::{InstallError, Installer};
 
 const X: &str = "dev.example.x";
 
@@ -367,7 +367,7 @@ fn grants_round_trip_revocation_and_never_cells() {
     // Round trip through the file.
     let text = std::fs::read_to_string(layout(dir.path()).grants_file()).unwrap();
     assert_eq!(
-        hermitty_plugin_package::grants::Grants::parse(&text).unwrap(),
+        crabitty_plugin_package::grants::Grants::parse(&text).unwrap(),
         g
     );
 

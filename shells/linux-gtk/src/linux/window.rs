@@ -15,19 +15,19 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-use gtk4::prelude::*;
-use gtk4::{gdk, gio, glib};
-use hermitty_config::ReloadEvent;
-use hermitty_core::chrome::{CaptionMode, Edge};
-use hermitty_core::instance::WindowRequest;
-use hermitty_core::layout::WindowId;
-use hermitty_core::render::{BackendError, SurfaceSize};
-use hermitty_core::{
+use crabitty_config::ReloadEvent;
+use crabitty_core::chrome::{CaptionMode, Edge};
+use crabitty_core::instance::WindowRequest;
+use crabitty_core::layout::WindowId;
+use crabitty_core::render::{BackendError, SurfaceSize};
+use crabitty_core::{
     ClipboardKind, ClipboardToken, ConfirmRequest, DetachedTab, ExitStatus, FilePurpose, Host,
     ImeEvent, InputEvent, MenuItem, MouseInput, MouseInputKind, PointerShape, PromptId, Scale,
     ScrollInput, TerminalWindow,
 };
-use hermitty_render_gl::GlBackend;
+use crabitty_render_gl::GlBackend;
+use gtk4::prelude::*;
+use gtk4::{gdk, gio, glib};
 
 use super::app::App;
 use super::chrome::{self, WindowState};
@@ -216,7 +216,7 @@ impl Shell {
         stages: Stages,
     ) -> Rc<Self> {
         let window = gtk4::Window::builder()
-            .title(hermitty_brand::PRODUCT_NAME)
+            .title(crabitty_brand::PRODUCT_NAME)
             .default_width(size.0)
             .default_height(size.1)
             .decorated(term.decorations())
@@ -393,7 +393,7 @@ impl Shell {
     pub(crate) fn mark_mapped_on_map(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.window.connect_map(move |_| {
-            hermitty_core::trace::mark("window_mapped");
+            crabitty_core::trace::mark("window_mapped");
             let now = glib::monotonic_time();
             if let Some(s) = weak.upgrade()
                 && let Some(app) = s.app()
@@ -483,7 +483,7 @@ impl Shell {
     }
 
     fn fail(&self, msg: String) {
-        eprintln!("{}: {msg}", hermitty_brand::BINARY_NAME);
+        eprintln!("{}: {msg}", crabitty_brand::BINARY_NAME);
         let mut o = self.outcome.borrow_mut();
         o.failure.get_or_insert(msg);
     }
@@ -523,7 +523,7 @@ impl Shell {
                         "GL"
                     };
                     let renderer = b.renderer();
-                    hermitty_core::trace::set_info("gpu_renderer", format!("{renderer} [{api}]"));
+                    crabitty_core::trace::set_info("gpu_renderer", format!("{renderer} [{api}]"));
                     s.outcome.borrow_mut().gl = Some(format!("{renderer} [{ty}, {api}]"));
                     if let Ok(mut st) = s.state.try_borrow_mut() {
                         // One backend per GL context. A second realize is
@@ -536,7 +536,7 @@ impl Shell {
                         st.backend = Some(b);
                     }
                     s.outcome.borrow_mut().stages.window_realized = Some(Instant::now());
-                    hermitty_core::trace::mark_once("window_realized");
+                    crabitty_core::trace::mark_once("window_realized");
                     area.queue_render();
                 }
                 Err(e) => {
@@ -557,7 +557,7 @@ impl Shell {
             if let Ok(mut st) = s.state.try_borrow_mut()
                 && let Some(mut b) = st.backend.take()
             {
-                use hermitty_core::render::Backend as _;
+                use crabitty_core::render::Backend as _;
                 b.reset();
             }
         });
@@ -744,7 +744,7 @@ impl Shell {
             match what {
                 Presented::Frame => {
                     s.outcome.borrow_mut().stages.first_frame_presented = Some((at, source));
-                    hermitty_core::trace::mark_at("first_frame_presented", at_ns, source_name);
+                    crabitty_core::trace::mark_at("first_frame_presented", at_ns, source_name);
                     if let Some(app) = s.app() {
                         app.first_frame_presented(&s);
                     }
@@ -769,9 +769,9 @@ impl Shell {
                 }
                 Presented::Content => {
                     s.outcome.borrow_mut().stages.first_content_presented = Some((at, source));
-                    hermitty_core::trace::mark_at("first_content_presented", at_ns, source_name);
+                    crabitty_core::trace::mark_at("first_content_presented", at_ns, source_name);
                     // The startup trace ends here (spec 12, ADR 0117).
-                    hermitty_core::trace::finish();
+                    crabitty_core::trace::finish();
                     if s.exit_when == ExitWhen::FirstContent {
                         s.milestone_reached();
                     }
@@ -1127,7 +1127,7 @@ impl Shell {
     }
 
     /// A menu entry was chosen.
-    pub(crate) fn menu_chosen(self: &Rc<Self>, action: hermitty_config::ActionRef) {
+    pub(crate) fn menu_chosen(self: &Rc<Self>, action: crabitty_config::ActionRef) {
         self.record(|| format!("menu_selected {}", action.id()));
         let a2 = action.clone();
         if self
@@ -1320,7 +1320,7 @@ impl Host for HostRef<'_> {
 
     fn set_title(&mut self, title: &str) {
         let title = if title.trim().is_empty() {
-            hermitty_brand::PRODUCT_NAME
+            crabitty_brand::PRODUCT_NAME
         } else {
             title
         };
@@ -1367,7 +1367,7 @@ impl Host for HostRef<'_> {
             return;
         }
         let title = self.shell.window.title().map_or_else(
-            || hermitty_brand::PRODUCT_NAME.to_owned(),
+            || crabitty_brand::PRODUCT_NAME.to_owned(),
             |t| t.to_string(),
         );
         let dialog = gtk4::AlertDialog::builder()
@@ -1475,7 +1475,7 @@ impl Host for HostRef<'_> {
 
     // ------------------------------------------------------------ Phase 3
 
-    fn show_notification(&mut self, n: &hermitty_core::notify::DesktopNotification) {
+    fn show_notification(&mut self, n: &crabitty_core::notify::DesktopNotification) {
         self.shell.record(|| format!("notification {:?}", n.title));
         if let Some(app) = self.shell.app() {
             app.show_notification(n);
@@ -1514,7 +1514,7 @@ impl Host for HostRef<'_> {
         }
         gtk4::UriLauncher::new(uri).launch(Some(&shell.window), None::<&gio::Cancellable>, |res| {
             if let Err(e) = res {
-                eprintln!("{}: cannot open the link: {e}", hermitty_brand::BINARY_NAME);
+                eprintln!("{}: cannot open the link: {e}", crabitty_brand::BINARY_NAME);
             }
         });
     }
@@ -1534,7 +1534,7 @@ impl Host for HostRef<'_> {
             None::<&gio::Cancellable>,
             |res| {
                 if let Err(e) = res {
-                    eprintln!("{}: cannot show the file: {e}", hermitty_brand::BINARY_NAME);
+                    eprintln!("{}: cannot show the file: {e}", crabitty_brand::BINARY_NAME);
                 }
             },
         );
@@ -1553,7 +1553,7 @@ impl Host for HostRef<'_> {
             None::<&gio::Cancellable>,
             |res| {
                 if let Err(e) = res {
-                    eprintln!("{}: cannot open the file: {e}", hermitty_brand::BINARY_NAME);
+                    eprintln!("{}: cannot open the file: {e}", crabitty_brand::BINARY_NAME);
                 }
             },
         );
@@ -1682,7 +1682,7 @@ impl Host for HostRef<'_> {
             if let Some(app) = s.app()
                 && let Err(e) = app.open_window(&request)
             {
-                eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
+                eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME);
             }
         });
     }
@@ -1691,7 +1691,7 @@ impl Host for HostRef<'_> {
 
     /// A plugin panel: a GTK window of the process built from the model
     /// (`plugin_panel`), from a fresh main-loop turn.
-    fn show_plugin_panel(&mut self, panel: &hermitty_core::plugins::PanelModel) -> bool {
+    fn show_plugin_panel(&mut self, panel: &crabitty_core::plugins::PanelModel) -> bool {
         self.shell
             .record(|| format!("show_plugin_panel {} {}", panel.plugin, panel.panel));
         let (s, model) = (self.shell.clone(), panel.clone());
@@ -1759,7 +1759,7 @@ impl Host for HostRef<'_> {
         self.shell.record(|| "move_tab_to_new_window".into());
         glib::idle_add_local_once(move || {
             if let Err(e) = app.window_from_tab(tab) {
-                eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
+                eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME);
             }
         });
         Ok(())

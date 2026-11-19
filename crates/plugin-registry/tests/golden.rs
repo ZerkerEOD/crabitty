@@ -19,8 +19,8 @@ mod minisign;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use hermitty_plugin_registry::index::trusted_comment;
-use hermitty_plugin_registry::{RegistryError, RegistryIndex};
+use crabitty_plugin_registry::index::trusted_comment;
+use crabitty_plugin_registry::{RegistryError, RegistryIndex};
 use minisign::{TestKey, b64};
 use serde_json::{Value, json};
 
@@ -41,7 +41,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn ext() -> &'static str {
-    hermitty_brand::PLUGIN_PACKAGE_EXTENSION
+    crabitty_brand::PLUGIN_PACKAGE_EXTENSION
 }
 
 fn good() -> Value {
@@ -205,7 +205,7 @@ fn cases() -> Vec<Case> {
             &b,
             &format!(
                 "{} id=dev.example.hello version=1.1.0",
-                hermitty_brand::PLUGIN_SIGNATURE_CONTEXT
+                crabitty_brand::PLUGIN_SIGNATURE_CONTEXT
             ),
         );
         push(
@@ -491,7 +491,7 @@ fn golden_cases() {
         let class = match &got {
             Ok(_) => "ok",
             Err(RegistryError::Verify(
-                hermitty_plugin_package::signature::VerifyError::NoStatement,
+                crabitty_plugin_package::signature::VerifyError::NoStatement,
             )) => "statement",
             Err(RegistryError::Verify(_)) => "signature",
             Err(RegistryError::Rollback { .. }) => "rollback",

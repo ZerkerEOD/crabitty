@@ -15,8 +15,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use hermitty_render::{Backend, BackendCaps, BackendError, Frame, FrameStats};
-use hermitty_render_wgpu::{GpuContext, SurfaceTarget, WgpuBackend, WgpuTarget};
+use crabitty_render::{Backend, BackendCaps, BackendError, Frame, FrameStats};
+use crabitty_render_wgpu::{GpuContext, SurfaceTarget, WgpuBackend, WgpuTarget};
 
 use crate::worker::Device;
 use crate::{NativeTarget, SurfaceError};
@@ -156,7 +156,7 @@ pub(crate) unsafe fn open(
     width: u32,
     height: u32,
 ) -> Result<(WgpuDevice, &'static str), SurfaceError> {
-    let order = backend_order(hermitty_render_wgpu::enabled_backends());
+    let order = backend_order(crabitty_render_wgpu::enabled_backends());
     match target {
         #[cfg(target_os = "android")]
         NativeTarget::Android { window } => {
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn this_build_enables_the_platform_backends() {
-        let order = backend_order(hermitty_render_wgpu::enabled_backends());
+        let order = backend_order(crabitty_render_wgpu::enabled_backends());
         if cfg!(target_os = "android") {
             assert_eq!(order, vec![wgpu::Backends::VULKAN, wgpu::Backends::GL]);
         } else if cfg!(target_vendor = "apple") {

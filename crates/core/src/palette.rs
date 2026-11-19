@@ -26,10 +26,10 @@
 //! end only (Backspace removes one character); Enter with no row does
 //! nothing; queries are capped at [`MAX_PALETTE_QUERY`] bytes.
 
-use hermitty_config::ActionRef;
-use hermitty_render::{ChromeIcon, ChromeItem, ChromeText, RectKind, TextAlign};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
-use hermitty_vt_core::unicode;
+use crabitty_config::ActionRef;
+use crabitty_render::{ChromeIcon, ChromeItem, ChromeText, RectKind, TextAlign};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_vt_core::unicode;
 
 use crate::action::{Entry, rank};
 

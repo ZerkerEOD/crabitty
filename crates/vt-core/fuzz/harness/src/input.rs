@@ -14,7 +14,7 @@
 //! - mouse: nothing without tracking unless mode 1007 applies; in the
 //!   default encoding, coordinates past 223 drop the event (spec 9).
 
-use hermitty_vt_core::input::{
+use crabitty_vt_core::input::{
     InputModes, Key, KeyEvent, KeyEventKind, KeypadKey, KittyKeyboardFlags, Modifiers, MouseButton,
     MouseEncoding, MouseEvent, MouseEventKind, MouseTracking, NamedKey, encode_focus, encode_key,
     encode_mouse, encode_paste,

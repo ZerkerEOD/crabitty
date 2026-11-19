@@ -2,7 +2,7 @@
 //!
 //! - `compile IN.wasm OUT.cwasm`: compiles a component with Cranelift and
 //!   the host's exact engine configuration
-//!   (`hermitty_plugin_host::runtime::engine_config`), writing `OUT`
+//!   (`crabitty_plugin_host::runtime::engine_config`), writing `OUT`
 //!   atomically. The GUI runs this as a subprocess on a cache miss and
 //!   seals the result with its sidecar hash; the GUI itself links no
 //!   compiler.
@@ -14,9 +14,9 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use hermitty_plugin_api::index::ManifestIndex;
-use hermitty_plugin_host::aot::AotCache;
-use hermitty_plugin_host::runtime::{engine_config, fingerprint};
+use crabitty_plugin_api::index::ManifestIndex;
+use crabitty_plugin_host::aot::AotCache;
+use crabitty_plugin_host::runtime::{engine_config, fingerprint};
 
 /// Largest component accepted.
 const MAX_COMPONENT: u64 = 64 << 20;
@@ -104,7 +104,7 @@ pub struct InstallAot {
 
 impl InstallAot {
     /// The cache of the store.
-    pub fn new(layout: &hermitty_plugin_package::store::Layout) -> Self {
+    pub fn new(layout: &crabitty_plugin_package::store::Layout) -> Self {
         Self {
             cache: AotCache::new(layout.aot_dir()),
         }
@@ -124,10 +124,10 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-impl hermitty_plugin_package::installer::AotHook for InstallAot {
+impl crabitty_plugin_package::installer::AotHook for InstallAot {
     fn compile(&self, component: &Path, sha256_hex: &str) -> Result<(), String> {
         let component_hash = unhex32(sha256_hex).ok_or_else(|| "bad component hash".to_owned())?;
-        let key = hermitty_plugin_host::aot::AotKey {
+        let key = crabitty_plugin_host::aot::AotKey {
             component: component_hash,
             fingerprint: fingerprint(),
         };
@@ -150,8 +150,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let cache = AotCache::new(&dir);
         let bytes = std::fs::read(&hello).unwrap();
-        let key = hermitty_plugin_host::aot::AotKey {
-            component: hermitty_plugin_host::aot::sha256(&bytes),
+        let key = crabitty_plugin_host::aot::AotKey {
+            component: crabitty_plugin_host::aot::sha256(&bytes),
             fingerprint: fingerprint(),
         };
         compile_file(&hello, &cache.artefact(&key)).unwrap();

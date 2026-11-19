@@ -22,10 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::layout::PaneId;
-use hermitty_core::{Pane, PaneOptions, Waker};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseTracking};
-use hermitty_vt_core::{Config, Mode, Screen, Terminal};
+use crabitty_core::layout::PaneId;
+use crabitty_core::{Pane, PaneOptions, Waker};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseTracking};
+use crabitty_vt_core::{Config, Mode, Screen, Terminal};
 
 use super::Exit;
 use super::fake;
@@ -220,10 +220,10 @@ fn start_as(role: &str, scenario: &str) -> Outer {
          sleep 1; echo \"EXITED $s\"; stty -a; echo DONE; sleep 3",
         exe.display()
     );
-    let mut shell = hermitty_config::model::Shell {
+    let mut shell = crabitty_config::model::Shell {
         program: Some("/bin/sh".into()),
         args: vec!["-c".into(), script],
-        ..hermitty_config::model::Shell::default()
+        ..crabitty_config::model::Shell::default()
     };
     shell.env.insert(
         HELPER_VAR.into(),
@@ -231,7 +231,7 @@ fn start_as(role: &str, scenario: &str) -> Outer {
     );
     shell.term = Some("xterm-256color".into());
     let mut command =
-        hermitty_core::env::child_command(&shell, &hermitty_core::LaunchOptions::default(), &[]);
+        crabitty_core::env::child_command(&shell, &crabitty_core::LaunchOptions::default(), &[]);
     command.cwd = Some(dir.clone());
     let mut opts = PaneOptions {
         command,
@@ -243,7 +243,7 @@ fn start_as(role: &str, scenario: &str) -> Outer {
     let size = opts.size;
     let pane = Pane::spawn_local(opts, Arc::new(NoWake)).expect("spawn on a pty");
     let set_size = Box::new(move |p: &Pane, cols: u16, rows: u16| {
-        p.lock().resize(hermitty_vt_core::Size::new(cols, rows));
+        p.lock().resize(crabitty_vt_core::Size::new(cols, rows));
         let mut s = size;
         s.cols = cols;
         s.rows = rows;
@@ -336,12 +336,12 @@ impl Outer {
         assert_eq!(m.kitty.0, 0, "Kitty keyboard flags\n{screen}");
         assert_eq!(
             t.mode(Mode::Dec(25)),
-            hermitty_vt_core::term::ModeState::Set,
+            crabitty_vt_core::term::ModeState::Set,
             "cursor shown"
         );
         assert_eq!(
             t.mode(Mode::Dec(7)),
-            hermitty_vt_core::term::ModeState::Set,
+            crabitty_vt_core::term::ModeState::Set,
             "autowrap"
         );
         let words: Vec<&str> = screen.split_whitespace().collect();
@@ -529,7 +529,7 @@ fn askpass_before_the_alternate_screen_hides_the_secret() {
     let mut b = Vec::new();
     o.pane.lock().encode_key(
         &KeyEvent {
-            key: Key::Named(hermitty_vt_core::input::NamedKey::Enter),
+            key: Key::Named(crabitty_vt_core::input::NamedKey::Enter),
             mods: Modifiers::NONE,
             kind: KeyEventKind::Press,
             shifted: None,

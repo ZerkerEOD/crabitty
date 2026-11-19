@@ -23,21 +23,21 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use hermitty_config::model::OnExit;
-use hermitty_core::PaneEvent;
-use hermitty_core::layout::{PaneId as CorePane, TabId as CoreTab, WindowId};
-use hermitty_core::session_layout::{Effect, LayoutRules, SessionLayout};
-use hermitty_core::stream::RingConfig;
-use hermitty_session_proto::ids::{ClientId, PaneId, SessionId};
-use hermitty_session_proto::intent::{Intent, Launch, SizePolicy};
-use hermitty_session_proto::layout::{ExitDoc, PaneFacts, PaneMetaDoc};
-use hermitty_session_proto::msg::{
+use crabitty_config::model::OnExit;
+use crabitty_core::PaneEvent;
+use crabitty_core::layout::{PaneId as CorePane, TabId as CoreTab, WindowId};
+use crabitty_core::session_layout::{Effect, LayoutRules, SessionLayout};
+use crabitty_core::stream::RingConfig;
+use crabitty_session_proto::ids::{ClientId, PaneId, SessionId};
+use crabitty_session_proto::intent::{Intent, Launch, SizePolicy};
+use crabitty_session_proto::layout::{ExitDoc, PaneFacts, PaneMetaDoc};
+use crabitty_session_proto::msg::{
     AttachParams, ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, GoneReason, Message,
     PaneHeader, Role, SessionTarget, Subscription, ViewMode,
 };
-use hermitty_session_proto::{features, text};
-use hermitty_session_transport::PeerInfo;
-use hermitty_vt_core::Event;
+use crabitty_session_proto::{features, text};
+use crabitty_session_transport::PeerInfo;
+use crabitty_vt_core::Event;
 
 use crate::clients::{
     ClientSlot, DaemonInfo, INTENTS_PER_SEC, RESUME_GRACE, RateLimiter, clamp_area, effective_role,
@@ -102,7 +102,7 @@ pub struct Ports {
     /// The view of the daemon's panes the plugin host reads.
     pub panes_view: Option<Arc<DaemonPanes>>,
     /// The key store (channel secrets, the access log's identity).
-    pub key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
+    pub key_store: Option<Arc<dyn crabitty_crypto::KeyStore>>,
     // Phase 6 (supporter-services spec 27.2.1): `None` answers the kinds
     // `Error{Unsupported}` (`phase6`).
     /// The device registry and pairing (WP-DEVICES).
@@ -164,7 +164,7 @@ pub struct ActorConfig {
     /// What the daemon says in `ServerHello`.
     pub info: DaemonInfo,
     /// `sessiond.resurrect` (spec 5.10).
-    pub resurrect: hermitty_config::remote::Resurrect,
+    pub resurrect: crabitty_config::remote::Resurrect,
     /// `[tmux]` (spec 11.1, 21): adoption of local tmux sessions.
     pub tmux: crate::tmux::adopt::TmuxSettings,
 }
@@ -383,12 +383,12 @@ struct PaneState {
     integrated: bool,
     title: String,
     /// The row where the command line began (OSC 133 `B`).
-    cmd_start: Option<hermitty_vt_core::grid::RowId>,
+    cmd_start: Option<crabitty_vt_core::grid::RowId>,
 }
 
 struct ClipRead {
     pane: PaneId,
-    engine_id: hermitty_vt_core::event::ClipboardRequestId,
+    engine_id: crabitty_vt_core::event::ClipboardRequestId,
     since: Instant,
 }
 
@@ -431,7 +431,7 @@ pub(crate) struct Actor {
     /// Adoptions that are not attached yet, with the connection to answer.
     tmux_waiting: BTreeMap<SessionId, Option<ConnId>>,
     /// Intents handed to an adoption: our id to the client's.
-    tmux_intents: HashMap<u64, (ConnId, hermitty_session_proto::ids::IntentId, SessionId)>,
+    tmux_intents: HashMap<u64, (ConnId, crabitty_session_proto::ids::IntentId, SessionId)>,
     next_tmux_intent: u64,
 }
 
@@ -445,7 +445,7 @@ impl crate::tmux::adopt::AdoptSink for TmuxSink {
     fn event(&self, s: SessionId, e: crate::tmux::adopt::AdoptEvent) {
         let _ = self.h.post(ActorMsg::Tmux(s, e));
     }
-    fn waker(&self, p: PaneId) -> Arc<dyn hermitty_core::Waker> {
+    fn waker(&self, p: PaneId) -> Arc<dyn crabitty_core::Waker> {
         self.wake.waker(p)
     }
 }
@@ -459,7 +459,7 @@ pub(crate) fn wire_pane(p: CorePane) -> PaneId {
     PaneId(p.0)
 }
 
-fn exit_doc(s: Option<hermitty_core::ExitStatus>) -> ExitDoc {
+fn exit_doc(s: Option<crabitty_core::ExitStatus>) -> ExitDoc {
     ExitDoc {
         code: s.and_then(|s| s.code),
         signal: s.and_then(|s| s.signal),
@@ -565,7 +565,7 @@ impl Actor {
                 .map(|r| r.since + CLIPBOARD_READ_TIMEOUT),
         );
         if self.h.0.nudged.load(Ordering::Acquire) || self.preview_owed() {
-            d.push(self.last_preview + hermitty_core::park::PREVIEW_INTERVAL);
+            d.push(self.last_preview + crabitty_core::park::PREVIEW_INTERVAL);
         }
         if self
             .ports
@@ -649,7 +649,7 @@ impl Actor {
             crate::msg::PluginMsg::RequestsReady => self.plugin_requests(),
             crate::msg::PluginMsg::HostStopped(why) => eprintln!(
                 "{}: the plugin host stopped: {}",
-                hermitty_brand::SESSION_BINARY_NAME,
+                crabitty_brand::SESSION_BINARY_NAME,
                 text::sanitize(&why, text::MESSAGE_MAX)
             ),
         }
@@ -717,7 +717,7 @@ impl Actor {
             session,
             client_kind: info.as_ref().map(|i| i.kind),
             role,
-            transport: peer.map_or(hermitty_session_transport::PeerKind::Local, |p| p.kind),
+            transport: peer.map_or(crabitty_session_transport::PeerKind::Local, |p| p.kind),
             pid: peer.and_then(|p| p.pid),
             uid: peer.and_then(|p| p.uid),
             bridge_addr: peer.and_then(|p| p.bridge_addr.clone()),
@@ -1189,7 +1189,7 @@ impl Actor {
         conn: ConnId,
         name: Option<String>,
         launch: Launch,
-        size: Option<hermitty_session_proto::msg::Area>,
+        size: Option<crabitty_session_proto::msg::Area>,
         attach: Option<AttachParams>,
     ) {
         if !self.may_manage(conn) {
@@ -1444,7 +1444,7 @@ impl Actor {
         if conn.is_some()
             && let Some(line) = self.relay.end_run()
         {
-            eprintln!("{}: {line}", hermitty_brand::SESSION_BINARY_NAME);
+            eprintln!("{}: {line}", crabitty_brand::SESSION_BINARY_NAME);
         }
         let fail = |me: &Self, code: ErrorCode, m: &str| {
             if let Some(c) = conn {
@@ -1452,7 +1452,7 @@ impl Actor {
             }
         };
         let Some(name) =
-            target.filter(|n| hermitty_config::remote::tmux_name_error(n).is_none() && n != "*")
+            target.filter(|n| crabitty_config::remote::tmux_name_error(n).is_none() && n != "*")
         else {
             return fail(
                 self,
@@ -1507,7 +1507,7 @@ impl Actor {
     pub(crate) fn tmux_intent(
         &mut self,
         conn: ConnId,
-        id: hermitty_session_proto::ids::IntentId,
+        id: crabitty_session_proto::ids::IntentId,
         sid: SessionId,
         intent: &Intent,
     ) -> bool {
@@ -1523,7 +1523,7 @@ impl Actor {
                 conn,
                 ControlMsg::IntentResult {
                     id,
-                    outcome: hermitty_session_proto::intent::IntentOutcome::Failed(
+                    outcome: crabitty_session_proto::intent::IntentOutcome::Failed(
                         "tmux is busy; try again".into(),
                     ),
                 },
@@ -1604,7 +1604,7 @@ impl Actor {
             }
             E::Layout(doc) => {
                 let Ok(mut layout) =
-                    SessionLayout::from_doc(&doc, &mut hermitty_core::session_layout::IdentityIds)
+                    SessionLayout::from_doc(&doc, &mut crabitty_core::session_layout::IdentityIds)
                 else {
                     return;
                 };
@@ -1697,7 +1697,7 @@ impl Actor {
                             conn,
                             ControlMsg::IntentResult {
                                 id: iid,
-                                outcome: hermitty_session_proto::intent::IntentOutcome::Failed(
+                                outcome: crabitty_session_proto::intent::IntentOutcome::Failed(
                                     "the tmux session ended".into(),
                                 ),
                             },
@@ -1961,7 +1961,7 @@ impl Actor {
     pub(crate) fn sync_streams(
         &mut self,
         id: ClientId,
-        resume: Option<&hermitty_session_proto::msg::Resume>,
+        resume: Option<&crabitty_session_proto::msg::Resume>,
     ) {
         let Some(slot) = self.clients.get(&id) else {
             return;
@@ -2019,7 +2019,7 @@ impl Actor {
                     conn,
                     StreamCmd::Start {
                         pane: h,
-                        mode: hermitty_session_proto::msg::SubscribeMode::Auto,
+                        mode: crabitty_session_proto::msg::SubscribeMode::Auto,
                         resume,
                     },
                 );
@@ -2051,7 +2051,7 @@ impl Actor {
         &mut self,
         conn: ConnId,
         panes: &[PaneId],
-        mode: hermitty_session_proto::msg::SubscribeMode,
+        mode: crabitty_session_proto::msg::SubscribeMode,
     ) {
         let Some(id) = self.client_of(conn) else {
             return;
@@ -2115,14 +2115,14 @@ impl Actor {
             return;
         };
         if let Some(s) = self.clients.get_mut(&id) {
-            s.area = clamp_area(hermitty_session_proto::msg::Area { cols, rows });
+            s.area = clamp_area(crabitty_session_proto::msg::Area { cols, rows });
             s.cell_px = cell_px;
             let sid = s.session;
             self.schedule_resize(sid);
         }
     }
 
-    fn presence(&mut self, conn: ConnId, mut p: hermitty_session_proto::msg::Presence) {
+    fn presence(&mut self, conn: ConnId, mut p: crabitty_session_proto::msg::Presence) {
         let Some(id) = self.client_of(conn) else {
             return;
         };
@@ -2174,7 +2174,7 @@ impl Actor {
     fn independent_focus(
         &mut self,
         conn: ConnId,
-        tab: hermitty_session_proto::ids::TabId,
+        tab: crabitty_session_proto::ids::TabId,
         pane: PaneId,
     ) {
         let Some(id) = self.client_of(conn) else {
@@ -2368,7 +2368,7 @@ impl Actor {
         }
     }
 
-    pub(crate) fn doc(&self, sid: SessionId) -> Option<hermitty_session_proto::layout::LayoutDoc> {
+    pub(crate) fn doc(&self, sid: SessionId) -> Option<crabitty_session_proto::layout::LayoutDoc> {
         let s = self.sessions.get(&sid)?;
         Some(s.doc(now_ms(), &|p| self.facts_of(p)))
     }
@@ -2382,17 +2382,17 @@ impl Actor {
             .map(|j| {
                 j.live()
                     .take(64)
-                    .map(|job| hermitty_session_proto::layout::JobDoc {
+                    .map(|job| crabitty_session_proto::layout::JobDoc {
                         number: job.number,
                         state: match job.state {
-                            hermitty_core::jobs::JobState::Running => {
-                                hermitty_session_proto::layout::JobStateDoc::Running
+                            crabitty_core::jobs::JobState::Running => {
+                                crabitty_session_proto::layout::JobStateDoc::Running
                             }
-                            hermitty_core::jobs::JobState::Stopped => {
-                                hermitty_session_proto::layout::JobStateDoc::Stopped
+                            crabitty_core::jobs::JobState::Stopped => {
+                                crabitty_session_proto::layout::JobStateDoc::Stopped
                             }
-                            hermitty_core::jobs::JobState::Done => {
-                                hermitty_session_proto::layout::JobStateDoc::Done
+                            crabitty_core::jobs::JobState::Done => {
+                                crabitty_session_proto::layout::JobStateDoc::Done
                             }
                         },
                         command: text::sanitize(&job.command, text::TITLE_MAX),
@@ -2522,7 +2522,7 @@ impl Actor {
             cwd: cwd.clone(),
             size,
             cell_px,
-            session_env: hermitty_core::env::SessionEnv {
+            session_env: crabitty_core::env::SessionEnv {
                 socket: self.cfg.socket.clone(),
                 session: sid.0,
                 epoch: self.cfg.info.epoch,
@@ -2558,7 +2558,7 @@ impl Actor {
                     s.layout.set_profile(pane, l.profile.clone());
                     s.layout.set_jobs(
                         pane,
-                        hermitty_core::jobs::PaneJobs::with_token(l.jobs_token.clone()),
+                        crabitty_core::jobs::PaneJobs::with_token(l.jobs_token.clone()),
                     );
                 }
                 p
@@ -2630,7 +2630,7 @@ impl Actor {
             if let Some(s) = self.sessions.get_mut(&sid) {
                 s.layout.set_task_state(
                     core_pane(p),
-                    hermitty_session_proto::layout::TaskStateDoc::Ended {
+                    crabitty_session_proto::layout::TaskStateDoc::Ended {
                         code: e.code,
                         signal: e.signal,
                     },
@@ -2711,7 +2711,7 @@ impl Actor {
         {
             s.layout.set_task_state(
                 core_pane(p),
-                hermitty_session_proto::layout::TaskStateDoc::Ended {
+                crabitty_session_proto::layout::TaskStateDoc::Ended {
                     code: None,
                     signal: None,
                 },
@@ -2735,8 +2735,8 @@ impl Actor {
                 }
             }
             Event::Progress { state, percent } => {
-                use hermitty_session_proto::layout::Progress;
-                use hermitty_vt_core::event::ProgressState as S;
+                use crabitty_session_proto::layout::Progress;
+                use crabitty_vt_core::event::ProgressState as S;
                 let v = percent.unwrap_or(0);
                 let prog = match state {
                     S::Hidden => Progress::None,
@@ -2811,7 +2811,7 @@ impl Actor {
                 if let Some(h) = self.h.panes().get(p) {
                     let (cols, rows) = h.size();
                     let cell = self.sessions.get(&sid).map_or((0, 0), |s| s.size.cell_px);
-                    let size = hermitty_pty::WinSize {
+                    let size = crabitty_pty::WinSize {
                         cols,
                         rows,
                         pixel_width: cols.saturating_mul(cell.0),
@@ -2835,12 +2835,12 @@ impl Actor {
         &mut self,
         sid: SessionId,
         p: PaneId,
-        kind: hermitty_vt_core::grid::PromptKind,
-        row: hermitty_vt_core::grid::RowId,
+        kind: crabitty_vt_core::grid::PromptKind,
+        row: crabitty_vt_core::grid::RowId,
         exit_code: Option<i32>,
     ) {
-        use hermitty_session_proto::layout::TaskStateDoc;
-        use hermitty_vt_core::grid::PromptKind;
+        use crabitty_session_proto::layout::TaskStateDoc;
+        use crabitty_vt_core::grid::PromptKind;
         let cp = core_pane(p);
         let input_at = if kind == PromptKind::CommandStart {
             self.h.panes().get(p).and_then(|h| {
@@ -2911,10 +2911,10 @@ impl Actor {
         &mut self,
         sid: SessionId,
         p: PaneId,
-        targets: hermitty_vt_core::event::ClipboardTargets,
+        targets: crabitty_vt_core::event::ClipboardTargets,
         mut data: Vec<u8>,
     ) {
-        use hermitty_session_proto::msg::ClipboardKind;
+        use crabitty_session_proto::msg::ClipboardKind;
         let kind = if targets.clipboard || !(targets.primary || targets.select) {
             ClipboardKind::Clipboard
         } else {
@@ -2937,10 +2937,10 @@ impl Actor {
         &mut self,
         sid: SessionId,
         p: PaneId,
-        engine_id: hermitty_vt_core::event::ClipboardRequestId,
-        targets: hermitty_vt_core::event::ClipboardTargets,
+        engine_id: crabitty_vt_core::event::ClipboardRequestId,
+        targets: crabitty_vt_core::event::ClipboardTargets,
     ) {
-        use hermitty_session_proto::msg::ClipboardKind;
+        use crabitty_session_proto::msg::ClipboardKind;
         let busy = !self.clip_reads.is_empty();
         let target = self.active_client(sid, true);
         let (Some(c), false) = (target, busy) else {
@@ -2980,7 +2980,7 @@ impl Actor {
     fn answer_engine_read(
         &self,
         p: PaneId,
-        id: hermitty_vt_core::event::ClipboardRequestId,
+        id: crabitty_vt_core::event::ClipboardRequestId,
         data: Option<&[u8]>,
     ) {
         if let Some(h) = self.h.panes().get(p) {
@@ -3059,7 +3059,7 @@ impl Actor {
         }
         // The output work (activity markers, tray previews), at most every
         // PREVIEW_INTERVAL; the pump nudges again on the next output.
-        if now.duration_since(self.last_preview) >= hermitty_core::park::PREVIEW_INTERVAL {
+        if now.duration_since(self.last_preview) >= crabitty_core::park::PREVIEW_INTERVAL {
             self.last_preview = now;
             self.h.0.nudged.store(false, Ordering::Release);
             let mut marked = BTreeSet::new();
@@ -3150,7 +3150,7 @@ pub trait ConnServer: Send + Sync {
     fn serve(
         &self,
         conn: ConnId,
-        t: Box<dyn hermitty_session_transport::Transport>,
+        t: Box<dyn crabitty_session_transport::Transport>,
         h: ActorHandle,
     );
 }
@@ -3165,7 +3165,7 @@ const CONN_CLOSE_WAIT: Duration = Duration::from_secs(5);
 pub struct Running {
     /// The way into the actor.
     pub handle: ActorHandle,
-    stopper: Option<hermitty_session_transport::ListenerStopper>,
+    stopper: Option<crabitty_session_transport::ListenerStopper>,
     actor: Option<std::thread::JoinHandle<ShutdownReason>>,
     accept: Option<std::thread::JoinHandle<()>>,
     pump: Option<std::thread::JoinHandle<()>>,
@@ -3213,7 +3213,7 @@ impl Running {
         {
             eprintln!(
                 "{}: connections still open {} s after the stop",
-                hermitty_brand::SESSION_BINARY_NAME,
+                crabitty_brand::SESSION_BINARY_NAME,
                 CONN_CLOSE_WAIT.as_secs()
             );
         }
@@ -3240,15 +3240,15 @@ impl Drop for Running {
 /// failed one); each engine's own memory cap is at most the budget too
 /// ([`crate::panes::daemon_engine_config`]), so a pane evicts first.
 fn configure_images(budget: u64) {
-    let applied = hermitty_image::Decoder::configure_global(hermitty_image::DecoderOptions {
+    let applied = crabitty_image::Decoder::configure_global(crabitty_image::DecoderOptions {
         process_max_bytes: budget,
-        ..hermitty_image::DecoderOptions::default()
+        ..crabitty_image::DecoderOptions::default()
     });
     if !applied {
         // Only a second daemon in one process (tests) gets here.
         eprintln!(
             "{}: the image budget of an earlier start stays in force",
-            hermitty_brand::SESSION_BINARY_NAME
+            crabitty_brand::SESSION_BINARY_NAME
         );
     }
 }
@@ -3258,7 +3258,7 @@ pub fn start(
     cfg: ActorConfig,
     ports: Ports,
     factory: Box<dyn PaneFactory>,
-    listener: Option<hermitty_session_transport::Listener>,
+    listener: Option<crabitty_session_transport::Listener>,
     server: Arc<dyn ConnServer>,
 ) -> std::io::Result<Running> {
     configure_images(cfg.limits.image_budget);
@@ -3326,7 +3326,7 @@ pub fn start(
                                 let id = h.next_conn_id();
                                 server.serve(id, t, h.clone());
                             }
-                            Err(hermitty_session_transport::TransportError::Io(e))
+                            Err(crabitty_session_transport::TransportError::Io(e))
                                 if e.kind() == std::io::ErrorKind::ConnectionAborted =>
                             {
                                 return;
@@ -3366,32 +3366,32 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         if let Err(e) = s.result {
             eprintln!(
                 "{}: hardening step {} failed: {e}",
-                hermitty_brand::SESSION_BINARY_NAME,
+                crabitty_brand::SESSION_BINARY_NAME,
                 s.what
             );
         }
     }
     let listener =
-        hermitty_session_transport::Listener::bind(&o.endpoint).map_err(|e| match e {
-            hermitty_session_transport::TransportError::Io(ref io)
+        crabitty_session_transport::Listener::bind(&o.endpoint).map_err(|e| match e {
+            crabitty_session_transport::TransportError::Io(ref io)
                 if io.kind() == std::io::ErrorKind::AddrInUse =>
             {
                 crate::DaemonError::AlreadyRunning
             }
-            hermitty_session_transport::TransportError::Unsafe(p) => {
+            crabitty_session_transport::TransportError::Unsafe(p) => {
                 crate::DaemonError::UnsafePath(p)
             }
             other => crate::DaemonError::Transport(other),
         })?;
     // ---- everything below is after the bind ----
     crate::hardening::check_daemon_dirs(&o.dirs.state)?;
-    let mut sources = hermitty_config::Sources::platform_default(o.config.clone());
+    let mut sources = crabitty_config::Sources::platform_default(o.config.clone());
     sources.overrides = Vec::new();
-    let startup = hermitty_core::Startup::load_from(sources.clone(), None);
+    let startup = crabitty_core::Startup::load_from(sources.clone(), None);
     for d in &startup.diagnostics {
-        eprintln!("{}: config: {d}", hermitty_brand::SESSION_BINARY_NAME);
+        eprintln!("{}: config: {d}", crabitty_brand::SESSION_BINARY_NAME);
     }
-    let key_store: Arc<dyn hermitty_crypto::KeyStore> = Arc::new(open_key_store(&o.dirs.state));
+    let key_store: Arc<dyn crabitty_crypto::KeyStore> = Arc::new(open_key_store(&o.dirs.state));
     let mut cfg = actor_config(&startup.config, &o, random_epoch());
     // The identity's key id from the relay state file (the `ServerHello`
     // and the events' `host.id`): a file read, never the key store (a
@@ -3448,7 +3448,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
             }),
             access: listen_access,
             alert: listen_alert,
-            log: Arc::new(|l: &str| eprintln!("{}: {l}", hermitty_brand::SESSION_BINARY_NAME)),
+            log: Arc::new(|l: &str| eprintln!("{}: {l}", crabitty_brand::SESSION_BINARY_NAME)),
         },
         &startup_listen,
     ));
@@ -3496,7 +3496,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
 #[cfg(unix)]
 fn stop_on_signals(h: ActorHandle) -> Option<signal_hook::iterator::Handle> {
     use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
-    let name = hermitty_brand::SESSION_BINARY_NAME;
+    let name = crabitty_brand::SESSION_BINARY_NAME;
     let mut signals = match signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]) {
         Ok(s) => s,
         Err(e) => {
@@ -3561,7 +3561,7 @@ pub struct Phase6Wiring {
     pub managed: Option<Arc<crate::managed::ManagedService>>,
     /// The configuration files (for the managed rules' explicit host
     /// scalars at a reload).
-    pub sources: Option<hermitty_config::Sources>,
+    pub sources: Option<crabitty_config::Sources>,
 }
 
 impl std::fmt::Debug for Phase6Wiring {
@@ -3587,7 +3587,7 @@ impl Phase6Wiring {
                 .as_ref()
                 .ok_or("this daemon has no key store for its identity")?
                 .current(true)?;
-            let k: Arc<dyn hermitty_crypto::KeySigner> = k;
+            let k: Arc<dyn crabitty_crypto::KeySigner> = k;
             Ok(k)
         })
     }
@@ -3625,7 +3625,7 @@ impl Services {
         if let Some(f) = &self.files {
             f.shutdown();
             for e in f.take_errors() {
-                eprintln!("{}: persistence: {e}", hermitty_brand::SESSION_BINARY_NAME);
+                eprintln!("{}: persistence: {e}", crabitty_brand::SESSION_BINARY_NAME);
             }
         }
     }
@@ -3644,15 +3644,15 @@ const RELOAD_SYNC: Duration = Duration::from_secs(2);
 /// never waits for the bus. Other keys take effect for new daemons only.
 /// `None` (logged) when the files cannot be watched.
 pub fn watch_config(
-    sources: hermitty_config::Sources,
-    current: hermitty_config::Config,
+    sources: crabitty_config::Sources,
+    current: crabitty_config::Config,
     events: Option<Arc<crate::events::Events>>,
     relay: Option<Arc<dyn RelayPort>>,
     services: Option<Arc<dyn crate::msg::ServicesPort>>,
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
     phase6: &Phase6Wiring,
-) -> Option<hermitty_config::Watcher> {
-    let name = hermitty_brand::SESSION_BINARY_NAME;
+) -> Option<crabitty_config::Watcher> {
+    let name = crabitty_brand::SESSION_BINARY_NAME;
     let late = Arc::clone(late);
     let broker = phase6.broker.clone();
     let dial = phase6.dial.clone();
@@ -3660,8 +3660,8 @@ pub fn watch_config(
     let sync = phase6.sync.clone();
     let managed = phase6.managed.clone();
     let managed_sources = sources.clone();
-    let on_event = Box::new(move |ev: hermitty_config::ReloadEvent| match ev {
-        hermitty_config::ReloadEvent::Applied { config, .. } => {
+    let on_event = Box::new(move |ev: crabitty_config::ReloadEvent| match ev {
+        crabitty_config::ReloadEvent::Applied { config, .. } => {
             if let Some(r) = &relay {
                 r.reconfigure(&config.relay);
             }
@@ -3717,13 +3717,13 @@ pub fn watch_config(
                 h.post(ActorMsg::ConfigReloaded);
             }
         }
-        hermitty_config::ReloadEvent::Rejected { diagnostics } => {
+        crabitty_config::ReloadEvent::Rejected { diagnostics } => {
             for d in &diagnostics {
                 eprintln!("{name}: config (not reloaded): {d}");
             }
         }
     });
-    match hermitty_config::Watcher::spawn(sources, current, on_event) {
+    match crabitty_config::Watcher::spawn(sources, current, on_event) {
         Ok(w) => Some(w),
         Err(e) => {
             eprintln!("{name}: config changes need a restart: {e}");
@@ -3742,7 +3742,7 @@ pub struct PortOptions {
     pub test_channels: Option<bool>,
     /// Compiles plugin components ahead of time (`None`: the plugin tool
     /// beside this executable, as in the daemon; tests compile in process).
-    pub plugin_compiler: Option<Arc<dyn hermitty_plugin_host::seams::Compiler>>,
+    pub plugin_compiler: Option<Arc<dyn crabitty_plugin_host::seams::Compiler>>,
     /// The plugin tool for plugins (compiler, service sandbox launcher;
     /// `None`: the one beside this executable).
     pub plugin_tool: Option<PathBuf>,
@@ -3751,11 +3751,11 @@ pub struct PortOptions {
     pub plugin_service_home: Option<PathBuf>,
     /// The device identity this daemon holds for its device
     /// (supporter-services 13.2; `None`: from the key store).
-    pub device_key: Option<Arc<dyn hermitty_crypto::KeySigner>>,
+    pub device_key: Option<Arc<dyn crabitty_crypto::KeySigner>>,
     /// The configuration files (supporter-services 11.5: the synced user
     /// file and themes; 12: the host's explicit `[notify]` scalars).
     /// `None`: no sync agent.
-    pub sources: Option<hermitty_config::Sources>,
+    pub sources: Option<crabitty_config::Sources>,
     /// The sync agent's network (`None`: the `net-fetch` helper beside
     /// this executable; tests pass in-process exchanges).
     pub sync_exchanges: Option<Arc<dyn crate::relay::exchange::Exchanges>>,
@@ -3772,7 +3772,7 @@ pub struct PortOptions {
     pub net_limits: Option<crate::listen::NetLimits>,
     /// The plugin host's factory (`None`: the platform's; tests pass a
     /// scripted host to drive grant prompts, 13.3).
-    pub plugin_factory: Option<Arc<dyn hermitty_core::plugins::BridgeFactory>>,
+    pub plugin_factory: Option<Arc<dyn crabitty_core::plugins::BridgeFactory>>,
     /// The device registry's wall clock (`None`: the system clock; tests
     /// move a manual one past the daemon key rotation window, 7.7).
     pub device_clock: Option<crate::devices::WallClock>,
@@ -3804,14 +3804,14 @@ impl std::fmt::Debug for PortOptions {
 /// (16), joined to each other and, through `late` (set once the actor
 /// runs), to the actor.
 pub fn daemon_ports(
-    dirs: &hermitty_config::dirs::AppDirs,
-    config: &hermitty_config::Config,
+    dirs: &crabitty_config::dirs::AppDirs,
+    config: &crabitty_config::Config,
     cfg: &ActorConfig,
-    key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
+    key_store: Option<Arc<dyn crabitty_crypto::KeyStore>>,
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
     o: &PortOptions,
 ) -> Result<(Ports, Services), crate::DaemonError> {
-    let name = hermitty_brand::SESSION_BINARY_NAME;
+    let name = crabitty_brand::SESSION_BINARY_NAME;
     let sc = &config.sessiond;
     let (files, scan) = crate::persist::FilePersist::open(crate::persist::PersistOptions {
         state_dir: dirs.state.clone(),
@@ -3836,7 +3836,7 @@ pub fn daemon_ports(
     let helper = o.helper.clone().or_else(|| {
         std::env::current_exe()
             .ok()
-            .and_then(|e| Some(e.parent()?.join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME)))
+            .and_then(|e| Some(e.parent()?.join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)))
             .filter(|p| p.is_file())
     });
     let to_actor: Arc<dyn Fn(crate::msg::EventsMsg) + Send + Sync> = {
@@ -3867,11 +3867,11 @@ pub fn daemon_ports(
                 .as_ref()
                 .map(crate::managed::host_set_scalars)
                 .unwrap_or_default(),
-            on_change: Some(Arc::new(move |n: &hermitty_config::model::Notify| {
+            on_change: Some(Arc::new(move |n: &crabitty_config::model::Notify| {
                 if let Some(e) = ev.get() {
                     let notifications = sources
                         .as_ref()
-                        .and_then(|s| hermitty_config::load(s).ok())
+                        .and_then(|s| crabitty_config::load(s).ok())
                         .map_or_else(|| start_notifications.clone(), |l| l.config.notifications);
                     let _ = e.reload(n, &notifications);
                 }
@@ -3884,7 +3884,7 @@ pub fn daemon_ports(
                     session: None,
                     client_kind: None,
                     role: None,
-                    transport: hermitty_session_transport::PeerKind::Local,
+                    transport: crabitty_session_transport::PeerKind::Local,
                     pid: None,
                     uid: None,
                     bridge_addr: None,
@@ -3950,7 +3950,7 @@ pub fn daemon_ports(
             factory: if let Some(f) = &o.plugin_factory {
                 Arc::clone(f)
             } else {
-                let mut f = hermitty_plugin_host::platform::PlatformFactory::daemon(
+                let mut f = crabitty_plugin_host::platform::PlatformFactory::daemon(
                     dirs.clone(),
                     &dirs.state,
                 );
@@ -3963,15 +3963,15 @@ pub fn daemon_ports(
                 match &o.plugin_service_home {
                     Some(home) => Arc::new(crate::plugins::PrivateHomeFactory {
                         inner: f,
-                        layout: hermitty_plugin_package::store::Layout::from_dirs(dirs.clone()),
+                        layout: crabitty_plugin_package::store::Layout::from_dirs(dirs.clone()),
                         home: home.clone(),
                     }),
                     None => Arc::new(f),
                 }
             },
-            config: hermitty_core::plugins::PluginsConfig::of(config),
+            config: crabitty_core::plugins::PluginsConfig::of(config),
             panes: panes_view.clone(),
-            commands: Arc::new(hermitty_core::events::CommandLog::new()),
+            commands: Arc::new(crabitty_core::events::CommandLog::new()),
             waker: Arc::new(services::PluginWaker(Arc::clone(late))),
             host,
         },
@@ -4056,7 +4056,7 @@ pub fn daemon_ports(
             phase6.key_loader(),
             Some(Arc::clone(&devices) as Arc<dyn crate::msg::DevicesPort>),
             Some(Arc::clone(&devices) as Arc<dyn crate::broker::RoutingIds>),
-            Arc::new(|l: &str| eprintln!("{}: {l}", hermitty_brand::SESSION_BINARY_NAME)),
+            Arc::new(|l: &str| eprintln!("{}: {l}", crabitty_brand::SESSION_BINARY_NAME)),
         );
         b.alert = auth_failed_alert(events.clone(), "broker");
         b.access = {
@@ -4090,7 +4090,7 @@ pub fn daemon_ports(
     // `device.paired` (supporter-services 15): admin clients' pairing
     // dialogs close on it.
     if let Some(bus) = events.clone() {
-        devices.on_paired(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+        devices.on_paired(Arc::new(move |e: &crabitty_pairing::DeviceEntry| {
             let mut data = serde_json::Map::new();
             data.insert("name".into(), e.name.clone().into());
             data.insert(
@@ -4100,7 +4100,7 @@ pub fn daemon_ports(
             data.insert("role".into(), crate::devices::role_word(e.role).into());
             bus.raise(crate::events::host_event(
                 bus.host(),
-                hermitty_notify::EventKind::DevicePaired,
+                crabitty_notify::EventKind::DevicePaired,
                 data,
                 now_ms(),
             ));
@@ -4109,14 +4109,14 @@ pub fn daemon_ports(
     // Mobile spec 18.3: a device's `K_notify` epoch rolled over; the watch
     // granted to it is re-sealed with the new epoch's key.
     if let Some(r) = relay.clone() {
-        devices.on_notify_epoch(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+        devices.on_notify_epoch(Arc::new(move |e: &crabitty_pairing::DeviceEntry| {
             r.reseal_on_epoch(e);
         }));
     }
     // `device.revoked` (15): a revocation or an expiry.
     if let Some(bus) = events.clone() {
         devices.on_revoked(Arc::new(
-            move |e: &hermitty_pairing::DeviceEntry, cause: crate::devices::RevokeCause| {
+            move |e: &crabitty_pairing::DeviceEntry, cause: crate::devices::RevokeCause| {
                 bus.raise(device_revoked_event(bus.host(), e, cause, now_ms()));
             },
         ));
@@ -4181,12 +4181,12 @@ pub fn daemon_ports(
                         crate::services::ServiceEvent::Ending { service, ends_ms } => {
                             data.insert("service".into(), service.as_str().into());
                             data.insert("ends_ms".into(), (*ends_ms).into());
-                            hermitty_notify::EventKind::ServiceEnding
+                            crabitty_notify::EventKind::ServiceEnding
                         }
                         crate::services::ServiceEvent::GrantFailed { service, reason } => {
                             data.insert("service".into(), service.as_str().into());
                             data.insert("reason".into(), reason.clone().into());
-                            hermitty_notify::EventKind::ServiceGrantFailed
+                            crabitty_notify::EventKind::ServiceGrantFailed
                         }
                     };
                     b.raise(crate::events::host_event(b.host(), kind, data, now_ms()));
@@ -4199,7 +4199,7 @@ pub fn daemon_ports(
                         if ends_ms == 0 {
                             "now".to_owned()
                         } else {
-                            format!("on {} (UTC)", hermitty_notify::format_rfc3339(ends_ms))
+                            format!("on {} (UTC)", crabitty_notify::format_rfc3339(ends_ms))
                         }
                     ),
                     crate::services::ServiceEvent::GrantFailed { service, reason } => {
@@ -4280,7 +4280,7 @@ pub fn daemon_ports(
         so.on_conflict = Some(Arc::new(move |logical: &str, copy: &std::path::Path| {
             eprintln!(
                 "{}: sync: {logical}: changed here and on another device; this device's version was kept as {}",
-                hermitty_brand::SESSION_BINARY_NAME,
+                crabitty_brand::SESSION_BINARY_NAME,
                 copy.display()
             );
             if let Some(b) = &bus {
@@ -4289,7 +4289,7 @@ pub fn daemon_ports(
                 data.insert("copy".into(), copy.display().to_string().into());
                 b.raise(crate::events::host_event(
                     b.host(),
-                    hermitty_notify::EventKind::SyncConflict,
+                    crabitty_notify::EventKind::SyncConflict,
                     data,
                     now_ms(),
                 ));
@@ -4381,7 +4381,7 @@ impl crate::msg::SyncPort for SyncStop {
 struct ServicesSyncGrants(Arc<dyn crate::msg::ServicesPort>);
 
 impl crate::sync::SyncGrants for ServicesSyncGrants {
-    fn current(&self) -> Option<hermitty_grant::Grant> {
+    fn current(&self) -> Option<crabitty_grant::Grant> {
         self.0.sync_grant()
     }
 
@@ -4396,7 +4396,7 @@ impl crate::sync::SyncGrants for ServicesSyncGrants {
 #[must_use]
 pub fn conn_server(
     cfg: &ActorConfig,
-    c: &hermitty_config::Config,
+    c: &crabitty_config::Config,
     plugins: Option<Arc<dyn PluginsPort>>,
 ) -> crate::conn::StreamServer {
     let mut server = crate::conn::StreamServer::new(
@@ -4414,29 +4414,29 @@ pub fn conn_server(
 /// The key store of spec 18.3 (`KeychainStore` over the headless chain,
 /// the plugin tool beside this executable). Its active backend, and the
 /// backend's warning if any, are logged at start.
-pub fn open_key_store(state: &std::path::Path) -> hermitty_crypto::KeychainStore {
+pub fn open_key_store(state: &std::path::Path) -> crabitty_crypto::KeychainStore {
     let tool = std::env::current_exe()
         .ok()
-        .and_then(|e| Some(e.parent()?.join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME)))
+        .and_then(|e| Some(e.parent()?.join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)))
         .filter(|p| p.is_file());
-    let chain = hermitty_keychain::HeadlessChain::new(state, tool.as_deref());
+    let chain = crabitty_keychain::HeadlessChain::new(state, tool.as_deref());
     match chain.active() {
         Ok(b) => {
             eprintln!(
                 "{}: secrets: {}",
-                hermitty_brand::SESSION_BINARY_NAME,
+                crabitty_brand::SESSION_BINARY_NAME,
                 b.name()
             );
             if let Some(w) = b.warning() {
-                eprintln!("{}: warning: {w}", hermitty_brand::SESSION_BINARY_NAME);
+                eprintln!("{}: warning: {w}", crabitty_brand::SESSION_BINARY_NAME);
             }
         }
         Err(e) => eprintln!(
             "{}: secrets unavailable: {e}",
-            hermitty_brand::SESSION_BINARY_NAME
+            crabitty_brand::SESSION_BINARY_NAME
         ),
     }
-    hermitty_crypto::KeychainStore::new(hermitty_keychain::headless_chain(state, tool.as_deref()))
+    crabitty_crypto::KeychainStore::new(crabitty_keychain::headless_chain(state, tool.as_deref()))
 }
 
 /// A random daemon epoch (spec 3.4).
@@ -4453,7 +4453,7 @@ pub fn random_epoch() -> u64 {
 /// The actor's settings from the configuration.
 #[must_use]
 pub fn actor_config(
-    c: &hermitty_config::Config,
+    c: &crabitty_config::Config,
     o: &crate::DaemonOptions,
     epoch: u64,
 ) -> ActorConfig {
@@ -4521,11 +4521,11 @@ pub(crate) fn auth_failed_alert(
 /// authentications in `window_s`; `None` when the summary has none (it
 /// was only rate-limit hits or unpaired closes).
 pub(crate) fn auth_failed_event(
-    host: &hermitty_notify::HostRef,
+    host: &crabitty_notify::HostRef,
     path: &str,
     f: crate::listen::FailureSummary,
     now_ms: u64,
-) -> Option<hermitty_notify::Event> {
+) -> Option<crabitty_notify::Event> {
     if f.auth_failures == 0 {
         return None;
     }
@@ -4535,7 +4535,7 @@ pub(crate) fn auth_failed_event(
     data.insert("window_s".into(), f.window.as_secs().into());
     Some(crate::events::host_event(
         host,
-        hermitty_notify::EventKind::DeviceAuthFailed,
+        crabitty_notify::EventKind::DeviceAuthFailed,
         data,
         now_ms,
     ))
@@ -4544,18 +4544,18 @@ pub(crate) fn auth_failed_event(
 /// The `device.revoked` event of a removed entry (15; mobile spec 18.3:
 /// `key_id`, `name`, `by`).
 pub(crate) fn device_revoked_event(
-    host: &hermitty_notify::HostRef,
-    e: &hermitty_pairing::DeviceEntry,
+    host: &crabitty_notify::HostRef,
+    e: &crabitty_pairing::DeviceEntry,
     cause: crate::devices::RevokeCause,
     now_ms: u64,
-) -> hermitty_notify::Event {
+) -> crabitty_notify::Event {
     let mut data = serde_json::Map::new();
     data.insert("key_id".into(), e.key_id().hex().into());
     data.insert("name".into(), e.name.clone().into());
     data.insert("by".into(), cause.word().into());
     crate::events::host_event(
         host,
-        hermitty_notify::EventKind::DeviceRevoked,
+        crabitty_notify::EventKind::DeviceRevoked,
         data,
         now_ms,
     )
@@ -4565,8 +4565,8 @@ pub(crate) fn device_revoked_event(
 mod tests {
     use super::*;
 
-    fn test_host() -> hermitty_notify::HostRef {
-        hermitty_notify::HostRef {
+    fn test_host() -> crabitty_notify::HostRef {
+        crabitty_notify::HostRef {
             id: "3f9c0a1e5b7d2c48".into(),
             label: "prod1".into(),
             tags: Vec::new(),
@@ -4578,7 +4578,7 @@ mod tests {
     /// marked untrusted.
     #[test]
     fn device_events_carry_their_schema_and_untrusted_name() {
-        let l = hermitty_notify::EventLimits::default();
+        let l = crabitty_notify::EventLimits::default();
         let summary = |auth_failures| crate::listen::FailureSummary {
             auth_failures,
             rate_limited: 4,
@@ -4588,22 +4588,22 @@ mod tests {
         };
         let e = auth_failed_event(&test_host(), "tls", summary(3), 1_700_000_000_000)
             .expect("failures");
-        assert_eq!(e.kind, hermitty_notify::EventKind::DeviceAuthFailed);
+        assert_eq!(e.kind, crabitty_notify::EventKind::DeviceAuthFailed);
         assert_eq!(e.data["path"], "tls");
         assert_eq!(e.data["count"], 3);
         assert_eq!(e.data["window_s"], 600);
         assert_eq!(e.data.len(), 3);
         assert!(e.untrusted.is_empty());
-        assert!(hermitty_notify::Event::from_json(&e.to_json(), &l).is_ok());
+        assert!(crabitty_notify::Event::from_json(&e.to_json(), &l).is_ok());
         // Rate-limit hits alone are no failed authentication.
         assert!(auth_failed_event(&test_host(), "broker", summary(0), 1).is_none());
 
-        let key = hermitty_crypto::Identity::generate().unwrap();
-        let entry = hermitty_pairing::DeviceEntry {
+        let key = crabitty_crypto::Identity::generate().unwrap();
+        let entry = crabitty_pairing::DeviceEntry {
             key: key.public(),
             name: "phone\u{1b}[31m".into(),
-            platform: hermitty_pairing::Platform::Android,
-            role: hermitty_pairing::Role::ReadWrite,
+            platform: crabitty_pairing::Platform::Android,
+            role: crabitty_pairing::Role::ReadWrite,
             added_by: "local".into(),
             added_ms: 1,
             expires_ms: None,
@@ -4621,12 +4621,12 @@ mod tests {
             crate::devices::RevokeCause::Revoked,
             1_700_000_000_000,
         );
-        assert_eq!(e.kind, hermitty_notify::EventKind::DeviceRevoked);
+        assert_eq!(e.kind, crabitty_notify::EventKind::DeviceRevoked);
         assert_eq!(e.data["key_id"], entry.key_id().hex());
         assert_eq!(e.data["by"], "admin");
         assert_eq!(e.data.len(), 3);
         assert_eq!(e.untrusted, vec!["data.name".to_owned()]);
-        let back = hermitty_notify::Event::from_json(&e.to_json(), &l).unwrap();
+        let back = crabitty_notify::Event::from_json(&e.to_json(), &l).unwrap();
         assert!(!back.data["name"].as_str().unwrap().contains('\u{1b}'));
     }
 
@@ -4641,14 +4641,14 @@ mod tests {
         let name = "actor::tests::the_endpoint_is_bound_before_any_other_side_effect";
         if let Some(root) = std::env::var_os(MARK) {
             let root = PathBuf::from(root);
-            let endpoint = hermitty_session_transport::Endpoint {
+            let endpoint = crabitty_session_transport::Endpoint {
                 path: root.join("ep").join("sessiond.sock"),
             };
-            let _held = hermitty_session_transport::Listener::bind(&endpoint).unwrap();
+            let _held = crabitty_session_transport::Listener::bind(&endpoint).unwrap();
             let state = root.join("state");
             let o = crate::DaemonOptions {
                 endpoint,
-                dirs: hermitty_config::dirs::AppDirs {
+                dirs: crabitty_config::dirs::AppDirs {
                     data: root.join("data"),
                     state: state.clone(),
                     cache: root.join("cache"),
@@ -4706,15 +4706,15 @@ mod tests {
 
     #[test]
     fn the_configuration_sets_the_actor() {
-        let mut c = hermitty_config::Config::default();
+        let mut c = crabitty_config::Config::default();
         c.sessiond.host_label = "box\u{7}".into();
-        c.sessiond.exit_when_idle = hermitty_config::units::Duration::from_secs(0);
-        c.sessiond.size_policy = hermitty_config::remote::SizePolicy::Largest;
+        c.sessiond.exit_when_idle = crabitty_config::units::Duration::from_secs(0);
+        c.sessiond.size_policy = crabitty_config::remote::SizePolicy::Largest;
         let o = crate::DaemonOptions {
-            endpoint: hermitty_session_transport::Endpoint {
+            endpoint: crabitty_session_transport::Endpoint {
                 path: "/run/x/sessiond.sock".into(),
             },
-            dirs: hermitty_config::dirs::AppDirs {
+            dirs: crabitty_config::dirs::AppDirs {
                 data: "/d".into(),
                 state: "/s".into(),
                 cache: "/c".into(),
@@ -4734,7 +4734,7 @@ mod tests {
         assert_eq!(a.info.epoch, 42);
         assert_eq!(a.info.limits.sessions, 64);
         assert_eq!(a.socket, PathBuf::from("/run/x/sessiond.sock"));
-        c.sessiond.exit_when_idle = hermitty_config::units::Duration::from_secs(60);
+        c.sessiond.exit_when_idle = crabitty_config::units::Duration::from_secs(60);
         assert_eq!(
             actor_config(&c, &o, 1).exit_when_idle,
             Some(Duration::from_secs(60))

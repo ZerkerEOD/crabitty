@@ -6,9 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use hermitty_plugin_host::aot::{AotCache, AotKey, sha256};
-use hermitty_plugin_host::runtime::{engine_config, fingerprint};
-use hermitty_plugin_host::seams::{Compiler, ToolCompiler};
+use crabitty_plugin_host::aot::{AotCache, AotKey, sha256};
+use crabitty_plugin_host::runtime::{engine_config, fingerprint};
+use crabitty_plugin_host::seams::{Compiler, ToolCompiler};
 
 /// The tool Cargo built for this package's integration tests.
 fn tool() -> PathBuf {
@@ -16,7 +16,7 @@ fn tool() -> PathBuf {
     let dir = exe.parent().and_then(Path::parent).unwrap();
     dir.join(format!(
         "{}{}",
-        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ))
 }
@@ -59,16 +59,16 @@ fn subprocess_compile_seal_load_and_gc() {
     assert!(!gc(&root).status.success());
     assert!(cache.artefact(&key).exists());
     // An index that does not name the component: its artefact goes.
-    let layout = hermitty_plugin_package::store::Layout {
+    let layout = crabitty_plugin_package::store::Layout {
         data: root.join("d"),
         state: root.join("s"),
         cache: root.clone(),
         config: root.join("c"),
         bundled: None,
     };
-    hermitty_plugin_host::indexio::write(
+    crabitty_plugin_host::indexio::write(
         &layout,
-        &hermitty_plugin_api::index::ManifestIndex::default(),
+        &crabitty_plugin_api::index::ManifestIndex::default(),
     )
     .unwrap();
     let out = gc(&root);

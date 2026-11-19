@@ -1,7 +1,7 @@
-# Hermitty config, hand-written.
+# Crabitty config, hand-written.
 # Second line of the file comment.
 
-theme = "hermit-crimson" # the default, for now
+theme = "crab-crimson" # the default, for now
 
 # Fonts I like.
 [font] # section comment

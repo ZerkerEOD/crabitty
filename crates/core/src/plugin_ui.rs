@@ -313,7 +313,7 @@ impl PanelCuts {
         (!parts.is_empty()).then(|| {
             format!(
                 "Shortened by {}: {}.",
-                hermitty_brand::PRODUCT_NAME,
+                crabitty_brand::PRODUCT_NAME,
                 parts.join(", ")
             )
         })

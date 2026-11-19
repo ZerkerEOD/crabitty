@@ -5,55 +5,55 @@
 //! hard-code the product name.
 
 /// Human-readable product name.
-pub const PRODUCT_NAME: &str = "Hermitty";
+pub const PRODUCT_NAME: &str = "Crabitty";
 
 /// Name of the main executable (no extension).
-pub const BINARY_NAME: &str = "hermitty";
+pub const BINARY_NAME: &str = "crabitty";
 
 /// Reverse-DNS application identifier: the Wayland `app_id`, the X11
 /// `WM_CLASS`, the D-Bus name and the desktop-file stem.
-pub const APP_ID: &str = "io.zerkersec.Hermitty";
+pub const APP_ID: &str = "io.zerkersec.Crabitty";
 
 /// Linux only: the GTK host executable the `BINARY_NAME` launcher starts
 /// when no instance is running (ADR 0126, ADR 0119 amendment). Installed
 /// next to the launcher or in `<prefix>/lib/<DIR_NAME>/`; not meant to be
 /// run by hand. Windows has one executable.
-pub const GUI_BINARY_NAME: &str = "hermitty-gui";
+pub const GUI_BINARY_NAME: &str = "crabitty-gui";
 
 /// Directory name used under the platform config, data, cache and runtime dirs.
-pub const DIR_NAME: &str = "hermitty";
+pub const DIR_NAME: &str = "crabitty";
 
 /// `TERM` value advertised once our terminfo entry is installed.
-pub const TERM_NAME: &str = "xterm-hermitty";
+pub const TERM_NAME: &str = "xterm-crabitty";
 
 /// Prefix of every environment variable the application reads or sets for
 /// itself, for example `<ENV_PREFIX>_TRACE_T0_NS` (ADR 0117) and
 /// `<ENV_PREFIX>_CONFIG`.
-pub const ENV_PREFIX: &str = "HERMITTY";
+pub const ENV_PREFIX: &str = "CRABITTY";
 
 /// Plugins (`docs/specs/plugins.md`, ADR 0127): the helper executable the
 /// launcher's `+plugin` subcommands exec and the GUI runs to compile,
 /// install and sandbox plugins. Installed next to the launcher or next to
 /// the GUI host; never linked into the launcher.
-pub const PLUGIN_TOOL_BINARY_NAME: &str = "hermitty-plugin";
+pub const PLUGIN_TOOL_BINARY_NAME: &str = "crabitty-plugin";
 
 /// The namespace of the plugin API's WIT package (`<namespace>:plugin`).
 /// Part of the public plugin contract: changing it breaks every plugin.
-pub const WIT_NAMESPACE: &str = "hermitty";
+pub const WIT_NAMESPACE: &str = "crabitty";
 
 /// File extension of a plugin package archive (without the dot).
-pub const PLUGIN_PACKAGE_EXTENSION: &str = "hermitty-plugin";
+pub const PLUGIN_PACKAGE_EXTENSION: &str = "crabitty-plugin";
 
 /// First line of the trusted comment of every plugin signature
 /// (`docs/specs/plugins.md` section 7.4), so a signature made for another
 /// purpose with the same key can never pass as a plugin signature.
-pub const PLUGIN_SIGNATURE_CONTEXT: &str = "hermitty-plugin-signature-v1";
+pub const PLUGIN_SIGNATURE_CONTEXT: &str = "crabitty-plugin-signature-v1";
 
 /// Remote sessions (`docs/specs/remote-sessions.md` 3.1): the executable
 /// that holds the session daemon, the SSH stdio bridge, the in-terminal
 /// client and the control commands. The launcher execs it for the
 /// tmux-style commands and links none of it.
-pub const SESSION_BINARY_NAME: &str = "hermitty-session";
+pub const SESSION_BINARY_NAME: &str = "crabitty-session";
 
 /// File stem of the session daemon's socket, lock files and the name part
 /// of its Windows pipe (remote-sessions spec 4.1).
@@ -61,59 +61,59 @@ pub const SESSION_SOCKET_NAME: &str = "sessiond";
 
 /// First field of every `ClientHello` of the attach protocol
 /// (remote-sessions spec 6.3).
-pub const SESSION_PROTO_MAGIC: [u8; 8] = *b"HMTYSES\0";
+pub const SESSION_PROTO_MAGIC: [u8; 8] = *b"CRBTSES\0";
 
 /// Magic of the SSH bridge preamble (remote-sessions spec 4.2 item 3).
 /// A frame header can never equal it (its `len` would exceed every
 /// `max_frame`).
-pub const BRIDGE_PREAMBLE_MAGIC: [u8; 8] = *b"HMTYBRG\0";
+pub const BRIDGE_PREAMBLE_MAGIC: [u8; 8] = *b"CRBTBRG\0";
 
 /// Prefix of every signature and sealing context string of the relay
 /// protocol and the access log (remote-sessions spec 3.5, 15.3). Part of
 /// the relay contract, like [`WIT_NAMESPACE`]: changing it breaks every
 /// enrolled daemon and the relay's fixtures.
-pub const PROTOCOL_CONTEXT: &str = "hermitty";
+pub const PROTOCOL_CONTEXT: &str = "crabitty";
 
 /// The relay's HTTP header prefix: [`PROTOCOL_CONTEXT`] capitalised
 /// (`<Brand>-Key`, `<Brand>-Seq`, `<Brand>-Time`, `<Brand>-Signature`;
 /// remote-sessions spec 15.3). Also the webhook channel's header prefix
 /// (`X-<Brand>-Signature`, spec 14.2).
-pub const PROTOCOL_HEADER_PREFIX: &str = "Hermitty";
+pub const PROTOCOL_HEADER_PREFIX: &str = "Crabitty";
 
-/// The self-hosted relay's executable (Go, `hermitty-services`; its
+/// The self-hosted relay's executable (Go, `crabitty-services`; its
 /// `internal/brand` mirrors this value).
-pub const RELAY_BINARY_NAME: &str = "hermitty-relay";
+pub const RELAY_BINARY_NAME: &str = "crabitty-relay";
 
 /// The systemd user unit that runs the session daemon (remote-sessions
 /// spec 4.2 item 2).
-pub const SESSIOND_UNIT_NAME: &str = "hermitty-sessiond.service";
+pub const SESSIOND_UNIT_NAME: &str = "crabitty-sessiond.service";
 
 /// Phase 6 (`docs/specs/supporter-services.md` 3.4): the hosted-channel
-/// broker's executable (Go, `hermitty-services`; mirrored there).
-pub const BROKER_BINARY_NAME: &str = "hermitty-broker";
+/// broker's executable (Go, `crabitty-services`; mirrored there).
+pub const BROKER_BINARY_NAME: &str = "crabitty-broker";
 
 /// Phase 6: the settings-sync server's executable (Go, mirrored).
-pub const SYNC_BINARY_NAME: &str = "hermitty-sync";
+pub const SYNC_BINARY_NAME: &str = "crabitty-sync";
 
 /// Phase 6: the ALPN protocol of the attach protocol over TLS
 /// (`<PROTOCOL_CONTEXT>/1`, spec 5.1).
-pub const TLS_ALPN: &str = "hermitty/1";
+pub const TLS_ALPN: &str = "crabitty/1";
 
 /// Phase 6: the constant SNI every TLS client sends (`<DIR_NAME>.invalid`;
 /// names are not authenticated and the broker sees SNI, ADR 0113).
-pub const TLS_SNI: &str = "hermitty.invalid";
+pub const TLS_SNI: &str = "crabitty.invalid";
 
 /// Phase 6: the scheme of pairing and join URIs (`<BINARY_NAME>-pair`,
 /// spec 7.2).
-pub const PAIR_URI_SCHEME: &str = "hermitty-pair";
+pub const PAIR_URI_SCHEME: &str = "crabitty-pair";
 
 /// Phase 6: the context of grant signatures (`<PROTOCOL_CONTEXT> grant
 /// v1`, spec 9.2). Part of the grant contract shared with the services.
-pub const GRANT_CONTEXT: &str = "hermitty grant v1";
+pub const GRANT_CONTEXT: &str = "crabitty grant v1";
 
 /// Phase 6: the application name in entitlement requests (`DIR_NAME`,
 /// spec 14.2).
-pub const ENTITLEMENT_APP: &str = "hermitty";
+pub const ENTITLEMENT_APP: &str = "crabitty";
 
 /// Credit line shown in the About dialog and on the mobile first-open splash.
 pub const CREDIT_LINE: &str = "Brought to you by Aaron Sullivan (ZerkerEOD)";
@@ -125,18 +125,18 @@ pub const CREDIT_LINE: &str = "Brought to you by Aaron Sullivan (ZerkerEOD)";
 /// Phase 7: the Android application id and Kotlin package root. Kotlin
 /// package declarations and directories spell it (the one exception of the
 /// mobile repository's brand guard, mobile spec 19.3).
-pub const ANDROID_PACKAGE: &str = "io.zerkersec.hermitty";
+pub const ANDROID_PACKAGE: &str = "io.zerkersec.crabitty";
 
 /// Phase 7: the iOS bundle identifier ([`APP_ID`]).
 pub const IOS_BUNDLE_ID: &str = APP_ID;
 
 /// Phase 7: the iOS App Group the app and its push extension share
 /// (`group.` + [`APP_ID`]).
-pub const IOS_APP_GROUP: &str = "group.io.zerkersec.Hermitty";
+pub const IOS_APP_GROUP: &str = "group.io.zerkersec.Crabitty";
 
 /// Phase 7: the iOS Notification Service Extension's bundle id
 /// ([`APP_ID`] + `.push`).
-pub const IOS_PUSH_EXTENSION_ID: &str = "io.zerkersec.Hermitty.push";
+pub const IOS_PUSH_EXTENSION_ID: &str = "io.zerkersec.Crabitty.push";
 
 /// Phase 7: the first line of the splash credit (mobile spec 5.1).
 pub const CREDIT_INTRO: &str = "Brought to you by";
@@ -257,7 +257,7 @@ mod tests {
     }
 
     /// The Go services mirror these constants in `internal/brand`; their
-    /// test reads this fixture (`../hermitty/crates/brand/tests/fixtures/
+    /// test reads this fixture (`../crabitty/crates/brand/tests/fixtures/
     /// brand.txt`), so the two repositories cannot drift (spec 3.4).
     #[test]
     fn the_shared_brand_fixture_matches() {

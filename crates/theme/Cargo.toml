@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-theme"
+name = "crabitty-theme"
 description = "Colour themes: the theme file format, the bundled themes and clean-room importers for common terminal colour-scheme formats. Pure parsing; the only file access is reading the one file an import names."
 version.workspace = true
 edition.workspace = true

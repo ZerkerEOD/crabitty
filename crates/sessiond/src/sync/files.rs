@@ -6,7 +6,7 @@
 //!
 //! - Reading: a file that is not a regular file (a symbolic link, a
 //!   directory, a FIFO) is never read or written, as the lossless config
-//!   editor refuses one (`hermitty_config::edit`); a file over its kind's
+//!   editor refuses one (`crabitty_config::edit`); a file over its kind's
 //!   cap (`Logical::max_bytes`) is skipped and reported.
 //! - The config's synced form is `try_strip_excluded(file)`: host-only
 //!   tables and the per-host session keys never leave the device. Applying
@@ -25,8 +25,8 @@
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use hermitty_config::Sources;
-use hermitty_sync::{
+use crabitty_config::Sources;
+use crabitty_sync::{
     Applied, FileSet, Logical, MAX_THEME_FILES, SyncedFile, conflict_copy_name, try_merge_excluded,
     try_strip_excluded,
 };
@@ -141,7 +141,7 @@ impl ConfigFiles {
                 };
                 let merged = try_merge_excluded(remote, local_text)
                     .map_err(|e| format!("the remote config cannot be merged: {e}"))?;
-                if let Err(r) = hermitty_config::parse_str(&merged, hermitty_config::Layer::User) {
+                if let Err(r) = crabitty_config::parse_str(&merged, crabitty_config::Layer::User) {
                     let first = r
                         .diagnostics
                         .first()
@@ -240,7 +240,7 @@ impl FileSet for ConfigFiles {
     }
 
     fn read(&self, f: &SyncedFile) -> std::io::Result<Vec<u8>> {
-        let l = hermitty_sync::check_synced_file(f)
+        let l = crabitty_sync::check_synced_file(f)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
         match read_regular(&f.path, l.max_bytes()) {
             Ok(Some(b)) => Ok(b),
@@ -253,7 +253,7 @@ impl FileSet for ConfigFiles {
     /// differs (it has no record to tell an unchanged file from a changed
     /// one); the agent itself decides with `resolve_fetched`.
     fn apply(&self, f: &SyncedFile, bytes: &[u8]) -> Result<Applied, String> {
-        let l = hermitty_sync::check_synced_file(f).map_err(|e| e.to_string())?;
+        let l = crabitty_sync::check_synced_file(f).map_err(|e| e.to_string())?;
         let differs = self.read_synced(&l)?.is_some_and(|local| local != bytes);
         self.write(&l, bytes, differs, crate::actor::now_ms())
     }

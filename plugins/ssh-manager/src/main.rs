@@ -7,9 +7,9 @@
 
 fn main() -> std::process::ExitCode {
     let sdk = format!("ssh-manager/{}", env!("CARGO_PKG_VERSION"));
-    let mut conn = match hermitty_plugin_rpc::client::PluginConn::from_env(
-        hermitty_brand::ENV_PREFIX,
-        hermitty_plugin_api::API_VERSION,
+    let mut conn = match crabitty_plugin_rpc::client::PluginConn::from_env(
+        crabitty_brand::ENV_PREFIX,
+        crabitty_plugin_api::API_VERSION,
         &sdk,
     ) {
         Ok(c) => c,
@@ -19,8 +19,8 @@ fn main() -> std::process::ExitCode {
         }
     };
     let dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let store = hermitty_plugin_ssh_manager::host::DirStore(dir);
-    match hermitty_plugin_ssh_manager::service::serve(&mut conn, store) {
+    let store = crabitty_plugin_ssh_manager::host::DirStore(dir);
+    match crabitty_plugin_ssh_manager::service::serve(&mut conn, store) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("ssh-manager: channel closed: {e}");

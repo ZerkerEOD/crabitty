@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-session-proto"
+name = "crabitty-session-proto"
 description = "The attach protocol of remote sessions: frames, lanes, messages, the snapshot container, the record stream, the layout document and every limit. No I/O, no threads."
 version.workspace = true
 edition.workspace = true
@@ -8,21 +8,21 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# remote-sessions spec 3.1: `hermitty-core` (and through it the Linux
+# remote-sessions spec 3.1: `crabitty-core` (and through it the Linux
 # launcher) uses the plain data types with `default-features = false`, which
 # pulls in no I/O, no threads and no `ruzstd`; the `codec` feature adds the
 # frame codec, compression, the snapshot container and the record reader.
 [features]
 default = ["codec"]
-codec = ["dep:ruzstd", "dep:hermitty-vt-core", "dep:sha2"]
+codec = ["dep:ruzstd", "dep:crabitty-vt-core", "dep:sha2"]
 
 [dependencies]
 # `SESSION_PROTO_MAGIC` and the bridge magic (spec 3.5).
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 serde.workspace = true
 postcard.workspace = true
 # Snapshot sections are built from vt-core's `SavedState` (codec only).
-hermitty-vt-core = { version = "0.0.0", path = "../vt-core", optional = true }
+crabitty-vt-core = { version = "0.0.0", path = "../vt-core", optional = true }
 # zstd for frame bodies (spec 6.2; our choice: pure Rust, so no C enters
 # the client or `check-windows`). MIT; ADR 0108 amendment in ADR 0130.
 ruzstd = { workspace = true, optional = true }

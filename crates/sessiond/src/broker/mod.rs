@@ -54,11 +54,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{BrokerUrl, FLAG_SINGLE_USE, Ticket};
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{KeyId, KeySigner};
-use hermitty_grant::Service;
-use hermitty_session_proto::msg::DaemonCounters;
+use crabitty_broker_client::{BrokerUrl, FLAG_SINGLE_USE, Ticket};
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{KeyId, KeySigner};
+use crabitty_grant::Service;
+use crabitty_session_proto::msg::DaemonCounters;
 
 use crate::listen::{AccessSink, ConnSink, KeyLoader, Listen, ListenDeps, NetLimits};
 use crate::msg::{BrokerPort, BrokerState, DevicesPort, ServicesPort};
@@ -96,7 +96,7 @@ pub struct Wanted {
 /// The link the configuration asks for: `None` when `[broker]` is off or no
 /// tunnel URL is set; an error for an unusable URL or `enabled` without
 /// one (the link is then off).
-pub fn wanted(c: &hermitty_config::Config) -> Result<Option<Wanted>, String> {
+pub fn wanted(c: &crabitty_config::Config) -> Result<Option<Wanted>, String> {
     if !c.broker.enabled {
         return Ok(None);
     }
@@ -305,7 +305,7 @@ impl BrokerService {
 
     /// Starts the service thread with the connection layer and the
     /// configuration at start. Idempotent (a second call only reconfigures).
-    pub fn attach(&self, sink: Arc<dyn ConnSink>, c: &hermitty_config::Config) {
+    pub fn attach(&self, sink: Arc<dyn ConnSink>, c: &crabitty_config::Config) {
         {
             let mut st = lock(&self.inner.state);
             if st.stopped {
@@ -409,7 +409,7 @@ impl BrokerService {
             .map(|r| Arc::clone(&r.link))
     }
 
-    fn apply(&self, c: &hermitty_config::Config) {
+    fn apply(&self, c: &crabitty_config::Config) {
         let (w, err) = match wanted(c) {
             Ok(w) => (w, None),
             Err(e) => {
@@ -519,7 +519,7 @@ impl BrokerPort for BrokerService {
         }
     }
 
-    fn reconfigure(&self, cfg: &hermitty_config::Config) {
+    fn reconfigure(&self, cfg: &crabitty_config::Config) {
         self.apply(cfg);
     }
 
@@ -776,7 +776,7 @@ fn start(
 fn check_grant(inner: &Inner, r: &mut Running) {
     let g = inner.grant_for(&*r.key);
     let same = match (&g, &r.grant) {
-        (Some(a), Some(b)) => hermitty_crypto::ct_eq(a.as_bytes(), b.as_bytes()),
+        (Some(a), Some(b)) => crabitty_crypto::ct_eq(a.as_bytes(), b.as_bytes()),
         (None, None) => true,
         _ => false,
     };

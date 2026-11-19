@@ -4,7 +4,7 @@
 //!
 //! ```no_run
 //! // tests/plugin.rs of a Rust plugin, run with `cargo test`.
-//! use hermitty_plugin_testkit::author::prelude::*;
+//! use crabitty_plugin_testkit::author::prelude::*;
 //!
 //! let wasm = build_rust_component(env!("CARGO_MANIFEST_DIR")).unwrap();
 //! let mut kit = Testkit::load(wasm)
@@ -44,17 +44,17 @@ fn once(
 }
 
 /// The types a plugin's tests use with [`crate::Testkit`], so a plugin
-/// project needs no other dependency: `use hermitty_plugin_testkit::author::prelude::*;`.
+/// project needs no other dependency: `use crabitty_plugin_testkit::author::prelude::*;`.
 pub mod prelude {
     pub use crate::author::{build_go_component, build_rust_component};
     pub use crate::{FakePanes, Testkit, WAIT};
-    pub use hermitty_core::events::CommandRecord;
-    pub use hermitty_core::layout::{PaneId, TabId, WindowId};
-    pub use hermitty_core::plugins::{
+    pub use crabitty_core::events::CommandRecord;
+    pub use crabitty_core::layout::{PaneId, TabId, WindowId};
+    pub use crabitty_core::plugins::{
         CoreEvent, Invocation, PaneSnapshot, PanelContent, PanelModel, PluginRequest, PluginState,
         StatusSegment, UiEvent,
     };
-    pub use hermitty_plugin_api::TrustLevel;
+    pub use crabitty_plugin_api::TrustLevel;
 }
 
 /// Builds the Rust plugin in `project` (a directory with `Cargo.toml`) with

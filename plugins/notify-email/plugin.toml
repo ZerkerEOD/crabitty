@@ -7,7 +7,7 @@ kind = "service"
 # Rules run in the session daemon and in the GUI (remote-sessions 14.1).
 hosts = ["gui", "daemon"]
 description = "An e-mail channel for notification rules: SMTP submission with STARTTLS or implicit TLS, the password from the secret store."
-publisher = "Hermitty"
+publisher = "Crabitty"
 license = "Apache-2.0"
 activation = ["onNotifyKind:email"]
 # The host connects the socket (`net.connect` grants name exact targets);

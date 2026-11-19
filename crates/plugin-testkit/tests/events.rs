@@ -4,11 +4,11 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use hermitty_core::events::CommandRecord;
-use hermitty_core::layout::{PaneId, TabId, WindowId};
-use hermitty_core::plugins::CoreEvent;
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_testkit::{FakePanes, Testkit, fixtures_dir};
+use crabitty_core::events::CommandRecord;
+use crabitty_core::layout::{PaneId, TabId, WindowId};
+use crabitty_core::plugins::CoreEvent;
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_testkit::{FakePanes, Testkit, fixtures_dir};
 
 fn probe() -> Testkit {
     Testkit::load(fixtures_dir().join("probe.wasm"))

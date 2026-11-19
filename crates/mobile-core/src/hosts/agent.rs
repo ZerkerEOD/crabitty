@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use hermitty_crypto::KeyId;
-use hermitty_device_agent::{AgentError, PairOutcome, RoutePref};
-use hermitty_pairing::KnownDaemons;
-use hermitty_session_client::Connection;
+use crabitty_crypto::KeyId;
+use crabitty_device_agent::{AgentError, PairOutcome, RoutePref};
+use crabitty_pairing::KnownDaemons;
+use crabitty_session_client::Connection;
 
 use crate::api::ctx::Ctx;
 use crate::api::{CoreError, RoutePref as ApiRoutePref};
@@ -82,7 +82,7 @@ pub fn daemons_path(ctx: &Ctx) -> PathBuf {
 #[derive(Debug, Default)]
 pub struct RealAgent;
 
-fn agent_of(ctx: &Ctx) -> Result<std::sync::Arc<hermitty_device_agent::DeviceAgent>, AgentError> {
+fn agent_of(ctx: &Ctx) -> Result<std::sync::Arc<crabitty_device_agent::DeviceAgent>, AgentError> {
     ctx.agent().map_err(|e| AgentError::Platform(e.to_string()))
 }
 
@@ -91,7 +91,7 @@ fn agent_of(ctx: &Ctx) -> Result<std::sync::Arc<hermitty_device_agent::DeviceAge
 fn open(
     ctx: &Arc<Ctx>,
     daemon: &KeyId,
-    c: hermitty_device_agent::Connected,
+    c: crabitty_device_agent::Connected,
 ) -> Result<Connection, AgentError> {
     crate::conn::open(ctx, daemon, c)
         .map_err(|_| AgentError::Unreachable("the host did not answer".to_owned()))

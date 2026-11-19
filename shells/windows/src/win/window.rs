@@ -13,18 +13,18 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Instant;
 
-use hermitty_core::chrome::{CaptionMode, Edge, TabProgress};
-use hermitty_core::input::{Modifiers, MouseButton};
-use hermitty_core::instance::WindowRequest;
-use hermitty_core::layout::{TabId, WindowId};
-use hermitty_core::notify::DesktopNotification;
-use hermitty_core::render::BackendError;
-use hermitty_core::{
+use crabitty_core::chrome::{CaptionMode, Edge, TabProgress};
+use crabitty_core::input::{Modifiers, MouseButton};
+use crabitty_core::instance::WindowRequest;
+use crabitty_core::layout::{TabId, WindowId};
+use crabitty_core::notify::DesktopNotification;
+use crabitty_core::render::BackendError;
+use crabitty_core::{
     ClipboardKind, ClipboardToken, ConfirmRequest, DetachedTab, ExitAfter, FilePurpose, Host,
     ImeEvent, InputEvent, MenuItem, MouseInput, MouseInputKind, PointerShape, PromptId,
     ScrollInput, TerminalWindow, Waker, trace,
 };
-use hermitty_render_wgpu::{GpuContext, GpuOptions, SurfaceTarget, WgpuBackend, WgpuTarget};
+use crabitty_render_wgpu::{GpuContext, GpuOptions, SurfaceTarget, WgpuBackend, WgpuTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, SIZE_MINIMIZED, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CHAR,
@@ -59,7 +59,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
 /// Timer id for [`Host::schedule_wake`].
 const WAKE_TIMER: usize = 1;
-/// Timer id for [`RenderReport::wake_at`](hermitty_core::RenderReport)
+/// Timer id for [`RenderReport::wake_at`](crabitty_core::RenderReport)
 /// (render again when a synchronized update times out).
 const REDRAW_TIMER: usize = 2;
 /// Device recreations attempted in a row before giving up.
@@ -358,7 +358,7 @@ impl Host for WinHost<'_> {
     // ------------------------------------------------------------ Phase 4
 
     /// Panels are windows of the process (`win::plugin_panel`).
-    fn show_plugin_panel(&mut self, panel: &hermitty_core::plugins::PanelModel) -> bool {
+    fn show_plugin_panel(&mut self, panel: &crabitty_core::plugins::PanelModel) -> bool {
         self.link.send(AppEvent::ShowPanel(panel.clone()));
         true
     }
@@ -551,7 +551,7 @@ pub(crate) struct Shell {
     frame: FrameState,
     fullscreen: Option<sys::nc::Windowed>,
     /// `(backdrop, blur)` last applied.
-    backdrop: Option<(hermitty_config::model::Backdrop, bool)>,
+    backdrop: Option<(crabitty_config::model::Backdrop, bool)>,
     taskbar_msg: u32,
     taskbar_ready: bool,
 }
@@ -703,7 +703,7 @@ impl Shell {
         &mut self,
         hwnd: HWND,
         deferred: &mut Vec<Deferred>,
-        event: hermitty_config::ReloadEvent,
+        event: crabitty_config::ReloadEvent,
     ) {
         self.with_terminal(hwnd, deferred, |t, h| t.config_reloaded(h, event));
         self.apply_title_colors(hwnd);
@@ -775,7 +775,7 @@ impl Shell {
         &mut self,
         hwnd: HWND,
         deferred: &mut Vec<Deferred>,
-        id: hermitty_core::notify::NotificationId,
+        id: crabitty_core::notify::NotificationId,
     ) -> bool {
         self.with_terminal(hwnd, deferred, |t, h| t.notification_clicked(h, id))
             .unwrap_or(false)
@@ -801,7 +801,7 @@ impl Shell {
         let band = caption::top_band(self.frame, geometry::scale_for_dpi(self.dpi).0);
         let terminal = self.terminal.as_ref();
         caption::nc_hit(default, x, y, w as i32, band, || {
-            terminal.map_or(hermitty_core::chrome::ChromeHit::Client, |t| {
+            terminal.map_or(crabitty_core::chrome::ChromeHit::Client, |t| {
                 t.chrome_hit(f64::from(x), f64::from(y))
             })
         })
@@ -834,13 +834,13 @@ impl Shell {
             self.caption_state(hwnd, deferred);
         }
         match r.clicked {
-            Some(hermitty_core::chrome::CaptionButton::Minimize) => {
+            Some(crabitty_core::chrome::CaptionButton::Minimize) => {
                 deferred.push(Deferred::Minimize)
             }
-            Some(hermitty_core::chrome::CaptionButton::Maximize) => {
+            Some(crabitty_core::chrome::CaptionButton::Maximize) => {
                 deferred.push(Deferred::ToggleMaximize)
             }
-            Some(hermitty_core::chrome::CaptionButton::Close) => self.user_close(hwnd, deferred),
+            Some(crabitty_core::chrome::CaptionButton::Close) => self.user_close(hwnd, deferred),
             None => {}
         }
         // Over the buttons, nothing goes to DefWindowProc (it would draw
@@ -1016,7 +1016,7 @@ impl Shell {
             Err(e) => {
                 if !self.reported_error {
                     self.reported_error = true;
-                    eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+                    eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
                 }
             }
         }
@@ -1054,7 +1054,7 @@ impl Shell {
     /// An error the window cannot recover from: reported on standard error
     /// (a release build has none unless redirected) and the window closes.
     fn fatal(&mut self, text: &str, deferred: &mut Vec<Deferred>) {
-        eprintln!("{}: {text}", hermitty_brand::BINARY_NAME);
+        eprintln!("{}: {text}", crabitty_brand::BINARY_NAME);
         self.close(deferred);
     }
 
@@ -1296,7 +1296,7 @@ impl Shell {
                 let action = crate::menu::system_command_action(wparam.0)?;
                 self.with_terminal(hwnd, deferred, |t, h| {
                     if let Err(e) = t.perform(h, &action) {
-                        eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+                        eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
                     }
                 });
                 zero
@@ -1571,11 +1571,11 @@ impl Shell {
             Deferred::Prompt(id) => {
                 let text = format!(
                     "A program in this terminal asks to read the clipboard (OSC 52).\n\nAllow {} to send the clipboard contents to it?",
-                    hermitty_brand::PRODUCT_NAME
+                    crabitty_brand::PRODUCT_NAME
                 );
                 let allow = sys::dialogs::confirm(
                     hwnd,
-                    hermitty_brand::PRODUCT_NAME,
+                    crabitty_brand::PRODUCT_NAME,
                     "Allow reading the clipboard?",
                     &text,
                     "Allow",
@@ -1620,7 +1620,7 @@ impl Shell {
             Deferred::Confirm(id, req) => {
                 let yes = sys::dialogs::confirm(
                     hwnd,
-                    hermitty_brand::PRODUCT_NAME,
+                    crabitty_brand::PRODUCT_NAME,
                     &req.title,
                     &req.detail,
                     &req.accept,
@@ -1677,7 +1677,7 @@ impl Shell {
             }
             Deferred::OpenUri(uri) => {
                 if !sys::shell::open_uri(hwnd, &uri) {
-                    eprintln!("{}: cannot open the link", hermitty_brand::BINARY_NAME);
+                    eprintln!("{}: cannot open the link", crabitty_brand::BINARY_NAME);
                 }
             }
             Deferred::Reveal(p) => {
@@ -1696,7 +1696,7 @@ impl Shell {
                     .ok()
                     .and_then(|s| s.terminal.as_ref().map(|t| t.plugin_attribution(&plugin)))
                     .unwrap_or_else(|| plugin.clone());
-                let title = hermitty_core::plugin_ui::sanitize_line(&title, 80);
+                let title = crabitty_core::plugin_ui::sanitize_line(&title, 80);
                 let full = if title.is_empty() {
                     who
                 } else {
@@ -1705,8 +1705,8 @@ impl Shell {
                 let name = suggested.filter(|_| save);
                 let path = sys::dialogs::choose_path(hwnd, &full, save, name.as_deref());
                 let event = match path {
-                    Some(p) => hermitty_core::plugins::UiEvent::FileChosen(prompt, p),
-                    None => hermitty_core::plugins::UiEvent::Cancelled(prompt),
+                    Some(p) => crabitty_core::plugins::UiEvent::FileChosen(prompt, p),
+                    None => crabitty_core::plugins::UiEvent::Cancelled(prompt),
                 };
                 Self::with_state(state, hwnd, &mut more, |t, _| {
                     t.plugin_ui_event(&plugin, event)

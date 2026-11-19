@@ -13,13 +13,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{BrokerState, BrokerUrl, RendezvousSink};
-use hermitty_crypto::{KeyId, PublicKey};
-use hermitty_grant::Grant;
-use hermitty_session_proto::msg::{ControlMsg, RotationStep};
-use hermitty_session_transport::{PeerInfo, Role};
-use hermitty_ws::WsStream;
-use hermitty_ws::frame::{Frame, Opcode};
+use crabitty_broker_client::{BrokerState, BrokerUrl, RendezvousSink};
+use crabitty_crypto::{KeyId, PublicKey};
+use crabitty_grant::Grant;
+use crabitty_session_proto::msg::{ControlMsg, RotationStep};
+use crabitty_session_transport::{PeerInfo, Role};
+use crabitty_ws::WsStream;
+use crabitty_ws::frame::{Frame, Opcode};
 
 use super::RoutingIds;
 use super::link::{Connector, Link, LinkStart, ReconnectHook};
@@ -143,13 +143,13 @@ impl RoutingIds for FakeRoutes {
     fn routing_id(&self) -> Result<[u8; 16], String> {
         let mut g = lock(&self.rid);
         if g.is_none() {
-            *g = Some(hermitty_crypto::random().map_err(|e| e.to_string())?);
+            *g = Some(crabitty_crypto::random().map_err(|e| e.to_string())?);
         }
         Ok(g.unwrap_or_default())
     }
 
     fn rotate_routing_id(&self) -> Result<[u8; 16], String> {
-        let r: [u8; 16] = hermitty_crypto::random().map_err(|e| e.to_string())?;
+        let r: [u8; 16] = crabitty_crypto::random().map_err(|e| e.to_string())?;
         *lock(&self.rid) = Some(r);
         self.rotations.fetch_add(1, Ordering::SeqCst);
         Ok(r)
@@ -230,7 +230,7 @@ impl DevicesPort for Devices {
     fn set_push(
         &self,
         id: &KeyId,
-        push: Option<hermitty_pairing::PushEntry>,
+        push: Option<crabitty_pairing::PushEntry>,
     ) -> Result<(), String> {
         self.inner.set_push(id, push)
     }
@@ -261,15 +261,15 @@ impl ServicesPort for FakeServices {
             .as_deref()
             .and_then(|g| Grant::parse(g).ok())
     }
-    fn reconfigure(&self, _cfg: &hermitty_config::Config) {}
+    fn reconfigure(&self, _cfg: &crabitty_config::Config) {}
     fn stop(&self) {}
 }
 
 /// A tunnel grant for `sub` signed by a throw-away test key.
-pub fn tunnel_grant(key: &hermitty_grant::testing::TestGrantKey, sub: KeyId) -> String {
+pub fn tunnel_grant(key: &crabitty_grant::testing::TestGrantKey, sub: KeyId) -> String {
     let now = crate::persist::now_ms() / 1000;
-    key.sign(&hermitty_grant::testing::Claims {
-        svc: hermitty_grant::Service::Tunnel,
+    key.sign(&crabitty_grant::testing::Claims {
+        svc: crabitty_grant::Service::Tunnel,
         sub,
         acct: [0; 16],
         iat: now,
@@ -300,8 +300,8 @@ pub fn ws_pair() -> (WsStream, WsStream) {
         std::thread::spawn(move || relay(from, to));
     }
     (
-        hermitty_ws::fuzz::stream(Box::new(a), Vec::new()),
-        hermitty_ws::fuzz::stream(Box::new(b), Vec::new()),
+        crabitty_ws::fuzz::stream(Box::new(a), Vec::new()),
+        crabitty_ws::fuzz::stream(Box::new(b), Vec::new()),
     )
 }
 
@@ -310,10 +310,10 @@ fn relay(mut from: TcpStream, mut to: TcpStream) {
     let mut buf = Vec::new();
     let mut chunk = vec![0u8; 64 << 10];
     loop {
-        while let Some((f, _, used)) = hermitty_ws::fuzz::decode_client(&buf) {
+        while let Some((f, _, used)) = crabitty_ws::fuzz::decode_client(&buf) {
             buf.drain(..used);
             let close = f.opcode == Opcode::Close;
-            let out = hermitty_ws::fuzz::encode_server(&Frame {
+            let out = crabitty_ws::fuzz::encode_server(&Frame {
                 fin: f.fin,
                 opcode: f.opcode,
                 payload: f.payload,
@@ -336,11 +336,11 @@ fn relay(mut from: TcpStream, mut to: TcpStream) {
 // ------------------------------------------------------------ the Go broker
 
 fn services_repo() -> Option<PathBuf> {
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     if let Some(repo) = std::env::var_os(&var) {
         return Some(PathBuf::from(repo)).filter(|p| p.join("cmd/broker").is_dir());
     }
-    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    let dir = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&dir))
@@ -350,7 +350,7 @@ fn services_repo() -> Option<PathBuf> {
 fn scratch() -> PathBuf {
     std::env::temp_dir().join(format!(
         "{}-sessiond-broker-{}",
-        hermitty_brand::DIR_NAME,
+        crabitty_brand::DIR_NAME,
         std::process::id()
     ))
 }
@@ -369,7 +369,7 @@ pub fn go_broker() -> Option<PathBuf> {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             return Some(Err(e.to_string()));
         }
-        let bin = dir.join(hermitty_brand::BROKER_BINARY_NAME);
+        let bin = dir.join(crabitty_brand::BROKER_BINARY_NAME);
         let out = Command::new("go")
             .args(["build", "-trimpath", "-o"])
             .arg(&bin)
@@ -409,7 +409,7 @@ pub fn skip_go(test: &str) {
         test,
         &format!(
             "the Go broker run: the services checkout was not found (set {}_SERVICES_REPO)",
-            hermitty_brand::ENV_PREFIX
+            crabitty_brand::ENV_PREFIX
         ),
     );
 }

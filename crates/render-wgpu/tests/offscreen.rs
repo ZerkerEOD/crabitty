@@ -7,8 +7,8 @@
 
 use std::time::Instant;
 
-use hermitty_render::*;
-use hermitty_render_wgpu::{
+use crabitty_render::*;
+use crabitty_render_wgpu::{
     GpuContext, GpuOptions, WgpuBackend, WgpuTarget, enumerate_adapters, new_instance,
 };
 
@@ -32,7 +32,7 @@ fn backends() -> Vec<(String, WgpuBackend)> {
     if out.is_empty() {
         eprintln!(
             "SKIPPED: no wgpu adapter for {:?}",
-            hermitty_render_wgpu::enabled_backends()
+            crabitty_render_wgpu::enabled_backends()
         );
     }
     out

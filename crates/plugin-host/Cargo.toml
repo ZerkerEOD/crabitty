@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-plugin-host"
+name = "crabitty-plugin-host"
 description = "The plugin host (docs/specs/plugins.md sections 4, 6 to 9, ADR 0127): the WebAssembly component runtime without a compiler, the AOT cache, activation, load order, capability checks, event fan-out, the service-plugin supervisor and the PluginBridge the core drives. Linked by the GUI only, started after the first frame; never by the launcher."
 version.workspace = true
 edition.workspace = true
@@ -12,24 +12,24 @@ publish.workspace = true
 # GIO's D-Bus client for the Secret Service in the default secret store
 # (the GUI). Off in the session daemon's graph (`just session-guards`).
 default = ["gio"]
-gio = ["hermitty-keychain/gio"]
+gio = ["crabitty-keychain/gio"]
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-config = { version = "0.0.0", path = "../config" }
-hermitty-core = { version = "0.0.0", path = "../core" }
-hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
-hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
-hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-config = { version = "0.0.0", path = "../config" }
+crabitty-core = { version = "0.0.0", path = "../core" }
+crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+crabitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
 # The askpass endpoint of brokered programs (`service_askpass`, re-exported
 # from the transport crate, where the session executable shares it).
-hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 # The OS keychain behind `secrets` (spec 6.8): Secret Service through GIO
 # on Linux (feature `gio`, forwarded below), Credential Manager on Windows;
 # connected at the first call. The session daemon builds the host without
 # `gio` and hands it a secret store of the headless order (remote-sessions
 # spec 3.2, 16.1, 18.3).
-hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
+crabitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
 # The WASI shim's `wasi:random` (spec 6.2): the operating system's random
 # source. MIT OR Apache-2.0; this version is already in the lock file.
 getrandom = "0.2.17"
@@ -73,7 +73,7 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # The Windows service tests run the test service from their own executable
 # (Windows CI builds no workspace binaries before testing).
-hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc", features = ["test-service"] }
+crabitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc", features = ["test-service"] }
 # The API 1.1 compatibility tests compile the committed components in the
 # test process (as the test kit does); release builds keep no compiler.
 wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }

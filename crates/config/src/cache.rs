@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Config, SCHEMA_VERSION, Sources};
 
 /// First 8 bytes of a snapshot.
-pub const SNAPSHOT_MAGIC: [u8; 8] = *b"HMTYCF01";
+pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 
 /// Bumped whenever the snapshot encoding changes (independently of the
 /// schema version). 4: `[plugin."<id>"]` tables (plugins spec 9.3). 5:

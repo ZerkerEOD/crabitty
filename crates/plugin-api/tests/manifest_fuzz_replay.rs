@@ -15,7 +15,7 @@ const SYNC_SEED: &str = "manifest = 1\nid = \"dev.example.ssh\"\nname = \"SSH\"\
 
 #[test]
 fn the_sync_seed_parses() {
-    let m = hermitty_plugin_api::Manifest::parse(SYNC_SEED.as_bytes()).unwrap();
+    let m = crabitty_plugin_api::Manifest::parse(SYNC_SEED.as_bytes()).unwrap();
     assert_eq!(m.sync.len(), 2);
     let on_disk = std::fs::read(fuzz_dir().join("seeds/manifest/sync.toml")).unwrap();
     assert_eq!(on_disk, SYNC_SEED.as_bytes(), "run write_fuzz_seeds");
@@ -23,7 +23,7 @@ fn the_sync_seed_parses() {
 
 #[test]
 fn the_api_1_1_seed_parses() {
-    let m = hermitty_plugin_api::Manifest::parse(REMOTE_SEED.as_bytes()).unwrap();
+    let m = crabitty_plugin_api::Manifest::parse(REMOTE_SEED.as_bytes()).unwrap();
     assert_eq!(m.hooks.len(), 1);
     let on_disk = std::fs::read(fuzz_dir().join("seeds/manifest/remote.toml")).unwrap();
     assert_eq!(on_disk, REMOTE_SEED.as_bytes(), "run write_fuzz_seeds");

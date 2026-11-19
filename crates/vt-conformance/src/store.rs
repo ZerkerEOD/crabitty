@@ -74,7 +74,7 @@ pub fn ghostty_vt() -> Result<OracleEntry, BoxError> {
 pub fn override_env_var() -> String {
     format!(
         "{}_VT_ORACLE",
-        hermitty_brand::BINARY_NAME.to_ascii_uppercase()
+        crabitty_brand::BINARY_NAME.to_ascii_uppercase()
     )
 }
 
@@ -85,7 +85,7 @@ pub fn override_env_var() -> String {
 /// macOS: `$HOME/Library/Caches`. Windows: `%LOCALAPPDATA%`.
 pub fn cache_dir() -> Result<PathBuf, BoxError> {
     let base = platform_cache_base().ok_or("cannot determine the user cache directory")?;
-    Ok(base.join(hermitty_brand::DIR_NAME).join("conformance"))
+    Ok(base.join(crabitty_brand::DIR_NAME).join("conformance"))
 }
 
 fn env_path(var: &str) -> Option<PathBuf> {

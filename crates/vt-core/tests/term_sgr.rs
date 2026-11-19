@@ -2,8 +2,8 @@
 
 mod term_support;
 
-use hermitty_vt_core::grid::CellFlags;
-use hermitty_vt_core::{Color, Style, Underline};
+use crabitty_vt_core::grid::CellFlags;
+use crabitty_vt_core::{Color, Style, Underline};
 use term_support::*;
 
 /// Style of the cell printed after `seq`.
@@ -259,7 +259,7 @@ fn spa_epa_guard_against_ed_el_ech() {
 fn decscusr_shapes() {
     // xterm ctlseqs DECSCUSR: 0/1 blinking block, 2 steady block,
     // 3/4 underline, 5/6 bar.
-    use hermitty_vt_core::term::CursorShape;
+    use crabitty_vt_core::term::CursorShape;
     let cases = [
         ("", CursorShape::Block, true),
         ("0", CursorShape::Block, true),

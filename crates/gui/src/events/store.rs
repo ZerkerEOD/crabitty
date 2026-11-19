@@ -32,7 +32,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use hermitty_notify::{Delivery, Enqueued, Event, Outbox, format_rfc3339};
+use crabitty_notify::{Delivery, Enqueued, Event, Outbox, format_rfc3339};
 use serde_json::{Map, Value, json};
 
 /// Journals one directory holds (our choice: more GUI processes than
@@ -145,7 +145,7 @@ pub fn open_journal(dir: &Path, now: SystemTime) -> Result<Journal, String> {
         .ok_or_else(|| format!("all {SLOTS} outbox slots are held by other processes"))?;
     let mut outbox = Outbox::open_with(
         &journal_path(dir, slot),
-        hermitty_notify::OutboxLimits::default(),
+        crabitty_notify::OutboxLimits::default(),
         now,
     )?;
     let mut adopted = 0;
@@ -158,7 +158,7 @@ pub fn open_journal(dir: &Path, now: SystemTime) -> Result<Journal, String> {
         };
         let opened = Outbox::open_with(
             &journal_path(dir, n),
-            hermitty_notify::OutboxLimits::default(),
+            crabitty_notify::OutboxLimits::default(),
             now,
         );
         if let Ok(mut other) = opened {
@@ -291,7 +291,7 @@ impl EventLog {
         }
         v.insert("rules".into(), json!(rules));
         if self.log_text {
-            let shown = e.normalized(&hermitty_notify::EventLimits::default());
+            let shown = e.normalized(&crabitty_notify::EventLimits::default());
             if let Some(p) = &shown.pane {
                 v.insert("pane_title".into(), p.title.clone().into());
             }
@@ -313,7 +313,7 @@ impl EventLog {
             "attempt": d.attempt + 1,
         });
         if let (Some(m), Some(o)) = (message, v.as_object_mut()) {
-            o.insert("message".into(), hermitty_notify::sanitize(m, 1024).into());
+            o.insert("message".into(), crabitty_notify::sanitize(m, 1024).into());
         }
         self.write(&v);
     }
@@ -341,7 +341,7 @@ impl EventLog {
         self.write(&json!({
             "time": Self::now(),
             "what": what,
-            "message": hermitty_notify::sanitize(message, 1024),
+            "message": crabitty_notify::sanitize(message, 1024),
         }));
     }
 }

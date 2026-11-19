@@ -55,7 +55,7 @@ fn named(
             (WorldKey::Interface(_), WorldItem::Interface { id, .. }) => {
                 let iface = &r.interfaces[*id];
                 let pkg = &r.packages[iface.package?].name;
-                (format!("{}:{}", pkg.namespace, pkg.name) == hermitty_plugin_api::wit_package())
+                (format!("{}:{}", pkg.namespace, pkg.name) == crabitty_plugin_api::wit_package())
                     .then(|| Some((iface.name.clone()?, *id)))
                     .flatten()
             }
@@ -103,7 +103,7 @@ fn link_problems(component: &[u8], live: &Path, target: &str) -> Vec<String> {
     };
     let (lr, pkg) = load(live);
     let lw = &lr.worlds[world(&lr, pkg, target)];
-    let ext = &lr.worlds[world(&lr, pkg, hermitty_plugin_api::worlds::PLUGIN_EXT)];
+    let ext = &lr.worlds[world(&lr, pkg, crabitty_plugin_api::worlds::PLUGIN_EXT)];
     let live_version = lr.packages[pkg].name.version.clone();
     let mut out = Vec::new();
     let host_imports = named(&lr, &lw.imports);
@@ -176,8 +176,8 @@ fn draft_1_0_components_still_link() {
     );
     for (name, bytes) in &fixtures {
         for target in [
-            hermitty_plugin_api::worlds::PLUGIN,
-            hermitty_plugin_api::worlds::PLUGIN_EXT,
+            crabitty_plugin_api::worlds::PLUGIN,
+            crabitty_plugin_api::worlds::PLUGIN_EXT,
         ] {
             let p = link_problems(bytes, &live_wit(), target);
             assert!(p.is_empty(), "{name} against {target}: {p:#?}");
@@ -189,8 +189,8 @@ fn draft_1_0_components_still_link() {
 fn a_1_1_sdk_component_links_on_a_1_0_host() {
     let bytes = std::fs::read(crate_dir().join("tests/fixtures/sdk-1.1-template.wasm")).unwrap();
     for target in [
-        hermitty_plugin_api::worlds::PLUGIN,
-        hermitty_plugin_api::worlds::PLUGIN_EXT,
+        crabitty_plugin_api::worlds::PLUGIN,
+        crabitty_plugin_api::worlds::PLUGIN_EXT,
     ] {
         let p = link_problems(&bytes, &live_wit(), target);
         assert!(p.is_empty(), "against {target}: {p:#?}");
@@ -235,7 +235,7 @@ fn the_checker_refuses_changes() {
         std::fs::write(tmp.join(e.file_name()), text).unwrap();
     }
     let template = std::fs::read(crate_dir().join("tests/fixtures/sdk-1.1-template.wasm")).unwrap();
-    let p = link_problems(&template, &tmp, hermitty_plugin_api::worlds::PLUGIN);
+    let p = link_problems(&template, &tmp, crabitty_plugin_api::worlds::PLUGIN);
     assert!(
         p.iter()
             .any(|m| m.contains("import log: function write changed")),

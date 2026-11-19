@@ -17,8 +17,8 @@ use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::render::{Image, SoftBackend, SurfaceSize};
-use hermitty_core::{
+use crabitty_core::render::{Image, SoftBackend, SurfaceSize};
+use crabitty_core::{
     ClipboardKind, ClipboardToken, Host, LaunchOptions, PointerShape, PromptId, Startup,
     TerminalWindow, Waker, trace,
 };
@@ -48,7 +48,7 @@ impl Host for H {
     fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
     fn request_surface_size(&mut self, _: u32, _: u32) {}
     fn set_decorations(&mut self, _: bool) {}
-    fn close(&mut self, _: Option<hermitty_pty::ExitStatus>) {
+    fn close(&mut self, _: Option<crabitty_pty::ExitStatus>) {
         self.closed = true;
     }
 }
@@ -79,7 +79,7 @@ fn main() -> ExitCode {
     trace::mark("window_realized");
     // Scale 1; the window is sized from `window.columns` × `window.rows`
     // once the primary face's metrics are known.
-    let scale = hermitty_text::Scale(1.0);
+    let scale = crabitty_text::Scale(1.0);
     let fonts = match startup.load_fonts(scale) {
         Ok(f) => f,
         Err(e) => {

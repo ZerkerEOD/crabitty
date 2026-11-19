@@ -8,8 +8,8 @@ use std::path::Path;
 type Body = fn(&[u8]);
 
 const TARGETS: &[(&str, Body)] = &[
-    ("grant_token", hermitty_grant::fuzz::grant_token),
-    ("service_url", hermitty_grant::fuzz::service_url),
+    ("grant_token", crabitty_grant::fuzz::grant_token),
+    ("service_url", crabitty_grant::fuzz::service_url),
 ];
 
 #[test]

@@ -18,15 +18,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use hermitty_core::events::CommandRecord;
-use hermitty_core::layout::{PaneId, TabId, WindowId};
-use hermitty_core::plugins::{PanelContent, PluginRequest, PluginState, UiEvent};
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_audit_log::chain;
-use hermitty_plugin_audit_log::keys::KEY_NAME;
-use hermitty_plugin_audit_log::verify::{self, Mode, Options};
-use hermitty_plugin_host::seams::SecretStore;
-use hermitty_plugin_testkit::{FakePanes, Testkit};
+use crabitty_core::events::CommandRecord;
+use crabitty_core::layout::{PaneId, TabId, WindowId};
+use crabitty_core::plugins::{PanelContent, PluginRequest, PluginState, UiEvent};
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_audit_log::chain;
+use crabitty_plugin_audit_log::keys::KEY_NAME;
+use crabitty_plugin_audit_log::verify::{self, Mode, Options};
+use crabitty_plugin_host::seams::SecretStore;
+use crabitty_plugin_testkit::{FakePanes, Testkit};
 
 // The in-memory keychain is read directly (its map) below.
 
@@ -51,7 +51,7 @@ impl SecretStore for NoKeychain {
 
 fn start(root: &Path, secrets: Option<Arc<dyn SecretStore>>) -> Testkit {
     assert!(
-        hermitty_plugin_testkit::default_tool().is_some(),
+        crabitty_plugin_testkit::default_tool().is_some(),
         "the plugin tool is missing: build the workspace binaries first"
     );
     let mut b = Testkit::load_service(env!("CARGO_BIN_EXE_audit-log"))
@@ -94,7 +94,7 @@ fn command(line: &str, exit: i32) -> CommandRecord {
 
 fn data_dir(kit: &Testkit) -> PathBuf {
     kit.layout()
-        .data_dir(&hermitty_plugin_api::PluginId::parse(ID).unwrap())
+        .data_dir(&crabitty_plugin_api::PluginId::parse(ID).unwrap())
 }
 
 fn all_bytes(dir: &Path) -> Vec<u8> {

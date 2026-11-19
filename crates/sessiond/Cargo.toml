@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-sessiond"
+name = "crabitty-sessiond"
 description = "The session daemon library: the session actor, sessions, panes, clients, sizing, intents, persistence, events wiring, headless plugin host, tmux adoption, the relay agent and the access log."
 version.workspace = true
 edition.workspace = true
@@ -9,30 +9,30 @@ repository.workspace = true
 publish.workspace = true
 
 # The daemon's graph has no gtk4, gio or wgpu (`just session-guards`).
-# `hermitty-keychain` and `hermitty-plugin-host` are in it only with
+# `crabitty-keychain` and `crabitty-plugin-host` are in it only with
 # `default-features = false` (spec 3.2).
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-config = { version = "0.0.0", path = "../config" }
-hermitty-core = { version = "0.0.0", path = "../core" }
-hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-config = { version = "0.0.0", path = "../config" }
+crabitty-core = { version = "0.0.0", path = "../core" }
+crabitty-crypto = { version = "0.0.0", path = "../crypto" }
 # Without `gio`: the daemon reaches the Secret Service only through the
 # plugin tool's `secret` helper (spec 3.2, 18.3).
-hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
+crabitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
 # The daemon's decoded-image budget (`sessiond.limits.image_budget`).
-hermitty-image = { version = "0.0.0", path = "../image" }
-hermitty-notify = { version = "0.0.0", path = "../notify" }
+crabitty-image = { version = "0.0.0", path = "../image" }
+crabitty-notify = { version = "0.0.0", path = "../notify" }
 # The headless plugin host (spec 16.1), without `gio`: its secrets go
 # through the headless chain (spec 3.2, 18.3).
-hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host", default-features = false }
+crabitty-plugin-host = { version = "0.0.0", path = "../plugin-host", default-features = false }
 # The plugin store's layout (already in the graph through the plugin host).
-hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
-hermitty-pty = { version = "0.0.0", path = "../pty" }
-hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
-hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
-hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
-hermitty-tmux-cc = { version = "0.0.0", path = "../tmux-cc" }
-hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+crabitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+crabitty-pty = { version = "0.0.0", path = "../pty" }
+crabitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+crabitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+crabitty-tmux-cc = { version = "0.0.0", path = "../tmux-cc" }
+crabitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 postcard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -40,12 +40,12 @@ getrandom = "0.2.17"
 # Phase 6 (supporter-services spec 3.2, 27.2.1): the crates the daemon's
 # new modules and ports use (WP-0 adds them once, so the wave-2 and wave-3
 # packages never edit this file for them).
-hermitty-broker-client = { version = "0.0.0", path = "../broker-client" }
-hermitty-grant = { version = "0.0.0", path = "../grant" }
-hermitty-pairing = { version = "0.0.0", path = "../pairing" }
-hermitty-session-tls = { version = "0.0.0", path = "../session-tls" }
-hermitty-sync = { version = "0.0.0", path = "../sync" }
-hermitty-ws = { version = "0.0.0", path = "../ws" }
+crabitty-broker-client = { version = "0.0.0", path = "../broker-client" }
+crabitty-grant = { version = "0.0.0", path = "../grant" }
+crabitty-pairing = { version = "0.0.0", path = "../pairing" }
+crabitty-session-tls = { version = "0.0.0", path = "../session-tls" }
+crabitty-sync = { version = "0.0.0", path = "../sync" }
+crabitty-ws = { version = "0.0.0", path = "../ws" }
 # `ManagedPort::current` (spec 12); already in the graph.
 toml.workspace = true
 
@@ -59,13 +59,13 @@ signal-hook = { version = "0.4.4", default-features = false, features = ["iterat
 
 # The exit tests (spec 23.5) join the real daemon with the real client.
 [dev-dependencies]
-hermitty-session-client = { version = "0.0.0", path = "../session-client" }
+crabitty-session-client = { version = "0.0.0", path = "../session-client" }
 # The hook backstop is checked against the manifest's longest hook timeout.
-hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 # Exit test 2's positive control (supporter-services 23.5): the transport
 # that skips TLS, in this package's test builds only (a dev-dependency:
 # never in a product graph, `just session-guards`).
-hermitty-session-tls = { version = "0.0.0", path = "../session-tls", features = ["insecure-test-plaintext"] }
+crabitty-session-tls = { version = "0.0.0", path = "../session-tls", features = ["insecure-test-plaintext"] }
 
 [lints]
 workspace = true

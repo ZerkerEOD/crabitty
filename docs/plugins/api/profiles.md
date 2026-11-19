@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/profiles@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/profiles@1.0.0-draft.1`.
 
 Profiles this plugin contributes (the SSH manager's hosts). They appear in
 the new-tab menu and the palette and resolve like user profiles
@@ -11,7 +11,7 @@ the new-tab menu and the palette and resolve like user profiles
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::profiles` |
+| Rust | `crabitty_plugin_sdk::profiles` |
 | Go | `host/profiles` |
 
 ## Types

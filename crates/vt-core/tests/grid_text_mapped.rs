@@ -1,7 +1,7 @@
 //! `RowRef::text_mapped`: the Phase 3 addition search uses to map matched
 //! bytes back to columns (`docs/specs/daily-driver.md` section 5.2).
 
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 fn term(cols: u16) -> Terminal {
     Terminal::new(Config {

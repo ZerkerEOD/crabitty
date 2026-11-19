@@ -24,26 +24,26 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use hermitty_config::model::InstanceMode;
-use hermitty_core::LaunchOptions;
-use hermitty_core::launch::{ImportTheme, SessionCommand};
-use hermitty_ipc::{IpcError, OpenRequest, OsBytes, Request, Response};
+use crabitty_config::model::InstanceMode;
+use crabitty_core::LaunchOptions;
+use crabitty_core::launch::{ImportTheme, SessionCommand};
+use crabitty_ipc::{IpcError, OpenRequest, OsBytes, Request, Response};
 
 /// This build's version, as the IPC hello carries it.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// `<product> <version>`.
 pub fn version_line() -> String {
-    format!("{} {}", hermitty_brand::PRODUCT_NAME, APP_VERSION)
+    format!("{} {}", crabitty_brand::PRODUCT_NAME, APP_VERSION)
 }
 
 /// `instance.mode` from the startup cache, when the cache is valid for the
 /// current config files (spec 10.1: a cache miss tries the endpoint
 /// anyway, which costs only a failed connect).
 pub fn cached_instance_mode() -> Option<InstanceMode> {
-    let path = hermitty_core::cache::default_path()?;
-    let sources = hermitty_config::Sources::platform_default(None);
-    hermitty_core::cache::load_for(&path, sources.fingerprint()).map(|c| c.config.instance.mode)
+    let path = crabitty_core::cache::default_path()?;
+    let sources = crabitty_config::Sources::platform_default(None);
+    crabitty_core::cache::load_for(&path, sources.fingerprint()).map(|c| c.config.instance.mode)
 }
 
 /// Whether this launch talks to (or becomes) the single instance: not
@@ -73,7 +73,7 @@ pub fn open_request(options: &LaunchOptions) -> Request {
         working_directory: cwd.map(|d| OsBytes::from_os_str(d.as_os_str())),
         profile: options.profile.clone(),
         as_tab: options.tab.then_some(true),
-        activation_token: hermitty_ipc::activation_token_from_env(),
+        activation_token: crabitty_ipc::activation_token_from_env(),
     })
 }
 
@@ -83,9 +83,9 @@ pub fn open_request(options: &LaunchOptions) -> Request {
 /// whose shell resolves it) and `-e`; nothing else of the launch and never
 /// the environment travels.
 pub fn open_session_request(
-    w: &hermitty_core::launch::SessionWindow,
+    w: &crabitty_core::launch::SessionWindow,
     options: &LaunchOptions,
-) -> hermitty_ipc::OpenSessionRequest {
+) -> crabitty_ipc::OpenSessionRequest {
     let new = w.new;
     let cwd = options.working_directory.as_ref().filter(|_| new).map(|d| {
         if w.host.is_none() {
@@ -94,7 +94,7 @@ pub fn open_session_request(
             d.clone()
         }
     });
-    hermitty_ipc::OpenSessionRequest {
+    crabitty_ipc::OpenSessionRequest {
         host: w.host.clone(),
         session: w.session.clone(),
         new,
@@ -112,7 +112,7 @@ pub fn open_session_request(
         } else {
             Vec::new()
         },
-        activation_token: hermitty_ipc::activation_token_from_env(),
+        activation_token: crabitty_ipc::activation_token_from_env(),
     }
 }
 
@@ -139,7 +139,7 @@ pub fn session_gui_args(options: &LaunchOptions) -> Vec<std::ffi::OsString> {
     let mut a = options
         .session
         .as_ref()
-        .map(hermitty_core::launch::SessionWindow::gui_args)
+        .map(crabitty_core::launch::SessionWindow::gui_args)
         .unwrap_or_default();
     if let Some(p) = &options.profile {
         a.extend(["--profile".into(), p.into()]);
@@ -160,7 +160,7 @@ pub fn session_gui_args(options: &LaunchOptions) -> Vec<std::ffi::OsString> {
 pub fn session_binary_near(launcher: &Path) -> Option<PathBuf> {
     let name = format!(
         "{}{}",
-        hermitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::SESSION_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     );
     let dir = launcher.parent()?;
@@ -171,7 +171,7 @@ pub fn session_binary_near(launcher: &Path) -> Option<PathBuf> {
     let lib = dir
         .parent()?
         .join("lib")
-        .join(hermitty_brand::DIR_NAME)
+        .join(crabitty_brand::DIR_NAME)
         .join(&name);
     lib.is_file().then_some(lib)
 }
@@ -181,19 +181,19 @@ pub fn session_binary_near(launcher: &Path) -> Option<PathBuf> {
 /// words to the session executable (Unix: `exec`, so its exit status is
 /// ours; Windows: run and wait). The launcher links no session code.
 pub fn run_session_command(cmd: &SessionCommand, args: &[std::ffi::OsString]) -> ExitCode {
-    use hermitty_core::launch::exit_code;
+    use crabitty_core::launch::exit_code;
     use std::io::IsTerminal as _;
-    let Some(argv) = hermitty_core::launch::session_argv(cmd, args) else {
+    let Some(argv) = crabitty_core::launch::session_argv(cmd, args) else {
         return ExitCode::from(exit_code::USAGE);
     };
-    if let Err(m) = hermitty_core::launch::terminal_check(
+    if let Err(m) = crabitty_core::launch::terminal_check(
         cmd,
         std::io::stdin().is_terminal(),
         std::io::stdout().is_terminal(),
     ) {
         // A hook prints nothing of its own (spec 16.3); it never reaches
         // this check, which only the in-terminal client has.
-        eprintln!("{}: {m}", hermitty_brand::BINARY_NAME);
+        eprintln!("{}: {m}", crabitty_brand::BINARY_NAME);
         return ExitCode::from(exit_code::FAILURE);
     }
     let hook = matches!(cmd, SessionCommand::Hook(_));
@@ -207,9 +207,9 @@ pub fn run_session_command(cmd: &SessionCommand, args: &[std::ffi::OsString]) ->
         }
         eprintln!(
             "{}: {} not found next to the launcher or in <prefix>/lib/{}",
-            hermitty_brand::BINARY_NAME,
-            hermitty_brand::SESSION_BINARY_NAME,
-            hermitty_brand::DIR_NAME
+            crabitty_brand::BINARY_NAME,
+            crabitty_brand::SESSION_BINARY_NAME,
+            crabitty_brand::DIR_NAME
         );
         return ExitCode::from(exit_code::FAILURE);
     };
@@ -243,12 +243,12 @@ pub fn phase6_ctl_argv(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsSt
 pub const CTL_HELP_WORDS: &[&str] = &["relay"];
 
 /// The session executable's argument vector for a help request
-/// (`--help` or `-h`, [`hermitty_core::launch::asks_for_help`]) of a
+/// (`--help` or `-h`, [`crabitty_core::launch::asks_for_help`]) of a
 /// command in [`CTL_HELP_WORDS`], or `None`. Run it with
 /// [`run_phase6_command`].
 pub fn ctl_help_argv(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
     let first = args.first()?.to_str()?;
-    if !CTL_HELP_WORDS.contains(&first) || !hermitty_core::launch::asks_for_help(&args[1..]) {
+    if !CTL_HELP_WORDS.contains(&first) || !crabitty_core::launch::asks_for_help(&args[1..]) {
         return None;
     }
     let mut v: Vec<std::ffi::OsString> = vec!["ctl".into()];
@@ -260,16 +260,16 @@ pub fn ctl_help_argv(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsStri
 /// executable (Unix) or runs it and waits (Windows). The launcher links no
 /// session code and parses none of these words.
 pub fn run_phase6_command(argv: &[std::ffi::OsString]) -> ExitCode {
-    use hermitty_core::launch::exit_code;
+    use crabitty_core::launch::exit_code;
     let exe = std::env::current_exe()
         .ok()
         .and_then(|exe| session_binary_near(&exe));
     let Some(exe) = exe else {
         eprintln!(
             "{}: {} not found next to the launcher or in <prefix>/lib/{}",
-            hermitty_brand::BINARY_NAME,
-            hermitty_brand::SESSION_BINARY_NAME,
-            hermitty_brand::DIR_NAME
+            crabitty_brand::BINARY_NAME,
+            crabitty_brand::SESSION_BINARY_NAME,
+            crabitty_brand::DIR_NAME
         );
         return ExitCode::from(exit_code::FAILURE);
     };
@@ -290,7 +290,7 @@ fn exec_session(exe: &Path, argv: &[std::ffi::OsString], hook: bool) -> ExitCode
         }
         eprintln!(
             "{}: cannot start {}: {e}",
-            hermitty_brand::BINARY_NAME,
+            crabitty_brand::BINARY_NAME,
             exe.display()
         );
         ExitCode::FAILURE
@@ -303,7 +303,7 @@ fn exec_session(exe: &Path, argv: &[std::ffi::OsString], hook: bool) -> ExitCode
             Err(e) => {
                 eprintln!(
                     "{}: cannot start {}: {e}",
-                    hermitty_brand::BINARY_NAME,
+                    crabitty_brand::BINARY_NAME,
                     exe.display()
                 );
                 ExitCode::FAILURE
@@ -341,7 +341,7 @@ impl Forwarded {
 
 /// Hands `options` to the running instance.
 pub fn forward(options: &LaunchOptions) -> Forwarded {
-    Forwarded::from(hermitty_ipc::connect(&open_request(options), APP_VERSION))
+    Forwarded::from(crabitty_ipc::connect(&open_request(options), APP_VERSION))
 }
 
 /// [`forward`] at an explicit endpoint, retrying "no instance" until
@@ -355,7 +355,7 @@ pub fn forward_patiently(
     let start = Instant::now();
     let request = open_request(options);
     loop {
-        let r = hermitty_ipc::connect_at(endpoint, &request, APP_VERSION);
+        let r = crabitty_ipc::connect_at(endpoint, &request, APP_VERSION);
         if matches!(r, Err(IpcError::NoInstance)) && start.elapsed() < patience {
             std::thread::sleep(Duration::from_millis(5));
             continue;
@@ -372,14 +372,14 @@ pub fn report(outcome: Forwarded) -> Result<ExitCode, bool> {
     match outcome {
         Forwarded::Done => Ok(ExitCode::SUCCESS),
         Forwarded::Failed(m) => {
-            eprintln!("{}: {m}", hermitty_brand::BINARY_NAME);
+            eprintln!("{}: {m}", crabitty_brand::BINARY_NAME);
             Ok(ExitCode::FAILURE)
         }
         Forwarded::NoInstance => Err(false),
         Forwarded::Separate(why) => {
             eprintln!(
                 "{}: {why}; starting a separate process",
-                hermitty_brand::BINARY_NAME
+                crabitty_brand::BINARY_NAME
             );
             Err(true)
         }
@@ -391,7 +391,7 @@ pub fn report(outcome: Forwarded) -> Result<ExitCode, bool> {
 pub enum ServerRole {
     /// Bound: give the listener to the shell, which serves it after the
     /// first frame.
-    Listening(hermitty_ipc::Listener),
+    Listening(crabitty_ipc::Listener),
     /// Another launch won the race to bind and handled this launch's
     /// request: exit with this code.
     Joined(ExitCode),
@@ -404,7 +404,7 @@ pub enum ServerRole {
 /// before the toolkit starts; spec 10.2). Prints one warning when the
 /// endpoint is unusable.
 pub fn bind_instance(options: &LaunchOptions) -> ServerRole {
-    match hermitty_ipc::endpoint() {
+    match crabitty_ipc::endpoint() {
         Ok(e) => bind_instance_at(&e, options),
         Err(_) => ServerRole::Standalone,
     }
@@ -412,13 +412,13 @@ pub fn bind_instance(options: &LaunchOptions) -> ServerRole {
 
 /// [`bind_instance`] at an explicit endpoint (tests).
 pub fn bind_instance_at(endpoint: &Path, options: &LaunchOptions) -> ServerRole {
-    match hermitty_ipc::Listener::bind_at(endpoint) {
+    match crabitty_ipc::Listener::bind_at(endpoint) {
         Ok(l) => ServerRole::Listening(l),
         Err(IpcError::InstanceRunning) => {
             match report(forward_patiently(
                 endpoint,
                 options,
-                hermitty_ipc::HELLO_TIMEOUT,
+                crabitty_ipc::HELLO_TIMEOUT,
             )) {
                 Ok(code) => ServerRole::Joined(code),
                 Err(_) => ServerRole::Standalone,
@@ -428,7 +428,7 @@ pub fn bind_instance_at(endpoint: &Path, options: &LaunchOptions) -> ServerRole 
         Err(e) => {
             eprintln!(
                 "{}: single-instance mode is off for this process: {e}",
-                hermitty_brand::BINARY_NAME
+                crabitty_brand::BINARY_NAME
             );
             ServerRole::Standalone
         }
@@ -445,15 +445,15 @@ pub fn gui_binary() -> Option<PathBuf> {
 /// [`gui_binary`] for an explicit launcher path (tests).
 pub fn gui_binary_near(launcher: &Path) -> Option<PathBuf> {
     let dir = launcher.parent()?;
-    let next = dir.join(hermitty_brand::GUI_BINARY_NAME);
+    let next = dir.join(crabitty_brand::GUI_BINARY_NAME);
     if next.is_file() {
         return Some(next);
     }
     let lib = dir
         .parent()?
         .join("lib")
-        .join(hermitty_brand::DIR_NAME)
-        .join(hermitty_brand::GUI_BINARY_NAME);
+        .join(crabitty_brand::DIR_NAME)
+        .join(crabitty_brand::GUI_BINARY_NAME);
     lib.is_file().then_some(lib)
 }
 
@@ -465,9 +465,9 @@ pub fn exec_gui(args: &[std::ffi::OsString], separate: bool) -> ExitCode {
     let Some(gui) = gui_binary() else {
         eprintln!(
             "{}: {} not found next to the launcher or in <prefix>/lib/{}",
-            hermitty_brand::BINARY_NAME,
-            hermitty_brand::GUI_BINARY_NAME,
-            hermitty_brand::DIR_NAME
+            crabitty_brand::BINARY_NAME,
+            crabitty_brand::GUI_BINARY_NAME,
+            crabitty_brand::DIR_NAME
         );
         return ExitCode::FAILURE;
     };
@@ -478,7 +478,7 @@ pub fn exec_gui(args: &[std::ffi::OsString], separate: bool) -> ExitCode {
     let e = cmd.args(args).exec();
     eprintln!(
         "{}: cannot start {}: {e}",
-        hermitty_brand::BINARY_NAME,
+        crabitty_brand::BINARY_NAME,
         gui.display()
     );
     ExitCode::FAILURE
@@ -488,7 +488,7 @@ pub fn exec_gui(args: &[std::ffi::OsString], separate: bool) -> ExitCode {
 /// single `-`, 1 to 64 bytes (they become file names; the theme crate's
 /// rule).
 pub fn theme_name_is_valid(name: &str) -> bool {
-    hermitty_theme::is_valid_name(name)
+    crabitty_theme::is_valid_name(name)
 }
 
 /// One theme `+import-theme` wrote.
@@ -508,7 +508,7 @@ pub struct ImportedTheme {
 /// `--force`. Runs in this process, never in an instance. Exit 0 when every
 /// theme was written, 1 otherwise.
 pub fn import_theme(args: &ImportTheme) -> ExitCode {
-    let sources = hermitty_config::Sources::platform_default(None);
+    let sources = crabitty_config::Sources::platform_default(None);
     let mut out = std::io::stdout().lock();
     match import_theme_into(args, &sources) {
         Ok(themes) => {
@@ -521,7 +521,7 @@ pub fn import_theme(args: &ImportTheme) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("{}: +import-theme: {e}", hermitty_brand::BINARY_NAME);
+            eprintln!("{}: +import-theme: {e}", crabitty_brand::BINARY_NAME);
             ExitCode::FAILURE
         }
     }
@@ -536,9 +536,9 @@ pub fn import_theme(args: &ImportTheme) -> ExitCode {
 /// executed or followed.
 pub fn import_theme_into(
     args: &ImportTheme,
-    sources: &hermitty_config::Sources,
+    sources: &crabitty_config::Sources,
 ) -> Result<Vec<ImportedTheme>, String> {
-    use hermitty_theme::import;
+    use crabitty_theme::import;
     let shown = args.file.display();
     let bytes = import::read_file(&args.file).map_err(|e| format!("{shown}: {e}"))?;
     let file_name = args
@@ -554,7 +554,7 @@ pub fn import_theme_into(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let fallback = hermitty_theme::slug(&stem).unwrap_or_else(|| "imported".into());
+    let fallback = crabitty_theme::slug(&stem).unwrap_or_else(|| "imported".into());
     let mut imported =
         import::import_report(&bytes, format, &fallback).map_err(|e| format!("{shown}: {e}"))?;
     if imported.is_empty() {
@@ -592,7 +592,7 @@ pub fn import_theme_into(
 pub fn print_terminfo() -> ExitCode {
     let mut out = std::io::stdout().lock();
     if out
-        .write_all(hermitty_core::env::TERMINFO_SOURCE.as_bytes())
+        .write_all(crabitty_core::env::TERMINFO_SOURCE.as_bytes())
         .and_then(|()| out.flush())
         .is_err()
     {
@@ -607,7 +607,7 @@ pub fn print_terminfo() -> ExitCode {
 pub fn plugin_tool_near(launcher: &Path) -> Option<PathBuf> {
     let name = format!(
         "{}{}",
-        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     );
     let dir = launcher.parent()?;
@@ -618,7 +618,7 @@ pub fn plugin_tool_near(launcher: &Path) -> Option<PathBuf> {
     let lib = dir
         .parent()?
         .join("lib")
-        .join(hermitty_brand::DIR_NAME)
+        .join(crabitty_brand::DIR_NAME)
         .join(&name);
     lib.is_file().then_some(lib)
 }
@@ -633,9 +633,9 @@ pub fn run_plugin_tool(args: &[std::ffi::OsString]) -> ExitCode {
     let Some(tool) = tool else {
         eprintln!(
             "{}: {} not found next to the launcher or in <prefix>/lib/{}",
-            hermitty_brand::BINARY_NAME,
-            hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
-            hermitty_brand::DIR_NAME
+            crabitty_brand::BINARY_NAME,
+            crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
+            crabitty_brand::DIR_NAME
         );
         return ExitCode::FAILURE;
     };
@@ -647,7 +647,7 @@ pub fn run_plugin_tool(args: &[std::ffi::OsString]) -> ExitCode {
         let e = cmd.exec();
         eprintln!(
             "{}: cannot start {}: {e}",
-            hermitty_brand::BINARY_NAME,
+            crabitty_brand::BINARY_NAME,
             tool.display()
         );
         ExitCode::FAILURE
@@ -659,7 +659,7 @@ pub fn run_plugin_tool(args: &[std::ffi::OsString]) -> ExitCode {
             Err(e) => {
                 eprintln!(
                     "{}: cannot start {}: {e}",
-                    hermitty_brand::BINARY_NAME,
+                    crabitty_brand::BINARY_NAME,
                     tool.display()
                 );
                 ExitCode::FAILURE
@@ -704,7 +704,7 @@ mod tests {
         // Not a word any other launcher parser takes first.
         for w in PHASE6_WORDS {
             assert!(
-                hermitty_core::launch::session_command_word(w).is_none(),
+                crabitty_core::launch::session_command_word(w).is_none(),
                 "{w}"
             );
         }
@@ -733,7 +733,7 @@ mod tests {
         }
         for w in CTL_HELP_WORDS {
             assert!(
-                hermitty_core::launch::session_command_word(w).is_some(),
+                crabitty_core::launch::session_command_word(w).is_some(),
                 "{w}"
             );
         }
@@ -794,7 +794,7 @@ mod tests {
 
     fn session_cmd(args: &[&str]) -> SessionCommand {
         let w: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
-        hermitty_core::launch::parse_session_command(&w)
+        crabitty_core::launch::parse_session_command(&w)
             .unwrap()
             .unwrap()
     }
@@ -863,8 +863,8 @@ mod tests {
         ] {
             let o = session_window_options(&session_cmd(args)).unwrap();
             let gui = session_gui_args(&o);
-            let Ok(hermitty_core::Invocation::Run(back)) =
-                hermitty_core::launch::parse_args(gui.clone())
+            let Ok(crabitty_core::Invocation::Run(back)) =
+                crabitty_core::launch::parse_args(gui.clone())
             else {
                 panic!("{gui:?}");
             };
@@ -877,13 +877,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("launch-session-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
-        let lib = root.join("lib").join(hermitty_brand::DIR_NAME);
+        let lib = root.join("lib").join(crabitty_brand::DIR_NAME);
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&lib).unwrap();
-        let launcher = bin.join(hermitty_brand::BINARY_NAME);
+        let launcher = bin.join(crabitty_brand::BINARY_NAME);
         let name = format!(
             "{}{}",
-            hermitty_brand::SESSION_BINARY_NAME,
+            crabitty_brand::SESSION_BINARY_NAME,
             std::env::consts::EXE_SUFFIX
         );
         assert_eq!(session_binary_near(&launcher), None);
@@ -927,20 +927,20 @@ mod tests {
         let root = std::env::temp_dir().join(format!("launch-gui-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
-        let lib = root.join("lib").join(hermitty_brand::DIR_NAME);
+        let lib = root.join("lib").join(crabitty_brand::DIR_NAME);
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&lib).unwrap();
-        let launcher = bin.join(hermitty_brand::BINARY_NAME);
+        let launcher = bin.join(crabitty_brand::BINARY_NAME);
         assert_eq!(gui_binary_near(&launcher), None);
-        std::fs::write(lib.join(hermitty_brand::GUI_BINARY_NAME), b"").unwrap();
+        std::fs::write(lib.join(crabitty_brand::GUI_BINARY_NAME), b"").unwrap();
         assert_eq!(
             gui_binary_near(&launcher),
-            Some(lib.join(hermitty_brand::GUI_BINARY_NAME))
+            Some(lib.join(crabitty_brand::GUI_BINARY_NAME))
         );
-        std::fs::write(bin.join(hermitty_brand::GUI_BINARY_NAME), b"").unwrap();
+        std::fs::write(bin.join(crabitty_brand::GUI_BINARY_NAME), b"").unwrap();
         assert_eq!(
             gui_binary_near(&launcher),
-            Some(bin.join(hermitty_brand::GUI_BINARY_NAME)),
+            Some(bin.join(crabitty_brand::GUI_BINARY_NAME)),
             "next to the launcher first"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -967,13 +967,13 @@ mod tests {
 
     /// A private config directory: `<dir>/config.toml` (not created) and
     /// the theme directory next to it.
-    fn private_sources(tag: &str) -> (PathBuf, hermitty_config::Sources) {
+    fn private_sources(tag: &str) -> (PathBuf, crabitty_config::Sources) {
         let dir = std::env::temp_dir().join(format!("launch-themes-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let sources = hermitty_config::Sources {
+        let sources = crabitty_config::Sources {
             user: Some(dir.join("config.toml")),
-            ..hermitty_config::Sources::default()
+            ..crabitty_config::Sources::default()
         };
         (dir, sources)
     }
@@ -1026,7 +1026,7 @@ mod tests {
             assert_eq!(w[0].path, themes.join(format!("{n}.toml")));
             // What was written loads as a theme of that name.
             let text = std::fs::read_to_string(&w[0].path).unwrap();
-            assert_eq!(hermitty_theme::parse(&text).unwrap().name, n, "{f}");
+            assert_eq!(crabitty_theme::parse(&text).unwrap().name, n, "{f}");
             names.push(n);
         }
         // Listed by the config crate like any user theme.
@@ -1065,7 +1065,7 @@ mod tests {
             force: false,
         };
         let w = import_theme_into(&plain, &sources).unwrap();
-        assert!(hermitty_theme::is_valid_name(&w[0].name), "{:?}", w[0].name);
+        assert!(crabitty_theme::is_valid_name(&w[0].name), "{:?}", w[0].name);
         // A Windows Terminal file may hold several schemes: each is
         // written, and --name is refused for it.
         let wt = ImportTheme {
@@ -1099,8 +1099,8 @@ mod tests {
 
     #[test]
     fn terminfo_source_is_the_embedded_entry() {
-        let src = hermitty_core::env::TERMINFO_SOURCE;
-        assert!(src.contains(hermitty_brand::TERM_NAME), "{src}");
+        let src = crabitty_core::env::TERMINFO_SOURCE;
+        assert!(src.contains(crabitty_brand::TERM_NAME), "{src}");
         assert!(src.contains("use=xterm-256color"));
     }
 }

@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hermitty_notify::{Event, Facts};
-use hermitty_session_proto::ids::PaneId;
+use crabitty_notify::{Event, Facts};
+use crabitty_session_proto::ids::PaneId;
 
 use crate::msg::FactsUpdate;
 

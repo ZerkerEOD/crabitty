@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_mobile_surface::FrameSource;
-use hermitty_render::{Backend, Image, RenderOptions, Renderer, SoftBackend, SurfaceSize};
-use hermitty_session_transport::{Autostart, connect_local};
-use hermitty_sessiond::testing::TestDaemon;
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_mobile_surface::FrameSource;
+use crabitty_render::{Backend, Image, RenderOptions, Renderer, SoftBackend, SurfaceSize};
+use crabitty_session_transport::{Autostart, connect_local};
+use crabitty_sessiond::testing::TestDaemon;
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
 
 use super::super::dial::{Connector, Dialed, HostInfo};
 use super::super::{Attached, with_focused};
@@ -38,7 +38,7 @@ fn host() -> String {
 /// (it refuses every hello `Forbidden`, as the daemon's unpaired path
 /// refuses a resume).
 struct TestConnector {
-    endpoint: hermitty_session_transport::Endpoint,
+    endpoint: crabitty_session_transport::Endpoint,
     role: Mutex<DeviceRole>,
     connects: AtomicU32,
     revoke: std::sync::atomic::AtomicBool,
@@ -49,18 +49,18 @@ struct TestConnector {
 /// {Forbidden}` and then closes.
 struct RefusingDaemon {
     reply: std::io::Cursor<Vec<u8>>,
-    peer: hermitty_session_transport::PeerInfo,
+    peer: crabitty_session_transport::PeerInfo,
 }
 
 impl RefusingDaemon {
     fn new() -> Self {
         let mut reply = Vec::new();
-        hermitty_session_proto::Encoder::new(hermitty_session_proto::MIN_MAX_FRAME, false)
+        crabitty_session_proto::Encoder::new(crabitty_session_proto::MIN_MAX_FRAME, false)
             .encode(
-                &hermitty_session_proto::Message::Control(
-                    hermitty_session_proto::msg::ControlMsg::Refused {
-                        reason: hermitty_session_proto::msg::RefuseReason::Forbidden,
-                        daemon_versions: [hermitty_session_proto::PROTO_VERSION.0; 2],
+                &crabitty_session_proto::Message::Control(
+                    crabitty_session_proto::msg::ControlMsg::Refused {
+                        reason: crabitty_session_proto::msg::RefuseReason::Forbidden,
+                        daemon_versions: [crabitty_session_proto::PROTO_VERSION.0; 2],
                         message: "this device is not paired with this host".into(),
                     },
                 ),
@@ -69,13 +69,13 @@ impl RefusingDaemon {
             .unwrap();
         Self {
             reply: std::io::Cursor::new(reply),
-            peer: hermitty_session_transport::PeerInfo {
-                kind: hermitty_session_transport::PeerKind::Local,
+            peer: crabitty_session_transport::PeerInfo {
+                kind: crabitty_session_transport::PeerKind::Local,
                 admin: false,
                 pid: None,
                 uid: None,
                 bridge_addr: None,
-                role_ceiling: hermitty_session_transport::Role::ReadOnly,
+                role_ceiling: crabitty_session_transport::Role::ReadOnly,
                 device: None,
             },
         }
@@ -97,15 +97,15 @@ impl std::io::Write for RefusingDaemon {
     }
 }
 
-impl hermitty_session_transport::Transport for RefusingDaemon {
+impl crabitty_session_transport::Transport for RefusingDaemon {
     fn split_writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>> {
         Ok(Box::new(std::io::sink()))
     }
     fn shutdown(&self) {}
-    fn shutdown_handle(&self) -> hermitty_session_transport::ShutdownHandle {
-        hermitty_session_transport::ShutdownHandle::new(|| {})
+    fn shutdown_handle(&self) -> crabitty_session_transport::ShutdownHandle {
+        crabitty_session_transport::ShutdownHandle::new(|| {})
     }
-    fn peer(&self) -> &hermitty_session_transport::PeerInfo {
+    fn peer(&self) -> &crabitty_session_transport::PeerInfo {
         &self.peer
     }
 }
@@ -126,7 +126,7 @@ impl Connector for TestConnector {
         &self,
         _: &str,
         _: RoutePref,
-        _: Option<&hermitty_device_agent::Route>,
+        _: Option<&crabitty_device_agent::Route>,
         _: Instant,
     ) -> Result<Dialed, CoreError> {
         if self.revoke.load(Ordering::SeqCst) {
@@ -242,7 +242,7 @@ impl Fx {
         (c.wait(T).expect("attach"), ev)
     }
 
-    fn pane(&self) -> hermitty_session_proto::ids::PaneId {
+    fn pane(&self) -> crabitty_session_proto::ids::PaneId {
         *self.td.scripts().started().last().expect("a pane")
     }
 
@@ -286,7 +286,7 @@ fn renderer() -> Renderer {
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .expect("test font");
     Renderer::new(
@@ -559,7 +559,7 @@ fn a_read_only_attachment_refuses_input_locally_and_at_the_daemon() {
 /// hello raises it.
 #[test]
 fn the_hellos_role_holds_and_only_a_fresh_one_raises_a_read_only_one() {
-    use hermitty_session_proto::msg::Role;
+    use crabitty_session_proto::msg::Role;
     let f = fx();
     let (t, ev) = f.new_session("ceiling");
     let p = f.pane();

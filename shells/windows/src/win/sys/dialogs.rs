@@ -203,7 +203,7 @@ pub(crate) fn pick_file(hwnd: HWND, title: &str) -> Option<PathBuf> {
 /// file…", plugins spec 9.5). `None` when cancelled or failed.
 pub(crate) fn pick_package(hwnd: HWND) -> Option<PathBuf> {
     let name = wide("Plugin packages");
-    let spec = wide(&format!("*.{}", hermitty_brand::PLUGIN_PACKAGE_EXTENSION));
+    let spec = wide(&format!("*.{}", crabitty_brand::PLUGIN_PACKAGE_EXTENSION));
     let filters = [COMDLG_FILTERSPEC {
         pszName: PCWSTR(name.as_ptr()),
         pszSpec: PCWSTR(spec.as_ptr()),

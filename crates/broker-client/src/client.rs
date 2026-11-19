@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_ws::WsStream;
+use crabitty_ws::WsStream;
 
 use crate::control::hex;
 use crate::dial::{self, data_timeouts};
@@ -27,7 +27,7 @@ pub(crate) fn connect(
         ));
     }
     let path = format!("/v1/r/{}", hex(&routing_id));
-    let token = hermitty_crypto::zeroize::Zeroizing::new(ticket.to_base64());
+    let token = crabitty_crypto::zeroize::Zeroizing::new(ticket.to_base64());
     let o = dial::open(
         url,
         policy,

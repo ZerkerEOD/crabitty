@@ -2,7 +2,7 @@
 //! tool installs is found, with its grants, by the plugin host the GUI
 //! creates (`platform::PlatformFactory`, the factory the GUI binary and the
 //! Windows shell install), when both resolve their directories from the
-//! same environment through the one resolver (`hermitty_config::dirs`).
+//! same environment through the one resolver (`crabitty_config::dirs`).
 //!
 //! The tool runs as a child process with only that environment; the host
 //! side resolves the same environment explicitly (a test never changes its
@@ -15,20 +15,20 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_config::dirs::AppDirs;
-use hermitty_core::plugins::{
+use crabitty_config::ActionRef;
+use crabitty_config::dirs::AppDirs;
+use crabitty_core::plugins::{
     BridgeFactory, BridgeStart, Invocation, PluginRequest, PluginsConfig,
 };
-use hermitty_plugin_host::platform::PlatformFactory;
-use hermitty_plugin_host::seams::ToolCompiler;
-use hermitty_plugin_package::store::Layout;
+use crabitty_plugin_host::platform::PlatformFactory;
+use crabitty_plugin_host::seams::ToolCompiler;
+use crabitty_plugin_package::store::Layout;
 
 fn tool() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.parent().and_then(Path::parent).unwrap().join(format!(
         "{}{}",
-        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ))
 }
@@ -38,7 +38,7 @@ fn fixtures() -> PathBuf {
 }
 
 struct NoWake;
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }
 
@@ -115,14 +115,14 @@ fn the_host_finds_what_the_tool_installed_with_its_grants() {
     let factory = PlatformFactory::new()
         .with_layout(layout)
         .with_compiler(Arc::new(ToolCompiler { tool: tool() }));
-    if !hermitty_core::trace::first_frame_presented() {
-        hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "test");
+    if !crabitty_core::trace::first_frame_presented() {
+        crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "test");
     }
     let mut host = factory.create(&PluginsConfig::default());
     host.start(BridgeStart {
         waker: Arc::new(NoWake),
-        panes: Arc::new(hermitty_core::plugins::NoPanes),
-        commands: Arc::new(hermitty_core::instance::CommandLog::new()),
+        panes: Arc::new(crabitty_core::plugins::NoPanes),
+        commands: Arc::new(crabitty_core::instance::CommandLog::new()),
     })
     .expect("host starts");
 

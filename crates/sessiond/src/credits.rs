@@ -8,14 +8,14 @@
 //! Owner: WP-STREAM (spec 26.3). Nothing here does I/O or reads a clock:
 //! every function takes `now`, so each rule is tested on its own. The
 //! threads that apply them are in [`crate::conn`] and [`crate::stream`].
-//! The record credits themselves are `hermitty_session_proto::Credits`.
+//! The record credits themselves are `crabitty_session_proto::Credits`.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::Limits;
-use hermitty_session_proto::ids::Instance;
-use hermitty_session_proto::msg::{ControlMsg, ResumePane};
+use crabitty_session_proto::Limits;
+use crabitty_session_proto::ids::Instance;
+use crabitty_session_proto::msg::{ControlMsg, ResumePane};
 
 /// The smallest skip threshold (spec 6.9; ADR 0115 condition 4).
 pub const SKIP_MIN_BYTES: u64 = 256 << 10;
@@ -583,9 +583,9 @@ impl ConnClock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_session_proto::Credits;
-    use hermitty_session_proto::ids::{PaneId, SessionId};
-    use hermitty_session_proto::msg::{ClipboardKind, ConfirmChoice, ConfirmPrompt, Notification};
+    use crabitty_session_proto::Credits;
+    use crabitty_session_proto::ids::{PaneId, SessionId};
+    use crabitty_session_proto::msg::{ClipboardKind, ConfirmChoice, ConfirmPrompt, Notification};
 
     fn t0() -> Instant {
         Instant::now()

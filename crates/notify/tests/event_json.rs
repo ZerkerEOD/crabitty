@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use hermitty_notify::{
+use crabitty_notify::{
     Event, EventError, EventKind, EventLimits, HostRef, Origin, PaneRef, SessionRef, TabRef,
 };
 use serde_json::json;
@@ -219,7 +219,7 @@ fn spec_example_parses() {
     let e = Event::from_json(s, &EventLimits::default()).unwrap();
     assert_eq!(e.kind, EventKind::CommandFinished);
     assert_eq!(
-        hermitty_notify::format_rfc3339(e.time_ms),
+        crabitty_notify::format_rfc3339(e.time_ms),
         "2026-11-16T14:03:07.412Z"
     );
     assert_eq!(e.untrusted, ["pane.title", "pane.cwd", "tab.title"]);
@@ -228,17 +228,17 @@ fn spec_example_parses() {
 
 #[test]
 fn new_ids_are_ulids_carrying_the_time() {
-    let a = hermitty_notify::new_ulid(T);
-    let b = hermitty_notify::new_ulid(T);
-    assert!(hermitty_notify::is_ulid(&a) && hermitty_notify::is_ulid(&b));
+    let a = crabitty_notify::new_ulid(T);
+    let b = crabitty_notify::new_ulid(T);
+    assert!(crabitty_notify::is_ulid(&a) && crabitty_notify::is_ulid(&b));
     assert_ne!(a, b);
     // The first 10 characters encode the 48-bit time.
     assert_eq!(a[..10], b[..10]);
-    let later = hermitty_notify::new_ulid(T + 1);
+    let later = crabitty_notify::new_ulid(T + 1);
     assert!(later[..10] > a[..10]);
-    assert_eq!(&hermitty_notify::new_ulid(0)[..10], "0000000000");
+    assert_eq!(&crabitty_notify::new_ulid(0)[..10], "0000000000");
     let e = Event::new(EventKind::Bell, Origin::Daemon, host(), T);
-    assert!(hermitty_notify::is_ulid(&e.id));
+    assert!(crabitty_notify::is_ulid(&e.id));
 }
 
 #[test]

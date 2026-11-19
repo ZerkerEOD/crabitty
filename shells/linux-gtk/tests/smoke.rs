@@ -21,7 +21,7 @@
 //! - `GTK_A11Y=test`, GTK's in-process accessibility backend (the AT-SPI
 //!   backend warns where no `org.a11y.Bus` service exists, as on CI);
 //! - the GTK variables of start-up rule 1 for the GTK version linked
-//!   (`hermitty_shell_gtk::smoke_gtk_env`: GTK 4.14 has no `GDK_DISABLE`);
+//!   (`crabitty_shell_gtk::smoke_gtk_env`: GTK 4.14 has no `GDK_DISABLE`);
 //! - under cage the child runs without `DISPLAY`, so nothing starts cage's
 //!   lazy Xwayland (Mesa's Vulkan device-select layer connects to it when
 //!   EGL tries zink on a machine without a DRM render node, which cost
@@ -57,7 +57,7 @@ fn smoke_child() {
     if std::env::var_os("SMOKE_CHILD").is_none() {
         return;
     }
-    match hermitty_shell_gtk::smoke_from_env() {
+    match crabitty_shell_gtk::smoke_from_env() {
         Ok(_) => {}
         Err(e) => panic!("smoke run failed: {e}"),
     }
@@ -271,7 +271,7 @@ fn run_child_prepared(
     }
     // Start-up rule 1 of ADR 0109 (the child is a test thread, so the
     // shell's own pre-thread `set_var` is not used here).
-    for (k, v) in hermitty_shell_gtk::smoke_gtk_env(false) {
+    for (k, v) in crabitty_shell_gtk::smoke_gtk_env(false) {
         cmd.env(k, v);
     }
     cmd.env("SMOKE_CHILD", "1")
@@ -429,7 +429,7 @@ fn check_shell(run: &Run, wayland: bool) {
     assert_eq!(run.want("prompt"), "true");
     assert_eq!(
         run.want("icon_name"),
-        format!("true Some({:?})", hermitty_brand::APP_ID),
+        format!("true Some({:?})", crabitty_brand::APP_ID),
         "the icon is set after the first content"
     );
     run.frame_ok("prompt");
@@ -504,7 +504,7 @@ fn shell_session_under_xvfb() {
     check_shell(&run, false);
     let class = run.want("wm_class");
     assert!(
-        class.contains(&format!("\"{}\"", hermitty_brand::APP_ID)),
+        class.contains(&format!("\"{}\"", crabitty_brand::APP_ID)),
         "WM_CLASS {class}"
     );
 }
@@ -660,7 +660,7 @@ fn spawn_failure_under_xvfb_glx() {
     }
     let mut env = x11_env();
     env.push(("SMOKE_SCENARIO", "spawn_fail".into()));
-    for (k, v) in hermitty_shell_gtk::smoke_gtk_env(true) {
+    for (k, v) in crabitty_shell_gtk::smoke_gtk_env(true) {
         env.push((k, v.into()));
     }
     let run = run_child("spawn-glx", XVFB, &env);
@@ -681,7 +681,7 @@ fn spawn_failure_under_headless_cage_and_app_id() {
     env.push(("WAYLAND_DEBUG", "client".into()));
     let run = run_child("spawn-wayland", CAGE, &env);
     check_spawn_fail(&run);
-    let app_id = format!("set_app_id(\"{}\")", hermitty_brand::APP_ID);
+    let app_id = format!("set_app_id(\"{}\")", crabitty_brand::APP_ID);
     assert!(run.all_output().contains(&app_id), "{app_id} not sent");
 }
 
@@ -794,7 +794,7 @@ fn check_daily(run: &Run, drawn: bool) {
     );
     let about = run.want("about");
     assert!(about.starts_with("true"), "{about}");
-    assert!(about.contains(hermitty_brand::CREDIT_LINE), "{about}");
+    assert!(about.contains(crabitty_brand::CREDIT_LINE), "{about}");
     assert!(about.contains(env!("CARGO_PKG_VERSION")), "{about}");
     assert_eq!(run.want("about_picture"), "false built_with_asset=false");
     if drawn {
@@ -1076,7 +1076,7 @@ fn fake_bus_child() {
     let Some(log) = std::env::var_os("FAKE_BUS_LOG") else {
         return;
     };
-    if let Err(e) = hermitty_shell_gtk::fake_bus_services(PathBuf::from(log)) {
+    if let Err(e) = crabitty_shell_gtk::fake_bus_services(PathBuf::from(log)) {
         panic!("fake services: {e}");
     }
 }
@@ -1106,15 +1106,15 @@ fn notifications_with_a_fake_server_under_xvfb() {
         .find(|l| l.starts_with("notify id=1 "))
         .unwrap_or_else(|| panic!("no notification reached the server: {log}"));
     assert!(
-        first.contains(&format!("app={:?}", hermitty_brand::PRODUCT_NAME)),
+        first.contains(&format!("app={:?}", crabitty_brand::PRODUCT_NAME)),
         "{first}"
     );
     assert!(
-        first.contains(&format!("icon={:?}", hermitty_brand::APP_ID)),
+        first.contains(&format!("icon={:?}", crabitty_brand::APP_ID)),
         "{first}"
     );
     assert!(
-        first.contains(&format!("desktop_entry={:?}", hermitty_brand::APP_ID)),
+        first.contains(&format!("desktop_entry={:?}", crabitty_brand::APP_ID)),
         "{first}"
     );
     assert!(first.contains("urgency=Some(1)"), "{first}");
@@ -1189,8 +1189,8 @@ fn notifications_fail_quietly_without_a_server_under_xvfb() {
 fn launcher() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let target = exe.parent()?.parent()?;
-    let p = target.join(hermitty_brand::BINARY_NAME);
-    let gui = target.join(hermitty_brand::GUI_BINARY_NAME);
+    let p = target.join(crabitty_brand::BINARY_NAME);
+    let gui = target.join(crabitty_brand::GUI_BINARY_NAME);
     assert!(
         p.is_file() && gui.is_file(),
         "the display tools are installed but {} or {} is not built \
@@ -1526,7 +1526,7 @@ fn plugin_tool() -> Option<PathBuf> {
     let p = exe
         .parent()?
         .parent()?
-        .join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
+        .join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
     assert!(
         p.is_file(),
         "the display tools are installed but {} is not built \
@@ -1554,7 +1554,7 @@ fn install_template(dir: &Path, tool: &Path) -> Vec<(&'static str, String)> {
         src.join("hello_plugin.wasm"),
     )
     .expect("component");
-    let config_dir = dir.join("config").join(hermitty_brand::DIR_NAME);
+    let config_dir = dir.join("config").join(crabitty_brand::DIR_NAME);
     std::fs::create_dir_all(&config_dir).expect("config dir");
     let config = config_dir.join("config.toml");
     std::fs::write(
@@ -1804,7 +1804,7 @@ fn bundled_run(theme: &str, theme_name: &str) {
 
 #[test]
 fn bundled_plugins_dark_under_xvfb() {
-    bundled_run("dark", "hermit-crimson");
+    bundled_run("dark", "crab-crimson");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/net@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/net@1.0.0-draft.1`.
 
 Host-mediated HTTPS (spec 6.9). Off unless the manifest declares
 `net:<pattern>` and the user granted it. The host resolves, checks the
@@ -12,7 +12,7 @@ component.
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::net` |
+| Rust | `crabitty_plugin_sdk::net` |
 | Go | `host/net` |
 
 ## Types

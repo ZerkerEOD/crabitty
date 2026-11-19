@@ -33,7 +33,7 @@ pub mod snapshot;
 pub mod store;
 pub mod vttest;
 
-pub use hermitty_vt_core::Engine;
+pub use crabitty_vt_core::Engine;
 
 /// Error type used across the rig. The rig is test tooling, so a boxed error
 /// with a readable message is enough.
@@ -42,11 +42,11 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// Which engine to build for a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineKind {
-    /// [`hermitty_vt_core::NullEngine`]: accepts bytes, reports a blank grid.
+    /// [`crabitty_vt_core::NullEngine`]: accepts bytes, reports a blank grid.
     Null,
     /// The libghostty-vt WebAssembly oracle.
     Oracle,
-    /// Our engine, [`hermitty_vt_core::Terminal`], configured for conformance
+    /// Our engine, [`crabitty_vt_core::Terminal`], configured for conformance
     /// runs (DECRQCRA enabled, as esctest2 requires).
     VtCore,
 }
@@ -64,13 +64,13 @@ impl EngineKind {
 
     /// Builds a fresh engine of `size`. `Ok(None)` means the oracle is not
     /// available on this machine (callers skip or report how to fetch it).
-    pub fn build(self, size: hermitty_vt_core::Size) -> Result<Option<Box<dyn Engine>>, BoxError> {
+    pub fn build(self, size: crabitty_vt_core::Size) -> Result<Option<Box<dyn Engine>>, BoxError> {
         Ok(match self {
-            Self::Null => Some(Box::new(hermitty_vt_core::NullEngine::new(size))),
+            Self::Null => Some(Box::new(crabitty_vt_core::NullEngine::new(size))),
             Self::Oracle => {
                 ghostty::GhosttyOracle::new(size)?.map(|o| Box::new(o) as Box<dyn Engine>)
             }
-            Self::VtCore => Some(Box::new(hermitty_vt_core::Terminal::new(
+            Self::VtCore => Some(Box::new(crabitty_vt_core::Terminal::new(
                 conformance_config(size),
             ))),
         })
@@ -80,10 +80,10 @@ impl EngineKind {
 /// The engine configuration used for conformance runs: defaults, the given
 /// size, and the information-disclosing reports the suites read the screen
 /// through (DECRQCRA for esctest2).
-pub fn conformance_config(size: hermitty_vt_core::Size) -> hermitty_vt_core::Config {
-    let mut c = hermitty_vt_core::Config {
+pub fn conformance_config(size: crabitty_vt_core::Size) -> crabitty_vt_core::Config {
+    let mut c = crabitty_vt_core::Config {
         size,
-        ..hermitty_vt_core::Config::default()
+        ..crabitty_vt_core::Config::default()
     };
     c.reports.rectangle_checksum = true;
     // esctest2 reads titles back through `CSI 21 t`; off by default in the

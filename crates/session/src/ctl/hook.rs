@@ -27,8 +27,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg};
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg};
 
 /// Largest payload read from standard input and largest reply written.
 const MAX_BYTES: usize = 1 << 20;
@@ -51,7 +51,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
 }
 
 fn env(name: &str) -> Option<OsString> {
-    std::env::var_os(format!("{}_{name}", hermitty_brand::ENV_PREFIX))
+    std::env::var_os(format!("{}_{name}", crabitty_brand::ENV_PREFIX))
 }
 
 /// Everything up to the reply; `None` is "no decision".
@@ -60,10 +60,10 @@ fn run(args: &[OsString]) -> Option<Vec<u8>> {
     let tty = stdin.is_terminal();
     let request = request(args, &mut stdin.lock(), tty, env("PANE"))?;
     let endpoint = endpoint(env("SESSION"))?;
-    let transport = hermitty_session_transport::connect_local(
+    let transport = crabitty_session_transport::connect_local(
         &endpoint,
         // A hook never starts a daemon.
-        hermitty_session_transport::Autostart::Never,
+        crabitty_session_transport::Autostart::Never,
     )
     .ok()?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -74,19 +74,19 @@ fn run(args: &[OsString]) -> Option<Vec<u8>> {
                 // The request waits as long as the command does (the
                 // client's default request timer is 60 s, shorter than a
                 // hook's longest declared timeout).
-                let timing = hermitty_session_client::Timing {
+                let timing = crabitty_session_client::Timing {
                     request: WAIT,
-                    ..hermitty_session_client::Timing::default()
+                    ..crabitty_session_client::Timing::default()
                 };
-                let mut c = hermitty_session_client::Connection::open_with(
+                let mut c = crabitty_session_client::Connection::open_with(
                     transport,
-                    hermitty_session_client::HelloOptions {
+                    crabitty_session_client::HelloOptions {
                         client_kind: ClientKind::Ctl,
                         features: 0,
                         // Frames, not messages: a 1 MiB payload is sent in
                         // fragments; the message caps of `HookCall` and
                         // `HookReply` hold a 1 MiB payload or reply.
-                        max_frame: hermitty_session_proto::MAX_MAX_FRAME,
+                        max_frame: crabitty_session_proto::MAX_MAX_FRAME,
                         app_version: env!("CARGO_PKG_VERSION").into(),
                         resume: false,
                     },
@@ -172,18 +172,18 @@ fn session_socket(v: &str) -> Option<PathBuf> {
 
 /// The daemon to ask: the one `<P>_SESSION` names (checked like the
 /// socket override), else the default endpoint.
-fn endpoint(session: Option<OsString>) -> Option<hermitty_session_transport::Endpoint> {
-    let dirs = hermitty_config::dirs::AppDirs::from_env()?;
+fn endpoint(session: Option<OsString>) -> Option<crabitty_session_transport::Endpoint> {
+    let dirs = crabitty_config::dirs::AppDirs::from_env()?;
     let named = session.and_then(|s| session_socket(s.to_str()?));
     match named {
         Some(path) => {
-            let var = hermitty_session_transport::Endpoint::env_var();
-            hermitty_session_transport::Endpoint::from_lookup(&dirs, &|k| {
+            let var = crabitty_session_transport::Endpoint::env_var();
+            crabitty_session_transport::Endpoint::from_lookup(&dirs, &|k| {
                 (k == var).then(|| path.clone().into_os_string())
             })
             .ok()
         }
-        None => hermitty_session_transport::Endpoint::from_env_or(&dirs).ok(),
+        None => crabitty_session_transport::Endpoint::from_env_or(&dirs).ok(),
     }
 }
 

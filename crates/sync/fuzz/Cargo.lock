@@ -74,6 +74,112 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-config"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-theme",
+ "notify",
+ "postcard",
+ "schemars",
+ "serde",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
+name = "crabitty-crypto"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "crabitty-brand",
+ "crabitty-keychain",
+ "zeroize",
+]
+
+[[package]]
+name = "crabitty-grant"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "crabitty-brand",
+ "crabitty-crypto",
+ "crabitty-relay-client",
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crabitty-keychain"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "rustix",
+ "windows-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "crabitty-plugin-api"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "postcard",
+ "semver",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "crabitty-relay-client"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-crypto",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crabitty-sync"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-crypto",
+ "crabitty-grant",
+ "crabitty-plugin-api",
+ "crabitty-relay-client",
+ "rustix",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "toml_edit",
+]
+
+[[package]]
+name = "crabitty-sync-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-sync",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-theme"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -141,112 +247,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-config"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-theme",
- "notify",
- "postcard",
- "schemars",
- "serde",
- "toml",
- "toml_edit",
-]
-
-[[package]]
-name = "hermitty-crypto"
-version = "0.0.0"
-dependencies = [
- "aws-lc-rs",
- "hermitty-brand",
- "hermitty-keychain",
- "zeroize",
-]
-
-[[package]]
-name = "hermitty-grant"
-version = "0.0.0"
-dependencies = [
- "aws-lc-rs",
- "hermitty-brand",
- "hermitty-crypto",
- "hermitty-relay-client",
- "rustix",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hermitty-keychain"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "rustix",
- "windows-sys",
- "zeroize",
-]
-
-[[package]]
-name = "hermitty-plugin-api"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "postcard",
- "semver",
- "serde",
- "toml",
-]
-
-[[package]]
-name = "hermitty-relay-client"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-crypto",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hermitty-sync"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-config",
- "hermitty-crypto",
- "hermitty-grant",
- "hermitty-plugin-api",
- "hermitty-relay-client",
- "rustix",
- "ruzstd",
- "serde",
- "serde_json",
- "toml_edit",
-]
-
-[[package]]
-name = "hermitty-sync-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-sync",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "hermitty-theme"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "toml",
-]
 
 [[package]]
 name = "indexmap"

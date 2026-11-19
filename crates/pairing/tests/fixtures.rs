@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_crypto::{KeyId, PublicKey, context};
-use hermitty_pairing::*;
+use crabitty_crypto::{KeyId, PublicKey, context};
+use crabitty_pairing::*;
 use serde_json::Value;
 
 fn dir() -> PathBuf {
@@ -36,7 +36,7 @@ fn s(v: &Value) -> &str {
 }
 
 fn full_uri(tail: &str) -> String {
-    format!("{}:{tail}", hermitty_brand::PAIR_URI_SCHEME)
+    format!("{}:{tail}", crabitty_brand::PAIR_URI_SCHEME)
 }
 
 fn role(code: &str) -> Role {

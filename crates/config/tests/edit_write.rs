@@ -5,8 +5,8 @@
 mod common;
 
 use common::TempDir;
-use hermitty_config::edit::{self, Edit, EditError, FileStamp};
-use hermitty_config::{Layer, Sources, load, parse_str};
+use crabitty_config::edit::{self, Edit, EditError, FileStamp};
+use crabitty_config::{Layer, Sources, load, parse_str};
 
 const START: &str = "# mine\n[font]\nsize = 12.0 # keep\n";
 

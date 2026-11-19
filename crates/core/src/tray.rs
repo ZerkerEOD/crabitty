@@ -16,7 +16,7 @@
 //!   a "+N more" chip;
 //! - the collapse/expand button at the right end of the title line.
 
-use hermitty_render::{ChromeIcon, ChromeItem, ChromeText, TextAlign};
+use crabitty_render::{ChromeIcon, ChromeItem, ChromeText, TextAlign};
 
 use crate::chrome::{ChromeColors, icon_box, px, solid};
 use crate::layout::{PaneId, Rect};
@@ -454,7 +454,7 @@ mod tests {
 
     #[test]
     fn collapsed_cards_draw_no_preview() {
-        let colors = ChromeColors::from_config(&hermitty_config::model::Colors::default());
+        let colors = ChromeColors::from_config(&crabitty_config::model::Colors::default());
         let tw = |s: &str| s.chars().count() as u32 * 8;
         for (expanded, want) in [(true, 3usize), (false, 0)] {
             let v = view(1, expanded);

@@ -7,8 +7,8 @@
 use std::io::{self, Read, Write};
 use std::sync::OnceLock;
 
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorAbout, ErrorCode};
-use hermitty_session_proto::{
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorAbout, ErrorCode};
+use crabitty_session_proto::{
     Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Lane, Limits, MAX_MAX_FRAME, MIN_MAX_FRAME,
     Message, kind_of, text,
 };
@@ -26,7 +26,7 @@ pub(crate) struct Frame {
 impl Frame {
     /// Whether more fragments of this message follow (`FLAG_MORE`).
     pub fn more(&self) -> bool {
-        self.head.flags & hermitty_session_proto::FLAG_MORE != 0
+        self.head.flags & crabitty_session_proto::FLAG_MORE != 0
     }
 
     /// Whether it is on the control lane.
@@ -114,11 +114,11 @@ pub(crate) fn kinds() -> &'static Kinds {
                 features: 0,
                 max_frame: 0,
                 admin: false,
-                role_ceiling: hermitty_session_proto::msg::Role::ReadOnly,
+                role_ceiling: crabitty_session_proto::msg::Role::ReadOnly,
                 limits: Default::default(),
             }),
             refused: k(ControlMsg::Refused {
-                reason: hermitty_session_proto::msg::RefuseReason::Limit,
+                reason: crabitty_session_proto::msg::RefuseReason::Limit,
                 daemon_versions: [0; 2],
                 message: String::new(),
             }),
@@ -138,9 +138,9 @@ pub(crate) fn kinds() -> &'static Kinds {
                 broker_url: String::new(),
             }),
             error: k(ControlMsg::Error {
-                code: hermitty_session_proto::msg::ErrorCode::Failed,
+                code: crabitty_session_proto::msg::ErrorCode::Failed,
                 message: String::new(),
-                about: hermitty_session_proto::msg::ErrorAbout::Request,
+                about: crabitty_session_proto::msg::ErrorAbout::Request,
             }),
         }
     })
@@ -199,7 +199,7 @@ pub fn fuzz_splice_frames(data: &[u8]) {
     };
     let cap = (u32::from(*a) + 1) << 10;
     let features = if b & 1 != 0 {
-        hermitty_session_proto::features::ZSTD
+        crabitty_session_proto::features::ZSTD
     } else {
         0
     };
@@ -274,7 +274,7 @@ mod tests {
         let m = ControlMsg::NotifyEpoch { epoch: 3 };
         let b = encode(m.clone(), MIN_MAX_FRAME).unwrap();
         assert_eq!(
-            decode(&b, hermitty_session_proto::features::DEVICES, MIN_MAX_FRAME),
+            decode(&b, crabitty_session_proto::features::DEVICES, MIN_MAX_FRAME),
             Some(m)
         );
         // Without the feature it needs, nothing decodes.

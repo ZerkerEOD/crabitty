@@ -1,5 +1,5 @@
 //! The synced config's exclusions (spec 11.5): every table and key at or
-//! below a host-only path (`hermitty_config::placement::HOST_ONLY`:
+//! below a host-only path (`crabitty_config::placement::HOST_ONLY`:
 //! `[sessiond]`, `[relay]`, `[services]`, `[sync]`, `[broker]` and the
 //! per-host tables under `[session.host."…"]`) is cut from the user's file
 //! on upload and kept from the local file on apply. The text is never
@@ -29,7 +29,7 @@
 
 use std::ops::Range;
 
-use hermitty_config::placement::is_host_only;
+use crabitty_config::placement::is_host_only;
 use toml_edit::{Document, InlineTable, Item, Table, Value};
 
 use crate::SyncError;

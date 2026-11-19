@@ -1,4 +1,4 @@
-package hermitty:plugin@1.0.0-draft.1;
+package crabitty:plugin@1.0.0-draft.1;
 
 /// Brokered filesystem access for service-tier plugins (ADR 0114, spec 8.3).
 /// The host checks the path against the manifest's `fs.read:` / `fs.write:`

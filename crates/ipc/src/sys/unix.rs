@@ -57,7 +57,7 @@ pub(crate) fn endpoint_from(env: &dyn Fn(&str) -> Option<OsString>) -> Result<Pa
         .unwrap_or_default();
     let key = crate::display_key(display.as_encoded_bytes());
     Ok(runtime
-        .join(hermitty_brand::DIR_NAME)
+        .join(crabitty_brand::DIR_NAME)
         .join(format!("instance-{key}.sock")))
 }
 
@@ -386,7 +386,7 @@ mod tests {
         assert_eq!(
             p,
             Path::new("/run/user/1000")
-                .join(hermitty_brand::DIR_NAME)
+                .join(crabitty_brand::DIR_NAME)
                 .join(format!("instance-{key}.sock"))
         );
         // X11 only: DISPLAY; empty WAYLAND_DISPLAY counts as unset.

@@ -2,9 +2,9 @@
 
 mod term_support;
 
-use hermitty_vt_core::config::{C1Policy, Identity};
-use hermitty_vt_core::event::Event;
-use hermitty_vt_core::{Config, Mode, Size, Terminal};
+use crabitty_vt_core::config::{C1Policy, Identity};
+use crabitty_vt_core::event::Event;
+use crabitty_vt_core::{Config, Mode, Size, Terminal};
 use term_support::*;
 
 #[test]
@@ -77,7 +77,7 @@ fn default_identity_is_a_vt5xx_with_the_features_it_has() {
     t.advance(b"\x1b[>c");
     assert_eq!(
         replies(&mut t),
-        format!("\x1b[>61;{};0c", hermitty_vt_core::CONFORMANCE_REV)
+        format!("\x1b[>61;{};0c", crabitty_vt_core::CONFORMANCE_REV)
     );
     t.advance(b"\x1b[2;3H\x1b[?6n");
     assert_eq!(replies(&mut t), "\x1b[?2;3;1R");
@@ -227,7 +227,7 @@ fn resize_resets_pending_wrap_and_applies_history_cap() {
 /// limit keeps that many rows; a line limit above 1 000 000 is kept.
 #[test]
 fn scrollback_limits_by_lines_by_memory_and_unlimited() {
-    use hermitty_vt_core::config::{UNLIMITED_SCROLLBACK_BYTES, UNLIMITED_SCROLLBACK_ROWS};
+    use crabitty_vt_core::config::{UNLIMITED_SCROLLBACK_BYTES, UNLIMITED_SCROLLBACK_ROWS};
     let feed = |t: &mut Terminal| {
         for i in 0..400 {
             t.advance(format!("line {i:04} xxxxxxxxxxxxxxxxxxxx\r\n").as_bytes());
@@ -270,10 +270,10 @@ fn input_modes_default_mouse_off() {
     let m = t.input_modes();
     assert_eq!(
         m.mouse_tracking,
-        hermitty_vt_core::input::MouseTracking::Off
+        crabitty_vt_core::input::MouseTracking::Off
     );
     assert_eq!(
         m.mouse_encoding,
-        hermitty_vt_core::input::MouseEncoding::Default
+        crabitty_vt_core::input::MouseEncoding::Default
     );
 }

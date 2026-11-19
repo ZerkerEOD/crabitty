@@ -5,13 +5,13 @@
 
 mod graphics_support;
 
+use crabitty_vt_core::Size;
 use graphics_support::*;
-use hermitty_vt_core::Size;
 
 /// Places a `cols` x `rows` cell image with id `id` at (row, col), 1-based,
 /// without moving the cursor.
 fn place(
-    t: &mut hermitty_vt_core::Terminal,
+    t: &mut crabitty_vt_core::Terminal,
     id: u32,
     row: u16,
     col: u16,
@@ -28,13 +28,13 @@ fn place(
     );
 }
 
-fn ids(t: &hermitty_vt_core::Terminal) -> Vec<u32> {
+fn ids(t: &crabitty_vt_core::Terminal) -> Vec<u32> {
     let mut v: Vec<u32> = placements(t).iter().map(|p| p.image_id).collect();
     v.sort_unstable();
     v
 }
 
-fn stored(t: &hermitty_vt_core::Terminal) -> Vec<u32> {
+fn stored(t: &crabitty_vt_core::Terminal) -> Vec<u32> {
     let mut v: Vec<u32> = t.images().map(|i| i.id).collect();
     v.sort_unstable();
     v
@@ -308,7 +308,7 @@ fn placement_limit_drops_the_oldest() {
 
 #[test]
 fn z_order_constant_matches_the_documentation() {
-    assert_eq!(hermitty_vt_core::term::Z_BELOW_BACKGROUNDS, -1_073_741_824);
+    assert_eq!(crabitty_vt_core::term::Z_BELOW_BACKGROUNDS, -1_073_741_824);
 }
 
 #[test]

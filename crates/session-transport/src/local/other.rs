@@ -4,7 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use hermitty_config::dirs::AppDirs;
+use crabitty_config::dirs::AppDirs;
 
 use super::Halves;
 use crate::{Autostart, Endpoint, Transport, TransportError};

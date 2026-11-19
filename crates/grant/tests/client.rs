@@ -4,13 +4,13 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use hermitty_crypto::{Identity, KeyId, PublicKey};
-use hermitty_grant::testing::{Claims, FakeGrantService, LoggedRequest};
-use hermitty_grant::{
+use crabitty_crypto::{Identity, KeyId, PublicKey};
+use crabitty_grant::testing::{Claims, FakeGrantService, LoggedRequest};
+use crabitty_grant::{
     Grant, GrantError, GrantOutcome, Platform, Service, ServiceUrl, Subject, SubjectClass, deny,
     request_grants,
 };
-use hermitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
+use crabitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
 
 const CRED: &str = "TESTKEY-client-0123456789";
 

@@ -204,7 +204,7 @@ pub fn sign_package(archive: &[u8], key: &SecretKey) -> Result<String, crate::st
     use crate::store::InstallError;
     let scan = crate::archive::scan(archive, &crate::archive::Limits::default())
         .map_err(|e| InstallError::Archive(e.to_string()))?;
-    let m = hermitty_plugin_api::Manifest::parse(&scan.manifest).map_err(InstallError::Manifest)?;
+    let m = crabitty_plugin_api::Manifest::parse(&scan.manifest).map_err(InstallError::Manifest)?;
     let statement = crate::signature::Statement {
         id: m.id,
         version: m.version,

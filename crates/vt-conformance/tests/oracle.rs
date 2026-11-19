@@ -5,8 +5,8 @@
 //! Each test skips (passes with a message on stderr) when the pinned oracle is
 //! not in the user cache, so `cargo test` works offline.
 
-use hermitty_vt_conformance::ghostty::{self, GhosttyOracle};
-use hermitty_vt_core::{CellWidth, Color, Engine, Mode, Screen, Size};
+use crabitty_vt_conformance::ghostty::{self, GhosttyOracle};
+use crabitty_vt_core::{CellWidth, Color, Engine, Mode, Screen, Size};
 
 fn oracle(cols: u16, rows: u16) -> Option<GhosttyOracle> {
     if !ghostty::ready_or_skip() {
@@ -69,7 +69,7 @@ fn oracle_attributes_and_colours() {
     o.feed(b"\x1b[1;3;4mA\x1b[0m\x1b[38;5;196;48;2;1;2;3mB\x1b[0m\x1b[7;9mC");
     let a = o.cell(0, 0).unwrap();
     assert!(a.style.attributes.bold && a.style.attributes.italic);
-    assert_eq!(a.style.underline, hermitty_vt_core::Underline::Single);
+    assert_eq!(a.style.underline, crabitty_vt_core::Underline::Single);
     let b = o.cell(0, 1).unwrap();
     assert_eq!(b.style.fg, Color::Palette(196));
     assert_eq!(b.style.bg, Color::Rgb(1, 2, 3));

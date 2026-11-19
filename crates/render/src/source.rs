@@ -6,7 +6,7 @@
 //! default, [`FontSystem`]; every method forwards to the method of the same
 //! name there.
 
-use hermitty_text::{
+use crabitty_text::{
     CellMetrics, FontSystem, GlyphKey, RasterizedGlyph, Scale, ShapeRow, ShapedGlyph, TextError,
 };
 

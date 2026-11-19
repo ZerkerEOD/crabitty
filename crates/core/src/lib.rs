@@ -116,9 +116,9 @@ pub use startup::Startup;
 
 /// Re-exported so shells need not depend on the text and pty crates for
 /// the types in core's signatures (`SurfaceSize::scale`, `Host::close`).
-pub use hermitty_pty::ExitStatus;
-pub use hermitty_pty::WinSize;
-pub use hermitty_text::Scale;
+pub use crabitty_pty::ExitStatus;
+pub use crabitty_pty::WinSize;
+pub use crabitty_text::Scale;
 /// The session picker's entries for paired daemons (supporter-services
 /// spec 15; WP-GUI6).
 #[cfg(feature = "desktop")]
@@ -134,4 +134,4 @@ pub mod events {
 
 /// Re-exported so shells depend on one crate for the renderer types they
 /// handle (surface size, backend trait).
-pub use hermitty_render as render;
+pub use crabitty_render as render;

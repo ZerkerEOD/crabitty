@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use hermitty_session_proto::msg::{ControlMsg, SessionTarget};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions, attach_params};
-use hermitty_sessiond::tmux::adopt::{TmuxIo, TmuxSettings};
-use hermitty_sessiond::tmux::fake::{FakeConn, FakeTmux};
+use crabitty_session_proto::msg::{ControlMsg, SessionTarget};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions, attach_params};
+use crabitty_sessiond::tmux::adopt::{TmuxIo, TmuxSettings};
+use crabitty_sessiond::tmux::fake::{FakeConn, FakeTmux};
 
 /// The session executable cargo built for these tests.
 fn session_exe() -> PathBuf {
@@ -29,7 +29,7 @@ fn session_exe() -> PathBuf {
     };
     let exe = dir.join(format!(
         "{}{}",
-        hermitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::SESSION_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ));
     assert!(exe.is_file(), "no session executable at {}", exe.display());
@@ -37,7 +37,7 @@ fn session_exe() -> PathBuf {
 }
 
 fn env_name(name: &str) -> String {
-    format!("{}_{name}", hermitty_brand::ENV_PREFIX)
+    format!("{}_{name}", crabitty_brand::ENV_PREFIX)
 }
 
 /// `ctl hook-env` with `TMUX_PANE=%<pane>` against the daemon at `socket`:
@@ -108,8 +108,8 @@ fn hook_env_names_the_daemon_pane_of_an_adopted_tmux_pane() {
     let ours = layout.tabs[0].focused;
     let (code, out, err) = hook_env(&td.socket, theirs);
     assert_eq!(code, Some(0), "{err}");
-    let s = hermitty_core::env::session_variable();
-    let p = hermitty_core::env::pane_variable();
+    let s = crabitty_core::env::session_variable();
+    let p = crabitty_core::env::pane_variable();
     let session_line = out
         .lines()
         .find(|l| l.starts_with(&format!("{s}=")))

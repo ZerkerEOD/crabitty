@@ -6,11 +6,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, KeySigner};
-use hermitty_grant::testing::TestGrantKey;
-use hermitty_grant::{Grant, Service, ServiceUrl};
-use hermitty_relay_client::{Clock, Exchange, ManualClock, Sequencer};
-use hermitty_sync::{ServerCode, SyncClient, SyncError, SyncKey, blob_id, open_blob, seal_blob};
+use crabitty_crypto::{Identity, KeySigner};
+use crabitty_grant::testing::TestGrantKey;
+use crabitty_grant::{Grant, Service, ServiceUrl};
+use crabitty_relay_client::{Clock, Exchange, ManualClock, Sequencer};
+use crabitty_sync::{ServerCode, SyncClient, SyncError, SyncKey, blob_id, open_blob, seal_blob};
 
 use crate::vectors::mint_grant;
 
@@ -93,7 +93,7 @@ pub fn round_trip(s: &Server) {
     let (blob, v) = b.client.get(&ns, &id).unwrap();
     assert_eq!(v, 1);
     assert_eq!(l[0].size, blob.len() as u64);
-    assert_eq!(l[0].sha256, hermitty_crypto::sha256(&blob));
+    assert_eq!(l[0].sha256, crabitty_crypto::sha256(&blob));
     assert_eq!(open_blob(&k, &id, v, &blob).unwrap(), p1);
 
     // b replaces it; a's stale compare-and-swap loses with the version.
@@ -169,10 +169,10 @@ pub fn mailbox_join(s: &Server) {
         .put(&ns, &id, 0, &seal_blob(&k, &id, 1, &theme).unwrap())
         .unwrap();
 
-    let j: [u8; 32] = hermitty_crypto::random().unwrap();
-    let mid: [u8; 16] = hermitty_crypto::random().unwrap();
-    let wrap = hermitty_pairing::join_wrap(&j, &mid, &k.ns, k.epoch, k.key());
-    assert_eq!(wrap.len(), hermitty_pairing::JOIN_WRAP_LEN);
+    let j: [u8; 32] = crabitty_crypto::random().unwrap();
+    let mid: [u8; 16] = crabitty_crypto::random().unwrap();
+    let wrap = crabitty_pairing::join_wrap(&j, &mid, &k.ns, k.epoch, k.key());
+    assert_eq!(wrap.len(), crabitty_pairing::JOIN_WRAP_LEN);
     a.client.mailbox_put(&mid, &wrap).unwrap();
     assert_eq!(
         code(&a.client.mailbox_put(&mid, &wrap).unwrap_err()),
@@ -184,15 +184,15 @@ pub fn mailbox_join(s: &Server) {
     let got = joiner.client.mailbox_take(&mid).unwrap().expect("the wrap");
     assert_eq!(got, wrap);
     assert_eq!(joiner.client.mailbox_take(&mid).unwrap(), None);
-    let (ns2, epoch, kk) = hermitty_pairing::join_unwrap(&j, &mid, &got).unwrap();
+    let (ns2, epoch, kk) = crabitty_pairing::join_unwrap(&j, &mid, &got).unwrap();
     let joined = SyncKey::new(*kk, epoch, ns2);
     assert_eq!(
         (joined.ns, joined.epoch, joined.key()),
         (k.ns, k.epoch, k.key())
     );
     // A wrong `j` or mailbox id opens nothing.
-    assert!(hermitty_pairing::join_unwrap(&[0; 32], &mid, &got).is_none());
-    assert!(hermitty_pairing::join_unwrap(&j, &[0; 16], &got).is_none());
+    assert!(crabitty_pairing::join_unwrap(&[0; 32], &mid, &got).is_none());
+    assert!(crabitty_pairing::join_unwrap(&j, &[0; 16], &got).is_none());
 
     // Reading blobs needs a grant where the server checks them.
     if s.grants() {
@@ -206,7 +206,7 @@ pub fn mailbox_join(s: &Server) {
     assert_eq!(open_blob(&joined, &id, v, &blob).unwrap(), theme);
 
     // The namespace form of the put, and a delete by the joiner.
-    let mid2: [u8; 16] = hermitty_crypto::random().unwrap();
+    let mid2: [u8; 16] = crabitty_crypto::random().unwrap();
     a.client.mailbox_put_in(&ns, &mid2, &wrap).unwrap();
     let late = s.device(None);
     late.client.mailbox_delete(&mid2).unwrap();
@@ -219,8 +219,8 @@ pub fn mailbox_join(s: &Server) {
     assert_eq!(late.client.mailbox_take(&mid2).unwrap(), None);
 
     // The recovery code carries the same three parts (11.3).
-    let code = hermitty_pairing::recovery_code_encode(&k.ns, k.epoch, k.key());
-    let (rns, repoch, rk) = hermitty_pairing::recovery_code_decode(&code).unwrap();
+    let code = crabitty_pairing::recovery_code_encode(&k.ns, k.epoch, k.key());
+    let (rns, repoch, rk) = crabitty_pairing::recovery_code_decode(&code).unwrap();
     let rec = SyncKey::new(*rk, repoch, rns);
     assert_eq!(open_blob(&rec, &id, v, &blob).unwrap(), theme);
     a.client.delete_namespace(&ns).unwrap();

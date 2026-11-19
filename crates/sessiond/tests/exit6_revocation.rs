@@ -18,13 +18,13 @@ mod exit6_common;
 
 use std::time::{Duration, Instant};
 
+use crabitty_session_proto::msg::{
+    ClientKind, ControlMsg, DeviceRole, ErrorCode, RefuseReason, Role, SessionTarget,
+};
+use crabitty_session_tls::PinnedKeys;
 use exit6_common::{
     T, connect, daemon, daemon_key, fresh_device, invite, pair_by_uri, session, tcp_established,
 };
-use hermitty_session_proto::msg::{
-    ClientKind, ControlMsg, DeviceRole, ErrorCode, RefuseReason, Role, SessionTarget,
-};
-use hermitty_session_tls::PinnedKeys;
 
 #[test]
 fn a_revoked_device_is_cut_off_before_done_and_the_other_stays() {
@@ -82,7 +82,7 @@ fn a_revoked_device_is_cut_off_before_done_and_the_other_stays() {
     assert!(!admin_flag && ceiling == Role::ReadOnly, "unpaired");
     again.control(ControlMsg::Attach {
         target: SessionTarget::Id(sid),
-        params: hermitty_sessiond::testing::attach_params(80, 24),
+        params: crabitty_sessiond::testing::attach_params(80, 24),
     });
     again.expect("Forbidden", |m| {
         matches!(
@@ -99,15 +99,15 @@ fn a_revoked_device_is_cut_off_before_done_and_the_other_stays() {
     // client's link closes for good instead of retrying.
     let mut resumed = connect(addr, &a, PinnedKeys::One(daemon_key(&td))).expect("TLS");
     resumed.control(ControlMsg::ClientHello {
-        magic: hermitty_brand::SESSION_PROTO_MAGIC,
+        magic: crabitty_brand::SESSION_PROTO_MAGIC,
         versions: [1, 1],
         app_version: "exit6".into(),
         client_kind: ClientKind::Mobile,
-        features: hermitty_session_proto::features::OFFERED
-            & !hermitty_session_proto::features::ZSTD,
-        conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-        saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
-        max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+        features: crabitty_session_proto::features::OFFERED
+            & !crabitty_session_proto::features::ZSTD,
+        conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+        saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
+        max_frame: crabitty_session_proto::DEFAULT_MAX_FRAME,
         resume: true,
     });
     resumed.expect("Refused", |m| {

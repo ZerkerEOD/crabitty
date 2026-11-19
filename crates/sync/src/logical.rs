@@ -14,8 +14,8 @@
 
 use std::path::Path;
 
-use hermitty_plugin_api::PluginId;
-use hermitty_plugin_api::manifest::{MAX_SYNC_FILE_BYTES, sync_path};
+use crabitty_plugin_api::PluginId;
+use crabitty_plugin_api::manifest::{MAX_SYNC_FILE_BYTES, sync_path};
 
 use crate::{SyncError, SyncedFile};
 

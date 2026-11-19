@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hermitty_plugin_registry::{Client, NoTransport, Store, Transport};
+use crabitty_plugin_registry::{Client, NoTransport, Store, Transport};
 
 /// Unix seconds now.
 pub fn now() -> u64 {
@@ -21,13 +21,13 @@ pub fn now() -> u64 {
 
 /// The user config file's sources (the same rules as the application:
 /// `<ENV_PREFIX>_CONFIG`, then the platform location).
-fn sources() -> hermitty_config::Sources {
-    hermitty_config::Sources::platform_default(None)
+fn sources() -> crabitty_config::Sources {
+    crabitty_config::Sources::platform_default(None)
 }
 
 /// `plugins.registry_url` from the user's configuration ("" when unset).
 pub fn registry_url() -> Result<String, String> {
-    match hermitty_config::load(&sources()) {
+    match crabitty_config::load(&sources()) {
         Ok(l) => Ok(l.config.plugins.registry_url),
         Err(r) => Err(r
             .diagnostics
@@ -45,7 +45,7 @@ pub fn config_dir() -> Option<PathBuf> {
 
 /// The client's directories, or `None` when no home directory is known.
 pub fn store() -> Option<Store> {
-    let layout = hermitty_plugin_package::store::Layout::platform()?;
+    let layout = crabitty_plugin_package::store::Layout::platform()?;
     Some(Store {
         state_dir: layout.state_dir(),
         cache_dir: layout.registry_cache_dir(),
@@ -59,7 +59,7 @@ pub fn open(offline: bool) -> Result<Client<Box<dyn Transport + Send + Sync>>, S
     let transport: Box<dyn Transport + Send + Sync> = if offline || url.trim().is_empty() {
         Box::new(NoTransport)
     } else {
-        hermitty_plugin_registry::registry_transport(&url)
+        crabitty_plugin_registry::registry_transport(&url)
     };
     Client::new(&url, transport, store()).map_err(|e| e.to_string())
 }

@@ -7,8 +7,8 @@ package log
 import (
 	"fmt"
 
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	wlog "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_log"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	wlog "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_log"
 )
 
 // Write writes one line at a level.

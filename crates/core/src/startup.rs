@@ -27,10 +27,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hermitty_config::{Config, Diagnostic, Severity, Sources};
-use hermitty_pty::WinSize;
-use hermitty_text::{FontSystem, Scale};
-use hermitty_vt_core::Size;
+use crabitty_config::{Config, Diagnostic, Severity, Sources};
+use crabitty_pty::WinSize;
+use crabitty_text::{FontSystem, Scale};
+use crabitty_vt_core::Size;
 
 use crate::{CoreError, LaunchOptions, Pane, PaneLaunch, PaneOptions, Waker, apply, cache, trace};
 
@@ -51,7 +51,7 @@ pub struct Startup {
     /// Errors (when rejected) or warnings, for the banner.
     pub diagnostics: Vec<Diagnostic>,
     /// The cached regular face for `FontSystem::new`.
-    pub primary_face: Option<hermitty_text::FaceRecord>,
+    pub primary_face: Option<crabitty_text::FaceRecord>,
     /// The cache file (`None` when no cache directory is known).
     pub cache_path: Option<PathBuf>,
 }
@@ -92,7 +92,7 @@ impl Startup {
                 cache_path,
             };
         }
-        let (config, load_ok, diagnostics) = match hermitty_config::load(&sources) {
+        let (config, load_ok, diagnostics) = match crabitty_config::load(&sources) {
             Ok(l) => (l.config, true, l.warnings),
             Err(r) => (Config::default(), false, r.diagnostics),
         };
@@ -168,7 +168,7 @@ impl Startup {
         )
     }
 
-    fn options_for(&self, config: &Config, command: hermitty_pty::Command) -> PaneOptions {
+    fn options_for(&self, config: &Config, command: crabitty_pty::Command) -> PaneOptions {
         let size = self.initial_size();
         PaneOptions {
             command,
@@ -197,7 +197,7 @@ impl Startup {
     /// `window.columns` × `window.rows` cells plus padding at `scale` (the
     /// initial window size; divide by the scale for logical pixels).
     pub fn surface_size(&self, fonts: &FontSystem, scale: Scale) -> (u32, u32) {
-        hermitty_render::GridGeometry::surface_for(
+        crabitty_render::GridGeometry::surface_for(
             self.initial_size(),
             &fonts.metrics(),
             self.config.window.padding,
@@ -368,7 +368,7 @@ mod tests {
         assert!(!s3.from_cache);
         assert_eq!(s3.config.font.size, 16.0);
         // A corrupt cache is a miss, not an error.
-        std::fs::write(&cache_path, b"HMTYSC01\xff\xff\xff").unwrap();
+        std::fs::write(&cache_path, b"CRBTSC01\xff\xff\xff").unwrap();
         let s4 = Startup::load_from(sources.clone(), Some(cache_path.clone()));
         assert!(!s4.from_cache && s4.load_ok);
         // An invalid file: defaults plus the error banner with a position.
@@ -387,7 +387,7 @@ mod tests {
         let user = dir.join("config.toml");
         std::fs::write(
             &user,
-            "theme = { dark = \"hermit-crimson\", light = \"sand-dollar\" }\n",
+            "theme = { dark = \"crab-crimson\", light = \"sand-dollar\" }\n",
         )
         .unwrap();
         let cache_path = dir.join("cache").join(cache::FILE_NAME);

@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{KeySigner, KeyStore, sha256};
-use hermitty_grant::{Service, ServiceUrl};
-use hermitty_relay_client::{Clock, RelayUrl, Sequencer};
-use hermitty_sync::{
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{KeySigner, KeyStore, sha256};
+use crabitty_grant::{Service, ServiceUrl};
+use crabitty_relay_client::{Clock, RelayUrl, Sequencer};
+use crabitty_sync::{
     Applied, FileSet as _, Logical, MAX_PLAINTEXT, Plan, Resolution, ServerCode, SyncClient,
     SyncError, SyncKey, SyncState, blob_id, open_blob, plan, resolve_fetched, seal_blob,
 };
@@ -41,7 +41,7 @@ pub type KeyParts = ([u8; 16], u32, Zeroizing<[u8; 32]>);
 /// The key-store service of `K_sync` (spec 4.1: `<APP_ID>.sync`).
 #[must_use]
 pub fn key_service() -> String {
-    format!("{}.sync", hermitty_brand::APP_ID)
+    format!("{}.sync", crabitty_brand::APP_ID)
 }
 
 /// The key-store name of the `K_sync` of `epoch` (`k-<epoch>`).
@@ -110,7 +110,7 @@ pub struct Settings {
 impl Settings {
     /// From a loaded configuration.
     #[must_use]
-    pub fn of(c: &hermitty_config::Config) -> Self {
+    pub fn of(c: &crabitty_config::Config) -> Self {
         let raw = c.services.sync.trim();
         let (url, url_error) = if raw.is_empty() {
             (None, None)
@@ -281,7 +281,7 @@ impl Engine {
             .key_store
             .as_ref()
             .ok_or("this daemon has no key store for the device identity")?;
-        let id = hermitty_crypto::Identity::load_or_create(
+        let id = crabitty_crypto::Identity::load_or_create(
             &**store,
             crate::access_log::identity_service(),
             crate::devices::DEVICE_IDENTITY_NAME,
@@ -517,7 +517,7 @@ impl Engine {
         Ok((l, v, content))
     }
 
-    fn record(&mut self, name: &str) -> Result<&mut hermitty_sync::BlobRecord, String> {
+    fn record(&mut self, name: &str) -> Result<&mut crabitty_sync::BlobRecord, String> {
         let k = self.key.as_ref().ok_or("no sync key")?;
         self.state
             .as_mut()
@@ -776,9 +776,9 @@ impl Engine {
         self.load(ctx);
         let (ns, epoch, k) = self.key_parts()?;
         let j = Zeroizing::new(
-            hermitty_crypto::random::<32>().map_err(|_| "no random source".to_owned())?,
+            crabitty_crypto::random::<32>().map_err(|_| "no random source".to_owned())?,
         );
-        let wrap = hermitty_pairing::join_wrap(&j, aad_id, &ns, epoch, &k);
+        let wrap = crabitty_pairing::join_wrap(&j, aad_id, &ns, epoch, &k);
         if wrap.is_empty() {
             return Err("no random source".into());
         }
@@ -788,10 +788,10 @@ impl Engine {
     /// `sync invite` (11.3): a join wrap in the sync server's mailbox
     /// under the user's namespace, and the re-join URI that opens it
     /// (valid 10 minutes).
-    pub fn invite(&mut self, ctx: &Ctx) -> Result<hermitty_pairing::JoinUri, String> {
+    pub fn invite(&mut self, ctx: &Ctx) -> Result<crabitty_pairing::JoinUri, String> {
         self.ready(ctx)?;
         let mailbox_id: [u8; 16] =
-            hermitty_crypto::random().map_err(|_| "no random source".to_owned())?;
+            crabitty_crypto::random().map_err(|_| "no random source".to_owned())?;
         let (j, wrap) = self.join_material(ctx, &mailbox_id)?;
         let ns = self.key_parts()?.0;
         self.call(ctx, |c| c.mailbox_put_in(&ns, &mailbox_id, &wrap))
@@ -802,10 +802,10 @@ impl Engine {
             .as_ref()
             .map(ServiceUrl::base)
             .ok_or("no sync service is set")?;
-        Ok(hermitty_pairing::JoinUri {
+        Ok(crabitty_pairing::JoinUri {
             sync_url: base,
             mailbox_id,
-            join: hermitty_pairing::Secret::new(&j[..]),
+            join: crabitty_pairing::Secret::new(&j[..]),
             expires_ms: ctx.clock.wall_ms() + 600_000,
         })
     }
@@ -813,7 +813,7 @@ impl Engine {
     /// `sync join` (11.3): takes the wrap from the mailbox (once; the
     /// server deletes it), unwraps it with the URI's secret and adopts the
     /// key. The URI's sync service must be the configured one.
-    pub fn join(&mut self, ctx: &Ctx, uri: &hermitty_pairing::JoinUri) -> Result<(), String> {
+    pub fn join(&mut self, ctx: &Ctx, uri: &crabitty_pairing::JoinUri) -> Result<(), String> {
         self.load(ctx);
         self.renewed = false;
         if !self.settings.enabled {
@@ -860,7 +860,7 @@ impl Engine {
         wrap: &[u8],
     ) -> Result<(), String> {
         self.load(ctx);
-        let (ns, epoch, k) = hermitty_pairing::join_unwrap(j, aad_id, wrap)
+        let (ns, epoch, k) = crabitty_pairing::join_unwrap(j, aad_id, wrap)
             .ok_or("the join wrap does not open with this secret")?;
         self.adopt(ctx, SyncKey::new(*k, epoch, ns))
     }
@@ -868,7 +868,7 @@ impl Engine {
     /// Adopts the key in a recovery code (11.3).
     pub fn recover(&mut self, ctx: &Ctx, code: &str) -> Result<(), String> {
         self.load(ctx);
-        let (ns, epoch, k) = hermitty_pairing::recovery_code_decode(code)
+        let (ns, epoch, k) = crabitty_pairing::recovery_code_decode(code)
             .map_err(|_| "not a valid recovery code".to_owned())?;
         self.adopt(ctx, SyncKey::new(*k, epoch, ns))
     }

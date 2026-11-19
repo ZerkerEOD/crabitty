@@ -52,12 +52,12 @@ pub trait SecretStore: Send + Sync {
 
 /// The keychain service name of a plugin's secrets (spec 6.8).
 pub fn secret_service(plugin: &str) -> String {
-    format!("{}.plugin.{plugin}", hermitty_brand::APP_ID)
+    format!("{}.plugin.{plugin}", crabitty_brand::APP_ID)
 }
 
 /// The OS keychain (the keychain crate) as the host's secret store.
 /// The keychain is reached at the first `secrets` call, never before.
-pub struct KeychainSecrets(pub Box<dyn hermitty_keychain::Keychain>);
+pub struct KeychainSecrets(pub Box<dyn crabitty_keychain::Keychain>);
 
 impl std::fmt::Debug for KeychainSecrets {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -68,7 +68,7 @@ impl std::fmt::Debug for KeychainSecrets {
 impl KeychainSecrets {
     /// This platform's keychain.
     pub fn platform() -> Self {
-        Self(hermitty_keychain::platform())
+        Self(crabitty_keychain::platform())
     }
 }
 
@@ -128,7 +128,7 @@ pub trait SettingsSource: Send + Sync {
     /// The user's `[plugin."<id>"]` table, when the source has the typed
     /// table (then `settings.get-all` validates it against the manifest
     /// with `core::plugins::effective_settings`). Default: none.
-    fn table(&self, plugin: &str) -> Option<hermitty_core::plugins::PluginTable> {
+    fn table(&self, plugin: &str) -> Option<crabitty_core::plugins::PluginTable> {
         let _ = plugin;
         None
     }
@@ -168,7 +168,7 @@ impl ToolCompiler {
         let exe = std::env::current_exe().ok()?;
         let name = format!(
             "{}{}",
-            hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+            crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
             std::env::consts::EXE_SUFFIX
         );
         let tool = exe.parent()?.join(name);
@@ -223,7 +223,7 @@ impl Compiler for NoCompiler {
     fn compile(&self, _: &Path, _: &Path) -> Result<(), String> {
         Err(format!(
             "the plugin compiler ({}) was not found next to the application",
-            hermitty_brand::PLUGIN_TOOL_BINARY_NAME
+            crabitty_brand::PLUGIN_TOOL_BINARY_NAME
         ))
     }
 }
@@ -231,22 +231,22 @@ impl Compiler for NoCompiler {
 pub use crate::net::{NetTransport, Resolver, SystemResolver, UnavailableTransport};
 
 /// The capability log over the package store's ledger
-/// (`hermitty_plugin_package::grants::FileLedger`): one line per use in
+/// (`crabitty_plugin_package::grants::FileLedger`): one line per use in
 /// `<state>/plugins/capability-log.jsonl` and the first use of each
 /// capability remembered in the grants file (spec 7.2). Uses by a plugin
 /// whose id does not parse are not recorded (the host never creates one).
 #[derive(Debug)]
-pub struct LedgerLog(pub std::sync::Arc<hermitty_plugin_package::grants::FileLedger>);
+pub struct LedgerLog(pub std::sync::Arc<crabitty_plugin_package::grants::FileLedger>);
 
 impl CapabilityLog for LedgerLog {
     fn record(&self, plugin: &str, capability: &str, target: &str) {
-        if let Ok(id) = hermitty_plugin_api::PluginId::parse(plugin) {
+        if let Ok(id) = crabitty_plugin_api::PluginId::parse(plugin) {
             self.0.record_name(&id, capability, target);
         }
     }
 
     fn denied(&self, plugin: &str, capability: &str, target: &str) {
-        if let Ok(id) = hermitty_plugin_api::PluginId::parse(plugin) {
+        if let Ok(id) = crabitty_plugin_api::PluginId::parse(plugin) {
             self.0.record_denied(&id, capability, target);
         }
     }

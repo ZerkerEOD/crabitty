@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::graphics::{ImageKey, ImagePixels};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::graphics::{ImageKey, ImagePixels};
 
 use crate::{ImageInstance, ImageTextureDesc, ViewKey};
 
@@ -428,7 +428,7 @@ pub(crate) fn layout_view(
             alpha: 1.0,
             pad: [0; 2],
         };
-        if c.z < hermitty_vt_core::term::Z_BELOW_BACKGROUNDS {
+        if c.z < crabitty_vt_core::term::Z_BELOW_BACKGROUNDS {
             layers.under.push(inst);
         } else if c.z < 0 {
             layers.mid.push(inst);

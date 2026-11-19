@@ -9,12 +9,12 @@
 //! Searching covers the history the mirror holds; fetching older history
 //! pages from the daemon (6.6) is the link's business and not done here.
 
-use hermitty_core::layout::PaneId;
-use hermitty_core::search::{Query, find_all};
-use hermitty_core::selection::{GridPoint, Selection, SelectionMode};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::RowId;
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_core::layout::PaneId;
+use crabitty_core::search::{Query, find_all};
+use crabitty_core::selection::{GridPoint, Selection, SelectionMode};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::RowId;
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 
 use super::prompt::{EditOutcome, LineEdit};
 
@@ -59,7 +59,7 @@ pub struct CopyMode {
     /// A message for the status line (no match, clipboard unavailable).
     pub message: Option<String>,
     /// Case rule and regex flag of searches.
-    query_case: hermitty_config::model::SearchCase,
+    query_case: crabitty_config::model::SearchCase,
     query_regex: bool,
 }
 
@@ -85,7 +85,7 @@ impl CopyMode {
     /// Enters copy mode on `pane` at its cursor, the view frozen where it
     /// is now.
     #[must_use]
-    pub fn new(pane: PaneId, t: &Terminal, search: &hermitty_config::model::Search) -> Self {
+    pub fn new(pane: PaneId, t: &Terminal, search: &crabitty_config::model::Search) -> Self {
         let b = bounds(t);
         let c = t.cursor();
         let row = t.grid().active_row_id(c.row.min(b.rows - 1)).0;
@@ -372,7 +372,7 @@ impl CopyMode {
             }
         };
         let here = (self.cur.0, self.cur.1);
-        let key = |m: &hermitty_core::search::Match| (m.start.row.0, m.start.col);
+        let key = |m: &crabitty_core::search::Match| (m.start.row.0, m.start.col);
         let next = if forward {
             matches
                 .iter()
@@ -417,7 +417,7 @@ fn line_end(t: &Terminal, id: u64, cols: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_vt_core::{Config, Size};
+    use crabitty_vt_core::{Config, Size};
 
     fn term(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {
         let mut t = Terminal::new(Config {

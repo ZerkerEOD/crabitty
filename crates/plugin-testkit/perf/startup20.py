@@ -17,7 +17,7 @@ within the 2 ms floor, or no significant difference: two-sided
 Mann-Whitney U, p >= 0.01) and no plugin mark before the first frame.
 
 Usage:
-  python3 -I startup20.py --bin target/release/hermitty \\
+  python3 -I startup20.py --bin target/release/crabitty \\
       --empty ROOT0 --fixture ROOT20 [--runs 25] [--displays xvfb,cage] \\
       [--out results.json]
 ROOT0 is an empty directory (created); ROOT20 is made by fixture20.sh.
@@ -34,7 +34,7 @@ import subprocess
 import sys
 import time
 
-PREFIX = "HERMITTY"
+PREFIX = "CRABITTY"
 NO_BUS = "unix:path=/nonexistent/session-bus"
 SESSION_VARS = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE",
                 "SWAYSOCK", "XAUTHORITY", "GDK_BACKEND", "GSK_RENDERER", "GDK_DISABLE",

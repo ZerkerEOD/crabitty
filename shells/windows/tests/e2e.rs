@@ -15,17 +15,17 @@ use std::ffi::OsString;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::render::*;
-use hermitty_core::{
+use crabitty_core::render::*;
+use crabitty_core::{
     ClipboardKind, ClipboardToken, Host, InputEvent, KeyInput, LaunchOptions, Pane, PaneOptions,
     PointerShape, PromptId, TerminalWindow, Waker,
 };
-use hermitty_pty::{ExitStatus, WinSize};
-use hermitty_render_wgpu::{GpuContext, GpuOptions, WgpuBackend, WgpuTarget};
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
-use hermitty_vt_core::Size;
-use hermitty_vt_core::grid::PromptKind;
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_pty::{ExitStatus, WinSize};
+use crabitty_render_wgpu::{GpuContext, GpuOptions, WgpuBackend, WgpuTarget};
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_vt_core::Size;
+use crabitty_vt_core::grid::PromptKind;
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 
 /// The spec 13.2 image tolerance (`Diff::within_tolerance`), shared with
 /// the render backends' own tests.
@@ -94,11 +94,11 @@ impl TestWaker {
 }
 
 /// The generated TestMono face (spec 13.2), so images are deterministic.
-fn config() -> hermitty_config::Config {
-    let mut c = hermitty_config::Config::default();
+fn config() -> crabitty_config::Config {
+    let mut c = crabitty_config::Config::default();
     c.font.family = vec!["TestMono".into()];
     c.font.size = 12.0;
-    c.font.hinting = hermitty_config::model::Hinting::None;
+    c.font.hinting = crabitty_config::model::Hinting::None;
     c.cursor.blink = false;
     c
 }
@@ -113,12 +113,12 @@ fn fonts() -> FontSystem {
     FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .expect("test font loads")
 }
 
-fn surface_for(size: Size, cfg: &hermitty_config::Config) -> SurfaceSize {
+fn surface_for(size: Size, cfg: &crabitty_config::Config) -> SurfaceSize {
     let (w, h) =
         GridGeometry::surface_for(size, &fonts().metrics(), cfg.window.padding, Scale(1.0));
     SurfaceSize {
@@ -147,14 +147,14 @@ impl Live {
         };
         let size = Size::new(80, 24);
         let opts = PaneOptions {
-            command: hermitty_core::env::child_command(&cfg.shell, &launch, &[]),
+            command: crabitty_core::env::child_command(&cfg.shell, &launch, &[]),
             size: WinSize {
                 cols: 80,
                 rows: 24,
                 pixel_width: 0,
                 pixel_height: 0,
             },
-            engine: hermitty_core::apply::engine_config(&cfg, size),
+            engine: crabitty_core::apply::engine_config(&cfg, size),
         };
         let waker = Arc::new(TestWaker::default());
         let pane = Pane::spawn_local(opts, waker.clone()).expect("spawn through ConPTY");
@@ -163,11 +163,11 @@ impl Live {
 
     /// A window over `pane` (spawned with `waker`), 80x24 cells of the
     /// test font.
-    fn from_pane(cfg: hermitty_config::Config, pane: Pane, waker: Arc<TestWaker>) -> Self {
+    fn from_pane(cfg: crabitty_config::Config, pane: Pane, waker: Arc<TestWaker>) -> Self {
         let size = Size::new(80, 24);
         let renderer = Renderer::new(
             fonts(),
-            hermitty_core::apply::render_options(&cfg),
+            crabitty_core::apply::render_options(&cfg),
             surface_for(size, &cfg),
         );
         let mut window = TerminalWindow::new(cfg, pane, renderer);
@@ -442,11 +442,11 @@ fn startup_spawn_pane_runs_powershell_with_integration() {
         format!("[shell]\nprogram = '{}'\n", windows_powershell().display()),
     )
     .unwrap();
-    let sources = hermitty_config::Sources {
+    let sources = crabitty_config::Sources {
         user: Some(user),
-        ..hermitty_config::Sources::default()
+        ..crabitty_config::Sources::default()
     };
-    let startup = hermitty_core::Startup::load_from(sources, None);
+    let startup = crabitty_core::Startup::load_from(sources, None);
     assert!(startup.load_ok, "{:?}", startup.diagnostics);
     let waker = Arc::new(TestWaker::default());
     let pane = startup
@@ -480,11 +480,11 @@ fn startup_spawn_pane_runs_powershell_with_integration() {
 /// real ConPTY: the check against no window (what the shell does before
 /// it replies) fails bad requests and spawns nothing; with the window, a
 /// tab opens and its program runs. Prints how long each call took (the
-/// server's reply budget is `hermitty_ipc::REPLY_TIMEOUT`).
+/// server's reply budget is `crabitty_ipc::REPLY_TIMEOUT`).
 #[test]
 fn instance_open_request_opens_a_conpty_tab() {
-    use hermitty_core::instance::{Instance, OpenOutcome};
-    use hermitty_ipc::OpenWindow;
+    use crabitty_core::instance::{Instance, OpenOutcome};
+    use crabitty_ipc::OpenWindow;
 
     let mut live = Live::spawn(&["cmd.exe", "/d", "/k"]);
     let mut instance = Instance::new();
@@ -528,7 +528,7 @@ fn instance_open_request_opens_a_conpty_tab() {
     let open_time = start.elapsed();
     eprintln!(
         "OBSERVED: open_request check {check_time:?}, with a ConPTY tab spawn {open_time:?} (reply budget {:?})",
-        hermitty_ipc::REPLY_TIMEOUT
+        crabitty_ipc::REPLY_TIMEOUT
     );
     assert!(
         matches!(out, OpenOutcome::Tab { window, .. } if window == id),

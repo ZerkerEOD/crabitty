@@ -31,7 +31,7 @@ pub(crate) struct About {
 
 /// Registers the window class.
 pub(crate) fn register() -> windows::core::Result<WindowClass<About>> {
-    WindowClass::register(&format!("{}.About", hermitty_brand::APP_ID))
+    WindowClass::register(&format!("{}.About", crabitty_brand::APP_ID))
 }
 
 /// Creates and shows the dialog; the animation (if embedded) is decoded now.
@@ -45,7 +45,7 @@ pub(crate) fn open(class: &WindowClass<About>) -> Option<Window<About>> {
         frames,
         frame: 0,
     };
-    let title = format!("About {}", hermitty_brand::PRODUCT_NAME);
+    let title = format!("About {}", crabitty_brand::PRODUCT_NAME);
     let win = class
         .create(&title, WS_CAPTION | WS_SYSMENU, WINDOW_EX_STYLE(0), state)
         .ok()?;
@@ -132,7 +132,7 @@ impl WindowProc for About {
                 let (sx, sy) = sys::dialogs::cursor_pos();
                 let (x, y) = sys::screen_to_client(hwnd, sx, sy);
                 if content::link_at(&self.layout, x, y).is_some() {
-                    sys::set_cursor(Some(hermitty_core::Win32Cursor::Hand));
+                    sys::set_cursor(Some(crabitty_core::Win32Cursor::Hand));
                     return Some(LRESULT(1));
                 }
                 None

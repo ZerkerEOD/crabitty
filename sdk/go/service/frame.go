@@ -29,7 +29,7 @@ import (
 const (
 	// EnvPrefix is the brand's environment prefix: the channel is named by
 	// EnvPrefix+"_RPC_FD" (Unix) or EnvPrefix+"_RPC_HANDLES" (Windows).
-	EnvPrefix = "HERMITTY"
+	EnvPrefix = "CRABITTY"
 	// ProtocolVersion is the wire protocol version; both sides require
 	// equality.
 	ProtocolVersion uint16 = 1

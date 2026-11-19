@@ -19,10 +19,10 @@
 //! - A daemon this device has no entry for: nothing to record, nothing to
 //!   answer.
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{KeyId, PublicKey};
-use hermitty_session_client::DaemonNotice;
-use hermitty_session_tls::ExporterHandle;
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{KeyId, PublicKey};
+use crabitty_session_client::DaemonNotice;
+use crabitty_session_tls::ExporterHandle;
 
 use crate::{DeviceAgent, NoticeAction, store};
 
@@ -48,7 +48,7 @@ pub(crate) fn on_notice(
             sig_next,
         } => {
             let verified = PublicKey::from_sec1(&next_public).ok().filter(|next| {
-                hermitty_pairing::daemon_rotation_verify(&d.key, next, &sig_old, &sig_next)
+                crabitty_pairing::daemon_rotation_verify(&d.key, next, &sig_old, &sig_next)
             });
             let Some(next) = verified else {
                 let _ = a.known.mark_key_changed(daemon, None, a.now_ms());
@@ -68,7 +68,7 @@ pub(crate) fn on_notice(
                 return close;
             }
             let Ok(k) = exporter.exporter(
-                hermitty_crypto::context::exporter::NOTIFY,
+                crabitty_crypto::context::exporter::NOTIFY,
                 Some(&epoch.to_be_bytes()),
             ) else {
                 return close;

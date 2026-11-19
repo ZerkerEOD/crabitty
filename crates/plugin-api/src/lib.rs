@@ -33,7 +33,7 @@ pub use version::{API_VERSION, ApiRange};
 
 /// The WIT package name, `<namespace>:plugin` (spec 6.1).
 pub fn wit_package() -> String {
-    format!("{}:plugin", hermitty_brand::WIT_NAMESPACE)
+    format!("{}:plugin", crabitty_brand::WIT_NAMESPACE)
 }
 
 /// The fully qualified name of a WIT interface of this API version, as a
@@ -102,7 +102,7 @@ mod tests {
             wit_interface("guest"),
             format!(
                 "{}:plugin/guest@{API_VERSION}",
-                hermitty_brand::WIT_NAMESPACE
+                crabitty_brand::WIT_NAMESPACE
             )
         );
     }

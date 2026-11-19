@@ -4,7 +4,7 @@
 //! "Event types", "Key codes" (alternate keys), "Text as code points" and
 //! each "Progressive enhancement" flag.
 
-use hermitty_vt_core::input::{
+use crabitty_vt_core::input::{
     InputModes, Key, KeyEvent, KeyEventKind, KeypadKey, KittyKeyboardFlags, Modifiers, NamedKey,
     encode_key,
 };

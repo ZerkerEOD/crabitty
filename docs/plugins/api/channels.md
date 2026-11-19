@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/channels@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/channels@1.0.0-draft.1`.
 
 Plugin channels (remote-sessions spec 6.12, ADR 0121): message pipes
 between a plugin in a session daemon and clients of that daemon (the GUI

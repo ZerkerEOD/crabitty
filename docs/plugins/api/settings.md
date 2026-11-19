@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/settings@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/settings@1.0.0-draft.1`.
 
 This plugin's settings (declared in the manifest's `[settings]`; stored in
 the user's config file under `[plugin."<id>"]`; edited on the settings
@@ -10,7 +10,7 @@ screen). Values arrive as TOML text of the declared type.
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::settings` |
+| Rust | `crabitty_plugin_sdk::settings` |
 | Go | `host/settings` |
 
 ## Types

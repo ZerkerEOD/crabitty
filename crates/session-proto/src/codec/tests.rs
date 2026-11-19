@@ -303,7 +303,7 @@ fn oversize_frame_closes() {
 #[test]
 fn oversize_hello_closes() {
     let hello = Message::Control(ControlMsg::ClientHello {
-        magic: hermitty_brand::SESSION_PROTO_MAGIC,
+        magic: crabitty_brand::SESSION_PROTO_MAGIC,
         versions: [1, 1],
         app_version: "1".into(),
         client_kind: crate::msg::ClientKind::Test,

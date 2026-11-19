@@ -5,7 +5,7 @@
 # Kept out of the repository workspace like crates/plugin-rpc/fuzz: it
 # declares its own workspace, so the root `cargo` commands, `cargo deny`
 # and `just ci` never see libFuzzer. The target body is
-# `hermitty_plugin_ssh_manager::fuzz::input`, which the stable test
+# `crabitty_plugin_ssh_manager::fuzz::input`, which the stable test
 # `tests/hostile.rs` also runs; that test replays `seeds/` and
 # `regressions/` in normal CI.
 #
@@ -19,7 +19,7 @@
 # `regressions/ssh_config/`.
 
 [package]
-name = "hermitty-plugin-ssh-manager-fuzz"
+name = "crabitty-plugin-ssh-manager-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -31,7 +31,7 @@ cargo-fuzz = true
 [dependencies]
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
-hermitty-plugin-ssh-manager = { path = ".." }
+crabitty-plugin-ssh-manager = { path = ".." }
 
 [workspace]
 members = ["."]

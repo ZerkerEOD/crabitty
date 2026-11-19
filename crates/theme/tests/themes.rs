@@ -1,6 +1,6 @@
 //! The theme format, the bundled themes and the catalogue.
 
-use hermitty_theme::{
+use crabitty_theme::{
     MAX_THEME_BYTES, ProblemSeverity, Rgb, Theme, ThemeColors, ThemeError, Variant, bundled,
     catalog, contrast_ratio, find_bundled, parse, parse_checked, to_toml, to_toml_with_comments,
 };
@@ -41,7 +41,7 @@ fn every_bundled_theme_meets_the_contrast_rule() {
 #[test]
 fn the_spec_list_is_bundled_with_the_right_variants() {
     let want = [
-        ("hermit-crimson", Variant::Dark),
+        ("crab-crimson", Variant::Dark),
         ("tidepool", Variant::Dark),
         ("abyssal", Variant::Dark),
         ("moon-snail", Variant::Dark),
@@ -70,8 +70,8 @@ fn the_spec_list_is_bundled_with_the_right_variants() {
 }
 
 #[test]
-fn hermit_crimson_uses_the_owner_palette() {
-    let t = find_bundled("hermit-crimson").unwrap().theme().unwrap();
+fn crab_crimson_uses_the_owner_palette() {
+    let t = find_bundled("crab-crimson").unwrap().theme().unwrap();
     let c = &t.colors;
     // Owner palette (ADR 0001): crimson #b3001b, bright #e5243b, deep
     // #7a0012, ink #000000..#222222, chalk #ededed and #a3a3a3.
@@ -90,7 +90,7 @@ fn classic_is_the_phase_2_look() {
     assert_eq!(c.foreground, Some(Rgb(0xe5, 0xe5, 0xe5)));
     assert_eq!(c.background, Some(Rgb(0, 0, 0)));
     assert_eq!(c.selection_background, Some(Rgb(0x44, 0x44, 0x66)));
-    assert_eq!(c.palette, hermitty_theme::XTERM_16);
+    assert_eq!(c.palette, crabitty_theme::XTERM_16);
     assert_eq!(c.cursor, None);
     assert_eq!(c.accent, None);
 }

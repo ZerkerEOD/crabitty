@@ -1,4 +1,4 @@
-package hermitty:plugin@1.0.0-draft.1;
+package crabitty:plugin@1.0.0-draft.1;
 
 /// What a plugin can show without native UI code (spec 6.6): notifications,
 /// status items, prompts, panels (text, list, form) and file dialogs. The host

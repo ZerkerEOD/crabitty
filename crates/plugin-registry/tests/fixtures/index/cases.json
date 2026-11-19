@@ -237,5 +237,5 @@
   "public_key": "RWRURVNUS0VZMTuTAFvIzvB0PAO8nMxFO6cJPcxuU70pnunJeidZGVV+",
   "public_key_file": "THROWAWAY-TEST-KEY.pub",
   "secret_seed_file": "THROWAWAY-TEST-KEY-DO-NOT-USE.seed",
-  "trusted_comment": "hermitty-registry-index-v1 serial=<serial>"
+  "trusted_comment": "crabitty-registry-index-v1 serial=<serial>"
 }

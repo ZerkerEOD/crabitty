@@ -3,7 +3,7 @@
 //! files itself.
 //!
 //! [`GrantsFile`] works on `<state>/plugins/grants.toml` in the format of
-//! `hermitty_plugin_package::grants::Grants`. Opened on the store
+//! `crabitty_plugin_package::grants::Grants`. Opened on the store
 //! ([`GrantsFile::platform`]), a revoke goes through the installer (its
 //! lock, and the generation file bumped for other processes); the shell
 //! then calls `PluginBridge::grants_changed`, and the host restarts the
@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use hermitty_plugin_api::{Capability, PluginId};
-use hermitty_plugin_package::grants::{Grant, Grants};
+use crabitty_plugin_api::{Capability, PluginId};
+use crabitty_plugin_package::grants::{Grant, Grants};
 
 /// The largest grants file read (a state file of ours; bounded anyway).
 const MAX_GRANTS_FILE: u64 = 1 << 20;
@@ -54,7 +54,7 @@ pub trait PluginAdmin: std::fmt::Debug {
 pub struct GrantsFile {
     path: PathBuf,
     /// The store, when opened on it: revokes go through its installer.
-    layout: Option<hermitty_plugin_package::store::Layout>,
+    layout: Option<crabitty_plugin_package::store::Layout>,
 }
 
 impl GrantsFile {
@@ -66,7 +66,7 @@ impl GrantsFile {
     /// The store's grants file (`Layout::platform`), revoking through the
     /// installer; `None` without a home directory.
     pub fn platform() -> Option<Self> {
-        let layout = hermitty_plugin_package::store::Layout::platform()?;
+        let layout = crabitty_plugin_package::store::Layout::platform()?;
         Some(Self {
             path: layout.grants_file(),
             layout: Some(layout),
@@ -77,7 +77,7 @@ impl GrantsFile {
     /// `Layout::platform`, the resolver the installer and the host use;
     /// plugins spec 7.6).
     pub fn default_path() -> Option<PathBuf> {
-        hermitty_plugin_package::store::Layout::platform().map(|l| l.grants_file())
+        crabitty_plugin_package::store::Layout::platform().map(|l| l.grants_file())
     }
 
     /// The path.
@@ -125,7 +125,7 @@ impl PluginAdmin for GrantsFile {
     fn revoke(&mut self, plugin: &str, cap: &Capability) -> Result<bool, String> {
         let id = PluginId::parse(plugin).map_err(|e| e.to_string())?;
         if let Some(layout) = &self.layout {
-            let mut inst = hermitty_plugin_package::installer::FsInstaller::open(layout.clone())
+            let mut inst = crabitty_plugin_package::installer::FsInstaller::open(layout.clone())
                 .map_err(|e| e.to_string())?;
             return inst.revoke(&id, cap).map_err(|e| e.to_string());
         }
@@ -211,7 +211,7 @@ impl PluginAdmin for MemoryAdmin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_plugin_package::grants::GrantHow;
+    use crabitty_plugin_package::grants::GrantHow;
 
     #[test]
     fn grants_file_round_trip_and_revoke() {

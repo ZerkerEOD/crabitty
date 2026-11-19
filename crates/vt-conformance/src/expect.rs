@@ -39,7 +39,7 @@ use crate::BoxError;
 use crate::corpus::{Case, EventKind};
 use crate::diff::Factory;
 use crate::snapshot::Snapshot;
-use hermitty_vt_core::{CellState, CellWidth, Color, Mode, Screen, Size, Underline};
+use crabitty_vt_core::{CellState, CellWidth, Color, Mode, Screen, Size, Underline};
 
 /// What an expectation checks.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]

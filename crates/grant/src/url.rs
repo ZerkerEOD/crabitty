@@ -11,7 +11,7 @@
 
 use std::net::IpAddr;
 
-use hermitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::zeroize::Zeroizing;
 
 use crate::{GrantError, Service};
 

@@ -10,10 +10,10 @@
 
 use std::cell::Cell;
 
-use hermitty_plugin_sdk::ui::{
+use crabitty_plugin_sdk::ui::{
     self, Button, Field, FormPanel, ListPanel, Notification, Row, Status, Tone, UiEvent,
 };
-use hermitty_plugin_sdk::{
+use crabitty_plugin_sdk::{
     ActionContext, Activation, Plugin, Result, clipboard, log, palette, settings, storage, timers,
 };
 
@@ -39,7 +39,7 @@ fn add(text: &str) -> Result<()> {
     let max = settings::get_all()?.integer("max_notes").unwrap_or(100);
     let existing = notes()?;
     if existing.len() as i64 >= max {
-        return Err(hermitty_plugin_sdk::Error::Invalid(format!(
+        return Err(crabitty_plugin_sdk::Error::Invalid(format!(
             "at most {max} notes"
         )));
     }
@@ -93,7 +93,7 @@ fn show_form() -> Result<()> {
 fn copy(id: &str) -> Result<()> {
     match storage::get_string(&format!("{PREFIX}{id}"))? {
         Some(text) => clipboard::write_text(&text),
-        None => Err(hermitty_plugin_sdk::Error::Gone),
+        None => Err(crabitty_plugin_sdk::Error::Gone),
     }
 }
 
@@ -176,4 +176,4 @@ impl Plugin for Notes {
     }
 }
 
-hermitty_plugin_sdk::export!(Notes);
+crabitty_plugin_sdk::export!(Notes);

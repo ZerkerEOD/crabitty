@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_notify::fuzz::rules_toml(data);
+    crabitty_notify::fuzz::rules_toml(data);
 });

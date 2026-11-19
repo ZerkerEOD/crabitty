@@ -637,9 +637,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use hermitty_plugin_api::TrustLevel;
-    use hermitty_plugin_api::manifest::Manifest;
-    use hermitty_plugin_package::store::Layout;
+    use crabitty_plugin_api::TrustLevel;
+    use crabitty_plugin_api::manifest::Manifest;
+    use crabitty_plugin_package::store::Layout;
 
     use super::{monotonic_clock, poll};
     use crate::caps::GrantSet;
@@ -667,7 +667,7 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let env = Arc::new(HostEnv::new(
             Arc::new(RequestQueue::default()),
-            Arc::new(hermitty_core::plugins::NoPanes),
+            Arc::new(crabitty_core::plugins::NoPanes),
             HostServices::default(),
             tx,
             layout,

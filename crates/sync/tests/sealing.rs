@@ -12,9 +12,9 @@
 
 use std::path::PathBuf;
 
-use hermitty_crypto::{context, hkdf_sha256, hmac_sha256};
-use hermitty_relay_client::encoding::hex_encode;
-use hermitty_sync::{SyncKey, blob_id, open_blob, seal_blob_with_nonce};
+use crabitty_crypto::{context, hkdf_sha256, hmac_sha256};
+use crabitty_relay_client::encoding::hex_encode;
+use crabitty_sync::{SyncKey, blob_id, open_blob, seal_blob_with_nonce};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -199,7 +199,7 @@ fn sealing_vectors_hold() {
         // Framing: 0x01, the nonce, then the AEAD output of zstd(plaintext).
         assert_eq!(sealed[0], 0x01);
         assert_eq!(&sealed[1..13], &unhex(&c.nonce)[..]);
-        let packed = hermitty_crypto::open(&arr(&c.blob_key), &unhex(&c.aad), &sealed)
+        let packed = crabitty_crypto::open(&arr(&c.blob_key), &unhex(&c.aad), &sealed)
             .expect("opens with the spec's key and AAD");
         let mut dec = ruzstd_decode(&packed);
         assert_eq!(std::mem::take(&mut dec), plain, "{}", c.name);

@@ -2,12 +2,12 @@
 #
 # Location (first match wins):
 #   --config PATH on the command line
-#   the HERMITTY_CONFIG environment variable
-#   Linux:   $XDG_CONFIG_HOME/hermitty/config.toml (else ~/.config/hermitty/config.toml)
-#   Windows: %APPDATA%\hermitty\config.toml
+#   the CRABITTY_CONFIG environment variable
+#   Linux:   $XDG_CONFIG_HOME/crabitty/config.toml (else ~/.config/crabitty/config.toml)
+#   Windows: %APPDATA%\crabitty\config.toml
 # A system-wide file is read first and the user file is layered over it:
-#   Linux:   /etc/xdg/hermitty/config.toml (first entry of XDG_CONFIG_DIRS)
-#   Windows: %PROGRAMDATA%\hermitty\config.toml
+#   Linux:   /etc/xdg/crabitty/config.toml (first entry of XDG_CONFIG_DIRS)
+#   Windows: %PROGRAMDATA%\crabitty\config.toml
 # Command-line options `-o key.path=value` (value in TOML syntax) come last,
 # for example: -o font.size=13 -o 'colors.background="#101010"'
 #
@@ -32,7 +32,7 @@ version = 1
 # { dark = "...", light = "..." } to follow the system's preference.
 # Explicit [colors] keys override the theme. User themes live in the
 # "themes" directory next to this file.
-theme = "hermit-crimson"
+theme = "crab-crimson"
 
 # The profile new tabs and windows use; unset uses [shell]. (new-surface)
 # default_profile = "work"
@@ -84,7 +84,7 @@ builtin_box_drawing = true
 [colors]
 # Colours are "#rrggbb". (all live) Every colour key left unset takes the
 # theme's value; the values shown are the default theme's
-# (hermit-crimson). A key set here overrides every theme.
+# (crab-crimson). A key set here overrides every theme.
 # foreground = "#ededed"
 # background = "#000000"
 # Cursor colour; unset (and not set by the theme) uses the foreground of
@@ -154,7 +154,7 @@ login = false
 # working_directory = "/home/me/src"
 # Extra environment variables for the program. (new-surface)
 env = {}
-# TERM for the program; unset uses xterm-hermitty when that terminfo
+# TERM for the program; unset uses xterm-crabitty when that terminfo
 # entry is installed, else xterm-256color. (new-surface)
 # term = "xterm-256color"
 # When the program exits: "close", "hold" or "hold_on_error". (live)
@@ -333,7 +333,7 @@ reattach_banner = true
 # whether to attach read-only.
 # host = {}
 # [session.host."prod1"]
-# remote_command = "~/.local/bin/hermitty"
+# remote_command = "~/.local/bin/crabitty"
 # read_only = false
 
 [sessiond]

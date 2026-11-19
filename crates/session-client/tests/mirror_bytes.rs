@@ -7,15 +7,15 @@ mod mirror_support;
 
 use std::time::{Duration, Instant};
 
-use hermitty_session_client::blobs::BlobCache;
-use hermitty_session_client::mirror::{
+use crabitty_session_client::blobs::BlobCache;
+use crabitty_session_client::mirror::{
     ACK_BYTES, ACK_DELAY, Mirror, MirrorError, MirrorRequest, MirrorSetup, ScreenReason,
 };
-use hermitty_session_proto::ids::Instance;
-use hermitty_session_proto::msg::SnapshotMode;
-use hermitty_vt_core::config::ImageLimits;
-use hermitty_vt_core::graphics::ImageState;
-use hermitty_vt_core::{CONFORMANCE_REV, Config, Limits as VtLimits, Size};
+use crabitty_session_proto::ids::Instance;
+use crabitty_session_proto::msg::SnapshotMode;
+use crabitty_vt_core::config::ImageLimits;
+use crabitty_vt_core::graphics::ImageState;
+use crabitty_vt_core::{CONFORMANCE_REV, Config, Limits as VtLimits, Size};
 use mirror_support::{
     Daemon, ScriptedDaemon, assert_same, decode_images, deliver_blobs, mirror, place, pump, rgba,
     transmit,
@@ -249,7 +249,7 @@ fn image_eviction_does_not_depend_on_decode_timing() {
             "the late mirror has not decoded yet"
         );
     }
-    let ids = |t: &hermitty_vt_core::Terminal| -> Vec<u32> {
+    let ids = |t: &crabitty_vt_core::Terminal| -> Vec<u32> {
         let mut v: Vec<u32> = t.images().map(|i| i.id).collect();
         v.sort_unstable();
         v
@@ -372,8 +372,8 @@ fn a_mirror_with_a_pane_drives_the_windows_pane() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use hermitty_core::{Pane, PaneEvent, PaneSource, Waker};
-    use hermitty_vt_core::config::EngineRole;
+    use crabitty_core::{Pane, PaneEvent, PaneSource, Waker};
+    use crabitty_vt_core::config::EngineRole;
 
     #[derive(Default)]
     struct Remote(Mutex<Vec<Vec<u8>>>);
@@ -381,7 +381,7 @@ fn a_mirror_with_a_pane_drives_the_windows_pane() {
         fn write(&self, b: Vec<u8>) {
             self.0.lock().unwrap().push(b);
         }
-        fn resize(&self, _: hermitty_pty::WinSize) {}
+        fn resize(&self, _: crabitty_pty::WinSize) {}
         fn terminate(&self) {}
         fn engine_role(&self) -> EngineRole {
             EngineRole::Mirror
@@ -424,7 +424,7 @@ fn a_mirror_with_a_pane_drives_the_windows_pane() {
     assert!(pane.take_dirty());
     assert!(
         std::iter::from_fn(|| pane.try_event())
-            .any(|e| e == PaneEvent::Engine(hermitty_vt_core::Event::TitleChanged))
+            .any(|e| e == PaneEvent::Engine(crabitty_vt_core::Event::TitleChanged))
     );
     assert_eq!(m.digest(), d.t().digest());
 

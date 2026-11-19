@@ -10,14 +10,14 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use hermitty_core::Pane;
-use hermitty_core::layout::PaneId as CorePaneId;
-use hermitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
-use hermitty_session_client::AttachedSession;
-use hermitty_session_proto::ids::{Instance, PaneId};
-use hermitty_session_proto::msg::{BulkMsg, ControlMsg, Role, SnapshotMode, StreamMsg};
-use hermitty_session_proto::{BLOB_CHUNK_MAX, Message, features};
-use hermitty_vt_core::graphics::ImageState;
+use crabitty_core::Pane;
+use crabitty_core::layout::PaneId as CorePaneId;
+use crabitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
+use crabitty_session_client::AttachedSession;
+use crabitty_session_proto::ids::{Instance, PaneId};
+use crabitty_session_proto::msg::{BulkMsg, ControlMsg, Role, SnapshotMode, StreamMsg};
+use crabitty_session_proto::{BLOB_CHUNK_MAX, Message, features};
+use crabitty_vt_core::graphics::ImageState;
 use mirror_support::{Daemon, FULL, place, rgba, transmit};
 use support::{EPOCH, FakeDaemon, QueueDialer, attach_with, doc, pair, server_hello, timing};
 

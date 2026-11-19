@@ -5,7 +5,7 @@ Two levels:
 1. **Logic** without the host: ordinary unit tests (`cargo test`, `go test`) of code that does not
    call host functions.
 2. **The whole plugin**: the built component, run from `cargo test` by the **test kit**
-   (`crates/plugin-testkit` in the checkout, crate `hermitty-plugin-testkit`). The test kit runs
+   (`crates/plugin-testkit` in the checkout, crate `crabitty-plugin-testkit`). The test kit runs
    the real plugin host (the same activation, capability checks, limits, storage and event queues
    as the terminal) with fakes around it: scriptable panes, a UI that records what the plugin asks
    for and lets the test answer, an in-memory keychain, a fixed clipboard, scripted network
@@ -17,7 +17,7 @@ Two levels:
 
 ```toml
 [dev-dependencies]
-hermitty-plugin-testkit = { path = "/path/to/checkout/crates/plugin-testkit" }
+crabitty-plugin-testkit = { path = "/path/to/checkout/crates/plugin-testkit" }
 ```
 
 (The test kit is a native crate with the WebAssembly runtime and a compiler inside; the first
@@ -32,7 +32,7 @@ harmless.)
 `tests/plugin.rs`:
 
 ```rust
-use hermitty_plugin_testkit::author::prelude::*;
+use crabitty_plugin_testkit::author::prelude::*;
 
 fn kit() -> Testkit {
     // Builds the component (cargo build --release --target wasm32-wasip2,
@@ -115,7 +115,7 @@ others when an action runs.
 | `capability_uses()` | `(capability, target)` pairs the host logged |
 | `set_enabled(false/true)` | live disable and enable |
 
-Everything is re-exported by `hermitty_plugin_testkit::author::prelude::*` (`PaneId(n)`,
+Everything is re-exported by `crabitty_plugin_testkit::author::prelude::*` (`PaneId(n)`,
 `WindowId(n)` and friends wrap the numbers the plugin sees).
 
 Pane ids: the ids the plugin sees are the numbers given to `FakePanes::pane(id, ...)` and
@@ -141,13 +141,13 @@ plugin (it needs Rust as above, plus Go and componentize-go on `PATH`):
 ```text
 my-plugin/
   go.mod  main.go  plugin.toml
-  kit-test/Cargo.toml          [package] ..., [dev-dependencies] hermitty-plugin-testkit = { path = ".../crates/plugin-testkit" }, [workspace]
+  kit-test/Cargo.toml          [package] ..., [dev-dependencies] crabitty-plugin-testkit = { path = ".../crates/plugin-testkit" }, [workspace]
   kit-test/src/lib.rs          (empty)
   kit-test/tests/plugin.rs
 ```
 
 ```rust
-use hermitty_plugin_testkit::author::prelude::*;
+use crabitty_plugin_testkit::author::prelude::*;
 
 #[test]
 fn greet() {
@@ -178,13 +178,13 @@ edition = "2024"
 publish = false
 
 [dev-dependencies]
-hermitty-plugin-testkit = { path = "/path/to/checkout/crates/plugin-testkit" }
+crabitty-plugin-testkit = { path = "/path/to/checkout/crates/plugin-testkit" }
 
 [workspace]
 ```
 
 ## By hand
 
-`hermitty +plugin dev DIR` with `plugins.developer_mode = true` loads the plugin into a running
+`crabitty +plugin dev DIR` with `plugins.developer_mode = true` loads the plugin into a running
 terminal and reloads it when the directory changes (`save-state` hands state to the next instance).
 The plugin's log is on its page in Settings → Plugins.

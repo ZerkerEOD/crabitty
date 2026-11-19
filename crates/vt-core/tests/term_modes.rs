@@ -3,13 +3,13 @@
 
 mod term_support;
 
-use hermitty_vt_core::grid::Screen;
-use hermitty_vt_core::input::{MouseEncoding, MouseTracking};
-use hermitty_vt_core::term::ModeState;
-use hermitty_vt_core::{Event, Mode, Size};
+use crabitty_vt_core::grid::Screen;
+use crabitty_vt_core::input::{MouseEncoding, MouseTracking};
+use crabitty_vt_core::term::ModeState;
+use crabitty_vt_core::{Event, Mode, Size};
 use term_support::*;
 
-fn events(t: &mut hermitty_vt_core::Terminal) -> Vec<Event> {
+fn events(t: &mut crabitty_vt_core::Terminal) -> Vec<Event> {
     t.drain_events().collect()
 }
 
@@ -362,7 +362,7 @@ fn decscl_soft_resets_and_selects_controls() {
     assert_eq!(t.mode(Mode::Ansi(4)), ModeState::Reset);
     t.advance(b"x");
     let st = *t.grid().active_row(1).unwrap().cell(2).unwrap().style();
-    assert_eq!(st, hermitty_vt_core::grid::Style::DEFAULT);
+    assert_eq!(st, crabitty_vt_core::grid::Style::DEFAULT);
     // An invalid level is ignored.
     t.advance(b"\x1b[?6h\x1b[42\"p");
     assert_eq!(t.mode(Mode::Dec(6)), ModeState::Set);

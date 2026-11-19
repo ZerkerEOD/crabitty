@@ -27,7 +27,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hermitty_plugin_api::{Capability, PluginId, TrustLevel};
+use crabitty_plugin_api::{Capability, PluginId, TrustLevel};
 
 /// Archive limits (hostile input).
 pub mod limits {
@@ -56,9 +56,9 @@ pub struct Layout {
 
 impl Layout {
     /// The store over the application's directories
-    /// ([`hermitty_config::dirs::AppDirs`], the one resolver every
+    /// ([`crabitty_config::dirs::AppDirs`], the one resolver every
     /// executable uses).
-    pub fn from_dirs(d: hermitty_config::dirs::AppDirs) -> Self {
+    pub fn from_dirs(d: crabitty_config::dirs::AppDirs) -> Self {
         Self {
             data: d.data,
             state: d.state,
@@ -71,7 +71,7 @@ impl Layout {
     /// The store of this user and executable; `None` without a home
     /// directory.
     pub fn platform() -> Option<Self> {
-        hermitty_config::dirs::AppDirs::from_env().map(Self::from_dirs)
+        crabitty_config::dirs::AppDirs::from_env().map(Self::from_dirs)
     }
 
     /// `<data>/plugins`.
@@ -183,7 +183,7 @@ impl Layout {
     pub fn cached_archive(&self, sha256_hex: &str) -> PathBuf {
         self.archive_cache_dir().join(format!(
             "{sha256_hex}.{}",
-            hermitty_brand::PLUGIN_PACKAGE_EXTENSION
+            crabitty_brand::PLUGIN_PACKAGE_EXTENSION
         ))
     }
 
@@ -222,7 +222,7 @@ pub enum InstallError {
     /// The archive is malformed or over a limit.
     Archive(String),
     /// The manifest inside is invalid.
-    Manifest(hermitty_plugin_api::ManifestError),
+    Manifest(crabitty_plugin_api::ManifestError),
     /// The signature does not verify, or names another plugin.
     Signature(crate::signature::VerifyError),
     /// Untrusted plugins are blocked (`plugins.allow_untrusted = false`).
@@ -298,7 +298,7 @@ pub struct Confirmations {
 #[derive(Clone, Debug)]
 pub struct Staged {
     /// The manifest inside.
-    pub manifest: hermitty_plugin_api::Manifest,
+    pub manifest: crabitty_plugin_api::Manifest,
     /// Verified signature, if any.
     pub verified: Option<crate::signature::Verified>,
     /// SHA-256 of the archive.
@@ -348,7 +348,7 @@ pub trait Installer {
     fn commit(
         &mut self,
         staged: Staged,
-        granted: &[hermitty_plugin_api::Capability],
+        granted: &[crabitty_plugin_api::Capability],
     ) -> Result<(), InstallError>;
     /// Removes a plugin, its grants and (if `purge`) its data.
     fn remove(&mut self, id: &PluginId, purge: bool) -> Result<(), InstallError>;
@@ -365,7 +365,7 @@ impl Installer for NullInstaller {
     fn commit(
         &mut self,
         _staged: Staged,
-        _granted: &[hermitty_plugin_api::Capability],
+        _granted: &[crabitty_plugin_api::Capability],
     ) -> Result<(), InstallError> {
         Err(InstallError::NotImplemented)
     }
@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn layout_from_the_application_directories() {
         let env = |k: &str| (k == "HOME").then(|| std::ffi::OsString::from("/h"));
-        let d = hermitty_config::dirs::AppDirs::resolve(false, &env, None).unwrap();
+        let d = crabitty_config::dirs::AppDirs::resolve(false, &env, None).unwrap();
         let l = Layout::from_dirs(d.clone());
         assert_eq!(l.data, d.data);
         assert_eq!(l.state, d.state);

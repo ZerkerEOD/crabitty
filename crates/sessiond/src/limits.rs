@@ -4,13 +4,13 @@
 //!
 //! A configured value outside `1..=hard maximum` is clamped (the config
 //! crate already validates the ranges; the clamp keeps a hand-built
-//! [`hermitty_config::remote::SessiondLimits`] safe too). Exceeding a limit
+//! [`crabitty_config::remote::SessiondLimits`] safe too). Exceeding a limit
 //! refuses the new item with a [`LimitRefusal`] whose message the client
 //! shows; nothing that exists is ever evicted to make room.
 
-use hermitty_config::remote::SessiondLimits;
-use hermitty_core::session_layout::LayoutRules;
-use hermitty_session_proto::msg::LimitSummary;
+use crabitty_config::remote::SessiondLimits;
+use crabitty_core::session_layout::LayoutRules;
+use crabitty_session_proto::msg::LimitSummary;
 
 /// Hard maxima of spec 4.5.
 pub mod hard {
@@ -219,7 +219,7 @@ impl std::fmt::Display for LimitRefusal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_config::units::ByteSize;
+    use crabitty_config::units::ByteSize;
 
     #[test]
     fn defaults_are_the_spec_table() {

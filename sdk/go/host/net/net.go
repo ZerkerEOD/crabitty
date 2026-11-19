@@ -6,9 +6,9 @@
 package net
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	wn "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_net"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	wn "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_net"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // KeyValue is a header (name and value).

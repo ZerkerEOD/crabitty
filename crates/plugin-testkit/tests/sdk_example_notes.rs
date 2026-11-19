@@ -3,8 +3,8 @@
 //! entries and settings, through the SDK's ergonomic layer. The component
 //! is committed (`fixtures/notes.wasm`; rebuilt by `fixtures/build-sdk.sh`).
 
-use hermitty_core::plugins::{PanelContent, PluginRequest, UiEvent};
-use hermitty_plugin_testkit::{Testkit, fixtures_dir};
+use crabitty_core::plugins::{PanelContent, PluginRequest, UiEvent};
+use crabitty_plugin_testkit::{Testkit, fixtures_dir};
 
 fn manifest() -> String {
     std::fs::read_to_string(

@@ -2,10 +2,10 @@
 //! user profiles, detected profiles, hiding, the reserved prefix, the default
 //! profile and the palette's `new_tab:<id>` entries.
 
-use hermitty_config::model::Profile;
-use hermitty_config::profile::UnknownProfile;
-use hermitty_config::{Config, Layer};
-use hermitty_core::profile::{
+use crabitty_config::model::Profile;
+use crabitty_config::profile::UnknownProfile;
+use crabitty_config::{Config, Layer};
+use crabitty_core::profile::{
     Detected, ShellKind, entries, offered, palette_entries, resolve, resolve_default,
 };
 
@@ -110,7 +110,7 @@ fn hiding_and_turning_detection_off() {
 #[test]
 fn a_user_profile_never_replaces_a_detected_id() {
     let text = "[profile.\"auto:shell:/usr/bin/zsh\"]\nprogram = \"/usr/bin/zsh\"\n";
-    let messages: Vec<String> = match hermitty_config::parse_str(text, Layer::User) {
+    let messages: Vec<String> = match crabitty_config::parse_str(text, Layer::User) {
         Ok(l) => {
             assert!(
                 !l.config.profile.contains_key("auto:shell:/usr/bin/zsh"),
@@ -215,7 +215,7 @@ fn menu_entries_and_palette() {
     );
     assert_eq!(p[0].title, "New tab: Work");
     assert_eq!(p[0].keywords, "/usr/bin/bash");
-    assert_eq!(p[0].category, hermitty_core::action::Category::Tab);
+    assert_eq!(p[0].category, crabitty_core::action::Category::Tab);
     for x in &p {
         assert_eq!(x.action.id(), "new_tab");
     }

@@ -32,7 +32,7 @@ impl Endpoint {
         if s.is_empty() || s.len() > ENDPOINT_MAX {
             return Err("an address is 1 to 255 characters");
         }
-        if let Ok(a) = hermitty_session_transport::parse_endpoint(s) {
+        if let Ok(a) = crabitty_session_transport::parse_endpoint(s) {
             return Ok(Self::Addr(a));
         }
         if s.starts_with('[') || s.contains('%') {
@@ -58,7 +58,7 @@ impl Endpoint {
     /// The text kept in the known-daemons file.
     pub(crate) fn text(&self) -> String {
         match self {
-            Self::Addr(a) => hermitty_session_transport::format_endpoint(*a),
+            Self::Addr(a) => crabitty_session_transport::format_endpoint(*a),
             Self::Name(h, p) => format!("{h}:{p}"),
         }
     }

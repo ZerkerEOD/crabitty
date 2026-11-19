@@ -8,7 +8,7 @@ kind = "service"
 # its own; the GUI part is io.zerkersec.agents-ui, over the `agents` channel.
 hosts = ["daemon"]
 description = "Sees and steers coding-agent sessions (Claude Code, Codex) running in session panes: status, transcripts, permission requests answered from a watching client."
-publisher = "Hermitty"
+publisher = "Crabitty"
 license = "Apache-2.0"
 activation = ["onHook:claude", "onHook:codex", "onChannel:agents", "onSession"]
 # Spec 17.8, with two corrections (see the plugin's README):

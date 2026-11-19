@@ -10,7 +10,7 @@
 //! The shell owns: process start-up rules for GTK (ADR 0109), the
 //! `GtkWindow`s and their `GtkGLArea`s, the GL symbol loader, translation
 //! of GTK key, pointer, scroll and focus events into
-//! [`hermitty_core::InputEvent`], the `GtkIMMulticontext`, `GdkClipboard`
+//! [`crabitty_core::InputEvent`], the `GtkIMMulticontext`, `GdkClipboard`
 //! (clipboard and primary), prompts and menus, the waker on the GLib
 //! main context, frame-clock presentation timings for the startup trace,
 //! and decorations. It owns no terminal logic.
@@ -20,7 +20,7 @@
 
 use std::process::ExitCode;
 
-use hermitty_core::LaunchOptions;
+use crabitty_core::LaunchOptions;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -74,7 +74,7 @@ pub fn run(options: LaunchOptions) -> ExitCode {
 /// dropped (the endpoint removed) instead.
 pub fn run_with_instance(
     options: LaunchOptions,
-    listener: Option<hermitty_ipc::Listener>,
+    listener: Option<crabitty_ipc::Listener>,
 ) -> ExitCode {
     #[cfg(target_os = "linux")]
     {
@@ -85,7 +85,7 @@ pub fn run_with_instance(
         let _ = (options, listener);
         eprintln!(
             "{}: the GTK shell runs on Linux only",
-            hermitty_brand::BINARY_NAME
+            crabitty_brand::BINARY_NAME
         );
         ExitCode::FAILURE
     }

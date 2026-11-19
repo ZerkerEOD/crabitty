@@ -3,7 +3,7 @@
 //! host daemon when it grants a watch and opened by the watcher. The relay
 //! stores and delivers them but cannot read or alter them.
 
-use hermitty_crypto::zeroize::{Zeroize as _, Zeroizing};
+use crabitty_crypto::zeroize::{Zeroize as _, Zeroizing};
 use serde::{Deserialize, Serialize};
 
 use crate::RelayError;
@@ -157,7 +157,7 @@ pub fn sanitise(s: &str) -> String {
 /// two notices and re-seals only when the label or tags change.
 pub fn seal_notice(k: &NotifyKey, handle: &[u8; 16], n: &Notice) -> Result<Vec<u8>, RelayError> {
     let p = n.to_json()?;
-    let sealed = hermitty_crypto::seal(k.bytes(), &crate::notice_aad(handle), &p);
+    let sealed = crabitty_crypto::seal(k.bytes(), &crate::notice_aad(handle), &p);
     if sealed.is_empty() {
         return Err(RelayError::Invalid("sealing failed"));
     }
@@ -174,7 +174,7 @@ pub fn seal_notice_with_nonce(
     n: &Notice,
 ) -> Result<Vec<u8>, RelayError> {
     let p = n.to_json()?;
-    let sealed = hermitty_crypto::seal_with_nonce(k.bytes(), nonce, &crate::notice_aad(handle), &p);
+    let sealed = crabitty_crypto::seal_with_nonce(k.bytes(), nonce, &crate::notice_aad(handle), &p);
     if sealed.is_empty() {
         return Err(RelayError::Invalid("sealing failed"));
     }
@@ -186,7 +186,7 @@ pub fn seal_notice_with_nonce(
 /// valid notice. The plaintext buffer is wiped.
 #[must_use]
 pub fn open_notice(k: &NotifyKey, handle: &[u8; 16], sealed: &[u8]) -> Option<Notice> {
-    let mut p = hermitty_crypto::open(k.bytes(), &crate::notice_aad(handle), sealed)?;
+    let mut p = crabitty_crypto::open(k.bytes(), &crate::notice_aad(handle), sealed)?;
     let n = Notice::from_json(&p).ok();
     p.zeroize();
     n

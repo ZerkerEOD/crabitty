@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-notify"
+name = "crabitty-notify"
 description = "Events, rules and notification delivery (owner spec's notify-core): the event envelope, the rules parser and evaluator, triggers, cooldowns and rate limits, the outbox journal and the channel trait."
 version.workspace = true
 edition.workspace = true
@@ -10,7 +10,7 @@ publish.workspace = true
 
 # Every dependency is already in the workspace graph (ADR 0108).
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 serde.workspace = true
 # The event envelope's stable external form (spec 12.1). MIT OR Apache-2.0.
 # `float_roundtrip`: numbers in `data` parse exactly, so an event's JSON is

@@ -5,8 +5,8 @@
 package storage
 
 import (
-	ws "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_storage"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	ws "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_storage"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Get returns a key's value; ok is false when the key does not exist.

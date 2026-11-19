@@ -4,7 +4,7 @@
 # Kept out of the repository workspace like the other plugins' fuzz
 # projects: it declares its own workspace, so the root `cargo` commands,
 # `cargo deny` and `just ci` never see libFuzzer. The target bodies are in
-# `hermitty_plugin_agents::fuzz`, which the stable test
+# `crabitty_plugin_agents::fuzz`, which the stable test
 # `tests/fuzz_replay.rs` also runs over `seeds/` and `regressions/`.
 #
 #   cd plugins/agents/fuzz && RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none \
@@ -14,7 +14,7 @@
 # `regressions/<target>/`.
 
 [package]
-name = "hermitty-plugin-agents-fuzz"
+name = "crabitty-plugin-agents-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -26,7 +26,7 @@ cargo-fuzz = true
 [dependencies]
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
-hermitty-plugin-agents = { path = ".." }
+crabitty-plugin-agents = { path = ".." }
 
 [workspace]
 members = ["."]

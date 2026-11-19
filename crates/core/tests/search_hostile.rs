@@ -6,10 +6,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::model::SearchCase;
-use hermitty_core::Waker;
-use hermitty_core::search::{Query, SearchError, Searcher, find_all};
-use hermitty_vt_core::{Config, Limits, Size, Terminal};
+use crabitty_config::model::SearchCase;
+use crabitty_core::Waker;
+use crabitty_core::search::{Query, SearchError, Searcher, find_all};
+use crabitty_vt_core::{Config, Limits, Size, Terminal};
 
 struct NoWake;
 impl Waker for NoWake {

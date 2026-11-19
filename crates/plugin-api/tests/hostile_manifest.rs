@@ -5,8 +5,8 @@
 //! fuzz target (cargo-fuzz, nightly) is added by the manifest work package
 //! and replays its corpus through the same `check` function.
 
-use hermitty_plugin_api::Manifest;
-use hermitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
+use crabitty_plugin_api::Manifest;
+use crabitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
 
 const SEEDS: &[&str] = &[
     r#"
@@ -214,7 +214,7 @@ fn check(bytes: &[u8]) {
             api_version: "x".into(),
             entries: vec![IndexEntry {
                 manifest: m,
-                trust: hermitty_plugin_api::TrustLevel::Unsigned,
+                trust: crabitty_plugin_api::TrustLevel::Unsigned,
                 enabled: true,
                 dir: "/p".into(),
                 manifest_stamp: FileStamp::default(),

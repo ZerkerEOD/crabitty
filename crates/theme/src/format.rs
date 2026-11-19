@@ -2,8 +2,8 @@
 //! located problems, and the writer.
 //!
 //! ```toml
-//! name = "hermit-crimson"     # required; lower-case words joined by `-`
-//! title = "Hermit Crimson"    # optional; derived from `name` when absent
+//! name = "crab-crimson"     # required; lower-case words joined by `-`
+//! title = "Crab Crimson"    # optional; derived from `name` when absent
 //! variant = "dark"            # required; "dark" or "light"
 //! author = "..."              # optional
 //! license = "Apache-2.0"      # optional
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn names() {
-        for ok in ["a", "hermit-crimson", "base16-3024", "x1-y2-z3"] {
+        for ok in ["a", "crab-crimson", "base16-3024", "x1-y2-z3"] {
             assert!(is_valid_name(ok), "{ok}");
         }
         for bad in [

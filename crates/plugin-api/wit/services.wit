@@ -1,4 +1,4 @@
-package hermitty:plugin@1.0.0-draft.1;
+package crabitty:plugin@1.0.0-draft.1;
 
 /// Per-plugin storage under the plugin's own data directory (spec 6.7). WASI
 /// filesystem access is not granted: this is the only filesystem a component

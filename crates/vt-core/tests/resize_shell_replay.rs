@@ -12,8 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_vt_core::grid::PromptKind;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::grid::PromptKind;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 fn case_dir(case: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -377,7 +377,7 @@ const FASTFETCH: &str = "\x1b[m\x1b[1m\x1b[37m\u{2502} \x1b[38;5;16m\u{f473}\x1b
 
 #[test]
 fn fastfetch_box_survives_a_drag_and_its_values_are_cube_colours() {
-    use hermitty_vt_core::Color;
+    use crabitty_vt_core::Color;
     let mut t = term(100, 8, FASTFETCH);
     let before = active(&t);
     for cols in [60, 30, 20, 45, 100] {
@@ -395,10 +395,10 @@ fn fastfetch_box_survives_a_drag_and_its_values_are_cube_colours() {
     assert_eq!(v.style().fg, Color::Palette(17));
     assert_eq!(
         t.palette_color(16),
-        hermitty_vt_core::grid::Rgb::new(0, 0, 0)
+        crabitty_vt_core::grid::Rgb::new(0, 0, 0)
     );
     assert_eq!(
         t.palette_color(17),
-        hermitty_vt_core::grid::Rgb::new(0, 0, 0x5f)
+        crabitty_vt_core::grid::Rgb::new(0, 0, 0x5f)
     );
 }

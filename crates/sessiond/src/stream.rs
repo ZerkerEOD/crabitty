@@ -11,24 +11,24 @@
 //!
 //! The daemon's panes are reached through [`StreamPane`] (the actor hands
 //! one per subscription; [`CorePane`] implements it for a
-//! `hermitty_core::Pane` spawned streamed), and client input through
+//! `crabitty_core::Pane` spawned streamed), and client input through
 //! [`InputSink`].
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use hermitty_core::stream::{Overwritten, StreamTap};
-use hermitty_session_proto::ids::{Instance, PaneId};
-use hermitty_session_proto::msg::{
+use crabitty_core::stream::{Overwritten, StreamTap};
+use crabitty_session_proto::ids::{Instance, PaneId};
+use crabitty_session_proto::msg::{
     BulkMsg, ControlMsg, ErrorAbout, ErrorCode, GoneReason, ResumePane, SnapshotMode, StreamMsg,
     SubscribeMode,
 };
-use hermitty_session_proto::records::TAG_DIGEST;
-use hermitty_session_proto::snapshot::{self, BlobRef, EncodeOptions};
-use hermitty_session_proto::{BLOB_CHUNK_MAX, Credits, Encoder, Lane, Limits, Message, ProtoError};
-use hermitty_vt_core::snapshot::{SaveOptions, SavedHistoryPage, SavedState};
-use hermitty_vt_core::{EngineParams, Terminal};
+use crabitty_session_proto::records::TAG_DIGEST;
+use crabitty_session_proto::snapshot::{self, BlobRef, EncodeOptions};
+use crabitty_session_proto::{BLOB_CHUNK_MAX, Credits, Encoder, Lane, Limits, Message, ProtoError};
+use crabitty_vt_core::snapshot::{SaveOptions, SavedHistoryPage, SavedState};
+use crabitty_vt_core::{EngineParams, Terminal};
 
 use crate::credits::{
     DigestCheck, ResumeFacts, ResumeVerdict, StreamPos, StreamStep, resume_verdict, screen_due,
@@ -60,7 +60,7 @@ pub trait StreamPane: Send + Sync {
     /// The oldest position the ring still holds.
     fn oldest(&self) -> u64;
     /// Whole records from `seq`, at most `max` bytes (at least one record
-    /// when any is available): `hermitty_core::stream::StreamTap::read_from`.
+    /// when any is available): `crabitty_core::stream::StreamTap::read_from`.
     fn read_from(&self, seq: u64, max: usize) -> Result<Vec<u8>, Overwritten>;
     /// The state with at most `history_rows` newest history rows, saved in
     /// layout `version` (6, 5 or 4; `None` for another), with the exact
@@ -105,7 +105,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// [`StreamPane`] for a `hermitty_core::Pane` spawned streamed
+/// [`StreamPane`] for a `crabitty_core::Pane` spawned streamed
 /// (`Pane::spawn_streamed`): its engine and its record ring. Snapshots
 /// and digests lock the engine first and read the ring's head inside the
 /// same hold (the pane's lock order: terminal, then ring).
@@ -137,7 +137,7 @@ impl CorePane {
 
     /// The streamed `pane` (`None` when it was not spawned streamed).
     #[must_use]
-    pub fn of(pane: &hermitty_core::Pane, instance: Instance) -> Option<Self> {
+    pub fn of(pane: &crabitty_core::Pane, instance: Instance) -> Option<Self> {
         Some(Self::new(
             pane.terminal().clone(),
             pane.stream()?.clone(),
@@ -1016,9 +1016,9 @@ impl Subscription {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use hermitty_session_proto::records::{Record, RecordReader};
-    use hermitty_session_proto::{Decoder, features};
-    use hermitty_vt_core::snapshot::SAVED_STATE_VERSION;
+    use crabitty_session_proto::records::{Record, RecordReader};
+    use crabitty_session_proto::{Decoder, features};
+    use crabitty_vt_core::snapshot::SAVED_STATE_VERSION;
 
     /// A pane for tests: an engine and a record ring under one lock, fed
     /// and resized by the test as `core::Pane`'s streamed paths do (the
@@ -1044,7 +1044,7 @@ pub(crate) mod tests {
 
         fn append(&self, g: &mut Inner, r: &Record<'_>) {
             let mut b = Vec::new();
-            hermitty_session_proto::records::append(&mut b, r);
+            crabitty_session_proto::records::append(&mut b, r);
             let at = g.2;
             g.2 += b.len() as u64;
             g.1.push_back((at, b));
@@ -1063,7 +1063,7 @@ pub(crate) mod tests {
 
         pub(crate) fn resize(&self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) {
             let mut g = lock(&self.inner);
-            g.0.resize(hermitty_vt_core::Size::new(cols, rows));
+            g.0.resize(crabitty_vt_core::Size::new(cols, rows));
             g.0.set_cell_pixels(cell_w, cell_h);
             self.append(
                 &mut g,
@@ -1160,7 +1160,7 @@ pub(crate) mod tests {
     fn core_pane_snapshots_at_the_ring_head() {
         let t = Arc::new(Mutex::new(Terminal::new(Default::default())));
         lock(&t).advance(b"core pane");
-        let tap = Arc::new(StreamTap::new(hermitty_core::stream::RingConfig::default()));
+        let tap = Arc::new(StreamTap::new(crabitty_core::stream::RingConfig::default()));
         let core = CorePane::new(t.clone(), tap, Instance(4));
         let snap = core.snapshot(Some(10), SAVED_STATE_VERSION).unwrap();
         assert_eq!(snap.seq, 0);
@@ -1216,7 +1216,7 @@ pub(crate) mod tests {
                     cell_w,
                     cell_h,
                 } => {
-                    t.resize(hermitty_vt_core::Size::new(cols, rows));
+                    t.resize(crabitty_vt_core::Size::new(cols, rows));
                     t.set_cell_pixels(cell_w, cell_h);
                 }
                 Record::Digest(_) => {}

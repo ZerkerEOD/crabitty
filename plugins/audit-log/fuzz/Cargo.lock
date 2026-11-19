@@ -75,6 +75,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-plugin-api"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "postcard",
+ "semver",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "crabitty-plugin-audit-log"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-plugin-api",
+ "crabitty-plugin-rpc",
+ "ed25519-dalek",
+ "getrandom 0.2.17",
+ "regex",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
+name = "crabitty-plugin-audit-log-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-plugin-audit-log",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-plugin-rpc"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -210,51 +255,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-plugin-api"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "postcard",
- "semver",
- "serde",
- "toml",
-]
-
-[[package]]
-name = "hermitty-plugin-audit-log"
-version = "0.0.0"
-dependencies = [
- "ed25519-dalek",
- "getrandom 0.2.17",
- "hermitty-brand",
- "hermitty-plugin-api",
- "hermitty-plugin-rpc",
- "regex",
- "serde_json",
- "sha2",
- "toml",
-]
-
-[[package]]
-name = "hermitty-plugin-audit-log-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-plugin-audit-log",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "hermitty-plugin-rpc"
-version = "0.0.0"
-dependencies = [
- "rustix",
-]
 
 [[package]]
 name = "hybrid-array"

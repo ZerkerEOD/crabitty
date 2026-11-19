@@ -11,10 +11,10 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use hermitty_core::events::CommandRecord;
-use hermitty_core::layout::{PaneId, TabId, WindowId};
-use hermitty_core::plugins::{CoreEvent, Invocation, PluginBridge, PluginRequest, UiEvent};
-use hermitty_plugin_testkit::{FakePanes, Testkit, fixtures_dir};
+use crabitty_core::events::CommandRecord;
+use crabitty_core::layout::{PaneId, TabId, WindowId};
+use crabitty_core::plugins::{CoreEvent, Invocation, PluginBridge, PluginRequest, UiEvent};
+use crabitty_plugin_testkit::{FakePanes, Testkit, fixtures_dir};
 
 const ID: &str = "dev.test.conformance";
 
@@ -25,7 +25,7 @@ fn warm(lang: &str) {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _g = LOCK.lock().unwrap();
     let bytes = std::fs::read(fixtures_dir().join(format!("conformance-{lang}.wasm"))).unwrap();
-    hermitty_plugin_testkit::InProcessCompiler::compile_bytes(&bytes).unwrap();
+    crabitty_plugin_testkit::InProcessCompiler::compile_bytes(&bytes).unwrap();
 }
 
 fn kit(lang: &str, granted: bool) -> Testkit {
@@ -533,7 +533,7 @@ fn save_state_survives_a_developer_reload_in_both_languages() {
             .start()
             .unwrap();
         assert_eq!(kit.host().add_dev(dir.clone()).unwrap(), ID);
-        let action = hermitty_config::ActionRef::parse(&format!("{ID}.step:log")).unwrap();
+        let action = crabitty_config::ActionRef::parse(&format!("{ID}.step:log")).unwrap();
         kit.host()
             .run_action(&action, Invocation::default())
             .unwrap();

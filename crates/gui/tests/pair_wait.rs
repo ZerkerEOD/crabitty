@@ -6,16 +6,16 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_gui::manage::{Context, run};
-use hermitty_gui::models::pairing_ui::{Answer, Request, RequestKind};
-use hermitty_session_client::{Connection, HelloOptions};
-use hermitty_session_proto::msg::{ClientKind, DeviceRole, Platform};
-use hermitty_sessiond::testing::{TestDaemon, TestDevice, TestOptions};
+use crabitty_gui::manage::{Context, run};
+use crabitty_gui::models::pairing_ui::{Answer, Request, RequestKind};
+use crabitty_session_client::{Connection, HelloOptions};
+use crabitty_session_proto::msg::{ClientKind, DeviceRole, Platform};
+use crabitty_sessiond::testing::{TestDaemon, TestDevice, TestOptions};
 
 fn connect(td: &TestDaemon) -> Connection {
-    let t = hermitty_session_transport::connect_local(
+    let t = crabitty_session_transport::connect_local(
         &td.endpoint(),
-        hermitty_session_transport::Autostart::Never,
+        crabitty_session_transport::Autostart::Never,
     )
     .expect("local socket");
     Connection::open(t, HelloOptions::new(ClientKind::Gui, "test")).expect("hello")
@@ -30,7 +30,7 @@ fn the_executor_answers_device_paired_from_the_daemons_event() {
     }) {
         Ok(td) => td,
         Err(e) => {
-            hermitty_sessiond::testing::skip("pair wait", &format!("{e:?}"));
+            crabitty_sessiond::testing::skip("pair wait", &format!("{e:?}"));
             return;
         }
     };

@@ -6,14 +6,14 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
 
-use hermitty_core::ConfirmRequest;
-use hermitty_core::plugins::{
+use crabitty_core::ConfirmRequest;
+use crabitty_core::plugins::{
     BridgeError, BridgeFactory, BridgeStart, BusEvent, ChannelEnd, ChannelOpen, Contributions,
     CoreEvent, HookReplier, HookRequest, Invocation, PaneAccess, PaneAccessError, PaneSnapshot,
     PluginBridge, PluginRequest, PluginsConfig, RemoteRequest, UiEvent,
 };
-use hermitty_session_proto::ids::{ClientId, PaneId};
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::ids::{ClientId, PaneId};
+use crabitty_session_proto::msg::{
     ConfirmChoice, ControlMsg, Message, PluginMsg as ProtoPluginMsg, Role,
 };
 
@@ -51,10 +51,10 @@ impl PluginBridge for Fake {
     }
     fn run_action(
         &mut self,
-        a: &hermitty_config::ActionRef,
+        a: &crabitty_config::ActionRef,
         _: Invocation,
-    ) -> Result<(), hermitty_core::action::ActionError> {
-        Err(hermitty_core::action::ActionError::Unknown(a.id().into()))
+    ) -> Result<(), crabitty_core::action::ActionError> {
+        Err(crabitty_core::action::ActionError::Unknown(a.id().into()))
     }
     fn ui_event(&mut self, plugin: &str, event: UiEvent) {
         self.seen.lock().unwrap().ui.push((plugin.into(), event));
@@ -109,14 +109,14 @@ impl PaneAccess for Panes {
     }
     fn read_rows(
         &self,
-        _: hermitty_core::layout::PaneId,
+        _: crabitty_core::layout::PaneId,
         _: u32,
         _: u32,
         _: usize,
     ) -> Result<Vec<String>, PaneAccessError> {
         Err(PaneAccessError::Gone)
     }
-    fn pane_pid(&self, pane: hermitty_core::layout::PaneId) -> Option<u32> {
+    fn pane_pid(&self, pane: crabitty_core::layout::PaneId) -> Option<u32> {
         (pane.0 == 3).then_some(100)
     }
 }
@@ -136,7 +136,7 @@ impl verify::ProcTree for Tree {
 }
 
 struct Wake;
-impl hermitty_core::Waker for Wake {
+impl crabitty_core::Waker for Wake {
     fn wake(&self) {}
 }
 
@@ -146,9 +146,9 @@ fn plugins(fake: &Fake) -> DaemonPlugins {
             factory: Arc::new(fake.clone()),
             config: PluginsConfig::default(),
             panes: Arc::new(Panes),
-            commands: Arc::new(hermitty_core::events::CommandLog::new()),
+            commands: Arc::new(crabitty_core::events::CommandLog::new()),
             waker: Arc::new(Wake),
-            host: hermitty_notify::HostRef {
+            host: crabitty_notify::HostRef {
                 id: "00112233445566aa".into(),
                 label: "box".into(),
                 tags: Vec::new(),
@@ -162,7 +162,7 @@ fn plugins(fake: &Fake) -> DaemonPlugins {
 struct Clients {
     target: Option<ConnId>,
     sent: Mutex<Vec<(ConnId, Message)>>,
-    raised: Mutex<Vec<hermitty_notify::Event>>,
+    raised: Mutex<Vec<crabitty_notify::Event>>,
     notified: Mutex<Vec<String>>,
 }
 
@@ -189,7 +189,7 @@ impl DaemonClients for Clients {
         Err("no".into())
     }
     fn send_text(&self, _: u64, _: &str, _: bool) {}
-    fn raise(&self, e: hermitty_notify::Event) {
+    fn raise(&self, e: crabitty_notify::Event) {
         self.raised.lock().unwrap().push(e);
     }
     fn log(&self, _: &str) {}
@@ -231,10 +231,10 @@ fn the_host_starts_lazily() {
     let p = plugins(&fake);
     assert!(!p.is_started());
     p.conn_closed(ConnId(1));
-    p.command_started(hermitty_core::plugins::CommandStart {
-        window: hermitty_core::layout::WindowId(1),
-        tab: hermitty_core::layout::TabId(1),
-        pane: hermitty_core::layout::PaneId(1),
+    p.command_started(crabitty_core::plugins::CommandStart {
+        window: crabitty_core::layout::WindowId(1),
+        tab: crabitty_core::layout::TabId(1),
+        pane: crabitty_core::layout::PaneId(1),
         command_line: None,
         cwd: None,
         started_at: std::time::SystemTime::UNIX_EPOCH,
@@ -279,7 +279,7 @@ fn hooks_split_the_name_verify_the_pane_and_fail_open() {
         vec!["PreToolUse".to_owned(), "x".to_owned()]
     );
     assert!(seen.hooks[0].verified);
-    assert_eq!(seen.hooks[0].pane, Some(hermitty_core::layout::PaneId(3)));
+    assert_eq!(seen.hooks[0].pane, Some(crabitty_core::layout::PaneId(3)));
     assert!(seen.hooks[1..].iter().all(|h| !h.verified));
 }
 
@@ -456,7 +456,7 @@ fn channels_route_by_connection_with_roles() {
                 ConnId(1),
                 Message::Plugin(ProtoPluginMsg::ChannelClose {
                     chan: 1,
-                    reason: hermitty_session_proto::msg::ChannelCloseReason::PluginGone
+                    reason: crabitty_session_proto::msg::ChannelCloseReason::PluginGone
                 })
             ),
         ]
@@ -654,13 +654,13 @@ fn emitted_events_are_plugin_events_with_untrusted_data() {
 fn bus_events_start_the_host_and_session_creation_activates() {
     let fake = Fake::default();
     let p = plugins(&fake);
-    let mut e = hermitty_notify::Event::new(
-        hermitty_notify::EventKind::SessionCreated,
-        hermitty_notify::Origin::Daemon,
-        hermitty_notify::HostRef::default(),
+    let mut e = crabitty_notify::Event::new(
+        crabitty_notify::EventKind::SessionCreated,
+        crabitty_notify::Origin::Daemon,
+        crabitty_notify::HostRef::default(),
         1,
     );
-    e.session = Some(hermitty_notify::SessionRef {
+    e.session = Some(crabitty_notify::SessionRef {
         id: 42,
         name: "main".into(),
     });
@@ -692,12 +692,12 @@ fn the_fuzz_body_survives_its_seeds() {
 fn the_hook_backstop_outlasts_every_declarable_timeout() {
     assert_eq!(
         crate::conn::MAX_HOOK_TIMEOUT_S,
-        u64::from(hermitty_plugin_api::manifest::MAX_HOOK_TIMEOUT_S)
+        u64::from(crabitty_plugin_api::manifest::MAX_HOOK_TIMEOUT_S)
     );
     assert!(
         crate::conn::HOOK_REPLY_DEADLINE
             > std::time::Duration::from_secs(u64::from(
-                hermitty_plugin_api::manifest::MAX_HOOK_TIMEOUT_S
+                crabitty_plugin_api::manifest::MAX_HOOK_TIMEOUT_S
             ))
     );
 }

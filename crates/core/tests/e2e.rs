@@ -14,11 +14,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::render::{Image, Renderer, SoftBackend};
-use hermitty_core::{InputEvent, KeyInput, LaunchOptions, Pane, PaneOptions, TerminalWindow};
-use hermitty_pty::WinSize;
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
-use hermitty_vt_core::{Screen, Size};
+use crabitty_core::render::{Image, Renderer, SoftBackend};
+use crabitty_core::{InputEvent, KeyInput, LaunchOptions, Pane, PaneOptions, TerminalWindow};
+use crabitty_pty::WinSize;
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_vt_core::{Screen, Size};
 use support::{RecordingHost, TestWaker, config, fonts, surface_for};
 
 fn which(prog: &str) -> Option<PathBuf> {
@@ -49,27 +49,27 @@ struct Live {
 }
 
 impl Live {
-    fn spawn(argv: &[&str], cols: u16, rows: u16, cfg: hermitty_config::Config) -> Self {
+    fn spawn(argv: &[&str], cols: u16, rows: u16, cfg: crabitty_config::Config) -> Self {
         let launch = LaunchOptions {
             command: argv.iter().map(Into::into).collect(),
             ..LaunchOptions::default()
         };
         let size = Size::new(cols, rows);
         let opts = PaneOptions {
-            command: hermitty_core::env::child_command(&cfg.shell, &launch, &[]),
+            command: crabitty_core::env::child_command(&cfg.shell, &launch, &[]),
             size: WinSize {
                 cols,
                 rows,
                 pixel_width: 0,
                 pixel_height: 0,
             },
-            engine: hermitty_core::apply::engine_config(&cfg, size),
+            engine: crabitty_core::apply::engine_config(&cfg, size),
         };
         let waker = Arc::new(TestWaker::default());
         let pane = Pane::spawn_local(opts, waker.clone()).expect("spawn");
         let renderer = Renderer::new(
             fonts(),
-            hermitty_core::apply::render_options(&cfg),
+            crabitty_core::apply::render_options(&cfg),
             surface_for(size, &cfg),
         );
         let mut window = TerminalWindow::new(cfg, pane, renderer);
@@ -200,7 +200,7 @@ impl Drop for Live {
     }
 }
 
-fn quiet_config() -> hermitty_config::Config {
+fn quiet_config() -> crabitty_config::Config {
     let mut c = config();
     c.shell.env.insert("PS1".into(), "e2e$ ".into());
     c.shell.env.insert("ENV".into(), String::new());
@@ -237,7 +237,7 @@ fn shell_prompt_echo_and_exit_status() {
     );
     assert_eq!(
         l.host.closed,
-        Some(Some(hermitty_pty::ExitStatus {
+        Some(Some(crabitty_pty::ExitStatus {
             code: Some(7),
             signal: None
         }))
@@ -259,7 +259,7 @@ fn environment_reaches_the_child() {
     );
     let want = format!(
         "xterm-256color|truecolor|{}|unset",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     );
     assert!(
         l.until(Duration::from_secs(10), |l| l.rows().contains(&want)),

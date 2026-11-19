@@ -53,18 +53,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::ids::{ChanId, ClientId, Instance, PaneId};
-use hermitty_session_proto::intent::IntentOutcome;
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::ids::{ChanId, ClientId, Instance, PaneId};
+use crabitty_session_proto::intent::IntentOutcome;
+use crabitty_session_proto::msg::{
     ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, GoneReason, InputMsg, LimitSummary,
     PluginMsg as WirePluginMsg, RefuseReason, Role, StreamMsg,
 };
-use hermitty_session_proto::{
+use crabitty_session_proto::{
     DEFAULT_MAX_FRAME, Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Lane, Limits,
     MAX_MAX_FRAME, MIN_MAX_FRAME, Message, PROTO_VERSION, features, kind_of,
 };
-use hermitty_session_transport::preamble::{self, PREAMBLE_LEN};
-use hermitty_session_transport::{PeerInfo, ShutdownHandle, Transport};
+use crabitty_session_transport::preamble::{self, PREAMBLE_LEN};
+use crabitty_session_transport::{PeerInfo, ShutdownHandle, Transport};
 
 use crate::credits::{ClientRates, ClockAction, ConnClock, Dropped, LogGate, OutboundGate};
 use crate::msg::{ActorMsg, ChannelMsg, CloseReason, ConnId, HookCall, HookReplyTx};
@@ -109,8 +109,8 @@ impl ServerInfo {
             daemon_epoch,
             host_label,
             daemon_key_id: None,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
             features: features::OFFERED,
             max_frame: MAX_MAX_FRAME,
             limits,
@@ -121,7 +121,7 @@ impl ServerInfo {
 /// The oldest saved-state layout the daemon can still write (vt-core's
 /// down-conversion, spec 4.4).
 pub const OLDEST_SAVED_STATE_VERSION: u32 =
-    hermitty_vt_core::snapshot::SAVED_STATE_VERSION_NO_IMAGES;
+    crabitty_vt_core::snapshot::SAVED_STATE_VERSION_NO_IMAGES;
 
 /// Times a connection keeps (spec 6.3, 6.11); tests shorten them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,7 +338,7 @@ pub fn negotiate(hello: &ControlMsg, s: &ServerInfo, peer: &PeerInfo) -> HelloOu
     else {
         return HelloOutcome::Close("the first message is not a hello");
     };
-    if *magic != hermitty_brand::SESSION_PROTO_MAGIC {
+    if *magic != crabitty_brand::SESSION_PROTO_MAGIC {
         return HelloOutcome::Close("wrong hello magic");
     }
     let major = PROTO_VERSION.0;
@@ -1377,7 +1377,7 @@ struct Reader {
     channels: BTreeSet<ChanId>,
     hook_busy: Arc<AtomicBool>,
     /// A local client's `Dial`: the transport goes to the dialler.
-    handover: Option<hermitty_session_proto::msg::DialTarget>,
+    handover: Option<crabitty_session_proto::msg::DialTarget>,
 }
 
 fn protocol(e: impl std::fmt::Display) -> CloseReason {
@@ -1467,7 +1467,7 @@ impl Reader {
         t: Box<dyn Transport>,
         sched: JoinHandle<()>,
         exit: &Receiver<()>,
-        target: hermitty_session_proto::msg::DialTarget,
+        target: crabitty_session_proto::msg::DialTarget,
     ) {
         let ended = self.shared.cmds.try_send(Cmd::Handover).is_ok()
             && matches!(
@@ -1527,7 +1527,7 @@ impl Reader {
             // turn the connection into an SSH peer (admin, `EnrollOverSsh`),
             // so it is refused whatever `PeerInfo::via_bridge` would do.
             Some(Prefix::Bridge(_))
-                if lock(&self.shared.peer).kind != hermitty_session_transport::PeerKind::Local =>
+                if lock(&self.shared.peer).kind != crabitty_session_transport::PeerKind::Local =>
             {
                 return Err(protocol("a bridge preamble on a network connection"));
             }
@@ -1640,9 +1640,9 @@ impl Reader {
                     ControlMsg::Error { code, message, .. } => (self.shared.log)(&format!(
                         "{}: client reported {code:?}: {}",
                         self.shared.peer_label(),
-                        hermitty_session_proto::text::sanitize(
+                        crabitty_session_proto::text::sanitize(
                             &message,
-                            hermitty_session_proto::text::MESSAGE_MAX
+                            crabitty_session_proto::text::MESSAGE_MAX
                         )
                     )),
                     ControlMsg::Ack {
@@ -1704,7 +1704,7 @@ impl Reader {
                     ControlMsg::Dial { target }
                         if self.cfg.dial.is_some()
                             && lock(&self.shared.peer).kind
-                                == hermitty_session_transport::PeerKind::Local =>
+                                == crabitty_session_transport::PeerKind::Local =>
                     {
                         // Supporter-services 6.5: the dialler takes this
                         // connection over (network peers go on to the
@@ -1792,7 +1792,7 @@ impl Reader {
         let mut slot = lock(&self.shared.channel_client);
         let id = match *slot {
             Some(id) => id,
-            None if create => *slot.insert(ClientId(hermitty_core::layout::WindowId::next().0)),
+            None if create => *slot.insert(ClientId(crabitty_core::layout::WindowId::next().0)),
             None => return None,
         };
         Some((id, role))
@@ -2189,7 +2189,7 @@ impl Scheduler {
             }
             Cmd::Close { bye, error } => {
                 if let Some(message) = error {
-                    let message = hermitty_session_proto::text::sanitize(&message, 1024);
+                    let message = crabitty_session_proto::text::sanitize(&message, 1024);
                     self.error(ControlMsg::Error {
                         code: ErrorCode::Protocol,
                         message,
@@ -2316,7 +2316,7 @@ impl Scheduler {
 pub fn fuzz_bridge_preamble(data: &[u8]) {
     let l = Limits::default();
     let mut peer = PeerInfo {
-        kind: hermitty_session_transport::PeerKind::Local,
+        kind: crabitty_session_transport::PeerKind::Local,
         admin: true,
         pid: Some(1),
         uid: Some(1000),
@@ -2328,7 +2328,7 @@ pub fn fuzz_bridge_preamble(data: &[u8]) {
     let len = match classify_prefix(rest, &l) {
         Some(Prefix::Bridge(p)) => {
             peer = peer.via_bridge(&p);
-            assert_eq!(peer.kind, hermitty_session_transport::PeerKind::Ssh);
+            assert_eq!(peer.kind, crabitty_session_transport::PeerKind::Ssh);
             assert!(peer.bridge_addr.as_ref().is_none_or(|a| {
                 a.len() <= preamble::ADDR_MAX && a.bytes().all(|b| b.is_ascii_graphic())
             }));
@@ -2374,12 +2374,12 @@ mod tests {
     use super::*;
     use crate::stream::StreamPane;
     use crate::stream::tests::{TestPane, apply, mirror};
-    use hermitty_session_proto::intent::Intent;
-    use hermitty_session_proto::msg::{
+    use crabitty_session_proto::intent::Intent;
+    use crabitty_session_proto::msg::{
         BulkMsg, ClipboardKind, ConfirmPrompt, Notification, SnapshotMode, SubscribeMode,
     };
-    use hermitty_session_proto::{FLAG_ZSTD, compress_body};
-    use hermitty_session_transport::PeerKind;
+    use crabitty_session_proto::{FLAG_ZSTD, compress_body};
+    use crabitty_session_transport::PeerKind;
     use std::io::Read;
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
@@ -2514,12 +2514,12 @@ mod tests {
 
     fn hello_msg(features: u64, max_frame: u32) -> Message {
         Message::Control(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "test".into(),
             client_kind: ClientKind::Test,
             features,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
             saved_state_versions: vec![6, 5, 4],
             max_frame,
             resume: false,
@@ -2648,7 +2648,7 @@ mod tests {
 
     fn hello_ctl(versions: [u16; 2], saved: Vec<u32>, rev: u32, features: u64) -> ControlMsg {
         ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions,
             app_version: "x".into(),
             client_kind: ClientKind::Gui,
@@ -3623,7 +3623,7 @@ mod tests {
         // The answer reopens the confirm gate.
         r.c.control(ControlMsg::ConfirmAnswer {
             id: 1,
-            choice: hermitty_session_proto::msg::ConfirmChoice::Decline,
+            choice: crabitty_session_proto::msg::ConfirmChoice::Decline,
         });
         assert!(wait_for(|| {
             matches!(
@@ -3653,7 +3653,7 @@ mod tests {
         for i in 0..50u16 {
             r.h.send(Message::Control(ControlMsg::PaneMeta {
                 pane: PaneId(1),
-                meta: hermitty_session_proto::layout::PaneMetaDoc {
+                meta: crabitty_session_proto::layout::PaneMetaDoc {
                     hold_text: Some(format!("{i}")),
                     jobs: vec![],
                 },
@@ -3800,7 +3800,7 @@ mod tests {
             pid: None,
             uid: None,
             bridge_addr: Some("100.64.0.9:5000".into()),
-            device: Some(hermitty_session_transport::DeviceRef {
+            device: Some(crabitty_session_transport::DeviceRef {
                 key_id: "ab".repeat(16),
             }),
             role_ceiling,
@@ -3955,7 +3955,7 @@ mod tests {
             }
         }
         assert_eq!(
-            m.save_state(&hermitty_vt_core::snapshot::SaveOptions { history_rows: None }),
+            m.save_state(&crabitty_vt_core::snapshot::SaveOptions { history_rows: None }),
             pane.state()
         );
         // An ack beyond what was sent closes the connection.
@@ -4098,7 +4098,7 @@ mod tests {
                 if h.lane == Lane::Bulk {
                     bulk_last = frames.len();
                     bulk_bytes += len;
-                    if h.flags & hermitty_session_proto::FLAG_MORE == 0 {
+                    if h.flags & crabitty_session_proto::FLAG_MORE == 0 {
                         pages += 1;
                     }
                 }

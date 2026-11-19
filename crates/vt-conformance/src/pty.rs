@@ -23,7 +23,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hermitty_vt_core::Size;
+use crabitty_vt_core::Size;
 
 /// A program to run on the PTY.
 #[derive(Clone, Debug, Default)]
@@ -108,7 +108,7 @@ mod imp {
 
     use super::{Pace, Program, Wait};
     use crate::{BoxError, Engine};
-    use hermitty_vt_core::Size;
+    use crabitty_vt_core::Size;
 
     /// A running program on a PTY.
     pub struct Bridge {
@@ -397,7 +397,7 @@ mod imp {
 
     use super::{Pace, Program, Wait};
     use crate::{BoxError, Engine};
-    use hermitty_vt_core::Size;
+    use crabitty_vt_core::Size;
 
     /// Stub: no PTY bridge on this platform yet (a ConPTY backend is planned).
     #[derive(Debug)]

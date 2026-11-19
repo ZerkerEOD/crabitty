@@ -3,7 +3,7 @@
 //! over `fuzz/seeds/` and `fuzz/regressions/`. Each body must never panic
 //! on any input; the assertions are the properties the parsers promise.
 
-use hermitty_crypto::KeyId;
+use crabitty_crypto::KeyId;
 
 use crate::{Grant, Service, ServiceUrl};
 

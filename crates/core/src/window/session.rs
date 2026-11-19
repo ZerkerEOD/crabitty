@@ -29,15 +29,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use hermitty_config::Config;
-use hermitty_render::ChromeItem;
-use hermitty_session_proto::intent::{
+use crabitty_config::Config;
+use crabitty_render::ChromeItem;
+use crabitty_session_proto::intent::{
     self as pi, Intent, IntentOutcome, Launch, ParkReason, RestoreHow, SizePolicy,
 };
-use hermitty_session_proto::layout::PaneFacts;
-use hermitty_session_proto::msg::{ClipboardKind as WireClipboard, ConfirmChoice, GoneReason};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::config::EngineRole;
+use crabitty_session_proto::layout::PaneFacts;
+use crabitty_session_proto::msg::{ClipboardKind as WireClipboard, ConfirmChoice, GoneReason};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::config::EngineRole;
 
 use super::model::{wp, wt};
 use super::{BannerKind, PaneState, Pending, TerminalWindow};
@@ -252,7 +252,7 @@ impl SessionView {
 /// configuration's size in the mirror role, over a source that drops input
 /// and is never resized by the window.
 pub(super) fn placeholder_pane(config: &Config, text: &str, waker: Arc<dyn Waker>) -> Pane {
-    let size = hermitty_vt_core::Size::new(config.window.columns, config.window.rows);
+    let size = crabitty_vt_core::Size::new(config.window.columns, config.window.rows);
     let mut engine = crate::apply::engine_config(config, size);
     engine.role = EngineRole::Mirror;
     let (pane, mut input) = Pane::from_source(Terminal::new(engine), Arc::new(Placeholder), waker);
@@ -301,8 +301,8 @@ pub(super) fn preview_of(lines: &[String], rows: usize) -> Vec<String> {
 
 /// `colors.letterbox`, else the background mixed 8 % towards the
 /// foreground (spec 5.3).
-fn letterbox_color(c: &hermitty_config::model::Colors) -> [u8; 4] {
-    let rgba = |v: hermitty_config::ColorValue| [v.r, v.g, v.b, 255];
+fn letterbox_color(c: &crabitty_config::model::Colors) -> [u8; 4] {
+    let rgba = |v: crabitty_config::ColorValue| [v.r, v.g, v.b, 255];
     if let Some(l) = c.letterbox {
         return rgba(l);
     }
@@ -846,7 +846,7 @@ impl TerminalWindow {
                 st.profile_title = title;
                 st.integrated = f.integrated;
                 if let Some(e) = &f.exited {
-                    st.exited.get_or_insert(Some(hermitty_pty::ExitStatus {
+                    st.exited.get_or_insert(Some(crabitty_pty::ExitStatus {
                         code: e.code,
                         signal: e.signal,
                     }));
@@ -995,7 +995,7 @@ impl TerminalWindow {
         kind: WireClipboard,
         data: &[u8],
     ) {
-        use hermitty_config::model::Osc52Write;
+        use crabitty_config::model::Osc52Write;
         if self.config.clipboard.osc52_write == Osc52Write::Deny {
             return;
         }
@@ -1012,7 +1012,7 @@ impl TerminalWindow {
         pane: PaneId,
         kind: WireClipboard,
     ) {
-        use hermitty_config::model::Osc52Read;
+        use crabitty_config::model::Osc52Read;
         let refuse = self.config.clipboard.osc52_read == Osc52Read::Deny;
         if refuse {
             if let Some(s) = &self.session {

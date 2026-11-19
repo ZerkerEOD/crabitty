@@ -18,12 +18,12 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_plugin_api::{Capability, GrantMode};
-use hermitty_plugin_package::fsutil::read_capped;
-use hermitty_plugin_package::installer::{FsInstaller, sig_path};
-use hermitty_plugin_package::lockfile::Source;
-use hermitty_plugin_package::rollback::UpdateCheck;
-use hermitty_plugin_package::store::{Installer as _, Layout, Staged, limits};
+use crabitty_plugin_api::{Capability, GrantMode};
+use crabitty_plugin_package::fsutil::read_capped;
+use crabitty_plugin_package::installer::{FsInstaller, sig_path};
+use crabitty_plugin_package::lockfile::Source;
+use crabitty_plugin_package::rollback::UpdateCheck;
+use crabitty_plugin_package::store::{Installer as _, Layout, Staged, limits};
 
 use crate::consent::InstallConsent;
 
@@ -182,7 +182,7 @@ impl FileInstall {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_plugin_package::archive::{PackEntry, pack};
+    use crabitty_plugin_package::archive::{PackEntry, pack};
 
     fn package(dir: &Path, version: &str) -> PathBuf {
         let manifest = format!(
@@ -247,6 +247,6 @@ mod tests {
         f.confirm(Confirmation::Downgrade);
         assert!(matches!(f.next(), Step::Consent(_)));
         f.commit(&[]).unwrap();
-        let _ = hermitty_plugin_package::fsutil::remove_tree(&root);
+        let _ = crabitty_plugin_package::fsutil::remove_tree(&root);
     }
 }

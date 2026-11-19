@@ -4,10 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use hermitty_core::layout::{PaneId, TabId};
-use hermitty_core::session_layout::WireIds;
-use hermitty_session_proto::ids as wire;
-use hermitty_session_proto::intent::{Intent, TaskSelector};
+use crabitty_core::layout::{PaneId, TabId};
+use crabitty_core::session_layout::WireIds;
+use crabitty_session_proto::ids as wire;
+use crabitty_session_proto::intent::{Intent, TaskSelector};
 
 /// The mapping of one attachment. Wire ids are daemon-scoped, so a new
 /// daemon epoch starts a new map ([`IdMap::clear`]).
@@ -127,7 +127,7 @@ impl WireIds for IdMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_session_proto::intent::{Launch, RestoreHow};
+    use crabitty_session_proto::intent::{Launch, RestoreHow};
 
     #[test]
     fn fresh_ids_are_stable_and_map_back() {
@@ -149,7 +149,7 @@ mod tests {
         let t = m.tab(30);
         let i = Intent::Split {
             pane: wire::PaneId(a.0),
-            axis: hermitty_session_proto::intent::Axis::Vertical,
+            axis: crabitty_session_proto::intent::Axis::Vertical,
             launch: Launch::default(),
         };
         let Some(Intent::Split { pane, .. }) = m.intent_to_wire(&i) else {

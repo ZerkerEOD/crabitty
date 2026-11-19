@@ -13,7 +13,7 @@
 //! SSH prompts (spec 7.2): one askpass endpoint
 //! (`session_transport::askpass::AskpassServer`) per attachment serves
 //! every `ssh` run of it, reconnects included; its prompts go to the
-//! core's broker (`hermitty_core::instance::askpass_ask`), which shows them
+//! core's broker (`crabitty_core::instance::askpass_ask`), which shows them
 //! in a window, and the dialer holds the hello timer while one is open and
 //! for [`AFTER_ANSWER`] after. The helper `ssh` runs is the session
 //! executable (its helper mode). Without a runtime directory, a helper or
@@ -26,21 +26,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::Config;
-use hermitty_core::Waker;
-use hermitty_core::instance::AskpassKind;
-use hermitty_core::layout::{PaneId, TabId};
-use hermitty_core::session::{
+use crabitty_config::Config;
+use crabitty_core::Waker;
+use crabitty_core::instance::AskpassKind;
+use crabitty_core::layout::{PaneId, TabId};
+use crabitty_core::session::{
     AttachTarget, ChannelId, ClientAnswer, ConnectionState, IntentId, Presence, Role,
     SessionConnector, SessionInfo, SessionInfoView, SessionLink, SessionUpdate, ViewMode,
 };
-use hermitty_session_client::{
+use crabitty_session_client::{
     AttachKind, AttachRequest, BlobCache, ClientError, Connection, Dialer, HelloOptions, Timing,
 };
-use hermitty_session_proto::intent::{Intent, IntentOutcome};
-use hermitty_session_proto::msg::{Area, AttachParams, ClientKind, SessionTarget, Subscription};
-use hermitty_session_transport::askpass::{AskKind, AskRequest, AskpassServer, AskpassUi};
-use hermitty_session_transport::{
+use crabitty_session_proto::intent::{Intent, IntentOutcome};
+use crabitty_session_proto::msg::{Area, AttachParams, ClientKind, SessionTarget, Subscription};
+use crabitty_session_transport::askpass::{AskKind, AskRequest, AskpassServer, AskpassUi};
+use crabitty_session_transport::{
     AskpassEnv, Autostart, Endpoint, SshOptions, SshTarget, Transport, TransportError,
 };
 
@@ -65,7 +65,7 @@ fn session_binary() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let name = format!(
         "{}{}",
-        hermitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::SESSION_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     );
     let dir = exe.parent()?;
@@ -76,7 +76,7 @@ fn session_binary() -> Option<PathBuf> {
     let lib = dir
         .parent()?
         .join("lib")
-        .join(hermitty_brand::DIR_NAME)
+        .join(crabitty_brand::DIR_NAME)
         .join(&name);
     lib.is_file().then_some(lib)
 }
@@ -114,7 +114,7 @@ impl AskpassUi for BrokerUi {
             AskKind::Confirm => AskpassKind::Confirm,
             AskKind::Notice => AskpassKind::Notice,
         };
-        let answer = hermitty_core::instance::askpass_ask(&r.text, kind);
+        let answer = crabitty_core::instance::askpass_ask(&r.text, kind);
         *lock(&self.prompts.closed) = Some(Instant::now());
         self.prompts.open.fetch_sub(1, Ordering::SeqCst);
         answer
@@ -135,7 +135,7 @@ impl Dialer for LocalDialer {
             },
             None => Autostart::Never,
         };
-        hermitty_session_transport::connect_local(&self.endpoint, start)
+        crabitty_session_transport::connect_local(&self.endpoint, start)
     }
 }
 
@@ -149,7 +149,7 @@ struct SshDialer {
 
 impl Dialer for SshDialer {
     fn dial(&self) -> Result<Box<dyn Transport>, TransportError> {
-        hermitty_session_transport::connect_ssh_with(&self.target, &self.options)
+        crabitty_session_transport::connect_ssh_with(&self.target, &self.options)
     }
     fn alias(&self) -> Option<String> {
         Some(self.target.alias.clone())
@@ -175,7 +175,7 @@ pub struct Connector {
     /// (nothing of it before the first frame).
     config: Arc<std::sync::OnceLock<Config>>,
     /// Where the configuration comes from (`--config`, `-o`).
-    launch: Option<hermitty_core::LaunchOptions>,
+    launch: Option<crabitty_core::LaunchOptions>,
     /// One blob cache per process (spec 6.7).
     blobs: Arc<BlobCache>,
     /// The local daemon's endpoint (`None`: from the environment).
@@ -198,18 +198,18 @@ impl std::fmt::Debug for Connector {
 /// `transport.restored` (remote-sessions spec 12.2, 12.3: the client raises
 /// them and evaluates them with its own `[notify]` rules): the GUI's local
 /// event bus, set by the executable at start ([`set_transport_events`]).
-static TRANSPORT_EVENTS: Mutex<Option<Arc<dyn hermitty_session_client::TransportEvents>>> =
+static TRANSPORT_EVENTS: Mutex<Option<Arc<dyn crabitty_session_client::TransportEvents>>> =
     Mutex::new(None);
 
 /// Sets (or with `None` clears) the process's transport event sink, used
 /// by connections made afterwards.
-pub fn set_transport_events(e: Option<Arc<dyn hermitty_session_client::TransportEvents>>) {
+pub fn set_transport_events(e: Option<Arc<dyn crabitty_session_client::TransportEvents>>) {
     *TRANSPORT_EVENTS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = e;
 }
 
-fn transport_events() -> Option<Arc<dyn hermitty_session_client::TransportEvents>> {
+fn transport_events() -> Option<Arc<dyn crabitty_session_client::TransportEvents>> {
     TRANSPORT_EVENTS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -218,8 +218,8 @@ fn transport_events() -> Option<Arc<dyn hermitty_session_client::TransportEvents
 
 /// Installs a [`Connector`] as the core's session connector; its
 /// configuration is loaded as `launch` loads it, on first use.
-pub fn install(launch: &hermitty_core::LaunchOptions) {
-    hermitty_core::instance::set_session_connector(Some(Arc::new(Connector::lazy(launch))));
+pub fn install(launch: &crabitty_core::LaunchOptions) {
+    crabitty_core::instance::set_session_connector(Some(Arc::new(Connector::lazy(launch))));
 }
 
 impl Connector {
@@ -238,13 +238,13 @@ impl Connector {
 
     /// A connector whose configuration loads on first use as `launch`
     /// loads it.
-    pub fn lazy(launch: &hermitty_core::LaunchOptions) -> Self {
+    pub fn lazy(launch: &crabitty_core::LaunchOptions) -> Self {
         Self {
             config: Arc::new(std::sync::OnceLock::new()),
-            launch: Some(hermitty_core::LaunchOptions {
+            launch: Some(crabitty_core::LaunchOptions {
                 config: launch.config.clone(),
                 overrides: launch.overrides.clone(),
-                ..hermitty_core::LaunchOptions::default()
+                ..crabitty_core::LaunchOptions::default()
             }),
             blobs: BlobCache::shared(),
             endpoint: None,
@@ -254,7 +254,7 @@ impl Connector {
 
     fn config(&self) -> &Config {
         self.config.get_or_init(|| match &self.launch {
-            Some(l) => hermitty_core::Startup::load(l).config,
+            Some(l) => crabitty_core::Startup::load(l).config,
             None => Config::default(),
         })
     }
@@ -272,7 +272,7 @@ impl Connector {
         if let Some(e) = &self.endpoint {
             return Ok(e.clone());
         }
-        let dirs = hermitty_config::dirs::AppDirs::from_env()
+        let dirs = crabitty_config::dirs::AppDirs::from_env()
             .ok_or("no home directory to find the background session service in")?;
         Endpoint::from_env_or(&dirs).map_err(|e| e.to_string())
     }
@@ -290,7 +290,7 @@ impl Connector {
                 },
             }));
         };
-        hermitty_session_transport::validate_alias(alias)
+        crabitty_session_transport::validate_alias(alias)
             .map_err(|e| format!("not an SSH alias: {e:?}"))?;
         let remote_command = self
             .config()
@@ -320,7 +320,7 @@ impl Connector {
     /// directory or helper, Windows): `ssh` runs in batch mode.
     #[allow(clippy::type_complexity)]
     fn askpass(&self) -> Option<(Arc<dyn AskpassEnv>, PathBuf, Arc<Prompts>)> {
-        let runtime = hermitty_config::dirs::AppDirs::from_env()?.runtime?;
+        let runtime = crabitty_config::dirs::AppDirs::from_env()?.runtime?;
         let tool = self.session_binary.clone().or_else(session_binary)?;
         let prompts = Arc::new(Prompts::default());
         let server = AskpassServer::start_with_limit(
@@ -351,9 +351,9 @@ impl Connector {
     /// (`Dial`, supporter-services spec 6.5), never starting it.
     pub fn paired_dialer(
         &self,
-        target: hermitty_session_proto::msg::DialTarget,
+        target: crabitty_session_proto::msg::DialTarget,
     ) -> Result<Arc<dyn Dialer>, String> {
-        Ok(Arc::new(hermitty_session_client::DialDialer {
+        Ok(Arc::new(crabitty_session_client::DialDialer {
             local: self.local_endpoint()?,
             target,
         }))
@@ -379,8 +379,8 @@ impl Connector {
     fn paired_target(
         &self,
         daemon: &str,
-        via: Option<hermitty_core::launch::PairedVia>,
-    ) -> Result<(hermitty_session_proto::msg::DialTarget, String), String> {
+        via: Option<crabitty_core::launch::PairedVia>,
+    ) -> Result<(crabitty_session_proto::msg::DialTarget, String), String> {
         resolve_paired(&self.known()?, daemon, via)
     }
 
@@ -391,8 +391,8 @@ impl Connector {
     fn connection_with(&self, dialer: Arc<dyn Dialer>) -> Result<Connection, String> {
         let mut conn =
             Connection::dial(dialer, self.hello(), Timing::default()).map_err(|e| text(&e))?;
-        let size = hermitty_vt_core::Size::new(80, 24);
-        conn.set_engine_config(hermitty_core::apply::engine_config(self.config(), size));
+        let size = crabitty_vt_core::Size::new(80, 24);
+        conn.set_engine_config(crabitty_core::apply::engine_config(self.config(), size));
         conn.set_blob_cache(self.blobs.clone());
         if let Some(e) = transport_events() {
             conn.set_transport_events(e);
@@ -498,10 +498,10 @@ impl Connector {
             area: Area { cols, rows },
             cell_px,
             subscribe: match self.config().session.subscribe {
-                hermitty_config::remote::Subscribe::All => Subscription::All,
-                hermitty_config::remote::Subscribe::Visible => Subscription::Visible,
+                crabitty_config::remote::Subscribe::All => Subscription::All,
+                crabitty_config::remote::Subscribe::Visible => Subscription::Visible,
             },
-            presence: hermitty_session_proto::msg::Presence {
+            presence: crabitty_session_proto::msg::Presence {
                 focused: true,
                 ..Default::default()
             },
@@ -533,10 +533,10 @@ impl Connector {
             // daemon adopts a local tmux server.
             return Err(format!(
                 "tmux on this host is attached through the background session service: run `{0} tmux adopt -t NAME`, then `{0} attach -t tmux:NAME --window`; a host alias attaches a remote tmux server",
-                hermitty_brand::BINARY_NAME
+                crabitty_brand::BINARY_NAME
             ));
         };
-        hermitty_session_transport::validate_alias(alias)
+        crabitty_session_transport::validate_alias(alias)
             .map_err(|e| format!("not an SSH alias: {e:?}"))?;
         let (askpass, tool) = match self.askpass() {
             Some((env, tool, _)) => (Some(env), tool),
@@ -549,7 +549,7 @@ impl Connector {
             tool,
             extra: Vec::new(),
         };
-        hermitty_session_client::tmux::attach_tmux(&target, session)
+        crabitty_session_client::tmux::attach_tmux(&target, session)
     }
 }
 
@@ -575,9 +575,9 @@ fn paired_label(daemon: &str) -> String {
 pub fn resolve_paired(
     known: &[manage::Paired],
     daemon: &str,
-    via: Option<hermitty_core::launch::PairedVia>,
-) -> Result<(hermitty_session_proto::msg::DialTarget, String), String> {
-    use hermitty_core::launch::PairedVia;
+    via: Option<crabitty_core::launch::PairedVia>,
+) -> Result<(crabitty_session_proto::msg::DialTarget, String), String> {
+    use crabitty_core::launch::PairedVia;
     let d = if is_key_id(daemon) {
         let id = daemon.to_ascii_lowercase();
         known.iter().find(|k| {
@@ -603,10 +603,10 @@ pub fn resolve_paired(
         return Err(format!(
             "the key of {} changed (known key {}, presented key {}): check the host's fingerprint on the host itself, then pair again",
             name,
-            hermitty_session_client::fingerprint(&d.info.key_id),
+            crabitty_session_client::fingerprint(&d.info.key_id),
             presented.map_or_else(
                 || "not reported".to_owned(),
-                |p| hermitty_session_client::fingerprint(&p)
+                |p| crabitty_session_client::fingerprint(&p)
             ),
         ));
     }
@@ -627,15 +627,15 @@ pub fn resolve_paired(
 #[cfg(test)]
 mod paired_tests {
     use super::*;
-    use hermitty_core::launch::PairedVia;
-    use hermitty_session_proto::msg::{DeviceRole, DialTarget};
+    use crabitty_core::launch::PairedVia;
+    use crabitty_session_proto::msg::{DeviceRole, DialTarget};
 
     fn known(name: &str, b: u8, direct: bool, hosted: bool) -> manage::Paired {
         let mut key = [b; 65];
         key[0] = 4;
-        let key_id = hermitty_session_client::key_id(&key);
+        let key_id = crabitty_session_client::key_id(&key);
         manage::Paired {
-            info: hermitty_session_proto::msg::KnownDaemonInfo {
+            info: crabitty_session_proto::msg::KnownDaemonInfo {
                 key_id,
                 name: name.into(),
                 endpoints: if direct {
@@ -699,8 +699,8 @@ mod paired_tests {
         }
         let e = resolve_paired(&[d.clone()], "box", None).unwrap_err();
         assert!(e.contains("changed") && e.contains("pair again"), "{e}");
-        assert!(e.contains(&hermitty_session_client::fingerprint(&d.info.key_id)));
-        assert!(e.contains(&hermitty_session_client::fingerprint(&[9; 16])));
+        assert!(e.contains(&crabitty_session_client::fingerprint(&d.info.key_id)));
+        assert!(e.contains(&crabitty_session_client::fingerprint(&[9; 16])));
     }
 }
 
@@ -720,14 +720,14 @@ impl SessionConnector for Connector {
         conn.list(true).map_err(|e| text(&e))
     }
 
-    fn known_daemons(&self) -> Result<Vec<hermitty_core::session_picker::KnownDaemon>, String> {
+    fn known_daemons(&self) -> Result<Vec<crabitty_core::session_picker::KnownDaemon>, String> {
         Ok(self.known()?.iter().map(manage::picker_daemon).collect())
     }
 
     fn list_paired(
         &self,
         daemon: &str,
-        via: Option<hermitty_core::launch::PairedVia>,
+        via: Option<crabitty_core::launch::PairedVia>,
     ) -> Result<Vec<SessionInfo>, String> {
         let (target, _) = self.paired_target(daemon, via)?;
         let mut conn = self.connection_with(self.paired_dialer(target)?)?;
@@ -751,10 +751,10 @@ impl SessionConnector for Connector {
             AttachTarget::Tmux { alias, .. } => alias.as_deref(),
         };
         if let Some(a) = alias {
-            hermitty_session_transport::validate_alias(a)
+            crabitty_session_transport::validate_alias(a)
                 .map_err(|e| format!("not an SSH alias: {e:?}"))?;
         }
-        hermitty_core::instance::set_askpass_waker(waker.clone());
+        crabitty_core::instance::set_askpass_waker(waker.clone());
         let name = match &o.target {
             AttachTarget::Local { session, .. }
             | AttachTarget::Ssh { session, .. }
@@ -855,7 +855,7 @@ impl PendingLink {
                 st.link = Some(link);
             }
             Err(why) => {
-                let why = hermitty_core::notify::sanitize(&why, 256);
+                let why = crabitty_core::notify::sanitize(&why, 256);
                 if let Some(i) = st.info.as_mut() {
                     i.state = ConnectionState::Closed(why.clone());
                 }

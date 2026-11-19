@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-image"
+name = "crabitty-image"
 description = "Decoder for inline images (Kitty graphics protocol): zlib, PNG, RGB and RGBA to premultiplied RGBA, on its own worker threads, within a process-wide memory budget."
 version.workspace = true
 edition.workspace = true
@@ -9,11 +9,11 @@ repository.workspace = true
 publish.workspace = true
 
 # ADR 0129: decoding lives outside the zero-dependency engine. Both crates are
-# already in the workspace graph (png through hermitty-text, miniz_oxide
+# already in the workspace graph (png through crabitty-text, miniz_oxide
 # 0.8.9 through png), so cargo deny sees no new crate (ADR 0108).
 # png: MIT OR Apache-2.0. miniz_oxide: MIT OR Zlib OR Apache-2.0.
 [dependencies]
-hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+crabitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 miniz_oxide = "0.8.9"
 png = { version = "0.18.1", default-features = false }
 

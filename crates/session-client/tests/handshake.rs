@@ -5,9 +5,9 @@ mod support;
 
 use std::time::Duration;
 
-use hermitty_session_client::{ClientError, Connection, HelloOptions};
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, RefuseReason};
-use hermitty_session_proto::{FLAG_ZSTD, Lane, features};
+use crabitty_session_client::{ClientError, Connection, HelloOptions};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, RefuseReason};
+use crabitty_session_proto::{FLAG_ZSTD, Lane, features};
 use support::{EPOCH, frame, open_with, pair, raw_control, server_hello, timing};
 
 const T: Duration = Duration::from_secs(5);
@@ -47,11 +47,11 @@ fn the_hello_is_answered_and_features_are_the_intersection() {
     else {
         panic!()
     };
-    assert_eq!(magic, hermitty_brand::SESSION_PROTO_MAGIC);
+    assert_eq!(magic, crabitty_brand::SESSION_PROTO_MAGIC);
     assert_eq!(versions, [1, 1]);
     assert_eq!(client_kind, ClientKind::Test);
     assert_eq!(f, features::OFFERED);
-    assert_eq!(conformance_rev, hermitty_vt_core::CONFORMANCE_REV);
+    assert_eq!(conformance_rev, crabitty_vt_core::CONFORMANCE_REV);
     assert_eq!(saved_state_versions, vec![6, 5, 4]);
     assert_eq!(max_frame, 1 << 20);
     assert!(!resume);
@@ -212,7 +212,7 @@ fn hello_strings_over_their_caps_close() {
 #[test]
 fn a_compressed_frame_before_the_hello_closes() {
     let (kind, body) = raw_control(&server_hello(0, 1));
-    let z = hermitty_session_proto::compress_body(&body);
+    let z = crabitty_session_proto::compress_body(&body);
     refused_hello(frame(Lane::Control, kind, FLAG_ZSTD, &z));
 }
 
@@ -238,22 +238,22 @@ fn a_daemon_that_closes_during_the_hello_is_a_transport_error() {
 /// A dialer whose transport has a prompt open until `answered` (an SSH
 /// askpass prompt, spec 7.2).
 struct Prompting {
-    transport: std::sync::Mutex<Option<Box<dyn hermitty_session_transport::Transport>>>,
+    transport: std::sync::Mutex<Option<Box<dyn crabitty_session_transport::Transport>>>,
     answered: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl hermitty_session_client::Dialer for Prompting {
+impl crabitty_session_client::Dialer for Prompting {
     fn dial(
         &self,
     ) -> Result<
-        Box<dyn hermitty_session_transport::Transport>,
-        hermitty_session_transport::TransportError,
+        Box<dyn crabitty_session_transport::Transport>,
+        crabitty_session_transport::TransportError,
     > {
         self.transport
             .lock()
             .unwrap()
             .take()
-            .ok_or(hermitty_session_transport::TransportError::NotRunning)
+            .ok_or(crabitty_session_transport::TransportError::NotRunning)
     }
     fn awaiting_user(&self) -> bool {
         !self.answered.load(std::sync::atomic::Ordering::SeqCst)

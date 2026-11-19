@@ -10,9 +10,9 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
-use hermitty_plugin_api::{Manifest, PluginKind, TrustLevel};
-use hermitty_plugin_package::store::Layout;
+use crabitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
+use crabitty_plugin_api::{Manifest, PluginKind, TrustLevel};
+use crabitty_plugin_package::store::Layout;
 
 /// Writes the index atomically (temporary file, rename).
 pub fn write(layout: &Layout, index: &ManifestIndex) -> std::io::Result<()> {
@@ -124,7 +124,7 @@ pub fn rebuild(layout: &Layout, previous: Option<&ManifestIndex>) -> ManifestInd
     }
     entries.sort_by(|a, b| a.manifest.id.as_str().cmp(b.manifest.id.as_str()));
     ManifestIndex {
-        api_version: hermitty_plugin_api::API_VERSION.into(),
+        api_version: crabitty_plugin_api::API_VERSION.into(),
         entries,
     }
 }

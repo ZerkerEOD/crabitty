@@ -96,6 +96,131 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-broker-client"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "crabitty-brand",
+ "crabitty-crypto",
+ "crabitty-session-proto",
+ "crabitty-session-tls",
+ "crabitty-session-transport",
+ "crabitty-ws",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "crabitty-broker-client-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-broker-client",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-config"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-theme",
+ "notify",
+ "postcard",
+ "schemars",
+ "serde",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
+name = "crabitty-crypto"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "crabitty-brand",
+ "crabitty-keychain",
+ "zeroize",
+]
+
+[[package]]
+name = "crabitty-ipc"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "postcard",
+ "rustix",
+ "serde",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "crabitty-keychain"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "rustix",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "crabitty-session-proto"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "postcard",
+ "serde",
+]
+
+[[package]]
+name = "crabitty-session-tls"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-crypto",
+ "crabitty-session-transport",
+ "crabitty-ws",
+ "rustls",
+]
+
+[[package]]
+name = "crabitty-session-transport"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-config",
+ "crabitty-ipc",
+ "crabitty-session-proto",
+ "getrandom 0.2.17",
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "crabitty-theme"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "crabitty-ws"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "crabitty-crypto",
+ "rustix",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -174,129 +299,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-broker-client"
-version = "0.0.0"
-dependencies = [
- "base64",
- "hermitty-brand",
- "hermitty-crypto",
- "hermitty-session-proto",
- "hermitty-session-tls",
- "hermitty-session-transport",
- "hermitty-ws",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hermitty-broker-client-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-broker-client",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "hermitty-config"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-theme",
- "notify",
- "postcard",
- "schemars",
- "serde",
- "toml",
- "toml_edit",
-]
-
-[[package]]
-name = "hermitty-crypto"
-version = "0.0.0"
-dependencies = [
- "aws-lc-rs",
- "hermitty-brand",
- "hermitty-keychain",
- "zeroize",
-]
-
-[[package]]
-name = "hermitty-ipc"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "postcard",
- "rustix",
- "serde",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "hermitty-keychain"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "rustix",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "hermitty-session-proto"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "postcard",
- "serde",
-]
-
-[[package]]
-name = "hermitty-session-tls"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-crypto",
- "hermitty-session-transport",
- "rustls",
-]
-
-[[package]]
-name = "hermitty-session-transport"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "hermitty-brand",
- "hermitty-config",
- "hermitty-ipc",
- "hermitty-session-proto",
- "rustix",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "hermitty-theme"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "hermitty-ws"
-version = "0.0.0"
-dependencies = [
- "base64",
- "hermitty-crypto",
-]
 
 [[package]]
 name = "indexmap"

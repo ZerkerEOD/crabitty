@@ -10,7 +10,7 @@
 # where the executable is taken from BIN_DIR (the cargo target directory of
 # the profile, after `cargo build --workspace --bins`). DEST defaults to
 # BIN_DIR/plugins, the first place the GUI's host looks
-# (`hermitty_config::dirs::AppDirs`: `<exe dir>/plugins`). Files are hard
+# (`crabitty_config::dirs::AppDirs`: `<exe dir>/plugins`). Files are hard
 # links where the file system allows it, else copies.
 #
 #   scripts/stage-bundled-plugins.sh target/debug [DEST]

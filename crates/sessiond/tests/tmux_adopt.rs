@@ -8,12 +8,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
-use hermitty_session_proto::msg::{ControlMsg, Role, SessionTarget};
-use hermitty_sessiond::limits::DaemonLimits;
-use hermitty_sessiond::testing::{TestDaemon, TestOptions, attach_params};
-use hermitty_sessiond::tmux::adopt::{TmuxIo, TmuxSettings};
-use hermitty_sessiond::tmux::fake::{FakeConn, FakeTmux};
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+use crabitty_session_proto::msg::{ControlMsg, Role, SessionTarget};
+use crabitty_sessiond::limits::DaemonLimits;
+use crabitty_sessiond::testing::{TestDaemon, TestOptions, attach_params};
+use crabitty_sessiond::tmux::adopt::{TmuxIo, TmuxSettings};
+use crabitty_sessiond::tmux::fake::{FakeConn, FakeTmux};
 
 const T: Duration = Duration::from_secs(10);
 
@@ -152,8 +152,8 @@ fn read_only_clients_of_an_adopted_session_are_refused() {
 
 #[test]
 fn adopting_is_an_admin_request() {
-    use hermitty_session_proto::features;
-    use hermitty_session_proto::msg::{ClientKind, ErrorCode};
+    use crabitty_session_proto::features;
+    use crabitty_session_proto::msg::{ClientKind, ErrorCode};
     let (d, tmux) = daemon();
     // The refusal says what the request needs (an admin), not that the
     // peer is read-only (it may not be).
@@ -370,7 +370,7 @@ fn hook_env_names_no_pane_to_a_caller_outside_it() {
 /// before tmux is even started.
 #[test]
 fn an_adoption_over_the_session_limit_is_refused() {
-    use hermitty_session_proto::msg::{Area, ErrorCode};
+    use crabitty_session_proto::msg::{Area, ErrorCode};
     let spawned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (d, tmux) = {
         let n = Arc::clone(&spawned);

@@ -5,7 +5,7 @@
 //! 1. parse: the Kitty graphics escape (base64, 4096-byte chunks as the
 //!    protocol documentation recommends) fed to `Terminal::advance` in
 //!    64 KiB pieces, as the pane's IO thread does;
-//! 2. decode: `hermitty_image::decode` of the job (what a decoder thread
+//! 2. decode: `crabitty_image::decode` of the job (what a decoder thread
 //!    does: RGBA to premultiplied RGBA);
 //! 3. capture: `Renderer::capture_view` under the (here uncontended) lock;
 //! 4. prepare: `Renderer::prepare_scene` (texture staging, quads);
@@ -21,14 +21,14 @@
 
 use std::time::Instant;
 
-use hermitty_core::render::{
+use crabitty_core::render::{
     Backend, Image, Renderer, Scene, SceneView, SoftBackend, SurfaceSize, ViewInput, ViewKey,
     Viewport,
 };
-use hermitty_image::{Budget, decode};
-use hermitty_render_wgpu::{GpuContext, GpuOptions, WgpuBackend, WgpuTarget};
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_image::{Budget, decode};
+use crabitty_render_wgpu::{GpuContext, GpuOptions, WgpuBackend, WgpuTarget};
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 const W: u32 = 1920;
 const H: u32 = 1080;
@@ -126,7 +126,7 @@ fn main() {
             ..FontConfig::default()
         },
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .expect("test font");
     let m = fonts.metrics();
@@ -153,10 +153,10 @@ fn main() {
                     ..FontConfig::default()
                 },
                 Scale(1.0),
-                Some(&hermitty_text::test_fonts::mono_record()),
+                Some(&crabitty_text::test_fonts::mono_record()),
             )
             .expect("test font"),
-            hermitty_core::render::RenderOptions::default(),
+            crabitty_core::render::RenderOptions::default(),
             surface,
         );
         let t = Instant::now();
@@ -204,7 +204,7 @@ fn main() {
         let prepared = renderer.prepare_scene(
             wgpu_backend.as_ref().map_or_else(
                 || SoftBackend::new().caps(),
-                hermitty_core::render::Backend::caps,
+                crabitty_core::render::Backend::caps,
             ),
             &scene,
         );

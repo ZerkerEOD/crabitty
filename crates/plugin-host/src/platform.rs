@@ -8,8 +8,8 @@
 
 use std::sync::Arc;
 
-use hermitty_core::plugins::{BridgeFactory, NullBridge, PluginBridge, PluginsConfig};
-use hermitty_plugin_package::store::Layout;
+use crabitty_core::plugins::{BridgeFactory, NullBridge, PluginBridge, PluginsConfig};
+use crabitty_plugin_package::store::Layout;
 
 use crate::bridge::{HostOptions, PluginHost};
 use crate::env::HostServices;
@@ -72,9 +72,9 @@ impl PlatformFactory {
     /// `systemd-creds`, the file backend) rooted at `secrets_dir`, the
     /// daemon's own secrets directory. Nothing starts until the daemon
     /// first needs a plugin.
-    pub fn daemon(dirs: hermitty_config::dirs::AppDirs, secrets_dir: &std::path::Path) -> Self {
+    pub fn daemon(dirs: crabitty_config::dirs::AppDirs, secrets_dir: &std::path::Path) -> Self {
         let tool = crate::seams::ToolCompiler::beside_current_exe().map(|c| c.tool);
-        let chain = hermitty_keychain::headless_chain(secrets_dir, tool.as_deref());
+        let chain = crabitty_keychain::headless_chain(secrets_dir, tool.as_deref());
         Self::new()
             .headless()
             .with_layout(Layout::from_dirs(dirs))
@@ -121,10 +121,10 @@ impl PlatformFactory {
     /// ledger and use log (spec 7.2), the shell's clipboard, the compiler;
     /// the user's plugin settings arrive through `PluginBridge::configure`.
     pub fn services(&self, layout: &Layout) -> HostServices {
-        use hermitty_plugin_package::grants::{CapabilityLog, FileLedger, MAX_LOG_BYTES};
+        use crabitty_plugin_package::grants::{CapabilityLog, FileLedger, MAX_LOG_BYTES};
         let mut s = HostServices::default();
         let grants =
-            hermitty_plugin_package::grants::read_grants(&layout.grants_file()).unwrap_or_default();
+            crabitty_plugin_package::grants::read_grants(&layout.grants_file()).unwrap_or_default();
         let ledger = FileLedger::new(
             layout.grants_file(),
             grants,

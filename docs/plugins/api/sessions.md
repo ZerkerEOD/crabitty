@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/sessions@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/sessions@1.0.0-draft.1`.
 
 Sessions of the session daemon (remote-sessions spec 5 and 16.2). In the
 daemon these are its sessions; in the GUI the sessions it is attached

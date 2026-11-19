@@ -3,7 +3,7 @@
 //! 14.4). The daemon links no GIO, so it starts this helper once per
 //! notification.
 //!
-//! Reads one request in `hermitty_notify::desktop_helper`'s format from
+//! Reads one request in `crabitty_notify::desktop_helper`'s format from
 //! standard input (bounded: at most [`REQUEST_MAX`] bytes are read, more is
 //! refused) and calls `org.freedesktop.Notifications.Notify` on the session
 //! bus (`DBUS_SESSION_BUS_ADDRESS`, else `$XDG_RUNTIME_DIR/bus`; never
@@ -32,7 +32,7 @@
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use hermitty_notify::desktop_helper::{self, BODY_MAX, DesktopResponse, DesktopStatus, TITLE_MAX};
+use crabitty_notify::desktop_helper::{self, BODY_MAX, DesktopResponse, DesktopStatus, TITLE_MAX};
 
 use crate::secret::{clip, read_bounded};
 
@@ -116,10 +116,10 @@ pub fn main(args: &[String]) -> ExitCode {
 
 #[cfg(target_os = "linux")]
 mod platform {
+    use crabitty_keychain::secret_service::session_address;
+    use crabitty_notify::desktop_helper::{DesktopRequest, DesktopResponse, DesktopStatus};
     use gio::glib;
     use gio::prelude::*;
-    use hermitty_keychain::secret_service::session_address;
-    use hermitty_notify::desktop_helper::{DesktopRequest, DesktopResponse, DesktopStatus};
 
     use super::{escape_markup, plain, reply};
 
@@ -144,14 +144,14 @@ mod platform {
     /// The `Notify` arguments: `(susssasa{sv}i)`.
     pub(crate) fn notify_args(req: &DesktopRequest, markup: bool) -> glib::Variant {
         let hints = glib::VariantDict::new(None);
-        hints.insert_value("desktop-entry", &hermitty_brand::APP_ID.to_variant());
+        hints.insert_value("desktop-entry", &crabitty_brand::APP_ID.to_variant());
         hints.insert_value("urgency", &req.urgency.min(2).to_variant());
         let body = plain(&req.body, true);
         let body = if markup { escape_markup(&body) } else { body };
         glib::Variant::tuple_from_iter([
-            hermitty_brand::PRODUCT_NAME.to_variant(),
+            crabitty_brand::PRODUCT_NAME.to_variant(),
             0u32.to_variant(),
-            hermitty_brand::APP_ID.to_variant(),
+            crabitty_brand::APP_ID.to_variant(),
             plain(&req.title, false).to_variant(),
             body.to_variant(),
             Vec::<String>::new().to_variant(),
@@ -209,7 +209,7 @@ mod platform {
 
 #[cfg(not(target_os = "linux"))]
 mod platform {
-    use hermitty_notify::desktop_helper::{DesktopRequest, DesktopResponse, DesktopStatus};
+    use crabitty_notify::desktop_helper::{DesktopRequest, DesktopResponse, DesktopStatus};
 
     /// Windows: not in Phase 5 (spec 14.4: the daemon logs instead).
     pub(super) fn show(_: &DesktopRequest) -> DesktopResponse {
@@ -223,7 +223,7 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_notify::desktop_helper::DesktopRequest;
+    use crabitty_notify::desktop_helper::DesktopRequest;
 
     #[test]
     fn untrusted_text_is_plain_and_escaped() {

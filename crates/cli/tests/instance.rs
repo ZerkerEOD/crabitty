@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 /// the loser's command ran on the winner's server and died with it.
 const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
 
-use hermitty_ipc::{InstanceRequest, Listener, Response};
+use crabitty_ipc::{InstanceRequest, Listener, Response};
 
 const ROLE: &str = "LAUNCH_TEST_ROLE";
 const REPLY: &str = "LAUNCH_TEST_REPLY";
@@ -43,13 +43,13 @@ fn target_dir() -> PathBuf {
 }
 
 fn launcher() -> PathBuf {
-    target_dir().join(hermitty_brand::BINARY_NAME)
+    target_dir().join(crabitty_brand::BINARY_NAME)
 }
 
 /// `cargo test --workspace` builds every binary; testing this package
 /// alone does not build the GTK host.
 fn require_gui() {
-    let gui = target_dir().join(hermitty_brand::GUI_BINARY_NAME);
+    let gui = target_dir().join(crabitty_brand::GUI_BINARY_NAME);
     assert!(
         gui.is_file(),
         "{} missing: build the GTK host package (cargo test --workspace builds it)",
@@ -89,7 +89,7 @@ impl Sandbox {
 
     fn endpoint(&self) -> PathBuf {
         let rt = self.runtime().into_os_string();
-        hermitty_ipc::endpoint_from(&move |k| match k {
+        crabitty_ipc::endpoint_from(&move |k| match k {
             "XDG_RUNTIME_DIR" => Some(rt.clone()),
             "WAYLAND_DISPLAY" => Some(FAKE_DISPLAY.into()),
             _ => None,
@@ -204,12 +204,12 @@ fn probe_server_hello() {
     let mut conn = UnixStream::connect(&path).expect("connect");
     conn.set_read_timeout(Some(Duration::from_secs(60)))
         .unwrap();
-    hermitty_ipc::write_frame(
+    crabitty_ipc::write_frame(
         &mut conn,
-        &hermitty_ipc::ClientHello::current(hermitty_launch::APP_VERSION),
+        &crabitty_ipc::ClientHello::current(crabitty_launch::APP_VERSION),
     )
     .expect("hello");
-    match hermitty_ipc::read_frame::<hermitty_ipc::ServerHello>(&mut conn) {
+    match crabitty_ipc::read_frame::<crabitty_ipc::ServerHello>(&mut conn) {
         Ok(h) => println!("ROLE:accepted after {:?}: {h:?}", start.elapsed()),
         Err(e) => println!("ROLE:no hello after {:?}: {e}", start.elapsed()),
     }
@@ -225,7 +225,7 @@ fn fake_instance() {
     let wake_tx = Mutex::new(wake_tx);
     let server = Listener::bind()
         .expect("bind")
-        .serve(hermitty_launch::APP_VERSION, move || {
+        .serve(crabitty_launch::APP_VERSION, move || {
             let _ = wake_tx.lock().unwrap().send(());
         })
         .expect("serve");
@@ -249,16 +249,16 @@ fn fake_instance() {
 /// A valid startup cache whose configuration says `instance.mode =
 /// "multiple"`, for the config sources of this (sandboxed) environment.
 fn write_multiple_mode_cache() {
-    let mut config = hermitty_config::Config::default();
-    config.instance.mode = hermitty_config::model::InstanceMode::Multiple;
-    let fingerprint = hermitty_config::Sources::platform_default(None).fingerprint();
+    let mut config = crabitty_config::Config::default();
+    config.instance.mode = crabitty_config::model::InstanceMode::Multiple;
+    let fingerprint = crabitty_config::Sources::platform_default(None).fingerprint();
     let cache =
-        hermitty_core::cache::StartupCache::new(fingerprint, config, [None, None, None, None]);
-    let path = hermitty_core::cache::default_path().unwrap();
-    hermitty_core::cache::store(&path, &cache).unwrap();
+        crabitty_core::cache::StartupCache::new(fingerprint, config, [None, None, None, None]);
+    let path = crabitty_core::cache::default_path().unwrap();
+    crabitty_core::cache::store(&path, &cache).unwrap();
     assert_eq!(
-        hermitty_launch::cached_instance_mode(),
-        Some(hermitty_config::model::InstanceMode::Multiple)
+        crabitty_launch::cached_instance_mode(),
+        Some(crabitty_config::model::InstanceMode::Multiple)
     );
     println!("ROLE:written");
 }
@@ -295,11 +295,11 @@ fn stub_launcher(sb: &Sandbox) -> PathBuf {
         .join(sb.root.file_name().unwrap());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let bin = dir.join(hermitty_brand::BINARY_NAME);
+    let bin = dir.join(crabitty_brand::BINARY_NAME);
     if std::fs::hard_link(launcher(), &bin).is_err() {
         std::fs::copy(launcher(), &bin).unwrap();
     }
-    let gui = dir.join(hermitty_brand::GUI_BINARY_NAME);
+    let gui = dir.join(crabitty_brand::GUI_BINARY_NAME);
     std::fs::write(
         &gui,
         "#!/bin/sh\nprintf '%s\\n' \"$$\" \"$@\" > \"$HOME/gui-args\"\n",
@@ -358,7 +358,7 @@ fn without_an_instance_the_launcher_execs_the_real_gtk_host() {
     while t.elapsed() < Duration::from_secs(5) && !became {
         became = std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|e| {
             e.to_string_lossy()
-                .contains(hermitty_brand::GUI_BINARY_NAME)
+                .contains(crabitty_brand::GUI_BINARY_NAME)
         });
         if child.try_wait().unwrap().is_some() {
             break;
@@ -461,7 +461,7 @@ fn a_stopped_instance_makes_the_launch_start_its_own_process_within_1s() {
     let (took, argv, stderr) = becomes_gui(&sb, &["-e", "true"]);
     assert!(took < Duration::from_secs(1), "{took:?}");
     assert!(
-        took >= hermitty_ipc::HELLO_TIMEOUT - Duration::from_millis(20),
+        took >= crabitty_ipc::HELLO_TIMEOUT - Duration::from_millis(20),
         "{took:?}"
     );
     assert_eq!(argv, ["--new-instance", "-e", "true"]);
@@ -546,7 +546,7 @@ fn terminfo_and_import_theme_from_the_command_line() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        hermitty_core::env::TERMINFO_SOURCE
+        crabitty_core::env::TERMINFO_SOURCE
     );
 
     let fixture =
@@ -567,7 +567,7 @@ fn terminfo_and_import_theme_from_the_command_line() {
     let theme = sb
         .root
         .join("config")
-        .join(hermitty_brand::DIR_NAME)
+        .join(crabitty_brand::DIR_NAME)
         .join("themes")
         .join("kelp-cli.toml");
     assert!(theme.is_file(), "{stdout}");

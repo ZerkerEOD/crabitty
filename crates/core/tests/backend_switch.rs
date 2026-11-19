@@ -20,11 +20,11 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::render::*;
-use hermitty_core::{LaunchOptions, Pane, PaneOptions, TerminalWindow};
-use hermitty_pty::WinSize;
-use hermitty_render_wgpu::{GpuContext, GpuOptions, WgpuBackend, WgpuTarget};
-use hermitty_vt_core::Size;
+use crabitty_core::render::*;
+use crabitty_core::{LaunchOptions, Pane, PaneOptions, TerminalWindow};
+use crabitty_pty::WinSize;
+use crabitty_render_wgpu::{GpuContext, GpuOptions, WgpuBackend, WgpuTarget};
+use crabitty_vt_core::Size;
 use support::{RecordingHost, TestWaker, config, fonts, surface_for};
 
 #[path = "../../render/src/soft/scenes.rs"]
@@ -75,20 +75,20 @@ fn finished_window(script: &str) -> TerminalWindow {
     };
     let size = Size::new(80, 24);
     let opts = PaneOptions {
-        command: hermitty_core::env::child_command(&cfg.shell, &launch, &[]),
+        command: crabitty_core::env::child_command(&cfg.shell, &launch, &[]),
         size: WinSize {
             cols: 80,
             rows: 24,
             pixel_width: 0,
             pixel_height: 0,
         },
-        engine: hermitty_core::apply::engine_config(&cfg, size),
+        engine: crabitty_core::apply::engine_config(&cfg, size),
     };
     let waker = Arc::new(TestWaker::default());
     let pane = Pane::spawn_local(opts, waker.clone()).expect("spawn");
     let renderer = Renderer::new(
         fonts(),
-        hermitty_core::apply::render_options(&cfg),
+        crabitty_core::apply::render_options(&cfg),
         surface_for(size, &cfg),
     );
     let mut window = TerminalWindow::new(cfg, pane, renderer);

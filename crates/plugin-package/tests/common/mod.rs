@@ -6,10 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_plugin_package::archive::{PackEntry, pack};
-use hermitty_plugin_package::installer::FsInstaller;
-use hermitty_plugin_package::sign::SecretKey;
-use hermitty_plugin_package::store::Layout;
+use crabitty_plugin_package::archive::{PackEntry, pack};
+use crabitty_plugin_package::installer::FsInstaller;
+use crabitty_plugin_package::sign::SecretKey;
+use crabitty_plugin_package::store::Layout;
 
 /// A temporary directory removed on drop.
 pub struct TempDir(pub PathBuf);
@@ -34,7 +34,7 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = hermitty_plugin_package::fsutil::remove_tree(&self.0);
+        let _ = crabitty_plugin_package::fsutil::remove_tree(&self.0);
     }
 }
 
@@ -101,7 +101,7 @@ pub fn package(id: &str, version: &str, caps: &[&str]) -> Vec<u8> {
 
 pub fn signed(id: &str, version: &str, caps: &[&str], k: &SecretKey) -> (Vec<u8>, String) {
     let a = package(id, version, caps);
-    let s = hermitty_plugin_package::sign::sign_package(&a, k).unwrap();
+    let s = crabitty_plugin_package::sign::sign_package(&a, k).unwrap();
     (a, s)
 }
 

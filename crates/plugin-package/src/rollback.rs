@@ -1,6 +1,6 @@
 //! Install records and update rules (spec 7.5).
 
-use hermitty_plugin_api::{PluginId, TrustLevel};
+use crabitty_plugin_api::{PluginId, TrustLevel};
 use serde::{Deserialize, Serialize};
 
 /// What the host remembers about an installed plugin, beyond its files.

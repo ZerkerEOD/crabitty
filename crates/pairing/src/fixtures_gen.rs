@@ -9,8 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_broker_client::Ticket;
-use hermitty_crypto::{Identity, context};
+use crabitty_broker_client::Ticket;
+use crabitty_crypto::{Identity, context};
 use serde_json::{Value, json};
 
 use crate::*;
@@ -37,7 +37,7 @@ fn write(name: &str, v: &Value) {
 }
 
 fn tail(uri: &str) -> String {
-    uri.strip_prefix(hermitty_brand::PAIR_URI_SCHEME)
+    uri.strip_prefix(crabitty_brand::PAIR_URI_SCHEME)
         .unwrap()
         .strip_prefix(':')
         .unwrap()

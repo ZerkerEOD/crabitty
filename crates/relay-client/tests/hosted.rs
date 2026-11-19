@@ -9,14 +9,14 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use hermitty_crypto::{Identity, KeyId};
-use hermitty_grant::testing::{Claims, FakeGrantService};
-use hermitty_grant::{
+use crabitty_crypto::{Identity, KeyId};
+use crabitty_grant::testing::{Claims, FakeGrantService};
+use crabitty_grant::{
     Grant, GrantOutcome, Platform, Service, ServiceUrl, Subject, SubjectClass, request_grants,
 };
-use hermitty_relay_client::answers::{parse_inbox, parse_push_registration};
-use hermitty_relay_client::push::{MAX_AGE_MS, MAX_DAEMONS, MAX_FUTURE_MS, MAX_TRIAL_KEYS};
-use hermitty_relay_client::{
+use crabitty_relay_client::answers::{parse_inbox, parse_push_registration};
+use crabitty_relay_client::push::{MAX_AGE_MS, MAX_DAEMONS, MAX_FUTURE_MS, MAX_TRIAL_KEYS};
+use crabitty_relay_client::{
     BeatResult, Clock, ErrorCode, Exchange, ExchangeError, HeldWatch, HttpRequest, HttpResponse,
     Intervals, ManualClock, Notice, NoticeHost, NoticeKind, NotifyKey, PushDelivery, PushOutcome,
     PushPayload, PushProvider, PushReceiver, PushToken, RelayAgent, RelayError, RelayUrl,
@@ -307,7 +307,7 @@ fn grant_enrolment_refusals() {
     .unwrap();
     b.enroll(
         &w.ex,
-        &hermitty_relay_client::EnrollToken::parse("enrol-token 2026").unwrap(),
+        &crabitty_relay_client::EnrollToken::parse("enrol-token 2026").unwrap(),
     )
     .unwrap();
 }
@@ -336,7 +336,7 @@ fn push_register_send_open_gone_and_delete_end_to_end() {
     assert_eq!(r.header(&grant_header_name()), Some(dg.raw()));
     assert_eq!(
         r.header(&public_key_header_name()),
-        Some(hermitty_relay_client::encoding::b64_encode(&w.desk.public().sec1()).as_str())
+        Some(crabitty_relay_client::encoding::b64_encode(&w.desk.public().sec1()).as_str())
     );
     let shown = format!("{r:?}");
     assert!(!shown.contains(dg.raw()), "grant header redacted");
@@ -359,7 +359,7 @@ fn push_register_send_open_gone_and_delete_end_to_end() {
     assert_eq!(d[0].sealed, sealed);
     assert_eq!(
         d[0].collapse.as_deref(),
-        Some(hermitty_relay_client::encoding::hex_encode(&collapse).as_str())
+        Some(crabitty_relay_client::encoding::hex_encode(&collapse).as_str())
     );
 
     // The device opens it with its receiver, once.
@@ -440,7 +440,7 @@ fn push_register_send_open_gone_and_delete_end_to_end() {
 }
 
 fn kid_hex(id: &[u8; 16]) -> String {
-    hermitty_relay_client::encoding::hex_encode(id)
+    crabitty_relay_client::encoding::hex_encode(id)
 }
 
 #[test]
@@ -621,7 +621,7 @@ fn the_answer_additions_are_strict() {
     }
     assert_eq!(
         parse_push_registration(format!(r#"{{"push_id":"{h}"}}"#).as_bytes()).unwrap(),
-        hermitty_relay_client::encoding::hex_decode::<16>(h).unwrap()
+        crabitty_relay_client::encoding::hex_decode::<16>(h).unwrap()
     );
     for bad in [
         r#"{"push_id":"0123"}"#,
@@ -631,7 +631,7 @@ fn the_answer_additions_are_strict() {
     ] {
         assert!(parse_push_registration(bad.as_bytes()).is_err(), "{bad}");
     }
-    use hermitty_relay_client::answers::error_code;
+    use crabitty_relay_client::answers::error_code;
     assert_eq!(error_code(br#"{"error":"lapsed"}"#), ErrorCode::Lapsed);
     assert_eq!(
         error_code(br#"{"error":"not_entitled"}"#),

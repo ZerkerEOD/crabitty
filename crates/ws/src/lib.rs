@@ -21,7 +21,7 @@
 //! [`WsStream::into_halves_with`] (over any stream the caller can split)
 //! turns it into a [`WsReader`] and a [`WsWriter`] for two threads, with a
 //! [`WsShutdown`] that ends both: the full-duplex byte stream the inner TLS
-//! of the broker path runs over (`hermitty_session_tls::Duplex`).
+//! of the broker path runs over (`crabitty_session_tls::Duplex`).
 
 #![forbid(unsafe_code)]
 

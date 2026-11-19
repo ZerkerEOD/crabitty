@@ -3,8 +3,8 @@
 //! exactly. Layout strings are hand-written from the format's published
 //! description (checksums invented; not verified by this crate).
 
-use hermitty_tmux_cc::layout::{Cell, CellKind, MAX_LAYOUT_DEPTH, MAX_LAYOUT_PANES};
-use hermitty_tmux_cc::{Layout, LayoutParseError, TreeSpec, Unrepresentable, layout_to_tree};
+use crabitty_tmux_cc::layout::{Cell, CellKind, MAX_LAYOUT_DEPTH, MAX_LAYOUT_PANES};
+use crabitty_tmux_cc::{Layout, LayoutParseError, TreeSpec, Unrepresentable, layout_to_tree};
 
 /// Lays a tree out in cells exactly as the core crate's
 /// `SplitTree::layout` does with `LayoutParams { divider: 1, cell: (1, 1),
@@ -343,7 +343,7 @@ fn huge_layouts_are_bounded() {
     // Too long.
     let long = format!(
         "abcd,80x24,0,0,{}",
-        "1".repeat(hermitty_tmux_cc::layout::MAX_LAYOUT_LEN)
+        "1".repeat(crabitty_tmux_cc::layout::MAX_LAYOUT_LEN)
     );
     assert_eq!(
         Layout::parse(&long),

@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use hermitty_session_transport::{PeerInfo, PeerKind};
+use crabitty_session_transport::{PeerInfo, PeerKind};
 
 use crate::msg::{AccessAction, AccessRecord, Persist};
 

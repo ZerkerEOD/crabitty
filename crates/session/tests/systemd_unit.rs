@@ -15,7 +15,7 @@ use std::process::Command;
 fn unit_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packaging/systemd")
-        .join(hermitty_brand::SESSIOND_UNIT_NAME)
+        .join(crabitty_brand::SESSIOND_UNIT_NAME)
 }
 
 fn service_keys(text: &str) -> Vec<(String, String)> {
@@ -57,8 +57,8 @@ fn the_unit_file_has_the_keys_the_daemon_and_a_live_upgrade_need() {
         exec[0],
         format!(
             "/usr/lib/{}/{} daemon --foreground",
-            hermitty_brand::DIR_NAME,
-            hermitty_brand::SESSION_BINARY_NAME
+            crabitty_brand::DIR_NAME,
+            crabitty_brand::SESSION_BINARY_NAME
         ),
         "{exec:?}"
     );
@@ -72,7 +72,7 @@ fn the_unit_file_has_the_keys_the_daemon_and_a_live_upgrade_need() {
         get("Environment"),
         [format!(
             "{}=cgroup",
-            hermitty_sessiond::upgrade::unit_exit_type_var()
+            crabitty_sessiond::upgrade::unit_exit_type_var()
         )]
     );
     // The daemon started by this unit (foreground, under systemd) allows
@@ -80,12 +80,12 @@ fn the_unit_file_has_the_keys_the_daemon_and_a_live_upgrade_need() {
     // not.
     let env = |k: &str| match k {
         "INVOCATION_ID" => Some("x".into()),
-        k if k == hermitty_sessiond::upgrade::unit_exit_type_var() => Some("cgroup".into()),
+        k if k == crabitty_sessiond::upgrade::unit_exit_type_var() => Some("cgroup".into()),
         _ => None,
     };
-    assert!(hermitty_sessiond::upgrade::systemd_unit_allows_upgrade(true, &env).is_ok());
+    assert!(crabitty_sessiond::upgrade::systemd_unit_allows_upgrade(true, &env).is_ok());
     let plain = |k: &str| (k == "INVOCATION_ID").then(|| "x".into());
-    assert!(hermitty_sessiond::upgrade::systemd_unit_allows_upgrade(true, &plain).is_err());
+    assert!(crabitty_sessiond::upgrade::systemd_unit_allows_upgrade(true, &plain).is_err());
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn systemd_analyze_knows_every_key() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let file = dir.join(hermitty_brand::SESSIOND_UNIT_NAME);
+    let file = dir.join(crabitty_brand::SESSIOND_UNIT_NAME);
     std::fs::write(&file, text).unwrap();
     let out = Command::new(tool)
         .args(["verify", "--man=no"])
@@ -133,7 +133,7 @@ fn systemd_analyze_knows_every_key() {
     );
     let ours: Vec<&str> = report
         .lines()
-        .filter(|l| l.contains(hermitty_brand::SESSIOND_UNIT_NAME))
+        .filter(|l| l.contains(crabitty_brand::SESSIOND_UNIT_NAME))
         .collect();
     if !out.status.success() && ours.is_empty() {
         // A container without a usable systemd: nothing about our unit.

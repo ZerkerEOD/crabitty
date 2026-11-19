@@ -1,6 +1,6 @@
 # Where the oracle (libghostty-vt 1.0.1 wasm) does not meet a corpus case's
 # specification expectation (`[[expect]]` in case.toml). Found by
-#   cargo run -p hermitty-vt-conformance -- expect --engine oracle
+#   cargo run -p crabitty-vt-conformance -- expect --engine oracle
 #
 # Where `diff` compares the field, the same divergence between vt-core and
 # the oracle is on the allow-list (`allow.toml`) with the same citation.

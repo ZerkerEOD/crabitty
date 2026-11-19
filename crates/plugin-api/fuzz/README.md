@@ -37,7 +37,7 @@ RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none manifest \
     fuzz/corpus/manifest fuzz/seeds/manifest -- -fork=4 -max_total_time=150 -rss_limit_mb=2048
 # Regenerate the hand-written seeds (the shipped-*.toml seeds are copies of
 # the repository's plugin.toml files)
-cargo test -p hermitty-plugin-api --test manifest_fuzz_replay -- --ignored write_fuzz_seeds
+cargo test -p crabitty-plugin-api --test manifest_fuzz_replay -- --ignored write_fuzz_seeds
 ```
 
 A crash lands in `fuzz/artifacts/manifest/`; minimise it (`cargo fuzz tmin manifest <file>`) and

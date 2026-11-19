@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use hermitty_crypto::KeyId;
+use crabitty_crypto::KeyId;
 
 use crate::RelayError;
 

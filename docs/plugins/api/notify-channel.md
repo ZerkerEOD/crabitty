@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/notify-channel@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/notify-channel@1.0.0-draft.1`.
 
 Notification channel kinds a plugin provides (remote-sessions spec 14),
 such as `ntfy`, `slack` or `webhook`. A user configures channels of these kinds

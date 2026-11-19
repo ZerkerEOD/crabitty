@@ -28,12 +28,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{AddressPolicy, BrokerUrl};
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{KeyId, KeySigner, KeyStore, PublicKey};
-use hermitty_pairing::{KnownDaemon, KnownDaemons, Platform, Role, Secret};
-use hermitty_session_client::{Connection, DaemonNotice, SecretBytes};
-use hermitty_session_tls::ExporterHandle;
+use crabitty_broker_client::{AddressPolicy, BrokerUrl};
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{KeyId, KeySigner, KeyStore, PublicKey};
+use crabitty_pairing::{KnownDaemon, KnownDaemons, Platform, Role, Secret};
+use crabitty_session_client::{Connection, DaemonNotice, SecretBytes};
+use crabitty_session_tls::ExporterHandle;
 
 mod connect;
 mod dial;
@@ -45,7 +45,7 @@ mod store;
 mod ticket;
 
 /// The renewal decision and bounds of 7.4, shared with the desktop dialler
-/// (18.6; one definition, `hermitty_broker_client::renewal_due_within`): renew when no usable
+/// (18.6; one definition, `crabitty_broker_client::renewal_due_within`): renew when no usable
 /// ticket is stored or less than [`RENEW_BELOW_MS`] are left; a renewed
 /// ticket may run at most [`TICKET_MAX_AHEAD_MS`] ahead.
 pub use ticket::{NOT_PAIRED, RENEW_BELOW_MS, TICKET_MAX_AHEAD_MS, renewal_due};
@@ -104,7 +104,7 @@ pub enum RoutePref {
 /// A connected, authenticated transport to a paired daemon (7.1, 7.3).
 pub struct Connected {
     /// The inner TLS transport, ready for `Connection::open`.
-    pub transport: Box<dyn hermitty_session_transport::Transport>,
+    pub transport: Box<dyn crabitty_session_transport::Transport>,
     /// The route that worked.
     pub route: Route,
     /// The connection's exporter (`K_notify` derivation, 7.3).

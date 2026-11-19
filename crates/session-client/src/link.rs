@@ -19,26 +19,26 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hermitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
-use hermitty_core::session::{
+use crabitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
+use crabitty_core::session::{
     ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, IntentId, LayoutView, Presence,
     SessionInfoView, SessionLink, SessionUpdate, ViewMode,
 };
-use hermitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
-use hermitty_core::{Pane, PaneSource, Waker};
-use hermitty_session_proto::ids::Instance as WireInstance;
-use hermitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId};
-use hermitty_session_proto::intent::{Intent, IntentOutcome, SizePolicy};
-use hermitty_session_proto::layout::LayoutDoc;
-use hermitty_session_proto::msg::{
+use crabitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
+use crabitty_core::{Pane, PaneSource, Waker};
+use crabitty_session_proto::ids::Instance as WireInstance;
+use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId};
+use crabitty_session_proto::intent::{Intent, IntentOutcome, SizePolicy};
+use crabitty_session_proto::layout::LayoutDoc;
+use crabitty_session_proto::msg::{
     AttachParams, BulkMsg, ByeReason, ChannelCloseReason, ControlMsg, ErrorCode, InputMsg,
     PaneHeader, PluginMsg, Presence as WirePresence, RefuseReason, Resume, ResumePane, Role,
     SnapshotMode, StreamMsg, SubscribeMode,
 };
-use hermitty_session_proto::records::{Record, RecordReader};
-use hermitty_session_proto::{Limits, Message, ProtoError, features, text};
-use hermitty_session_transport::PeerKind;
-use hermitty_vt_core::config::EngineRole;
+use crabitty_session_proto::records::{Record, RecordReader};
+use crabitty_session_proto::{Limits, Message, ProtoError, features, text};
+use crabitty_session_transport::PeerKind;
+use crabitty_vt_core::config::EngineRole;
 
 use crate::blobs::BlobFetcher;
 use crate::guard::{Guard, LinkStats};
@@ -198,7 +198,7 @@ impl PaneSource for RemoteSource {
         self.sink.send(bytes);
     }
 
-    fn resize(&self, _: hermitty_pty::WinSize) {}
+    fn resize(&self, _: crabitty_pty::WinSize) {}
 
     fn terminate(&self) {}
 
@@ -299,7 +299,7 @@ pub(crate) fn await_attached(
             Message::Control(ControlMsg::Bye { reason }) => {
                 wire.kill();
                 return Err(ClientError::Transport(
-                    hermitty_session_transport::TransportError::Io(std::io::Error::new(
+                    crabitty_session_transport::TransportError::Io(std::io::Error::new(
                         std::io::ErrorKind::ConnectionAborted,
                         format!("the daemon closed the connection ({reason:?})"),
                     )),
@@ -394,7 +394,7 @@ impl AttachedSession {
             .name("session-client-link".into())
             .spawn(move || link.run(s.stray))
             .map_err(|e| {
-                ClientError::Transport(hermitty_session_transport::TransportError::Io(e))
+                ClientError::Transport(crabitty_session_transport::TransportError::Io(e))
             })?;
         Ok(Self { shared, ids })
     }
@@ -454,7 +454,7 @@ impl AttachedSession {
                 .iter()
                 .find(|(q, _)| *q == p)
                 .map(|(_, f)| f.clone())
-                .unwrap_or_else(|| hermitty_session_proto::layout::PaneFacts {
+                .unwrap_or_else(|| crabitty_session_proto::layout::PaneFacts {
                     pane: PaneId(0),
                     instance: Instance(0),
                     profile: None,
@@ -1182,9 +1182,9 @@ impl Link {
         &mut self,
         code: ErrorCode,
         message: &str,
-        about: hermitty_session_proto::msg::ErrorAbout,
+        about: crabitty_session_proto::msg::ErrorAbout,
     ) {
-        use hermitty_session_proto::msg::ErrorAbout as A;
+        use crabitty_session_proto::msg::ErrorAbout as A;
         let message = text::sanitize(message, text::MESSAGE_MAX);
         match (code, about) {
             (ErrorCode::Protocol, _) => {
@@ -1714,7 +1714,7 @@ impl Link {
                                 rev: self.rev,
                                 intent: i,
                             });
-                            match hermitty_session_proto::check_message(&m, &self.limits) {
+                            match crabitty_session_proto::check_message(&m, &self.limits) {
                                 Ok(()) => {
                                     self.send(m);
                                     None
@@ -1737,7 +1737,7 @@ impl Link {
                 rows,
                 cell_px,
             } => {
-                self.params.area = hermitty_session_proto::msg::Area { cols, rows };
+                self.params.area = crabitty_session_proto::msg::Area { cols, rows };
                 self.params.cell_px = cell_px;
                 if self.live() {
                     self.control(ControlMsg::ClientArea {
@@ -2041,7 +2041,7 @@ impl Link {
         };
         let t = match d.dial() {
             Ok(t) => t,
-            Err(hermitty_session_transport::TransportError::BadAlias(b)) => {
+            Err(crabitty_session_transport::TransportError::BadAlias(b)) => {
                 self.close(format!("invalid SSH alias: {b:?}"));
                 return;
             }
@@ -2148,7 +2148,7 @@ impl Link {
             for pane in gone {
                 self.shared.update(SessionUpdate::PaneGone {
                     pane,
-                    reason: hermitty_session_proto::msg::GoneReason::Closed,
+                    reason: crabitty_session_proto::msg::GoneReason::Closed,
                 });
             }
             self.unacked.clear();
@@ -2202,7 +2202,7 @@ fn w_gone(w: &Option<Wire>) -> bool {
 /// Checks a record stream (spec 6.5, 6.13): known tags, `Data` of 1 to
 /// 65 536 bytes, `Resized` within vt-core's grid limits.
 fn check_records(b: &[u8]) -> Result<(), ProtoError> {
-    use hermitty_vt_core::config::{MAX_COLS, MAX_ROWS};
+    use crabitty_vt_core::config::{MAX_COLS, MAX_ROWS};
     for r in RecordReader::new(b) {
         if let (_, Record::Resized { cols, rows, .. }) = r?
             && (!(1..=MAX_COLS).contains(&cols) || !(1..=MAX_ROWS).contains(&rows))

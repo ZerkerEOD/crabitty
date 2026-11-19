@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
-use hermitty_session_transport::ShutdownHandle;
+use crabitty_session_transport::ShutdownHandle;
 
 #[derive(Default)]
 struct State {

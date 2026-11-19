@@ -23,10 +23,10 @@ pub mod model;
 pub mod glue;
 
 // The export macro's generated code (wit-bindgen's canonical ABI glue) is
-// the SDK's; see `hermitty_plugin_sdk::bindings` for its safety argument.
+// the SDK's; see `crabitty_plugin_sdk::bindings` for its safety argument.
 #[cfg(target_arch = "wasm32")]
 #[allow(unsafe_code)]
 mod exports {
     use crate::glue::AgentsUi;
-    hermitty_plugin_sdk::export!(AgentsUi);
+    crabitty_plugin_sdk::export!(AgentsUi);
 }

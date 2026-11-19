@@ -38,19 +38,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hermitty_config::remote::Resurrect;
-use hermitty_core::session_layout::{IdentityIds, SessionLayout};
-use hermitty_crypto::KeyStore;
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_session_proto::layout::LayoutDoc;
-use hermitty_session_proto::msg::SessionInfo;
-use hermitty_session_proto::snapshot::{self, Decoded, EncodeOptions};
-use hermitty_session_proto::text::{
+use crabitty_config::remote::Resurrect;
+use crabitty_core::session_layout::{IdentityIds, SessionLayout};
+use crabitty_crypto::KeyStore;
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::layout::LayoutDoc;
+use crabitty_session_proto::msg::SessionInfo;
+use crabitty_session_proto::snapshot::{self, Decoded, EncodeOptions};
+use crabitty_session_proto::text::{
     ARG_MAX, ARGV_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX, is_clean, sanitize,
 };
-use hermitty_session_proto::{Limits, compress_body, decompress_bounded};
-use hermitty_vt_core::EngineParams;
-use hermitty_vt_core::snapshot::SavedState;
+use crabitty_session_proto::{Limits, compress_body, decompress_bounded};
+use crabitty_vt_core::EngineParams;
+use crabitty_vt_core::snapshot::SavedState;
 use serde::{Deserialize, Serialize};
 
 use crate::access_log::{self, AccessLog};
@@ -382,7 +382,7 @@ fn frame(magic: [u8; 8], body: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&magic);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     out.extend_from_slice(&u32::try_from(body.len()).unwrap_or(u32::MAX).to_le_bytes());
-    out.extend_from_slice(&hermitty_crypto::sha256(body));
+    out.extend_from_slice(&crabitty_crypto::sha256(body));
     out.extend_from_slice(body);
     out
 }
@@ -403,7 +403,7 @@ fn unframe(magic: [u8; 8], b: &[u8]) -> Result<&[u8], PersistError> {
     if body.len() != len {
         return Err(PersistError::Invalid("truncated or extended body"));
     }
-    if hermitty_crypto::sha256(body)[..] != b[16..48] {
+    if crabitty_crypto::sha256(body)[..] != b[16..48] {
         return Err(PersistError::Invalid("checksum"));
     }
     Ok(body)
@@ -1643,14 +1643,14 @@ pub use access_log::{verify_log, verify_log_with_store};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_crypto::MemoryKeyStore;
-    use hermitty_session_proto::ids::{Instance, TabId};
-    use hermitty_session_proto::intent::{Axis, SizePolicy};
-    use hermitty_session_proto::layout::{
+    use crabitty_crypto::MemoryKeyStore;
+    use crabitty_session_proto::ids::{Instance, TabId};
+    use crabitty_session_proto::intent::{Axis, SizePolicy};
+    use crabitty_session_proto::layout::{
         Node, PaneFacts, Progress, TabDoc, TaskStateDoc, TrayDoc,
     };
-    use hermitty_vt_core::snapshot::SaveOptions;
-    use hermitty_vt_core::{Config, Size, Terminal};
+    use crabitty_vt_core::snapshot::SaveOptions;
+    use crabitty_vt_core::{Config, Size, Terminal};
 
     /// A private temporary state directory, removed on drop.
     pub(crate) struct TempState(pub(crate) PathBuf);
@@ -2260,7 +2260,7 @@ mod tests {
         let r = plan_resurrection(&d, &default_is_shell).unwrap();
         // Tabs, splits, ratios, zoom, focus history, active tab and tray
         // order exactly as saved.
-        let meta = |p: hermitty_core::layout::PaneId| {
+        let meta = |p: crabitty_core::layout::PaneId| {
             d.saved
                 .doc
                 .panes
@@ -2637,7 +2637,7 @@ mod tests {
     #[test]
     fn access_records_reach_the_log() {
         use crate::msg::{AccessAction, AccessRecord};
-        use hermitty_session_transport::PeerKind;
+        use crabitty_session_transport::PeerKind;
         let t = TempState::new();
         let (p, _) = FilePersist::open(options(&t, false)).unwrap();
         for i in 0..3 {

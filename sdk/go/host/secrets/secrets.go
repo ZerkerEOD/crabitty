@@ -4,8 +4,8 @@
 package secrets
 
 import (
-	ws "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_secrets"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	ws "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_secrets"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Get returns a secret; ok is false when it does not exist.

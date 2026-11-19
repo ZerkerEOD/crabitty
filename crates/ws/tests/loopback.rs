@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hermitty_ws::frame::{Frame, Opcode};
-use hermitty_ws::fuzz::{decode_client, encode_server};
-use hermitty_ws::{MAX_MESSAGE, WsError, client_handshake};
+use crabitty_ws::frame::{Frame, Opcode};
+use crabitty_ws::fuzz::{decode_client, encode_server};
+use crabitty_ws::{MAX_MESSAGE, WsError, client_handshake};
 
 /// Reads one whole client frame from `r`.
 fn read_client_frame(r: &mut impl Read) -> Option<Frame> {
@@ -81,7 +81,7 @@ fn serve(listener: &TcpListener) -> String {
     assert_eq!(STANDARD.decode(&key).unwrap().len(), 16);
     let mut m = key.clone().into_bytes();
     m.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    let accept = STANDARD.encode(hermitty_crypto::sha1_legacy(&m));
+    let accept = STANDARD.encode(crabitty_crypto::sha1_legacy(&m));
     write!(
         w,
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
@@ -124,7 +124,7 @@ fn serve(listener: &TcpListener) -> String {
     key
 }
 
-fn connect(port: u16) -> hermitty_ws::WsStream {
+fn connect(port: u16) -> crabitty_ws::WsStream {
     let sock = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     sock.set_read_timeout(Some(Duration::from_secs(20)))
         .unwrap();

@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use hermitty_core::profile::{
+use crabitty_core::profile::{
     Detected, ShellKind, UnixSources, WindowsSources, decode_cache, detect_unix, detect_windows,
     encode_cache, is_wsl_name, load_cache, parse_etc_shells, parse_wsl_list, passwd_shell,
     store_cache,
@@ -394,7 +394,7 @@ fn cache_round_trip_and_hostile_input() {
 fn detection_on_this_machine_reports_observations() {
     // Not an assertion about the machine: detection runs and its result is
     // consistent with the rules.
-    let d = hermitty_core::profile::detect();
+    let d = crabitty_core::profile::detect();
     eprintln!("detected: {:?}", ids(&d));
     for x in &d {
         assert!(x.id.starts_with("auto:shell:/"), "{}", x.id);
@@ -412,11 +412,11 @@ fn detection_on_this_machine_reports_observations() {
 #[test]
 fn detection_on_windows_reports_observations() {
     let started = std::time::Instant::now();
-    let d = hermitty_core::profile::detect();
+    let d = crabitty_core::profile::detect();
     eprintln!("detected in {:?}: {:?}", started.elapsed(), ids(&d));
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
     assert!(d.iter().any(|x| x.id == "auto:cmd"), "cmd is always there");
-    let raw = hermitty_core::profile::wsl_list_output(hermitty_core::profile::WSL_LIST_TIMEOUT);
+    let raw = crabitty_core::profile::wsl_list_output(crabitty_core::profile::WSL_LIST_TIMEOUT);
     eprintln!(
         "wsl --list --quiet: {:?}",
         raw.as_deref().map(parse_wsl_list)

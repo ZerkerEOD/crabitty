@@ -17,7 +17,7 @@ pub fn pair_uri(data: &[u8]) {
         return;
     };
     uri_once(s);
-    uri_once(&format!("{}:{s}", hermitty_brand::PAIR_URI_SCHEME));
+    uri_once(&format!("{}:{s}", crabitty_brand::PAIR_URI_SCHEME));
 }
 
 fn uri_once(s: &str) {

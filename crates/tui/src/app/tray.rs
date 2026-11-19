@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use hermitty_core::layout::PaneId;
-use hermitty_core::park::TaskState;
+use crabitty_core::layout::PaneId;
+use crabitty_core::park::TaskState;
 
 use super::link::ViewCard;
 use super::status::clip;
@@ -141,7 +141,7 @@ pub fn band(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_core::layout::TabId;
+    use crabitty_core::layout::TabId;
 
     fn card(p: u64, title: &str, state: TaskState) -> ViewCard {
         ViewCard {

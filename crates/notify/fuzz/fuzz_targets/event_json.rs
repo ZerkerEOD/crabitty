@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_notify::fuzz::event_json(data);
+    crabitty_notify::fuzz::event_json(data);
 });

@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_sessiond::fuzz::hook_payload(data);
+    crabitty_sessiond::fuzz::hook_payload(data);
 });

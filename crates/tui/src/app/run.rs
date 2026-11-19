@@ -16,8 +16,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::Waker;
-use hermitty_vt_core::input::{Key, KeyEventKind, Modifiers};
+use crabitty_core::Waker;
+use crabitty_vt_core::input::{Key, KeyEventKind, Modifiers};
 
 use super::Exit;
 use super::link::ClientLink;
@@ -40,7 +40,7 @@ pub type Connect =
 #[derive(Debug, Default)]
 pub struct RunOptions {
     /// The loaded configuration (defaults when none).
-    pub config: hermitty_config::Config,
+    pub config: crabitty_config::Config,
     /// A line shown before attaching (the nesting warning).
     pub warning: Option<String>,
     /// This process is a guardian's child: watch the guardian
@@ -50,7 +50,7 @@ pub struct RunOptions {
 
 /// `[client.caps]` as probe overrides.
 #[must_use]
-pub fn caps_overrides(c: &hermitty_config::remote::ClientCaps) -> CapsOverrides {
+pub fn caps_overrides(c: &crabitty_config::remote::ClientCaps) -> CapsOverrides {
     let mut o = CapsOverrides::default();
     for (name, cap) in [
         ("truecolor", c.truecolor.forced()),

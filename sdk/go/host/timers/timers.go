@@ -5,8 +5,8 @@
 package timers
 
 import (
-	wt "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_timers"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	wt "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_timers"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // ID names a timer.

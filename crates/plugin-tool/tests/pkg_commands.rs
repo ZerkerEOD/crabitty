@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use hermitty_plugin_package::sign::SecretKey;
+use crabitty_plugin_package::sign::SecretKey;
 
 /// The tool binary next to this test's directory (`target/<profile>/`),
 /// which Cargo builds before running integration tests.
@@ -15,7 +15,7 @@ fn tool() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.parent().and_then(Path::parent).unwrap().join(format!(
         "{}{}",
-        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ))
 }
@@ -62,7 +62,7 @@ impl Home {
 
     /// The archive cache directory of this home.
     fn archive_cache(&self) -> String {
-        let dir = hermitty_brand::DIR_NAME;
+        let dir = crabitty_brand::DIR_NAME;
         let p = if cfg!(windows) {
             self.0.join("local").join(dir).join("cache")
         } else {
@@ -103,7 +103,7 @@ impl Home {
         // XDG_CONFIG_HOME and APPDATA both point at `config`.
         self.0
             .join("config")
-            .join(hermitty_brand::DIR_NAME)
+            .join(crabitty_brand::DIR_NAME)
             .join("config.toml")
     }
 
@@ -114,7 +114,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        let _ = hermitty_plugin_package::fsutil::remove_tree(&self.0);
+        let _ = crabitty_plugin_package::fsutil::remove_tree(&self.0);
     }
 }
 
@@ -327,7 +327,7 @@ fn sync_installs_what_the_lock_file_pins() {
     a.ok(&["install", &pkg, "--yes"]);
     let lock =
         a.0.join("config")
-            .join(hermitty_brand::DIR_NAME)
+            .join(crabitty_brand::DIR_NAME)
             .join("plugins.lock");
     let text = std::fs::read_to_string(&lock).unwrap();
     assert!(text.contains("1.2.3"), "{text}");
@@ -335,7 +335,7 @@ fn sync_installs_what_the_lock_file_pins() {
     let b = Home::new("sync-b");
     let lock_b =
         b.0.join("config")
-            .join(hermitty_brand::DIR_NAME)
+            .join(crabitty_brand::DIR_NAME)
             .join("plugins.lock");
     std::fs::create_dir_all(lock_b.parent().unwrap()).unwrap();
     std::fs::write(&lock_b, &text).unwrap();
@@ -376,7 +376,7 @@ fn pack_refuses_what_install_would_refuse() {
 #[cfg(target_os = "linux")]
 #[test]
 fn purge_removes_the_plugins_keychain_entries() {
-    use hermitty_keychain::fake::{Fake, FakeItem, PrivateBus};
+    use crabitty_keychain::fake::{Fake, FakeItem, PrivateBus};
     let h = Home::new("purge");
     let src = plugin_dir(&h.0, ID, "1.0.0", &["secrets"]);
     let pkg = h.path("p.pkg");
@@ -386,7 +386,7 @@ fn purge_removes_the_plugins_keychain_entries() {
     let item = |service: String, account: &str| FakeItem {
         path: String::new(),
         attributes: [
-            ("xdg:schema".to_owned(), hermitty_keychain::schema()),
+            ("xdg:schema".to_owned(), crabitty_keychain::schema()),
             ("service".to_owned(), service),
             ("account".to_owned(), account.to_owned()),
         ]
@@ -395,8 +395,8 @@ fn purge_removes_the_plugins_keychain_entries() {
         value: b"v".to_vec(),
         locked: false,
     };
-    let mine = hermitty_plugin_host::seams::secret_service(ID);
-    let other = hermitty_plugin_host::seams::secret_service("dev.example.other");
+    let mine = crabitty_plugin_host::seams::secret_service(ID);
+    let other = crabitty_plugin_host::seams::secret_service("dev.example.other");
     let fake = Fake::start(
         &bus.address,
         vec![

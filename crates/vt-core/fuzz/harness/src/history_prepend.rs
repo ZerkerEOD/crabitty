@@ -14,11 +14,11 @@
 //! that only ever received honest pages, bytes and resizes ends, once
 //! paged completely, saving exactly what the daemon saves.
 
-use hermitty_vt_core::grid::{
+use crabitty_vt_core::grid::{
     Cell, CellFlags, Hyperlink, HyperlinkId, LineAttr, LinkSpan, Row, StyleId,
 };
-use hermitty_vt_core::snapshot::{SaveOptions, SavedHistoryPage, SavedState};
-use hermitty_vt_core::{Color, Size, Style, Terminal};
+use crabitty_vt_core::snapshot::{SaveOptions, SavedHistoryPage, SavedState};
+use crabitty_vt_core::{Color, Size, Style, Terminal};
 
 use crate::check::{self, Origin};
 use crate::reader::Reader;
@@ -100,7 +100,7 @@ fn mutate(r: &mut Reader<'_>, p: &mut SavedHistoryPage, cols: u16) {
             let id = r.u8().is_multiple_of(2).then(|| "x".to_owned());
             let uri = ["https://h.test/", "javascript:x", "", "file:///a"][r.below(4) as usize];
             p.hyperlinks
-                .push(hermitty_vt_core::grid::Hyperlink::new(id, uri.to_owned()));
+                .push(crabitty_vt_core::grid::Hyperlink::new(id, uri.to_owned()));
         }
         8 => {
             // Replace the whole page: rows ending right where the honest

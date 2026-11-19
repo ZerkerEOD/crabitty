@@ -17,8 +17,8 @@
 //! - When the logical key is not ASCII (a Cyrillic or Greek layout), the
 //!   Kitty base-layout key is tried as well, so Ctrl+Shift+C still copies.
 
-use hermitty_config::{Action, ActionRef};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, NamedKey};
+use crabitty_config::{Action, ActionRef};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, NamedKey};
 
 use crate::action::{ActionError, ActionRegistry, BUILTIN_ACTIONS};
 
@@ -32,7 +32,7 @@ pub struct Chord {
     /// Only `CTRL`, `SHIFT`, `ALT` and `SUPER` bits.
     pub mods: Modifiers,
     /// The key.
-    pub key: hermitty_vt_core::input::Key,
+    pub key: crabitty_vt_core::input::Key,
 }
 
 /// A chord string that does not parse.

@@ -6,9 +6,9 @@
 mod phase6_support;
 mod support;
 
-use hermitty_session_client::{PairTarget, PairedVia, RequestError, SecretText};
-use hermitty_session_proto::features;
-use hermitty_session_proto::msg::{
+use crabitty_session_client::{PairTarget, PairedVia, RequestError, SecretText};
+use crabitty_session_proto::features;
+use crabitty_session_proto::msg::{
     ControlMsg, DeviceRole, ErrorCode, PairTarget as WireTarget, Platform, RotationStep,
 };
 use phase6_support::{ALL6, error, is_protocol, serving6, wire};

@@ -12,12 +12,12 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::layout::PaneId;
-use hermitty_core::render::{Image, Renderer, SoftBackend};
-use hermitty_core::{LaunchOptions, Pane, PaneOptions, TerminalWindow};
-use hermitty_pty::WinSize;
-use hermitty_vt_core::Size;
+use crabitty_config::ActionRef;
+use crabitty_core::layout::PaneId;
+use crabitty_core::render::{Image, Renderer, SoftBackend};
+use crabitty_core::{LaunchOptions, Pane, PaneOptions, TerminalWindow};
+use crabitty_pty::WinSize;
+use crabitty_vt_core::Size;
 use support::{RecordingHost, TestWaker, config, fonts, surface_for};
 
 fn have_sh() -> bool {
@@ -43,20 +43,20 @@ impl Live {
         cfg.shell.env.insert("PS1".into(), "$ ".into());
         let size = Size::new(cols, rows);
         let opts = PaneOptions {
-            command: hermitty_core::env::child_command(&cfg.shell, &LaunchOptions::default(), &[]),
+            command: crabitty_core::env::child_command(&cfg.shell, &LaunchOptions::default(), &[]),
             size: WinSize {
                 cols,
                 rows,
                 pixel_width: 0,
                 pixel_height: 0,
             },
-            engine: hermitty_core::apply::engine_config(&cfg, size),
+            engine: crabitty_core::apply::engine_config(&cfg, size),
         };
         let waker = Arc::new(TestWaker::default());
         let pane = Pane::spawn_local(opts, waker.clone()).expect("spawn sh");
         let renderer = Renderer::new(
             fonts(),
-            hermitty_core::apply::render_options(&cfg),
+            crabitty_core::apply::render_options(&cfg),
             surface_for(size, &cfg),
         );
         let mut window = TerminalWindow::new(cfg, pane, renderer);

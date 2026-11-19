@@ -12,18 +12,18 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{
+use crabitty_broker_client::{
     AddressPolicy, BrokerError, BrokerUrl, Ticket, connect_client, duplex,
 };
-use hermitty_crypto::{Identity, KeySigner};
-use hermitty_session_proto::msg::{
+use crabitty_crypto::{Identity, KeySigner};
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, DeviceRole, InviteVia, Platform, SessionTarget,
 };
-use hermitty_session_proto::{
+use crabitty_session_proto::{
     DEFAULT_MAX_FRAME, Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Limits, Message, features,
 };
-use hermitty_session_tls::{ConnPolicy, PinnedKeys, TlsTransport};
-use hermitty_session_transport::{PeerKind, ShutdownHandle, Transport as _};
+use crabitty_session_tls::{ConnPolicy, PinnedKeys, TlsTransport};
+use crabitty_session_transport::{PeerKind, ShutdownHandle, Transport as _};
 
 use super::testkit::{GoBroker, go_broker, skip_go};
 use crate::listen::{NetLimits, Rate};
@@ -49,7 +49,7 @@ struct Dev {
     enc: Encoder,
     rx: Receiver<Message>,
     stop: ShutdownHandle,
-    exporter: hermitty_session_tls::ExporterHandle,
+    exporter: crabitty_session_tls::ExporterHandle,
     seq: u32,
 }
 
@@ -73,7 +73,7 @@ fn through_broker(
         Instant::now() + T,
     )
     .map_err(|e| e.to_string())?;
-    let cfg = hermitty_session_tls::client_config(dev.clone() as Arc<dyn KeySigner>, pin)
+    let cfg = crabitty_session_tls::client_config(dev.clone() as Arc<dyn KeySigner>, pin)
         .map_err(|e| format!("{e:?}"))?;
     let mut tls = TlsTransport::connect_with(
         duplex(ws).map_err(|e| e.to_string())?,
@@ -89,7 +89,7 @@ fn through_broker(
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut dec = Decoder::new(Limits::default());
-        dec.set_max_frame(hermitty_session_proto::MAX_MAX_FRAME);
+        dec.set_max_frame(crabitty_session_proto::MAX_MAX_FRAME);
         loop {
             let mut head = [0u8; FRAME_HEADER_LEN];
             if tls.read_exact(&mut head).is_err() {
@@ -160,13 +160,13 @@ impl Dev {
 
     fn hello(&mut self) {
         self.send(Message::Control(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "test".into(),
             client_kind: ClientKind::Mobile,
             features: features::OFFERED & !features::ZSTD,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
             max_frame: DEFAULT_MAX_FRAME,
             resume: false,
         }));
@@ -236,12 +236,12 @@ fn a_device_pairs_attaches_and_is_revoked_through_the_go_broker() {
         ControlMsg::Invitation { uri, .. } => uri,
         m => panic!("{m:?}"),
     };
-    let uri = hermitty_pairing::PairUri::parse(&uri).expect("pairing URI");
+    let uri = crabitty_pairing::PairUri::parse(&uri).expect("pairing URI");
     let (burl, inv_ticket) = uri
         .broker
         .clone()
         .expect("a broker route in the invitation");
-    assert_eq!(inv_ticket.flags, hermitty_broker_client::FLAG_SINGLE_USE);
+    assert_eq!(inv_ticket.flags, crabitty_broker_client::FLAG_SINGLE_USE);
     assert!(inv_ticket.verify(&daemon_key.public()));
     let burl = BrokerUrl::parse(&burl, false).expect("broker URL");
 
@@ -255,7 +255,7 @@ fn a_device_pairs_attaches_and_is_revoked_through_the_go_broker() {
     )
     .expect("through the broker");
     d.hello();
-    let proof = hermitty_pairing::pair_proof(
+    let proof = crabitty_pairing::pair_proof(
         uri.secret.as_bytes(),
         &uri.inv_id,
         &dev.public(),
@@ -292,7 +292,7 @@ fn a_device_pairs_attaches_and_is_revoked_through_the_go_broker() {
     // Attach and type, on the same connection.
     admin.send(ControlMsg::NewSession {
         name: Some("hosted".into()),
-        launch: hermitty_session_proto::intent::Launch::default(),
+        launch: crabitty_session_proto::intent::Launch::default(),
         size: None,
         attach: None,
     });
@@ -310,7 +310,7 @@ fn a_device_pairs_attaches_and_is_revoked_through_the_go_broker() {
     d.seq += 1;
     let seq = d.seq;
     d.send(Message::Input(
-        hermitty_session_proto::msg::InputMsg::Input {
+        crabitty_session_proto::msg::InputMsg::Input {
             pane,
             input_seq: seq,
             bytes: b"uptime\r".to_vec(),

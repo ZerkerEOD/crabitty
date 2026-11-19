@@ -4,9 +4,9 @@
 package terminal
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	wt "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_terminal"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	wt "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_terminal"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // PaneInfo is what a plugin may know about a pane.

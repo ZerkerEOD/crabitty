@@ -20,7 +20,7 @@
 //!    and pidfd (`SCM_RIGHTS`);
 //! 3. the new daemon restores every engine (same conformance revision:
 //!    exact; another: display mode, then `Terminal::resume_parsing`) and
-//!    adopts every PTY (`hermitty_pty::handover::adopt`), then says ready;
+//!    adopts every PTY (`crabitty_pty::handover::adopt`), then says ready;
 //! 4. commit: the old daemon stops listening and passes the endpoint's
 //!    start lock; the new one binds the endpoint and says bound;
 //! 5. the old daemon releases its panes (never signalled again), stops the
@@ -75,7 +75,7 @@ use crate::{DaemonError, DaemonOptions};
 /// the extension `upgrade` (`sessiond.upgrade` beside `sessiond.sock`), in
 /// the same checked private directory.
 #[must_use]
-pub fn request_path(e: &hermitty_session_transport::Endpoint) -> PathBuf {
+pub fn request_path(e: &crabitty_session_transport::Endpoint) -> PathBuf {
     e.path.with_extension("upgrade")
 }
 
@@ -102,7 +102,7 @@ pub fn run_daemon(o: DaemonOptions) -> Result<(), DaemonError> {
 
 /// Takes over from the running daemon (`daemon --take-over`): `channel`
 /// is descriptor 3, claimed before anything else
-/// (`hermitty_pty::handover::claim_channel`). Linux only.
+/// (`crabitty_pty::handover::claim_channel`). Linux only.
 #[cfg(unix)]
 pub fn run_take_over(
     o: DaemonOptions,
@@ -120,17 +120,17 @@ pub fn run_take_over(
 }
 
 /// Claims descriptor 3 as the hand-over channel of `daemon --take-over`
-/// (`hermitty_pty::handover::claim_channel`): call it first, before
+/// (`crabitty_pty::handover::claim_channel`): call it first, before
 /// anything opens a file.
 #[cfg(unix)]
 pub fn claim_channel() -> std::io::Result<std::os::unix::net::UnixStream> {
-    hermitty_pty::handover::claim_channel()
+    crabitty_pty::handover::claim_channel()
 }
 
 /// `sessiond --upgrade`: asks the daemon of `endpoint` to hand over and
 /// waits for the outcome (`Ok`: the new daemon serves; `Err`: why not, the
 /// old daemon still serves).
-pub fn request_upgrade(e: &hermitty_session_transport::Endpoint) -> Result<String, String> {
+pub fn request_upgrade(e: &crabitty_session_transport::Endpoint) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     {
         run::request(&request_path(e), std::time::Duration::from_secs(300))
@@ -148,7 +148,7 @@ pub fn request_upgrade(e: &hermitty_session_transport::Endpoint) -> Result<Strin
 /// the sessions.
 #[must_use]
 pub fn unit_exit_type_var() -> String {
-    format!("{}_SESSIOND_EXIT_TYPE", hermitty_brand::ENV_PREFIX)
+    format!("{}_SESSIOND_EXIT_TYPE", crabitty_brand::ENV_PREFIX)
 }
 
 /// Whether a live upgrade may run under systemd (spec 4.2, 4.4). The old
@@ -183,7 +183,7 @@ pub fn systemd_unit_allows_upgrade(
          `Environment={}=cgroup` in its unit, as the shipped `{}` does, or restart the \
          service instead",
         unit_exit_type_var(),
-        hermitty_brand::SESSIOND_UNIT_NAME
+        crabitty_brand::SESSIOND_UNIT_NAME
     ))
 }
 

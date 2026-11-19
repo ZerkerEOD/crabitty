@@ -7,8 +7,8 @@
 //! decision (remote-sessions spec 16.3: never decide for an unverified
 //! call).
 
-use hermitty_plugin_sdk::hooks::{HookCall, HookReply};
-use hermitty_plugin_sdk::{Plugin, bus};
+use crabitty_plugin_sdk::hooks::{HookCall, HookReply};
+use crabitty_plugin_sdk::{Plugin, bus};
 
 struct HookTest;
 
@@ -51,4 +51,4 @@ fn answer(args: &[String], payload: &[u8]) -> Vec<u8> {
     out
 }
 
-hermitty_plugin_sdk::export!(HookTest);
+crabitty_plugin_sdk::export!(HookTest);

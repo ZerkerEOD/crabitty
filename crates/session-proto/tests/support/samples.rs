@@ -1,17 +1,17 @@
 //! One sample of every message kind, with every field set to a value that
 //! is not its default where the type allows it, for the golden fixtures.
 
-use hermitty_session_proto::Message;
-use hermitty_session_proto::features;
-use hermitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
-use hermitty_session_proto::intent::{
+use crabitty_session_proto::Message;
+use crabitty_session_proto::features;
+use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
+use crabitty_session_proto::intent::{
     Axis, Dir, Intent, IntentOutcome, Launch, ParkReason, RestoreHow, SizePolicy, TaskSelector,
 };
-use hermitty_session_proto::layout::{
+use crabitty_session_proto::layout::{
     ExitDoc, JobDoc, JobStateDoc, LayoutDoc, Node, PaneFacts, PaneMetaDoc, Progress, TabDoc,
     TaskStateDoc, TrayDoc,
 };
-use hermitty_session_proto::msg::*;
+use crabitty_session_proto::msg::*;
 
 fn facts(p: u64) -> PaneFacts {
     PaneFacts {
@@ -158,7 +158,7 @@ pub fn all() -> Vec<Message> {
     let c = Message::Control;
     let mut v = vec![
         c(C::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "0.5.0".into(),
             client_kind: ClientKind::Gui,
@@ -487,13 +487,13 @@ pub fn all() -> Vec<Message> {
             input_ack: 42,
             records: {
                 let mut v = Vec::new();
-                hermitty_session_proto::records::append(
+                crabitty_session_proto::records::append(
                     &mut v,
-                    &hermitty_session_proto::records::Record::Data(b"total 0\r\n"),
+                    &crabitty_session_proto::records::Record::Data(b"total 0\r\n"),
                 );
-                hermitty_session_proto::records::append(
+                crabitty_session_proto::records::append(
                     &mut v,
-                    &hermitty_session_proto::records::Record::Digest(7),
+                    &crabitty_session_proto::records::Record::Digest(7),
                 );
                 v
             },

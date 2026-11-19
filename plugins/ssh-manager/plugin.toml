@@ -5,7 +5,7 @@ version = "0.1.0"
 api = "1.0.0-draft.1"
 kind = "service"
 description = "Hosts from your ssh_config, one-click connections in tabs and splits, keys and agents through your own OpenSSH."
-publisher = "Hermitty"
+publisher = "Crabitty"
 license = "Apache-2.0"
 priority = "idle"
 activation = ["onStartupFinished", "onCommand:connect", "onCommand:attach", "onCommand:hosts", "onView:hosts", "onUri:ssh"]
@@ -20,10 +20,10 @@ activation = ["onStartupFinished", "onCommand:connect", "onCommand:attach", "onC
 # ("Attach sessions"; remote-sessions spec 10.1).
 capabilities = [
   "fs.read:~/.ssh/config,~/.ssh/config.d/*,~/.ssh/known_hosts,~/.ssh/*.pub,~/.1password/agent.sock,~/.bitwarden-ssh-agent.sock",
-  "fs.write:~/.ssh/config.d/hermitty.conf,~/.ssh/config,~/.ssh/known_hosts,~/.ssh/known_hosts.old,~/.ssh/id_ed25519_*,~/.ssh/id_ecdsa_sk_*",
+  "fs.write:~/.ssh/config.d/crabitty.conf,~/.ssh/config,~/.ssh/known_hosts,~/.ssh/known_hosts.old,~/.ssh/id_ed25519_*,~/.ssh/id_ecdsa_sk_*",
   "process.spawn:ssh,ssh-keygen,ssh-add",
   "agent.sock",
-  "pane.open:ssh,wsl,hermitty",
+  "pane.open:ssh,wsl,crabitty",
   "profiles",
   "ui.panel",
   "ui.prompt",
@@ -104,7 +104,7 @@ title = "SSH Report"
 [[settings]]
 key = "managed_file"
 type = "string"
-default = "\"~/.ssh/config.d/hermitty.conf\""
+default = "\"~/.ssh/config.d/crabitty.conf\""
 title = "Managed file"
 description = "Hosts added here are written to this file, included from the top of ~/.ssh/config. It must be a file the plugin may write."
 

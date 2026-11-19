@@ -6,7 +6,7 @@
 //! Rasterised glyphs are plain rectangles whose byte value encodes the glyph
 //! id, so uploads are distinguishable in frame dumps.
 
-use hermitty_text::{
+use crabitty_text::{
     CellMetrics, FaceId, FaceStyle, GlyphFlags, GlyphFormat, GlyphKey, RasterizedGlyph, Scale,
     ShapeRow, ShapedGlyph, TextError, builtin,
 };
@@ -188,7 +188,7 @@ impl GlyphSource for FakeFonts {
                 base - 2,
             );
         }
-        if c == ICON_CHAR || hermitty_vt_core::unicode::width(c, false) == 2 {
+        if c == ICON_CHAR || crabitty_vt_core::unicode::width(c, false) == 2 {
             return mask(2 * cw, m.baseline, 0, base);
         }
         mask(

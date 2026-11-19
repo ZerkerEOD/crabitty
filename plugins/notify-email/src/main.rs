@@ -8,18 +8,18 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_notify_email::service;
-use hermitty_plugin_rpc::client::{Incoming, PluginConn, env_var};
+use crabitty_plugin_notify_email::service;
+use crabitty_plugin_rpc::client::{Incoming, PluginConn, env_var};
 
 fn main() -> ExitCode {
-    if std::env::var_os(env_var(hermitty_brand::ENV_PREFIX)).is_none() {
+    if std::env::var_os(env_var(crabitty_brand::ENV_PREFIX)).is_none() {
         eprintln!("notify-email: a service plugin the host starts; it takes no arguments");
         return ExitCode::from(2);
     }
-    let sdk = format!("notify-email/{}", hermitty_plugin_notify_email::VERSION);
+    let sdk = format!("notify-email/{}", crabitty_plugin_notify_email::VERSION);
     let mut conn = match PluginConn::from_env(
-        hermitty_brand::ENV_PREFIX,
-        hermitty_plugin_api::API_VERSION,
+        crabitty_brand::ENV_PREFIX,
+        crabitty_plugin_api::API_VERSION,
         &sdk,
     ) {
         Ok(c) => c,

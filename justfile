@@ -15,22 +15,22 @@ test:
     cargo build --workspace --all-features --bins
     scripts/phase5/gate-skips.sh cargo test --workspace --all-features
     # The launcher links session-proto without `codec` (remote-sessions 3.1).
-    cargo test -p hermitty-session-proto --no-default-features
+    cargo test -p crabitty-session-proto --no-default-features
 
 deny:
     cargo deny check
 
 # The product name may appear only in crates/brand, docs and manifests.
-# Paths into the plugin API's generated bindings (`hermitty::plugin::...`,
-# the WIT package `hermitty:plugin`) are the public contract's names and are
+# Paths into the plugin API's generated bindings (`crabitty::plugin::...`,
+# the WIT package `crabitty:plugin`) are the public contract's names and are
 # allowed (docs/specs/plugins.md 6.1), and so is the one module of the Rust
 # SDK's `export!` facade that repeats that package path (sdk/rust/src/lib.rs,
-# `bindings::exports::hermitty::plugin`).
+# `bindings::exports::crabitty::plugin`).
 brand-check:
-    @! grep -rnI --include='*.rs' -i 'hermitty' crates shells plugins sdk 2>/dev/null \
+    @! grep -rnI --include='*.rs' -i 'crabitty' crates shells plugins sdk 2>/dev/null \
         | grep -v '^crates/brand/' \
-        | grep -v -E '(use|extern crate) hermitty_|hermitty_[a-z_]+::|hermitty_[a-z_]+!|hermitty::plugin::' \
-        | grep -v -E '^sdk/rust/src/lib\.rs:[0-9]+: +pub mod hermitty \{$' \
+        | grep -v -E '(use|extern crate) crabitty_|crabitty_[a-z_]+::|crabitty_[a-z_]+!|crabitty::plugin::' \
+        | grep -v -E '^sdk/rust/src/lib\.rs:[0-9]+: +pub mod crabitty \{$' \
         || (echo 'product name hard-coded outside crates/brand' && exit 1)
 
 # Replays committed fuzz seeds and regressions on stable (no nightly needed):
@@ -60,17 +60,17 @@ plugin-guards:
 plugin-template:
     cd sdk/rust/template && cargo build --release --target wasm32-wasip2
     wasm-tools validate sdk/rust/template/target/wasm32-wasip2/release/hello_plugin.wasm
-    cargo run -q -p hermitty-plugin-tool -- check sdk/rust/template
+    cargo run -q -p crabitty-plugin-tool -- check sdk/rust/template
 
 # Remote sessions (docs/specs/remote-sessions.md 3.1, 3.2, 23.6): each
 # executable's own dependency graph (`cargo tree -p`, so features do not
 # unify across packages as they do in a workspace build).
-# - The Linux launcher links no new crate except hermitty-session-proto
+# - The Linux launcher links no new crate except crabitty-session-proto
 #   without its `codec` feature (so no ruzstd), and no cryptography.
-# - The GUI (hermitty-gui; hermitty-shell-windows on Windows) links of the
+# - The GUI (crabitty-gui; crabitty-shell-windows on Windows) links of the
 #   new crates only session-client, session-proto, session-transport and
 #   notify; no aws-lc-sys, ring, rustls, openssl, native-tls or ureq.
-# - The session executable (hermitty-session) links no gtk4, gio or wgpu.
+# - The session executable (crabitty-session) links no gtk4, gio or wgpu.
 # - Only crypto, relay-client, sessiond and the session executable reach
 #   aws-lc-rs; no new crate reaches a TLS stack.
 # Phase 6 (docs/specs/supporter-services.md 3.5): the GUI may link the QR
@@ -83,7 +83,7 @@ session-guards:
 # Release packaging builds each executable on its own, so the session
 # executable's features never unify with the GUI's (spec 3.1).
 session-build:
-    cargo build --release -p hermitty-session
+    cargo build --release -p crabitty-session
 
 # Phase 6 (docs/specs/supporter-services.md principle 8, 3.5), since Phase 7
 # over the phone libraries' whole graph (docs/specs/mobile.md 16): no
@@ -163,7 +163,7 @@ uninstall-user:
 # so update it then. Windows CI builds and tests them for real.
 # Not part of `ci`: Windows CI covers it.
 check-windows:
-    cargo clippy --workspace --exclude hermitty-vt-conformance --exclude hermitty-vt-unicode-gen \
+    cargo clippy --workspace --exclude crabitty-vt-conformance --exclude crabitty-vt-unicode-gen \
         --config 'target.x86_64-pc-windows-msvc.aws_lc_0_47_0.rustc-cfg=["x86_64_pc_windows_msvc"]' \
         --config 'target.x86_64-pc-windows-msvc.aws_lc_0_47_0.include="unused-by-a-type-check"' \
         --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings

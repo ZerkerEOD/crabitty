@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 
-use hermitty_plugin_api::{ApiRange, Capability, PluginId, PluginKind};
+use crabitty_plugin_api::{ApiRange, Capability, PluginId, PluginKind};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +39,7 @@ pub mod limits {
     /// Longest description (characters).
     pub const MAX_DESCRIPTION: usize = 1024;
     /// Largest archive a release may name (the installer's own limit).
-    pub const MAX_ARCHIVE: u64 = hermitty_plugin_package::store::limits::MAX_ARCHIVE;
+    pub const MAX_ARCHIVE: u64 = crabitty_plugin_package::store::limits::MAX_ARCHIVE;
 }
 
 /// The trusted comment the index signature must carry:
@@ -49,7 +49,7 @@ pub mod limits {
 pub fn trusted_comment(serial: u64) -> String {
     format!(
         "{}-registry-index-v1 serial={serial}",
-        hermitty_brand::DIR_NAME
+        crabitty_brand::DIR_NAME
     )
 }
 
@@ -352,12 +352,12 @@ impl RegistryIndex {
             return format_err("too large");
         }
         let (_, comment) =
-            hermitty_plugin_package::signature::verify_detached(bytes, signature, &[key])
+            crabitty_plugin_package::signature::verify_detached(bytes, signature, &[key])
                 .map_err(RegistryError::Verify)?;
         let idx = Self::parse(bytes, seen_serial)?;
         if comment != trusted_comment(idx.serial) {
             return Err(RegistryError::Verify(
-                hermitty_plugin_package::signature::VerifyError::NoStatement,
+                crabitty_plugin_package::signature::VerifyError::NoStatement,
             ));
         }
         Ok(idx)

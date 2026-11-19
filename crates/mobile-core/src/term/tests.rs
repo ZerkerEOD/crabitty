@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_device_agent::NoticeAction;
-use hermitty_session_client::{DaemonNotice, Dialer, NoticeReply, NoticeSink};
-use hermitty_session_transport::{ShutdownHandle, Transport, TransportError};
+use crabitty_device_agent::NoticeAction;
+use crabitty_session_client::{DaemonNotice, Dialer, NoticeReply, NoticeSink};
+use crabitty_session_transport::{ShutdownHandle, Transport, TransportError};
 
 use super::dial::{Connector, DialState, Dialed, HostInfo, MobileDialer, key_id, sink};
 use super::session::{hello, parse_session, session_hex};
@@ -35,7 +35,7 @@ fn host_and_session_ids_cross_as_hex() {
     assert_eq!(k.hex(), "00112233445566778899aabbccddeeff");
     assert!(key_id("00112233445566778899AABBCCDDEEFF").is_err());
     assert!(key_id("0011").is_err());
-    let id = hermitty_session_proto::ids::SessionId(0x1f2e);
+    let id = crabitty_session_proto::ids::SessionId(0x1f2e);
     assert_eq!(session_hex(id), "1f2e");
     assert_eq!(parse_session("1f2e").unwrap(), id);
     assert!(parse_session("").is_err());
@@ -48,7 +48,7 @@ fn host_and_session_ids_cross_as_hex() {
 #[test]
 fn session_ids_round_trip_through_the_last_view_file() {
     use crate::hosts::model::{LastViewFile, is_session_id};
-    use hermitty_session_proto::ids::SessionId;
+    use crabitty_session_proto::ids::SessionId;
     for n in [0, 1, 3, 0xf, 0x10, 0xabc, 0xff, 0x100, 0x1f2e, u64::MAX] {
         let hex = session_hex(SessionId(n));
         assert!(is_session_id(&hex), "{hex}");
@@ -71,7 +71,7 @@ fn session_ids_round_trip_through_the_last_view_file() {
 
 #[test]
 fn the_hello_is_a_phones_with_frames_by_route() {
-    use hermitty_session_proto::features;
+    use crabitty_session_proto::features;
     let mut info = HostInfo {
         role: DeviceRole::ReadWrite,
         pref: RoutePref::Auto,
@@ -80,7 +80,7 @@ fn the_hello_is_a_phones_with_frames_by_route() {
     let h = hello(&info);
     assert_eq!(
         h.client_kind,
-        hermitty_session_proto::msg::ClientKind::Mobile
+        crabitty_session_proto::msg::ClientKind::Mobile
     );
     assert_ne!(h.features & features::CHANNELS_UNATTACHED, 0);
     assert_eq!(h.max_frame, 256 * 1024);
@@ -130,7 +130,7 @@ impl Connector for FnConnector {
         &self,
         _: &str,
         _: RoutePref,
-        _: Option<&hermitty_device_agent::Route>,
+        _: Option<&crabitty_device_agent::Route>,
         _: Instant,
     ) -> Result<Dialed, CoreError> {
         self.connects.fetch_add(1, Ordering::SeqCst);
@@ -192,7 +192,7 @@ fn a_reconnect_waits_while_there_is_no_network_and_gives_up_on_detach() {
 }
 
 /// A transport that only records its shutdown.
-struct NullTransport(Arc<AtomicU32>, hermitty_session_transport::PeerInfo);
+struct NullTransport(Arc<AtomicU32>, crabitty_session_transport::PeerInfo);
 
 impl std::io::Read for NullTransport {
     fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
@@ -220,7 +220,7 @@ impl Transport for NullTransport {
             n.fetch_add(1, Ordering::SeqCst);
         })
     }
-    fn peer(&self) -> &hermitty_session_transport::PeerInfo {
+    fn peer(&self) -> &crabitty_session_transport::PeerInfo {
         &self.1
     }
 }
@@ -232,14 +232,14 @@ fn null_connector(shut: Arc<AtomicU32>) -> Arc<FnConnector> {
         make: Box::new(move || {
             Ok(Box::new(NullTransport(
                 Arc::clone(&shut),
-                hermitty_session_transport::PeerInfo {
-                    kind: hermitty_session_transport::PeerKind::Local,
+                crabitty_session_transport::PeerInfo {
+                    kind: crabitty_session_transport::PeerKind::Local,
                     admin: true,
                     pid: None,
                     uid: None,
                     bridge_addr: None,
                     device: None,
-                    role_ceiling: hermitty_session_proto::msg::Role::ReadWrite,
+                    role_ceiling: crabitty_session_proto::msg::Role::ReadWrite,
                 },
             )) as Box<dyn Transport>)
         }),

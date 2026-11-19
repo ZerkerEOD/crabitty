@@ -18,16 +18,16 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, KeySigner, KeyStore, MemoryKeyStore, PublicKey};
-use hermitty_pairing::{KnownDaemon, Role as DRole};
-use hermitty_session_client::{DialDialer, DialError};
-use hermitty_session_proto::msg::{
+use crabitty_crypto::{Identity, KeySigner, KeyStore, MemoryKeyStore, PublicKey};
+use crabitty_pairing::{KnownDaemon, Role as DRole};
+use crabitty_session_client::{DialDialer, DialError};
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, DeviceRole, DialTarget, ErrorCode, InviteVia, LimitSummary,
     OwnKeyOutcome, PairTarget, Platform, Role,
 };
-use hermitty_session_proto::{FLAG_MORE, FrameHeader, MAX_MAX_FRAME, MIN_MAX_FRAME, features};
-use hermitty_session_tls::{ConnPolicy, Duplex, TlsTransport};
-use hermitty_session_transport::{Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport};
+use crabitty_session_proto::{FLAG_MORE, FrameHeader, MAX_MAX_FRAME, MIN_MAX_FRAME, features};
+use crabitty_session_tls::{ConnPolicy, Duplex, TlsTransport};
+use crabitty_session_transport::{Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport};
 
 use super::*;
 use crate::testing::{TestConn, TestDaemon, TestOptions};
@@ -228,7 +228,7 @@ fn dial_through(
 
 fn tls_target(addr: SocketAddr, key: &PublicKey) -> DialTarget {
     DialTarget::Tls {
-        addr: hermitty_session_transport::format_endpoint(addr),
+        addr: crabitty_session_transport::format_endpoint(addr),
         daemon_key: key.sec1().to_vec(),
     }
 }
@@ -361,7 +361,7 @@ fn pair_via_uri_then_dial_splices_a_client_to_the_remote_daemon() {
     assert_eq!(d.key, rkey);
     assert_eq!(
         d.endpoints,
-        vec![hermitty_session_transport::format_endpoint(
+        vec![crabitty_session_transport::format_endpoint(
             td.tls_addr().unwrap()
         )]
     );
@@ -382,9 +382,9 @@ fn pair_via_uri_then_dial_splices_a_client_to_the_remote_daemon() {
     // Dial and attach through the splice.
     let t = dial_through(&l.svc, tls_target(td.tls_addr().unwrap(), &rkey)).expect("dialled");
     assert_eq!(l.svc.active(), 1);
-    let mut c = hermitty_session_client::Connection::open(
+    let mut c = crabitty_session_client::Connection::open(
         t,
-        hermitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
+        crabitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
     )
     .expect("hello inside the splice");
     assert!(!c.server().admin, "a read-write device is no admin there");
@@ -419,9 +419,9 @@ fn pair_via_short_code_takes_two_steps() {
     let inv = invite(&admin);
     let l = local();
     let rkey = td.tls_key().unwrap();
-    let ep = hermitty_session_transport::format_endpoint(td.tls_addr().unwrap());
-    let (prefix, s16) = hermitty_pairing::short_form(&inv.inv_id, &inv.secret);
-    let code = hermitty_pairing::short_code_encode(prefix, &s16);
+    let ep = crabitty_session_transport::format_endpoint(td.tls_addr().unwrap());
+    let (prefix, s16) = crabitty_pairing::short_form(&inv.inv_id, &inv.secret);
+    let code = crabitty_pairing::short_code_encode(prefix, &s16);
     let check = pair_short(&l, &ep, &code, None);
     assert_eq!(
         check,
@@ -476,8 +476,8 @@ fn pair_via_errors_follow_7_9_step_5() {
     );
     l.clock.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
     // A wrong secret: the daemon refuses the proof.
-    let mut u = hermitty_pairing::PairUri::parse(&inv.uri).unwrap();
-    u.secret = hermitty_pairing::Secret::new(&[0x55; 32]);
+    let mut u = crabitty_pairing::PairUri::parse(&inv.uri).unwrap();
+    u.secret = crabitty_pairing::Secret::new(&[0x55; 32]);
     let bad = pair_uri(&l, &u.to_string(), None);
     assert_eq!(code_of(&bad), Some(ErrorCode::Forbidden), "{bad:?}");
     // Unreachable: a port nothing listens on.
@@ -485,8 +485,8 @@ fn pair_via_errors_follow_7_9_step_5() {
     let dead = closed.local_addr().unwrap();
     drop(closed);
     let inv2 = invite(&admin);
-    let mut u2 = hermitty_pairing::PairUri::parse(&inv2.uri).unwrap();
-    u2.endpoints = vec![hermitty_session_transport::format_endpoint(dead)];
+    let mut u2 = crabitty_pairing::PairUri::parse(&inv2.uri).unwrap();
+    u2.endpoints = vec![crabitty_session_transport::format_endpoint(dead)];
     let unreachable = pair_uri(&l, &u2.to_string(), None);
     assert_eq!(
         code_of(&unreachable),
@@ -501,7 +501,7 @@ fn pair_via_errors_follow_7_9_step_5() {
             key: other,
             next_key: None,
             name: "old".into(),
-            endpoints: vec![hermitty_session_transport::format_endpoint(
+            endpoints: vec![crabitty_session_transport::format_endpoint(
                 td.tls_addr().unwrap(),
             )],
             broker: None,
@@ -606,7 +606,7 @@ fn a_daemon_rotation_is_verified_stored_and_acknowledged_by_the_dialler() {
     );
     assert!(
         wait_until(|| matches!(
-            devices.rotate_daemon_step(hermitty_session_proto::msg::RotationStep::Status),
+            devices.rotate_daemon_step(crabitty_session_proto::msg::RotationStep::Status),
             ControlMsg::DaemonKeyRotation { acked: 1, .. }
         )),
         "the daemon got the dialler's RotationAck"
@@ -614,7 +614,7 @@ fn a_daemon_rotation_is_verified_stored_and_acknowledged_by_the_dialler() {
     // Later dials pin both keys.
     assert!(matches!(
         l.svc.known().pins(&rkey),
-        hermitty_session_tls::PinnedKeys::Rotating { .. }
+        crabitty_session_tls::PinnedKeys::Rotating { .. }
     ));
 }
 
@@ -697,7 +697,7 @@ fn refusals_network_peers_the_bound_and_bad_targets() {
     }
     // A broker ticket for another routing id.
     let signer = Identity::generate().unwrap();
-    let ticket = hermitty_broker_client::Ticket::sign(&signer, 0, [2; 16], now_ms() + 60_000)
+    let ticket = crabitty_broker_client::Ticket::sign(&signer, 0, [2; 16], now_ms() + 60_000)
         .unwrap()
         .to_bytes()
         .to_vec();
@@ -752,7 +752,7 @@ fn the_device_identity_is_loaded_from_the_key_store() {
         )
         .unwrap()
         .expect("stored");
-    let back = Identity::from_pkcs8(&hermitty_crypto::zeroize::Zeroizing::new(der)).unwrap();
+    let back = Identity::from_pkcs8(&crabitty_crypto::zeroize::Zeroizing::new(der)).unwrap();
     assert_eq!(back.public(), a.public());
 }
 
@@ -825,13 +825,13 @@ impl Peer {
     /// The client's inner hello (`DEVICES` unless `without_devices`).
     fn client_hello(&mut self, offered: u64) {
         self.send(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "raw".into(),
             client_kind: ClientKind::Gui,
             features: offered,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
             max_frame: MIN_MAX_FRAME,
             resume: false,
         });
@@ -857,7 +857,7 @@ fn fake_remote(
     std::thread::spawn(move || {
         let _done = done_tx;
         let Ok((s, _)) = l.accept() else { return };
-        let cfg = hermitty_session_tls::server_config(k.clone() as Arc<dyn KeySigner>).unwrap();
+        let cfg = crabitty_session_tls::server_config(k.clone() as Arc<dyn KeySigner>).unwrap();
         let Ok(a) = TlsTransport::accept_with(
             Duplex::tcp(s).unwrap(),
             cfg,
@@ -880,8 +880,8 @@ fn fake_remote(
             daemon_epoch: Default::default(),
             host_label: "fake".into(),
             daemon_key_id: Some(k.key_id().0),
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
             features: granted,
             max_frame: MIN_MAX_FRAME,
             admin: false,
@@ -905,7 +905,7 @@ fn known_entry(key: &PublicKey, addr: SocketAddr) -> KnownDaemon {
         key: key.clone(),
         next_key: None,
         name: "fake".into(),
-        endpoints: vec![hermitty_session_transport::format_endpoint(addr)],
+        endpoints: vec![crabitty_session_transport::format_endpoint(addr)],
         broker: None,
         role: DRole::ReadWrite,
         notify_epoch: 1,
@@ -915,7 +915,7 @@ fn known_entry(key: &PublicKey, addr: SocketAddr) -> KnownDaemon {
 }
 
 fn rotation(old: &Identity, next: &Identity) -> ControlMsg {
-    let m = hermitty_pairing::rotate_daemon_message(&old.key_id(), &next.key_id());
+    let m = crabitty_pairing::rotate_daemon_message(&old.key_id(), &next.key_id());
     ControlMsg::DaemonRotation {
         next_public: next.public().sec1().to_vec(),
         sig_old: old.sign(&m).to_vec(),
@@ -1040,7 +1040,7 @@ fn an_expiring_ticket_is_renewed_inside_the_dialled_connection() {
             match p.recv(T) {
                 Some(ControlMsg::TicketRenew) => {
                     asked = true;
-                    let t = hermitty_broker_client::Ticket::sign(
+                    let t = crabitty_broker_client::Ticket::sign(
                         k,
                         0,
                         [0x55; 16],
@@ -1067,7 +1067,7 @@ fn an_expiring_ticket_is_renewed_inside_the_dialled_connection() {
     e.broker = Some(("https://broker.example".into(), [0x44; 16]));
     l.svc.known().add(e).unwrap().unwrap();
     // The kept ticket expires in an hour: due.
-    let old = hermitty_broker_client::Ticket::sign(&*key, 0, [0x44; 16], now_ms() + 3_600_000)
+    let old = crabitty_broker_client::Ticket::sign(&*key, 0, [0x44; 16], now_ms() + 3_600_000)
         .unwrap()
         .to_bytes()
         .to_vec();
@@ -1093,7 +1093,7 @@ fn an_expiring_ticket_is_renewed_inside_the_dialled_connection() {
     // `KnownDaemons` reports the new ticket's expiry, never the ticket.
     match crate::msg::DialPort::known_daemons(&*l.svc) {
         ControlMsg::KnownDaemonsReply { daemons } => {
-            let fresh = hermitty_broker_client::Ticket::from_bytes(&fresh.lock().unwrap())
+            let fresh = crabitty_broker_client::Ticket::from_bytes(&fresh.lock().unwrap())
                 .unwrap()
                 .exp_ms;
             assert_eq!(daemons[0].ticket_exp_ms, Some(fresh));
@@ -1157,7 +1157,7 @@ fn own_key_rotation_reaches_each_daemon_and_resumes() {
     };
     assert_eq!(current_key_id, l.dev.key_id().0);
     let sent = got.recv_timeout(T).unwrap().expect("RotateDeviceKey sent");
-    assert_eq!(hermitty_session_client::key_id(&sent), next);
+    assert_eq!(crabitty_session_client::key_id(&sent), next);
     let by = |id: KeyId| {
         results
             .iter()
@@ -1246,7 +1246,7 @@ fn renewal_is_due_only_below_six_hours() {
     let now = 1_000_000_000_000;
     let key = Identity::generate().unwrap();
     let t = |left: u64| {
-        hermitty_broker_client::Ticket::sign(&key, 0, [1; 16], now + left)
+        crabitty_broker_client::Ticket::sign(&key, 0, [1; 16], now + left)
             .unwrap()
             .to_bytes()
             .to_vec()
@@ -1505,7 +1505,7 @@ fn the_learning_connection_sends_nothing() {
     let (tx, rx) = channel::<bool>();
     std::thread::spawn(move || {
         let (s, _) = l.accept().unwrap();
-        let cfg = hermitty_session_tls::server_config(k as Arc<dyn KeySigner>).unwrap();
+        let cfg = crabitty_session_tls::server_config(k as Arc<dyn KeySigner>).unwrap();
         let a = TlsTransport::accept_with(
             Duplex::tcp(s).unwrap(),
             cfg,
@@ -1522,10 +1522,10 @@ fn the_learning_connection_sends_nothing() {
         ));
     });
     let lo = local();
-    let code = hermitty_pairing::short_code_encode([1, 2, 3, 4], &[5; 16]);
+    let code = crabitty_pairing::short_code_encode([1, 2, 3, 4], &[5; 16]);
     let m = pair_short(
         &lo,
-        &hermitty_session_transport::format_endpoint(addr),
+        &crabitty_session_transport::format_endpoint(addr),
         &code,
         None,
     );
@@ -1546,7 +1546,7 @@ fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
     for with_join in [true, false] {
         let key = Arc::new(Identity::generate().unwrap());
         let (fetched_tx, fetched) = channel::<Option<[u8; 16]>>();
-        let ticket = hermitty_broker_client::Ticket::sign(&*key, 0, [0x44; 16], now_ms() + 60_000)
+        let ticket = crabitty_broker_client::Ticket::sign(&*key, 0, [0x44; 16], now_ms() + 60_000)
             .unwrap()
             .to_bytes()
             .to_vec();
@@ -1565,7 +1565,7 @@ fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
                 Some(ControlMsg::JoinFetch { inv_id }) => {
                     let _ = fetched_tx.send(Some(inv_id));
                     p.send(ControlMsg::JoinWrap {
-                        wrap: vec![0xee; hermitty_pairing::JOIN_WRAP_LEN],
+                        wrap: vec![0xee; crabitty_pairing::JOIN_WRAP_LEN],
                     });
                 }
                 _ => {
@@ -1585,16 +1585,16 @@ fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
             ));
         }
         let inv_id = [0x5a; 16];
-        let uri = hermitty_pairing::PairUri {
+        let uri = crabitty_pairing::PairUri {
             daemon_key_id: key.key_id(),
             daemon_name: "fake".into(),
-            endpoints: vec![hermitty_session_transport::format_endpoint(fr.addr)],
+            endpoints: vec![crabitty_session_transport::format_endpoint(fr.addr)],
             broker: None,
             inv_id,
-            secret: hermitty_pairing::Secret::new(&[3; 32]),
+            secret: crabitty_pairing::Secret::new(&[3; 32]),
             expires_ms: now_ms() + 60_000,
             role: DRole::ReadWrite,
-            join: with_join.then(|| hermitty_pairing::Secret::new(&[9; 32])),
+            join: with_join.then(|| crabitty_pairing::Secret::new(&[9; 32])),
         }
         .to_string();
         let m = pair_uri(&lo, &uri, None);
@@ -1633,7 +1633,7 @@ fn a_join_secret_in_the_uri_fetches_the_wrap_after_paired() {
             assert_eq!(fetched.recv_timeout(T), Ok(Some(inv_id)));
             assert_eq!(
                 *adopted.lock().unwrap(),
-                vec![([9; 32], inv_id, vec![0xee; hermitty_pairing::JOIN_WRAP_LEN])]
+                vec![([9; 32], inv_id, vec![0xee; crabitty_pairing::JOIN_WRAP_LEN])]
             );
         } else {
             assert_eq!(fetched.recv_timeout(T), Ok(None));
@@ -1663,19 +1663,19 @@ fn a_client_pairs_and_dials_through_its_local_daemon() {
     .expect("local daemon");
     assert!(local.ports().dial.is_some(), "the daemon's dialler (J3)");
     let rkey = td.tls_key().unwrap();
-    let t = hermitty_session_transport::connect_local(
+    let t = crabitty_session_transport::connect_local(
         &local.endpoint(),
-        hermitty_session_transport::Autostart::Never,
+        crabitty_session_transport::Autostart::Never,
     )
     .expect("local socket");
-    let mut c = hermitty_session_client::Connection::open(
+    let mut c = crabitty_session_client::Connection::open(
         t,
-        hermitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
+        crabitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
     )
     .expect("local hello");
     let paired = c
         .pair_via(
-            &hermitty_session_client::PairTarget::Uri(hermitty_session_client::SecretText(
+            &crabitty_session_client::PairTarget::Uri(crabitty_session_client::SecretText(
                 inv.uri.clone(),
             )),
             "desk",
@@ -1684,17 +1684,17 @@ fn a_client_pairs_and_dials_through_its_local_daemon() {
         )
         .expect("paired via the local daemon");
     assert!(
-        matches!(paired, hermitty_session_client::PairedVia::Paired { daemon_key_id, .. } if daemon_key_id == rkey.key_id().0),
+        matches!(paired, crabitty_session_client::PairedVia::Paired { daemon_key_id, .. } if daemon_key_id == rkey.key_id().0),
         "{paired:?}"
     );
     let dialer = DialDialer {
         local: local.endpoint(),
         target: tls_target(td.tls_addr().unwrap(), &rkey),
     };
-    let mut remote_c = hermitty_session_client::Connection::dial(
+    let mut remote_c = crabitty_session_client::Connection::dial(
         Arc::new(dialer),
-        hermitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
-        hermitty_session_client::Timing::default(),
+        crabitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
+        crabitty_session_client::Timing::default(),
     )
     .expect("dialled through the local daemon");
     assert!(remote_c.list(false).expect("list").is_empty());
@@ -1746,9 +1746,9 @@ fn bench_ping_round_trip_through_dial() {
     // Direct TLS with the same device key.
     let sock = std::net::TcpStream::connect(td.tls_addr().unwrap()).unwrap();
     sock.set_nodelay(true).unwrap();
-    let cfg = hermitty_session_tls::client_config(
+    let cfg = crabitty_session_tls::client_config(
         l.dev.clone() as Arc<dyn KeySigner>,
-        hermitty_session_tls::PinnedKeys::One(rkey),
+        crabitty_session_tls::PinnedKeys::One(rkey),
     )
     .unwrap();
     let tls = TlsTransport::connect_with(
@@ -1902,20 +1902,20 @@ fn a_stopping_daemon_ends_its_dialled_connections_and_frees_its_endpoint() {
     let local = TestDaemon::start_with(opts()).expect("local daemon");
     let endpoint = local.endpoint();
     let connect = || {
-        hermitty_session_transport::connect_local(
+        crabitty_session_transport::connect_local(
             &endpoint,
-            hermitty_session_transport::Autostart::Never,
+            crabitty_session_transport::Autostart::Never,
         )
         .expect("local socket")
     };
-    let mut c = hermitty_session_client::Connection::open(
+    let mut c = crabitty_session_client::Connection::open(
         connect(),
-        hermitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
+        crabitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
     )
     .expect("local hello");
     let paired = c
         .pair_via(
-            &hermitty_session_client::PairTarget::Uri(hermitty_session_client::SecretText(
+            &crabitty_session_client::PairTarget::Uri(crabitty_session_client::SecretText(
                 inv.uri.clone(),
             )),
             "desk",
@@ -1924,7 +1924,7 @@ fn a_stopping_daemon_ends_its_dialled_connections_and_frees_its_endpoint() {
         )
         .expect("paired via the local daemon");
     assert!(
-        matches!(paired, hermitty_session_client::PairedVia::Paired { .. }),
+        matches!(paired, crabitty_session_client::PairedVia::Paired { .. }),
         "{paired:?}"
     );
     drop(c);

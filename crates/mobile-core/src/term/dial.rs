@@ -8,10 +8,10 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::KeyId;
-use hermitty_device_agent::{AgentError, NoticeAction, Route};
-use hermitty_session_client::{Connection, Dialer};
-use hermitty_session_transport::{ShutdownHandle, Transport, TransportError};
+use crabitty_crypto::KeyId;
+use crabitty_device_agent::{AgentError, NoticeAction, Route};
+use crabitty_session_client::{Connection, Dialer};
+use crabitty_session_transport::{ShutdownHandle, Transport, TransportError};
 
 use crate::api::ctx::{Ctx, Signal};
 use crate::api::{CoreError, DeviceRole, RouteKind, RoutePref};
@@ -228,9 +228,9 @@ impl Connector for AgentConnector {
         let host = &ctx.term.current_id(host);
         let key = key_id(host)?;
         let pref = match pref {
-            RoutePref::Auto => hermitty_device_agent::RoutePref::Auto,
-            RoutePref::DirectOnly => hermitty_device_agent::RoutePref::DirectOnly,
-            RoutePref::HostedOnly => hermitty_device_agent::RoutePref::HostedOnly,
+            RoutePref::Auto => crabitty_device_agent::RoutePref::Auto,
+            RoutePref::DirectOnly => crabitty_device_agent::RoutePref::DirectOnly,
+            RoutePref::HostedOnly => crabitty_device_agent::RoutePref::HostedOnly,
         };
         let c = match ctx.agent()?.connect(&key, pref, prefer, deadline) {
             Ok(c) => c,
@@ -309,7 +309,7 @@ impl Connector for AgentConnector {
         };
         match agent.renew_ticket_if_due(&key, conn, ctx.clock.now_ms()) {
             Ok(_) => false,
-            Err(AgentError::Refused(m)) if m == hermitty_device_agent::NOT_PAIRED => true,
+            Err(AgentError::Refused(m)) if m == crabitty_device_agent::NOT_PAIRED => true,
             Err(_) => {
                 ctx.events.on_log(
                     crate::api::LogLevel::Info,

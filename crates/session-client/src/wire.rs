@@ -12,14 +12,14 @@ use std::io::{Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::msg::{
     ControlMsg, ErrorAbout, ErrorCode, LimitSummary, RefuseReason, Role,
 };
-use hermitty_session_proto::{
+use crabitty_session_proto::{
     DEFAULT_MAX_FRAME, Decoder, Encoder, Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, Message, ProtoError,
     features, text,
 };
-use hermitty_session_transport::{PeerInfo, ShutdownHandle, Transport, TransportError};
+use crabitty_session_transport::{PeerInfo, ShutdownHandle, Transport, TransportError};
 use zeroize::Zeroize;
 
 use crate::{ClientError, HelloOptions};
@@ -27,9 +27,9 @@ use crate::{ClientError, HelloOptions};
 /// Saved-state versions this client restores (spec 6.5: 6, and 5 and 4 by
 /// the vt-core down-conversions).
 pub(crate) const SAVED_STATE_VERSIONS: [u32; 3] = [
-    hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
-    hermitty_vt_core::snapshot::SAVED_STATE_VERSION_NO_CHARGES,
-    hermitty_vt_core::snapshot::SAVED_STATE_VERSION_NO_IMAGES,
+    crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
+    crabitty_vt_core::snapshot::SAVED_STATE_VERSION_NO_CHARGES,
+    crabitty_vt_core::snapshot::SAVED_STATE_VERSION_NO_IMAGES,
 ];
 
 /// Events reaching a connection's consumer.
@@ -255,12 +255,12 @@ impl Wire {
         let offered = h.features & features::OFFERED;
         let max_frame = h.max_frame.clamp(MIN_MAX_FRAME, MAX_MAX_FRAME);
         self.control(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
-            versions: [hermitty_session_proto::PROTO_VERSION.0; 2],
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
+            versions: [crabitty_session_proto::PROTO_VERSION.0; 2],
             app_version: text::sanitize(&h.app_version, text::NAME_MAX),
             client_kind: h.client_kind,
             features: offered,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
             saved_state_versions: SAVED_STATE_VERSIONS.to_vec(),
             max_frame,
             resume: h.resume,
@@ -296,7 +296,7 @@ impl Wire {
                 role_ceiling,
                 limits,
             }) => {
-                if version != hermitty_session_proto::PROTO_VERSION.0 {
+                if version != crabitty_session_proto::PROTO_VERSION.0 {
                     Err(ProtoError::Malformed(
                         "hello: a version the client did not offer",
                     ))
@@ -450,7 +450,7 @@ pub(crate) fn eof() -> std::io::Error {
 pub(crate) fn end_error(e: Option<std::io::Error>) -> TransportError {
     match e {
         None => TransportError::Io(eof()),
-        Some(e) => match hermitty_session_transport::ssh_failure(&e) {
+        Some(e) => match crabitty_session_transport::ssh_failure(&e) {
             Some(f) => TransportError::Ssh(f.clone()),
             None => TransportError::Io(e),
         },

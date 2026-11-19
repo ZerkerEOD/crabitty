@@ -8,7 +8,7 @@
 //! reader, a parser feeding [`PaneInput`] at most `READ_CHUNK` per lock, a
 //! writer and a waiter, with two differences that make a hand-over exact:
 //!
-//! - reads and writes are **gated** (`hermitty_pty::handover::Gate`):
+//! - reads and writes are **gated** (`crabitty_pty::handover::Gate`):
 //!   [`Live::quiesce`] closes both gates, waits until the parser has fed
 //!   every chunk read before (a barrier through the parser's queue) and the
 //!   writer is between writes; from then on nothing is read from the PTY
@@ -20,7 +20,7 @@
 //!   no exit, so the old daemon's shutdown ends nothing it gave away.
 //!
 //! The new daemon's panes are built by the same code over an adopted PTY
-//! (`hermitty_pty::handover::adopt`), so they can be handed over again.
+//! (`crabitty_pty::handover::adopt`), so they can be handed over again.
 //! Input back-pressure: the connection reader reads `PaneInputHandle::queued`,
 //! which a non-core source cannot set, so [`HandoverSource::write`] applies
 //! it itself: a writer other than the actor or the parser waits (at most
@@ -36,7 +36,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use hermitty_core::{
+use crabitty_core::{
     EXIT_DRAIN, MAX_QUEUED_REPLY_BYTES, Pane, PaneEvent, PaneInput, PaneLaunch, PaneOptions,
     PaneSource, READ_CHUNK, Waker,
 };
@@ -46,11 +46,11 @@ use hermitty_core::{
 const READ_BUFFERS: usize = 4;
 /// One read (the core's `pane::READ_BUFFER_BYTES`).
 const READ_BUFFER_BYTES: usize = 256 * 1024;
-use hermitty_pty::handover::{Gate, Gated};
-use hermitty_pty::{ExitStatus, PtyControl, PtyReader, PtyWriter, WinSize};
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::config::EngineRole;
+use crabitty_pty::handover::{Gate, Gated};
+use crabitty_pty::{ExitStatus, PtyControl, PtyReader, PtyWriter, WinSize};
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::config::EngineRole;
 
 use crate::panes::{PaneFactory, SpawnRequest};
 
@@ -123,14 +123,14 @@ pub struct Quiet {
     /// Input not yet written, in order.
     pub pending: Vec<u8>,
     /// The program's descriptors (`None`: it exited).
-    pub fds: Option<hermitty_pty::handover::PtyHandover>,
+    pub fds: Option<crabitty_pty::handover::PtyHandover>,
     /// Its exit, when it exited.
     pub exit: Option<ExitStatus>,
 }
 
 impl Drop for Quiet {
     fn drop(&mut self) {
-        use hermitty_crypto::zeroize::Zeroize;
+        use crabitty_crypto::zeroize::Zeroize;
         self.pending.zeroize();
     }
 }
@@ -304,15 +304,15 @@ impl Registry {
 
 /// Starts the threads of a pane over `pty` and returns the core pane.
 fn start(
-    pty: hermitty_pty::Pty,
+    pty: crabitty_pty::Pty,
     terminal: Terminal,
     waker: Arc<dyn Waker>,
-    ring: hermitty_core::stream::RingConfig,
+    ring: crabitty_core::stream::RingConfig,
     size: WinSize,
     prelude: &[u8],
     pending: Vec<u8>,
 ) -> Result<(Pane, Arc<Live>), String> {
-    let hermitty_pty::Pty {
+    let crabitty_pty::Pty {
         reader,
         writer,
         control,
@@ -563,7 +563,7 @@ fn writer_loop(live: &Live, mut writer: PtyWriter) {
 /// A pane the new daemon took over, waiting for the actor to ask for it.
 pub struct Adopted {
     /// The program's PTY (`None`: it had exited).
-    pub pty: Option<hermitty_pty::Pty>,
+    pub pty: Option<crabitty_pty::Pty>,
     /// The restored engine.
     pub terminal: Terminal,
     /// How it was started.
@@ -588,7 +588,7 @@ impl Adopted {
 
 impl Drop for Adopted {
     fn drop(&mut self) {
-        use hermitty_crypto::zeroize::Zeroize;
+        use crabitty_crypto::zeroize::Zeroize;
         self.pending.zeroize();
         // Dropped unclaimed (a hand-over that failed): the old daemon keeps
         // the program, so it is never signalled from here.
@@ -602,7 +602,7 @@ impl Drop for Adopted {
 /// `panes::ConfigFactory` starts them, but over [`HandoverSource`]; panes
 /// taken over (by session and pane id) from [`Adoptions`].
 pub struct UpgradeFactory {
-    startup: hermitty_core::Startup,
+    startup: crabitty_core::Startup,
     inner: crate::panes::ConfigFactory,
     registry: Arc<Registry>,
     adopted: Arc<Mutex<HashMap<(SessionId, PaneId), Adopted>>>,
@@ -618,7 +618,7 @@ impl UpgradeFactory {
     /// Over a loaded configuration.
     #[must_use]
     pub fn new(
-        startup: hermitty_core::Startup,
+        startup: crabitty_core::Startup,
         registry: Arc<Registry>,
         adopted: Adoptions,
     ) -> Self {
@@ -633,7 +633,7 @@ impl UpgradeFactory {
 
     fn spawn_new(&self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
         // As `panes::ConfigFactory::spawn`.
-        let launch = hermitty_core::LaunchOptions {
+        let launch = crabitty_core::LaunchOptions {
             profile: r.launch.profile.clone(),
             working_directory: r.cwd.clone(),
             command: r
@@ -644,16 +644,16 @@ impl UpgradeFactory {
                 .into_iter()
                 .map(std::ffi::OsString::from)
                 .collect(),
-            ..hermitty_core::LaunchOptions::default()
+            ..crabitty_core::LaunchOptions::default()
         };
         let (profile, config, warning) = self.startup.launch_config(&launch);
-        let mut pc = hermitty_core::env::pane_command(&config, &launch, &[]);
-        hermitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
+        let mut pc = crabitty_core::env::pane_command(&config, &launch, &[]);
+        crabitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
         let program = PaneLaunch::program_name(&pc.command.program);
         let size = r.win_size();
         let mut engine = crate::panes::daemon_engine_config(
             &config,
-            hermitty_vt_core::Size::new(size.cols, size.rows),
+            crabitty_vt_core::Size::new(size.cols, size.rows),
         );
         engine.role = EngineRole::Owner;
         let options = PaneOptions {
@@ -661,10 +661,10 @@ impl UpgradeFactory {
             size,
             engine,
         };
-        let pty = hermitty_pty::spawn(&hermitty_pty::SpawnOptions {
+        let pty = crabitty_pty::spawn(&crabitty_pty::SpawnOptions {
             command: options.command,
             size,
-            conpty: hermitty_pty::ConptySource::Auto,
+            conpty: crabitty_pty::ConptySource::Auto,
         })
         .map_err(|e| e.to_string())?;
         let terminal = Terminal::new(options.engine);
@@ -690,7 +690,7 @@ impl UpgradeFactory {
         let launch = std::mem::take(&mut a.launch);
         let terminal = std::mem::replace(
             &mut a.terminal,
-            Terminal::new(hermitty_vt_core::Config::default()),
+            Terminal::new(crabitty_vt_core::Config::default()),
         );
         let pending = std::mem::take(&mut a.pending);
         match a.pty.take() {
@@ -737,7 +737,7 @@ impl PaneFactory for UpgradeFactory {
         }
     }
 
-    fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config {
+    fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> crabitty_vt_core::Config {
         self.inner.engine(profile, size)
     }
 
@@ -745,7 +745,7 @@ impl PaneFactory for UpgradeFactory {
         lock(&self.exited).remove(&pane)
     }
 
-    fn profiles(&self) -> Vec<hermitty_session_proto::msg::ProfileInfo> {
+    fn profiles(&self) -> Vec<crabitty_session_proto::msg::ProfileInfo> {
         self.inner.profiles()
     }
 
@@ -759,19 +759,19 @@ impl PaneFactory for UpgradeFactory {
 /// the owner.
 #[must_use]
 pub fn restore_config(
-    startup: &hermitty_core::Startup,
+    startup: &crabitty_core::Startup,
     profile: Option<&str>,
     size: (u16, u16),
-    params: &hermitty_vt_core::EngineParams,
-) -> hermitty_vt_core::Config {
-    let launch = hermitty_core::LaunchOptions {
+    params: &crabitty_vt_core::EngineParams,
+) -> crabitty_vt_core::Config {
+    let launch = crabitty_core::LaunchOptions {
         profile: profile.map(str::to_owned),
-        ..hermitty_core::LaunchOptions::default()
+        ..crabitty_core::LaunchOptions::default()
     };
     let (_, config, _) = startup.launch_config(&launch);
-    let base = hermitty_core::apply::engine_config(
+    let base = crabitty_core::apply::engine_config(
         &config,
-        hermitty_vt_core::Size::new(size.0.max(1), size.1.max(1)),
+        crabitty_vt_core::Size::new(size.0.max(1), size.1.max(1)),
     );
     let (mut c, _) = base.with_engine_params(params);
     c.role = EngineRole::Owner;
@@ -784,10 +784,10 @@ pub fn restore_config(
 /// old engine's and later output is parsed by this one. Returns the
 /// terminal and whether it went through display mode.
 pub fn restore_engine(
-    state: &hermitty_vt_core::snapshot::SavedState,
-    config: hermitty_vt_core::Config,
+    state: &crabitty_vt_core::snapshot::SavedState,
+    config: crabitty_vt_core::Config,
 ) -> Result<(Terminal, bool), String> {
-    use hermitty_vt_core::snapshot::{RestoreError, RestoreMode};
+    use crabitty_vt_core::snapshot::{RestoreError, RestoreMode};
     match Terminal::restore_state(state, config.clone()) {
         Ok(t) => Ok((t, false)),
         Err(RestoreError::ConformanceRev(_)) => {
@@ -801,6 +801,6 @@ pub fn restore_engine(
 }
 
 /// Adopts a handed PTY (`fds`), restoring nothing else.
-pub fn adopt_pty(h: hermitty_pty::handover::PtyHandover) -> io::Result<hermitty_pty::Pty> {
-    hermitty_pty::handover::adopt(h).map_err(|e| io::Error::other(e.to_string()))
+pub fn adopt_pty(h: crabitty_pty::handover::PtyHandover) -> io::Result<crabitty_pty::Pty> {
+    crabitty_pty::handover::adopt(h).map_err(|e| io::Error::other(e.to_string()))
 }

@@ -1,4 +1,4 @@
-# cargo-fuzz project for hermitty-plugin-tool's `net-fetch` plain-HTTP
+# cargo-fuzz project for crabitty-plugin-tool's `net-fetch` plain-HTTP
 # response parser (docs/specs/remote-sessions.md 15.4).
 #
 # Kept out of the repository workspace like crates/vt-core/fuzz: it declares
@@ -17,7 +17,7 @@
 # `regressions/plain_response/`.
 
 [package]
-name = "hermitty-plugin-tool-fuzz"
+name = "crabitty-plugin-tool-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"

@@ -5,10 +5,10 @@
 package bus
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	we "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events2"
-	weg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events2_guest"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	we "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_events2"
+	weg "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_events2_guest"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Event is one bus event. EnvelopeJSON is the whole spec 12.1 object; the

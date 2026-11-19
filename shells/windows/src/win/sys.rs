@@ -454,7 +454,7 @@ pub(crate) fn post_window_menu(hwnd: HWND) {
 }
 
 /// `QueryPerformanceCounter` in nanoseconds: the trace clock on Windows
-/// (`hermitty_core::trace` module docs). 0 if the counter is unavailable
+/// (`crabitty_core::trace` module docs). 0 if the counter is unavailable
 /// (it never is on Windows XP and later, Microsoft Learn).
 pub(crate) fn qpc_ns() -> u64 {
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -724,8 +724,8 @@ pub(crate) fn double_click(dpi: u32) -> (u32, (i32, i32)) {
 /// `SetCursor` with the system cursor for a shape (`None` hides the
 /// pointer). Each `IDC_*` is loaded on demand: system cursors are shared
 /// and need no release (Microsoft Learn, "LoadCursorW").
-pub(crate) fn set_cursor(c: Option<hermitty_core::Win32Cursor>) {
-    use hermitty_core::Win32Cursor as C;
+pub(crate) fn set_cursor(c: Option<crabitty_core::Win32Cursor>) {
+    use crabitty_core::Win32Cursor as C;
     use windows::Win32::UI::WindowsAndMessaging::{
         IDC_APPSTARTING, IDC_CROSS, IDC_HELP, IDC_NO, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, IDC_WAIT,
     };

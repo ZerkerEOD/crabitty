@@ -4,8 +4,8 @@
 //! the menu with `TPM_RETURNCMD`, which returns the chosen command id, or
 //! 0 when the menu was dismissed (Microsoft Learn, "TrackPopupMenuEx").
 
-use hermitty_config::ActionRef;
-use hermitty_core::MenuItem;
+use crabitty_config::ActionRef;
+use crabitty_core::MenuItem;
 
 /// One entry to append.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,7 +99,7 @@ const _: () = assert!(SYSTEM_MENU_ABOUT & 0xF == 0 && SYSTEM_MENU_ABOUT < 0xF000
 
 /// The About entry's text.
 pub(crate) fn system_menu_about_text() -> String {
-    menu_text(&format!("About {}", hermitty_brand::PRODUCT_NAME))
+    menu_text(&format!("About {}", crabitty_brand::PRODUCT_NAME))
 }
 
 /// The action a `WM_SYSCOMMAND` `wParam` stands for, when it is one of our

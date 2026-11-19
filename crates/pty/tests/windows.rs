@@ -12,13 +12,13 @@
 mod common;
 
 use common::{Collector, command, options, send, with_timeout};
-use hermitty_pty::{ConptySource, ExitStatus, PtyBackend, PtyError, WinSize, spawn};
+use crabitty_pty::{ConptySource, ExitStatus, PtyBackend, PtyError, WinSize, spawn};
 
-fn cmd(script: &str) -> hermitty_pty::Command {
+fn cmd(script: &str) -> crabitty_pty::Command {
     command("cmd.exe", &["/d", "/c", script])
 }
 
-fn wait(child: hermitty_pty::Child) -> ExitStatus {
+fn wait(child: crabitty_pty::Child) -> ExitStatus {
     with_timeout("child wait", move || {
         let mut child = child;
         child.wait().unwrap()

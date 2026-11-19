@@ -7,7 +7,7 @@ use std::path::Path;
 
 type Body = fn(&[u8]);
 
-const TARGETS: &[(&str, Body)] = &[("relay_answers", hermitty_relay_client::fuzz::relay_answers)];
+const TARGETS: &[(&str, Body)] = &[("relay_answers", crabitty_relay_client::fuzz::relay_answers)];
 
 #[test]
 fn fuzz_seeds_and_regressions_replay() {

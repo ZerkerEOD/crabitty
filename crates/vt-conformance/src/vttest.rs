@@ -24,7 +24,7 @@ use crate::externals::{self, Located};
 use crate::pty::{Bridge, Pace, Program, Wait};
 use crate::snapshot::Snapshot;
 use crate::{BoxError, Engine, EngineKind};
-use hermitty_vt_core::{CellState, CellWidth, Color, Screen, Size};
+use crabitty_vt_core::{CellState, CellWidth, Color, Screen, Size};
 
 /// The committed vttest directory (`script.toml`, `goldens/`).
 pub fn default_dir() -> PathBuf {
@@ -147,7 +147,7 @@ fn attr_digit(c: &CellState) -> char {
     if a.bold {
         v |= 1;
     }
-    if c.style.underline != hermitty_vt_core::Underline::None {
+    if c.style.underline != crabitty_vt_core::Underline::None {
         v |= 2;
     }
     if a.blink {

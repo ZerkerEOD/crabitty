@@ -1,8 +1,8 @@
-# cargo-fuzz project for hermitty-session-proto (docs/specs/remote-sessions.md 23.4).
+# cargo-fuzz project for crabitty-session-proto (docs/specs/remote-sessions.md 23.4).
 #
 # Kept out of the repository workspace like crates/vt-core/fuzz: it declares
 # its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
-# never see libFuzzer. Each target's body is `hermitty_session_proto::fuzz::<target>`,
+# never see libFuzzer. Each target's body is `crabitty_session_proto::fuzz::<target>`,
 # which the crate's stable replay test also runs over `seeds/` and
 # `regressions/` (WP-PROTO writes the bodies, seeds and that test).
 #
@@ -14,7 +14,7 @@
 # `regressions/<target>/`.
 
 [package]
-name = "hermitty-session-proto-fuzz"
+name = "crabitty-session-proto-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -26,7 +26,7 @@ cargo-fuzz = true
 [dependencies]
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
-hermitty-session-proto = { path = ".." }
+crabitty-session-proto = { path = ".." }
 
 [workspace]
 members = ["."]

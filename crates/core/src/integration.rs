@@ -18,8 +18,8 @@
 //! | nushell | `--execute <script text>` appended (turns nushell's own `shell_integration` settings on) |
 //! | cmd | `PROMPT` set to emit OSC 133 marks, only when unset |
 //!
-//! `<DIR_NAME>` and `<ENV_PREFIX>` are `hermitty_brand::DIR_NAME` and
-//! `hermitty_brand::ENV_PREFIX`; the scripts are templates in which
+//! `<DIR_NAME>` and `<ENV_PREFIX>` are `crabitty_brand::DIR_NAME` and
+//! `crabitty_brand::ENV_PREFIX`; the scripts are templates in which
 //! `@NAME@` and `@PREFIX@` are replaced by them.
 //!
 //! Everything a shell reports back (OSC 133, OSC 7) is untrusted: see
@@ -112,20 +112,20 @@ pub const CMD_PROMPT: &str = "$e]133;D$e\\$e]133;A$e\\$P$G$e]133;B$e\\";
 /// Fills a script template with the brand constants.
 pub fn render(template: &str) -> String {
     template
-        .replace("@NAME@", hermitty_brand::DIR_NAME)
-        .replace("@PREFIX@", hermitty_brand::ENV_PREFIX)
+        .replace("@NAME@", crabitty_brand::DIR_NAME)
+        .replace("@PREFIX@", crabitty_brand::ENV_PREFIX)
 }
 
 /// The scripts written to the private directory: (path relative to the
 /// hash directory, `/`-separated; rendered text).
 pub fn script_files() -> Vec<(String, String)> {
-    let name = hermitty_brand::DIR_NAME;
+    let name = crabitty_brand::DIR_NAME;
     vec![
         (format!("bash/{name}.bash"), render(BASH)),
         ("zsh/.zshenv".to_owned(), render(ZSH)),
         (format!("fish/vendor_conf.d/{name}.fish"), render(FISH)),
         (
-            format!("terminfo/{}.terminfo", hermitty_brand::TERM_NAME),
+            format!("terminfo/{}.terminfo", crabitty_brand::TERM_NAME),
             crate::env::TERMINFO_SOURCE.to_owned(),
         ),
     ]
@@ -163,7 +163,7 @@ pub fn content_hash() -> String {
 
 /// `<ENV_PREFIX>_<suffix>`.
 fn private_var(suffix: &str) -> String {
-    format!("{}_{suffix}", hermitty_brand::ENV_PREFIX)
+    format!("{}_{suffix}", crabitty_brand::ENV_PREFIX)
 }
 
 /// The private variables the injection may set; every one is removed by
@@ -543,7 +543,7 @@ pub fn plan(kind: ShellKind, args: &[String], ctx: &Context<'_>, dir: Option<&Pa
             let Some(dir) = dir else { return inj };
             let file = dir
                 .join("bash")
-                .join(format!("{}.bash", hermitty_brand::DIR_NAME));
+                .join(format!("{}.bash", crabitty_brand::DIR_NAME));
             inj.prepend_args = vec![os("--rcfile"), path_arg(file)];
             let stripped = without_bash_login(args);
             if ctx.login || stripped.is_some() {
@@ -612,7 +612,7 @@ pub fn default_base_dir() -> Option<PathBuf> {
 }
 
 fn base_dir_from(windows: bool, env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let name = hermitty_brand::DIR_NAME;
+    let name = crabitty_brand::DIR_NAME;
     if windows {
         let local = env("LOCALAPPDATA")
             .filter(|v| !v.is_empty())
@@ -795,7 +795,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// `/C:/Users/u` is turned into `C:/Users/u`. The path is only ever used
 /// as a spawn directory: never executed, opened as a file or interpolated.
 pub fn validated_cwd(
-    wd: &hermitty_vt_core::term::WorkingDirectory,
+    wd: &crabitty_vt_core::term::WorkingDirectory,
     hostname: &str,
 ) -> Option<PathBuf> {
     validated_cwd_with(wd, hostname, cfg!(windows), &|p| p.is_dir())
@@ -803,7 +803,7 @@ pub fn validated_cwd(
 
 /// [`validated_cwd`] with the platform and the directory test passed in.
 pub fn validated_cwd_with(
-    wd: &hermitty_vt_core::term::WorkingDirectory,
+    wd: &crabitty_vt_core::term::WorkingDirectory,
     hostname: &str,
     windows: bool,
     is_dir: &dyn Fn(&Path) -> bool,
@@ -844,7 +844,7 @@ mod tests {
 
     #[test]
     fn brand_names_are_identifier_safe() {
-        for n in [hermitty_brand::DIR_NAME, hermitty_brand::ENV_PREFIX] {
+        for n in [crabitty_brand::DIR_NAME, crabitty_brand::ENV_PREFIX] {
             assert!(
                 n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
                 "{n}"
@@ -963,7 +963,7 @@ mod tests {
         assert_eq!(
             PathBuf::from(&inj.prepend_args[1]),
             dir.join("bash")
-                .join(format!("{}.bash", hermitty_brand::DIR_NAME))
+                .join(format!("{}.bash", crabitty_brand::DIR_NAME))
         );
         assert_eq!(inj.login, None);
         assert!(inj.set_env.is_empty());
@@ -1071,7 +1071,7 @@ mod tests {
                     .map(|(_, v)| OsString::from(v))
             }
         };
-        let n = hermitty_brand::DIR_NAME;
+        let n = crabitty_brand::DIR_NAME;
         assert_eq!(
             base_dir_from(true, &env(&[("LOCALAPPDATA", r"C:\Users\u\AppData\Local")])),
             Some(
@@ -1107,7 +1107,7 @@ mod tests {
 
     #[test]
     fn osc7_directories_are_checked() {
-        use hermitty_vt_core::term::WorkingDirectory;
+        use crabitty_vt_core::term::WorkingDirectory;
         let wd = |host: Option<&str>, path: &str| WorkingDirectory {
             host: host.map(str::to_owned),
             path: path.to_owned(),

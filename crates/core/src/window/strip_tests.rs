@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use hermitty_config::Config;
-use hermitty_pty::ExitStatus;
-use hermitty_render::{Renderer, SurfaceSize};
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_config::Config;
+use crabitty_pty::ExitStatus;
+use crabitty_render::{Renderer, SurfaceSize};
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
 
 use super::TerminalWindow;
 use crate::chrome::{CaptionMode, ChromeColors, solid};
@@ -50,7 +50,7 @@ fn window() -> TerminalWindow {
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .expect("test font loads");
     let surface = SurfaceSize {
@@ -58,7 +58,7 @@ fn window() -> TerminalWindow {
         height: 600,
         scale: Scale(1.0),
     };
-    let size = hermitty_vt_core::Size::new(80, 24);
+    let size = crabitty_vt_core::Size::new(80, 24);
     let pane = Pane::message(
         "",
         "test",
@@ -123,11 +123,11 @@ fn transparent_strip_frame_clears_only_the_strip() {
         strip.strip[3] / 2,
     );
     let pane = (400u32, 400u32);
-    let alpha = |img: &hermitty_render::Image, (x, y): (u32, u32)| {
+    let alpha = |img: &crabitty_render::Image, (x, y): (u32, u32)| {
         img.pixels[((y * img.width + x) * 4 + 3) as usize]
     };
-    let mut backend = hermitty_render::SoftBackend::new();
-    let mut img = hermitty_render::Image::new(1, 1);
+    let mut backend = crabitty_render::SoftBackend::new();
+    let mut img = crabitty_render::Image::new(1, 1);
     w.render(&mut backend, &mut img, Instant::now()).unwrap();
     assert_eq!(alpha(&img, free), 255, "opaque bar by default");
     assert_eq!(alpha(&img, pane), 204);
@@ -143,7 +143,7 @@ fn transparent_strip_frame_clears_only_the_strip() {
 /// (a drawn caption used to leave the panes one or two rows short).
 #[test]
 fn initial_surface_includes_the_strip_at_four_scales() {
-    use hermitty_config::model::TabBarMode;
+    use crabitty_config::model::TabBarMode;
     for scale in [1.0f32, 1.25, 1.5, 2.0] {
         for (show, caption, strip_px) in [
             (TabBarMode::Auto, CaptionMode::System, 0),
@@ -151,7 +151,7 @@ fn initial_surface_includes_the_strip_at_four_scales() {
             (TabBarMode::Always, CaptionMode::System, 30),
             (TabBarMode::Never, CaptionMode::Drawn, 36),
         ] {
-            let mut startup = crate::Startup::load_from(hermitty_config::Sources::default(), None);
+            let mut startup = crate::Startup::load_from(crabitty_config::Sources::default(), None);
             startup.config.tabs.show = show;
             let fc = FontConfig {
                 families: vec!["TestMono".into()],
@@ -162,7 +162,7 @@ fn initial_surface_includes_the_strip_at_four_scales() {
             let fonts = FontSystem::new(
                 &fc,
                 Scale(scale),
-                Some(&hermitty_text::test_fonts::mono_record()),
+                Some(&crabitty_text::test_fonts::mono_record()),
             )
             .expect("test font loads");
             let plain = startup.surface_size(&fonts, Scale(scale));

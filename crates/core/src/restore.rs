@@ -23,8 +23,8 @@
 
 use std::fmt::Write as _;
 
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::{Color, RowId, Style, Underline};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::{Color, RowId, Style, Underline};
 
 /// The rows from the oldest kept one (at most `max_rows` above the bottom
 /// of the screen) to the screen's bottom, trailing blank rows left out, as
@@ -171,7 +171,7 @@ fn push_color(out: &mut String, c: Color, base: u16, bright: u16, ext: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_vt_core::{Config, Size};
+    use crabitty_vt_core::{Config, Size};
 
     fn term(cols: u16, rows: u16) -> Terminal {
         Terminal::new(Config {

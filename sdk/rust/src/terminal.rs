@@ -3,7 +3,7 @@
 //! text) is program-supplied and untrusted.
 
 use crate::error::{Result, r};
-use crate::generated::hermitty::plugin::terminal as wit;
+use crate::generated::crabitty::plugin::terminal as wit;
 use crate::types::{PaneId, WindowId};
 
 pub use wit::{PaneInfo, Placement, SendMode};

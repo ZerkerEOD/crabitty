@@ -10,15 +10,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hermitty_config::model::{Notifications, Notify};
-use hermitty_notify::{
+use crabitty_config::model::{Notifications, Notify};
+use crabitty_notify::{
     ChannelSink, Delivery, DeliveryError, Event, EventKind, EventLimits, HostRef, Origin, Outbox,
     SessionRef, Settlement,
 };
-use hermitty_session_proto::ids::{PaneId, SessionId, TabId};
-use hermitty_session_proto::msg::{ClientKind, Role};
-use hermitty_session_transport::PeerKind;
-use hermitty_vt_core::grid::PromptKind;
+use crabitty_session_proto::ids::{PaneId, SessionId, TabId};
+use crabitty_session_proto::msg::{ClientKind, Role};
+use crabitty_session_transport::PeerKind;
+use crabitty_vt_core::grid::PromptKind;
 
 use super::*;
 use crate::msg::{Bus, EventsMsg, FactsUpdate};
@@ -50,7 +50,7 @@ impl Drop for TempDir {
 }
 
 fn notify(toml: &str) -> Notify {
-    hermitty_config::parse_str(toml, hermitty_config::Layer::User)
+    crabitty_config::parse_str(toml, crabitty_config::Layer::User)
         .expect("config parses")
         .config
         .notify
@@ -504,8 +504,8 @@ fn signals_from_unknown_panes_raise_nothing() {
 
 #[test]
 fn pane_events_map_to_signals() {
-    use hermitty_core::PaneEvent;
-    use hermitty_vt_core::Event as V;
+    use crabitty_core::PaneEvent;
+    use crabitty_vt_core::Event as V;
     assert_eq!(
         PaneSignal::from_pane_event(&PaneEvent::Engine(V::Bell)),
         Some(PaneSignal::Bell)
@@ -668,7 +668,7 @@ fn presence_facts_decide_rules() {
 fn fact_store_derivation() {
     let mut f = FactStore::new();
     let mut e = Event::new(EventKind::Bell, Origin::Daemon, host(), T0);
-    assert_eq!(f.for_event(&e), hermitty_notify::Facts::default());
+    assert_eq!(f.for_event(&e), crabitty_notify::Facts::default());
     f.update(FactsUpdate {
         session: Some(SessionId(3)),
         focused_panes: vec![],
@@ -681,7 +681,7 @@ fn fact_store_derivation() {
         id: 3,
         name: "s".into(),
     });
-    e.pane = Some(hermitty_notify::PaneRef {
+    e.pane = Some(crabitty_notify::PaneRef {
         id: 4,
         title: String::new(),
         cwd: None,
@@ -774,12 +774,12 @@ fn line_sink_is_bounded_and_runs_triggers_on_the_bus_thread() {
     // A burst larger than the queue: the excess is dropped and counted.
     let burst: Vec<String> = (0..LINE_QUEUE + 10).map(|i| format!("line {i}")).collect();
     // One call pushes under one lock: the queue takes 1024, 10 are lost.
-    sink.lines(hermitty_core::layout::PaneId(5), &burst);
+    sink.lines(crabitty_core::layout::PaneId(5), &burst);
     assert_eq!(ev.lines_lost(), 10);
     // The bus drains the queue (the wake-up was sent before the sync).
     assert!(ev.sync(Duration::from_secs(10)));
     sink.lines(
-        hermitty_core::layout::PaneId(5),
+        crabitty_core::layout::PaneId(5),
         &["ERROR boom".to_string()],
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -993,7 +993,7 @@ channels = ["slack-ops"]
 #[test]
 fn test_channel_needs_the_environment_switch() {
     assert!(test_channels_enabled(&|k| {
-        (k == format!("{}_TEST_CHANNELS", hermitty_brand::ENV_PREFIX)).then(|| "1".into())
+        (k == format!("{}_TEST_CHANNELS", crabitty_brand::ENV_PREFIX)).then(|| "1".into())
     }));
     assert!(!test_channels_enabled(&|_| None));
     assert!(!test_channels_enabled(&|_| Some("yes".into())));
@@ -1031,7 +1031,7 @@ fn delivery(e: Event, channel: &str, kind: &str) -> Delivery {
         channel: channel.into(),
         kind: kind.into(),
         rule: "r".into(),
-        template: hermitty_notify::Template::Short,
+        template: crabitty_notify::Template::Short,
         include_command: false,
         attempt: 0,
     }
@@ -1156,13 +1156,13 @@ fn desktop_goes_to_clients_when_one_is_connected() {
 }
 
 #[cfg(unix)]
-struct FakeHelper(Arc<Mutex<Vec<hermitty_notify::desktop_helper::DesktopRequest>>>);
+struct FakeHelper(Arc<Mutex<Vec<crabitty_notify::desktop_helper::DesktopRequest>>>);
 
 #[cfg(unix)]
 impl HelperRunner for FakeHelper {
     fn show(
         &self,
-        r: &hermitty_notify::desktop_helper::DesktopRequest,
+        r: &crabitty_notify::desktop_helper::DesktopRequest,
     ) -> Result<(), DeliveryError> {
         self.0.lock().unwrap().push(r.clone());
         Ok(())
@@ -1377,7 +1377,7 @@ fn session_bus_detection_uses_only_the_given_environment() {
 #[cfg(unix)]
 mod helper_process {
     use super::*;
-    use hermitty_notify::desktop_helper::DesktopRequest;
+    use crabitty_notify::desktop_helper::DesktopRequest;
 
     /// A fake `notify-desktop` helper: a shell script that checks its
     /// argument, saves its request and prints `answer` (octal escapes for
@@ -1426,7 +1426,7 @@ mod helper_process {
         r.unwrap();
         let sent = std::fs::read(dir.0.join("request.bin")).unwrap();
         assert_eq!(
-            hermitty_notify::desktop_helper::decode_request(&sent).unwrap(),
+            crabitty_notify::desktop_helper::decode_request(&sent).unwrap(),
             req()
         );
     }
@@ -1499,7 +1499,7 @@ mod helper_process {
         }
         std::thread::sleep(Duration::from_millis(100));
         let got =
-            hermitty_notify::desktop_helper::decode_request(&std::fs::read(&req).unwrap()).unwrap();
+            crabitty_notify::desktop_helper::decode_request(&std::fs::read(&req).unwrap()).unwrap();
         assert_eq!(got.title, "hi");
         assert_eq!(got.body, "there\nin s/tab");
         ev.shutdown();

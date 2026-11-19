@@ -12,8 +12,8 @@
 //! restore; history pages of it are well-formed. `advance` is never called
 //! on a display-mode terminal (that is a debug assertion by design).
 
-use hermitty_vt_core::snapshot::{RestoreMode, SaveOptions, SavedState};
-use hermitty_vt_core::{CONFORMANCE_REV, Config, Size, Terminal};
+use crabitty_vt_core::snapshot::{RestoreMode, SaveOptions, SavedState};
+use crabitty_vt_core::{CONFORMANCE_REV, Config, Size, Terminal};
 
 use crate::check::{self, Origin};
 use crate::reader::Reader;

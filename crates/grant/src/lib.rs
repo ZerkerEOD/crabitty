@@ -13,7 +13,7 @@
 //! fixtures in `tests/fixtures/` that the Go services read too (27.2.4).
 //!
 //! # Transport
-//! Requests go through [`hermitty_relay_client::Exchange`] (27.2.1), the
+//! Requests go through [`crabitty_relay_client::Exchange`] (27.2.1), the
 //! seam the daemon implements with the Phase 5 `net-fetch` helper under
 //! the address policy with the URL's origin pinned (9.6). This crate links
 //! no TLS and opens no socket.
@@ -23,8 +23,8 @@
 use std::io;
 use std::path::Path;
 
-use hermitty_crypto::{KeyId, PublicKey};
-use hermitty_relay_client::Exchange;
+use crabitty_crypto::{KeyId, PublicKey};
+use crabitty_relay_client::Exchange;
 
 mod client;
 mod format;

@@ -4,7 +4,7 @@
 //! time through `GraphemeState`, plus explicit cases for the rules a terminal
 //! depends on.
 
-use hermitty_vt_core::unicode::{GraphemeState, UNICODE_VERSION, graphemes};
+use crabitty_vt_core::unicode::{GraphemeState, UNICODE_VERSION, graphemes};
 
 const TEST_FILE: &str = include_str!("data/GraphemeBreakTest.txt");
 

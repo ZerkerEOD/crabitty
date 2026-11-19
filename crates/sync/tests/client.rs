@@ -5,14 +5,14 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use hermitty_crypto::{Identity, KeySigner};
-use hermitty_grant::testing::{Claims, TestGrantKey};
-use hermitty_grant::{Grant, Service, ServiceUrl};
-use hermitty_relay_client::{
+use crabitty_crypto::{Identity, KeySigner};
+use crabitty_grant::testing::{Claims, TestGrantKey};
+use crabitty_grant::{Grant, Service, ServiceUrl};
+use crabitty_relay_client::{
     Exchange, ExchangeError, HttpRequest, HttpResponse, ManualClock, Sequencer, header_names,
 };
-use hermitty_sync::testing::{Authorizer, FakeSyncServer, Shared};
-use hermitty_sync::{
+use crabitty_sync::testing::{Authorizer, FakeSyncServer, Shared};
+use crabitty_sync::{
     RESERVED_NS, ServerCode, SyncClient, SyncError, SyncKey, blob_id, header_name, open_blob,
     seal_blob,
 };
@@ -458,7 +458,7 @@ fn errors_never_carry_keys_namespaces_or_grants() {
             );
         }
     }
-    let state = hermitty_sync::SyncState::for_key(&k);
+    let state = crabitty_sync::SyncState::for_key(&k);
     assert!(!format!("{state:?}").contains(&nshex));
     assert!(!format!("{k:?}").contains(&nshex));
 }

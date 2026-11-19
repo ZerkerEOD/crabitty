@@ -25,12 +25,12 @@ mod support;
 use std::path::Path;
 use std::time::Duration;
 
-use hermitty_core::session::{ClientAnswer, SessionLink};
-use hermitty_session_proto::ids::{PaneId, TabId};
-use hermitty_session_proto::intent::{Intent, IntentOutcome, Launch};
-use hermitty_session_proto::layout::JobStateDoc;
-use hermitty_session_proto::msg::{ClientKind, ClipboardKind, ControlMsg, Role};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions, eventually, private_root};
+use crabitty_core::session::{ClientAnswer, SessionLink};
+use crabitty_session_proto::ids::{PaneId, TabId};
+use crabitty_session_proto::intent::{Intent, IntentOutcome, Launch};
+use crabitty_session_proto::layout::JobStateDoc;
+use crabitty_session_proto::msg::{ClientKind, ClipboardKind, ControlMsg, Role};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions, eventually, private_root};
 use support::{Client, assert_pane_equal};
 
 fn scripted() -> TestDaemon {
@@ -148,7 +148,7 @@ fn output_in_a_hidden_tab_marks_it_and_showing_it_clears_the_mark() {
             .tabs()
             .iter()
             .find(|t| t.id() == tab1)
-            .is_some_and(hermitty_core::session_layout::LayoutTab::activity)
+            .is_some_and(crabitty_core::session_layout::LayoutTab::activity)
     };
     // Within the grace after it was hidden: no mark.
     td.scripts().output(p1, b"early\r\n");
@@ -156,7 +156,7 @@ fn output_in_a_hidden_tab_marks_it_and_showing_it_clears_the_mark() {
     c.pump();
     assert!(!marked(&c), "marked within the grace");
     std::thread::sleep(Duration::from_millis(
-        hermitty_core::session_layout::ACTIVITY_GRACE_MS,
+        crabitty_core::session_layout::ACTIVITY_GRACE_MS,
     ));
     td.scripts().output(p1, b"late\r\n");
     c.wait("the activity mark of the hidden tab", marked);
@@ -171,7 +171,7 @@ fn output_in_a_hidden_tab_marks_it_and_showing_it_clears_the_mark() {
             .tabs()
             .iter()
             .find(|t| t.id() == tab2)
-            .is_some_and(hermitty_core::session_layout::LayoutTab::activity),
+            .is_some_and(crabitty_core::session_layout::LayoutTab::activity),
         "the active tab was marked"
     );
     let o = c.intent(Intent::GotoTab { tab: TabId(tab1.0) });

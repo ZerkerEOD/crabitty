@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use hermitty_ipc::{
+use crabitty_ipc::{
     HELLO_TIMEOUT, InstanceRequest, IpcError, Listener, OpenRequest, OsBytes, Request, Response,
     connect_at,
 };
@@ -35,7 +35,7 @@ fn request() -> Request {
     })
 }
 
-type Shared = Arc<Mutex<Option<hermitty_ipc::Server>>>;
+type Shared = Arc<Mutex<Option<crabitty_ipc::Server>>>;
 
 fn serve(listener: Listener) -> (Shared, std::thread::JoinHandle<()>) {
     let (tx, rx) = mpsc::channel::<()>();
@@ -118,7 +118,7 @@ fn no_pipe_is_no_instance() {
 /// checklist (spec 22.3).
 #[test]
 fn observes_identity_and_endpoint() {
-    let e = hermitty_ipc::endpoint().unwrap();
+    let e = crabitty_ipc::endpoint().unwrap();
     println!("OBSERVED: endpoint {}", e.display());
     let name = pipe_name("ident");
     let listener = Listener::bind_at(&name).expect("bind");
@@ -133,7 +133,7 @@ fn observes_identity_and_endpoint() {
 
 #[test]
 fn the_session_endpoint_names_this_user() {
-    let e = hermitty_ipc::endpoint().unwrap();
+    let e = crabitty_ipc::endpoint().unwrap();
     let s = e.to_string_lossy();
     assert!(s.starts_with(r"\\.\pipe\"), "{s}");
     assert!(s.contains("-instance-S-1-"), "{s}");

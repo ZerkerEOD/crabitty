@@ -6,13 +6,13 @@ mod support;
 
 use std::time::Instant;
 
-use hermitty_config::model::{OnExit, Osc52Read, Osc52Write};
-use hermitty_config::{Change, ReloadEvent};
-use hermitty_core::{
+use crabitty_config::model::{OnExit, Osc52Read, Osc52Write};
+use crabitty_config::{Change, ReloadEvent};
+use crabitty_core::{
     ClipboardKind, InputEvent, KeyInput, MouseInput, MouseInputKind, PointerShape, ScrollInput,
 };
-use hermitty_pty::ExitStatus;
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton};
+use crabitty_pty::ExitStatus;
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton};
 use support::{Harness, config};
 
 fn press(h: &mut Harness, col: u16, row: u16, clicks: u8, mods: Modifiers) {
@@ -183,7 +183,7 @@ fn wheel_scrolls_history_reports_or_sends_arrows() {
     // Shift+PageUp scrolls a page; typing goes back to the bottom.
     key(
         &mut h,
-        Key::Named(hermitty_vt_core::input::NamedKey::PageUp),
+        Key::Named(crabitty_vt_core::input::NamedKey::PageUp),
         Modifiers::SHIFT,
         "",
     );
@@ -313,9 +313,9 @@ fn osc52_read_asks_once_and_answers() {
 #[test]
 fn reload_banner_and_live_changes() {
     let mut h = Harness::new(20, 3);
-    let diag = hermitty_config::Diagnostic {
-        severity: hermitty_config::Severity::Error,
-        layer: hermitty_config::Layer::User,
+    let diag = crabitty_config::Diagnostic {
+        severity: crabitty_config::Severity::Error,
+        layer: crabitty_config::Layer::User,
         file: Some("/c/config.toml".into()),
         line: 3,
         column: 7,
@@ -350,8 +350,8 @@ fn reload_banner_and_live_changes() {
 
     // Live colour change reaches the engine.
     let mut c = config();
-    c.colors.background = hermitty_config::ColorValue::new(0x10, 0x20, 0x30);
-    let changes: Vec<Change> = hermitty_config::diff(&config(), &c);
+    c.colors.background = crabitty_config::ColorValue::new(0x10, 0x20, 0x30);
+    let changes: Vec<Change> = crabitty_config::diff(&config(), &c);
     h.window.config_reloaded(
         &mut h.host,
         ReloadEvent::Applied {
@@ -366,7 +366,7 @@ fn reload_banner_and_live_changes() {
     // Live key bindings.
     let mut c = config();
     c.keybinds
-        .insert("ctrl+shift+c".into(), hermitty_config::Action::None.into());
+        .insert("ctrl+shift+c".into(), crabitty_config::Action::None.into());
     h.window.config_reloaded(
         &mut h.host,
         ReloadEvent::Applied {
@@ -455,7 +455,7 @@ fn a_drag_reaches_the_pty_once_with_its_last_size() {
             "the engine follows"
         );
     }
-    let mut img = hermitty_core::render::Image::new(1, 1);
+    let mut img = crabitty_core::render::Image::new(1, 1);
     let report = h
         .window
         .render(&mut h.backend, &mut img, std::time::Instant::now())
@@ -508,7 +508,7 @@ fn title_bell_notification_and_size_request() {
 fn exit_closes_or_holds() {
     let mut h = Harness::new(20, 3);
     h.input
-        .post(hermitty_core::PaneEvent::Exited(Some(ExitStatus {
+        .post(crabitty_core::PaneEvent::Exited(Some(ExitStatus {
             code: Some(0),
             signal: None,
         })));
@@ -522,7 +522,7 @@ fn exit_closes_or_holds() {
         code: Some(3),
         signal: None,
     };
-    h.input.post(hermitty_core::PaneEvent::Exited(Some(failed)));
+    h.input.post(crabitty_core::PaneEvent::Exited(Some(failed)));
     h.wake();
     assert!(h.host.closed.is_none());
     assert!(h.window.banner().unwrap().contains("code 3"));
@@ -548,8 +548,8 @@ fn replies_are_written_back() {
 #[test]
 fn render_reports_first_content_once() {
     let mut h = Harness::new(20, 3);
-    let mut backend = hermitty_core::render::SoftBackend::new();
-    let mut img = hermitty_core::render::Image::new(1, 1);
+    let mut backend = crabitty_core::render::SoftBackend::new();
+    let mut img = crabitty_core::render::Image::new(1, 1);
     let r = h
         .window
         .render(&mut backend, &mut img, Instant::now())
@@ -580,7 +580,7 @@ fn ime_preedit_is_drawn_and_hides_the_cursor() {
     let mut h = Harness::new(20, 3);
     h.output(b"$ ");
     let plain = h.render();
-    h.send(InputEvent::Ime(hermitty_core::ImeEvent::Preedit {
+    h.send(InputEvent::Ime(crabitty_core::ImeEvent::Preedit {
         text: "ab".into(),
         caret: Some(1),
         highlight: Some((0, 1)),
@@ -589,7 +589,7 @@ fn ime_preedit_is_drawn_and_hides_the_cursor() {
     let with = h.render();
     assert_ne!(plain, with);
     // Out-of-range caret and highlight from a misbehaving IME are ignored.
-    h.send(InputEvent::Ime(hermitty_core::ImeEvent::Preedit {
+    h.send(InputEvent::Ime(crabitty_core::ImeEvent::Preedit {
         text: "é".into(),
         caret: Some(1),
         highlight: Some((5, 2)),
@@ -601,7 +601,7 @@ fn ime_preedit_is_drawn_and_hides_the_cursor() {
 fn cursor_blinks_only_when_enabled_and_asked() {
     // Spec 7.2: `cursor.blink` applies while the program has not chosen a
     // style; a style chosen with DECSCUSR 1-6 blinks only when it asks.
-    let blink_timer = |c: hermitty_config::Config, setup: &[u8]| {
+    let blink_timer = |c: crabitty_config::Config, setup: &[u8]| {
         let mut h = Harness::with_config(10, 2, c);
         h.output(setup);
         let t0 = Instant::now();

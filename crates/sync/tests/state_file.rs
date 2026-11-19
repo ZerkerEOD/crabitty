@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use hermitty_sync::{SyncError, SyncKey, SyncState};
+use crabitty_sync::{SyncError, SyncKey, SyncState};
 
 fn tmp(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))

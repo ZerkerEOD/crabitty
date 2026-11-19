@@ -4,7 +4,7 @@ Sync keeps your configuration file and your themes the same on every desktop you
 encrypts everything before it leaves the machine; the sync server stores sealed blobs under
 random ids and cannot read them, not even their names.
 
-> **Nothing hosted is deployed yet.** Sync needs a sync server: run `hermitty-sync` yourself as
+> **Nothing hosted is deployed yet.** Sync needs a sync server: run `crabitty-sync` yourself as
 > described in [Self-hosting the services](self-hosting.md) (it works with no key).
 
 ## What is synced, and what never is
@@ -33,13 +33,13 @@ enabled = true
 interval = "10m"        # 1 min to 24 h; a local change also syncs after 5 s
 ```
 
-or `hermitty sync enable`, which writes `sync.enabled` into your configuration file. The first
+or `crabitty sync enable`, which writes `sync.enabled` into your configuration file. The first
 device to enable sync creates the sync key. If the server uses the `static` authorizer, give the
-desktop its credential with `hermitty service set sync` ([Self-hosting](self-hosting.md)).
+desktop its credential with `crabitty service set sync` ([Self-hosting](self-hosting.md)).
 
 ```sh
-hermitty sync status     # epoch, last round, last error
-hermitty sync now        # a round now
+crabitty sync status     # epoch, last round, last error
+crabitty sync now        # a round now
 ```
 
 ## Add another device
@@ -47,13 +47,13 @@ hermitty sync now        # a round now
 The sync key never goes to the server or to a daemon you pair with, so a new device gets it from
 one that has it, in one of two ways:
 
-- **While pairing** the new device with this desktop's daemon: `hermitty pair --join` puts a
+- **While pairing** the new device with this desktop's daemon: `crabitty pair --join` puts a
   one-time join secret into the invitation ([Pairing](pairing.md)).
 - **Without pairing** (two desktops that already know each other, or after a rotation):
 
   ```sh
-  hermitty sync invite                     # on a device that has the key: prints a URI once
-  hermitty sync join < invite.txt          # on the new device: reads the URI from standard input
+  crabitty sync invite                     # on a device that has the key: prints a URI once
+  crabitty sync join < invite.txt          # on the new device: reads the URI from standard input
   ```
 
   The invitation leaves a sealed key in a mailbox on the sync server for at most 10 minutes;
@@ -73,7 +73,7 @@ what you want; the next round syncs it.
 The device you lost still has the sync key. On a device you still have:
 
 ```sh
-hermitty sync rotate      # asks first; -y to skip the question
+crabitty sync rotate      # asks first; -y to skip the question
 ```
 
 This makes a new key and a new namespace on the server, re-encrypts and uploads everything, and
@@ -82,7 +82,7 @@ join`; there is no automatic re-wrap yet.
 
 ## When no device is left
 
-`hermitty sync recovery` prints a recovery code once (the namespace, epoch and key as groups of
+`crabitty sync recovery` prints a recovery code once (the namespace, epoch and key as groups of
 letters and digits with a check symbol). Keep it somewhere safe and offline; with it, a new device
 can recover your settings from the server. Whoever has the code can read your synced settings.
 

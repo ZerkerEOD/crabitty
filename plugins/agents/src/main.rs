@@ -6,19 +6,19 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_agents::host::RpcHost;
-use hermitty_plugin_agents::service::Service;
-use hermitty_plugin_rpc::client::{Incoming, PluginConn, env_var};
+use crabitty_plugin_agents::host::RpcHost;
+use crabitty_plugin_agents::service::Service;
+use crabitty_plugin_rpc::client::{Incoming, PluginConn, env_var};
 
 fn main() -> ExitCode {
-    if std::env::var_os(env_var(hermitty_brand::ENV_PREFIX)).is_none() {
+    if std::env::var_os(env_var(crabitty_brand::ENV_PREFIX)).is_none() {
         eprintln!("agents: a service plugin the session daemon starts; it takes no arguments");
         return ExitCode::from(2);
     }
-    let sdk = format!("agents/{}", hermitty_plugin_agents::VERSION);
+    let sdk = format!("agents/{}", crabitty_plugin_agents::VERSION);
     let conn = match PluginConn::from_env(
-        hermitty_brand::ENV_PREFIX,
-        hermitty_plugin_api::API_VERSION,
+        crabitty_brand::ENV_PREFIX,
+        crabitty_plugin_api::API_VERSION,
         &sdk,
     ) {
         Ok(c) => c,
@@ -28,7 +28,7 @@ fn main() -> ExitCode {
         }
     };
     let mut host = RpcHost::new(conn);
-    let mut svc = Service::new(hermitty_plugin_agents::PLUGIN_ID);
+    let mut svc = Service::new(crabitty_plugin_agents::PLUGIN_ID);
     loop {
         match host.conn.next_incoming() {
             Ok(Incoming::Call {

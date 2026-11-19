@@ -14,9 +14,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::MemoryKeyStore;
-use hermitty_notify::{EventKind, HostRef};
-use hermitty_session_proto::msg::{ControlMsg, HeartbeatResult, WatchRequest};
+use crabitty_crypto::MemoryKeyStore;
+use crabitty_notify::{EventKind, HostRef};
+use crabitty_session_proto::msg::{ControlMsg, HeartbeatResult, WatchRequest};
 
 use super::tests::{Captured, TempDir, wait_for};
 use super::{RelayOptions, RelayService};
@@ -25,7 +25,7 @@ use crate::msg::Bus;
 /// `<ENV_PREFIX>_SERVICES_REPO`, else the sibling checkout
 /// `<repository>/../<binary>-services`.
 fn services_repo() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os(format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX)) {
+    if let Some(p) = std::env::var_os(format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX)) {
         return Some(PathBuf::from(p));
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -33,7 +33,7 @@ fn services_repo() -> Option<PathBuf> {
         .parent()?
         .parent()?
         .parent()?
-        .join(format!("{}-services", hermitty_brand::BINARY_NAME));
+        .join(format!("{}-services", crabitty_brand::BINARY_NAME));
     p.join("cmd/relay").is_dir().then_some(p)
 }
 
@@ -42,7 +42,7 @@ fn plugin_tool() -> Option<PathBuf> {
     let p = exe
         .parent()?
         .parent()?
-        .join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
+        .join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
     p.is_file().then_some(p)
 }
 
@@ -63,7 +63,7 @@ fn wait_child(mut c: Child, limit: Duration) -> Option<bool> {
 
 /// Builds the relay offline; `Err(why)` to skip.
 fn build_relay(repo: &Path, out: &Path) -> Result<PathBuf, String> {
-    let bin = out.join(hermitty_brand::RELAY_BINARY_NAME);
+    let bin = out.join(crabitty_brand::RELAY_BINARY_NAME);
     let child = Command::new("go")
         .args(["build", "-trimpath", "-o"])
         .arg(&bin)
@@ -160,16 +160,16 @@ fn node(tool: &Path, dir: &Path, name: &str, store: Arc<MemoryKeyStore>) -> Node
     };
     // This test only: plain http to the loopback relay needs no opt-in,
     // but the opt-in path must not break it.
-    let config = hermitty_config::remote::Relay {
-        interval: hermitty_config::units::Duration::from_secs(1),
-        deadline: hermitty_config::units::Duration::from_secs(3),
+    let config = crabitty_config::remote::Relay {
+        interval: crabitty_config::units::Duration::from_secs(1),
+        deadline: crabitty_config::units::Duration::from_secs(3),
         allow_http_private: true,
         ..Default::default()
     };
     let bus = Arc::new(Captured::default());
     let mut o = RelayOptions::new(
         dir.clone(),
-        Some(Arc::clone(&store) as Arc<dyn hermitty_crypto::KeyStore>),
+        Some(Arc::clone(&store) as Arc<dyn crabitty_crypto::KeyStore>),
         host.clone(),
         config,
     );
@@ -200,7 +200,7 @@ fn against_the_go_relay() {
             TEST,
             &format!(
                 "{} is not built beside the tests (`cargo build --bins`)",
-                hermitty_brand::PLUGIN_TOOL_BINARY_NAME
+                crabitty_brand::PLUGIN_TOOL_BINARY_NAME
             ),
         );
         return;
@@ -323,7 +323,7 @@ fn against_the_go_relay() {
 
 /// Whether the helper sends a request-target with a query (the inbox's).
 fn helper_passes_queries(tool: &Path, url: &str) -> bool {
-    use hermitty_relay_client::{Exchange as _, ExchangeError, HttpRequest, RelayUrl};
+    use crabitty_relay_client::{Exchange as _, ExchangeError, HttpRequest, RelayUrl};
     let ex = super::HelperExchange {
         tool: tool.to_path_buf(),
         policy: super::AddressPolicy {

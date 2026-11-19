@@ -11,11 +11,11 @@
 //! is a read-only multi-line `EDIT` in a monospace font with CR LF line
 //! ends.
 
-use hermitty_core::plugin_ui::{filter_rows, group_rows};
-use hermitty_core::plugins::PanelRow;
-use hermitty_plugin_api::Capability;
-use hermitty_plugin_ui::page::PluginEntry;
-use hermitty_plugin_ui::{ConsentGroup, FirstUse, InstallConsent};
+use crabitty_core::plugin_ui::{filter_rows, group_rows};
+use crabitty_core::plugins::PanelRow;
+use crabitty_plugin_api::Capability;
+use crabitty_plugin_ui::page::PluginEntry;
+use crabitty_plugin_ui::{ConsentGroup, FirstUse, InstallConsent};
 
 /// A rectangle `x, y, width, height` in physical client pixels.
 pub(crate) type Rect = [i32; 4];
@@ -246,7 +246,7 @@ pub(crate) fn consent_lines(c: &InstallConsent) -> Vec<ConsentLine> {
             let text = format!(
                 "{} ({})",
                 r.text,
-                hermitty_plugin_ui::wording::risk_label(r.risk)
+                crabitty_plugin_ui::wording::risk_label(r.risk)
             );
             out.push(if *group == ConsentGroup::Individual {
                 ConsentLine::Check(i, text)
@@ -372,7 +372,7 @@ pub(crate) fn plugin_rows(entries: &[PluginEntry]) -> Vec<PluginRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_core::plugins::Tone;
+    use crabitty_core::plugins::Tone;
 
     fn row(id: &str, group: Option<&str>) -> PanelRow {
         PanelRow {
@@ -446,10 +446,10 @@ mod tests {
 
     #[test]
     fn plugin_rows_and_consent_lines() {
-        use hermitty_core::plugins::{PluginState, PluginSummary};
-        use hermitty_plugin_api::PluginId;
-        use hermitty_plugin_package::grants::{Grant, GrantHow};
-        let mut admin = hermitty_plugin_ui::MemoryAdmin::default();
+        use crabitty_core::plugins::{PluginState, PluginSummary};
+        use crabitty_plugin_api::PluginId;
+        use crabitty_plugin_package::grants::{Grant, GrantHow};
+        let mut admin = crabitty_plugin_ui::MemoryAdmin::default();
         admin
             .grants
             .plugin
@@ -464,7 +464,7 @@ mod tests {
             "dev.example.a".into(),
             (0..9).map(|i| format!("l{i}")).collect(),
         );
-        let entries = hermitty_plugin_ui::page::entries(
+        let entries = crabitty_plugin_ui::page::entries(
             &[PluginSummary {
                 id: "dev.example.a".into(),
                 name: "A".into(),

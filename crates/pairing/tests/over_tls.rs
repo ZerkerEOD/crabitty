@@ -12,15 +12,15 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, PublicKey, context, random};
-use hermitty_pairing::{
+use crabitty_crypto::{Identity, PublicKey, context, random};
+use crabitty_pairing::{
     pair_proof, pair_proof_short, pair_proof_short_verify, pair_proof_verify, short_code_decode,
     short_code_encode, short_form, short_inv_id,
 };
-use hermitty_session_tls::{
+use crabitty_session_tls::{
     ConnPolicy, Duplex, PinnedKeys, TlsTransport, client_config, server_config,
 };
-use hermitty_session_transport::PeerKind;
+use crabitty_session_transport::PeerKind;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 

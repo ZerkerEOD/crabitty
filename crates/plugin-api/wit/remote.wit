@@ -1,4 +1,4 @@
-package hermitty:plugin@1.0.0-draft.1;
+package crabitty:plugin@1.0.0-draft.1;
 
 /// The event bus of the session daemon and the GUI (remote-sessions spec 12
 /// and 16.2): the same events that notification rules see, as the stable

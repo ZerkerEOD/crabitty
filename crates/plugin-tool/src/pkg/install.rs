@@ -18,12 +18,12 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_api::{Capability, GrantMode};
-use hermitty_plugin_package::fsutil::read_capped;
-use hermitty_plugin_package::installer::sig_path;
-use hermitty_plugin_package::lockfile::Source;
-use hermitty_plugin_package::rollback::UpdateCheck;
-use hermitty_plugin_package::store::{InstallError, Installer as _, Staged, limits};
+use crabitty_plugin_api::{Capability, GrantMode};
+use crabitty_plugin_package::fsutil::read_capped;
+use crabitty_plugin_package::installer::sig_path;
+use crabitty_plugin_package::lockfile::Source;
+use crabitty_plugin_package::rollback::UpdateCheck;
+use crabitty_plugin_package::store::{InstallError, Installer as _, Staged, limits};
 
 use super::{Args, Ctx, Outcome, confirm, plain, public_key};
 
@@ -41,7 +41,7 @@ pub fn run(args: &[String]) -> Outcome {
     };
     let path = std::path::Path::new(file);
     let id_part = file.split_once('@').map_or(file.as_str(), |(i, _)| i);
-    if !path.exists() && hermitty_plugin_api::PluginId::parse(id_part).is_ok() {
+    if !path.exists() && crabitty_plugin_api::PluginId::parse(id_part).is_ok() {
         return run_by_id(file, &a);
     }
     let bytes = read_capped(path, limits::MAX_ARCHIVE)
@@ -82,7 +82,7 @@ pub fn run(args: &[String]) -> Outcome {
 
 /// Shows, confirms and commits a staged package (both sources).
 fn finish(
-    inst: &mut hermitty_plugin_package::installer::FsInstaller,
+    inst: &mut crabitty_plugin_package::installer::FsInstaller,
     mut staged: Staged,
     a: &Args,
 ) -> Outcome {
@@ -126,7 +126,7 @@ fn run_by_id(spec: &str, a: &Args) -> Outcome {
         .plugin(id)
         .ok_or_else(|| format!("{id}: not in the registry"))?;
     let release = plugin
-        .resolve(req.as_ref(), &hermitty_plugin_api::version::host_api())
+        .resolve(req.as_ref(), &crabitty_plugin_api::version::host_api())
         .ok_or_else(|| match version {
             Some(v) => format!("{id} {v}: no such release for this version of the application"),
             None => format!("{id}: no release for this version of the application"),
@@ -136,11 +136,11 @@ fn run_by_id(spec: &str, a: &Args) -> Outcome {
 
 /// Downloads, checks, stages and (with consent) installs one release from
 /// the registry (`install ID`, `update`).
-pub(super) fn install_release<T: hermitty_plugin_registry::Transport>(
-    client: &hermitty_plugin_registry::Client<T>,
-    index: &hermitty_plugin_registry::RegistryIndex,
-    plugin: &hermitty_plugin_registry::index::IndexedPlugin,
-    release: &hermitty_plugin_registry::index::Release,
+pub(super) fn install_release<T: crabitty_plugin_registry::Transport>(
+    client: &crabitty_plugin_registry::Client<T>,
+    index: &crabitty_plugin_registry::RegistryIndex,
+    plugin: &crabitty_plugin_registry::index::IndexedPlugin,
+    release: &crabitty_plugin_registry::index::Release,
     a: &Args,
 ) -> Outcome {
     let ctx = Ctx::new()?;
@@ -163,7 +163,7 @@ pub(super) fn install_release<T: hermitty_plugin_registry::Transport>(
         .map_err(explain)?;
     // The consent shows what the package declares; it must be what the
     // signed index said.
-    hermitty_plugin_registry::client::check_manifest(&staged, plugin, release)
+    crabitty_plugin_registry::client::check_manifest(&staged, plugin, release)
         .map_err(|e| crate::registry_env::plain(&e))?;
     finish(&mut inst, staged, a)
 }
@@ -171,7 +171,7 @@ pub(super) fn install_release<T: hermitty_plugin_registry::Transport>(
 /// A message with the next step for the common failures.
 pub(super) fn explain(e: InstallError) -> String {
     match e {
-        InstallError::Signature(hermitty_plugin_package::signature::VerifyError::BadSignature) => {
+        InstallError::Signature(crabitty_plugin_package::signature::VerifyError::BadSignature) => {
             "the signature does not verify with any known key; if you trust the publisher, \
              pass their public key with --key"
                 .into()

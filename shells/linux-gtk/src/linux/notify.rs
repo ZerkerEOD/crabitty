@@ -26,9 +26,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
+use crabitty_core::notify::{DesktopNotification, NotificationId};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
-use hermitty_core::notify::{DesktopNotification, NotificationId};
 
 /// Notifications queued while the bus connects.
 const QUEUE: usize = 16;
@@ -72,7 +72,7 @@ pub(crate) fn notify_args(
     markup: bool,
 ) -> glib::Variant {
     let hints = glib::VariantDict::new(None);
-    hints.insert_value("desktop-entry", &hermitty_brand::APP_ID.to_variant());
+    hints.insert_value("desktop-entry", &crabitty_brand::APP_ID.to_variant());
     // The freedesktop urgency levels 0 (low), 1 (normal) and 2 (critical)
     // are the ones a program can ask for with OSC 99 `u=`.
     let urgency = n.urgency.filter(|u| *u <= 2).unwrap_or(1);
@@ -83,9 +83,9 @@ pub(crate) fn notify_args(
         n.body.clone()
     };
     glib::Variant::tuple_from_iter([
-        hermitty_brand::PRODUCT_NAME.to_variant(),
+        crabitty_brand::PRODUCT_NAME.to_variant(),
         replaces_id.to_variant(),
-        hermitty_brand::APP_ID.to_variant(),
+        crabitty_brand::APP_ID.to_variant(),
         n.title.to_variant(),
         body.to_variant(),
         vec!["default".to_owned(), "Show".to_owned()].to_variant(),
@@ -418,7 +418,7 @@ fn send(
 
 #[cfg(test)]
 mod tests {
-    use hermitty_core::layout::{PaneId, TabId, WindowId};
+    use crabitty_core::layout::{PaneId, TabId, WindowId};
 
     use super::*;
 
@@ -458,9 +458,9 @@ mod tests {
                 i32,
             )>()
             .expect("shape");
-        assert_eq!(app, hermitty_brand::PRODUCT_NAME);
+        assert_eq!(app, crabitty_brand::PRODUCT_NAME);
         assert_eq!(replaces, 42);
-        assert_eq!(icon, hermitty_brand::APP_ID);
+        assert_eq!(icon, crabitty_brand::APP_ID);
         // The summary is never markup; the body is escaped for a markup
         // server.
         assert_eq!(summary, "Build <done> & dusted");
@@ -474,7 +474,7 @@ mod tests {
                 .ok()
                 .flatten()
                 .as_deref(),
-            Some(hermitty_brand::APP_ID)
+            Some(crabitty_brand::APP_ID)
         );
         assert_eq!(d.lookup::<u8>("urgency").ok().flatten(), Some(1));
         // Without body markup the text goes as it is.

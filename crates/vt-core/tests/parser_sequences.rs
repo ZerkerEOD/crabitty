@@ -5,8 +5,8 @@
 
 mod parser_support;
 
-use hermitty_vt_core::config::{C1Policy, Limits};
-use hermitty_vt_core::parser::{Parser, ParserMode, StringKind, Terminator};
+use crabitty_vt_core::config::{C1Policy, Limits};
+use crabitty_vt_core::parser::{Parser, ParserMode, StringKind, Terminator};
 use parser_support::{Action, Recorder, normalize, parse, parse_with};
 
 fn csi(params: &[(Option<u16>, bool)], private: Option<u8>, inter: &[u8], f: u8) -> Action {

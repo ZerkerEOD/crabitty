@@ -183,10 +183,10 @@ pub fn scan(archive: &[u8], limits: &Limits) -> Result<Scan, ArchiveError> {
         }
         fn begin(&mut self, path: &str, size: u64, exec: bool) -> Result<(), ArchiveError> {
             let is_manifest = path == MANIFEST_NAME;
-            if is_manifest && size > hermitty_plugin_api::manifest::MAX_MANIFEST_BYTES as u64 {
+            if is_manifest && size > crabitty_plugin_api::manifest::MAX_MANIFEST_BYTES as u64 {
                 return Err(ArchiveError::Limit(format!(
                     "{MANIFEST_NAME} is larger than {} bytes",
-                    hermitty_plugin_api::manifest::MAX_MANIFEST_BYTES
+                    crabitty_plugin_api::manifest::MAX_MANIFEST_BYTES
                 )));
             }
             self.current = Some((path.to_owned(), size, exec, Sha256::new(), is_manifest));

@@ -24,12 +24,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::{Pane, PaneOptions};
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
-use hermitty_session_proto::msg::ClientKind;
-use hermitty_sessiond::testing::{TestDaemon, TestOptions, built_binary};
-use hermitty_vt_core::Terminal;
+use crabitty_core::{Pane, PaneOptions};
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+use crabitty_session_proto::msg::ClientKind;
+use crabitty_sessiond::testing::{TestDaemon, TestOptions, built_binary};
+use crabitty_vt_core::Terminal;
 use support::{Client, NoWake, T, corpus_lines};
 
 const COLS: u16 = 80;
@@ -79,7 +79,7 @@ fn outer(td: &TestDaemon, exe: &Path, name: &str) -> Pane {
         ("TERM".into(), "xterm-256color".into()),
         ("LANG".into(), "C.UTF-8".into()),
         (
-            format!("{}_SESSIOND_SOCKET", hermitty_brand::ENV_PREFIX),
+            format!("{}_SESSIOND_SOCKET", crabitty_brand::ENV_PREFIX),
             td.socket.display().to_string(),
         ),
     ];
@@ -92,19 +92,19 @@ fn outer(td: &TestDaemon, exe: &Path, name: &str) -> Pane {
     line.push_str(&quote(&exe.display().to_string()));
     line.push_str(" client attach -t ");
     line.push_str(&quote(name));
-    let mut shell = hermitty_config::model::Shell {
+    let mut shell = crabitty_config::model::Shell {
         program: Some("/bin/sh".into()),
         args: vec!["-c".into(), line],
-        ..hermitty_config::model::Shell::default()
+        ..crabitty_config::model::Shell::default()
     };
     shell.term = Some("xterm-256color".into());
     let mut command =
-        hermitty_core::env::child_command(&shell, &hermitty_core::LaunchOptions::default(), &[]);
+        crabitty_core::env::child_command(&shell, &crabitty_core::LaunchOptions::default(), &[]);
     command.cwd = Some(home);
     let mut opts = PaneOptions {
         command,
         size: Default::default(),
-        engine: hermitty_vt_core::Config::default(),
+        engine: crabitty_vt_core::Config::default(),
     };
     opts.size.cols = COLS;
     opts.size.rows = ROWS;
@@ -198,7 +198,7 @@ fn wait_outer(o: &Pane, what: &str, f: impl Fn(&Terminal) -> bool) {
 }
 
 fn session_exe() -> Option<PathBuf> {
-    built_binary(hermitty_brand::SESSION_BINARY_NAME)
+    built_binary(crabitty_brand::SESSION_BINARY_NAME)
 }
 
 #[test]

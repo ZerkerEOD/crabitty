@@ -7,7 +7,7 @@ use std::path::Path;
 
 type Body = fn(&[u8]);
 
-const TARGETS: &[(&str, Body)] = &[("qr_input", hermitty_qr::fuzz::qr_input)];
+const TARGETS: &[(&str, Body)] = &[("qr_input", crabitty_qr::fuzz::qr_input)];
 
 #[test]
 fn fuzz_seeds_and_regressions_replay() {

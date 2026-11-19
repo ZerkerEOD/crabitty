@@ -11,7 +11,7 @@
 //! `ATTR_FIXEDCONVERTED` 5. The "target" clause (1 or 3) is the segment
 //! being converted, drawn thicker by the core.
 
-use hermitty_core::ImeEvent;
+use crabitty_core::ImeEvent;
 
 const ATTR_TARGET_CONVERTED: u8 = 1;
 const ATTR_TARGET_NOTCONVERTED: u8 = 3;

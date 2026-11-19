@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/channels2-guest@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/channels2-guest@1.0.0-draft.1`.
 
 Who is on the other end of a channel (mobile spec 18.3). Service plugins
 in the session daemon only (the service RPC carries it as

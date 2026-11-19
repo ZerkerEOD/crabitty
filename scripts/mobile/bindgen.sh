@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Generates the Kotlin and Swift bindings of hermitty-mobile-core and
-# hermitty-mobile-push (docs/specs/mobile.md 19.2), run by
+# Generates the Kotlin and Swift bindings of crabitty-mobile-core and
+# crabitty-mobile-push (docs/specs/mobile.md 19.2), run by
 # `just mobile-bindgen [out-dir]`. Default out-dir: ../<mobile repo>/bindings.
 #
 # 1. brand-gen writes crates/mobile-{core,push}/uniffi.toml from the brand
@@ -16,9 +16,9 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$(pwd)
 export CARGO_NET_OFFLINE=true
-out=${1:-"$root/../$(cargo run -q --offline -p hermitty-brand --features gen --bin brand-gen -- mobile-repo-name)/bindings"}
-cargo run -q --offline -p hermitty-brand --features gen --bin brand-gen -- uniffi "$root" >/dev/null
-cargo build -q --offline -p hermitty-mobile-core --features bindgen --lib --bins
+out=${1:-"$root/../$(cargo run -q --offline -p crabitty-brand --features gen --bin brand-gen -- mobile-repo-name)/bindings"}
+cargo run -q --offline -p crabitty-brand --features gen --bin brand-gen -- uniffi "$root" >/dev/null
+cargo build -q --offline -p crabitty-mobile-core --features bindgen --lib --bins
 target=$(cargo metadata --offline --format-version 1 --no-deps \
     | perl -MJSON::PP -0777 -ne 'print decode_json($_)->{target_directory}')
 lib=$(ls "$target"/debug/lib*_mobile_core.so)

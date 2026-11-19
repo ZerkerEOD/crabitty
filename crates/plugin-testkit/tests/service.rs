@@ -16,11 +16,11 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hermitty_core::layout::PaneId;
-use hermitty_core::plugins::{CoreEvent, Invocation, PluginRequest, PluginState, UiEvent};
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_rpc::value::Value;
-use hermitty_plugin_testkit::{FakePanes, Testkit};
+use crabitty_core::layout::PaneId;
+use crabitty_core::plugins::{CoreEvent, Invocation, PluginRequest, PluginState, UiEvent};
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_rpc::value::Value;
+use crabitty_plugin_testkit::{FakePanes, Testkit};
 
 const ID: &str = "dev.example.svc";
 
@@ -220,7 +220,7 @@ fn service_plugin_end_to_end() {
     assert_eq!(r, [0]);
     let r = host_call(&mut kit, "storage.get", &("k".to_owned(),).to_bytes());
     assert_eq!(
-        Result::<Option<Vec<u8>>, hermitty_plugin_rpc::api::WitError>::from_bytes(&r),
+        Result::<Option<Vec<u8>>, crabitty_plugin_rpc::api::WitError>::from_bytes(&r),
         Ok(Ok(Some(b"v".to_vec())))
     );
     // Secrets go to the keychain under the plugin's namespace.
@@ -304,7 +304,7 @@ fn service_plugin_end_to_end() {
     });
     // Timers fire into `on-timer`.
     let r = host_call(&mut kit, "timers.start", &(100u32, false).to_bytes());
-    let timer = Result::<u64, hermitty_plugin_rpc::api::WitError>::from_bytes(&r)
+    let timer = Result::<u64, crabitty_plugin_rpc::api::WitError>::from_bytes(&r)
         .unwrap()
         .unwrap();
     kit.wait_for("on-timer", |k| {
@@ -434,17 +434,17 @@ echo "len=${#pw} force=$SSH_ASKPASS_REQUIRE""#,
 /// service, so one plugin never reads another's.
 #[test]
 fn secrets_are_namespaced_per_plugin_in_the_keychain() {
-    use hermitty_keychain::fake::{Fake, PrivateBus};
-    use hermitty_keychain::secret_service::SecretService;
-    use hermitty_plugin_host::seams::KeychainSecrets;
+    use crabitty_keychain::fake::{Fake, PrivateBus};
+    use crabitty_keychain::secret_service::SecretService;
+    use crabitty_plugin_host::seams::KeychainSecrets;
     use std::sync::Arc;
-    type R<T> = Result<T, hermitty_plugin_rpc::api::WitError>;
+    type R<T> = Result<T, crabitty_plugin_rpc::api::WitError>;
 
     let dir = std::env::temp_dir().join(format!("svc-kc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let bus = PrivateBus::start(&dir).unwrap();
     let fake = Fake::start(&bus.address, Vec::new()).unwrap();
-    let store = || -> Arc<dyn hermitty_plugin_host::seams::SecretStore> {
+    let store = || -> Arc<dyn crabitty_plugin_host::seams::SecretStore> {
         Arc::new(KeychainSecrets(Box::new(SecretService::at(&bus.address))))
     };
     let kit = |id: &str| {
@@ -502,8 +502,8 @@ fn secrets_are_namespaced_per_plugin_in_the_keychain() {
 /// written anywhere else.
 #[test]
 fn secrets_without_a_keychain_are_refused() {
-    use hermitty_keychain::secret_service::SecretService;
-    use hermitty_plugin_host::seams::KeychainSecrets;
+    use crabitty_keychain::secret_service::SecretService;
+    use crabitty_plugin_host::seams::KeychainSecrets;
     use std::sync::Arc;
     let mut kit = Testkit::load_service(bin("plugin-rpc-test-service"))
         .manifest(manifest(&["secrets"], &[]))
@@ -519,8 +519,8 @@ fn secrets_without_a_keychain_are_refused() {
         "secrets.set",
         &("token".to_owned(), "v".to_owned()).to_bytes(),
     );
-    match Result::<(), hermitty_plugin_rpc::api::WitError>::from_bytes(&r).unwrap() {
-        Err(hermitty_plugin_rpc::api::WitError::Unsupported(m)) => {
+    match Result::<(), crabitty_plugin_rpc::api::WitError>::from_bytes(&r).unwrap() {
+        Err(crabitty_plugin_rpc::api::WitError::Unsupported(m)) => {
             assert!(m.contains("no keychain is available"), "{m}");
         }
         other => panic!("{other:?}"),

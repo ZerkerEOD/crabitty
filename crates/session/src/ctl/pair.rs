@@ -34,12 +34,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use hermitty_core::launch::exit_code;
-use hermitty_session_client::{
+use crabitty_core::launch::exit_code;
+use crabitty_session_client::{
     EnrollArgs, InviteParams, PairTarget, PairedVia, SecretText, fingerprint,
 };
-use hermitty_session_proto::msg::{DeviceRole, IdentityWhich, InviteVia, ProofPurpose};
-use hermitty_session_proto::text::sanitize;
+use crabitty_session_proto::msg::{DeviceRole, IdentityWhich, InviteVia, ProofPurpose};
+use crabitty_session_proto::text::sanitize;
 
 use self::common::{Args, Connect, Wiped, fail, req_fail, role_name};
 use super::run::Console;
@@ -50,14 +50,14 @@ pub(super) fn usage() -> String {
         "usage: {0} pair [-H HOST] [--join] [--role ro|rw|admin] [--broker] [--ttl SECONDS] [--no-wait]\n       \
          {0} pair accept [--address ADDR] [--fingerprint SHA256:…] [--name NAME] [--file FILE]\n       \
          (the pairing URI or short code is read from standard input or FILE, never an argument)",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     )
 }
 
 pub(super) fn remote_usage() -> String {
     format!(
         "usage: {} remote add ALIAS [--name NAME]",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     )
 }
 
@@ -137,7 +137,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
                 ttl_s = v
                     .parse::<u32>()
                     .ok()
-                    .filter(|s| hermitty_session_client::phase6::INVITE_TTL_S.contains(s))
+                    .filter(|s| crabitty_session_client::phase6::INVITE_TTL_S.contains(s))
                     .ok_or_else(|| format!("--ttl {v:?}: 30 to 600 seconds"))?;
             }
             o => return Err(common::unexpected(o)),
@@ -171,7 +171,7 @@ pub(crate) fn remote_main(args: &[OsString]) -> ExitCode {
     let Some(path) = common::device_install_id_path() else {
         eprintln!(
             "{}: no state directory: cannot find this device's install id",
-            hermitty_brand::BINARY_NAME
+            crabitty_brand::BINARY_NAME
         );
         return ExitCode::from(exit_code::FAILURE);
     };
@@ -190,7 +190,7 @@ pub(crate) fn parse_remote(args: &[OsString]) -> Result<(String, Option<String>)
         match a.as_str() {
             "--name" => name = Some(common::check_name(&w.value("--name")?)?),
             o if !o.starts_with('-') && alias.is_none() => {
-                hermitty_session_transport::validate_alias(o)
+                crabitty_session_transport::validate_alias(o)
                     .map_err(|e| format!("{o:?}: {e:?}"))?;
                 alias = Some(o.to_owned());
             }
@@ -245,7 +245,7 @@ pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>) -> u8 {
 fn join_remote(
     c: &dyn Connect,
     remote: &mut dyn common::Daemon,
-    inv: &hermitty_session_client::Invitation,
+    inv: &crabitty_session_client::Invitation,
 ) -> Result<String, String> {
     let mut local = c
         .connect(None, false)
@@ -256,9 +256,9 @@ fn join_remote(
     remote
         .join_deposit(inv.inv_id, m.wrap.expose())
         .map_err(|e| format!("the host did not take the sync key's wrap: {e}"))?;
-    let mut u = hermitty_pairing::PairUri::parse(inv.uri.expose())
+    let mut u = crabitty_pairing::PairUri::parse(inv.uri.expose())
         .map_err(|_| "the host's pairing link does not parse".to_owned())?;
-    u.join = Some(hermitty_pairing::Secret::new(m.secret.expose()));
+    u.join = Some(crabitty_pairing::Secret::new(m.secret.expose()));
     Ok(u.to_string())
 }
 
@@ -285,7 +285,7 @@ pub(crate) fn paired_device(json: &str) -> Option<(String, String, String)> {
     let field = |k: &str| {
         data.get(k)
             .and_then(serde_json::Value::as_str)
-            .map(|s| sanitize(s, hermitty_session_proto::text::NAME_MAX))
+            .map(|s| sanitize(s, crabitty_session_proto::text::NAME_MAX))
             .unwrap_or_default()
     };
     Some((field("name"), field("platform"), field("role")))
@@ -350,15 +350,15 @@ fn show(
     prefix.copy_from_slice(&inv.inv_id[..4]);
     let mut secret16 = [0u8; 16];
     secret16.copy_from_slice(&inv.secret.0[..16]);
-    let code = Wiped(hermitty_pairing::short_code_encode(prefix, &secret16));
+    let code = Wiped(crabitty_pairing::short_code_encode(prefix, &secret16));
     secret16.fill(0);
     inv.secret.0.fill(0);
     let mut route = inv.broker.take();
     let out = &mut *con.out;
-    if uri.0.len() <= hermitty_qr::MAX_BYTES {
-        match hermitty_qr::encode(uri.0.as_bytes()) {
+    if uri.0.len() <= crabitty_qr::MAX_BYTES {
+        match crabitty_qr::encode(uri.0.as_bytes()) {
             Ok(m) => {
-                let mut qr = Wiped(hermitty_qr::render_half_blocks(&m, 4));
+                let mut qr = Wiped(crabitty_qr::render_half_blocks(&m, 4));
                 let _ = write!(out, "{}", qr.0);
                 qr.0.clear();
             }
@@ -419,7 +419,7 @@ fn show(
             let _ = writeln!(
                 con.err,
                 "{}: not waiting for the device to pair: {}",
-                hermitty_brand::BINARY_NAME,
+                crabitty_brand::BINARY_NAME,
                 super::port::message_for(&e)
             );
             exit_code::SUCCESS
@@ -489,14 +489,14 @@ fn accept(
     };
     let name = name.map_or_else(common::host_name, str::to_owned);
     let name = if name.is_empty() {
-        hermitty_brand::PRODUCT_NAME.to_owned()
+        crabitty_brand::PRODUCT_NAME.to_owned()
     } else {
         name
     };
     let platform = common::platform();
     let target = match address {
         None => {
-            let scheme = format!("{}:", hermitty_brand::PAIR_URI_SCHEME);
+            let scheme = format!("{}:", crabitty_brand::PAIR_URI_SCHEME);
             if !secret.0.starts_with(&scheme) {
                 return fail(
                     con,
@@ -534,7 +534,7 @@ fn accept(
                         "The host at {} presents the key\n  {fp}\nCompare it with the \
                          fingerprint `{} pair` shows on that host.",
                         sanitize(addr, 255),
-                        hermitty_brand::BINARY_NAME
+                        crabitty_brand::BINARY_NAME
                     );
                     (con.ask)("Is it the same? [y/N] ")
                 }
@@ -652,7 +652,7 @@ pub(crate) fn remote_add(
     };
     let name = name.map_or_else(common::host_name, str::to_owned);
     let name = if name.is_empty() {
-        hermitty_brand::PRODUCT_NAME.to_owned()
+        crabitty_brand::PRODUCT_NAME.to_owned()
     } else {
         name
     };
@@ -681,7 +681,7 @@ pub(crate) fn remote_add(
         let _ = writeln!(
             con.err,
             "{}: the paired-hosts file was not updated: {e}",
-            hermitty_brand::BINARY_NAME
+            crabitty_brand::BINARY_NAME
         );
     }
     exit_code::SUCCESS
@@ -692,15 +692,15 @@ pub(crate) fn remote_add(
 fn record_known(
     device_dir: &Path,
     public: &[u8; 65],
-    p: &hermitty_session_client::Paired,
+    p: &crabitty_session_client::Paired,
 ) -> Result<(), String> {
-    let key = hermitty_crypto::PublicKey::from_sec1(public)
+    let key = crabitty_crypto::PublicKey::from_sec1(public)
         .map_err(|_| "the host key is not a P-256 point".to_owned())?;
-    let store = hermitty_sessiond::dial::KnownStore::new(device_dir.to_path_buf());
-    let entry = hermitty_pairing::KnownDaemon {
+    let store = crabitty_sessiond::dial::KnownStore::new(device_dir.to_path_buf());
+    let entry = crabitty_pairing::KnownDaemon {
         key,
         next_key: None,
-        name: sanitize(&p.daemon_name, hermitty_session_proto::text::HOST_LABEL_MAX),
+        name: sanitize(&p.daemon_name, crabitty_session_proto::text::HOST_LABEL_MAX),
         endpoints: Vec::new(),
         broker: None,
         role: p.role,
@@ -723,20 +723,20 @@ pub(crate) mod common {
     use std::process::ExitCode;
     use std::time::Duration;
 
-    use hermitty_core::launch::exit_code;
-    use hermitty_session_client::{
+    use crabitty_core::launch::exit_code;
+    use crabitty_session_client::{
         BrokerLinkStatus, ClientError, Connection, DaemonInfo, DaemonKeyRotation, DeviceChange,
         DeviceProofReply, EnrollArgs, Feature, GrantNeeds, HelloOptions, IdentityKey, Invitation,
         InviteParams, JoinMaterial, OwnKeyRotation, PairTarget, Paired, PairedVia, RequestError,
         SecretText, ServiceStatus,
     };
-    use hermitty_session_proto::features;
-    use hermitty_session_proto::msg::{
+    use crabitty_session_proto::features;
+    use crabitty_session_proto::msg::{
         ClientKind, DeviceInfo, DeviceRole, IdentityWhich, Platform, ProofPurpose, RotationStep,
         ServiceKind, SyncStatusInfo,
     };
-    use hermitty_session_proto::text::{MESSAGE_MAX, sanitize};
-    use hermitty_session_transport::{Autostart, Endpoint, SshTarget, TransportError};
+    use crabitty_session_proto::text::{MESSAGE_MAX, sanitize};
+    use crabitty_session_transport::{Autostart, Endpoint, SshTarget, TransportError};
 
     use super::super::port;
     use super::super::run::Console;
@@ -958,7 +958,7 @@ pub(crate) mod common {
                         tool: PathBuf::new(),
                         extra: Vec::new(),
                     };
-                    hermitty_session_transport::connect_ssh(&t)
+                    crabitty_session_transport::connect_ssh(&t)
                 }
                 None => {
                     let e = local_endpoint().map_err(ClientError::Transport)?;
@@ -971,7 +971,7 @@ pub(crate) mod common {
                     } else {
                         Autostart::Never
                     };
-                    hermitty_session_transport::connect_local(&e, start)
+                    crabitty_session_transport::connect_local(&e, start)
                 }
             }
             .map_err(ClientError::Transport)?;
@@ -981,8 +981,8 @@ pub(crate) mod common {
 
     /// `[session.host."<alias>"] remote_command` (as `port.rs` reads it).
     fn remote_command(alias: &str) -> Option<String> {
-        let sources = hermitty_config::Sources::platform_default(None);
-        let loaded = hermitty_config::load(&sources).ok()?;
+        let sources = crabitty_config::Sources::platform_default(None);
+        let loaded = crabitty_config::load(&sources).ok()?;
         loaded
             .config
             .session
@@ -993,7 +993,7 @@ pub(crate) mod common {
     }
 
     fn local_endpoint() -> Result<Endpoint, TransportError> {
-        let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or_else(|| {
+        let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or_else(|| {
             TransportError::Io(std::io::Error::other(
                 "no home directory: cannot find the background session service's endpoint",
             ))
@@ -1003,7 +1003,7 @@ pub(crate) mod common {
 
     /// `<state>/device/install-id` (4.1, 17).
     pub(crate) fn device_install_id_path() -> Option<PathBuf> {
-        let dirs = hermitty_config::dirs::AppDirs::from_env()?;
+        let dirs = crabitty_config::dirs::AppDirs::from_env()?;
         Some(dirs.state.join("device").join("install-id"))
     }
 
@@ -1022,7 +1022,7 @@ pub(crate) mod common {
             }
             b.create(dir)?;
         }
-        hermitty_grant::install_id(path)
+        crabitty_grant::install_id(path)
     }
 
     /// Runs `f` with the process's console (as `relay.rs` builds it).
@@ -1060,13 +1060,13 @@ pub(crate) mod common {
 
     /// A usage error: the message and the usage on standard error, exit 2.
     pub(crate) fn usage_error(e: &str, usage: &str) -> ExitCode {
-        eprintln!("{}: {e}\n{usage}", hermitty_brand::BINARY_NAME);
+        eprintln!("{}: {e}\n{usage}", crabitty_brand::BINARY_NAME);
         ExitCode::from(exit_code::USAGE)
     }
 
     /// A failure on standard error; returns `code`.
     pub(crate) fn fail(con: &mut Console<'_>, code: u8, msg: &str) -> u8 {
-        let _ = writeln!(con.err, "{}: {msg}", hermitty_brand::BINARY_NAME);
+        let _ = writeln!(con.err, "{}: {msg}", crabitty_brand::BINARY_NAME);
         code
     }
 
@@ -1114,7 +1114,7 @@ pub(crate) mod common {
     /// control characters (the daemon sanitises again).
     pub(crate) fn check_name(n: &str) -> Result<String, String> {
         if n.is_empty()
-            || n.len() > hermitty_session_proto::text::NAME_MAX
+            || n.len() > crabitty_session_proto::text::NAME_MAX
             || n.chars().any(char::is_control)
         {
             Err(format!(
@@ -1164,7 +1164,7 @@ pub(crate) mod common {
         /// `-H`'s alias, checked as the SSH transport checks it.
         pub(crate) fn host(&mut self) -> Result<String, String> {
             let h = self.value("-H")?;
-            hermitty_session_transport::validate_alias(&h)
+            crabitty_session_transport::validate_alias(&h)
                 .map_err(|e| format!("-H {h:?}: {e:?}"))?;
             Ok(h)
         }
@@ -1388,12 +1388,12 @@ pub(crate) mod common {
         use std::collections::VecDeque;
         use std::rc::Rc;
 
-        use hermitty_session_client::{
+        use crabitty_session_client::{
             ClientError, DaemonInfo, DaemonKeyRotation, DeviceChange, DeviceProofReply, EnrollArgs,
             GrantNeeds, IdentityKey, Invitation, InviteParams, PairTarget, Paired, PairedVia,
             RequestError, SecretText, ServiceStatus,
         };
-        use hermitty_session_proto::msg::{
+        use crabitty_session_proto::msg::{
             DeviceInfo, ErrorCode, IdentityWhich, Platform, ProofPurpose, RotationStep,
             ServiceKind, SyncStatusInfo,
         };
@@ -1423,9 +1423,9 @@ pub(crate) mod common {
             /// Secrets the fake was handed (to check where they went).
             pub secrets: Rc<RefCell<Vec<String>>>,
             // After Phase 6.
-            pub link: Option<hermitty_session_client::BrokerLinkStatus>,
-            pub own_key: Option<hermitty_session_client::OwnKeyRotation>,
-            pub join: Option<hermitty_session_client::JoinMaterial>,
+            pub link: Option<crabitty_session_client::BrokerLinkStatus>,
+            pub own_key: Option<crabitty_session_client::OwnKeyRotation>,
+            pub join: Option<crabitty_session_client::JoinMaterial>,
             /// Events handed to a subscriber, in order; when empty the
             /// wait times out.
             pub events: Rc<RefCell<VecDeque<String>>>,
@@ -1585,21 +1585,21 @@ pub(crate) mod common {
             }
             fn broker_link_status(
                 &mut self,
-            ) -> Result<hermitty_session_client::BrokerLinkStatus, RequestError> {
+            ) -> Result<crabitty_session_client::BrokerLinkStatus, RequestError> {
                 self.note("broker_link_status")?;
                 self.link.clone().map_or_else(|| missing("link"), Ok)
             }
             fn rotate_own_key(
                 &mut self,
                 finish: bool,
-            ) -> Result<hermitty_session_client::OwnKeyRotation, RequestError> {
+            ) -> Result<crabitty_session_client::OwnKeyRotation, RequestError> {
                 self.note(format!("rotate_own_key {finish}"))?;
                 self.own_key.clone().map_or_else(|| missing("own key"), Ok)
             }
             fn join_mint(
                 &mut self,
                 inv_id: [u8; 16],
-            ) -> Result<hermitty_session_client::JoinMaterial, RequestError> {
+            ) -> Result<crabitty_session_client::JoinMaterial, RequestError> {
                 self.note(format!("join_mint {}", inv_id[0]))?;
                 self.join.clone().map_or_else(|| missing("join"), Ok)
             }
@@ -1653,7 +1653,7 @@ pub(crate) mod common {
                 self.hosts.borrow_mut().push(host.map(str::to_owned));
                 if self.down {
                     return Err(ClientError::Transport(
-                        hermitty_session_transport::TransportError::NotRunning,
+                        crabitty_session_transport::TransportError::NotRunning,
                     ));
                 }
                 Ok(Box::new(self.fake.clone()))
@@ -1662,7 +1662,7 @@ pub(crate) mod common {
 
         /// A real daemon in this process (`TestDaemon`): every host is the
         /// same daemon on its local socket.
-        pub(crate) struct DaemonConnect(pub hermitty_session_transport::Endpoint);
+        pub(crate) struct DaemonConnect(pub crabitty_session_transport::Endpoint);
 
         impl Connect for DaemonConnect {
             fn connect(
@@ -1670,12 +1670,12 @@ pub(crate) mod common {
                 _host: Option<&str>,
                 _autostart: bool,
             ) -> Result<Box<dyn Daemon>, ClientError> {
-                let t = hermitty_session_transport::connect_local(
+                let t = crabitty_session_transport::connect_local(
                     &self.0,
-                    hermitty_session_transport::Autostart::Never,
+                    crabitty_session_transport::Autostart::Never,
                 )
                 .map_err(ClientError::Transport)?;
-                Ok(Box::new(hermitty_session_client::Connection::open(
+                Ok(Box::new(crabitty_session_client::Connection::open(
                     t,
                     super::hello(),
                 )?))
@@ -1743,28 +1743,28 @@ pub(crate) mod common {
         /// A scripted daemon with a private root and the real registry.
         pub(crate) fn test_daemon(
             device_key: bool,
-        ) -> Option<hermitty_sessiond::testing::TestDaemon> {
+        ) -> Option<crabitty_sessiond::testing::TestDaemon> {
             let key = if device_key {
-                let dev = hermitty_sessiond::testing::TestDevice::new(
-                    hermitty_session_proto::msg::ClientKind::Gui,
+                let dev = crabitty_sessiond::testing::TestDevice::new(
+                    crabitty_session_proto::msg::ClientKind::Gui,
                 )
                 .expect("device key");
                 Some(dev.key)
             } else {
                 None
             };
-            match hermitty_sessiond::testing::TestDaemon::start_with(
-                hermitty_sessiond::testing::TestOptions {
+            match crabitty_sessiond::testing::TestDaemon::start_with(
+                crabitty_sessiond::testing::TestOptions {
                     scripted: true,
                     services: true,
                     tls_listen: Some("127.0.0.1:0".parse().expect("address")),
                     device_key: key.map(|k| k as _),
-                    ..hermitty_sessiond::testing::TestOptions::default()
+                    ..crabitty_sessiond::testing::TestOptions::default()
                 },
             ) {
                 Ok(d) => Some(d),
                 Err(e) => {
-                    hermitty_sessiond::testing::skip("ctl phase 6", &format!("{e:?}"));
+                    crabitty_sessiond::testing::skip("ctl phase 6", &format!("{e:?}"));
                     None
                 }
             }
@@ -1776,11 +1776,11 @@ pub(crate) mod common {
 mod tests {
     use std::collections::VecDeque;
 
-    use hermitty_session_client::{
+    use crabitty_session_client::{
         DaemonInfo, DeviceProofReply, IdentityKey, Invitation, Paired, PairedVia, Secret,
         SecretText,
     };
-    use hermitty_session_proto::msg::{DeviceRole, ErrorCode};
+    use crabitty_session_proto::msg::{DeviceRole, ErrorCode};
 
     use super::common::testing::{DaemonConnect, Fake, FakeConnect, Io, test_daemon, words};
     use super::*;
@@ -1794,7 +1794,7 @@ mod tests {
             expires_ms: 0,
             endpoints: vec!["127.0.0.1:4433".into()],
             broker: None,
-            uri: SecretText(URI.replace("SCHEME", hermitty_brand::PAIR_URI_SCHEME)),
+            uri: SecretText(URI.replace("SCHEME", crabitty_brand::PAIR_URI_SCHEME)),
         }
     }
 
@@ -2005,7 +2005,7 @@ mod tests {
         let uri = invitation().uri.0;
         assert!(out.contains(&uri));
         assert!(out.contains('\u{2588}'), "a QR code in half blocks");
-        let code = hermitty_pairing::short_code_encode([1; 4], &[0x5a; 16]);
+        let code = crabitty_pairing::short_code_encode([1; 4], &[0x5a; 16]);
         assert!(out.contains(&code), "{out}");
         assert!(out.contains("127.0.0.1:4433"));
         assert!(out.contains(&fingerprint(&[9; 16])));
@@ -2021,13 +2021,13 @@ mod tests {
 
     #[test]
     fn join_with_a_host_wraps_the_key_here_and_deposits_it_there() {
-        let real = hermitty_pairing::PairUri {
-            daemon_key_id: hermitty_crypto::KeyId([9; 16]),
+        let real = crabitty_pairing::PairUri {
+            daemon_key_id: crabitty_crypto::KeyId([9; 16]),
             daemon_name: "box".into(),
             endpoints: vec!["127.0.0.1:4433".into()],
             broker: None,
             inv_id: [1; 16],
-            secret: hermitty_pairing::Secret::new(&[0x5a; 32]),
+            secret: crabitty_pairing::Secret::new(&[0x5a; 32]),
             expires_ms: 4_000_000_000_000,
             role: DeviceRole::ReadWrite,
             join: None,
@@ -2038,9 +2038,9 @@ mod tests {
         let fake = Fake {
             invitation: Some(inv),
             info: Some(info()),
-            join: Some(hermitty_session_client::JoinMaterial {
+            join: Some(crabitty_session_client::JoinMaterial {
                 secret: Secret([0x33; 32]),
-                wrap: hermitty_session_client::SecretBytes(vec![7; 61]),
+                wrap: crabitty_session_client::SecretBytes(vec![7; 61]),
             }),
             ..Fake::default()
         };
@@ -2074,10 +2074,10 @@ mod tests {
         let printed = io
             .out()
             .lines()
-            .find(|l| l.starts_with(hermitty_brand::PAIR_URI_SCHEME))
+            .find(|l| l.starts_with(crabitty_brand::PAIR_URI_SCHEME))
             .unwrap()
             .to_owned();
-        let u = hermitty_pairing::PairUri::parse(&printed).unwrap();
+        let u = crabitty_pairing::PairUri::parse(&printed).unwrap();
         assert!(u.join.is_some(), "the link carries j");
     }
 
@@ -2086,8 +2086,8 @@ mod tests {
         let mut inv = invitation();
         inv.uri = SecretText(format!(
             "{}:v1?{}",
-            hermitty_brand::PAIR_URI_SCHEME,
-            "a".repeat(hermitty_qr::MAX_BYTES)
+            crabitty_brand::PAIR_URI_SCHEME,
+            "a".repeat(crabitty_qr::MAX_BYTES)
         ));
         let fake = Fake {
             invitation: Some(inv),
@@ -2227,7 +2227,7 @@ mod tests {
 
     #[test]
     fn accept_reads_a_file() {
-        let dir = hermitty_sessiond::testing::private_root().expect("dir");
+        let dir = crabitty_sessiond::testing::private_root().expect("dir");
         let f = dir.join("uri");
         std::fs::write(&f, format!("{}\n", invitation().uri.0)).expect("write");
         let fake = Fake::default();
@@ -2245,7 +2245,7 @@ mod tests {
 
     #[test]
     fn remote_add_signs_locally_and_enrolls_over_ssh() {
-        let dk = hermitty_crypto::Identity::generate().unwrap().public();
+        let dk = crabitty_crypto::Identity::generate().unwrap().public();
         let fake = Fake {
             identity: Some(IdentityKey {
                 key_id: dk.key_id().0,
@@ -2266,14 +2266,14 @@ mod tests {
             ..Fake::default()
         };
         let c = FakeConnect::new(fake.clone());
-        let dir = hermitty_sessiond::testing::private_root().expect("dir");
+        let dir = crabitty_sessiond::testing::private_root().expect("dir");
         let path = dir.join("device").join("install-id");
         let mut io = Io::new("");
         let code = io.run(|con| remote_add(&c, con, "far", Some("desk"), &path));
         assert_eq!(code, 0, "{}", io.err());
         // The pin went into the known-daemons file (J3).
-        let known = hermitty_pairing::KnownDaemons::load(
-            &dir.join("device").join(hermitty_sessiond::dial::KNOWN_FILE),
+        let known = crabitty_pairing::KnownDaemons::load(
+            &dir.join("device").join(crabitty_sessiond::dial::KNOWN_FILE),
         )
         .expect("daemons.json");
         let e = known.lookup(&dk.key_id()).expect("the enrolled daemon");
@@ -2311,11 +2311,11 @@ mod tests {
         assert_eq!(code, 0, "{}", io.err());
         let out = io.out();
         assert!(
-            out.contains(&format!("{}:v1?", hermitty_brand::PAIR_URI_SCHEME)),
+            out.contains(&format!("{}:v1?", crabitty_brand::PAIR_URI_SCHEME)),
             "{out}"
         );
         let key = td.tls_key().expect("listener key");
-        let id = hermitty_session_client::key_id(&key.sec1());
+        let id = crabitty_session_client::key_id(&key.sec1());
         assert!(out.contains(&fingerprint(&id)), "{out}");
         let _ = td.stop();
     }
@@ -2329,7 +2329,7 @@ mod tests {
             return;
         };
         let endpoint = td.endpoint();
-        let dir = hermitty_sessiond::testing::private_root().expect("dir");
+        let dir = crabitty_sessiond::testing::private_root().expect("dir");
         let path = dir.join("device").join("install-id");
         let enrol = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -2356,7 +2356,7 @@ mod tests {
             return;
         };
         let c = DaemonConnect(td.endpoint());
-        let dir = hermitty_sessiond::testing::private_root().expect("dir");
+        let dir = crabitty_sessiond::testing::private_root().expect("dir");
         let path = dir.join("device").join("install-id");
         let mut io = Io::new("");
         let code = io.run(|con| remote_add(&c, con, "self", Some("desk"), &path));

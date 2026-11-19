@@ -1,4 +1,4 @@
-# cargo-fuzz project for hermitty-vt-core (spec docs/specs/vt-core.md section 7).
+# cargo-fuzz project for crabitty-vt-core (spec docs/specs/vt-core.md section 7).
 #
 # Kept out of the repository workspace: it declares its own workspace below, so
 # the root `cargo` commands, `cargo deny` and `just ci` never see libFuzzer.
@@ -6,7 +6,7 @@
 # `cargo test` replays the seeds and committed regressions; see README.md.
 
 [package]
-name = "hermitty-vt-core-fuzz"
+name = "crabitty-vt-core-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -20,7 +20,7 @@ cargo-fuzz = true
 # bundled LLVM libFuzzer runtime. It pulls in `arbitrary` (MIT OR Apache-2.0)
 # transitively; the targets do not use it.
 libfuzzer-sys = "0.4.13"
-hermitty-vt-core-fuzz-harness = { path = "harness" }
+crabitty-vt-core-fuzz-harness = { path = "harness" }
 
 [workspace]
 members = [".", "harness"]

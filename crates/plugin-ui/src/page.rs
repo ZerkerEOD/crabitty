@@ -4,10 +4,10 @@
 //! Enabling and disabling write `plugins.disabled` through the lossless
 //! editor (spec 4.8) and tell the bridge at once.
 
-use hermitty_core::plugin_ui::{limits, sanitize_line, state_text};
-use hermitty_core::plugins::{PluginState, PluginSummary};
-use hermitty_plugin_api::{Capability, Risk};
-use hermitty_plugin_package::grants::GrantHow;
+use crabitty_core::plugin_ui::{limits, sanitize_line, state_text};
+use crabitty_core::plugins::{PluginState, PluginSummary};
+use crabitty_plugin_api::{Capability, Risk};
+use crabitty_plugin_package::grants::GrantHow;
 
 use crate::admin::PluginAdmin;
 use crate::{utc_text, wording};
@@ -151,8 +151,8 @@ pub fn disabled_after(disabled: &[String], plugin: &str, enabled: bool) -> Vec<S
 mod tests {
     use super::*;
     use crate::admin::MemoryAdmin;
-    use hermitty_plugin_api::PluginId;
-    use hermitty_plugin_package::grants::Grant;
+    use crabitty_plugin_api::PluginId;
+    use crabitty_plugin_package::grants::Grant;
 
     fn summary(id: &str, state: PluginState, untrusted: bool) -> PluginSummary {
         PluginSummary {

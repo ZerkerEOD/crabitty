@@ -14,14 +14,14 @@ use std::io::{Read as _, Write as _};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, Message, PluginMsg, Role, SessionTarget, Subscription,
 };
-use hermitty_session_proto::{Decoder, Encoder, Limits, features};
-use hermitty_session_transport::{Autostart, Transport, connect_local};
-use hermitty_sessiond::actor::Ports;
-use hermitty_sessiond::msg::{ChannelMsg, HookCall, HookReplyTx, PluginsPort};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions, attach_params};
+use crabitty_session_proto::{Decoder, Encoder, Limits, features};
+use crabitty_session_transport::{Autostart, Transport, connect_local};
+use crabitty_sessiond::actor::Ports;
+use crabitty_sessiond::msg::{ChannelMsg, HookCall, HookReplyTx, PluginsPort};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions, attach_params};
 use support::Client;
 
 /// Records what the connection readers route to the plugin host.
@@ -33,7 +33,7 @@ impl PluginsPort for Recorder {
     fn channel(&self, m: ChannelMsg) {
         self.0.lock().unwrap().push(m);
     }
-    fn bus_events(&self, _e: &[hermitty_notify::Event]) {}
+    fn bus_events(&self, _e: &[crabitty_notify::Event]) {}
 }
 
 /// A raw client: frames out, messages in.
@@ -48,18 +48,18 @@ impl Raw {
         let t = connect_local(&td.endpoint(), Autostart::Never).expect("connect");
         let mut me = Self {
             t,
-            enc: Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false),
+            enc: Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false),
             dec: Decoder::new(Limits::default()),
         };
         me.send(&Message::Control(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "0.0.0".into(),
             client_kind: ClientKind::Gui,
             features: features::OFFERED & !features::ZSTD,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
-            max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
+            max_frame: crabitty_session_proto::DEFAULT_MAX_FRAME,
             resume: false,
         }));
         me.expect("ServerHello", |m| {

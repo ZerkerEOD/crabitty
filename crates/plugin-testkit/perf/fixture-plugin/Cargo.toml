@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-hermitty-plugin-sdk = { path = "../../../../sdk/rust" }
+crabitty-plugin-sdk = { path = "../../../../sdk/rust" }
 
 [profile.release]
 opt-level = "s"

@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_relay_client::fuzz::relay_answers(data);
+    crabitty_relay_client::fuzz::relay_answers(data);
 });

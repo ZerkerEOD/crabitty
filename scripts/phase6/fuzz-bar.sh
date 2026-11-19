@@ -28,7 +28,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 secs=600
 go=0
-services=../hermitty-services
+services=../crabitty-services
 list=0
 while [ $# -gt 0 ]; do
     case "$1" in

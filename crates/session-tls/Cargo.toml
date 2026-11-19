@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-session-tls"
+name = "crabitty-session-tls"
 description = "The TLS profile of the network paths (supporter-services spec 5; ADR 0113): TLS 1.3 with mutual RFC 7250 raw public keys on rustls with aws-lc-rs, the pinned and registry verifiers, exporters, rekey and lifetime policy, and TlsTransport."
 version.workspace = true
 edition.workspace = true
@@ -13,11 +13,11 @@ publish.workspace = true
 # amendment). Not type-checkable for Windows without the `check-windows`
 # aws-lc-sys override (ADR 0130).
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-crypto = { version = "0.0.0", path = "../crypto" }
-hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-crypto = { version = "0.0.0", path = "../crypto" }
+crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 # The TCP halves a shutdown ends on every platform (`Duplex::tcp`).
-hermitty-ws = { version = "0.0.0", path = "../ws" }
+crabitty-ws = { version = "0.0.0", path = "../ws" }
 rustls.workspace = true
 
 # Per-run Ed25519 keys for the profile tests' raw rustls peers.

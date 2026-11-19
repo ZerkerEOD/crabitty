@@ -22,8 +22,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::snapshot::BlobRef;
-use hermitty_session_proto::{BLOB_CHUNK_MAX, Limits};
+use crabitty_session_proto::snapshot::BlobRef;
+use crabitty_session_proto::{BLOB_CHUNK_MAX, Limits};
 
 /// Default capacity (spec 6.7).
 pub const DEFAULT_CAPACITY: u64 = 256 << 20;

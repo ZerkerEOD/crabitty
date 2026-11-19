@@ -9,9 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::remote::{self as rr, ClientRole};
-use hermitty_plugin_rpc::value::Value;
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::remote::{self as rr, ClientRole};
+use crabitty_plugin_rpc::value::Value;
 
 use crate::broker::{Admit, Answered, Broker, Outcome};
 use crate::hook::{self, Event};
@@ -67,7 +67,7 @@ impl Default for Settings {
         Self {
             permission_timeout_s: 120,
             workspaces: Vec::new(),
-            launcher: hermitty_brand::BINARY_NAME.to_owned(),
+            launcher: crabitty_brand::BINARY_NAME.to_owned(),
             demo: false,
         }
     }
@@ -1383,7 +1383,7 @@ impl Service {
 
     /// Answers one host call of the plugin's exports.
     pub fn handle(&mut self, h: &mut dyn Host, name: &str, args: &[u8]) -> Response {
-        use hermitty_plugin_rpc::remote::names as n;
+        use crabitty_plugin_rpc::remote::names as n;
         let ok_unit = || Response::Returned(Vec::new());
         match name {
             "guest.activate" => Response::Returned(self.activate(h).to_bytes()),
@@ -1403,7 +1403,7 @@ impl Service {
                 .to_bytes(),
             ),
             "guest.save-state" => {
-                Response::Returned(None::<hermitty_plugin_rpc::value::Bytes>.to_bytes())
+                Response::Returned(None::<crabitty_plugin_rpc::value::Bytes>.to_bytes())
             }
             n::ON_HOOK => match rr::OnHookArgs::from_bytes(args) {
                 Ok((call,)) => Response::Returned(self.on_hook(h, call).to_bytes()),
@@ -1450,7 +1450,7 @@ mod tests {
         assert!(s.demo);
         let s = Settings::parse(&[("permission_timeout".into(), "9999".into())]);
         assert_eq!(s.permission_timeout_s, 120);
-        assert_eq!(Settings::parse(&[]).launcher, hermitty_brand::BINARY_NAME);
+        assert_eq!(Settings::parse(&[]).launcher, crabitty_brand::BINARY_NAME);
     }
 
     /// `~` is not expanded (the sandboxed plugin does not know the home

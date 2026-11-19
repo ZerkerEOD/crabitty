@@ -20,15 +20,15 @@ use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::render::{GridGeometry, Image, Renderer, SoftBackend, SurfaceSize};
-use hermitty_core::{
+use crabitty_config::ActionRef;
+use crabitty_core::render::{GridGeometry, Image, Renderer, SoftBackend, SurfaceSize};
+use crabitty_core::{
     ClipboardKind, ClipboardToken, Host, LaunchOptions, Pane, PaneOptions, PointerShape, PromptId,
     TerminalWindow, Waker,
 };
-use hermitty_pty::WinSize;
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
-use hermitty_vt_core::Size;
+use crabitty_pty::WinSize;
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_vt_core::Size;
 
 #[derive(Default)]
 struct W(Mutex<u64>, Condvar);
@@ -54,7 +54,7 @@ impl Host for H {
     fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
     fn request_surface_size(&mut self, _: u32, _: u32) {}
     fn set_decorations(&mut self, _: bool) {}
-    fn close(&mut self, _: Option<hermitty_pty::ExitStatus>) {}
+    fn close(&mut self, _: Option<crabitty_pty::ExitStatus>) {}
 }
 
 /// `Pss:` of `/proc/<pid>/smaps_rollup`, KiB.
@@ -78,7 +78,7 @@ fn main() -> ExitCode {
         .nth(1)
         .and_then(|a| a.parse().ok())
         .unwrap_or(16);
-    let mut cfg = hermitty_config::Config::default();
+    let mut cfg = crabitty_config::Config::default();
     cfg.font.family = vec!["TestMono".into()];
     cfg.font.size = 12.0;
     cfg.cursor.blink = false;
@@ -95,7 +95,7 @@ fn main() -> ExitCode {
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .expect("test font");
     // 80 columns; rows so that the area below the 30 px strip holds 24.
@@ -108,16 +108,16 @@ fn main() -> ExitCode {
     };
     let waker = Arc::new(W::default());
     let opts = PaneOptions {
-        command: hermitty_core::env::child_command(&cfg.shell, &LaunchOptions::default(), &[]),
+        command: crabitty_core::env::child_command(&cfg.shell, &LaunchOptions::default(), &[]),
         size: WinSize {
             cols: 80,
             rows: 26,
             ..WinSize::default()
         },
-        engine: hermitty_core::apply::engine_config(&cfg, size),
+        engine: crabitty_core::apply::engine_config(&cfg, size),
     };
     let pane = Pane::spawn_local(opts, waker.clone()).expect("spawn sh");
-    let renderer = Renderer::new(fonts, hermitty_core::apply::render_options(&cfg), surface);
+    let renderer = Renderer::new(fonts, crabitty_core::apply::render_options(&cfg), surface);
     let mut window = TerminalWindow::new(cfg, pane, renderer);
     window.disable_discovery();
     let mut backend = SoftBackend::new();

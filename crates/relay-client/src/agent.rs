@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use hermitty_crypto::{Identity, PublicKey};
+use crabitty_crypto::{Identity, PublicKey};
 use serde::Serialize;
 
 use crate::answers::{

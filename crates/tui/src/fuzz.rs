@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::caps::{ColorDepth, OuterCaps};
 use crate::input::{MAX_PASTE_EVENT_BYTES, OuterInput, PrefixMachine, PrefixOutcome};

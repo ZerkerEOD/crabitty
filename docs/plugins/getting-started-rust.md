@@ -6,13 +6,13 @@
   `rustup target add wasm32-wasip2`.
 - Optional: [`wasm-tools`](https://github.com/bytecodealliance/wasm-tools) to inspect components
   (`cargo install wasm-tools`).
-- A checkout of the repository. The SDK (`sdk/rust`, crate `hermitty-plugin-sdk`) is not published
+- A checkout of the repository. The SDK (`sdk/rust`, crate `crabitty-plugin-sdk`) is not published
   on crates.io yet, so plugins depend on it by path. It generates its bindings from the plugin API's
   WIT files in the same checkout at build time, so keep the checkout whole.
 - The plugin tool, for checking and packaging: inside the checkout,
-  `cargo build --release -p hermitty-plugin-tool` gives `target/release/hermitty-plugin`
-  (installed builds have it next to the terminal; there `hermitty +plugin <command>` runs it).
-  Below, `hermitty-plugin` means either. Building it outside the checkout is not supported yet; if
+  `cargo build --release -p crabitty-plugin-tool` gives `target/release/crabitty-plugin`
+  (installed builds have it next to the terminal; there `crabitty +plugin <command>` runs it).
+  Below, `crabitty-plugin` means either. Building it outside the checkout is not supported yet; if
   you cannot build it, the test kit (section on testing) parses your manifest with the same
   parser, but `check` also prints what each capability will ask the user, so run it before you
   package.
@@ -40,7 +40,7 @@ edition = "2024"
 crate-type = ["cdylib"]          # a component is a cdylib
 
 [dependencies]
-hermitty-plugin-sdk = { path = "/path/to/checkout/sdk/rust" }
+crabitty-plugin-sdk = { path = "/path/to/checkout/sdk/rust" }
 
 [profile.release]
 opt-level = "s"
@@ -54,7 +54,7 @@ codegen-units = 1
 `src/lib.rs`:
 
 ```rust
-use hermitty_plugin_sdk::{ActionContext, Activation, Plugin, log, ui};
+use crabitty_plugin_sdk::{ActionContext, Activation, Plugin, log, ui};
 
 struct Hello;
 
@@ -77,7 +77,7 @@ impl Plugin for Hello {
     }
 }
 
-hermitty_plugin_sdk::export!(Hello);
+crabitty_plugin_sdk::export!(Hello);
 ```
 
 `plugin.toml` (see [the manifest](manifest.md)):
@@ -122,13 +122,13 @@ An `Err(String)` from `activate` or `run_action` is shown to the user as a banne
 
 One module per WIT interface, each function documented with the capability it needs:
 `ui`, `terminal`, `events`, `storage`, `settings`, `secrets`, `net`, `clipboard`, `timers`,
-`log`, `files`, `palette`, `profiles`. They return `hermitty_plugin_sdk::Result<T>`, whose error
-`hermitty_plugin_sdk::Error` has one case per WIT error (`Denied(capability)`, `Invalid(why)`,
+`log`, `files`, `palette`, `profiles`. They return `crabitty_plugin_sdk::Result<T>`, whose error
+`crabitty_plugin_sdk::Error` has one case per WIT error (`Denied(capability)`, `Invalid(why)`,
 `Gone`, `Limited`, `Quota`, `Cancelled`, `Unsupported(why)`, `Other(msg)`) and displays as
 `denied: ui.notify`, `gone`, ... . UI elements are builders:
 
 ```rust
-use hermitty_plugin_sdk::ui::{self, Button, ListPanel, Row, Status, Tone};
+use crabitty_plugin_sdk::ui::{self, Button, ListPanel, Row, Status, Tone};
 
 Status::new("3 hosts").tooltip("Show hosts").action("hosts").tone(Tone::Accent).set("hosts")?;
 ListPanel::new("hosts", "Hosts")
@@ -137,8 +137,8 @@ ListPanel::new("hosts", "Hosts")
     .show()?;
 ```
 
-The generated host interfaces remain available as `hermitty_plugin_sdk::host::*` (their shared
-types as `hermitty_plugin_sdk::types`); the rest of the generated bindings is private. The
+The generated host interfaces remain available as `crabitty_plugin_sdk::host::*` (their shared
+types as `crabitty_plugin_sdk::types`); the rest of the generated bindings is private. The
 [API reference](api/README.md) lists every function.
 
 Plugins keep state in `thread_local!`/`static` cells or in [storage](api/storage.md): the instance
@@ -167,16 +167,16 @@ and packs everything in the directory):
 mkdir -p pkg
 cp plugin.toml pkg/
 cp target/wasm32-wasip2/release/my_plugin.wasm pkg/hello_plugin.wasm   # the [entry] name
-hermitty-plugin check pkg            # validates the manifest, shows what each capability will need
+crabitty-plugin check pkg            # validates the manifest, shows what each capability will need
 ```
 
 To try it in a running terminal: set `plugins.developer_mode = true` in the config file (`[plugins]`
-table), then `hermitty +plugin dev pkg`. The plugin loads unpacked (badge "dev", unsigned) and is
+table), then `crabitty +plugin dev pkg`. The plugin loads unpacked (badge "dev", unsigned) and is
 reloaded when the directory changes. Its actions appear in the palette under its name; its log is on
 the plugin's details page in Settings → Plugins.
 
-To install it like a user: `hermitty-plugin pack pkg hello.hermitty-plugin`, then
-`hermitty +plugin install hello.hermitty-plugin` (see [packaging and signing](packaging-and-signing.md)).
+To install it like a user: `crabitty-plugin pack pkg hello.crabitty-plugin`, then
+`crabitty +plugin install hello.crabitty-plugin` (see [packaging and signing](packaging-and-signing.md)).
 
 ## 5. Test
 

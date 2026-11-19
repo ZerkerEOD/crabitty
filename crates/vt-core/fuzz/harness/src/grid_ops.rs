@@ -8,7 +8,7 @@
 //! characters next to insert/delete/erase, graphemes, links, protected
 //! cells, rectangles, margins and scroll regions, and screen switches.
 
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::check::{self, Origin};
 use crate::reader::Reader;

@@ -52,9 +52,9 @@ pub(crate) fn link_allowed(uri: &str) -> bool {
 /// The text lines of the window, in order (for the test and the window).
 pub(crate) fn lines() -> Vec<String> {
     vec![
-        hermitty_brand::PRODUCT_NAME.to_owned(),
+        crabitty_brand::PRODUCT_NAME.to_owned(),
         format!("Version {}", env!("CARGO_PKG_VERSION")),
-        hermitty_brand::CREDIT_LINE.to_owned(),
+        crabitty_brand::CREDIT_LINE.to_owned(),
         "Licensed under the Apache License 2.0".to_owned(),
     ]
 }
@@ -72,7 +72,7 @@ fn link(label: &str, uri: String, parent: &gtk4::Window) -> gtk4::Button {
         let parent = parent.upgrade();
         gtk4::UriLauncher::new(&uri).launch(parent.as_ref(), None::<&gio::Cancellable>, |res| {
             if let Err(e) = res {
-                eprintln!("{}: cannot open the link: {e}", hermitty_brand::BINARY_NAME);
+                eprintln!("{}: cannot open the link: {e}", crabitty_brand::BINARY_NAME);
             }
         });
     });
@@ -95,7 +95,7 @@ pub(crate) fn build(from: &Rc<Shell>) -> gtk4::Window {
         );
     }
     let window = gtk4::Window::builder()
-        .title(format!("About {}", hermitty_brand::PRODUCT_NAME))
+        .title(format!("About {}", crabitty_brand::PRODUCT_NAME))
         .transient_for(&from.window)
         .resizable(false)
         .modal(false)
@@ -191,9 +191,9 @@ mod tests {
     #[test]
     fn content() {
         let l = lines();
-        assert_eq!(l[0], hermitty_brand::PRODUCT_NAME);
+        assert_eq!(l[0], crabitty_brand::PRODUCT_NAME);
         assert_eq!(l[1], format!("Version {}", env!("CARGO_PKG_VERSION")));
-        assert_eq!(l[2], hermitty_brand::CREDIT_LINE);
+        assert_eq!(l[2], crabitty_brand::CREDIT_LINE);
         assert!(l[3].contains("Apache"));
     }
 

@@ -20,11 +20,11 @@ mod exit6_go;
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
+use crabitty_broker_client::{AddressPolicy, BrokerUrl, connect_client, duplex};
+use crabitty_session_proto::msg::{ControlMsg, DaemonCounters, DeviceRole, SessionTarget};
+use crabitty_session_tls::PinnedKeys;
+use crabitty_sessiond::testing::{TestConn, attach_params};
 use exit6_go::{Authorizer, Dev, SLOW, through_broker, wait_for};
-use hermitty_broker_client::{AddressPolicy, BrokerUrl, connect_client, duplex};
-use hermitty_session_proto::msg::{ControlMsg, DaemonCounters, DeviceRole, SessionTarget};
-use hermitty_session_tls::PinnedKeys;
-use hermitty_sessiond::testing::{TestConn, attach_params};
 
 const TEST: &str = "exit6_unpaired_limits_hosted";
 
@@ -43,11 +43,11 @@ fn route(
     admin: &TestConn,
 ) -> (
     BrokerUrl,
-    hermitty_broker_client::Ticket,
-    hermitty_crypto::KeyId,
+    crabitty_broker_client::Ticket,
+    crabitty_crypto::KeyId,
 ) {
     let uri = exit6_go::invite_broker(admin, DeviceRole::ReadOnly, false);
-    let uri = hermitty_pairing::PairUri::parse(&uri).expect("pairing URI");
+    let uri = crabitty_pairing::PairUri::parse(&uri).expect("pairing URI");
     let (url, t) = uri.broker.expect("a broker route");
     (
         BrokerUrl::parse(&url, false).expect("broker URL"),
@@ -61,7 +61,7 @@ fn the_broker_paths_failures_reach_the_daemon_counters() {
     let bin = match exit6_go::broker_bin(false) {
         Ok(b) => b,
         Err(why) => {
-            hermitty_sessiond::testing::skip(TEST, &why);
+            crabitty_sessiond::testing::skip(TEST, &why);
             return;
         }
     };
@@ -73,7 +73,7 @@ fn the_broker_paths_failures_reach_the_daemon_counters() {
 
     // An unknown key through the broker that does not pair: closed.
     let (url, t, key_id) = route(&admin);
-    let dev = std::sync::Arc::new(hermitty_crypto::Identity::generate().expect("key"));
+    let dev = std::sync::Arc::new(crabitty_crypto::Identity::generate().expect("key"));
     let mut d = Dev::new(
         through_broker(&url, &t, &dev, PinnedKeys::KeyId(key_id)).expect("through the broker"),
     );

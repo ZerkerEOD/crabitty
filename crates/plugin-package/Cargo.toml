@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-plugin-package"
+name = "crabitty-plugin-package"
 description = "Plugin packages and trust (docs/specs/plugins.md section 7): signature verification (minisign format, Ed25519), the signed statement, publisher keys, rollback protection, the lock file, capability grants and the install store. No network and no WebAssembly runtime."
 version.workspace = true
 edition.workspace = true
@@ -9,10 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 # The one resolver of the application's directories (plugins spec 7.6).
-hermitty-config = { version = "0.0.0", path = "../config" }
+crabitty-config = { version = "0.0.0", path = "../config" }
 # Minisign signature verification (Ed25519 over BLAKE2b-512, trusted
 # comment covered by the global signature). MIT, no dependencies.
 minisign-verify = "0.3.0"

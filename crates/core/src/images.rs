@@ -3,7 +3,7 @@
 //!
 //! After each `advance` the pane's IO thread moves the engine's decode jobs
 //! here (under the lock: a cheap move of `Arc`s) and submits them to the
-//! process-wide [`hermitty_image::Decoder`] after unlocking. The completion
+//! process-wide [`crabitty_image::Decoder`] after unlocking. The completion
 //! runs on a decoder thread: it takes the pane lock briefly, hands the
 //! result to the engine, forwards any response to the program, and marks
 //! the pane dirty so the next frame draws the image. The IO thread never
@@ -12,9 +12,9 @@
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::config::EngineRole;
-use hermitty_vt_core::graphics::DecodeJob;
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::config::EngineRole;
+use crabitty_vt_core::graphics::DecodeJob;
 
 use crate::pane::PaneSource;
 
@@ -95,7 +95,7 @@ impl ImageGlue {
             let terminal = self.terminal.clone();
             let source = self.source.clone();
             let on_done = self.on_done.clone();
-            hermitty_image::Decoder::global().submit(
+            crabitty_image::Decoder::global().submit(
                 job,
                 Box::new(move |key, result| {
                     let Some(terminal) = terminal.upgrade() else {

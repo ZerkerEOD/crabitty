@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use hermitty_plugin_package::archive::{Limits, PackEntry, pack, scan};
+use crabitty_plugin_package::archive::{Limits, PackEntry, pack, scan};
 
 use super::{Args, Outcome};
 
@@ -16,7 +16,7 @@ pub fn run(args: &[String]) -> Outcome {
     let [dir, out] = a.pos.as_slice() else {
         return Err(format!(
             "usage: pack DIR OUT.{}",
-            hermitty_brand::PLUGIN_PACKAGE_EXTENSION
+            crabitty_brand::PLUGIN_PACKAGE_EXTENSION
         ));
     };
     let mut entries = Vec::new();
@@ -25,8 +25,8 @@ pub fn run(args: &[String]) -> Outcome {
     // file system says (Windows has no execute bit).
     let linux = entries
         .iter()
-        .find(|e| e.path == hermitty_plugin_package::archive::MANIFEST_NAME)
-        .and_then(|e| hermitty_plugin_api::Manifest::parse(&e.data).ok())
+        .find(|e| e.path == crabitty_plugin_package::archive::MANIFEST_NAME)
+        .and_then(|e| crabitty_plugin_api::Manifest::parse(&e.data).ok())
         .and_then(|m| m.entry.linux);
     if let Some(l) = linux {
         for e in entries.iter_mut().filter(|e| e.path == l) {
@@ -35,7 +35,7 @@ pub fn run(args: &[String]) -> Outcome {
     }
     let bytes = pack(&entries).map_err(|e| e.to_string())?;
     let s = scan(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
-    let m = hermitty_plugin_api::Manifest::parse(&s.manifest).map_err(|e| e.to_string())?;
+    let m = crabitty_plugin_api::Manifest::parse(&s.manifest).map_err(|e| e.to_string())?;
     for p in [&m.entry.component, &m.entry.linux, &m.entry.windows]
         .into_iter()
         .flatten()
@@ -44,7 +44,7 @@ pub fn run(args: &[String]) -> Outcome {
             return Err(format!("{p} (named in plugin.toml) is not in {dir}"));
         }
     }
-    hermitty_plugin_package::fsutil::write_atomic(Path::new(out), &bytes)
+    crabitty_plugin_package::fsutil::write_atomic(Path::new(out), &bytes)
         .map_err(|e| format!("{out}: {e}"))?;
     println!(
         "wrote {out}: {} {}, {} files, {} bytes",

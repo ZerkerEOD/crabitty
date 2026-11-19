@@ -11,12 +11,12 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::Identity;
-use hermitty_session_proto::msg::{
+use crabitty_crypto::Identity;
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, ErrorAbout, ErrorCode, RefuseReason, Role as ProtoRole,
 };
-use hermitty_session_proto::{FRAME_HEADER_LEN, features};
-use hermitty_session_transport::{PeerKind, Role, Transport, preamble};
+use crabitty_session_proto::{FRAME_HEADER_LEN, features};
+use crabitty_session_transport::{PeerKind, Role, Transport, preamble};
 
 use super::testkit::{
     Deadline, FakeDevices, FakeSink, Served, client_hello, closed_within, frame, identity,
@@ -68,7 +68,7 @@ impl Rig {
     fn client(
         &self,
         device: &Arc<Identity>,
-    ) -> Result<hermitty_session_tls::TlsTransport, hermitty_session_tls::TlsError> {
+    ) -> Result<crabitty_session_tls::TlsTransport, crabitty_session_tls::TlsError> {
         tls_client(self.addr, device.clone(), self.daemon.public())
     }
 
@@ -619,7 +619,7 @@ fn the_listener_reloads_rebinds_and_closes() {
 
 #[test]
 fn config_maps_to_listen_config() {
-    use hermitty_config::services::{PublicBind, SessiondListen};
+    use crabitty_config::services::{PublicBind, SessiondListen};
     let off = SessiondListen::default();
     assert_eq!(
         ListenConfig::from_config(&off).unwrap(),
@@ -707,7 +707,7 @@ fn frames_have_an_eight_byte_header() {
 
 #[test]
 fn broker_connections_are_served_without_an_address_and_share_one_source() {
-    use hermitty_session_tls::{ConnPolicy, Duplex, TlsTransport};
+    use crabitty_session_tls::{ConnPolicy, Duplex, TlsTransport};
 
     use super::Origin;
 
@@ -718,7 +718,7 @@ fn broker_connections_are_served_without_an_address_and_share_one_source() {
     // Stands in for the broker link: its own socket, its own handshake.
     let side = TcpListener::bind("127.0.0.1:0").unwrap();
     let side_addr = side.local_addr().unwrap();
-    let cfg = hermitty_session_tls::server_config(rig.daemon.clone()).unwrap();
+    let cfg = crabitty_session_tls::server_config(rig.daemon.clone()).unwrap();
     let accept_one = |side: &TcpListener| {
         let (sock, _) = side.accept().unwrap();
         TlsTransport::accept_with(
@@ -772,7 +772,7 @@ fn broker_connections_are_served_without_an_address_and_share_one_source() {
 fn the_service_loads_the_key_only_when_enabled_and_applies_changes_live() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use hermitty_config::services::{PublicBind, SessiondListen};
+    use crabitty_config::services::{PublicBind, SessiondListen};
 
     use super::{ListenService, ServiceDeps};
 
@@ -785,7 +785,7 @@ fn the_service_loads_the_key_only_when_enabled_and_applies_changes_live() {
     let svc = ListenService::start(
         Arc::new(move || {
             l.fetch_add(1, Ordering::SeqCst);
-            let k: Arc<dyn hermitty_crypto::KeySigner> = d.clone();
+            let k: Arc<dyn crabitty_crypto::KeySigner> = d.clone();
             Ok(k)
         }),
         ServiceDeps {
@@ -856,7 +856,7 @@ fn the_service_loads_the_key_only_when_enabled_and_applies_changes_live() {
 fn a_failed_key_load_and_a_taken_port_are_retried() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use hermitty_config::services::{PublicBind, SessiondListen};
+    use crabitty_config::services::{PublicBind, SessiondListen};
 
     use super::{ListenService, ServiceDeps};
 
@@ -874,7 +874,7 @@ fn a_failed_key_load_and_a_taken_port_are_retried() {
             if l.fetch_add(1, Ordering::SeqCst) == 0 {
                 return Err("the key store is locked".into());
             }
-            let k: Arc<dyn hermitty_crypto::KeySigner> = d.clone();
+            let k: Arc<dyn crabitty_crypto::KeySigner> = d.clone();
             Ok(k)
         }),
         ServiceDeps {

@@ -45,16 +45,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crabitty_mobile_core::{
+    AttachTarget, ConnState, DeviceRole, PushOpen, PushProvider, PushRegistration, PushState,
+};
+use crabitty_relay_client::PushDelivery;
+use crabitty_session_proto::msg::{ControlMsg, HeartbeatResult, ServiceKind};
+use crabitty_sessiond::testing::TestDaemon;
 use exit7_common::{
     GoService, Phone, SLOW, Supporter, T, invite, lagging_clock, last_pane, now_ms, relay_record,
     session, skip, start_relay, tls_daemon, until, until_some, wait, workspace_binary,
 };
-use hermitty_mobile_core::{
-    AttachTarget, ConnState, DeviceRole, PushOpen, PushProvider, PushRegistration, PushState,
-};
-use hermitty_relay_client::PushDelivery;
-use hermitty_session_proto::msg::{ControlMsg, HeartbeatResult, ServiceKind};
-use hermitty_sessiond::testing::TestDaemon;
 
 const SESSION: &str = "CANARYSESS-phonepush";
 const TITLE: &str = "CANARYTITLE-phonetitle";
@@ -80,7 +80,7 @@ impl Stack {
 }
 
 fn stack(test: &str, clock: Option<Arc<AtomicU64>>) -> Option<Stack> {
-    let tool = match workspace_binary(hermitty_brand::PLUGIN_TOOL_BINARY_NAME) {
+    let tool = match workspace_binary(crabitty_brand::PLUGIN_TOOL_BINARY_NAME) {
         Ok(t) => t,
         Err(why) => {
             skip(test, &why);
@@ -252,7 +252,7 @@ fn is_notice(d: &PushDelivery) -> bool {
 }
 
 fn open(phone: &Phone, bytes: Vec<u8>) -> PushOpen {
-    hermitty_mobile_core::open_push(
+    crabitty_mobile_core::open_push(
         phone.state_dir().to_string_lossy().into_owned(),
         phone.store.clone(),
         bytes,

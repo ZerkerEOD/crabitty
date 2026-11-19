@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
-use hermitty_vt_core::{
+use crabitty_vt_core::{
     Attributes, CellState, CellWidth, Color, CursorState, Engine, Mode, Screen, Size, Style,
     Underline,
 };

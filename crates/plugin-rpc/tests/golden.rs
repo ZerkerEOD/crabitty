@@ -11,18 +11,18 @@
 
 use std::path::PathBuf;
 
-use hermitty_plugin_rpc::api::{
+use crabitty_plugin_rpc::api::{
     ActionContext, Activation, Command, KeyValue, OpenMode, Output, WitError,
 };
-use hermitty_plugin_rpc::call::{Response, request_payload};
-use hermitty_plugin_rpc::remote::{
+use crabitty_plugin_rpc::call::{Response, request_payload};
+use crabitty_plugin_rpc::remote::{
     BusEvent, CapabilityUse, ChannelEvent, ChannelOpened, ChannelPeer, ClientRole, CloseReason,
     CommandStart, Delivered, Delivery, DeliveryError, HookCall, HookReply, Kinds, Kinds2, Launch,
     LossReason, LostDetail, PaneDetails, PaneInfo, RecordingResize, SessionInfo, TerminalEvent,
     names,
 };
-use hermitty_plugin_rpc::value::{Bytes, Value};
-use hermitty_plugin_rpc::{Control, Frame, flags};
+use crabitty_plugin_rpc::value::{Bytes, Value};
+use crabitty_plugin_rpc::{Control, Frame, flags};
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -526,12 +526,12 @@ fn fixtures_1_1_decode() {
         assert_eq!(on_disk, bytes, "{name}");
         match back {
             Back::Request(fname, args) => {
-                let (n, a) = hermitty_plugin_rpc::call::parse_request(&on_disk).unwrap();
+                let (n, a) = crabitty_plugin_rpc::call::parse_request(&on_disk).unwrap();
                 assert_eq!((n.as_str(), a), (fname, args.as_slice()), "{name}");
                 requested.insert(fname);
             }
             Back::Returned(result) if name.starts_with("frame-") => {
-                let mut d = hermitty_plugin_rpc::FrameDecoder::new();
+                let mut d = crabitty_plugin_rpc::FrameDecoder::new();
                 d.push(&on_disk);
                 let f = d.next_frame().unwrap().unwrap();
                 assert_eq!(f.flags, flags::END | flags::HANDLE);
@@ -553,7 +553,7 @@ fn fixtures_1_1_decode() {
     let read =
         |n: &str| parse_hex(&std::fs::read_to_string(dir().join(format!("{n}.hex"))).unwrap());
     let hook = read("request-on-hook");
-    let (_, a) = hermitty_plugin_rpc::call::parse_request(&hook).unwrap();
+    let (_, a) = crabitty_plugin_rpc::call::parse_request(&hook).unwrap();
     assert_eq!(<(HookCall,)>::from_bytes(a).unwrap().0.hook, "claude");
     let Response::Returned(r) = Response::parse(&read("response-sessions-pane-info2")).unwrap()
     else {
@@ -567,7 +567,7 @@ fn fixtures_1_1_decode() {
         pane_info()
     );
     let events = read("request-on-terminal-events");
-    let (_, a) = hermitty_plugin_rpc::call::parse_request(&events).unwrap();
+    let (_, a) = crabitty_plugin_rpc::call::parse_request(&events).unwrap();
     assert_eq!(<(Vec<TerminalEvent>,)>::from_bytes(a).unwrap().0.len(), 4);
 }
 
@@ -760,18 +760,18 @@ fn fixtures_decode() {
         Control::decode(&read("control-shutdown")).unwrap(),
         Control::Shutdown
     );
-    let mut d = hermitty_plugin_rpc::FrameDecoder::new();
+    let mut d = crabitty_plugin_rpc::FrameDecoder::new();
     d.push(&read("frame-request-fs-open"));
     let f = d.next_frame().unwrap().unwrap();
     assert_eq!((f.channel, f.flags), (2, flags::OPEN | flags::END));
-    let (name, args) = hermitty_plugin_rpc::call::parse_request(&f.payload).unwrap();
+    let (name, args) = crabitty_plugin_rpc::call::parse_request(&f.payload).unwrap();
     assert_eq!(name, "fs.open");
     assert_eq!(
         <(String, OpenMode)>::from_bytes(args).unwrap(),
         ("~/.ssh/config".to_owned(), OpenMode::Read)
     );
     let req = read("request-process-run");
-    let (name, args) = hermitty_plugin_rpc::call::parse_request(&req).unwrap();
+    let (name, args) = crabitty_plugin_rpc::call::parse_request(&req).unwrap();
     assert_eq!(name, "process.run");
     assert_eq!(<(Command,)>::from_bytes(args).unwrap().0, command());
     assert_eq!(

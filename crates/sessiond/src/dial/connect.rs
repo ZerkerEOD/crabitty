@@ -7,10 +7,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{AddressPolicy, BrokerError, BrokerUrl, Ticket};
-use hermitty_crypto::{KeyId, KeySigner};
-use hermitty_session_tls::{ConnPolicy, Duplex, PinnedKeys, TlsError, TlsProfile, TlsTransport};
-use hermitty_session_transport::{PeerKind, ShutdownHandle};
+use crabitty_broker_client::{AddressPolicy, BrokerError, BrokerUrl, Ticket};
+use crabitty_crypto::{KeyId, KeySigner};
+use crabitty_session_tls::{ConnPolicy, Duplex, PinnedKeys, TlsError, TlsProfile, TlsTransport};
+use crabitty_session_transport::{PeerKind, ShutdownHandle};
 
 /// Where a dial goes.
 #[derive(Clone, Debug)]
@@ -84,11 +84,11 @@ pub(crate) fn connect(
     step: Duration,
     on_io: &dyn Fn(ShutdownHandle),
 ) -> Result<TlsTransport, ConnectError> {
-    let cfg = hermitty_session_tls::client_config(device, pins)
+    let cfg = crabitty_session_tls::client_config(device, pins)
         .map_err(|e| ConnectError::Unreachable(format!("TLS configuration: {e}")))?;
     let io = match route {
         Route::Tls(addr) => {
-            let s = hermitty_session_transport::connect_tcp(*addr, Instant::now() + step)
+            let s = crabitty_session_transport::connect_tcp(*addr, Instant::now() + step)
                 .map_err(|e| ConnectError::Unreachable(format!("connect: {}", e.kind())))?;
             Duplex::tcp(s).map_err(|e| ConnectError::Unreachable(format!("socket: {e}")))?
         }
@@ -97,7 +97,7 @@ pub(crate) fn connect(
             routing_id,
             ticket,
         } => {
-            let ws = hermitty_broker_client::connect_client(
+            let ws = crabitty_broker_client::connect_client(
                 url,
                 *routing_id,
                 ticket,
@@ -105,7 +105,7 @@ pub(crate) fn connect(
                 Instant::now() + step,
             )
             .map_err(|e| ConnectError::Unreachable(broker_text(&e)))?;
-            hermitty_broker_client::duplex(ws)
+            crabitty_broker_client::duplex(ws)
                 .map_err(|e| ConnectError::Unreachable(format!("broker socket: {e}")))?
         }
     };

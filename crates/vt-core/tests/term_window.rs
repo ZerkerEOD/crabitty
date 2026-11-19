@@ -4,9 +4,9 @@
 
 mod term_support;
 
-use hermitty_vt_core::config::{C1Policy, EngineRole};
-use hermitty_vt_core::event::Event;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::config::{C1Policy, EngineRole};
+use crabitty_vt_core::event::Event;
+use crabitty_vt_core::{Config, Size, Terminal};
 use term_support::*;
 
 fn cfg(cols: u16, rows: u16) -> Config {

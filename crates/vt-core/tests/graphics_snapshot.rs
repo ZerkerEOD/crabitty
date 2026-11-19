@@ -5,12 +5,12 @@ mod graphics_support;
 
 use std::sync::Arc;
 
-use graphics_support::*;
-use hermitty_vt_core::graphics::{DecodeError, ImageState, OwnedPixels};
-use hermitty_vt_core::snapshot::{
+use crabitty_vt_core::graphics::{DecodeError, ImageState, OwnedPixels};
+use crabitty_vt_core::snapshot::{
     RestoreError, SAVED_STATE_VERSION, SaveOptions, SavedImageData, SavedState,
 };
-use hermitty_vt_core::{CONFORMANCE_REV, Config, Size, Terminal};
+use crabitty_vt_core::{CONFORMANCE_REV, Config, Size, Terminal};
+use graphics_support::*;
 
 fn save(t: &Terminal) -> SavedState {
     t.save_state(&SaveOptions::default())

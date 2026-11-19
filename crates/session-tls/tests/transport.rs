@@ -10,12 +10,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, KeySigner, context};
-use hermitty_session_tls::{
+use crabitty_crypto::{Identity, KeySigner, context};
+use crabitty_session_tls::{
     Accepted, Clock, ConnPolicy, Duplex, PinnedKeys, TlsError, TlsProfile, TlsTransport,
     client_config, server_config,
 };
-use hermitty_session_transport::{DeviceRef, PeerInfo, PeerKind, Role, Transport};
+use crabitty_session_transport::{DeviceRef, PeerInfo, PeerKind, Role, Transport};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 

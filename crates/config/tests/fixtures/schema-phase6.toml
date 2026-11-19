@@ -1,0 +1,19 @@
+[sessiond.listen]
+enabled = false
+address = ""
+allow_public_bind = ""
+
+[broker]
+enabled = false
+allow_plain_private = false
+
+[services]
+sync = ""
+tunnel = ""
+
+[sync]
+enabled = false
+interval = "10m"
+
+[notify]
+accept_managed = true

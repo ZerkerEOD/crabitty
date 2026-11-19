@@ -42,7 +42,7 @@ mod tests;
 
 use std::sync::{Arc, Mutex};
 
-use hermitty_core::session::{ClientAnswer, SessionLink};
+use crabitty_core::session::{ClientAnswer, SessionLink};
 
 use crate::api::ctx::{Ctx, Signal};
 use crate::api::{

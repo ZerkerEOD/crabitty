@@ -13,7 +13,7 @@
 
 #![allow(unsafe_code)]
 
-use hermitty_render::BackendError;
+use crabitty_render::BackendError;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 /// A surface to draw into.

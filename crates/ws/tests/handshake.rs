@@ -6,9 +6,9 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_ws::frame::Opcode;
-use hermitty_ws::fuzz::{FUZZ_ACCEPT, FUZZ_KEY, MockIo, decode_client, handshake_with_key};
-use hermitty_ws::{MAX_RESPONSE_HEAD, WsError, WsStream};
+use crabitty_ws::frame::Opcode;
+use crabitty_ws::fuzz::{FUZZ_ACCEPT, FUZZ_KEY, MockIo, decode_client, handshake_with_key};
+use crabitty_ws::{MAX_RESPONSE_HEAD, WsError, WsStream};
 
 fn soon() -> Instant {
     Instant::now() + Duration::from_secs(30)

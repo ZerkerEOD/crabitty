@@ -13,12 +13,12 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use hermitty_core::Pane;
-use hermitty_core::search::{Searcher, ViewRows};
-use hermitty_core::selection::Selection;
-use hermitty_render::{Highlight, Preedit, Span};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::RowId;
+use crabitty_core::Pane;
+use crabitty_core::search::{Searcher, ViewRows};
+use crabitty_core::selection::Selection;
+use crabitty_render::{Highlight, Preedit, Span};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::RowId;
 
 use crate::api::ctx::Ctx;
 use crate::api::{ClipboardRequest, Osc52Policy, Rect, SelectionInfo, TerminalEvents};
@@ -333,7 +333,7 @@ impl SessionInput {
 pub(crate) fn view_top(scroll_top: Option<(usize, RowId)>, key: usize, term: &Terminal) -> RowId {
     let g = term.grid();
     let bottom = g.active_row_id(0);
-    if term.active_screen() != hermitty_vt_core::Screen::Primary {
+    if term.active_screen() != crabitty_vt_core::Screen::Primary {
         return bottom;
     }
     match scroll_top {

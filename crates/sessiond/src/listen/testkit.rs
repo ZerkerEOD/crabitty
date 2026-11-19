@@ -13,15 +13,15 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, KeySigner, PublicKey};
-use hermitty_session_proto::msg::{
+use crabitty_crypto::{Identity, KeySigner, PublicKey};
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, DeviceRole, ErrorAbout, ErrorCode, Platform,
 };
-use hermitty_session_proto::{
+use crabitty_session_proto::{
     DEFAULT_MAX_FRAME, Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Limits, Message, features,
 };
-use hermitty_session_tls::{ConnPolicy, Duplex, PinnedKeys, TlsError, TlsTransport};
-use hermitty_session_transport::{PeerInfo, PeerKind, Role, Transport};
+use crabitty_session_tls::{ConnPolicy, Duplex, PinnedKeys, TlsError, TlsTransport};
+use crabitty_session_transport::{PeerInfo, PeerKind, Role, Transport};
 
 use super::ConnSink;
 use crate::conn::ServerInfo;
@@ -241,7 +241,7 @@ impl DevicesPort for FakeDevices {
     fn set_push(
         &self,
         _id: &KeyId,
-        _push: Option<hermitty_pairing::PushEntry>,
+        _push: Option<crabitty_pairing::PushEntry>,
     ) -> Result<(), String> {
         Err("fake registry".into())
     }
@@ -250,7 +250,7 @@ impl DevicesPort for FakeDevices {
         Err("fake registry".into())
     }
 
-    fn rotate_daemon(&self, _step: hermitty_session_proto::msg::RotationStep) -> ControlMsg {
+    fn rotate_daemon(&self, _step: crabitty_session_proto::msg::RotationStep) -> ControlMsg {
         ControlMsg::Error {
             code: ErrorCode::Unsupported,
             message: "fake registry".into(),
@@ -276,7 +276,7 @@ pub fn tls_client(
     daemon: PublicKey,
 ) -> Result<TlsTransport, TlsError> {
     let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
-    let cfg = hermitty_session_tls::client_config(device, PinnedKeys::One(daemon))?;
+    let cfg = crabitty_session_tls::client_config(device, PinnedKeys::One(daemon))?;
     TlsTransport::connect_with(
         Duplex::tcp(sock)?,
         cfg,
@@ -290,13 +290,13 @@ pub fn tls_client(
 #[must_use]
 pub fn client_hello(kind: ClientKind) -> ControlMsg {
     ControlMsg::ClientHello {
-        magic: hermitty_brand::SESSION_PROTO_MAGIC,
+        magic: crabitty_brand::SESSION_PROTO_MAGIC,
         versions: [1, 1],
         app_version: "test".into(),
         client_kind: kind,
         features: features::OFFERED,
-        conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-        saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+        conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+        saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
         max_frame: DEFAULT_MAX_FRAME,
         resume: false,
     }
@@ -404,7 +404,7 @@ pub struct Deadline(Option<Sender<()>>);
 impl Deadline {
     /// Shuts `h` down after `after` unless dropped first.
     #[must_use]
-    pub fn arm(h: hermitty_session_transport::ShutdownHandle, after: Duration) -> Self {
+    pub fn arm(h: crabitty_session_transport::ShutdownHandle, after: Duration) -> Self {
         let (tx, rx) = channel::<()>();
         let _ = std::thread::Builder::new()
             .name("test-deadline".into())

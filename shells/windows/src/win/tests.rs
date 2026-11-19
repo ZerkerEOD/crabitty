@@ -5,8 +5,8 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use hermitty_core::Waker;
-use hermitty_render_wgpu::{GpuContext, GpuOptions};
+use crabitty_core::Waker;
+use crabitty_render_wgpu::{GpuContext, GpuOptions};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_DESTROY, WM_TIMER, WS_OVERLAPPEDWINDOW};
 
@@ -287,7 +287,7 @@ fn phase3_observations() {
         Err(e) => println!("OBSERVED: toast notifier unavailable: {e}"),
     }
     let choice =
-        crate::appearance::backdrop_choice(hermitty_config::model::Backdrop::Auto, false, build);
+        crate::appearance::backdrop_choice(crabitty_config::model::Backdrop::Auto, false, build);
     println!("OBSERVED: backdrop for auto: {choice:?}");
 }
 
@@ -314,7 +314,7 @@ fn drawn_caption_frame() {
 fn plugin_panel_and_consent_windows() {
     use std::rc::Rc;
 
-    use hermitty_core::plugins::{PanelContent, PanelModel, PanelRow, Tone, UiEvent};
+    use crabitty_core::plugins::{PanelContent, PanelModel, PanelRow, Tone, UiEvent};
 
     use super::{plugin_dialogs, plugin_panel};
 
@@ -353,7 +353,7 @@ fn plugin_panel_and_consent_windows() {
         return skip("plugin panel", "window creation refused");
     };
     let lines = win.with(|p, _| p.list_texts()).unwrap_or_default();
-    assert_eq!(lines.len(), hermitty_core::plugin_ui::limits::ROWS);
+    assert_eq!(lines.len(), crabitty_core::plugin_ui::limits::ROWS);
     assert_eq!(lines[0], "row 0");
     win.with(|p, _| {
         p.command(
@@ -371,10 +371,10 @@ fn plugin_panel_and_consent_windows() {
         Ok(c) => c,
         Err(e) => return skip("consent", e),
     };
-    let q = hermitty_plugin_ui::FirstUse::new(
+    let q = crabitty_plugin_ui::FirstUse::new(
         "P (plugin)",
         None,
-        &hermitty_plugin_api::Capability::ClipboardRead,
+        &crabitty_plugin_api::Capability::ClipboardRead,
     );
     let answered = Rc::new(RefCell::new(None));
     let a2 = answered.clone();

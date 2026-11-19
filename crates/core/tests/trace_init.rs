@@ -5,7 +5,7 @@
 
 #![cfg(target_os = "linux")]
 
-use hermitty_core::trace;
+use crabitty_core::trace;
 
 fn threads() -> usize {
     std::fs::read_dir("/proc/self/task")

@@ -17,11 +17,11 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use hermitty_core::session::{ConnectionState, SessionLink};
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::msg::ClientKind;
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
-use hermitty_vt_core::Terminal;
+use crabitty_core::session::{ConnectionState, SessionLink};
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::msg::ClientKind;
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
+use crabitty_vt_core::Terminal;
 use support::{Client, LocalDialer, T, assert_pane_equal, corpus_lines};
 
 /// The active screen as compared: per row the text and each cell's style
@@ -95,7 +95,7 @@ fn a_client_of_another_engine_revision_mirrors_in_screen_mode() {
     let p = *td.scripts().started().last().expect("a pane");
     td.scripts().output(p, &corpus_lines(0, 60));
 
-    let d = LocalDialer::with_conformance_rev(&td, hermitty_vt_core::CONFORMANCE_REV + 1);
+    let d = LocalDialer::with_conformance_rev(&td, crabitty_vt_core::CONFORMANCE_REV + 1);
     let mut screen_client = Client::attach_via(d, ClientKind::Tui, "screen", false, 90, 30, |_| {});
     screen_client.wait("the link in screen mode", |c| {
         matches!(

@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_mobile_push::open::fuzz::webpush_body(data);
+    crabitty_mobile_push::open::fuzz::webpush_body(data);
 });

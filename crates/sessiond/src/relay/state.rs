@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use hermitty_crypto::KeyId;
+use crabitty_crypto::KeyId;
 use serde::{Deserialize, Serialize};
 
 /// File name inside `<state>/sessiond/`.
@@ -132,7 +132,7 @@ impl RelayState {
             return Err("bad key id");
         }
         if let Some(e) = &s.enrollment
-            && (!is_hex(&e.key_id, 32) || hermitty_relay_client::RelayUrl::parse(&e.url).is_err())
+            && (!is_hex(&e.key_id, 32) || crabitty_relay_client::RelayUrl::parse(&e.url).is_err())
         {
             return Err("bad enrolment");
         }
@@ -148,7 +148,7 @@ impl RelayState {
         if s.held.iter().any(|h| {
             !is_hex(&h.handle, 32)
                 || !is_hex(&h.host_id, 16)
-                || hermitty_relay_client::RelayUrl::parse(&h.relay).is_err()
+                || crabitty_relay_client::RelayUrl::parse(&h.relay).is_err()
         }) {
             return Err("bad held watch");
         }
@@ -234,14 +234,14 @@ pub fn cached_key_id(sessiond_dir: &Path) -> Option<[u8; 16]> {
     let path = sessiond_dir.join(STATE_FILE);
     let b = crate::persist::read_private(&path, STATE_MAX).ok()?;
     let s = RelayState::parse(&b).ok()?;
-    hermitty_relay_client::encoding::hex_decode::<16>(s.key_id.as_deref()?)
+    crabitty_relay_client::encoding::hex_decode::<16>(s.key_id.as_deref()?)
 }
 
-/// [`hermitty_relay_client::SeqStore`] over the state file.
+/// [`crabitty_relay_client::SeqStore`] over the state file.
 #[derive(Debug)]
 pub struct StateSeqStore(pub Arc<StateFile>);
 
-impl hermitty_relay_client::SeqStore for StateSeqStore {
+impl crabitty_relay_client::SeqStore for StateSeqStore {
     fn load(&self, key: &KeyId) -> Result<u64, String> {
         Ok(self.0.get().seq.get(&key.hex()).copied().unwrap_or(0))
     }

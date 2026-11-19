@@ -13,11 +13,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hermitty_plugin_api::{Capability, TrustLevel};
-use hermitty_plugin_host::service_broker::{
+use crabitty_plugin_api::{Capability, TrustLevel};
+use crabitty_plugin_host::service_broker::{
     Broker, BrokerConfig, CapabilityAudit, CapabilityUse, LogAudit, MAX_OUTPUT, MemoryAudit,
 };
-use hermitty_plugin_rpc::api::{Command, KeyValue, OpenMode, WitError};
+use crabitty_plugin_rpc::api::{Command, KeyValue, OpenMode, WitError};
 
 struct Fx {
     root: PathBuf,
@@ -61,7 +61,7 @@ impl Fx {
         granted: &[&str],
         audit: Arc<dyn CapabilityAudit>,
     ) -> Broker {
-        let layout = hermitty_plugin_package::store::Layout {
+        let layout = crabitty_plugin_package::store::Layout {
             data: self.p("app/data"),
             state: self.p("home/.local/state/app"),
             cache: self.p("app/cache"),
@@ -475,15 +475,15 @@ fn the_capability_log_writes_json_lines() {
     let fx = Fx::new("log");
     // The one log format (the package store's), shared with the
     // component calls: through the host's ledger-backed log.
-    let ledger = Arc::new(hermitty_plugin_package::grants::FileLedger::new(
+    let ledger = Arc::new(crabitty_plugin_package::grants::FileLedger::new(
         fx.p("app/state/plugins/grants.toml"),
-        hermitty_plugin_package::grants::Grants::default(),
-        hermitty_plugin_package::grants::CapabilityLog::new(
+        crabitty_plugin_package::grants::Grants::default(),
+        crabitty_plugin_package::grants::CapabilityLog::new(
             fx.p("app/state/plugins/capability-log.jsonl"),
             10 << 20,
         ),
     ));
-    let log = Arc::new(LogAudit(Arc::new(hermitty_plugin_host::seams::LedgerLog(
+    let log = Arc::new(LogAudit(Arc::new(crabitty_plugin_host::seams::LedgerLog(
         ledger.clone(),
     ))));
     let b = fx.broker_with(TrustLevel::Bundled, &["fs.read:~/.ssh/config"], log);

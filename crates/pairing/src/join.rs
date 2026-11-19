@@ -6,8 +6,8 @@
 //! K_sync, aad = PROTOCOL_CONTEXT ‖ " sync join v1" ‖ 0x00 ‖ aad_id)`, where
 //! `aad_id` is the invitation id (pairing) or the mailbox id (re-join).
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{SEAL_OVERHEAD, context, hkdf_sha256, open, seal};
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{SEAL_OVERHEAD, context, hkdf_sha256, open, seal};
 
 /// The plaintext: `ns (16) ‖ epoch (4) ‖ K_sync (32)`.
 const PLAIN_LEN: usize = 16 + 4 + 32;
@@ -57,7 +57,7 @@ pub(crate) fn join_wrap_with_nonce(
     p.extend_from_slice(ns);
     p.extend_from_slice(&epoch.to_be_bytes());
     p.extend_from_slice(k_sync);
-    hermitty_crypto::seal_with_nonce(&key(j), nonce, &aad(aad_id), &p)
+    crabitty_crypto::seal_with_nonce(&key(j), nonce, &aad(aad_id), &p)
 }
 
 /// Unwraps a join wrap: `(ns, epoch, K_sync)`, or `None` for a wrong

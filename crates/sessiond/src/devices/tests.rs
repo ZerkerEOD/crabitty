@@ -14,14 +14,14 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hermitty_broker_client::Ticket;
-use hermitty_crypto::{Identity, KeyStore, MemoryKeyStore, hmac_sha256};
-use hermitty_pairing::{PairUri, Registry, pair_proof, pair_proof_short, short_form, short_inv_id};
-use hermitty_session_proto::msg::{
+use crabitty_broker_client::Ticket;
+use crabitty_crypto::{Identity, KeyStore, MemoryKeyStore, hmac_sha256};
+use crabitty_pairing::{PairUri, Registry, pair_proof, pair_proof_short, short_form, short_inv_id};
+use crabitty_session_proto::msg::{
     BrokerState, ControlMsg, DeviceRole, ErrorCode, IdentityWhich, InviteVia, Platform,
     ProofPurpose, Role,
 };
-use hermitty_session_transport::{PeerInfo, PeerKind};
+use crabitty_session_transport::{PeerInfo, PeerKind};
 
 use super::pairing::{FAILURES_MAX, Invite, URI_BUILT_MAX};
 use super::*;
@@ -37,7 +37,7 @@ struct FakeExporter([u8; 32]);
 
 impl FakeExporter {
     fn new() -> Self {
-        Self(hermitty_crypto::random().unwrap())
+        Self(crabitty_crypto::random().unwrap())
     }
 }
 
@@ -62,7 +62,7 @@ fn an_epoch_advance_reaches_the_reseal_listeners() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s = seen.clone();
     f.svc
-        .on_notify_epoch(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+        .on_notify_epoch(Arc::new(move |e: &crabitty_pairing::DeviceEntry| {
             s.lock().unwrap().push((e.key_id(), e.notify_epoch));
         }));
     let now = f.svc.registry().lookup(&id).unwrap().notify_epoch;
@@ -122,14 +122,14 @@ impl BrokerPort for FakeBroker {
     fn deny(&self, tids: Vec<[u8; 16]>) {
         self.denied.lock().unwrap().extend(tids);
     }
-    fn counters(&self) -> hermitty_session_proto::msg::DaemonCounters {
-        hermitty_session_proto::msg::DaemonCounters {
+    fn counters(&self) -> crabitty_session_proto::msg::DaemonCounters {
+        crabitty_session_proto::msg::DaemonCounters {
             auth_failures: 20,
             rate_limited: 30,
             unpaired_closed: 40,
         }
     }
-    fn reconfigure(&self, _cfg: &hermitty_config::Config) {}
+    fn reconfigure(&self, _cfg: &crabitty_config::Config) {}
     fn stop(&self) {}
 }
 
@@ -142,8 +142,8 @@ impl ListenInfo for Listen {
     fn endpoints(&self) -> Vec<String> {
         vec!["100.64.0.7:7420".into()]
     }
-    fn counters(&self) -> hermitty_session_proto::msg::DaemonCounters {
-        hermitty_session_proto::msg::DaemonCounters {
+    fn counters(&self) -> crabitty_session_proto::msg::DaemonCounters {
+        crabitty_session_proto::msg::DaemonCounters {
             auth_failures: 2,
             rate_limited: 3,
             unpaired_closed: 4,
@@ -377,7 +377,7 @@ fn loading_drops_burned_ids_older_than_a_day() {
     assert!(reg.is_burned(&[2; 16]));
 }
 
-const BURNED_DAY: u64 = hermitty_pairing::BURNED_KEEP_MS;
+const BURNED_DAY: u64 = crabitty_pairing::BURNED_KEEP_MS;
 
 // ---------------------------------------------------- roles and listing
 
@@ -415,7 +415,7 @@ fn an_expired_guest_is_unknown_and_revoked_at_the_next_check() {
     {
         let gone = gone.clone();
         f.svc.on_revoked(Arc::new(
-            move |e: &hermitty_pairing::DeviceEntry, c: super::RevokeCause| {
+            move |e: &crabitty_pairing::DeviceEntry, c: super::RevokeCause| {
                 gone.lock().unwrap().push((e.key_id(), e.role, c));
             },
         ));
@@ -677,7 +677,7 @@ fn minted_ids_never_have_the_short_shape() {
     let f = Fixture::new();
     for _ in 0..50 {
         let (id, _) = invitation(&f.invite(DeviceRole::ReadWrite));
-        assert!(!hermitty_pairing::is_short_inv_id(&id));
+        assert!(!crabitty_pairing::is_short_inv_id(&id));
         assert_eq!(
             f.ask(&local(), ControlMsg::InviteCancel { inv_id: id }),
             ControlMsg::Done
@@ -696,7 +696,7 @@ fn pairing_with_the_full_form() {
     {
         let seen = Arc::clone(&seen);
         f.svc
-            .on_paired(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+            .on_paired(Arc::new(move |e: &crabitty_pairing::DeviceEntry| {
                 seen.lock().unwrap().push(e.name.clone());
             }));
     }
@@ -965,7 +965,7 @@ fn pairing_over_the_broker_carries_a_ticket_and_revocation_denies_it() {
     {
         let gone = gone.clone();
         f.svc.on_revoked(Arc::new(
-            move |e: &hermitty_pairing::DeviceEntry, c: super::RevokeCause| {
+            move |e: &crabitty_pairing::DeviceEntry, c: super::RevokeCause| {
                 gone.lock().unwrap().push((e.key_id(), c));
             },
         ));
@@ -1032,7 +1032,7 @@ fn a_join_wrap_goes_once_to_the_device_on_its_pairing_connection() {
         },
     );
     let inv = invitation(&m);
-    let wrap = vec![0xab; hermitty_pairing::JOIN_WRAP_LEN];
+    let wrap = vec![0xab; crabitty_pairing::JOIN_WRAP_LEN];
     assert_eq!(
         f.ask(
             &local(),
@@ -1110,11 +1110,11 @@ fn an_invitation_with_join_carries_j_and_the_local_sync_keys_wrap() {
         fn join_material(
             &self,
             inv_id: &[u8; 16],
-        ) -> Result<(hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String> {
+        ) -> Result<(crabitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String> {
             self.0.lock().unwrap().push(*inv_id);
             Ok((
-                hermitty_crypto::zeroize::Zeroizing::new([7; 32]),
-                vec![0xcd; hermitty_pairing::JOIN_WRAP_LEN],
+                crabitty_crypto::zeroize::Zeroizing::new([7; 32]),
+                vec![0xcd; crabitty_pairing::JOIN_WRAP_LEN],
             ))
         }
     }
@@ -1136,7 +1136,7 @@ fn an_invitation_with_join_carries_j_and_the_local_sync_keys_wrap() {
     let ControlMsg::Invitation { uri, .. } = &m else {
         panic!("{m:?}")
     };
-    let parsed = hermitty_pairing::PairUri::parse(uri).unwrap();
+    let parsed = crabitty_pairing::PairUri::parse(uri).unwrap();
     assert_eq!(
         parsed.join.as_ref().map(|j| j.as_bytes().to_vec()),
         Some(vec![7; 32])
@@ -1174,7 +1174,7 @@ fn an_invitation_with_join_carries_j_and_the_local_sync_keys_wrap() {
             Some(&x)
         ),
         ControlMsg::JoinWrap {
-            wrap: vec![0xcd; hermitty_pairing::JOIN_WRAP_LEN]
+            wrap: vec![0xcd; crabitty_pairing::JOIN_WRAP_LEN]
         }
     );
     // Without `join`, no material is asked for and the URI has no `j`.
@@ -1183,7 +1183,7 @@ fn an_invitation_with_join_carries_j_and_the_local_sync_keys_wrap() {
         panic!("{m:?}")
     };
     assert!(
-        hermitty_pairing::PairUri::parse(uri)
+        crabitty_pairing::PairUri::parse(uri)
             .unwrap()
             .join
             .is_none()
@@ -1198,7 +1198,7 @@ fn enroll(f: &Fixture, peer: &PeerInfo, conn: ConnId, dev: &Identity) -> Control
     else {
         panic!("no nonce")
     };
-    let m = hermitty_pairing::enroll_ssh_message(&nonce, &f.daemon_key().key_id(), &dev.public());
+    let m = crabitty_pairing::enroll_ssh_message(&nonce, &f.daemon_key().key_id(), &dev.public());
     f.svc.answer(
         peer,
         conn,
@@ -1266,7 +1266,7 @@ fn the_ssh_bootstrap_refuses_network_peers_reuse_and_bad_signatures() {
     else {
         panic!()
     };
-    let msg = hermitty_pairing::enroll_ssh_message(&nonce, &f.daemon_key().key_id(), &dev.public());
+    let msg = crabitty_pairing::enroll_ssh_message(&nonce, &f.daemon_key().key_id(), &dev.public());
     let req = |sig: Vec<u8>| ControlMsg::EnrollOverSsh {
         public: dev.public().sec1().to_vec(),
         name: "laptop".into(),
@@ -1318,7 +1318,7 @@ fn the_ssh_bootstrap_refuses_network_peers_reuse_and_bad_signatures() {
         panic!()
     };
     f.advance(NONCE_TTL_MS);
-    let msg = hermitty_pairing::enroll_ssh_message(&nonce, &f.daemon_key().key_id(), &dev.public());
+    let msg = crabitty_pairing::enroll_ssh_message(&nonce, &f.daemon_key().key_id(), &dev.public());
     assert!(matches!(
         f.svc
             .answer(&ssh(), ConnId(9), req(dev.sign(&msg).to_vec()), None),
@@ -1353,7 +1353,7 @@ fn device_proof_signs_only_the_enrolment_layout_for_a_local_admin() {
         panic!("{m:?}")
     };
     assert_eq!(device_key, device.public().sec1().to_vec());
-    assert!(hermitty_pairing::enroll_ssh_verify(
+    assert!(crabitty_pairing::enroll_ssh_verify(
         &nonce,
         &daemon,
         &device.public(),
@@ -1395,7 +1395,7 @@ fn a_device_rotates_its_key_on_its_own_connection() {
     let x = FakeExporter::new();
     let rx = x.exporter("rotate v1", None).unwrap();
     let daemon = f.daemon_key().key_id();
-    let good = hermitty_pairing::rotate_device_message(&daemon, &old.key_id(), &new.public(), &rx);
+    let good = crabitty_pairing::rotate_device_message(&daemon, &old.key_id(), &new.public(), &rx);
     let req = |sig: Vec<u8>| ControlMsg::RotateDeviceKey {
         new_public: new.public().sec1().to_vec(),
         sig_new: sig,
@@ -1403,7 +1403,7 @@ fn a_device_rotates_its_key_on_its_own_connection() {
     // Signed over another connection's exporter, or by the old key.
     let other = FakeExporter::new().exporter("rotate v1", None).unwrap();
     let bad =
-        hermitty_pairing::rotate_device_message(&daemon, &old.key_id(), &new.public(), &other);
+        crabitty_pairing::rotate_device_message(&daemon, &old.key_id(), &new.public(), &other);
     assert!(matches!(
         f.svc
             .answer(&peer, ConnId(1), req(new.sign(&bad).to_vec()), Some(&x)),
@@ -1477,10 +1477,10 @@ fn the_daemon_key_rotates_after_every_device_acknowledged() {
     else {
         panic!("no announcement")
     };
-    let next = hermitty_crypto::PublicKey::from_sec1(&next_public).unwrap();
+    let next = crabitty_crypto::PublicKey::from_sec1(&next_public).unwrap();
     assert_eq!(next.key_id(), next_id);
     // Both signatures are checked: either one wrong fails.
-    assert!(hermitty_pairing::daemon_rotation_verify(
+    assert!(crabitty_pairing::daemon_rotation_verify(
         &old.public(),
         &next,
         &sig_old,
@@ -1488,13 +1488,13 @@ fn the_daemon_key_rotates_after_every_device_acknowledged() {
     ));
     let mut bad = sig_old.clone();
     bad[10] ^= 1;
-    assert!(!hermitty_pairing::daemon_rotation_verify(
+    assert!(!crabitty_pairing::daemon_rotation_verify(
         &old.public(),
         &next,
         &bad,
         &sig_next
     ));
-    assert!(!hermitty_pairing::daemon_rotation_verify(
+    assert!(!crabitty_pairing::daemon_rotation_verify(
         &old.public(),
         &next,
         &sig_old,
@@ -1707,7 +1707,7 @@ fn the_service_agent_records_push_targets_and_epochs_through_the_registry() {
     let k = Identity::generate().unwrap();
     add(&f, &k, DeviceRole::ReadOnly);
     let id = k.key_id();
-    let push = hermitty_pairing::PushEntry {
+    let push = crabitty_pairing::PushEntry {
         push_id: [4; 16],
         relay_url: "https://relay.example".into(),
         enabled: true,
@@ -1715,7 +1715,7 @@ fn the_service_agent_records_push_targets_and_epochs_through_the_registry() {
     f.svc.set_push(&id, Some(push.clone())).unwrap();
     assert_eq!(f.svc.registry().lookup(&id).unwrap().push, Some(push));
     // A credential in the URL is refused and nothing changes.
-    let bad = hermitty_pairing::PushEntry {
+    let bad = crabitty_pairing::PushEntry {
         push_id: [5; 16],
         relay_url: "https://key@relay.example".into(),
         enabled: true,
@@ -1756,7 +1756,7 @@ fn pairing_over_a_real_tls_handshake() {
     use std::net::{TcpListener, TcpStream};
     use std::time::{Duration, Instant};
 
-    use hermitty_session_tls::{
+    use crabitty_session_tls::{
         ConnPolicy, Duplex, PinnedKeys, TlsTransport, client_config, server_config,
     };
 

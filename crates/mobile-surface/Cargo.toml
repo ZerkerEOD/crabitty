@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-mobile-surface"
+name = "crabitty-mobile-surface"
 description = "Attaches the renderer to an Android ANativeWindow or an iOS CAMetalLayer; owns the render thread and frame pacing."
 version.workspace = true
 edition.workspace = true
@@ -14,10 +14,10 @@ publish.workspace = true
 # here (target-specific features, spec 4.3); the desktop graph is
 # unchanged.
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-render = { version = "0.0.0", path = "../render" }
-hermitty-render-wgpu = { version = "0.0.0", path = "../render-wgpu" }
-hermitty-text = { version = "0.0.0", path = "../text" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-render = { version = "0.0.0", path = "../render" }
+crabitty-render-wgpu = { version = "0.0.0", path = "../render-wgpu" }
+crabitty-text = { version = "0.0.0", path = "../text" }
 raw-window-handle.workspace = true
 wgpu.workspace = true
 
@@ -32,7 +32,7 @@ wgpu = { workspace = true, features = ["metal"] }
 # Host tests (spec 20.1): the committed test fonts stand in for the
 # bundled family.
 [dev-dependencies]
-hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
+crabitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 
 [lints]
 workspace = true

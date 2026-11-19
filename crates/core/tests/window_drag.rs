@@ -6,12 +6,12 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::render::{Backend, BackendCaps, BackendError, Frame, FrameStats, Image};
-use hermitty_core::{
+use crabitty_core::render::{Backend, BackendCaps, BackendError, Frame, FrameStats, Image};
+use crabitty_core::{
     CoreError, InputEvent, LaunchOptions, MouseInput, MouseInputKind, ScrollInput, Startup,
     TerminalWindow,
 };
-use hermitty_vt_core::input::{Modifiers, MouseButton};
+use crabitty_vt_core::input::{Modifiers, MouseButton};
 use support::{Harness, RecordingHost, TestWaker, config, fonts, surface_for};
 
 fn mouse(h: &mut Harness, kind: MouseInputKind, x: f64, y: f64) {
@@ -122,7 +122,7 @@ fn selection_autoscrolls_past_the_top_and_bottom_edges() {
 
 /// A backend that records whether each frame asked for an atlas reset.
 struct Recording {
-    inner: hermitty_core::render::SoftBackend,
+    inner: crabitty_core::render::SoftBackend,
     resets: Vec<bool>,
 }
 
@@ -145,7 +145,7 @@ fn gpu_reset_uploads_the_atlas_again() {
     let mut h = Harness::new(10, 3);
     h.output(b"abc");
     let mut b = Recording {
-        inner: hermitty_core::render::SoftBackend::new(),
+        inner: crabitty_core::render::SoftBackend::new(),
         resets: Vec::new(),
     };
     let mut img = Image::new(1, 1);
@@ -154,7 +154,7 @@ fn gpu_reset_uploads_the_atlas_again() {
     }
     let before = img.clone();
     // A new context: a fresh backend with no atlas.
-    b.inner = hermitty_core::render::SoftBackend::new();
+    b.inner = crabitty_core::render::SoftBackend::new();
     h.window.gpu_reset();
     h.window.render(&mut b, &mut img, Instant::now()).unwrap();
     h.window.render(&mut b, &mut img, Instant::now()).unwrap();
@@ -188,17 +188,17 @@ fn spawn_failure_shows_the_error_and_closes_on_a_key() {
     assert!(host.closed.is_none(), "the window stays open");
     // The frame has content, for --exit-after first-content.
     let mut img = Image::new(1, 1);
-    let mut b = hermitty_core::render::SoftBackend::new();
+    let mut b = crabitty_core::render::SoftBackend::new();
     let report = w.render(&mut b, &mut img, Instant::now()).unwrap();
     assert!(report.first_content);
     // A key press closes.
     w.handle_input(
         &mut host,
-        InputEvent::Key(hermitty_core::KeyInput {
-            event: hermitty_vt_core::input::KeyEvent {
-                key: hermitty_vt_core::input::Key::Char('q'),
+        InputEvent::Key(crabitty_core::KeyInput {
+            event: crabitty_vt_core::input::KeyEvent {
+                key: crabitty_vt_core::input::Key::Char('q'),
                 mods: Modifiers::NONE,
-                kind: hermitty_vt_core::input::KeyEventKind::Press,
+                kind: crabitty_vt_core::input::KeyEventKind::Press,
                 shifted: None,
                 base_layout: None,
                 text: "q".into(),

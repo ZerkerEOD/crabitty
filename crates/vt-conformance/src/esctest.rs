@@ -24,7 +24,7 @@ use serde::Deserialize;
 use crate::externals::{self, Located};
 use crate::pty::{Bridge, Pace, Program, Wait};
 use crate::{BoxError, EngineKind};
-use hermitty_vt_core::Size;
+use crabitty_vt_core::Size;
 
 /// Outcome of one esctest2 test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

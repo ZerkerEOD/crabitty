@@ -6,7 +6,7 @@ relay leaves a sealed notice for every **watcher**. A watcher is another daemon 
 desktop's) that polls the relay and raises `host.unreachable`, then `host.recovered` when the
 reports resume. Route those events to a channel with a rule (see [Notifications](notifications.md)).
 
-The relay is a separate program you host yourself: `relay serve` from the `hermitty-services`
+The relay is a separate program you host yourself: `relay serve` from the `crabitty-services`
 repository (see its `docs/relay.md`). It sees key ids, timings and sealed notices, never host
 labels, session names or notification text.
 
@@ -15,8 +15,8 @@ labels, session names or notification text.
 On the host you want watched:
 
 ```sh
-hermitty relay enroll https://relay.example.org --token-file ~/relay-token
-hermitty relay status
+crabitty relay enroll https://relay.example.org --token-file ~/relay-token
+crabitty relay status
 ```
 
 The enrolment token comes from the relay's operator. It is read from `--token-file` (first line
@@ -39,8 +39,8 @@ enrolled key.
 On the watching machine (its local daemon becomes the watcher):
 
 ```sh
-hermitty relay watch -H build-server
-hermitty relay unwatch -H build-server
+crabitty relay watch -H build-server
+crabitty relay unwatch -H build-server
 ```
 
 `watch` asks the host's daemon over SSH for a grant and installs it locally. If the host is

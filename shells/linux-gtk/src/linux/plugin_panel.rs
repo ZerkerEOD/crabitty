@@ -23,10 +23,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
+use crabitty_core::plugin_ui::{self, clamp_panel, filter_rows, group_rows};
+use crabitty_core::plugins::{FieldKind, PanelContent, PanelModel, PanelRow, Tone, UiEvent};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
-use hermitty_core::plugin_ui::{self, clamp_panel, filter_rows, group_rows};
-use hermitty_core::plugins::{FieldKind, PanelContent, PanelModel, PanelRow, Tone, UiEvent};
 
 use super::app::App;
 
@@ -491,7 +491,7 @@ impl PanelWindow {
         store.splice(0, store.n_items(), &items);
     }
 
-    fn form_view(self: &Rc<Self>, fields: &[hermitty_core::plugins::FormField]) -> gtk4::Widget {
+    fn form_view(self: &Rc<Self>, fields: &[crabitty_core::plugins::FormField]) -> gtk4::Widget {
         let grid = gtk4::Grid::new();
         grid.set_row_spacing(4);
         grid.set_column_spacing(12);

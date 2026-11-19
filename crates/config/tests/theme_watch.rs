@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
 use common::TempDir;
-use hermitty_config::{ColorValue, Config, ReloadEvent, Severity, Sources, Watcher, load};
+use crabitty_config::{ColorValue, Config, ReloadEvent, Severity, Sources, Watcher, load};
 
 const WAIT: Duration = Duration::from_secs(15);
 const QUIET: Duration = Duration::from_millis(1500);

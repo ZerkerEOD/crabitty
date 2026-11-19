@@ -9,3 +9,7 @@ sdk/rust/template/target
 crates/session/tests/fixtures/hook-plugin/target
 crates/mobile-core/uniffi.toml
 crates/mobile-push/uniffi.toml
+# Internal working documents: local links only, never tracked.
+/AGENTS.md
+/docs/adr
+/docs/specs

@@ -5,10 +5,10 @@
 package events
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/terminal"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	we "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/terminal"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	we "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_events"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Kinds is a set of event kinds (combine with |).

@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/events2@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/events2@1.0.0-draft.1`.
 
 The event bus of the session daemon and the GUI (remote-sessions spec 12
 and 16.2): the same events that notification rules see, as the stable

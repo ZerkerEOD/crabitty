@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-config"
+name = "crabitty-config"
 description = "Config schema v1: the TOML model, defaults, layering, validation with line and column, diffing into typed changes with apply scopes, the directory watcher with debounce, and the generated JSON Schema."
 version.workspace = true
 edition.workspace = true
@@ -9,9 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 # Theme resolution in the loader (daily-driver spec 9.2).
-hermitty-theme = { version = "0.0.0", path = "../theme" }
+crabitty-theme = { version = "0.0.0", path = "../theme" }
 notify.workspace = true
 # The startup snapshot (renderer spec section 11.5, ADR 0125); already a
 # workspace dependency of core, so no new crate enters the graph.

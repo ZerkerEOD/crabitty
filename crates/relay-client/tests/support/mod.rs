@@ -20,11 +20,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hermitty_crypto::PublicKey;
-use hermitty_relay_client::encoding::{
+use crabitty_crypto::PublicKey;
+use crabitty_relay_client::encoding::{
     b64_decode, b64_decode_len, hex_decode, hex_encode, parse_decimal,
 };
-use hermitty_relay_client::{
+use crabitty_relay_client::{
     Clock, Exchange, ExchangeError, HttpRequest, HttpResponse, ManualClock, enroll_proof_bytes,
     header_names, signed_bytes,
 };
@@ -214,10 +214,10 @@ impl FakeRelay {
     /// and has not expired (60 s of skew). Its expiry.
     fn check_grant(&self, st: &State, token: &str, sub: &str) -> Option<u64> {
         let key = st.grant_key?;
-        let g = hermitty_grant::Grant::parse(token).ok()?;
+        let g = crabitty_grant::Grant::parse(token).ok()?;
         let now_s = self.clock.wall_ms() / 1000;
         (g.verify(&key)
-            && g.svc == hermitty_grant::Service::Relay
+            && g.svc == crabitty_grant::Service::Relay
             && g.sub.hex() == sub
             && g.exp_s + 60 >= now_s)
             .then_some(g.exp_s)
@@ -294,7 +294,7 @@ impl FakeRelay {
         // A device's push requests carry its public key (WIRE.md): the
         // relay learns a device key it has not seen in a watch.
         if role == FakeRole::Device && path.starts_with("/v1/push") {
-            let Some(pk) = r.header(&hermitty_relay_client::public_key_header_name()) else {
+            let Some(pk) = r.header(&crabitty_relay_client::public_key_header_name()) else {
                 return err("unauthorized");
             };
             let Some(pk) = b64_decode_len(pk, 65).and_then(|b| PublicKey::from_sec1(&b).ok())
@@ -319,7 +319,7 @@ impl FakeRelay {
                 None => return err("unauthorized"),
             },
         };
-        if !hermitty_crypto::verify(
+        if !crabitty_crypto::verify(
             &key,
             &signed_bytes(&r.method, &target, seq, time, &r.body),
             &sig,
@@ -461,7 +461,7 @@ impl FakeRelay {
                             .take(100)
                             .map(|n| {
                                 json!({"cursor": n.cursor, "handle": n.handle, "kind": n.kind,
-                                       "sealed": hermitty_relay_client::encoding::b64_encode(&n.sealed),
+                                       "sealed": crabitty_relay_client::encoding::b64_encode(&n.sealed),
                                        "fired_at": n.fired_at})
                             })
                             .collect()
@@ -511,7 +511,7 @@ impl FakeRelay {
             ("POST", "/v1/push") => {
                 if st.require_device_grant {
                     let ok = r
-                        .header(&hermitty_relay_client::grant_header_name())
+                        .header(&crabitty_relay_client::grant_header_name())
                         .and_then(|g| self.check_grant(&st, g, &k));
                     if ok.is_none() {
                         return err("unauthorized");
@@ -639,7 +639,7 @@ impl FakeRelay {
         };
         let point: [u8; 65] = point.try_into().unwrap();
         let pop: [u8; 64] = pop.try_into().unwrap();
-        if !hermitty_crypto::verify(&key, &enroll_proof_bytes(token, &point), &pop) {
+        if !crabitty_crypto::verify(&key, &enroll_proof_bytes(token, &point), &pop) {
             return err("unauthorized");
         }
         let now = self.clock.wall_ms();
@@ -751,6 +751,6 @@ impl Exchange for Shared {
 }
 
 /// Hex of a key id, as the relay keys its maps.
-pub fn kid(id: &hermitty_crypto::Identity) -> String {
+pub fn kid(id: &crabitty_crypto::Identity) -> String {
     hex_encode(&id.key_id().0)
 }

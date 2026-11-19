@@ -15,18 +15,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use hermitty_core::layout::PaneId as CorePaneId;
-use hermitty_core::session::{ConnectionState, LayoutView, SessionLink, SessionUpdate};
-use hermitty_core::{Pane, Waker};
-use hermitty_session_client::{
+use crabitty_core::layout::PaneId as CorePaneId;
+use crabitty_core::session::{ConnectionState, LayoutView, SessionLink, SessionUpdate};
+use crabitty_core::{Pane, Waker};
+use crabitty_session_client::{
     AttachKind, AttachRequest, AttachedSession, Connection, Dialer, HelloOptions, Timing,
     TransportEvents,
 };
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{ClientKind, SessionTarget};
-use hermitty_session_transport::{Autostart, Endpoint, Transport, TransportError, connect_local};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::snapshot::SaveOptions;
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{ClientKind, SessionTarget};
+use crabitty_session_transport::{Autostart, Endpoint, Transport, TransportError, connect_local};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::snapshot::SaveOptions;
 
 use super::wire::{self, Msg};
 
@@ -34,11 +34,11 @@ const T: Duration = Duration::from_secs(30);
 const FULL: SaveOptions = SaveOptions { history_rows: None };
 
 fn binary() -> Option<PathBuf> {
-    let b = crate::testing::built_binary(hermitty_brand::SESSION_BINARY_NAME);
+    let b = crate::testing::built_binary(crabitty_brand::SESSION_BINARY_NAME);
     if b.is_none() {
         eprintln!(
             "skipped: {} is not built (cargo build --workspace --bins)",
-            hermitty_brand::SESSION_BINARY_NAME
+            crabitty_brand::SESSION_BINARY_NAME
         );
     }
     b
@@ -71,7 +71,7 @@ impl Root {
         for sub in ["home", "config", "state", "data", "cache", "run", "s"] {
             private(&dir.join(sub));
         }
-        let cfg = dir.join("config").join(hermitty_brand::DIR_NAME);
+        let cfg = dir.join("config").join(crabitty_brand::DIR_NAME);
         private(&cfg);
         std::fs::write(
             cfg.join("config.toml"),
@@ -81,7 +81,7 @@ impl Root {
         .unwrap();
         let socket = dir
             .join("s")
-            .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME));
+            .join(format!("{}.sock", crabitty_brand::SESSION_SOCKET_NAME));
         Self {
             daemons: crate::testing::DaemonGuard::new(Endpoint {
                 path: socket.clone(),
@@ -96,7 +96,7 @@ impl Root {
 
     fn env(&self) -> Vec<(String, String)> {
         let d = |s: &str| self.dir.join(s).display().to_string();
-        let p = hermitty_brand::ENV_PREFIX;
+        let p = crabitty_brand::ENV_PREFIX;
         let mut v = vec![
             ("HOME".into(), d("home")),
             ("XDG_CONFIG_HOME".into(), d("config")),
@@ -404,7 +404,7 @@ impl Client {
     }
 
     /// The pane's full state, all history paged in.
-    fn full(&mut self) -> hermitty_vt_core::snapshot::SavedState {
+    fn full(&mut self) -> crabitty_vt_core::snapshot::SavedState {
         let core = *self.panes.keys().next().expect("a pane");
         self.link.want_history(core, 0);
         let until = Instant::now() + Duration::from_secs(2);
@@ -550,8 +550,8 @@ fn a_take_over_across_engine_revisions_goes_through_display_mode() {
     let Some(bin) = binary() else { return };
     let mut r = Root::new(bin);
     r.extra_env.push((
-        format!("{}_TEST_UPGRADE_REV", hermitty_brand::ENV_PREFIX),
-        (hermitty_vt_core::CONFORMANCE_REV + 100).to_string(),
+        format!("{}_TEST_UPGRADE_REV", crabitty_brand::ENV_PREFIX),
+        (crabitty_vt_core::CONFORMANCE_REV + 100).to_string(),
     ));
     r.start();
     let mut c = Client::attach(&r, true);
@@ -660,7 +660,7 @@ fn a_hostile_peer_on_the_hand_over_channel_is_refused() {
     let theirs: OwnedFd = theirs.into();
     let mut cmd = r.command(&["daemon", "--detach", "--take-over"]);
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
-    let child = hermitty_pty::handover::spawn_with_channel(&mut cmd, &theirs).unwrap();
+    let child = crabitty_pty::handover::spawn_with_channel(&mut cmd, &theirs).unwrap();
     drop(theirs);
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
@@ -861,7 +861,7 @@ fn state_lines(r: &Root, name: &str, needle: &str) -> usize {
     let p = r
         .dir
         .join("state")
-        .join(hermitty_brand::DIR_NAME)
+        .join(crabitty_brand::DIR_NAME)
         .join(crate::persist::SESSIOND_DIR)
         .join(name);
     std::fs::read_to_string(p)
@@ -883,7 +883,7 @@ fn a_take_over_raises_no_resurrection_signs() {
     std::fs::write(
         r.dir
             .join("config")
-            .join(hermitty_brand::DIR_NAME)
+            .join(crabitty_brand::DIR_NAME)
             .join("config.toml"),
         "shell.program = \"/bin/sh\"\nshell_integration.enabled = false\n\
          shell.on_exit = \"hold\"\nsessiond.resurrect = \"never\"\n\

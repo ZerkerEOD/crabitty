@@ -2,9 +2,9 @@
 //! and must keep holding for the implementation: no panics on hostile input,
 //! sanitised configuration, object safety, and the save/restore header rules.
 
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseEvent, MouseEventKind};
-use hermitty_vt_core::snapshot::{RestoreError, SaveOptions};
-use hermitty_vt_core::{Config, Engine, Mode, NullEngine, Size, Terminal};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseEvent, MouseEventKind};
+use crabitty_vt_core::snapshot::{RestoreError, SaveOptions};
+use crabitty_vt_core::{Config, Engine, Mode, NullEngine, Size, Terminal};
 
 fn hostile_bytes() -> Vec<u8> {
     // A deterministic mix of every byte value, partial sequences and long
@@ -33,7 +33,7 @@ fn terminal_survives_hostile_input_and_sizes() {
         ..Config::default()
     });
     assert_eq!(t.size().cols, 1);
-    assert!(t.size().rows <= hermitty_vt_core::config::MAX_ROWS);
+    assert!(t.size().rows <= crabitty_vt_core::config::MAX_ROWS);
     let bytes = hostile_bytes();
     for chunk in bytes.chunks(7) {
         t.advance(chunk);

@@ -1,4 +1,4 @@
-//! [`hermitty_core::Waker`] on the GLib main loop (renderer spec section
+//! [`crabitty_core::Waker`] on the GLib main loop (renderer spec section
 //! 10.1).
 //!
 //! A pending flag coalesces wakes: only the first `wake` after the UI thread
@@ -78,7 +78,7 @@ impl GlibWaker {
     }
 }
 
-impl hermitty_core::Waker for GlibWaker {
+impl crabitty_core::Waker for GlibWaker {
     fn wake(&self) {
         if self.pending.swap(true, Ordering::AcqRel) {
             return;
@@ -100,7 +100,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::thread;
 
-    use hermitty_core::Waker;
+    use crabitty_core::Waker;
 
     use super::*;
 

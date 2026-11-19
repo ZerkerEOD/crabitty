@@ -5,10 +5,10 @@
 //! `"sha256=" + hmac.new(key, str(ts).encode() + b"." + body,
 //! hashlib.sha256).hexdigest()`. `WEBHOOK.md` repeats the first vector.
 
-use hermitty_plugin_notify_channels::sign::{
+use crabitty_plugin_notify_channels::sign::{
     hmac_sha256, signature, signature_header, timestamp_header, verify,
 };
-use hermitty_plugin_notify_channels::text::hex;
+use crabitty_plugin_notify_channels::text::hex;
 
 #[test]
 fn rfc_4231_vectors() {
@@ -97,7 +97,7 @@ fn receivers_refuse_tampering_and_stale_timestamps() {
 
 #[test]
 fn header_names_use_the_brand_prefix() {
-    let p = hermitty_brand::PROTOCOL_HEADER_PREFIX;
+    let p = crabitty_brand::PROTOCOL_HEADER_PREFIX;
     assert_eq!(timestamp_header(), format!("X-{p}-Timestamp"));
     assert_eq!(signature_header(), format!("X-{p}-Signature"));
 }

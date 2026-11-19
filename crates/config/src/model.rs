@@ -286,7 +286,7 @@ pub struct Colors {
     pub letterbox: Option<ColorValue>,
 }
 
-/// The default colours are the default theme, `hermit-crimson`, as the
+/// The default colours are the default theme, `crab-crimson`, as the
 /// loader resolves it (daily-driver spec 9.3; ADR 0001), so that
 /// `Config::default()` equals loading no file. A test in
 /// `tests/theme_resolution.rs` keeps the two in step.
@@ -453,7 +453,7 @@ pub struct Shell {
     /// The TERM environment variable programs see. When not set, the
     /// terminal's own name is used if its terminfo entry is installed,
     /// otherwise xterm-256color.
-    // `hermitty_brand::TERM_NAME` when its terminfo entry is installed where
+    // `crabitty_brand::TERM_NAME` when its terminfo entry is installed where
     // the child can find it (spec 5.5; daily-driver spec 14.1).
     pub term: Option<String>,
     /// What happens to a terminal when its program ends. Keeping it open
@@ -665,9 +665,9 @@ impl Action {
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[schemars(untagged)]
 pub enum ThemeSetting {
-    /// One theme, for example `"hermit-crimson"`.
+    /// One theme, for example `"crab-crimson"`.
     Name(String),
-    /// Follow the system: `{ dark = "hermit-crimson", light = "sand-dollar" }`.
+    /// Follow the system: `{ dark = "crab-crimson", light = "sand-dollar" }`.
     FollowSystem {
         /// Used when the system prefers dark, or says nothing.
         dark: String,
@@ -726,7 +726,7 @@ impl<'de> Deserialize<'de> for ThemeSetting {
 }
 
 /// The default theme (ADR 0001: crimson on black).
-pub const DEFAULT_THEME: &str = "hermit-crimson";
+pub const DEFAULT_THEME: &str = "crab-crimson";
 
 impl Default for ThemeSetting {
     fn default() -> Self {

@@ -22,9 +22,9 @@
 
 mod support;
 
-use hermitty_core::keybind::Chord;
-use hermitty_core::{ImeEvent, InputEvent, KeyInput, PhysicalKey};
-use hermitty_vt_core::input::{KeyEvent, KeyEventKind};
+use crabitty_core::keybind::Chord;
+use crabitty_core::{ImeEvent, InputEvent, KeyInput, PhysicalKey};
+use crabitty_vt_core::input::{KeyEvent, KeyEventKind};
 use serde::Deserialize;
 use support::Harness;
 
@@ -119,10 +119,10 @@ fn run_case(case: &Case) -> Vec<u8> {
                 &mut h.host,
                 InputEvent::Key(KeyInput {
                     event: KeyEvent {
-                        key: hermitty_vt_core::input::Key::Char('v'),
-                        mods: hermitty_vt_core::input::Modifiers(
-                            hermitty_vt_core::input::Modifiers::CTRL.0
-                                | hermitty_vt_core::input::Modifiers::SHIFT.0,
+                        key: crabitty_vt_core::input::Key::Char('v'),
+                        mods: crabitty_vt_core::input::Modifiers(
+                            crabitty_vt_core::input::Modifiers::CTRL.0
+                                | crabitty_vt_core::input::Modifiers::SHIFT.0,
                         ),
                         kind: KeyEventKind::Press,
                         shifted: Some('V'),

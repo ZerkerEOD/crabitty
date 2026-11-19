@@ -3,10 +3,10 @@
 
 mod term_support;
 
-use hermitty_vt_core::config::{ClipboardAccess, EngineRole};
-use hermitty_vt_core::event::{ClipboardRequestId, ClipboardTargets, Event, NotificationSource};
-use hermitty_vt_core::grid::{PromptKind, Rgb};
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::config::{ClipboardAccess, EngineRole};
+use crabitty_vt_core::event::{ClipboardRequestId, ClipboardTargets, Event, NotificationSource};
+use crabitty_vt_core::grid::{PromptKind, Rgb};
+use crabitty_vt_core::{Config, Size, Terminal};
 use term_support::*;
 
 fn cfg() -> Config {
@@ -382,7 +382,7 @@ fn color_queries_off_by_policy_and_mirror() {
 #[test]
 fn color_query_8bit_after_s8c1t() {
     let mut c = cfg();
-    c.c1 = hermitty_vt_core::config::C1Policy::Execute;
+    c.c1 = crabitty_vt_core::config::C1Policy::Execute;
     let mut t = Terminal::new(c);
     t.advance(b"\x1b G\x1b]10;?\x1b\\");
     assert_eq!(replies(&mut t), "\u{9d}10;rgb:e5e5/e5e5/e5e5\u{9c}");
@@ -618,7 +618,7 @@ fn osc9_progress_is_not_a_notification() {
     assert_eq!(
         events(&mut t),
         [Event::Progress {
-            state: hermitty_vt_core::event::ProgressState::Normal,
+            state: crabitty_vt_core::event::ProgressState::Normal,
             percent: Some(50),
         }]
     );
@@ -950,7 +950,7 @@ fn osc133_bad_exit_code_and_unknown_kind() {
 fn osc133_ignored_on_alternate_screen() {
     let mut t = Terminal::new(cfg());
     t.advance(b"\x1b[?1049h");
-    if t.active_screen() == hermitty_vt_core::Screen::Alternate {
+    if t.active_screen() == crabitty_vt_core::Screen::Alternate {
         let _ = events(&mut t);
         t.advance(b"\x1b]133;A\x07");
         assert!(
@@ -1013,7 +1013,7 @@ fn osc6133_passes_the_job_report_on_raw() {
 /// Too long, on the alternate screen, or without a payload: ignored.
 #[test]
 fn osc6133_refused_when_too_long_or_on_the_alternate_screen() {
-    use hermitty_vt_core::event::JOBS_REPORT_MAX;
+    use crabitty_vt_core::event::JOBS_REPORT_MAX;
     let mut t = Terminal::new(cfg());
     let at_cap = "x".repeat(JOBS_REPORT_MAX);
     t.advance(format!("\x1b]6133;{at_cap}\x07").as_bytes());

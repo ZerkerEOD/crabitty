@@ -1,6 +1,6 @@
 # Pinned conformance oracles (ADR 0101). Committed; the binaries are not.
 #
-# `cargo run -p hermitty-vt-conformance -- fetch-oracle` downloads each entry
+# `cargo run -p crabitty-vt-conformance -- fetch-oracle` downloads each entry
 # into the user cache directory. It verifies the publisher's minisign signature
 # on SHA256SUMS with `minisign_key`, checks that SHA256SUMS lists exactly the
 # pinned `sha256` for `file`, downloads `file`, and checks its SHA-256 again.

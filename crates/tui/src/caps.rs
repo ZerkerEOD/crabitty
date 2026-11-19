@@ -95,7 +95,7 @@ const ALLOW_LIST: &[&str] = &["kitty", "foot", "wezterm", "ghostty", "iterm2"];
 #[must_use]
 pub fn on_allow_list(version: &str) -> bool {
     let v = version.to_ascii_lowercase();
-    let product = hermitty_brand::PRODUCT_NAME.to_ascii_lowercase();
+    let product = crabitty_brand::PRODUCT_NAME.to_ascii_lowercase();
     v.starts_with(&product) || ALLOW_LIST.iter().any(|t| v.starts_with(t))
 }
 
@@ -105,7 +105,7 @@ pub fn on_allow_list(version: &str) -> bool {
 #[must_use]
 pub fn notify_for_version(version: &str) -> NotifyProtocol {
     let v = version.to_ascii_lowercase();
-    if v.starts_with("kitty") || v.starts_with(&hermitty_brand::PRODUCT_NAME.to_ascii_lowercase()) {
+    if v.starts_with("kitty") || v.starts_with(&crabitty_brand::PRODUCT_NAME.to_ascii_lowercase()) {
         NotifyProtocol::Osc99
     } else if v.starts_with("foot") {
         NotifyProtocol::Osc777

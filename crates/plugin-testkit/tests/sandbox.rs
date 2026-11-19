@@ -2,9 +2,9 @@
 //! component gets no environment, no arguments, no files, no sockets and
 //! cannot leave its storage directory.
 
-use hermitty_core::plugins::{PluginRequest, PluginState};
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_testkit::{Testkit, fixtures_dir};
+use crabitty_core::plugins::{PluginRequest, PluginState};
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_testkit::{Testkit, fixtures_dir};
 
 fn probe() -> Testkit {
     Testkit::load(fixtures_dir().join("probe.wasm"))

@@ -40,8 +40,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::RowId;
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::RowId;
 
 use crate::Waker;
 use crate::layout::{PaneId, WindowId};
@@ -613,7 +613,7 @@ impl RecordSink for SizedRecord {
 /// when a mark or row is missing (evicted, a resize renumbered rows) or
 /// the span is over 64 rows.
 pub fn command_line(t: &Terminal, b: RowId, c: RowId) -> Option<String> {
-    use hermitty_vt_core::grid::PromptKind;
+    use crabitty_vt_core::grid::PromptKind;
     const MAX_ROWS: u64 = 64;
     let max = crate::instance::MAX_COMMAND_LINE;
     if c.0 < b.0 || c.0 - b.0 > MAX_ROWS {

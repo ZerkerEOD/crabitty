@@ -5,11 +5,11 @@
 
 use std::path::PathBuf;
 
-use hermitty_crypto::Identity;
-use hermitty_pairing::*;
+use crabitty_crypto::Identity;
+use crabitty_pairing::*;
 
 fn tmp(tag: &str) -> PathBuf {
-    let r: [u8; 8] = hermitty_crypto::random().unwrap();
+    let r: [u8; 8] = crabitty_crypto::random().unwrap();
     let d = std::env::temp_dir().join(format!(
         "pairf-files-{tag}-{}-{:016x}",
         std::process::id(),

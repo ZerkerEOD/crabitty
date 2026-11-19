@@ -6,11 +6,11 @@
 package terminal2
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/events"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	wt "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_terminal2"
-	wtg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_terminal2_guest"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/events"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	wt "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_terminal2"
+	wtg "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_terminal2_guest"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Kinds is a set of the 1.1 event kinds (combine with |).

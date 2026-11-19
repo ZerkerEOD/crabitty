@@ -19,9 +19,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use hermitty_core::{LaunchOptions, Startup, Waker, trace};
-use hermitty_render_wgpu::GpuContext;
-use hermitty_text::FontSystem;
+use crabitty_core::{LaunchOptions, Startup, Waker, trace};
+use crabitty_render_wgpu::GpuContext;
+use crabitty_text::FontSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
     MSG, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
@@ -72,7 +72,7 @@ struct KeychainSecrets;
 
 impl events::SecretLookup for KeychainSecrets {
     fn get(&self, service: &str, name: &str) -> Result<Option<String>, String> {
-        hermitty_keychain::platform()
+        crabitty_keychain::platform()
             .get(service, name)
             .map_err(|e| e.to_string())
     }
@@ -80,7 +80,7 @@ impl events::SecretLookup for KeychainSecrets {
 
 /// The window class name, from the brand crate (ADR 0119).
 fn class_name() -> String {
-    format!("{}.Terminal", hermitty_brand::APP_ID)
+    format!("{}.Terminal", crabitty_brand::APP_ID)
 }
 
 /// Which messages go through `TranslateMessage`: only keys the IME owns
@@ -100,9 +100,9 @@ pub(crate) fn needs_translate(msg: &MSG) -> bool {
 /// a click, and the text goes to standard error only.
 fn fail(options: &LaunchOptions, what: &str, err: impl std::fmt::Display) -> ExitCode {
     let text = format!("{what}: {err}");
-    eprintln!("{}: {text}", hermitty_brand::BINARY_NAME);
+    eprintln!("{}: {text}", crabitty_brand::BINARY_NAME);
     if options.exit_after.is_none() {
-        sys::error_box(hermitty_brand::PRODUCT_NAME, &text);
+        sys::error_box(crabitty_brand::PRODUCT_NAME, &text);
     }
     trace::finish();
     ExitCode::FAILURE
@@ -130,20 +130,20 @@ fn note_adapter(ctx: &GpuContext, warp: bool) {
 pub(crate) fn client_for_grid(
     startup: &Startup,
     fonts: &FontSystem,
-    scale: hermitty_core::Scale,
+    scale: crabitty_core::Scale,
 ) -> (u32, u32) {
-    let drawn = startup.config.window.decorations == hermitty_config::model::Decorations::Auto;
+    let drawn = startup.config.window.decorations == crabitty_config::model::Decorations::Auto;
     let caption = if drawn {
-        hermitty_core::chrome::CaptionMode::Drawn
+        crabitty_core::chrome::CaptionMode::Drawn
     } else {
-        hermitty_core::chrome::CaptionMode::System
+        crabitty_core::chrome::CaptionMode::System
     };
     startup.surface_size_for(fonts, scale, caption)
 }
 
 pub(crate) fn run_with_instance(
     options: LaunchOptions,
-    listener: Option<hermitty_ipc::Listener>,
+    listener: Option<crabitty_ipc::Listener>,
 ) -> ExitCode {
     // The trace clock on Windows is QPC; the core cannot read it (no
     // `unsafe`), so the anchor pair is supplied here, first thing.
@@ -186,7 +186,7 @@ pub(crate) fn run_with_instance(
         Err(e) => return fail(&options, "cannot register the window class", e),
     };
     let app_class =
-        match sys::WindowClass::<App>::register(&format!("{}.Process", hermitty_brand::APP_ID)) {
+        match sys::WindowClass::<App>::register(&format!("{}.Process", crabitty_brand::APP_ID)) {
             Ok(c) => c,
             Err(e) => return fail(&options, "cannot register the window class", e),
         };
@@ -211,7 +211,7 @@ pub(crate) fn run_with_instance(
         build,
     );
     let win = match class.create(
-        hermitty_brand::PRODUCT_NAME,
+        crabitty_brand::PRODUCT_NAME,
         window::STYLE,
         window::EX_STYLE,
         shell,

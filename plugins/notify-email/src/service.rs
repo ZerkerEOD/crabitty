@@ -5,12 +5,12 @@
 
 use std::net::TcpStream;
 
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::remote::{
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::remote::{
     Delivered, Delivery, DeliveryError, NetConnectResult, NotifyDeliverArgs, NotifyDeliverResult,
     NotifyValidateArgs, NotifyValidateResult, names,
 };
-use hermitty_plugin_rpc::value::Value;
+use crabitty_plugin_rpc::value::Value;
 
 use crate::message;
 use crate::options::Config;
@@ -77,16 +77,16 @@ pub trait Host {
         &mut self,
         name: &str,
         args: &[u8],
-    ) -> Result<(Vec<u8>, Option<hermitty_plugin_rpc::conn::OsHandle>), String>;
+    ) -> Result<(Vec<u8>, Option<crabitty_plugin_rpc::conn::OsHandle>), String>;
 }
 
-impl Host for hermitty_plugin_rpc::client::PluginConn {
+impl Host for crabitty_plugin_rpc::client::PluginConn {
     fn call(
         &mut self,
         name: &str,
         args: &[u8],
-    ) -> Result<(Vec<u8>, Option<hermitty_plugin_rpc::conn::OsHandle>), String> {
-        match hermitty_plugin_rpc::client::PluginConn::call(self, name, args) {
+    ) -> Result<(Vec<u8>, Option<crabitty_plugin_rpc::conn::OsHandle>), String> {
+        match crabitty_plugin_rpc::client::PluginConn::call(self, name, args) {
             Ok((Response::Returned(b), h)) => Ok((b, h)),
             Ok((Response::Failed(m), _)) => Err(m),
             Err(e) => Err(e.to_string()),
@@ -107,7 +107,7 @@ impl<H: Host> Connector for BrokerConnector<'_, H> {
         match NetConnectResult::from_bytes(&bytes) {
             Ok(Ok(_)) => socket(handle),
             Ok(Err(e)) => {
-                use hermitty_plugin_rpc::api::WitError as W;
+                use crabitty_plugin_rpc::api::WitError as W;
                 let retryable = !matches!(e, W::Denied(_) | W::Invalid(_) | W::Unsupported(_));
                 Err(Failure {
                     retryable,
@@ -120,14 +120,14 @@ impl<H: Host> Connector for BrokerConnector<'_, H> {
 }
 
 #[cfg(unix)]
-fn socket(handle: Option<hermitty_plugin_rpc::conn::OsHandle>) -> Result<TcpStream, Failure> {
+fn socket(handle: Option<crabitty_plugin_rpc::conn::OsHandle>) -> Result<TcpStream, Failure> {
     handle
         .map(TcpStream::from)
         .ok_or_else(|| Failure::fatal("the host sent no socket"))
 }
 
 #[cfg(not(unix))]
-fn socket(_: Option<hermitty_plugin_rpc::conn::OsHandle>) -> Result<TcpStream, Failure> {
+fn socket(_: Option<crabitty_plugin_rpc::conn::OsHandle>) -> Result<TcpStream, Failure> {
     Err(Failure::fatal(
         "e-mail channels need brokered sockets, which this platform does not have yet",
     ))

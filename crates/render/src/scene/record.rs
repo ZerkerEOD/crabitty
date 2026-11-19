@@ -16,8 +16,8 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_text::{Discovery, FontConfig, FontSystem, Hinting, Scale, test_fonts};
-use hermitty_vt_core::{Config, Terminal};
+use crabitty_text::{Discovery, FontConfig, FontSystem, Hinting, Scale, test_fonts};
+use crabitty_vt_core::{Config, Terminal};
 
 use crate::soft::scenes;
 use crate::{

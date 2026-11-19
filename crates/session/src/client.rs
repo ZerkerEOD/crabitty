@@ -2,18 +2,18 @@
 //!
 //! `<session binary> client attach|new [OPTIONS] [-- ARGV…]`, run by the
 //! launcher's `attach` and `new` (spec 8.1). The words are parsed with the
-//! launcher's own parser (`hermitty_core::launch::parse_session_command`),
+//! launcher's own parser (`crabitty_core::launch::parse_session_command`),
 //! so both agree; `new -d` and `--window` never reach the client. The
 //! process the user started is the **guardian**
-//! (`hermitty_tui::app::term::guard`): it re-runs this command as its
+//! (`crabitty_tui::app::term::guard`): it re-runs this command as its
 //! child on the same terminal and restores the terminal if the child dies
 //! by a signal. The child connects (local socket or SSH stdio), checks
 //! nesting (spec 8.3, `ctl::run::attach_nesting`), attaches, and runs the
-//! client (`hermitty_tui::app::run`). Exit statuses are spec 8.4's
-//! (`hermitty_core::launch::exit_code`).
+//! client (`crabitty_tui::app::run`). Exit statuses are spec 8.4's
+//! (`crabitty_core::launch::exit_code`).
 //!
 //! This module also adapts an attached session (`core::session::
-//! SessionLink`) to the client's own link seam (`hermitty_tui::app::
+//! SessionLink`) to the client's own link seam (`crabitty_tui::app::
 //! ClientLink`): intents from the client's commands, the client's updates
 //! from the link's. The seam stays: the terminal client's crate does not
 //! link the protocol crates.
@@ -22,28 +22,28 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use hermitty_core::Waker;
-use hermitty_core::launch::{AttachSession, SessionCommand, exit_code, parse_session_command};
-use hermitty_core::layout::PaneId;
-use hermitty_core::session::{
+use crabitty_core::Waker;
+use crabitty_core::launch::{AttachSession, SessionCommand, exit_code, parse_session_command};
+use crabitty_core::layout::PaneId;
+use crabitty_core::session::{
     ClientAnswer, IntentId, Presence, SessionInfoView, SessionLink, SessionUpdate,
 };
-use hermitty_session_client::ClientError;
-use hermitty_session_proto::ids;
-use hermitty_session_proto::intent::{
+use crabitty_session_client::ClientError;
+use crabitty_session_proto::ids;
+use crabitty_session_proto::intent::{
     Axis as WAxis, Dir, Intent, IntentOutcome, Launch, ParkReason, RestoreHow as WRestoreHow,
     TaskSelector,
 };
-use hermitty_session_proto::layout::JobStateDoc;
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::layout::JobStateDoc;
+use crabitty_session_proto::msg::{
     Area, AttachParams, ClientKind, ClipboardKind, ConfirmChoice, ControlMsg, Role, SessionInfo,
     SessionTarget, Subscription, ViewMode,
 };
-use hermitty_tui::app::link::{
+use crabitty_tui::app::link::{
     Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewCard, ViewFacts,
     ViewJob, ViewLayout, ViewTab,
 };
-use hermitty_tui::app::{Exit, RunOptions, term};
+use crabitty_tui::app::{Exit, RunOptions, term};
 
 use crate::ctl::port::{Port, exit_for, message_for};
 
@@ -70,26 +70,26 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
     let mut cmd = match command(args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{}: {e}", hermitty_brand::SESSION_BINARY_NAME);
+            eprintln!("{}: {e}", crabitty_brand::SESSION_BINARY_NAME);
             return ExitCode::from(exit_code::USAGE);
         }
     };
     if std::env::var_os(term::guarded_variable()).is_none() {
         return guardian(args);
     }
-    let config = match hermitty_config::load(&hermitty_config::Sources::platform_default(None)) {
+    let config = match crabitty_config::load(&crabitty_config::Sources::platform_default(None)) {
         Ok(l) => l.config,
         Err(r) => {
             for d in r.diagnostics.iter().take(3) {
-                eprintln!("{}: config: {d}", hermitty_brand::SESSION_BINARY_NAME);
+                eprintln!("{}: config: {d}", crabitty_brand::SESSION_BINARY_NAME);
             }
-            hermitty_config::Config::default()
+            crabitty_config::Config::default()
         }
     };
     loop {
         // The exit status of a failed connect (spec 8.4), set by `connect`.
         let failed: Arc<Mutex<Option<u8>>> = Arc::new(Mutex::new(None));
-        let connect: hermitty_tui::app::run::Connect = {
+        let connect: crabitty_tui::app::run::Connect = {
             let cmd = cmd.clone();
             let cfg = config.clone();
             let failed = failed.clone();
@@ -102,7 +102,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
                 })
             })
         };
-        let exit = hermitty_tui::app::run(
+        let exit = crabitty_tui::app::run(
             RunOptions {
                 config: config.clone(),
                 warning: None,
@@ -164,7 +164,7 @@ fn exit_status(exit: &Exit, failed: Option<u8>) -> u8 {
 
 fn report(exit: &Exit, failed: Option<u8>) -> ExitCode {
     if let Some(m) = exit.message() {
-        eprintln!("{}: {m}", hermitty_brand::SESSION_BINARY_NAME);
+        eprintln!("{}: {m}", crabitty_brand::SESSION_BINARY_NAME);
     }
     ExitCode::from(exit_status(exit, failed))
 }
@@ -176,14 +176,14 @@ fn guardian(args: &[OsString]) -> ExitCode {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         eprintln!(
             "{}: the terminal client needs a terminal on standard input and output (spec 8.3: use -d or --window)",
-            hermitty_brand::SESSION_BINARY_NAME
+            crabitty_brand::SESSION_BINARY_NAME
         );
         return ExitCode::FAILURE;
     }
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("{}: {e}", hermitty_brand::SESSION_BINARY_NAME);
+            eprintln!("{}: {e}", crabitty_brand::SESSION_BINARY_NAME);
             return ExitCode::FAILURE;
         }
     };
@@ -194,7 +194,7 @@ fn guardian(args: &[OsString]) -> ExitCode {
         Err(e) => {
             eprintln!(
                 "{}: cannot set up the terminal: {e}",
-                hermitty_brand::SESSION_BINARY_NAME
+                crabitty_brand::SESSION_BINARY_NAME
             );
             ExitCode::FAILURE
         }
@@ -203,7 +203,7 @@ fn guardian(args: &[OsString]) -> ExitCode {
 
 /// A connection before its attach, as the control commands' [`Port`] (for
 /// `ctl::run::attach_nesting`).
-struct ConnPort<'a>(&'a mut hermitty_session_client::Connection);
+struct ConnPort<'a>(&'a mut crabitty_session_client::Connection);
 
 impl Port for ConnPort<'_> {
     fn list(&mut self, dormant: bool) -> Result<Vec<SessionInfo>, ClientError> {
@@ -224,7 +224,7 @@ impl Port for ConnPort<'_> {
 /// `-c DIR` of `new`: a local daemon resolves a relative path in its own
 /// directory, so it is made ours; a remote host's path stays as written
 /// (as `ctl new -d` does).
-fn new_cwd(n: &hermitty_core::launch::NewSession) -> Result<Option<String>, String> {
+fn new_cwd(n: &crabitty_core::launch::NewSession) -> Result<Option<String>, String> {
     let cwd = match &n.cwd {
         Some(d) if n.host.is_none() && d.is_relative() => {
             Some(std::env::current_dir().map_or_else(|_| d.clone(), |base| base.join(d)))
@@ -245,9 +245,9 @@ fn new_cwd(n: &hermitty_core::launch::NewSession) -> Result<Option<String>, Stri
 /// as the helper. `None` (no runtime directory, Windows, the endpoint
 /// cannot be opened): `ssh` runs in batch mode.
 fn ssh_askpass(
-    broker: &hermitty_tui::app::prompt::PromptBroker,
+    broker: &crabitty_tui::app::prompt::PromptBroker,
 ) -> Option<crate::askpass::SshAskpass> {
-    let runtime = hermitty_config::dirs::AppDirs::from_env()?.runtime?;
+    let runtime = crabitty_config::dirs::AppDirs::from_env()?.runtime?;
     let helper = std::env::current_exe().ok()?;
     crate::askpass::start(broker, &runtime, helper).ok()
 }
@@ -259,12 +259,12 @@ fn ssh_askpass(
 pub(crate) fn paired_target(
     device_dir: &std::path::Path,
     name: &str,
-    via: Option<hermitty_core::launch::PairedVia>,
-) -> Result<hermitty_session_proto::msg::DialTarget, String> {
-    use hermitty_core::launch::PairedVia;
-    use hermitty_session_proto::msg::DialTarget;
-    let file = device_dir.join(hermitty_sessiond::dial::KNOWN_FILE);
-    let known = hermitty_pairing::KnownDaemons::load(&file)
+    via: Option<crabitty_core::launch::PairedVia>,
+) -> Result<crabitty_session_proto::msg::DialTarget, String> {
+    use crabitty_core::launch::PairedVia;
+    use crabitty_session_proto::msg::DialTarget;
+    let file = device_dir.join(crabitty_sessiond::dial::KNOWN_FILE);
+    let known = crabitty_pairing::KnownDaemons::load(&file)
         .map_err(|e| format!("the paired-hosts file: {e}"))?;
     let mut hits = known.daemons.iter().filter(|d| d.name == name);
     let d = hits
@@ -305,12 +305,12 @@ pub(crate) fn paired_target(
 /// the exit status of spec 8.4 and the message.
 fn attach(
     cmd: &SessionCommand,
-    cfg: &hermitty_config::Config,
-    broker: &hermitty_tui::app::prompt::PromptBroker,
+    cfg: &crabitty_config::Config,
+    broker: &crabitty_tui::app::prompt::PromptBroker,
     waker: Arc<dyn Waker>,
 ) -> Result<Box<dyn ClientLink>, (u8, String)> {
-    use hermitty_session_client::{AttachKind, AttachRequest, Connection, HelloOptions, Timing};
-    use hermitty_session_transport as tr;
+    use crabitty_session_client::{AttachKind, AttachRequest, Connection, HelloOptions, Timing};
+    use crabitty_session_transport as tr;
     let fail = |e: &ClientError| (exit_for(e), message_for(e));
     if let SessionCommand::TmuxAttach { host, session, .. } = cmd {
         return attach_tmux(host.as_deref(), session.as_deref(), cfg, broker, waker);
@@ -319,8 +319,8 @@ fn attach(
     let host_cfg = host.and_then(|h| cfg.session.host.get(h));
     let hello = HelloOptions {
         client_kind: ClientKind::Tui,
-        features: hermitty_session_proto::features::OFFERED,
-        max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+        features: crabitty_session_proto::features::OFFERED,
+        max_frame: crabitty_session_proto::DEFAULT_MAX_FRAME,
         app_version: env!("CARGO_PKG_VERSION").into(),
         resume: false,
     };
@@ -333,7 +333,7 @@ fn attach(
         // daemon's `Dial`, never starting it.
         None if paired.is_some() => {
             let (name, via) = paired.unwrap_or_default();
-            let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
+            let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or((
                 exit_code::FAILURE,
                 "no home directory to find the background session service in".to_owned(),
             ))?;
@@ -341,13 +341,13 @@ fn attach(
                 .map_err(|m| (exit_code::FAILURE, m))?;
             let local =
                 tr::Endpoint::from_env_or(&dirs).map_err(|e| fail(&ClientError::Transport(e)))?;
-            let dialer = hermitty_session_client::DialDialer { local, target };
+            let dialer = crabitty_session_client::DialDialer { local, target };
             let conn = Connection::dial(Arc::new(dialer), hello, Timing::default())
                 .map_err(|e| fail(&e))?;
             (conn, None)
         }
         None => {
-            let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
+            let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or((
                 exit_code::FAILURE,
                 "no home directory to find the background session service in".to_owned(),
             ))?;
@@ -397,8 +397,8 @@ fn attach(
             ask: &mut ask,
             stdin: &mut stdin,
             now_ms: 0,
-            inside: std::env::var_os(hermitty_core::env::session_variable())
-                .and_then(|v| hermitty_core::env::SessionEnv::parse(&v)),
+            inside: std::env::var_os(crabitty_core::env::session_variable())
+                .and_then(|v| crabitty_core::env::SessionEnv::parse(&v)),
             cwd: None,
         };
         crate::ctl::run::attach_nesting(
@@ -436,10 +436,10 @@ fn attach(
         },
         cell_px: (0, 0),
         subscribe: match cfg.session.subscribe {
-            hermitty_config::remote::Subscribe::All => Subscription::All,
-            hermitty_config::remote::Subscribe::Visible => Subscription::Visible,
+            crabitty_config::remote::Subscribe::All => Subscription::All,
+            crabitty_config::remote::Subscribe::Visible => Subscription::Visible,
         },
-        presence: hermitty_session_proto::msg::Presence {
+        presence: crabitty_session_proto::msg::Presence {
             focused: true,
             ..Default::default()
         },
@@ -492,7 +492,7 @@ pub(crate) fn local_tmux_refusal() -> String {
     format!(
         "tmux on this host is attached through the background session service: run `{0} tmux adopt -t NAME`, \
          then `{0} attach -t tmux:NAME`; `-H HOST` attaches a remote tmux server",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     )
 }
 
@@ -503,21 +503,21 @@ pub(crate) fn local_tmux_refusal() -> String {
 fn attach_tmux(
     host: Option<&str>,
     session: Option<&str>,
-    cfg: &hermitty_config::Config,
-    broker: &hermitty_tui::app::prompt::PromptBroker,
+    cfg: &crabitty_config::Config,
+    broker: &crabitty_tui::app::prompt::PromptBroker,
     waker: Arc<dyn Waker>,
 ) -> Result<Box<dyn ClientLink>, (u8, String)> {
     let Some(alias) = host else {
         return Err((exit_code::USAGE, local_tmux_refusal()));
     };
-    hermitty_session_transport::validate_alias(alias)
+    crabitty_session_transport::validate_alias(alias)
         .map_err(|e| (exit_code::USAGE, format!("not an SSH alias: {e:?}")))?;
     let askpass = ssh_askpass(broker);
     let (env, tool) = match &askpass {
         Some(a) => (Some(a.env.clone()), a.tool.clone()),
         None => (None, std::path::PathBuf::new()),
     };
-    let target = hermitty_session_transport::SshTarget {
+    let target = crabitty_session_transport::SshTarget {
         alias: alias.to_owned(),
         remote_command: None,
         askpass: env,
@@ -526,7 +526,7 @@ fn attach_tmux(
     };
     let read_only = cfg.session.host.get(alias).is_some_and(|h| h.read_only);
     let (cols, rows) = term::size().unwrap_or((80, 24));
-    let mut options = hermitty_session_client::tmux::TmuxLinkOptions {
+    let mut options = crabitty_session_client::tmux::TmuxLinkOptions {
         role: if read_only {
             Role::ReadOnly
         } else {
@@ -540,8 +540,8 @@ fn attach_tmux(
     let mut size = options.engine.size;
     size.cols = cols.max(1);
     size.rows = rows.saturating_sub(1).max(1);
-    options.engine = hermitty_core::apply::engine_config(cfg, size);
-    let link = hermitty_session_client::tmux::attach_tmux_with(&target, session, options)
+    options.engine = crabitty_core::apply::engine_config(cfg, size);
+    let link = crabitty_session_client::tmux::attach_tmux_with(&target, session, options)
         .map_err(|m| (exit_code::FAILURE, m))?;
     let mut bridge = Bridge::new(link);
     // The askpass endpoint lives as long as the link (`ssh` may ask again
@@ -582,12 +582,12 @@ fn wp(p: PaneId) -> ids::PaneId {
     ids::PaneId(p.0)
 }
 
-fn wt(t: hermitty_core::layout::TabId) -> ids::TabId {
+fn wt(t: crabitty_core::layout::TabId) -> ids::TabId {
     ids::TabId(t.0)
 }
 
-fn dir(d: hermitty_core::layout::Direction) -> Dir {
-    use hermitty_core::layout::Direction as D;
+fn dir(d: crabitty_core::layout::Direction) -> Dir {
+    use crabitty_core::layout::Direction as D;
     match d {
         D::Left => Dir::Left,
         D::Right => Dir::Right,
@@ -599,7 +599,7 @@ fn dir(d: hermitty_core::layout::Direction) -> Dir {
 /// The protocol's intent for a client command (this process's ids, which
 /// the link maps to wire ids).
 fn intent(c: Cmd) -> Intent {
-    use hermitty_core::layout::Axis;
+    use crabitty_core::layout::Axis;
     match c {
         Cmd::NewTab => Intent::NewTab(Launch::default()),
         Cmd::CloseTab { tab, confirmed } => Intent::CloseTab {
@@ -829,7 +829,7 @@ impl ClientLink for Bridge {
         self.link.list_sessions();
     }
 
-    fn independent_focus(&self, tab: hermitty_core::layout::TabId, pane: PaneId) {
+    fn independent_focus(&self, tab: crabitty_core::layout::TabId, pane: PaneId) {
         self.link.independent_focus(tab, pane);
     }
 
@@ -855,9 +855,9 @@ impl ClientLink for Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_core::layout::{Axis, Direction, TabId};
-    use hermitty_core::session::{ChannelId, ConnectionState, LayoutView};
-    use hermitty_core::session_layout::SessionLayout;
+    use crabitty_core::layout::{Axis, Direction, TabId};
+    use crabitty_core::session::{ChannelId, ConnectionState, LayoutView};
+    use crabitty_core::session_layout::SessionLayout;
     use std::sync::Mutex;
 
     fn os(v: &[&str]) -> Vec<OsString> {
@@ -868,19 +868,19 @@ mod tests {
     /// comes from the known-daemons file by name.
     #[test]
     fn a_paired_daemon_is_found_by_name_with_its_paths() {
-        use hermitty_core::launch::PairedVia;
-        use hermitty_session_proto::msg::DialTarget;
-        let dir = hermitty_sessiond::testing::private_root().expect("dir");
-        let key = hermitty_crypto::Identity::generate().unwrap().public();
-        let store = hermitty_sessiond::dial::KnownStore::new(dir.clone());
-        let entry = |name: &str, key: hermitty_crypto::PublicKey, e: Vec<String>, b| {
-            hermitty_pairing::KnownDaemon {
+        use crabitty_core::launch::PairedVia;
+        use crabitty_session_proto::msg::DialTarget;
+        let dir = crabitty_sessiond::testing::private_root().expect("dir");
+        let key = crabitty_crypto::Identity::generate().unwrap().public();
+        let store = crabitty_sessiond::dial::KnownStore::new(dir.clone());
+        let entry = |name: &str, key: crabitty_crypto::PublicKey, e: Vec<String>, b| {
+            crabitty_pairing::KnownDaemon {
                 key,
                 next_key: None,
                 name: name.into(),
                 endpoints: e,
                 broker: b,
-                role: hermitty_pairing::Role::ReadWrite,
+                role: crabitty_pairing::Role::ReadWrite,
                 notify_epoch: 1,
                 key_changed: None,
                 device_key: None,
@@ -895,7 +895,7 @@ mod tests {
             ))
             .unwrap()
             .unwrap();
-        let other = hermitty_crypto::Identity::generate().unwrap().public();
+        let other = crabitty_crypto::Identity::generate().unwrap().public();
         store
             .add(entry("phone-only", other, Vec::new(), None))
             .unwrap()
@@ -976,8 +976,8 @@ mod tests {
         impl Waker for NoWake {
             fn wake(&self) {}
         }
-        let (broker, _rx) = hermitty_tui::app::prompt::prompt_channel(Arc::new(NoWake));
-        let cfg = hermitty_config::Config::default();
+        let (broker, _rx) = crabitty_tui::app::prompt::prompt_channel(Arc::new(NoWake));
+        let cfg = crabitty_config::Config::default();
         let Err((code, m)) = attach_tmux(None, Some("work"), &cfg, &broker, Arc::new(NoWake))
         else {
             panic!("a local tmux server is refused");
@@ -985,7 +985,7 @@ mod tests {
         assert_eq!(code, exit_code::USAGE);
         // The commands it suggests are ones that work (`attach SESSION`
         // without `-t` and the `tmux:` prefix did not).
-        let bin = hermitty_brand::BINARY_NAME;
+        let bin = crabitty_brand::BINARY_NAME;
         assert!(m.contains(&format!("`{bin} tmux adopt -t NAME`")), "{m}");
         assert!(m.contains(&format!("`{bin} attach -t tmux:NAME`")), "{m}");
         assert!(matches!(
@@ -1041,7 +1041,7 @@ mod tests {
             panes: 1,
             cols: 80,
             rows: 24,
-            policy: hermitty_session_proto::intent::SizePolicy::Smallest,
+            policy: crabitty_session_proto::intent::SizePolicy::Smallest,
             clients: 0,
             created_ms: 0,
             last_attached_ms: Some(last),

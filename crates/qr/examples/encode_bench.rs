@@ -1,7 +1,7 @@
 //! The QR budget (`docs/specs/supporter-services.md` 22: encode a URI of
 //! the largest size version 25 holds in at most 5 ms).
 //!
-//! Encodes a pairing-URI-like input of [`hermitty_qr::MAX_BYTES`] bytes
+//! Encodes a pairing-URI-like input of [`crabitty_qr::MAX_BYTES`] bytes
 //! (version 25; the spec's "1 000-byte URI" does not fit version 25 at
 //! level M, whose byte capacity is 997) `N` times (default 200) and
 //! prints the median, p95 and maximum time per encode, then exits 1 if the
@@ -26,7 +26,7 @@ fn main() -> ExitCode {
         .max(1);
     let mut input = b"pair:v1?d=AAECAwQFBgcICQoLDA0ODw&n=host&e=192.0.2.1:7443&t=".to_vec();
     let mut x = 0x2545_F491_4F6C_DD1Du64;
-    while input.len() < hermitty_qr::MAX_BYTES {
+    while input.len() < crabitty_qr::MAX_BYTES {
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
     let mut size = 0;
     for _ in 0..n {
         let t = Instant::now();
-        let m = hermitty_qr::encode(&input).expect("fits version 25");
+        let m = crabitty_qr::encode(&input).expect("fits version 25");
         times.push(t.elapsed());
         size = m.size;
     }

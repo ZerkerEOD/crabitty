@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use hermitty_vt_core::unicode::{UNICODE_VERSION, cluster_width, emoji_widens, graphemes, width};
+use crabitty_vt_core::unicode::{UNICODE_VERSION, cluster_width, emoji_widens, graphemes, width};
 
 const EAW_FILE: &str = include_str!("data/EastAsianWidth.txt");
 const EMOJI_FILE: &str = include_str!("data/emoji-test-fully-qualified.txt");

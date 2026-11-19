@@ -2061,11 +2061,11 @@
     "ThemeSetting": {
       "anyOf": [
         {
-          "description": "One theme, for example `\"hermit-crimson\"`.",
+          "description": "One theme, for example `\"crab-crimson\"`.",
           "type": "string"
         },
         {
-          "description": "Follow the system: `{ dark = \"hermit-crimson\", light = \"sand-dollar\" }`.",
+          "description": "Follow the system: `{ dark = \"crab-crimson\", light = \"sand-dollar\" }`.",
           "properties": {
             "dark": {
               "description": "Used when the system prefers dark, or says nothing.",
@@ -2527,7 +2527,7 @@
     },
     "theme": {
       "$ref": "#/$defs/ThemeSetting",
-      "default": "hermit-crimson",
+      "default": "crab-crimson",
       "description": "The colour theme. To follow the system's light or dark mode, name a\ndark and a light theme in the config file. Colours you set one by\none override the theme's."
     },
     "tmux": {

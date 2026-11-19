@@ -4,7 +4,7 @@
 //! the top-level window, DWM title-bar attributes, the DirectComposition
 //! device, target and visual handed to the wgpu backend, Per-Monitor v2
 //! DPI (`WM_DPICHANGED`), translation of keyboard, mouse, wheel and focus
-//! messages into [`hermitty_core::InputEvent`], IMM32 composition, the
+//! messages into [`crabitty_core::InputEvent`], IMM32 composition, the
 //! Win32 clipboard, the OSC 52 read prompt, the waker (`PostMessageW`), and
 //! device-loss recovery. It owns no terminal logic.
 //!
@@ -25,7 +25,7 @@
 
 use std::process::ExitCode;
 
-use hermitty_core::LaunchOptions;
+use crabitty_core::LaunchOptions;
 
 // Used only by the Win32 layer; compiled everywhere for the tests.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -49,7 +49,7 @@ mod menu;
 mod models {
     // The picker module is used by the Win32 layer only.
     #[allow(unused_imports)]
-    pub(crate) use hermitty_core::{pairing_ui, session_picker};
+    pub(crate) use crabitty_core::{pairing_ui, session_picker};
 }
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mouse;
@@ -97,7 +97,7 @@ pub fn run(options: LaunchOptions) -> ExitCode {
 /// launches in this process.
 pub fn run_with_instance(
     options: LaunchOptions,
-    listener: Option<hermitty_ipc::Listener>,
+    listener: Option<crabitty_ipc::Listener>,
 ) -> ExitCode {
     #[cfg(windows)]
     {
@@ -108,7 +108,7 @@ pub fn run_with_instance(
         let _ = (options, listener);
         eprintln!(
             "{}: the Win32 shell runs on Windows only",
-            hermitty_brand::BINARY_NAME
+            crabitty_brand::BINARY_NAME
         );
         ExitCode::FAILURE
     }

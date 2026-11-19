@@ -13,24 +13,24 @@ mod support;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::action::ActionRegistry;
-use hermitty_core::palette::PaletteMode;
-use hermitty_core::session::{
+use crabitty_config::ActionRef;
+use crabitty_core::action::ActionRegistry;
+use crabitty_core::palette::PaletteMode;
+use crabitty_core::session::{
     AttachTarget, Role, SessionConnector, SessionInfo, SessionLink, ViewMode,
 };
-use hermitty_core::session_picker::KnownDaemon;
-use hermitty_core::{InputEvent, KeyInput, MouseInput, MouseInputKind, Waker};
-use hermitty_session_proto::ids::SessionId;
-use hermitty_session_proto::intent::SizePolicy;
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
+use crabitty_core::session_picker::KnownDaemon;
+use crabitty_core::{InputEvent, KeyInput, MouseInput, MouseInputKind, Waker};
+use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::intent::SizePolicy;
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
 use support::{Harness, config};
 
 #[derive(Default)]
 struct FakeConnector {
     listed: Mutex<Vec<Option<String>>>,
     /// Paired daemons listed: (selector, path).
-    paired: Mutex<Vec<(String, Option<hermitty_core::launch::PairedVia>)>>,
+    paired: Mutex<Vec<(String, Option<crabitty_core::launch::PairedVia>)>>,
 }
 
 /// The fake's paired daemons: one reachable both ways, one whose key
@@ -86,7 +86,7 @@ impl SessionConnector for FakeConnector {
     fn list_paired(
         &self,
         daemon: &str,
-        via: Option<hermitty_core::launch::PairedVia>,
+        via: Option<crabitty_core::launch::PairedVia>,
     ) -> Result<Vec<SessionInfo>, String> {
         self.paired.lock().unwrap().push((daemon.to_owned(), via));
         Ok(vec![info("remote-work", 0)])
@@ -108,7 +108,7 @@ fn connector() -> &'static Arc<FakeConnector> {
     static C: OnceLock<Arc<FakeConnector>> = OnceLock::new();
     C.get_or_init(|| {
         let c = Arc::new(FakeConnector::default());
-        hermitty_core::instance::set_session_connector(Some(c.clone()));
+        crabitty_core::instance::set_session_connector(Some(c.clone()));
         c
     })
 }
@@ -300,7 +300,7 @@ fn the_picker_lists_paired_daemons_and_attaches_through_them() {
             .paired
             .lock()
             .unwrap()
-            .contains(&(sel.clone(), Some(hermitty_core::launch::PairedVia::Direct)))
+            .contains(&(sel.clone(), Some(crabitty_core::launch::PairedVia::Direct)))
     );
     type_text(&mut h, "remote-work");
     enter(&mut h);
@@ -311,7 +311,7 @@ fn the_picker_lists_paired_daemons_and_attaches_through_them() {
         .and_then(|r| r.session.clone())
         .expect("a session window");
     assert_eq!(s.paired.as_deref(), Some(sel.as_str()));
-    assert_eq!(s.via, Some(hermitty_core::launch::PairedVia::Direct));
+    assert_eq!(s.via, Some(crabitty_core::launch::PairedVia::Direct));
     assert_eq!(s.session.as_deref(), Some("remote-work"));
     assert_eq!(s.host, None);
     // The key-changed daemon: the failure, never a dial.
@@ -352,7 +352,7 @@ fn sessions_new_asks_a_name_and_opens_a_new_session_window() {
     let p = h.window.palette().expect("the name prompt");
     assert_eq!(
         p.prompt,
-        Some(hermitty_core::palette::TextPrompt::SessionName {
+        Some(crabitty_core::palette::TextPrompt::SessionName {
             host: None,
             paired: None
         })
@@ -377,7 +377,7 @@ fn sessions_on_host_asks_an_alias_and_lists_that_host() {
     run_palette_entry(&mut h, "Sessions on Host\u{2026}");
     assert_eq!(
         h.window.palette().unwrap().prompt,
-        Some(hermitty_core::palette::TextPrompt::SessionHost)
+        Some(crabitty_core::palette::TextPrompt::SessionHost)
     );
     // An alias outside the whitelist is refused without a listing.
     type_text(&mut h, "-oProxyCommand=x");
@@ -454,7 +454,7 @@ fn ctrl_click(h: &mut Harness, col: u16) {
 
 #[test]
 fn a_session_link_in_output_asks_naming_the_host_before_listing() {
-    let scheme = hermitty_brand::BINARY_NAME;
+    let scheme = crabitty_brand::BINARY_NAME;
     let mut h = harness();
     // Printing the link does nothing by itself.
     h.output(format!("see {scheme}://session/link-host now\r\n").as_bytes());
@@ -496,11 +496,11 @@ fn a_session_link_in_output_asks_naming_the_host_before_listing() {
 
 #[test]
 fn a_session_link_asks_even_when_links_never_ask() {
-    let scheme = hermitty_brand::BINARY_NAME;
+    let scheme = crabitty_brand::BINARY_NAME;
     connector();
     let mut c = config();
     c.session.reattach_banner = false;
-    c.links.confirm = hermitty_config::model::LinkConfirm::Never;
+    c.links.confirm = crabitty_config::model::LinkConfirm::Never;
     let mut h = Harness::with_config(60, 8, c);
     h.output(
         format!("\x1b]8;;{scheme}://session/osc-host\x1b\\click me\x1b]8;;\x1b\\\r\n").as_bytes(),
@@ -515,7 +515,7 @@ fn a_session_link_asks_even_when_links_never_ask() {
 
 #[test]
 fn a_session_link_with_a_bad_alias_is_refused() {
-    let scheme = hermitty_brand::BINARY_NAME;
+    let scheme = crabitty_brand::BINARY_NAME;
     let mut h = harness();
     h.output(format!("\x1b]8;;{scheme}://session/-oProxy\x1b\\bad\x1b]8;;\x1b\\\r\n").as_bytes());
     ctrl_click(&mut h, 1);

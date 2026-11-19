@@ -7,7 +7,7 @@ session tabs never mix in one window.
 
 ## Opening a session window
 
-- From any terminal: `hermitty attach -t work --window`, or `hermitty new -s work --window`.
+- From any terminal: `crabitty attach -t work --window`, or `crabitty new -s work --window`.
   Add `-H HOST` for a session on another machine.
 - From the command palette:
   - "Sessions: Attach…" lists the local daemon's sessions. Pick one to open it in a new window,
@@ -18,13 +18,13 @@ session tabs never mix in one window.
 
   `open_palette:sessions`, `open_palette:session_new` and `open_palette:session_hosts` open them
   directly from a key binding.
-- From a link: Ctrl+click a `hermitty://session/<alias>` link (the modifier is
-  `links.modifier`). Hermitty always asks first, whatever `links.confirm` says: "List the
+- From a link: Ctrl+click a `crabitty://session/<alias>` link (the modifier is
+  `links.modifier`). Crabitty always asks first, whatever `links.confirm` says: "List the
   sessions on the SSH host “<alias>”? This connects to that host with ssh." On yes it lists that
   host's sessions; opening one is a further pick. A link whose alias is not a valid SSH alias is
   refused.
 - From the SSH manager plugin: "SSH: Attach Sessions on…" on a host opens a tab that runs
-  `hermitty attach -H <alias> --window`.
+  `crabitty attach -H <alias> --window`.
 
 Session-window actions: "Detach This Window from Its Session" (`session_detach`), "Kill This
 Session…" (`session_kill`, asks first) and "Follow or Unfollow the Session's View"

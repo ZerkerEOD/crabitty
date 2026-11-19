@@ -1,14 +1,14 @@
-# cargo-fuzz project for hermitty-tui (docs/specs/remote-sessions.md 23.4).
+# cargo-fuzz project for crabitty-tui (docs/specs/remote-sessions.md 23.4).
 #
 # Kept out of the repository workspace like crates/vt-core/fuzz: it declares
 # its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
-# never see libFuzzer. Each target's body is `hermitty_tui::fuzz::<target>`,
+# never see libFuzzer. Each target's body is `crabitty_tui::fuzz::<target>`,
 # which the crate's stable replay test also runs over `seeds/` and
 # `regressions/` (WP-TUIR writes the bodies, seeds and that test).
 #
 # Targets: `outer_input` (keys, mouse, paste, focus, probe replies) and
 # `compose` (program output composed for the outer terminal; every frame
-# must pass the no-pass-through oracle `hermitty_tui::fuzz::check_output`).
+# must pass the no-pass-through oracle `crabitty_tui::fuzz::check_output`).
 # From crates/tui (the installed nightly is older than the workspace
 # rust-version, as for crates/vt-core/fuzz; the crate has no unsafe code, so
 # no sanitizer):
@@ -20,7 +20,7 @@
 # `regressions/<target>/`.
 
 [package]
-name = "hermitty-tui-fuzz"
+name = "crabitty-tui-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -32,7 +32,7 @@ cargo-fuzz = true
 [dependencies]
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
-hermitty-tui = { path = ".." }
+crabitty-tui = { path = ".." }
 
 [workspace]
 members = ["."]

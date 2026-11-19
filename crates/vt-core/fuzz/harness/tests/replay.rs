@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_vt_core_fuzz_harness::TARGETS;
+use crabitty_vt_core_fuzz_harness::TARGETS;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

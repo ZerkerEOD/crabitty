@@ -18,10 +18,10 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, SessionTarget};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions, private_root};
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, SessionTarget};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions, private_root};
 use support::Client;
 
 const RULES: &str = r#"

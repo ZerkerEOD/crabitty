@@ -1,6 +1,6 @@
 //! Context strings of Phase 6 (`docs/specs/supporter-services.md` 3.4,
 //! 27.2.2): every signature, exporter, MAC, KDF and sealing context is
-//! [`hermitty_brand::PROTOCOL_CONTEXT`], a space and a fixed suffix.
+//! [`crabitty_brand::PROTOCOL_CONTEXT`], a space and a fixed suffix.
 //! Complete (WP-0). The full list is compared with
 //! `tests/fixtures/contexts.txt` (use and suffix per line; the prefix is
 //! each repository's own brand constant, compared by the brand fixture),
@@ -10,8 +10,8 @@
 /// `PROTOCOL_CONTEXT ‖ " " ‖ suffix`.
 #[must_use]
 pub fn ctx(suffix: &str) -> Vec<u8> {
-    let mut v = Vec::with_capacity(hermitty_brand::PROTOCOL_CONTEXT.len() + 1 + suffix.len());
-    v.extend_from_slice(hermitty_brand::PROTOCOL_CONTEXT.as_bytes());
+    let mut v = Vec::with_capacity(crabitty_brand::PROTOCOL_CONTEXT.len() + 1 + suffix.len());
+    v.extend_from_slice(crabitty_brand::PROTOCOL_CONTEXT.as_bytes());
     v.push(b' ');
     v.extend_from_slice(suffix.as_bytes());
     v
@@ -42,7 +42,7 @@ pub mod sig {
     /// Broker tickets (8.4).
     pub const BROKER_TICKET: &str = "broker ticket v1";
     /// Grants (Ed25519, services; 9.2). Equals
-    /// [`hermitty_brand::GRANT_CONTEXT`] once prefixed.
+    /// [`crabitty_brand::GRANT_CONTEXT`] once prefixed.
     pub const GRANT: &str = "grant v1";
     /// Phase 5 signed relay requests (reused for sync requests, 11.4).
     pub const RELAY_REQUEST: &str = "relay request v1";
@@ -125,8 +125,8 @@ mod tests {
         for (_, s) in ALL {
             let c = ctx(s);
             assert_eq!(
-                &c[..hermitty_brand::PROTOCOL_CONTEXT.len() + 1],
-                format!("{} ", hermitty_brand::PROTOCOL_CONTEXT).as_bytes()
+                &c[..crabitty_brand::PROTOCOL_CONTEXT.len() + 1],
+                format!("{} ", crabitty_brand::PROTOCOL_CONTEXT).as_bytes()
             );
         }
     }
@@ -173,7 +173,7 @@ mod tests {
     /// signature or the reverse.
     #[test]
     fn signatures_cannot_collide_with_tls_certificate_verify() {
-        let p = hermitty_brand::PROTOCOL_CONTEXT.as_bytes();
+        let p = crabitty_brand::PROTOCOL_CONTEXT.as_bytes();
         assert!(!p.is_empty());
         assert_ne!(p[0], b' ');
         assert!(!p.contains(&0));
@@ -184,6 +184,6 @@ mod tests {
 
     #[test]
     fn grant_context_is_the_brand_constant() {
-        assert_eq!(ctx(sig::GRANT), hermitty_brand::GRANT_CONTEXT.as_bytes());
+        assert_eq!(ctx(sig::GRANT), crabitty_brand::GRANT_CONTEXT.as_bytes());
     }
 }

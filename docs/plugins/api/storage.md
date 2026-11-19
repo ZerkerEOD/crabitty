@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/storage@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/storage@1.0.0-draft.1`.
 
 Per-plugin storage under the plugin's own data directory (spec 6.7). WASI
 filesystem access is not granted: this is the only filesystem a component
@@ -10,7 +10,7 @@ sees, besides files the user picked (`files`).
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::storage` |
+| Rust | `crabitty_plugin_sdk::storage` |
 | Go | `host/storage` |
 
 ## Types

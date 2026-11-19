@@ -56,11 +56,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use hermitty_core::Pane;
-use hermitty_core::session::SessionLink;
-use hermitty_render::GridGeometry;
-use hermitty_session_client::Connection;
-use hermitty_session_proto::ids::SessionId;
+use crabitty_core::Pane;
+use crabitty_core::session::SessionLink;
+use crabitty_render::GridGeometry;
+use crabitty_session_client::Connection;
+use crabitty_session_proto::ids::SessionId;
 
 use self::dial::{AgentConnector, CONNECT_BUDGET, Connector, lock};
 use self::session::{Inner, Start, client_error, hello, parse_session, session_hex, timing};
@@ -268,7 +268,7 @@ pub struct Attached {
 impl Attached {
     /// The attachment as the surface's frame source (`testing::draw_soft`).
     #[cfg(feature = "testing")]
-    pub(crate) fn frame_source(&self) -> Arc<dyn hermitty_mobile_surface::FrameSource> {
+    pub(crate) fn frame_source(&self) -> Arc<dyn crabitty_mobile_surface::FrameSource> {
         self.inner.clone()
     }
 
@@ -297,7 +297,7 @@ pub struct FocusedPane<'a> {
     pub pane: &'a Pane,
     /// Its id in this process (for `SessionLink::want_history`).
     #[allow(dead_code)] // the input module's history follow-up reads it
-    pub pane_id: hermitty_core::layout::PaneId,
+    pub pane_id: crabitty_core::layout::PaneId,
     /// The surface's grid geometry (points to cells).
     pub geometry: GridGeometry,
     /// The attachment is read-only (input refused locally, 5.5).
@@ -573,8 +573,8 @@ pub fn sessions(ctx: &Arc<Ctx>, host: String) -> Completion<Vec<SessionSummary>>
             Ok(l) => l,
             // No paired device is refused `ListSessions`: this one is not
             // (or no longer) paired with the host.
-            Err(hermitty_session_client::ClientError::Daemon {
-                code: hermitty_session_proto::msg::ErrorCode::Forbidden,
+            Err(crabitty_session_client::ClientError::Daemon {
+                code: crabitty_session_proto::msg::ErrorCode::Forbidden,
                 ..
             }) => {
                 c.revoked(&host);
@@ -761,7 +761,7 @@ pub fn attach_surface(s: &Attached, surface: Arc<RenderSurface>) -> Result<(), C
         .ctx
         .upgrade()
         .ok_or_else(|| CoreError::internal("the core is shutting down"))?;
-    let source: Arc<dyn hermitty_mobile_surface::FrameSource> = s.inner.clone();
+    let source: Arc<dyn crabitty_mobile_surface::FrameSource> = s.inner.clone();
     surface.inner.attach(source, &ctx.config.fonts_dir)?;
     s.inner.view_gen.fetch_add(1, Ordering::AcqRel);
     let old = lock(&s.inner.surface).replace(surface);
@@ -810,7 +810,7 @@ pub fn answer_prompt(s: &Attached, id: u64, accept: bool) {
 /// `ChannelPipe`).
 pub struct LinkPipe {
     inner: Weak<Inner>,
-    chan: hermitty_core::session::ChannelId,
+    chan: crabitty_core::session::ChannelId,
 }
 
 impl crate::agents::ChannelPipe for LinkPipe {

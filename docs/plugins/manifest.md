@@ -3,7 +3,7 @@
 Every package has a `plugin.toml` at its root. It is TOML; **unknown keys are errors**; every
 string and list is bounded; the file is at most 64 KiB and nested at most 16 levels. Displayed
 strings (`name`, titles, descriptions) must be plain text: control and bidirectional-formatting
-characters are refused. `hermitty-plugin check DIR` validates a manifest and prints what each
+characters are refused. `crabitty-plugin check DIR` validates a manifest and prints what each
 capability will need at install.
 
 Everything the manifest declares exists before the plugin runs: actions are in the palette, key

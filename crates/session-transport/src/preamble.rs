@@ -2,7 +2,7 @@
 //! (WP-TRANSPORT) writes it, the daemon's connection reader (WP-STREAM)
 //! parses it.
 //!
-//! Fixed 64 bytes: magic [`hermitty_brand::BRIDGE_PREAMBLE_MAGIC`] (8),
+//! Fixed 64 bytes: magic [`crabitty_brand::BRIDGE_PREAMBLE_MAGIC`] (8),
 //! `version: u8 = 1`, `kind: u8` (1 = ssh), `addr_len: u8` (at most 53),
 //! the address bytes, zero padding to 64. The address is the client
 //! address of `SSH_CONNECTION` (its first word), informational only: kept
@@ -43,7 +43,7 @@ pub fn encode(ssh_connection: Option<&str>) -> [u8; PREAMBLE_LEN] {
         .map(|a| &a.as_bytes()[..a.len().min(ADDR_MAX)])
         .unwrap_or_default();
     let mut out = [0u8; PREAMBLE_LEN];
-    out[..8].copy_from_slice(&hermitty_brand::BRIDGE_PREAMBLE_MAGIC);
+    out[..8].copy_from_slice(&crabitty_brand::BRIDGE_PREAMBLE_MAGIC);
     out[8] = PREAMBLE_VERSION;
     out[9] = KIND_SSH;
     out[10] = addr.len() as u8;
@@ -54,14 +54,14 @@ pub fn encode(ssh_connection: Option<&str>) -> [u8; PREAMBLE_LEN] {
 /// Whether the first 8 bytes of a connection announce a preamble.
 #[must_use]
 pub fn is_preamble_magic(first8: &[u8; 8]) -> bool {
-    *first8 == hermitty_brand::BRIDGE_PREAMBLE_MAGIC
+    *first8 == crabitty_brand::BRIDGE_PREAMBLE_MAGIC
 }
 
 /// Parses a whole preamble; `None` when malformed (the connection is then
 /// closed).
 #[must_use]
 pub fn parse(b: &[u8; PREAMBLE_LEN]) -> Option<Preamble> {
-    if b[..8] != hermitty_brand::BRIDGE_PREAMBLE_MAGIC
+    if b[..8] != crabitty_brand::BRIDGE_PREAMBLE_MAGIC
         || b[8] != PREAMBLE_VERSION
         || b[9] != KIND_SSH
     {
@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn golden_round_trip() {
         let p = encode(Some("192.0.2.7 50022 198.51.100.1 22"));
-        assert_eq!(&p[..8], &hermitty_brand::BRIDGE_PREAMBLE_MAGIC);
+        assert_eq!(&p[..8], &crabitty_brand::BRIDGE_PREAMBLE_MAGIC);
         assert_eq!(p[8..11], [1, 1, 9]);
         assert_eq!(&p[11..20], b"192.0.2.7");
         assert!(p[20..].iter().all(|&z| z == 0));

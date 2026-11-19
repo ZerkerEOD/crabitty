@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_config::model::ThemeSetting;
-use hermitty_config::{Config, ReloadEvent};
-use hermitty_render::Renderer;
-use hermitty_text::Discovery;
-use hermitty_vt_core::grid::RowId;
-use hermitty_vt_core::input::Modifiers;
+use crabitty_config::model::ThemeSetting;
+use crabitty_config::{Config, ReloadEvent};
+use crabitty_render::Renderer;
+use crabitty_text::Discovery;
+use crabitty_vt_core::grid::RowId;
+use crabitty_vt_core::input::Modifiers;
 
 use super::actions::local_host_name;
 use super::{BannerKind, DiscoveryPlan, PaneState, Pending, TerminalWindow};
@@ -22,7 +22,7 @@ use crate::layout::{PaneId, TabId};
 use crate::links::{self, OpenDecision};
 use crate::notify::{Decision, NotificationId, NotifyPolicy, Trigger, Visibility};
 use crate::{ConfirmRequest, Host, PromptId, Waker};
-use hermitty_session_proto::intent::Intent;
+use crabitty_session_proto::intent::Intent;
 
 /// How long a fallback request waits before the rate window may admit
 /// the rest of its clusters (the text crate allows 64 per second).
@@ -160,9 +160,9 @@ impl TerminalWindow {
         let text = match crate::env::install_terminfo() {
             Ok(dir) => format!(
                 "Installed the {} terminfo entry in {}; new panes use TERM={}",
-                hermitty_brand::TERM_NAME,
+                crabitty_brand::TERM_NAME,
                 dir.display(),
-                hermitty_brand::TERM_NAME
+                crabitty_brand::TERM_NAME
             ),
             Err(e) => format!("Installing the terminfo entry failed: {e}"),
         };
@@ -275,7 +275,7 @@ impl TerminalWindow {
         let (reporting, link) = {
             let t = st.pane.lock();
             let reporting =
-                t.input_modes().mouse_tracking != hermitty_vt_core::input::MouseTracking::Off;
+                t.input_modes().mouse_tracking != crabitty_vt_core::input::MouseTracking::Off;
             let same = self.link.pane == Some(id) && self.link.cell == Some((col, row));
             let link = if same {
                 self.link.hover.link().cloned()
@@ -466,7 +466,7 @@ impl TerminalWindow {
     /// theme picker (12.3, `Instance::apply_setting`), not from the
     /// palette (6.4).
     pub(super) fn set_theme(&mut self, host: &mut dyn Host, name: &str) -> Result<(), ActionError> {
-        if !hermitty_theme::is_valid_name(name) {
+        if !crabitty_theme::is_valid_name(name) {
             return Err(ActionError::BadArgument(format!(
                 "set_theme: {name:?} is not a theme name"
             )));
@@ -477,7 +477,7 @@ impl TerminalWindow {
         }
         // No watcher (before the first frame, or it could not start).
         let event = match self.process.config().sources() {
-            Some(sources) => match hermitty_config::load(&sources) {
+            Some(sources) => match crabitty_config::load(&sources) {
                 Ok(l) => ReloadEvent::Applied {
                     config: Box::new(l.config),
                     changes: Vec::new(),
@@ -489,7 +489,7 @@ impl TerminalWindow {
             },
             None => {
                 let theme = ThemeSetting::Name(name.to_owned());
-                let colors = hermitty_config::theme_colors(None, &theme)
+                let colors = crabitty_config::theme_colors(None, &theme)
                     .map_err(|_| ActionError::BadArgument(format!("set_theme: {name:?}")))?;
                 let mut c = self.config.clone();
                 c.theme = theme;
@@ -544,7 +544,7 @@ impl TerminalWindow {
     }
 
     fn import_theme_at(&self, path: &Path) -> Result<Vec<String>, String> {
-        use hermitty_theme::import;
+        use crabitty_theme::import;
         let sources = self
             .process
             .config()
@@ -562,7 +562,7 @@ impl TerminalWindow {
             .file_stem()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let fallback = hermitty_theme::slug(&stem).unwrap_or_else(|| "imported".into());
+        let fallback = crabitty_theme::slug(&stem).unwrap_or_else(|| "imported".into());
         let imported =
             import::import_report(&bytes, format, &fallback).map_err(|e| e.to_string())?;
         let mut names = Vec::new();
@@ -614,9 +614,9 @@ impl TerminalWindow {
             .config()
             .sources()
             .ok_or(ActionError::Unavailable("the config files are not known"))?;
-        let event = match hermitty_config::load(&sources) {
+        let event = match crabitty_config::load(&sources) {
             Ok(l) => {
-                let changes = hermitty_config::diff(&self.config, &l.config);
+                let changes = crabitty_config::diff(&self.config, &l.config);
                 ReloadEvent::Applied {
                     config: Box::new(l.config),
                     changes,

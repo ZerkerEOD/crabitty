@@ -7,10 +7,10 @@
 package hooks
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	wh "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_hooks"
-	whg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_hooks_guest"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	wh "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_hooks"
+	whg "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_hooks_guest"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Call is one hook call. Everything in it came from the program that ran

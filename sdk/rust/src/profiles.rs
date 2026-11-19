@@ -3,7 +3,7 @@
 //! `<plugin-id>/<name>`.
 
 use crate::error::{Result, r};
-use crate::generated::hermitty::plugin::profiles as wit;
+use crate::generated::crabitty::plugin::profiles as wit;
 
 pub use wit::Profile;
 

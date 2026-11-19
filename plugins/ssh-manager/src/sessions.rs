@@ -137,7 +137,7 @@ pub fn list_args(ssh_config: Option<&str>, alias: &str) -> Result<Vec<String>, B
             "ConnectTimeout=10",
             "--",
             alias,
-            hermitty_brand::BINARY_NAME,
+            crabitty_brand::BINARY_NAME,
             "ls",
             "--json",
         ]
@@ -149,7 +149,7 @@ pub fn list_args(ssh_config: Option<&str>, alias: &str) -> Result<Vec<String>, B
 /// The command a tab runs to open `target` on `alias` in a session window.
 pub fn open_argv(alias: &str, target: &Target) -> Result<Vec<String>, BadAlias> {
     alias::validate(alias)?;
-    let b = hermitty_brand::BINARY_NAME.to_owned();
+    let b = crabitty_brand::BINARY_NAME.to_owned();
     let host = ["-H".to_owned(), alias.to_owned()];
     let mut v = match target {
         Target::New => vec![b, "new".into()],
@@ -218,7 +218,7 @@ pub fn parse_list(stdout: &[u8]) -> Result<Vec<RemoteSession>, String> {
 mod tests {
     use super::*;
 
-    const B: &str = hermitty_brand::BINARY_NAME;
+    const B: &str = crabitty_brand::BINARY_NAME;
 
     #[test]
     fn list_args_keep_the_alias_after_double_dash_and_fixed_remote_words() {

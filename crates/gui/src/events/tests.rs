@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use hermitty_config::Config;
-use hermitty_core::layout::{PaneId, TabId, WindowId};
-use hermitty_core::notify::{BUILTIN_DESKTOP_RULES, LocalEvents, Trigger};
-use hermitty_core::plugins::{NotifyDelivery, NotifyFailure, NotifyKinds};
-use hermitty_core::session::{LocalEvent, LocalEventKind, LocalEventSink, Presence};
-use hermitty_notify::{
+use crabitty_config::Config;
+use crabitty_core::layout::{PaneId, TabId, WindowId};
+use crabitty_core::notify::{BUILTIN_DESKTOP_RULES, LocalEvents, Trigger};
+use crabitty_core::plugins::{NotifyDelivery, NotifyFailure, NotifyKinds};
+use crabitty_core::session::{LocalEvent, LocalEventKind, LocalEventSink, Presence};
+use crabitty_notify::{
     Cooldowns, Delivery, Event, EventKind, EventLimits, Facts, HostRef, Origin, PaneRef, RuleSet,
     Template,
 };
@@ -28,7 +28,7 @@ const WAIT: Duration = Duration::from_secs(20);
 fn state_dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
         "{}-gui-events-{name}-{}",
-        hermitty_brand::BINARY_NAME,
+        crabitty_brand::BINARY_NAME,
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&d);
@@ -45,9 +45,9 @@ fn config(notify_toml: &str) -> Config {
             .map(|a| a.iter().filter_map(|v| v.as_table().cloned()).collect())
             .unwrap_or_default()
     };
-    c.notify.rule = hermitty_config::remote::RawTables(tables("rule"));
-    c.notify.channel = hermitty_config::remote::RawTables(tables("channel"));
-    c.notify.trigger = hermitty_config::remote::RawTables(tables("trigger"));
+    c.notify.rule = crabitty_config::remote::RawTables(tables("rule"));
+    c.notify.channel = crabitty_config::remote::RawTables(tables("channel"));
+    c.notify.trigger = crabitty_config::remote::RawTables(tables("trigger"));
     c
 }
 
@@ -133,7 +133,7 @@ fn builtin_rules_are_the_phase3_triggers() {
     let builtin: Vec<_> = set.rules().iter().filter(|r| r.is_builtin()).collect();
     assert_eq!(builtin.len(), BUILTIN_DESKTOP_RULES.len());
     for (name, ty) in BUILTIN_DESKTOP_RULES {
-        let full = format!("{}{name}", hermitty_notify::BUILTIN_PREFIX);
+        let full = format!("{}{name}", crabitty_notify::BUILTIN_PREFIX);
         let r = builtin
             .iter()
             .find(|r| r.name() == full)
@@ -479,8 +479,8 @@ channels = [\"t\"]
 "
     ));
     let b = bus(&state, &c);
-    hermitty_session_client::TransportEvents::lost(b.as_ref(), "ssh", Some("prod1"));
-    hermitty_session_client::TransportEvents::restored(b.as_ref(), 4200);
+    crabitty_session_client::TransportEvents::lost(b.as_ref(), "ssh", Some("prod1"));
+    crabitty_session_client::TransportEvents::restored(b.as_ref(), 4200);
     settle(&b);
     let mut l = lines(&state, "t");
     // Two workers deliver the two events, so the file's order is the order
@@ -544,7 +544,7 @@ fn plugin_event_equals_the_daemons() {
         ("dev.example.a", "plugin:dev.example.a/x", "not json"),
     ] {
         let ours = super::plugin_event(&host, plugin, Some(id), ty, data, 5);
-        let theirs = hermitty_sessiond::plugins::plugin_event(&host, plugin, id, ty, data, 5);
+        let theirs = crabitty_sessiond::plugins::plugin_event(&host, plugin, id, ty, data, 5);
         assert_eq!(
             ours.map(|e| e.to_json()),
             theirs.map(|e| e.to_json()),
@@ -609,7 +609,7 @@ channels = ["phone"]
     settle(&b);
     let calls = fake.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
-    // The daemon's endpoint rules (`hermitty_notify::endpoint`): the
+    // The daemon's endpoint rules (`crabitty_notify::endpoint`): the
     // channel's `allow_private` host and the grant for its own endpoint.
     assert_eq!(calls[0].allow_private_host.as_deref(), Some("10.0.0.5"));
     assert_eq!(
@@ -674,7 +674,7 @@ fn a_journal_survives_a_restart_and_is_never_shared() {
     drop(a);
     drop(b);
     {
-        let peek = hermitty_notify::Outbox::open(&store::journal_path(&dir, 1)).unwrap();
+        let peek = crabitty_notify::Outbox::open(&store::journal_path(&dir, 1)).unwrap();
         assert_eq!(peek.stats().pending, 1, "slot 1 holds its delivery");
     }
     // The next GUI takes slot 0 (its pending delivery resumes) and adopts
@@ -684,13 +684,13 @@ fn a_journal_survives_a_restart_and_is_never_shared() {
     assert_eq!(c.adopted, 1);
     assert_eq!(c.outbox.stats().pending, 2);
     // Adopted means settled in the old journal: nobody delivers it twice.
-    let other = hermitty_notify::Outbox::open(&store::journal_path(&dir, 1)).unwrap();
+    let other = crabitty_notify::Outbox::open(&store::journal_path(&dir, 1)).unwrap();
     assert_eq!(other.stats().pending, 0);
     assert!(other.is_settled(ID_B, "t"));
     // And a delivery already held is a duplicate, not a second one.
     assert_eq!(
         c.outbox.enqueue(delivery(ID_B), now).unwrap(),
-        hermitty_notify::Enqueued::Duplicate
+        crabitty_notify::Enqueued::Duplicate
     );
     #[cfg(unix)]
     {
@@ -782,7 +782,7 @@ fn local_events_never_carry_more_than_the_daemons() {
         &host,
         &e,
         Duration::from_secs(10),
-        &hermitty_notify::TriggerSet::default(),
+        &crabitty_notify::TriggerSet::default(),
         &mut Cooldowns::default(),
         SystemTime::now(),
     );

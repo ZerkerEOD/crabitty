@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-plugin-rpc"
+name = "crabitty-plugin-rpc"
 description = "Service-tier plugin RPC (ADR 0114, docs/specs/plugins.md section 8): the frame layer, the control-channel handshake, the call envelope, the value encoding of call payloads, the channel transport and the plugin side, shared by the host, the sandbox launcher and the Rust SDK. WIRE.md is the byte-level description."
 version.workspace = true
 edition.workspace = true
@@ -12,7 +12,7 @@ publish.workspace = true
 # Builds `plugin-rpc-test-service`, the native service the host's
 # end-to-end and sandbox tests launch (`just test` builds every binary with
 # all features). Never part of a release build.
-test-service = ["dep:libc", "dep:hermitty-brand", "dep:hermitty-plugin-api"]
+test-service = ["dep:libc", "dep:crabitty-brand", "dep:crabitty-plugin-api"]
 
 [[bin]]
 name = "plugin-rpc-test-service"
@@ -30,8 +30,8 @@ rustix = { workspace = true, features = ["fs", "net", "std"] }
 
 [dependencies]
 # Test service only (the environment variable prefix, the API version).
-hermitty-brand = { version = "0.0.0", path = "../brand", optional = true }
-hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api", optional = true }
+crabitty-brand = { version = "0.0.0", path = "../brand", optional = true }
+crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api", optional = true }
 # Test service only: the raw `ptrace` probe of the sandbox tests. Already in
 # the lock file; MIT OR Apache-2.0.
 libc = { version = "0.2.191", optional = true }

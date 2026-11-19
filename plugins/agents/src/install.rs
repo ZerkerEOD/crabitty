@@ -61,7 +61,7 @@ pub fn settings_path(agent: Agent) -> &'static str {
 /// digits and `/ . _ + -` without `.`/`..` components. Nothing a shell
 /// would interpret.
 pub fn valid_launcher(p: &str) -> bool {
-    if p == hermitty_brand::BINARY_NAME {
+    if p == crabitty_brand::BINARY_NAME {
         return true;
     }
     p.starts_with('/')
@@ -490,7 +490,7 @@ mod tests {
     #[test]
     fn launcher_paths() {
         assert!(valid_launcher("/opt/x/bin/launcher-1.0"));
-        assert!(valid_launcher(hermitty_brand::BINARY_NAME));
+        assert!(valid_launcher(crabitty_brand::BINARY_NAME));
         for bad in ["launcher", "/a b", "/a;b", "/a/../b", "/$(x)", "/a\"b", ""] {
             assert!(!valid_launcher(bad), "{bad}");
         }

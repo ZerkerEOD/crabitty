@@ -54,6 +54,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-session-proto"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "crabitty-vt-core",
+ "postcard",
+ "ruzstd",
+ "serde",
+ "sha2",
+]
+
+[[package]]
+name = "crabitty-session-proto-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-session-proto",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-vt-core"
+version = "0.0.0"
+
+[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -111,34 +139,6 @@ dependencies = [
  "libc",
  "r-efi",
 ]
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-session-proto"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "hermitty-vt-core",
- "postcard",
- "ruzstd",
- "serde",
- "sha2",
-]
-
-[[package]]
-name = "hermitty-session-proto-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-session-proto",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "hermitty-vt-core"
-version = "0.0.0"
 
 [[package]]
 name = "jobserver"

@@ -5,8 +5,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hermitty_crypto::KeychainStore;
-use hermitty_mobile_push::NotificationContent;
+use crabitty_crypto::KeychainStore;
+use crabitty_mobile_push::NotificationContent;
 
 use super::ctx::{Ctx, Signal};
 use super::error::CoreError;

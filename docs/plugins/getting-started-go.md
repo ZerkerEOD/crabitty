@@ -14,7 +14,7 @@ Go plugins are built with the standard Go toolchain and
   `PATH`. `componentize-go --version` prints `componentize-go 0.5.3`. It needs no network when
   building plugins for this API (it downloads a patched Go only for async WIT worlds, which this API
   does not use).
-- A checkout of the repository: the Go SDK is the Go module `github.com/ZerkerEOD/hermitty/sdk/go`
+- A checkout of the repository: the Go SDK is the Go module `github.com/ZerkerEOD/crabitty/sdk/go`
   in `sdk/go` (Apache-2.0). It is not published yet; plugins use a `replace` directive to the
   checkout.
 - The plugin tool for checking and packaging, as in [Getting started in Rust](getting-started-rust.md#1-toolchain).
@@ -38,9 +38,9 @@ module example.com/my-plugin
 
 go 1.27.1
 
-require github.com/ZerkerEOD/hermitty/sdk/go v0.0.0
+require github.com/ZerkerEOD/crabitty/sdk/go v0.0.0
 
-replace github.com/ZerkerEOD/hermitty/sdk/go => /path/to/checkout/sdk/go
+replace github.com/ZerkerEOD/crabitty/sdk/go => /path/to/checkout/sdk/go
 ```
 
 Run `go mod tidy` once (it adds `go.bytecodealliance.org/pkg`, the runtime support of the
@@ -52,9 +52,9 @@ generated bindings, Apache-2.0).
 package main
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/log"
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/ui"
-	"github.com/ZerkerEOD/hermitty/sdk/go/plugin"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/log"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/ui"
+	"github.com/ZerkerEOD/crabitty/sdk/go/plugin"
 )
 
 func init() {
@@ -101,14 +101,14 @@ Call `plugin.Register` once, from `init`.
 
 ### Host functions
 
-One package per WIT interface under `github.com/ZerkerEOD/hermitty/sdk/go/host/`: `ui`, `terminal`,
+One package per WIT interface under `github.com/ZerkerEOD/crabitty/sdk/go/host/`: `ui`, `terminal`,
 `events`, `storage`, `settings`, `secrets`, `net`, `clipboard`, `timers`, `log`, `files`, `palette`,
 `profiles`, and `types` for the shared types. Each function's documentation names the capability it
 needs. Failures are `*types.Error` values (`Kind` is `types.Denied`, `types.Invalid`, `types.Gone`,
 ...; `Error()` gives `denied: ui.notify`, `gone`, ...); test with `types.IsDenied(err)` or
 `types.KindOf(err)`. Optional values are pointers (`*string`, `*uint64`), nil when absent. The
 `host/log` and `host/net` packages share names with the standard library; alias them if you import
-both (`hlog "github.com/ZerkerEOD/hermitty/sdk/go/host/log"`).
+both (`hlog "github.com/ZerkerEOD/crabitty/sdk/go/host/log"`).
 
 UI elements are struct values with a method:
 
@@ -147,8 +147,8 @@ imports: the interfaces you use plus WASI 0.2 basics, which the host provides wi
 ## 4. Check, try, install
 
 As for Rust: a package directory with `plugin.toml` and `plugin.wasm` only,
-`hermitty-plugin check pkg`, then `hermitty +plugin dev pkg` (with `plugins.developer_mode = true`)
-or `hermitty-plugin pack pkg my.hermitty-plugin` and `hermitty +plugin install my.hermitty-plugin`.
+`crabitty-plugin check pkg`, then `crabitty +plugin dev pkg` (with `plugins.developer_mode = true`)
+or `crabitty-plugin pack pkg my.crabitty-plugin` and `crabitty +plugin install my.crabitty-plugin`.
 
 ## 5. Test
 

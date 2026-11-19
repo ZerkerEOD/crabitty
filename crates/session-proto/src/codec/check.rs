@@ -445,7 +445,7 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             max_frame: mf,
             ..
         } => {
-            if *magic != hermitty_brand::SESSION_PROTO_MAGIC {
+            if *magic != crabitty_brand::SESSION_PROTO_MAGIC {
                 return Err(ProtoError::Malformed("hello magic"));
             }
             s("app version", app_version, NAME_MAX)?;

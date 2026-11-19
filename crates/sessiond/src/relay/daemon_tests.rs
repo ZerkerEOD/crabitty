@@ -7,10 +7,10 @@ use std::io::{Read, Write};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Role};
-use hermitty_session_proto::{Decoder, Encoder, Limits, MAX_MAX_FRAME, Message, features};
-use hermitty_session_transport::{Autostart, ShutdownHandle};
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Role};
+use crabitty_session_proto::{Decoder, Encoder, Limits, MAX_MAX_FRAME, Message, features};
+use crabitty_session_transport::{Autostart, ShutdownHandle};
 
 use crate::msg::{ActorMsg, RelayMsg};
 use crate::testing::{TestDaemon, TestOptions, attach_params};
@@ -30,22 +30,22 @@ struct SocketClient {
 impl SocketClient {
     fn connect(td: &TestDaemon) -> Self {
         let mut t =
-            hermitty_session_transport::connect_local(&td.endpoint(), Autostart::Never).unwrap();
+            crabitty_session_transport::connect_local(&td.endpoint(), Autostart::Never).unwrap();
         let stop = t.shutdown_handle();
         let mut w = t.split_writer().unwrap();
         let hello = Message::Control(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "test".into(),
             client_kind: ClientKind::Ctl,
             features: features::OFFERED,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
             saved_state_versions: vec![6, 5, 4],
             max_frame: MAX_MAX_FRAME,
             resume: false,
         });
         let mut out = Vec::new();
-        Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false)
+        Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false)
             .encode(&hello, &mut out)
             .unwrap();
         w.write_all(&out).unwrap();
@@ -117,7 +117,7 @@ fn root() -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!(
         "relay-daemon-{}-{:08x}",
         std::process::id(),
-        u32::from_le_bytes(hermitty_crypto::random::<4>().unwrap())
+        u32::from_le_bytes(crabitty_crypto::random::<4>().unwrap())
     ));
     let mut b = std::fs::DirBuilder::new();
     {
@@ -252,7 +252,7 @@ fn a_watcher_diagnostic_is_shown_once_on_the_next_attach_of_a_person() {
     ctl.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
     let gui = td.connect_as(ClientKind::Gui, features::OFFERED, Role::ReadWrite);
     gui.send(ControlMsg::Attach {
-        target: hermitty_session_proto::msg::SessionTarget::Name("a".into()),
+        target: crabitty_session_proto::msg::SessionTarget::Name("a".into()),
         params: attach_params(80, 24),
     });
     let ControlMsg::Notify { delivery } =
@@ -262,12 +262,12 @@ fn a_watcher_diagnostic_is_shown_once_on_the_next_attach_of_a_person() {
     };
     assert!(delivery.body.contains("relay.invalid"), "{delivery:?}");
     assert!(!delivery.body.contains('\x1b'), "sanitised: {delivery:?}");
-    assert!(hermitty_notify::is_ulid(&delivery.event_id));
+    assert!(crabitty_notify::is_ulid(&delivery.event_id));
     // Once: the next person's attach gets none (the status answer is
     // queued after anything the attach sent).
     let gui2 = td.connect_as(ClientKind::Gui, features::OFFERED, Role::ReadWrite);
     gui2.send(ControlMsg::Attach {
-        target: hermitty_session_proto::msg::SessionTarget::Name("a".into()),
+        target: crabitty_session_proto::msg::SessionTarget::Name("a".into()),
         params: attach_params(80, 24),
     });
     gui2.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
@@ -309,7 +309,7 @@ fn a_reloaded_relay_url_that_names_another_relay_shows_in_the_status() {
         st.update(|s| {
             s.enrollment = Some(super::state::Enrollment {
                 url: "https://relay-a.invalid".into(),
-                key_id: hermitty_relay_client::encoding::hex_encode(&key_id),
+                key_id: crabitty_relay_client::encoding::hex_encode(&key_id),
                 interval_s: 60,
                 deadline_s: 180,
             });
@@ -440,14 +440,14 @@ fn admin_relay_requests_are_bounded_and_refusals_are_counted() {
 fn a_reloaded_allow_http_private_replaces_the_helper_exchanges_only_when_it_changes() {
     use std::sync::Arc;
     let root = root();
-    let host = hermitty_notify::HostRef {
+    let host = crabitty_notify::HostRef {
         id: "0123456789abcdef".into(),
         label: "h".into(),
         tags: Vec::new(),
     };
-    let config = hermitty_config::remote::Relay::default();
-    let store: Arc<dyn hermitty_crypto::KeyStore> =
-        Arc::new(hermitty_crypto::MemoryKeyStore::default());
+    let config = crabitty_config::remote::Relay::default();
+    let store: Arc<dyn crabitty_crypto::KeyStore> =
+        Arc::new(crabitty_crypto::MemoryKeyStore::default());
     let o = super::RelayOptions::new(root.clone(), Some(store), host, config.clone());
     let svc = super::RelayService::start(o).unwrap();
     let current = || Arc::clone(&*super::lock(&svc.core().exchanges));

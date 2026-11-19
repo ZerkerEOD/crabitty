@@ -14,14 +14,14 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hermitty_crypto::{Identity, context};
-use hermitty_session_tls::{
+use crabitty_crypto::{Identity, context};
+use crabitty_session_tls::{
     ConnPolicy, Duplex, PinnedKeys, TlsTransport, client_config, server_config,
 };
-use hermitty_session_transport::{PeerKind, ShutdownHandle, Transport};
-use hermitty_ws::client_handshake;
-use hermitty_ws::frame::{Frame, Opcode};
-use hermitty_ws::fuzz::{decode_client, encode_server};
+use crabitty_session_transport::{PeerKind, ShutdownHandle, Transport};
+use crabitty_ws::client_handshake;
+use crabitty_ws::frame::{Frame, Opcode};
+use crabitty_ws::fuzz::{decode_client, encode_server};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MIB: usize = 1 << 20;
@@ -81,7 +81,7 @@ struct ServerWriter(TcpStream);
 
 impl Write for ServerWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = buf.len().min(hermitty_ws::MAX_MESSAGE);
+        let n = buf.len().min(crabitty_ws::MAX_MESSAGE);
         self.0.write_all(&encode_server(&Frame {
             fin: true,
             opcode: Opcode::Binary,
@@ -116,7 +116,7 @@ fn accept_ws(listener: &TcpListener) -> Duplex {
     }
     let mut m = key.into_bytes();
     m.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    let accept = STANDARD.encode(hermitty_crypto::sha1_legacy(&m));
+    let accept = STANDARD.encode(crabitty_crypto::sha1_legacy(&m));
     write!(
         w,
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\

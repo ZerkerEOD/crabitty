@@ -30,9 +30,9 @@ mod streams;
 use std::hint::black_box;
 use std::time::Instant;
 
-use hermitty_vt_core::config::{C1Policy, Limits};
-use hermitty_vt_core::parser::{Csi, Dcs, Osc, Parser, Perform, StringKind};
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::config::{C1Policy, Limits};
+use crabitty_vt_core::parser::{Csi, Dcs, Osc, Parser, Perform, StringKind};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use streams::Kind;
 

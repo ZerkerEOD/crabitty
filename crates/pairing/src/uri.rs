@@ -14,11 +14,11 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hermitty_broker_client::{TICKET_LEN, Ticket};
-use hermitty_crypto::KeyId;
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_grant::{Service, ServiceUrl};
-use hermitty_session_proto::text::{NAME_MAX, is_clean};
+use crabitty_broker_client::{TICKET_LEN, Ticket};
+use crabitty_crypto::KeyId;
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_grant::{Service, ServiceUrl};
+use crabitty_session_proto::text::{NAME_MAX, is_clean};
 
 use crate::{PairError, Role, Secret};
 
@@ -145,7 +145,7 @@ impl std::fmt::Display for PairUri {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = format!(
             "{}:v1?d={}&n=",
-            hermitty_brand::PAIR_URI_SCHEME,
+            crabitty_brand::PAIR_URI_SCHEME,
             b64(&self.daemon_key_id.0)
         );
         pct(&mut s, &self.daemon_name);
@@ -224,7 +224,7 @@ impl std::fmt::Display for JoinUri {
     /// The URI. It carries the join secret: shown or pasted only, never
     /// logged (11.3).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut s = format!("{}:v1?k=join&m=", hermitty_brand::PAIR_URI_SCHEME);
+        let mut s = format!("{}:v1?k=join&m=", crabitty_brand::PAIR_URI_SCHEME);
         pct(&mut s, &self.sync_url);
         s.push_str("&i=");
         s.push_str(&b64(&self.mailbox_id));
@@ -271,7 +271,7 @@ impl<'a> Params<'a> {
             }));
         }
         let rest = s
-            .strip_prefix(hermitty_brand::PAIR_URI_SCHEME)
+            .strip_prefix(crabitty_brand::PAIR_URI_SCHEME)
             .and_then(|r| r.strip_prefix(":v1?"))
             .ok_or(PairError::Invalid(match form {
                 Form::Pair => "pairing URI (scheme or version)",
@@ -442,7 +442,7 @@ mod tests {
             join: None,
         };
         let s = u.to_string();
-        let scheme = format!("{}:v1?d=", hermitty_brand::PAIR_URI_SCHEME);
+        let scheme = format!("{}:v1?d=", crabitty_brand::PAIR_URI_SCHEME);
         assert!(s.starts_with(&scheme), "{s}");
         let q = &s[scheme.len() - 2..];
         assert_eq!(

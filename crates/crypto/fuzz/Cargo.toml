@@ -1,9 +1,9 @@
-# cargo-fuzz project for hermitty-crypto (docs/specs/supporter-services.md 23.4).
+# cargo-fuzz project for crabitty-crypto (docs/specs/supporter-services.md 23.4).
 #
 # Kept out of the repository workspace like the other fuzz projects: it
 # declares its own workspace, so the root `cargo` commands, `cargo deny` and
 # `just ci` never see libFuzzer. The target's body is
-# `hermitty_crypto::fuzz::crypto_inputs`, which the crate's stable replay test
+# `crabitty_crypto::fuzz::crypto_inputs`, which the crate's stable replay test
 # (`tests/fuzz_replay.rs`) also runs over `seeds/` and `regressions/`.
 #
 #   cd crates/crypto/fuzz && RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none \
@@ -13,7 +13,7 @@
 # `regressions/<target>/`.
 
 [package]
-name = "hermitty-crypto-fuzz"
+name = "crabitty-crypto-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -25,7 +25,7 @@ cargo-fuzz = true
 [dependencies]
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
-hermitty-crypto = { path = ".." }
+crabitty-crypto = { path = ".." }
 
 [workspace]
 members = ["."]

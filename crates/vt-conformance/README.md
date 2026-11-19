@@ -5,7 +5,7 @@ work package H in `docs/specs/vt-core.md` section 12). `publish = false`. It mus
 dependency of a product crate: it pulls in `wasmtime` and an HTTP client. CI checks this with
 `cargo tree` (see `.github/workflows/ci.yml`).
 
-All commands below are `cargo run -p hermitty-vt-conformance -- <command>`. Engines are
+All commands below are `cargo run -p crabitty-vt-conformance -- <command>`. Engines are
 `null` (`NullEngine`), `oracle` (libghostty-vt 1.0.1 wasm) and `vt-core` (our `Terminal` with
 `conformance_config`, which enables DECRQCRA). Exit codes: 0 ok, 1 the check failed, 2 the run
 could not happen here (something not fetched, no python3, no PTY).
@@ -26,48 +26,48 @@ could not happen here (something not fetched, no python3, no PTY).
 
 ```sh
 # --- fetch (the only network use; everything lands in the user cache) -------------------
-cargo run -p hermitty-vt-conformance -- fetch-oracle       # signature + SHA-256 checked
-cargo run -p hermitty-vt-conformance -- fetch-externals    # esctest2 + vttest, SHA-256 checked;
+cargo run -p crabitty-vt-conformance -- fetch-oracle       # signature + SHA-256 checked
+cargo run -p crabitty-vt-conformance -- fetch-externals    # esctest2 + vttest, SHA-256 checked;
                                                            # builds vttest with cc/gcc/clang + make
 # Offline install: put esctest2.tar.gz and vttest.tar.gz (the pinned archives) in a directory.
-cargo run -p hermitty-vt-conformance -- fetch-externals --from ./archives
+cargo run -p crabitty-vt-conformance -- fetch-externals --from ./archives
 
 # --- differential corpus --------------------------------------------------------------
-cargo run -p hermitty-vt-conformance -- diff --engine null      # exits 1 (Phase 0 evidence)
-cargo run -p hermitty-vt-conformance -- diff --engine oracle    # oracle vs itself, exits 0
-cargo run -p hermitty-vt-conformance -- diff --engine vt-core   # exits 1 until vt-core conforms
-cargo run -p hermitty-vt-conformance -- expect --engine oracle  # oracle vs spec; exits 0 while every
+cargo run -p crabitty-vt-conformance -- diff --engine null      # exits 1 (Phase 0 evidence)
+cargo run -p crabitty-vt-conformance -- diff --engine oracle    # oracle vs itself, exits 0
+cargo run -p crabitty-vt-conformance -- diff --engine vt-core   # exits 1 until vt-core conforms
+cargo run -p crabitty-vt-conformance -- expect --engine oracle  # oracle vs spec; exits 0 while every
                                                                 # mismatch is in oracle-deviations.toml
-cargo run -p hermitty-vt-conformance -- expect --engine vt-core
-cargo run -p hermitty-vt-conformance -- show-case --engine oracle --case recorded/vim-edit
+cargo run -p crabitty-vt-conformance -- expect --engine vt-core
+cargo run -p crabitty-vt-conformance -- show-case --engine oracle --case recorded/vim-edit
 
 # --- esctest2 -------------------------------------------------------------------------
-cargo run -p hermitty-vt-conformance -- esctest --engine oracle                 # report only
-cargo run -p hermitty-vt-conformance -- esctest --engine vt-core                # + ratchet
-cargo run -p hermitty-vt-conformance -- esctest --engine vt-core --include CUPTests
-cargo run -p hermitty-vt-conformance -- esctest --engine vt-core --update-expect \
+cargo run -p crabitty-vt-conformance -- esctest --engine oracle                 # report only
+cargo run -p crabitty-vt-conformance -- esctest --engine vt-core                # + ratchet
+cargo run -p crabitty-vt-conformance -- esctest --engine vt-core --include CUPTests
+cargo run -p crabitty-vt-conformance -- esctest --engine vt-core --update-expect \
     --reason "why the new failures are expected"                                # rewrite ratchet
 # Results: target/conformance/esctest-<engine>.json (or --out <file>).
 
 # --- vttest ---------------------------------------------------------------------------
-cargo run -p hermitty-vt-conformance -- vttest show  --engine oracle --menu 3   # print each pause
-cargo run -p hermitty-vt-conformance -- vttest check --engine vt-core           # compare with goldens
-cargo run -p hermitty-vt-conformance -- vttest bless --engine oracle --menu 1   # rewrite goldens
+cargo run -p crabitty-vt-conformance -- vttest show  --engine oracle --menu 3   # print each pause
+cargo run -p crabitty-vt-conformance -- vttest check --engine vt-core           # compare with goldens
+cargo run -p crabitty-vt-conformance -- vttest bless --engine oracle --menu 1   # rewrite goldens
 
 # --- recording ------------------------------------------------------------------------
-cargo run -p hermitty-vt-conformance -- record --engine oracle \
+cargo run -p crabitty-vt-conformance -- record --engine oracle \
     --script my-session.toml --id recorded/my-session --program-version 1.2
-cargo run -p hermitty-vt-conformance -- pty-run --engine oracle -- some-program   # ad hoc
+cargo run -p crabitty-vt-conformance -- pty-run --engine oracle -- some-program   # ad hoc
 ```
 
-`cargo test -p hermitty-vt-conformance` is offline-safe: tests that need the oracle, esctest2,
+`cargo test -p crabitty-vt-conformance` is offline-safe: tests that need the oracle, esctest2,
 vttest or python3 print `SKIP: …` and pass when they are absent. With everything fetched the
 tests also run esctest2's `CUPTests` against the oracle and `NullEngine` and vttest menu 1
 against its goldens (about 15 s). Full suite runs are commands, not tests.
 
-The cache lives at `<user cache dir>/<brand dir>/conformance/` (`~/.cache/hermitty/…` on Linux,
-`%LOCALAPPDATA%\hermitty\…` on Windows): `oracles/` and `externals/<name>-<commit12>/`. A
-cached file that fails verification is an error, never a silent skip. `HERMITTY_VT_ORACLE`
+The cache lives at `<user cache dir>/<brand dir>/conformance/` (`~/.cache/crabitty/…` on Linux,
+`%LOCALAPPDATA%\crabitty\…` on Windows): `oracles/` and `externals/<name>-<commit12>/`. A
+cached file that fails verification is an error, never a silent skip. `CRABITTY_VT_ORACLE`
 can point at an oracle file elsewhere (still hash-checked).
 
 ## esctest2
@@ -200,7 +200,7 @@ their command lines, menus and printed output; their source is not copied or re-
 ## Still open
 
 1. A CI job that runs `fetch-externals`, `esctest --engine vt-core` (per vt-core change) and
-   `vttest check` (nightly), caching `~/.cache/hermitty/conformance/externals` by the hash of
+   `vttest check` (nightly), caching `~/.cache/crabitty/conformance/externals` by the hash of
    `externals.toml`.
 2. Review of the remaining 136 vttest screens (see the manifest notes); the rest of menu 11.
 3. An `Engine` trait addition the harness would use: line attributes (DECDWL/DECDHL) for menu 4.

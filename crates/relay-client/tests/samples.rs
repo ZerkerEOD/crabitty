@@ -18,9 +18,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hermitty_crypto::{Identity, KeyId, PublicKey, verify};
-use hermitty_relay_client::encoding::{b64_decode_len, b64_encode, hex_decode, hex_encode};
-use hermitty_relay_client::{
+use crabitty_crypto::{Identity, KeyId, PublicKey, verify};
+use crabitty_relay_client::encoding::{b64_decode_len, b64_encode, hex_decode, hex_encode};
+use crabitty_relay_client::{
     EnrollToken, Notice, NoticeHost, NoticeKind, NotifyKey, enroll_context, enroll_pop,
     enroll_proof_bytes, header_names, notice::seal_notice_with_nonce, notice_aad, notice_context,
     open_notice, request_context, signed_bytes, signed_headers,
@@ -103,7 +103,7 @@ struct Pop {
 }
 
 fn format_name() -> String {
-    format!("{} relay samples v1", hermitty_brand::PROTOCOL_CONTEXT)
+    format!("{} relay samples v1", crabitty_brand::PROTOCOL_CONTEXT)
 }
 
 /// The same throw-away test scalars as the Go side (1, RFC 6979's P-256
@@ -337,8 +337,8 @@ fn check(s: &Samples) {
             v[0].clone()
         };
         let key = keys.get(&get(&names[0])).expect("signed by a sample key");
-        let seq: u64 = hermitty_relay_client::encoding::parse_decimal(&get(&names[1])).unwrap();
-        let time: u64 = hermitty_relay_client::encoding::parse_decimal(&get(&names[2])).unwrap();
+        let seq: u64 = crabitty_relay_client::encoding::parse_decimal(&get(&names[1])).unwrap();
+        let time: u64 = crabitty_relay_client::encoding::parse_decimal(&get(&names[2])).unwrap();
         let sig: [u8; 64] = b64_decode_len(&get(&names[3]), 64)
             .unwrap()
             .try_into()
@@ -424,11 +424,11 @@ fn go_samples() -> Option<PathBuf> {
         .join("relay")
         .join("testdata")
         .join("relay_samples.json");
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     if let Some(repo) = std::env::var_os(&var) {
         return Some(PathBuf::from(repo).join(&rel));
     }
-    let name = format!("{}-services", hermitty_brand::DIR_NAME);
+    let name = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&name).join(&rel))
@@ -441,7 +441,7 @@ fn go_samples_verify_when_present() {
         eprintln!(
             "skipping: the Go relay's samples were not found next to this checkout \
              (set {}_SERVICES_REPO to the services repository to cross-verify)",
-            hermitty_brand::ENV_PREFIX
+            crabitty_brand::ENV_PREFIX
         );
         return;
     };

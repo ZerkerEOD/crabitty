@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use hermitty_plugin_api::{Capability, GrantMode, Manifest, TrustLevel};
+use crabitty_plugin_api::{Capability, GrantMode, Manifest, TrustLevel};
 
 /// The outcome of a check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,7 +195,7 @@ impl GrantSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_plugin_api::PluginKind;
+    use crabitty_plugin_api::PluginKind;
 
     fn manifest(caps: &[&str], kind: &str) -> Manifest {
         let list: Vec<String> = caps.iter().map(|c| format!("\"{c}\"")).collect();

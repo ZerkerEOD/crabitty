@@ -26,8 +26,8 @@
 
 use std::fmt::Write as _;
 
-use hermitty_session_proto::msg::SessionInfo;
-use hermitty_session_proto::text::{NAME_MAX, sanitize};
+use crabitty_session_proto::msg::SessionInfo;
+use crabitty_session_proto::text::{NAME_MAX, sanitize};
 
 /// The JSON Schema of the `--json` object (version 1). Shipped as the
 /// documentation of the format; the tests hold the output to it.
@@ -160,8 +160,8 @@ pub(crate) fn table(sessions: &[SessionInfo], now_ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_session_proto::ids::SessionId;
-    use hermitty_session_proto::intent::SizePolicy;
+    use crabitty_session_proto::ids::SessionId;
+    use crabitty_session_proto::intent::SizePolicy;
 
     fn info(id: u64, name: &str) -> SessionInfo {
         SessionInfo {

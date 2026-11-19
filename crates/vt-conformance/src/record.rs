@@ -43,7 +43,7 @@ use serde::Deserialize;
 use crate::pty::{Bridge, Pace, Program};
 use crate::vttest::unescape;
 use crate::{BoxError, EngineKind};
-use hermitty_vt_core::Size;
+use crabitty_vt_core::Size;
 
 /// A file created in the scratch directory before the program starts.
 #[derive(Clone, Debug, Deserialize)]

@@ -8,15 +8,15 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::action::ActionError;
-use hermitty_core::layout::PaneId;
-use hermitty_core::plugins::{
+use crabitty_config::ActionRef;
+use crabitty_core::action::ActionError;
+use crabitty_core::layout::PaneId;
+use crabitty_core::plugins::{
     BridgeError, BridgeStart, BusEvent, ChannelOpen, CommandStart, Contributions, CoreEvent,
     HookReplier, HookRequest, Invocation, NotifyKinds, PluginBridge, PluginRequest, PluginState,
     PluginTable, PluginsConfig, RemoteRequest, UiEvent,
 };
-use hermitty_plugin_package::store::Layout;
+use crabitty_plugin_package::store::Layout;
 
 use crate::env::{HostEnv, HostServices, RequestQueue, lock};
 use crate::hostloop::{HostLoop, HostMsg, LoopConfig};
@@ -71,10 +71,10 @@ pub enum HostMode {
 
 impl HostMode {
     /// The manifest `hosts` value this mode serves.
-    pub fn host_kind(self) -> hermitty_plugin_api::manifest::HostKind {
+    pub fn host_kind(self) -> crabitty_plugin_api::manifest::HostKind {
         match self {
-            Self::Gui => hermitty_plugin_api::manifest::HostKind::Gui,
-            Self::Headless => hermitty_plugin_api::manifest::HostKind::Daemon,
+            Self::Gui => crabitty_plugin_api::manifest::HostKind::Gui,
+            Self::Headless => crabitty_plugin_api::manifest::HostKind::Daemon,
         }
     }
 
@@ -91,7 +91,7 @@ pub struct HostOptions {
     pub layout: Layout,
     /// `[plugins]` at start (later changes arrive as `ConfigReloaded`
     /// and `set_enabled`).
-    pub config: hermitty_config::model::Plugins,
+    pub config: crabitty_config::model::Plugins,
     /// What the host uses from the rest of the application.
     pub services: HostServices,
     /// GUI or session daemon.
@@ -102,7 +102,7 @@ impl HostOptions {
     /// Options with the default services (no keychain, no clipboard
     /// reads, no HTTPS transport, the plugin tool next to the executable
     /// as compiler).
-    pub fn new(layout: Layout, config: hermitty_config::model::Plugins) -> Self {
+    pub fn new(layout: Layout, config: crabitty_config::model::Plugins) -> Self {
         Self {
             layout,
             config,
@@ -230,7 +230,7 @@ impl PluginHost {
 
 impl PluginBridge for PluginHost {
     fn start(&mut self, start: BridgeStart) -> Result<(), BridgeError> {
-        if self.options.mode == HostMode::Gui && !hermitty_core::trace::first_frame_presented() {
+        if self.options.mode == HostMode::Gui && !crabitty_core::trace::first_frame_presented() {
             return Err(BridgeError::BeforeFirstFrame);
         }
         if !self.options.config.enabled {
@@ -276,7 +276,7 @@ impl PluginBridge for PluginHost {
     }
 
     fn run_action(&mut self, action: &ActionRef, context: Invocation) -> Result<(), ActionError> {
-        let Some((plugin, _)) = hermitty_plugin_api::id::split_action(action.id()) else {
+        let Some((plugin, _)) = crabitty_plugin_api::id::split_action(action.id()) else {
             return Err(ActionError::Unknown(action.id().to_owned()));
         };
         let known = lock(&self.contributions)
@@ -389,7 +389,7 @@ impl PluginBridge for PluginHost {
                 .served_channel(&open.name)
                 .ok_or_else(|| "the plugin serves no such channel".to_owned())?;
             if open.read_only
-                && decl.readonly != hermitty_plugin_api::manifest::ChannelReadOnly::Observe
+                && decl.readonly != crabitty_plugin_api::manifest::ChannelReadOnly::Observe
             {
                 return Err("read-only clients cannot open this channel".into());
             }
@@ -405,11 +405,11 @@ impl PluginBridge for PluginHost {
     fn channel_close(&mut self, chan: u64) {
         self.send(HostMsg::ChannelClose {
             chan,
-            reason: hermitty_core::plugins::ChannelEnd::Normal,
+            reason: crabitty_core::plugins::ChannelEnd::Normal,
         });
     }
 
-    fn channel_ended(&mut self, chan: u64, reason: hermitty_core::plugins::ChannelEnd) {
+    fn channel_ended(&mut self, chan: u64, reason: crabitty_core::plugins::ChannelEnd) {
         self.send(HostMsg::ChannelClose { chan, reason });
     }
 

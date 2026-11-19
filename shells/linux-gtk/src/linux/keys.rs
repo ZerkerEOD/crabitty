@@ -10,8 +10,8 @@
 
 use std::collections::HashSet;
 
-use hermitty_core::PhysicalKey;
-use hermitty_core::input::{KeyEventKind, KeypadKey, Modifiers, NamedKey};
+use crabitty_core::PhysicalKey;
+use crabitty_core::input::{KeyEventKind, KeypadKey, Modifiers, NamedKey};
 
 /// X11 and Wayland keycodes are evdev codes plus 8 (XKB's `evdev` keycodes
 /// file; GDK reports the XKB keycode on both backends).
@@ -449,7 +449,7 @@ pub(crate) enum ScrollUnit {
     Pixels,
 }
 
-/// Turns GTK scroll deltas into [`hermitty_core::ScrollInput::lines`].
+/// Turns GTK scroll deltas into [`crabitty_core::ScrollInput::lines`].
 ///
 /// - Wheel: fractions of a notch (high-resolution wheels) are accumulated
 ///   and only whole notches are emitted, each worth `scroll_lines` lines,

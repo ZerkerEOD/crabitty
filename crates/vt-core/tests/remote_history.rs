@@ -6,9 +6,9 @@
 //! exactly what the engine it mirrors saves, and stays equal under further
 //! bytes and resizes.
 
-use hermitty_vt_core::grid::{Cell, CellFlags, LineAttr, LinkSpan, Row, RowError, StyleId};
-use hermitty_vt_core::snapshot::{RestoreError, SaveOptions, SavedHistoryPage, SavedState};
-use hermitty_vt_core::{Color, Config, Size, Style, Terminal};
+use crabitty_vt_core::grid::{Cell, CellFlags, LineAttr, LinkSpan, Row, RowError, StyleId};
+use crabitty_vt_core::snapshot::{RestoreError, SaveOptions, SavedHistoryPage, SavedState};
+use crabitty_vt_core::{Color, Config, Size, Style, Terminal};
 
 /// xorshift64*: deterministic randomness for the property.
 struct Rng(u64);
@@ -272,7 +272,7 @@ fn hostile_or_stale_pages_are_refused_and_change_nothing() {
         let span = LinkSpan {
             start: 0,
             end: 10,
-            link: hermitty_vt_core::grid::HyperlinkId::new(n).unwrap(),
+            link: crabitty_vt_core::grid::HyperlinkId::new(n).unwrap(),
         };
         Row::from_parts(cells, false, LineAttr::Single, vec![], vec![span], vec![]).unwrap()
     };
@@ -392,7 +392,7 @@ fn byte_capped(cols: u16, rows: u16, bytes: u64) -> Config {
     let mut c = config(
         cols,
         rows,
-        hermitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS,
+        crabitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS,
     );
     c.limits.scrollback_max_bytes = bytes;
     c

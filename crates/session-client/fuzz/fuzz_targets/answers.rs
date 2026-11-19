@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_session_client::fuzz::answers(data);
+    crabitty_session_client::fuzz::answers(data);
 });

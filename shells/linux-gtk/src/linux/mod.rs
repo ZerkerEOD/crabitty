@@ -30,9 +30,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crabitty_core::{ExitAfter, LaunchOptions};
 use gtk4::glib;
 use gtk4::prelude::*;
-use hermitty_core::{ExitAfter, LaunchOptions};
 
 mod about;
 pub(crate) mod app;
@@ -75,13 +75,13 @@ pub(crate) struct RunConfig {
     waker: Arc<waker::GlibWaker>,
     /// The single-instance endpoint, bound before the toolkit started;
     /// served after the first frame.
-    listener: Option<hermitty_ipc::Listener>,
+    listener: Option<crabitty_ipc::Listener>,
 }
 
 /// The start-up sequence (spec 12). Must be called on the main thread
 /// before the process has started any other thread (the listener's
 /// accept thread starts only after the first frame).
-pub(crate) fn run(options: LaunchOptions, listener: Option<hermitty_ipc::Listener>) -> ExitCode {
+pub(crate) fn run(options: LaunchOptions, listener: Option<crabitty_ipc::Listener>) -> ExitCode {
     let mut stages = Stages::start();
     // Rule 1: before any thread exists.
     let injected: Vec<OsString> = startup::apply_env_rules();
@@ -137,7 +137,7 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
     } = config;
     if let Err(e) = startup::init_gtk() {
         let failure = format!("cannot initialise GTK: {e}");
-        eprintln!("{}: {failure}", hermitty_brand::BINARY_NAME);
+        eprintln!("{}: {failure}", crabitty_brand::BINARY_NAME);
         return Outcome {
             failure: Some(failure),
             stages,
@@ -145,7 +145,7 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
         };
     }
     stages.toolkit_init = Some(Instant::now());
-    hermitty_core::trace::mark("toolkit_init");
+    crabitty_core::trace::mark("toolkit_init");
 
     let Some(display) = gtk4::gdk::Display::default() else {
         return Outcome {
@@ -159,7 +159,7 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
         Ok(t) => t,
         Err(e) => {
             let failure = format!("cannot load the font: {e}");
-            eprintln!("{}: {failure}", hermitty_brand::BINARY_NAME);
+            eprintln!("{}: {failure}", crabitty_brand::BINARY_NAME);
             return Outcome {
                 failure: Some(failure),
                 stages,

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use hermitty_text::{Discovery, FaceRecord, FontConfig, FontSystem, Scale};
+use crabitty_text::{Discovery, FaceRecord, FontConfig, FontSystem, Scale};
 
 use crate::{FontSetup, SurfaceError};
 
@@ -188,7 +188,7 @@ impl Fonts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_text::test_fonts;
+    use crabitty_text::test_fonts;
 
     fn setup(size_pt: f32) -> FontSetup {
         FontSetup {

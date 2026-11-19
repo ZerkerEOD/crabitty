@@ -6,9 +6,9 @@
 package channels
 
 import (
-	wc "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_channels"
-	wcg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_channels_guest"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	wc "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_channels"
+	wcg "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_channels_guest"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Role is a client's role on its session.

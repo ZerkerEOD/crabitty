@@ -20,11 +20,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use hermitty_session_client::{Connection, HelloOptions};
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg};
-use hermitty_session_transport::{Autostart, Endpoint, connect_local};
-use hermitty_sessiond::testing::{built_binary, private_root};
+use crabitty_session_client::{Connection, HelloOptions};
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg};
+use crabitty_session_transport::{Autostart, Endpoint, connect_local};
+use crabitty_sessiond::testing::{built_binary, private_root};
 
 const SLOW: Duration = Duration::from_secs(60);
 
@@ -56,7 +56,7 @@ impl Root {
     fn new() -> Self {
         use std::os::unix::fs::DirBuilderExt as _;
         let dir = private_root().expect("private root");
-        let config = format!("config/{}", hermitty_brand::DIR_NAME);
+        let config = format!("config/{}", crabitty_brand::DIR_NAME);
         for sub in ["home", &config, "state", "data", "cache", "run", "s"] {
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -67,7 +67,7 @@ impl Root {
         Self {
             socket: dir
                 .join("s")
-                .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME)),
+                .join(format!("{}.sock", crabitty_brand::SESSION_SOCKET_NAME)),
             dir,
         }
     }
@@ -76,7 +76,7 @@ impl Root {
         std::fs::write(
             self.dir
                 .join("config")
-                .join(hermitty_brand::DIR_NAME)
+                .join(crabitty_brand::DIR_NAME)
                 .join("config.toml"),
             config(options),
         )
@@ -85,7 +85,7 @@ impl Root {
 
     fn spawn(&self, exe: &Path, log: &str) -> Child {
         let d = |s: &str| self.dir.join(s).display().to_string();
-        let p = hermitty_brand::ENV_PREFIX;
+        let p = crabitty_brand::ENV_PREFIX;
         Command::new(exe)
             .args(["daemon", "--foreground"])
             .env_clear()
@@ -145,7 +145,7 @@ impl Root {
         std::fs::read_to_string(
             self.dir
                 .join("state")
-                .join(hermitty_brand::DIR_NAME)
+                .join(crabitty_brand::DIR_NAME)
                 .join("sessiond")
                 .join("test-channels")
                 .join("out.jsonl"),
@@ -161,7 +161,7 @@ impl Drop for Root {
     fn drop(&mut self) {
         // A daemon of this root still running (the test failed before it
         // stopped it) is stopped through its endpoint.
-        let guard = hermitty_sessiond::testing::DaemonGuard::new(Endpoint {
+        let guard = crabitty_sessiond::testing::DaemonGuard::new(Endpoint {
             path: self.socket.clone(),
         });
         let _ = guard.stop(Duration::from_secs(5));
@@ -219,7 +219,7 @@ fn crash_during_delivery(exe: &Path, options: &str) -> (usize, usize, Root) {
 #[test]
 fn a_killed_daemon_delivers_from_its_outbox_after_the_restart() {
     const NAME: &str = "exit_events_kill (SIGKILL mid-delivery)";
-    let Some(exe) = built_binary(hermitty_brand::SESSION_BINARY_NAME) else {
+    let Some(exe) = built_binary(crabitty_brand::SESSION_BINARY_NAME) else {
         return support::skip(
             NAME,
             "the session executable is not built (`cargo build --workspace --bins` first)",

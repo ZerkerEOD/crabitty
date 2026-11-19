@@ -21,8 +21,8 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crabitty_config::ActionRef;
 use gtk4::prelude::*;
-use hermitty_config::ActionRef;
 
 use super::super::window::Shell;
 use super::{
@@ -47,7 +47,7 @@ pub(crate) const BUNDLED: [&str; 6] = [
 
 /// The plugins the settings page lists (the host's summaries) and their
 /// states.
-fn summaries(shell: &Rc<Shell>) -> Vec<(String, hermitty_core::plugins::PluginState)> {
+fn summaries(shell: &Rc<Shell>) -> Vec<(String, crabitty_core::plugins::PluginState)> {
     shell
         .app()
         .and_then(|app| {
@@ -73,17 +73,17 @@ fn set_enabled(shell: &Rc<Shell>, id: &str, on: bool) {
 /// Installs the GUI's plugin host factory over the platform store, with
 /// the bundled directory and the plugin tool the test names.
 pub(crate) fn install_host() {
-    let mut f = hermitty_plugin_host::platform::PlatformFactory::new();
+    let mut f = crabitty_plugin_host::platform::PlatformFactory::new();
     if let Some(t) = std::env::var_os("SMOKE_PLUGIN_TOOL") {
         f = f.with_tool(t.into());
     }
     if let Some(b) = std::env::var_os("SMOKE_BUNDLED")
-        && let Some(mut layout) = hermitty_plugin_package::store::Layout::platform()
+        && let Some(mut layout) = crabitty_plugin_package::store::Layout::platform()
     {
         layout.bundled = Some(PathBuf::from(b));
         f = f.with_layout(layout);
     }
-    hermitty_core::plugins::set_bridge_factory(std::sync::Arc::new(f));
+    crabitty_core::plugins::set_bridge_factory(std::sync::Arc::new(f));
 }
 
 fn listed(shell: &Rc<Shell>, action: &str) -> bool {
@@ -130,7 +130,7 @@ fn audit_log_text() -> String {
         return String::new();
     };
     let dir = Path::new(&data)
-        .join(hermitty_brand::DIR_NAME)
+        .join(crabitty_brand::DIR_NAME)
         .join("plugins")
         .join(AUDIT)
         .join("data")
@@ -287,7 +287,7 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         let off = wait(patient(10), || {
             summaries(&shell)
                 .iter()
-                .any(|(h, s)| h == id && *s == hermitty_core::plugins::PluginState::Disabled)
+                .any(|(h, s)| h == id && *s == crabitty_core::plugins::PluginState::Disabled)
         })
         .await;
         if !off {
@@ -308,7 +308,7 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
                 t.tray()
                     .tasks()
                     .iter()
-                    .all(|k| !matches!(k.state, hermitty_core::park::TaskState::Running))
+                    .all(|k| !matches!(k.state, crabitty_core::park::TaskState::Running))
             })
             .unwrap_or(true)
     })

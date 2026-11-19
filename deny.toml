@@ -8,7 +8,7 @@ yanked = "deny"
 ignore = [
   # Phase 7 (docs/specs/mobile.md 19.2): basic-toml is unmaintained (no
   # vulnerability); it is reached only through askama in uniffi_bindgen,
-  # i.e. the developer-run binding generator behind hermitty-mobile-core's
+  # i.e. the developer-run binding generator behind crabitty-mobile-core's
   # `bindgen` feature. No product library links it (the phone library is
   # built without `bindgen`). Revisit when UniFFI moves off it.
   { id = "RUSTSEC-2026-0374", reason = "unmaintained, binding generator only (feature bindgen)" },
@@ -34,7 +34,7 @@ allow = [
 # (plugins/notify-email, Unix only: the sandboxed plugin cannot read the
 # system's certificate files, so the roots travel with it; ADR 0130's ADR 0108
 # amendment), and is also reached through ureq in the developer-only
-# hermitty-vt-conformance (oracle download) and hermitty-vt-unicode-gen
+# crabitty-vt-conformance (oracle download) and crabitty-vt-unicode-gen
 # (Unicode data download) crates. `just plugin-guards` keeps it out of the
 # product executables and the plugin host.
 exceptions = [

@@ -23,9 +23,9 @@ mod exit7_common;
 
 use std::time::Duration;
 
+use crabitty_mobile_core::{CoreError, DeviceRole, fingerprint_of};
+use crabitty_sessiond::testing::TestDaemon;
 use exit7_common::{Phone, T, invite, tls_daemon, until, wait};
-use hermitty_mobile_core::{CoreError, DeviceRole, fingerprint_of};
-use hermitty_sessiond::testing::TestDaemon;
 
 /// The access log's lines whose action is `pair`.
 fn pair_records(td: &TestDaemon) -> usize {
@@ -56,8 +56,8 @@ fn the_fingerprint_comes_first_a_wrong_key_sends_no_proof_and_the_right_one_pair
     let td = tls_daemon(|_| {});
     let admin = td.connect();
     let inv = invite(&admin, DeviceRole::ReadOnly, true, false, false);
-    let (prefix, secret16) = hermitty_pairing::short_form(&inv.inv_id, &inv.secret);
-    let code = hermitty_pairing::short_code_encode(prefix, &secret16);
+    let (prefix, secret16) = crabitty_pairing::short_form(&inv.inv_id, &inv.secret);
+    let code = crabitty_pairing::short_code_encode(prefix, &secret16);
     let endpoint = format!("localhost:{}", td.tls_addr().expect("listener").port());
     let daemon = td.tls_key().expect("the listener's key");
     let reg = td.device_service().expect("registry");
@@ -87,7 +87,7 @@ fn the_fingerprint_comes_first_a_wrong_key_sends_no_proof_and_the_right_one_pair
     assert_eq!(pair_records(&td), 0, "no pair record after the check");
 
     // Step 2 with a key the user did not see: refused before any proof.
-    let wrong = hermitty_crypto::Identity::generate()
+    let wrong = crabitty_crypto::Identity::generate()
         .unwrap()
         .key_id()
         .hex();
@@ -133,8 +133,8 @@ fn a_wrong_code_is_refused_and_pairs_nothing() {
     let td = tls_daemon(|_| {});
     let admin = td.connect();
     let inv = invite(&admin, DeviceRole::ReadWrite, true, false, false);
-    let (prefix, _) = hermitty_pairing::short_form(&inv.inv_id, &inv.secret);
-    let code = hermitty_pairing::short_code_encode(prefix, &[0x11; 16]);
+    let (prefix, _) = crabitty_pairing::short_form(&inv.inv_id, &inv.secret);
+    let code = crabitty_pairing::short_code_encode(prefix, &[0x11; 16]);
     let endpoint = td.tls_addr().expect("listener").to_string();
     let phone = Phone::new("e3 wrong code");
     let check = wait(phone.core.pair_check(endpoint.clone(), code.clone())).expect("checked");

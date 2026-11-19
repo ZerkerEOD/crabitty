@@ -8,8 +8,8 @@
 
 mod term_support;
 
-use hermitty_vt_core::config::Identity;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::config::Identity;
+use crabitty_vt_core::{Config, Size, Terminal};
 use term_support::*;
 
 /// 80 x 24 with an XTVERSION answer, as the product configures it.

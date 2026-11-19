@@ -523,7 +523,7 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 **Secrets and `Debug`** (J2): the Rust types' `Debug` never prints
 `secret`, `uri`, `proof`, `wrap`, `ticket`, `grant`, `token`, `k_notify`,
 `resume_token`, `recovery_code`, `short_code`, `SecretSet.value`, or a `url`
-field holding userinfo (`hermitty_session_proto::redact`); the wire is not
+field holding userinfo (`crabitty_session_proto::redact`); the wire is not
 affected.
 
 The layout document's own caps are `LayoutDoc::validate`'s (spec 6.13).

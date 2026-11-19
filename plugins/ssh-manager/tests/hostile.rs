@@ -1,13 +1,13 @@
 //! Hostile files (plugins spec 14.2: the `ssh_config` parser is fuzzed):
 //! a deterministic mutation run on stable Rust, in the style of the
 //! hostile-manifest and wire tests, through the same body the cargo-fuzz
-//! target runs (`hermitty_plugin_ssh_manager::fuzz::input`); pathological
+//! target runs (`crabitty_plugin_ssh_manager::fuzz::input`); pathological
 //! inputs (huge, deep includes, long lines, binary); and a replay of the
 //! fuzz project's committed seeds and regressions.
 
 use std::path::PathBuf;
 
-use hermitty_plugin_ssh_manager::fuzz;
+use crabitty_plugin_ssh_manager::fuzz;
 
 /// xorshift64*: the same run on every machine.
 struct Rng(u64);

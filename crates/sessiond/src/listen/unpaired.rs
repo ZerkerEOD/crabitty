@@ -17,12 +17,12 @@
 
 use std::io::{Read, Write};
 
-use hermitty_crypto::PublicKey;
-use hermitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, RefuseReason};
-use hermitty_session_proto::{
+use crabitty_crypto::PublicKey;
+use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, RefuseReason};
+use crabitty_session_proto::{
     Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Lane, Limits, Message, kind_of,
 };
-use hermitty_session_transport::PeerInfo;
+use crabitty_session_transport::PeerInfo;
 
 use crate::conn::{HelloOutcome, ServerInfo, check_hello_header, negotiate};
 use crate::msg::{DevicesPort, ExporterSource};
@@ -72,7 +72,7 @@ fn pair_request_kind() -> u8 {
     kind_of(&Message::Control(ControlMsg::PairRequest {
         inv_id: [0; 16],
         name: String::new(),
-        platform: hermitty_session_proto::msg::Platform::Other,
+        platform: crabitty_session_proto::msg::Platform::Other,
         install_id: [0; 16],
         proof: [0; 32],
     }))
@@ -125,10 +125,10 @@ fn exchange<T: Read + Write>(
                 t,
                 ControlMsg::Refused {
                     reason: RefuseReason::Forbidden,
-                    daemon_versions: [hermitty_session_proto::PROTO_VERSION.0; 2],
+                    daemon_versions: [crabitty_session_proto::PROTO_VERSION.0; 2],
                     message: NOT_PAIRED.to_owned(),
                 },
-                hermitty_session_proto::MIN_MAX_FRAME,
+                crabitty_session_proto::MIN_MAX_FRAME,
             );
             return Err(Outcome::Closed("a resume from a key that is not paired"));
         }
@@ -137,7 +137,7 @@ fn exchange<T: Read + Write>(
             info
         }
         HelloOutcome::Refuse(m) => {
-            let _ = send(t, m, hermitty_session_proto::MIN_MAX_FRAME);
+            let _ = send(t, m, crabitty_session_proto::MIN_MAX_FRAME);
             return Err(Outcome::Closed("hello refused"));
         }
         HelloOutcome::Close(_) => return Err(Outcome::Closed("not a hello")),

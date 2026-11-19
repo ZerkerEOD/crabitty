@@ -20,7 +20,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use common::{Collector, command, options};
-use hermitty_pty::handover::{self, Gate, Gated, PtyHandover};
+use crabitty_pty::handover::{self, Gate, Gated, PtyHandover};
 
 const HELPER: &str = "PTY_HANDOVER_TEST_OLD_DAEMON";
 
@@ -33,7 +33,7 @@ fn old_daemon_helper() {
         return;
     }
     let chan = handover::claim_channel().expect("channel");
-    let pty = hermitty_pty::spawn(&options(command("sh", &[]))).expect("spawn");
+    let pty = crabitty_pty::spawn(&options(command("sh", &[]))).expect("spawn");
     let h = pty.control.handover().expect("handover");
     let pid = h.pid.to_le_bytes();
     handover::send_fds(&chan, &pid, &[h.master.as_fd(), h.pidfd.as_fd()]).expect("send");
@@ -170,7 +170,7 @@ fn terminating_an_adopted_pty_hangs_up_its_process_group() {
 
 #[test]
 fn a_released_control_never_signals() {
-    let pty = hermitty_pty::spawn(&options(command("sleep", &["30"]))).unwrap();
+    let pty = crabitty_pty::spawn(&options(command("sleep", &["30"]))).unwrap();
     let pid = pty.child.id();
     pty.control.release();
     pty.control.terminate();
@@ -199,7 +199,7 @@ fn wait_gone_quick(pid: u32) -> bool {
 
 #[test]
 fn a_gated_read_pauses_without_consuming_and_resumes() {
-    let pty = hermitty_pty::spawn(&options(command("sh", &[]))).unwrap();
+    let pty = crabitty_pty::spawn(&options(command("sh", &[]))).unwrap();
     let gate = std::sync::Arc::new(Gate::new().unwrap());
     let mut reader = pty.reader;
     reader.set_nonblocking().unwrap();
@@ -262,7 +262,7 @@ fn a_gated_read_pauses_without_consuming_and_resumes() {
 fn a_gated_write_to_a_program_that_does_not_read_can_be_paused() {
     // `sleep` never reads its input: the PTY's input buffer fills and a
     // plain write would block for ever.
-    let pty = hermitty_pty::spawn(&options(command("sleep", &["30"]))).unwrap();
+    let pty = crabitty_pty::spawn(&options(command("sleep", &["30"]))).unwrap();
     let gate = std::sync::Arc::new(Gate::new().unwrap());
     pty.reader.set_nonblocking().unwrap();
     let g = std::sync::Arc::clone(&gate);
@@ -310,7 +310,7 @@ fn descriptors_pass_and_the_peer_is_known() {
 
 #[test]
 fn adopt_refuses_a_pidfd_of_another_process() {
-    let pty = hermitty_pty::spawn(&options(command("sleep", &["30"]))).unwrap();
+    let pty = crabitty_pty::spawn(&options(command("sleep", &["30"]))).unwrap();
     let h = pty.control.handover().unwrap();
     let wrong = PtyHandover {
         master: h.master,

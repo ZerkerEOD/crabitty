@@ -36,7 +36,7 @@ pub fn ticket(data: &[u8]) {
     // The first 65 bytes as a key, the rest as a ticket: verification of
     // hostile keys and tickets never panics.
     if data.len() > 65
-        && let Ok(k) = hermitty_crypto::PublicKey::from_sec1(&data[..65])
+        && let Ok(k) = crabitty_crypto::PublicKey::from_sec1(&data[..65])
         && let Ok(t) = Ticket::from_bytes(&data[65..])
     {
         let _ = t.verify(&k);

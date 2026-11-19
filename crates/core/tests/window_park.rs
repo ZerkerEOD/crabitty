@@ -9,18 +9,18 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_config::model::{ConfirmClose, RestoreReplaces};
-use hermitty_core::action::ActionError;
-use hermitty_core::instance::PaneRequest;
-use hermitty_core::jobs::JobsToken;
-use hermitty_core::layout::{Axis, Node, PaneId};
-use hermitty_core::palette::PaletteMode;
-use hermitty_core::park::{MAX_PARKED, TaskState};
-use hermitty_core::{InputEvent, KeyInput, MouseInput, MouseInputKind, Pane, PaneEvent, PaneInput};
-use hermitty_pty::ExitStatus;
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
+use crabitty_config::ActionRef;
+use crabitty_config::model::{ConfirmClose, RestoreReplaces};
+use crabitty_core::action::ActionError;
+use crabitty_core::instance::PaneRequest;
+use crabitty_core::jobs::JobsToken;
+use crabitty_core::layout::{Axis, Node, PaneId};
+use crabitty_core::palette::PaletteMode;
+use crabitty_core::park::{MAX_PARKED, TaskState};
+use crabitty_core::{InputEvent, KeyInput, MouseInput, MouseInputKind, Pane, PaneEvent, PaneInput};
+use crabitty_pty::ExitStatus;
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
 use support::{Harness, Sink, TestWaker, config};
 
 const TOKEN: &str = "00112233445566778899aabbccddeeff";
@@ -41,12 +41,12 @@ fn shells(h: &mut Harness) -> Spawns {
     let waker: Arc<TestWaker> = h.waker.clone();
     h.window
         .set_pane_spawner(Box::new(move |req: &PaneRequest| {
-            let size = hermitty_vt_core::Size::new(req.size.cols, req.size.rows);
-            let engine = hermitty_core::apply::engine_config(&req.config, size);
+            let size = crabitty_vt_core::Size::new(req.size.cols, req.size.rows);
+            let engine = crabitty_core::apply::engine_config(&req.config, size);
             let sink = Arc::new(Sink::default());
             let (mut pane, input) =
                 Pane::from_source(Terminal::new(engine), sink.clone(), waker.clone());
-            pane.set_launch(hermitty_core::PaneLaunch {
+            pane.set_launch(crabitty_core::PaneLaunch {
                 integrated: true,
                 program: "bash".into(),
                 jobs_token: JobsToken::from_text(TOKEN),
@@ -355,7 +355,7 @@ fn a_parked_pane_keeps_its_size_and_is_resized_once_on_restore() {
     let g = h.window.renderer().geometry();
     h.window.surface_changed(
         &mut h.host,
-        hermitty_core::render::SurfaceSize {
+        crabitty_core::render::SurfaceSize {
             width: g.surface.width + 200,
             height: g.surface.height + 80,
             scale: g.surface.scale,
@@ -539,7 +539,7 @@ fn restoring_by_picker_with_two_parked_tasks() {
             .any(|r| r.starts_with("Restore in a new tab: scan two"))
     );
     // Type to filter, Enter runs the row.
-    h.send(InputEvent::Ime(hermitty_core::ImeEvent::Commit(
+    h.send(InputEvent::Ime(crabitty_core::ImeEvent::Commit(
         "here two".into(),
     )));
     let top = h
@@ -602,7 +602,7 @@ fn restoring_here_closes_an_idle_shell_or_parks_the_pane() {
     c.parking.restore_replaces = RestoreReplaces::Park;
     h.window.config_reloaded(
         &mut h.host,
-        hermitty_config::ReloadEvent::Applied {
+        crabitty_config::ReloadEvent::Applied {
             config: Box::new(c),
             changes: Vec::new(),
             warnings: Vec::new(),
@@ -674,7 +674,7 @@ fn dismissing_a_running_task_asks_first() {
     c.tabs.confirm_close = ConfirmClose::Never;
     h.window.config_reloaded(
         &mut h.host,
-        hermitty_config::ReloadEvent::Applied {
+        crabitty_config::ReloadEvent::Applied {
             config: Box::new(c),
             changes: Vec::new(),
             warnings: Vec::new(),
@@ -808,7 +808,7 @@ fn clicks_on_the_band_restore_toggle_and_dismiss() {
 
 // ------------------------------------------------------------ Ctrl+Z
 
-fn ctrl_z_config() -> hermitty_config::Config {
+fn ctrl_z_config() -> crabitty_config::Config {
     let mut c = config();
     c.parking.ctrl_z = true;
     c
@@ -998,7 +998,7 @@ fn a_finished_job_gives_a_notice_unless_the_user_brought_it_back() {
     prompt(&mut h, &s, 0, None, "2:r:sleep 9");
     h.window.config_reloaded(
         &mut h.host,
-        hermitty_config::ReloadEvent::Applied {
+        crabitty_config::ReloadEvent::Applied {
             config: Box::new(config()),
             changes: Vec::new(),
             warnings: Vec::new(),
@@ -1016,15 +1016,15 @@ fn a_finished_job_gives_a_notice_unless_the_user_brought_it_back() {
 /// "make" finished while parked (unseen). Returns the window and the time
 /// just before the scan started (for a deterministic elapsed time).
 fn golden_window(theme: &str) -> (Harness, Spawns, Instant) {
-    let mut c = hermitty_config::parse_str(
+    let mut c = crabitty_config::parse_str(
         &format!("theme = \"{theme}\""),
-        hermitty_config::Layer::User,
+        crabitty_config::Layer::User,
     )
     .expect("theme resolves")
     .config;
     c.font.family = vec!["TestMono".into()];
     c.font.size = 12.0;
-    c.font.hinting = hermitty_config::model::Hinting::None;
+    c.font.hinting = crabitty_config::model::Hinting::None;
     c.cursor.blink = false;
     let mut h = Harness::with_config(80, 24, c);
     let s = shells(&mut h);
@@ -1046,9 +1046,9 @@ fn golden_window(theme: &str) -> (Harness, Spawns, Instant) {
 }
 
 /// Renders at `now` (the cards' elapsed times follow the frame's clock).
-fn render_at(h: &mut Harness, now: Instant) -> hermitty_core::render::Image {
+fn render_at(h: &mut Harness, now: Instant) -> crabitty_core::render::Image {
     h.window.on_wake(&mut h.host, now);
-    let mut img = hermitty_core::render::Image::new(1, 1);
+    let mut img = crabitty_core::render::Image::new(1, 1);
     h.window
         .render(&mut h.backend, &mut img, now)
         .expect("soft backend draws");
@@ -1090,9 +1090,9 @@ fn panes_keep_axis_after_restore_split() {
 /// strip, its segments and the indicator stay exactly where they were.
 #[test]
 fn the_tray_band_leaves_status_segments_and_the_indicator_in_place() {
-    use hermitty_core::plugins::{PluginState, PluginSummary, StatusSegment, Tone};
+    use crabitty_core::plugins::{PluginState, PluginSummary, StatusSegment, Tone};
     let mut c = config();
-    c.tabs.show = hermitty_config::model::TabBarMode::Always;
+    c.tabs.show = crabitty_config::model::TabBarMode::Always;
     let mut h = Harness::with_config(100, 30, c);
     let _s = shells(&mut h);
     let segment = |plugin: &str, item: &str, text: &str| StatusSegment {

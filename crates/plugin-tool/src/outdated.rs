@@ -6,8 +6,8 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_api::PluginId;
-use hermitty_plugin_package::lockfile::LockFile;
+use crabitty_plugin_api::PluginId;
+use crabitty_plugin_package::lockfile::LockFile;
 
 use crate::registry_env;
 
@@ -73,7 +73,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let host = hermitty_plugin_api::version::host_api();
+    let host = crabitty_plugin_api::version::host_api();
     let updates = idx.updates(installed.iter().map(|(i, v)| (i, v)), &host);
     if updates.is_empty() {
         println!("all {} plugins are up to date", installed.len());

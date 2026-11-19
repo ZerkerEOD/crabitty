@@ -15,7 +15,7 @@
 //! Phase 2"); the undocumented attribute 1029 of build 22000 is not used
 //! (ADR 0110: documented APIs only).
 
-use hermitty_config::model::Backdrop;
+use crabitty_config::model::Backdrop;
 
 /// First build with `DWMWA_SYSTEMBACKDROP_TYPE`.
 pub(crate) const BACKDROP_MIN_BUILD: u32 = 22621;

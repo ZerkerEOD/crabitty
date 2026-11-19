@@ -10,9 +10,9 @@
 //! marker, so it is doubled. A chord is shown as the accelerator text
 //! when GTK can parse its accelerator form.
 
+use crabitty_config::ActionRef;
+use crabitty_core::MenuItem;
 use gtk4::{gio, glib};
-use hermitty_config::ActionRef;
-use hermitty_core::MenuItem;
 
 /// The action group's prefix.
 pub(crate) const GROUP: &str = "menu";

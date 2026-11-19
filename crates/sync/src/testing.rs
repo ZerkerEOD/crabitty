@@ -15,11 +15,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use hermitty_crypto::{KeyId, PublicKey, SIGNATURE_LEN};
-use hermitty_grant::testing::Claims;
-use hermitty_grant::{Grant, Service};
-use hermitty_relay_client::encoding::{b64_decode, hex_decode, hex_encode, parse_decimal};
-use hermitty_relay_client::{
+use crabitty_crypto::{KeyId, PublicKey, SIGNATURE_LEN};
+use crabitty_grant::testing::Claims;
+use crabitty_grant::{Grant, Service};
+use crabitty_relay_client::encoding::{b64_decode, hex_decode, hex_encode, parse_decimal};
+use crabitty_relay_client::{
     Clock, Exchange, ExchangeError, HttpRequest, HttpResponse, header_names, signed_bytes,
 };
 
@@ -384,7 +384,7 @@ impl FakeSyncServer {
             return err("stale");
         }
         let signed = signed_bytes(&r.method, target, a.seq, a.time, &r.body);
-        if !hermitty_crypto::verify(&a.point, &signed, &a.sig) {
+        if !crabitty_crypto::verify(&a.point, &signed, &a.sig) {
             return err("unauthorized");
         }
         let mut acct = None;
@@ -455,7 +455,7 @@ impl FakeSyncServer {
                             hex_encode(bid),
                             b.version,
                             d.len(),
-                            hex_encode(&hermitty_crypto::sha256(d))
+                            hex_encode(&crabitty_crypto::sha256(d))
                         ));
                     }
                 }

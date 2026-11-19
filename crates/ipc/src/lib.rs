@@ -41,7 +41,7 @@
 //!   [`Listener::serve`] after the first frame. The accept thread does the
 //!   handshake, validates the request into an [`InstanceRequest`], queues
 //!   it as an [`Incoming`], calls the shell's wake function (the shell
-//!   wraps its `hermitty_core::Waker`), and waits up to
+//!   wraps its `crabitty_core::Waker`), and waits up to
 //!   [`REPLY_TIMEOUT`] for the UI thread's [`Incoming::reply`].
 //!
 //! Requests never carry the client's environment; nothing in them is run
@@ -66,8 +66,8 @@ mod sys;
 pub use request::{InstanceRequest, OpenSessionWindow, OpenWindow};
 pub use server::{Incoming, IncomingSession, ServeOptions, Server};
 
-/// First field of every hello: `HMTYIPC` and a NUL.
-pub const MAGIC: [u8; 8] = *b"HMTYIPC\0";
+/// First field of every hello: `CRBTIPC` and a NUL.
+pub const MAGIC: [u8; 8] = *b"CRBTIPC\0";
 
 /// The newest protocol version this build speaks.
 pub const PROTOCOL_VERSION: u16 = 2;

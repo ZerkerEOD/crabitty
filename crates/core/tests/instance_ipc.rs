@@ -1,9 +1,9 @@
 //! Single-instance requests end to end on Linux (`docs/specs/daily-driver.md`
-//! sections 10 and 21): a real `hermitty_ipc::Listener` bound in a private
+//! sections 10 and 21): a real `crabitty_ipc::Listener` bound in a private
 //! runtime directory, served on its accept thread, drained on the "UI
 //! thread" of this test, and handed to `Instance::open_request`; the
 //! requests come from a second process (this test binary re-run in a client
-//! role, connecting with `hermitty_ipc::connect_at` as the launcher does).
+//! role, connecting with `crabitty_ipc::connect_at` as the launcher does).
 //! Cases: a tab in the most recent window, a new-window request, an unknown
 //! profile (`Failed`), and hostile working directories (refused by the ipc
 //! crate before the UI thread, and again by `open_request`).
@@ -18,8 +18,8 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::instance::{Instance, OpenOutcome};
-use hermitty_ipc::{InstanceRequest, Listener, OpenRequest, OsBytes, Request, Response};
+use crabitty_core::instance::{Instance, OpenOutcome};
+use crabitty_ipc::{InstanceRequest, Listener, OpenRequest, OsBytes, Request, Response};
 use support::{Harness, TestWaker, record_spawns};
 
 const ROLE: &str = "CORE_IPC_TEST_ROLE";
@@ -46,7 +46,7 @@ fn ipc_client_process() {
         as_tab: std::env::var(TAB).ok().map(|t| t == "1"),
         activation_token: Some("tok".into()),
     });
-    match hermitty_ipc::connect_at(&endpoint, &request, VERSION) {
+    match crabitty_ipc::connect_at(&endpoint, &request, VERSION) {
         Ok(Response::Done) => println!("ROLE:done"),
         Ok(Response::Failed(m)) => println!("ROLE:failed:{m}"),
         Err(e) => println!("ROLE:error:{e}"),
@@ -92,7 +92,7 @@ fn open_requests_from_a_second_process() {
         .create(root.join("run"))
         .unwrap();
     let run = root.join("run").into_os_string();
-    let endpoint = hermitty_ipc::endpoint_from(&move |k| match k {
+    let endpoint = crabitty_ipc::endpoint_from(&move |k| match k {
         "XDG_RUNTIME_DIR" => Some(run.clone()),
         "WAYLAND_DISPLAY" => Some("core-ipc-test".into()),
         _ => None,
@@ -103,7 +103,7 @@ fn open_requests_from_a_second_process() {
     let mut config = support::config();
     config.profile.insert(
         "work".into(),
-        hermitty_config::model::Profile {
+        crabitty_config::model::Profile {
             title: Some("Work".into()),
             ..Default::default()
         },
@@ -117,7 +117,7 @@ fn open_requests_from_a_second_process() {
     let server = Listener::bind_at(&endpoint)
         .expect("bind in the private runtime directory")
         .serve(VERSION, move || {
-            use hermitty_core::Waker as _;
+            use crabitty_core::Waker as _;
             wake.wake()
         })
         .expect("serve");
@@ -219,7 +219,7 @@ fn open_requests_from_a_second_process() {
         PathBuf::from("/nonexistent"),
         PathBuf::from("/tmp/\u{1b}[2J"),
     ] {
-        let open = hermitty_ipc::OpenWindow {
+        let open = crabitty_ipc::OpenWindow {
             working_directory: Some(bad.clone()),
             as_tab: Some(true),
             ..Default::default()
@@ -235,15 +235,15 @@ fn open_requests_from_a_second_process() {
 
     // `instance.open = "tab"` makes a request without --tab a tab.
     let mut tab_config = config.clone();
-    tab_config.instance.open = hermitty_config::model::InstanceOpen::Tab;
-    let open = hermitty_ipc::OpenWindow::default();
+    tab_config.instance.open = crabitty_config::model::InstanceOpen::Tab;
+    let open = crabitty_ipc::OpenWindow::default();
     let mut windows = [&mut h.window];
     let r = instance
         .open_request(&mut h.host, &mut windows, &open, &tab_config)
         .unwrap();
     assert!(matches!(r, OpenOutcome::Tab { .. }), "{r:?}");
     // Without a window, a tab request becomes a window request.
-    let mut none: [&mut hermitty_core::TerminalWindow; 0] = [];
+    let mut none: [&mut crabitty_core::TerminalWindow; 0] = [];
     let r = instance
         .open_request(&mut h.host, &mut none, &open, &tab_config)
         .unwrap();
@@ -266,7 +266,7 @@ fn note_focus_picks_the_window_for_tabs() {
     assert_eq!(instance.most_recent(), Some(ib));
     instance.note_focus(ia);
     assert_eq!(instance.most_recent(), Some(ia));
-    let open = hermitty_ipc::OpenWindow {
+    let open = crabitty_ipc::OpenWindow {
         as_tab: Some(true),
         ..Default::default()
     };
@@ -286,11 +286,11 @@ fn note_focus_picks_the_window_for_tabs() {
 /// and without a window a tab request becomes a window request.
 #[test]
 fn check_open_validates_and_targets_without_spawning() {
-    use hermitty_core::instance::{OpenTarget, WindowRequest};
+    use crabitty_core::instance::{OpenTarget, WindowRequest};
     let mut config = support::config();
     config.profile.insert(
         "work".into(),
-        hermitty_config::model::Profile {
+        crabitty_config::model::Profile {
             title: Some("Work".into()),
             ..Default::default()
         },
@@ -300,7 +300,7 @@ fn check_open_validates_and_targets_without_spawning() {
     let mut instance = Instance::new();
 
     // No window yet: a tab request becomes a window request.
-    let tab = hermitty_ipc::OpenWindow {
+    let tab = crabitty_ipc::OpenWindow {
         as_tab: Some(true),
         profile: Some("work".into()),
         activation_token: Some("tok".into()),
@@ -340,13 +340,13 @@ fn check_open_validates_and_targets_without_spawning() {
     ));
 
     // `as_tab: None` follows `instance.open`.
-    let plain = hermitty_ipc::OpenWindow::default();
+    let plain = crabitty_ipc::OpenWindow::default();
     assert!(matches!(
         instance.check_open(&plain, &config).unwrap(),
         OpenTarget::NewWindow(_)
     ));
     let mut tab_config = config.clone();
-    tab_config.instance.open = hermitty_config::model::InstanceOpen::Tab;
+    tab_config.instance.open = crabitty_config::model::InstanceOpen::Tab;
     assert!(matches!(
         instance.check_open(&plain, &tab_config).unwrap(),
         OpenTarget::Tab(w, _) if w == ia
@@ -354,7 +354,7 @@ fn check_open_validates_and_targets_without_spawning() {
 
     // An unknown profile (control characters left out of the message) and
     // unusable directories.
-    let unknown = hermitty_ipc::OpenWindow {
+    let unknown = crabitty_ipc::OpenWindow {
         profile: Some("nope\u{1b}[2J".into()),
         ..Default::default()
     };
@@ -368,7 +368,7 @@ fn check_open_validates_and_targets_without_spawning() {
         PathBuf::from("/etc/passwd"),
         PathBuf::from("/tmp/\u{1b}[2J"),
     ] {
-        let open = hermitty_ipc::OpenWindow {
+        let open = crabitty_ipc::OpenWindow {
             working_directory: Some(bad.clone()),
             as_tab: Some(true),
             ..Default::default()
@@ -399,7 +399,7 @@ fn check_open_validates_and_targets_without_spawning() {
 /// window recorded its configuration yet.
 #[test]
 fn startup_for_applies_the_profile_to_the_configuration_in_force() {
-    use hermitty_core::instance::WindowRequest;
+    use crabitty_core::instance::WindowRequest;
     assert!(
         Instance::new()
             .startup_for(&WindowRequest::default())
@@ -410,7 +410,7 @@ fn startup_for_applies_the_profile_to_the_configuration_in_force() {
     config.font.size = 11.0;
     config.profile.insert(
         "big".into(),
-        hermitty_config::model::Profile {
+        crabitty_config::model::Profile {
             title: Some("Big".into()),
             font_size: Some(19.0),
             ..Default::default()

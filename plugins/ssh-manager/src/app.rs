@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use hermitty_plugin_rpc::api::{Command, KeyValue};
+use crabitty_plugin_rpc::api::{Command, KeyValue};
 
 use crate::classify::{self, Diagnosis};
 use crate::config::{Document, Kind};
@@ -72,7 +72,7 @@ impl Default for Settings {
 
 /// `~/.ssh/config.d/<dir>.conf` (plugins spec 12.1).
 pub fn default_managed_file() -> String {
-    format!("~/.ssh/config.d/{}.conf", hermitty_brand::DIR_NAME)
+    format!("~/.ssh/config.d/{}.conf", crabitty_brand::DIR_NAME)
 }
 
 /// Fixed facts of this run.
@@ -320,7 +320,7 @@ impl<S: Store> App<S> {
     pub fn activate(&mut self, h: &mut dyn HostApi) -> Result<(), String> {
         // Whether brokered programs can prompt (passphrases for new keys).
         self.askpass = match h.call("process.has-askpass", Vec::new()) {
-            Ok(b) if <bool as hermitty_plugin_rpc::value::Value>::from_bytes(&b) == Ok(true) => {
+            Ok(b) if <bool as crabitty_plugin_rpc::value::Value>::from_bytes(&b) == Ok(true) => {
                 AskpassSeam::Available
             }
             _ => AskpassSeam::Unavailable,
@@ -651,11 +651,11 @@ impl<S: Store> App<S> {
             .grants
             .pane_open
             .iter()
-            .any(|p| p == hermitty_brand::BINARY_NAME)
+            .any(|p| p == crabitty_brand::BINARY_NAME)
         {
             return Err(format!(
                 "opening session windows is not granted (pane.open:{})",
-                hermitty_brand::BINARY_NAME
+                crabitty_brand::BINARY_NAME
             ));
         }
         let (sessions, note) = self.list_sessions(h, &alias);
@@ -727,7 +727,7 @@ impl<S: Store> App<S> {
                 Vec::new(),
                 Some(format!(
                     "{} is not installed there (or not on its PATH)",
-                    hermitty_brand::BINARY_NAME
+                    crabitty_brand::BINARY_NAME
                 )),
             ),
             _ => {
@@ -1384,7 +1384,7 @@ impl<S: Store> App<S> {
                         0,
                         &format!(
                             "# Hosts added with the SSH manager of {}. Edit freely; it keeps your changes.",
-                            hermitty_brand::PRODUCT_NAME
+                            crabitty_brand::PRODUCT_NAME
                         ),
                     );
                 }

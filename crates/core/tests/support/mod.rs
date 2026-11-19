@@ -7,17 +7,17 @@
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::chrome::{Edge, TabProgress};
-use hermitty_core::instance::{PaneRequest, WindowRequest};
-use hermitty_core::render::{GridGeometry, Image, Renderer, SurfaceSize};
-use hermitty_core::{
+use crabitty_core::chrome::{Edge, TabProgress};
+use crabitty_core::instance::{PaneRequest, WindowRequest};
+use crabitty_core::render::{GridGeometry, Image, Renderer, SurfaceSize};
+use crabitty_core::{
     ClipboardKind, ClipboardToken, ConfirmRequest, Host, MenuItem, Pane, PaneInput, PaneSource,
     PointerShape, PromptId, TerminalWindow, Waker,
 };
-use hermitty_pty::{ExitStatus, WinSize};
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
-use hermitty_vt_core::config::EngineRole;
-use hermitty_vt_core::{Size, Terminal};
+use crabitty_pty::{ExitStatus, WinSize};
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_vt_core::config::EngineRole;
+use crabitty_vt_core::{Size, Terminal};
 
 /// Everything the window asked the host for.
 #[derive(Debug, Default)]
@@ -46,15 +46,15 @@ pub struct RecordingHost {
     pub window_ops: Vec<&'static str>,
     pub resizes: Vec<Edge>,
     /// `show_notification` calls (the default would forward to `notify`).
-    pub shown: Vec<hermitty_core::notify::DesktopNotification>,
+    pub shown: Vec<crabitty_core::notify::DesktopNotification>,
     pub opened: Vec<String>,
     pub revealed: Vec<std::path::PathBuf>,
     pub opened_files: Vec<std::path::PathBuf>,
-    pub picks: Vec<(ClipboardToken, hermitty_core::FilePurpose)>,
+    pub picks: Vec<(ClipboardToken, crabitty_core::FilePurpose)>,
     /// What `move_tab_to_new_window` does: keep the tab (`true`) or give
     /// it back.
     pub take_tabs: bool,
-    pub moved_tabs: Vec<hermitty_core::DetachedTab>,
+    pub moved_tabs: Vec<crabitty_core::DetachedTab>,
 }
 
 impl Host for RecordingHost {
@@ -131,7 +131,7 @@ impl Host for RecordingHost {
     fn show_window_menu(&mut self, _x: f64, _y: f64) {
         self.window_ops.push("window_menu");
     }
-    fn show_notification(&mut self, n: &hermitty_core::notify::DesktopNotification) {
+    fn show_notification(&mut self, n: &crabitty_core::notify::DesktopNotification) {
         self.notifications.push((n.title.clone(), n.body.clone()));
         self.shown.push(n.clone());
     }
@@ -145,13 +145,13 @@ impl Host for RecordingHost {
         self.opened_files.push(path.to_owned());
         true
     }
-    fn pick_file(&mut self, token: ClipboardToken, purpose: hermitty_core::FilePurpose) {
+    fn pick_file(&mut self, token: ClipboardToken, purpose: crabitty_core::FilePurpose) {
         self.picks.push((token, purpose));
     }
     fn move_tab_to_new_window(
         &mut self,
-        tab: hermitty_core::DetachedTab,
-    ) -> Result<(), hermitty_core::DetachedTab> {
+        tab: crabitty_core::DetachedTab,
+    ) -> Result<(), crabitty_core::DetachedTab> {
         if self.take_tabs {
             self.moved_tabs.push(tab);
             Ok(())
@@ -241,7 +241,7 @@ pub fn record_spawns(
     let out = spawned.clone();
     window.set_pane_spawner(Box::new(move |req: &PaneRequest| {
         let size = Size::new(req.size.cols, req.size.rows);
-        let engine = hermitty_core::apply::engine_config(&req.config, size);
+        let engine = crabitty_core::apply::engine_config(&req.config, size);
         let sink = Arc::new(Sink::default());
         let (pane, input) = Pane::from_source(Terminal::new(engine), sink.clone(), waker.clone());
         out.lock().unwrap().push(Spawned {
@@ -271,15 +271,15 @@ pub fn font_config() -> FontConfig {
 }
 
 /// Config matching [`font_config`].
-pub fn config() -> hermitty_config::Config {
+pub fn config() -> crabitty_config::Config {
     // The goldens use the Phase 2 colours (the `classic` theme), not the
     // default theme (daily-driver spec 9.3).
-    let mut c = hermitty_config::parse_str("theme = \"classic\"", hermitty_config::Layer::User)
+    let mut c = crabitty_config::parse_str("theme = \"classic\"", crabitty_config::Layer::User)
         .expect("classic resolves")
         .config;
     c.font.family = vec!["TestMono".into()];
     c.font.size = 12.0;
-    c.font.hinting = hermitty_config::model::Hinting::None;
+    c.font.hinting = crabitty_config::model::Hinting::None;
     c.cursor.blink = false;
     c
 }
@@ -288,13 +288,13 @@ pub fn fonts() -> FontSystem {
     FontSystem::new(
         &font_config(),
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .expect("test font loads")
 }
 
 /// The surface that holds exactly `size` with `config`'s padding.
-pub fn surface_for(size: Size, config: &hermitty_config::Config) -> SurfaceSize {
+pub fn surface_for(size: Size, config: &crabitty_config::Config) -> SurfaceSize {
     let f = fonts();
     let (w, h) = GridGeometry::surface_for(size, &f.metrics(), config.window.padding, Scale(1.0));
     SurfaceSize {
@@ -311,7 +311,7 @@ pub struct Harness {
     pub sink: Arc<Sink>,
     pub waker: Arc<TestWaker>,
     pub host: RecordingHost,
-    pub backend: hermitty_core::render::SoftBackend,
+    pub backend: crabitty_core::render::SoftBackend,
 }
 
 impl Harness {
@@ -319,15 +319,15 @@ impl Harness {
         Self::with_config(cols, rows, config())
     }
 
-    pub fn with_config(cols: u16, rows: u16, config: hermitty_config::Config) -> Self {
+    pub fn with_config(cols: u16, rows: u16, config: crabitty_config::Config) -> Self {
         let size = Size::new(cols, rows);
-        let engine = hermitty_core::apply::engine_config(&config, size);
+        let engine = crabitty_core::apply::engine_config(&config, size);
         let sink = Arc::new(Sink::default());
         let waker = Arc::new(TestWaker::default());
         let (pane, input) = Pane::from_source(Terminal::new(engine), sink.clone(), waker.clone());
         let renderer = Renderer::new(
             fonts(),
-            hermitty_core::apply::render_options(&config),
+            crabitty_core::apply::render_options(&config),
             surface_for(size, &config),
         );
         let mut window = TerminalWindow::new(config, pane, renderer);
@@ -340,7 +340,7 @@ impl Harness {
             sink,
             waker,
             host: RecordingHost::default(),
-            backend: hermitty_core::render::SoftBackend::new(),
+            backend: crabitty_core::render::SoftBackend::new(),
         }
     }
 
@@ -354,7 +354,7 @@ impl Harness {
         self.window.on_wake(&mut self.host, Instant::now());
     }
 
-    pub fn send(&mut self, ev: hermitty_core::InputEvent) {
+    pub fn send(&mut self, ev: crabitty_core::InputEvent) {
         self.window.handle_input(&mut self.host, ev);
     }
 

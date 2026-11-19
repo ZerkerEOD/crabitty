@@ -5,11 +5,11 @@
 mod common;
 
 use common::*;
-use hermitty_plugin_audit_log::clock::{DAY_MS, ManualClock};
-use hermitty_plugin_audit_log::log::{LogConfig, SegmentName, segments};
-use hermitty_plugin_audit_log::record::{self, body};
-use hermitty_plugin_audit_log::store::{MemStore, Store};
-use hermitty_plugin_audit_log::verify::{BreakKind, Options};
+use crabitty_plugin_audit_log::clock::{DAY_MS, ManualClock};
+use crabitty_plugin_audit_log::log::{LogConfig, SegmentName, segments};
+use crabitty_plugin_audit_log::record::{self, body};
+use crabitty_plugin_audit_log::store::{MemStore, Store};
+use crabitty_plugin_audit_log::verify::{BreakKind, Options};
 
 #[test]
 fn rotates_by_size_and_every_segment_starts_with_its_header() {

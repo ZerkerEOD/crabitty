@@ -5,11 +5,11 @@
 
 use std::time::Instant;
 
-use hermitty_config::ActionRef;
-use hermitty_config::model::ThemeSetting;
-use hermitty_render::ChromeItem;
-use hermitty_vt_core::grid::RowId;
-use hermitty_vt_core::input::KeyEvent;
+use crabitty_config::ActionRef;
+use crabitty_config::model::ThemeSetting;
+use crabitty_render::ChromeItem;
+use crabitty_vt_core::grid::RowId;
+use crabitty_vt_core::input::KeyEvent;
 
 use super::{BannerKind, PaletteState, TerminalWindow};
 use crate::action::{Category, Entry};
@@ -295,7 +295,7 @@ impl TerminalWindow {
         };
         let sources = self.process.config().sources();
         if let Ok(colors) =
-            hermitty_config::theme_colors(sources.as_ref(), &ThemeSetting::Name(name))
+            crabitty_config::theme_colors(sources.as_ref(), &ThemeSetting::Name(name))
         {
             let mut c = self.config.clone();
             c.colors = colors;
@@ -315,7 +315,7 @@ impl TerminalWindow {
 
     /// Applies `c`'s colours to the renderer and to the panes: every pane
     /// when `all`, else each pane its own (a profile's theme).
-    pub(super) fn apply_colors_of(&mut self, c: &hermitty_config::Config, all: bool) {
+    pub(super) fn apply_colors_of(&mut self, c: &crabitty_config::Config, all: bool) {
         let window = apply::default_colors(c);
         let sources = self.process.config().sources();
         for st in self.panes.values() {
@@ -327,7 +327,7 @@ impl TerminalWindow {
                         .get(p)
                         .is_some_and(|p| p.theme.is_some()) =>
                 {
-                    hermitty_config::profile::resolve_in(&self.config, p, sources.as_ref())
+                    crabitty_config::profile::resolve_in(&self.config, p, sources.as_ref())
                         .map_or_else(|_| window.clone(), |pc| apply::default_colors(&pc))
                 }
                 _ => window.clone(),

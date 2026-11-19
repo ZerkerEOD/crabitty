@@ -27,9 +27,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::msg::{ChannelCloseReason, ControlMsg, ErrorCode, PluginMsg};
-use hermitty_session_proto::{Decoder, Message, ProtoError, features, text};
-use hermitty_session_transport::TransportError;
+use crabitty_session_proto::msg::{ChannelCloseReason, ControlMsg, ErrorCode, PluginMsg};
+use crabitty_session_proto::{Decoder, Message, ProtoError, features, text};
+use crabitty_session_transport::TransportError;
 
 use crate::phase6::{self, DaemonNotice, RequestError};
 use crate::wire::{Chan, Ev, Net, WireTx};

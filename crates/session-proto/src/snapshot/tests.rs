@@ -1,7 +1,7 @@
 //! Container unit tests: hostile containers, caps and the page codec. The
 //! corpus round trips and golden snapshots are in `tests/snapshot.rs`.
 
-use hermitty_vt_core::{Config, Terminal};
+use crabitty_vt_core::{Config, Terminal};
 
 use super::*;
 
@@ -15,7 +15,7 @@ fn term(bytes: &[u8]) -> Terminal {
 }
 
 fn snap(t: &Terminal) -> Vec<u8> {
-    let s = t.save_state(&hermitty_vt_core::snapshot::SaveOptions::default());
+    let s = t.save_state(&crabitty_vt_core::snapshot::SaveOptions::default());
     encode(&s, &t.engine_params(), &EncodeOptions::default())
         .unwrap()
         .bytes
@@ -24,14 +24,14 @@ fn snap(t: &Terminal) -> Vec<u8> {
 #[test]
 fn round_trip_restores() {
     let t = term(b"hello\r\n\x1b[1;31mred\x1b[0m\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6");
-    let s = t.save_state(&hermitty_vt_core::snapshot::SaveOptions::default());
+    let s = t.save_state(&crabitty_vt_core::snapshot::SaveOptions::default());
     let d = decode(&snap(&t), &Limits::default()).unwrap();
     assert_eq!(d.state, s);
     assert_eq!(d.params, t.engine_params());
     assert_eq!(d.history_on_daemon, s.primary.history.len() as u64);
     let back = Terminal::restore_state(&d.state, Config::default()).unwrap();
     assert_eq!(
-        back.save_state(&hermitty_vt_core::snapshot::SaveOptions::default()),
+        back.save_state(&crabitty_vt_core::snapshot::SaveOptions::default()),
         s
     );
 }
@@ -41,7 +41,7 @@ fn round_trip_restores() {
 /// they are (no wire change was needed for unlimited scrollback).
 #[test]
 fn scrollback_limits_round_trip_large_and_unlimited() {
-    use hermitty_vt_core::config::{UNLIMITED_SCROLLBACK_BYTES, UNLIMITED_SCROLLBACK_ROWS};
+    use crabitty_vt_core::config::{UNLIMITED_SCROLLBACK_BYTES, UNLIMITED_SCROLLBACK_ROWS};
     for (rows, bytes) in [
         (5_000_000, 64 << 30),
         (UNLIMITED_SCROLLBACK_ROWS, 1 << 20),
@@ -75,7 +75,7 @@ fn scrollback_limits_round_trip_large_and_unlimited() {
 #[test]
 fn history_selection_counts_omitted_rows() {
     let t = term(&b"line\r\n".repeat(30));
-    let s = t.save_state(&hermitty_vt_core::snapshot::SaveOptions::default());
+    let s = t.save_state(&crabitty_vt_core::snapshot::SaveOptions::default());
     let total = s.primary.history.len();
     assert!(total > 10);
     let e = encode(
@@ -166,7 +166,7 @@ fn a_tiny_container_cannot_expand_to_a_huge_grid() {
     // A primary section claiming 4096 rows of 4096 identical cells each
     // (16 Mi cells in about 25 KiB), twice: over the cell cap.
     let t = term(b"");
-    let s = t.save_state(&hermitty_vt_core::snapshot::SaveOptions::default());
+    let s = t.save_state(&crabitty_vt_core::snapshot::SaveOptions::default());
     let mut out = container();
     let mut header = w_header(&SavedState {
         size: Size::new(4096, 4096),
@@ -234,7 +234,7 @@ fn broken_rows_are_refused() {
 #[test]
 fn pages_round_trip_and_obey_their_caps() {
     let t = term(b"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ \xe6\xbc\xa2\r\n");
-    let s = t.save_state(&hermitty_vt_core::snapshot::SaveOptions::default());
+    let s = t.save_state(&crabitty_vt_core::snapshot::SaveOptions::default());
     let page = SavedHistoryPage {
         geometry_epoch: 4,
         first_row: 100,

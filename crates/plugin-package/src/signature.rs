@@ -30,7 +30,7 @@
 
 use std::collections::BTreeSet;
 
-use hermitty_plugin_api::{PluginId, TrustLevel};
+use crabitty_plugin_api::{PluginId, TrustLevel};
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 
@@ -58,7 +58,7 @@ impl Statement {
     pub fn to_comment(&self) -> String {
         format!(
             "{} id={} version={}",
-            hermitty_brand::PLUGIN_SIGNATURE_CONTEXT,
+            crabitty_brand::PLUGIN_SIGNATURE_CONTEXT,
             self.id,
             self.version
         )
@@ -68,7 +68,7 @@ impl Statement {
     /// [`to_comment`](Self::to_comment).
     pub fn parse(comment: &str) -> Option<Self> {
         let mut parts = comment.split(' ');
-        if parts.next()? != hermitty_brand::PLUGIN_SIGNATURE_CONTEXT {
+        if parts.next()? != crabitty_brand::PLUGIN_SIGNATURE_CONTEXT {
             return None;
         }
         let id = PluginId::parse(parts.next()?.strip_prefix("id=")?).ok()?;

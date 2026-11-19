@@ -9,16 +9,16 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hermitty_plugin_host::net::{
+use crabitty_plugin_host::net::{
     FetchRequest, InFlight, NetError, NetRequest, NetTransport, SystemResolver, Url, fetch,
 };
-use hermitty_plugin_host::net_helper::ToolNetTransport;
+use crabitty_plugin_host::net_helper::ToolNetTransport;
 
 fn tool() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.parent().and_then(Path::parent).unwrap().join(format!(
         "{}{}",
-        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ))
 }

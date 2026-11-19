@@ -6,8 +6,8 @@
 //! update queries. Signatures over mutated bytes and mutated signature
 //! files are checked the same way.
 
-use hermitty_plugin_api::PluginId;
-use hermitty_plugin_registry::RegistryIndex;
+use crabitty_plugin_api::PluginId;
+use crabitty_plugin_registry::RegistryIndex;
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -106,7 +106,7 @@ fn check(bytes: &[u8]) -> bool {
     };
     let again = serde_json::to_vec(&idx).expect("serialises");
     assert_eq!(RegistryIndex::parse(&again, 0).expect("round trip"), idx);
-    let host = hermitty_plugin_api::version::host_api();
+    let host = crabitty_plugin_api::version::host_api();
     let _ = idx.search("a b");
     for p in &idx.plugins {
         let _ = idx.resolve(&p.id, None, &host);
@@ -193,7 +193,7 @@ fn pathological_inputs() {
     );
     let huge_number =
         "{\"format\":1,\"serial\":1e999999,\"generated\":1,\"plugins\":[]}".to_owned();
-    let too_big = vec![b' '; hermitty_plugin_registry::MAX_INDEX_BYTES + 1];
+    let too_big = vec![b' '; crabitty_plugin_registry::MAX_INDEX_BYTES + 1];
     for input in [
         deep.into_bytes(),
         deep_obj.into_bytes(),

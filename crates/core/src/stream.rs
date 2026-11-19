@@ -2,7 +2,7 @@
 //! 6.9; WP-PANE).
 //!
 //! The daemon appends every engine change of a streamed pane as a record
-//! (`hermitty_session_proto::records`) to the pane's ring inside the same
+//! (`crabitty_session_proto::records`) to the pane's ring inside the same
 //! terminal-lock hold in which it changes the engine, so a snapshot taken
 //! under the lock names the exact `seq` it reflects. Connection schedulers
 //! read from the ring within their credits; a client whose position was
@@ -22,7 +22,7 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 
-use hermitty_session_proto::records::{self, DATA_MAX, Record};
+use crabitty_session_proto::records::{self, DATA_MAX, Record};
 
 /// Default ring size per pane (spec 4.5).
 pub const DEFAULT_RING_BYTES: usize = 4 << 20;

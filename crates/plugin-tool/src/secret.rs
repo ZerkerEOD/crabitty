@@ -1,7 +1,7 @@
 //! `secret` (internal): one Secret Service operation for the session
 //! daemon, which links no GIO (`docs/specs/remote-sessions.md` 3.2, 18.3).
 //!
-//! Reads one request in `hermitty_keychain::tool_wire`'s format from
+//! Reads one request in `crabitty_keychain::tool_wire`'s format from
 //! standard input (bounded: at most [`REQUEST_MAX`] bytes are read, more is
 //! refused), performs it against the Secret Service on the session bus
 //! (`DBUS_SESSION_BUS_ADDRESS`, else `$XDG_RUNTIME_DIR/bus`; never
@@ -30,10 +30,10 @@
 use std::io::{Read as _, Write as _};
 use std::process::ExitCode;
 
-use hermitty_keychain::tool_wire::{
+use crabitty_keychain::tool_wire::{
     self, NAME_MAX, SecretRequest, SecretResponse, SecretStatus, VALUE_MAX,
 };
-use hermitty_keychain::{Keychain, KeychainError};
+use crabitty_keychain::{Keychain, KeychainError};
 
 /// The longest well-formed request: magic, op, two names and a value,
 /// each with its length prefix.
@@ -85,7 +85,7 @@ pub(crate) fn serve(
     probe: impl FnOnce() -> Result<(), KeychainError>,
     req: &SecretRequest,
 ) -> SecretResponse {
-    let entry = |service: &str, name: &str| hermitty_keychain::check(service, Some(name));
+    let entry = |service: &str, name: &str| crabitty_keychain::check(service, Some(name));
     let result = match req {
         SecretRequest::Get { service, name } => entry(service, name)
             .and_then(|()| kc.get(service, name))
@@ -113,7 +113,7 @@ pub(crate) fn serve(
             .and_then(|()| kc.delete(service, name))
             .map(|()| reply(SecretStatus::Ok, "")),
         SecretRequest::Probe => probe().map(|()| reply(SecretStatus::Ok, "")),
-        SecretRequest::Purge { service } => hermitty_keychain::check(service, None)
+        SecretRequest::Purge { service } => crabitty_keychain::check(service, None)
             .and_then(|()| kc.purge(service))
             .map(|n| reply(SecretStatus::Ok, n.to_string())),
     };
@@ -157,11 +157,11 @@ pub fn main(args: &[String]) -> ExitCode {
 
 #[cfg(target_os = "linux")]
 mod platform {
+    use crabitty_keychain::KeychainError;
+    use crabitty_keychain::secret_service::{SecretService, session_address};
+    use crabitty_keychain::tool_wire::{SecretRequest, SecretResponse};
     use gio::glib;
     use gio::prelude::*;
-    use hermitty_keychain::KeychainError;
-    use hermitty_keychain::secret_service::{SecretService, session_address};
-    use hermitty_keychain::tool_wire::{SecretRequest, SecretResponse};
 
     const CALL_MS: i32 = 10_000;
 
@@ -248,7 +248,7 @@ mod platform {
 
 #[cfg(not(target_os = "linux"))]
 mod platform {
-    use hermitty_keychain::tool_wire::{SecretRequest, SecretResponse, SecretStatus};
+    use crabitty_keychain::tool_wire::{SecretRequest, SecretResponse, SecretStatus};
 
     /// The helper serves the Secret Service only; elsewhere the daemon
     /// uses its platform's store directly (spec 18.3).

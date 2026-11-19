@@ -5,8 +5,8 @@
 
 mod parser_support;
 
-use hermitty_vt_core::config::{C1Policy, Limits};
-use hermitty_vt_core::parser::{Parser, Terminator};
+use crabitty_vt_core::config::{C1Policy, Limits};
+use crabitty_vt_core::parser::{Parser, Terminator};
 use parser_support::{Action, Recorder, normalize, parse};
 
 const R: char = '\u{FFFD}';

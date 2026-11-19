@@ -5,14 +5,14 @@ mod support;
 
 use std::time::Duration;
 
-use hermitty_session_client::{ClientError, Connection};
-use hermitty_session_proto::ids::SessionId;
-use hermitty_session_proto::intent::{Launch, SizePolicy};
-use hermitty_session_proto::msg::{
+use crabitty_session_client::{ClientError, Connection};
+use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::intent::{Launch, SizePolicy};
+use crabitty_session_proto::msg::{
     ControlMsg, ErrorAbout, ErrorCode, LogVerdict, RelayStatusReply, SessionInfo, SessionTarget,
     WatchRequest,
 };
-use hermitty_session_proto::{Message, features};
+use crabitty_session_proto::{Message, features};
 use support::{FakeDaemon, open_with, timing};
 
 const T: Duration = Duration::from_secs(5);
@@ -246,7 +246,7 @@ fn not_a_request_and_unnegotiated_requests_are_refused_without_sending() {
         ControlMsg::Detach,
         ControlMsg::Attach {
             target: SessionTarget::MostRecent,
-            params: support::params(hermitty_session_proto::msg::Role::ReadWrite),
+            params: support::params(crabitty_session_proto::msg::Role::ReadWrite),
         },
     ] {
         assert!(matches!(c.control(m), Err(ClientError::Unsupported(_))));

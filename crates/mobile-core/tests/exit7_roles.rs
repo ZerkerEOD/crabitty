@@ -43,21 +43,21 @@ mod exit7_common;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crabitty_crypto::KeySigner;
+use crabitty_mobile_core::testing::{AgentsEvent, RecordingAgentsEvents, TerminalEvent};
+use crabitty_mobile_core::{
+    AttachTarget, CoreError, DeviceRole, KeyCode, KeyEvent, Modifiers, Osc52Policy, PasteOutcome,
+    PermissionOutcome,
+};
+use crabitty_session_client::{Connection, HelloOptions};
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, Role};
+use crabitty_sessiond::testing::TestConn;
 use exit7_common::{
     Phone, SLOW, T, agents_world, invite, last_pane, open_agents, session, skip, tls_daemon, until,
     until_some, wait,
 };
-use hermitty_crypto::KeySigner;
-use hermitty_mobile_core::testing::{AgentsEvent, RecordingAgentsEvents, TerminalEvent};
-use hermitty_mobile_core::{
-    AttachTarget, CoreError, DeviceRole, KeyCode, KeyEvent, Modifiers, Osc52Policy, PasteOutcome,
-    PermissionOutcome,
-};
-use hermitty_session_client::{Connection, HelloOptions};
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, Role};
-use hermitty_sessiond::testing::TestConn;
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent {
@@ -127,22 +127,22 @@ fn a_read_only_phone_is_refused_locally_and_by_the_daemon() {
 
     // The daemon's own refusal: the same device's key on a connection of
     // its own (the device agent over the phone's state directory).
-    let agent = hermitty_device_agent::DeviceAgent::new(
-        hermitty_device_agent::AgentConfig {
+    let agent = crabitty_device_agent::DeviceAgent::new(
+        crabitty_device_agent::AgentConfig {
             state_dir: phone.state_dir(),
-            platform: hermitty_pairing::Platform::Android,
+            platform: crabitty_pairing::Platform::Android,
             device_name: "e6 read-only".into(),
-            broker_policy: hermitty_broker_client::AddressPolicy::default(),
+            broker_policy: crabitty_broker_client::AddressPolicy::default(),
             connect_step: Duration::from_secs(4),
         },
         phone.signer.device() as Arc<dyn KeySigner>,
-        Arc::new(hermitty_crypto::MemoryKeyStore::default()),
+        Arc::new(crabitty_crypto::MemoryKeyStore::default()),
     )
     .expect("agent");
     let c = agent
         .connect(
             &td.tls_key().unwrap().key_id(),
-            hermitty_device_agent::RoutePref::DirectOnly,
+            crabitty_device_agent::RoutePref::DirectOnly,
             None,
             Instant::now() + T,
         )
@@ -157,7 +157,7 @@ fn a_read_only_phone_is_refused_locally_and_by_the_daemon() {
         attach: None,
     });
     assert!(
-        matches!(r, Err(hermitty_session_client::ClientError::Daemon { .. })),
+        matches!(r, Err(crabitty_session_client::ClientError::Daemon { .. })),
         "the daemon refuses a read-only device's NewSession: {r:?}"
     );
 }
@@ -178,7 +178,7 @@ fn set_role(admin: &TestConn, phone: &Phone, role: DeviceRole) {
     assert_eq!(m, ControlMsg::Done, "the role was set");
 }
 
-fn written(td: &hermitty_sessiond::testing::TestDaemon, pane: PaneId) -> String {
+fn written(td: &crabitty_sessiond::testing::TestDaemon, pane: PaneId) -> String {
     String::from_utf8_lossy(&td.scripts().written(pane)).into_owned()
 }
 
@@ -220,7 +220,7 @@ fn a_role_lowered_after_pairing_reaches_the_phone_and_raised_again_too() {
             .0
             .snapshot()
             .iter()
-            .filter(|e| matches!(e, hermitty_mobile_core::testing::CoreEvent::HostsChanged))
+            .filter(|e| matches!(e, crabitty_mobile_core::testing::CoreEvent::HostsChanged))
             .count()
     };
     let before = changes(&phone);
@@ -234,7 +234,7 @@ fn a_role_lowered_after_pairing_reaches_the_phone_and_raised_again_too() {
     )
     .expect("the layout turns read-only");
     until("live again", T, || {
-        matches!(t.state(), hermitty_mobile_core::ConnState::Live { .. })
+        matches!(t.state(), crabitty_mobile_core::ConnState::Live { .. })
     });
     assert_eq!(t.layout().role, DeviceRole::ReadOnly);
     until("the host list says read-only", T, || {
@@ -256,15 +256,15 @@ fn a_role_lowered_after_pairing_reaches_the_phone_and_raised_again_too() {
     // A core started afresh on the same state shows the lowered role
     // before any connection.
     {
-        let mut cfg = hermitty_mobile_core::testing::config(&phone.dir);
+        let mut cfg = crabitty_mobile_core::testing::config(&phone.dir);
         cfg.device_name = "e6 lowered".into();
-        let again = hermitty_mobile_core::MobileCore::with_clock(
+        let again = crabitty_mobile_core::MobileCore::with_clock(
             cfg,
             phone.signer.clone(),
             phone.store.clone(),
-            Arc::new(hermitty_mobile_core::testing::TestTrust::new(&[])),
-            Arc::new(hermitty_mobile_core::testing::RecordingCoreEvents::default()),
-            Arc::new(hermitty_mobile_core::api::rt::SystemClock),
+            Arc::new(crabitty_mobile_core::testing::TestTrust::new(&[])),
+            Arc::new(crabitty_mobile_core::testing::RecordingCoreEvents::default()),
+            Arc::new(crabitty_mobile_core::api::rt::SystemClock),
         )
         .expect("a second core");
         let h = again.host(host.id.clone()).expect("still paired");
@@ -378,7 +378,7 @@ fn an_attach_refused_as_not_paired_marks_the_host_revoked() {
     });
     assert!(phone.events.0.snapshot().iter().any(|e| matches!(
         e,
-        hermitty_mobile_core::testing::CoreEvent::HostAlert(h, hermitty_mobile_core::HostAlert::Revoked)
+        crabitty_mobile_core::testing::CoreEvent::HostAlert(h, crabitty_mobile_core::HostAlert::Revoked)
             if *h == host.id
     )));
 }
@@ -389,9 +389,9 @@ const PLUGIN: &str = "dev.example.grants";
 
 #[derive(Default)]
 struct HostState {
-    waker: Option<Arc<dyn hermitty_core::Waker>>,
-    requests: Vec<hermitty_core::plugins::PluginRequest>,
-    ui: Vec<(String, hermitty_core::plugins::UiEvent)>,
+    waker: Option<Arc<dyn crabitty_core::Waker>>,
+    requests: Vec<crabitty_core::plugins::PluginRequest>,
+    ui: Vec<(String, crabitty_core::plugins::UiEvent)>,
 }
 
 /// A plugin host that asks for grants when the test says so and records
@@ -408,11 +408,11 @@ impl ScriptedHost {
         let waker = {
             let mut s = self.state();
             s.requests
-                .push(hermitty_core::plugins::PluginRequest::Confirm {
+                .push(crabitty_core::plugins::PluginRequest::Confirm {
                     plugin: PLUGIN.into(),
                     prompt,
                     window: None,
-                    request: hermitty_core::ConfirmRequest {
+                    request: crabitty_core::ConfirmRequest {
                         title: "Allow pty.write?".into(),
                         detail: "type into the shell".into(),
                         accept: "Allow".into(),
@@ -429,7 +429,7 @@ impl ScriptedHost {
             .ui
             .iter()
             .filter_map(|(p, e)| match e {
-                hermitty_core::plugins::UiEvent::Confirmed(id, yes) if p == PLUGIN => {
+                crabitty_core::plugins::UiEvent::Confirmed(id, yes) if p == PLUGIN => {
                     Some((*id, *yes))
                 }
                 _ => None,
@@ -438,49 +438,49 @@ impl ScriptedHost {
     }
 }
 
-impl hermitty_core::plugins::PluginBridge for ScriptedHost {
+impl crabitty_core::plugins::PluginBridge for ScriptedHost {
     fn start(
         &mut self,
-        start: hermitty_core::plugins::BridgeStart,
-    ) -> Result<(), hermitty_core::plugins::BridgeError> {
+        start: crabitty_core::plugins::BridgeStart,
+    ) -> Result<(), crabitty_core::plugins::BridgeError> {
         self.state().waker = Some(start.waker);
         Ok(())
     }
-    fn contributions(&self) -> Arc<hermitty_core::plugins::Contributions> {
+    fn contributions(&self) -> Arc<crabitty_core::plugins::Contributions> {
         Arc::default()
     }
     fn run_action(
         &mut self,
-        a: &hermitty_config::ActionRef,
-        _: hermitty_core::plugins::Invocation,
-    ) -> Result<(), hermitty_core::action::ActionError> {
-        Err(hermitty_core::action::ActionError::Unknown(a.id().into()))
+        a: &crabitty_config::ActionRef,
+        _: crabitty_core::plugins::Invocation,
+    ) -> Result<(), crabitty_core::action::ActionError> {
+        Err(crabitty_core::action::ActionError::Unknown(a.id().into()))
     }
-    fn ui_event(&mut self, plugin: &str, event: hermitty_core::plugins::UiEvent) {
+    fn ui_event(&mut self, plugin: &str, event: crabitty_core::plugins::UiEvent) {
         self.state().ui.push((plugin.into(), event));
     }
-    fn core_event(&mut self, _: hermitty_core::plugins::CoreEvent) {}
+    fn core_event(&mut self, _: crabitty_core::plugins::CoreEvent) {}
     fn set_enabled(&mut self, _: &str, _: bool) {}
-    fn take_requests(&mut self) -> Vec<hermitty_core::plugins::PluginRequest> {
+    fn take_requests(&mut self) -> Vec<crabitty_core::plugins::PluginRequest> {
         std::mem::take(&mut self.state().requests)
     }
     fn shutdown(&mut self) {}
-    fn channel_open(&mut self, _: hermitty_core::plugins::ChannelOpen) -> Result<(), String> {
+    fn channel_open(&mut self, _: crabitty_core::plugins::ChannelOpen) -> Result<(), String> {
         Ok(())
     }
     fn channel_data(&mut self, _chan: u64, _bytes: Vec<u8>) {}
 }
 
-impl hermitty_core::plugins::BridgeFactory for ScriptedHost {
+impl crabitty_core::plugins::BridgeFactory for ScriptedHost {
     fn create(
         &self,
-        _: &hermitty_core::plugins::PluginsConfig,
-    ) -> Box<dyn hermitty_core::plugins::PluginBridge> {
+        _: &crabitty_core::plugins::PluginsConfig,
+    ) -> Box<dyn crabitty_core::plugins::PluginBridge> {
         Box::new(self.clone())
     }
 }
 
-fn prompts(ev: &hermitty_mobile_core::testing::RecordingTerminalEvents) -> Vec<u64> {
+fn prompts(ev: &crabitty_mobile_core::testing::RecordingTerminalEvents) -> Vec<u64> {
     ev.0.snapshot()
         .iter()
         .filter_map(|e| match e {
@@ -611,7 +611,7 @@ fn a_role_raised_above_the_pairing_shows_and_admin_prompts_arrive() {
 
 // ----------------------------------------------------------------- OSC 52
 
-fn clipboard(ev: &hermitty_mobile_core::testing::RecordingTerminalEvents) -> Vec<(String, bool)> {
+fn clipboard(ev: &crabitty_mobile_core::testing::RecordingTerminalEvents) -> Vec<(String, bool)> {
     ev.0.snapshot()
         .iter()
         .filter_map(|e| match e {

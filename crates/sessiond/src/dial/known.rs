@@ -1,6 +1,6 @@
 //! The device side's known-daemons file, `<state>/device/daemons.json`
 //! (supporter-services 7.3 step 5, 7.9 step 3, 6.5 item 3, 17), through
-//! `hermitty_pairing::KnownDaemons` (the 4.2 file discipline). DIAL is its
+//! `crabitty_pairing::KnownDaemons` (the 4.2 file discipline). DIAL is its
 //! writer: every change is a read, a change and an atomic write under one
 //! lock, so a change made by another process between two changes is kept.
 //! A refused file (damaged, planted, linked, foreign) is never repaired:
@@ -10,9 +10,9 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use hermitty_crypto::{KeyId, PublicKey};
-use hermitty_pairing::{KnownDaemon, KnownDaemons, PairError};
-use hermitty_session_tls::PinnedKeys;
+use crabitty_crypto::{KeyId, PublicKey};
+use crabitty_pairing::{KnownDaemon, KnownDaemons, PairError};
+use crabitty_session_tls::PinnedKeys;
 
 /// The file's name in `<state>/device`.
 pub const KNOWN_FILE: &str = "daemons.json";
@@ -184,7 +184,7 @@ impl KnownStore {
             if d.key_changed.is_some() {
                 return Ok((false, true));
             }
-            d.key_changed = Some(hermitty_pairing::KeyChanged { presented, at_ms });
+            d.key_changed = Some(crabitty_pairing::KeyChanged { presented, at_ms });
             Ok((true, true))
         })
     }
@@ -250,7 +250,7 @@ impl KnownStore {
             name: String::new(),
             endpoints: endpoints.to_vec(),
             broker: routing_id.map(|r| (String::new(), r)),
-            role: hermitty_pairing::Role::ReadOnly,
+            role: crabitty_pairing::Role::ReadOnly,
             notify_epoch: 0,
             key_changed: None,
             device_key: None,
@@ -276,8 +276,8 @@ fn conflict(k: &KnownDaemons, d: &KnownDaemon) -> Option<KeyId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_crypto::Identity;
-    use hermitty_pairing::Role;
+    use crabitty_crypto::Identity;
+    use crabitty_pairing::Role;
 
     fn key() -> PublicKey {
         Identity::generate().unwrap().public()

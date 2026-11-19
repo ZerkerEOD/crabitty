@@ -2,17 +2,17 @@
 //! clean `RestoreError` or a documented clamp, never a panic, and anything
 //! accepted saves again to a state that restores to itself.
 
-use hermitty_vt_core::config::{C1Policy, MAX_COLS};
-use hermitty_vt_core::grid::{
+use crabitty_vt_core::config::{C1Policy, MAX_COLS};
+use crabitty_vt_core::grid::{
     Cell, CellFlags, Hyperlink, LineAttr, LinkSpan, Row, RowError, Style, StyleId,
 };
-use hermitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
-use hermitty_vt_core::parser::ParserMode;
-use hermitty_vt_core::snapshot::{
+use crabitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
+use crabitty_vt_core::parser::ParserMode;
+use crabitty_vt_core::snapshot::{
     RestoreError, SaveOptions, SavedCursor, SavedGrid, SavedLastPrint, SavedState,
 };
-use hermitty_vt_core::term::WorkingDirectory;
-use hermitty_vt_core::{Color, Config, Mode, Screen, Size, Terminal};
+use crabitty_vt_core::term::WorkingDirectory;
+use crabitty_vt_core::{Color, Config, Mode, Screen, Size, Terminal};
 
 fn config() -> Config {
     Config {
@@ -179,7 +179,7 @@ fn indices() {
             vec![LinkSpan {
                 start: 0,
                 end: 8,
-                link: hermitty_vt_core::grid::HyperlinkId::new(id).expect("id"),
+                link: crabitty_vt_core::grid::HyperlinkId::new(id).expect("id"),
             }],
             vec![],
         )
@@ -272,7 +272,7 @@ fn values_and_consistency() {
     // A non-block shape the program did not choose: no engine produces it.
     assert_eq!(
         err(|s| {
-            s.cursor_shape = hermitty_vt_core::term::CursorShape::Bar;
+            s.cursor_shape = crabitty_vt_core::term::CursorShape::Bar;
             s.cursor_shape_chosen = false;
         }),
         Value
@@ -288,7 +288,7 @@ fn values_and_consistency() {
         assert_eq!(t.cursor().blinking, blink);
     }
     let t = ok(|s| {
-        s.cursor_shape = hermitty_vt_core::term::CursorShape::Underline;
+        s.cursor_shape = crabitty_vt_core::term::CursorShape::Underline;
         s.cursor_shape_chosen = true;
     });
     assert!(t.cursor().shape_chosen);
@@ -362,13 +362,13 @@ fn clamps() {
     // Repeated palette entries collapse, the last value winning.
     let t = ok(|s| {
         s.palette_overrides = vec![
-            (3, hermitty_vt_core::grid::Rgb::new(1, 1, 1)),
-            (3, hermitty_vt_core::grid::Rgb::new(2, 2, 2)),
+            (3, crabitty_vt_core::grid::Rgb::new(1, 1, 1)),
+            (3, crabitty_vt_core::grid::Rgb::new(2, 2, 2)),
         ];
     });
     assert_eq!(
         t.palette_color(3),
-        hermitty_vt_core::grid::Rgb::new(2, 2, 2)
+        crabitty_vt_core::grid::Rgb::new(2, 2, 2)
     );
 
     // 8-bit replies need C1 execution locally.
@@ -414,7 +414,7 @@ fn links_refused_by_local_policy_are_dropped() {
     }
     let t = Terminal::restore_state(&s, c).expect("accepted");
     assert!(
-        t.hyperlink_by_id(hermitty_vt_core::grid::HyperlinkId::new(17).expect("id"))
+        t.hyperlink_by_id(crabitty_vt_core::grid::HyperlinkId::new(17).expect("id"))
             .is_none()
     );
 }

@@ -53,10 +53,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{KeyId, KeySigner, PublicKey};
-use hermitty_session_proto::msg::DaemonCounters;
-use hermitty_session_tls::{Accepted, ConnPolicy, Duplex, ExporterHandle, TlsError, TlsTransport};
-use hermitty_session_transport::{
+use crabitty_crypto::{KeyId, KeySigner, PublicKey};
+use crabitty_session_proto::msg::DaemonCounters;
+use crabitty_session_tls::{Accepted, ConnPolicy, Duplex, ExporterHandle, TlsError, TlsTransport};
+use crabitty_session_transport::{
     DeviceRef, PeerInfo, PeerKind, Role, ShutdownHandle, Transport, check_bind,
 };
 
@@ -199,7 +199,7 @@ impl ListenConfig {
     /// From the configuration: off unless `enabled` with an address. An
     /// enabled listener with an empty or unusable address is an error (the
     /// listener is then off).
-    pub fn from_config(c: &hermitty_config::services::SessiondListen) -> Result<Self, String> {
+    pub fn from_config(c: &crabitty_config::services::SessiondListen) -> Result<Self, String> {
         let allow_public = c.allow_public_bind.allowed();
         if !c.enabled {
             return Ok(Self {
@@ -210,7 +210,7 @@ impl ListenConfig {
         if c.address.is_empty() {
             return Err("sessiond.listen is enabled without an address".into());
         }
-        if let Some(e) = hermitty_config::services::listen_address_error(&c.address) {
+        if let Some(e) = crabitty_config::services::listen_address_error(&c.address) {
             return Err(e);
         }
         let address = c
@@ -368,7 +368,7 @@ impl Listen {
     /// A listener service, not listening yet ([`Listen::reconfigure`]
     /// binds).
     pub fn new(d: ListenDeps) -> Result<Self, String> {
-        let cfg = hermitty_session_tls::server_config(d.daemon_key)
+        let cfg = crabitty_session_tls::server_config(d.daemon_key)
             .map_err(|e| format!("TLS server configuration: {e}"))?;
         let accept: AcceptFn = Box::new(move |io, deadline| {
             TlsTransport::accept_with(
@@ -600,7 +600,7 @@ impl ListenService {
     pub fn start(
         key: KeyLoader,
         deps: ServiceDeps,
-        initial: &hermitty_config::services::SessiondListen,
+        initial: &crabitty_config::services::SessiondListen,
     ) -> Self {
         Self::start_with_retry(key, deps, initial, LISTEN_RETRY)
     }
@@ -610,7 +610,7 @@ impl ListenService {
     pub fn start_with_retry(
         key: KeyLoader,
         deps: ServiceDeps,
-        initial: &hermitty_config::services::SessiondListen,
+        initial: &crabitty_config::services::SessiondListen,
         retry: Duration,
     ) -> Self {
         let log = Arc::clone(&deps.log);
@@ -685,7 +685,7 @@ impl ListenService {
 
     /// Applies `[sessiond.listen]` (live). Errors are logged and kept
     /// ([`ListenService::status`]).
-    pub fn reconfigure(&self, c: &hermitty_config::services::SessiondListen) {
+    pub fn reconfigure(&self, c: &crabitty_config::services::SessiondListen) {
         let wanted = match ListenConfig::from_config(c) {
             Ok(w) => w,
             Err(e) => {

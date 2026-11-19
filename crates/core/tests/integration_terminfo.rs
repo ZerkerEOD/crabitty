@@ -21,18 +21,18 @@ fn which(prog: &str) -> Option<PathBuf> {
 fn source_is_the_file_in_the_repository() {
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../terminfo")
-        .join(format!("{}.terminfo", hermitty_brand::TERM_NAME));
+        .join(format!("{}.terminfo", crabitty_brand::TERM_NAME));
     assert_eq!(
         std::fs::read_to_string(file).unwrap(),
-        hermitty_core::env::TERMINFO_SOURCE
+        crabitty_core::env::TERMINFO_SOURCE
     );
-    let first = hermitty_core::env::TERMINFO_SOURCE
+    let first = crabitty_core::env::TERMINFO_SOURCE
         .lines()
         .find(|l| !l.starts_with('#') && !l.trim().is_empty())
         .unwrap();
     let names: Vec<&str> = first.trim_end_matches(',').split('|').collect();
-    assert_eq!(names[0], hermitty_brand::TERM_NAME);
-    assert!(names.contains(&hermitty_brand::DIR_NAME), "alias {names:?}");
+    assert_eq!(names[0], crabitty_brand::TERM_NAME);
+    assert!(names.contains(&crabitty_brand::DIR_NAME), "alias {names:?}");
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn compiles_and_has_the_spec_capabilities() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src = dir.join("entry.terminfo");
-    std::fs::write(&src, hermitty_core::env::TERMINFO_SOURCE).unwrap();
+    std::fs::write(&src, crabitty_core::env::TERMINFO_SOURCE).unwrap();
     let out = Command::new(tic)
         .arg("-x")
         .arg("-o")
@@ -58,7 +58,7 @@ fn compiles_and_has_the_spec_capabilities() {
         "tic: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    for name in [hermitty_brand::TERM_NAME, hermitty_brand::DIR_NAME] {
+    for name in [crabitty_brand::TERM_NAME, crabitty_brand::DIR_NAME] {
         let out = Command::new(&infocmp)
             .args(["-x", "-1", name])
             .env("TERMINFO", &dir)
@@ -95,8 +95,8 @@ fn compiles_and_has_the_spec_capabilities() {
     let tdir = OsString::from(&dir);
     let var = move |k: &str| (k == "TERMINFO").then(|| tdir.clone());
     assert_eq!(
-        hermitty_core::env::default_term(false, &var),
-        hermitty_brand::TERM_NAME
+        crabitty_core::env::default_term(false, &var),
+        crabitty_brand::TERM_NAME
     );
     // `install_terminfo` into a scratch HOME.
     let home = dir.join("home");
@@ -105,7 +105,7 @@ fn compiles_and_has_the_spec_capabilities() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let target = hermitty_core::env::install_terminfo_with(
+    let target = crabitty_core::env::install_terminfo_with(
         &dir.join("shell-integration"),
         &home,
         &which("tic").unwrap(),
@@ -114,8 +114,8 @@ fn compiles_and_has_the_spec_capabilities() {
     assert_eq!(target, home.join(".terminfo"));
     let home_os = OsString::from(&home);
     let var = move |k: &str| (k == "HOME").then(|| home_os.clone());
-    assert!(hermitty_core::env::terminfo_installed(
-        hermitty_brand::TERM_NAME,
+    assert!(crabitty_core::env::terminfo_installed(
+        crabitty_brand::TERM_NAME,
         &var,
         &|p| p.is_file()
     ));

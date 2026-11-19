@@ -11,16 +11,16 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use common::{Collector, command, options, send, with_timeout};
-use hermitty_pty::{ExitStatus, PtyBackend, PtyError, WinSize, spawn};
+use crabitty_pty::{ExitStatus, PtyBackend, PtyError, WinSize, spawn};
 
 const SIGHUP: i32 = 1;
 const SIGKILL: i32 = 9;
 
-fn sh(script: &str) -> hermitty_pty::Command {
+fn sh(script: &str) -> crabitty_pty::Command {
     command("sh", &["-c", script])
 }
 
-fn wait(child: hermitty_pty::Child) -> ExitStatus {
+fn wait(child: crabitty_pty::Child) -> ExitStatus {
     with_timeout("child wait", move || {
         let mut child = child;
         child.wait().unwrap()

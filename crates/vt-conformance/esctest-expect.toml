@@ -6,7 +6,7 @@
 # also needs `spec`, the specification section that justifies it.
 #
 # Regenerate after a vt-core change with:
-#   cargo run -p hermitty-vt-conformance -- esctest --engine vt-core --update-expect
+#   cargo run -p crabitty-vt-conformance -- esctest --engine vt-core --update-expect
 
 engine = "vt-core"
 commit = "2798f12149a19c3295e9b4853ab2da4b2eff1b2b"

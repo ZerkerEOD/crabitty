@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/hooks-guest@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/hooks-guest@1.0.0-draft.1`.
 
 Hook calls. Optional: the SDKs export it with a default that answers
 `none`. Its types are its own.

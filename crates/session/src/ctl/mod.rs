@@ -5,15 +5,15 @@
 //! `relay.rs`) and `hook` (WP-PHOST's `hook.rs`). Owner: WP-CLI.
 //!
 //! The launcher `exec`s `<session executable> ctl <command> <words…>`
-//! (`hermitty_core::launch::session_argv`); the words are parsed again here
+//! (`crabitty_core::launch::session_argv`); the words are parsed again here
 //! with the launcher's own parser, so both agree. Exit statuses are spec
-//! 8.4's (`hermitty_core::launch::exit_code`).
+//! 8.4's (`crabitty_core::launch::exit_code`).
 
 use std::ffi::OsString;
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
-use hermitty_core::launch::{SessionCommand, exit_code, parse_session_command};
+use crabitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 
 mod devices;
 mod hidden;
@@ -47,9 +47,9 @@ pub(crate) fn help(args: &[OsString]) -> Option<String> {
             (notify_push::usage, args.get(2..).unwrap_or_default())
         }
         "relay" => (relay::usage, rest),
-        _ => return hermitty_core::launch::session_command_help(args),
+        _ => return crabitty_core::launch::session_command_help(args),
     };
-    hermitty_core::launch::asks_for_help(words).then(|| format!("{}\n", usage()))
+    crabitty_core::launch::asks_for_help(words).then(|| format!("{}\n", usage()))
 }
 
 pub(crate) fn main(args: &[OsString]) -> ExitCode {
@@ -79,16 +79,16 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         Some(Err(e)) => {
             eprintln!(
                 "{}: {e}\n{}",
-                hermitty_brand::BINARY_NAME,
-                hermitty_core::launch::session_usage()
+                crabitty_brand::BINARY_NAME,
+                crabitty_core::launch::session_usage()
             );
             return ExitCode::from(exit_code::USAGE);
         }
         None => {
             eprintln!(
                 "{}: not a control command\n{}",
-                hermitty_brand::BINARY_NAME,
-                hermitty_core::launch::session_usage()
+                crabitty_brand::BINARY_NAME,
+                crabitty_core::launch::session_usage()
             );
             return ExitCode::from(exit_code::USAGE);
         }
@@ -109,8 +109,8 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         }
         matches!(line.trim(), "y" | "Y" | "yes" | "Yes" | "YES")
     };
-    let inside = std::env::var_os(hermitty_core::env::session_variable())
-        .and_then(|v| hermitty_core::env::SessionEnv::parse(&v));
+    let inside = std::env::var_os(crabitty_core::env::session_variable())
+        .and_then(|v| crabitty_core::env::SessionEnv::parse(&v));
     let mut con = run::Console {
         out: &mut out,
         err: &mut err,

@@ -5,15 +5,15 @@
 
 use std::sync::{Arc, Mutex};
 
-use hermitty_core::session::{
+use crabitty_core::session::{
     ChannelId, ClientAnswer, ConnectionState, IntentId, Presence, Role, SessionInfoView,
     SessionLink, SessionUpdate, ViewMode,
 };
-use hermitty_core::{Pane, PaneInput, PaneSource, WinSize};
-use hermitty_render::{GridGeometry, SurfaceSize};
-use hermitty_text::Scale;
-use hermitty_vt_core::config::EngineRole;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_core::{Pane, PaneInput, PaneSource, WinSize};
+use crabitty_render::{GridGeometry, SurfaceSize};
+use crabitty_text::Scale;
+use crabitty_vt_core::config::EngineRole;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use super::ops;
 use super::session::{ClipboardOutcome, SessionInput};
@@ -41,7 +41,7 @@ impl PaneSource for Src {
 }
 
 struct NoWake;
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }
 
@@ -60,7 +60,7 @@ impl SessionLink for Link {
             tmux: false,
         }
     }
-    fn send_intent(&self, _: hermitty_session_proto::intent::Intent) -> IntentId {
+    fn send_intent(&self, _: crabitty_session_proto::intent::Intent) -> IntentId {
         IntentId(1)
     }
     fn take_updates(&self) -> Vec<SessionUpdate> {
@@ -129,7 +129,7 @@ impl Rig {
     fn fp(&self) -> FocusedPane<'_> {
         FocusedPane {
             pane: &self.pane,
-            pane_id: hermitty_core::layout::PaneId(1),
+            pane_id: crabitty_core::layout::PaneId(1),
             geometry: self.geometry,
             read_only: self.read_only,
             link: &self.link,
@@ -493,7 +493,7 @@ fn link_policy() {
         assert_eq!(l.openable, openable, "{url}");
         assert_eq!(l.url, url, "the full URL is shown");
     }
-    let session = format!("{}://session/host", hermitty_brand::BINARY_NAME);
+    let session = format!("{}://session/host", crabitty_brand::BINARY_NAME);
     assert!(!ops::link_policy(&session, true).openable);
 }
 

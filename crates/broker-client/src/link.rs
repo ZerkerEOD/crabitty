@@ -31,9 +31,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{KeySigner, context};
-use hermitty_ws::{WsError, WsStream, WsText};
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{KeySigner, context};
+use crabitty_ws::{WsError, WsStream, WsText};
 
 use crate::client::DATA_WRITE_TIMEOUT;
 use crate::control::{b64, hex};
@@ -199,7 +199,7 @@ impl LinkClock for SystemLinkClock {
     }
 
     fn jitter(&self) -> f64 {
-        let b: [u8; 8] = hermitty_crypto::random().unwrap_or([0x80; 8]);
+        let b: [u8; 8] = crabitty_crypto::random().unwrap_or([0x80; 8]);
         // 53 random bits in [0, 1), then to [-1, 1).
         let u = (u64::from_be_bytes(b) >> 11) as f64 / (1u64 << 53) as f64;
         2.0 * u - 1.0

@@ -2,8 +2,8 @@
 //!
 //! Owner: WP-DAEMON (spec 26.3).
 //!
-//! - Every pane is a [`hermitty_core::Pane`] started through the core's
-//!   streamed-pane API ([`hermitty_core::Pane::spawn_streamed`]), so every
+//! - Every pane is a [`crabitty_core::Pane`] started through the core's
+//!   streamed-pane API ([`crabitty_core::Pane::spawn_streamed`]), so every
 //!   engine change is a record in its ring. Nothing here changes an engine
 //!   except through the recorded methods (`resize_recorded`,
 //!   `append_digest`); focus reports and clipboard answers only read the
@@ -25,19 +25,19 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 
-use hermitty_core::env::SessionEnv;
-use hermitty_core::stream::{RingConfig, StreamTap};
-use hermitty_core::{
+use crabitty_core::env::SessionEnv;
+use crabitty_core::stream::{RingConfig, StreamTap};
+use crabitty_core::{
     LaunchOptions, Pane, PaneInputHandle, PaneLaunch, PaneOptions, Startup, Waker,
 };
-use hermitty_pty::WinSize;
-use hermitty_session_proto::ids::{Instance, PaneId, SessionId};
-use hermitty_session_proto::intent::Launch;
-use hermitty_vt_core::EngineParams;
-use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
+use crabitty_pty::WinSize;
+use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
+use crabitty_session_proto::intent::Launch;
+use crabitty_vt_core::EngineParams;
+use crabitty_vt_core::snapshot::{SaveOptions, SavedState};
 
-use hermitty_core::layout::PaneId as CorePaneId;
-use hermitty_core::plugins::{OutputSink, RecordSink};
+use crabitty_core::layout::PaneId as CorePaneId;
+use crabitty_core::plugins::{OutputSink, RecordSink};
 
 use crate::msg::ActorMsg;
 use crate::stream::{CorePane, InputSink, StreamPane};
@@ -497,10 +497,10 @@ pub trait PaneFactory: Send {
 
     /// The engine configuration for a pane of `profile` (for the message
     /// pane shown when a spawn fails).
-    fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config;
+    fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> crabitty_vt_core::Config;
 
     /// The profiles of the daemon's host (`ListProfiles`).
-    fn profiles(&self) -> Vec<hermitty_session_proto::msg::ProfileInfo> {
+    fn profiles(&self) -> Vec<crabitty_session_proto::msg::ProfileInfo> {
         Vec::new()
     }
 
@@ -521,10 +521,10 @@ pub trait PaneFactory: Send {
 /// parameter, so mirrors adopt it from the snapshot (spec 6.5).
 #[must_use]
 pub fn daemon_engine_config(
-    config: &hermitty_config::Config,
-    size: hermitty_vt_core::Size,
-) -> hermitty_vt_core::Config {
-    let mut e = hermitty_core::apply::engine_config(config, size);
+    config: &crabitty_config::Config,
+    size: crabitty_vt_core::Size,
+) -> crabitty_vt_core::Config {
+    let mut e = crabitty_core::apply::engine_config(config, size);
     let budget = crate::limits::DaemonLimits::from_config(
         &config.sessiond.limits,
         config.sessiond.output_ring.as_bytes(),
@@ -536,7 +536,7 @@ pub fn daemon_engine_config(
 
 /// Caps an engine's image memory at the daemon's image budget (see
 /// [`daemon_engine_config`]).
-pub fn cap_images(e: &mut hermitty_vt_core::Config, budget: u64) {
+pub fn cap_images(e: &mut crabitty_vt_core::Config, budget: u64) {
     let images = &mut e.limits.images;
     images.max_memory_bytes = images.max_memory_bytes.min(budget);
 }
@@ -584,12 +584,12 @@ impl PaneFactory for ConfigFactory {
     fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
         let launch = Self::launch_options(r);
         let (profile, config, warning) = self.startup.launch_config(&launch);
-        let mut pc = hermitty_core::env::pane_command(&config, &launch, &[]);
-        hermitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
+        let mut pc = crabitty_core::env::pane_command(&config, &launch, &[]);
+        crabitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
         let program = PaneLaunch::program_name(&pc.command.program);
         let size = r.win_size();
         let engine =
-            daemon_engine_config(&config, hermitty_vt_core::Size::new(size.cols, size.rows));
+            daemon_engine_config(&config, crabitty_vt_core::Size::new(size.cols, size.rows));
         let ring = r.ring;
         let mut pane = Pane::spawn_streamed_with_prelude(
             PaneOptions {
@@ -613,24 +613,24 @@ impl PaneFactory for ConfigFactory {
         Ok(pane)
     }
 
-    fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config {
+    fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> crabitty_vt_core::Config {
         let launch = LaunchOptions {
             profile: profile.map(str::to_owned),
             ..LaunchOptions::default()
         };
         let (_, config, _) = self.startup.launch_config(&launch);
-        daemon_engine_config(&config, hermitty_vt_core::Size::new(size.0, size.1))
+        daemon_engine_config(&config, crabitty_vt_core::Size::new(size.0, size.1))
     }
 
-    fn profiles(&self) -> Vec<hermitty_session_proto::msg::ProfileInfo> {
+    fn profiles(&self) -> Vec<crabitty_session_proto::msg::ProfileInfo> {
         let c = &self.startup.config;
         c.profile
             .iter()
             .take(256)
-            .map(|(name, p)| hermitty_session_proto::msg::ProfileInfo {
-                name: hermitty_session_proto::text::sanitize(
+            .map(|(name, p)| crabitty_session_proto::msg::ProfileInfo {
+                name: crabitty_session_proto::text::sanitize(
                     name,
-                    hermitty_session_proto::text::NAME_MAX,
+                    crabitty_session_proto::text::NAME_MAX,
                 ),
                 default: c.default_profile.as_deref() == Some(name.as_str()),
                 persistent: p.persistent,
@@ -645,17 +645,17 @@ impl PaneFactory for ConfigFactory {
 #[must_use]
 pub fn message_pane(
     text: &str,
-    engine: hermitty_vt_core::Config,
+    engine: crabitty_vt_core::Config,
     waker: Arc<dyn Waker>,
     ring: RingConfig,
 ) -> Pane {
     struct Dead;
-    impl hermitty_core::PaneSource for Dead {
+    impl crabitty_core::PaneSource for Dead {
         fn write(&self, _: Vec<u8>) {}
         fn resize(&self, _: WinSize) {}
         fn terminate(&self) {}
-        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
-            hermitty_vt_core::config::EngineRole::Owner
+        fn engine_role(&self) -> crabitty_vt_core::config::EngineRole {
+            crabitty_vt_core::config::EngineRole::Owner
         }
     }
     let clean: String = text
@@ -664,7 +664,7 @@ pub fn message_pane(
         .filter(|c| !c.is_control())
         .collect();
     let (pane, mut input) = Pane::from_source_streamed(
-        hermitty_vt_core::Terminal::new(engine),
+        crabitty_vt_core::Terminal::new(engine),
         Arc::new(Dead),
         waker,
         ring,
@@ -810,23 +810,23 @@ mod tests {
     /// limit), including "unlimited" and values above 1 000 000 lines.
     #[test]
     fn scrollback_limits_come_from_the_hosts_configuration() {
-        use hermitty_config::model::{ByteSize, LineLimit, MemoryLimit};
-        let mut c = hermitty_config::Config::default();
+        use crabitty_config::model::{ByteSize, LineLimit, MemoryLimit};
+        let mut c = crabitty_config::Config::default();
         c.scrollback.lines = LineLimit::UNLIMITED;
         c.scrollback.max_memory = MemoryLimit::size(ByteSize::mib(2));
-        let e = daemon_engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+        let e = daemon_engine_config(&c, crabitty_vt_core::Size::new(80, 24));
         assert_eq!(
             e.limits.scrollback_rows,
-            hermitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS
+            crabitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS
         );
         assert_eq!(e.limits.scrollback_max_bytes, 2 << 20);
         c.scrollback.lines = LineLimit::lines(2_000_000);
         c.scrollback.max_memory = MemoryLimit::UNLIMITED;
-        let e = daemon_engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+        let e = daemon_engine_config(&c, crabitty_vt_core::Size::new(80, 24));
         assert_eq!(e.limits.scrollback_rows, 2_000_000);
         assert_eq!(
             e.limits.scrollback_max_bytes,
-            hermitty_vt_core::config::UNLIMITED_SCROLLBACK_BYTES
+            crabitty_vt_core::config::UNLIMITED_SCROLLBACK_BYTES
         );
     }
 

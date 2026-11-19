@@ -2,14 +2,14 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/terminal@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/terminal@1.0.0-draft.1`.
 
 Panes, tabs and windows: what is open, reading and writing a pane, opening
 new tabs and splits (spec 6.4). Raw PTY bytes are never exposed.
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::terminal` |
+| Rust | `crabitty_plugin_sdk::terminal` |
 | Go | `host/terminal` |
 
 ## Types

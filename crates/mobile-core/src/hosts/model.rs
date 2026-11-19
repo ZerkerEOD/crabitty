@@ -20,8 +20,8 @@
 //! live in the key store (`<APP_ID>.services`), and the files say only
 //! whether one is stored.
 
-use hermitty_grant::{Service, ServiceUrl};
-use hermitty_session_proto::text::is_clean;
+use crabitty_grant::{Service, ServiceUrl};
+use crabitty_session_proto::text::is_clean;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{DeviceRole, KeyRowItem, LastView, Osc52Policy, RoutePref, Settings};
@@ -31,7 +31,7 @@ use super::files::FILE_CAP;
 /// The format version of the three files.
 pub const VERSION: u32 = 1;
 /// The most hosts in `hosts.json` (the known-daemons cap).
-pub const MAX_HOSTS: usize = hermitty_pairing::MAX_KNOWN_DAEMONS;
+pub const MAX_HOSTS: usize = crabitty_pairing::MAX_KNOWN_DAEMONS;
 /// A local label, a theme name, the device label (5.3 item 5: 64 bytes).
 pub const LABEL_MAX: usize = 64;
 /// The most keys in the key row.
@@ -495,7 +495,7 @@ impl Default for SettingsFile {
             relay_credential: false,
             sync_url: None,
             sync_credential: false,
-            theme: hermitty_theme::DEFAULT_THEME.to_owned(),
+            theme: crabitty_theme::DEFAULT_THEME.to_owned(),
             font_size: 12.0,
             cursor_block: true,
             key_row: default_key_row(),

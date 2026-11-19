@@ -11,9 +11,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use hermitty_crypto::KeyId;
-use hermitty_relay_client::answers::json_shape_ok;
-use hermitty_relay_client::encoding::{b64_decode, b64_encode, hex_decode};
+use crabitty_crypto::KeyId;
+use crabitty_relay_client::answers::json_shape_ok;
+use crabitty_relay_client::encoding::{b64_decode, b64_encode, hex_decode};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -147,7 +147,7 @@ pub(crate) fn parse(s: &str) -> Result<Grant, GrantError> {
 
 /// The signed bytes: `GRANT_CONTEXT ‖ 0x00 ‖ first part`.
 pub(crate) fn signed_bytes(first_part: &str) -> Vec<u8> {
-    let ctx = hermitty_brand::GRANT_CONTEXT.as_bytes();
+    let ctx = crabitty_brand::GRANT_CONTEXT.as_bytes();
     let mut m = Vec::with_capacity(ctx.len() + 1 + first_part.len());
     m.extend_from_slice(ctx);
     m.push(0);
@@ -167,7 +167,7 @@ pub(crate) fn verify(raw: &str, grant_key: &[u8; 32]) -> bool {
     let Ok(sig) = <[u8; SIG_LEN]>::try_from(sig.as_slice()) else {
         return false;
     };
-    hermitty_crypto::ed25519_verify(grant_key, &signed_bytes(p), &sig)
+    crabitty_crypto::ed25519_verify(grant_key, &signed_bytes(p), &sig)
 }
 
 /// Encodes a payload and signs it with `sign` (the fake's key). The
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn signed_bytes_carry_the_context_and_a_zero() {
         let m = signed_bytes("abc");
-        let ctx = hermitty_brand::GRANT_CONTEXT.as_bytes();
+        let ctx = crabitty_brand::GRANT_CONTEXT.as_bytes();
         assert_eq!(&m[..ctx.len()], ctx);
         assert_eq!(m[ctx.len()], 0);
         assert_eq!(&m[ctx.len() + 1..], b"abc");

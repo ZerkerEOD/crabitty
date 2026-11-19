@@ -128,11 +128,11 @@ fn decode(b: &[u8]) -> Option<[u8; 16]> {
     if nl != b"\n" {
         return None;
     }
-    hermitty_relay_client::encoding::hex_decode::<16>(std::str::from_utf8(hex).ok()?)
+    crabitty_relay_client::encoding::hex_decode::<16>(std::str::from_utf8(hex).ok()?)
 }
 
 fn encode(id: &[u8; 16]) -> Vec<u8> {
-    let mut b = hermitty_relay_client::encoding::hex_encode(id).into_bytes();
+    let mut b = crabitty_relay_client::encoding::hex_encode(id).into_bytes();
     b.push(b'\n');
     b
 }
@@ -208,9 +208,9 @@ fn reserve_then_rename(tmp: &Path, path: &Path) -> io::Result<()> {
 /// Creates the file with a fresh id unless one appears meanwhile; returns
 /// the id the file holds afterwards.
 fn create(dir: &Path, path: &Path, publish: Publish) -> io::Result<[u8; 16]> {
-    let id = hermitty_crypto::random::<16>()
+    let id = crabitty_crypto::random::<16>()
         .map_err(|e| io::Error::other(format!("install id: no random source: {e}")))?;
-    let tag = hermitty_crypto::random::<8>()
+    let tag = crabitty_crypto::random::<8>()
         .map_err(|e| io::Error::other(format!("install id: no random source: {e}")))?;
     let name = path
         .file_name()
@@ -218,7 +218,7 @@ fn create(dir: &Path, path: &Path, publish: Publish) -> io::Result<[u8; 16]> {
         .unwrap_or("install-id");
     let tmp = dir.join(format!(
         ".{name}.{}.tmp",
-        hermitty_relay_client::encoding::hex_encode(&tag)
+        crabitty_relay_client::encoding::hex_encode(&tag)
     ));
     let written = (|| -> io::Result<()> {
         let mut o = std::fs::OpenOptions::new();
@@ -301,11 +301,11 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let tag = hermitty_crypto::random::<8>().unwrap();
+            let tag = crabitty_crypto::random::<8>().unwrap();
             let p = std::env::temp_dir().join(format!(
                 "grant-install-unit-{name}-{}-{}",
                 std::process::id(),
-                hermitty_relay_client::encoding::hex_encode(&tag)
+                crabitty_relay_client::encoding::hex_encode(&tag)
             ));
             std::fs::create_dir(&p).unwrap();
             #[cfg(unix)]

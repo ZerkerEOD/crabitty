@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use hermitty_plugin_api::{Manifest, PluginId, PluginKind};
-use hermitty_plugin_package::store::{InstallError, Installer, Staged};
+use crabitty_plugin_api::{Manifest, PluginId, PluginKind};
+use crabitty_plugin_package::store::{InstallError, Installer, Staged};
 use sha2::{Digest, Sha256};
 
 use crate::client::{Client, ClientLimits, key_fingerprint};
@@ -47,10 +47,10 @@ impl Installer for ManifestInstaller {
             manifest,
             verified: None,
             archive_sha256: Sha256::digest(archive).into(),
-            trust: hermitty_plugin_api::TrustLevel::Unsigned,
-            archive: hermitty_plugin_package::store::ArchiveBytes(Arc::from(archive)),
+            trust: crabitty_plugin_api::TrustLevel::Unsigned,
+            archive: crabitty_plugin_package::store::ArchiveBytes(Arc::from(archive)),
             signature: None,
-            scan: hermitty_plugin_package::archive::Scan {
+            scan: crabitty_plugin_package::archive::Scan {
                 manifest: archive.to_vec(),
                 files: Vec::new(),
                 dirs: Vec::new(),
@@ -58,14 +58,14 @@ impl Installer for ManifestInstaller {
             },
             update: None,
             new_capabilities: Vec::new(),
-            confirmed: hermitty_plugin_package::store::Confirmations::default(),
-            source: hermitty_plugin_package::lockfile::Source::File(String::new()),
+            confirmed: crabitty_plugin_package::store::Confirmations::default(),
+            source: crabitty_plugin_package::lockfile::Source::File(String::new()),
         })
     }
     fn commit(
         &mut self,
         _staged: Staged,
-        _granted: &[hermitty_plugin_api::Capability],
+        _granted: &[crabitty_plugin_api::Capability],
     ) -> Result<(), InstallError> {
         Err(InstallError::NotImplemented)
     }
@@ -91,7 +91,7 @@ fn release(version: &str, archive: &[u8], url: &str, caps: &[&str]) -> Release {
         capabilities: caps.iter().map(|c| (*c).to_owned()).collect(),
         url: url.into(),
         size: archive.len() as u64,
-        sha256: hermitty_plugin_package::hex(&Sha256::digest(archive)),
+        sha256: crabitty_plugin_package::hex(&Sha256::digest(archive)),
         key: None,
         yanked: false,
     }
@@ -145,7 +145,7 @@ impl Registry {
                 Some(b) => {
                     let tag = format!(
                         "\"{}\"",
-                        hermitty_plugin_package::hex(&Sha256::digest(b)[..8])
+                        crabitty_plugin_package::hex(&Sha256::digest(b)[..8])
                     );
                     if etag.as_deref() == Some(tag.as_str()) {
                         Reply::Status(304, Vec::new(), Vec::new())
@@ -319,7 +319,7 @@ fn happy_path_refresh_search_resolve_download_stage() {
     assert_eq!(idx.search("hello").len(), 1);
     assert_eq!(idx.search("EXAMPLE things").len(), 2);
     assert!(idx.search("nothing-like-this").is_empty());
-    let host = hermitty_plugin_api::version::host_api();
+    let host = crabitty_plugin_api::version::host_api();
     let (p, rel) = idx.resolve("dev.example.hello", None, &host).unwrap();
     assert_eq!(rel.version, "1.1.0");
     let (staged, dl) = c.stage(&ManifestInstaller, &idx, p, rel).unwrap();
@@ -820,7 +820,7 @@ fn updates_and_resolution() {
         )],
     );
     let idx = RegistryIndex::parse(&json, 0).unwrap();
-    let host = hermitty_plugin_api::version::host_api();
+    let host = crabitty_plugin_api::version::host_api();
     let (_, r) = idx.resolve("dev.example.hello", None, &host).unwrap();
     assert_eq!(r.version, "1.2.0");
     let req: semver::VersionReq = ">=2.0.0-beta.1".parse().unwrap();

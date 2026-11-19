@@ -10,12 +10,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, KeyStore, MemoryKeyStore};
-use hermitty_session_proto::features;
-use hermitty_session_proto::msg::{
+use crabitty_crypto::{Identity, KeyStore, MemoryKeyStore};
+use crabitty_session_proto::features;
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, DeviceRole, ErrorCode, Message, Platform, RotationStep,
 };
-use hermitty_session_transport::PeerKind;
+use crabitty_session_transport::PeerKind;
 
 use super::*;
 use crate::actor::Ports;
@@ -107,8 +107,8 @@ fn device(r: &Rig, name: &str) -> (Identity, ConnId, Receiver<Message>) {
             }),
             kind: ClientKind::Mobile,
             features: features::OFFERED,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
             peer: device_peer(PeerKind::Tls, Some("100.64.0.9:5000".into()), &entry),
             exporter: None,
         },
@@ -161,7 +161,7 @@ fn begin_announces_acks_are_kept_and_switch_waits_unless_forced() {
         let ControlMsg::DaemonRotation { next_public, .. } = &m else {
             unreachable!()
         };
-        let k = hermitty_crypto::PublicKey::from_sec1(next_public).unwrap();
+        let k = crabitty_crypto::PublicKey::from_sec1(next_public).unwrap();
         assert_eq!(k.key_id().0, next);
         announced = Some(m);
     }
@@ -175,9 +175,9 @@ fn begin_announces_acks_are_kept_and_switch_waits_unless_forced() {
         unreachable!()
     };
     let old = r.svc.inner.o.daemon_keys.current(false).unwrap();
-    assert!(hermitty_pairing::daemon_rotation_verify(
+    assert!(crabitty_pairing::daemon_rotation_verify(
         &old.public(),
-        &hermitty_crypto::PublicKey::from_sec1(&next_public).unwrap(),
+        &crabitty_crypto::PublicKey::from_sec1(&next_public).unwrap(),
         &sig_old,
         &sig_next
     ));
@@ -192,7 +192,7 @@ fn begin_announces_acks_are_kept_and_switch_waits_unless_forced() {
     let acked = |n: usize| {
         let until = Instant::now() + WAIT;
         while Instant::now() < until {
-            let reg = hermitty_pairing::Registry::load(&r.dir.join(DEVICES_FILE)).unwrap();
+            let reg = crabitty_pairing::Registry::load(&r.dir.join(DEVICES_FILE)).unwrap();
             if reg.daemon_rotation.is_some_and(|d| d.acked.len() == n) {
                 return true;
             }
@@ -201,7 +201,7 @@ fn begin_announces_acks_are_kept_and_switch_waits_unless_forced() {
         false
     };
     assert!(acked(1), "the first acknowledgement is recorded");
-    let reg = hermitty_pairing::Registry::load(&r.dir.join(DEVICES_FILE)).unwrap();
+    let reg = crabitty_pairing::Registry::load(&r.dir.join(DEVICES_FILE)).unwrap();
     assert_eq!(reg.daemon_rotation.unwrap().acked, vec![_a.key_id()]);
     while let Ok(m) = rx_a.recv_timeout(Duration::from_millis(200)) {
         assert!(

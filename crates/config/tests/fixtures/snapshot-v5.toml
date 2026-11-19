@@ -1,7 +1,7 @@
 # The configuration whose resolved form is stored in snapshot-v5.bin: the
 # body of a startup snapshot written by a build with SNAPSHOT_VERSION 5
 # (before the Phase 5 tables). tests/cache.rs migrates it.
-theme = "hermit-crimson"
+theme = "crab-crimson"
 default_profile = "work"
 
 [profile.work]
@@ -9,7 +9,7 @@ title = "Work"
 program = "/bin/bash"
 args = ["-l"]
 font_size = 13.5
-theme = { dark = "hermit-crimson", light = "sand-dollar" }
+theme = { dark = "crab-crimson", light = "sand-dollar" }
 env = { A = "1" }
 
 [profile.plain]

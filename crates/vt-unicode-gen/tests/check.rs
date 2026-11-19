@@ -2,7 +2,7 @@
 //! pinned UCD files. Needs the cache (`fetch`, network once); without it the
 //! test says so and skips. CI runs `fetch` then the `check` subcommand.
 
-use hermitty_vt_unicode_gen::{diff, render, repo_root, store, trie, ucd};
+use crabitty_vt_unicode_gen::{diff, render, repo_root, store, trie, ucd};
 
 #[test]
 fn manifest_is_valid() {

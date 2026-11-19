@@ -22,7 +22,7 @@
 //! above the monitor's top, so it is inset by the frame thickness there
 //! (spec 4.5: `SM_CYFRAME + SM_CXPADDEDBORDER`).
 
-use hermitty_core::chrome::{CaptionButton, ChromeHit, Edge};
+use crabitty_core::chrome::{CaptionButton, ChromeHit, Edge};
 
 /// `WM_NCHITTEST` results (Microsoft Learn, "WM_NCHITTEST").
 #[allow(dead_code)] // the documented table, partly used
@@ -140,7 +140,7 @@ pub(crate) fn client_top(window_top: i32, state: FrameState, frame: i32) -> i32 
 pub(crate) fn top_band(state: FrameState, scale: f32) -> i32 {
     match state {
         FrameState::Normal => {
-            hermitty_core::chrome::px(hermitty_core::chrome::metrics::RESIZE_BAND, scale) as i32
+            crabitty_core::chrome::px(crabitty_core::chrome::metrics::RESIZE_BAND, scale) as i32
         }
         FrameState::Maximized | FrameState::Fullscreen => 0,
     }
@@ -231,7 +231,7 @@ impl ButtonTracker {
 /// one tab and the drag area, and two text rows (our choice), in physical
 /// pixels at `scale`.
 pub(crate) fn min_track_size(scale: f32) -> (i32, i32) {
-    use hermitty_core::chrome::{metrics, px};
+    use crabitty_core::chrome::{metrics, px};
     let w = 3 * px(metrics::BUTTON_WIDTH, scale)
         + px(metrics::TAB_MIN_WIDTH, scale)
         + px(metrics::NEW_TAB_WIDTH, scale)
@@ -253,7 +253,7 @@ pub(crate) fn frame_margins(backdrop: bool) -> [i32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_core::layout::TabId;
+    use crabitty_core::layout::TabId;
 
     #[test]
     fn hit_codes_follow_the_spec_table() {

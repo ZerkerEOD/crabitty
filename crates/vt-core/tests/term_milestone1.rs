@@ -3,9 +3,9 @@
 
 mod term_support;
 
-use hermitty_vt_core::config::EngineRole;
-use hermitty_vt_core::grid::CellFlags;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::config::EngineRole;
+use crabitty_vt_core::grid::CellFlags;
+use crabitty_vt_core::{Config, Size, Terminal};
 use term_support::*;
 
 #[test]

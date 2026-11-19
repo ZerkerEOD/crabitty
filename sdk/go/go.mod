@@ -1,4 +1,4 @@
-module github.com/ZerkerEOD/hermitty/sdk/go
+module github.com/ZerkerEOD/crabitty/sdk/go
 
 go 1.27.1
 

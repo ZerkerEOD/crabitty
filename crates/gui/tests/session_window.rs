@@ -12,17 +12,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use hermitty_config::{ActionRef, Config};
-use hermitty_core::render::{Image, Renderer, SoftBackend, SurfaceSize};
-use hermitty_core::session::{AttachTarget, Role, SessionConnector, ViewMode};
-use hermitty_core::{
+use crabitty_config::{ActionRef, Config};
+use crabitty_core::render::{Image, Renderer, SoftBackend, SurfaceSize};
+use crabitty_core::session::{AttachTarget, Role, SessionConnector, ViewMode};
+use crabitty_core::{
     ClipboardKind, ClipboardToken, ExitStatus, Host, PointerShape, PromptId, Scale, TerminalWindow,
     Waker,
 };
-use hermitty_gui::Connector;
-use hermitty_session_proto::intent::SizePolicy;
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
-use hermitty_text::{FontConfig, FontSystem, Hinting};
+use crabitty_gui::Connector;
+use crabitty_session_proto::intent::SizePolicy;
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
+use crabitty_text::{FontConfig, FontSystem, Hinting};
 
 const T: Duration = Duration::from_secs(20);
 
@@ -38,7 +38,7 @@ impl Waker for CountWaker {
 #[derive(Default)]
 struct TestHost {
     closed: bool,
-    windows: Vec<hermitty_core::instance::WindowRequest>,
+    windows: Vec<crabitty_core::instance::WindowRequest>,
 }
 
 impl Host for TestHost {
@@ -56,7 +56,7 @@ impl Host for TestHost {
     fn close(&mut self, _: Option<ExitStatus>) {
         self.closed = true;
     }
-    fn request_window(&mut self, r: hermitty_core::instance::WindowRequest) {
+    fn request_window(&mut self, r: crabitty_core::instance::WindowRequest) {
         self.windows.push(r);
     }
 }
@@ -81,7 +81,7 @@ impl Gui {
         let fonts = FontSystem::new(
             &fc,
             Scale(1.0),
-            Some(&hermitty_text::test_fonts::mono_record()),
+            Some(&crabitty_text::test_fonts::mono_record()),
         )
         .expect("test font");
         let surface = SurfaceSize {
@@ -93,7 +93,7 @@ impl Gui {
         let pane = TerminalWindow::session_placeholder(&config, "", waker.clone());
         let renderer = Renderer::new(
             fonts,
-            hermitty_core::apply::render_options(&config),
+            crabitty_core::apply::render_options(&config),
             surface,
         );
         let connector = Connector::new(&config).with_endpoint(td.endpoint());
@@ -206,7 +206,7 @@ fn a_session_window_shows_the_daemons_panes_and_sends_intents() {
     // Typing reaches the daemon's pane (input lane).
     gui.window.handle_input(
         &mut gui.host,
-        hermitty_core::InputEvent::Ime(hermitty_core::ImeEvent::Commit("ls".into())),
+        crabitty_core::InputEvent::Ime(crabitty_core::ImeEvent::Commit("ls".into())),
     );
     eventually("input reaches the pane", || {
         String::from_utf8_lossy(&td.scripts().written(first)).contains("ls")
@@ -292,8 +292,8 @@ fn the_window_says_when_the_session_ends_and_when_another_client_detaches_it() {
     // A second window attaching with detach-others is what `attach -d`
     // does; here a control client detaches every client of the session.
     let c = td.connect();
-    c.send(hermitty_session_proto::msg::ControlMsg::DetachClients {
-        target: hermitty_session_proto::msg::SessionTarget::Name("shared".into()),
+    c.send(crabitty_session_proto::msg::ControlMsg::DetachClients {
+        target: crabitty_session_proto::msg::SessionTarget::Name("shared".into()),
         all_but_me: false,
     });
     a.until("detached by another client", |w| {

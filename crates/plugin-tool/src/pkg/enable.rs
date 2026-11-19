@@ -5,7 +5,7 @@
 
 use std::process::ExitCode;
 
-use hermitty_config::edit::{
+use crabitty_config::edit::{
     Edit, EditError, Value, lookup, parse_table, read_config_file, write_user_file,
 };
 

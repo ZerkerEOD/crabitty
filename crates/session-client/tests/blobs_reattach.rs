@@ -8,11 +8,11 @@ mod mirror_support;
 use std::sync::Arc;
 use std::time::Instant;
 
-use hermitty_session_client::blobs::{BlobCache, BlobFetcher, PUSH_GRACE};
-use hermitty_session_client::mirror::{Mirror, MirrorSetup};
-use hermitty_session_proto::{BLOB_CHUNK_MAX, Limits};
-use hermitty_vt_core::Config;
-use hermitty_vt_core::graphics::ImageState;
+use crabitty_session_client::blobs::{BlobCache, BlobFetcher, PUSH_GRACE};
+use crabitty_session_client::mirror::{Mirror, MirrorSetup};
+use crabitty_session_proto::{BLOB_CHUNK_MAX, Limits};
+use crabitty_vt_core::Config;
+use crabitty_vt_core::graphics::ImageState;
 use mirror_support::{Daemon, assert_same, place, pump, rgba, transmit};
 
 #[test]

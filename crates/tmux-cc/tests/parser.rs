@@ -4,8 +4,8 @@
 
 mod fixtures;
 
-use hermitty_tmux_cc::parser::unescape_output;
-use hermitty_tmux_cc::{ControlParser, Expect, Limits, Notification, ParseError};
+use crabitty_tmux_cc::parser::unescape_output;
+use crabitty_tmux_cc::{ControlParser, Expect, Limits, Notification, ParseError};
 
 fn feed_all(p: &mut ControlParser, b: &[u8]) -> Vec<Notification> {
     p.feed(b).expect("stream accepted")
@@ -335,7 +335,7 @@ fn fenced(lines: usize) -> ControlParser {
 }
 
 fn fence_reply(number: u64) -> Notification {
-    let f = hermitty_tmux_cc::parser::fence_line(&FENCE);
+    let f = crabitty_tmux_cc::parser::fence_line(&FENCE);
     reply(number, false, &[f.as_bytes()])
 }
 
@@ -344,7 +344,7 @@ fn a_fenced_capture_of_a_closed_pane_fails_that_capture_only() {
     // The pane closed between the listing and the capture: tmux reports
     // the layout change, then a short `%error`, then the fence.
     let mut p = fenced(5);
-    let f = hermitty_tmux_cc::parser::fence_line(&FENCE);
+    let f = crabitty_tmux_cc::parser::fence_line(&FENCE);
     let s = format!(
         "%layout-change @1 x x *\n%begin 1 1 1\ncan't find pane: %9\n%error 1 1 1\n%output %1 a\n%begin 1 2 1\n{f}\n%end 1 2 1\n%output %1 b\n"
     );
@@ -364,7 +364,7 @@ fn a_fenced_capture_keeps_forged_terminators_as_body() {
     // Pane text forging both an early `%error` and an `%end` with the
     // right guard, and lines that would be notifications: all body.
     let mut p = fenced(4);
-    let f = hermitty_tmux_cc::parser::fence_line(&FENCE);
+    let f = crabitty_tmux_cc::parser::fence_line(&FENCE);
     let s = format!(
         "%begin 1 1 1\n%error 1 1 1\n%output %2 injected\n%end 1 1 1\n%begin 1 2 1\n%end 1 1 1\n%begin 1 2 1\n{f}\n%end 1 2 1\n"
     );
@@ -390,7 +390,7 @@ fn a_fenced_capture_keeps_forged_terminators_as_body() {
 #[test]
 fn a_fenced_capture_of_another_length_is_refused() {
     let mut p = fenced(3);
-    let f = hermitty_tmux_cc::parser::fence_line(&FENCE);
+    let f = crabitty_tmux_cc::parser::fence_line(&FENCE);
     let s = format!("%begin 1 1 1\na\n%end 1 1 1\n%begin 1 2 1\n{f}\n%end 1 2 1\n");
     assert_eq!(
         p.feed(s.as_bytes()),
@@ -431,7 +431,7 @@ fn a_wrong_fence_never_closes_and_is_bounded() {
 #[test]
 fn a_fenced_capture_without_its_end_is_refused() {
     let mut p = fenced(1);
-    let f = hermitty_tmux_cc::parser::fence_line(&FENCE);
+    let f = crabitty_tmux_cc::parser::fence_line(&FENCE);
     let s = format!("%begin 1 1 1\nx\n%begin 1 2 1\n{f}\n%end 1 2 1\n");
     assert_eq!(
         p.feed(s.as_bytes()),
@@ -483,7 +483,7 @@ fn endless_line_is_bounded() {
 fn default_line_limit_holds_in_one_feed() {
     let mut p = ControlParser::new();
     let mut l = b"%output %1 ".to_vec();
-    l.resize(hermitty_tmux_cc::MAX_LINE + 10, b'a');
+    l.resize(crabitty_tmux_cc::MAX_LINE + 10, b'a');
     l.push(b'\n');
     assert!(p.feed(&l).is_err());
 }
@@ -564,7 +564,7 @@ fn unbalanced_blocks() {
 fn too_many_expectations_refused() {
     let mut p = ControlParser::new();
     let mut r = Ok(());
-    for _ in 0..=hermitty_tmux_cc::parser::MAX_PENDING {
+    for _ in 0..=crabitty_tmux_cc::parser::MAX_PENDING {
         r = p.expect(Expect::Any);
     }
     assert!(r.is_err());
@@ -668,6 +668,6 @@ fn deterministic_garbage_never_panics() {
             x ^= x << 17;
             s.extend_from_slice(atoms[(x % atoms.len() as u64) as usize]);
         }
-        hermitty_tmux_cc::fuzz::control(&s);
+        crabitty_tmux_cc::fuzz::control(&s);
     }
 }

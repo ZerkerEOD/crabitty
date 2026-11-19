@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::msg::{ControlMsg, ErrorCode};
-use hermitty_sessiond::testing::{TestConn, TestDaemon, TestOptions, built_binary, private_root};
+use crabitty_session_proto::msg::{ControlMsg, ErrorCode};
+use crabitty_sessiond::testing::{TestConn, TestDaemon, TestOptions, built_binary, private_root};
 
 const ID: &str = "io.zerkersec.notify-channels";
 
@@ -142,8 +142,8 @@ fn notify_test(c: &TestConn, name: &str) -> Result<(), String> {
 
 #[test]
 fn a_channels_own_endpoint_is_granted_for_its_delivery_only() {
-    let Some(tool) = built_binary(hermitty_brand::PLUGIN_TOOL_BINARY_NAME) else {
-        hermitty_sessiond::testing::skip(
+    let Some(tool) = built_binary(crabitty_brand::PLUGIN_TOOL_BINARY_NAME) else {
+        crabitty_sessiond::testing::skip(
             "exit_endpoint_grant::a_channels_own_endpoint_is_granted_for_its_delivery_only",
             "the plugin tool is not built beside the tests \
              (`cargo build --workspace --bins`, as `just test` does)",

@@ -1,6 +1,6 @@
 //! Startup stage times the shell observes (renderer spec section 12).
 //!
-//! The marks also go to `hermitty_core::trace` (the versioned trace of ADR
+//! The marks also go to `crabitty_core::trace` (the versioned trace of ADR
 //! 0117, written with `--startup-trace`); these copies exist only so the
 //! smoke-test driver can report the split. Nothing is printed in normal
 //! runs.
@@ -55,7 +55,7 @@ impl Stages {
         // GLib's monotonic clock is CLOCK_MONOTONIC on Linux, the clock
         // the harness stamps t0 with (ADR 0117).
         let now_ns = i128::from(gtk4::glib::monotonic_time()) * 1000;
-        let t0 = std::env::var(hermitty_core::trace::t0_env_var())
+        let t0 = std::env::var(crabitty_core::trace::t0_env_var())
             .ok()
             .and_then(|v| v.trim().parse::<i128>().ok());
         Self {

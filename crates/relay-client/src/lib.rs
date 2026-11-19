@@ -41,8 +41,8 @@ pub mod push;
 pub mod seq;
 pub mod watcher;
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{Identity, KeySigner};
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{Identity, KeySigner};
 
 pub use agent::{BeatResult, Intervals, RelayAgent};
 pub use answers::{
@@ -70,26 +70,26 @@ pub const CLOCK_WINDOW_MS: u64 = 300_000;
 /// Signing context of a request: `PROTOCOL_CONTEXT ‖ " relay request v1"`.
 #[must_use]
 pub fn request_context() -> String {
-    format!("{} relay request v1", hermitty_brand::PROTOCOL_CONTEXT)
+    format!("{} relay request v1", crabitty_brand::PROTOCOL_CONTEXT)
 }
 
 /// Signing context of the enrolment proof.
 #[must_use]
 pub fn enroll_context() -> String {
-    format!("{} relay enroll v1", hermitty_brand::PROTOCOL_CONTEXT)
+    format!("{} relay enroll v1", crabitty_brand::PROTOCOL_CONTEXT)
 }
 
 /// Sealing context of a notice.
 #[must_use]
 pub fn notice_context() -> String {
-    format!("{} notice v1", hermitty_brand::PROTOCOL_CONTEXT)
+    format!("{} notice v1", crabitty_brand::PROTOCOL_CONTEXT)
 }
 
 /// The signed-request header names, in order: key id, seq, time,
 /// signature (`<Brand>-Key`, …; spec 15.3).
 #[must_use]
 pub fn header_names() -> [String; 4] {
-    let p = hermitty_brand::PROTOCOL_HEADER_PREFIX;
+    let p = crabitty_brand::PROTOCOL_HEADER_PREFIX;
     [
         format!("{p}-Key"),
         format!("{p}-Seq"),
@@ -117,17 +117,17 @@ pub fn signed_bytes(
     out.push(0);
     out.extend_from_slice(&seq.to_be_bytes());
     out.extend_from_slice(&time_ms.to_be_bytes());
-    out.extend_from_slice(&hermitty_crypto::sha256(body));
+    out.extend_from_slice(&crabitty_crypto::sha256(body));
     out
 }
 
 /// The bytes the enrolment proof `pop` signs (spec 15.3), complete:
 /// `enroll context ‖ 0x00 ‖ SHA-256(token) ‖ key point (65 bytes)`.
 #[must_use]
-pub fn enroll_proof_bytes(token: &str, point: &[u8; hermitty_crypto::SEC1_LEN]) -> Vec<u8> {
+pub fn enroll_proof_bytes(token: &str, point: &[u8; crabitty_crypto::SEC1_LEN]) -> Vec<u8> {
     let mut out = enroll_context().into_bytes();
     out.push(0);
-    out.extend_from_slice(&hermitty_crypto::sha256(token.as_bytes()));
+    out.extend_from_slice(&crabitty_crypto::sha256(token.as_bytes()));
     out.extend_from_slice(point);
     out
 }
@@ -145,14 +145,14 @@ pub fn notice_aad(handle: &[u8; 16]) -> Vec<u8> {
 /// The grant header of push registration (`<Brand>-Grant`, spec 10.3).
 #[must_use]
 pub fn grant_header_name() -> String {
-    format!("{}-Grant", hermitty_brand::PROTOCOL_HEADER_PREFIX)
+    format!("{}-Grant", crabitty_brand::PROTOCOL_HEADER_PREFIX)
 }
 
 /// The public-key header a device's push requests carry
 /// (`<Brand>-Public-Key`: base64url of the 65-byte SEC1 point; `WIRE.md`).
 #[must_use]
 pub fn public_key_header_name() -> String {
-    format!("{}-Public-Key", hermitty_brand::PROTOCOL_HEADER_PREFIX)
+    format!("{}-Public-Key", crabitty_brand::PROTOCOL_HEADER_PREFIX)
 }
 
 /// [`signed_headers`] for any [`KeySigner`] (a key that may live in a
@@ -205,7 +205,7 @@ pub fn signed_headers(
 /// The enrolment proof `pop` for `token`: a signature over
 /// [`enroll_proof_bytes`] with the identity's own point.
 #[must_use]
-pub fn enroll_pop(id: &Identity, token: &EnrollToken) -> [u8; hermitty_crypto::SIGNATURE_LEN] {
+pub fn enroll_pop(id: &Identity, token: &EnrollToken) -> [u8; crabitty_crypto::SIGNATURE_LEN] {
     id.sign(&enroll_proof_bytes(token.as_str(), &id.public().sec1()))
 }
 
@@ -608,13 +608,13 @@ mod tests {
         assert_eq!(&rest[..20], b"\0POST\0/v1/heartbeat\0");
         assert_eq!(&rest[20..28], &1u64.to_be_bytes());
         assert_eq!(&rest[28..36], &2u64.to_be_bytes());
-        assert_eq!(&rest[36..], &hermitty_crypto::sha256(b""));
+        assert_eq!(&rest[36..], &crabitty_crypto::sha256(b""));
         assert_eq!(rest.len(), 36 + 32);
     }
 
     #[test]
     fn contexts_and_headers_follow_the_brand() {
-        let p = hermitty_brand::PROTOCOL_CONTEXT;
+        let p = crabitty_brand::PROTOCOL_CONTEXT;
         assert_eq!(request_context(), format!("{p} relay request v1"));
         assert_eq!(enroll_context(), format!("{p} relay enroll v1"));
         assert_eq!(notice_context(), format!("{p} notice v1"));
@@ -642,8 +642,8 @@ mod tests {
             .try_into()
             .unwrap();
         let msg = signed_bytes("GET", "/v1/inbox?after=5&wait=25", 7, 0, b"");
-        assert!(hermitty_crypto::verify(&id.public(), &msg, &sig));
-        assert!(!hermitty_crypto::verify(
+        assert!(crabitty_crypto::verify(&id.public(), &msg, &sig));
+        assert!(!crabitty_crypto::verify(
             &id.public(),
             &signed_bytes("GET", "/v1/inbox?after=5&wait=24", 7, 0, b""),
             &sig

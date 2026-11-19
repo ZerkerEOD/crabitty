@@ -31,15 +31,15 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel}
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use hermitty_core::env::SessionEnv;
-use hermitty_core::stream::RingConfig;
-use hermitty_core::{Pane, PaneInput, PaneSource, Waker};
-use hermitty_pty::WinSize;
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_session_proto::intent::{Intent, IntentOutcome};
-use hermitty_session_proto::layout::LayoutDoc;
-use hermitty_vt_core::config::EngineRole;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_core::env::SessionEnv;
+use crabitty_core::stream::RingConfig;
+use crabitty_core::{Pane, PaneInput, PaneSource, Waker};
+use crabitty_pty::WinSize;
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::intent::{Intent, IntentOutcome};
+use crabitty_session_proto::layout::LayoutDoc;
+use crabitty_vt_core::config::EngineRole;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use super::engine::{Engine, Event, MODE_TEXT, Options, Target};
 use crate::panes::PaneHandle;
@@ -252,7 +252,7 @@ impl TmuxSettings {
     /// `PATH`).
     #[must_use]
     pub fn from_config(
-        t: &hermitty_config::remote::Tmux,
+        t: &crabitty_config::remote::Tmux,
         search: Option<&std::ffi::OsStr>,
     ) -> Self {
         Self {
@@ -380,7 +380,7 @@ pub fn unique_session_name(tmux_name: &str, used: &dyn Fn(&str) -> bool) -> Stri
     let plain = &base["tmux:".len()..];
     for n in 2u32.. {
         let suffix = format!("-{n}");
-        let keep = hermitty_session_proto::text::NAME_MAX.saturating_sub(suffix.len());
+        let keep = crabitty_session_proto::text::NAME_MAX.saturating_sub(suffix.len());
         let cut: String = plain.chars().take(keep).collect();
         let name = format!("tmux:{cut}{suffix}");
         if !used(&name) {
@@ -401,8 +401,8 @@ pub fn hook_env_lines(session: &SessionEnv, pane: PaneId) -> String {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
     let value = session.value().to_string_lossy().into_owned();
-    let s = hermitty_core::env::session_variable();
-    let p = hermitty_core::env::pane_variable();
+    let s = crabitty_core::env::session_variable();
+    let p = crabitty_core::env::pane_variable();
     format!(
         "{s}={}; export {s}\n{p}={}; export {p}\n",
         quote(&value),
@@ -544,7 +544,7 @@ fn log_full(what: &str) {
     }
     eprintln!(
         "{}: tmux: the adoption's queue is full; {what} dropped",
-        hermitty_brand::SESSION_BINARY_NAME
+        crabitty_brand::SESSION_BINARY_NAME
     );
 }
 

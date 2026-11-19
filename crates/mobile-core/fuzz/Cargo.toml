@@ -1,9 +1,9 @@
-# cargo-fuzz project for hermitty-mobile-core (docs/specs/mobile.md 20.1).
+# cargo-fuzz project for crabitty-mobile-core (docs/specs/mobile.md 20.1).
 #
 # Kept out of the repository workspace like the other fuzz projects: it
 # declares its own workspace, so the root `cargo` commands, `cargo deny`
 # and `just ci` never see libFuzzer. Each target's body is
-# `hermitty_mobile_core::fuzz::<target>` (feature `testing`), which the
+# `crabitty_mobile_core::fuzz::<target>` (feature `testing`), which the
 # crate's stable replay test (`tests/fuzz_replay.rs`) also runs over
 # `seeds/` and `regressions/`.
 #
@@ -15,7 +15,7 @@
 # `regressions/<target>/`.
 
 [package]
-name = "hermitty-mobile-core-fuzz"
+name = "crabitty-mobile-core-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -27,7 +27,7 @@ cargo-fuzz = true
 [dependencies]
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
-hermitty-mobile-core = { path = "..", features = ["testing"] }
+crabitty-mobile-core = { path = "..", features = ["testing"] }
 
 [workspace]
 members = ["."]

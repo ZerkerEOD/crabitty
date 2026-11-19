@@ -5,8 +5,8 @@
 //! python3 or the oracle are not in the user cache, so `cargo test` stays
 //! offline-safe. Full runs are commands, not tests (see the README).
 
-use hermitty_vt_conformance::{EngineKind, esctest, externals, ghostty, pty, vttest};
-use hermitty_vt_core::{CellState, CursorState, Engine, Mode, NullEngine, Screen, Size};
+use crabitty_vt_conformance::{EngineKind, esctest, externals, ghostty, pty, vttest};
+use crabitty_vt_core::{CellState, CursorState, Engine, Mode, NullEngine, Screen, Size};
 
 /// Answers DSR 5 (`CSI 5 n`) with `CSI 0 n` and nothing else, so the bridge's
 /// reply path can be tested without the oracle.

@@ -32,10 +32,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crabitty_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton};
+use crabitty_core::{InputEvent, KeyInput, LaunchOptions, MouseInput, MouseInputKind};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
-use hermitty_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton};
-use hermitty_core::{InputEvent, KeyInput, LaunchOptions, MouseInput, MouseInputKind};
 
 use super::timing::Stages;
 use super::window::{ExitWhen, FrameInfo, Hooks, Shell};
@@ -297,7 +297,7 @@ pub(crate) fn dominant(rb: &Readback) -> [u8; 3] {
 /// `(judged cells, mismatches, description of the first few)`.
 /// One visible pane's cells for [`structural`].
 struct PaneCells {
-    g: hermitty_core::render::GridGeometry,
+    g: crabitty_core::render::GridGeometry,
     cells: Vec<Vec<String>>,
     cursor: (u16, u16),
 }
@@ -486,7 +486,7 @@ pub(crate) async fn type_line(shell: &Rc<Shell>, plan: &Plan, text: &str) {
         }
         key_event(
             shell,
-            Key::Named(hermitty_core::input::NamedKey::Enter),
+            Key::Named(crabitty_core::input::NamedKey::Enter),
             Modifiers::NONE,
             "\r",
         );
@@ -995,7 +995,7 @@ async fn app_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lines
                 }
                 key_event(
                     &shell,
-                    Key::Named(hermitty_core::input::NamedKey::Enter),
+                    Key::Named(crabitty_core::input::NamedKey::Enter),
                     Modifiers::NONE,
                     "\r",
                 );
@@ -1046,7 +1046,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     let plan = Plan::from_env();
     // The start-up trace, for the plugin marks' order (end-to-end test).
     if let Some(p) = std::env::var_os("SMOKE_TRACE") {
-        hermitty_core::trace::init(hermitty_core::trace::TraceSink::File(p.into()));
+        crabitty_core::trace::init(crabitty_core::trace::TraceSink::File(p.into()));
     }
     if plan.scenario == "plugin_e2e" {
         plugin_e2e::install_host();
@@ -1064,7 +1064,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     };
     let waker = Arc::new(waker::GlibWaker::new());
     let listener = if plan.ipc {
-        match hermitty_ipc::Listener::bind() {
+        match crabitty_ipc::Listener::bind() {
             Ok(l) => Some(l),
             Err(e) => {
                 say(&lines, "ipc_bind_error", e);
@@ -1148,7 +1148,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     }
     let display = gdk::Display::default().map(|d| d.type_().name().to_owned());
     say(&lines, "display", display.unwrap_or_default());
-    hermitty_core::trace::finish();
+    crabitty_core::trace::finish();
     match outcome.failure {
         Some(e) => Err(e),
         None => Ok(lines.take()),

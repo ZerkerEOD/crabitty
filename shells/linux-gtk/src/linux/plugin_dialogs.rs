@@ -18,13 +18,13 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use crabitty_core::plugins::UiEvent;
+use crabitty_plugin_api::{Capability, Risk};
+use crabitty_plugin_package::grants::GrantHow;
+use crabitty_plugin_ui::consent::ARM_DELAY;
+use crabitty_plugin_ui::{FirstUse, InstallConsent, wording};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
-use hermitty_core::plugins::UiEvent;
-use hermitty_plugin_api::{Capability, Risk};
-use hermitty_plugin_package::grants::GrantHow;
-use hermitty_plugin_ui::consent::ARM_DELAY;
-use hermitty_plugin_ui::{FirstUse, InstallConsent, wording};
 
 use super::plugin_panel::{EventSink, attribution_bar};
 
@@ -38,7 +38,7 @@ pub(crate) fn choose_file(
     title: &str,
     sink: EventSink,
 ) {
-    let title = hermitty_core::plugin_ui::sanitize_line(title, 80);
+    let title = crabitty_core::plugin_ui::sanitize_line(title, 80);
     let full = if title.is_empty() {
         who.to_owned()
     } else {
@@ -154,14 +154,14 @@ pub(crate) fn install_consent(
             let line = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
             line.set_margin_start(8);
             let text = format!("{} ({})", row.text, wording::risk_label(row.risk));
-            if *group == hermitty_plugin_ui::ConsentGroup::Individual {
+            if *group == crabitty_plugin_ui::ConsentGroup::Individual {
                 let c = gtk4::CheckButton::with_label(&text);
                 c.set_widget_name(&format!("consent-check:{}", row.code));
                 c.set_active(false);
                 line.append(&c);
                 checks.push(c);
             } else {
-                let classes: &[&str] = if *group == hermitty_plugin_ui::ConsentGroup::Never {
+                let classes: &[&str] = if *group == crabitty_plugin_ui::ConsentGroup::Never {
                     &["dim-label"]
                 } else {
                     &[]

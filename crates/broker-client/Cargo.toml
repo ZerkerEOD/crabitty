@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-broker-client"
+name = "crabitty-broker-client"
 description = "The broker protocol's client side (supporter-services spec 8): the daemon's control and data sockets, the client's connect, tickets, outer wss with system roots and the address policy; fixtures shared with the Go broker."
 version.workspace = true
 edition.workspace = true
@@ -9,14 +9,14 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-crypto = { version = "0.0.0", path = "../crypto" }
 # `BrokerState` (plain data only).
-hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
-hermitty-session-tls = { version = "0.0.0", path = "../session-tls" }
+crabitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
+crabitty-session-tls = { version = "0.0.0", path = "../session-tls" }
 # `ShutdownHandle` of the data sockets' `Duplex` (spec 5.2, J1).
-hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
-hermitty-ws = { version = "0.0.0", path = "../ws" }
+crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+crabitty-ws = { version = "0.0.0", path = "../ws" }
 base64.workspace = true
 # The outer `wss` connection (8.7): rustls with aws-lc-rs, verified against
 # the system's roots through rustls-native-certs 0.8.5 (Apache-2.0 OR ISC
@@ -35,7 +35,7 @@ rcgen = { version = "0.14.10", default-features = false, features = ["pem"] }
 # the product links; ADR 0113: one provider).
 aws-lc-rs.workspace = true
 # Tunnel grants minted for the Go broker's grant-checking runs.
-hermitty-grant = { version = "0.0.0", path = "../grant" }
+crabitty-grant = { version = "0.0.0", path = "../grant" }
 
 [lints]
 workspace = true

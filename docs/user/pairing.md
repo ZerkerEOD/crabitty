@@ -6,9 +6,9 @@ over your own VPN) or through a **broker** (the hosted channel), and attaches to
 would on the same machine.
 
 > **Nothing hosted is deployed yet.** Every path on this page works with programs you run
-> yourself: the daemon's own TLS listener, and a broker you start from the `hermitty-services`
+> yourself: the daemon's own TLS listener, and a broker you start from the `crabitty-services`
 > repository ([Self-hosting the services](self-hosting.md)). A "device" is another machine with
-> Hermitty installed, or the phone app, which is not published yet ([The phone app](mobile.md)).
+> Crabitty installed, or the phone app, which is not published yet ([The phone app](mobile.md)).
 
 ## Roles
 
@@ -63,13 +63,13 @@ enabled = true
 On the daemon's machine (or from an admin device, see below):
 
 ```sh
-hermitty pair                    # read-write, offers the TLS listener's address
-hermitty pair --role ro          # read-only
-hermitty pair --broker           # also offer the route through the broker
-hermitty pair -H build-server    # an invitation from that host's daemon (over SSH)
+crabitty pair                    # read-write, offers the TLS listener's address
+crabitty pair --role ro          # read-only
+crabitty pair --broker           # also offer the route through the broker
+crabitty pair -H build-server    # an invitation from that host's daemon (over SSH)
 ```
 
-`pair` prints a QR code in the terminal and the same invitation as a `hermitty-pair:` URI. The
+`pair` prints a QR code in the terminal and the same invitation as a `crabitty-pair:` URI. The
 invitation is single use, lasts 120 seconds by default (`--ttl`, at most 600), and is burned after
 five wrong proofs. A daemon keeps at most four open invitations, in memory only: restarting the
 daemon cancels them.
@@ -88,7 +88,7 @@ session window, or the devices page) without a terminal on that host.
 ## Accept on the device
 
 ```sh
-hermitty pair accept < invitation.txt
+crabitty pair accept < invitation.txt
 ```
 
 The URI (or a short code, below) is read from standard input or `--file`, never from the command
@@ -97,8 +97,8 @@ daemon's key matches the one named in the invitation, proves the invitation, and
 daemon in its list of known daemons. Then it can attach:
 
 ```sh
-hermitty attach -D build-server            # direct when the daemon has an address, else through the broker
-hermitty attach -D build-server --via hosted
+crabitty attach -D build-server            # direct when the daemon has an address, else through the broker
+crabitty attach -D build-server --via hosted
 ```
 
 ## Without a camera: the short code
@@ -118,7 +118,7 @@ the pairing. A short-code address must be an IP address, not a host name.
 If you can already SSH into the host, pair your machine as admin without an invitation:
 
 ```sh
-hermitty remote add build-server
+crabitty remote add build-server
 ```
 
 It runs over the SSH connection you already trust (whoever can SSH in as you owns the daemon
@@ -126,14 +126,14 @@ anyway) and records the daemon's key; the daemon is then reached by its SSH alia
 
 ## Joining settings sync while pairing
 
-`hermitty pair --join` on a desktop whose local daemon runs [settings sync](sync.md) adds a sync
+`crabitty pair --join` on a desktop whose local daemon runs [settings sync](sync.md) adds a sync
 join secret to the invitation, so the new device also joins sync. It works only for the local
 daemon (`-H` with `--join` is refused). The secret is only in the QR or URI; neither the daemon nor
 the sync server sees it.
 
 ## When a device is removed
 
-`hermitty devices revoke DEVICE` closes the device's connections at once ([Devices](devices.md)).
+`crabitty devices revoke DEVICE` closes the device's connections at once ([Devices](devices.md)).
 The device learns why on its next try: the daemon answers that it does not know this device, the
 same answer a device that never paired gets ("this device is not paired with this host"), and
 closes. The phone app shows the host as "No longer

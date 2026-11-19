@@ -10,10 +10,10 @@ mod support;
 
 use std::time::Duration;
 
-use hermitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
-use hermitty_session_client::{InviteParams, RequestError};
-use hermitty_session_proto::features;
-use hermitty_session_proto::msg::{
+use crabitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
+use crabitty_session_client::{InviteParams, RequestError};
+use crabitty_session_proto::features;
+use crabitty_session_proto::msg::{
     BrokerRoute, ControlMsg, DeviceRole, ErrorCode, IdentityWhich, InviteVia, Platform, Role,
     ServiceKind,
 };
@@ -31,7 +31,7 @@ const T: Duration = Duration::from_secs(5);
 fn hostile<R: std::fmt::Debug>(
     f: u64,
     bytes: Vec<u8>,
-    call: impl FnOnce(&mut hermitty_session_client::Connection) -> Result<R, RequestError>,
+    call: impl FnOnce(&mut crabitty_session_client::Connection) -> Result<R, RequestError>,
 ) {
     let once = std::sync::Mutex::new(Some(bytes));
     let (mut c, h) = serving6(f, true, move |m| match m {
@@ -148,7 +148,7 @@ fn fields_over_their_caps_close() {
     let reason = |r: String| ControlMsg::ServiceStatusReply {
         url_redacted: String::new(),
         grant_exp_ms: None,
-        state: hermitty_session_proto::msg::ServiceState::Failed,
+        state: crabitty_session_proto::msg::ServiceState::Failed,
         reason: Some(r),
     };
     hostile(
@@ -257,7 +257,7 @@ fn an_identity_key_with_another_keys_id_closes() {
     hostile(
         ALL6,
         wire(&ControlMsg::IdentityKey {
-            key_id: hermitty_session_client::key_id(&compressed),
+            key_id: crabitty_session_client::key_id(&compressed),
             public: compressed,
         }),
         |c| c.identity(IdentityWhich::Device),
@@ -275,7 +275,7 @@ fn a_proof_or_grant_needs_without_a_sec1_point_closes() {
             sig: vec![0; 64],
         }),
         |c| {
-            c.device_proof(hermitty_session_proto::msg::ProofPurpose::EnrollSsh {
+            c.device_proof(crabitty_session_proto::msg::ProofPurpose::EnrollSsh {
                 nonce: [0; 32],
                 daemon_key_id: [0; 16],
             })
@@ -370,12 +370,12 @@ fn an_unpaired_connection_rejects_a_paired_answer_of_another_kind() {
     let (mut c, h) = phase6_support::serving_unpaired(ALL6, |m| {
         matches!(m, ControlMsg::PairRequest { .. }).then(|| wire(&ControlMsg::Done))
     });
-    let r = c.pair(&hermitty_session_client::PairArgs {
+    let r = c.pair(&crabitty_session_client::PairArgs {
         inv_id: [1; 16],
         name: "x".into(),
         platform: Platform::Linux,
         install_id: [0; 16],
-        proof: hermitty_session_client::Secret([0; 32]),
+        proof: crabitty_session_client::Secret([0; 32]),
     });
     assert!(matches!(&r, Err(e) if is_protocol(e)), "{r:?}");
     assert!(c.is_unpaired());

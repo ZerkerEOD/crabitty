@@ -1,4 +1,4 @@
-//! Wake coalescing for [`hermitty_core::Waker`] (renderer spec section 4.3).
+//! Wake coalescing for [`crabitty_core::Waker`] (renderer spec section 4.3).
 //! Pure code; the Win32 layer supplies the poster (`PostMessageW` of a
 //! private message to the window).
 //!

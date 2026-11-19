@@ -8,7 +8,7 @@
 # menu run stops with a note, so a script that falls out of step never types
 # into the wrong menu.
 #
-# Run with: cargo run -p hermitty-vt-conformance -- vttest show --engine oracle --menu 3
+# Run with: cargo run -p crabitty-vt-conformance -- vttest show --engine oracle --menu 3
 
 geometry = "24x80.132"
 menu_prompt = "Enter choice number"

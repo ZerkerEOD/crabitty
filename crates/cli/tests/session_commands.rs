@@ -14,7 +14,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use hermitty_ipc::{Listener, OpenSessionWindow, Response, ServeOptions};
+use crabitty_ipc::{Listener, OpenSessionWindow, Response, ServeOptions};
 
 const FAKE_DISPLAY: &str = "wayland-session-test";
 
@@ -35,7 +35,7 @@ fn launcher() -> PathBuf {
     exe.parent()
         .and_then(Path::parent)
         .expect("target dir")
-        .join(hermitty_brand::BINARY_NAME)
+        .join(crabitty_brand::BINARY_NAME)
 }
 
 /// A private root (0700) under `/tmp` (socket paths hold 107 bytes) with
@@ -65,7 +65,7 @@ impl Sandbox {
         let _files = exec_files();
         std::fs::copy(
             launcher(),
-            root.join("bin").join(hermitty_brand::BINARY_NAME),
+            root.join("bin").join(crabitty_brand::BINARY_NAME),
         )
         .expect("copy the launcher (build it first)");
         Self { root }
@@ -97,7 +97,7 @@ impl Sandbox {
 
     fn endpoint(&self) -> PathBuf {
         let rt = self.root.join("run").into_os_string();
-        hermitty_ipc::endpoint_from(&move |k| match k {
+        crabitty_ipc::endpoint_from(&move |k| match k {
             "XDG_RUNTIME_DIR" => Some(rt.clone()),
             "WAYLAND_DISPLAY" => Some(FAKE_DISPLAY.into()),
             _ => None,
@@ -109,7 +109,7 @@ impl Sandbox {
     /// standard input from `/dev/null` (no terminal).
     fn run(&self, args: &[&str]) -> Output {
         let files = exec_files();
-        let child = Command::new(self.bin().join(hermitty_brand::BINARY_NAME))
+        let child = Command::new(self.bin().join(crabitty_brand::BINARY_NAME))
             .args(args)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -139,7 +139,7 @@ impl Drop for Sandbox {
 }
 
 fn session() -> &'static str {
-    hermitty_brand::SESSION_BINARY_NAME
+    crabitty_brand::SESSION_BINARY_NAME
 }
 
 fn text(b: &[u8]) -> String {
@@ -251,7 +251,7 @@ fn usage_errors_exit_2_without_running_anything() {
 #[test]
 fn a_command_with_help_prints_its_usage() {
     let sb = Sandbox::new("help");
-    let b = hermitty_brand::BINARY_NAME;
+    let b = crabitty_brand::BINARY_NAME;
     for (args, want) in [
         (&["ls", "--help"][..], format!("usage: {b} ls")),
         (&["kill", "-h"], format!("usage: {b} kill -t NAME")),
@@ -338,12 +338,12 @@ fn without_the_session_executable() {
 #[test]
 fn a_window_command_without_an_instance_starts_the_gui_with_the_request() {
     let sb = Sandbox::new("gui");
-    sb.fake(hermitty_brand::GUI_BINARY_NAME, 0);
+    sb.fake(crabitty_brand::GUI_BINARY_NAME, 0);
     sb.fake(session(), 0);
     let out = sb.run(&["attach", "-t", "work", "-H", "box", "-r", "--window"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
-        sb.args_of(hermitty_brand::GUI_BINARY_NAME).unwrap(),
+        sb.args_of(crabitty_brand::GUI_BINARY_NAME).unwrap(),
         [
             "--session",
             "--session-host",
@@ -365,7 +365,7 @@ fn a_window_command_without_an_instance_starts_the_gui_with_the_request() {
     ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
-        sb.args_of(hermitty_brand::GUI_BINARY_NAME).unwrap(),
+        sb.args_of(crabitty_brand::GUI_BINARY_NAME).unwrap(),
         [
             "--session",
             "--session-name",
@@ -391,14 +391,14 @@ fn serve(
     options: ServeOptions,
     answer: Response,
 ) -> (
-    Arc<Mutex<Option<hermitty_ipc::Server>>>,
+    Arc<Mutex<Option<crabitty_ipc::Server>>>,
     mpsc::Receiver<OpenSessionWindow>,
 ) {
     let (wake_tx, wake_rx) = mpsc::channel::<()>();
     let wake_tx = Mutex::new(wake_tx);
     let server = Listener::bind_at(endpoint)
         .expect("bind")
-        .serve_with(hermitty_launch::APP_VERSION, options, move || {
+        .serve_with(crabitty_launch::APP_VERSION, options, move || {
             let _ = wake_tx.lock().unwrap().send(());
         })
         .expect("serve");
@@ -421,7 +421,7 @@ fn serve(
 #[test]
 fn a_window_command_goes_to_the_running_instance_as_open_session() {
     let sb = Sandbox::new("inst");
-    sb.fake(hermitty_brand::GUI_BINARY_NAME, 0);
+    sb.fake(crabitty_brand::GUI_BINARY_NAME, 0);
     let (server, seen) = serve(
         &sb.endpoint(),
         ServeOptions { sessions: true },
@@ -447,7 +447,7 @@ fn a_window_command_goes_to_the_running_instance_as_open_session() {
         .unwrap();
     assert!(w.tmux && w.session.as_deref() == Some("main"));
     assert_eq!(
-        sb.args_of(hermitty_brand::GUI_BINARY_NAME),
+        sb.args_of(crabitty_brand::GUI_BINARY_NAME),
         None,
         "no GUI started"
     );
@@ -459,7 +459,7 @@ fn a_window_command_goes_to_the_running_instance_as_open_session() {
 #[test]
 fn an_instance_without_session_windows_is_reported() {
     let sb = Sandbox::new("nosess");
-    sb.fake(hermitty_brand::GUI_BINARY_NAME, 0);
+    sb.fake(crabitty_brand::GUI_BINARY_NAME, 0);
     let (server, _seen) = serve(&sb.endpoint(), ServeOptions::default(), Response::Done);
     let out = sb.run(&["attach", "--window"]);
     assert_eq!(out.status.code(), Some(1));

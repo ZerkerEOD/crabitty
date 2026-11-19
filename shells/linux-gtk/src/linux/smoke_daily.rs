@@ -15,12 +15,12 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crabitty_config::ActionRef;
+use crabitty_core::chrome::{CaptionButton, CaptionMode, ChromeHit};
+use crabitty_core::input::{Key, Modifiers, MouseButton, NamedKey};
+use crabitty_core::{InputEvent, MouseInput, MouseInputKind};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
-use hermitty_config::ActionRef;
-use hermitty_core::chrome::{CaptionButton, CaptionMode, ChromeHit};
-use hermitty_core::input::{Key, Modifiers, MouseButton, NamedKey};
-use hermitty_core::{InputEvent, MouseInput, MouseInputKind};
 
 use super::super::app::AppHooks;
 use super::super::window::Shell;
@@ -1122,7 +1122,7 @@ pub(crate) async fn notify_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) 
     let applied = wait(patient(5), || {
         shell
             .with_term(|t, _| {
-                t.config().notifications.when == hermitty_config::model::NotifyWhen::Always
+                t.config().notifications.when == crabitty_config::model::NotifyWhen::Always
             })
             .unwrap_or(false)
     })
@@ -1158,8 +1158,8 @@ pub(crate) async fn notify_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) 
         let (w, tab, pane) = shell
             .with_term(|t, _| (t.id(), t.active_tab(), t.focused_pane()))
             .expect("state");
-        let first = hermitty_core::notify::DesktopNotification {
-            id: hermitty_core::notify::NotificationId(9001),
+        let first = crabitty_core::notify::DesktopNotification {
+            id: crabitty_core::notify::NotificationId(9001),
             title: "Command finished".into(),
             body: "in smoke".into(),
             source: (w, tab, pane),
@@ -1168,8 +1168,8 @@ pub(crate) async fn notify_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) 
         };
         app.show_notification(&first);
         sleep(500).await;
-        let second = hermitty_core::notify::DesktopNotification {
-            id: hermitty_core::notify::NotificationId(9002),
+        let second = crabitty_core::notify::DesktopNotification {
+            id: crabitty_core::notify::NotificationId(9002),
             replaces: Some(first.id),
             title: "Command failed (exit 1)".into(),
             ..first.clone()

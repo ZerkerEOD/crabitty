@@ -7,10 +7,10 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use hermitty_core::events::CommandEvent;
-use hermitty_core::layout::PaneId;
-use hermitty_core::pane_access::{MAX_READ_ROWS, PaneRegistry};
-use hermitty_core::plugins::{
+use crabitty_core::events::CommandEvent;
+use crabitty_core::layout::PaneId;
+use crabitty_core::pane_access::{MAX_READ_ROWS, PaneRegistry};
+use crabitty_core::plugins::{
     BoundedOutput, OUTPUT_QUEUE_LINES, PaneAccess, PaneAccessError, RecordSink,
 };
 use support::{Harness, config};
@@ -163,7 +163,7 @@ fn command_records_carry_the_command_line() {
         Some(CommandEvent::Finished(r)) => {
             let c = r.command.as_deref().unwrap_or_default();
             assert!(
-                c.len() <= hermitty_core::instance::MAX_COMMAND_LINE,
+                c.len() <= crabitty_core::instance::MAX_COMMAND_LINE,
                 "{}",
                 c.len()
             );

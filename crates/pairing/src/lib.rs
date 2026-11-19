@@ -27,7 +27,7 @@
 
 #![forbid(unsafe_code)]
 
-use hermitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::zeroize::Zeroizing;
 
 mod base32;
 mod code;
@@ -57,7 +57,7 @@ pub use registry::{
 };
 pub use uri::{JoinUri, MAX_ENDPOINTS, MAX_URI, PairUri};
 
-pub use hermitty_session_proto::msg::{DeviceRole as Role, Platform};
+pub use crabitty_session_proto::msg::{DeviceRole as Role, Platform};
 
 /// A pairing or join secret (32 bytes; 16 in the short-code form). Wiped
 /// on drop; `Debug` never shows it; equality is constant-time in the
@@ -77,7 +77,7 @@ impl Secret {
         let mut v = Zeroizing::new(vec![0u8; n]);
         for chunk in v.chunks_mut(32) {
             let r: Zeroizing<[u8; 32]> = Zeroizing::new(
-                hermitty_crypto::random().map_err(|_| PairError::Invalid("random source"))?,
+                crabitty_crypto::random().map_err(|_| PairError::Invalid("random source"))?,
             );
             chunk.copy_from_slice(&r[..chunk.len()]);
         }
@@ -93,7 +93,7 @@ impl Secret {
 
 impl PartialEq for Secret {
     fn eq(&self, other: &Self) -> bool {
-        hermitty_crypto::ct_eq(&self.0, &other.0)
+        crabitty_crypto::ct_eq(&self.0, &other.0)
     }
 }
 

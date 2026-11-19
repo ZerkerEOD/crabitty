@@ -5,22 +5,17 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_config::edit::{self, Edit};
-use hermitty_config::remote;
-use hermitty_config::units::{ByteSize, Cap, Duration as Dur};
-use hermitty_config::{Config, Diagnostic, Layer, SETTINGS, Severity, parse_str, scope_of};
+use crabitty_config::edit::{self, Edit};
+use crabitty_config::remote;
+use crabitty_config::units::{ByteSize, Cap, Duration as Dur};
+use crabitty_config::{Config, Diagnostic, Layer, SETTINGS, Severity, parse_str, scope_of};
 
-const SPEC: &str = include_str!("../../../docs/specs/remote-sessions.md");
+/// The schema block of section 21, kept as a fixture beside the tests.
+const SCHEMA: &str = include_str!("fixtures/schema-phase5.toml");
 
 /// The TOML block of section 21.
 fn spec_block() -> String {
-    let start = SPEC
-        .find("## 21. Config schema changes")
-        .expect("section 21");
-    let rest = &SPEC[start..];
-    let open = rest.find("```toml\n").expect("toml block") + "```toml\n".len();
-    let close = rest[open..].find("```").expect("end of block");
-    rest[open..open + close].to_owned()
+    SCHEMA.to_owned()
 }
 
 fn load(text: &str) -> Config {
@@ -212,7 +207,7 @@ fn spec_defaults_spelled_out() {
     assert!(c.tmux.adopt.is_empty());
     assert_eq!(c.tmux.pause_after, Dur::from_secs(5));
     assert_eq!(c.colors.letterbox, None);
-    let p = hermitty_config::model::Profile::default();
+    let p = crabitty_config::model::Profile::default();
     assert!(!p.persistent);
     assert_eq!(p.monitor, remote::ProfileMonitor::default());
     assert!(!p.monitor.activity && p.monitor.silence == 0);
@@ -485,13 +480,13 @@ fn the_relay_rule_holds_across_layers() {
     std::fs::create_dir_all(&dir).unwrap();
     let user = dir.join("user.toml");
     std::fs::write(&user, "relay.deadline = \"100s\"\n").unwrap();
-    let mut sources = hermitty_config::Sources {
+    let mut sources = crabitty_config::Sources {
         user: Some(user),
         ..Default::default()
     };
-    assert!(hermitty_config::load(&sources).is_err(), "100s < 2 × 60s");
+    assert!(crabitty_config::load(&sources).is_err(), "100s < 2 × 60s");
     sources.overrides.push("relay.interval=\"50s\"".into());
-    let c = hermitty_config::load(&sources).unwrap().config;
+    let c = crabitty_config::load(&sources).unwrap().config;
     assert_eq!(c.relay.interval, Dur::from_secs(50));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -536,7 +531,7 @@ fn validate_checks_the_new_tables_of_a_decoded_config() {
         Box::new(|c| {
             c.profile.insert(
                 "p".into(),
-                hermitty_config::model::Profile {
+                crabitty_config::model::Profile {
                     monitor: remote::ProfileMonitor {
                         activity: false,
                         silence: 100_000,
@@ -549,7 +544,7 @@ fn validate_checks_the_new_tables_of_a_decoded_config() {
     for (i, f) in cases.iter().enumerate() {
         let mut c = Config::default();
         f(&mut c);
-        assert!(hermitty_config::validate(&c).is_err(), "case {i}");
+        assert!(crabitty_config::validate(&c).is_err(), "case {i}");
     }
 }
 

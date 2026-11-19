@@ -19,17 +19,17 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hermitty_crypto::{Identity, PublicKey, context, verify};
-use hermitty_grant::Service;
-use hermitty_grant::testing::{Claims, TestGrantKey};
-use hermitty_relay_client::answers::{
+use crabitty_crypto::{Identity, PublicKey, context, verify};
+use crabitty_grant::Service;
+use crabitty_grant::testing::{Claims, TestGrantKey};
+use crabitty_relay_client::answers::{
     ErrorCode, error_code, parse_enroll, parse_inbox, parse_push_registration,
 };
-use hermitty_relay_client::encoding::{
+use crabitty_relay_client::encoding::{
     b64_decode, b64_decode_len, b64_encode, hex_decode, hex_encode,
 };
-use hermitty_relay_client::push::{push_aad, seal_push_with_nonce};
-use hermitty_relay_client::{
+use crabitty_relay_client::push::{push_aad, seal_push_with_nonce};
+use crabitty_relay_client::{
     ManualClock, PushPayload, PushProvider, PushToken, RelayUrl, Sequencer, SignedBy, collapse_id,
     enroll_proof_bytes, grant_header_name, header_names, k_collapse, k_push, open_push,
     public_key_header_name, signed_bytes,
@@ -245,7 +245,7 @@ fn push_vectors() -> PushVectors {
     let good = payload_inputs().remove(0).3;
     let sealed = seal_push_with_nonce(&kp, &nonce, &push_id, &good).unwrap();
     let raw_seal =
-        |plain: &[u8]| hermitty_crypto::seal_with_nonce(&kp, &nonce, &push_aad(&push_id), plain);
+        |plain: &[u8]| crabitty_crypto::seal_with_nonce(&kp, &nonce, &push_aad(&push_id), plain);
     let mut tampered = sealed.clone();
     *tampered.last_mut().unwrap() ^= 1;
     let mut version = sealed.clone();
@@ -307,7 +307,7 @@ fn push_vectors() -> PushVectors {
         raw_seal(format!(r#"{{"v":1,"id":"01KAB3CDEFGHJKMNPQRSTVWXYZ","kind":"bell","session":"","title":"","at":1,"pad":"{}"}}"#, "p".repeat(450)).as_bytes()),
     ));
     PushVectors {
-        format: format!("{} push vectors v1", hermitty_brand::PROTOCOL_CONTEXT),
+        format: format!("{} push vectors v1", crabitty_brand::PROTOCOL_CONTEXT),
         generator: GENERATOR.into(),
         warning: WARNING.into(),
         contexts: PushContexts {
@@ -341,7 +341,7 @@ fn check_push(v: &PushVectors) {
         let got = collapse_id(&h32(&c.k_notify), &c.session_id);
         let want = hex_decode::<16>(&c.collapse_id).unwrap();
         assert!(
-            hermitty_crypto::ct_eq(&got, &want),
+            crabitty_crypto::ct_eq(&got, &want),
             "collapse of {:?}",
             c.session_id
         );
@@ -523,18 +523,18 @@ fn identity(scalar_hex: &str, point_b64: &str) -> Identity {
 
 /// Records the one request a call makes and answers it.
 struct Record {
-    req: std::sync::Mutex<Option<hermitty_relay_client::HttpRequest>>,
+    req: std::sync::Mutex<Option<crabitty_relay_client::HttpRequest>>,
     status: u16,
     body: &'static str,
 }
 
-impl hermitty_relay_client::Exchange for Record {
+impl crabitty_relay_client::Exchange for Record {
     fn exchange(
         &self,
-        r: hermitty_relay_client::HttpRequest,
-    ) -> Result<hermitty_relay_client::HttpResponse, hermitty_relay_client::ExchangeError> {
+        r: crabitty_relay_client::HttpRequest,
+    ) -> Result<crabitty_relay_client::HttpResponse, crabitty_relay_client::ExchangeError> {
         *self.req.lock().unwrap() = Some(r);
-        Ok(hermitty_relay_client::HttpResponse {
+        Ok(crabitty_relay_client::HttpResponse {
             status: self.status,
             headers: vec![],
             body: self.body.as_bytes().to_vec(),
@@ -550,7 +550,7 @@ fn record(status: u16, body: &'static str) -> Record {
     }
 }
 
-fn to_request(name: &str, role: &str, r: hermitty_relay_client::HttpRequest) -> Request {
+fn to_request(name: &str, role: &str, r: crabitty_relay_client::HttpRequest) -> Request {
     let names = header_names();
     let seq = r.header(&names[1]).unwrap().parse().unwrap();
     let time = r.header(&names[2]).unwrap().parse().unwrap();
@@ -600,12 +600,12 @@ fn hosted() -> Hosted {
             r#"{"daemon":"698bea63dc44a344663ff1429aea1084","min_interval_s":10,"relay_time":1800000000000}"#,
         );
         let u = RelayUrl::parse("https://relay.example").unwrap();
-        hermitty_relay_client::enroll_with_grant(
+        crabitty_relay_client::enroll_with_grant(
             &ex,
             &u,
             daemon,
             &g.token,
-            hermitty_relay_client::Intervals::default(),
+            crabitty_relay_client::Intervals::default(),
         )
         .unwrap();
         let r = ex.req.lock().unwrap().take().unwrap();
@@ -637,7 +637,7 @@ fn hosted() -> Hosted {
     let mut signed_requests = Vec::new();
 
     let ex = record(204, "");
-    hermitty_relay_client::renew_grant(&ex, &by_daemon, &grants[0].token).unwrap();
+    crabitty_relay_client::renew_grant(&ex, &by_daemon, &grants[0].token).unwrap();
     signed_requests.push(to_request(
         "renew",
         "daemon",
@@ -646,7 +646,7 @@ fn hosted() -> Hosted {
 
     let ex = record(201, r#"{"push_id":"0123456789abcdef0123456789abcdef"}"#);
     let tok = PushToken::parse("https://push.example/up/abc123").unwrap();
-    hermitty_relay_client::register_push(
+    crabitty_relay_client::register_push(
         &ex,
         &by_device,
         Some(&grants[1].token),
@@ -662,7 +662,7 @@ fn hosted() -> Hosted {
 
     let ex = record(201, r#"{"push_id":"0123456789abcdef0123456789abcdef"}"#);
     let tok = PushToken::parse(&format!("fake:{}", device.key_id().hex())).unwrap();
-    hermitty_relay_client::register_push(&ex, &by_device, None, PushProvider::Fake, &tok).unwrap();
+    crabitty_relay_client::register_push(&ex, &by_device, None, PushProvider::Fake, &tok).unwrap();
     signed_requests.push(to_request(
         "push register (none authorizer)",
         "device",
@@ -670,7 +670,7 @@ fn hosted() -> Hosted {
     ));
 
     let ex = record(204, "");
-    hermitty_relay_client::delete_push(&ex, &by_device, Some(&grants[1].token), &push_id).unwrap();
+    crabitty_relay_client::delete_push(&ex, &by_device, Some(&grants[1].token), &push_id).unwrap();
     signed_requests.push(to_request(
         "push delete",
         "device",
@@ -681,14 +681,14 @@ fn hosted() -> Hosted {
     let sealed = b64_decode(&pv.payloads[0].sealed).unwrap();
     let collapse = hex_decode::<16>(&pv.collapse_ids[1].collapse_id).unwrap();
     let ex = record(202, "");
-    hermitty_relay_client::send_push(&ex, &by_daemon, &push_id, &sealed, Some(&collapse)).unwrap();
+    crabitty_relay_client::send_push(&ex, &by_daemon, &push_id, &sealed, Some(&collapse)).unwrap();
     signed_requests.push(to_request(
         "push send",
         "daemon",
         ex.req.lock().unwrap().take().unwrap(),
     ));
     let ex = record(202, "");
-    hermitty_relay_client::send_push(&ex, &by_daemon, &push_id, &sealed, None).unwrap();
+    crabitty_relay_client::send_push(&ex, &by_daemon, &push_id, &sealed, None).unwrap();
     signed_requests.push(to_request(
         "push send without collapse",
         "daemon",
@@ -822,7 +822,7 @@ fn hosted() -> Hosted {
     Hosted {
         format: format!(
             "{} relay hosted samples v1",
-            hermitty_brand::PROTOCOL_CONTEXT
+            crabitty_brand::PROTOCOL_CONTEXT
         ),
         generator: GENERATOR.into(),
         warning: WARNING.into(),
@@ -834,7 +834,7 @@ fn hosted() -> Hosted {
             signed: header_names(),
             grant: grant_header_name(),
             public_key: public_key_header_name(),
-            authorization_scheme: hermitty_relay_client::hosted::GRANT_SCHEME.into(),
+            authorization_scheme: crabitty_relay_client::hosted::GRANT_SCHEME.into(),
         },
         keys: KEYS
             .iter()
@@ -879,7 +879,7 @@ fn check_hosted(h: &Hosted) {
         keys.insert(k.key_id.clone(), id.public());
     }
     for g in &h.grants {
-        let parsed = hermitty_grant::Grant::parse(&g.token).unwrap();
+        let parsed = crabitty_grant::Grant::parse(&g.token).unwrap();
         assert!(parsed.verify(&gk.public()));
         assert_eq!(
             (parsed.svc.as_str(), parsed.sub.hex(), parsed.exp_s),

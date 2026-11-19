@@ -11,11 +11,11 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_session_proto::snapshot::{self, EncodeOptions};
-use hermitty_session_proto::{Limits, compress_body, decompress_bounded};
-use hermitty_vt_core::grid::Size;
-use hermitty_vt_core::snapshot::{DeferredPayload, SaveOptions, SavedImageData, SavedState};
-use hermitty_vt_core::{Config, Terminal};
+use crabitty_session_proto::snapshot::{self, EncodeOptions};
+use crabitty_session_proto::{Limits, compress_body, decompress_bounded};
+use crabitty_vt_core::grid::Size;
+use crabitty_vt_core::snapshot::{DeferredPayload, SaveOptions, SavedImageData, SavedState};
+use crabitty_vt_core::{Config, Terminal};
 
 fn dir(sub: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(sub)
@@ -210,7 +210,7 @@ fn history_pages_round_trip_over_the_corpus() {
     let (_, bytes) = &scenarios()[0];
     let t = terminal(bytes, 40, 10);
     let s = t.save_state(&SaveOptions::default());
-    let page = hermitty_vt_core::snapshot::SavedHistoryPage {
+    let page = crabitty_vt_core::snapshot::SavedHistoryPage {
         geometry_epoch: s.primary.geometry_epoch,
         first_row: s.primary.oldest_row_id,
         older_remaining: 0,

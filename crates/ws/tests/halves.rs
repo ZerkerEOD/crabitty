@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hermitty_ws::frame::{Frame, Opcode};
-use hermitty_ws::fuzz::{decode_client, encode_server};
-use hermitty_ws::{MAX_MESSAGE, SplitIo, WsError, WsShutdown, WsStream, client_handshake};
+use crabitty_ws::frame::{Frame, Opcode};
+use crabitty_ws::fuzz::{decode_client, encode_server};
+use crabitty_ws::{MAX_MESSAGE, SplitIo, WsError, WsShutdown, WsStream, client_handshake};
 
 const MIB: usize = 1 << 20;
 
@@ -77,7 +77,7 @@ fn accept(listener: &TcpListener) -> (BufReader<TcpStream>, TcpStream) {
     }
     let mut m = key.into_bytes();
     m.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    let accept = STANDARD.encode(hermitty_crypto::sha1_legacy(&m));
+    let accept = STANDARD.encode(crabitty_crypto::sha1_legacy(&m));
     write!(
         w,
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
@@ -470,7 +470,7 @@ fn bytes_received_before_the_split_go_to_the_reader() {
 fn a_stream_that_is_not_tcp_needs_its_own_split() {
     // A stream over memory: into_halves refuses it.
     let io = std::io::Cursor::new(Vec::<u8>::new());
-    let ws = hermitty_ws::fuzz::stream(Box::new(io), Vec::new());
+    let ws = crabitty_ws::fuzz::stream(Box::new(io), Vec::new());
     let e = ws.into_halves().err().unwrap();
     assert_eq!(e.kind(), ErrorKind::Unsupported);
 

@@ -7,13 +7,13 @@
 //! restored terminal and checks that both end in the same state, plus a
 //! direct assertion of the expected behaviour.
 
-use hermitty_vt_core::config::C1Policy;
-use hermitty_vt_core::grid::{CellFlags, Color, HyperlinkId, LineAttr, PromptKind, Rgb};
-use hermitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
-use hermitty_vt_core::parser::ParserMode;
-use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
-use hermitty_vt_core::term::CursorShape;
-use hermitty_vt_core::{Config, Mode, Screen, Size, Terminal};
+use crabitty_vt_core::config::C1Policy;
+use crabitty_vt_core::grid::{CellFlags, Color, HyperlinkId, LineAttr, PromptKind, Rgb};
+use crabitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
+use crabitty_vt_core::parser::ParserMode;
+use crabitty_vt_core::snapshot::{SaveOptions, SavedState};
+use crabitty_vt_core::term::CursorShape;
+use crabitty_vt_core::{Config, Mode, Screen, Size, Terminal};
 
 fn config(cols: u16, rows: u16) -> Config {
     Config {

@@ -16,16 +16,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{
+use crabitty_broker_client::{
     AddressPolicy, BrokerError, BrokerState, BrokerUrl, CloseReason, DaemonLink, FLAG_SINGLE_USE,
     LinkOptions, RendezvousSink, Ticket, connect_client, duplex,
 };
-use hermitty_crypto::Identity;
-use hermitty_grant::Service;
-use hermitty_grant::testing::{Claims, TestGrantKey};
-use hermitty_session_tls::{ConnPolicy, PinnedKeys, TlsTransport, client_config, server_config};
-use hermitty_session_transport::{PeerKind, Transport};
-use hermitty_ws::WsStream;
+use crabitty_crypto::Identity;
+use crabitty_grant::Service;
+use crabitty_grant::testing::{Claims, TestGrantKey};
+use crabitty_session_tls::{ConnPolicy, PinnedKeys, TlsTransport, client_config, server_config};
+use crabitty_session_transport::{PeerKind, Transport};
+use crabitty_ws::WsStream;
 use support::{
     FakeBroker, GoBroker, GoOptions, Script, TestCa, WAIT, eventually, go_broker_binary, now_ms,
     quick_timing, skip_go,
@@ -159,7 +159,7 @@ fn daemon(url: &BrokerUrl, policy: &AddressPolicy) -> Daemon {
         url,
         policy,
         Arc::new(Identity::generate().unwrap()),
-        hermitty_crypto::random().unwrap(),
+        crabitty_crypto::random().unwrap(),
         None,
     )
 }
@@ -255,7 +255,7 @@ fn every_ticket_failure_is_the_same_empty_401() {
         let d = daemon(&url, &plain());
         registered(&d);
         let other = Identity::generate().unwrap();
-        let unknown: [u8; 16] = hermitty_crypto::random().unwrap();
+        let unknown: [u8; 16] = crabitty_crypto::random().unwrap();
         let now = now_ms();
         let cases: Vec<(&str, [u8; 16], Ticket)> = vec![
             (
@@ -423,7 +423,7 @@ fn outer_wss_with_a_test_ca() {
 
 #[test]
 fn grants_needed_deposited_and_named_limits() {
-    let seed: [u8; 32] = hermitty_crypto::random().unwrap();
+    let seed: [u8; 32] = crabitty_crypto::random().unwrap();
     let gk = TestGrantKey::from_seed(&seed);
     let key = Arc::new(Identity::generate().unwrap());
     let now_s = now_ms() / 1000;
@@ -450,7 +450,7 @@ fn grants_needed_deposited_and_named_limits() {
     };
     for s in servers("grants", None, Some(seed), fake) {
         let url = s.url();
-        let rid: [u8; 16] = hermitty_crypto::random().unwrap();
+        let rid: [u8; 16] = crabitty_crypto::random().unwrap();
         let d = daemon_with(&url, &plain(), key.clone(), rid, None);
         eventually("no grant: needs one", || {
             d.link.state() == BrokerState::NeedsGrant

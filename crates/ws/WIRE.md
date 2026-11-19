@@ -115,7 +115,7 @@ made once all of it has arrived and only if it is within the cap.
 of the socket and a third for the shutdown) and `WsStream::into_halves_with`
 (the caller divides any other stream, for example the outer `wss` TLS) give a
 `WsReader`, a `WsWriter` and a `WsShutdown`, so the inner TLS
-(`hermitty_session_tls::Duplex { reader, writer, shutdown }`) can read and
+(`crabitty_session_tls::Duplex { reader, writer, shutdown }`) can read and
 write on two threads at once. On the wire nothing changes:
 
 - The sending side (the write half of the stream and the "close sent" state)

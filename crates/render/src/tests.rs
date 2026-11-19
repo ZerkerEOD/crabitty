@@ -5,9 +5,9 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use hermitty_text::Scale;
-use hermitty_vt_core::term::CursorShape;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_text::Scale;
+use crabitty_vt_core::term::CursorShape;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::testfont::{FAIL_CHAR, FakeFonts, ICON_CHAR};
 use crate::{
@@ -656,7 +656,7 @@ fn cursor_on_wide_char_covers_both_cells_and_recolours_text() {
         &t,
         1.0,
         RenderOptions {
-            cursor_text: Some(hermitty_vt_core::grid::Rgb::new(1, 2, 3)),
+            cursor_text: Some(crabitty_vt_core::grid::Rgb::new(1, 2, 3)),
             ..RenderOptions::default()
         },
     );

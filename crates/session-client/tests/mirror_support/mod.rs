@@ -18,20 +18,20 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::READ_CHUNK;
-use hermitty_core::stream::{DIGEST_EVERY, MAX_RING_BYTES, RingConfig};
-use hermitty_core::{Pane, PaneInput, PaneSource, TerminalGuard, Waker};
-use hermitty_session_client::blobs::{BlobCache, BlobFetcher};
-use hermitty_session_client::mirror::{Mirror, MirrorSetup};
-use hermitty_session_proto::records::{Record, RecordReader, append};
-use hermitty_session_proto::snapshot::{
+use crabitty_core::READ_CHUNK;
+use crabitty_core::stream::{DIGEST_EVERY, MAX_RING_BYTES, RingConfig};
+use crabitty_core::{Pane, PaneInput, PaneSource, TerminalGuard, Waker};
+use crabitty_session_client::blobs::{BlobCache, BlobFetcher};
+use crabitty_session_client::mirror::{Mirror, MirrorSetup};
+use crabitty_session_proto::records::{Record, RecordReader, append};
+use crabitty_session_proto::snapshot::{
     self, BlobRef, Decoded, EncodeOptions, Encoded, decode, encode, encode_page,
 };
-use hermitty_session_proto::{BLOB_CHUNK_MAX, Limits};
-use hermitty_vt_core::config::EngineRole;
-use hermitty_vt_core::graphics::{DecodeJob, ImageState};
-use hermitty_vt_core::snapshot::{SaveOptions, SavedHistoryPage, SavedState};
-use hermitty_vt_core::{Config, EngineParams, Size, Terminal};
+use crabitty_session_proto::{BLOB_CHUNK_MAX, Limits};
+use crabitty_vt_core::config::EngineRole;
+use crabitty_vt_core::graphics::{DecodeJob, ImageState};
+use crabitty_vt_core::snapshot::{SaveOptions, SavedHistoryPage, SavedState};
+use crabitty_vt_core::{Config, EngineParams, Size, Terminal};
 
 /// Every history row.
 pub const FULL: SaveOptions = SaveOptions { history_rows: None };
@@ -55,7 +55,7 @@ struct NoProgram;
 
 impl PaneSource for NoProgram {
     fn write(&self, _: Vec<u8>) {}
-    fn resize(&self, _: hermitty_pty::WinSize) {}
+    fn resize(&self, _: crabitty_pty::WinSize) {}
     fn terminate(&self) {}
     fn engine_role(&self) -> EngineRole {
         EngineRole::Owner
@@ -139,7 +139,7 @@ impl Daemon {
 
     /// The defining client's size changed (`Pane::resize_recorded`).
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) {
-        self.pane.resize_recorded(hermitty_pty::WinSize {
+        self.pane.resize_recorded(crabitty_pty::WinSize {
             cols,
             rows,
             pixel_width: cell_w.checked_mul(cols).expect("pixels fit"),
@@ -353,16 +353,16 @@ impl Side for ScriptedDaemon {
 }
 
 /// Decodes every image waiting for it with the process's decoder
-/// (`hermitty_image::decode`, the code the core's decoder pool runs, so a
+/// (`crabitty_image::decode`, the code the core's decoder pool runs, so a
 /// bare mirror's pixels equal those of a pane's), synchronously.
 pub fn decode_images(t: &mut Terminal) -> usize {
     let mut jobs: Vec<DecodeJob> = Vec::new();
     t.take_image_decodes(&mut jobs);
     let n = jobs.len();
-    let budget = hermitty_image::Decoder::global().budget().clone();
+    let budget = crabitty_image::Decoder::global().budget().clone();
     for j in jobs {
-        let result = hermitty_image::decode(&j, &budget)
-            .map(|p| -> Arc<dyn hermitty_vt_core::graphics::ImagePixels> { p });
+        let result = crabitty_image::decode(&j, &budget)
+            .map(|p| -> Arc<dyn crabitty_vt_core::graphics::ImagePixels> { p });
         t.finish_image_decode(j.key, result);
     }
     n

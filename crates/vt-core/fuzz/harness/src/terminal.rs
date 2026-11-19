@@ -7,10 +7,10 @@
 //! are checked and events and replies are drained; at the end the state must
 //! survive a save and restore.
 
-use hermitty_vt_core::config::{ClipboardAccess, EngineRole};
-use hermitty_vt_core::event::Event;
-use hermitty_vt_core::snapshot::SaveOptions;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::config::{ClipboardAccess, EngineRole};
+use crabitty_vt_core::event::Event;
+use crabitty_vt_core::snapshot::SaveOptions;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::check::{self, Origin};
 use crate::reader::{Reader, segments};
@@ -27,7 +27,7 @@ pub fn config(h: [u8; 4]) -> Config {
         ..Config::default()
     };
     if h[2] & 1 != 0 {
-        c.c1 = hermitty_vt_core::config::C1Policy::Execute;
+        c.c1 = crabitty_vt_core::config::C1Policy::Execute;
     }
     if h[2] & 2 != 0 {
         c.role = EngineRole::Mirror;
@@ -42,7 +42,7 @@ pub fn config(h: [u8; 4]) -> Config {
     // No row limit and a small memory limit: the memory limit alone
     // evicts.
     if h[3] & 8 != 0 {
-        c.limits.scrollback_rows = hermitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS;
+        c.limits.scrollback_rows = crabitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS;
         c.limits.scrollback_max_bytes = 24 << 10;
     }
     // Small caps make overflow paths reachable with short inputs.

@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_tmux_cc::fuzz::control(data);
+    crabitty_tmux_cc::fuzz::control(data);
 });

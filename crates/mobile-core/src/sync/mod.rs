@@ -24,9 +24,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use hermitty_device_agent::JoinMaterial;
-use hermitty_relay_client::{Exchange, Sequencer};
-use hermitty_sync::SyncKey;
+use crabitty_device_agent::JoinMaterial;
+use crabitty_relay_client::{Exchange, Sequencer};
+use crabitty_sync::SyncKey;
 
 use crate::api::ctx::{Ctx, Signal};
 use crate::api::rt::Completion;
@@ -172,9 +172,9 @@ pub fn join_from_pairing(ctx: &Arc<Ctx>, material: JoinMaterial) -> Result<SyncI
         .map_err(|_| CoreError::Invalid {
             detail: "The join secret is not valid".into(),
         })?;
-    let j = hermitty_crypto::zeroize::Zeroizing::new(j);
+    let j = crabitty_crypto::zeroize::Zeroizing::new(j);
     let (ns, epoch, k) =
-        hermitty_pairing::join_unwrap(&j, &material.inv_id, material.wrap.expose()).ok_or(
+        crabitty_pairing::join_unwrap(&j, &material.inv_id, material.wrap.expose()).ok_or(
             CoreError::Invalid {
                 detail: "The join code does not open with this invitation".into(),
             },
@@ -198,7 +198,7 @@ pub fn join_from_pairing(ctx: &Arc<Ctx>, material: JoinMaterial) -> Result<SyncI
 pub(crate) fn set_service_url(ctx: &Arc<Ctx>, url: Option<String>) -> Result<(), CoreError> {
     let url = match url {
         Some(u) => Some(
-            hermitty_grant::ServiceUrl::parse(&u, hermitty_grant::Service::Sync)
+            crabitty_grant::ServiceUrl::parse(&u, crabitty_grant::Service::Sync)
                 .map_err(|_| CoreError::Invalid {
                     detail: "The sync service URL is not valid".into(),
                 })?
@@ -226,7 +226,7 @@ pub(crate) fn set_service_url(ctx: &Arc<Ctx>, url: Option<String>) -> Result<(),
 pub fn sync_join(ctx: &Arc<Ctx>, uri: String) -> Completion<SyncInfo> {
     let c = Arc::clone(ctx);
     ctx.pool.run(move || {
-        let u = hermitty_pairing::JoinUri::parse(uri.trim()).map_err(|_| CoreError::Invalid {
+        let u = crabitty_pairing::JoinUri::parse(uri.trim()).map_err(|_| CoreError::Invalid {
             detail: "This is not a theme sync join code".into(),
         })?;
         if u.expires_ms <= c.clock.now_ms() {
@@ -234,7 +234,7 @@ pub fn sync_join(ctx: &Arc<Ctx>, uri: String) -> Completion<SyncInfo> {
                 detail: "The join code has expired".into(),
             });
         }
-        let base = hermitty_grant::ServiceUrl::parse(&u.sync_url, hermitty_grant::Service::Sync)
+        let base = crabitty_grant::ServiceUrl::parse(&u.sync_url, crabitty_grant::Service::Sync)
             .map_err(|_| CoreError::Invalid {
                 detail: "The join code's sync service URL is not valid".into(),
             })?
@@ -257,8 +257,8 @@ pub fn sync_join(ctx: &Arc<Ctx>, uri: String) -> Completion<SyncInfo> {
                 .map_err(|_| CoreError::Invalid {
                     detail: "The join secret is not valid".into(),
                 })?;
-            let j = hermitty_crypto::zeroize::Zeroizing::new(j);
-            let (ns, epoch, k) = hermitty_pairing::join_unwrap(&j, &u.mailbox_id, &wrap).ok_or(
+            let j = crabitty_crypto::zeroize::Zeroizing::new(j);
+            let (ns, epoch, k) = crabitty_pairing::join_unwrap(&j, &u.mailbox_id, &wrap).ok_or(
                 CoreError::Invalid {
                     detail: "The join code does not open the waiting key".into(),
                 },

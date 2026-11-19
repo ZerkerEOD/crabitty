@@ -2,9 +2,9 @@
 //! the code: one `[[channel_kind]]` `email` whose declared options are
 //! the ones `validate` accepts.
 
-use hermitty_plugin_api::manifest::HostKind;
-use hermitty_plugin_api::{Capability, Manifest, PluginKind};
-use hermitty_plugin_notify_email::{KIND, service};
+use crabitty_plugin_api::manifest::HostKind;
+use crabitty_plugin_api::{Capability, Manifest, PluginKind};
+use crabitty_plugin_notify_email::{KIND, service};
 
 const MANIFEST: &str = include_str!("../plugin.toml");
 

@@ -4,7 +4,7 @@
 //! 1. Before any thread starts and before `gtk::init`: for each entry of
 //!    [`gtk_env_defaults`] whose variable the user has not set, set it in
 //!    our own environment (`sys::set_env_before_threads`) and record it, so
-//!    `hermitty_core::env::child_command` removes it from the child.
+//!    `crabitty_core::env::child_command` removes it from the child.
 //! 2. Identity before GTK opens the display: `g_set_prgname(APP_ID)` and
 //!    `g_set_application_name(PRODUCT_NAME)`. GTK 4 uses the program name
 //!    as the Wayland `xdg_toplevel` app id when no `GApplication` sets one,
@@ -103,7 +103,7 @@ pub(crate) fn env_to_inject(
 }
 
 /// Applies rule 1. Returns the names of the variables we set, for
-/// `hermitty_core::env::child_command`.
+/// `crabitty_core::env::child_command`.
 ///
 /// Must run before any thread exists.
 pub(crate) fn apply_env_rules() -> Vec<OsString> {
@@ -120,8 +120,8 @@ pub(crate) fn apply_env_rules() -> Vec<OsString> {
 /// Applies rule 2. Safe to call before or after threads exist (GLib guards
 /// both names with a lock).
 pub(crate) fn set_identity() {
-    gtk4::glib::set_prgname(Some(hermitty_brand::APP_ID));
-    gtk4::glib::set_application_name(hermitty_brand::PRODUCT_NAME);
+    gtk4::glib::set_prgname(Some(crabitty_brand::APP_ID));
+    gtk4::glib::set_application_name(crabitty_brand::PRODUCT_NAME);
 }
 
 /// Rules 3 and 4: initialises GTK on the calling thread, which becomes the
@@ -135,8 +135,8 @@ pub(crate) fn init_gtk() -> Result<(), String> {
 /// compositor support it, otherwise the compositor uses the app id's
 /// desktop file).
 pub(crate) fn set_icon(window: &gtk4::Window) {
-    gtk4::Window::set_default_icon_name(hermitty_brand::APP_ID);
-    gtk4::prelude::GtkWindowExt::set_icon_name(window, Some(hermitty_brand::APP_ID));
+    gtk4::Window::set_default_icon_name(crabitty_brand::APP_ID);
+    gtk4::prelude::GtkWindowExt::set_icon_name(window, Some(crabitty_brand::APP_ID));
 }
 
 #[cfg(test)]

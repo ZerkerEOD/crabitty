@@ -22,7 +22,7 @@ fn main() {
     // The workspace shares one version, so this matches the launcher's.
     let version = env!("CARGO_PKG_VERSION");
     let t = std::time::Instant::now();
-    let listener = hermitty_ipc::Listener::bind().expect("bind");
+    let listener = crabitty_ipc::Listener::bind().expect("bind");
     eprintln!("bind {} us", t.elapsed().as_micros());
     let (tx, rx) = mpsc::channel::<()>();
     let tx = Mutex::new(tx);
@@ -36,7 +36,7 @@ fn main() {
     while served < n && rx.recv().is_ok() {
         while let Some(incoming) = server.try_next() {
             let received = incoming.received;
-            incoming.reply(hermitty_ipc::Response::Done);
+            incoming.reply(crabitty_ipc::Response::Done);
             println!("served {} us", received.elapsed().as_micros());
             served += 1;
         }

@@ -6,7 +6,7 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use hermitty_render::*;
+use crabitty_render::*;
 
 use crate::gl::offscreen::{Api, Fbo, Offscreen, Source, sources};
 use crate::{GlBackend, GlTarget};

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.zerkersec.Crabitty</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Crabitty</name>
+  <summary>A fast, plugin-based terminal with persistent sessions</summary>
+  <developer id="io.zerkersec">
+    <name>ZerkerSec</name>
+  </developer>
+  <description>
+    <p>
+      A GPU-rendered terminal emulator with tabs, splits and a command palette, whose shells
+      can keep running in a per-user background session service: detach, reattach later from
+      the window or from any terminal, on this machine or on a host reached over SSH.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Persistent sessions shared by several windows and terminal clients</li>
+      <li>Plugins run in a sandbox, with bundled plugins for SSH hosts, notifications and an audit log</li>
+      <li>Paired devices over an end-to-end encrypted connection, and encrypted settings sync</li>
+      <li>Settings in a plain configuration file with a settings window over it</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.zerkersec.Crabitty.desktop</launchable>
+  <provides>
+    <binary>crabitty</binary>
+  </provides>
+  <url type="homepage">https://github.com/ZerkerEOD/crabitty</url>
+  <url type="vcs-browser">https://github.com/ZerkerEOD/crabitty</url>
+  <categories>
+    <category>System</category>
+    <category>TerminalEmulator</category>
+  </categories>
+  <keywords>
+    <keyword>terminal</keyword>
+    <keyword>shell</keyword>
+    <keyword>session</keyword>
+  </keywords>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+</component>

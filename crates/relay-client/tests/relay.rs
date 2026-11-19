@@ -7,9 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hermitty_crypto::Identity;
-use hermitty_relay_client::encoding::{b64_encode, hex_encode};
-use hermitty_relay_client::{
+use crabitty_crypto::Identity;
+use crabitty_relay_client::encoding::{b64_encode, hex_encode};
+use crabitty_relay_client::{
     BeatResult, Clock, DaemonState, EnrollToken, ErrorCode, Exchange, ExchangeError, HeldWatch,
     HttpRequest, HttpResponse, Intervals, ManualClock, Notice, NoticeHost, NoticeKind, NotifyKey,
     RelayAgent, RelayError, RelayUrl, Role, Sequencer, Watcher, WatcherEvent, seal_notice,
@@ -632,7 +632,7 @@ fn the_relay_is_reported_down_after_10_minutes_once_then_restored() {
 /// the same key, role and relay.
 struct Reentrant {
     seqs: Arc<Sequencer>,
-    key: hermitty_crypto::KeyId,
+    key: crabitty_crypto::KeyId,
     nested: Mutex<Option<RelayError>>,
 }
 
@@ -792,7 +792,7 @@ fn put_watch_refuses_bad_sealed_notices_before_sending() {
 /// here, so the seeds reach the deepest paths.
 #[test]
 fn the_fuzz_seed_page_opens_with_the_fuzz_key() {
-    use hermitty_relay_client::fuzz::{FUZZ_HANDLE, FUZZ_HOST_ID, FUZZ_KEY};
+    use crabitty_relay_client::fuzz::{FUZZ_HANDLE, FUZZ_HOST_ID, FUZZ_KEY};
     let seed = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("fuzz/seeds/relay_answers/inbox_page"),

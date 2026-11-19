@@ -82,10 +82,10 @@ pub fn mobile_repo_name() -> String {
 /// Which UniFFI namespace a `uniffi.toml` is for (mobile spec 11.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UniffiCrate {
-    /// `hermitty-mobile-core`: Kotlin `<ANDROID_PACKAGE>.core`, Swift
+    /// `crabitty-mobile-core`: Kotlin `<ANDROID_PACKAGE>.core`, Swift
     /// `MobileCore`.
     Core,
-    /// `hermitty-mobile-push`: Kotlin `<ANDROID_PACKAGE>.push`, Swift
+    /// `crabitty-mobile-push`: Kotlin `<ANDROID_PACKAGE>.push`, Swift
     /// `MobilePush`.
     Push,
 }

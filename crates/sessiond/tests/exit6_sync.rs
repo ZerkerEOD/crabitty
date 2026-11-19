@@ -31,18 +31,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crabitty_crypto::KeySigner;
+use crabitty_session_client::{Connection, HelloOptions, PairTarget, PairedVia, SecretText};
+use crabitty_session_proto::msg::{
+    ClientKind, ControlMsg, DeviceRole, InviteVia, Platform, SyncStatusInfo,
+};
+use crabitty_session_transport::{Autostart, connect_local};
+use crabitty_sessiond::testing::{TestConn, TestDaemon, TestOptions};
 use exit6_common::half_b::{
     GoProc, LoopbackExchanges, TempDir, go_binary, grant_key_file, hex, holding, of_type, skip,
     wait_channel,
 };
 use exit6_common::{fresh_device, relaxed};
-use hermitty_crypto::KeySigner;
-use hermitty_session_client::{Connection, HelloOptions, PairTarget, PairedVia, SecretText};
-use hermitty_session_proto::msg::{
-    ClientKind, ControlMsg, DeviceRole, InviteVia, Platform, SyncStatusInfo,
-};
-use hermitty_session_transport::{Autostart, connect_local};
-use hermitty_sessiond::testing::{TestConn, TestDaemon, TestOptions};
 
 /// The Go sync server with a data directory that outlives its process, so
 /// the test can stop it, rewrite its store and start it again on the same
@@ -142,7 +142,7 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 fn desktop(server: &Server, tls: bool, extra: &str) -> TestDaemon {
-    let ex: Arc<dyn hermitty_sessiond::relay::Exchanges> =
+    let ex: Arc<dyn crabitty_sessiond::relay::Exchanges> =
         Arc::new(LoopbackExchanges(server.addr()));
     TestDaemon::start_with(TestOptions {
         scripted: true,
@@ -235,7 +235,7 @@ fn two_desktops_join_sync_conflict_rotate_and_refuse_a_rollback() {
     let Some(mut server) = Server::start("exit_sync") else {
         return;
     };
-    let canary = hex(&hermitty_crypto::random::<8>().unwrap());
+    let canary = hex(&crabitty_crypto::random::<8>().unwrap());
     let config_canary = format!("exit6b-config-canary-{canary}");
     let theme_canary = format!("exit6b-theme-canary-{canary}");
 
@@ -247,9 +247,9 @@ fn two_desktops_join_sync_conflict_rotate_and_refuse_a_rollback() {
         &format!("# {config_canary}\nnotify.long_command = \"17s\"\n"),
     );
     let ca = a.connect();
-    let themes = hermitty_config::Sources {
+    let themes = crabitty_config::Sources {
         user: Some(config(&a)),
-        ..hermitty_config::Sources::default()
+        ..crabitty_config::Sources::default()
     }
     .theme_dir()
     .expect("theme dir");
@@ -282,7 +282,7 @@ fn two_desktops_join_sync_conflict_rotate_and_refuse_a_rollback() {
         m => panic!("{m:?}"),
     };
     assert!(
-        hermitty_pairing::PairUri::parse(&uri)
+        crabitty_pairing::PairUri::parse(&uri)
             .expect("pairing URI")
             .join
             .is_some(),
@@ -309,9 +309,9 @@ fn two_desktops_join_sync_conflict_rotate_and_refuse_a_rollback() {
     let bt = read(&config(&b));
     assert!(bt.contains(&config_canary), "A's config reached B: {bt}");
     assert_eq!(marker(&bt).as_deref(), Some("17s"));
-    let b_theme = hermitty_config::Sources {
+    let b_theme = crabitty_config::Sources {
         user: Some(config(&b)),
-        ..hermitty_config::Sources::default()
+        ..crabitty_config::Sources::default()
     }
     .theme_dir()
     .unwrap()

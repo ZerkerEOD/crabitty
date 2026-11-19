@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/links@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/links@1.0.0-draft.1`.
 
 Links with a scheme the plugin registered. Optional: a plugin exports it
 only when its manifest has `onUri:<scheme>` activation events, and the host

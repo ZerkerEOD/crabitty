@@ -1,5 +1,5 @@
 //! The service agent against the grant crate's in-process fake grant
-//! service (`hermitty_grant::testing::FakeGrantService`, 9.7) with a
+//! service (`crabitty_grant::testing::FakeGrantService`, 9.7) with a
 //! manual clock: `ServiceSet` and the credential's only places, renewal
 //! and its backoff, `not_entitled` (9.8), deposits and their access-log
 //! record, `GrantNeeds`, the state file's discipline (threat model
@@ -14,18 +14,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hermitty_crypto::{Identity, KeyId, KeySigner, KeyStore as _, MemoryKeyStore, PublicKey};
-use hermitty_grant::testing::{FakeGrantService, LoggedRequest};
-use hermitty_grant::{Grant, Service};
-use hermitty_pairing::{DeviceEntry, Platform, PushEntry, Role};
-use hermitty_relay_client::{
+use crabitty_crypto::{Identity, KeyId, KeySigner, KeyStore as _, MemoryKeyStore, PublicKey};
+use crabitty_grant::testing::{FakeGrantService, LoggedRequest};
+use crabitty_grant::{Grant, Service};
+use crabitty_pairing::{DeviceEntry, Platform, PushEntry, Role};
+use crabitty_relay_client::{
     Clock, Exchange, ExchangeError, HttpRequest, HttpResponse, ManualClock, PushOutcome,
     RelayError, RelayUrl,
 };
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::msg::{
     ControlMsg, ErrorCode, Role as AttachRole, ServiceKind, ServiceState,
 };
-use hermitty_session_transport::{DeviceRef, PeerInfo, PeerKind};
+use crabitty_session_transport::{DeviceRef, PeerInfo, PeerKind};
 
 use super::*;
 use crate::devices::DaemonKeys;
@@ -67,7 +67,7 @@ impl Drop for TempDir {
 
 /// A credential for this run only (9.7: `TESTKEY-` and generated).
 fn test_credential() -> String {
-    let r: [u8; 12] = hermitty_crypto::random().unwrap();
+    let r: [u8; 12] = crabitty_crypto::random().unwrap();
     format!(
         "TESTKEY-{}",
         r.iter().map(|b| format!("{b:02x}")).collect::<String>()
@@ -236,8 +236,8 @@ struct Log(Mutex<Vec<AccessRecord>>);
 impl Persist for Log {
     fn layout_changed(
         &self,
-        _s: hermitty_session_proto::ids::SessionId,
-        _doc: &hermitty_session_proto::layout::LayoutDoc,
+        _s: crabitty_session_proto::ids::SessionId,
+        _doc: &crabitty_session_proto::layout::LayoutDoc,
         _launch: &[crate::msg::LaunchFacts],
     ) {
     }
@@ -283,7 +283,7 @@ impl World {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut o = ServicesOptions::new(
             dir.sessiond(),
-            Some(store.clone() as Arc<dyn hermitty_crypto::KeyStore>),
+            Some(store.clone() as Arc<dyn crabitty_crypto::KeyStore>),
             Arc::new(Keys(Arc::clone(&daemon))),
         );
         o.agent = false;
@@ -871,7 +871,7 @@ fn not_entitled_ends_the_service_once() {
 // ------------------------------------------------------------ deposits
 
 fn mint(w: &World, svc: Service, sub: KeyId, exp_ms: u64) -> String {
-    w.fake.key().sign(&hermitty_grant::testing::Claims {
+    w.fake.key().sign(&crabitty_grant::testing::Claims {
         svc,
         sub,
         acct: [0; 16],
@@ -1018,7 +1018,7 @@ fn grant_needs_names_what_is_missing() {
     let on_disk = std::fs::read_to_string(w.dir.sessiond().join("install-id")).unwrap();
     assert_eq!(
         on_disk.trim(),
-        hermitty_relay_client::encoding::hex_encode(&install_id)
+        crabitty_relay_client::encoding::hex_encode(&install_id)
     );
     let g = mint(&w, Service::Tunnel, w.daemon.key_id(), T0 + 6 * DAY);
     w.ask(

@@ -9,7 +9,7 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use common::TempDir;
-use hermitty_config::{ColorValue, Sources, decode_snapshot, encode_snapshot, load};
+use crabitty_config::{ColorValue, Sources, decode_snapshot, encode_snapshot, load};
 
 const KELP: &str = "name = \"kelp\"\nvariant = \"dark\"\n[colors]\nbackground = \"#101112\"\n";
 

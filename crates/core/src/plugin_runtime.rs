@@ -148,7 +148,7 @@ impl ProcessState {
     /// presented (spec 4.1). Returns a banner text when it failed.
     pub(crate) fn start_plugins(
         &self,
-        config: &hermitty_config::Config,
+        config: &crabitty_config::Config,
         commands: Arc<CommandLog>,
     ) -> Option<String> {
         if !crate::trace::first_frame_presented() {
@@ -202,7 +202,7 @@ impl ProcessState {
     /// A reload: applies `[plugins]` and `[plugin."<id>"]` changes to the
     /// host live (spec 4.8, 9.3). Returns a banner text when a restart of
     /// the host failed.
-    pub(crate) fn plugins_reconfigure(&self, config: &hermitty_config::Config) -> Option<String> {
+    pub(crate) fn plugins_reconfigure(&self, config: &crabitty_config::Config) -> Option<String> {
         let cfg = PluginsConfig::of(config);
         let prev = {
             let mut st = lock(&self.plugin_rt().state);

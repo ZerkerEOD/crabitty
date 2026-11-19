@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use hermitty_vt_core::graphics::{DecodeJob, OwnedPixels, PlacementView};
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::graphics::{DecodeJob, OwnedPixels, PlacementView};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 /// A terminal with a known cell size of 10 x 20 pixels.
 pub fn term(cols: u16, rows: u16) -> Terminal {

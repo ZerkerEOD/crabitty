@@ -31,14 +31,14 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::Waker;
-use hermitty_session_proto::ids::SessionId;
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{
+use crabitty_core::Waker;
+use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{
     Area, AttachParams, ClientKind, ControlMsg, SessionInfo, SessionTarget,
 };
-use hermitty_session_proto::{Message, features, text};
-use hermitty_session_transport::{Transport, TransportError};
+use crabitty_session_proto::{Message, features, text};
+use crabitty_session_transport::{Transport, TransportError};
 
 pub mod blobs;
 mod dial;
@@ -76,21 +76,21 @@ use wire::{Chan, Wire};
 #[derive(Debug)]
 pub enum ClientError {
     /// The transport failed.
-    Transport(hermitty_session_transport::TransportError),
+    Transport(crabitty_session_transport::TransportError),
     /// The daemon broke the protocol (a cap, an unnegotiated message).
-    Protocol(hermitty_session_proto::ProtoError),
+    Protocol(crabitty_session_proto::ProtoError),
     /// The daemon refused the hello (versions, limits).
     Refused {
         /// Why (spec 8.4: `Version` and `SavedState` are a version
         /// mismatch).
-        reason: hermitty_session_proto::msg::RefuseReason,
+        reason: crabitty_session_proto::msg::RefuseReason,
         /// For the user (sanitised).
         message: String,
     },
     /// The daemon answered `Error`.
     Daemon {
         /// Code.
-        code: hermitty_session_proto::msg::ErrorCode,
+        code: crabitty_session_proto::msg::ErrorCode,
         /// Message (sanitised).
         message: String,
     },
@@ -137,7 +137,7 @@ impl HelloOptions {
         Self {
             client_kind,
             features: features::OFFERED,
-            max_frame: hermitty_session_proto::MAX_MAX_FRAME,
+            max_frame: crabitty_session_proto::MAX_MAX_FRAME,
             app_version: app_version.to_owned(),
             resume: false,
         }
@@ -256,7 +256,7 @@ pub trait TransportEvents: Send + Sync {
 pub(crate) struct Options {
     pub(crate) timing: Timing,
     pub(crate) dialer: Option<Arc<dyn Dialer>>,
-    pub(crate) engine: hermitty_vt_core::Config,
+    pub(crate) engine: crabitty_vt_core::Config,
     pub(crate) blobs: Arc<BlobCache>,
     pub(crate) events: Option<Arc<dyn TransportEvents>>,
     /// Where `DaemonRotation` and `NotifyEpoch` go (mobile spec 18.4);
@@ -323,7 +323,7 @@ impl Connection {
             opts: Options {
                 timing,
                 dialer: None,
-                engine: hermitty_vt_core::Config::default(),
+                engine: crabitty_vt_core::Config::default(),
                 blobs: Arc::new(BlobCache::new(blobs::DEFAULT_CAPACITY)),
                 events: None,
                 notices: None,
@@ -350,7 +350,7 @@ impl Connection {
 
     /// Sets this client's engine configuration (the policies that stay the
     /// client's own in a mirror, spec 6.5).
-    pub fn set_engine_config(&mut self, c: hermitty_vt_core::Config) {
+    pub fn set_engine_config(&mut self, c: crabitty_vt_core::Config) {
         self.opts.engine = c;
     }
 
@@ -380,7 +380,7 @@ impl Connection {
                 Ok(sessions)
             }
             _ => Err(ClientError::Protocol(
-                hermitty_session_proto::ProtoError::Malformed("reply"),
+                crabitty_session_proto::ProtoError::Malformed("reply"),
             )),
         }
     }
@@ -450,7 +450,7 @@ impl Connection {
                 return Ok(m);
             }
             if is_reply(&m) {
-                let e = hermitty_session_proto::ProtoError::Malformed("a reply of another request");
+                let e = crabitty_session_proto::ProtoError::Malformed("a reply of another request");
                 self.wire.violation(&e);
                 return Err(ClientError::Protocol(e));
             }
@@ -481,7 +481,7 @@ impl Connection {
             ));
         }
         let m = ControlMsg::EventsSubscribe { filter };
-        hermitty_session_proto::check_message(
+        crabitty_session_proto::check_message(
             &Message::Control(m.clone()),
             self.wire.decoder.limits(),
         )
@@ -508,7 +508,7 @@ impl Connection {
             ));
         }
         let m = ControlMsg::EventsSubscribe { filter };
-        hermitty_session_proto::check_message(
+        crabitty_session_proto::check_message(
             &Message::Control(m.clone()),
             self.wire.decoder.limits(),
         )
@@ -586,7 +586,7 @@ impl Connection {
         if params.resume_token == [0; 16] {
             params.resume_token = random_token()?;
         }
-        if params.view == hermitty_session_proto::msg::ViewMode::Independent
+        if params.view == crabitty_session_proto::msg::ViewMode::Independent
             && self.server.features & features::INDEPENDENT_VIEW == 0
         {
             return Err(ClientError::Unsupported(
@@ -613,7 +613,7 @@ impl Connection {
                 attach: Some(params.clone()),
             },
         };
-        hermitty_session_proto::check_message(
+        crabitty_session_proto::check_message(
             &Message::Control(m.clone()),
             self.wire.decoder.limits(),
         )

@@ -25,12 +25,12 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_host::seams::Compiler;
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, Role};
-use hermitty_sessiond::msg::{ActorMsg, HookCall, HookReplyTx};
-use hermitty_sessiond::testing::{TestConn, TestDaemon, TestOptions, attach_params, private_root};
+use crabitty_plugin_host::seams::Compiler;
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, Role};
+use crabitty_sessiond::msg::{ActorMsg, HookCall, HookReplyTx};
+use crabitty_sessiond::testing::{TestConn, TestDaemon, TestOptions, attach_params, private_root};
 
 const PLUGIN: &str = "dev.example.hooktest";
 
@@ -73,7 +73,7 @@ impl Compiler for InProcess {
         let out = match memo.get(&bytes) {
             Some(o) => o.clone(),
             None => {
-                let engine = wasmtime::Engine::new(&hermitty_plugin_host::runtime::engine_config())
+                let engine = wasmtime::Engine::new(&crabitty_plugin_host::runtime::engine_config())
                     .map_err(|e| e.to_string())?;
                 let o = engine
                     .precompile_component(&bytes)
@@ -104,7 +104,7 @@ fn session_exe() -> PathBuf {
     };
     let exe = dir.join(format!(
         "{}{}",
-        hermitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::SESSION_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ));
     assert!(exe.is_file(), "no session executable at {}", exe.display());
@@ -112,15 +112,15 @@ fn session_exe() -> PathBuf {
 }
 
 fn env_name(name: &str) -> String {
-    format!("{}_{name}", hermitty_brand::ENV_PREFIX)
+    format!("{}_{name}", crabitty_brand::ENV_PREFIX)
 }
 
 /// Installs the test plugin into the store of a test daemon rooted at
 /// `root` (the daemon's data, state and cache directories), as `+plugin
 /// install --allow-untrusted FILE` does, with `events.emit` granted.
 fn install(root: &Path) {
-    use hermitty_plugin_package::archive::{PackEntry, pack};
-    use hermitty_plugin_package::store::{Installer as _, Layout};
+    use crabitty_plugin_package::archive::{PackEntry, pack};
+    use crabitty_plugin_package::store::{Installer as _, Layout};
     let mut private = std::fs::DirBuilder::new();
     {
         use std::os::unix::fs::DirBuilderExt as _;
@@ -148,13 +148,13 @@ fn install(root: &Path) {
         config: root.to_path_buf(),
         bundled: None,
     };
-    let mut installer = hermitty_plugin_package::installer::FsInstaller::open(layout).unwrap();
+    let mut installer = crabitty_plugin_package::installer::FsInstaller::open(layout).unwrap();
     installer.set_allow_untrusted(true);
     let staged = installer.stage(&package, None).unwrap();
     installer
         .commit(
             staged,
-            &[hermitty_plugin_api::Capability::parse("events.emit").unwrap()],
+            &[crabitty_plugin_api::Capability::parse("events.emit").unwrap()],
         )
         .unwrap();
 }
@@ -447,7 +447,7 @@ fn read_only_callers_get_no_decision() {
     // never asked.
     let ro = td.connect_as(
         ClientKind::Ctl,
-        hermitty_session_proto::features::OFFERED,
+        crabitty_session_proto::features::OFFERED,
         Role::ReadOnly,
     );
     assert_eq!(post_hook(td, &ro, pane, pid), None);
@@ -456,7 +456,7 @@ fn read_only_callers_get_no_decision() {
     let mut params = attach_params(80, 24);
     params.role = Role::ReadOnly;
     viewer.send(ControlMsg::Attach {
-        target: hermitty_session_proto::msg::SessionTarget::Name("hooks".into()),
+        target: crabitty_session_proto::msg::SessionTarget::Name("hooks".into()),
         params,
     });
     viewer.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));

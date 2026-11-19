@@ -16,7 +16,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_ipc::{
+use crabitty_ipc::{
     ClientHello, HELLO_TIMEOUT, InstanceRequest, IpcError, Listener, MAX_FRAME_BYTES, OpenRequest,
     OsBytes, Request, Response, ServerHello, connect_at, endpoint_from, read_frame, write_frame,
 };
@@ -85,7 +85,7 @@ fn open_request() -> Request {
 type Seen = Arc<Mutex<Vec<(InstanceRequest, Option<u32>)>>>;
 
 struct TestServer {
-    server: Arc<Mutex<Option<hermitty_ipc::Server>>>,
+    server: Arc<Mutex<Option<crabitty_ipc::Server>>>,
     seen: Seen,
     ui: Option<std::thread::JoinHandle<()>>,
 }
@@ -491,7 +491,7 @@ fn hostile_clients_do_not_disturb_the_server() {
         (MAX_FRAME_BYTES + 1).to_le_bytes().to_vec(),
         u32::MAX.to_le_bytes().to_vec(),
         0u32.to_le_bytes().to_vec(),
-        [&8u32.to_le_bytes()[..], b"HMTYIPC\0"].concat(),
+        [&8u32.to_le_bytes()[..], b"CRBTIPC\0"].concat(),
     ];
     // Wrong magic in an otherwise valid hello.
     let mut wrong = Vec::new();

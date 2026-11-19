@@ -11,11 +11,11 @@ mod support;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use hermitty_core::session::SessionLink;
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
-use hermitty_session_proto::msg::ClientKind;
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
+use crabitty_core::session::SessionLink;
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+use crabitty_session_proto::msg::ClientKind;
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
 use support::{Client, Rng, assert_pane_equal, corpus_lines, image};
 
 const DROPS: usize = 200;

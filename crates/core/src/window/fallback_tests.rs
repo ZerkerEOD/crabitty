@@ -5,9 +5,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use hermitty_config::Config;
-use hermitty_render::{Renderer, SurfaceSize};
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale, test_fonts};
+use crabitty_config::Config;
+use crabitty_render::{Renderer, SurfaceSize};
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale, test_fonts};
 
 use super::TerminalWindow;
 use crate::{Host, Pane, Waker};
@@ -33,7 +33,7 @@ impl Host for NoHost {
     fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
     fn request_surface_size(&mut self, _: u32, _: u32) {}
     fn set_decorations(&mut self, _: bool) {}
-    fn close(&mut self, _: Option<hermitty_pty::ExitStatus>) {}
+    fn close(&mut self, _: Option<crabitty_pty::ExitStatus>) {}
 }
 
 fn window() -> TerminalWindow {
@@ -52,7 +52,7 @@ fn window() -> TerminalWindow {
         scale: Scale(1.0),
     };
     let renderer = Renderer::new(fonts, crate::apply::render_options(&config), surface);
-    let size = hermitty_vt_core::Size::new(20, 4);
+    let size = crabitty_vt_core::Size::new(20, 4);
     let pane = Pane::message(
         "",
         "test",
@@ -76,8 +76,8 @@ fn remembered_faces_load_only_after_the_first_frame() {
     w.on_wake(&mut host, Instant::now());
     assert!(!w.background.started);
     assert!(w.background.fallback.is_none() && w.background.discovery.is_none());
-    let mut backend = hermitty_render::SoftBackend::new();
-    let mut img = hermitty_render::Image::new(1, 1);
+    let mut backend = crabitty_render::SoftBackend::new();
+    let mut img = crabitty_render::Image::new(1, 1);
     w.render(&mut backend, &mut img, Instant::now()).unwrap();
     assert!(
         w.background.fallback.is_none(),
@@ -96,8 +96,8 @@ fn without_discovery_nothing_waits() {
     let mut w = window();
     w.disable_discovery();
     w.background.fallback_cache = Some(std::env::temp_dir().join("never-read"));
-    let mut backend = hermitty_render::SoftBackend::new();
-    let mut img = hermitty_render::Image::new(1, 1);
+    let mut backend = crabitty_render::SoftBackend::new();
+    let mut img = crabitty_render::Image::new(1, 1);
     w.render(&mut backend, &mut img, Instant::now()).unwrap();
     w.on_wake(&mut NoHost, Instant::now());
     assert!(w.background.started);

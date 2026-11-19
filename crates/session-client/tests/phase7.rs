@@ -9,13 +9,13 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hermitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
-use hermitty_session_client::{
+use crabitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
+use crabitty_session_client::{
     ClientError, Connection, DaemonNotice, NoticeReply, NoticeSink, RequestError,
 };
-use hermitty_session_proto::Message;
-use hermitty_session_proto::features;
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::Message;
+use crabitty_session_proto::features;
+use crabitty_session_proto::msg::{
     ChannelCloseReason, ControlMsg, DeviceRole, ErrorCode, KnownDaemonInfo, PluginMsg, Role,
 };
 use phase6_support::{ALL6, accept6, daemon_key, serving6, wire};

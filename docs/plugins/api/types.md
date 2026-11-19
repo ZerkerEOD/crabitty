@@ -2,13 +2,13 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/types@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/types@1.0.0-draft.1`.
 
 Shared types.
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::Error`, `types` |
+| Rust | `crabitty_plugin_sdk::Error`, `types` |
 | Go | `host/types` |
 
 ## Types

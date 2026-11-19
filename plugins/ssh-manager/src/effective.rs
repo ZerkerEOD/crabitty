@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use hermitty_plugin_rpc::api::Command;
+use crabitty_plugin_rpc::api::Command;
 
 /// Longest `ssh -G` output parsed.
 pub const MAX_OUTPUT: usize = 1 << 20;

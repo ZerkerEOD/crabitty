@@ -2,7 +2,7 @@
 //!
 //! Threads (spec 9.1):
 //! - **UI thread**: calls [`PluginHost`] through the core's
-//!   [`PluginBridge`](hermitty_core::plugins::PluginBridge); every call
+//!   [`PluginBridge`](crabitty_core::plugins::PluginBridge); every call
 //!   enqueues and returns.
 //! - **Host thread** ([`hostloop`]): the manifest index, activation and
 //!   load order, contributions, timers, event fan-out and the request
@@ -19,7 +19,7 @@
 //!   process, its RPC channel and the brokered operations (`service`).
 //!
 //! Nothing here runs before the first frame: [`PluginHost::start`] refuses
-//! unless `hermitty_core::trace::first_frame_presented()`, the engine is
+//! unless `crabitty_core::trace::first_frame_presented()`, the engine is
 //! created on the host thread at the first activation, and nothing is
 //! compiled in this process at all (components are compiled by the plugin
 //! tool, `crates/plugin-tool`, into the AOT cache; this crate links
@@ -54,7 +54,7 @@ pub mod service_argv;
 /// The askpass endpoint lives in the transport crate, which the session
 /// executable links without the plugin host; this path stays for the
 /// host's own users.
-pub use hermitty_session_transport::askpass as service_askpass;
+pub use crabitty_session_transport::askpass as service_askpass;
 pub mod service_broker;
 pub mod service_calls;
 pub mod service_fs;

@@ -4,13 +4,13 @@
 
 use std::sync::Arc;
 
-use hermitty_core::plugins::{BridgeError, BridgeStart, NoPanes, PluginBridge};
-use hermitty_plugin_host::runtime::{Runtime, RuntimeError};
-use hermitty_plugin_host::{HostOptions, PluginHost};
-use hermitty_plugin_package::store::Layout;
+use crabitty_core::plugins::{BridgeError, BridgeStart, NoPanes, PluginBridge};
+use crabitty_plugin_host::runtime::{Runtime, RuntimeError};
+use crabitty_plugin_host::{HostOptions, PluginHost};
+use crabitty_plugin_package::store::Layout;
 
 struct NoWake;
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }
 
@@ -18,7 +18,7 @@ fn start() -> BridgeStart {
     BridgeStart {
         waker: Arc::new(NoWake),
         panes: Arc::new(NoPanes),
-        commands: Arc::new(hermitty_core::events::CommandLog::new()),
+        commands: Arc::new(crabitty_core::events::CommandLog::new()),
     }
 }
 
@@ -31,21 +31,21 @@ fn host() -> PluginHost {
             config: "/nonexistent/cfg".into(),
             bundled: None,
         },
-        hermitty_config::model::Plugins::default(),
+        crabitty_config::model::Plugins::default(),
     ))
 }
 
 #[test]
 fn runtime_and_host_wait_for_the_first_frame() {
-    assert!(!hermitty_core::trace::first_frame_presented());
+    assert!(!crabitty_core::trace::first_frame_presented());
     assert!(matches!(
         Runtime::new(),
         Err(RuntimeError::BeforeFirstFrame)
     ));
     assert_eq!(host().start(start()), Err(BridgeError::BeforeFirstFrame));
 
-    hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "test");
-    assert!(hermitty_core::trace::first_frame_presented());
+    crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "test");
+    assert!(crabitty_core::trace::first_frame_presented());
     let rt = Runtime::new().expect("engine after the first frame");
     assert_ne!(rt.fingerprint(), 0);
     let mut h = host();

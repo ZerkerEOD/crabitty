@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_image::{
+use crabitty_image::{
     Budget, DecodeError, DecodeJob, Decoder, DecoderOptions, ImageFormat, ImageKey, ImagePixels,
     decode,
 };
@@ -53,7 +53,7 @@ fn rgb_and_rgba_are_premultiplied() {
     )
     .unwrap();
     assert_eq!(
-        hermitty_image::ImagePixels::rgba(&*px),
+        crabitty_image::ImagePixels::rgba(&*px),
         &[1, 2, 3, 255, 4, 5, 6, 255]
     );
     let px = decode(
@@ -61,7 +61,7 @@ fn rgb_and_rgba_are_premultiplied() {
         &b,
     )
     .unwrap();
-    assert_eq!(hermitty_image::ImagePixels::rgba(&*px), &[100, 50, 25, 128]);
+    assert_eq!(crabitty_image::ImagePixels::rgba(&*px), &[100, 50, 25, 128]);
     assert_eq!(b.used(), 8 + 4);
     drop(px);
     assert_eq!(b.used(), 8, "dropping pixels releases the budget");
@@ -77,7 +77,7 @@ fn zlib_exact_short_and_bomb() {
     let raw = vec![7u8; 4 * 3 * 3];
     let z = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
     let px = decode(&job(ImageFormat::Rgba, true, 3, 3, z), &b).unwrap();
-    assert_eq!(hermitty_image::ImagePixels::rgba(&*px).len(), 36);
+    assert_eq!(crabitty_image::ImagePixels::rgba(&*px).len(), 36);
     let z = miniz_oxide::deflate::compress_to_vec_zlib(&raw[..30], 6);
     assert_eq!(
         decode(&job(ImageFormat::Rgba, true, 3, 3, z), &b).err(),
@@ -143,7 +143,7 @@ fn png_colour_types_and_depths() {
         let px = decode(&job(ImageFormat::Png, false, 2, 1, p), &b)
             .unwrap_or_else(|e| panic!("{color:?} {depth:?}: {e:?}"));
         assert_eq!(
-            &hermitty_image::ImagePixels::rgba(&*px)[..4],
+            &crabitty_image::ImagePixels::rgba(&*px)[..4],
             &first,
             "{color:?} {depth:?}"
         );
@@ -155,7 +155,7 @@ fn png_colour_types_and_depths() {
     });
     let px = decode(&job(ImageFormat::Png, false, 2, 1, p), &b).unwrap();
     assert_eq!(
-        hermitty_image::ImagePixels::rgba(&*px),
+        crabitty_image::ImagePixels::rgba(&*px),
         &[10, 20, 30, 255, 0, 0, 0, 0]
     );
 }

@@ -2,10 +2,10 @@
 //! project (`fuzz/fuzz_targets/config_file.rs` includes this file) and the
 //! stable replay (`tests/config_fuzz_replay.rs`).
 
-use hermitty_config::edit::{self, Edit};
-use hermitty_config::placement;
-use hermitty_config::services::service_url_error;
-use hermitty_config::{Layer, decode_snapshot, encode_snapshot, parse_str, validate};
+use crabitty_config::edit::{self, Edit};
+use crabitty_config::placement;
+use crabitty_config::services::service_url_error;
+use crabitty_config::{Layer, decode_snapshot, encode_snapshot, parse_str, validate};
 
 /// Arbitrary bytes as a config file (the user file, `local.toml`), as a
 /// managed document and as the editor's input never panic; an accepted

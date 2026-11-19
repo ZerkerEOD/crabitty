@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/events@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/events@1.0.0-draft.1`.
 
 Events from the terminal (spec 6.5). A plugin subscribes to kinds; each kind
 needs a capability. Events arrive in batches through `guest.on-events`, on
@@ -11,7 +11,7 @@ keep up loses events; the loss is reported as `event::lost`, never silent.
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::events` |
+| Rust | `crabitty_plugin_sdk::events` |
 | Go | `host/events` |
 
 ## Types

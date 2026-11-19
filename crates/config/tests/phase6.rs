@@ -6,17 +6,18 @@
 mod common;
 
 use common::TempDir;
-use hermitty_config::edit::{self, Edit};
-use hermitty_config::placement::{HOST_ONLY, is_host_only, is_synced};
-use hermitty_config::services::{PublicBind, Services};
-use hermitty_config::units::Duration;
-use hermitty_config::{
+use crabitty_config::edit::{self, Edit};
+use crabitty_config::placement::{HOST_ONLY, is_host_only, is_synced};
+use crabitty_config::services::{PublicBind, Services};
+use crabitty_config::units::Duration;
+use crabitty_config::{
     ApplyScope, Config, Diagnostic, Layer, SETTINGS, Section, Severity, Sources, diff, load,
     parse_str, scope_of,
 };
 use serde_json::Value;
 
-const SPEC: &str = include_str!("../../../docs/specs/supporter-services.md");
+/// The schema block of section 19, kept as a fixture beside the tests.
+const SCHEMA: &str = include_str!("fixtures/schema-phase6.toml");
 
 /// Every key section 19 adds.
 const PHASE6_KEYS: &[&str] = &[
@@ -34,13 +35,7 @@ const PHASE6_KEYS: &[&str] = &[
 
 /// The TOML block of section 19.
 fn spec_block() -> String {
-    let start = SPEC
-        .find("## 19. Config schema changes")
-        .expect("section 19");
-    let rest = &SPEC[start..];
-    let open = rest.find("```toml\n").expect("toml block") + "```toml\n".len();
-    let close = rest[open..].find("```").expect("end of block");
-    rest[open..open + close].to_owned()
+    SCHEMA.to_owned()
 }
 
 fn accepted(text: &str) -> Config {
@@ -102,7 +97,7 @@ fn defaults() {
 
 #[test]
 fn every_new_key_is_live_and_in_the_schema() {
-    let schema = hermitty_config::json_schema();
+    let schema = crabitty_config::json_schema();
     let root = schema.as_value();
     for key in PHASE6_KEYS {
         assert_eq!(scope_of(key), Some(ApplyScope::Live), "{key}");
@@ -257,7 +252,7 @@ fn credentials_are_refused_in_every_layer_without_being_repeated() {
     // A snapshot carrying one (built in code) is not valid.
     let mut c = Config::default();
     c.services.tunnel = format!("https://{secret}@x");
-    assert!(hermitty_config::validate(&c).is_err());
+    assert!(crabitty_config::validate(&c).is_err());
     // `Debug` of the whole configuration never shows one.
     c.services.sync = format!("{secret}@y");
     c.relay.url = format!("https://{secret}@z");
@@ -361,7 +356,7 @@ fn local_file_is_next_to_the_user_file() {
         ..Sources::default()
     };
     assert_eq!(itself.local_file(), None, "never loaded twice");
-    assert_eq!(hermitty_config::LOCAL_FILE_NAME, "local.toml");
+    assert_eq!(crabitty_config::LOCAL_FILE_NAME, "local.toml");
 }
 
 #[test]

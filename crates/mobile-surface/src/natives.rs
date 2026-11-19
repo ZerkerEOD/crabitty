@@ -33,7 +33,7 @@ use ndk::native_window::NativeWindow;
 pub(crate) fn class_name() -> String {
     format!(
         "{}/core/NativeSurface",
-        hermitty_brand::ANDROID_PACKAGE.replace('.', "/")
+        crabitty_brand::ANDROID_PACKAGE.replace('.', "/")
     )
 }
 

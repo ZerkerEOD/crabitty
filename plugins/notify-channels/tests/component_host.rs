@@ -9,11 +9,11 @@
 
 use std::path::Path;
 
-use hermitty_core::plugins::{NotifyDelivery, PluginBridge};
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_notify_channels::KINDS;
-use hermitty_plugin_notify_channels::kinds::matrix::txn_id;
-use hermitty_plugin_testkit::Testkit;
+use crabitty_core::plugins::{NotifyDelivery, PluginBridge};
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_notify_channels::KINDS;
+use crabitty_plugin_notify_channels::kinds::matrix::txn_id;
+use crabitty_plugin_testkit::Testkit;
 use sha2::{Digest, Sha256};
 
 const MANIFEST: &str = include_str!("../plugin.toml");

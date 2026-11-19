@@ -54,7 +54,7 @@ const CANCEL: &[u8] = b"\x18\x1b\\";
 /// its value is the guardian's process id.
 #[must_use]
 pub fn guarded_variable() -> String {
-    format!("{}_CLIENT_GUARDED", hermitty_brand::ENV_PREFIX)
+    format!("{}_CLIENT_GUARDED", crabitty_brand::ENV_PREFIX)
 }
 
 /// The terminal's settings (termios on Unix), saved to be restored.

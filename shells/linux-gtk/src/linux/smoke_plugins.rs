@@ -23,21 +23,21 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gtk4::gdk;
-use gtk4::prelude::*;
-use hermitty_config::ActionRef;
-use hermitty_core::action::ActionError;
-use hermitty_core::input::{Key, Modifiers, MouseButton, NamedKey};
-use hermitty_core::plugin_ui::PluginPrompt;
-use hermitty_core::plugins::{
+use crabitty_config::ActionRef;
+use crabitty_core::action::ActionError;
+use crabitty_core::input::{Key, Modifiers, MouseButton, NamedKey};
+use crabitty_core::plugin_ui::PluginPrompt;
+use crabitty_core::plugins::{
     BridgeError, BridgeStart, Contributions, CoreEvent, FieldKind, FormField, Invocation,
     PanelContent, PanelModel, PanelRow, PluginBridge, PluginRequest, PluginState, PluginSummary,
     StatusSegment, Tone, UiEvent,
 };
-use hermitty_core::{InputEvent, MouseInput, MouseInputKind};
-use hermitty_plugin_api::{Capability, Manifest, PluginId, TrustLevel};
-use hermitty_plugin_package::grants::{Grant, GrantHow};
-use hermitty_plugin_ui::{InstallConsent, MemoryAdmin};
+use crabitty_core::{InputEvent, MouseInput, MouseInputKind};
+use crabitty_plugin_api::{Capability, Manifest, PluginId, TrustLevel};
+use crabitty_plugin_package::grants::{Grant, GrantHow};
+use crabitty_plugin_ui::{InstallConsent, MemoryAdmin};
+use gtk4::gdk;
+use gtk4::prelude::*;
 
 use super::super::window::Shell;
 use super::super::{plugin_dialogs, plugin_panel};
@@ -323,7 +323,7 @@ fn manifest() -> Option<Manifest> {
 
 pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     if let Some(p) = &plan.config {
-        let _ = std::fs::write(p, format!("theme = \"hermit-crimson\"\n{CONFIG}"));
+        let _ = std::fs::write(p, format!("theme = \"crab-crimson\"\n{CONFIG}"));
     }
     let x11 = if plan.wayland {
         None
@@ -449,7 +449,7 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
             let (x, y) = logical(&shell, (f64::from(r[0]) + 3.0, f64::from(r[1]) + 3.0));
             near(
                 pixel(&t, shell.area.upcast_ref(), x, y),
-                hermitty_core::chrome::INDICATOR_BACKGROUND,
+                crabitty_core::chrome::INDICATOR_BACKGROUND,
             )
         })
     });
@@ -481,7 +481,7 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
             let (x, y) = logical(&shell, (f64::from(r[0]) + 3.0, f64::from(r[1]) + 3.0));
             near(
                 pixel(&t, shell.area.upcast_ref(), x, y),
-                hermitty_core::chrome::INDICATOR_BACKGROUND,
+                crabitty_core::chrome::INDICATOR_BACKGROUND,
             )
         })
     });
@@ -494,11 +494,11 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
 
     // ---- no strip: the indicator floats (system caption only; a drawn
     // caption always shows the strip)
-    if shell.caption_mode() == hermitty_core::chrome::CaptionMode::System {
+    if shell.caption_mode() == crabitty_core::chrome::CaptionMode::System {
         if let Some(p) = &plan.config {
             let _ = std::fs::write(
                 p,
-                "theme = \"hermit-crimson\"\n[cursor]\nblink = false\n[tabs]\nshow = \"never\"\n",
+                "theme = \"crab-crimson\"\n[cursor]\nblink = false\n[tabs]\nshow = \"never\"\n",
             );
         }
         let hidden = wait(patient(5), || {
@@ -513,7 +513,7 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
             // 4 px margin, then the label's padding.
             near(
                 pixel(&t, shell.area.upcast_ref(), w - 8.0, 8.0),
-                hermitty_core::chrome::INDICATOR_BACKGROUND,
+                crabitty_core::chrome::INDICATOR_BACKGROUND,
             )
         });
         say(
@@ -523,7 +523,7 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
         );
         shot(&shell.area, &plan, &lines, "indicator_floating").await;
         if let Some(p) = &plan.config {
-            let _ = std::fs::write(p, format!("theme = \"hermit-crimson\"\n{CONFIG}"));
+            let _ = std::fs::write(p, format!("theme = \"crab-crimson\"\n{CONFIG}"));
         }
         wait(patient(5), || {
             shell
@@ -919,7 +919,7 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
             let _ = tool("xdotool", &["windowfocus", "--sync", id]).await;
         }
         // First use: Deny is the default; the answer is false.
-        let q = hermitty_plugin_ui::FirstUse::new(
+        let q = crabitty_plugin_ui::FirstUse::new(
             "Hosts (unsigned plugin)",
             Some("unsigned".into()),
             &Capability::ClipboardRead,

@@ -8,7 +8,7 @@
 //!   416 bits = 84 symbols (4 zero pad bits), plus the check symbol: 85
 //!   symbols in 17 groups of five.
 
-use hermitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::zeroize::Zeroizing;
 
 use crate::PairError;
 use crate::base32;

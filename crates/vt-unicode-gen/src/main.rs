@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use hermitty_vt_unicode_gen::{BoxError, diff, render, repo_root, store, write};
+use crabitty_vt_unicode_gen::{BoxError, diff, render, repo_root, store, write};
 
 const USAGE: &str = "usage:
   fetch    [--cache <dir>] [--from <dir>]

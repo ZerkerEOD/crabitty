@@ -21,7 +21,7 @@
 //!    `/SUBSYSTEM:WINDOWS` with the console entry point `mainCRTStartup`
 //!    (Rust's `main` is unchanged). `--version`, `--help` and argument
 //!    errors then go through `AttachConsole(ATTACH_PARENT_PROCESS)`:
-//!    `main` calls `hermitty_shell_windows::attach_parent_console` first.
+//!    `main` calls `crabitty_shell_windows::attach_parent_console` first.
 //!    Debug builds keep the console subsystem (and so a console window
 //!    when started from Explorer); the owner's checklist uses release.
 //!
@@ -112,8 +112,8 @@ fn manifest_xml(version: &str) -> String {
   </trustInfo>
 </assembly>
 "#,
-        name = xml_escape(hermitty_brand::APP_ID),
-        product = xml_escape(hermitty_brand::PRODUCT_NAME),
+        name = xml_escape(crabitty_brand::APP_ID),
+        product = xml_escape(crabitty_brand::PRODUCT_NAME),
         version = four_part(version),
     )
 }

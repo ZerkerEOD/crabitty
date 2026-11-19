@@ -6,22 +6,22 @@
 //! [`OPEN_MAX`] at once; each is single use and burned on success, on its
 //! [`FAILURES_MAX`]th failed proof or on `InviteCancel`; burned ids go to
 //! `devices.json` for a day (4.2). Proofs are compared in constant time
-//! by `hermitty_pairing::pair_proof_verify` and
+//! by `crabitty_pairing::pair_proof_verify` and
 //! `pair_proof_short_verify`; invitation ids with `ct_eq`. Every failure
 //! answers the same `Error{Forbidden, "pairing refused"}`, so an attacker
 //! learns nothing but "refused".
 
-use hermitty_crypto::context::exporter;
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{PublicKey, ct_eq};
-use hermitty_pairing::{
+use crabitty_crypto::context::exporter;
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{PublicKey, ct_eq};
+use crabitty_pairing::{
     PairUri, Secret, is_short_inv_id, pair_proof_short_verify, pair_proof_verify,
 };
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::msg::{
     BrokerRoute, BrokerState, ControlMsg, DeviceRole, ErrorCode, InviteVia,
 };
-use hermitty_session_proto::text::{HOST_LABEL_MAX, NAME_MAX, sanitize};
-use hermitty_session_transport::PeerInfo;
+use crabitty_session_proto::text::{HOST_LABEL_MAX, NAME_MAX, sanitize};
+use crabitty_session_transport::PeerInfo;
 
 use super::{
     DeviceLogKind, DeviceService, State, device_peer, err, fail, network, notify_name, peer_key_id,
@@ -128,7 +128,7 @@ impl DeviceService {
                 .map(|l| {
                     l.endpoints()
                         .into_iter()
-                        .take(hermitty_pairing::MAX_ENDPOINTS)
+                        .take(crabitty_pairing::MAX_ENDPOINTS)
                         .collect()
                 })
                 .unwrap_or_default()
@@ -170,7 +170,7 @@ impl DeviceService {
         // short form, 7.3), nor one open or burned.
         let mut inv_id = None;
         for _ in 0..16 {
-            let Ok(id) = hermitty_crypto::random::<16>() else {
+            let Ok(id) = crabitty_crypto::random::<16>() else {
                 return err(ErrorCode::Failed, "no random source");
             };
             if is_short_inv_id(&id)
@@ -185,7 +185,7 @@ impl DeviceService {
         let Some(inv_id) = inv_id else {
             return err(ErrorCode::Failed, "no random source");
         };
-        let Ok(secret) = hermitty_crypto::random::<32>() else {
+        let Ok(secret) = crabitty_crypto::random::<32>() else {
             return err(ErrorCode::Failed, "no random source");
         };
         let secret = Zeroizing::new(secret);
@@ -460,12 +460,12 @@ impl DeviceService {
         if let Err(e) = stored {
             eprintln!(
                 "{}: devices: K_notify not stored, pairing refused: {e}",
-                hermitty_brand::SESSION_BINARY_NAME
+                crabitty_brand::SESSION_BINARY_NAME
             );
             self.burn_locked(&mut st, &[claimed.id]);
             return (err(ErrorCode::Failed, "the key store failed"), None);
         }
-        let entry = hermitty_pairing::DeviceEntry {
+        let entry = crabitty_pairing::DeviceEntry {
             key: key.clone(),
             name: sanitize(&name, NAME_MAX),
             platform,

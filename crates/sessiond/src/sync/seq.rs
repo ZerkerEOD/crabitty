@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use hermitty_crypto::KeyId;
-use hermitty_relay_client::SeqStore;
+use crabitty_crypto::KeyId;
+use crabitty_relay_client::SeqStore;
 use serde::{Deserialize, Serialize};
 
 /// The file name inside `<state>/device`.

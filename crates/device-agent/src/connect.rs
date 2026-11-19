@@ -13,10 +13,10 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{BrokerUrl, Ticket};
-use hermitty_crypto::{KeyId, PublicKey};
-use hermitty_pairing::KnownDaemon;
-use hermitty_session_tls::PinnedKeys;
+use crabitty_broker_client::{BrokerUrl, Ticket};
+use crabitty_crypto::{KeyId, PublicKey};
+use crabitty_pairing::KnownDaemon;
+use crabitty_session_tls::PinnedKeys;
 
 use crate::dial::{self, DialError, Hop};
 use crate::endpoint::{self, Endpoint};
@@ -254,7 +254,7 @@ fn direct_budget(
 fn connected(
     a: &DeviceAgent,
     pins: &PinnedKeys,
-    tls: hermitty_session_tls::TlsTransport,
+    tls: crabitty_session_tls::TlsTransport,
     hop: &Hop,
 ) -> Connected {
     let presented: PublicKey = tls.peer_key();

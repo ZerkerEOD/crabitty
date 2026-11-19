@@ -1,6 +1,6 @@
 //! The GUI's local event bus (`docs/specs/remote-sessions.md` 12.3, 13,
 //! 14; WP-GUIN): implements the core's
-//! [`LocalEvents`](hermitty_core::notify::LocalEvents) with the `notify`
+//! [`LocalEvents`](crabitty_core::notify::LocalEvents) with the `notify`
 //! crate, so a user who never starts a daemon has the same rules, channels
 //! and outbox the daemon uses.
 //!
@@ -38,12 +38,12 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-use hermitty_core::Waker;
-use hermitty_core::layout::{PaneId, WindowId};
-use hermitty_core::notify::{LocalEvents, RuleDesktop};
-use hermitty_core::plugins::NotifyKinds;
-use hermitty_core::session::{LocalEvent, LocalEventSink, Presence};
-use hermitty_notify::{
+use crabitty_core::Waker;
+use crabitty_core::layout::{PaneId, WindowId};
+use crabitty_core::notify::{LocalEvents, RuleDesktop};
+use crabitty_core::plugins::NotifyKinds;
+use crabitty_core::session::{LocalEvent, LocalEventSink, Presence};
+use crabitty_notify::{
     ChannelSink, Cooldowns, Delivery, DeliveryError, Diagnostic, Enqueued, Event, Facts, HostRef,
     RuleSet, Settlement,
 };
@@ -86,7 +86,7 @@ struct BusConfig {
 }
 
 impl BusConfig {
-    fn of(c: &hermitty_config::Config) -> Self {
+    fn of(c: &crabitty_config::Config) -> Self {
         let mut rules = c.notify.rules_table();
         rules.insert(
             "default_rules".into(),
@@ -120,7 +120,7 @@ impl Options {
     /// From the process environment.
     pub fn from_env() -> Self {
         Self {
-            state: hermitty_config::dirs::AppDirs::from_env().map(|d| d.state),
+            state: crabitty_config::dirs::AppDirs::from_env().map(|d| d.state),
             test_channels: test_channels_enabled(&|k| std::env::var(k).ok()),
             workers: WORKERS,
         }
@@ -248,13 +248,13 @@ impl std::fmt::Debug for GuiEvents {
 static INSTALLED: Mutex<Option<Arc<GuiEvents>>> = Mutex::new(None);
 
 /// Creates the process's bus and hands it to the core
-/// ([`hermitty_core::notify::set_local_events`]); starts nothing. The
+/// ([`crabitty_core::notify::set_local_events`]); starts nothing. The
 /// executable also hands it to its session connector
 /// (`connector::set_transport_events`) for `transport.*`. (This module is
 /// compiled into the Windows shell too, so it names no sibling module.)
 pub fn install(secrets: Option<Arc<dyn SecretLookup>>) -> Arc<GuiEvents> {
     let e = GuiEvents::new(Options::from_env(), secrets);
-    hermitty_core::notify::set_local_events(e.clone());
+    crabitty_core::notify::set_local_events(e.clone());
     *lock(&INSTALLED) = Some(e.clone());
     e
 }
@@ -389,13 +389,13 @@ impl GuiEvents {
         };
         let cfg = lock(&self.shared.config)
             .clone()
-            .unwrap_or_else(|| BusConfig::of(&hermitty_config::Config::default()));
+            .unwrap_or_else(|| BusConfig::of(&crabitty_config::Config::default()));
         let host_id = dir
             .as_ref()
             .map_or_else(|| "0".repeat(16), |(state, own)| store::host_id(state, own));
         let host = HostRef {
             id: host_id,
-            label: hermitty_notify::sanitize(
+            label: crabitty_notify::sanitize(
                 &if cfg.host_label.is_empty() {
                     host_name()
                 } else {
@@ -494,7 +494,7 @@ impl GuiEvents {
     }
 }
 
-impl hermitty_session_client::TransportEvents for GuiEvents {
+impl crabitty_session_client::TransportEvents for GuiEvents {
     fn lost(&self, transport: &str, host_alias: Option<&str>) {
         self.transport_lost(transport, host_alias);
     }
@@ -527,7 +527,7 @@ impl LocalEventSink for GuiEvents {
 }
 
 impl LocalEvents for GuiEvents {
-    fn configure(&self, config: &hermitty_config::Config) {
+    fn configure(&self, config: &crabitty_config::Config) {
         *lock(&self.shared.config) = Some(BusConfig::of(config));
         if self.started.load(Ordering::Acquire) {
             self.send(Input::Configure);
@@ -662,7 +662,7 @@ impl Engine {
     }
 
     fn local(&mut self, e: &LocalEvent, now: SystemTime) {
-        if let hermitty_core::session::LocalEventKind::PaneExited { .. } = e.kind {
+        if let crabitty_core::session::LocalEventKind::PaneExited { .. } = e.kind {
             self.raiser.forget(e.pane.0);
         }
         let rules = self.rules();
@@ -724,8 +724,8 @@ impl Engine {
                                 &format!(
                                     "deliveries dropped ({}) starting with channel `{}`",
                                     match reason {
-                                        hermitty_notify::DropReason::RateLimited => "rate limit",
-                                        hermitty_notify::DropReason::Full => "outbox full",
+                                        crabitty_notify::DropReason::RateLimited => "rate limit",
+                                        crabitty_notify::DropReason::Full => "outbox full",
                                     },
                                     d.channel
                                 ),
@@ -838,7 +838,7 @@ fn host_name() -> String {
 
 /// The diagnostics of `[notify]` as the GUI loads it (the settings screen
 /// shows them; tests).
-pub fn diagnostics(c: &hermitty_config::Config) -> Vec<Diagnostic> {
+pub fn diagnostics(c: &crabitty_config::Config) -> Vec<Diagnostic> {
     RuleSet::load(&BusConfig::of(c).rules).1
 }
 

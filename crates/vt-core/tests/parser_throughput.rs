@@ -8,8 +8,8 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use hermitty_vt_core::config::{C1Policy, Limits};
-use hermitty_vt_core::parser::{Csi, Parser, Perform};
+use crabitty_vt_core::config::{C1Policy, Limits};
+use crabitty_vt_core::parser::{Csi, Parser, Perform};
 
 #[derive(Default)]
 struct Counter {

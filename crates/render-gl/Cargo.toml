@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-render-gl"
+name = "crabitty-render-gl"
 description = "OpenGL ES 3.0 backend for the renderer, drawing on a context someone else owns (GtkGLArea, ADR 0109). Shaders are translated from the shared WGSL at build time."
 version.workspace = true
 edition.workspace = true
@@ -13,7 +13,7 @@ publish.workspace = true
 [dependencies]
 bytemuck.workspace = true
 glow.workspace = true
-hermitty-render = { version = "0.0.0", path = "../render" }
+crabitty-render = { version = "0.0.0", path = "../render" }
 
 # WGSL -> GLSL ES 3.00 / GLSL 330 at build time (renderer spec section 5.4).
 # Pinned to the naga that wgpu 30.0.2 uses, so both backends read the WGSL

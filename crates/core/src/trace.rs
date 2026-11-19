@@ -74,7 +74,7 @@ pub enum Field {
 
 /// The environment variable carrying the harness's spawn time in ns.
 pub fn t0_env_var() -> String {
-    format!("{}_TRACE_T0_NS", hermitty_brand::ENV_PREFIX)
+    format!("{}_TRACE_T0_NS", crabitty_brand::ENV_PREFIX)
 }
 
 #[derive(Clone, Copy, Debug)]

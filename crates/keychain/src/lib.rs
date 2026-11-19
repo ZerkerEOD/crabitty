@@ -52,7 +52,7 @@ pub use chain::{Backend, HeadlessChain, headless_chain};
 
 /// The `xdg:schema` attribute of every item this crate creates.
 pub fn schema() -> String {
-    format!("{}.Secret", hermitty_brand::APP_ID)
+    format!("{}.Secret", crabitty_brand::APP_ID)
 }
 
 /// See [`schema`]; the constant part, for documentation.

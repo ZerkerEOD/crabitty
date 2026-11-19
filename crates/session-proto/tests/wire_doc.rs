@@ -10,8 +10,8 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hermitty_session_proto::msg::{DeviceRole, IdentityWhich, Platform, ServiceKind, ServiceState};
-use hermitty_session_proto::{Lane, Limits, Message, features, kind_of, kind_table};
+use crabitty_session_proto::msg::{DeviceRole, IdentityWhich, Platform, ServiceKind, ServiceState};
+use crabitty_session_proto::{Lane, Limits, Message, features, kind_of, kind_table};
 
 use support::samples;
 

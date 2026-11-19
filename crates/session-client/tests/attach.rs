@@ -5,23 +5,23 @@ mod support;
 
 use std::time::Duration;
 
-use hermitty_core::session::{
+use crabitty_core::session::{
     ClientAnswer, ConnectionState, IntentId, Presence, SessionLink, SessionUpdate, ViewMode,
 };
-use hermitty_session_client::{AttachKind, AttachRequest, ClientError, Connection};
-use hermitty_session_proto::ids::{Instance, PaneId as WPane, TabId as WTab};
-use hermitty_session_proto::intent::{Intent, IntentOutcome, Launch, SizePolicy};
-use hermitty_session_proto::layout::{JobDoc, JobStateDoc, PaneMetaDoc};
-use hermitty_session_proto::msg::{
+use crabitty_session_client::{AttachKind, AttachRequest, ClientError, Connection};
+use crabitty_session_proto::ids::{Instance, PaneId as WPane, TabId as WTab};
+use crabitty_session_proto::intent::{Intent, IntentOutcome, Launch, SizePolicy};
+use crabitty_session_proto::layout::{JobDoc, JobStateDoc, PaneMetaDoc};
+use crabitty_session_proto::msg::{
     ByeReason, ClipboardKind, ConfirmChoice, ConfirmPrompt, ControlMsg, GoneReason, InputMsg,
     Notification, PluginMsg, Role, SessionTarget, StreamMsg,
 };
-use hermitty_session_proto::{Message, features};
+use crabitty_session_proto::{Message, features};
 use support::{attach, doc, output, snapshot, timing, wait_for};
 
 const T: Duration = Duration::from_secs(5);
 
-fn layout_panes(u: &[SessionUpdate]) -> Vec<hermitty_core::layout::PaneId> {
+fn layout_panes(u: &[SessionUpdate]) -> Vec<crabitty_core::layout::PaneId> {
     u.iter()
         .rev()
         .find_map(|u| match u {
@@ -125,9 +125,9 @@ fn an_attach_error_or_invalid_layout_fails_the_attach() {
         d.accept(0);
         d.expect_attach();
         d.control(ControlMsg::Error {
-            code: hermitty_session_proto::msg::ErrorCode::NotFound,
+            code: crabitty_session_proto::msg::ErrorCode::NotFound,
             message: "no session".into(),
-            about: hermitty_session_proto::msg::ErrorAbout::Request,
+            about: crabitty_session_proto::msg::ErrorAbout::Request,
         });
         d
     });
@@ -336,7 +336,7 @@ fn area_presence_view_and_input_reach_the_daemon() {
     assert_eq!(
         d.recv_control(T, |c| matches!(c, ControlMsg::ViewMode(_))),
         Some(ControlMsg::ViewMode(
-            hermitty_session_proto::msg::ViewMode::Independent
+            crabitty_session_proto::msg::ViewMode::Independent
         ))
     );
     assert_eq!(link.info().view, ViewMode::Independent);
@@ -551,13 +551,13 @@ fn plugin_channels_open_carry_data_and_close() {
     );
     d.send(Message::Plugin(PluginMsg::ChannelClose {
         chan,
-        reason: hermitty_session_proto::msg::ChannelCloseReason::PluginGone,
+        reason: crabitty_session_proto::msg::ChannelCloseReason::PluginGone,
     }));
     wait_for(&link, &mut seen, T, |u| {
         matches!(
             u,
             SessionUpdate::ChannelClosed {
-                cause: hermitty_core::session::ChannelCloseCause::PluginGone,
+                cause: crabitty_core::session::ChannelCloseCause::PluginGone,
                 ..
             }
         )
@@ -739,11 +739,11 @@ fn messages_arriving_with_attached_are_not_left_in_the_decoder() {
         // One write: Attached and a size change behind it.
         let lay = doc(1, 1);
         let mut b = Vec::new();
-        let mut enc = hermitty_session_proto::Encoder::new(1 << 20, false);
+        let mut enc = crabitty_session_proto::Encoder::new(1 << 20, false);
         enc.encode(
             &Message::Control(ControlMsg::Attached {
                 session: lay.session,
-                client_id: hermitty_session_proto::ids::ClientId(5),
+                client_id: crabitty_session_proto::ids::ClientId(5),
                 layout: lay,
                 panes: Vec::new(),
                 resumed: false,

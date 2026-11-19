@@ -3,7 +3,7 @@
 
 mod term_support;
 
-use hermitty_vt_core::grid::CellFlags;
+use crabitty_vt_core::grid::CellFlags;
 use term_support::*;
 
 const FILL: &str = "abcde\r\nfghij\r\nklmno\r\npqrst";

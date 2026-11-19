@@ -18,8 +18,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use hermitty_core::session::{LocalEvent, LocalEventKind};
-use hermitty_notify::{
+use crabitty_core::session::{LocalEvent, LocalEventKind};
+use crabitty_notify::{
     Cooldowns, Event, EventKind, HostRef, Origin, PaneRef, TabRef, TriggerSet, sanitize,
 };
 use serde_json::{Map, Value};

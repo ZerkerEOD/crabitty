@@ -12,17 +12,17 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, KeySigner, PublicKey};
-use hermitty_session_proto::msg::{
+use crabitty_crypto::{Identity, KeySigner, PublicKey};
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, DeviceRole, InviteVia, Platform, Role, SessionTarget,
 };
-use hermitty_session_proto::{
+use crabitty_session_proto::{
     DEFAULT_MAX_FRAME, Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Limits, Message, features,
 };
-use hermitty_session_tls::{ConnPolicy, Duplex, PinnedKeys, TlsError, TlsTransport};
-use hermitty_session_transport::{PeerKind, ShutdownHandle, Transport as _};
-use hermitty_sessiond::listen::{NetLimits, Rate};
-use hermitty_sessiond::testing::{TestConn, TestDaemon, TestOptions, attach_params};
+use crabitty_session_tls::{ConnPolicy, Duplex, PinnedKeys, TlsError, TlsTransport};
+use crabitty_session_transport::{PeerKind, ShutdownHandle, Transport as _};
+use crabitty_sessiond::listen::{NetLimits, Rate};
+use crabitty_sessiond::testing::{TestConn, TestDaemon, TestOptions, attach_params};
 
 pub const T: Duration = Duration::from_secs(10);
 
@@ -97,7 +97,7 @@ pub struct Net {
     /// The device end's local TCP address (its socket's state is read
     /// from `/proc/net/tcp`, [`tcp_established`]).
     pub local_addr: SocketAddr,
-    pub tls_exporter: hermitty_session_tls::ExporterHandle,
+    pub tls_exporter: crabitty_session_tls::ExporterHandle,
     pub peer_key: PublicKey,
     w: Box<dyn Write + Send>,
     enc: Encoder,
@@ -116,7 +116,7 @@ impl Drop for Net {
 pub fn connect(addr: SocketAddr, dev: &Arc<Identity>, pin: PinnedKeys) -> Result<Net, TlsError> {
     let sock = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
     let local_addr = sock.local_addr()?;
-    let cfg = hermitty_session_tls::client_config(dev.clone() as Arc<dyn KeySigner>, pin)?;
+    let cfg = crabitty_session_tls::client_config(dev.clone() as Arc<dyn KeySigner>, pin)?;
     let mut t = TlsTransport::connect_with(
         Duplex::tcp(sock)?,
         cfg,
@@ -133,7 +133,7 @@ pub fn connect(addr: SocketAddr, dev: &Arc<Identity>, pin: PinnedKeys) -> Result
         .name("exit6-reader".into())
         .spawn(move || {
             let mut dec = Decoder::new(Limits::default());
-            dec.set_max_frame(hermitty_session_proto::MAX_MAX_FRAME);
+            dec.set_max_frame(crabitty_session_proto::MAX_MAX_FRAME);
             loop {
                 let mut head = [0u8; FRAME_HEADER_LEN];
                 if t.read_exact(&mut head).is_err() {
@@ -226,13 +226,13 @@ impl Net {
     /// granted features)`.
     pub fn hello(&mut self, kind: ClientKind) -> (bool, Role, u64) {
         self.control(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "exit6".into(),
             client_kind: kind,
             features: features::OFFERED & !features::ZSTD,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
             max_frame: DEFAULT_MAX_FRAME,
             resume: false,
         });
@@ -275,7 +275,7 @@ impl Net {
 
     /// Attaches to `target` (or creates a session with `name`): the first
     /// pane.
-    pub fn attach(&mut self, target: SessionTarget) -> hermitty_session_proto::ids::PaneId {
+    pub fn attach(&mut self, target: SessionTarget) -> crabitty_session_proto::ids::PaneId {
         self.control(ControlMsg::Attach {
             target,
             params: attach_params(80, 24),
@@ -289,10 +289,10 @@ impl Net {
     }
 
     /// Types `bytes` into `pane`.
-    pub fn type_into(&mut self, pane: hermitty_session_proto::ids::PaneId, bytes: &[u8]) {
+    pub fn type_into(&mut self, pane: crabitty_session_proto::ids::PaneId, bytes: &[u8]) {
         self.input_seq += 1;
         self.send(Message::Input(
-            hermitty_session_proto::msg::InputMsg::Input {
+            crabitty_session_proto::msg::InputMsg::Input {
                 pane,
                 input_seq: self.input_seq,
                 bytes: bytes.to_vec(),
@@ -306,7 +306,7 @@ impl Net {
 /// this TLS session and goes on as an attach connection. Returns the
 /// connection and the `Paired` role.
 pub fn pair_by_uri(td: &TestDaemon, inv: &Inv, dev: &Arc<Identity>) -> (Net, DeviceRole) {
-    let uri = hermitty_pairing::PairUri::parse(&inv.uri).expect("pairing URI");
+    let uri = crabitty_pairing::PairUri::parse(&inv.uri).expect("pairing URI");
     assert_eq!(uri.inv_id, inv.inv_id);
     assert_eq!(uri.endpoints, inv.endpoints);
     let addr: SocketAddr = uri.endpoints[0].parse().expect("endpoint");
@@ -323,7 +323,7 @@ pub fn pair_by_uri(td: &TestDaemon, inv: &Inv, dev: &Arc<Identity>) -> (Net, Dev
         "unpaired grants nothing"
     );
     assert_ne!(f & features::DEVICES, 0);
-    let proof = hermitty_pairing::pair_proof(
+    let proof = crabitty_pairing::pair_proof(
         uri.secret.as_bytes(),
         &uri.inv_id,
         &dev.public(),
@@ -336,10 +336,10 @@ pub fn pair_by_uri(td: &TestDaemon, inv: &Inv, dev: &Arc<Identity>) -> (Net, Dev
 }
 
 /// A session with one scripted pane, made by the admin.
-pub fn session(admin: &TestConn, name: &str) -> hermitty_session_proto::ids::SessionId {
+pub fn session(admin: &TestConn, name: &str) -> crabitty_session_proto::ids::SessionId {
     admin.send(ControlMsg::NewSession {
         name: Some(name.into()),
-        launch: hermitty_session_proto::intent::Launch::default(),
+        launch: crabitty_session_proto::intent::Launch::default(),
         size: None,
         attach: None,
     });
@@ -421,21 +421,21 @@ pub mod half_b {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    use hermitty_relay_client::{Exchange, HttpRequest, HttpResponse, RelayUrl};
-    use hermitty_session_proto::msg::{ClientKind, ControlMsg, Role, SessionTarget};
-    use hermitty_session_proto::{
+    use crabitty_relay_client::{Exchange, HttpRequest, HttpResponse, RelayUrl};
+    use crabitty_session_proto::msg::{ClientKind, ControlMsg, Role, SessionTarget};
+    use crabitty_session_proto::{
         DEFAULT_MAX_FRAME, Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Limits, Message,
         features,
     };
-    use hermitty_session_transport::{ShutdownHandle, Transport};
-    use hermitty_sessiond::relay::Exchanges;
-    use hermitty_sessiond::testing::{attach_params, built_binary, private_root};
+    use crabitty_session_transport::{ShutdownHandle, Transport};
+    use crabitty_sessiond::relay::Exchanges;
+    use crabitty_sessiond::testing::{attach_params, built_binary, private_root};
 
     use super::T;
 
     /// Says why a test skips (the gate lists it).
     pub fn skip(test: &str, why: &str) {
-        hermitty_sessiond::testing::skip(test, why);
+        crabitty_sessiond::testing::skip(test, why);
     }
 
     /// A private temporary directory, removed on drop.
@@ -473,10 +473,10 @@ pub mod half_b {
     /// A `TESTKEY-` credential made for this run (27.1: the only
     /// credential format in either repository).
     pub fn test_key() -> String {
-        let r: [u8; 24] = hermitty_crypto::random().expect("random");
+        let r: [u8; 24] = crabitty_crypto::random().expect("random");
         format!(
             "TESTKEY-{}",
-            hermitty_relay_client::encoding::b64_encode(&r)
+            crabitty_relay_client::encoding::b64_encode(&r)
         )
     }
 
@@ -489,11 +489,11 @@ pub mod half_b {
     /// beside an ancestor of this crate (the gate places it there).
     pub fn services_repo() -> Option<PathBuf> {
         let ok = |p: &Path| p.join("go.mod").is_file() && p.join("cmd").is_dir();
-        let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+        let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
         if let Some(p) = std::env::var_os(var) {
             return Some(PathBuf::from(p)).filter(|p| ok(p));
         }
-        let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+        let dir = format!("{}-services", crabitty_brand::DIR_NAME);
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .map(|a| a.join(&dir))
@@ -510,7 +510,7 @@ pub mod half_b {
         let Some(repo) = services_repo() else {
             return Err(format!(
                 "the services checkout was not found (set {}_SERVICES_REPO)",
-                hermitty_brand::ENV_PREFIX
+                crabitty_brand::ENV_PREFIX
             ));
         };
         if !repo.join("cmd").join(cmd).is_dir() {
@@ -560,10 +560,10 @@ pub mod half_b {
     /// grant and sync exchanges), built by `cargo build --workspace
     /// --bins` (`just test`). `Err(why)` to skip.
     pub fn plugin_tool() -> Result<PathBuf, String> {
-        built_binary(hermitty_brand::PLUGIN_TOOL_BINARY_NAME).ok_or_else(|| {
+        built_binary(crabitty_brand::PLUGIN_TOOL_BINARY_NAME).ok_or_else(|| {
             format!(
                 "{} is not built (cargo build --workspace --bins)",
-                hermitty_brand::PLUGIN_TOOL_BINARY_NAME
+                crabitty_brand::PLUGIN_TOOL_BINARY_NAME
             )
         })
     }
@@ -723,7 +723,7 @@ pub mod half_b {
             let bearer_file = dir.0.join("bearer");
             write_private(&bearer_file, bearer.as_bytes());
             let fixture = serde_json::json!({
-                "bearer_sha256": hex(&hermitty_crypto::sha256(bearer.as_bytes())),
+                "bearer_sha256": hex(&crabitty_crypto::sha256(bearer.as_bytes())),
                 "keys": keys,
                 "faults": { "status": null, "delay_ms": 0, "malformed": false },
             });
@@ -806,8 +806,8 @@ pub mod half_b {
     ) -> serde_json::Value {
         let svc = serde_json::json!({ "active": true, "reason": null, "limits": limits });
         serde_json::json!({
-            "key_sha256": hex(&hermitty_crypto::sha256(credential.as_bytes())),
-            "account_ref": hex(&hermitty_crypto::random::<16>().expect("random")),
+            "key_sha256": hex(&crabitty_crypto::sha256(credential.as_bytes())),
+            "account_ref": hex(&crabitty_crypto::random::<16>().expect("random")),
             "active": true,
             "period_end": period_end,
             "services": { "relay": svc, "sync": svc, "tunnel": svc },
@@ -819,7 +819,7 @@ pub mod half_b {
 
     /// A Go service's grant key: a fresh seed and its PEM file in `dir`.
     pub fn grant_key_file(dir: &Path) -> ([u8; 32], PathBuf) {
-        let seed: [u8; 32] = hermitty_crypto::random().expect("random");
+        let seed: [u8; 32] = crabitty_crypto::random().expect("random");
         let p = dir.join("grant-key.pem");
         write_private(&p, ed25519_pem(&seed).as_bytes());
         (seed, p)
@@ -929,7 +929,7 @@ pub mod half_b {
         fn exchange(
             &self,
             r: HttpRequest,
-        ) -> Result<HttpResponse, hermitty_relay_client::ExchangeError> {
+        ) -> Result<HttpResponse, crabitty_relay_client::ExchangeError> {
             Ok((self.0)(r))
         }
     }
@@ -1055,7 +1055,7 @@ pub mod half_b {
                 .name("exit6b-reader".into())
                 .spawn(move || {
                     let mut dec = Decoder::new(Limits::default());
-                    dec.set_max_frame(hermitty_session_proto::MAX_MAX_FRAME);
+                    dec.set_max_frame(crabitty_session_proto::MAX_MAX_FRAME);
                     loop {
                         let mut head = [0u8; FRAME_HEADER_LEN];
                         if t.read_exact(&mut head).is_err() {
@@ -1132,13 +1132,13 @@ pub mod half_b {
         /// features)`.
         pub fn hello(&mut self, kind: ClientKind) -> (bool, Role, u64) {
             self.control(ControlMsg::ClientHello {
-                magic: hermitty_brand::SESSION_PROTO_MAGIC,
+                magic: crabitty_brand::SESSION_PROTO_MAGIC,
                 versions: [1, 1],
                 app_version: "exit6b".into(),
                 client_kind: kind,
                 features: features::OFFERED & !features::ZSTD,
-                conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-                saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+                conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+                saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
                 max_frame: DEFAULT_MAX_FRAME,
                 resume: false,
             });
@@ -1159,7 +1159,7 @@ pub mod half_b {
         }
 
         /// Attaches to `target`: the first pane.
-        pub fn attach(&mut self, target: SessionTarget) -> hermitty_session_proto::ids::PaneId {
+        pub fn attach(&mut self, target: SessionTarget) -> crabitty_session_proto::ids::PaneId {
             self.control(ControlMsg::Attach {
                 target,
                 params: attach_params(80, 24),
@@ -1173,10 +1173,10 @@ pub mod half_b {
         }
 
         /// Types `bytes` into `pane`.
-        pub fn type_into(&mut self, pane: hermitty_session_proto::ids::PaneId, bytes: &[u8]) {
+        pub fn type_into(&mut self, pane: crabitty_session_proto::ids::PaneId, bytes: &[u8]) {
             self.input_seq += 1;
             self.send(Message::Input(
-                hermitty_session_proto::msg::InputMsg::Input {
+                crabitty_session_proto::msg::InputMsg::Input {
                     pane,
                     input_seq: self.input_seq,
                     bytes: bytes.to_vec(),

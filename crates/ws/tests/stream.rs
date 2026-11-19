@@ -5,9 +5,9 @@
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{Arc, Mutex};
 
-use hermitty_ws::frame::{Frame, Opcode};
-use hermitty_ws::fuzz::{MockIo, decode_client, encode_server, stream};
-use hermitty_ws::{MAX_CONTROL_MESSAGE, MAX_MESSAGE, WsError, WsStream};
+use crabitty_ws::frame::{Frame, Opcode};
+use crabitty_ws::fuzz::{MockIo, decode_client, encode_server, stream};
+use crabitty_ws::{MAX_CONTROL_MESSAGE, MAX_MESSAGE, WsError, WsStream};
 
 fn f(fin: bool, opcode: Opcode, payload: &[u8]) -> Vec<u8> {
     encode_server(&Frame {

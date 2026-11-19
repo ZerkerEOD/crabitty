@@ -6,12 +6,12 @@
 mod phase6_support;
 mod support;
 
-use hermitty_session_client::{
+use crabitty_session_client::{
     ClientError, DaemonNotice, DeviceChange, EnrollArgs, Feature, InviteParams, PairArgs,
     RequestError, Secret, fingerprint,
 };
-use hermitty_session_proto::features;
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::features;
+use crabitty_session_proto::msg::{
     BrokerState, ControlMsg, DaemonCounters, DeviceRole, ErrorCode, IdentityWhich, InviteVia,
     Platform, ProofPurpose, Role, ServiceKind, ServiceState, SyncStatusInfo,
 };
@@ -469,7 +469,7 @@ fn pair_over_is_one_call_and_a_read_only_role_lowers_the_ceiling() {
         d.control(paired(DeviceRole::ReadOnly));
         d
     });
-    let (c, p) = hermitty_session_client::Connection::pair_over(
+    let (c, p) = crabitty_session_client::Connection::pair_over(
         t,
         support::hello(),
         support::timing(),
@@ -560,11 +560,11 @@ fn secrets_never_reach_debug() {
     assert!(!d.contains("94, 94"), "the invitation secret: {d}");
     assert!(!d.contains("104, 105"), "the ticket: {d}");
     assert!(!d.contains("119, 119"), "the join wrap: {d}");
-    let dd = hermitty_session_client::DialDialer {
-        local: hermitty_session_transport::Endpoint {
+    let dd = crabitty_session_client::DialDialer {
+        local: crabitty_session_transport::Endpoint {
             path: "/run/x".into(),
         },
-        target: hermitty_session_proto::msg::DialTarget::Broker {
+        target: crabitty_session_proto::msg::DialTarget::Broker {
             url: "https://b".into(),
             routing_id: [1; 16],
             daemon_key: daemon_key(),

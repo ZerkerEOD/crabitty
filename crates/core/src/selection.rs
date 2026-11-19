@@ -13,9 +13,9 @@
 //! [`SelectionMode::Words`] and [`SelectionMode::Lines`] it names the cell
 //! that was clicked or dragged over.
 
-use hermitty_render::Span;
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::{Grid, RowId, RowRef};
+use crabitty_render::Span;
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::{Grid, RowId, RowRef};
 
 /// A point between cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -424,7 +424,7 @@ fn step_right(grid: &Grid, p: GridPoint) -> Option<GridPoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_vt_core::{Config, Size};
+    use crabitty_vt_core::{Config, Size};
 
     fn term(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {
         let mut t = Terminal::new(Config {
@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn word_separators_and_select_all() {
         let t = term(30, 2, b"x=$HOME/a,b (c#d) e\r\nlast");
-        let seps = hermitty_config::model::DEFAULT_WORD_SEPARATORS;
+        let seps = crabitty_config::model::DEFAULT_WORD_SEPARATORS;
         let s = sel(&t, (0, 4), (0, 4), SelectionMode::Words);
         assert_eq!(s.text_with(&t, true, seps), "x=$HOME/a", "`,` separates");
         assert_eq!(s.text(&t, true), "HOME/a", "Phase 2 rule");

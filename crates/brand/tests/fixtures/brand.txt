@@ -1,12 +1,12 @@
 # Brand constants shared with the Go services (docs/specs/supporter-services.md 3.4).
-# Read by crates/brand (src/lib.rs) and by hermitty-services' internal/brand test.
-PROTOCOL_CONTEXT=hermitty
-PROTOCOL_HEADER_PREFIX=Hermitty
-RELAY_BINARY_NAME=hermitty-relay
-BROKER_BINARY_NAME=hermitty-broker
-SYNC_BINARY_NAME=hermitty-sync
-TLS_ALPN=hermitty/1
-TLS_SNI=hermitty.invalid
-PAIR_URI_SCHEME=hermitty-pair
-GRANT_CONTEXT=hermitty grant v1
-ENTITLEMENT_APP=hermitty
+# Read by crates/brand (src/lib.rs) and by crabitty-services' internal/brand test.
+PROTOCOL_CONTEXT=crabitty
+PROTOCOL_HEADER_PREFIX=Crabitty
+RELAY_BINARY_NAME=crabitty-relay
+BROKER_BINARY_NAME=crabitty-broker
+SYNC_BINARY_NAME=crabitty-sync
+TLS_ALPN=crabitty/1
+TLS_SNI=crabitty.invalid
+PAIR_URI_SCHEME=crabitty-pair
+GRANT_CONTEXT=crabitty grant v1
+ENTITLEMENT_APP=crabitty

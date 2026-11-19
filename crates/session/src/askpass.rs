@@ -4,7 +4,7 @@
 //! - The endpoint ([`start`]): one `session_transport::askpass::
 //!   AskpassServer` per attachment, under the runtime directory, whose
 //!   prompts go to the client's prompt broker
-//!   (`hermitty_tui::app::prompt`): before the alternate screen on the
+//!   (`crabitty_tui::app::prompt`): before the alternate screen on the
 //!   plain terminal, during it in the status line. It lives as long as the
 //!   attachment's [`SshDialer`], so every reconnect can ask again, and
 //!   while a prompt is open (and for [`AFTER_ANSWER`] after it closed) the
@@ -30,11 +30,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_session_transport::askpass::{self as ap, AskKind, AskRequest, AskpassServer};
-use hermitty_session_transport::{
+use crabitty_session_transport::askpass::{self as ap, AskKind, AskRequest, AskpassServer};
+use crabitty_session_transport::{
     AskpassEnv, SshOptions, SshTarget, Transport, TransportError, connect_ssh_with,
 };
-use hermitty_tui::app::prompt::{self, PromptBroker};
+use crabitty_tui::app::prompt::{self, PromptBroker};
 
 /// Most prompts one attachment's endpoint serves (each reconnect may ask
 /// again; each prompt is shown to the user).
@@ -171,7 +171,7 @@ impl SshDialer {
     }
 }
 
-impl hermitty_session_client::Dialer for SshDialer {
+impl crabitty_session_client::Dialer for SshDialer {
     fn dial(&self) -> Result<Box<dyn Transport>, TransportError> {
         connect_ssh_with(&self.target, &self.options)
     }

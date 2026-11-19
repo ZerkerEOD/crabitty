@@ -77,7 +77,7 @@ pub fn relay_answers(data: &[u8]) {
     let _ = crate::open_notice(&key, &FUZZ_HANDLE, body);
     push_side(body);
 
-    let Ok(id) = hermitty_crypto::Identity::generate() else {
+    let Ok(id) = crabitty_crypto::Identity::generate() else {
         return;
     };
     let Ok(relay) = RelayUrl::parse("http://127.0.0.1:8787") else {
@@ -130,7 +130,7 @@ fn push_side(body: &[u8]) {
     let _ = crate::open_push(&[kp], &FUZZ_PUSH_ID, body);
     let _ = crate::PushDelivery::parse(body);
     let mut r = crate::PushReceiver::new();
-    if r.set_key(hermitty_crypto::KeyId([0x03; 16]), 1, &FUZZ_KEY)
+    if r.set_key(crabitty_crypto::KeyId([0x03; 16]), 1, &FUZZ_KEY)
         .is_ok()
     {
         // Twice: the second is a repeated event id.
@@ -146,7 +146,7 @@ fn hosted_calls(status: u16, body: &[u8]) {
         headers: vec![],
         body: body.to_vec(),
     };
-    let Ok(id) = hermitty_crypto::Identity::generate() else {
+    let Ok(id) = crabitty_crypto::Identity::generate() else {
         return;
     };
     let Ok(relay) = RelayUrl::parse("http://127.0.0.1:8787") else {

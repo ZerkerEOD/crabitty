@@ -10,12 +10,12 @@ pub enum CoreError {
     /// Not implemented yet (Phase 2 skeleton).
     Unimplemented(&'static str),
     /// The PTY or the program could not start.
-    Pty(hermitty_pty::PtyError),
+    Pty(crabitty_pty::PtyError),
     /// No usable font.
-    Text(hermitty_text::TextError),
+    Text(crabitty_text::TextError),
     /// The configuration was rejected at startup (defaults are used and the
     /// diagnostics shown).
-    Config(hermitty_config::Rejected),
+    Config(crabitty_config::Rejected),
 }
 
 impl fmt::Display for CoreError {
@@ -37,14 +37,14 @@ impl fmt::Display for CoreError {
 
 impl std::error::Error for CoreError {}
 
-impl From<hermitty_pty::PtyError> for CoreError {
-    fn from(e: hermitty_pty::PtyError) -> Self {
+impl From<crabitty_pty::PtyError> for CoreError {
+    fn from(e: crabitty_pty::PtyError) -> Self {
         Self::Pty(e)
     }
 }
 
-impl From<hermitty_text::TextError> for CoreError {
-    fn from(e: hermitty_text::TextError) -> Self {
+impl From<crabitty_text::TextError> for CoreError {
+    fn from(e: crabitty_text::TextError) -> Self {
         Self::Text(e)
     }
 }

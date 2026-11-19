@@ -27,13 +27,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use hermitty_core::layout::{PaneId as CorePane, TabId as CoreTab};
-use hermitty_core::session_layout::{IdentityIds, IntentCtx, SessionLayout};
-use hermitty_session_proto::Limits;
-use hermitty_session_proto::ids::{Instance, PaneId, SessionId, TabId};
-use hermitty_session_proto::intent::{Axis, Dir, Intent, IntentOutcome, SizePolicy};
-use hermitty_session_proto::layout::{LayoutDoc, Node, PaneFacts, Progress, TabDoc};
-use hermitty_session_proto::text;
+use crabitty_core::layout::{PaneId as CorePane, TabId as CoreTab};
+use crabitty_core::session_layout::{IdentityIds, IntentCtx, SessionLayout};
+use crabitty_session_proto::Limits;
+use crabitty_session_proto::ids::{Instance, PaneId, SessionId, TabId};
+use crabitty_session_proto::intent::{Axis, Dir, Intent, IntentOutcome, SizePolicy};
+use crabitty_session_proto::layout::{LayoutDoc, Node, PaneFacts, Progress, TabDoc};
+use crabitty_session_proto::text;
 
 use super::cc::commands::{Direction, NamedLayout, PaneOutput, valid_name};
 use super::cc::model::Change;

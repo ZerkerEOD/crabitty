@@ -4,10 +4,10 @@
 
 use std::path::PathBuf;
 
-use hermitty_tui::encode::{CellWidth, Frame, OuterColor, OuterStyle, attr};
-use hermitty_tui::{CellRect, OuterCaps};
-use hermitty_vt_core::grid::CellFlags;
-use hermitty_vt_core::{Color, Config, Event, Size, Terminal, Underline};
+use crabitty_tui::encode::{CellWidth, Frame, OuterColor, OuterStyle, attr};
+use crabitty_tui::{CellRect, OuterCaps};
+use crabitty_vt_core::grid::CellFlags;
+use crabitty_vt_core::{Color, Config, Event, Size, Terminal, Underline};
 
 /// A pane engine of `cols` × `rows` fed `bytes`.
 pub fn pane(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {

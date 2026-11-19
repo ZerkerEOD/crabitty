@@ -7,15 +7,15 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use hermitty_tui::input::{
+use crabitty_tui::input::{
     CLIENT_ACTION_IDS, DEFAULT_PREFIX_KEYS, MAX_PASTE_EVENT_BYTES, PrefixBindings, PrefixMachine,
     PrefixOutcome,
 };
-use hermitty_tui::{InputDecoder, OuterInput};
-use hermitty_vt_core::input::{
+use crabitty_tui::{InputDecoder, OuterInput};
+use crabitty_vt_core::input::{
     Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, MouseButton, MouseEventKind, NamedKey,
 };
-use hermitty_vt_core::{Config, Terminal};
+use crabitty_vt_core::{Config, Terminal};
 use support::Rng;
 
 fn decode_all(bytes: &[u8]) -> Vec<OuterInput> {
@@ -245,7 +245,7 @@ fn legacy_round_trip_through_engine_encoder() {
 #[test]
 fn kitty_round_trip_through_engine_encoder() {
     // The flags the client pushes on the outer terminal.
-    let push = format!("\x1b[>{}u", hermitty_tui::encode::KITTY_FLAGS);
+    let push = format!("\x1b[>{}u", crabitty_tui::encode::KITTY_FLAGS);
     round_trip(push.as_bytes(), 3);
     // Disambiguate only.
     round_trip(b"\x1b[>1u", 4);
@@ -507,12 +507,12 @@ fn prefix_configuration() {
 
 #[test]
 fn default_prefix_keys_map_to_existing_action_ids() {
-    let reg = hermitty_core::action::ActionRegistry::new();
+    let reg = crabitty_core::action::ActionRegistry::new();
     for (key, action) in DEFAULT_PREFIX_KEYS {
         if CLIENT_ACTION_IDS.contains(action) {
             continue;
         }
-        let r = hermitty_config::ActionRef::parse(action)
+        let r = crabitty_config::ActionRef::parse(action)
             .unwrap_or_else(|e| panic!("{key} -> {action}: {e}"));
         reg.resolve(&r)
             .unwrap_or_else(|e| panic!("{key} -> {action}: {e}"));
@@ -539,5 +539,5 @@ fn skipped_string_ending_in_a_lone_esc_waits() {
     d.timeout(t + Duration::from_secs(1));
     let v = d.feed(b"\\q", t + Duration::from_secs(2));
     assert!(matches!(v.last(), Some(OuterInput::Key(k)) if k.key == Key::Char('q')));
-    hermitty_tui::fuzz::outer_input(&bytes);
+    crabitty_tui::fuzz::outer_input(&bytes);
 }

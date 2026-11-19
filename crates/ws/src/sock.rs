@@ -1,7 +1,7 @@
 //! The halves of a TCP socket that a shutdown from another thread ends on
 //! every platform: a read blocked in the read half returns end of file, a
 //! write blocked in the write half fails (spec 5.2, 8.2; the split stream
-//! under `hermitty_session_tls::Duplex`).
+//! under `crabitty_session_tls::Duplex`).
 //!
 //! - **Unix:** `shutdown(Both)` wakes a `recv` and a `send` blocked on
 //!   another thread (this crate's tests show both). The halves are the

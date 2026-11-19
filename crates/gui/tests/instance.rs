@@ -49,12 +49,12 @@ fn probe_helper() {
     let mut conn = std::os::unix::net::UnixStream::connect(&path).expect("connect");
     conn.set_read_timeout(Some(std::time::Duration::from_secs(60)))
         .unwrap();
-    hermitty_ipc::write_frame(
+    crabitty_ipc::write_frame(
         &mut conn,
-        &hermitty_ipc::ClientHello::current(hermitty_launch::APP_VERSION),
+        &crabitty_ipc::ClientHello::current(crabitty_launch::APP_VERSION),
     )
     .expect("hello");
-    let r = hermitty_ipc::read_frame::<hermitty_ipc::ServerHello>(&mut conn);
+    let r = crabitty_ipc::read_frame::<crabitty_ipc::ServerHello>(&mut conn);
     let mut out = std::io::stdout();
     match r {
         Ok(_) => writeln!(out, "PROBE:accepted after {:?}", start.elapsed()),
@@ -72,8 +72,8 @@ fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
         }
     }
     let Some(target) = target_dir() else { return };
-    let launcher = target.join(hermitty_brand::BINARY_NAME);
-    let gui = target.join(hermitty_brand::GUI_BINARY_NAME);
+    let launcher = target.join(crabitty_brand::BINARY_NAME);
+    let gui = target.join(crabitty_brand::GUI_BINARY_NAME);
     // The display tools are here: a missing binary fails (libtest captures
     // standard error, so a skip in the gate would look like a pass).
     assert!(

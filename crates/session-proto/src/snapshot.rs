@@ -17,19 +17,19 @@
 
 mod bytes;
 
-use hermitty_vt_core::EngineParams;
-use hermitty_vt_core::config::{C1Policy, ImageLimits, Limits as VtLimits, MAX_COLS, MAX_ROWS};
-use hermitty_vt_core::grid::{
+use crabitty_vt_core::EngineParams;
+use crabitty_vt_core::config::{C1Policy, ImageLimits, Limits as VtLimits, MAX_COLS, MAX_ROWS};
+use crabitty_vt_core::grid::{
     Attributes, Cell, CellFlags, Color, Hyperlink, HyperlinkId, LineAttr, LinkSpan, PromptKind,
     PromptMark, Rgb, Row, Screen, Size, Style, StyleId, Underline,
 };
-use hermitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
-use hermitty_vt_core::parser::ParserMode;
-use hermitty_vt_core::snapshot::{
+use crabitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
+use crabitty_vt_core::parser::ParserMode;
+use crabitty_vt_core::snapshot::{
     DeferredPayload, SavedCharsets, SavedCursor, SavedGrid, SavedHistoryPage, SavedImage,
     SavedImageData, SavedImages, SavedLastPrint, SavedPlacement, SavedState, SavedUpload,
 };
-use hermitty_vt_core::term::{Charset, CursorShape, Mode, WorkingDirectory};
+use crabitty_vt_core::term::{Charset, CursorShape, Mode, WorkingDirectory};
 
 use crate::{Limits, ProtoError};
 use bytes::{R, Rd, W, bad};

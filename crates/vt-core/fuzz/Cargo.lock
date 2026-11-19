@@ -27,6 +27,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "crabitty-vt-core"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-vt-core-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-vt-core-fuzz-harness",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "crabitty-vt-core-fuzz-harness"
+version = "0.0.0"
+dependencies = [
+ "crabitty-vt-core",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -41,25 +60,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
-]
-
-[[package]]
-name = "hermitty-vt-core"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-vt-core-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-vt-core-fuzz-harness",
- "libfuzzer-sys",
-]
-
-[[package]]
-name = "hermitty-vt-core-fuzz-harness"
-version = "0.0.0"
-dependencies = [
- "hermitty-vt-core",
 ]
 
 [[package]]

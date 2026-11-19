@@ -9,9 +9,9 @@
 //!    restored at a split point then fed the rest, ends with equal
 //!    `digest()` and equal `save_state()`.
 
-use hermitty_vt_core::parser::Parser;
-use hermitty_vt_core::snapshot::SaveOptions;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::parser::Parser;
+use crabitty_vt_core::snapshot::SaveOptions;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::check::{self, Origin};
 use crate::parser::{Action, ParserConfig, Recorder, check_tail, feed_chunks};
@@ -84,7 +84,7 @@ fn parser_tail_replay(cfg: &ParserConfig, stream: &[u8], at: usize) {
     rb.mode = ra.mode;
     b.restore_tail(
         &mut rb,
-        hermitty_vt_core::parser::ParserTail {
+        crabitty_vt_core::parser::ParserTail {
             bytes: &tail_bytes,
             discarding,
         },

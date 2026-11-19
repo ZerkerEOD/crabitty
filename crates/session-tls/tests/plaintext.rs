@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::Identity;
-use hermitty_session_tls::{
+use crabitty_crypto::Identity;
+use crabitty_session_tls::{
     ConnPolicy, Duplex, PinnedKeys, TlsTransport, client_config, server_config,
 };
-use hermitty_session_transport::PeerKind;
+use crabitty_session_transport::PeerKind;
 
 const FEATURE: &str = "insecure-test-plaintext";
 const GATE: &str = "#[cfg(feature = \"insecure-test-plaintext\")]";
@@ -182,7 +182,7 @@ fn tls_puts_no_plaintext_on_the_wire() {
 #[cfg(feature = "insecure-test-plaintext")]
 #[test]
 fn the_plaintext_transport_puts_the_plaintext_on_the_wire() {
-    use hermitty_session_transport::{PeerInfo, Role, Transport};
+    use crabitty_session_transport::{PeerInfo, Role, Transport};
 
     let daemon = Identity::generate().unwrap().public();
     let device = Identity::generate().unwrap().public();
@@ -214,7 +214,7 @@ fn the_plaintext_transport_puts_the_plaintext_on_the_wire() {
     assert!(c.negotiated().is_none());
     // Both ends derive the same (public, insecure) exporter values, so
     // pairing runs in the positive-control build.
-    let label = hermitty_crypto::context::exporter::PAIR;
+    let label = crabitty_crypto::context::exporter::PAIR;
     assert_eq!(
         c.exporter(label, None).unwrap(),
         s.exporter(label, None).unwrap()

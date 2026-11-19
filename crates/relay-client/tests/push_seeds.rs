@@ -7,11 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_relay_client::answers::{ErrorCode, error_code, parse_inbox, parse_push_registration};
-use hermitty_relay_client::encoding::b64_encode;
-use hermitty_relay_client::fuzz::{FUZZ_KEY, FUZZ_NOW_MS, FUZZ_PUSH_ID};
-use hermitty_relay_client::push::seal_push_with_nonce;
-use hermitty_relay_client::{PushDelivery, PushPayload, PushReceiver, k_push};
+use crabitty_relay_client::answers::{ErrorCode, error_code, parse_inbox, parse_push_registration};
+use crabitty_relay_client::encoding::b64_encode;
+use crabitty_relay_client::fuzz::{FUZZ_KEY, FUZZ_NOW_MS, FUZZ_PUSH_ID};
+use crabitty_relay_client::push::seal_push_with_nonce;
+use crabitty_relay_client::{PushDelivery, PushPayload, PushReceiver, k_push};
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/relay_answers")
@@ -79,7 +79,7 @@ fn the_push_seeds_are_committed_and_reach_their_code() {
         payload()
     );
     let mut rx = PushReceiver::new();
-    rx.set_key(hermitty_crypto::KeyId([0x03; 16]), 1, &FUZZ_KEY)
+    rx.set_key(crabitty_crypto::KeyId([0x03; 16]), 1, &FUZZ_KEY)
         .unwrap();
     assert_eq!(
         rx.receive(&FUZZ_PUSH_ID, &body("push_sealed"), FUZZ_NOW_MS)

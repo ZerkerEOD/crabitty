@@ -2,7 +2,7 @@
 //! author documentation in `docs/plugins/`).
 //!
 //! ```ignore
-//! use hermitty_plugin_sdk::{ActionContext, Plugin, ui};
+//! use crabitty_plugin_sdk::{ActionContext, Plugin, ui};
 //!
 //! struct Hello;
 //!
@@ -15,7 +15,7 @@
 //!     }
 //! }
 //!
-//! hermitty_plugin_sdk::export!(Hello);
+//! crabitty_plugin_sdk::export!(Hello);
 //! ```
 //!
 //! Build with `cargo build --release --target wasm32-wasip2`; the result is
@@ -69,7 +69,7 @@ mod generated {
         // interfaces still runs on a host serving the 1.0 `plugin` world.
         world: "plugin-ext",
         pub_export_macro: true,
-        default_bindings_module: "hermitty_plugin_sdk::bindings",
+        default_bindings_module: "crabitty_plugin_sdk::bindings",
     });
 }
 
@@ -81,7 +81,7 @@ mod generated {
 /// ```compile_fail
 /// // The generated record (with its secret) is not reachable here.
 /// fn secret(
-///     d: hermitty_plugin_sdk::bindings::exports::hermitty::plugin::notify_channel::Delivery,
+///     d: crabitty_plugin_sdk::bindings::exports::crabitty::plugin::notify_channel::Delivery,
 /// ) -> Option<String> {
 ///     d.secret
 /// }
@@ -94,17 +94,17 @@ pub mod bindings {
     pub mod exports {
         /// See [`crate::bindings`]. (The module path is the WIT package's,
         /// which the expansion of `export!` names.)
-        pub mod hermitty {
+        pub mod crabitty {
             /// See [`crate::bindings`].
             pub mod plugin {
-                pub use crate::generated::exports::hermitty::plugin::{
+                pub use crate::generated::exports::crabitty::plugin::{
                     channels_guest, events2_guest, guest, hooks_guest, links, terminal2_guest,
                 };
 
                 /// The `notify-channel` export functions; its `Delivery`
                 /// record is not re-exported.
                 pub mod notify_channel {
-                    pub use crate::generated::exports::hermitty::plugin::notify_channel::*;
+                    pub use crate::generated::exports::crabitty::plugin::notify_channel::*;
 
                     /// Shadows the generated record (see
                     /// [`crate::bindings`]); never constructed.
@@ -130,27 +130,27 @@ pub use error::{Error, Result};
 pub use remote::{bus, channels, hooks, notify, sessions, terminal2};
 pub use small::{clipboard, files, log, net, palette, secrets, timers};
 
-use generated::exports::hermitty::plugin::channels_guest as cg;
-use generated::exports::hermitty::plugin::events2_guest as eg;
-use generated::exports::hermitty::plugin::guest as g;
-use generated::exports::hermitty::plugin::hooks_guest as hg;
-use generated::exports::hermitty::plugin::links as l;
-use generated::exports::hermitty::plugin::notify_channel as nc;
-use generated::exports::hermitty::plugin::terminal2_guest as tg;
+use generated::exports::crabitty::plugin::channels_guest as cg;
+use generated::exports::crabitty::plugin::events2_guest as eg;
+use generated::exports::crabitty::plugin::guest as g;
+use generated::exports::crabitty::plugin::hooks_guest as hg;
+use generated::exports::crabitty::plugin::links as l;
+use generated::exports::crabitty::plugin::notify_channel as nc;
+use generated::exports::crabitty::plugin::terminal2_guest as tg;
 
 /// The generated host interfaces as wit-bindgen produced them (each
 /// function's doc comment names the capability it needs). The modules at
 /// the crate root wrap these with the SDK's [`Error`] and builders.
 pub mod host {
-    pub use crate::generated::hermitty::plugin::{
+    pub use crate::generated::crabitty::plugin::{
         channels, clipboard, events, events2, files, hooks, log, net, palette, profiles, secrets,
         sessions, settings, storage, terminal, terminal2, timers, ui,
     };
 }
 
 pub use g::{ActionContext, Activation, Event, UiEvent};
+pub use generated::crabitty::plugin::types;
 pub use generated::export;
-pub use generated::hermitty::plugin::types;
 
 /// A plugin. Implement the functions you need; the rest do nothing.
 pub trait Plugin {

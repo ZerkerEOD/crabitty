@@ -1,5 +1,5 @@
 //! Windows: the per-user named pipe (spec 4.1, 4.2 item 4, 20), built on
-//! `hermitty_ipc::endpoint` (first instance, remote clients rejected, a
+//! `crabitty_ipc::endpoint` (first instance, remote clients rejected, a
 //! protected DACL for the user's SID, SID and integrity checks on both
 //! sides, the long-lived reader and writer). No `unsafe` here.
 //!
@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use hermitty_config::dirs::AppDirs;
-use hermitty_ipc::IpcError;
-use hermitty_ipc::endpoint as ipc;
+use crabitty_config::dirs::AppDirs;
+use crabitty_ipc::IpcError;
+use crabitty_ipc::endpoint as ipc;
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
 };
@@ -32,8 +32,8 @@ pub(crate) fn for_user(_dirs: &AppDirs) -> Result<Endpoint, TransportError> {
     Ok(Endpoint {
         path: PathBuf::from(format!(
             r"{PIPE_PREFIX}{}-{}-{sid}",
-            hermitty_brand::DIR_NAME,
-            hermitty_brand::SESSION_SOCKET_NAME
+            crabitty_brand::DIR_NAME,
+            crabitty_brand::SESSION_SOCKET_NAME
         )),
     })
 }

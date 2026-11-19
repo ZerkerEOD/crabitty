@@ -12,7 +12,7 @@
 
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs as _};
 
-use hermitty_relay_client::{ExchangeError, RelayUrl};
+use crabitty_relay_client::{ExchangeError, RelayUrl};
 
 /// Most addresses tried for one exchange.
 pub(crate) const MAX_ADDRS: usize = 16;

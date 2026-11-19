@@ -22,7 +22,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use hermitty_plugin_api::{Capability, GrantMode, PluginId, PluginKind, TrustLevel};
+use crabitty_plugin_api::{Capability, GrantMode, PluginId, PluginKind, TrustLevel};
 use serde::{Deserialize, Serialize};
 
 /// The log file is rotated when it reaches this size.

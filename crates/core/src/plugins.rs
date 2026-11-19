@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use hermitty_config::ActionRef;
+use crabitty_config::ActionRef;
 
 use crate::action::{ActionError, Entry};
 use crate::host::ConfirmRequest;
@@ -577,7 +577,7 @@ impl PluginSetting {
     }
 }
 
-pub use hermitty_config::plugin::{PluginTable, PluginValue};
+pub use crabitty_config::plugin::{PluginTable, PluginValue};
 
 /// A plugin's settings in force: every declared key with the value from
 /// `[plugin."<id>"]` when it fits the declaration, else the default; and
@@ -617,14 +617,14 @@ pub fn effective_settings(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginsConfig {
     /// `[plugins]`.
-    pub plugins: hermitty_config::model::Plugins,
+    pub plugins: crabitty_config::model::Plugins,
     /// `[plugin."<id>"]` tables.
     pub tables: std::collections::BTreeMap<String, PluginTable>,
 }
 
 impl PluginsConfig {
     /// From a configuration.
-    pub fn of(config: &hermitty_config::Config) -> Self {
+    pub fn of(config: &crabitty_config::Config) -> Self {
         Self {
             plugins: config.plugins.clone(),
             tables: config.plugin.clone(),
@@ -661,7 +661,7 @@ pub fn bridge_factory() -> Option<Arc<dyn BridgeFactory>> {
 
 /// Where the plugin store lives: the application's directories, resolved
 /// in one place for the GUI, the tool and the store (plugins spec 7.6).
-pub use hermitty_config::dirs::AppDirs as PluginDirs;
+pub use crabitty_config::dirs::AppDirs as PluginDirs;
 
 /// Menu location of a contribution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

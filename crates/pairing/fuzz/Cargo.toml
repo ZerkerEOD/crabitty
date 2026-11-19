@@ -14,7 +14,7 @@
 # `regressions/<target>/`.
 
 [package]
-name = "hermitty-pairing-fuzz"
+name = "crabitty-pairing-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -26,7 +26,7 @@ cargo-fuzz = true
 [dependencies]
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
-hermitty-pairing = { path = ".." }
+crabitty-pairing = { path = ".." }
 
 [workspace]
 members = ["."]

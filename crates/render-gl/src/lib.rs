@@ -16,12 +16,12 @@
 //! state it relies on, clears, and issues per pass one instanced draw for
 //! `below`, one per atlas page used by `glyphs` (ascending page order) and
 //! one for `above`. It redraws the whole target every frame (spec 5.4).
-//! Pixel results follow `hermitty_render::SoftBackend`'s documented
+//! Pixel results follow `crabitty_render::SoftBackend`'s documented
 //! semantics up to the GPU's arithmetic (spec 13.2 tolerance).
 
 use std::collections::BTreeMap;
 
-use hermitty_render::{
+use crabitty_render::{
     AtlasFormat, Backend, BackendCaps, BackendError, Frame, FrameStats, GlyphInstance,
     ImageInstance, RectInstance,
 };
@@ -331,7 +331,7 @@ impl GlBackend {
     }
 
     /// Checks the frame against the current pages and limits before any GL
-    /// call, with the soft backend's rules (`hermitty_render::SoftBackend`).
+    /// call, with the soft backend's rules (`crabitty_render::SoftBackend`).
     fn validate(&self, frame: &Frame<'_>) -> Result<(), BackendError> {
         let err = |m: String| Err(BackendError::Device(m));
         let limit = self.max_texture_size.min(ATLAS_LIMIT);
@@ -400,7 +400,7 @@ impl GlBackend {
                     .collect()
             })
             .unwrap_or_default();
-        hermitty_render::validate_images(frame, &mut sizes, limit)?;
+        crabitty_render::validate_images(frame, &mut sizes, limit)?;
         Ok(())
     }
 

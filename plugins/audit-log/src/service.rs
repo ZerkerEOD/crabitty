@@ -9,10 +9,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use hermitty_plugin_rpc::api::{ActivateArgs, RunActionArgs, WitError};
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::client::PluginConn;
-use hermitty_plugin_rpc::value::{Reader, Value};
+use crabitty_plugin_rpc::api::{ActivateArgs, RunActionArgs, WitError};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::client::PluginConn;
+use crabitty_plugin_rpc::value::{Reader, Value};
 
 use crate::chain::{self, Hash};
 use crate::clock::{self, SystemClock};
@@ -326,7 +326,7 @@ impl Service {
     pub fn new(data: impl Into<PathBuf>) -> Self {
         Self {
             data: data.into(),
-            api: hermitty_plugin_api::API_VERSION.to_owned(),
+            api: crabitty_plugin_api::API_VERSION.to_owned(),
             rec: None,
             filter: Filter::default(),
             pending: BTreeMap::new(),
@@ -363,9 +363,9 @@ impl Service {
         if let Some(s) = self.session_panes.get(&pane) {
             return *s;
         }
-        let s = call_result::<hermitty_plugin_rpc::remote::PaneDetails, H>(
+        let s = call_result::<crabitty_plugin_rpc::remote::PaneDetails, H>(
             host,
-            hermitty_plugin_rpc::remote::names::SESSIONS_PANE_INFO2,
+            crabitty_plugin_rpc::remote::names::SESSIONS_PANE_INFO2,
             &(pane,).to_bytes(),
         )
         .is_ok_and(|d| d.session.is_some());
@@ -589,9 +589,9 @@ impl Service {
             Self::log_line(host, 4, &format!("could not subscribe to events: {e}"));
         }
         // API 1.1: resize events of recordings and losses with their reason.
-        let k2 = hermitty_plugin_rpc::remote::Kinds2(
-            hermitty_plugin_rpc::remote::Kinds2::RECORDING_RESIZED
-                | hermitty_plugin_rpc::remote::Kinds2::DETAILED_LOSS,
+        let k2 = crabitty_plugin_rpc::remote::Kinds2(
+            crabitty_plugin_rpc::remote::Kinds2::RECORDING_RESIZED
+                | crabitty_plugin_rpc::remote::Kinds2::DETAILED_LOSS,
         );
         if let Err(e) = call_result::<(), H>(
             host,
@@ -1030,9 +1030,9 @@ impl Service {
     fn on_terminal_events<H: Host>(
         &mut self,
         host: &mut H,
-        batch: &[hermitty_plugin_rpc::remote::TerminalEvent],
+        batch: &[crabitty_plugin_rpc::remote::TerminalEvent],
     ) {
-        use hermitty_plugin_rpc::remote::{LossReason, TerminalEvent};
+        use crabitty_plugin_rpc::remote::{LossReason, TerminalEvent};
         let Some(rec) = &mut self.rec else { return };
         let mut status = false;
         for e in batch {
@@ -1110,7 +1110,7 @@ impl Service {
                 Err(e) => Response::Failed(e.to_string()),
             },
             "terminal2-guest.on-terminal-events" => {
-                match hermitty_plugin_rpc::remote::OnTerminalEventsArgs::from_bytes(args) {
+                match crabitty_plugin_rpc::remote::OnTerminalEventsArgs::from_bytes(args) {
                     Ok((batch,)) => {
                         self.on_terminal_events(host, &batch);
                         nothing()
@@ -1132,7 +1132,7 @@ impl Service {
                 }
                 Err(e) => Response::Failed(e.to_string()),
             },
-            "guest.save-state" => returned(&None::<hermitty_plugin_rpc::value::Bytes>),
+            "guest.save-state" => returned(&None::<crabitty_plugin_rpc::value::Bytes>),
             other => Response::Failed(format!("unknown function {other}")),
         }
     }

@@ -11,10 +11,10 @@
 
 use std::collections::BTreeMap;
 
-use hermitty_crypto::KeyId;
-use hermitty_relay_client::answers::json_shape_ok;
-use hermitty_relay_client::encoding::{b64_encode, hex_decode, hex_encode};
-use hermitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
+use crabitty_crypto::KeyId;
+use crabitty_relay_client::answers::json_shape_ok;
+use crabitty_relay_client::encoding::{b64_encode, hex_decode, hex_encode};
+use crabitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
 use serde::{Deserialize, Serialize};
 
 use crate::{Grant, GrantError, GrantOutcome, Platform, ServiceUrl, Subject};

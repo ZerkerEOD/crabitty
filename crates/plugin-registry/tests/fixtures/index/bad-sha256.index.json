@@ -19,7 +19,7 @@
           "kind": "component",
           "sha256": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
           "size": 73825,
-          "url": "artifacts/dev.example.hello/1.0.0.hermitty-plugin",
+          "url": "artifacts/dev.example.hello/1.0.0.crabitty-plugin",
           "version": "1.0.0",
           "yanked": true
         },
@@ -34,7 +34,7 @@
           "kind": "component",
           "sha256": "abababababababababababababababababababababababababababababababab",
           "size": 74001,
-          "url": "https://cdn.registry.example/hello/1.1.0.hermitty-plugin",
+          "url": "https://cdn.registry.example/hello/1.1.0.crabitty-plugin",
           "version": "1.1.0"
         }
       ]
@@ -54,7 +54,7 @@
           "kind": "service",
           "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
           "size": 1048576,
-          "url": "artifacts/dev.example.ssh-tools/0.2.0-beta.1.hermitty-plugin",
+          "url": "artifacts/dev.example.ssh-tools/0.2.0-beta.1.crabitty-plugin",
           "version": "0.2.0-beta.1"
         }
       ]

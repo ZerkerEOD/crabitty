@@ -10,9 +10,9 @@
 //! terminator, whether the payload is sanitised so it reaches the handler
 //! whole, and whether text is printed afterwards (so OSC 8 links attach).
 
-use hermitty_vt_core::config::ClipboardAccess;
-use hermitty_vt_core::event::Event;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::config::ClipboardAccess;
+use crabitty_vt_core::event::Event;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::check::{self, Origin};
 use crate::reader::{Reader, segments};
@@ -52,7 +52,7 @@ pub fn config(h: u8) -> Config {
         c.limits.clipboard_requests_max = 1;
     }
     if h & 0x80 != 0 {
-        c.role = hermitty_vt_core::config::EngineRole::Mirror;
+        c.role = crabitty_vt_core::config::EngineRole::Mirror;
     }
     c
 }

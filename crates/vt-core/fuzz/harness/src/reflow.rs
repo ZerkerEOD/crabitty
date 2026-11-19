@@ -15,8 +15,8 @@
 //!   is checked only when the grid holds no wide characters, because removed
 //!   wrap spacers change the meaning of an offset (rule 2).
 
-use hermitty_vt_core::grid::{CellFlags, Grid, RowRef};
-use hermitty_vt_core::{Config, Screen, Size, Terminal};
+use crabitty_vt_core::grid::{CellFlags, Grid, RowRef};
+use crabitty_vt_core::{Config, Screen, Size, Terminal};
 
 use crate::check::{self, Origin};
 use crate::grid_ops::CLUSTERS;
@@ -127,7 +127,7 @@ fn content(r: &mut Reader<'_>, out: &mut Vec<u8>) {
 }
 
 fn check_resize(t: &Terminal, want: Size, epoch_before: u64) {
-    let want = hermitty_vt_core::config::clamp_size(want);
+    let want = crabitty_vt_core::config::clamp_size(want);
     assert_eq!(t.size(), want, "resize did not apply the clamped size");
     assert!(!t.cursor().pending_wrap, "resize kept pending wrap");
     assert!(t.damage().is_full(), "resize did not set full damage");

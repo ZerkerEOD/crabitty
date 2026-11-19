@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use hermitty_render::{BackendCaps, GridGeometry, PreparedFrame, Renderer};
+use crabitty_render::{BackendCaps, GridGeometry, PreparedFrame, Renderer};
 
 mod fonts;
 mod gpu;
@@ -290,7 +290,7 @@ impl SurfaceRenderer {
     fn start<D: worker::Device>(
         device: D,
         backend: &'static str,
-        system: hermitty_text::FontSystem,
+        system: crabitty_text::FontSystem,
         fonts: fonts::Fonts,
         (width, height, scale): (u32, u32, f32),
     ) -> Result<Self, SurfaceError> {
@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn a_target_of_another_platform_is_refused() {
         let fonts = FontSetup {
-            dir: hermitty_text::test_fonts::dir(),
+            dir: crabitty_text::test_fonts::dir(),
             family: "TestMono".into(),
             size_pt: 12.0,
             system_fallback: false,
@@ -393,7 +393,7 @@ mod tests {
     #[test]
     fn a_held_target_of_another_platform_is_refused_safely() {
         let fonts = || FontSetup {
-            dir: hermitty_text::test_fonts::dir(),
+            dir: crabitty_text::test_fonts::dir(),
             family: "TestMono".into(),
             size_pt: 12.0,
             system_fallback: false,

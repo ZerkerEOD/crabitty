@@ -7,63 +7,63 @@
     },
     {
       "name": "version 2",
-      "uri": "v2?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v2?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "no query mark",
-      "uri": "v1d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "unknown parameter",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&z=1"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&z=1"
     },
     {
       "name": "trailing ampersand",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&"
     },
     {
       "name": "parameter without =",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&j"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&j"
     },
     {
       "name": "repeated parameter",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&r=rw"
     },
     {
       "name": "order: i before d",
-      "uri": "v1?i=HyYtNDtCSVBXXmVsc3qBiA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&d=d07QuqKL9h898icbFOklFg&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?i=HyYtNDtCSVBXXmVsc3qBiA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&d=aRZ691BXI253uEWK89lNzA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "missing secret",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&x=1763300120000&r=rw"
     },
     {
       "name": "missing name",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "no route",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "b without t",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&b=https%3A%2F%2Fbroker.example%2Fv1&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&b=https%3A%2F%2Fbroker.example%2Fv1&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
     },
     {
       "name": "t without b",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&t=AQEXHiUsMzpBSE9WXWRrcnmA_D4kzN0EabOgGr99z24x1AAAAZqS1KIAmXlb1SxXtO9lJDa_nqk3sINGv94Jd6u7XH5NkVfGaH6qUIqCfVlq_f7vWdliSsvHDUQK6VPfdPtFHK3YY1GdBg&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&t=AQEXHiUsMzpBSE9WXWRrcnmAG9-KKwb3Kui-MQU-4ZdCCwAAAZqS1KIAL_A1yY7ZlwFftv0G4BuS-SvPW1BzEbXYAQJaAmEG2xzbsxxVIMJWUGx9yKKf0q055-wCIpf4a7gHmRcFZ-HDaA&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
     },
     {
       "name": "d 15 bytes",
-      "uri": "v1?d=d07QuqKL9h898icbFOkl&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lN&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "d with padding",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg==&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA==&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "d with non-zero trailing bits",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFB&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzB&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "d in standard base64 alphabet",
@@ -71,139 +71,139 @@
     },
     {
       "name": "secret 31 bytes",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg&x=1763300120000&r=rw"
     },
     {
       "name": "invitation id 17 bytes",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=AQEBAQEBAQEBAQEBAQEBAQE&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=AQEBAQEBAQEBAQEBAQEBAQE&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "join secret 16 bytes",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&j=AQEBAQEBAQEBAQEBAQEBAQ"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&j=AQEBAQEBAQEBAQEBAQEBAQ"
     },
     {
       "name": "name: lower-case escape",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%2fbox&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%2fbox&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "name: escaped unreserved character",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%41box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%41box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "name: raw space",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "name: raw reserved character",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build/box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build/box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "name: truncated escape",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%2&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%2&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "name: over 64 bytes",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "name: control character",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%07box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%07box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "name: bidirectional override",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%E2%80%AEbox&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%E2%80%AEbox&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "name: not UTF-8",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%FFbox&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%FFbox&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "endpoint: host name",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=box.lan%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=box.lan%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "endpoint: non-canonical IPv6",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A0%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A0%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "endpoint: port 0",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A0,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A0,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "endpoint: unspecified address",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=0.0.0.0%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=0.0.0.0%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "endpoint: no port",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "endpoint: leading zero",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.07%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.07%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "endpoint: empty list",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "endpoint: empty element",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "endpoint: five",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=10.0.0.1%3A1,10.0.0.2%3A1,10.0.0.3%3A1,10.0.0.4%3A1,10.0.0.5%3A1&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=10.0.0.1%3A1,10.0.0.2%3A1,10.0.0.3%3A1,10.0.0.4%3A1,10.0.0.5%3A1&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw"
     },
     {
       "name": "expiry: leading zero",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=01763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=01763300120000&r=rw"
     },
     {
       "name": "expiry: sign",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=+1763300120000&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=+1763300120000&r=rw"
     },
     {
       "name": "expiry: over u64",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=18446744073709551616&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=18446744073709551616&r=rw"
     },
     {
       "name": "expiry: empty",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=&r=rw"
     },
     {
       "name": "role: upper case",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=RW"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=RW"
     },
     {
       "name": "role: unknown",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rx"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rx"
     },
     {
       "name": "join secret before the role",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&j=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&r=rw"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&j=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&r=rw"
     },
     {
       "name": "over 1 024 bytes",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0&z=0"
     },
     {
       "name": "broker URL with a credential",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&b=https%3A%2F%2Fkey%40broker.example%2Fv1&t=AQEXHiUsMzpBSE9WXWRrcnmA_D4kzN0EabOgGr99z24x1AAAAZqS1KIAmXlb1SxXtO9lJDa_nqk3sINGv94Jd6u7XH5NkVfGaH6qUIqCfVlq_f7vWdliSsvHDUQK6VPfdPtFHK3YY1GdBg&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&b=https%3A%2F%2Fkey%40broker.example%2Fv1&t=AQEXHiUsMzpBSE9WXWRrcnmAG9-KKwb3Kui-MQU-4ZdCCwAAAZqS1KIAL_A1yY7ZlwFftv0G4BuS-SvPW1BzEbXYAQJaAmEG2xzbsxxVIMJWUGx9yKKf0q055-wCIpf4a7gHmRcFZ-HDaA&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
     },
     {
       "name": "broker URL: plain http to a public address",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&b=http%3A%2F%2Fbroker.example%2Fv1&t=AQEXHiUsMzpBSE9WXWRrcnmA_D4kzN0EabOgGr99z24x1AAAAZqS1KIAmXlb1SxXtO9lJDa_nqk3sINGv94Jd6u7XH5NkVfGaH6qUIqCfVlq_f7vWdliSsvHDUQK6VPfdPtFHK3YY1GdBg&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&b=http%3A%2F%2Fbroker.example%2Fv1&t=AQEXHiUsMzpBSE9WXWRrcnmAG9-KKwb3Kui-MQU-4ZdCCwAAAZqS1KIAL_A1yY7ZlwFftv0G4BuS-SvPW1BzEbXYAQJaAmEG2xzbsxxVIMJWUGx9yKKf0q055-wCIpf4a7gHmRcFZ-HDaA&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
     },
     {
       "name": "broker URL: another scheme",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&b=ftp%3A%2F%2Fbroker.example%2Fv1&t=AQEXHiUsMzpBSE9WXWRrcnmA_D4kzN0EabOgGr99z24x1AAAAZqS1KIAmXlb1SxXtO9lJDa_nqk3sINGv94Jd6u7XH5NkVfGaH6qUIqCfVlq_f7vWdliSsvHDUQK6VPfdPtFHK3YY1GdBg&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&b=ftp%3A%2F%2Fbroker.example%2Fv1&t=AQEXHiUsMzpBSE9WXWRrcnmAG9-KKwb3Kui-MQU-4ZdCCwAAAZqS1KIAL_A1yY7ZlwFftv0G4BuS-SvPW1BzEbXYAQJaAmEG2xzbsxxVIMJWUGx9yKKf0q055-wCIpf4a7gHmRcFZ-HDaA&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
     },
     {
       "name": "ticket: unknown version",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&b=https%3A%2F%2Fbroker.example%2Fv1&t=AgEXHiUsMzpBSE9WXWRrcnmA_D4kzN0EabOgGr99z24x1AAAAZqS1KIAmXlb1SxXtO9lJDa_nqk3sINGv94Jd6u7XH5NkVfGaH6qUIqCfVlq_f7vWdliSsvHDUQK6VPfdPtFHK3YY1GdBg&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&b=https%3A%2F%2Fbroker.example%2Fv1&t=AgEXHiUsMzpBSE9WXWRrcnmAG9-KKwb3Kui-MQU-4ZdCCwAAAZqS1KIAL_A1yY7ZlwFftv0G4BuS-SvPW1BzEbXYAQJaAmEG2xzbsxxVIMJWUGx9yKKf0q055-wCIpf4a7gHmRcFZ-HDaA&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
     },
     {
       "name": "ticket: 105 bytes",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&b=https%3A%2F%2Fbroker.example%2Fv1&t=AgEXHiUsMzpBSE9WXWRrcnmA_D4kzN0EabOgGr99z24x1AAAAZqS1KIAmXlb1SxXtO9lJDa_nqk3sINGv94Jd6u7XH5NkVfGaH6qUIqCfVlq_f7vWdliSsvHDUQK6VPfdPtFHK3YY1Gd&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&b=https%3A%2F%2Fbroker.example%2Fv1&t=AgEXHiUsMzpBSE9WXWRrcnmAG9-KKwb3Kui-MQU-4ZdCCwAAAZqS1KIAL_A1yY7ZlwFftv0G4BuS-SvPW1BzEbXYAQJaAmEG2xzbsxxVIMJWUGx9yKKf0q055-wCIpf4a7gHmRcFZ-HD&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro"
     }
   ],
   "join_invalid": [
@@ -257,7 +257,7 @@
   "valid": [
     {
       "b": null,
-      "d": "774ed0baa28bf61f3df2271b14e92516",
+      "d": "69167af75057236e77b8458af3d94dcc",
       "e": [
         "100.64.0.7:7420",
         "[fd00::7]:7420"
@@ -269,12 +269,12 @@
       "r": "rw",
       "s": "3e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb02091017",
       "t": null,
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw",
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=100.64.0.7%3A7420,%5Bfd00%3A%3A7%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw",
       "x": 1763300120000
     },
     {
       "b": "https://broker.example/v1",
-      "d": "774ed0baa28bf61f3df2271b14e92516",
+      "d": "69167af75057236e77b8458af3d94dcc",
       "e": [],
       "i": "1f262d343b424950575e656c737a8188",
       "j": null,
@@ -282,13 +282,13 @@
       "name": "broker only, read-only",
       "r": "ro",
       "s": "3e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb02091017",
-      "t": "0101171e252c333a41484f565d646b727980fc3e24ccdd0469b3a01abf7dcf6e31d40000019a92d4a20099795bd52c57b4ef652436bf9ea937b08346bfde0977abbb5c7e4d9157c6687eaa508a827d596afdfeef59d9624acbc70d440ae953df74fb451cadd863519d06",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&b=https%3A%2F%2Fbroker.example%2Fv1&t=AQEXHiUsMzpBSE9WXWRrcnmA_D4kzN0EabOgGr99z24x1AAAAZqS1KIAmXlb1SxXtO9lJDa_nqk3sINGv94Jd6u7XH5NkVfGaH6qUIqCfVlq_f7vWdliSsvHDUQK6VPfdPtFHK3YY1GdBg&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro",
+      "t": "0101171e252c333a41484f565d646b7279801bdf8a2b06f72ae8be31053ee197420b0000019a92d4a2002ff035c98ed997015fb6fd06e01b92f92bcf5b507311b5d801025a026106db1cdbb31c5520c256506c7dc8a29fd2ad39e7ec022297f86bb80799170567e1c368",
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&b=https%3A%2F%2Fbroker.example%2Fv1&t=AQEXHiUsMzpBSE9WXWRrcnmAG9-KKwb3Kui-MQU-4ZdCCwAAAZqS1KIAL_A1yY7ZlwFftv0G4BuS-SvPW1BzEbXYAQJaAmEG2xzbsxxVIMJWUGx9yKKf0q055-wCIpf4a7gHmRcFZ-HDaA&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ro",
       "x": 1763300120000
     },
     {
       "b": "http://10.0.0.5:8080",
-      "d": "774ed0baa28bf61f3df2271b14e92516",
+      "d": "69167af75057236e77b8458af3d94dcc",
       "e": [
         "192.168.1.20:7420"
       ],
@@ -298,13 +298,13 @@
       "name": "both routes, admin, UTF-8 name, join secret",
       "r": "ad",
       "s": "3e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb02091017",
-      "t": "0101171e252c333a41484f565d646b727980fc3e24ccdd0469b3a01abf7dcf6e31d40000019a92d4a20099795bd52c57b4ef652436bf9ea937b08346bfde0977abbb5c7e4d9157c6687eaa508a827d596afdfeef59d9624acbc70d440ae953df74fb451cadd863519d06",
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=B%C3%BCro-Rechner&e=192.168.1.20%3A7420&b=http%3A%2F%2F10.0.0.5%3A8080&t=AQEXHiUsMzpBSE9WXWRrcnmA_D4kzN0EabOgGr99z24x1AAAAZqS1KIAmXlb1SxXtO9lJDa_nqk3sINGv94Jd6u7XH5NkVfGaH6qUIqCfVlq_f7vWdliSsvHDUQK6VPfdPtFHK3YY1GdBg&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ad&j=XWRrcnmAh46VnKOqsbi_xs3U2-Lp8Pf-BQwTGiEoLzY",
+      "t": "0101171e252c333a41484f565d646b7279801bdf8a2b06f72ae8be31053ee197420b0000019a92d4a2002ff035c98ed997015fb6fd06e01b92f92bcf5b507311b5d801025a026106db1cdbb31c5520c256506c7dc8a29fd2ad39e7ec022297f86bb80799170567e1c368",
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=B%C3%BCro-Rechner&e=192.168.1.20%3A7420&b=http%3A%2F%2F10.0.0.5%3A8080&t=AQEXHiUsMzpBSE9WXWRrcnmAG9-KKwb3Kui-MQU-4ZdCCwAAAZqS1KIAL_A1yY7ZlwFftv0G4BuS-SvPW1BzEbXYAQJaAmEG2xzbsxxVIMJWUGx9yKKf0q055-wCIpf4a7gHmRcFZ-HDaA&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=ad&j=XWRrcnmAh46VnKOqsbi_xs3U2-Lp8Pf-BQwTGiEoLzY",
       "x": 1763300120000
     },
     {
       "b": null,
-      "d": "774ed0baa28bf61f3df2271b14e92516",
+      "d": "69167af75057236e77b8458af3d94dcc",
       "e": [
         "127.0.0.1:1"
       ],
@@ -315,12 +315,12 @@
       "r": "rw",
       "s": "3e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb02091017",
       "t": null,
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=&e=127.0.0.1%3A1&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=0&r=rw",
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=&e=127.0.0.1%3A1&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=0&r=rw",
       "x": 0
     },
     {
       "b": null,
-      "d": "774ed0baa28bf61f3df2271b14e92516",
+      "d": "69167af75057236e77b8458af3d94dcc",
       "e": [
         "10.0.0.1:7420",
         "10.0.0.2:7420",
@@ -334,7 +334,7 @@
       "r": "rw",
       "s": "3e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb02091017",
       "t": null,
-      "uri": "v1?d=d07QuqKL9h898icbFOklFg&n=build%20box&e=10.0.0.1%3A7420,10.0.0.2%3A7420,%5B2001%3Adb8%3A%3A1%5D%3A7420,%5B%3A%3Affff%3A10.0.0.3%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw",
+      "uri": "v1?d=aRZ691BXI253uEWK89lNzA&n=build%20box&e=10.0.0.1%3A7420,10.0.0.2%3A7420,%5B2001%3Adb8%3A%3A1%5D%3A7420,%5B%3A%3Affff%3A10.0.0.3%5D%3A7420&i=HyYtNDtCSVBXXmVsc3qBiA&s=PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30-wIJEBc&x=1763300120000&r=rw",
       "x": 1763300120000
     }
   ]

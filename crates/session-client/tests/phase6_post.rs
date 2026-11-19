@@ -5,8 +5,8 @@
 mod phase6_support;
 mod support;
 
-use hermitty_session_client::RequestError;
-use hermitty_session_proto::msg::{
+use crabitty_session_client::RequestError;
+use crabitty_session_proto::msg::{
     BrokerState, ControlMsg, DeviceRole, KnownDaemonInfo, NamedLimit, OwnKeyOutcome, OwnKeyResult,
 };
 use phase6_support::{ALL6, is_protocol, serving6, wire};

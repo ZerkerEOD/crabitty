@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_notify::fuzz::outbox_segment(data);
+    crabitty_notify::fuzz::outbox_segment(data);
 });

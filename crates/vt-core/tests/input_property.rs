@@ -2,7 +2,7 @@
 //! panics, writes more than the documented maximum, or reallocates a buffer
 //! that already has that much spare capacity (no allocation on the hot path).
 
-use hermitty_vt_core::input::{
+use crabitty_vt_core::input::{
     InputModes, Key, KeyEvent, KeyEventKind, KeypadKey, KittyKeyboardFlags, MAX_FOCUS_BYTES,
     MAX_KEY_BYTES, MAX_MOUSE_BYTES, Modifiers, MouseButton, MouseEncoding, MouseEvent,
     MouseEventKind, MouseTracking, NamedKey, PASTE_OVERHEAD_BYTES, encode_focus, encode_key,

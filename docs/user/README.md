@@ -1,6 +1,6 @@
 # Remote sessions: user guide
 
-Hermitty can keep your shells running in a per-user **session daemon**. You can detach and
+Crabitty can keep your shells running in a per-user **session daemon**. You can detach and
 reattach later, from the GUI or from a plain terminal, on this machine or on a server you
 reach over SSH. Several clients can show one session at the same time.
 
@@ -39,7 +39,7 @@ Phase 7 adds the phone:
 The pages above the Phase 6 table describe Phase 5 features. Where something is not built yet,
 or has never been checked against the real thing, the page says so.
 
-Command names below use the launcher `hermitty`. The launcher hands each session command to the
-`hermitty-session` executable: `attach`, `new` (without `-d`) and `tmux attach` run as
-`hermitty-session client …`, `sessiond --stdio` as `hermitty-session stdio`, the other commands
-as `hermitty-session ctl …`. Commands with `--window` open a GUI window instead.
+Command names below use the launcher `crabitty`. The launcher hands each session command to the
+`crabitty-session` executable: `attach`, `new` (without `-d`) and `tmux attach` run as
+`crabitty-session client …`, `sessiond --stdio` as `crabitty-session stdio`, the other commands
+as `crabitty-session ctl …`. Commands with `--window` open a GUI window instead.

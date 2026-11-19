@@ -27,23 +27,23 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use hermitty_core::layout::PaneId as CorePane;
-use hermitty_core::session::{
+use crabitty_core::layout::PaneId as CorePane;
+use crabitty_core::session::{
     ChannelId, ClientAnswer, ConnectionState, IntentId, LayoutView, Presence, SessionInfoView,
     SessionLink, SessionUpdate,
 };
-use hermitty_core::session_layout::{IdentityIds, SessionLayout};
-use hermitty_core::{Pane, PaneInput, PaneSource, Waker};
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_session_proto::intent::{Intent, IntentOutcome};
-use hermitty_session_proto::layout::PaneMetaDoc;
-use hermitty_session_proto::msg::{GoneReason, Notification, Role, ViewMode};
-use hermitty_session_transport::{SshOptions, SshTarget, Transport};
-use hermitty_vt_core::config::EngineRole;
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_core::session_layout::{IdentityIds, SessionLayout};
+use crabitty_core::{Pane, PaneInput, PaneSource, Waker};
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::intent::{Intent, IntentOutcome};
+use crabitty_session_proto::layout::PaneMetaDoc;
+use crabitty_session_proto::msg::{GoneReason, Notification, Role, ViewMode};
+use crabitty_session_transport::{SshOptions, SshTarget, Transport};
+use crabitty_vt_core::config::EngineRole;
+use crabitty_vt_core::{Config, Size, Terminal};
 
 // The control-mode crate as the shared engine names it (`super::cc`).
-use hermitty_tmux_cc as cc;
+use crabitty_tmux_cc as cc;
 
 /// The tmux behaviour relied on but not verified (shared with the
 /// daemon).
@@ -150,7 +150,7 @@ pub fn attach_tmux_with(
     let (words, t) = remote_words(session);
     let mut ssh = target.clone();
     ssh.extra = words;
-    let transport = hermitty_session_transport::connect_ssh_with(&ssh, &o.ssh)
+    let transport = crabitty_session_transport::connect_ssh_with(&ssh, &o.ssh)
         .map_err(|e| format!("cannot reach {}: {e}", ssh.alias))?;
     let link = TmuxLink::over(transport, t, Some(ssh.alias.clone()), o)?;
     Ok(Box::new(link))
@@ -194,7 +194,7 @@ impl PaneSource for TmuxPaneSource {
         }
     }
 
-    fn resize(&self, _: hermitty_pty::WinSize) {}
+    fn resize(&self, _: crabitty_pty::WinSize) {}
 
     fn terminate(&self) {}
 
@@ -233,7 +233,7 @@ pub struct TmuxLink {
     shared: Arc<Shared>,
     tx: Sender<Msg>,
     role: Role,
-    stop: hermitty_session_transport::ShutdownHandle,
+    stop: crabitty_session_transport::ShutdownHandle,
 }
 
 impl std::fmt::Debug for TmuxLink {
@@ -409,7 +409,7 @@ struct Worker {
     panes: BTreeMap<u64, (PaneInput, Arc<Mutex<Terminal>>)>,
     config: Config,
     read_only: bool,
-    stop: hermitty_session_transport::ShutdownHandle,
+    stop: crabitty_session_transport::ShutdownHandle,
 }
 
 impl Worker {
@@ -614,7 +614,7 @@ fn notice(text: &str) -> SessionUpdate {
     SessionUpdate::Notify(Notification {
         event_id: String::new(),
         title: "tmux".into(),
-        body: hermitty_session_proto::text::sanitize(text, 1024),
+        body: crabitty_session_proto::text::sanitize(text, 1024),
         urgency: 0,
         session: None,
         pane: None,
@@ -630,11 +630,11 @@ mod tests {
     use std::io::{Read, Write};
     use std::time::{Duration, Instant};
 
-    use hermitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
-    use hermitty_session_proto::ids::PaneId;
-    use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
-    use hermitty_session_proto::msg::Role;
-    use hermitty_session_transport::{
+    use crabitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
+    use crabitty_session_proto::ids::PaneId;
+    use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+    use crabitty_session_proto::msg::Role;
+    use crabitty_session_transport::{
         PeerInfo, PeerKind, ShutdownHandle, SshOptions, SshTarget, Transport,
     };
 
@@ -752,7 +752,7 @@ mod tests {
         (conn, l, seen)
     }
 
-    fn panes(seen: &[SessionUpdate]) -> Vec<&hermitty_core::Pane> {
+    fn panes(seen: &[SessionUpdate]) -> Vec<&crabitty_core::Pane> {
         seen.iter()
             .filter_map(|u| match u {
                 SessionUpdate::PaneAdded { handle, .. } => Some(&**handle),
@@ -761,12 +761,12 @@ mod tests {
             .collect()
     }
 
-    fn screen(p: &hermitty_core::Pane) -> String {
+    fn screen(p: &crabitty_core::Pane) -> String {
         let t = p.lock();
-        String::from_utf8_lossy(&hermitty_core::restore::styled_rows(&t, 100)).into_owned()
+        String::from_utf8_lossy(&crabitty_core::restore::styled_rows(&t, 100)).into_owned()
     }
 
-    fn wait_any_screen(ps: &[&hermitty_core::Pane], needle: &str) {
+    fn wait_any_screen(ps: &[&crabitty_core::Pane], needle: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !ps.iter().any(|p| screen(p).contains(needle)) {
             assert!(Instant::now() < deadline, "no pane shows {needle:?}");
@@ -799,11 +799,11 @@ mod tests {
             extra: w,
         };
         assert_eq!(
-            hermitty_session_transport::remote_words(&target).unwrap(),
+            crabitty_session_transport::remote_words(&target).unwrap(),
             ["tmux", "-C", "attach", "-t", "work"]
         );
         let args =
-            hermitty_session_transport::ssh_args(&target, &SshOptions::default(), false).unwrap();
+            crabitty_session_transport::ssh_args(&target, &SshOptions::default(), false).unwrap();
         let args: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1069,14 +1069,14 @@ mod tests {
             })
             .is_some_and(super::cc::TmuxVersion::supported);
         if !ok {
-            // As `hermitty_sessiond::testing::skip` (this crate is below
+            // As `crabitty_sessiond::testing::skip` (this crate is below
             // the daemon): a `skipping:` line and the gate's skip log.
             let (test, why) = (
                 "tmux::tests::live_link_against_a_real_tmux",
                 "no tmux 3.2 or later on PATH (live tmux link test)",
             );
             eprintln!("skipping: {test}: {why}");
-            let var = format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX);
+            let var = format!("{}_TEST_SKIP_LOG", crabitty_brand::ENV_PREFIX);
             if let Some(p) = std::env::var_os(var) {
                 use std::io::Write as _;
                 if let Ok(mut f) = std::fs::OpenOptions::new()

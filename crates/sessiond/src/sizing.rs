@@ -15,9 +15,9 @@
 
 use std::time::Duration;
 
-use hermitty_core::session_layout::{ClientArea, SessionSize, session_size};
-use hermitty_session_proto::ids::PaneId;
-use hermitty_session_proto::intent::SizePolicy;
+use crabitty_core::session_layout::{ClientArea, SessionSize, session_size};
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::intent::SizePolicy;
 
 use crate::clients::ClientSlot;
 
@@ -33,11 +33,11 @@ pub const DEFAULT_SIZE: SessionSize = SessionSize {
 
 /// The wire policy of `sessiond.size_policy`.
 #[must_use]
-pub fn configured_policy(p: hermitty_config::remote::SizePolicy) -> SizePolicy {
+pub fn configured_policy(p: crabitty_config::remote::SizePolicy) -> SizePolicy {
     match p {
-        hermitty_config::remote::SizePolicy::Smallest => SizePolicy::Smallest,
-        hermitty_config::remote::SizePolicy::Active => SizePolicy::Active,
-        hermitty_config::remote::SizePolicy::Largest => SizePolicy::Largest,
+        crabitty_config::remote::SizePolicy::Smallest => SizePolicy::Smallest,
+        crabitty_config::remote::SizePolicy::Active => SizePolicy::Active,
+        crabitty_config::remote::SizePolicy::Largest => SizePolicy::Largest,
     }
 }
 
@@ -140,8 +140,8 @@ impl FocusReports {
 mod tests {
     use super::*;
     use crate::clients::{INTENTS_PER_SEC, RateLimiter};
-    use hermitty_session_proto::ids::{ClientId, SessionId};
-    use hermitty_session_proto::msg::{Area, Presence, Role, Subscription, ViewMode};
+    use crabitty_session_proto::ids::{ClientId, SessionId};
+    use crabitty_session_proto::msg::{Area, Presence, Role, Subscription, ViewMode};
 
     fn slot(id: u64, cols: u16, rows: u16, role: Role, view: ViewMode) -> ClientSlot {
         ClientSlot {
@@ -160,7 +160,7 @@ mod tests {
             streaming: Default::default(),
             intents: RateLimiter::new(INTENTS_PER_SEC),
             dropped_at: None,
-            kind: hermitty_session_proto::msg::ClientKind::Test,
+            kind: crabitty_session_proto::msg::ClientKind::Test,
         }
     }
 
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn config_policies_map() {
-        use hermitty_config::remote::SizePolicy as C;
+        use crabitty_config::remote::SizePolicy as C;
         assert_eq!(configured_policy(C::Smallest), SizePolicy::Smallest);
         assert_eq!(configured_policy(C::Active), SizePolicy::Active);
         assert_eq!(configured_policy(C::Largest), SizePolicy::Largest);

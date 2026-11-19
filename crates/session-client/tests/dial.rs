@@ -9,12 +9,12 @@ mod support;
 
 use std::time::Duration;
 
-use hermitty_session_client::{Connection, DialDialer, DialError, Feature};
-use hermitty_session_proto::msg::{
+use crabitty_session_client::{Connection, DialDialer, DialError, Feature};
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, DialTarget, ErrorCode, RefuseReason, SessionInfo,
 };
-use hermitty_session_proto::{Decoder, Encoder, Limits, Message, features};
-use hermitty_session_transport::{Endpoint, PeerKind, TransportError};
+use crabitty_session_proto::{Decoder, Encoder, Limits, Message, features};
+use crabitty_session_transport::{Endpoint, PeerKind, TransportError};
 use phase6_support::{daemon_key, daemon_key_id, error, ticket, wire};
 use support::{FakeDaemon, hello, pair, server_hello, timing};
 
@@ -66,11 +66,11 @@ fn local_hello(d: &mut FakeDaemon, granted: u64) -> Option<DialTarget> {
     assert_eq!(client_kind, ClientKind::Ctl);
     let mut sh = server_hello(granted & offered, 1);
     if let ControlMsg::ServerHello { max_frame, .. } = &mut sh {
-        *max_frame = hermitty_session_proto::MIN_MAX_FRAME;
+        *max_frame = crabitty_session_proto::MIN_MAX_FRAME;
     }
     d.control(sh);
     d.dec.set_features(granted & offered);
-    d.enc = Encoder::new(hermitty_session_proto::MIN_MAX_FRAME, false);
+    d.enc = Encoder::new(crabitty_session_proto::MIN_MAX_FRAME, false);
     match d.recv(T)? {
         Message::Control(ControlMsg::Dial { target }) => Some(target),
         m => panic!("expected Dial, got {m:?}"),
@@ -80,18 +80,18 @@ fn local_hello(d: &mut FakeDaemon, granted: u64) -> Option<DialTarget> {
 /// After `Dialed` the same stream is the remote daemon's: fresh codecs.
 fn become_remote(d: &mut FakeDaemon) {
     d.dec = Decoder::new(Limits::default());
-    d.enc = Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+    d.enc = Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false);
 }
 
 fn session() -> SessionInfo {
     SessionInfo {
-        id: hermitty_session_proto::ids::SessionId(1),
+        id: crabitty_session_proto::ids::SessionId(1),
         name: "remote".into(),
         tabs: 1,
         panes: 1,
         cols: 80,
         rows: 24,
-        policy: hermitty_session_proto::intent::SizePolicy::Smallest,
+        policy: crabitty_session_proto::intent::SizePolicy::Smallest,
         clients: 0,
         created_ms: 1,
         last_attached_ms: None,
@@ -152,7 +152,7 @@ fn bytes_right_after_dialed_belong_to_the_splice() {
         let mut b = wire(&ControlMsg::Dialed {
             daemon_key_id: daemon_key_id(),
         });
-        let mut e = Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+        let mut e = Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false);
         e.encode(&Message::Control(server_hello(0, 7)), &mut b)
             .unwrap();
         d.send_raw(&b);
@@ -253,7 +253,7 @@ fn a_local_daemon_without_devices_cannot_dial() {
             let _ = d.recv(T);
             let mut sh = server_hello(0, 1);
             if let ControlMsg::ServerHello { max_frame, .. } = &mut sh {
-                *max_frame = hermitty_session_proto::MIN_MAX_FRAME;
+                *max_frame = crabitty_session_proto::MIN_MAX_FRAME;
             }
             d.control(sh);
         },
@@ -319,9 +319,9 @@ fn a_frame_over_the_negotiated_cap_breaks_the_preamble() {
         tls(),
         |d| {
             local_hello(d, features::OFFERED).unwrap();
-            let h = hermitty_session_proto::FrameHeader {
+            let h = crabitty_session_proto::FrameHeader {
                 len: (64 << 10) + 1,
-                lane: hermitty_session_proto::Lane::Control,
+                lane: crabitty_session_proto::Lane::Control,
                 kind: support::raw_control(&ControlMsg::Done).0,
                 flags: 0,
             };
@@ -375,7 +375,7 @@ fn a_target_over_its_caps_is_refused_before_a_byte_is_sent() {
 
 #[test]
 fn no_local_daemon_is_not_running() {
-    let e = match hermitty_session_client::Dialer::dial(&dialer(tls())) {
+    let e = match crabitty_session_client::Dialer::dial(&dialer(tls())) {
         Err(e) => e,
         Ok(_) => panic!("dialled"),
     };
@@ -393,7 +393,7 @@ fn no_local_daemon_is_not_running() {
 #[cfg(unix)]
 #[test]
 fn dial_over_the_local_socket() {
-    use hermitty_session_transport::Transport;
+    use crabitty_session_transport::Transport;
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
 
@@ -413,7 +413,7 @@ fn dial_over_the_local_socket() {
     let ep = Endpoint {
         path: base.join("r").join("s.sock"),
     };
-    let mut listener = match hermitty_session_transport::Listener::bind(&ep) {
+    let mut listener = match crabitty_session_transport::Listener::bind(&ep) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("skipped: cannot bind a private socket here: {e}");
@@ -423,7 +423,7 @@ fn dial_over_the_local_socket() {
     let h = std::thread::spawn(move || {
         let mut s = listener.accept().expect("accept");
         let mut dec = Decoder::new(Limits::default());
-        let mut enc = Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+        let mut enc = Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false);
         fn recv(s: &mut Box<dyn Transport>, dec: &mut Decoder) -> Message {
             loop {
                 if let Some(m) = dec.next().unwrap() {
@@ -446,11 +446,11 @@ fn dial_over_the_local_socket() {
         ));
         let mut sh = server_hello(features::DEVICES, 1);
         if let ControlMsg::ServerHello { max_frame, .. } = &mut sh {
-            *max_frame = hermitty_session_proto::MIN_MAX_FRAME;
+            *max_frame = crabitty_session_proto::MIN_MAX_FRAME;
         }
         send(&mut s, &mut enc, sh);
         dec.set_features(features::DEVICES);
-        enc = Encoder::new(hermitty_session_proto::MIN_MAX_FRAME, false);
+        enc = Encoder::new(crabitty_session_proto::MIN_MAX_FRAME, false);
         assert!(matches!(
             recv(&mut s, &mut dec),
             Message::Control(ControlMsg::Dial { .. })
@@ -464,7 +464,7 @@ fn dial_over_the_local_socket() {
         );
         // The remote daemon.
         let mut dec = Decoder::new(Limits::default());
-        let mut enc = Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+        let mut enc = Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false);
         assert!(matches!(
             recv(&mut s, &mut dec),
             Message::Control(ControlMsg::ClientHello { .. })

@@ -52,10 +52,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use hermitty_session_client::{Connection, HelloOptions};
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, HeartbeatResult, WatchRequest};
-use hermitty_session_transport::{Autostart, Endpoint, connect_local};
-use hermitty_sessiond::testing::{built_binary, private_root};
+use crabitty_session_client::{Connection, HelloOptions};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, HeartbeatResult, WatchRequest};
+use crabitty_session_transport::{Autostart, Endpoint, connect_local};
+use crabitty_sessiond::testing::{built_binary, private_root};
 
 /// Heartbeat interval and deadline of the host (seconds), and the
 /// watcher's long-poll wait.
@@ -70,26 +70,26 @@ const SLOW: Duration = Duration::from_secs(60);
 const FORWARD_TEST: &str = "forwarder_child_process";
 
 fn forward_variable() -> String {
-    format!("{}_EXIT_FORWARD", hermitty_brand::ENV_PREFIX)
+    format!("{}_EXIT_FORWARD", crabitty_brand::ENV_PREFIX)
 }
 
 // ---------------------------------------------------------------- binaries
 
 /// The session executable and the plugin tool beside it, or why not.
 fn binaries() -> Result<PathBuf, String> {
-    let exe = built_binary(hermitty_brand::SESSION_BINARY_NAME).ok_or_else(|| {
+    let exe = built_binary(crabitty_brand::SESSION_BINARY_NAME).ok_or_else(|| {
         format!(
             "{} is not built (`cargo build --workspace --bins` first)",
-            hermitty_brand::SESSION_BINARY_NAME
+            crabitty_brand::SESSION_BINARY_NAME
         )
     })?;
     let tool = exe
         .parent()
-        .map(|d| d.join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME));
+        .map(|d| d.join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME));
     if !tool.as_deref().is_some_and(Path::is_file) {
         return Err(format!(
             "{} is not built beside {} (its net-fetch helper makes the relay exchanges)",
-            hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+            crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
             exe.display()
         ));
     }
@@ -99,7 +99,7 @@ fn binaries() -> Result<PathBuf, String> {
 /// `<ENV_PREFIX>_SERVICES_REPO`, else the sibling checkout
 /// `<repository>/../<binary>-services`.
 fn services_repo() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os(format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX)) {
+    if let Some(p) = std::env::var_os(format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX)) {
         let p = PathBuf::from(p);
         return p.join("cmd/relay").is_dir().then_some(p);
     }
@@ -107,7 +107,7 @@ fn services_repo() -> Option<PathBuf> {
         .parent()?
         .parent()?
         .parent()?
-        .join(format!("{}-services", hermitty_brand::BINARY_NAME));
+        .join(format!("{}-services", crabitty_brand::BINARY_NAME));
     p.join("cmd/relay").is_dir().then_some(p)
 }
 
@@ -129,7 +129,7 @@ fn relay_binary(session_exe: &Path) -> Result<PathBuf, String> {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let out = dir.join(format!(
                 "{}.{}",
-                hermitty_brand::RELAY_BINARY_NAME,
+                crabitty_brand::RELAY_BINARY_NAME,
                 std::process::id()
             ));
             let status = Command::new("go")
@@ -153,7 +153,7 @@ fn relay_binary(session_exe: &Path) -> Result<PathBuf, String> {
                     err.lines().take(3).collect::<Vec<_>>().join(" | ")
                 ));
             }
-            let fin = dir.join(hermitty_brand::RELAY_BINARY_NAME);
+            let fin = dir.join(crabitty_brand::RELAY_BINARY_NAME);
             std::fs::rename(&out, &fin).map_err(|e| e.to_string())?;
             Ok(fin)
         })
@@ -333,13 +333,13 @@ impl Root {
         for sub in ["home", "config", "state", "data", "cache", "run", "s"] {
             make_private_dir(&dir.join(sub));
         }
-        let cfg = dir.join("config").join(hermitty_brand::DIR_NAME);
+        let cfg = dir.join("config").join(crabitty_brand::DIR_NAME);
         make_private_dir(&cfg);
         std::fs::write(cfg.join("config.toml"), config()).expect("config");
         Self {
             socket: dir
                 .join("s")
-                .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME)),
+                .join(format!("{}.sock", crabitty_brand::SESSION_SOCKET_NAME)),
             dir: Dir(dir),
         }
     }
@@ -352,7 +352,7 @@ impl Root {
     /// runtime directory, session bus or keyring).
     fn env(&self) -> Vec<(String, String)> {
         let d = |s: &str| self.path(s).display().to_string();
-        let p = hermitty_brand::ENV_PREFIX;
+        let p = crabitty_brand::ENV_PREFIX;
         vec![
             ("HOME".into(), d("home")),
             ("XDG_CONFIG_HOME".into(), d("config")),
@@ -369,7 +369,7 @@ impl Root {
             ),
             (format!("{p}_TEST_CHANNELS"), "1".into()),
             (
-                hermitty_sessiond::relay::poll_wait_variable(),
+                crabitty_sessiond::relay::poll_wait_variable(),
                 POLL_S.to_string(),
             ),
         ]
@@ -429,7 +429,7 @@ impl Root {
         let needle = format!("\"type\":\"{ty}\"");
         std::fs::read_to_string(
             self.path("state")
-                .join(hermitty_brand::DIR_NAME)
+                .join(crabitty_brand::DIR_NAME)
                 .join("sessiond")
                 .join("test-channels")
                 .join("t.jsonl"),

@@ -11,21 +11,21 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
-use hermitty_core::layout::{PaneId as CorePane, TabId as CoreTab, WindowId};
-use hermitty_core::plugins::{
+use crabitty_core::layout::{PaneId as CorePane, TabId as CoreTab, WindowId};
+use crabitty_core::plugins::{
     OutputSink, PaneAccess, PaneAccessError, PaneSnapshot, RecordSink, SessionSnapshot,
 };
-use hermitty_core::session_layout::Effect;
-use hermitty_notify::{Event, SessionRef};
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_session_proto::intent::{Intent, Launch};
-use hermitty_session_proto::msg::{
+use crabitty_core::session_layout::Effect;
+use crabitty_notify::{Event, SessionRef};
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::intent::{Intent, Launch};
+use crabitty_session_proto::msg::{
     ConfirmChoice, ControlMsg, ErrorAbout, ErrorCode, Message, Notification, Role, SessionInfo,
     SessionTarget,
 };
-use hermitty_session_proto::text;
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::RowId;
+use crabitty_session_proto::text;
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::RowId;
 
 use super::{Actor, core_pane, lock, now_ms, wire_pane};
 use crate::clients::ClientSlot;
@@ -41,7 +41,7 @@ use crate::persist::{DormantSession, attach_resurrects, explicit_resurrect_allow
 /// 18.3; the channel's `secret` names an entry of it).
 #[must_use]
 pub fn channel_secret_service() -> String {
-    format!("{}.notify-channels", hermitty_brand::APP_ID)
+    format!("{}.notify-channels", crabitty_brand::APP_ID)
 }
 
 /// Longest channel-secret name, and largest value.
@@ -256,7 +256,7 @@ impl crate::plugins::DaemonClients for Clients<'_> {
 
     fn notify(&self, plugin: &str, title: &str, body: &str, urgency: u8) {
         let delivery = Notification {
-            event_id: hermitty_notify::new_ulid(now_ms()),
+            event_id: crabitty_notify::new_ulid(now_ms()),
             title: text::sanitize(title, text::TITLE_MAX),
             body: text::sanitize(body, text::MESSAGE_MAX),
             urgency,
@@ -322,7 +322,7 @@ impl crate::plugins::DaemonClients for Clients<'_> {
     }
 
     fn log(&self, line: &str) {
-        eprintln!("{}: {line}", hermitty_brand::SESSION_BINARY_NAME);
+        eprintln!("{}: {line}", crabitty_brand::SESSION_BINARY_NAME);
     }
 }
 
@@ -348,7 +348,7 @@ impl Actor {
         // Spec 3.4, 5.10: new sessions, tabs and panes never reuse a
         // dormant session's ids. Ids far above the counter (a file this
         // daemon's counter did not write) are not chased.
-        let _ = hermitty_core::layout::reserve_ids_above(max);
+        let _ = crabitty_core::layout::reserve_ids_above(max);
     }
 
     pub(super) fn session_ref(&self, sid: SessionId) -> Option<SessionRef> {
@@ -366,7 +366,7 @@ impl Actor {
         }
     }
 
-    fn host(&self) -> Option<hermitty_notify::HostRef> {
+    fn host(&self) -> Option<crabitty_notify::HostRef> {
         self.ports.events.as_ref().map(|e| e.host().clone())
     }
 
@@ -389,7 +389,7 @@ impl Actor {
         let via = slot
             .conn
             .and_then(|c| self.h.port(c))
-            .map_or(hermitty_session_transport::PeerKind::Local, |i| i.peer.kind);
+            .map_or(crabitty_session_transport::PeerKind::Local, |i| i.peer.kind);
         if let (Some(h), Some(s)) = (self.host(), self.session_ref(sid)) {
             self.raise(client_reattached(
                 &h,
@@ -430,7 +430,7 @@ impl Actor {
         let tab = s.layout.tab_of(cp).and_then(|t| {
             let tab = s.layout.tab(t)?;
             Some((
-                hermitty_session_proto::ids::TabId(t.0),
+                crabitty_session_proto::ids::TabId(t.0),
                 tab.name().unwrap_or_default().to_owned(),
             ))
         });
@@ -550,10 +550,10 @@ impl Actor {
 
     /// A pane event for the bus; OSC 133 `C` carries the command line read
     /// here (for rules with `include_command`) and goes to the plugins.
-    pub(super) fn pane_event_to_services(&mut self, p: PaneId, ev: &hermitty_core::PaneEvent) {
-        use hermitty_vt_core::Event as V;
-        use hermitty_vt_core::grid::PromptKind;
-        if let hermitty_core::PaneEvent::Engine(V::PromptMark {
+    pub(super) fn pane_event_to_services(&mut self, p: PaneId, ev: &crabitty_core::PaneEvent) {
+        use crabitty_vt_core::Event as V;
+        use crabitty_vt_core::grid::PromptKind;
+        if let crabitty_core::PaneEvent::Engine(V::PromptMark {
             kind: PromptKind::OutputStart,
             row,
             exit_code,
@@ -573,7 +573,7 @@ impl Actor {
             self.command_started(p, command);
             return;
         }
-        if let hermitty_core::PaneEvent::Engine(V::PromptMark {
+        if let crabitty_core::PaneEvent::Engine(V::PromptMark {
             kind: PromptKind::CommandStart,
             row,
             ..
@@ -595,8 +595,8 @@ impl Actor {
         let h = self.h.panes().get(p)?;
         let pane = h.pane();
         let t = pane.lock();
-        let line = hermitty_core::pane_access::command_line(&t, b_row, c_row)?;
-        (!line.is_empty()).then(|| text::sanitize(&line, hermitty_core::instance::MAX_COMMAND_LINE))
+        let line = crabitty_core::pane_access::command_line(&t, b_row, c_row)?;
+        (!line.is_empty()).then(|| text::sanitize(&line, crabitty_core::instance::MAX_COMMAND_LINE))
     }
 
     fn command_started(&self, p: PaneId, command: Option<String>) {
@@ -611,7 +611,7 @@ impl Actor {
         else {
             return;
         };
-        host.command_started(hermitty_core::plugins::CommandStart {
+        host.command_started(crabitty_core::plugins::CommandStart {
             window: WindowId(sid.0),
             tab: CoreTab(tab.0),
             pane: core_pane(p),
@@ -659,7 +659,7 @@ impl Actor {
     pub(super) fn desktop(&mut self, session: Option<SessionId>, delivery: Notification) -> bool {
         let gui = |a: &Self, c: ConnId| {
             a.h.port(c)
-                .is_some_and(|i| i.kind == hermitty_session_proto::msg::ClientKind::Gui)
+                .is_some_and(|i| i.kind == crabitty_session_proto::msg::ClientKind::Gui)
         };
         let in_session = session.and_then(|sid| {
             let s = self.sessions.get(&sid)?;
@@ -692,7 +692,7 @@ impl Actor {
                     .iter()
                     .filter_map(|c| self.clients.get(c)?.conn)
                     .filter(|c| {
-                        kind_of(self, *c) == Some(hermitty_session_proto::msg::ClientKind::Tui)
+                        kind_of(self, *c) == Some(crabitty_session_proto::msg::ClientKind::Tui)
                     })
                     .collect()
             })
@@ -862,7 +862,7 @@ impl Actor {
             let service = channel_secret_service();
             let r = match value {
                 Some(v) => {
-                    let v = hermitty_crypto::zeroize::Zeroizing::new(v);
+                    let v = crabitty_crypto::zeroize::Zeroizing::new(v);
                     store.put(&service, &name, &v)
                 }
                 None => store.delete(&service, &name),
@@ -1101,7 +1101,7 @@ impl Actor {
                 // Only the newest rows a resurrected pane can show are
                 // copied: scrollback may be unlimited, and the copy is
                 // made under the pane's lock.
-                let (state, params, _) = h.snapshot(&hermitty_vt_core::snapshot::SaveOptions {
+                let (state, params, _) = h.snapshot(&crabitty_vt_core::snapshot::SaveOptions {
                     history_rows: Some(RESTORED_ROWS_MAX),
                 });
                 f.save_scrollback(sid, *p, state, params);
@@ -1114,7 +1114,7 @@ impl Actor {
     /// lines (computed under the pane's lock, at most every 250 ms) sent
     /// to those clients.
     pub(super) fn tray_previews(&self) {
-        let rows = usize::from(hermitty_core::park::PREVIEW_ROWS_RANGE.1);
+        let rows = usize::from(crabitty_core::park::PREVIEW_ROWS_RANGE.1);
         for s in self.sessions.values() {
             if s.layout.tray().is_empty() {
                 continue;
@@ -1140,7 +1140,7 @@ impl Actor {
                 let lines = {
                     let pane = h.pane();
                     let t = pane.lock();
-                    hermitty_core::park::preview_lines(&t, rows)
+                    crabitty_core::park::preview_lines(&t, rows)
                 };
                 for c in &to {
                     self.send(
@@ -1158,7 +1158,7 @@ impl Actor {
     /// The current preview lines of every parked pane of session `sid`,
     /// to one client whose tray just expanded.
     pub(super) fn tray_previews_for(&self, sid: SessionId, conn: ConnId) {
-        let rows = usize::from(hermitty_core::park::PREVIEW_ROWS_RANGE.1);
+        let rows = usize::from(crabitty_core::park::PREVIEW_ROWS_RANGE.1);
         let Some(s) = self.sessions.get(&sid) else {
             return;
         };
@@ -1170,7 +1170,7 @@ impl Actor {
             let lines = {
                 let pane = h.pane();
                 let t = pane.lock();
-                hermitty_core::park::preview_lines(&t, rows)
+                crabitty_core::park::preview_lines(&t, rows)
             };
             self.send(conn, ControlMsg::TrayPreview { pane: p, lines });
         }
@@ -1223,7 +1223,7 @@ fn restored_prefix(
     if let Some(s) = saved
         && let Ok(t) = Terminal::restore_state(&s.snapshot.state, Default::default())
     {
-        out = hermitty_core::restore::styled_rows(&t, RESTORED_ROWS_MAX);
+        out = crabitty_core::restore::styled_rows(&t, RESTORED_ROWS_MAX);
         let age_min = now_ms.saturating_sub(s.saved_ms) / 60_000;
         out.extend_from_slice(
             format!("\x1b[2m--- restored scrollback, saved {age_min} min ago ---\x1b[m\r\n")
@@ -1242,7 +1242,7 @@ fn restored_prefix(
 /// Posts `ActorMsg::Plugin(RequestsReady)` (the plugin host's waker).
 pub struct PluginWaker(pub Arc<std::sync::OnceLock<super::ActorHandle>>);
 
-impl hermitty_core::Waker for PluginWaker {
+impl crabitty_core::Waker for PluginWaker {
     fn wake(&self) {
         if let Some(h) = self.0.get() {
             h.post(crate::msg::ActorMsg::Plugin(
@@ -1259,17 +1259,17 @@ impl hermitty_core::Waker for PluginWaker {
 /// `allow_private` host and the grant for exactly that endpoint during
 /// this call (owner question 32).
 pub(crate) fn notify_delivery(
-    d: &hermitty_notify::Delivery,
-    spec: &hermitty_notify::ChannelSpec,
+    d: &crabitty_notify::Delivery,
+    spec: &crabitty_notify::ChannelSpec,
     secret: Option<String>,
-) -> hermitty_core::plugins::NotifyDelivery {
+) -> crabitty_core::plugins::NotifyDelivery {
     let options_json = serde_json::to_string(&spec.options).unwrap_or_else(|_| "{}".into());
     let endpoint = crate::events::endpoint::DeliveryEndpoint::for_channel(
         &d.kind,
         &options_json,
         spec.allow_private,
     );
-    hermitty_core::plugins::NotifyDelivery {
+    crabitty_core::plugins::NotifyDelivery {
         event_id: d.event.id.clone(),
         channel: d.channel.clone(),
         kind: d.kind.clone(),
@@ -1292,13 +1292,13 @@ pub struct PluginChannels {
     /// The bus (weak: the bus holds this sink).
     pub events: std::sync::Weak<crate::events::Events>,
     /// Channel secrets.
-    pub key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
+    pub key_store: Option<Arc<dyn crabitty_crypto::KeyStore>>,
 }
 
-impl hermitty_notify::ChannelSink for PluginChannels {
-    fn deliver(&self, d: &hermitty_notify::Delivery) -> Result<(), hermitty_notify::DeliveryError> {
+impl crabitty_notify::ChannelSink for PluginChannels {
+    fn deliver(&self, d: &crabitty_notify::Delivery) -> Result<(), crabitty_notify::DeliveryError> {
         let fail =
-            |retryable, message: String| hermitty_notify::DeliveryError { retryable, message };
+            |retryable, message: String| crabitty_notify::DeliveryError { retryable, message };
         let Some(kinds) = self.plugins.notify_kinds() else {
             return Err(fail(
                 false,

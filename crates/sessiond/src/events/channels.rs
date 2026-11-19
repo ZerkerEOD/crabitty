@@ -16,7 +16,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
-use hermitty_notify::{ChannelSink, Delivery, DeliveryError, RuleSet};
+use crabitty_notify::{ChannelSink, Delivery, DeliveryError, RuleSet};
 
 use super::desktop::DesktopChannel;
 use super::log::EventLog;
@@ -24,7 +24,7 @@ use super::log::EventLog;
 /// Whether `<ENV_PREFIX>_TEST_CHANNELS=1` (14.1).
 #[must_use]
 pub fn test_channels_enabled(env: &dyn Fn(&str) -> Option<String>) -> bool {
-    env(&format!("{}_TEST_CHANNELS", hermitty_brand::ENV_PREFIX)).as_deref() == Some("1")
+    env(&format!("{}_TEST_CHANNELS", crabitty_brand::ENV_PREFIX)).as_deref() == Some("1")
 }
 
 /// Routes each delivery to its kind's sink.
@@ -67,7 +67,7 @@ impl Router {
                 false,
                 format!(
                     "`test` channels need {}_TEST_CHANNELS=1",
-                    hermitty_brand::ENV_PREFIX
+                    crabitty_brand::ENV_PREFIX
                 ),
             ));
         }

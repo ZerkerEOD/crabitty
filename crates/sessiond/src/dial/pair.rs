@@ -16,15 +16,15 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{KeyId, KeySigner, PublicKey};
-use hermitty_pairing::{KnownDaemon, PairUri, Secret};
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, PairTarget, Platform};
-use hermitty_session_proto::{
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{KeyId, KeySigner, PublicKey};
+use crabitty_pairing::{KnownDaemon, PairUri, Secret};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, PairTarget, Platform};
+use crabitty_session_proto::{
     Decoder, Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, Message, PROTO_VERSION, features, text,
 };
-use hermitty_session_tls::{PinnedKeys, TlsTransport};
-use hermitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport};
+use crabitty_session_tls::{PinnedKeys, TlsTransport};
+use crabitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport};
 
 use super::connect::{self, ConnectError, Route};
 use super::{DialOutcome, Inner, TargetKind, wire};
@@ -140,7 +140,7 @@ fn plan(inner: &Inner, target: &PairTarget, expect: Option<[u8; 16]>) -> Result<
             }
             let mut routes = Vec::new();
             for e in &u.endpoints {
-                let a = hermitty_session_transport::parse_endpoint(e)
+                let a = crabitty_session_transport::parse_endpoint(e)
                     .map_err(|_| invalid("a malformed endpoint in the pairing URI"))?;
                 routes.push(Route::Tls(a));
             }
@@ -176,9 +176,9 @@ fn plan(inner: &Inner, target: &PairTarget, expect: Option<[u8; 16]>) -> Result<
             endpoint,
             short_code,
         } => {
-            let (prefix, s16) = hermitty_pairing::short_code_decode(short_code.trim())
+            let (prefix, s16) = crabitty_pairing::short_code_decode(short_code.trim())
                 .map_err(|_| invalid("a malformed short code"))?;
-            let a = hermitty_session_transport::parse_endpoint(endpoint.trim())
+            let a = crabitty_session_transport::parse_endpoint(endpoint.trim())
                 .map_err(|_| invalid("a malformed address"))?;
             Ok(Plan {
                 routes: vec![Route::Tls(a)],
@@ -187,7 +187,7 @@ fn plan(inner: &Inner, target: &PairTarget, expect: Option<[u8; 16]>) -> Result<
                     prefix,
                     secret16: Zeroizing::new(s16),
                 },
-                endpoints: vec![hermitty_session_transport::format_endpoint(a)],
+                endpoints: vec![crabitty_session_transport::format_endpoint(a)],
                 broker: None,
                 learn_only: expect.is_none(),
                 join: None,
@@ -266,7 +266,7 @@ fn run(
         }
         Err(_) => return Err(close(failed("the known-daemons file was refused"))),
     }
-    let install_id = hermitty_grant::install_id(&inner.o.device_dir.join(super::INSTALL_ID_FILE))
+    let install_id = crabitty_grant::install_id(&inner.o.device_dir.join(super::INSTALL_ID_FILE))
         .map_err(|_| close(failed("the device's install id was refused")))?;
     let join_inv = match (&plan.join, &plan.proof) {
         (Some(_), Proof::Full { inv_id, .. }) => Some(*inv_id),
@@ -314,7 +314,7 @@ fn run(
         .map_err(|_| close(failed("the key store refused the notify key")))?;
     // The broker ticket for the hosted path (17, J3): a well-formed one is
     // kept in the key store; a dial through the broker uses it.
-    if let Some(t) = ticket.filter(|t| hermitty_broker_client::Ticket::from_bytes(t).is_ok()) {
+    if let Some(t) = ticket.filter(|t| crabitty_broker_client::Ticket::from_bytes(t).is_ok()) {
         let _ = store.put(
             &crate::relay::watch_key_service(),
             &super::ticket_name(&id),
@@ -333,7 +333,7 @@ fn run(
         if let Err(e) = r {
             eprintln!(
                 "{}: paired with {}; settings sync was not joined: {}",
-                hermitty_brand::SESSION_BINARY_NAME,
+                crabitty_brand::SESSION_BINARY_NAME,
                 id.hex(),
                 text::sanitize(&e, 256)
             );
@@ -398,13 +398,13 @@ fn exchange(
     wire::send(
         &mut *w,
         ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [PROTO_VERSION.0; 2],
             app_version: text::sanitize(env!("CARGO_PKG_VERSION"), text::NAME_MAX),
             client_kind: ClientKind::Ctl,
             features: features::DEVICES | features::SYNC,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
             max_frame: MIN_MAX_FRAME,
             resume: false,
         },
@@ -432,11 +432,11 @@ fn exchange(
     let (inv_id, proof) = match proof {
         Proof::Full { inv_id, secret } => (
             *inv_id,
-            hermitty_pairing::pair_proof(secret.as_bytes(), inv_id, &public, &exporter),
+            crabitty_pairing::pair_proof(secret.as_bytes(), inv_id, &public, &exporter),
         ),
         Proof::Short { prefix, secret16 } => (
-            hermitty_pairing::short_inv_id(*prefix),
-            hermitty_pairing::pair_proof_short(secret16, *prefix, &public, &exporter),
+            crabitty_pairing::short_inv_id(*prefix),
+            crabitty_pairing::pair_proof_short(secret16, *prefix, &public, &exporter),
         ),
     };
     wire::send(

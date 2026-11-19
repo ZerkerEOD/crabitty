@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use hermitty_crypto::{KeySigner, PublicKey};
+use crabitty_crypto::{KeySigner, PublicKey};
 use rustls::pki_types::{CertificateDer, SubjectPublicKeyInfoDer};
 use rustls::sign::{CertifiedKey, Signer, SigningKey};
 use rustls::{SignatureAlgorithm, SignatureScheme};
@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn spki_round_trips_and_refuses_anything_else() {
-        let id = hermitty_crypto::Identity::generate().unwrap();
+        let id = crabitty_crypto::Identity::generate().unwrap();
         let k = id.public();
         let s = spki(&k);
         assert_eq!(s.len(), 91);

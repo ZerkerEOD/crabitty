@@ -8,8 +8,8 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use hermitty_config::ActionRef;
-use hermitty_core::plugins::{
+use crabitty_config::ActionRef;
+use crabitty_core::plugins::{
     BridgeError, BridgeFactory, BridgeStart, Contributions, CoreEvent, Invocation, PluginBridge,
     PluginRequest, PluginsConfig, UiEvent,
 };
@@ -27,7 +27,7 @@ struct Bridge(Arc<Mutex<Calls>>);
 
 impl PluginBridge for Bridge {
     fn start(&mut self, _: BridgeStart) -> Result<(), BridgeError> {
-        if !hermitty_core::trace::first_frame_presented() {
+        if !crabitty_core::trace::first_frame_presented() {
             return Err(BridgeError::BeforeFirstFrame);
         }
         self.0.lock().unwrap().started += 1;
@@ -40,7 +40,7 @@ impl PluginBridge for Bridge {
         &mut self,
         _: &ActionRef,
         _: Invocation,
-    ) -> Result<(), hermitty_core::action::ActionError> {
+    ) -> Result<(), crabitty_core::action::ActionError> {
         Ok(())
     }
     fn ui_event(&mut self, _: &str, _: UiEvent) {}
@@ -82,7 +82,7 @@ fn nothing_before_the_first_frame_then_one_host() {
         h.wake();
         h.window.first_frame_presented(&mut h.host);
     }
-    assert!(!hermitty_core::trace::first_frame_presented());
+    assert!(!crabitty_core::trace::first_frame_presented());
     assert_eq!(
         calls.lock().unwrap().created,
         0,
@@ -90,7 +90,7 @@ fn nothing_before_the_first_frame_then_one_host() {
     );
     assert!(!on.window.process_state().has_plugin_bridge());
 
-    hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "test");
+    crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "test");
     for h in [&mut on, &mut off] {
         h.window.first_frame_presented(&mut h.host);
         h.wake();

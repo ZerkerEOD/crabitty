@@ -4,12 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use hermitty_plugin_audit_log::service::{Host, Service};
-use hermitty_plugin_audit_log::verify::{self, Options};
-use hermitty_plugin_audit_log::wit::{self, Event, UiEvent};
-use hermitty_plugin_rpc::api::{ActionContext, Activation, WitError};
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::value::{Bytes, Value};
+use crabitty_plugin_audit_log::service::{Host, Service};
+use crabitty_plugin_audit_log::verify::{self, Options};
+use crabitty_plugin_audit_log::wit::{self, Event, UiEvent};
+use crabitty_plugin_rpc::api::{ActionContext, Activation, WitError};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::value::{Bytes, Value};
 
 #[derive(Default)]
 struct Fake {

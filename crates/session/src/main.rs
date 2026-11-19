@@ -43,7 +43,7 @@ fn main() -> ExitCode {
         Some("--version") => {
             println!(
                 "{} {}",
-                hermitty_brand::SESSION_BINARY_NAME,
+                crabitty_brand::SESSION_BINARY_NAME,
                 env!("CARGO_PKG_VERSION")
             );
             ExitCode::SUCCESS
@@ -63,8 +63,8 @@ fn main() -> ExitCode {
 fn usage() -> String {
     format!(
         "usage: {} daemon|stdio|client|ctl …\n(normally run by {}; see `{} --help`)",
-        hermitty_brand::SESSION_BINARY_NAME,
-        hermitty_brand::BINARY_NAME,
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::BINARY_NAME,
+        crabitty_brand::BINARY_NAME
     )
 }

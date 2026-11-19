@@ -21,10 +21,10 @@ mod exit6_common;
 
 use std::time::Duration;
 
+use crabitty_session_proto::msg::{ControlMsg, DeviceRole, ErrorCode, SessionTarget};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
 use exit6_common::half_b::{channel_lines, of_type, wait_channel};
 use exit6_common::{Net, fresh_device, invite, pair_by_uri, relaxed, session, wait_until};
-use hermitty_session_proto::msg::{ControlMsg, DeviceRole, ErrorCode, SessionTarget};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
 
 /// The host's own `[notify]`: a `test` channel and a rule named `shared`
 /// for bells; a `witness` rule that shows every `osc.notify` event was
@@ -106,7 +106,7 @@ fn apply(n: &mut Net, doc: &str) -> ControlMsg {
 fn managed_file(td: &TestDaemon) -> std::path::PathBuf {
     td.state_dir()
         .join("sessiond")
-        .join(hermitty_sessiond::managed::MANAGED_FILE)
+        .join(crabitty_sessiond::managed::MANAGED_FILE)
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn a_desktop_pushes_rules_and_the_host_keeps_its_own() {
     assert!(of_type(&state, "host", "osc.notify").is_empty());
 
     // The access log records each apply with the document's SHA-256.
-    let hash: String = hermitty_crypto::sha256(DOC.as_bytes())
+    let hash: String = crabitty_crypto::sha256(DOC.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();

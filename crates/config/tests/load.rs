@@ -7,14 +7,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use common::TempDir;
-use hermitty_config::model::{CursorShape, Hinting, OnExit};
-use hermitty_config::{
+use crabitty_config::model::{CursorShape, Hinting, OnExit};
+use crabitty_config::{
     Action, ColorValue, Config, Diagnostic, Layer, Rejected, SETTINGS, Severity, Sources, load,
     parse_str,
 };
 
 /// The single error of a rejected parse.
-fn only_error(r: Result<hermitty_config::Loaded, Rejected>) -> Diagnostic {
+fn only_error(r: Result<crabitty_config::Loaded, Rejected>) -> Diagnostic {
     let rejected = r.expect_err("expected the parse to be rejected");
     let errors: Vec<_> = rejected
         .diagnostics
@@ -297,8 +297,8 @@ fn paths_are_kept_verbatim_never_expanded() {
 /// loads, with the memory limit at its default.
 #[test]
 fn scrollback_limits_accept_unlimited_and_large_values() {
-    use hermitty_config::edit::{Edit, apply_edits};
-    use hermitty_config::model::{ByteSize, LineLimit, MemoryLimit};
+    use crabitty_config::edit::{Edit, apply_edits};
+    use crabitty_config::model::{ByteSize, LineLimit, MemoryLimit};
     let old = "[scrollback]\nlines = 5000\n";
     let c = parse_str(old, Layer::User).unwrap().config;
     assert_eq!(c.scrollback.lines, LineLimit::lines(5000));
@@ -327,7 +327,7 @@ fn scrollback_limits_accept_unlimited_and_large_values() {
     let c = parse_str(&text, Layer::User).unwrap().config;
     assert!(c.scrollback.lines.is_unlimited());
     assert!(c.scrollback.max_memory.is_unlimited());
-    assert_eq!(hermitty_config::validate(&c), Ok(()));
+    assert_eq!(crabitty_config::validate(&c), Ok(()));
     let back = apply_edits(
         &text,
         &[
@@ -372,7 +372,7 @@ fn tab_title_accepts_its_modes_and_templates() {
             .unwrap_or_else(|r| panic!("{ok:?}: {:#?}", r.diagnostics))
             .config;
         assert_eq!(c.tabs.title, ok);
-        assert_eq!(hermitty_config::validate(&c), Ok(()), "{ok:?}");
+        assert_eq!(crabitty_config::validate(&c), Ok(()), "{ok:?}");
     }
     assert_eq!(Config::default().tabs.title, "auto");
 }
@@ -395,7 +395,7 @@ fn tab_title_with_an_unknown_field_is_refused() {
     assert!(d.message.contains("{} is not a field"), "{d}");
     let mut c = Config::default();
     c.tabs.title = "{folder}".into();
-    assert!(hermitty_config::validate(&c).is_err());
+    assert!(crabitty_config::validate(&c).is_err());
 }
 
 /// A template whose braces do not pair up is refused.
@@ -415,7 +415,7 @@ fn tab_title_with_unbalanced_braces_is_refused() {
         assert_eq!(d.message, message, "{bad}");
         let mut c = Config::default();
         c.tabs.title = bad.into();
-        assert!(hermitty_config::validate(&c).is_err(), "{bad}");
+        assert!(crabitty_config::validate(&c).is_err(), "{bad}");
     }
 }
 
@@ -528,7 +528,7 @@ B = "3"
         c.keybinds.get("ctrl+b").and_then(|a| a.builtin_phase2()),
         Some(Action::None)
     );
-    assert_eq!(c.version, hermitty_config::SCHEMA_VERSION);
+    assert_eq!(c.version, crabitty_config::SCHEMA_VERSION);
 }
 
 #[test]

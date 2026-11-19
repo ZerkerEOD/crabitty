@@ -19,15 +19,15 @@ use std::ffi::OsString;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use crabitty_config::Config;
+use crabitty_config::model::InstanceMode;
+use crabitty_core::instance::{Instance, OpenTarget, WindowRequest};
+use crabitty_core::notify::{DesktopNotification, NotificationId};
+use crabitty_core::render::{Renderer, SurfaceSize};
+use crabitty_core::{DetachedTab, LaunchOptions, Scale, TerminalWindow, apply, trace};
+use crabitty_ipc::{InstanceRequest, Response};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
-use hermitty_config::Config;
-use hermitty_config::model::InstanceMode;
-use hermitty_core::instance::{Instance, OpenTarget, WindowRequest};
-use hermitty_core::notify::{DesktopNotification, NotificationId};
-use hermitty_core::render::{Renderer, SurfaceSize};
-use hermitty_core::{DetachedTab, LaunchOptions, Scale, TerminalWindow, apply, trace};
-use hermitty_ipc::{InstanceRequest, Response};
 
 use super::bridge;
 use super::notify::Notifier;
@@ -38,10 +38,10 @@ use super::{about, plugin_panel, portal, settings_ui};
 
 /// The grants file in the state directory, or (without one) grants held
 /// in memory.
-fn default_admin() -> Box<dyn hermitty_plugin_ui::PluginAdmin> {
-    match hermitty_plugin_ui::GrantsFile::platform() {
+fn default_admin() -> Box<dyn crabitty_plugin_ui::PluginAdmin> {
+    match crabitty_plugin_ui::GrantsFile::platform() {
         Some(f) => Box::new(f),
-        None => Box::new(hermitty_plugin_ui::MemoryAdmin::default()),
+        None => Box::new(crabitty_plugin_ui::MemoryAdmin::default()),
     }
 }
 
@@ -71,15 +71,15 @@ pub(crate) struct App {
     injected: Vec<OsString>,
     /// The first launch's options (config file, `-o`), for new windows.
     base: LaunchOptions,
-    listener: RefCell<Option<hermitty_ipc::Listener>>,
-    server: RefCell<Option<hermitty_ipc::Server>>,
+    listener: RefCell<Option<crabitty_ipc::Listener>>,
+    server: RefCell<Option<crabitty_ipc::Server>>,
     notifier: RefCell<Option<Notifier>>,
     pub(crate) settings: RefCell<Option<settings_ui::Settings>>,
     pub(crate) about: RefCell<Option<gtk4::Window>>,
     /// Open plugin panels (`docs/specs/plugins.md` 6.6).
     pub(crate) panels: RefCell<plugin_panel::Panels>,
     /// Grants and logs for the plugins page (spec 7.2, 9.5).
-    pub(crate) plugin_admin: RefCell<Box<dyn hermitty_plugin_ui::PluginAdmin>>,
+    pub(crate) plugin_admin: RefCell<Box<dyn crabitty_plugin_ui::PluginAdmin>>,
     started: Cell<bool>,
     /// Notifications approved before the first frame (sent after it).
     early_notifications: RefCell<Vec<DesktopNotification>>,
@@ -100,7 +100,7 @@ impl App {
         waker: Arc<GlibWaker>,
         injected: Vec<OsString>,
         base: LaunchOptions,
-        listener: Option<hermitty_ipc::Listener>,
+        listener: Option<crabitty_ipc::Listener>,
     ) -> Rc<Self> {
         let app = Rc::new(Self {
             main_loop,
@@ -151,7 +151,7 @@ impl App {
     }
 
     /// The window with core id `id`.
-    pub(crate) fn shell_of(&self, id: hermitty_core::layout::WindowId) -> Option<Rc<Shell>> {
+    pub(crate) fn shell_of(&self, id: crabitty_core::layout::WindowId) -> Option<Rc<Shell>> {
         self.shells
             .borrow()
             .iter()
@@ -220,13 +220,13 @@ impl App {
         };
         let multiple = config.instance.mode == InstanceMode::Multiple;
         if let Some(info) = info {
-            let waker: Arc<dyn hermitty_core::Waker> = self.waker.clone();
+            let waker: Arc<dyn crabitty_core::Waker> = self.waker.clone();
             if let Err(e) = self
                 .instance
                 .borrow_mut()
                 .start_config_service(info, config, faces, waker)
             {
-                eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+                eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
             }
         }
         self.start_server(multiple);
@@ -259,15 +259,15 @@ impl App {
         let waker = self.waker.clone();
         // `OpenSession` (IPC version 2: `attach --window`, remote-sessions
         // 8.3) is queued for `serve_requests`.
-        let options = hermitty_ipc::ServeOptions { sessions: true };
+        let options = crabitty_ipc::ServeOptions { sessions: true };
         match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
-            hermitty_core::Waker::wake(&*waker)
+            crabitty_core::Waker::wake(&*waker)
         }) {
             Ok(server) => {
                 trace::mark("ipc_listening");
                 *self.server.borrow_mut() = Some(server);
             }
-            Err(e) => eprintln!("{}: single instance: {e}", hermitty_brand::BINARY_NAME),
+            Err(e) => eprintln!("{}: single instance: {e}", crabitty_brand::BINARY_NAME),
         }
     }
 
@@ -306,12 +306,12 @@ impl App {
         }
         for inc in sessions {
             trace::mark_instant("ipc_request_received", inc.received, &[]);
-            let request = hermitty_core::instance::session_request(&inc.request);
+            let request = crabitty_core::instance::session_request(&inc.request);
             // Reply first (100 ms budget); the connector attaches on its
             // own thread and the window shows the outcome.
             inc.reply(Response::Done);
             if let Err(e) = self.open_window(&request) {
-                eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
+                eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME);
             }
         }
         for inc in incoming {
@@ -347,7 +347,7 @@ impl App {
     /// or spawned.
     pub(crate) fn resolve_open(
         &self,
-        open: &hermitty_ipc::OpenWindow,
+        open: &crabitty_ipc::OpenWindow,
     ) -> Result<OpenTarget, String> {
         let config = self
             .config_in_force()
@@ -376,7 +376,7 @@ impl App {
             Some(shell) => {
                 let opened = shell.with_term(|t, host| t.open_request(host, &request));
                 if let Some(Err(e)) = opened {
-                    eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+                    eprintln!("{}: {e}", crabitty_brand::BINARY_NAME);
                 }
                 shell.present_with(request.activation_token.as_deref());
                 trace::mark("window_mapped");
@@ -387,7 +387,7 @@ impl App {
             }
             None => {
                 if let Err(e) = self.open_window(&request) {
-                    eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
+                    eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME);
                 }
             }
         }
@@ -413,7 +413,7 @@ impl App {
         // theme included) with the profile applied, and the cached
         // primary face.
         let startup = self.instance.borrow().startup_for(request)?;
-        let waker: Arc<dyn hermitty_core::Waker> = self.waker.clone();
+        let waker: Arc<dyn crabitty_core::Waker> = self.waker.clone();
         let prepared = bridge::prepare_from(startup, &options, &self.injected, waker);
         let session = prepared.session.clone();
         let display = gdk::Display::default().ok_or("no display")?;
@@ -448,7 +448,7 @@ impl App {
         let scale = Scale(bridge::initial_scale(&display) as f32);
         let fonts = startup.load_fonts(scale).map_err(|e| e.to_string())?;
         let decorated =
-            startup.config.window.decorations == hermitty_config::model::Decorations::Auto;
+            startup.config.window.decorations == crabitty_config::model::Decorations::Auto;
         let caption = super::chrome::display_caption_mode(&display, decorated);
         let (w, h) = startup.surface_size_for(&fonts, scale, caption);
         let surface = SurfaceSize {
@@ -457,7 +457,7 @@ impl App {
             scale,
         };
         let renderer = Renderer::new(fonts, apply::render_options(&startup.config), surface);
-        let waker: Arc<dyn hermitty_core::Waker> = self.waker.clone();
+        let waker: Arc<dyn crabitty_core::Waker> = self.waker.clone();
         let term = TerminalWindow::from_detached_tab(startup.config.clone(), tab, renderer, waker);
         let size = bridge::logical_size((w, h), f64::from(scale.0));
         let shell = self.add_window(
@@ -544,7 +544,7 @@ impl App {
     /// Opens or replaces a plugin panel (`Host::show_plugin_panel`).
     pub(crate) fn show_plugin_panel(
         self: &Rc<Self>,
-        model: &hermitty_core::plugins::PanelModel,
+        model: &crabitty_core::plugins::PanelModel,
     ) -> Rc<plugin_panel::PanelWindow> {
         let (who, badge) = plugin_panel::who(self, &model.plugin);
         let sink = self.plugin_sink();

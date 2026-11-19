@@ -62,10 +62,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{AddressPolicy, BrokerUrl, Ticket};
-use hermitty_crypto::{Identity, KeyId, KeySigner, KeyStore, PublicKey};
-use hermitty_session_proto::msg::{ControlMsg, DialTarget, ErrorCode};
-use hermitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport};
+use crabitty_broker_client::{AddressPolicy, BrokerUrl, Ticket};
+use crabitty_crypto::{Identity, KeyId, KeySigner, KeyStore, PublicKey};
+use crabitty_session_proto::msg::{ControlMsg, DialTarget, ErrorCode};
+use crabitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport};
 
 use crate::msg::DialPort;
 
@@ -407,9 +407,9 @@ impl DialService {
     ///
     /// # Errors
     /// The known-daemons file was refused (damaged, planted, foreign).
-    pub fn known_list(&self) -> Result<Vec<hermitty_session_proto::msg::KnownDaemonInfo>, String> {
-        use hermitty_session_proto::msg::KnownDaemonInfo;
-        use hermitty_session_proto::text::sanitize;
+    pub fn known_list(&self) -> Result<Vec<crabitty_session_proto::msg::KnownDaemonInfo>, String> {
+        use crabitty_session_proto::msg::KnownDaemonInfo;
+        use crabitty_session_proto::text::sanitize;
         let k = self.inner.known.load().map_err(|e| e.to_string())?;
         let refused = lock(&self.inner.refused).clone();
         let store = self.inner.o.key_store.clone();
@@ -425,7 +425,7 @@ impl DialService {
                             .ok()
                             .flatten()
                     })
-                    .and_then(|b| hermitty_broker_client::Ticket::from_bytes(&b).ok())
+                    .and_then(|b| crabitty_broker_client::Ticket::from_bytes(&b).ok())
                     .map(|t| t.exp_ms);
                 KnownDaemonInfo {
                     key_id: id.0,
@@ -448,7 +448,7 @@ impl DialService {
     }
 
     /// The configuration was reloaded (`broker.allow_plain_private`).
-    pub fn reconfigure(&self, cfg: &hermitty_config::Config) {
+    pub fn reconfigure(&self, cfg: &crabitty_config::Config) {
         self.inner
             .plain_private
             .store(cfg.broker.allow_plain_private, Ordering::Release);
@@ -537,7 +537,7 @@ impl Inner {
         // stored key wins (one device identity).
         let id = match store.get(service, name) {
             Ok(Some(der)) => {
-                let der = hermitty_crypto::zeroize::Zeroizing::new(der);
+                let der = crabitty_crypto::zeroize::Zeroizing::new(der);
                 Identity::from_pkcs8(&der).map_err(|e| e.to_string())?
             }
             _ => made,
@@ -568,7 +568,7 @@ impl Inner {
     fn parse_target(&self, t: &DialTarget) -> Result<Target, &'static str> {
         match t {
             DialTarget::Tls { addr, daemon_key } => {
-                let a = hermitty_session_transport::parse_endpoint(addr)?;
+                let a = crabitty_session_transport::parse_endpoint(addr)?;
                 let named = PublicKey::from_sec1(daemon_key)
                     .map_err(|_| "the daemon key is not a P-256 key")?;
                 Ok(Target {
@@ -648,7 +648,7 @@ impl Inner {
         let named_id = t.named.key_id();
         let pins = self.known.pins(&t.named);
         let current = match &pins {
-            hermitty_session_tls::PinnedKeys::Rotating { current, .. } => current.key_id(),
+            crabitty_session_tls::PinnedKeys::Rotating { current, .. } => current.key_id(),
             _ => named_id,
         };
         let marked = matches!(
@@ -721,7 +721,7 @@ impl Inner {
             self.log(peer, Some(t.kind), Some(named_id), DialOutcome::Closed);
             return;
         }
-        if let hermitty_session_tls::PinnedKeys::Rotating { next, .. } = &pins
+        if let crabitty_session_tls::PinnedKeys::Rotating { next, .. } = &pins
             && *next == presented
         {
             // The daemon switched: its next key is the only pin from now on.
@@ -796,7 +796,7 @@ impl Inner {
         let now_ms = self.now();
         let stored_exp_ms = stored
             .as_deref()
-            .and_then(|b| hermitty_broker_client::Ticket::from_bytes(b).ok())
+            .and_then(|b| crabitty_broker_client::Ticket::from_bytes(b).ok())
             .map(|t| t.exp_ms);
         let mut keys = vec![d.key.clone()];
         keys.extend(d.next_key.clone());
@@ -924,7 +924,7 @@ impl DialPort for DialService {
                 drop(d);
                 eprintln!(
                     "{}: a dial thread did not start",
-                    hermitty_brand::SESSION_BINARY_NAME
+                    crabitty_brand::SESSION_BINARY_NAME
                 );
             }
         }
@@ -949,7 +949,7 @@ impl DialPort for DialService {
             Ok(daemons) => ControlMsg::KnownDaemonsReply { daemons },
             Err(e) => wire::error(
                 ErrorCode::Failed,
-                &hermitty_session_proto::text::sanitize(&e, 256),
+                &crabitty_session_proto::text::sanitize(&e, 256),
             ),
         }
     }

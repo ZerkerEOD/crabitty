@@ -31,7 +31,7 @@ From `crates/config`. The installed nightly may be older than the workspace `rus
 RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none config_file \
     fuzz/corpus/config_file fuzz/seeds/config_file -- -max_total_time=600 -rss_limit_mb=2048
 # Regenerate the hand-written seeds
-cargo test -p hermitty-config --test config_fuzz_replay -- --ignored write_fuzz_seeds
+cargo test -p crabitty-config --test config_fuzz_replay -- --ignored write_fuzz_seeds
 ```
 
 A crash lands in `fuzz/artifacts/config_file/`; minimise it (`cargo fuzz tmin config_file <file>`)

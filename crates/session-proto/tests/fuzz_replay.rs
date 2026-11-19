@@ -9,13 +9,13 @@ use std::path::Path;
 type Body = fn(&[u8]);
 
 const TARGETS: &[(&str, Body)] = &[
-    ("frames", hermitty_session_proto::fuzz::frames),
-    ("history_page", hermitty_session_proto::fuzz::history_page),
-    ("layout_doc", hermitty_session_proto::fuzz::layout_doc),
-    ("messages", hermitty_session_proto::fuzz::messages),
-    ("records", hermitty_session_proto::fuzz::records),
-    ("snapshot", hermitty_session_proto::fuzz::snapshot),
-    ("zstd_bounded", hermitty_session_proto::fuzz::zstd_bounded),
+    ("frames", crabitty_session_proto::fuzz::frames),
+    ("history_page", crabitty_session_proto::fuzz::history_page),
+    ("layout_doc", crabitty_session_proto::fuzz::layout_doc),
+    ("messages", crabitty_session_proto::fuzz::messages),
+    ("records", crabitty_session_proto::fuzz::records),
+    ("snapshot", crabitty_session_proto::fuzz::snapshot),
+    ("zstd_bounded", crabitty_session_proto::fuzz::zstd_bounded),
 ];
 
 #[test]
@@ -46,7 +46,7 @@ fn fuzz_seeds_and_regressions_replay() {
 /// beside the plain one when `SESSION_PROTO_BLESS` is set.
 #[test]
 fn messages_seeds_reach_every_kind() {
-    use hermitty_session_proto::{Lane, kind_of, kind_table};
+    use crabitty_session_proto::{Lane, kind_of, kind_table};
     use std::collections::BTreeSet;
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/messages");
@@ -61,9 +61,9 @@ fn messages_seeds_reach_every_kind() {
     for path in names {
         let data = std::fs::read(&path).unwrap();
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
-        let wire = hermitty_session_proto::fuzz::messages_wire(&data)
+        let wire = crabitty_session_proto::fuzz::messages_wire(&data)
             .unwrap_or_else(|| panic!("{file}: shorter than two bytes"));
-        let mut d = hermitty_session_proto::fuzz::messages_decoder();
+        let mut d = crabitty_session_proto::fuzz::messages_decoder();
         d.push(&wire)
             .unwrap_or_else(|e| panic!("{file}: framing refused: {e}"));
         let m = d

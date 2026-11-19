@@ -20,9 +20,9 @@
 
 use std::time::Duration;
 
-use hermitty_core::plugin_ui::{limits, sanitize_line};
-use hermitty_plugin_api::{Capability, GrantMode, Manifest, Risk, TrustLevel};
-use hermitty_plugin_package::grants::GrantHow;
+use crabitty_core::plugin_ui::{limits, sanitize_line};
+use crabitty_plugin_api::{Capability, GrantMode, Manifest, Risk, TrustLevel};
+use crabitty_plugin_package::grants::GrantHow;
 
 use crate::wording;
 
@@ -162,7 +162,7 @@ impl InstallConsent {
                 "This plugin is not signed by a publisher {} has endorsed. Install it only if \
                  you trust where it came from. It gets only what you allow below, and you can \
                  revoke any of it later on the Plugins page.",
-                hermitty_brand::PRODUCT_NAME
+                crabitty_brand::PRODUCT_NAME
             )
         });
         // The sandbox rule for untrusted service plugins (spec 8.4) is the
@@ -245,7 +245,7 @@ pub struct FirstUse {
 
 impl FirstUse {
     /// The question for `cap`, asked for the plugin named `who` (see
-    /// `hermitty_core::plugin_ui::attribution`).
+    /// `crabitty_core::plugin_ui::attribution`).
     pub fn new(who: &str, badge: Option<String>, cap: &Capability) -> Self {
         let what = wording::describe(cap);
         let mut body = format!("{who} wants to: {}.", lower_first(&what));

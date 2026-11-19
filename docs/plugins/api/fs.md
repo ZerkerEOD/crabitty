@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/fs@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/fs@1.0.0-draft.1`.
 
 Brokered filesystem access for service-tier plugins (ADR 0114, spec 8.3).
 The host checks the path against the manifest's `fs.read:` / `fs.write:`

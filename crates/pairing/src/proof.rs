@@ -3,7 +3,7 @@
 //! `tests/fixtures/proofs.json`), with the checks the daemon and the
 //! device run on them.
 
-use hermitty_crypto::{KeyId, PublicKey, SIGNATURE_LEN, context, hmac_sha256, hmac_verify};
+use crabitty_crypto::{KeyId, PublicKey, SIGNATURE_LEN, context, hmac_sha256, hmac_verify};
 
 fn prefixed(suffix: &str) -> Vec<u8> {
     let mut m = context::ctx(suffix);
@@ -100,9 +100,9 @@ pub fn pair_proof_short_verify(
     proof: &[u8; 32],
 ) -> bool {
     let (prefix, s16) = short_form(invitation_id, invitation_secret);
-    let s16 = hermitty_crypto::zeroize::Zeroizing::new(s16);
+    let s16 = crabitty_crypto::zeroize::Zeroizing::new(s16);
     let want = short_inv_id(prefix);
-    let id_ok = hermitty_crypto::ct_eq(request_inv_id, &want);
+    let id_ok = crabitty_crypto::ct_eq(request_inv_id, &want);
     let mac_ok = hmac_verify(&*s16, &pair_message(&want, device, exporter), proof);
     id_ok & mac_ok
 }
@@ -129,7 +129,7 @@ pub fn enroll_ssh_message(nonce: &[u8; 32], daemon: &KeyId, device: &PublicKey) 
 #[must_use]
 pub fn enroll_ssh_verify(nonce: &[u8; 32], daemon: &KeyId, device: &PublicKey, sig: &[u8]) -> bool {
     sig64(sig).is_some_and(|s| {
-        hermitty_crypto::verify(device, &enroll_ssh_message(nonce, daemon, device), s)
+        crabitty_crypto::verify(device, &enroll_ssh_message(nonce, daemon, device), s)
     })
 }
 
@@ -163,7 +163,7 @@ pub fn rotate_device_verify(
     sig_new: &[u8],
 ) -> bool {
     sig64(sig_new).is_some_and(|s| {
-        hermitty_crypto::verify(new, &rotate_device_message(daemon, old, new, exporter), s)
+        crabitty_crypto::verify(new, &rotate_device_message(daemon, old, new, exporter), s)
     })
 }
 
@@ -196,15 +196,15 @@ pub fn daemon_rotation_verify(
         return false;
     };
     // Both checks run whatever the first answers.
-    let a = hermitty_crypto::verify(old, &m, so);
-    let b = hermitty_crypto::verify(next, &m, sn);
+    let a = crabitty_crypto::verify(old, &m, so);
+    let b = crabitty_crypto::verify(next, &m, sn);
     a & b
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_crypto::Identity;
+    use crabitty_crypto::Identity;
 
     #[test]
     fn layouts_follow_the_spec() {

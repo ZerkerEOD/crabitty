@@ -20,7 +20,7 @@ fuzz/
 |---|---|---|
 | `archive` | arbitrary bytes | `archive::fuzz_check`: `scan` of the bytes as a package and of the bytes wrapped in gzip (so the tar layer is reached without valid compression) never panics and stays inside the limits; what is accepted re-packs with `pack` and scans again |
 
-The body lives in the library (`hermitty_plugin_package::archive::fuzz_check`),
+The body lives in the library (`crabitty_plugin_package::archive::fuzz_check`),
 so the stable test `crates/plugin-package/tests/archive_hostile.rs`
 (`fuzz_corpus_replays`) replays `seeds/` and `regressions/` in every CI run
 without a harness crate, next to a 20 000-input deterministic mutation run.
@@ -37,7 +37,7 @@ RUSTC_BOOTSTRAP=1 cargo fuzz build --sanitizer none archive
 RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none archive \
     fuzz/corpus/archive fuzz/seeds/archive -- -fork=4 -max_total_time=120 -rss_limit_mb=2048
 # Regenerate the seeds
-cargo test -p hermitty-plugin-package --test archive_hostile -- --ignored write_fuzz_seeds
+cargo test -p crabitty-plugin-package --test archive_hostile -- --ignored write_fuzz_seeds
 ```
 
 A crash lands in `fuzz/artifacts/archive/`; minimise it

@@ -1,6 +1,6 @@
 # Go plugin SDK
 
-Module `github.com/ZerkerEOD/hermitty/sdk/go`, Apache-2.0 (`LICENSE`). Two tiers in one module:
+Module `github.com/ZerkerEOD/crabitty/sdk/go`, Apache-2.0 (`LICENSE`). Two tiers in one module:
 
 | Package | Tier | What |
 |---|---|---|
@@ -31,7 +31,7 @@ TinyGo is not supported. Service plugins need only Go.
 
 `wit/` is a copy of `crates/plugin-api/wit` (a Go module cannot reach outside its directory once it
 is fetched through the module proxy) and `internal/bindings/` is generated from it by componentize-go
-(except the hand-written export dispatchers in `internal/bindings/exports/export_hermitty_plugin_*`:
+(except the hand-written export dispatchers in `internal/bindings/exports/export_crabitty_plugin_*`:
 `guest`, `links` and the API 1.1 `events2_guest`, `hooks_guest`, `channels_guest`, `notify_channel`,
 `terminal2_guest`, which `generate.sh` keeps).
 After any change to the WIT run, from this directory:

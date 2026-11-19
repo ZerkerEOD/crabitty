@@ -19,9 +19,9 @@
 
 use std::time::Instant;
 
-use hermitty_vt_core::graphics::ImageState;
-use hermitty_vt_core::grid::{CellFlags, RowRef};
-use hermitty_vt_core::{Color, Mode, Style, Terminal, Underline};
+use crabitty_vt_core::graphics::ImageState;
+use crabitty_vt_core::grid::{CellFlags, RowRef};
+use crabitty_vt_core::{Color, Mode, Style, Terminal, Underline};
 
 use crate::encode::{
     CellWidth, Frame, LINK_SCHEMES, OuterCell, OuterColor, OuterStyle, attr, index_at, rgb_at,
@@ -314,7 +314,7 @@ impl Compositor {
         let hist = grid.history_len();
         let scroll = p.scroll.min(hist);
         let conv = ColorConv::new(term, caps);
-        let reverse = term.mode(Mode::Dec(5)) == hermitty_vt_core::term::ModeState::Set;
+        let reverse = term.mode(Mode::Dec(5)) == crabitty_vt_core::term::ModeState::Set;
         let sel = p.selection.map(|(r0, c0, r1, c1)| {
             if (r0, c0) <= (r1, c1) {
                 (r0, c0, r1, c1)
@@ -382,7 +382,7 @@ impl Compositor {
                 // A cell starting with a zero-width character (a lone
                 // combining mark or variation selector) would join the
                 // previous cell in the outer terminal: drawn as U+FFFD.
-                let lone_mark = hermitty_vt_core::unicode::width(ch, false) == 0;
+                let lone_mark = crabitty_vt_core::unicode::width(ch, false) == 0;
                 let ch = if lone_mark { '\u{fffd}' } else { ch };
                 let tail = if flags.contains(CellFlags::GRAPHEME) && !lone_mark {
                     row.row().grapheme_tail(gc).and_then(|t| {
@@ -677,7 +677,7 @@ fn fill(f: &mut Frame, r: CellRect, ch: char, style: OuterStyle) {
 /// Display width of sanitised text (grapheme clusters, the engine's width
 /// tables).
 fn text_width(s: &str) -> usize {
-    hermitty_vt_core::unicode::graphemes(s)
+    crabitty_vt_core::unicode::graphemes(s)
         .map(|g| usize::from(cluster_w(g)))
         .sum()
 }
@@ -686,7 +686,7 @@ fn cluster_w(g: &str) -> u8 {
     if g.chars().next().is_some_and(char::is_control) {
         return 1; // drawn as U+FFFD
     }
-    hermitty_vt_core::unicode::cluster_width(g, false).min(2)
+    crabitty_vt_core::unicode::cluster_width(g, false).min(2)
 }
 
 /// Draws sanitised text from `col` up to (not including) `end`; returns the
@@ -694,7 +694,7 @@ fn cluster_w(g: &str) -> u8 {
 /// zero-width ones are skipped.
 fn draw_text(f: &mut Frame, row: u16, col: u16, end: u16, text: &str, style: OuterStyle) -> u16 {
     let mut col = col;
-    for g in hermitty_vt_core::unicode::graphemes(text) {
+    for g in crabitty_vt_core::unicode::graphemes(text) {
         let w = cluster_w(g);
         if w == 0 {
             continue;

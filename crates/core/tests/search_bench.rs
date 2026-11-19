@@ -15,10 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::model::SearchCase;
-use hermitty_core::Waker;
-use hermitty_core::search::{LockStats, Query, Searcher, find_all};
-use hermitty_vt_core::{Config, Limits, Size, Terminal};
+use crabitty_config::model::SearchCase;
+use crabitty_core::Waker;
+use crabitty_core::search::{LockStats, Query, Searcher, find_all};
+use crabitty_vt_core::{Config, Limits, Size, Terminal};
 
 struct NoWake;
 impl Waker for NoWake {
@@ -50,7 +50,7 @@ fn filled() -> Arc<Mutex<Terminal>> {
         "target",
         "linking",
         "crate",
-        "hermit",
+        "crab",
         "0.4.18",
         "--->",
         "|",
@@ -263,12 +263,12 @@ fn lock_hold_while_flooding() {
 #[test]
 #[ignore = "benchmark; run in release with --ignored"]
 fn ui_lock_wait_while_searching_a_flood() {
-    use hermitty_core::{Pane, PaneSource};
-    use hermitty_vt_core::config::EngineRole;
+    use crabitty_core::{Pane, PaneSource};
+    use crabitty_vt_core::config::EngineRole;
     struct Null;
     impl PaneSource for Null {
         fn write(&self, _: Vec<u8>) {}
-        fn resize(&self, _: hermitty_pty::WinSize) {}
+        fn resize(&self, _: crabitty_pty::WinSize) {}
         fn terminate(&self) {}
         fn engine_role(&self) -> EngineRole {
             EngineRole::Owner
@@ -331,7 +331,7 @@ fn ui_lock_wait_while_searching_a_flood() {
          worst {:.3} ms, p99 {:.3} ms, median {:.3} ms, {over} of {} acquisitions over 2 ms; \
          search thread's longest hold {:.3} ms",
         bytes as f64 / 1e6,
-        hermitty_core::search::BATCH_CELLS,
+        crabitty_core::search::BATCH_CELLS,
         worst.as_secs_f64() * 1e3,
         p99.as_secs_f64() * 1e3,
         waits[waits.len() / 2].as_secs_f64() * 1e3,

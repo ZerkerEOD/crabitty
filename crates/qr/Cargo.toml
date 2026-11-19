@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-qr"
+name = "crabitty-qr"
 description = "A QR code encoder (byte mode, error-correction level M, versions 1 to 25) written from the public descriptions of ISO/IEC 18004, rendering to a module matrix and to terminal half blocks; no I/O, no cryptography (supporter-services spec 7.8)."
 version.workspace = true
 edition.workspace = true

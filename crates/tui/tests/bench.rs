@@ -10,9 +10,9 @@ mod support;
 
 use std::time::Instant;
 
-use hermitty_tui::PaneId;
-use hermitty_tui::caps::{ColorDepth, OuterCaps};
-use hermitty_tui::{Compositor, PaneView, StatusLine, TuiScene};
+use crabitty_tui::PaneId;
+use crabitty_tui::caps::{ColorDepth, OuterCaps};
+use crabitty_tui::{Compositor, PaneView, StatusLine, TuiScene};
 use support::{pane, rect};
 
 fn content(seed: u32) -> Vec<u8> {

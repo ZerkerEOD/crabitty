@@ -25,13 +25,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::model::Notifications;
-use hermitty_core::layout::PaneId as CorePaneId;
-use hermitty_core::notify::{RateLimiter, format_duration, sanitize, text_key};
-use hermitty_notify::desktop_helper::{self, DesktopRequest, DesktopStatus};
-use hermitty_notify::{Delivery, DeliveryError, Event, EventKind, Origin};
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_session_proto::msg::Notification;
+use crabitty_config::model::Notifications;
+use crabitty_core::layout::PaneId as CorePaneId;
+use crabitty_core::notify::{RateLimiter, format_duration, sanitize, text_key};
+use crabitty_notify::desktop_helper::{self, DesktopRequest, DesktopStatus};
+use crabitty_notify::{Delivery, DeliveryError, Event, EventKind, Origin};
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::msg::Notification;
 
 use crate::msg::{DesktopAck, EventsMsg};
 

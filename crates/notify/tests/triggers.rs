@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_notify::{RuleSet, TriggerSet};
+use crabitty_notify::{RuleSet, TriggerSet};
 
 fn load(src: &str) -> (TriggerSet, Vec<String>) {
     let t: toml::Table = src.parse().unwrap();

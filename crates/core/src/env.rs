@@ -14,7 +14,7 @@
 //!   (`GSK_RENDERER`, `GDK_DISABLE` under ADR 0109, passed in `injected`)
 //!   so programs started from the terminal do not inherit our renderer
 //!   choice; set `TERM` (config, else our own entry
-//!   `hermitty_brand::TERM_NAME` when the child's ncurses can find it,
+//!   `crabitty_brand::TERM_NAME` when the child's ncurses can find it,
 //!   else `xterm-256color`; Windows always `xterm-256color`: daily-driver
 //!   spec section 14.1),
 //!   `COLORTERM=truecolor`, `TERM_PROGRAM=<BINARY_NAME>`,
@@ -28,8 +28,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use hermitty_config::Config;
-use hermitty_pty::Command;
+use crabitty_config::Config;
+use crabitty_pty::Command;
 
 use crate::LaunchOptions;
 use crate::integration::IntegrationError;
@@ -53,7 +53,7 @@ pub const SCRUBBED: &[&str] = &["LINES", "COLUMNS", "TERMCAP", "VTE_VERSION"];
 /// Builds the command for a new pane. `injected` lists the variables the
 /// shell added to its own environment.
 pub fn child_command(
-    shell: &hermitty_config::model::Shell,
+    shell: &crabitty_config::model::Shell,
     launch: &LaunchOptions,
     injected: &[OsString],
 ) -> Command {
@@ -180,7 +180,7 @@ pub fn pane_command_with(
 /// [`child_command`] with the platform and the parent environment passed
 /// in, so both platforms are testable everywhere.
 pub(crate) fn build(
-    shell: &hermitty_config::model::Shell,
+    shell: &crabitty_config::model::Shell,
     launch: &LaunchOptions,
     injected: &[OsString],
     windows: bool,
@@ -245,7 +245,7 @@ pub(crate) fn build(
     changes.push(("COLORTERM".into(), Some("truecolor".into())));
     changes.push((
         "TERM_PROGRAM".into(),
-        Some(hermitty_brand::BINARY_NAME.into()),
+        Some(crabitty_brand::BINARY_NAME.into()),
     ));
     changes.push((
         "TERM_PROGRAM_VERSION".into(),
@@ -270,13 +270,13 @@ pub(crate) fn build(
 /// `<ENV_PREFIX>_SESSION`: the session a daemon pane runs in
 /// (remote-sessions spec 5.11; nesting checks and `detach` inside a pane).
 pub fn session_variable() -> String {
-    format!("{}_SESSION", hermitty_brand::ENV_PREFIX)
+    format!("{}_SESSION", crabitty_brand::ENV_PREFIX)
 }
 
 /// `<ENV_PREFIX>_PANE`: a daemon pane's id (remote-sessions spec 5.11,
 /// hook mapping 16.3).
 pub fn pane_variable() -> String {
-    format!("{}_PANE", hermitty_brand::ENV_PREFIX)
+    format!("{}_PANE", crabitty_brand::ENV_PREFIX)
 }
 
 /// The value of [`session_variable`]: `<socket path>,<session id>,<epoch>`
@@ -355,8 +355,8 @@ pub fn add_session_env(command: &mut Command, session: &SessionEnv, pane: u64) {
 /// own entry when it is installed where the child's ncurses looks, else
 /// [`DEFAULT_TERM`]; always [`DEFAULT_TERM`] on Windows.
 pub fn default_term(windows: bool, var: &dyn Fn(&str) -> Option<OsString>) -> &'static str {
-    if !windows && terminfo_installed(hermitty_brand::TERM_NAME, var, &|p| p.is_file()) {
-        hermitty_brand::TERM_NAME
+    if !windows && terminfo_installed(crabitty_brand::TERM_NAME, var, &|p| p.is_file()) {
+        crabitty_brand::TERM_NAME
     } else {
         DEFAULT_TERM
     }
@@ -383,7 +383,7 @@ pub fn install_terminfo_with(base: &Path, home: &Path, tic: &Path) -> std::io::R
     let dir = crate::integration::materialise(base).map_err(std::io::Error::other)?;
     let file = dir
         .join("terminfo")
-        .join(format!("{}.terminfo", hermitty_brand::TERM_NAME));
+        .join(format!("{}.terminfo", crabitty_brand::TERM_NAME));
     let target = home.join(".terminfo");
     let out = std::process::Command::new(tic)
         .arg("-x")
@@ -485,7 +485,7 @@ fn search_path(path: &OsStr, exe: &str, sep: char) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_config::model::Shell;
+    use crabitty_config::model::Shell;
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + use<> {
         let pairs: Vec<(String, String)> = pairs
@@ -509,11 +509,11 @@ mod tests {
     fn session_variables_of_daemon_panes() {
         assert_eq!(
             session_variable(),
-            format!("{}_SESSION", hermitty_brand::ENV_PREFIX)
+            format!("{}_SESSION", crabitty_brand::ENV_PREFIX)
         );
         assert_eq!(
             pane_variable(),
-            format!("{}_PANE", hermitty_brand::ENV_PREFIX)
+            format!("{}_PANE", crabitty_brand::ENV_PREFIX)
         );
         let s = SessionEnv {
             socket: PathBuf::from("/run/user/1000/a,b/sessiond"),
@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(get(&c, "COLORTERM"), Some(&Some("truecolor".into())));
         assert_eq!(
             get(&c, "TERM_PROGRAM"),
-            Some(&Some(hermitty_brand::BINARY_NAME.into()))
+            Some(&Some(crabitty_brand::BINARY_NAME.into()))
         );
         assert_eq!(
             get(&c, "TERM_PROGRAM_VERSION"),
@@ -726,7 +726,7 @@ mod tests {
 
     #[test]
     fn terminfo_lookup_follows_ncurses_order_and_layouts() {
-        let name = hermitty_brand::TERM_NAME;
+        let name = crabitty_brand::TERM_NAME;
         let found_at = |want: PathBuf| move |p: &Path| p == want;
         let e = env_of(&[("HOME", "/home/u")]);
         // Windows never probes.
@@ -796,7 +796,7 @@ mod tests {
         assert!(p.error.is_none(), "{:?}", p.error);
         assert!(p.integrated);
         assert_eq!(p.kind, ShellKind::Zsh);
-        let zsh = format!("{}_ZSH_ZDOTDIR", hermitty_brand::ENV_PREFIX);
+        let zsh = format!("{}_ZSH_ZDOTDIR", crabitty_brand::ENV_PREFIX);
         assert_eq!(get(&p.command, &zsh), Some(&Some("/home/u/z".into())));
         let zdot = get(&p.command, "ZDOTDIR").unwrap().clone().unwrap();
         assert!(PathBuf::from(zdot).ends_with("zsh"));

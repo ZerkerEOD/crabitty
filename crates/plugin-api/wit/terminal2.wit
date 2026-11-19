@@ -1,4 +1,4 @@
-package hermitty:plugin@1.0.0-draft.1;
+package crabitty:plugin@1.0.0-draft.1;
 
 /// Terminal additions of API 1.1 (plugins spec 12.2.1, remote-sessions spec
 /// 16.2): switching the recording of a pane on and off, and the event kinds

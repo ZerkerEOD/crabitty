@@ -38,8 +38,8 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use hermitty_config::model::NotifyWhen;
-use hermitty_vt_core::grid::PromptKind;
+use crabitty_config::model::NotifyWhen;
+use crabitty_vt_core::grid::PromptKind;
 
 use crate::layout::{PaneId, TabId, WindowId};
 
@@ -164,7 +164,7 @@ pub enum Decision {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NotifyPolicy {
     /// The config section.
-    pub config: hermitty_config::model::Notifications,
+    pub config: crabitty_config::model::Notifications,
 }
 
 impl NotifyPolicy {
@@ -580,7 +580,7 @@ pub trait LocalEvents: crate::session::LocalEventSink {
     /// The configuration (`[notify]`, `[notifications]`, the event rate),
     /// at the first frame and on every reload. A rule set with invalid
     /// entries keeps the previous one (spec 13.2).
-    fn configure(&self, config: &hermitty_config::Config);
+    fn configure(&self, config: &crabitty_config::Config);
     /// A window's presence (spec 12.4), keyed by the window so several
     /// windows do not overwrite each other.
     fn window_presence(&self, window: WindowId, p: crate::session::Presence);
@@ -620,7 +620,7 @@ pub fn local_events() -> Option<std::sync::Arc<dyn LocalEvents>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_config::model::Notifications;
+    use crabitty_config::model::Notifications;
 
     const SRC: (WindowId, TabId, PaneId) = (WindowId(1), TabId(2), PaneId(3));
     const HIDDEN: Visibility = Visibility {

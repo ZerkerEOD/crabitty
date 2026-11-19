@@ -7,9 +7,9 @@
 
 use std::path::PathBuf;
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_grant::{Grant, GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
-use hermitty_relay_client::Exchange;
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_grant::{Grant, GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
+use crabitty_relay_client::Exchange;
 
 use super::{device_name, inner};
 use crate::api::MobilePlatform;
@@ -20,12 +20,12 @@ const GRANT_MARGIN_S: u64 = 3600;
 
 /// The key-store service of grants (`<APP_ID>.grants`, 6.2).
 fn grant_service() -> String {
-    format!("{}.grants", hermitty_brand::APP_ID)
+    format!("{}.grants", crabitty_brand::APP_ID)
 }
 
 /// The key-store service of service credentials (`<APP_ID>.services`, 6.2).
 fn credential_service() -> String {
-    format!("{}.services", hermitty_brand::APP_ID)
+    format!("{}.services", crabitty_brand::APP_ID)
 }
 
 /// The URL the user set for `kind`, without its credential.
@@ -46,7 +46,7 @@ fn subject(ctx: &Ctx) -> Option<Subject> {
     let install = PathBuf::from(&ctx.config.state_dir)
         .join("device")
         .join("install-id");
-    let install_id = hermitty_grant::install_id(&install).ok()?;
+    let install_id = crabitty_grant::install_id(&install).ok()?;
     let mut name = String::new();
     for c in device_name(ctx).chars().filter(|c| !c.is_control()) {
         if name.len() + c.len_utf8() > 64 {
@@ -58,8 +58,8 @@ fn subject(ctx: &Ctx) -> Option<Subject> {
         key: key.public(),
         class: SubjectClass::Device,
         platform: match ctx.config.platform {
-            MobilePlatform::Android => hermitty_grant::Platform::Android,
-            MobilePlatform::Ios => hermitty_grant::Platform::Ios,
+            MobilePlatform::Android => crabitty_grant::Platform::Android,
+            MobilePlatform::Ios => crabitty_grant::Platform::Ios,
         },
         install_id,
         name: (!name.is_empty()).then_some(name),
@@ -107,7 +107,7 @@ pub(crate) fn device_grant(
     );
     let url = url.with_credential(Some(&cred))?;
     let sub = subject(ctx)?;
-    let outcomes = hermitty_grant::request_grants(ex, &url, std::slice::from_ref(&sub)).ok()?;
+    let outcomes = crabitty_grant::request_grants(ex, &url, std::slice::from_ref(&sub)).ok()?;
     match outcomes.into_iter().next()? {
         GrantOutcome::Granted(g) if g.svc == kind && g.sub == me => {
             let _ = ctx.keys.put(&grant_service(), &name, g.raw().as_bytes());

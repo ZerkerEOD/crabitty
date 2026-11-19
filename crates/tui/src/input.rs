@@ -27,8 +27,8 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_core::keybind::Chord;
-use hermitty_vt_core::input::{
+use crabitty_core::keybind::Chord;
+use crabitty_vt_core::input::{
     Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, MouseButton, MouseEvent, MouseEventKind,
     NamedKey,
 };
@@ -1033,7 +1033,7 @@ fn x10_mouse(r: [u8; 3]) -> Option<MouseEvent> {
 /// The client's own action ids, the default keys after the prefix and the
 /// table cap (spec 9.4). One list, kept by the config crate, which also
 /// validates `[client.prefix_keys]` against it.
-pub use hermitty_config::remote::{CLIENT_ACTION_IDS, DEFAULT_PREFIX_KEYS, MAX_PREFIX_KEYS};
+pub use crabitty_config::remote::{CLIENT_ACTION_IDS, DEFAULT_PREFIX_KEYS, MAX_PREFIX_KEYS};
 
 /// A key after the prefix. Keys that differ only by Shift are told apart by
 /// the character they produce (`J` against `j`, `%` against `5`), which

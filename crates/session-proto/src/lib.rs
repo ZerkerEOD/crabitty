@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn the_bridge_magic_is_never_a_valid_frame_length() {
-        let m = hermitty_brand::BRIDGE_PREAMBLE_MAGIC;
+        let m = crabitty_brand::BRIDGE_PREAMBLE_MAGIC;
         let len = u32::from_le_bytes([m[0], m[1], m[2], m[3]]);
         assert!(len > MAX_MAX_FRAME);
     }

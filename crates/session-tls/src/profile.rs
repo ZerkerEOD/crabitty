@@ -21,10 +21,10 @@ impl TlsProfile {
     pub const GROUP: NamedGroup = NamedGroup::X25519MLKEM768;
     /// The only signature scheme.
     pub const SIGNATURE_SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
-    /// ALPN ([`hermitty_brand::TLS_ALPN`]).
-    pub const ALPN: &'static str = hermitty_brand::TLS_ALPN;
-    /// SNI, a constant ([`hermitty_brand::TLS_SNI`]).
-    pub const SNI: &'static str = hermitty_brand::TLS_SNI;
+    /// ALPN ([`crabitty_brand::TLS_ALPN`]).
+    pub const ALPN: &'static str = crabitty_brand::TLS_ALPN;
+    /// SNI, a constant ([`crabitty_brand::TLS_SNI`]).
+    pub const SNI: &'static str = crabitty_brand::TLS_SNI;
     /// `max_early_data_size` (0-RTT off).
     pub const MAX_EARLY_DATA: u32 = 0;
     /// `send_tls13_tickets` (no tickets, no resumption).

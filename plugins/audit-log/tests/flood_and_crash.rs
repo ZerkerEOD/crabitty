@@ -4,15 +4,15 @@
 mod common;
 
 use common::*;
-use hermitty_plugin_audit_log::clock::ManualClock;
-use hermitty_plugin_audit_log::keys::KeyState;
-use hermitty_plugin_audit_log::log::{AuditLog, LogConfig};
-use hermitty_plugin_audit_log::record;
-use hermitty_plugin_audit_log::recorder::{MAX_PANES, MAX_RECORDINGS, Recorder};
-use hermitty_plugin_audit_log::settings::Settings;
-use hermitty_plugin_audit_log::store::{Failpoint, MemStore, Store};
-use hermitty_plugin_audit_log::verify::Options;
-use hermitty_plugin_audit_log::wit::{self, Event, PaneInfo};
+use crabitty_plugin_audit_log::clock::ManualClock;
+use crabitty_plugin_audit_log::keys::KeyState;
+use crabitty_plugin_audit_log::log::{AuditLog, LogConfig};
+use crabitty_plugin_audit_log::record;
+use crabitty_plugin_audit_log::recorder::{MAX_PANES, MAX_RECORDINGS, Recorder};
+use crabitty_plugin_audit_log::settings::Settings;
+use crabitty_plugin_audit_log::store::{Failpoint, MemStore, Store};
+use crabitty_plugin_audit_log::verify::Options;
+use crabitty_plugin_audit_log::wit::{self, Event, PaneInfo};
 
 fn recorder(store: &MemStore, recs: &MemStore, clock: &ManualClock, cfg: LogConfig) -> Recorder {
     let (log, recovery) = AuditLog::open(

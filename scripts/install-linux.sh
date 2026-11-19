@@ -16,7 +16,7 @@
 # The names come from crates/brand/src/lib.rs, the one source of naming.
 # Helpers are found by the launcher in <prefix>/lib/<DIR_NAME>/ and the
 # bundled plugins by every helper in <prefix>/lib/<DIR_NAME>/plugins
-# (hermitty_config::dirs::bundled_candidates).
+# (crabitty_config::dirs::bundled_candidates).
 #
 #   scripts/install-linux.sh install
 #   scripts/install-linux.sh uninstall

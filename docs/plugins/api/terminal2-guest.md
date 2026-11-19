@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/terminal2-guest@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/terminal2-guest@1.0.0-draft.1`.
 
 Delivery of the 1.1 terminal event kinds. Optional: a plugin that does
 not export it never subscribes through `terminal2.subscribe` (the SDKs

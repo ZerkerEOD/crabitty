@@ -16,7 +16,7 @@
 //! - [`Events::set_pane`] when a pane appears or its facts change (title,
 //!   working directory, tab, parked, monitors), [`Events::pane_gone`]
 //!   when it is gone; [`Events::pane_event`] for each core
-//!   [`PaneEvent`](hermitty_core::PaneEvent) (bell, OSC 133, OSC 9/99/777,
+//!   [`PaneEvent`](crabitty_core::PaneEvent) (bell, OSC 133, OSC 9/99/777,
 //!   exit); [`Events::output_clock`] once per pane, touched by the pane's
 //!   waker on output (one atomic swap), for `activity` and `silence`.
 //! - Triggers (13.3): when [`Events::wants_lines`] says a trigger applies
@@ -38,7 +38,7 @@ mod channels;
 mod desktop;
 /// A plugin channel's own endpoint (moved to the notify crate, shared with
 /// the GUI).
-pub use hermitty_notify::endpoint;
+pub use crabitty_notify::endpoint;
 #[cfg(test)]
 mod endpoint_tests;
 mod engine;
@@ -59,10 +59,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use hermitty_config::model::{Notifications, Notify};
-use hermitty_core::plugins::OutputSink;
-use hermitty_notify::{ChannelSink, Event, HostRef, Outbox, RuleSet};
-use hermitty_session_proto::ids::PaneId;
+use crabitty_config::model::{Notifications, Notify};
+use crabitty_core::plugins::OutputSink;
+use crabitty_notify::{ChannelSink, Event, HostRef, Outbox, RuleSet};
+use crabitty_session_proto::ids::PaneId;
 
 use crate::msg::{Bus, EventsMsg, FactsUpdate, PluginsPort};
 
@@ -115,7 +115,7 @@ impl EventsConfig {
     pub fn new(
         state_dir: PathBuf,
         host: HostRef,
-        config: &hermitty_config::Config,
+        config: &crabitty_config::Config,
         helper: Option<PathBuf>,
     ) -> Self {
         Self {
@@ -140,7 +140,7 @@ enum Input {
     Signal(PaneId, PaneSignal),
     Lines,
     Reload(
-        Box<(RuleSet, Vec<hermitty_notify::Diagnostic>)>,
+        Box<(RuleSet, Vec<crabitty_notify::Diagnostic>)>,
         LongCommand,
         bool,
     ),
@@ -156,7 +156,7 @@ struct LineQueues {
 }
 
 impl OutputSink for LineQueues {
-    fn lines(&self, pane: hermitty_core::layout::PaneId, lines: &[String]) {
+    fn lines(&self, pane: crabitty_core::layout::PaneId, lines: &[String]) {
         let was_empty = {
             let mut q = self
                 .queues
@@ -184,7 +184,7 @@ impl OutputSink for LineQueues {
         }
     }
 
-    fn lost(&self, _pane: hermitty_core::layout::PaneId, count: u64) {
+    fn lost(&self, _pane: crabitty_core::layout::PaneId, count: u64) {
         self.lost.fetch_add(count, Ordering::Relaxed);
     }
 }
@@ -348,7 +348,7 @@ impl Events {
 
     /// A core pane event (only bell, OSC 133, program notifications and
     /// exit concern the bus).
-    pub fn pane_event(&self, pane: PaneId, e: &hermitty_core::PaneEvent) {
+    pub fn pane_event(&self, pane: PaneId, e: &crabitty_core::PaneEvent) {
         if let Some(s) = PaneSignal::from_pane_event(e) {
             self.signal(pane, s);
         }
@@ -414,7 +414,7 @@ impl Events {
 
     /// The configured channel named `name` (`[[notify.channel]]`).
     #[must_use]
-    pub fn channel(&self, name: &str) -> Option<hermitty_notify::ChannelSpec> {
+    pub fn channel(&self, name: &str) -> Option<crabitty_notify::ChannelSpec> {
         self.rules
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -437,8 +437,8 @@ impl Events {
         };
         let now = log::now_ms();
         let mut event = Event::new(
-            hermitty_notify::EventKind::OscNotify,
-            hermitty_notify::Origin::Daemon,
+            crabitty_notify::EventKind::OscNotify,
+            crabitty_notify::Origin::Daemon,
             self.host.clone(),
             now,
         );
@@ -449,7 +449,7 @@ impl Events {
             "body".into(),
             format!("A test of the channel `{}`", spec.name).into(),
         );
-        let d = hermitty_notify::Delivery {
+        let d = crabitty_notify::Delivery {
             event,
             channel: spec.name.clone(),
             kind: spec.kind.clone(),

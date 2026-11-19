@@ -13,13 +13,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use hermitty_notify::{
+use crabitty_notify::{
     Cooldowns, Event, EventKind, HostRef, Origin, PaneRef, SessionRef, TabRef, TriggerSet, sanitize,
 };
-use hermitty_session_proto::ids::{PaneId, SessionId, TabId};
-use hermitty_session_proto::msg::{ClientKind, Role};
-use hermitty_session_transport::PeerKind;
-use hermitty_vt_core::grid::PromptKind;
+use crabitty_session_proto::ids::{PaneId, SessionId, TabId};
+use crabitty_session_proto::msg::{ClientKind, Role};
+use crabitty_session_transport::PeerKind;
+use crabitty_vt_core::grid::PromptKind;
 use serde_json::{Map, Value};
 
 /// At most one `bell` per pane in this period (12.2).
@@ -91,24 +91,24 @@ pub enum PaneSignal {
 impl PaneSignal {
     /// The signal a core pane event carries, if any.
     #[must_use]
-    pub fn from_pane_event(e: &hermitty_core::PaneEvent) -> Option<Self> {
-        use hermitty_vt_core::Event as V;
+    pub fn from_pane_event(e: &crabitty_core::PaneEvent) -> Option<Self> {
+        use crabitty_vt_core::Event as V;
         match e {
-            hermitty_core::PaneEvent::Engine(V::Bell) => Some(Self::Bell),
-            hermitty_core::PaneEvent::Engine(V::PromptMark {
+            crabitty_core::PaneEvent::Engine(V::Bell) => Some(Self::Bell),
+            crabitty_core::PaneEvent::Engine(V::PromptMark {
                 kind, exit_code, ..
             }) => Some(Self::PromptMark {
                 kind: *kind,
                 exit_code: *exit_code,
                 command: None,
             }),
-            hermitty_core::PaneEvent::Engine(V::Notification { title, body, .. }) => {
+            crabitty_core::PaneEvent::Engine(V::Notification { title, body, .. }) => {
                 Some(Self::Notification {
                     title: title.clone(),
                     body: body.clone(),
                 })
             }
-            hermitty_core::PaneEvent::Exited(s) => Some(Self::Exited {
+            crabitty_core::PaneEvent::Exited(s) => Some(Self::Exited {
                 code: s.as_ref().and_then(|s| s.code),
                 signal: s.as_ref().and_then(|s| s.signal),
             }),

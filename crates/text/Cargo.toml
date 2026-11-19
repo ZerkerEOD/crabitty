@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-text"
+name = "crabitty-text"
 description = "Fonts for the terminal grid: primary-face loading, background discovery and fallback, shaping, ligatures and glyph rasterisation. No GPU code."
 version.workspace = true
 edition.workspace = true
@@ -36,7 +36,7 @@ fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6.0.1", defau
 write-fonts = { version = "0.56.0", default-features = false, features = ["tables"] }
 
 [features]
-# Exposes `hermitty_text::test_fonts`, the committed generated fonts, for the
+# Exposes `crabitty_text::test_fonts`, the committed generated fonts, for the
 # golden tests of other crates (render). Never enabled by the product.
 test-fonts = []
 

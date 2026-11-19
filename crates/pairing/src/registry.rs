@@ -13,9 +13,9 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hermitty_crypto::{KeyId, PublicKey, SEC1_LEN};
-use hermitty_grant::{Service, ServiceUrl};
-use hermitty_session_proto::text::{HOST_LABEL_MAX, NAME_MAX, is_clean};
+use crabitty_crypto::{KeyId, PublicKey, SEC1_LEN};
+use crabitty_grant::{Service, ServiceUrl};
+use crabitty_session_proto::text::{HOST_LABEL_MAX, NAME_MAX, is_clean};
 use serde::{Deserialize, Serialize};
 
 use crate::{PairError, Platform, Role, file};
@@ -935,7 +935,7 @@ fn platform_of(s: &str) -> Result<Platform, PairError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_crypto::Identity;
+    use crabitty_crypto::Identity;
 
     pub(crate) fn entry() -> DeviceEntry {
         DeviceEntry {

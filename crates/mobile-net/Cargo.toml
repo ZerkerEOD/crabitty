@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-mobile-net"
+name = "crabitty-mobile-net"
 description = "The phone's HTTPS exchange for the relay, grant and sync services, and the platform-trust certificate verifier."
 version.workspace = true
 edition.workspace = true
@@ -12,11 +12,11 @@ publish.workspace = true
 # only, TLS 1.3 only (no `tls12`), no ring (`just session-guards`,
 # `just mobile-guards`).
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 # `zeroize` for the request's header values and encoded bytes (the
 # enrolment token and grants travel in them); already in the phone graph.
-hermitty-crypto = { version = "0.0.0", path = "../crypto" }
-hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+crabitty-crypto = { version = "0.0.0", path = "../crypto" }
+crabitty-relay-client = { version = "0.0.0", path = "../relay-client" }
 rustls.workspace = true
 
 [dev-dependencies]

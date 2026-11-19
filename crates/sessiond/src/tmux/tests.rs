@@ -8,11 +8,11 @@
 
 use std::collections::BTreeMap;
 
-use hermitty_core::session_layout::{IdentityIds, SessionLayout};
-use hermitty_session_proto::Limits;
-use hermitty_session_proto::ids::{PaneId, SessionId, TabId};
-use hermitty_session_proto::intent::{Axis, Dir, Intent, IntentOutcome, Launch, ParkReason};
-use hermitty_session_proto::layout::LayoutDoc;
+use crabitty_core::session_layout::{IdentityIds, SessionLayout};
+use crabitty_session_proto::Limits;
+use crabitty_session_proto::ids::{PaneId, SessionId, TabId};
+use crabitty_session_proto::intent::{Axis, Dir, Intent, IntentOutcome, Launch, ParkReason};
+use crabitty_session_proto::layout::LayoutDoc;
 
 use super::engine::{self, Engine, Event, GAP_MARKER, Options, Target};
 use super::facts;
@@ -535,10 +535,10 @@ fn session_names_follow_the_session_name_rule() {
         ("é\x1b", "tmux:__"),
     ] {
         assert_eq!(engine::session_name(tmux), ours);
-        assert!(hermitty_session_proto::text::is_session_name(ours));
+        assert!(crabitty_session_proto::text::is_session_name(ours));
     }
     let long = "a".repeat(200);
-    assert!(hermitty_session_proto::text::is_session_name(
+    assert!(crabitty_session_proto::text::is_session_name(
         &engine::session_name(&long)
     ));
 }
@@ -655,7 +655,7 @@ fn names_from_tmux_lose_control_characters() {
     let d = last_doc(&ev);
     let name = d.tabs[0].name.clone().unwrap();
     assert!(
-        !name.chars().any(hermitty_session_proto::text::is_forbidden),
+        !name.chars().any(crabitty_session_proto::text::is_forbidden),
         "{name:?}"
     );
     assert!(name.contains("evil"));

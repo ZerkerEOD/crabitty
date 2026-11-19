@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-vt-conformance"
+name = "crabitty-vt-conformance"
 description = "Test-only conformance rig: differential runner and the libghostty-vt WebAssembly oracle. Never a product dependency."
 version.workspace = true
 edition.workspace = true
@@ -11,8 +11,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 minisign-verify = "0.3.0"
 serde = { version = "1.0.229", features = ["derive"] }
 sha2 = "0.10.9"

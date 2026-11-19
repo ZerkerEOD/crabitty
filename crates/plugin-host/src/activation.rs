@@ -84,10 +84,10 @@ impl Lifecycle {
 /// A plugin's settings page for the settings screen (spec 9.5), from its
 /// manifest's `[[settings]]`.
 pub fn settings_page(
-    manifest: &hermitty_plugin_api::Manifest,
-) -> hermitty_core::plugins::PluginSettingsPage {
-    use hermitty_core::plugins::{PluginSetting, PluginSettingKind, PluginSettingsPage};
-    use hermitty_plugin_api::manifest::SettingType;
+    manifest: &crabitty_plugin_api::Manifest,
+) -> crabitty_core::plugins::PluginSettingsPage {
+    use crabitty_core::plugins::{PluginSetting, PluginSettingKind, PluginSettingsPage};
+    use crabitty_plugin_api::manifest::SettingType;
     PluginSettingsPage {
         plugin: manifest.id.to_string(),
         name: manifest.name.clone(),

@@ -3,7 +3,7 @@
 //! C0 other than HT, CR and LF, plus DEL and C1, are removed; without 2004
 //! LF becomes CR).
 
-use hermitty_vt_core::input::{InputModes, encode_focus, encode_paste};
+use crabitty_vt_core::input::{InputModes, encode_focus, encode_paste};
 
 fn bracketed() -> InputModes {
     InputModes {

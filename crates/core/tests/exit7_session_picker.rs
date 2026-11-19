@@ -25,24 +25,24 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::launch::PairedVia;
-use hermitty_core::pairing_ui::{PageKind, PageOpener};
-use hermitty_core::session::{AttachTarget, Role, SessionConnector, SessionLink, ViewMode};
-use hermitty_core::session_picker::KnownDaemon;
-use hermitty_core::{InputEvent, KeyInput, Waker};
-use hermitty_session_proto::ids::SessionId;
-use hermitty_session_proto::intent::SizePolicy;
-use hermitty_session_proto::msg::{
+use crabitty_config::ActionRef;
+use crabitty_core::launch::PairedVia;
+use crabitty_core::pairing_ui::{PageKind, PageOpener};
+use crabitty_core::session::{AttachTarget, Role, SessionConnector, SessionLink, ViewMode};
+use crabitty_core::session_picker::KnownDaemon;
+use crabitty_core::{InputEvent, KeyInput, Waker};
+use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::intent::SizePolicy;
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, DeviceRole, DialTarget, ErrorAbout, ErrorCode, KnownDaemonInfo,
     LimitSummary, SessionInfo,
 };
-use hermitty_session_proto::{Decoder, Encoder, Limits, MIN_MAX_FRAME, Message, features};
-use hermitty_session_transport::{Autostart, Endpoint, PeerInfo, PeerKind, Transport};
-use hermitty_sessiond::actor::Ports;
-use hermitty_sessiond::msg::DialPort;
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_session_proto::{Decoder, Encoder, Limits, MIN_MAX_FRAME, Message, features};
+use crabitty_session_transport::{Autostart, Endpoint, PeerInfo, PeerKind, Transport};
+use crabitty_sessiond::actor::Ports;
+use crabitty_sessiond::msg::DialPort;
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 use support::{Harness, config};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -220,13 +220,13 @@ impl Wire {
     /// The client's hello (a GUI's features without compression).
     fn client_hello(&mut self) -> Result<(), String> {
         self.send(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "exit7".into(),
             client_kind: ClientKind::Gui,
             features: features::OFFERED & !features::ZSTD,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
             max_frame: MIN_MAX_FRAME,
             resume: false,
         })?;
@@ -304,8 +304,8 @@ impl DialPort for ScriptedDial {
                         daemon_epoch: Default::default(),
                         host_label: "remote".into(),
                         daemon_key_id: Some(key_id),
-                        conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-                        saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+                        conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+                        saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
                         features: f & !features::ZSTD,
                         max_frame: MIN_MAX_FRAME,
                         admin: false,
@@ -357,7 +357,7 @@ struct DaemonConnector {
 
 impl DaemonConnector {
     fn connect(&self) -> Result<Wire, String> {
-        let t = hermitty_session_transport::connect_local(&self.endpoint, Autostart::Never)
+        let t = crabitty_session_transport::connect_local(&self.endpoint, Autostart::Never)
             .map_err(|e| format!("{e:?}"))?;
         let mut w = Wire::new(t);
         w.client_hello()?;
@@ -537,9 +537,9 @@ fn world() -> &'static World {
             pins: paired(),
             paired_lists: Mutex::new(Vec::new()),
         });
-        hermitty_core::instance::set_session_connector(Some(connector.clone()));
+        crabitty_core::instance::set_session_connector(Some(connector.clone()));
         let pages = Arc::new(Pages::default());
-        assert!(hermitty_core::pairing_ui::install_opener(pages.clone()));
+        assert!(crabitty_core::pairing_ui::install_opener(pages.clone()));
         World {
             _daemon: Mutex::new(td),
             connector,
@@ -627,13 +627,13 @@ fn the_picker_rows_follow_the_known_daemons_answer() {
     let w = world();
     let known = w.connector.known_daemons().expect("KnownDaemons answers");
     assert_eq!(known.len(), 3, "every paired daemon");
-    let rows = hermitty_core::session_picker::entries(&known);
+    let rows = crabitty_core::session_picker::entries(&known);
     let row = |name: &str, via| {
         rows.iter()
             .filter(|e| e.title == name && e.via == via)
             .collect::<Vec<_>>()
     };
-    use hermitty_core::session_picker::Via;
+    use crabitty_core::session_picker::Via;
     let direct = row("buildbox", Via::Direct);
     assert_eq!(direct.len(), 1, "{rows:?}");
     assert!(direct[0].detail.contains("192.0.2.7:7420"), "{rows:?}");
@@ -647,8 +647,8 @@ fn the_picker_rows_follow_the_known_daemons_answer() {
     assert!(moved[0].key_changed);
     assert!(moved[0].detail.contains("pair again"), "{rows:?}");
     let d = known.iter().find(|d| d.name == "moved").unwrap();
-    let f = hermitty_core::session_picker::key_changed_failure(d).expect("a key-changed failure");
-    let (_, lines, action) = hermitty_core::session_picker::failure_view(&f);
+    let f = crabitty_core::session_picker::key_changed_failure(d).expect("a key-changed failure");
+    let (_, lines, action) = crabitty_core::session_picker::failure_view(&f);
     assert_eq!(action, Some("Pair again\u{2026}"), "the one action");
     assert!(lines.iter().any(|l| l.contains(&fingerprint(&[0xef; 16]))));
     assert!(lines.iter().any(|l| l.contains(&fingerprint(&[0x99; 16]))));

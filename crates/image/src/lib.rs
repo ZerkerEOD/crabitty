@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub use hermitty_vt_core::graphics::{DecodeError, DecodeJob, ImageFormat, ImageKey, ImagePixels};
+pub use crabitty_vt_core::graphics::{DecodeError, DecodeJob, ImageFormat, ImageKey, ImagePixels};
 
 /// Default decoder threads (our choice: decoding is rare and bursty; two
 /// threads keep one large PNG from delaying every other image).

@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
-use hermitty_crypto::PublicKey;
-use hermitty_relay_client::encoding::{b64_encode, hex_encode};
-use hermitty_relay_client::{
+use crabitty_crypto::PublicKey;
+use crabitty_relay_client::encoding::{b64_encode, hex_encode};
+use crabitty_relay_client::{
     BeatResult, EnrollToken, Exchange, Notice, NoticeHost, NoticeKind, NotifyKey, PushOutcome,
     RelayAgent, RelayError, RelayUrl, seal_notice,
 };
-use hermitty_session_proto::msg::{ErrorCode, HeartbeatResult, RelayEnrollment, WatchGranted};
+use crabitty_session_proto::msg::{ErrorCode, HeartbeatResult, RelayEnrollment, WatchGranted};
 
 use super::state::{Enrollment, Grant, MAX_GRANTS};
 use super::{AGENT_TIMEOUT, BYE_TIMEOUT, Core, KEY_RETRY_MS, Refusal, lock, log};
@@ -65,7 +65,7 @@ pub(crate) enum Cmd {
     /// Supporter-services 10.1: a fresh relay grant (renewal, or enrolment
     /// with it at the configured relay).
     PresentGrant {
-        grant: hermitty_crypto::zeroize::Zeroizing<String>,
+        grant: crabitty_crypto::zeroize::Zeroizing<String>,
         reply: SyncSender<Result<(), RelayError>>,
     },
     Wake,
@@ -82,7 +82,7 @@ struct Agent {
     retry_at: Option<u64>,
     resealed: bool,
     /// `[relay]` as this thread last took it (hot reload).
-    seen: hermitty_config::remote::Relay,
+    seen: crabitty_config::remote::Relay,
 }
 
 pub(crate) fn spawn(
@@ -118,7 +118,7 @@ fn heartbeat_result(b: &BeatResult) -> HeartbeatResult {
         BeatResult::Ok { at_ms } => HeartbeatResult::Ok { at_ms: *at_ms },
         BeatResult::Failed { at_ms, error } => HeartbeatResult::Failed {
             at_ms: *at_ms,
-            message: hermitty_session_proto::text::sanitize(&error.to_string(), 1024),
+            message: crabitty_session_proto::text::sanitize(&error.to_string(), 1024),
         },
     }
 }
@@ -140,7 +140,7 @@ fn refresh_with(core: &Core, last: Option<HeartbeatResult>) {
         let last = match (&last, problem) {
             (HeartbeatResult::Never, Some(p)) => HeartbeatResult::Failed {
                 at_ms: core.opts.clock.wall_ms(),
-                message: hermitty_session_proto::text::sanitize(&p, 1024),
+                message: crabitty_session_proto::text::sanitize(&p, 1024),
             },
             _ => last,
         };
@@ -157,7 +157,7 @@ fn refresh_with(core: &Core, last: Option<HeartbeatResult>) {
 
 fn relay_refusal(what: &str, e: &RelayError) -> Refusal {
     let code = match e {
-        RelayError::Exchange(hermitty_relay_client::ExchangeError::Timeout) => ErrorCode::Timeout,
+        RelayError::Exchange(crabitty_relay_client::ExchangeError::Timeout) => ErrorCode::Timeout,
         RelayError::Busy => ErrorCode::Limited,
         RelayError::Invalid(_) => ErrorCode::Invalid,
         _ => ErrorCode::Failed,
@@ -301,7 +301,7 @@ impl Agent {
     fn make_agent(
         &self,
         url: RelayUrl,
-        id: Arc<hermitty_crypto::Identity>,
+        id: Arc<crabitty_crypto::Identity>,
         enrolled: bool,
     ) -> Result<(RelayAgent, Arc<dyn Exchange>), String> {
         let ex = self.core.pinned(&url, AGENT_TIMEOUT);
@@ -428,7 +428,7 @@ impl Agent {
         self.retry_at = None;
         self.set_problem(None);
         refresh_with(&self.core, Some(HeartbeatResult::Never));
-        if skew.unsigned_abs() > u128::from(hermitty_relay_client::CLOCK_WINDOW_MS) {
+        if skew.unsigned_abs() > u128::from(crabitty_relay_client::CLOCK_WINDOW_MS) {
             return Err(Refusal::failed(format!(
                 "enrolled with {}, but this clock and the relay's differ by {} s: every heartbeat is refused until they agree",
                 url.origin(),
@@ -509,7 +509,7 @@ impl Agent {
     }
 
     fn host_label(&self) -> String {
-        hermitty_session_proto::text::sanitize(&self.core.opts.host.label, super::HOST_LABEL_MAX)
+        crabitty_session_proto::text::sanitize(&self.core.opts.host.label, super::HOST_LABEL_MAX)
     }
 
     /// A watch for `device`; `key` is its `K_notify` when the device
@@ -541,17 +541,17 @@ impl Agent {
         // One watch per watcher: asking again replaces it under the same
         // handle with a new key.
         let handle: [u8; 16] = match existing
-            .and_then(|g| hermitty_relay_client::encoding::hex_decode::<16>(&g.handle))
+            .and_then(|g| crabitty_relay_client::encoding::hex_decode::<16>(&g.handle))
         {
             Some(h) => h,
-            None => hermitty_crypto::random::<16>()
+            None => crabitty_crypto::random::<16>()
                 .map_err(|e| Refusal::failed(format!("no random source: {e}")))?,
         };
         let key = match key {
             Some(k) => k,
             None => {
-                let k = hermitty_crypto::zeroize::Zeroizing::new(
-                    hermitty_crypto::random::<32>()
+                let k = crabitty_crypto::zeroize::Zeroizing::new(
+                    crabitty_crypto::random::<32>()
                         .map_err(|e| Refusal::failed(format!("no random source: {e}")))?,
                 );
                 NotifyKey::from_bytes(*k)
@@ -661,8 +661,8 @@ impl Agent {
             .collect();
         for g in stale {
             let (Some(handle), Some(device)) = (
-                hermitty_relay_client::encoding::hex_decode::<16>(&g.handle),
-                hermitty_relay_client::encoding::b64_decode(&g.device)
+                crabitty_relay_client::encoding::hex_decode::<16>(&g.handle),
+                crabitty_relay_client::encoding::b64_decode(&g.device)
                     .and_then(|b| PublicKey::from_sec1(&b).ok()),
             ) else {
                 continue;

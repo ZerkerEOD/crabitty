@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-plugin-registry"
+name = "crabitty-plugin-registry"
 description = "Registry client (docs/specs/plugins.md section 10): the signed index format, the offline cache, the client, and the HTTPS transport (platform TLS and trust store) that the plugin host's network broker reuses. No request is made unless the user configured a registry and asked for one."
 version.workspace = true
 edition.workspace = true
@@ -9,9 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
-hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+crabitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 # Index signature check (already in the graph through plugin-package; MIT).
 minisign-verify = "0.3.0"
 semver = { version = "1.0.28", features = ["serde"] }

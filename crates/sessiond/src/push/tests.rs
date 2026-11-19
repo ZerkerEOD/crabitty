@@ -15,12 +15,12 @@ mod fake;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hermitty_crypto::{Identity, KeyId, KeyStore as _, MemoryKeyStore, PublicKey};
-use hermitty_grant::testing::FakeGrantService;
-use hermitty_grant::{GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
-use hermitty_notify::{Delivery, Event, EventKind, HostRef, Origin, PaneRef, SessionRef, Template};
-use hermitty_pairing::{DeviceEntry, Platform, PushEntry, Role};
-use hermitty_relay_client::{
+use crabitty_crypto::{Identity, KeyId, KeyStore as _, MemoryKeyStore, PublicKey};
+use crabitty_grant::testing::FakeGrantService;
+use crabitty_grant::{GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
+use crabitty_notify::{Delivery, Event, EventKind, HostRef, Origin, PaneRef, SessionRef, Template};
+use crabitty_pairing::{DeviceEntry, Platform, PushEntry, Role};
+use crabitty_relay_client::{
     Clock, HttpResponse, Intervals, PushOutcome, PushProvider, PushReceiver, PushToken, RelayAgent,
     RelayError, RelayUrl, Sequencer, SignedBy, register_push,
 };
@@ -129,13 +129,13 @@ impl World {
     fn grant(&self, id: &Identity, class: SubjectClass) -> String {
         self.grants.set_now(Some(self.relay.clock.wall_ms() / 1000));
         let u = ServiceUrl::parse("http://127.0.0.1:9/", Service::Relay).unwrap();
-        let out = hermitty_grant::request_grants(
+        let out = crabitty_grant::request_grants(
             &self.grants,
             &u,
             &[Subject {
                 key: id.public(),
                 class,
-                platform: hermitty_grant::Platform::Linux,
+                platform: crabitty_grant::Platform::Linux,
                 install_id: [7; 16],
                 name: None,
             }],
@@ -326,7 +326,7 @@ fn a_delivery_reaches_the_device_sealed_and_opens_with_the_expected_fields() {
     for canary in [CANARY_COMMAND, CANARY_OUTPUT, "/home/u/src"] {
         assert!(!json.contains(canary), "{json}");
     }
-    let want = hermitty_relay_client::encoding::hex_encode(&collapse_id(&w.k_notify, "7"));
+    let want = crabitty_relay_client::encoding::hex_encode(&collapse_id(&w.k_notify, "7"));
     assert_eq!(sent[0].collapse.as_deref(), Some(want.as_str()));
     // Nothing in what the relay holds carries the session name or title
     // in clear (10.5).
@@ -356,12 +356,12 @@ fn gone_drops_the_target() {
         .lock()
         .unwrap()
         .gone
-        .insert(hermitty_relay_client::encoding::hex_encode(&w.push_id));
+        .insert(crabitty_relay_client::encoding::hex_encode(&w.push_id));
     w.push.deliver(&delivery()).unwrap();
     assert_eq!(w.devices.device(&w.phone.key_id()).unwrap().push, None);
 }
 
-fn canned(status: u16, body: &str) -> Result<HttpResponse, hermitty_relay_client::ExchangeError> {
+fn canned(status: u16, body: &str) -> Result<HttpResponse, crabitty_relay_client::ExchangeError> {
     Ok(HttpResponse {
         status,
         headers: vec![("Content-Type".into(), "application/json".into())],

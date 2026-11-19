@@ -19,9 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use hermitty_core::{Pane, PaneOptions, Waker};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseTracking, NamedKey};
-use hermitty_vt_core::{Config, Mode, Screen, Terminal};
+use crabitty_core::{Pane, PaneOptions, Waker};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseTracking, NamedKey};
+use crabitty_vt_core::{Config, Mode, Screen, Terminal};
 
 /// How long a wait lasts before the test fails.
 pub const WAIT: Duration = Duration::from_secs(30);
@@ -33,7 +33,7 @@ pub fn session_binary() -> PathBuf {
     let dir = exe.parent().and_then(Path::parent).expect("target dir");
     dir.join(format!(
         "{}{}",
-        hermitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::SESSION_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ))
 }
@@ -106,7 +106,7 @@ impl Root {
         ] {
             make_private_dir(&dir.join(sub));
         }
-        let cfg_dir = dir.join("config").join(hermitty_brand::DIR_NAME);
+        let cfg_dir = dir.join("config").join(crabitty_brand::DIR_NAME);
         make_private_dir(&cfg_dir);
         std::fs::write(
             cfg_dir.join("config.toml"),
@@ -118,7 +118,7 @@ impl Root {
         let root = Self {
             socket: dir
                 .join("s")
-                .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME)),
+                .join(format!("{}.sock", crabitty_brand::SESSION_SOCKET_NAME)),
             bin: session_binary(),
             dir,
             daemon: None,
@@ -133,7 +133,7 @@ impl Root {
         let path = self
             .dir
             .join("config")
-            .join(hermitty_brand::DIR_NAME)
+            .join(crabitty_brand::DIR_NAME)
             .join("config.toml");
         let mut f = std::fs::OpenOptions::new()
             .append(true)
@@ -155,7 +155,7 @@ impl Root {
     /// The whole environment of every process of this root.
     pub fn env(&self) -> Vec<(String, String)> {
         let d = |s: &str| self.dir.join(s).display().to_string();
-        let p = hermitty_brand::ENV_PREFIX;
+        let p = crabitty_brand::ENV_PREFIX;
         vec![
             ("HOME".into(), d("home")),
             ("XDG_CONFIG_HOME".into(), d("config")),
@@ -197,7 +197,7 @@ impl Root {
              fi\n\
              exec '{bin}' stdio\n",
             log = self.dir.join("ssh.log").display(),
-            remote = hermitty_brand::BINARY_NAME,
+            remote = crabitty_brand::BINARY_NAME,
             bin = self.bin.display(),
         );
         let path = self.dir.join("bin").join("ssh");
@@ -364,8 +364,8 @@ impl Drop for Root {
         // stop, an autostarted or taken-over one): SIGTERM, then SIGKILL.
         #[cfg(target_os = "linux")]
         {
-            let guard = hermitty_sessiond::testing::DaemonGuard::new(
-                hermitty_session_transport::Endpoint {
+            let guard = crabitty_sessiond::testing::DaemonGuard::new(
+                crabitty_session_transport::Endpoint {
                     path: self.socket.clone(),
                 },
             );
@@ -610,15 +610,15 @@ impl Outer {
         }
         let script =
             format!("{line}; s=$?; sleep 1; echo \"EXITED $s\"; stty -a; echo DONE; sleep 10");
-        let mut shell = hermitty_config::model::Shell {
+        let mut shell = crabitty_config::model::Shell {
             program: Some("/bin/sh".into()),
             args: vec!["-c".into(), script],
-            ..hermitty_config::model::Shell::default()
+            ..crabitty_config::model::Shell::default()
         };
         shell.term = Some("xterm-256color".into());
-        let mut command = hermitty_core::env::child_command(
+        let mut command = crabitty_core::env::child_command(
             &shell,
-            &hermitty_core::LaunchOptions::default(),
+            &crabitty_core::LaunchOptions::default(),
             &[],
         );
         command.cwd = Some(root.dir.join("home"));
@@ -632,7 +632,7 @@ impl Outer {
         let size = opts.size;
         let pane = Pane::spawn_local(opts, Arc::new(NoWake)).expect("spawn on a pty");
         let set_size = Box::new(move |p: &Pane, cols: u16, rows: u16| {
-            p.lock().resize(hermitty_vt_core::Size::new(cols, rows));
+            p.lock().resize(crabitty_vt_core::Size::new(cols, rows));
             let mut s = size;
             s.cols = cols;
             s.rows = rows;
@@ -731,12 +731,12 @@ impl Outer {
         assert_eq!(m.kitty.0, 0, "Kitty keyboard flags\n{screen}");
         assert_eq!(
             t.mode(Mode::Dec(25)),
-            hermitty_vt_core::term::ModeState::Set,
+            crabitty_vt_core::term::ModeState::Set,
             "cursor shown\n{screen}"
         );
         assert_eq!(
             t.mode(Mode::Dec(7)),
-            hermitty_vt_core::term::ModeState::Set,
+            crabitty_vt_core::term::ModeState::Set,
             "autowrap\n{screen}"
         );
         let words: Vec<&str> = screen.split_whitespace().collect();

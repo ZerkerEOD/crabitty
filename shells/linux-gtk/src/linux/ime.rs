@@ -7,10 +7,10 @@
 //! line (some IMs use a double or error underline for it). The caret
 //! arrives in characters and is converted to bytes.
 
+use crabitty_core::ImeEvent;
 use gtk4::glib::translate::IntoGlib;
 use gtk4::pango;
 use gtk4::prelude::*;
-use hermitty_core::ImeEvent;
 
 use super::keys::char_to_byte_offset;
 

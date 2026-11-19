@@ -1,6 +1,6 @@
 //! The error every host call can return.
 
-use crate::generated::hermitty::plugin::types as wit;
+use crate::generated::crabitty::plugin::types as wit;
 
 /// Why a host call failed (the WIT `error` variant).
 ///

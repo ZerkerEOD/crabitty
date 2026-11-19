@@ -7,15 +7,15 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use hermitty_core::plugins::{
+use crabitty_core::plugins::{
     BridgeError, BridgeStart, ChannelOpen, HookReplier, HookRequest, NoPanes, PluginBridge,
 };
-use hermitty_plugin_host::runtime::{Runtime, RuntimeError};
-use hermitty_plugin_host::{HostMode, HostOptions, PluginHost};
-use hermitty_plugin_package::store::Layout;
+use crabitty_plugin_host::runtime::{Runtime, RuntimeError};
+use crabitty_plugin_host::{HostMode, HostOptions, PluginHost};
+use crabitty_plugin_package::store::Layout;
 
 struct NoWake;
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }
 
@@ -23,7 +23,7 @@ fn start() -> BridgeStart {
     BridgeStart {
         waker: Arc::new(NoWake),
         panes: Arc::new(NoPanes),
-        commands: Arc::new(hermitty_core::events::CommandLog::new()),
+        commands: Arc::new(crabitty_core::events::CommandLog::new()),
     }
 }
 
@@ -44,7 +44,7 @@ fn host(dir: &TempDir, mode: HostMode) -> PluginHost {
             config: dir.0.join("config"),
             bundled: None,
         },
-        hermitty_config::model::Plugins::default(),
+        crabitty_config::model::Plugins::default(),
     );
     if mode == HostMode::Headless {
         o = o.headless();
@@ -75,7 +75,7 @@ fn hook_answer(h: &mut PluginHost, plugin: &str) -> Option<Vec<u8>> {
 fn the_headless_host_has_no_first_frame_gate_and_fails_open() {
     let dir = TempDir(std::env::temp_dir().join(format!("plugin-headless-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
-    assert!(!hermitty_core::trace::first_frame_presented());
+    assert!(!crabitty_core::trace::first_frame_presented());
     // The GUI's host and runtime still wait for the first frame.
     assert!(matches!(
         Runtime::new(),
@@ -90,7 +90,7 @@ fn the_headless_host_has_no_first_frame_gate_and_fails_open() {
     let mut h = host(&dir, HostMode::Headless);
     assert_eq!(h.start(start()), Ok(()));
     assert!(h.is_started());
-    assert!(!hermitty_core::trace::first_frame_presented());
+    assert!(!crabitty_core::trace::first_frame_presented());
 
     // No such plugin: no decision, at once.
     assert_eq!(hook_answer(&mut h, "dev.example.none"), None);
@@ -159,7 +159,7 @@ fn the_first_calls_on_a_cold_headless_host_are_not_refused_for_its_plugins() {
                     config: dir.0.join("config"),
                     bundled: Some(bundled),
                 },
-                hermitty_config::model::Plugins::default(),
+                crabitty_config::model::Plugins::default(),
             )
             .headless(),
         );

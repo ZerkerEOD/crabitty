@@ -42,16 +42,16 @@ use std::io::{Read as _, Write as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crabitty_broker_client::{
+    AddressPolicy, BrokerUrl, DaemonLink, LinkOptions, RendezvousSink, Ticket, connect_client,
+    duplex,
+};
+use crabitty_crypto::{Identity, KeySigner};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, DeviceRole};
 use exit6_go::{
     Authorizer, BrokerDialer, Hosted, Remote, Search, assert_pane_equal, canaries,
     client_hello_key_shares, contains, files_under, read_tap, wait_for,
 };
-use hermitty_broker_client::{
-    AddressPolicy, BrokerUrl, DaemonLink, LinkOptions, RendezvousSink, Ticket, connect_client,
-    duplex,
-};
-use hermitty_crypto::{Identity, KeySigner};
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, DeviceRole};
 
 const TEST: &str = "exit6_broker_blind";
 /// X25519MLKEM768 (5.1).
@@ -105,7 +105,7 @@ fn the_broker_sees_no_canary_and_only_hybrid_client_hellos() {
 
     h.admin.send(ControlMsg::NewSession {
         name: Some("blind".into()),
-        launch: hermitty_session_proto::intent::Launch::default(),
+        launch: crabitty_session_proto::intent::Launch::default(),
         size: None,
         attach: None,
     });
@@ -153,7 +153,7 @@ fn the_broker_sees_no_canary_and_only_hybrid_client_hellos() {
     title.push(0x07);
     s.output(p, &title);
     let mut osc52 = b"\x1b]52;c;".to_vec();
-    osc52.extend_from_slice(hermitty_relay_client::encoding::b64_encode(&cans[1]).as_bytes());
+    osc52.extend_from_slice(crabitty_relay_client::encoding::b64_encode(&cans[1]).as_bytes());
     osc52.push(0x07);
     s.output(p, &osc52);
     for i in 0..200 {
@@ -225,7 +225,7 @@ fn the_broker_sees_no_canary_and_only_hybrid_client_hellos() {
 struct Echo;
 
 impl RendezvousSink for Echo {
-    fn data_socket(&self, ws: hermitty_ws::WsStream) {
+    fn data_socket(&self, ws: crabitty_ws::WsStream) {
         std::thread::spawn(move || {
             let Ok(mut d) = duplex(ws) else { return };
             let mut buf = vec![0u8; 64 << 10];
@@ -252,14 +252,14 @@ fn the_canary_search_finds_canaries_sent_in_clear() {
     let bin = match exit6_go::broker_bin(true) {
         Ok(b) => b,
         Err(why) => {
-            hermitty_sessiond::testing::skip("exit6_broker_blind_positive_control", &why);
+            crabitty_sessiond::testing::skip("exit6_broker_blind_positive_control", &why);
             return;
         }
     };
     let broker = exit6_go::start_broker(&bin, &Authorizer::None, true);
     let burl = BrokerUrl::parse(&broker.url(), false).expect("broker URL");
     let daemon = Arc::new(Identity::generate().expect("key"));
-    let rid: [u8; 16] = hermitty_crypto::random().expect("random");
+    let rid: [u8; 16] = crabitty_crypto::random().expect("random");
     let link = DaemonLink::start(
         LinkOptions::new(
             burl.clone(),
@@ -273,7 +273,7 @@ fn the_canary_search_finds_canaries_sent_in_clear() {
     assert!(
         wait_for(exit6_go::SLOW, || matches!(
             link.state(),
-            hermitty_session_proto::msg::BrokerState::Registered { .. }
+            crabitty_session_proto::msg::BrokerState::Registered { .. }
         )),
         "the control's link registered: {:?}\n{}",
         link.state(),
@@ -307,13 +307,13 @@ fn the_canary_search_finds_canaries_sent_in_clear() {
             0 => k.clone(),
             1 => {
                 // Standard base64 with padding, as a careless client would.
-                let s = hermitty_relay_client::encoding::b64_encode(k)
+                let s = crabitty_relay_client::encoding::b64_encode(k)
                     .replace('-', "+")
                     .replace('_', "/");
                 format!("{s}{}", "=".repeat((4 - s.len() % 4) % 4)).into_bytes()
             }
-            2 => hermitty_relay_client::encoding::hex_encode(k).into_bytes(),
-            _ => hermitty_session_proto::compress_body(k),
+            2 => crabitty_relay_client::encoding::hex_encode(k).into_bytes(),
+            _ => crabitty_session_proto::compress_body(k),
         };
         let mut framed = b"clear:".to_vec();
         framed.extend_from_slice(&msg);
@@ -348,15 +348,15 @@ fn the_canary_search_finds_canaries_sent_in_clear() {
 
 /// The plaintext control's daemon end: the attach protocol's bytes over
 /// `TlsTransport::plaintext_duplex_for_tests`, echoed.
-struct PlainEcho(hermitty_crypto::PublicKey);
+struct PlainEcho(crabitty_crypto::PublicKey);
 
 impl RendezvousSink for PlainEcho {
-    fn data_socket(&self, ws: hermitty_ws::WsStream) {
+    fn data_socket(&self, ws: crabitty_ws::WsStream) {
         let device = self.0.clone();
         std::thread::spawn(move || {
             let Ok(d) = duplex(ws) else { return };
             let mut t =
-                hermitty_session_tls::TlsTransport::plaintext_duplex_for_tests(d, peer(), device);
+                crabitty_session_tls::TlsTransport::plaintext_duplex_for_tests(d, peer(), device);
             let mut buf = vec![0u8; 64 << 10];
             loop {
                 match t.read(&mut buf) {
@@ -372,15 +372,15 @@ impl RendezvousSink for PlainEcho {
     }
 }
 
-fn peer() -> hermitty_session_transport::PeerInfo {
-    hermitty_session_transport::PeerInfo {
-        kind: hermitty_session_transport::PeerKind::Broker,
+fn peer() -> crabitty_session_transport::PeerInfo {
+    crabitty_session_transport::PeerInfo {
+        kind: crabitty_session_transport::PeerKind::Broker,
         admin: false,
         pid: None,
         uid: None,
         bridge_addr: None,
         device: None,
-        role_ceiling: hermitty_session_transport::Role::ReadOnly,
+        role_ceiling: crabitty_session_transport::Role::ReadOnly,
     }
 }
 
@@ -394,7 +394,7 @@ fn the_canaries_are_found_when_tls_is_turned_off() {
     let bin = match exit6_go::broker_bin(true) {
         Ok(b) => b,
         Err(why) => {
-            hermitty_sessiond::testing::skip("exit6_broker_blind_plaintext_control", &why);
+            crabitty_sessiond::testing::skip("exit6_broker_blind_plaintext_control", &why);
             return;
         }
     };
@@ -402,7 +402,7 @@ fn the_canaries_are_found_when_tls_is_turned_off() {
     let burl = BrokerUrl::parse(&broker.url(), false).expect("broker URL");
     let daemon = Arc::new(Identity::generate().expect("key"));
     let device = Arc::new(Identity::generate().expect("key"));
-    let rid: [u8; 16] = hermitty_crypto::random().expect("random");
+    let rid: [u8; 16] = crabitty_crypto::random().expect("random");
     let link = DaemonLink::start(
         LinkOptions::new(
             burl.clone(),
@@ -416,7 +416,7 @@ fn the_canaries_are_found_when_tls_is_turned_off() {
     assert!(
         wait_for(exit6_go::SLOW, || matches!(
             link.state(),
-            hermitty_session_proto::msg::BrokerState::Registered { .. }
+            crabitty_session_proto::msg::BrokerState::Registered { .. }
         )),
         "the control's link registered"
     );
@@ -437,19 +437,19 @@ fn the_canaries_are_found_when_tls_is_turned_off() {
         Instant::now() + Duration::from_secs(10),
     )
     .expect("through the broker");
-    let mut t = hermitty_session_tls::TlsTransport::plaintext_duplex_for_tests(
+    let mut t = crabitty_session_tls::TlsTransport::plaintext_duplex_for_tests(
         duplex(ws).expect("duplex"),
         peer(),
         daemon.public(),
     );
     let cans = canaries(64);
     let mut enc =
-        hermitty_session_proto::Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+        crabitty_session_proto::Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false);
     let mut out = Vec::new();
     for (i, k) in cans.iter().enumerate() {
         enc.encode(
-            &hermitty_session_proto::Message::Input(hermitty_session_proto::msg::InputMsg::Input {
-                pane: hermitty_session_proto::ids::PaneId(1),
+            &crabitty_session_proto::Message::Input(crabitty_session_proto::msg::InputMsg::Input {
+                pane: crabitty_session_proto::ids::PaneId(1),
                 input_seq: u32::try_from(i).expect("seq") + 1,
                 bytes: k.clone(),
             }),

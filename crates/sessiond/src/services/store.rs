@@ -19,8 +19,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hermitty_crypto::KeyId;
-use hermitty_grant::{Service, ServiceUrl};
+use crabitty_crypto::KeyId;
+use crabitty_grant::{Service, ServiceUrl};
 use serde::{Deserialize, Serialize};
 
 /// The state file in `<state>/sessiond` (17).
@@ -31,13 +31,13 @@ pub const SERVICES_FILE_MAX: usize = 16 << 10;
 /// The key-store service of credentials (4.1).
 #[must_use]
 pub fn credential_service() -> String {
-    format!("{}.services", hermitty_brand::APP_ID)
+    format!("{}.services", crabitty_brand::APP_ID)
 }
 
 /// The key-store service of grants (4.1).
 #[must_use]
 pub fn grant_service() -> String {
-    format!("{}.grants", hermitty_brand::APP_ID)
+    format!("{}.grants", crabitty_brand::APP_ID)
 }
 
 /// The key-store name of a grant for `svc` and `sub` (4.1).
@@ -98,7 +98,7 @@ impl ServicesFile {
     /// # Errors
     /// Anything else.
     pub fn parse(b: &[u8]) -> Result<Self, String> {
-        if !hermitty_relay_client::answers::json_shape_ok(b, 2) {
+        if !crabitty_relay_client::answers::json_shape_ok(b, 2) {
             return Err("not strict JSON".into());
         }
         let f: Self = serde_json::from_slice(b).map_err(|_| "malformed".to_owned())?;

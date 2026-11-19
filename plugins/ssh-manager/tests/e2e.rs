@@ -25,15 +25,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_api::{Capability, TrustLevel};
-use hermitty_plugin_host::service::{
+use crabitty_plugin_api::{Capability, TrustLevel};
+use crabitty_plugin_host::service::{
     HostCalls, LaunchPlan, SERVICE_MEMORY, ServiceContext, ServiceHandle, Timing, launch_with,
 };
-use hermitty_plugin_host::service_broker::{Broker, BrokerConfig, MemoryAudit};
-use hermitty_plugin_rpc::api::{ActionContext, Activation, KeyValue, WitError};
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::value::{Reader, Value};
-use hermitty_plugin_ssh_manager::ui::{
+use crabitty_plugin_host::service_broker::{Broker, BrokerConfig, MemoryAudit};
+use crabitty_plugin_rpc::api::{ActionContext, Activation, KeyValue, WitError};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::value::{Reader, Value};
+use crabitty_plugin_ssh_manager::ui::{
     Button, FormEvent, ListRow, Profile, Prompt, RowEvent, UiEvent,
 };
 
@@ -45,7 +45,7 @@ fn bin_dir() -> PathBuf {
 }
 
 fn launcher() -> PathBuf {
-    let p = bin_dir().join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
+    let p = bin_dir().join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
     assert!(
         p.is_file(),
         "{} is missing: build the workspace binaries first (`just test` does)",
@@ -55,7 +55,7 @@ fn launcher() -> PathBuf {
 }
 
 fn managed_name() -> String {
-    format!("{}.conf", hermitty_brand::DIR_NAME)
+    format!("{}.conf", crabitty_brand::DIR_NAME)
 }
 
 /// Records every call the plugin makes outside the broker and answers
@@ -196,7 +196,7 @@ impl Fixture {
             .iter()
             .map(|s| Capability::parse(s).unwrap())
             .collect();
-        let layout = hermitty_plugin_package::store::Layout {
+        let layout = crabitty_plugin_package::store::Layout {
             data: self.path("app/data"),
             state: self.path("app/state"),
             cache: self.path("app/cache"),
@@ -238,7 +238,7 @@ impl Fixture {
         let h = launch_with(&plan, &granted, ctx).unwrap_or_else(|e| panic!("launch failed: {e}"));
         let info = Activation {
             reason: "onStartupFinished".into(),
-            api_version: hermitty_plugin_api::API_VERSION.into(),
+            api_version: crabitty_plugin_api::API_VERSION.into(),
             host_version: "0.0.0".into(),
             granted,
             restored_state: None,

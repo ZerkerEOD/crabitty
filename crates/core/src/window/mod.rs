@@ -54,17 +54,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_config::Config;
-use hermitty_pty::{ExitStatus, WinSize};
-use hermitty_render::{
+use crabitty_config::Config;
+use crabitty_pty::{ExitStatus, WinSize};
+use crabitty_render::{
     Backend, BackendError, CaptureOutcome, ChromeItem, GridGeometry, Highlight, HighlightKind,
     Preedit, RectKind, Renderer, Scene, SceneView, Span, SurfaceSize, ViewInput, ViewKey, Viewport,
 };
-use hermitty_text::{Discovery, FontSystem};
-use hermitty_vt_core::event::ClipboardRequestId;
-use hermitty_vt_core::grid::RowId;
-use hermitty_vt_core::input::{Key, MouseButton};
-use hermitty_vt_core::term::WorkingDirectory;
+use crabitty_text::{Discovery, FontSystem};
+use crabitty_vt_core::event::ClipboardRequestId;
+use crabitty_vt_core::grid::RowId;
+use crabitty_vt_core::input::{Key, MouseButton};
+use crabitty_vt_core::term::WorkingDirectory;
 
 use crate::action::ActionRegistry;
 use crate::chrome::{
@@ -336,7 +336,7 @@ impl PaneState {
         }
     }
 
-    fn scroll_back_in(&self, t: &hermitty_vt_core::Terminal) -> u32 {
+    fn scroll_back_in(&self, t: &crabitty_vt_core::Terminal) -> u32 {
         let Some(top) = self.scroll_top else { return 0 };
         let grid = t.grid();
         let bottom = grid.active_row_id(0).0;
@@ -345,7 +345,7 @@ impl PaneState {
         sb as u32
     }
 
-    fn viewport_top(&self, t: &hermitty_vt_core::Terminal) -> RowId {
+    fn viewport_top(&self, t: &crabitty_vt_core::Terminal) -> RowId {
         RowId(t.grid().active_row_id(0).0 - u64::from(self.scroll_back_in(t)))
     }
 
@@ -359,7 +359,7 @@ impl PaneState {
     }
 
     /// Runs `f` on the locked terminal and writes any replies it produced.
-    fn with_term<R>(&self, f: impl FnOnce(&mut hermitty_vt_core::Terminal) -> R) -> R {
+    fn with_term<R>(&self, f: impl FnOnce(&mut crabitty_vt_core::Terminal) -> R) -> R {
         let mut replies = Vec::new();
         let r = {
             let mut t = self.pane.lock();
@@ -403,7 +403,7 @@ enum Pending {
     },
     /// A session intent the daemon wants confirmed, resent with
     /// `confirmed = true` on yes (remote-sessions spec 5.6).
-    SessionIntent(hermitty_session_proto::intent::Intent),
+    SessionIntent(crabitty_session_proto::intent::Intent),
     /// A daemon plugin's or grant's question (`ConfirmRequest`).
     SessionConfirm(u64),
     /// A session pane's clipboard read (spec 5.8).
@@ -634,7 +634,7 @@ impl TerminalWindow {
         mut renderer: Renderer,
     ) -> Self {
         model.set_rules(
-            config.tabs.new_tab_position == hermitty_config::model::NewTabPosition::AfterCurrent,
+            config.tabs.new_tab_position == crabitty_config::model::NewTabPosition::AfterCurrent,
             true,
         );
         let mut registry = ActionRegistry::new();
@@ -917,7 +917,7 @@ impl TerminalWindow {
     /// Whether `window.decorations` asks for a title bar and frame (the
     /// initial state; later changes arrive as [`Host::set_decorations`]).
     pub fn decorations(&self) -> bool {
-        self.config.window.decorations == hermitty_config::model::Decorations::Auto
+        self.config.window.decorations == crabitty_config::model::Decorations::Auto
     }
 
     /// The focused pane.
@@ -1336,7 +1336,7 @@ impl TerminalWindow {
     /// Whether the strip shows with `tabs` tabs (`tabs.show`; a drawn
     /// caption is always shown outside full screen).
     fn strip_visible(&self, tabs: usize) -> bool {
-        use hermitty_config::model::TabBarMode;
+        use crabitty_config::model::TabBarMode;
         let caption = self.caption == CaptionMode::Drawn && !self.fullscreen;
         // A session window always shows its strip: the chip names the
         // session and its connection (remote-sessions 10.1).
@@ -1352,7 +1352,7 @@ impl TerminalWindow {
     fn strip_height_for(&self, tabs: usize) -> u32 {
         let g = self.renderer.geometry();
         let show = if self.session.is_some() {
-            hermitty_config::model::TabBarMode::Always
+            crabitty_config::model::TabBarMode::Always
         } else {
             self.config.tabs.show
         };
@@ -1568,7 +1568,7 @@ impl TerminalWindow {
     /// as shown follows. The caller carries out the effects.
     fn apply_intent(
         &mut self,
-        i: &hermitty_session_proto::intent::Intent,
+        i: &crabitty_session_proto::intent::Intent,
         now: Instant,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
         self.apply_intent_with(i, now, true)
@@ -1579,7 +1579,7 @@ impl TerminalWindow {
     /// shell).
     fn apply_intent_with(
         &mut self,
-        i: &hermitty_session_proto::intent::Intent,
+        i: &crabitty_session_proto::intent::Intent,
         now: Instant,
         restore_close: bool,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
@@ -1591,7 +1591,7 @@ impl TerminalWindow {
     /// and `DragDivider`, whose outcome depends on it.
     fn apply_intent_in(
         &mut self,
-        i: &hermitty_session_proto::intent::Intent,
+        i: &crabitty_session_proto::intent::Intent,
         now: Instant,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
         self.apply_intent_geo(i, now, true, true)
@@ -1599,7 +1599,7 @@ impl TerminalWindow {
 
     fn apply_intent_geo(
         &mut self,
-        i: &hermitty_session_proto::intent::Intent,
+        i: &crabitty_session_proto::intent::Intent,
         now: Instant,
         restore_close: bool,
         in_pixels: bool,
@@ -1611,7 +1611,7 @@ impl TerminalWindow {
             return Ok(Vec::new());
         }
         let after_current = self.config.tabs.new_tab_position
-            == hermitty_config::model::NewTabPosition::AfterCurrent;
+            == crabitty_config::model::NewTabPosition::AfterCurrent;
         self.model.set_rules(after_current, restore_close);
         let r = if in_pixels {
             let bounds = self.content_bounds();
@@ -1753,7 +1753,7 @@ impl TerminalWindow {
     /// Selection spans of a pane in viewport coordinates.
     fn spans_of(
         st: &PaneState,
-        t: &hermitty_vt_core::Terminal,
+        t: &crabitty_vt_core::Terminal,
         sb: u32,
         separators: &str,
     ) -> Vec<Span> {
@@ -1774,7 +1774,7 @@ impl TerminalWindow {
         &self,
         id: PaneId,
         st: &PaneState,
-        t: &hermitty_vt_core::Terminal,
+        t: &crabitty_vt_core::Terminal,
         sb: u32,
     ) -> Vec<Highlight> {
         let mut out = Vec::new();

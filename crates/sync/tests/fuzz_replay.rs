@@ -5,16 +5,16 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_sync::fuzz::{FUZZ_EPOCH, FUZZ_ID, FUZZ_KEY, FUZZ_NS};
-use hermitty_sync::{SyncKey, SyncState, blob_id, seal_blob};
+use crabitty_sync::fuzz::{FUZZ_EPOCH, FUZZ_ID, FUZZ_KEY, FUZZ_NS};
+use crabitty_sync::{SyncKey, SyncState, blob_id, seal_blob};
 
 type Body = fn(&[u8]);
 
 const TARGETS: &[(&str, Body)] = &[
-    ("sync_blob", hermitty_sync::fuzz::sync_blob),
-    ("sync_answers", hermitty_sync::fuzz::sync_answers),
-    ("sync_state", hermitty_sync::fuzz::sync_state),
-    ("sync_config", hermitty_sync::fuzz::sync_config),
+    ("sync_blob", crabitty_sync::fuzz::sync_blob),
+    ("sync_answers", crabitty_sync::fuzz::sync_answers),
+    ("sync_state", crabitty_sync::fuzz::sync_state),
+    ("sync_config", crabitty_sync::fuzz::sync_config),
 ];
 
 fn base() -> PathBuf {

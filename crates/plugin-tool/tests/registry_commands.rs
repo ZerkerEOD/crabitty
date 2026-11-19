@@ -15,7 +15,7 @@ fn bin() -> PathBuf {
         .expect("target dir")
         .join(format!(
             "{}{}",
-            hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+            crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
             std::env::consts::EXE_SUFFIX
         ))
 }
@@ -49,7 +49,7 @@ impl Env {
         c.args(args)
             .env_clear()
             .env(
-                format!("{}_CONFIG", hermitty_brand::ENV_PREFIX),
+                format!("{}_CONFIG", crabitty_brand::ENV_PREFIX),
                 self.root.join("config/config.toml"),
             )
             .env("HOME", self.root.join("home"))

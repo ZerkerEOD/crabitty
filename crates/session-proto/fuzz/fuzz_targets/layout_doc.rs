@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_session_proto::fuzz::layout_doc(data);
+    crabitty_session_proto::fuzz::layout_doc(data);
 });

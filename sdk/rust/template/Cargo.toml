@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 [dependencies]
 # Inside this repository; a third-party plugin depends on the published SDK
 # version instead (nothing is published yet).
-hermitty-plugin-sdk = { path = ".." }
+crabitty-plugin-sdk = { path = ".." }
 
 [profile.release]
 opt-level = "s"

@@ -1,5 +1,5 @@
 # Inline tables everywhere.
-theme = { dark = "hermit-crimson", light = "sand-dollar" }
+theme = { dark = "crab-crimson", light = "sand-dollar" }
 font = { size = 13.0, family = ["Iosevka"] }
 cursor = {shape="underline"}
 shell = { env = { EDITOR = "nvim" }, login = true }

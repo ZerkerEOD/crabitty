@@ -33,14 +33,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_api::{Capability, GrantMode, PluginKind, TrustLevel};
-use hermitty_plugin_package::store::Layout;
-use hermitty_plugin_rpc::api::{
+use crabitty_plugin_api::{Capability, GrantMode, PluginKind, TrustLevel};
+use crabitty_plugin_package::store::Layout;
+use crabitty_plugin_rpc::api::{
     Command, FsListArgs, FsOpenArgs, FsReplaceArgs, FsReplaceIfArgs, FsStatArgs, OpenMode, Output,
     ProcessRunArgs, WitError, names,
 };
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::value::Value;
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::value::Value;
 
 use crate::service_argv::{self, PathRules};
 use crate::service_askpass::{AskpassServer, AskpassUi};
@@ -124,7 +124,7 @@ impl CapabilityAudit for MemoryAudit {
 
 /// The broker's uses into the host's capability log (spec 7.2): the same
 /// `<state>/plugins/capability-log.jsonl` the component calls write
-/// (`hermitty_plugin_package::grants::CapabilityLog`, through the
+/// (`crabitty_plugin_package::grants::CapabilityLog`, through the
 /// [`crate::seams::CapabilityLog`] the host was given), refused attempts
 /// marked `denied`.
 #[derive(Clone)]
@@ -253,7 +253,7 @@ impl BrokerConfig {
             protected,
             program_dirs: default_program_dirs(),
             runtime_dir: env("XDG_RUNTIME_DIR")
-                .map(|d| PathBuf::from(d).join(hermitty_brand::DIR_NAME)),
+                .map(|d| PathBuf::from(d).join(crabitty_brand::DIR_NAME)),
             askpass: None,
             askpass_ui: None,
             agent_socket: env("SSH_AUTH_SOCK").map(PathBuf::from),
@@ -348,13 +348,13 @@ impl Broker {
                 | names::FS_REPLACE_IF
                 | names::PROCESS_RUN
                 | names::PROCESS_HAS_ASKPASS
-                | hermitty_plugin_rpc::remote::names::NET_CONNECT
+                | crabitty_plugin_rpc::remote::names::NET_CONNECT
         )
     }
 
     /// Runs one brokered call from its encoded arguments.
     pub fn call(&self, name: &str, args: &[u8]) -> Brokered {
-        let bad = |e: hermitty_plugin_rpc::value::ValueError| Brokered {
+        let bad = |e: crabitty_plugin_rpc::value::ValueError| Brokered {
             response: Response::Failed(format!("{name}: {e}")),
             file: None,
         };
@@ -395,8 +395,8 @@ impl Broker {
                 Ok((cmd,)) => Brokered::value(&self.process_run(cmd)),
                 Err(e) => bad(e),
             },
-            hermitty_plugin_rpc::remote::names::NET_CONNECT => {
-                match hermitty_plugin_rpc::remote::NetConnectArgs::from_bytes(args) {
+            crabitty_plugin_rpc::remote::names::NET_CONNECT => {
+                match crabitty_plugin_rpc::remote::NetConnectArgs::from_bytes(args) {
                     Ok((host, port)) => match self.net_connect(&host, port) {
                         Ok(f) => Brokered {
                             response: Response::Returned(Ok::<u32, WitError>(0).to_bytes()),
@@ -721,7 +721,7 @@ impl Broker {
                 #[cfg(windows)]
                 env.insert(
                     "SSH_AUTH_SOCK".to_owned(),
-                    format!(r"\\.\pipe\{}-no-agent", hermitty_brand::DIR_NAME),
+                    format!(r"\\.\pipe\{}-no-agent", crabitty_brand::DIR_NAME),
                 );
             }
         }
@@ -996,7 +996,7 @@ mod tests {
     /// target, the socket passed as a file, every attempt audited.
     #[test]
     fn net_connect_passes_a_socket_for_the_granted_target_only() {
-        use hermitty_plugin_rpc::remote::names::NET_CONNECT;
+        use crabitty_plugin_rpc::remote::names::NET_CONNECT;
         let root = scratch("netconnect");
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
-use hermitty_relay_client::{Exchange as _, ExchangeError, HttpRequest, RelayUrl};
+use crabitty_relay_client::{Exchange as _, ExchangeError, HttpRequest, RelayUrl};
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::ServerCertVerifier as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
@@ -447,7 +447,7 @@ fn ok(body: &[u8]) -> Reply {
     Reply::Bytes(b)
 }
 
-fn transport(r: Result<hermitty_relay_client::HttpResponse, ExchangeError>) -> String {
+fn transport(r: Result<crabitty_relay_client::HttpResponse, ExchangeError>) -> String {
     match r {
         Err(ExchangeError::Transport(m)) => m,
         other => panic!("expected a transport error, got {other:?}"),

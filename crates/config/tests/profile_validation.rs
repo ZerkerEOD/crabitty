@@ -2,10 +2,10 @@
 //! key is checked like the key it overrides; names are 1 to 64 bytes
 //! without control characters and not starting with `auto:`.
 
-use hermitty_config::model::{CursorShape, Profile, ThemeSetting};
-use hermitty_config::{Config, Diagnostic, Layer, Rejected, Severity, parse_str, validate};
+use crabitty_config::model::{CursorShape, Profile, ThemeSetting};
+use crabitty_config::{Config, Diagnostic, Layer, Rejected, Severity, parse_str, validate};
 
-fn errors(r: Result<hermitty_config::Loaded, Rejected>) -> Vec<Diagnostic> {
+fn errors(r: Result<crabitty_config::Loaded, Rejected>) -> Vec<Diagnostic> {
     let rejected = r.expect_err("expected the parse to be rejected");
     rejected
         .diagnostics
@@ -45,7 +45,7 @@ persistent = true
 monitor = { activity = true, silence = 300 }
 
 [profile."WSL: Ubuntu"]
-theme = "hermit-crimson"
+theme = "crab-crimson"
 "##;
     let loaded = parse_str(text, Layer::User).unwrap();
     assert!(loaded.warnings.is_empty(), "{:#?}", loaded.warnings);
@@ -72,7 +72,7 @@ theme = "hermit-crimson"
         scrollback_lines: Some(50_000.into()),
         shell_integration: Some(false),
         persistent: true,
-        monitor: hermitty_config::remote::ProfileMonitor {
+        monitor: crabitty_config::remote::ProfileMonitor {
             activity: true,
             silence: 300,
         },
@@ -80,11 +80,11 @@ theme = "hermit-crimson"
     assert_eq!(*p, want);
     assert_eq!(
         c.profile["WSL: Ubuntu"].theme,
-        Some(ThemeSetting::Name("hermit-crimson".into()))
+        Some(ThemeSetting::Name("crab-crimson".into()))
     );
     assert_eq!(validate(&c), Ok(()));
     // Resolution through the config crate's `resolve`.
-    let r = hermitty_config::profile::resolve(&c, "work").unwrap();
+    let r = crabitty_config::profile::resolve(&c, "work").unwrap();
     assert_eq!(r.font.size, 13.0);
     assert!(!r.shell_integration.enabled);
     assert_eq!(r.scrollback.lines.get(), Some(50_000));
@@ -101,9 +101,9 @@ fn a_profile_may_keep_unlimited_or_many_lines() {
     .unwrap()
     .config;
     assert_eq!(validate(&c), Ok(()));
-    let big = hermitty_config::profile::resolve(&c, "big").unwrap();
+    let big = crabitty_config::profile::resolve(&c, "big").unwrap();
     assert!(big.scrollback.lines.is_unlimited());
-    let huge = hermitty_config::profile::resolve(&c, "huge").unwrap();
+    let huge = crabitty_config::profile::resolve(&c, "huge").unwrap();
     assert_eq!(huge.scrollback.lines.get(), Some(3_000_000));
     let d = only_error("[profile.w]\nscrollback_lines = \"lots\"\n");
     assert!(d.message.contains("unlimited"), "{d}");
@@ -208,7 +208,7 @@ fn profiles_merge_across_layers_key_by_key() {
     )
     .unwrap();
     std::fs::write(&user, "[profile.w]\nfont_size = 14\n").unwrap();
-    let loaded = hermitty_config::load(&hermitty_config::Sources {
+    let loaded = crabitty_config::load(&crabitty_config::Sources {
         system: Some(system),
         user: Some(user),
         overrides: vec!["profile.w.title=\"T\"".into()],

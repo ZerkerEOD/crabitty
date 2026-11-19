@@ -2,8 +2,8 @@
 //! is unchanged by an empty edit list, and each edit changes exactly the
 //! bytes it should (asserted on the whole output).
 
-use hermitty_config::edit::{self, Edit, EditError, Table, Value};
-use hermitty_config::{Layer, parse_str};
+use crabitty_config::edit::{self, Edit, EditError, Table, Value};
+use crabitty_config::{Layer, parse_str};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/edit-corpus");
 
@@ -58,7 +58,7 @@ fn unset(path: &str) -> Edit {
     Edit::unset(path)
 }
 
-fn loads(text: &str) -> hermitty_config::Config {
+fn loads(text: &str) -> crabitty_config::Config {
     match parse_str(text, Layer::User) {
         Ok(l) => l.config,
         Err(r) => panic!("{text}\nrejected: {:?}", r.diagnostics),
@@ -103,7 +103,7 @@ fn set_existing_value_keeps_its_line_comment() {
         apply(&c, &[set("theme", "sand-dollar")]),
         replaced(
             &c,
-            "theme = \"hermit-crimson\" # the default",
+            "theme = \"crab-crimson\" # the default",
             "theme = \"sand-dollar\" # the default"
         )
     );
@@ -355,7 +355,7 @@ fn theme_switches_between_name_and_pair() {
         out,
         replaced(
             &c,
-            "theme = \"hermit-crimson\" #",
+            "theme = \"crab-crimson\" #",
             "theme = { dark = \"a\", light = \"b\" } #"
         )
     );
@@ -364,7 +364,7 @@ fn theme_switches_between_name_and_pair() {
         apply(&i, &[set("theme", "x")]),
         replaced(
             &i,
-            "{ dark = \"hermit-crimson\", light = \"sand-dollar\" }",
+            "{ dark = \"crab-crimson\", light = \"sand-dollar\" }",
             "\"x\""
         )
     );
@@ -393,11 +393,7 @@ fn unset_removes_the_line_and_keeps_comments_above() {
     );
     assert_eq!(
         apply(&c, &[unset("theme")]),
-        replaced(
-            &c,
-            "theme = \"hermit-crimson\" # the default, for now\n",
-            ""
-        )
+        replaced(&c, "theme = \"crab-crimson\" # the default, for now\n", "")
     );
 }
 
@@ -710,7 +706,7 @@ fn several_edits_apply_in_order() {
 #[test]
 fn reset_restores_the_default() {
     let c = corpus("comments.toml");
-    let defaults = hermitty_config::Config::default();
+    let defaults = crabitty_config::Config::default();
     let before = loads(&c);
     assert_ne!(before.font.size, defaults.font.size);
     let after = loads(&apply(&c, &[unset("font.size")]));

@@ -15,8 +15,8 @@ target="${CARGO_TARGET_DIR:-$root/target}"
     CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=true \
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_STRIP=true \
     CARGO_PROFILE_RELEASE_DEBUG=0 \
-    cargo build -p hermitty-plugin-agents-ui --release --target wasm32-wasip2 "$@")
-cp "$target/wasm32-wasip2/release/hermitty_plugin_agents_ui.wasm" "$here/pkg/agents-ui.wasm"
+    cargo build -p crabitty-plugin-agents-ui --release --target wasm32-wasip2 "$@")
+cp "$target/wasm32-wasip2/release/crabitty_plugin_agents_ui.wasm" "$here/pkg/agents-ui.wasm"
 if command -v wasm-tools >/dev/null; then
     wasm-tools validate "$here/pkg/agents-ui.wasm"
 fi

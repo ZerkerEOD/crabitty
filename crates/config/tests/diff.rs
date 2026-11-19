@@ -1,7 +1,7 @@
 //! Diffing snapshots into typed changes, and the scope table (renderer spec
 //! sections 11.2 and 11.4).
 
-use hermitty_config::{ApplyScope, Change, Config, Layer, SETTINGS, Section, diff, parse_str};
+use crabitty_config::{ApplyScope, Change, Config, Layer, SETTINGS, Section, diff, parse_str};
 
 /// A non-default value for every key except `version`, in TOML syntax.
 const NON_DEFAULT: &[(&str, &str)] = &[
@@ -10,7 +10,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     // `theme` changes.
     (
         "theme",
-        "{ dark = \"hermit-crimson\", light = \"sand-dollar\" }",
+        "{ dark = \"crab-crimson\", light = \"sand-dollar\" }",
     ),
     ("default_profile", "\"work\""),
     ("profile_detection.enabled", "false"),
@@ -235,7 +235,7 @@ fn every_key_is_detected_with_its_section_and_scope() {
             .unwrap_or_else(|r| panic!("{path}: {:#?}", r.diagnostics))
             .config;
         let changes = diff(&base, &new);
-        let scope = hermitty_config::scope_of(path).unwrap();
+        let scope = crabitty_config::scope_of(path).unwrap();
         assert_eq!(
             changes,
             [Change {

@@ -11,13 +11,13 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::layout::PaneId;
-use hermitty_core::notify::NotificationId;
-use hermitty_core::{
+use crabitty_config::ActionRef;
+use crabitty_core::layout::PaneId;
+use crabitty_core::notify::NotificationId;
+use crabitty_core::{
     InputEvent, KeyInput, MenuItem, MouseInput, MouseInputKind, PointerShape, ProgramPointer,
 };
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
 use support::{Harness, Spawned, config, record_spawns};
 
 fn act(h: &mut Harness, action: &str) {
@@ -28,7 +28,7 @@ fn act(h: &mut Harness, action: &str) {
 fn spawning(
     cols: u16,
     rows: u16,
-    c: hermitty_config::Config,
+    c: crabitty_config::Config,
 ) -> (Harness, Arc<Mutex<Vec<Spawned>>>) {
     let mut h = Harness::with_config(cols, rows, c);
     let s = record_spawns(&mut h.window, h.waker.clone());
@@ -287,7 +287,7 @@ fn themes_are_listed_previewed_and_restored() {
     assert_ne!(coral, classic);
     assert_eq!(
         h.window.config().theme,
-        hermitty_config::model::ThemeSetting::Name("coral-reef".into())
+        crabitty_config::model::ThemeSetting::Name("coral-reef".into())
     );
     // An invalid name is refused.
     let bad = ActionRef::parse("set_theme:../x").unwrap();
@@ -413,11 +413,11 @@ fn progress_reaches_the_tab_and_the_taskbar() {
     h.output(b"\x1b]9;4;1;40\x07");
     assert_eq!(
         h.window.chrome_model().tabs[0].progress,
-        Some(hermitty_core::chrome::TabProgress::Normal(40))
+        Some(crabitty_core::chrome::TabProgress::Normal(40))
     );
     assert_eq!(
         h.host.progress.last(),
-        Some(&Some(hermitty_core::chrome::TabProgress::Normal(40)))
+        Some(&Some(crabitty_core::chrome::TabProgress::Normal(40)))
     );
     h.output(b"\x1b]9;4;0\x07");
     assert_eq!(h.window.chrome_model().tabs[0].progress, None);
@@ -580,13 +580,13 @@ fn a_tab_moves_to_a_new_window_with_its_panes() {
     assert_eq!(tab.config(), h.window.config());
     assert_eq!(tab.config(), &config());
     let waker = Arc::new(support::TestWaker::default());
-    let renderer = hermitty_core::render::Renderer::new(
+    let renderer = crabitty_core::render::Renderer::new(
         support::fonts(),
-        hermitty_core::apply::render_options(&config()),
-        support::surface_for(hermitty_vt_core::Size::new(40, 8), &config()),
+        crabitty_core::apply::render_options(&config()),
+        support::surface_for(crabitty_vt_core::Size::new(40, 8), &config()),
     );
     let mut w =
-        hermitty_core::TerminalWindow::from_detached_tab(config(), tab, renderer, waker.clone());
+        crabitty_core::TerminalWindow::from_detached_tab(config(), tab, renderer, waker.clone());
     assert_eq!(w.pane_ids(), [pane]);
     // Its output now wakes the new window.
     let seen = waker.count();

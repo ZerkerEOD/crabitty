@@ -34,7 +34,7 @@ pub const PUSH_FILE_MAX: usize = 64 << 10;
 pub const MAX_RELAYS: usize = 16;
 /// Most hosts in the index: the receiver's daemon bound (current and
 /// previous epoch each: 128 keys, Phase 6 spec 10.3).
-pub const MAX_HOSTS: usize = hermitty_relay_client::push::MAX_DAEMONS;
+pub const MAX_HOSTS: usize = crabitty_relay_client::push::MAX_DAEMONS;
 /// Longest relay URL (no credential), host name or failure code.
 pub const MAX_URL: usize = 2048;
 /// Longest host name kept.
@@ -236,7 +236,7 @@ impl PushFile {
         if b.len() > PUSH_FILE_MAX {
             return Err(StateError::Damaged("over 64 KiB"));
         }
-        if !hermitty_relay_client::answers::json_shape_ok(b, 4) {
+        if !crabitty_relay_client::answers::json_shape_ok(b, 4) {
             return Err(StateError::Damaged("not strict JSON"));
         }
         let f: Self = serde_json::from_slice(b).map_err(|_| StateError::Damaged("bad JSON"))?;
@@ -300,7 +300,7 @@ impl PushFile {
     pub fn push_ids(&self) -> Vec<[u8; 16]> {
         let mut out: Vec<[u8; 16]> = Vec::new();
         for r in &self.relays {
-            if let Some(id) = hermitty_relay_client::encoding::hex_decode::<16>(&r.push_id)
+            if let Some(id) = crabitty_relay_client::encoding::hex_decode::<16>(&r.push_id)
                 && !out.contains(&id)
             {
                 out.push(id);

@@ -61,7 +61,7 @@ impl Default for NetLimits {
                 per_minute: 300,
                 burst: 64,
             },
-            handshake_timeout: hermitty_session_tls::TlsProfile::HANDSHAKE_TIMEOUT,
+            handshake_timeout: crabitty_session_tls::TlsProfile::HANDSHAKE_TIMEOUT,
             per_addr_unpaired: Rate {
                 per_minute: 5,
                 burst: 5,

@@ -10,17 +10,17 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 pub(crate) fn main(args: &[OsString]) -> ExitCode {
-    let name = hermitty_brand::SESSION_BINARY_NAME;
+    let name = crabitty_brand::SESSION_BINARY_NAME;
     if let Some(a) = args.first() {
         eprintln!("{name}: stdio: unknown argument {a:?}");
         return ExitCode::from(crate::EXIT_USAGE);
     }
-    let Some(dirs) = hermitty_config::dirs::AppDirs::from_env() else {
+    let Some(dirs) = crabitty_config::dirs::AppDirs::from_env() else {
         eprintln!("{name}: no home or application data directory");
         return ExitCode::FAILURE;
     };
-    match hermitty_session_transport::Endpoint::from_env_or(&dirs) {
-        Ok(e) => hermitty_session_transport::run_bridge(&e),
+    match crabitty_session_transport::Endpoint::from_env_or(&dirs) {
+        Ok(e) => crabitty_session_transport::run_bridge(&e),
         Err(e) => {
             eprintln!("{name}: {e}");
             ExitCode::FAILURE

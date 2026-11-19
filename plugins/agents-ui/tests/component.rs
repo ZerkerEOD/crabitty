@@ -14,19 +14,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::layout::{PaneId, TabId, WindowId};
-use hermitty_core::plugins::{
+use crabitty_config::ActionRef;
+use crabitty_core::layout::{PaneId, TabId, WindowId};
+use crabitty_core::plugins::{
     BridgeStart, ChannelOpen, Invocation, PaneAccess, PaneAccessError, PaneSnapshot, PluginBridge,
     PluginRequest, RemoteRequest, SessionSnapshot, UiEvent,
 };
-use hermitty_plugin_agents_ui::schema::{Agent, ClientMsg, ServerMsg, SessionView, State};
-use hermitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
-use hermitty_plugin_api::{Manifest, TrustLevel};
-use hermitty_plugin_host::{HostOptions, HostServices, PluginHost};
-use hermitty_plugin_package::grants::{Grant, GrantHow, Grants};
-use hermitty_plugin_package::store::Layout;
-use hermitty_plugin_testkit::{InProcessCompiler, Testkit};
+use crabitty_plugin_agents_ui::schema::{Agent, ClientMsg, ServerMsg, SessionView, State};
+use crabitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
+use crabitty_plugin_api::{Manifest, TrustLevel};
+use crabitty_plugin_host::{HostOptions, HostServices, PluginHost};
+use crabitty_plugin_package::grants::{Grant, GrantHow, Grants};
+use crabitty_plugin_package::store::Layout;
+use crabitty_plugin_testkit::{InProcessCompiler, Testkit};
 
 const ID: &str = "io.zerkersec.agents-ui";
 const WAIT: Duration = Duration::from_secs(60);
@@ -36,7 +36,7 @@ fn pkg() -> PathBuf {
 }
 
 struct NoWake;
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }
 
@@ -96,8 +96,8 @@ impl Drop for Gui {
 
 impl Gui {
     fn start() -> Self {
-        if !hermitty_core::trace::first_frame_presented() {
-            hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "test");
+        if !crabitty_core::trace::first_frame_presented() {
+            crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "test");
         }
         static N: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
@@ -121,19 +121,19 @@ impl Gui {
         let wasm = std::fs::read(pkg().join("agents-ui.wasm")).unwrap();
         std::fs::write(dir.join("agents-ui.wasm"), &wasm).unwrap();
         let index = ManifestIndex {
-            api_version: hermitty_plugin_api::API_VERSION.into(),
+            api_version: crabitty_plugin_api::API_VERSION.into(),
             entries: vec![IndexEntry {
                 manifest: manifest.clone(),
                 trust: TrustLevel::Bundled,
                 enabled: true,
                 dir: dir.clone(),
                 manifest_stamp: FileStamp::of(&dir.join("plugin.toml")).unwrap_or_default(),
-                entry_sha256: hermitty_plugin_host::aot::sha256(&wasm),
+                entry_sha256: crabitty_plugin_host::aot::sha256(&wasm),
                 palette: Vec::new(),
                 profiles: Vec::new(),
             }],
         };
-        hermitty_plugin_host::indexio::write(&layout, &index).unwrap();
+        crabitty_plugin_host::indexio::write(&layout, &index).unwrap();
         let mut grants = Grants::default();
         for capability in manifest.capabilities.clone() {
             grants
@@ -156,13 +156,13 @@ impl Gui {
             compiler: Arc::new(InProcessCompiler),
             ..HostServices::default()
         };
-        let mut options = HostOptions::new(layout, hermitty_config::model::Plugins::default());
+        let mut options = HostOptions::new(layout, crabitty_config::model::Plugins::default());
         options.services = services;
         let mut host = PluginHost::new(options);
         host.start(BridgeStart {
             waker: Arc::new(NoWake),
             panes: Arc::new(SessionPanes),
-            commands: Arc::new(hermitty_core::events::CommandLog::new()),
+            commands: Arc::new(crabitty_core::events::CommandLog::new()),
         })
         .unwrap();
         host.ui_idle();
@@ -386,7 +386,7 @@ fn the_component_talks_to_the_daemon_plugin_over_the_channel() {
         &mut g,
         ServerMsg::PermissionClosed {
             id: 43,
-            outcome: hermitty_plugin_agents_ui::schema::Outcome::Timeout,
+            outcome: crabitty_plugin_agents_ui::schema::Outcome::Timeout,
         },
     );
     // "Agents: Install Hooks" asks the daemon of the focused pane for a

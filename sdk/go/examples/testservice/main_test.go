@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ZerkerEOD/hermitty/sdk/go/service"
+	"github.com/ZerkerEOD/crabitty/sdk/go/service"
 )
 
 // host is a minimal stand-in for the supervisor: it starts the test

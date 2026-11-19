@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-core"
+name = "crabitty-core"
 description = "The façade the platform shells consume: panes and their IO threads, the engine, input translation and key bindings, selection, clipboard policy, config apply, the renderer glue, the startup cache and the startup trace."
 version.workspace = true
 edition.workspace = true
@@ -11,7 +11,7 @@ publish.workspace = true
 [features]
 default = ["desktop"]
 # Phase 7 (mobile spec 4.3, 19.5; ADR 0134): the desktop window and its
-# pages. Off in the phone library (`hermitty-mobile-core` builds this crate
+# pages. Off in the phone library (`crabitty-mobile-core` builds this crate
 # with `default-features = false`), so these modules and their wording are
 # not in it: `window` (`TerminalWindow`, its chrome, overlays and the
 # session picker), `services_page`, `sync_page`, `pairing_ui`,
@@ -20,25 +20,25 @@ default = ["desktop"]
 desktop = []
 
 [dependencies]
-hermitty-brand ={ version = "0.0.0", path = "../brand" }
-hermitty-config = { version = "0.0.0", path = "../config" }
-hermitty-pty = { version = "0.0.0", path = "../pty" }
-hermitty-render = { version = "0.0.0", path = "../render" }
-hermitty-text = { version = "0.0.0", path = "../text" }
+crabitty-brand ={ version = "0.0.0", path = "../brand" }
+crabitty-config = { version = "0.0.0", path = "../config" }
+crabitty-pty = { version = "0.0.0", path = "../pty" }
+crabitty-render = { version = "0.0.0", path = "../render" }
+crabitty-text = { version = "0.0.0", path = "../text" }
 # Theme list for the palette and `import_theme` (daily-driver spec 9.4);
 # already a dependency of the config crate.
-hermitty-theme = { version = "0.0.0", path = "../theme" }
+crabitty-theme = { version = "0.0.0", path = "../theme" }
 # Single-instance requests (`Instance::open_request` takes the validated
 # `OpenWindow`; daily-driver spec 10). The ipc crate does not depend on the
 # core, so there is no cycle; it adds no crate outside the workspace graph.
-hermitty-ipc = { version = "0.0.0", path = "../ipc" }
-hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+crabitty-ipc = { version = "0.0.0", path = "../ipc" }
+crabitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 # Remote sessions (remote-sessions spec 3.1, 26.2): intents, the layout
 # document and ids. Without `codec`: no I/O, no threads, no `ruzstd`, so
 # the Linux launcher's graph gains only this crate (`just session-guards`).
-hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
+crabitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
 # Inline-image decoding off the pane threads (inline-images spec 2; ADR 0129).
-hermitty-image = { version = "0.0.0", path = "../image" }
+crabitty-image = { version = "0.0.0", path = "../image" }
 postcard.workspace = true
 # Regular-expression search over untrusted terminal text (daily-driver spec
 # section 5.1): linear-time matching, compile size bounded by
@@ -58,21 +58,21 @@ rustix = { workspace = true, features = ["std", "time", "param"] }
 
 [dev-dependencies]
 # The generated test fonts for window and end-to-end tests (spec 13.2).
-hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
+crabitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 # The shared input corpus is TOML (spec 9.1); both are already in the graph.
 toml.workspace = true
 serde.workspace = true
 # A window's frames through the wgpu backend after a backend switch
 # (tests/backend_switch.rs; Vulkan on Linux). Test-only.
-hermitty-render-wgpu = { version = "0.0.0", path = "../render-wgpu" }
+crabitty-render-wgpu = { version = "0.0.0", path = "../render-wgpu" }
 
 # Exit test E12 (tests/exit7_session_picker.rs; mobile spec 20.4): the
 # local daemon is a `TestDaemon` with a scripted dialler, reached over its
 # socket. A dev-dependency cycle (the daemon links this crate), which
 # cargo permits; the integration tests share one copy of this crate.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
-hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+crabitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 
 [lints]
 workspace = true

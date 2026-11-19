@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_plugin_ssh_manager::fuzz::input(data);
+    crabitty_plugin_ssh_manager::fuzz::input(data);
 });

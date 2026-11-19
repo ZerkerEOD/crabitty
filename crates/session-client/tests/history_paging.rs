@@ -5,11 +5,11 @@
 
 mod mirror_support;
 
-use hermitty_session_client::history::{PAGE_ROWS, PREFETCH_ROWS};
-use hermitty_session_client::mirror::{Mirror, MirrorRequest, MirrorSetup};
-use hermitty_session_proto::ids::Instance;
-use hermitty_session_proto::msg::SnapshotMode;
-use hermitty_vt_core::Config;
+use crabitty_session_client::history::{PAGE_ROWS, PREFETCH_ROWS};
+use crabitty_session_client::mirror::{Mirror, MirrorRequest, MirrorSetup};
+use crabitty_session_proto::ids::Instance;
+use crabitty_session_proto::msg::SnapshotMode;
+use crabitty_vt_core::Config;
 use mirror_support::{Daemon, FULL, assert_same, mirror, pump};
 
 fn rows(d: &mut Daemon, from: usize, n: usize) {

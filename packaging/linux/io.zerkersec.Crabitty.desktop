@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Crabitty
+GenericName=Terminal
+Comment=A fast, plugin-based terminal with persistent sessions
+Exec=crabitty
+TryExec=crabitty
+Icon=io.zerkersec.Crabitty
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;console;tty;session;
+StartupNotify=true
+StartupWMClass=io.zerkersec.Crabitty
+X-TerminalArgExec=-e
+X-TerminalArgDir=--working-directory
+X-ExecArg=-e

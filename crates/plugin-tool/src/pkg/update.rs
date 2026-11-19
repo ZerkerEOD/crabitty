@@ -7,7 +7,7 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_api::PluginId;
+use crabitty_plugin_api::PluginId;
 
 use super::{Args, Outcome};
 use crate::registry_env;
@@ -49,7 +49,7 @@ pub fn run(args: &[String]) -> Outcome {
         eprintln!("warning: the registry index is older than 30 days; the registry may be frozen");
     }
     let index = refreshed.index;
-    let host = hermitty_plugin_api::version::host_api();
+    let host = crabitty_plugin_api::version::host_api();
     let mut code = ExitCode::SUCCESS;
     let mut any = false;
     for u in index.updates(installed.iter().map(|(i, v)| (i, v)), &host) {

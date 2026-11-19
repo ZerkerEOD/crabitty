@@ -3,12 +3,12 @@
 //! plugin's log; misbehaving actions (loops, memory bombs, traps) test the
 //! host's limits.
 
-use hermitty_plugin_sdk::host::{
+use crabitty_plugin_sdk::host::{
     clipboard, events, files, log, net, palette, profiles, secrets, settings, storage, terminal,
     timers, ui,
 };
-use hermitty_plugin_sdk::types::{KeyValue, LogLevel};
-use hermitty_plugin_sdk::{ActionContext, Activation, Event, Plugin, UiEvent};
+use crabitty_plugin_sdk::types::{KeyValue, LogLevel};
+use crabitty_plugin_sdk::{ActionContext, Activation, Event, Plugin, UiEvent};
 
 struct Probe;
 
@@ -31,17 +31,18 @@ fn arg_u64(a: &Option<String>) -> u64 {
 fn kinds(spec: &str) -> events::Kinds {
     let mut k = events::Kinds::empty();
     for w in spec.split(',') {
-        k = k | (match w {
-            "panes" => events::Kinds::PANES,
-            "pane-state" => events::Kinds::PANE_STATE,
-            "commands" => events::Kinds::COMMANDS,
-            "output" => events::Kinds::OUTPUT,
-            "bell" => events::Kinds::BELL,
-            "settings" => events::Kinds::SETTINGS,
-            "appearance" => events::Kinds::APPEARANCE,
-            "recording" => events::Kinds::RECORDING,
-            _ => events::Kinds::empty(),
-        });
+        k = k
+            | (match w {
+                "panes" => events::Kinds::PANES,
+                "pane-state" => events::Kinds::PANE_STATE,
+                "commands" => events::Kinds::COMMANDS,
+                "output" => events::Kinds::OUTPUT,
+                "bell" => events::Kinds::BELL,
+                "settings" => events::Kinds::SETTINGS,
+                "appearance" => events::Kinds::APPEARANCE,
+                "recording" => events::Kinds::RECORDING,
+                _ => events::Kinds::empty(),
+            });
     }
     k
 }
@@ -85,7 +86,10 @@ impl Plugin for Probe {
                 ctx.window, ctx.pane
             )),
             "fail" => return Err("the action failed on purpose".into()),
-            "notify" => result(a, ui::notify("Probe", "hello\u{202e}world", ui::Urgency::Normal)),
+            "notify" => result(
+                a,
+                ui::notify("Probe", "hello\u{202e}world", ui::Urgency::Normal),
+            ),
             "list-panes" => result(a, terminal::list_panes().map(|p| p.len())),
             "pane" => result(a, terminal::pane(arg_u64(&arg)).map(|p| p.title)),
             "read-rows" => result(a, terminal::read_rows(arg_u64(&arg), 0, 3)),
@@ -173,7 +177,9 @@ impl Plugin for Probe {
                         last_ok = i;
                     }
                 }
-                say(&format!("RESULT status-flood limited={limited} last_ok={last_ok}"));
+                say(&format!(
+                    "RESULT status-flood limited={limited} last_ok={last_ok}"
+                ));
             }
             "notify-flood" => {
                 let mut limited = 0;
@@ -217,15 +223,9 @@ impl Plugin for Probe {
                 a,
                 ui::show_text_panel("main", None, "Report", "line 1\nline 2", &[]),
             ),
-            "panel-undeclared" => result(
-                a,
-                ui::show_text_panel("other", None, "Report", "x", &[]),
-            ),
+            "panel-undeclared" => result(a, ui::show_text_panel("other", None, "Report", "x", &[])),
             "close-panel" => result(a, ui::close_panel("main")),
-            "choose-file" => result(
-                a,
-                ui::choose_file(ui::FileDialogMode::Open, "Pick", None),
-            ),
+            "choose-file" => result(a, ui::choose_file(ui::FileDialogMode::Open, "Pick", None)),
             "files-read" => result(a, files::read(arg_u64(&arg)).map(|b| b.len())),
             "palette" => result(
                 a,
@@ -251,10 +251,23 @@ impl Plugin for Probe {
                 result("kv-keys", storage::keys(""));
             }
             "storage-escape" => {
-                for p in ["../escape", "/etc/passwd", "a/../../b", ".hidden", "a\\b", "x\0y"] {
-                    result(&format!("storage-escape {p:?}"), storage::write_file(p, b"x"));
+                for p in [
+                    "../escape",
+                    "/etc/passwd",
+                    "a/../../b",
+                    ".hidden",
+                    "a\\b",
+                    "x\0y",
+                ] {
+                    result(
+                        &format!("storage-escape {p:?}"),
+                        storage::write_file(p, b"x"),
+                    );
                 }
-                result("storage-escape read", storage::read_file("../../../../etc/passwd"));
+                result(
+                    "storage-escape read",
+                    storage::read_file("../../../../etc/passwd"),
+                );
                 result("storage-escape list", storage::list_dir(".."));
             }
             "quota" => {
@@ -324,12 +337,15 @@ impl Plugin for Probe {
                 ));
             }
             "fs" => {
-                result("fs read", std::fs::read_to_string("/etc/passwd").map(|s| s.len()));
                 result(
-                    "fs readdir",
-                    std::fs::read_dir("/").map(|d| d.count()),
+                    "fs read",
+                    std::fs::read_to_string("/etc/passwd").map(|s| s.len()),
                 );
-                result("fs create", std::fs::File::create("planted.txt").map(|_| ()));
+                result("fs readdir", std::fs::read_dir("/").map(|d| d.count()));
+                result(
+                    "fs create",
+                    std::fs::File::create("planted.txt").map(|_| ()),
+                );
                 result("fs home", std::fs::read_dir(".").map(|d| d.count()));
             }
             // Sockets are not here on purpose: importing `wasi:sockets` would
@@ -349,7 +365,8 @@ impl Plugin for Probe {
                 );
                 say(&format!(
                     "RESULT clocks wall={} mono={} hashed={}",
-                    t.duration_since(std::time::UNIX_EPOCH).is_ok_and(|d| d.as_secs() > 1_000_000_000),
+                    t.duration_since(std::time::UNIX_EPOCH)
+                        .is_ok_and(|d| d.as_secs() > 1_000_000_000),
                     i.elapsed().as_secs() < 5,
                     h != 0
                 ));
@@ -402,4 +419,4 @@ impl Plugin for Probe {
     }
 }
 
-hermitty_plugin_sdk::export!(Probe);
+crabitty_plugin_sdk::export!(Probe);

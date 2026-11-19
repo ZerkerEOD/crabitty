@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `just mobile-lib [release] [out-dir]` (docs/specs/mobile.md 19.1, 19.4):
-# builds the phone library (hermitty-mobile-core's cdylib, which holds the
+# builds the phone library (crabitty-mobile-core's cdylib, which holds the
 # push crate too) for the two Android ABIs with the NDK r28c linkers at API
 # level 26 and copies it to <out-dir>/<abi>/, then prints the sizes.
 #
@@ -27,14 +27,14 @@ fi
 # shellcheck source=android-env.sh
 . scripts/mobile/android-env.sh
 mobile_android_env
-repo=$(cargo run -q --offline -p hermitty-brand --features gen --bin brand-gen -- mobile-repo-name)
+repo=$(cargo run -q --offline -p crabitty-brand --features gen --bin brand-gen -- mobile-repo-name)
 out=${1:-"$root/../$repo/android/core/src/main/jniLibs"}
 target_dir=$(cargo metadata --offline --format-version 1 --no-deps \
     | perl -MJSON::PP -0777 -ne 'print decode_json($_)->{target_directory}')
 declare -A abi=([aarch64-linux-android]=arm64-v8a [x86_64-linux-android]=x86_64)
 for t in "${mobile_android_targets[@]}"; do
     echo "== $t (${abi[$t]}, profile $profile)"
-    cargo build --offline -p hermitty-mobile-core --lib --target "$t" --profile "$profile"
+    cargo build --offline -p crabitty-mobile-core --lib --target "$t" --profile "$profile"
     so=$(find "$target_dir/$t/$dir" -maxdepth 1 -name 'lib*_mobile_core.so' | head -n 1)
     [ -n "$so" ] || { echo "android: no library built for $t"; exit 1; }
     mkdir -p "$out/${abi[$t]}"

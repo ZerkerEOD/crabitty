@@ -5,10 +5,10 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use hermitty_config::model::{ConfirmClose, NewWorkingDirectory};
-use hermitty_config::{ActionRef, Config};
-use hermitty_pty::{ExitStatus, WinSize};
-use hermitty_session_proto::intent::{self as pi, Intent};
+use crabitty_config::model::{ConfirmClose, NewWorkingDirectory};
+use crabitty_config::{ActionRef, Config};
+use crabitty_pty::{ExitStatus, WinSize};
+use crabitty_session_proto::intent::{self as pi, Intent};
 
 use super::model::{ended, no_launch, spawned, wdir, wp, wt};
 use super::park::RestoreTarget;
@@ -329,7 +329,7 @@ impl TerminalWindow {
     /// Scrolls the pane so the previous (older) or next OSC 133 prompt
     /// above or below the view's top row is at the top.
     fn jump_to_prompt(&mut self, id: PaneId, previous: bool) -> Result<(), ActionError> {
-        use hermitty_vt_core::grid::{PromptKind, RowId};
+        use crabitty_vt_core::grid::{PromptKind, RowId};
         let st = self.panes.get_mut(&id).expect("pane");
         let target = {
             let t = st.pane.lock();
@@ -369,7 +369,7 @@ impl TerminalWindow {
     /// 133 C) at or above the view's bottom: from its C mark to its D mark,
     /// or to the cursor while it runs.
     fn select_command_output(&mut self, id: PaneId) -> Result<(), ActionError> {
-        use hermitty_vt_core::grid::{PromptKind, RowId};
+        use crabitty_vt_core::grid::{PromptKind, RowId};
         let st = self.panes.get_mut(&id).expect("pane");
         let sel = {
             let t = st.pane.lock();

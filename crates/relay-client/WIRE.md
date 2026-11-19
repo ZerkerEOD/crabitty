@@ -8,8 +8,8 @@ Where the specification leaves a byte open, this file fixes it for the Rust side
 are how the two sides prove it. The specification wins where this file disagrees until one of them
 is amended.
 
-`PROTOCOL_CONTEXT` and `<Brand>` are the brand constants (`hermitty_brand::PROTOCOL_CONTEXT`,
-`PROTOCOL_HEADER_PREFIX`); the examples show them as `hermitty` and `Hermitty`.
+`PROTOCOL_CONTEXT` and `<Brand>` are the brand constants (`crabitty_brand::PROTOCOL_CONTEXT`,
+`PROTOCOL_HEADER_PREFIX`); the examples show them as `crabitty` and `Crabitty`.
 
 ## Encodings
 As Phase 5 (15.3.1): base64url without padding, strict; ids, handles, push ids and collapse ids as
@@ -52,7 +52,7 @@ Content-Type: application/json
   subject, or has expired; `402 not_entitled` for a refused (deny-listed) subject.
 
 Example (fixture key 1 and the fixture grant of `hosted_samples.json`): the proof bytes begin
-`6865726d697474792072656c617920656e726f6c6c20763100` (context and `0x00`), then
+`63726162697474792072656c617920656e726f6c6c20763100` (context and `0x00`), then
 `01e39b08d81d37b0938fcaa7d08f48c8f3e82020ee66142779eaefd27eafdd13` (SHA-256 of the grant), then
 the point `046b17d1…`.
 
@@ -146,7 +146,7 @@ Example (`push_vectors.json`, payload 0): `K_notify` = 32 zero bytes, `K_push` =
 `fb3bc8331e30fcface7ddbb463c04ce1e2b7aff50d6d49447ac6e8e4e142a209`, `K_collapse` =
 `476d3fe69c75cd6b7de05f81b55ccf4d170a49940345f5eb7eff77573ecec2c1`, collapse of `s1` =
 `4e434a091c4e8a49cad15929ac12e5d9`; push id and nonce all zeros; AAD
-`6865726d6974747920707573682076310000000000000000000000000000000000`; sealed begins
+`637261626974747920707573682076310000000000000000000000000000000000`; sealed begins
 `AQAAAAAAAAAAAAAAAM3azUZI`.
 
 ## Receiving (10.3, 10.4)

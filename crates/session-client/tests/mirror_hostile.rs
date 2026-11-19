@@ -6,20 +6,20 @@ mod mirror_support;
 
 use std::time::Instant;
 
-use hermitty_session_client::blobs::{BlobFetcher, BlobRefusal};
-use hermitty_session_client::history::PAGE_ROWS;
-use hermitty_session_client::mirror::{
+use crabitty_session_client::blobs::{BlobFetcher, BlobRefusal};
+use crabitty_session_client::history::PAGE_ROWS;
+use crabitty_session_client::mirror::{
     GateVerdict, Mirror, MirrorError, MirrorRequest, MirrorSetup, SnapshotGate,
 };
-use hermitty_session_proto::ids::Instance;
-use hermitty_session_proto::msg::SnapshotMode;
-use hermitty_session_proto::records::{DATA_MAX, Record, append};
-use hermitty_session_proto::snapshot::encode_page;
-use hermitty_session_proto::{Limits, ProtoError};
-use hermitty_vt_core::graphics::ImageState;
-use hermitty_vt_core::grid::{Row, Style};
-use hermitty_vt_core::snapshot::{SavedHistoryPage, SavedImageData};
-use hermitty_vt_core::{Config, Size};
+use crabitty_session_proto::ids::Instance;
+use crabitty_session_proto::msg::SnapshotMode;
+use crabitty_session_proto::records::{DATA_MAX, Record, append};
+use crabitty_session_proto::snapshot::encode_page;
+use crabitty_session_proto::{Limits, ProtoError};
+use crabitty_vt_core::graphics::ImageState;
+use crabitty_vt_core::grid::{Row, Style};
+use crabitty_vt_core::snapshot::{SavedHistoryPage, SavedImageData};
+use crabitty_vt_core::{Config, Size};
 use mirror_support::{Daemon, FULL, assert_same, mirror, pump, rgba, transmit};
 
 fn history_daemon(rows: usize) -> Daemon {

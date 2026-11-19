@@ -2,10 +2,10 @@
 //! command, ids only, input as hex, names validated and quoted, version
 //! gates. Golden lines follow the command synopses in the tmux manual.
 
-use hermitty_tmux_cc::commands::{
+use crabitty_tmux_cc::commands::{
     Direction, NamedLayout, PaneOutput, SEND_KEYS_CHUNK, ssh_safe_session_name, valid_name,
 };
-use hermitty_tmux_cc::{CommandError, Commands, Expect, TmuxVersion};
+use crabitty_tmux_cc::{CommandError, Commands, Expect, TmuxVersion};
 
 fn v(s: &str) -> TmuxVersion {
     TmuxVersion::parse(s).unwrap()

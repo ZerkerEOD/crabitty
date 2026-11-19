@@ -4,15 +4,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hermitty_config::{Action, ActionRef, BUILTIN_ACTION_IDS};
-use hermitty_core::action::{
+use crabitty_config::{Action, ActionRef, BUILTIN_ACTION_IDS};
+use crabitty_core::action::{
     ActionArg, ActionError, ActionRegistry, ArgKind, BUILTIN_ACTIONS, Category, Entry, MAX_RECENT,
     RecentActions, TabIndex, builtin,
 };
-use hermitty_core::keybind::{Chord, DEFAULT_BINDINGS, Keymap, KeymapWarning, default_bindings};
-use hermitty_core::layout::Direction;
-use hermitty_core::palette::PaletteMode;
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_core::keybind::{Chord, DEFAULT_BINDINGS, Keymap, KeymapWarning, default_bindings};
+use crabitty_core::layout::Direction;
+use crabitty_core::palette::PaletteMode;
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 
 fn r(s: &str) -> ActionRef {
     ActionRef::parse(s).unwrap_or_else(|e| panic!("{s}: {e}"))
@@ -248,8 +248,8 @@ fn resolve_parses_arguments() {
         ("open_palette", ActionArg::Mode(PaletteMode::Actions)),
         ("open_palette:themes", ActionArg::Mode(PaletteMode::Themes)),
         (
-            "set_theme:hermit-crimson",
-            ActionArg::Theme("hermit-crimson".into()),
+            "set_theme:crab-crimson",
+            ActionArg::Theme("crab-crimson".into()),
         ),
     ];
     for (s, want) in ok {
@@ -308,7 +308,7 @@ fn every_palette_entry_runs() {
         [
             Entry::profile("Ubuntu", "wsl"),
             Entry::profile("bash", "/bin/bash"),
-            Entry::theme("hermit-crimson", "dark"),
+            Entry::theme("crab-crimson", "dark"),
         ]
         .into_iter()
         .flatten()
@@ -338,7 +338,7 @@ fn palette_modes_and_chords() {
     reg.set_dynamic(
         [
             Entry::profile("Ubuntu", ""),
-            Entry::theme("hermit-crimson", ""),
+            Entry::theme("crab-crimson", ""),
             Entry::theme("sand-dollar", "light"),
         ]
         .into_iter()
@@ -403,7 +403,7 @@ fn recent_actions_are_bounded_and_most_recent_first() {
 /// entries, resolvable while registered, never able to shadow a built-in.
 #[test]
 fn plugin_entries_survive_dynamic_refresh_and_cannot_shadow_builtins() {
-    use hermitty_core::action::{Category, Entry};
+    use crabitty_core::action::{Category, Entry};
     let mut reg = ActionRegistry::new();
     reg.set_plugin_entries(vec![
         Entry::new(

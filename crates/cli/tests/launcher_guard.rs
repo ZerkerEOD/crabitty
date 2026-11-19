@@ -18,7 +18,7 @@ use std::process::Command;
 
 /// `<prefix>-<suffix>`: a workspace crate's package name.
 fn krate(suffix: &str) -> String {
-    format!("{}-{suffix}", hermitty_brand::BINARY_NAME)
+    format!("{}-{suffix}", crabitty_brand::BINARY_NAME)
 }
 
 /// Crates the launcher must never link (spec 3.2's new crates), by suffix.
@@ -151,7 +151,7 @@ fn session_proto_comes_without_its_codec_feature() {
     let codec = format!("{proto} feature \"codec\"");
     let default = format!("{proto} feature \"default\"");
     // The check sees `codec` where it is on: in the session executable.
-    let session = proto_features(&cargo, hermitty_brand::SESSION_BINARY_NAME);
+    let session = proto_features(&cargo, crabitty_brand::SESSION_BINARY_NAME);
     assert!(session.contains(&codec), "the probe works:\n{session}");
     let text = proto_features(&cargo, env!("CARGO_PKG_NAME"));
     assert!(

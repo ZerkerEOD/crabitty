@@ -3,8 +3,8 @@
 //! input). A deterministic generator stands in for a fuzzer so the test
 //! runs everywhere.
 
-use hermitty_config::edit::{self, Edit, Table, Value};
-use hermitty_config::{Layer, parse_str};
+use crabitty_config::edit::{self, Edit, Table, Value};
+use crabitty_config::{Layer, parse_str};
 
 const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/edit-corpus");
 

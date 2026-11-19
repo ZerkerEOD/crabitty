@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hermitty_crypto::sha256;
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_grant::{Service, ServiceUrl};
-use hermitty_mobile_net::{ExchangePolicy, HttpsExchange, PlatformVerifier};
-use hermitty_relay_client::{Exchange, RelayUrl, Sequencer};
-use hermitty_sync::{
+use crabitty_crypto::sha256;
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_grant::{Service, ServiceUrl};
+use crabitty_mobile_net::{ExchangePolicy, HttpsExchange, PlatformVerifier};
+use crabitty_relay_client::{Exchange, RelayUrl, Sequencer};
+use crabitty_sync::{
     Logical, MAX_THEME_FILES, ServerCode, SyncClient, SyncError, SyncKey, SyncState, blob_id,
     open_blob,
 };
@@ -26,7 +26,7 @@ use crate::api::{CoreError, SyncInfo};
 
 /// The key-store service of `K_sync` (6.2: `<APP_ID>.sync`).
 pub(crate) fn key_service() -> String {
-    format!("{}.sync", hermitty_brand::APP_ID)
+    format!("{}.sync", crabitty_brand::APP_ID)
 }
 
 /// The key-store name of the `K_sync` of `epoch` (`k-<epoch>`).
@@ -69,7 +69,7 @@ struct CoreClock {
     base: std::time::Instant,
 }
 
-impl hermitty_relay_client::Clock for CoreClock {
+impl crabitty_relay_client::Clock for CoreClock {
     fn wall_ms(&self) -> u64 {
         self.clock.now_ms()
     }
@@ -296,10 +296,10 @@ pub(crate) struct Round {
 /// the user's themes directory that parses as a theme.
 fn theme_file(name: &str, content: &[u8]) -> bool {
     name.ends_with(".toml")
-        && content.len() <= hermitty_theme::MAX_THEME_BYTES
+        && content.len() <= crabitty_theme::MAX_THEME_BYTES
         && std::str::from_utf8(content)
             .ok()
-            .is_some_and(|t| hermitty_theme::parse(t).is_ok())
+            .is_some_and(|t| crabitty_theme::parse(t).is_ok())
 }
 
 /// One read-only round (10): list the namespace, fetch the blobs that are

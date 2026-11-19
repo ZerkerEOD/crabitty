@@ -15,13 +15,13 @@
 //! happens while a key press is being dispatched, with no composition in
 //! progress, back into that key with the committed text (see
 //! `window.rs`); compose and dead-key results and real IME commits stay
-//! [`ImeEvent::Commit`](hermitty_core::ImeEvent::Commit).
+//! [`ImeEvent::Commit`](crabitty_core::ImeEvent::Commit).
 
+use crabitty_core::KeyInput;
+use crabitty_core::input::{Key, KeyEvent, KeyEventKind, Modifiers};
 use gtk4::gdk;
 use gtk4::glib::translate::IntoGlib;
 use gtk4::prelude::*;
-use hermitty_core::KeyInput;
-use hermitty_core::input::{Key, KeyEvent, KeyEventKind, Modifiers};
 
 use super::keys::{self, KeyTracker, XKB_EVDEV_OFFSET};
 
@@ -132,8 +132,8 @@ pub(crate) fn translate_key(
 }
 
 /// GDK button number to the core's button.
-pub(crate) fn mouse_button(button: u32) -> Option<hermitty_core::input::MouseButton> {
-    use hermitty_core::input::MouseButton as B;
+pub(crate) fn mouse_button(button: u32) -> Option<crabitty_core::input::MouseButton> {
+    use crabitty_core::input::MouseButton as B;
     Some(match button {
         1 => B::Left,
         2 => B::Middle,
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn buttons() {
-        use hermitty_core::input::MouseButton as B;
+        use crabitty_core::input::MouseButton as B;
         assert_eq!(mouse_button(1), Some(B::Left));
         assert_eq!(mouse_button(2), Some(B::Middle));
         assert_eq!(mouse_button(3), Some(B::Right));

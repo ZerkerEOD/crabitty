@@ -24,10 +24,10 @@
 use std::io;
 use std::time::Instant;
 
-pub use hermitty_session_proto::msg::BrokerState;
-use hermitty_session_tls::Duplex;
-use hermitty_session_transport::ShutdownHandle;
-use hermitty_ws::{WsError, WsStream};
+pub use crabitty_session_proto::msg::BrokerState;
+use crabitty_session_tls::Duplex;
+use crabitty_session_transport::ShutdownHandle;
+use crabitty_ws::{WsError, WsStream};
 
 mod client;
 mod control;

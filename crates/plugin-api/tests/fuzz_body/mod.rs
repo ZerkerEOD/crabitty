@@ -2,8 +2,8 @@
 //! cargo-fuzz project (`fuzz/fuzz_targets/manifest.rs` includes this file)
 //! and the stable replay (`tests/manifest_fuzz_replay.rs`).
 
-use hermitty_plugin_api::Manifest;
-use hermitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
+use crabitty_plugin_api::Manifest;
+use crabitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
 
 /// Parsing arbitrary bytes as `plugin.toml` never panics; over 64 KiB is
 /// always refused; parsing is deterministic; an accepted manifest
@@ -50,7 +50,7 @@ pub fn check(bytes: &[u8]) {
         m.hosts.len() < 2 || m.hosts[0] != m.hosts[1],
         "duplicate host"
     );
-    let daemon = m.runs_in(hermitty_plugin_api::manifest::HostKind::Daemon);
+    let daemon = m.runs_in(crabitty_plugin_api::manifest::HostKind::Daemon);
     assert!(daemon || m.hooks.is_empty(), "a hook without the daemon");
     assert!(
         daemon || m.channels.iter().all(|c| c.plugin.is_some()),
@@ -59,9 +59,9 @@ pub fn check(bytes: &[u8]) {
     assert!(m.hooks.iter().all(|h| (1..=600).contains(&h.timeout_s)));
     // Settings sync (supporter-services spec 11.5): at most 8 files, each
     // a relative path inside the data directory.
-    assert!(m.sync.len() <= hermitty_plugin_api::manifest::MAX_SYNC_FILES);
+    assert!(m.sync.len() <= crabitty_plugin_api::manifest::MAX_SYNC_FILES);
     for p in &m.sync {
-        assert!(hermitty_plugin_api::manifest::sync_path(p).is_ok(), "{p:?}");
+        assert!(crabitty_plugin_api::manifest::sync_path(p).is_ok(), "{p:?}");
         assert!(
             !p.starts_with('/') && !p.contains("..") && !p.contains('\\') && !p.contains(':'),
             "{p:?}"
@@ -71,7 +71,7 @@ pub fn check(bytes: &[u8]) {
         api_version: "x".into(),
         entries: vec![IndexEntry {
             manifest: m,
-            trust: hermitty_plugin_api::TrustLevel::Unsigned,
+            trust: crabitty_plugin_api::TrustLevel::Unsigned,
             enabled: true,
             dir: "/p".into(),
             manifest_stamp: FileStamp::default(),

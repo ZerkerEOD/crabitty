@@ -1,5 +1,5 @@
 //! The in-terminal client's SSH askpass end to end (remote-sessions spec
-//! 7.2): the client's event loop (`hermitty_tui::app::run::run_on`) on a
+//! 7.2): the client's event loop (`crabitty_tui::app::run::run_on`) on a
 //! private stand-in terminal whose output feeds an outer vt-core engine,
 //! the askpass endpoint and SSH dialer of `src/askpass.rs` (compiled in
 //! here), this package's executable as the real askpass helper, and a
@@ -22,17 +22,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hermitty_core::layout::PaneId;
-use hermitty_core::session::{
+use crabitty_core::layout::PaneId;
+use crabitty_core::session::{
     ConnectionState, IntentId, Presence, Role, SessionInfoView, ViewMode,
 };
-use hermitty_session_client::Dialer as _;
-use hermitty_session_transport::{SshOptions, Transport};
-use hermitty_tui::app::link::{Answer, ClientLink, Cmd, Update};
-use hermitty_tui::app::run::{Connect, Io, run_on};
-use hermitty_tui::app::term::Restorer;
-use hermitty_tui::app::{Exit, RunOptions};
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_session_client::Dialer as _;
+use crabitty_session_transport::{SshOptions, Transport};
+use crabitty_tui::app::link::{Answer, ClientLink, Cmd, Update};
+use crabitty_tui::app::run::{Connect, Io, run_on};
+use crabitty_tui::app::term::Restorer;
+use crabitty_tui::app::{Exit, RunOptions};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 /// This package's executable: cargo builds it next to the test's `deps`
 /// directory before running integration tests.
@@ -41,7 +41,7 @@ fn helper() -> PathBuf {
     let dir = exe.parent().and_then(Path::parent).unwrap();
     dir.join(format!(
         "{}{}",
-        hermitty_brand::SESSION_BINARY_NAME,
+        crabitty_brand::SESSION_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ))
 }
@@ -448,7 +448,7 @@ fn a_host_key_question_is_shown_and_never_answered_by_the_client() {
 /// and prints nothing.
 #[test]
 fn the_helper_fails_closed() {
-    use hermitty_session_transport::askpass::{AskRequest, AskpassServer, AskpassUi, env_names};
+    use crabitty_session_transport::askpass::{AskRequest, AskpassServer, AskpassUi, env_names};
     let s = Scratch::new("he");
     let (sock_var, token_var) = env_names();
     let good_token = "ab".repeat(32);

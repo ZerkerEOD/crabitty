@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/hooks@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/hooks@1.0.0-draft.1`.
 
 Replies to hook calls (remote-sessions spec 16.3). Programs such as
 coding agents run `<launcher> hook <plugin-id> [ARGS...]` with a payload

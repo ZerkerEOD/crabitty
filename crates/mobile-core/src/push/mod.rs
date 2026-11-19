@@ -20,13 +20,13 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use hermitty_crypto::KeyId;
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_mobile_push::open::state::{Current, RelayEntry};
-use hermitty_mobile_push::open::{self as mp, webpush};
-use hermitty_mobile_push::{NotificationContent, PushOpen};
-use hermitty_relay_client::encoding::{b64_encode, hex_decode, hex_encode};
-use hermitty_relay_client::{PushToken, RelayUrl, Sequencer};
+use crabitty_crypto::KeyId;
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_mobile_push::open::state::{Current, RelayEntry};
+use crabitty_mobile_push::open::{self as mp, webpush};
+use crabitty_mobile_push::{NotificationContent, PushOpen};
+use crabitty_relay_client::encoding::{b64_encode, hex_decode, hex_encode};
+use crabitty_relay_client::{PushToken, RelayUrl, Sequencer};
 use serde::{Deserialize, Serialize};
 
 use crate::api::ctx::{Ctx, Signal};
@@ -105,7 +105,7 @@ impl std::fmt::Debug for Registration {
 
 impl Registration {
     fn sha256_hex(&self) -> String {
-        hex_encode(&hermitty_crypto::sha256(self.token.as_bytes()))
+        hex_encode(&crabitty_crypto::sha256(self.token.as_bytes()))
     }
 
     fn current(&self) -> Current {
@@ -350,7 +350,7 @@ fn ensure_relay(
     };
     let saved = index::update(ctx, |f| {
         f.relays.retain(|r| r.url != entry.url);
-        if f.relays.len() >= hermitty_mobile_push::open::state::MAX_RELAYS {
+        if f.relays.len() >= crabitty_mobile_push::open::state::MAX_RELAYS {
             return false;
         }
         f.relays.push(entry);
@@ -860,7 +860,7 @@ pub fn open_push(
     payload: Vec<u8>,
     now_ms: u64,
 ) -> PushOpen {
-    hermitty_mobile_push::open_push(
+    crabitty_mobile_push::open_push(
         state_dir,
         Arc::new(PushStoreAdapter(store)),
         payload,
@@ -875,5 +875,5 @@ pub fn open_webpush(
     body: Vec<u8>,
     now_ms: u64,
 ) -> PushOpen {
-    hermitty_mobile_push::open_webpush(state_dir, Arc::new(PushStoreAdapter(store)), body, now_ms)
+    crabitty_mobile_push::open_webpush(state_dir, Arc::new(PushStoreAdapter(store)), body, now_ms)
 }

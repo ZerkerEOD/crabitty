@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_grant::fuzz::grant_token(data);
+    crabitty_grant::fuzz::grant_token(data);
 });

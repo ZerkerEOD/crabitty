@@ -2,11 +2,11 @@
 //! relay control requests, answered on a worker by the relay service, and
 //! the watchers' diagnostic shown on the next attach (15.4).
 
-use hermitty_session_proto::ids::SessionId;
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::msg::{
     ClientKind, ControlMsg, ErrorAbout, ErrorCode, Notification, Role,
 };
-use hermitty_session_proto::text;
+use crabitty_session_proto::text;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -123,8 +123,8 @@ impl Actor {
             let network_non_admin = self.h.port(conn).is_some_and(|i| {
                 matches!(
                     i.peer.kind,
-                    hermitty_session_transport::PeerKind::Tls
-                        | hermitty_session_transport::PeerKind::Broker
+                    crabitty_session_transport::PeerKind::Tls
+                        | crabitty_session_transport::PeerKind::Broker
                 ) && !i.peer.admin
             });
             if network_non_admin {
@@ -139,7 +139,7 @@ impl Actor {
             return;
         }
         if let Some(line) = self.relay.end_run() {
-            eprintln!("{}: relay: {line}", hermitty_brand::SESSION_BINARY_NAME);
+            eprintln!("{}: relay: {line}", crabitty_brand::SESSION_BINARY_NAME);
         }
         let workers = Arc::clone(&self.relay.workers);
         if workers.fetch_add(1, Ordering::AcqRel) >= RELAY_WORKERS {
@@ -178,7 +178,7 @@ impl Actor {
             .port(conn)
             .map_or_else(|| "an unknown peer".to_string(), |i| peer_text(&i));
         for line in self.relay.refuse(who, what) {
-            eprintln!("{}: {what}: {line}", hermitty_brand::SESSION_BINARY_NAME);
+            eprintln!("{}: {what}: {line}", crabitty_brand::SESSION_BINARY_NAME);
         }
         self.error(
             conn,
@@ -221,7 +221,7 @@ impl Actor {
             return;
         };
         let delivery = Notification {
-            event_id: hermitty_notify::new_ulid(now_ms()),
+            event_id: crabitty_notify::new_ulid(now_ms()),
             title: DIAGNOSTIC_TITLE.into(),
             body,
             urgency: 1,

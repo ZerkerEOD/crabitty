@@ -11,13 +11,13 @@ mod support;
 
 use std::path::Path;
 
-use hermitty_tui::PaneId;
-use hermitty_tui::caps::{ColorDepth, OuterCaps};
-use hermitty_tui::fuzz::check_output;
-use hermitty_tui::{
+use crabitty_tui::PaneId;
+use crabitty_tui::caps::{ColorDepth, OuterCaps};
+use crabitty_tui::fuzz::check_output;
+use crabitty_tui::{
     CellRect, Compositor, CursorSpot, PaneView, StatusLine, StatusSegment, TuiScene,
 };
-use hermitty_vt_core::Terminal;
+use crabitty_vt_core::Terminal;
 use support::{Rng, assert_outer_matches, assert_outer_untouched, outer, pane, rect};
 
 /// Sequences a hostile program would like to reach the user's terminal.
@@ -156,7 +156,7 @@ fn run(chunks: &[Vec<u8>]) {
         let mut comp = Compositor::default();
         let mut o = outer(50, 12);
         let mut enter = Vec::new();
-        hermitty_tui::encode::enter(&caps, &mut enter);
+        crabitty_tui::encode::enter(&caps, &mut enter);
         o.advance(&enter);
         o.take_replies(&mut Vec::new());
         for (i, c) in chunks.iter().enumerate() {

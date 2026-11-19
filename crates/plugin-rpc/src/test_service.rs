@@ -292,7 +292,7 @@ fn misbehave(name: &str) -> Option<ExitCode> {
     if !(name.contains("bad-nonce") || name.contains("old-protocol") || name.contains("garbage")) {
         return None;
     }
-    let Ok((mut reader, mut writer)) = crate::client::adopt_from_env(hermitty_brand::ENV_PREFIX)
+    let Ok((mut reader, mut writer)) = crate::client::adopt_from_env(crabitty_brand::ENV_PREFIX)
     else {
         return Some(ExitCode::from(2));
     };
@@ -341,8 +341,8 @@ pub fn main() -> ExitCode {
         return code;
     }
     let mut conn = match PluginConn::from_env(
-        hermitty_brand::ENV_PREFIX,
-        hermitty_plugin_api::API_VERSION,
+        crabitty_brand::ENV_PREFIX,
+        crabitty_plugin_api::API_VERSION,
         "rust-test/0",
     ) {
         Ok(c) => c,

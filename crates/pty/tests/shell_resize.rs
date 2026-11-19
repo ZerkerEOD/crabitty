@@ -1,7 +1,7 @@
 //! A real shell on a real PTY, rendered by the VT engine, through a window
 //! drag: the prompt must survive resizes without leaving stray glyphs.
 //!
-//! The shell's output goes into a headless `hermitty_vt_core::Terminal`;
+//! The shell's output goes into a headless `crabitty_vt_core::Terminal`;
 //! the engine's replies go back to the shell. A drag is a series of sizes,
 //! each applied as the GUI applies it (engine first, then `TIOCSWINSZ`),
 //! with the output left to settle after each. The grid is then checked for
@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use hermitty_pty::{Command, ConptySource, SpawnOptions, WinSize, spawn};
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_pty::{Command, ConptySource, SpawnOptions, WinSize, spawn};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 const ENV_PREFIX_FILE: &str = include_str!("../../brand/src/lib.rs");
 
@@ -171,9 +171,9 @@ fn win(cols: u16, rows: u16) -> WinSize {
 struct Rig {
     term: Terminal,
     rx: mpsc::Receiver<Vec<u8>>,
-    writer: hermitty_pty::PtyWriter,
-    control: hermitty_pty::PtyControl,
-    _child: hermitty_pty::Child,
+    writer: crabitty_pty::PtyWriter,
+    control: crabitty_pty::PtyControl,
+    _child: crabitty_pty::Child,
     log: Vec<(String, Vec<u8>)>,
     step: String,
 }

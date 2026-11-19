@@ -4,8 +4,8 @@
 
 mod fixtures;
 
-use hermitty_tmux_cc::model::{Change, MAX_ENTRIES};
-use hermitty_tmux_cc::{ControlParser, Notification, ServerModel, TreeSpec};
+use crabitty_tmux_cc::model::{Change, MAX_ENTRIES};
+use crabitty_tmux_cc::{ControlParser, Notification, ServerModel, TreeSpec};
 
 /// Feeds a stream; reply bodies are routed to the loaders by their command
 /// number as the fixture defines them (264 version, 265 windows).

@@ -32,7 +32,7 @@ fn tool() -> PathBuf {
     exe.parent()
         .and_then(Path::parent)
         .expect("target dir")
-        .join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME)
+        .join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)
 }
 
 fn repo() -> PathBuf {
@@ -40,7 +40,7 @@ fn repo() -> PathBuf {
 }
 
 fn services_env() -> String {
-    format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX)
+    format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX)
 }
 
 fn services() -> Option<PathBuf> {
@@ -48,7 +48,7 @@ fn services() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let root = std::fs::canonicalize(repo()).ok()?;
-    let name = format!("{}-services", hermitty_brand::BINARY_NAME);
+    let name = format!("{}-services", crabitty_brand::BINARY_NAME);
     root.ancestors()
         .map(|a| a.join(&name))
         .find(|p| p.join("go.mod").is_file() && p.join("cmd/registry").is_dir())
@@ -77,7 +77,7 @@ struct Root(PathBuf);
 
 impl Drop for Root {
     fn drop(&mut self) {
-        let _ = hermitty_plugin_package::fsutil::remove_tree(&self.0);
+        let _ = crabitty_plugin_package::fsutil::remove_tree(&self.0);
     }
 }
 
@@ -89,7 +89,7 @@ impl Root {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env(
-                format!("{}_CONFIG", hermitty_brand::ENV_PREFIX),
+                format!("{}_CONFIG", crabitty_brand::ENV_PREFIX),
                 r.join("config/config.toml"),
             )
             .env("HOME", r.join("home"))
@@ -199,7 +199,7 @@ fn go_registry_accepts_our_package_and_we_install_from_its_tree() {
         src.join("hello_plugin.wasm"),
     )
     .unwrap();
-    let ext = hermitty_brand::PLUGIN_PACKAGE_EXTENSION;
+    let ext = crabitty_brand::PLUGIN_PACKAGE_EXTENSION;
     let pkg =
         r.0.join(format!("src/packages/dev.example.hello-0.1.0.{ext}"));
     ok(
@@ -304,12 +304,12 @@ fn go_registry_accepts_our_package_and_we_install_from_its_tree() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let _server = Kill(server);
-    use hermitty_plugin_registry::http::{HttpOptions, HttpsTransport, PlainHttp};
+    use crabitty_plugin_registry::http::{HttpOptions, HttpsTransport, PlainHttp};
     let transport = HttpsTransport::new(HttpOptions {
         plain_http: PlainHttp::LoopbackOnly,
         ..HttpOptions::default()
     });
-    let mut client = hermitty_plugin_registry::client::Client::new(
+    let mut client = crabitty_plugin_registry::client::Client::new(
         &format!("http://127.0.0.1:{port}"),
         transport,
         None,
@@ -321,19 +321,19 @@ fn go_registry_accepts_our_package_and_we_install_from_its_tree() {
         .unwrap()
         .as_secs();
     let refreshed = client.refresh(now).expect("the Go-signed index verifies");
-    let api = semver::Version::parse(hermitty_plugin_api::API_VERSION).unwrap();
+    let api = semver::Version::parse(crabitty_plugin_api::API_VERSION).unwrap();
     let (plugin, release) = refreshed
         .index
         .resolve("dev.example.hello", None, &api)
         .unwrap();
-    let layout = hermitty_plugin_package::store::Layout {
+    let layout = crabitty_plugin_package::store::Layout {
         data: r.0.join("http/data"),
         state: r.0.join("http/state"),
         cache: r.0.join("http/cache"),
         config: r.0.join("http/config"),
         bundled: None,
     };
-    let mut installer = hermitty_plugin_package::installer::FsInstaller::open(layout).unwrap();
+    let mut installer = crabitty_plugin_package::installer::FsInstaller::open(layout).unwrap();
     // The release's publisher key from the Go-built index is the candidate
     // key, as the tool's install uses it.
     installer.set_extra_keys(release.key.iter().cloned().collect());

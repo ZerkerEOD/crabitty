@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-pairing"
+name = "crabitty-pairing"
 description = "Pairing (supporter-services spec 7, 11.3): invitations, the pairing URI and short code, proofs, the join secret and wrap, rotation statements, the device registry model and its file, known daemons."
 version.workspace = true
 edition.workspace = true
@@ -9,15 +9,15 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 # `Ticket` in the pairing URI's broker route (8.4).
-hermitty-broker-client = { version = "0.0.0", path = "../broker-client" }
-hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+crabitty-broker-client = { version = "0.0.0", path = "../broker-client" }
+crabitty-crypto = { version = "0.0.0", path = "../crypto" }
 # `ServiceUrl`: the broker and sync URLs in the URIs and the relay and
 # broker URLs in the state files (spec 9.5).
-hermitty-grant = { version = "0.0.0", path = "../grant" }
+crabitty-grant = { version = "0.0.0", path = "../grant" }
 # `DeviceRole` and `Platform` (plain data only).
-hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
+crabitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -31,8 +31,8 @@ rustix = { workspace = true, features = ["fs", "process", "std"] }
 # 5.1 profile. pairing already reaches session-tls through broker-client,
 # so neither crate's product graph changes.
 [dev-dependencies]
-hermitty-session-tls = { version = "0.0.0", path = "../session-tls" }
-hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+crabitty-session-tls = { version = "0.0.0", path = "../session-tls" }
+crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 
 [lints]
 workspace = true

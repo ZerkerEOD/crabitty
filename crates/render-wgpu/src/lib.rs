@@ -14,7 +14,7 @@
 //! one instanced draw for `below`, one per atlas page used by `glyphs`
 //! (ascending page order) and one for `above`, all instances of a frame
 //! written into one buffer. Pixel results follow
-//! `hermitty_render::SoftBackend`'s documented semantics up to the GPU's
+//! `crabitty_render::SoftBackend`'s documented semantics up to the GPU's
 //! arithmetic (spec 13.2 tolerance).
 //!
 //! Only [`surface`] may use `unsafe` (creating a surface from raw handles).
@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use std::collections::BTreeMap;
 
-use hermitty_render::{
+use crabitty_render::{
     AtlasFormat, Backend, BackendCaps, BackendError, Frame, FrameStats, GlyphInstance, Image,
     ImageInstance, RectInstance,
 };
@@ -622,7 +622,7 @@ impl WgpuBackend {
                     .collect()
             })
             .unwrap_or_default();
-        hermitty_render::validate_images(frame, &mut sizes, limit)?;
+        crabitty_render::validate_images(frame, &mut sizes, limit)?;
         Ok(())
     }
 

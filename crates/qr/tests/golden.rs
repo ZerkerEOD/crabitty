@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use hermitty_qr::{QrMatrix, encode, encode_with_mask, read};
+use crabitty_qr::{QrMatrix, encode, encode_with_mask, read};
 
 /// Fixtures whose mask choice differs from the recorded encoder's. 08
 /// (version 10): we choose mask 4 (penalty 2719 by our reading of the

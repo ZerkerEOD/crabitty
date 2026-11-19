@@ -8,16 +8,16 @@ use std::path::Path;
 type Body = fn(&[u8]);
 
 const TARGETS: &[(&str, Body)] = &[
-    ("bridge_preamble", hermitty_sessiond::fuzz::bridge_preamble),
-    ("hook_payload", hermitty_sessiond::fuzz::hook_payload),
+    ("bridge_preamble", crabitty_sessiond::fuzz::bridge_preamble),
+    ("hook_payload", crabitty_sessiond::fuzz::hook_payload),
     (
         "persisted_layout",
-        hermitty_sessiond::fuzz::persisted_layout,
+        crabitty_sessiond::fuzz::persisted_layout,
     ),
-    ("handover", hermitty_sessiond::fuzz::handover),
-    ("managed_doc", hermitty_sessiond::fuzz::managed_doc),
-    ("splice_frames", hermitty_sessiond::fuzz::splice_frames),
-    ("services_json", hermitty_sessiond::fuzz::services_json),
+    ("handover", crabitty_sessiond::fuzz::handover),
+    ("managed_doc", crabitty_sessiond::fuzz::managed_doc),
+    ("splice_frames", crabitty_sessiond::fuzz::splice_frames),
+    ("services_json", crabitty_sessiond::fuzz::services_json),
 ];
 
 #[test]

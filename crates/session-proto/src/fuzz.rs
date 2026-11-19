@@ -127,12 +127,12 @@ pub fn snapshot(data: &[u8]) {
     let back = crate::snapshot::decode(&again.bytes, &l).expect("re-decodes");
     assert_eq!(back.state, d.state);
     assert_eq!(back.params, d.params);
-    let (config, _) = hermitty_vt_core::Config {
-        role: hermitty_vt_core::config::EngineRole::Mirror,
-        ..hermitty_vt_core::Config::default()
+    let (config, _) = crabitty_vt_core::Config {
+        role: crabitty_vt_core::config::EngineRole::Mirror,
+        ..crabitty_vt_core::Config::default()
     }
     .with_engine_params(&d.params);
-    if let Ok(mut t) = hermitty_vt_core::Terminal::restore_state(&d.state, config) {
+    if let Ok(mut t) = crabitty_vt_core::Terminal::restore_state(&d.state, config) {
         // A restored engine keeps working.
         t.advance(b"x\r\n\x1b[2J");
     }

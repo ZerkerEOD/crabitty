@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_broker_client::fuzz::broker_control(data);
+    crabitty_broker_client::fuzz::broker_control(data);
 });

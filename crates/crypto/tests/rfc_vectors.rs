@@ -5,7 +5,7 @@
 //! once with Python's `hmac`/`hashlib` and python-cryptography 50.0.2
 //! (CRYPTO6 report). Negative cases follow each group.
 
-use hermitty_crypto::{ct_eq, ed25519_verify, hkdf_sha256, hmac_sha256, hmac_verify};
+use crabitty_crypto::{ct_eq, ed25519_verify, hkdf_sha256, hmac_sha256, hmac_verify};
 
 fn unhex(s: &str) -> Vec<u8> {
     let s: String = s.split_whitespace().collect();

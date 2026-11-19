@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-vt-unicode-gen"
+name = "crabitty-vt-unicode-gen"
 description = "Build tool: generates the vt-core Unicode tables from the pinned Unicode 18.0.0 UCD files. Never a dependency of vt-core."
 version.workspace = true
 edition.workspace = true
@@ -15,7 +15,7 @@ publish = false
 # the tree. ureq and sha2 are used only by the explicit `fetch` subcommand and
 # by the SHA-256 check on cached files.
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 serde = { version = "1.0.229", features = ["derive"] }
 sha2 = "0.10.9"
 toml = { version = "1.2.1", default-features = false, features = ["parse", "serde", "std"] }

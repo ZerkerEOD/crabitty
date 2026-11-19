@@ -21,16 +21,16 @@
 
 mod exit6_common;
 
+use crabitty_session_proto::intent::Intent;
+use crabitty_session_proto::msg::{
+    ClientKind, ControlMsg, DeviceRole, ErrorCode, InviteVia, Role, SessionTarget,
+};
+use crabitty_session_tls::PinnedKeys;
+use crabitty_sessiond::listen::ListenConfig;
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
 use exit6_common::{
     T, connect, daemon, daemon_key, fresh_device, invite, pair_by_uri, session, wait_until,
 };
-use hermitty_session_proto::intent::Intent;
-use hermitty_session_proto::msg::{
-    ClientKind, ControlMsg, DeviceRole, ErrorCode, InviteVia, Role, SessionTarget,
-};
-use hermitty_session_tls::PinnedKeys;
-use hermitty_sessiond::listen::ListenConfig;
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
 
 fn forbidden(m: &ControlMsg) -> bool {
     matches!(
@@ -80,7 +80,7 @@ fn roles_from_the_registry_bind_every_network_connection() {
     }) {
         ControlMsg::IntentResult { outcome, .. } => assert_eq!(
             outcome,
-            hermitty_session_proto::intent::IntentOutcome::Forbidden
+            crabitty_session_proto::intent::IntentOutcome::Forbidden
         ),
         m => assert!(forbidden(&m), "{m:?}"),
     }
@@ -122,7 +122,7 @@ fn roles_from_the_registry_bind_every_network_connection() {
         },
         // Never over a network connection, whatever the role (6.6).
         ControlMsg::ServiceSet {
-            service: hermitty_session_proto::msg::ServiceKind::Relay,
+            service: crabitty_session_proto::msg::ServiceKind::Relay,
             url: "https://relay.example".into(),
         },
     ] {
@@ -164,19 +164,19 @@ fn roles_from_the_registry_bind_every_network_connection() {
     ));
     for c in [
         ControlMsg::ServiceSet {
-            service: hermitty_session_proto::msg::ServiceKind::Relay,
+            service: crabitty_session_proto::msg::ServiceKind::Relay,
             url: "https://relay.example".into(),
         },
         ControlMsg::EnrollOverSsh {
             public: ad.public().sec1().to_vec(),
             name: "x".into(),
-            platform: hermitty_session_proto::msg::Platform::Linux,
+            platform: crabitty_session_proto::msg::Platform::Linux,
             install_id: [1; 16],
             sig: vec![0; 64],
         },
         ControlMsg::EnrollNonce,
         ControlMsg::RotateDaemonKey {
-            step: hermitty_session_proto::msg::RotationStep::Status,
+            step: crabitty_session_proto::msg::RotationStep::Status,
         },
     ] {
         a.control(c.clone());
@@ -201,7 +201,7 @@ fn roles_from_the_registry_bind_every_network_connection() {
     assert!(!adm && ceiling == Role::ReadOnly, "unpaired again");
     again.control(ControlMsg::Attach {
         target: SessionTarget::Id(sid),
-        params: hermitty_sessiond::testing::attach_params(80, 24),
+        params: crabitty_sessiond::testing::attach_params(80, 24),
     });
     assert!(again.closed_within(T), "a revoked key gets nothing");
 }
@@ -222,7 +222,7 @@ fn the_listener_refuses_public_addresses_without_the_opt_in() {
     }
     assert_eq!(l.local_addr(), before, "the loopback listener stays");
     // The configuration path says the same.
-    use hermitty_config::services::{PublicBind, SessiondListen};
+    use crabitty_config::services::{PublicBind, SessiondListen};
     let c = SessiondListen {
         enabled: true,
         address: "0.0.0.0:7443".into(),
@@ -231,7 +231,7 @@ fn the_listener_refuses_public_addresses_without_the_opt_in() {
     let w = ListenConfig::from_config(&c);
     assert!(
         w.is_err()
-            || hermitty_session_transport::check_bind(w.unwrap().address.unwrap(), false).is_err()
+            || crabitty_session_transport::check_bind(w.unwrap().address.unwrap(), false).is_err()
     );
 }
 
@@ -246,13 +246,13 @@ fn the_listener_refuses_public_addresses_without_the_opt_in() {
 fn a_gui_client_dials_through_its_local_daemon() {
     use std::sync::Arc;
 
-    use exit6_common::half_b::Wire;
-    use hermitty_crypto::KeySigner;
-    use hermitty_session_client::{
+    use crabitty_crypto::KeySigner;
+    use crabitty_session_client::{
         Connection, DialDialer, HelloOptions, PairTarget, PairedVia, SecretText,
     };
-    use hermitty_session_proto::msg::{DialTarget, Platform};
-    use hermitty_session_transport::{Autostart, PeerKind, connect_local};
+    use crabitty_session_proto::msg::{DialTarget, Platform};
+    use crabitty_session_transport::{Autostart, PeerKind, connect_local};
+    use exit6_common::half_b::Wire;
 
     let td = daemon();
     let admin = td.connect();
@@ -298,7 +298,7 @@ fn a_gui_client_dials_through_its_local_daemon() {
     // Dial: the local daemon makes the TLS connection with the device key
     // and splices it to the client.
     let target = DialTarget::Tls {
-        addr: hermitty_session_transport::format_endpoint(td.tls_addr().unwrap()),
+        addr: crabitty_session_transport::format_endpoint(td.tls_addr().unwrap()),
         daemon_key: rkey.sec1().to_vec(),
     };
     let dialer = DialDialer {
@@ -313,7 +313,7 @@ fn a_gui_client_dials_through_its_local_daemon() {
     let (adm, ceiling, f) = w.hello(ClientKind::Gui);
     assert!(!adm, "a read-write device is no admin");
     assert_eq!(ceiling, Role::ReadWrite);
-    assert_ne!(f & hermitty_session_proto::features::DEVICES, 0);
+    assert_ne!(f & crabitty_session_proto::features::DEVICES, 0);
     let pane = w.attach(SessionTarget::Id(sid));
     w.type_into(pane, b"echo dialled\r");
     assert!(wait_until(
@@ -334,9 +334,9 @@ const PLUGIN: &str = "dev.example.grants";
 
 #[derive(Default)]
 struct HostState {
-    waker: Option<std::sync::Arc<dyn hermitty_core::Waker>>,
-    requests: Vec<hermitty_core::plugins::PluginRequest>,
-    ui: Vec<(String, hermitty_core::plugins::UiEvent)>,
+    waker: Option<std::sync::Arc<dyn crabitty_core::Waker>>,
+    requests: Vec<crabitty_core::plugins::PluginRequest>,
+    ui: Vec<(String, crabitty_core::plugins::UiEvent)>,
     data: Vec<Vec<u8>>,
 }
 
@@ -355,11 +355,11 @@ impl ScriptedHost {
         let waker = {
             let mut s = self.state();
             s.requests
-                .push(hermitty_core::plugins::PluginRequest::Confirm {
+                .push(crabitty_core::plugins::PluginRequest::Confirm {
                     plugin: PLUGIN.into(),
                     prompt,
                     window: None,
-                    request: hermitty_core::ConfirmRequest {
+                    request: crabitty_core::ConfirmRequest {
                         title: "Allow pty.write?".into(),
                         detail: "type into the shell".into(),
                         accept: "Allow".into(),
@@ -376,7 +376,7 @@ impl ScriptedHost {
             .ui
             .iter()
             .filter_map(|(p, e)| match e {
-                hermitty_core::plugins::UiEvent::Confirmed(id, yes) if p == PLUGIN => {
+                crabitty_core::plugins::UiEvent::Confirmed(id, yes) if p == PLUGIN => {
                     Some((*id, *yes))
                 }
                 _ => None,
@@ -385,34 +385,34 @@ impl ScriptedHost {
     }
 }
 
-impl hermitty_core::plugins::PluginBridge for ScriptedHost {
+impl crabitty_core::plugins::PluginBridge for ScriptedHost {
     fn start(
         &mut self,
-        start: hermitty_core::plugins::BridgeStart,
-    ) -> Result<(), hermitty_core::plugins::BridgeError> {
+        start: crabitty_core::plugins::BridgeStart,
+    ) -> Result<(), crabitty_core::plugins::BridgeError> {
         self.state().waker = Some(start.waker);
         Ok(())
     }
-    fn contributions(&self) -> std::sync::Arc<hermitty_core::plugins::Contributions> {
+    fn contributions(&self) -> std::sync::Arc<crabitty_core::plugins::Contributions> {
         std::sync::Arc::default()
     }
     fn run_action(
         &mut self,
-        a: &hermitty_config::ActionRef,
-        _: hermitty_core::plugins::Invocation,
-    ) -> Result<(), hermitty_core::action::ActionError> {
-        Err(hermitty_core::action::ActionError::Unknown(a.id().into()))
+        a: &crabitty_config::ActionRef,
+        _: crabitty_core::plugins::Invocation,
+    ) -> Result<(), crabitty_core::action::ActionError> {
+        Err(crabitty_core::action::ActionError::Unknown(a.id().into()))
     }
-    fn ui_event(&mut self, plugin: &str, event: hermitty_core::plugins::UiEvent) {
+    fn ui_event(&mut self, plugin: &str, event: crabitty_core::plugins::UiEvent) {
         self.state().ui.push((plugin.into(), event));
     }
-    fn core_event(&mut self, _: hermitty_core::plugins::CoreEvent) {}
+    fn core_event(&mut self, _: crabitty_core::plugins::CoreEvent) {}
     fn set_enabled(&mut self, _: &str, _: bool) {}
-    fn take_requests(&mut self) -> Vec<hermitty_core::plugins::PluginRequest> {
+    fn take_requests(&mut self) -> Vec<crabitty_core::plugins::PluginRequest> {
         std::mem::take(&mut self.state().requests)
     }
     fn shutdown(&mut self) {}
-    fn channel_open(&mut self, _: hermitty_core::plugins::ChannelOpen) -> Result<(), String> {
+    fn channel_open(&mut self, _: crabitty_core::plugins::ChannelOpen) -> Result<(), String> {
         Ok(())
     }
     fn channel_data(&mut self, _chan: u64, bytes: Vec<u8>) {
@@ -420,11 +420,11 @@ impl hermitty_core::plugins::PluginBridge for ScriptedHost {
     }
 }
 
-impl hermitty_core::plugins::BridgeFactory for ScriptedHost {
+impl crabitty_core::plugins::BridgeFactory for ScriptedHost {
     fn create(
         &self,
-        _: &hermitty_core::plugins::PluginsConfig,
-    ) -> Box<dyn hermitty_core::plugins::PluginBridge> {
+        _: &crabitty_core::plugins::PluginsConfig,
+    ) -> Box<dyn crabitty_core::plugins::PluginBridge> {
         Box::new(self.clone())
     }
 }
@@ -493,14 +493,14 @@ fn grant_prompts_go_only_to_admin_peers() {
     for n in [&mut w, &mut r] {
         n.control(ControlMsg::ConfirmAnswer {
             id: 1,
-            choice: hermitty_session_proto::msg::ConfirmChoice::Accept,
+            choice: crabitty_session_proto::msg::ConfirmChoice::Accept,
         });
         assert!(!asked(&until_synced(n)), "a non-admin device was asked");
     }
     assert!(host.answers().is_empty(), "a forged answer counted");
     a.control(ControlMsg::ConfirmAnswer {
         id: 1,
-        choice: hermitty_session_proto::msg::ConfirmChoice::Accept,
+        choice: crabitty_session_proto::msg::ConfirmChoice::Accept,
     });
     assert!(
         wait_until(|| host.answers() == [(1, true)]),
@@ -514,15 +514,15 @@ fn grant_prompts_go_only_to_admin_peers() {
         (&mut r, b"from read-only".as_slice()),
         (&mut w, b"from read-write".as_slice()),
     ] {
-        n.send(hermitty_session_proto::Message::Plugin(
-            hermitty_session_proto::msg::PluginMsg::ChannelOpen {
+        n.send(crabitty_session_proto::Message::Plugin(
+            crabitty_session_proto::msg::PluginMsg::ChannelOpen {
                 chan: 1,
                 plugin: PLUGIN.into(),
                 name: "c".into(),
             },
         ));
-        n.send(hermitty_session_proto::Message::Plugin(
-            hermitty_session_proto::msg::PluginMsg::ChannelData {
+        n.send(crabitty_session_proto::Message::Plugin(
+            crabitty_session_proto::msg::PluginMsg::ChannelData {
                 chan: 1,
                 bytes: bytes.to_vec(),
             },

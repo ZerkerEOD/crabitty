@@ -2,7 +2,7 @@
 
 mod term_support;
 
-use hermitty_vt_core::grid::LineAttr;
+use crabitty_vt_core::grid::LineAttr;
 use term_support::*;
 
 const FILL: &str = "a\r\nb\r\nc\r\nd\r\ne";
@@ -118,7 +118,7 @@ fn decaln_fills_resets_margins_homes() {
     assert_eq!(screen(&t), "EEEE|EEEE|EEEE");
     assert_eq!(cur(&t), (0, 0, false));
     let s = *t.grid().active_row(0).unwrap().cell(0).unwrap().style();
-    assert_eq!(s, hermitty_vt_core::Style::DEFAULT);
+    assert_eq!(s, crabitty_vt_core::Style::DEFAULT);
     // Margins are the whole screen again.
     t.advance(b"\x1b[3;1H\n");
     assert_eq!(screen(&t), "EEEE|EEEE|");

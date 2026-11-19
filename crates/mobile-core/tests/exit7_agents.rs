@@ -32,15 +32,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crabitty_mobile_core::testing::{AgentsEvent, RecordingAgentsEvents};
+use crabitty_mobile_core::{DeviceRole, PermissionOutcome};
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::ControlMsg;
+use crabitty_sessiond::testing::attach_params;
 use exit7_common::{
     AgentsWorld, Phone, SLOW, T, agents_plugin_dir, agents_world, invite, open_agents, skip, until,
     until_some, wait, workspace_binary,
 };
-use hermitty_mobile_core::testing::{AgentsEvent, RecordingAgentsEvents};
-use hermitty_mobile_core::{DeviceRole, PermissionOutcome};
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::ControlMsg;
-use hermitty_sessiond::testing::attach_params;
 
 #[test]
 fn the_phone_follows_the_demo_sessions_and_answers_as_admin() {
@@ -153,8 +153,8 @@ impl Running {
 /// background (`/HOME` in the fixture is the private home).
 fn claude_hook(
     w: &AgentsWorld,
-    c: &hermitty_sessiond::testing::TestConn,
-    pane: hermitty_session_proto::ids::PaneId,
+    c: &crabitty_sessiond::testing::TestConn,
+    pane: crabitty_session_proto::ids::PaneId,
     exe: &Path,
     fixture: &str,
     tag: u32,
@@ -197,7 +197,7 @@ fn claude_hook(
 #[test]
 fn a_held_request_ends_no_watcher_when_the_channel_closes() {
     const TEST: &str = "exit7_agents no-watcher";
-    let exe = match workspace_binary(hermitty_brand::SESSION_BINARY_NAME) {
+    let exe = match workspace_binary(crabitty_brand::SESSION_BINARY_NAME) {
         Ok(e) => e,
         Err(why) => {
             skip(TEST, &why);

@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::remote::StatusPosition;
-use hermitty_core::Waker;
-use hermitty_core::layout::{Axis, Direction, PaneId, TabId};
-use hermitty_core::park::TaskState;
-use hermitty_core::session::ConnectionState;
-use hermitty_core::session_layout::CELL_PARAMS;
-use hermitty_vt_core::{Config, Event, Screen, Size, Terminal};
+use crabitty_config::remote::StatusPosition;
+use crabitty_core::Waker;
+use crabitty_core::layout::{Axis, Direction, PaneId, TabId};
+use crabitty_core::park::TaskState;
+use crabitty_core::session::ConnectionState;
+use crabitty_core::session_layout::CELL_PARAMS;
+use crabitty_vt_core::{Config, Event, Screen, Size, Terminal};
 
 use super::Exit;
 use super::fake::{self, PaneHandle, Script};
@@ -533,7 +533,7 @@ fn keys_and_pastes_are_encoded_for_the_focused_pane() {
 fn direct_bindings_work_without_the_prefix() {
     let cfg = AppConfig {
         direct: vec![(
-            hermitty_core::keybind::Chord::parse("ctrl+shift+z").unwrap(),
+            crabitty_core::keybind::Chord::parse("ctrl+shift+z").unwrap(),
             "toggle_zoom".into(),
         )],
         ..AppConfig::default()
@@ -1045,7 +1045,7 @@ fn hostile_pane_output_and_metadata_never_pass_through() {
 fn an_independent_view_navigates_on_its_own() {
     let mut h = H::session();
     let mut i = fake::info("work");
-    i.view = hermitty_core::session::ViewMode::Independent;
+    i.view = crabitty_core::session::ViewMode::Independent;
     h.s().info = Some(i);
     h.poll();
     let before = h.sent().len();

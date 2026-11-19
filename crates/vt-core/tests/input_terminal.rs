@@ -12,11 +12,11 @@
 //! WP-term-b merge; the same behaviour is covered now by the unit tests in
 //! `term/keyboard.rs`, which set the mode state directly.
 
-use hermitty_vt_core::input::{
+use crabitty_vt_core::input::{
     Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, MouseButton, MouseEvent, MouseEventKind,
     NamedKey,
 };
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 const S: u8 = 1;
 const A: u8 = 2;

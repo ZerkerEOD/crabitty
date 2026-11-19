@@ -1,6 +1,6 @@
 # The phone app
 
-The Hermitty phone app (Android and iPhone) shows the sessions running on your own computers:
+The Crabitty phone app (Android and iPhone) shows the sessions running on your own computers:
 it pairs with a host's session daemon, lists its sessions, attaches to one, lets you type and
 read, tells you when something you care about happens, and shows the agents running there.
 Everything happens between your phone and your own hosts; the app has no account.
@@ -18,10 +18,10 @@ A phone becomes a device of a host the same way any other device does ([Pairing]
 the host makes an invitation, the phone proves it saw it. On the host:
 
 ```sh
-hermitty pair                    # full access, offers the TLS listener's address
-hermitty pair --role ro          # view only
-hermitty pair --role admin       # admin (needed to answer agent permission requests)
-hermitty pair --broker           # also offer the route through your broker
+crabitty pair                    # full access, offers the TLS listener's address
+crabitty pair --role ro          # view only
+crabitty pair --role admin       # admin (needed to answer agent permission requests)
+crabitty pair --broker           # also offer the route through your broker
 ```
 
 The invitation shows a QR code, the same invitation as a pairing link, and a short code; it is
@@ -39,7 +39,7 @@ both), and how long the invitation is still valid. "Pair" goes ahead.
 
 With the short code the phone first connects to the address you typed and shows the
 fingerprint the host presented, in large type, with the question "Does the host show the same
-fingerprint?". Compare it with what `hermitty pair` printed on the host. That first connection
+fingerprint?". Compare it with what `crabitty pair` printed on the host. That first connection
 shows the host your phone's public key, as every connection does, and sends nothing else: not
 the code, not the phone's name. This screen shows the address, not the host's name, because
 the phone has not learned the name yet. Only "Same" connects again and sends the proof; if the
@@ -52,7 +52,7 @@ forget it first", the host refused the pairing.
 
 The role decides what the phone may do: **view only** watches; **full access** also types,
 pastes and creates sessions; **admin** may also answer agent permission requests and plugin
-prompts. Change it later on the host with `hermitty devices role DEVICE ro|rw|admin`
+prompts. Change it later on the host with `crabitty devices role DEVICE ro|rw|admin`
 ([Devices](devices.md)).
 
 A new role takes effect on the phone's next connection. When you lower it, the host closes the
@@ -74,7 +74,7 @@ Tap a host to see its sessions: name, tabs and panes, size, who else is attached
 for dormant and tmux sessions. Tap one to attach; "New session" makes one (not for view-only
 phones). "Agents" opens the agent screens.
 
-**When a host removes this phone.** After `hermitty devices revoke` on the host, the phone's
+**When a host removes this phone.** After `crabitty devices revoke` on the host, the phone's
 connections close. The next time the phone tries to connect, the host answers that it does not
 know this phone, and the app marks the host "No longer paired". Its session list then says the
 host removed this phone and offers two buttons: **Pair again** (a new invitation from the host)
@@ -217,9 +217,9 @@ anything. "Leave" removes the sync key and the synced themes from the phone.
   phone's notification registrations at your relays, then deletes the phone's own key and all
   the app's data. The phone is then a new device that has to be paired again.
 
-If the phone is lost or stolen, remove it from a computer: `hermitty devices revoke DEVICE`
+If the phone is lost or stolen, remove it from a computer: `crabitty devices revoke DEVICE`
 closes its connections, refuses its tickets and stops its notifications; if it had joined sync,
-run `hermitty sync rotate` as well ([Devices](devices.md)). The app lock makes a stolen,
+run `crabitty sync rotate` as well ([Devices](devices.md)). The app lock makes a stolen,
 unlocked phone harder to use, but only revoking it on the host takes its access away.
 
 ## What is stored on the phone, and what never leaves it

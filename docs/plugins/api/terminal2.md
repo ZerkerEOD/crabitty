@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/terminal2@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/terminal2@1.0.0-draft.1`.
 
 Terminal additions of API 1.1 (plugins spec 12.2.1, remote-sessions spec
 16.2): switching the recording of a pane on and off, and the event kinds

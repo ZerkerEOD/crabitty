@@ -11,7 +11,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use hermitty_notify::{Delivery, Event, format_rfc3339};
+use crabitty_notify::{Delivery, Event, format_rfc3339};
 use serde_json::{Map, Value, json};
 
 /// A log file is rotated when it would grow past this (14.5).
@@ -137,7 +137,7 @@ impl EventLog {
             v["pane"] = p.id.into();
         }
         if self.log_text {
-            let n = e.normalized(&hermitty_notify::EventLimits::default());
+            let n = e.normalized(&crabitty_notify::EventLimits::default());
             let mut text = Map::new();
             if let Some(p) = &n.pane {
                 text.insert("pane_title".into(), p.title.clone().into());
@@ -169,7 +169,7 @@ impl EventLog {
             "time": format_rfc3339(now_ms()),
         });
         if let Some(m) = message {
-            v["message"] = hermitty_notify::sanitize(m, 256).into();
+            v["message"] = crabitty_notify::sanitize(m, 256).into();
         }
         if outcome == "gave-up" || outcome == "failed" {
             v["event"] = "delivery.failed".into();
@@ -200,7 +200,7 @@ impl EventLog {
         self.write(&json!({
             "t": "note",
             "what": what,
-            "message": hermitty_notify::sanitize(message, 1024),
+            "message": crabitty_notify::sanitize(message, 1024),
             "time": format_rfc3339(now_ms()),
         }));
     }

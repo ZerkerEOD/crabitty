@@ -8,8 +8,8 @@ use std::net::TcpStream;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_ws::{ReadWrite, WsError, WsStream, client_handshake};
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_ws::{ReadWrite, WsError, WsStream, client_handshake};
 
 use crate::outer::{self, OuterTls};
 use crate::{AddressPolicy, BrokerError, BrokerUrl, CloseReason};
@@ -167,7 +167,7 @@ pub(crate) fn open(
     );
     // The copy in `headers` holds the token too.
     for (_, v) in &mut headers {
-        hermitty_crypto::zeroize::Zeroize::zeroize(v);
+        crabitty_crypto::zeroize::Zeroize::zeroize(v);
     }
     let ws = r.map_err(ws_err)?;
     Ok(Opened { ws, sock: keep })

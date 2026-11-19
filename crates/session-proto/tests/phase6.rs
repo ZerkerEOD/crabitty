@@ -12,12 +12,12 @@ mod support;
 
 use std::path::Path;
 
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::msg::{
     BrokerRoute, BrokerState, ControlMsg, DaemonCounters, DeviceInfo, DeviceRole, DialTarget,
     IdentityWhich, InviteVia, KnownDaemonInfo, NamedLimit, OwnKeyOutcome, OwnKeyResult, PairTarget,
     Platform, ProofPurpose, RotationStep, ServiceKind, ServiceState, SyncStatusInfo,
 };
-use hermitty_session_proto::{
+use crabitty_session_proto::{
     Decoder, Encoder, FLAG_MORE, FrameHeader, Lane, Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, Message,
     ProtoError, features, kind_of, kind_table,
 };
@@ -766,9 +766,9 @@ fn a_managed_rules_document_fills_the_large_control_cap() {
     ));
     // The field cap itself (what `check_message` applies to a document
     // built locally).
-    assert!(hermitty_session_proto::check_message(&Message::Control(doc(1 << 20)), &l).is_ok());
+    assert!(crabitty_session_proto::check_message(&Message::Control(doc(1 << 20)), &l).is_ok());
     assert!(
-        hermitty_session_proto::check_message(&Message::Control(doc((1 << 20) + 1)), &l).is_err()
+        crabitty_session_proto::check_message(&Message::Control(doc((1 << 20) + 1)), &l).is_err()
     );
 }
 
@@ -1392,9 +1392,9 @@ fn mutated_phase6_bodies_never_panic() {
             for v in [0x00, 0x01, 0x02, 0x7F, 0x80, 0xFF] {
                 let mut s = seed.clone();
                 s[i] = v;
-                hermitty_session_proto::fuzz::messages(&s);
+                crabitty_session_proto::fuzz::messages(&s);
                 s[0] = 0x80;
-                hermitty_session_proto::fuzz::messages(&s);
+                crabitty_session_proto::fuzz::messages(&s);
             }
         }
     }

@@ -5,8 +5,8 @@
 //! (and the host cuts again), so a model the plugin sends always fits
 //! the panel model's limits (plugins spec 6.6.1).
 
-use hermitty_plugin_rpc::api::KeyValue;
-use hermitty_plugin_rpc::value::{Reader, Value, ValueError, Writer};
+use crabitty_plugin_rpc::api::KeyValue;
+use crabitty_plugin_rpc::value::{Reader, Value, ValueError, Writer};
 
 use crate::host::{HostApi, HostError, call_result};
 

@@ -2,7 +2,7 @@
 //! selection, IME pre-edit, focus, cursor blink and the config banner.
 //! The core crate owns these models and hands the renderer a view of them.
 
-use hermitty_vt_core::grid::Rgb;
+use crabitty_vt_core::grid::Rgb;
 
 /// A highlighted range on one viewport row, `start..end` in columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,7 +48,7 @@ pub struct RenderOptions {
     /// `cursor.shape`: the shape drawn while the program has not chosen
     /// one with DECSCUSR 1-6 (`CursorView::shape_chosen`; renderer spec
     /// section 7.2). A shape the program chose wins.
-    pub cursor_shape: hermitty_vt_core::term::CursorShape,
+    pub cursor_shape: crabitty_vt_core::term::CursorShape,
 }
 
 impl Default for RenderOptions {
@@ -60,7 +60,7 @@ impl Default for RenderOptions {
             selection_fg: None,
             cursor_text: None,
             opacity: 1.0,
-            cursor_shape: hermitty_vt_core::term::CursorShape::Block,
+            cursor_shape: crabitty_vt_core::term::CursorShape::Block,
         }
     }
 }
@@ -117,7 +117,7 @@ pub struct Highlight {
 /// `colors.search_current_*`, live apply scope), set with
 /// [`Renderer::set_highlight_colors`](crate::Renderer::set_highlight_colors).
 /// A `None` foreground keeps each cell's text colour. The default is the
-/// default theme's (`hermit-crimson`).
+/// default theme's (`crab-crimson`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HighlightColors {
     /// Background of a search match.

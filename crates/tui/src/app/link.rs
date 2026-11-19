@@ -11,10 +11,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use hermitty_core::layout::{Axis, Direction, PaneId, SplitTree, TabId};
-use hermitty_core::park::TaskState;
-use hermitty_core::session::{ConnectionState, IntentId, Presence, SessionInfoView};
-use hermitty_vt_core::Terminal;
+use crabitty_core::layout::{Axis, Direction, PaneId, SplitTree, TabId};
+use crabitty_core::park::TaskState;
+use crabitty_core::session::{ConnectionState, IntentId, Presence, SessionInfoView};
+use crabitty_vt_core::Terminal;
 
 /// A layout change the client asks for (spec 5.6), in this process's ids.
 /// The adapter turns each into the protocol's intent of the same name.
@@ -477,13 +477,13 @@ pub trait AppPane: Send {
     fn take_bell(&self) -> bool;
 }
 
-impl AppPane for hermitty_core::Pane {
+impl AppPane for crabitty_core::Pane {
     fn terminal(&self) -> &Arc<Mutex<Terminal>> {
-        hermitty_core::Pane::terminal(self)
+        crabitty_core::Pane::terminal(self)
     }
 
     fn write(&self, bytes: Vec<u8>) {
-        hermitty_core::Pane::write(self, bytes);
+        crabitty_core::Pane::write(self, bytes);
     }
 
     fn take_bell(&self) -> bool {
@@ -491,7 +491,7 @@ impl AppPane for hermitty_core::Pane {
         while let Some(e) = self.try_event() {
             if matches!(
                 e,
-                hermitty_core::PaneEvent::Engine(hermitty_vt_core::Event::Bell)
+                crabitty_core::PaneEvent::Engine(crabitty_vt_core::Event::Bell)
             ) {
                 bell = true;
             }

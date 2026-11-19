@@ -8,11 +8,11 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
-use hermitty_config::model::Notify;
-use hermitty_notify::{
+use crabitty_config::model::Notify;
+use crabitty_notify::{
     Cooldowns, Delivery, Diagnostic, Enqueued, Event, EventKind, HostRef, RuleSet,
 };
-use hermitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::ids::{PaneId, SessionId};
 
 use super::facts::FactStore;
 use super::log::EventLog;
@@ -338,8 +338,8 @@ impl Engine {
                                 &format!(
                                     "deliveries dropped ({}) starting with channel `{}`",
                                     match reason {
-                                        hermitty_notify::DropReason::RateLimited => "rate limit",
-                                        hermitty_notify::DropReason::Full => "outbox full",
+                                        crabitty_notify::DropReason::RateLimited => "rate limit",
+                                        crabitty_notify::DropReason::Full => "outbox full",
                                     },
                                     d.channel
                                 ),

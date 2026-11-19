@@ -6,11 +6,11 @@
 
 use std::sync::atomic::Ordering;
 
-use hermitty_core::plugins::{ChannelEnd, RemoteRequest};
-use hermitty_plugin_rpc::remote as rr;
+use crabitty_core::plugins::{ChannelEnd, RemoteRequest};
+use crabitty_plugin_rpc::remote as rr;
 
 use crate::activation::Failure;
-use crate::bindings::plugin::exports::hermitty::plugin::{
+use crate::bindings::plugin::exports::crabitty::plugin::{
     channels_guest as cg, events2_guest as eg, hooks_guest as hg, notify_channel as ng,
     terminal2_guest as tg,
 };

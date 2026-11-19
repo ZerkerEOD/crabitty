@@ -4,15 +4,15 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use hermitty_core::env::SessionEnv;
-use hermitty_core::launch::{
+use crabitty_core::env::SessionEnv;
+use crabitty_core::launch::{
     DetachScope, NewSession, SessionCommand, SessiondOp, TargetError, exit_code, resolve_target,
 };
-use hermitty_session_client::ClientError;
-use hermitty_session_proto::ids::SessionId;
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{ControlMsg, ErrorCode, SessionInfo, SessionTarget};
-use hermitty_session_proto::text::{MESSAGE_MAX, sanitize};
+use crabitty_session_client::ClientError;
+use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{ControlMsg, ErrorCode, SessionInfo, SessionTarget};
+use crabitty_session_proto::text::{MESSAGE_MAX, sanitize};
 
 use super::ls;
 use super::port::{Connector, Port, exit_for, message_for};
@@ -43,7 +43,7 @@ pub(crate) struct Console<'a> {
 
 impl Console<'_> {
     fn fail(&mut self, code: u8, msg: &str) -> u8 {
-        let _ = writeln!(self.err, "{}: {msg}", hermitty_brand::BINARY_NAME);
+        let _ = writeln!(self.err, "{}: {msg}", crabitty_brand::BINARY_NAME);
         code
     }
 
@@ -261,8 +261,8 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
                     "cannot find the background session service's endpoint",
                 )));
             };
-            let e = hermitty_session_transport::Endpoint { path };
-            match hermitty_sessiond::upgrade::request_upgrade(&e) {
+            let e = crabitty_session_transport::Endpoint { path };
+            match crabitty_sessiond::upgrade::request_upgrade(&e) {
                 Ok(m) => {
                     let _ = writeln!(con.out, "{m}");
                     Ok(exit_code::SUCCESS)
@@ -323,7 +323,7 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
         SessionCommand::HookEnv => {
             let tmux = std::env::var("TMUX_PANE")
                 .ok()
-                .and_then(|v| hermitty_sessiond::tmux::adopt::tmux_pane_from_env(&v));
+                .and_then(|v| crabitty_sessiond::tmux::adopt::tmux_pane_from_env(&v));
             hook_env(c, con, tmux)
         }
         SessionCommand::Attach(_) | SessionCommand::New(_) | SessionCommand::TmuxAttach { .. } => {
@@ -379,7 +379,7 @@ fn hook_env(c: &dyn Connector, con: &mut Console<'_>, tmux: Option<u32>) -> Resu
     let _ = write!(
         con.out,
         "{}",
-        hermitty_sessiond::tmux::adopt::hook_env_lines(&env, pane)
+        crabitty_sessiond::tmux::adopt::hook_env_lines(&env, pane)
     );
     Ok(exit_code::SUCCESS)
 }
@@ -500,7 +500,7 @@ fn status(c: &dyn Connector, con: &mut Console<'_>) -> Result<u8, Fail> {
             );
             exit_code::SUCCESS
         }
-        Err(ClientError::Transport(hermitty_session_transport::TransportError::NotRunning)) => {
+        Err(ClientError::Transport(crabitty_session_transport::TransportError::NotRunning)) => {
             let _ = writeln!(con.out, "not running ({endpoint})");
             exit_code::NOT_RUNNING
         }
@@ -521,7 +521,7 @@ pub(crate) struct LogindFacts {
     /// `/var/lib/systemd/linger/<user>` exists.
     pub linger: bool,
     /// The user unit is installed (one of
-    /// `hermitty_session_transport::user_unit_dirs`).
+    /// `crabitty_session_transport::user_unit_dirs`).
     pub unit_installed: bool,
 }
 
@@ -554,7 +554,7 @@ impl LogindFacts {
         let linger = user.is_some_and(|u| Path::new("/var/lib/systemd/linger").join(u).exists());
         // The same directories autostart looks in.
         let unit_installed =
-            hermitty_session_transport::user_unit_installed(&|k| std::env::var_os(k), &|p| {
+            crabitty_session_transport::user_unit_installed(&|k| std::env::var_os(k), &|p| {
                 p.exists()
             });
         Self {
@@ -591,7 +591,7 @@ pub(crate) fn logind_note(f: &LogindFacts) -> Option<String> {
     if f.kill_user_processes != Some(true) || f.linger {
         return None;
     }
-    let unit = hermitty_brand::SESSIOND_UNIT_NAME;
+    let unit = crabitty_brand::SESSIOND_UNIT_NAME;
     Some(if f.unit_installed {
         format!(
             "note: logind ends your processes at logout (KillUserProcesses=yes); \
@@ -672,7 +672,7 @@ pub(crate) fn human_event(json: &str) -> String {
 
 /// The nesting check before an attach (spec 8.3), for the in-terminal
 /// client (WP-TUIC's `client.rs`): resolves `cmd`'s target on `port` and
-/// applies [`hermitty_core::launch::nesting_check`]. `Err` carries the
+/// applies [`crabitty_core::launch::nesting_check`]. `Err` carries the
 /// exit status after the message was printed; a warning is printed and
 /// `Ok` returned.
 pub(crate) fn attach_nesting(
@@ -681,7 +681,7 @@ pub(crate) fn attach_nesting(
     daemon: Option<&Path>,
     con: &mut Console<'_>,
 ) -> Result<Option<SessionId>, u8> {
-    use hermitty_core::launch::Nesting;
+    use crabitty_core::launch::Nesting;
     let target = match cmd {
         SessionCommand::Attach(a) => {
             let list = port.list(false).map_err(|e| con.client(&e))?;
@@ -692,10 +692,10 @@ pub(crate) fn attach_nesting(
         }
         _ => None,
     };
-    match hermitty_core::launch::nesting_check(cmd, con.inside.as_ref(), daemon, target) {
+    match crabitty_core::launch::nesting_check(cmd, con.inside.as_ref(), daemon, target) {
         Nesting::Ok => Ok(target),
         Nesting::Warn(w) => {
-            let _ = writeln!(con.err, "{}: warning: {w}", hermitty_brand::BINARY_NAME);
+            let _ = writeln!(con.err, "{}: warning: {w}", crabitty_brand::BINARY_NAME);
             Ok(target)
         }
         Nesting::Refuse(m) => Err(con.fail(exit_code::FAILURE, &m)),

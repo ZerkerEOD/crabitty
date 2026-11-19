@@ -14,14 +14,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::events::CommandLog;
-use hermitty_core::plugins::{BridgeError, BridgeStart, Invocation, PluginBridge, PluginState};
-use hermitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
-use hermitty_plugin_api::{Manifest, TrustLevel};
-use hermitty_plugin_host::{HostOptions, HostServices, PluginHost, ServiceOptions};
-use hermitty_plugin_package::store::Layout;
-use hermitty_plugin_testkit::{CountingCompiler, FakePanes, fixtures_dir};
+use crabitty_config::ActionRef;
+use crabitty_core::events::CommandLog;
+use crabitty_core::plugins::{BridgeError, BridgeStart, Invocation, PluginBridge, PluginState};
+use crabitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
+use crabitty_plugin_api::{Manifest, TrustLevel};
+use crabitty_plugin_host::{HostOptions, HostServices, PluginHost, ServiceOptions};
+use crabitty_plugin_package::store::Layout;
+use crabitty_plugin_testkit::{CountingCompiler, FakePanes, fixtures_dir};
 
 fn bin(name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
@@ -90,7 +90,7 @@ fn install(layout: &Layout, text: &str, file: &str, bytes: &[u8]) -> IndexEntry 
     }
     IndexEntry {
         manifest_stamp: FileStamp::of(&dir.join("plugin.toml")).unwrap_or_default(),
-        entry_sha256: hermitty_plugin_host::aot::sha256(bytes),
+        entry_sha256: crabitty_plugin_host::aot::sha256(bytes),
         trust: TrustLevel::Bundled,
         enabled: true,
         dir,
@@ -131,10 +131,10 @@ fn installed_plugins_cost_nothing_until_activated() {
         );
         entries.push(install(&layout, &text, "bin/svc", &service));
     }
-    hermitty_plugin_host::indexio::write(
+    crabitty_plugin_host::indexio::write(
         &layout,
         &ManifestIndex {
-            api_version: hermitty_plugin_api::API_VERSION.into(),
+            api_version: crabitty_plugin_api::API_VERSION.into(),
             entries,
         },
     )
@@ -144,7 +144,7 @@ fn installed_plugins_cost_nothing_until_activated() {
     let mut services = HostServices {
         compiler: compiler.clone(),
         service: ServiceOptions {
-            tool: Some(bin(hermitty_brand::PLUGIN_TOOL_BINARY_NAME)),
+            tool: Some(bin(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)),
             home: Some(root.join("home")),
             program_dirs: Some(vec![root.join("bin")]),
             runtime_dir: Some(root.join("run")),
@@ -153,8 +153,8 @@ fn installed_plugins_cost_nothing_until_activated() {
         },
         ..HostServices::default()
     };
-    services.secrets = Arc::new(hermitty_plugin_testkit::FakeSecrets::default());
-    let mut options = HostOptions::new(layout.clone(), hermitty_config::model::Plugins::default());
+    services.secrets = Arc::new(crabitty_plugin_testkit::FakeSecrets::default());
+    let mut options = HostOptions::new(layout.clone(), crabitty_config::model::Plugins::default());
     options.services = services;
     let panes = Arc::new(FakePanes::default());
     let start = || BridgeStart {
@@ -166,11 +166,11 @@ fn installed_plugins_cost_nothing_until_activated() {
 
     // Before the first frame: refused, nothing started.
     let mut host = PluginHost::new(options);
-    if !hermitty_core::trace::first_frame_presented() {
+    if !crabitty_core::trace::first_frame_presented() {
         assert_eq!(host.start(start()), Err(BridgeError::BeforeFirstFrame));
         assert!(!threads().iter().any(|t| t == "plugin-host"));
         assert_eq!(threads().len(), base_threads);
-        hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "budget");
+        crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "budget");
     }
     assert!(children().is_empty());
 
@@ -234,6 +234,6 @@ fn installed_plugins_cost_nothing_until_activated() {
 }
 
 struct NoWake;
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }

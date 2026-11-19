@@ -22,9 +22,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use hermitty_core::launch::exit_code;
-use hermitty_session_proto::msg::{ServiceKind, ServiceState};
-use hermitty_session_proto::text::sanitize;
+use crabitty_core::launch::exit_code;
+use crabitty_session_proto::msg::{ServiceKind, ServiceState};
+use crabitty_session_proto::text::sanitize;
 
 use super::pair::common::{self, Args, Connect, Daemon, fail, req_fail, service_name};
 use super::run::Console;
@@ -40,7 +40,7 @@ pub(super) fn usage() -> String {
          {0} service deposit relay|sync|tunnel -H HOST [--file FILE]\n       \
          {0} service needs [-H HOST]\n       \
          (the address and the access token are read from standard input or FILE, never an argument)",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     )
 }
 
@@ -286,7 +286,7 @@ fn show_one(d: &mut dyn Daemon, con: &mut Console<'_>, kind: ServiceKind) -> Res
 /// limits the service announced and the last refusal. A daemon that does
 /// not answer `BrokerLinkStatus` (an older one) adds nothing.
 fn show_link(d: &mut dyn Daemon, con: &mut Console<'_>) {
-    use hermitty_session_proto::msg::BrokerState;
+    use crabitty_session_proto::msg::BrokerState;
     let Ok(l) = d.broker_link_status() else {
         return;
     };
@@ -335,8 +335,8 @@ fn show_link(d: &mut dyn Daemon, con: &mut Console<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use hermitty_session_client::{GrantNeeds, ServiceStatus};
-    use hermitty_session_proto::msg::{ErrorCode, Platform};
+    use crabitty_session_client::{GrantNeeds, ServiceStatus};
+    use crabitty_session_proto::msg::{ErrorCode, Platform};
 
     use super::super::pair::common::testing::{
         DaemonConnect, Fake, FakeConnect, Io, test_daemon, words,
@@ -475,8 +475,8 @@ mod tests {
     #[test]
     fn show_tunnel_adds_the_link_state_limits_and_last_refusal() {
         let f = Fake {
-            link: Some(hermitty_session_client::BrokerLinkStatus {
-                state: hermitty_session_proto::msg::BrokerState::Registered {
+            link: Some(crabitty_session_client::BrokerLinkStatus {
+                state: crabitty_session_proto::msg::BrokerState::Registered {
                     routing_id: [1; 16],
                 },
                 limits: vec![("max_devices".into(), 64)],

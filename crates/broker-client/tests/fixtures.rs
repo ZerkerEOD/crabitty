@@ -12,8 +12,8 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hermitty_broker_client::{ControlMsg, FLAG_SINGLE_USE, Ticket};
-use hermitty_crypto::{Identity, PublicKey};
+use crabitty_broker_client::{ControlMsg, FLAG_SINGLE_USE, Ticket};
+use crabitty_crypto::{Identity, PublicKey};
 use serde::{Deserialize, Serialize};
 
 fn fixture(name: &str) -> String {

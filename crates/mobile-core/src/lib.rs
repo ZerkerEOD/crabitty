@@ -5,7 +5,7 @@
 //! below belongs to one wave-1 package (spec 23.2) and fills the stubs W0
 //! left there; modules meet only through `api::ctx::Ctx` (and its
 //! [`api::ctx::Signal`]s), `term::with_focused` and
-//! `hermitty_mobile_surface::FrameSource` (spec 11.5, 23.3).
+//! `crabitty_mobile_surface::FrameSource` (spec 11.5, 23.3).
 //!
 //! | module | package |
 //! |---|---|

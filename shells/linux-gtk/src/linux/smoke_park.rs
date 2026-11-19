@@ -11,9 +11,9 @@
 
 use std::rc::Rc;
 
+use crabitty_config::ActionRef;
+use crabitty_core::input::{Key, Modifiers};
 use gtk4::prelude::*;
-use hermitty_config::ActionRef;
-use hermitty_core::input::{Key, Modifiers};
 
 use super::super::window::Shell;
 use super::daily::{
@@ -157,7 +157,7 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         shell
             .with_term(|t, _| {
                 t.palette()
-                    .is_some_and(|p| p.mode == hermitty_core::palette::PaletteMode::Parked)
+                    .is_some_and(|p| p.mode == crabitty_core::palette::PaletteMode::Parked)
             })
             .unwrap_or(false)
     })

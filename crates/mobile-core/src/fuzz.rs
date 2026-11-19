@@ -17,10 +17,10 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hermitty_grant::{Service, ServiceUrl};
-use hermitty_mobile_push::open::seen::{self, Seen};
-use hermitty_mobile_push::open::state::{PushFile, StateError};
-use hermitty_pairing::{JoinUri, PairUri, short_code_decode, short_code_encode};
+use crabitty_grant::{Service, ServiceUrl};
+use crabitty_mobile_push::open::seen::{self, Seen};
+use crabitty_mobile_push::open::state::{PushFile, StateError};
+use crabitty_pairing::{JoinUri, PairUri, short_code_decode, short_code_encode};
 
 use crate::api::{PairInputKind, PairPreview};
 
@@ -61,7 +61,7 @@ const FUZZ_SEEN_ID: &str = "fuzz-event-id";
 pub fn pair_input(data: &[u8]) {
     let s = String::from_utf8_lossy(data);
     pair_once(&s);
-    pair_once(&format!("{}:{s}", hermitty_brand::PAIR_URI_SCHEME));
+    pair_once(&format!("{}:{s}", crabitty_brand::PAIR_URI_SCHEME));
 }
 
 fn pair_once(text: &str) {
@@ -223,9 +223,9 @@ fn state_dir() -> PathBuf {
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
             ));
-            let _ = hermitty_mobile_push::open::create_dir(&d);
-            let _ = hermitty_mobile_push::open::create_dir(
-                &d.join(hermitty_mobile_push::open::MOBILE_DIR),
+            let _ = crabitty_mobile_push::open::create_dir(&d);
+            let _ = crabitty_mobile_push::open::create_dir(
+                &d.join(crabitty_mobile_push::open::MOBILE_DIR),
             );
             d
         };
@@ -240,8 +240,8 @@ fn state_dir() -> PathBuf {
 fn push_seen_json(data: &[u8]) -> bool {
     let d = state_dir();
     let dir = d.as_path();
-    let p = hermitty_mobile_push::open::state_path(dir, seen::SEEN_FILE);
-    if hermitty_mobile_push::open::write_atomic(&p, data).is_err() {
+    let p = crabitty_mobile_push::open::state_path(dir, seen::SEEN_FILE);
+    if crabitty_mobile_push::open::write_atomic(&p, data).is_err() {
         return false;
     }
     let _ = seen::was_seen(dir, FUZZ_SEEN_ID, FUZZ_NOW_MS);

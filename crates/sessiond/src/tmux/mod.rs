@@ -16,10 +16,10 @@
 //!   fed from `%output`, the tmux pane to daemon pane mapping `hook-env`
 //!   needs (17.6).
 //!
-//! Every command sent to tmux is built by `hermitty_tmux_cc::Commands` from
+//! Every command sent to tmux is built by `crabitty_tmux_cc::Commands` from
 //! ids and validated values (threat model B10, checklist item 15).
 
-use hermitty_tmux_cc as cc;
+use crabitty_tmux_cc as cc;
 
 pub mod adopt;
 pub mod engine;

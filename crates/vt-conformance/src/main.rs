@@ -9,11 +9,11 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use hermitty_vt_conformance::{
+use crabitty_vt_conformance::{
     BoxError, EngineKind, corpus, diff, esctest, expect, externals, ghostty, pty, record, snapshot,
     store, vttest,
 };
-use hermitty_vt_core::Size;
+use crabitty_vt_core::Size;
 
 /// Command-line usage.
 const USAGE: &str = "usage:

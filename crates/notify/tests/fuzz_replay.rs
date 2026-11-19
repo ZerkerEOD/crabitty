@@ -8,9 +8,9 @@ use std::path::Path;
 type Body = fn(&[u8]);
 
 const TARGETS: &[(&str, Body)] = &[
-    ("event_json", hermitty_notify::fuzz::event_json),
-    ("outbox_segment", hermitty_notify::fuzz::outbox_segment),
-    ("rules_toml", hermitty_notify::fuzz::rules_toml),
+    ("event_json", crabitty_notify::fuzz::event_json),
+    ("outbox_segment", crabitty_notify::fuzz::outbox_segment),
+    ("rules_toml", crabitty_notify::fuzz::rules_toml),
 ];
 
 #[test]

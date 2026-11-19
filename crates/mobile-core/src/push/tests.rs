@@ -9,15 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::{Identity, KeyId, PublicKey};
-use hermitty_mobile_push::open::state::PushFile;
-use hermitty_pairing::{KnownDaemon, KnownDaemons, Role};
-use hermitty_relay_client::encoding::{b64_decode, b64_encode, hex_encode};
-use hermitty_relay_client::{
+use crabitty_crypto::{Identity, KeyId, PublicKey};
+use crabitty_mobile_push::open::state::PushFile;
+use crabitty_pairing::{KnownDaemon, KnownDaemons, Role};
+use crabitty_relay_client::encoding::{b64_decode, b64_encode, hex_encode};
+use crabitty_relay_client::{
     Exchange, ExchangeError, HttpRequest, HttpResponse, Notice, NoticeHost, NoticeKind, NotifyKey,
     RelayUrl, header_names, public_key_header_name, seal_notice, signed_bytes,
 };
-use hermitty_session_client::WatchPairedGrant;
+use crabitty_session_client::WatchPairedGrant;
 
 use super::*;
 use crate::api::{MobileCore, PushProvider, PushRegistration, PushState};
@@ -96,7 +96,7 @@ impl FakeRelay {
         }
         log.seqs.push(seq);
         public.key_id().hex() == key
-            && hermitty_crypto::verify(
+            && crabitty_crypto::verify(
                 &public,
                 &signed_bytes(&r.method, r.target(), seq, time, &r.body),
                 &sig,
@@ -451,7 +451,7 @@ fn registration_reaches_the_relay_and_every_host() {
     let mut hosts = w.hosts.clone();
     hosts.sort();
     assert_eq!(told, hosts);
-    let push_id: [u8; 16] = hermitty_relay_client::encoding::hex_decode(&r.push_id).unwrap();
+    let push_id: [u8; 16] = crabitty_relay_client::encoding::hex_decode(&r.push_id).unwrap();
     let calls = w.backend.calls.lock().unwrap().clone();
     for h in &w.hosts {
         assert!(calls.contains(&(h.clone(), HostCall::Watch(true))));
@@ -466,13 +466,13 @@ fn registration_reaches_the_relay_and_every_host() {
     assert_eq!(state(&w, 0), PushState::On);
     assert_eq!(state(&w, 1), PushState::On);
     // No secret in push.json: the token only as its SHA-256.
-    let raw = std::fs::read_to_string(hermitty_mobile_push::open::state_path(
+    let raw = std::fs::read_to_string(crabitty_mobile_push::open::state_path(
         &w.dir.join("state"),
         "push.json",
     ))
     .unwrap();
     assert!(!raw.contains("fake:0123"));
-    assert!(raw.contains(&hex_encode(&hermitty_crypto::sha256(b"fake:0123"))));
+    assert!(raw.contains(&hex_encode(&crabitty_crypto::sha256(b"fake:0123"))));
     assert!(w.events.0.snapshot().contains(&CoreEvent::HostsChanged));
 }
 
@@ -640,7 +640,7 @@ fn turning_a_host_off_tells_it_and_deletes_an_unused_registration() {
     let w = world("off", relay.clone(), &["one", "two"]);
     register(&w, PushProvider::Fake, "fake:x").unwrap();
     let push_id: [u8; 16] =
-        hermitty_relay_client::encoding::hex_decode(&file(&w).relays[0].push_id).unwrap();
+        crabitty_relay_client::encoding::hex_decode(&file(&w).relays[0].push_id).unwrap();
     set_host_push(w.core.ctx(), w.hosts[0].clone(), false).unwrap();
     assert_eq!(state(&w, 0), PushState::Off);
     let target_off = (
@@ -723,7 +723,7 @@ fn push_is_off_registers_nothing_until_turned_on_and_off_withdraws() {
     wait_until("registered", || state(&w, 0) == PushState::On);
     assert_eq!(posts(&relay), 1);
     let push_id: [u8; 16] =
-        hermitty_relay_client::encoding::hex_decode(&file(&w).relays[0].push_id).unwrap();
+        crabitty_relay_client::encoding::hex_decode(&file(&w).relays[0].push_id).unwrap();
     // Off: the host told, the registration deleted, the token kept.
     set_push_enabled(&w.core, false);
     wait_until("withdrawn", || file(&w).relays.is_empty());
@@ -790,8 +790,8 @@ fn put_k_notify(w: &World, host: &str, epoch: u32, k: &[u8; 32]) {
         .ctx()
         .keys
         .put(
-            &hermitty_mobile_push::open::relay_service(),
-            &hermitty_mobile_push::open::k_notify_name(host, epoch),
+            &crabitty_mobile_push::open::relay_service(),
+            &crabitty_mobile_push::open::k_notify_name(host, epoch),
             k,
         )
         .unwrap();
@@ -805,8 +805,8 @@ fn a_sealed_push_opens_in_the_app_process_with_the_core_store() {
     let k = [9u8; 32];
     put_k_notify(&w, &w.hosts[0], 1, &k);
     let push_id: [u8; 16] =
-        hermitty_relay_client::encoding::hex_decode(&file(&w).relays[0].push_id).unwrap();
-    let p = hermitty_relay_client::PushPayload::new(
+        crabitty_relay_client::encoding::hex_decode(&file(&w).relays[0].push_id).unwrap();
+    let p = crabitty_relay_client::PushPayload::new(
         "01KAB3CDEFGHJKMNPQRSTVWXYZ",
         "session.exited",
         "main",
@@ -815,7 +815,7 @@ fn a_sealed_push_opens_in_the_app_process_with_the_core_store() {
     )
     .unwrap();
     let sealed =
-        hermitty_relay_client::seal_push(&hermitty_relay_client::k_push(&k), &push_id, &p).unwrap();
+        crabitty_relay_client::seal_push(&crabitty_relay_client::k_push(&k), &push_id, &p).unwrap();
     let dir = w.dir.join("state").to_string_lossy().into_owned();
     let store: Arc<dyn PlatformKeyStore> = w.store.clone();
     match crate::api::open_push(dir.clone(), Arc::clone(&store), sealed.clone(), NOW) {
@@ -877,7 +877,7 @@ fn missed_alerts_read_each_relay_inbox_once() {
 fn a_damaged_push_json_is_refused_not_repaired() {
     let relay = FakeRelay::new(Some(vec!["fake"]));
     let w = world("damaged", relay, &["one"]);
-    let p = hermitty_mobile_push::open::state_path(&w.dir.join("state"), "push.json");
+    let p = crabitty_mobile_push::open::state_path(&w.dir.join("state"), "push.json");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(&p, b"{not json").unwrap();
     assert!(matches!(

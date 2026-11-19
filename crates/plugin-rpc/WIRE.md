@@ -17,10 +17,10 @@ Nothing listens and nothing has a name.
 
 | Platform | What the plugin gets | Environment variable |
 |---|---|---|
-| Linux (Unix) | a connected `AF_UNIX` `SOCK_STREAM` socket at descriptor 3 | `HERMITTY_RPC_FD=3` |
-| Windows | two anonymous pipe handles: one to read from the host, one to write to it | `HERMITTY_RPC_HANDLES=<read>,<write>` (decimal handle values) |
+| Linux (Unix) | a connected `AF_UNIX` `SOCK_STREAM` socket at descriptor 3 | `CRABITTY_RPC_FD=3` |
+| Windows | two anonymous pipe handles: one to read from the host, one to write to it | `CRABITTY_RPC_HANDLES=<read>,<write>` (decimal handle values) |
 
-(`HERMITTY` is the brand's `ENV_PREFIX`.) The environment is otherwise empty
+(`CRABITTY` is the brand's `ENV_PREFIX`.) The environment is otherwise empty
 on Linux. Standard input is empty (`/dev/null`, `NUL`); standard output and
 standard error go to the plugin's log, never to the protocol. On Windows the
 two directions are separate pipes because a synchronous pipe handle

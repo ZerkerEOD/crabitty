@@ -33,18 +33,18 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::Waker;
-use hermitty_core::session_layout::{IdentityIds, SessionLayout};
-use hermitty_core::stream::RingConfig;
-use hermitty_session_proto::Limits;
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
-use hermitty_session_proto::layout::LayoutDoc;
-use hermitty_sessiond::panes::PaneHandle;
-use hermitty_sessiond::tmux::adopt::{
+use crabitty_core::Waker;
+use crabitty_core::session_layout::{IdentityIds, SessionLayout};
+use crabitty_core::stream::RingConfig;
+use crabitty_session_proto::Limits;
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+use crabitty_session_proto::layout::LayoutDoc;
+use crabitty_sessiond::panes::PaneHandle;
+use crabitty_sessiond::tmux::adopt::{
     AdoptEvent, AdoptOptions, AdoptSink, Adoption, resolve_tmux, spawn_tmux,
 };
-use hermitty_tmux_cc::TmuxVersion;
+use crabitty_tmux_cc::TmuxVersion;
 
 /// The tmux on `PATH` when it is 3.2 or later.
 fn live_tmux() -> Option<PathBuf> {
@@ -215,7 +215,7 @@ fn adopt(server: &Server, session: &str) -> (Arc<Sink>, Adoption) {
             tmux_session: session.into(),
             session: SessionId(1),
             pause_after_s: 5,
-            engine: hermitty_vt_core::Config::default(),
+            engine: crabitty_vt_core::Config::default(),
             ring: RingConfig { bytes: 1 << 20 },
             size: None,
         },
@@ -232,7 +232,7 @@ fn adopt(server: &Server, session: &str) -> (Arc<Sink>, Adoption) {
 fn text(h: &PaneHandle) -> String {
     let p = h.pane();
     let t = p.lock();
-    String::from_utf8_lossy(&hermitty_core::restore::styled_rows(&t, 500)).into_owned()
+    String::from_utf8_lossy(&crabitty_core::restore::styled_rows(&t, 500)).into_owned()
 }
 
 fn wait_text(h: &PaneHandle, needle: &str) {
@@ -252,7 +252,7 @@ fn assert_sizes_match(doc: &LayoutDoc, a: &Adoption, tmux: &[(u32, u16, u16)]) {
     doc.validate(&Limits::default()).unwrap();
     let layout = SessionLayout::from_doc(doc, &mut IdentityIds).unwrap();
     let active = doc.active_tab;
-    let tab = layout.tab(hermitty_core::layout::TabId(active.0)).unwrap();
+    let tab = layout.tab(crabitty_core::layout::TabId(active.0)).unwrap();
     let ours = layout.pane_sizes(doc.cols, doc.rows);
     for (id, w, h) in tmux {
         let Some(p) = a.pane_of_tmux(*id) else {
@@ -261,7 +261,7 @@ fn assert_sizes_match(doc: &LayoutDoc, a: &Adoption, tmux: &[(u32, u16, u16)]) {
         if !tab
             .tree()
             .panes()
-            .contains(&hermitty_core::layout::PaneId(p.0))
+            .contains(&crabitty_core::layout::PaneId(p.0))
         {
             continue;
         }

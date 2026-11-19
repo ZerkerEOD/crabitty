@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_sync::fuzz::sync_blob(data);
+    crabitty_sync::fuzz::sync_blob(data);
 });

@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-session-transport"
+name = "crabitty-session-transport"
 description = "Transports of the attach protocol: the per-user daemon endpoint with peer checks (Unix socket, Windows named pipe), daemon autostart, the SSH stdio transport and bridge, and the SSH stderr classifier."
 version.workspace = true
 edition.workspace = true
@@ -10,15 +10,15 @@ publish.workspace = true
 
 # Every dependency is already in the workspace graph (ADR 0108).
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 # `AppDirs::runtime` and `state` (spec 4.1, 18.1).
-hermitty-config = { version = "0.0.0", path = "../config" }
+crabitty-config = { version = "0.0.0", path = "../config" }
 # The single-instance endpoint code reused for the Windows pipe and the
 # Linux directory checks (spec 20; WP-TRANSPORT exposes its `endpoint`
 # module).
-hermitty-ipc = { version = "0.0.0", path = "../ipc" }
+crabitty-ipc = { version = "0.0.0", path = "../ipc" }
 # `Role` (plain data only).
-hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
+crabitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
 # The askpass endpoint's one-time token ([`askpass`]). MIT OR Apache-2.0;
 # this version is already in the lock file.
 getrandom = "0.2.17"

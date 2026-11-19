@@ -1,7 +1,7 @@
 //! Hostile log input (plugins spec 14.2): a deterministic mutation run over
 //! real logs on stable Rust, in the style of the hostile-manifest and wire
 //! tests, through the same body the cargo-fuzz target runs
-//! (`hermitty_plugin_audit_log::fuzz::records`). Every input must be parsed
+//! (`crabitty_plugin_audit_log::fuzz::records`). Every input must be parsed
 //! or rejected without a panic, and the invariants in the body must hold.
 //! Also replays the fuzz project's committed seeds and regressions.
 
@@ -10,8 +10,8 @@ mod common;
 use std::path::PathBuf;
 
 use common::*;
-use hermitty_plugin_audit_log::fuzz;
-use hermitty_plugin_audit_log::wit::{self, Event};
+use crabitty_plugin_audit_log::fuzz;
+use crabitty_plugin_audit_log::wit::{self, Event};
 
 const TOKENS: &[&[u8]] = &[
     b"\n",
@@ -82,7 +82,7 @@ fn seeds() -> Vec<Vec<u8>> {
         }),
         Event::Recorded(1, 2, b"out".to_vec()),
     ]);
-    let ui = hermitty_plugin_rpc::value::Value::to_bytes(&wit::UiEvent::Submitted(
+    let ui = crabitty_plugin_rpc::value::Value::to_bytes(&wit::UiEvent::Submitted(
         "filter".into(),
         "apply".into(),
         vec![("from".into(), "2026-11-16".into())],

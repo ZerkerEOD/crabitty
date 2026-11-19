@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hermitty_notify::{
+use crabitty_notify::{
     ChannelSink, Delivery, DeliveryError, DropReason, Enqueued, Event, EventKind, HostRef, Origin,
     Outbox, OutboxLimits, RateLimit, Settlement, Template,
 };

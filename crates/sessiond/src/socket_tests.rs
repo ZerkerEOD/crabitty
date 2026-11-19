@@ -11,17 +11,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId};
-use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId};
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{
     AttachParams, BulkMsg, ClientKind, ControlMsg, Resume, ResumePane, SessionTarget, SnapshotMode,
     StreamMsg,
 };
-use hermitty_session_proto::{
+use crabitty_session_proto::{
     Decoder, Encoder, Limits, MAX_MAX_FRAME, Message, features, snapshot,
 };
-use hermitty_session_transport::{Autostart, ShutdownHandle};
-use hermitty_vt_core::Terminal;
+use crabitty_session_transport::{Autostart, ShutdownHandle};
+use crabitty_vt_core::Terminal;
 
 use crate::stream::tests::{apply, mirror};
 use crate::testing::{TestDaemon, TestOptions, attach_params, eventually};
@@ -41,12 +41,12 @@ struct Client {
 
 fn hello(resume: bool) -> Message {
     Message::Control(ControlMsg::ClientHello {
-        magic: hermitty_brand::SESSION_PROTO_MAGIC,
+        magic: crabitty_brand::SESSION_PROTO_MAGIC,
         versions: [1, 1],
         app_version: "test".into(),
         client_kind: ClientKind::Test,
         features: features::OFFERED,
-        conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
+        conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
         saved_state_versions: vec![6, 5, 4],
         max_frame: MAX_MAX_FRAME,
         resume,
@@ -58,11 +58,11 @@ impl Client {
     /// stops reading after the hello (a stalled client).
     fn connect(td: &TestDaemon, resume: bool, reading: bool) -> Self {
         let mut t =
-            hermitty_session_transport::connect_local(&td.endpoint(), Autostart::Never).unwrap();
+            crabitty_session_transport::connect_local(&td.endpoint(), Autostart::Never).unwrap();
         let stop = t.shutdown_handle();
         let mut w = t.split_writer().unwrap();
         let mut out = Vec::new();
-        Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false)
+        Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false)
             .encode(&hello(resume), &mut out)
             .unwrap();
         w.write_all(&out).unwrap();
@@ -632,7 +632,7 @@ fn a_resume_takes_over_a_live_connection_with_records() {
     };
     assert_eq!(
         reason,
-        hermitty_session_proto::msg::ByeReason::ResumedElsewhere
+        crabitty_session_proto::msg::ByeReason::ResumedElsewhere
     );
     let mut m2 = Mirrors::default();
     m2.panes.insert(
@@ -721,20 +721,20 @@ fn read_only_input_never_reaches_the_pane_over_the_socket() {
     ro.control(ControlMsg::Attach {
         target: SessionTarget::Id(sid),
         params: AttachParams {
-            role: hermitty_session_proto::msg::Role::ReadOnly,
+            role: crabitty_session_proto::msg::Role::ReadOnly,
             ..attach_params(80, 24)
         },
     });
     ro.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
     ro.send(&Message::Input(
-        hermitty_session_proto::msg::InputMsg::Input {
+        crabitty_session_proto::msg::InputMsg::Input {
             pane: p,
             input_seq: 1,
             bytes: b"rm -rf ~\r".to_vec(),
         },
     ));
     rw.send(&Message::Input(
-        hermitty_session_proto::msg::InputMsg::Input {
+        crabitty_session_proto::msg::InputMsg::Input {
             pane: p,
             input_seq: 1,
             bytes: b"ok\r".to_vec(),
@@ -767,10 +767,10 @@ fn garbage_before_the_hello_closes_silently_and_the_daemon_serves_on() {
     for junk in [
         &b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"[..],
         &[0xff; 64][..],
-        &b"HMTYBRG\0\x09\x01\x05bad"[..],
+        &b"CRBTBRG\0\x09\x01\x05bad"[..],
     ] {
         let mut t =
-            hermitty_session_transport::connect_local(&td.endpoint(), Autostart::Never).unwrap();
+            crabitty_session_transport::connect_local(&td.endpoint(), Autostart::Never).unwrap();
         let mut w = t.split_writer().unwrap();
         let _ = w.write_all(junk);
         let _ = w.flush();
@@ -796,11 +796,11 @@ fn garbage_before_the_hello_closes_silently_and_the_daemon_serves_on() {
 
 /// Every row of `t` (history and screen), oldest first, with the style of
 /// its first non-blank cell.
-fn rows_with_style(t: &hermitty_vt_core::Terminal) -> Vec<(String, hermitty_vt_core::grid::Style)> {
+fn rows_with_style(t: &crabitty_vt_core::Terminal) -> Vec<(String, crabitty_vt_core::grid::Style)> {
     let g = t.grid();
     let bottom = g.active_row_id(t.size().rows - 1).0;
     (g.oldest_row_id().0..=bottom)
-        .filter_map(|id| g.row_by_id(hermitty_vt_core::grid::RowId(id)))
+        .filter_map(|id| g.row_by_id(crabitty_vt_core::grid::RowId(id)))
         .map(|r| {
             let style = r
                 .cells()
@@ -814,8 +814,8 @@ fn rows_with_style(t: &hermitty_vt_core::Terminal) -> Vec<(String, hermitty_vt_c
 
 /// The restored rows keep their renditions, in order above what the new
 /// shell printed.
-fn assert_restored(t: &hermitty_vt_core::Terminal, what: &str) {
-    use hermitty_vt_core::grid::Color;
+fn assert_restored(t: &crabitty_vt_core::Terminal, what: &str) {
+    use crabitty_vt_core::grid::Color;
     let rows = rows_with_style(t);
     let at = |needle: &str| {
         rows.iter()
@@ -835,7 +835,7 @@ fn assert_restored(t: &hermitty_vt_core::Terminal, what: &str) {
     assert!(rows[sep].1.attributes.faint, "{what}");
     assert_eq!(
         rows[prompt].1,
-        hermitty_vt_core::grid::Style::DEFAULT,
+        crabitty_vt_core::grid::Style::DEFAULT,
         "{what}"
     );
 }
@@ -900,9 +900,9 @@ fn restored_scrollback_keeps_colours_above_the_new_prompt_and_is_streamed() {
     // onto a fresh engine of the spawn size gives the same rows (what a
     // byte-mode mirror applies).
     let size = td.scripts().request(p).size;
-    let mut replay = Terminal::new(hermitty_vt_core::Config {
-        size: hermitty_vt_core::Size::new(size.0, size.1),
-        ..hermitty_vt_core::Config::default()
+    let mut replay = Terminal::new(crabitty_vt_core::Config {
+        size: crabitty_vt_core::Size::new(size.0, size.1),
+        ..crabitty_vt_core::Config::default()
     });
     let ring = h.stream().unwrap();
     assert_eq!(ring.oldest(), 0);

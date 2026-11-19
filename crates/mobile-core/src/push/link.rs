@@ -8,12 +8,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::KeyId;
-use hermitty_device_agent::{AgentError, RoutePref};
-use hermitty_mobile_net::{ExchangePolicy, HttpsExchange, PlatformVerifier};
-use hermitty_relay_client::{Exchange, RelayUrl};
-use hermitty_session_client::{ClientError, Connection, RequestError, WatchPairedGrant};
-use hermitty_session_proto::msg::ErrorCode;
+use crabitty_crypto::KeyId;
+use crabitty_device_agent::{AgentError, RoutePref};
+use crabitty_mobile_net::{ExchangePolicy, HttpsExchange, PlatformVerifier};
+use crabitty_relay_client::{Exchange, RelayUrl};
+use crabitty_session_client::{ClientError, Connection, RequestError, WatchPairedGrant};
+use crabitty_session_proto::msg::ErrorCode;
 
 use crate::api::CoreError;
 use crate::api::ctx::Ctx;
@@ -127,7 +127,7 @@ impl Backend for Live {
             PlatformVerifier::new(Arc::clone(&ctx.trust)),
             ExchangePolicy {
                 allow_http_private: false,
-                max_body: hermitty_relay_client::answers::MAX_INBOX_ANSWER,
+                max_body: crabitty_relay_client::answers::MAX_INBOX_ANSWER,
                 deadline: EXCHANGE_DEADLINE,
             },
         ))

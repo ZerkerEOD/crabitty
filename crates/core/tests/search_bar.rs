@@ -4,13 +4,13 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::model::{Search, SearchCase};
-use hermitty_core::Waker;
-use hermitty_core::palette::{OverlayMetrics, OverlayStyle};
-use hermitty_core::search::{SEARCH_DEBOUNCE, SearchBar, SearchBarOutcome};
-use hermitty_render::{ChromeIcon, ChromeItem};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_config::model::{Search, SearchCase};
+use crabitty_core::Waker;
+use crabitty_core::palette::{OverlayMetrics, OverlayStyle};
+use crabitty_core::search::{SEARCH_DEBOUNCE, SearchBar, SearchBarOutcome};
+use crabitty_render::{ChromeIcon, ChromeItem};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 struct NoWake;
 impl Waker for NoWake {
@@ -227,7 +227,7 @@ fn hostile_typing() {
     let now = Instant::now();
     bar.insert_text(&"\u{1b}[31m".repeat(400), now);
     assert!(!bar.query.contains('\u{1b}'));
-    assert!(bar.query.len() <= hermitty_core::search::MAX_QUERY_BYTES);
+    assert!(bar.query.len() <= crabitty_core::search::MAX_QUERY_BYTES);
     let mut rel = typed('x');
     rel.kind = KeyEventKind::Release;
     let before = bar.query.clone();

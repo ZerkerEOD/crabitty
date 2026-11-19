@@ -15,9 +15,9 @@
 
 use std::sync::Arc;
 
-use hermitty_session_proto::intent::{Intent, IntentOutcome, Launch, SizePolicy};
-use hermitty_session_proto::layout::{PaneFacts, PaneMetaDoc};
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::intent::{Intent, IntentOutcome, Launch, SizePolicy};
+use crabitty_session_proto::layout::{PaneFacts, PaneMetaDoc};
+use crabitty_session_proto::msg::{
     ClipboardKind, ConfirmChoice, ConfirmPrompt, GoneReason, Notification,
 };
 
@@ -25,7 +25,7 @@ use crate::layout::{PaneId, TabId, WindowId};
 use crate::session_layout::SessionLayout;
 use crate::{Pane, Waker};
 
-pub use hermitty_session_proto::msg::{Role, SessionInfo, ViewMode};
+pub use crabitty_session_proto::msg::{Role, SessionInfo, ViewMode};
 
 /// Names an intent sent through a [`SessionLink`], echoed in its result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -358,7 +358,7 @@ pub enum AttachTarget {
     Paired {
         /// The route and the pinned daemon key (a broker target with an
         /// empty ticket uses the one the local daemon stored at pairing).
-        target: hermitty_session_proto::msg::DialTarget,
+        target: crabitty_session_proto::msg::DialTarget,
         /// The daemon's name as the known-daemons file has it (shown).
         name: String,
         /// Session name or prefix, as for `Local`.

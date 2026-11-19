@@ -9,8 +9,8 @@
 
 use std::rc::Rc;
 
+use crabitty_config::ActionRef;
 use gtk4::prelude::*;
-use hermitty_config::ActionRef;
 
 use super::super::window::Shell;
 use super::{Lines, Plan, Readback, grid, patient, readback, say, settle, sleep, type_line, wait};

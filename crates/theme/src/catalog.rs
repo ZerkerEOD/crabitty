@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "hermit-crimson",
+                "crab-crimson",
                 "tidepool",
                 "abyssal",
                 "moon-snail",
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(p.palette, XTERM_16);
         assert_eq!(p.cursor, p.foreground);
         assert_eq!(p.accent, XTERM_16[4]);
-        let crimson = crate::find_bundled("hermit-crimson")
+        let crimson = crate::find_bundled("crab-crimson")
             .unwrap()
             .theme()
             .unwrap();

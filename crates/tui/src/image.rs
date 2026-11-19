@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::graphics::{ImagePixels, PlacementView};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::graphics::{ImagePixels, PlacementView};
 
 use crate::CellRect;
 use crate::PaneId;

@@ -34,17 +34,17 @@
 
 mod exit7_common;
 
+use crabitty_grant::Service;
+use crabitty_mobile_core::testing::CoreEvent;
+use crabitty_mobile_core::{
+    AttachTarget, ConnState, DeviceRole, PushProvider, PushRegistration, PushState, RoutePref,
+};
+use crabitty_relay_client::encoding::{b64_decode, hex_decode};
+use crabitty_session_proto::msg::{ControlMsg, HeartbeatResult, ServiceKind};
 use exit7_common::{
     Phone, SLOW, Search, Supporter, T, grant_and_deposit, invite, last_pane, session, skip,
     start_broker, start_relay, tls_daemon, until, wait, wait_registered, workspace_binary,
 };
-use hermitty_grant::Service;
-use hermitty_mobile_core::testing::CoreEvent;
-use hermitty_mobile_core::{
-    AttachTarget, ConnState, DeviceRole, PushProvider, PushRegistration, PushState, RoutePref,
-};
-use hermitty_relay_client::encoding::{b64_decode, hex_decode};
-use hermitty_session_proto::msg::{ControlMsg, HeartbeatResult, ServiceKind};
 
 const TEST: &str = "exit7_secrets";
 
@@ -91,7 +91,7 @@ fn needles_of(s: &str, out: &mut Vec<Vec<u8>>) {
 
 #[test]
 fn no_secret_leaves_the_key_store() {
-    let tool = match workspace_binary(hermitty_brand::PLUGIN_TOOL_BINARY_NAME) {
+    let tool = match workspace_binary(crabitty_brand::PLUGIN_TOOL_BINARY_NAME) {
         Ok(t) => t,
         Err(why) => {
             skip(TEST, &why);

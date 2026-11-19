@@ -10,14 +10,14 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::model::{ConfirmClose, NewWorkingDirectory, TabBarMode};
-use hermitty_config::{ActionRef, Change, ReloadEvent};
-use hermitty_core::action::ActionError;
-use hermitty_core::chrome::{CaptionButton, CaptionMode, ChromeHit, Edge, TabProgress};
-use hermitty_core::instance::{CommandEvent, CommandLog};
-use hermitty_core::layout::{Axis, Node};
-use hermitty_core::{InputEvent, KeyInput, MouseInput, MouseInputKind};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton};
+use crabitty_config::model::{ConfirmClose, NewWorkingDirectory, TabBarMode};
+use crabitty_config::{ActionRef, Change, ReloadEvent};
+use crabitty_core::action::ActionError;
+use crabitty_core::chrome::{CaptionButton, CaptionMode, ChromeHit, Edge, TabProgress};
+use crabitty_core::instance::{CommandEvent, CommandLog};
+use crabitty_core::layout::{Axis, Node};
+use crabitty_core::{InputEvent, KeyInput, MouseInput, MouseInputKind};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton};
 use support::{Harness, Spawned, config, record_spawns};
 
 fn act(h: &mut Harness, action: &str) -> Result<(), ActionError> {
@@ -28,7 +28,7 @@ fn act(h: &mut Harness, action: &str) -> Result<(), ActionError> {
 fn spawning(
     cols: u16,
     rows: u16,
-    c: hermitty_config::Config,
+    c: crabitty_config::Config,
 ) -> (Harness, Arc<Mutex<Vec<Spawned>>>) {
     let mut h = Harness::with_config(cols, rows, c);
     let s = record_spawns(&mut h.window, h.waker.clone());
@@ -78,7 +78,7 @@ fn type_char(h: &mut Harness, c: char, mods: Modifiers) {
     }));
 }
 
-fn size_of(h: &Harness, pane: hermitty_core::layout::PaneId) -> (u16, u16) {
+fn size_of(h: &Harness, pane: crabitty_core::layout::PaneId) -> (u16, u16) {
     let s = h.window.pane_by_id(pane).unwrap().lock().size();
     (s.cols, s.rows)
 }
@@ -526,13 +526,13 @@ fn last_pane_closes_the_tab_and_the_last_tab_the_window() {
 #[test]
 fn an_exited_pane_closes_or_holds_alone() {
     let mut c = config();
-    c.shell.on_exit = hermitty_config::model::OnExit::Hold;
+    c.shell.on_exit = crabitty_config::model::OnExit::Hold;
     let (mut h, spawned) = spawning(80, 24, c);
     act(&mut h, "split_right").unwrap();
     let second = h.window.focused_pane();
     spawned.lock().unwrap()[0]
         .input
-        .post(hermitty_core::PaneEvent::Exited(None));
+        .post(crabitty_core::PaneEvent::Exited(None));
     h.wake();
     assert_eq!(h.window.pane_exit_status(second), Some(None));
     assert!(h.window.banner().unwrap().contains("Press a key"));
@@ -620,15 +620,15 @@ fn every_tab_has_a_label_without_program_titles() {
     // A spawner that says what it ran: the program's file name.
     let waker = h.waker.clone();
     h.window.set_pane_spawner(Box::new(move |req| {
-        let size = hermitty_vt_core::Size::new(req.size.cols, req.size.rows);
-        let engine = hermitty_core::apply::engine_config(&req.config, size);
-        let (mut pane, _input) = hermitty_core::Pane::from_source(
-            hermitty_vt_core::Terminal::new(engine),
+        let size = crabitty_vt_core::Size::new(req.size.cols, req.size.rows);
+        let engine = crabitty_core::apply::engine_config(&req.config, size);
+        let (mut pane, _input) = crabitty_core::Pane::from_source(
+            crabitty_vt_core::Terminal::new(engine),
             Arc::new(support::Sink::default()),
             waker.clone(),
         );
-        pane.set_launch(hermitty_core::PaneLaunch {
-            program: hermitty_core::PaneLaunch::program_name("/usr/bin/fish\x07".as_ref()),
+        pane.set_launch(crabitty_core::PaneLaunch {
+            program: crabitty_core::PaneLaunch::program_name("/usr/bin/fish\x07".as_ref()),
             ..Default::default()
         });
         Ok(pane)
@@ -643,7 +643,7 @@ fn every_tab_has_a_label_without_program_titles() {
     assert_eq!(model.active, 3);
     assert_eq!(h.host.titles.last().map(String::as_str), Some("fish"));
     assert_eq!(
-        hermitty_core::PaneLaunch::program_name(r"C:\Windows\System32\cmd.exe".as_ref()),
+        crabitty_core::PaneLaunch::program_name(r"C:\Windows\System32\cmd.exe".as_ref()),
         "cmd.exe"
     );
 }
@@ -774,7 +774,7 @@ fn the_tab_title_setting_applies_at_creation_and_on_reload() {
 fn command_records_reach_the_log_with_gaps() {
     let (mut h, _s) = spawning(80, 24, config());
     let log = Arc::new(CommandLog::new());
-    let id = hermitty_core::layout::WindowId::next();
+    let id = crabitty_core::layout::WindowId::next();
     h.window.attach_to_instance(id, log.clone());
     h.output(b"\x1b]133;A\x07$ \x1b]133;B\x07true\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
     log.attach();
@@ -803,7 +803,7 @@ fn hot_reload_reaches_every_pane() {
     act(&mut h, "split_right").unwrap();
     act(&mut h, "new_tab").unwrap();
     let mut c = config();
-    c.colors.background = hermitty_config::ColorValue::new(1, 2, 3);
+    c.colors.background = crabitty_config::ColorValue::new(1, 2, 3);
     h.window.config_reloaded(
         &mut h.host,
         ReloadEvent::Applied {
@@ -818,7 +818,7 @@ fn hot_reload_reaches_every_pane() {
     }
     // `tabs.show = never` hides the strip on reload.
     let mut c = config();
-    c.colors.background = hermitty_config::ColorValue::new(1, 2, 3);
+    c.colors.background = crabitty_config::ColorValue::new(1, 2, 3);
     c.tabs.show = TabBarMode::Never;
     let changes = h.host.chrome_changes;
     h.window.config_reloaded(

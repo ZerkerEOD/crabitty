@@ -26,12 +26,12 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hermitty_broker_client::{
+use crabitty_broker_client::{
     AddressPolicy, BrokerUrl, ControlMsg, LinkClock, LinkTiming, LinkWake, Ticket, TrustRoots,
 };
-use hermitty_crypto::{PublicKey, context};
-use hermitty_ws::frame::{Frame, Opcode};
-use hermitty_ws::fuzz::{decode_client, encode_server};
+use crabitty_crypto::{PublicKey, context};
+use crabitty_ws::frame::{Frame, Opcode};
+use crabitty_ws::fuzz::{decode_client, encode_server};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -120,7 +120,7 @@ fn pem(label: &str, der: &[u8]) -> String {
 
 /// A random positive serial number.
 fn serial() -> rcgen::SerialNumber {
-    let mut b: [u8; 8] = hermitty_crypto::random().unwrap();
+    let mut b: [u8; 8] = crabitty_crypto::random().unwrap();
     b[0] &= 0x7f;
     b[0] |= 0x01;
     rcgen::SerialNumber::from(b.to_vec())
@@ -513,7 +513,7 @@ fn read_request(c: &mut Conn) -> io::Result<Request> {
 fn upgrade(c: &mut Conn, key: &str) -> io::Result<()> {
     let mut m = key.as_bytes().to_vec();
     m.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    let accept = STANDARD.encode(hermitty_crypto::sha1_legacy(&m));
+    let accept = STANDARD.encode(crabitty_crypto::sha1_legacy(&m));
     write!(
         c.io,
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
@@ -596,7 +596,7 @@ fn daemon(sh: &Arc<FShared>, mut c: Conn, req: &Request) -> io::Result<()> {
         return Ok(());
     }
     upgrade(&mut c, &req.key)?;
-    let nonce: [u8; 32] = hermitty_crypto::random().unwrap();
+    let nonce: [u8; 32] = crabitty_crypto::random().unwrap();
     let ch = ControlMsg::Challenge {
         nonce,
         time_ms: now_ms(),
@@ -635,7 +635,7 @@ fn daemon(sh: &Arc<FShared>, mut c: Conn, req: &Request) -> io::Result<()> {
     m.push(0);
     m.extend_from_slice(&nonce);
     m.extend_from_slice(&routing_id);
-    if !hermitty_crypto::verify(&pk, &m, &sig) {
+    if !crabitty_crypto::verify(&pk, &m, &sig) {
         c.close(1008);
         return Ok(());
     }
@@ -778,8 +778,8 @@ fn client(sh: &Arc<FShared>, mut c: Conn, req: &Request, rid: Option<[u8; 16]>) 
         return Ok(());
     };
     upgrade(&mut c, &req.key)?;
-    let conn: [u8; 16] = hermitty_crypto::random().unwrap();
-    let accept: [u8; 16] = hermitty_crypto::random().unwrap();
+    let conn: [u8; 16] = crabitty_crypto::random().unwrap();
+    let accept: [u8; 16] = crabitty_crypto::random().unwrap();
     let (to_client, rx) = mpsc::channel();
     let peer = Arc::new(Mutex::new(None));
     {
@@ -909,11 +909,11 @@ fn splice(
 // ------------------------------------------------------- the Go broker
 
 fn services_repo() -> Option<PathBuf> {
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     if let Some(repo) = std::env::var_os(&var) {
         return Some(PathBuf::from(repo)).filter(|p| p.join("cmd/broker").is_dir());
     }
-    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    let dir = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&dir))
@@ -935,7 +935,7 @@ pub fn go_broker_binary() -> Option<PathBuf> {
         }
         let tmp = dir.join(format!(
             "{}.{}",
-            hermitty_brand::BROKER_BINARY_NAME,
+            crabitty_brand::BROKER_BINARY_NAME,
             std::process::id()
         ));
         let out = Command::new("go")
@@ -963,7 +963,7 @@ pub fn go_broker_binary() -> Option<PathBuf> {
         }
         // Renamed into place: another test process running the previous
         // binary keeps its file.
-        let fin = dir.join(hermitty_brand::BROKER_BINARY_NAME);
+        let fin = dir.join(crabitty_brand::BROKER_BINARY_NAME);
         if let Err(e) = std::fs::rename(&tmp, &fin) {
             return Some(Err(e.to_string()));
         }
@@ -980,7 +980,7 @@ pub fn skip_go(test: &str) {
     let why = format!(
         "the Go broker run: the services checkout was not found (set {}_SERVICES_REPO); \
          the in-process fake ran instead",
-        hermitty_brand::ENV_PREFIX
+        crabitty_brand::ENV_PREFIX
     );
     eprintln!("skipping: {test}: {why}");
     log_skip(test, &why);
@@ -988,10 +988,10 @@ pub fn skip_go(test: &str) {
 
 /// Records a skip in the gate's skip log (`<ENV_PREFIX>_TEST_SKIP_LOG`,
 /// `scripts/phase5/gate-skips.sh`; the same format as
-/// `hermitty_sessiond::testing::skip`), so a gate run without the services
+/// `crabitty_sessiond::testing::skip`), so a gate run without the services
 /// checkout lists this test instead of passing it silently.
 fn log_skip(test: &str, why: &str) {
-    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)) {
+    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", crabitty_brand::ENV_PREFIX)) {
         use std::io::Write as _;
         let line = format!("{test}\t{}\n", why.replace(['\n', '\t'], " "));
         if let Ok(mut f) = std::fs::OpenOptions::new()

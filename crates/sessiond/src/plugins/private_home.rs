@@ -11,11 +11,11 @@
 
 use std::path::PathBuf;
 
-use hermitty_core::plugins::{BridgeFactory, PluginBridge, PluginsConfig};
-use hermitty_plugin_host::bridge::{HostOptions, PluginHost};
-use hermitty_plugin_host::env::HostServices;
-use hermitty_plugin_host::platform::PlatformFactory;
-use hermitty_plugin_package::store::Layout;
+use crabitty_core::plugins::{BridgeFactory, PluginBridge, PluginsConfig};
+use crabitty_plugin_host::bridge::{HostOptions, PluginHost};
+use crabitty_plugin_host::env::HostServices;
+use crabitty_plugin_host::platform::PlatformFactory;
+use crabitty_plugin_package::store::Layout;
 
 /// A [`PlatformFactory`] whose service plugins see `home` as `~`.
 pub struct PrivateHomeFactory {

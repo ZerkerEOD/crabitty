@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_crypto::fuzz::crypto_inputs(data);
+    crabitty_crypto::fuzz::crypto_inputs(data);
 });

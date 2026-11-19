@@ -13,7 +13,7 @@
 //! missing prompt and write an unencrypted key, so the plugin refuses
 //! instead (seam marked for the host: see the spec 12.1 amendment).
 
-use hermitty_plugin_rpc::api::Command;
+use crabitty_plugin_rpc::api::Command;
 
 /// Whether the host has an askpass helper the broker hands to spawned
 /// programs. **Seam**: no host advertises it yet, so the service treats it

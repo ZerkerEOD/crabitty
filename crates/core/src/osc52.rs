@@ -6,8 +6,8 @@
 //! configuration): `c` is the clipboard; `p` and `s` are the primary
 //! selection; a request naming only `q` or cut buffers uses the clipboard.
 
-use hermitty_config::model::{Osc52Read, Osc52Write};
-use hermitty_vt_core::event::ClipboardTargets;
+use crabitty_config::model::{Osc52Read, Osc52Write};
+use crabitty_vt_core::event::ClipboardTargets;
 
 use crate::ClipboardKind;
 

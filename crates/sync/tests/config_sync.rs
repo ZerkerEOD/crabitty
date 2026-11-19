@@ -1,6 +1,6 @@
 //! The synced form of the user config (spec 11.5) over the fixtures in
 //! `tests/fixtures/config/`: strip then merge gives the original byte for
-//! byte; host-only tables and keys (`hermitty_config::placement::HOST_ONLY`)
+//! byte; host-only tables and keys (`crabitty_config::placement::HOST_ONLY`)
 //! never reach a sealed plaintext (every host-only value, key and comment
 //! in the fixtures carries `CANARY-` or `hostonly_`); a merge keeps the
 //! remote's synced text and the local host-only lines, and never takes a
@@ -9,8 +9,8 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use hermitty_config::placement::{HOST_ONLY, is_host_only};
-use hermitty_sync::{
+use crabitty_config::placement::{HOST_ONLY, is_host_only};
+use crabitty_sync::{
     SyncKey, blob_id, merge_excluded, open_blob, seal_blob, strip_excluded, try_merge_excluded,
     try_strip_excluded,
 };

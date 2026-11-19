@@ -2,10 +2,10 @@
 //! each capability class denied without consent and allowed with it, the
 //! "never" cells, first-use prompts, and the capability-use log.
 
-use hermitty_core::layout::PaneId;
-use hermitty_core::plugins::{Invocation, PluginBridge, PluginRequest, UiEvent};
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_testkit::{FakePanes, Testkit, fixtures_dir};
+use crabitty_core::layout::PaneId;
+use crabitty_core::plugins::{Invocation, PluginBridge, PluginRequest, UiEvent};
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_testkit::{FakePanes, Testkit, fixtures_dir};
 
 fn manifest() -> String {
     std::fs::read_to_string(fixtures_dir().join("probe/plugin.toml")).unwrap()

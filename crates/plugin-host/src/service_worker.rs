@@ -16,15 +16,15 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use hermitty_core::ConfirmRequest;
-use hermitty_core::plugins::PluginRequest;
-use hermitty_plugin_rpc::api::{ActionContext, Activation, GuestResult, names};
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::remote as rr;
-use hermitty_plugin_rpc::value::{Bytes, Value};
+use crabitty_core::ConfirmRequest;
+use crabitty_core::plugins::PluginRequest;
+use crabitty_plugin_rpc::api::{ActionContext, Activation, GuestResult, names};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::remote as rr;
+use crabitty_plugin_rpc::value::{Bytes, Value};
 
 use crate::activation::Failure;
-use crate::bindings::plugin::hermitty::plugin::events as ev;
+use crate::bindings::plugin::crabitty::plugin::events as ev;
 use crate::env::{PluginShared, ServiceOptions, lock};
 use crate::runtime::LIFECYCLE_TIMEOUT;
 use crate::service::{
@@ -447,7 +447,7 @@ fn launch(spec: &ServiceSpec) -> Result<ServiceHandle, Failure> {
     let tool = o.tool.clone().ok_or_else(|| {
         Failure::ActivateFailed(format!(
             "the plugin tool ({}) was not found next to the application",
-            hermitty_brand::PLUGIN_TOOL_BINARY_NAME
+            crabitty_brand::PLUGIN_TOOL_BINARY_NAME
         ))
     })?;
     let data = sh.env.data_dir(&sh.manifest.id);
@@ -526,7 +526,7 @@ fn run(spec: ServiceSpec, rx: Receiver<WorkerMsg>) {
     };
     let info = Activation {
         reason: spec.reason.clone(),
-        api_version: hermitty_plugin_api::API_VERSION.to_owned(),
+        api_version: crabitty_plugin_api::API_VERSION.to_owned(),
         host_version: env!("CARGO_PKG_VERSION").to_owned(),
         granted: spec.shared.grants.granted_strings(),
         restored_state: spec.restored.clone().map(Bytes),

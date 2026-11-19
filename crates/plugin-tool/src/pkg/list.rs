@@ -3,8 +3,8 @@
 
 use std::process::ExitCode;
 
-use hermitty_plugin_api::{Manifest, PluginId, TrustLevel};
-use hermitty_plugin_package::installer::{FsInstaller, read_dev_manifest};
+use crabitty_plugin_api::{Manifest, PluginId, TrustLevel};
+use crabitty_plugin_package::installer::{FsInstaller, read_dev_manifest};
 
 use super::{Args, Ctx, Outcome, plain, print_json};
 
@@ -18,7 +18,7 @@ pub(super) struct Item {
     pub revoked: bool,
     pub path: String,
     pub manifest: Option<Manifest>,
-    pub record: Option<hermitty_plugin_package::rollback::InstallRecord>,
+    pub record: Option<crabitty_plugin_package::rollback::InstallRecord>,
 }
 
 impl Item {

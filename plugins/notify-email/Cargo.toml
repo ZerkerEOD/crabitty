@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-plugin-notify-email"
+name = "crabitty-plugin-notify-email"
 description = "Bundled e-mail notification channel (remote-sessions spec 14.2): a service-tier plugin that submits messages over SMTP with STARTTLS or implicit TLS, on a socket the host's broker connects (`net.connect`), with its own TLS stack inside its sandbox. Message composition, the SMTP client and the RPC side are a library tested against a local SMTP server."
 version.workspace = true
 edition.workspace = true
@@ -16,10 +16,10 @@ path = "src/main.rs"
 # no new crate; licences checked with `cargo deny check`, see the CHAN
 # report and the comments).
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+crabitty-brand = { version = "0.0.0", path = "../../crates/brand" }
 # The API version this plugin was built for (the `Ready` message).
-hermitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
-hermitty-plugin-rpc = { version = "0.0.0", path = "../../crates/plugin-rpc" }
+crabitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+crabitty-plugin-rpc = { version = "0.0.0", path = "../../crates/plugin-rpc" }
 # Options arrive as JSON. MIT OR Apache-2.0.
 serde_json = "1.0.154"
 # Message-ID and MIME boundary from the event id. MIT OR Apache-2.0.
@@ -46,8 +46,8 @@ webpki-roots = "1.0.12"
 [dev-dependencies]
 # tests/bundled_host.rs launches the plugin through the real supervisor,
 # sandbox launcher and broker (test-only: the plugin links none of them).
-hermitty-core = { version = "0.0.0", path = "../../crates/core" }
-hermitty-plugin-testkit = { version = "0.0.0", path = "../../crates/plugin-testkit" }
+crabitty-core = { version = "0.0.0", path = "../../crates/core" }
+crabitty-plugin-testkit = { version = "0.0.0", path = "../../crates/plugin-testkit" }
 
 [target.'cfg(unix)'.dev-dependencies]
 # A throwaway CA and server certificate generated inside the tests (MIT OR

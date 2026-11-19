@@ -10,9 +10,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use hermitty_plugin_package::installer::SyncAction;
-use hermitty_plugin_package::lockfile::Source;
-use hermitty_plugin_package::store::Installer as _;
+use crabitty_plugin_package::installer::SyncAction;
+use crabitty_plugin_package::lockfile::Source;
+use crabitty_plugin_package::store::Installer as _;
 
 use super::install::{confirm_update, consent, describe, explain};
 use super::{Args, Ctx, Outcome};

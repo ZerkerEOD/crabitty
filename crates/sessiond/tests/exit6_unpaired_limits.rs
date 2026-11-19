@@ -20,16 +20,16 @@ use std::net::TcpStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use hermitty_session_proto::msg::{ClientKind, ControlMsg};
-use hermitty_session_transport::{Role, Transport as _};
-use hermitty_sessiond::conn::StreamServer;
-use hermitty_sessiond::listen::testkit::{
+use crabitty_session_proto::msg::{ClientKind, ControlMsg};
+use crabitty_session_transport::{Role, Transport as _};
+use crabitty_sessiond::conn::StreamServer;
+use crabitty_sessiond::listen::testkit::{
     Deadline, FakeDevices, client_hello, closed_within, frame, identity, pair_request,
     read_control, send, tls_client, wait_until,
 };
-use hermitty_sessiond::listen::{ActorSink, Listen, ListenConfig, ListenDeps, NetLimits};
-use hermitty_sessiond::msg::{AccessAction, AccessRecord};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
+use crabitty_sessiond::listen::{ActorSink, Listen, ListenConfig, ListenDeps, NetLimits};
+use crabitty_sessiond::msg::{AccessAction, AccessRecord};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
 
 const T: Duration = Duration::from_secs(10);
 
@@ -41,7 +41,7 @@ fn serial() -> MutexGuard<'static, ()> {
 struct Rig {
     _daemon: TestDaemon,
     listen: Listen,
-    key: Arc<hermitty_crypto::Identity>,
+    key: Arc<crabitty_crypto::Identity>,
     devices: Arc<FakeDevices>,
     records: Arc<Mutex<Vec<AccessRecord>>>,
     addr: std::net::SocketAddr,
@@ -94,8 +94,8 @@ fn rig(limits: NetLimits) -> Rig {
 impl Rig {
     fn client(
         &self,
-        dev: &Arc<hermitty_crypto::Identity>,
-    ) -> Result<hermitty_session_tls::TlsTransport, hermitty_session_tls::TlsError> {
+        dev: &Arc<crabitty_crypto::Identity>,
+    ) -> Result<crabitty_session_tls::TlsTransport, crabitty_session_tls::TlsError> {
         tls_client(self.addr, dev.clone(), self.key.public())
     }
 }
@@ -133,7 +133,7 @@ fn unpaired_connections_follow_the_spec_limits() {
             matches!(
                 read_control(&mut c),
                 Some(ControlMsg::Error {
-                    code: hermitty_session_proto::msg::ErrorCode::Forbidden,
+                    code: crabitty_session_proto::msg::ErrorCode::Forbidden,
                     ..
                 })
             ),
@@ -243,7 +243,7 @@ fn the_daemons_wired_listener_limits_and_logs_one_summary() {
     }));
     let log = td
         .state_dir()
-        .join(hermitty_sessiond::persist::SESSIOND_DIR)
+        .join(crabitty_sessiond::persist::SESSIOND_DIR)
         .join("access.log");
     let summaries = || {
         std::fs::read_to_string(&log)
@@ -303,15 +303,15 @@ fn every_descriptor_is_closed_after_a_storm_of_bad_clients() {
     let rig = rig(NetLimits {
         handshake_timeout: Duration::from_millis(700),
         unpaired_lifetime: Duration::from_millis(700),
-        per_addr_handshakes: hermitty_sessiond::listen::Rate {
+        per_addr_handshakes: crabitty_sessiond::listen::Rate {
             per_minute: 600,
             burst: 200,
         },
-        global_handshakes: hermitty_sessiond::listen::Rate {
+        global_handshakes: crabitty_sessiond::listen::Rate {
             per_minute: 600,
             burst: 200,
         },
-        per_addr_unpaired: hermitty_sessiond::listen::Rate {
+        per_addr_unpaired: crabitty_sessiond::listen::Rate {
             per_minute: 600,
             burst: 200,
         },

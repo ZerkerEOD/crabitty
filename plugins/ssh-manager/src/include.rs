@@ -499,7 +499,7 @@ impl<H: HostApi + ?Sized> State<'_, H> {
                     pre.clone()
                 };
                 let listed = if self.grants.may_list(&dir) == Some(false) {
-                    Err(HostError::Wit(hermitty_plugin_rpc::api::WitError::Denied(
+                    Err(HostError::Wit(crabitty_plugin_rpc::api::WitError::Denied(
                         "fs.read".into(),
                     )))
                 } else {

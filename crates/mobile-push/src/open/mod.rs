@@ -17,12 +17,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_relay_client::encoding::{b64_decode, hex_decode, hex_encode};
-use hermitty_relay_client::push::{
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_relay_client::encoding::{b64_decode, hex_decode, hex_encode};
+use crabitty_relay_client::push::{
     MAX_AGE_MS, MAX_FUTURE_MS, MAX_TRIAL_KEYS, PushDelivery, PushPayload, k_push, open_push_indexed,
 };
-use hermitty_relay_client::{NotifyKey, open_notice};
+use crabitty_relay_client::{NotifyKey, open_notice};
 
 use crate::{NotificationContent, PushKeyStore, PushOpen};
 
@@ -44,13 +44,13 @@ pub const MAX_FIELD: usize = 6 << 10;
 /// The key-store service of `K_notify` and tickets (`<APP_ID>.relay`, 6.2).
 #[must_use]
 pub fn relay_service() -> String {
-    format!("{}.relay", hermitty_brand::APP_ID)
+    format!("{}.relay", crabitty_brand::APP_ID)
 }
 
 /// The key-store service of the Web Push keys (`<APP_ID>.push`, 6.2, 8.4).
 #[must_use]
 pub fn push_service() -> String {
-    format!("{}.push", hermitty_brand::APP_ID)
+    format!("{}.push", crabitty_brand::APP_ID)
 }
 
 /// The key-store name of a daemon's `K_notify` of `epoch`
@@ -132,7 +132,7 @@ fn notify_keys(
 fn content_of_payload(host: &state::HostEntry, p: &PushPayload) -> NotificationContent {
     NotificationContent {
         host: host.id.clone(),
-        host_name: hermitty_relay_client::notice::sanitise(&host.name),
+        host_name: crabitty_relay_client::notice::sanitise(&host.name),
         kind: p.kind.clone(),
         headline: headline(&p.kind).to_owned(),
         session: (!p.session.is_empty()).then(|| p.session.clone()),
@@ -211,7 +211,7 @@ pub fn record_notice(
 /// and delivered at every outage, so the sealed bytes name the notice (and
 /// the firing's time tells outages apart, [`record_notice`]).
 fn notice_id(sealed: &[u8]) -> String {
-    let h = hermitty_crypto::sha256(sealed);
+    let h = crabitty_crypto::sha256(sealed);
     format!("n-{}", hex_encode(&h[..16]))
 }
 
@@ -237,12 +237,12 @@ pub fn open_notice_with(
         };
         let host = &file.hosts[i];
         let kind = match n.kind {
-            hermitty_relay_client::NoticeKind::Unreachable => "host.unreachable",
-            hermitty_relay_client::NoticeKind::Recovered => "host.recovered",
+            crabitty_relay_client::NoticeKind::Unreachable => "host.unreachable",
+            crabitty_relay_client::NoticeKind::Recovered => "host.recovered",
         };
         return Some(NotificationContent {
             host: host.id.clone(),
-            host_name: hermitty_relay_client::notice::sanitise(&host.name),
+            host_name: crabitty_relay_client::notice::sanitise(&host.name),
             kind: kind.to_owned(),
             headline: headline(kind).to_owned(),
             session: None,

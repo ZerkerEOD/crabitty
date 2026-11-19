@@ -12,7 +12,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use hermitty_crypto::{Identity, KeyStore};
+use crabitty_crypto::{Identity, KeyStore};
 
 use super::state::StateFile;
 use crate::access_log::{IDENTITY_NAME, identity_service};
@@ -70,7 +70,7 @@ impl Identities {
             // access log may have replaced ours).
             match store.get(service, IDENTITY_NAME) {
                 Ok(Some(der)) => {
-                    let der = hermitty_crypto::zeroize::Zeroizing::new(der);
+                    let der = crabitty_crypto::zeroize::Zeroizing::new(der);
                     Identity::from_pkcs8(&der).map_err(|e| format!("identity: {e}"))?
                 }
                 _ => made,
@@ -81,7 +81,7 @@ impl Identities {
                 .map_err(|e| format!("identity: {e}"))?
             {
                 Some(der) => {
-                    let der = hermitty_crypto::zeroize::Zeroizing::new(der);
+                    let der = crabitty_crypto::zeroize::Zeroizing::new(der);
                     Identity::from_pkcs8(&der).map_err(|e| format!("identity: {e}"))?
                 }
                 None => return Err("this daemon has no identity yet".into()),
@@ -94,7 +94,7 @@ impl Identities {
         if let Err(e) = self.state.update(|s| s.key_id = Some(hex)) {
             eprintln!(
                 "{}: relay: cannot record the identity's key id: {e}",
-                hermitty_brand::SESSION_BINARY_NAME
+                crabitty_brand::SESSION_BINARY_NAME
             );
         }
         *cell = Some(Arc::clone(&id));

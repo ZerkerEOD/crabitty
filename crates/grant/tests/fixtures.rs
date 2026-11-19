@@ -16,14 +16,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use hermitty_crypto::{Identity, KeyId, PublicKey};
-use hermitty_grant::testing::{Claims, TestGrantKey};
-use hermitty_grant::{
+use crabitty_crypto::{Identity, KeyId, PublicKey};
+use crabitty_grant::testing::{Claims, TestGrantKey};
+use crabitty_grant::{
     Grant, GrantError, GrantOutcome, Platform, Service, ServiceUrl, Subject, SubjectClass,
     request_grants,
 };
-use hermitty_relay_client::encoding::{b64_decode, b64_encode, hex_decode, hex_encode};
-use hermitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
+use crabitty_relay_client::encoding::{b64_decode, b64_encode, hex_decode, hex_encode};
+use crabitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -197,11 +197,11 @@ fn go_testdata(name: &str) -> Option<PathBuf> {
         .join("grant")
         .join("testdata")
         .join(name);
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     if let Some(repo) = std::env::var_os(&var) {
         return Some(PathBuf::from(repo).join(&rel)).filter(|p| p.is_file());
     }
-    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    let dir = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&dir).join(&rel))
@@ -212,7 +212,7 @@ fn skip(name: &str) {
     let why = format!(
         "the Go grant vectors ({name}) were not found next to this checkout \
          (set {}_SERVICES_REPO to the services repository to cross-verify)",
-        hermitty_brand::ENV_PREFIX
+        crabitty_brand::ENV_PREFIX
     );
     eprintln!("skipping: {why}");
     log_skip(&format!("grant fixtures: Go {name}"), &why);
@@ -220,10 +220,10 @@ fn skip(name: &str) {
 
 /// Records a skip in the gate's skip log (`<ENV_PREFIX>_TEST_SKIP_LOG`,
 /// `scripts/phase5/gate-skips.sh`; the same format as
-/// `hermitty_sessiond::testing::skip`), so a gate run without the services
+/// `crabitty_sessiond::testing::skip`), so a gate run without the services
 /// checkout lists this test instead of passing it silently.
 fn log_skip(test: &str, why: &str) {
-    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)) {
+    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", crabitty_brand::ENV_PREFIX)) {
         use std::io::Write as _;
         let line = format!("{test}\t{}\n", why.replace(['\n', '\t'], " "));
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -316,7 +316,7 @@ struct BodyCase {
 /// What the in-process fake (which follows the handler's rules) answers a
 /// body: its status, and the subjects it logged.
 fn fake_takes(c: &BodyCase) -> (u16, Vec<String>) {
-    use hermitty_grant::testing::{FakeGrantService, LoggedRequest};
+    use crabitty_grant::testing::{FakeGrantService, LoggedRequest};
     let fake = FakeGrantService::new();
     let r = HttpRequest {
         method: "POST".into(),
@@ -451,7 +451,7 @@ fn client_deny_body_for(body: &str) -> Option<Vec<u8>> {
         .map(|s| hex_decode::<16>(s).map(KeyId))
         .collect::<Option<_>>()?;
     let ex = Capture::default();
-    let _ = hermitty_grant::deny(&ex, &url(), &subs);
+    let _ = crabitty_grant::deny(&ex, &url(), &subs);
     ex.0.lock().unwrap().pop().map(|r| r.body)
 }
 
@@ -847,7 +847,7 @@ fn grant_fixtures() -> GrantFixtures {
         Some(&relay),
         false,
     );
-    let mut m = hermitty_brand::GRANT_CONTEXT.as_bytes().to_vec();
+    let mut m = crabitty_brand::GRANT_CONTEXT.as_bytes().to_vec();
     m.extend_from_slice(p.as_bytes());
     push(
         "signed without the zero byte",
@@ -1140,7 +1140,7 @@ fn request_fixtures(keys: &[PublicKey]) -> RequestFixtures {
         ("64 subjects", (0..64).map(|i| KeyId([i; 16])).collect()),
     ] {
         let ex = Capture::default();
-        hermitty_grant::deny(&ex, &url(), &subs).ok();
+        crabitty_grant::deny(&ex, &url(), &subs).ok();
         deny.push(BodyCase {
             name: name.into(),
             endpoint: "deny".into(),

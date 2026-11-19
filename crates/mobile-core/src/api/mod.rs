@@ -14,8 +14,8 @@ mod types;
 use std::sync::Arc;
 
 pub use self::core::MobileCore;
+pub use crabitty_mobile_push::{NotificationContent, PushOpen};
 pub use error::{CoreError, PlatformError};
-pub use hermitty_mobile_push::{NotificationContent, PushOpen};
 pub use objects::{AgentsChannel, RenderSurface, TerminalSession};
 pub use traits::{
     AgentsEvents, CoreEvents, PlatformKeyStore, PlatformSigner, PlatformTrust, TerminalEvents,
@@ -25,7 +25,7 @@ pub use types::*;
 /// The product's naming from the brand crate (W0 complete).
 #[uniffi::export]
 pub fn brand() -> BrandInfo {
-    use hermitty_brand as b;
+    use crabitty_brand as b;
     BrandInfo {
         product_name: b::PRODUCT_NAME.into(),
         app_id: b::APP_ID.into(),
@@ -52,7 +52,7 @@ pub fn fingerprint_of(key_id: String) -> Result<String, CoreError> {
 }
 
 /// Opens a push payload in the app process (8.3); see
-/// `hermitty_mobile_push::open_push`.
+/// `crabitty_mobile_push::open_push`.
 #[uniffi::export]
 pub fn open_push(
     state_dir: String,

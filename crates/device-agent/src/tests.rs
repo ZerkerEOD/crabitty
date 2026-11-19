@@ -8,11 +8,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::Ticket;
-use hermitty_crypto::{Identity, KeyId, KeySigner, PublicKey};
-use hermitty_pairing::{KnownDaemon, PairUri, Role, Secret};
-use hermitty_session_client::{Connection, DaemonNotice};
-use hermitty_session_proto::msg::{ControlMsg, DeviceRole, ErrorAbout, ErrorCode};
+use crabitty_broker_client::Ticket;
+use crabitty_crypto::{Identity, KeyId, KeySigner, PublicKey};
+use crabitty_pairing::{KnownDaemon, PairUri, Role, Secret};
+use crabitty_session_client::{Connection, DaemonNotice};
+use crabitty_session_proto::msg::{ControlMsg, DeviceRole, ErrorAbout, ErrorCode};
 
 use super::*;
 use crate::testutil::{FakeDaemon, Script, TestAgent, agent, agent_with_clock, hello, offered};
@@ -236,7 +236,7 @@ fn pairing_script(rid: Option<([u8; 16], Arc<Identity>)>) -> Script {
                 .map(|(r, k)| ticket_for(k, *r, now_ms() + 86_400_000).to_bytes().to_vec()),
         }],
         ControlMsg::JoinFetch { .. } => vec![ControlMsg::JoinWrap {
-            wrap: vec![0x77; hermitty_pairing::JOIN_WRAP_LEN],
+            wrap: vec![0x77; crabitty_pairing::JOIN_WRAP_LEN],
         }],
         _ => vec![ControlMsg::Error {
             code: ErrorCode::Invalid,
@@ -260,7 +260,7 @@ fn pairs_by_uri_stores_the_daemon_k_notify_and_the_join_wrap() {
     let j = out.join.expect("the join wrap");
     assert_eq!(j.inv_id, [4; 16]);
     assert_eq!(j.j, Secret::new(&[6; 32]));
-    assert_eq!(j.wrap.expose().len(), hermitty_pairing::JOIN_WRAP_LEN);
+    assert_eq!(j.wrap.expose().len(), crabitty_pairing::JOIN_WRAP_LEN);
     // The proof was bound to this TLS session.
     let acc = fake.accepted.recv_timeout(T).unwrap();
     let got = fake.received.lock().unwrap().clone();
@@ -278,7 +278,7 @@ fn pairs_by_uri_stores_the_daemon_k_notify_and_the_join_wrap() {
     assert_eq!(name, "test phone");
     assert_eq!(*platform, Platform::Android);
     let x = acc.exporter.exporter("pair v1", None).unwrap();
-    assert!(hermitty_pairing::pair_proof_verify(
+    assert!(crabitty_pairing::pair_proof_verify(
         &[5; 32],
         &[4; 16],
         &t.device.public(),
@@ -391,7 +391,7 @@ fn pairs_by_short_code_in_two_steps() {
     let t = agent();
     let k = Arc::new(Identity::generate().unwrap());
     let fake = FakeDaemon::start(k.clone(), offered(), pairing_script(None));
-    let code = hermitty_pairing::short_code_encode([1, 2, 3, 4], &[9; 16]);
+    let code = crabitty_pairing::short_code_encode([1, 2, 3, 4], &[9; 16]);
     let typed = format!("localhost:{}", fake.addr.port());
     // Step 1: the key id, nothing sent.
     let id = t.agent.pair_check(&typed, &code, soon()).unwrap();
@@ -407,11 +407,11 @@ fn pairs_by_short_code_in_two_steps() {
     let ControlMsg::PairRequest { inv_id, proof, .. } = &got[0] else {
         panic!("{got:?}")
     };
-    assert_eq!(*inv_id, hermitty_pairing::short_inv_id([1, 2, 3, 4]));
+    assert_eq!(*inv_id, crabitty_pairing::short_inv_id([1, 2, 3, 4]));
     let x = acc.exporter.exporter("pair v1", None).unwrap();
     assert_eq!(
         *proof,
-        hermitty_pairing::pair_proof_short(&[9; 16], [1, 2, 3, 4], &t.device.public(), &x)
+        crabitty_pairing::pair_proof_short(&[9; 16], [1, 2, 3, 4], &t.device.public(), &x)
     );
     // A key other than the confirmed one: nothing is sent.
     let t2 = agent();
@@ -441,7 +441,7 @@ fn one_pairing_at_a_time() {
     t.agent
         .pairing
         .store(true, std::sync::atomic::Ordering::Release);
-    let code = hermitty_pairing::short_code_encode([1, 2, 3, 4], &[9; 16]);
+    let code = crabitty_pairing::short_code_encode([1, 2, 3, 4], &[9; 16]);
     assert_eq!(
         t.agent
             .pair_check("127.0.0.1:1", &code, soon())
@@ -453,7 +453,7 @@ fn one_pairing_at_a_time() {
 // ------------------------------------------------------------- notices
 
 fn rotation(old: &Identity, next: &Identity) -> DaemonNotice {
-    let m = hermitty_pairing::rotate_daemon_message(&old.key_id(), &next.key_id());
+    let m = crabitty_pairing::rotate_daemon_message(&old.key_id(), &next.key_id());
     DaemonNotice::Rotation {
         next_public: next.public().sec1(),
         sig_old: old.sign(&m),
@@ -719,7 +719,7 @@ fn a_renewed_ticket_that_fails_its_checks_is_refused() {
             "single use",
             Ticket::sign(
                 &*k,
-                hermitty_broker_client::FLAG_SINGLE_USE,
+                crabitty_broker_client::FLAG_SINGLE_USE,
                 [7; 16],
                 now + 3_600_000,
             )

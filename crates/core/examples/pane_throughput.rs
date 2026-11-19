@@ -16,13 +16,13 @@ use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::render::{Image, Renderer, SoftBackend, SurfaceSize};
-use hermitty_core::{
+use crabitty_core::render::{Image, Renderer, SoftBackend, SurfaceSize};
+use crabitty_core::{
     ClipboardKind, ClipboardToken, Host, LaunchOptions, Pane, PaneOptions, PointerShape, PromptId,
     TerminalWindow, Waker,
 };
-use hermitty_pty::WinSize;
-use hermitty_vt_core::Size;
+use crabitty_pty::WinSize;
+use crabitty_vt_core::Size;
 
 #[derive(Default)]
 struct W(Mutex<u64>, Condvar);
@@ -46,7 +46,7 @@ impl Host for H {
     fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
     fn request_surface_size(&mut self, _: u32, _: u32) {}
     fn set_decorations(&mut self, _: bool) {}
-    fn close(&mut self, _: Option<hermitty_pty::ExitStatus>) {}
+    fn close(&mut self, _: Option<crabitty_pty::ExitStatus>) {}
 }
 
 const SENTINEL: &str = "THROUGHPUT-SENTINEL";
@@ -59,17 +59,17 @@ fn script(file: &str, raw: bool) -> String {
     )
 }
 
-fn command(file: &str, raw: bool) -> hermitty_pty::Command {
+fn command(file: &str, raw: bool) -> crabitty_pty::Command {
     let launch = LaunchOptions {
         command: vec!["sh".into(), "-c".into(), script(file, raw).into()],
         ..LaunchOptions::default()
     };
-    hermitty_core::env::child_command(&Default::default(), &launch, &[])
+    crabitty_core::env::child_command(&Default::default(), &launch, &[])
 }
 
 /// The PTY alone: read and discard until the sentinel.
 fn ceiling(file: &str, raw: bool) -> Duration {
-    let mut pty = hermitty_pty::spawn(&hermitty_pty::SpawnOptions {
+    let mut pty = crabitty_pty::spawn(&crabitty_pty::SpawnOptions {
         command: command(file, raw),
         size: WinSize {
             cols: 80,
@@ -102,24 +102,24 @@ fn ceiling(file: &str, raw: bool) -> Duration {
 }
 
 fn pane(file: &str, raw: bool) -> (Duration, u64) {
-    let cfg = hermitty_config::Config::default();
+    let cfg = crabitty_config::Config::default();
     let size = Size::new(80, 24);
     let waker = Arc::new(W::default());
-    let fc = hermitty_core::apply::font_config(&cfg, None);
-    let fonts = hermitty_text::FontSystem::new(&fc, hermitty_text::Scale(1.0), None).expect("font");
-    let (w, h) = hermitty_core::render::GridGeometry::surface_for(
+    let fc = crabitty_core::apply::font_config(&cfg, None);
+    let fonts = crabitty_text::FontSystem::new(&fc, crabitty_text::Scale(1.0), None).expect("font");
+    let (w, h) = crabitty_core::render::GridGeometry::surface_for(
         size,
         &fonts.metrics(),
         cfg.window.padding,
-        hermitty_text::Scale(1.0),
+        crabitty_text::Scale(1.0),
     );
     let renderer = Renderer::new(
         fonts,
-        hermitty_core::apply::render_options(&cfg),
+        crabitty_core::apply::render_options(&cfg),
         SurfaceSize {
             width: w,
             height: h,
-            scale: hermitty_text::Scale(1.0),
+            scale: crabitty_text::Scale(1.0),
         },
     );
     let mut backend = SoftBackend::new();
@@ -137,7 +137,7 @@ fn pane(file: &str, raw: bool) -> (Duration, u64) {
                 rows: 24,
                 ..WinSize::default()
             },
-            engine: hermitty_core::apply::engine_config(&cfg, size),
+            engine: crabitty_core::apply::engine_config(&cfg, size),
         },
         waker.clone(),
     )
@@ -200,12 +200,12 @@ fn main() -> ExitCode {
     let mb = |d: Duration| bytes / d.as_secs_f64() / 1e6;
     // The parser alone, in 64 KiB chunks as the IO thread feeds it.
     if let Ok(data) = std::fs::read(&file) {
-        let mut t = hermitty_vt_core::Terminal::new(hermitty_core::apply::engine_config(
-            &hermitty_config::Config::default(),
+        let mut t = crabitty_vt_core::Terminal::new(crabitty_core::apply::engine_config(
+            &crabitty_config::Config::default(),
             Size::new(80, 24),
         ));
         let start = Instant::now();
-        for c in data.chunks(hermitty_core::READ_CHUNK) {
+        for c in data.chunks(crabitty_core::READ_CHUNK) {
             t.advance(c);
         }
         let d = start.elapsed();

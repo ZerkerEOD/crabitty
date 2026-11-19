@@ -3,8 +3,8 @@
 package palette
 
 import (
-	wp "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_palette"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	wp "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_palette"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Entry runs one of this plugin's declared actions with an argument.

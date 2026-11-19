@@ -15,8 +15,8 @@
 //! `Encoder` owns it and frees it after framing) and the bytes in the
 //! transport's own buffers; neither is reachable from here.
 
-use hermitty_session_proto::Message;
-use hermitty_session_proto::msg::{BrokerRoute, ControlMsg, DialTarget, PairTarget};
+use crabitty_session_proto::Message;
+use crabitty_session_proto::msg::{BrokerRoute, ControlMsg, DialTarget, PairTarget};
 use zeroize::Zeroize;
 
 /// Overwrites the secret fields of `m`; returns whether it held any.
@@ -78,7 +78,7 @@ pub(crate) fn wipe_control(c: &mut ControlMsg) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_session_proto::msg::{Platform, ServiceKind};
+    use crabitty_session_proto::msg::{Platform, ServiceKind};
 
     fn s(n: usize) -> String {
         "S".repeat(n)
@@ -151,7 +151,7 @@ mod tests {
                 uri: s(50),
             },
             C::Paired {
-                role: hermitty_session_proto::msg::DeviceRole::ReadOnly,
+                role: crabitty_session_proto::msg::DeviceRole::ReadOnly,
                 daemon_name: "d".into(),
                 notify_epoch: 1,
                 ticket: Some(vec![9; 106]),

@@ -16,7 +16,7 @@
 //!   `http.rs` (a loopback HTTP client) and `go.rs` (builds and runs the Go
 //!   server).
 //!
-//! Targets: the in-process server of `hermitty_sync::testing` on a clock
+//! Targets: the in-process server of `crabitty_sync::testing` on a clock
 //! the test moves (every step runs); the Go server (`cmd/sync`, built
 //! offline, on 127.0.0.1 with a private data directory) when the services
 //! checkout is present, under the `none` and the `static` authorizer
@@ -35,9 +35,9 @@ mod vectors;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hermitty_grant::testing::TestGrantKey;
-use hermitty_relay_client::{Clock, ManualClock, SystemClock};
-use hermitty_sync::testing::{Authorizer, FakeSyncServer, Shared};
+use crabitty_grant::testing::TestGrantKey;
+use crabitty_relay_client::{Clock, ManualClock, SystemClock};
+use crabitty_sync::testing::{Authorizer, FakeSyncServer, Shared};
 
 use crate::go::{Absent, GoSync};
 use crate::scenarios::Server;
@@ -130,7 +130,7 @@ fn go_servers_own_vectors_pass_against_the_in_process_server_when_present() {
 /// skipped tests (`scripts/phase5/gate-skips.sh`).
 fn skip(test: &str, why: &str) {
     eprintln!("skipping: {why}");
-    let var = format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_TEST_SKIP_LOG", crabitty_brand::ENV_PREFIX);
     if let Some(p) = std::env::var_os(var) {
         use std::io::Write as _;
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -297,7 +297,7 @@ fn sync_budget_64_blobs_of_16_kib_against_the_go_server_when_present() {
 
 #[test]
 fn client_scenarios_pass_against_a_given_url() {
-    let var = format!("{}_SYNC_CONFORMANCE_URL", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SYNC_CONFORMANCE_URL", crabitty_brand::ENV_PREFIX);
     let Ok(url) = std::env::var(&var) else {
         // Opt-in, not a skip: nothing to run without a URL.
         eprintln!("{var} is not set: no extra server to check");

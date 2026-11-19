@@ -1,4 +1,4 @@
-# cargo-fuzz project for hermitty-config: the config file, `local.toml`,
+# cargo-fuzz project for crabitty-config: the config file, `local.toml`,
 # managed documents and the lossless editor are untrusted input
 # (renderer spec 11.3; supporter-services spec 23.4: every new parser has
 # a fuzz target).
@@ -11,7 +11,7 @@
 # regressions/ in every CI run; see README.md.
 
 [package]
-name = "hermitty-config-fuzz"
+name = "crabitty-config-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -24,7 +24,7 @@ cargo-fuzz = true
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer
 # runtime), as in crates/vt-core/fuzz.
 libfuzzer-sys = "0.4.13"
-hermitty-config = { path = ".." }
+crabitty-config = { path = ".." }
 
 [workspace]
 members = ["."]

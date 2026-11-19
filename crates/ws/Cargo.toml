@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-ws"
+name = "crabitty-ws"
 description = "A minimal RFC 6455 WebSocket client and frame codec (no extensions, no compression; binary messages on data paths, text on the broker's control socket) over any Read + Write stream (supporter-services spec 3.2, 8.2, 8.7)."
 version.workspace = true
 edition.workspace = true
@@ -10,10 +10,10 @@ publish.workspace = true
 
 # No WebSocket crate is in the offline cache (spec 3.6): this one is ours.
 # SHA-1 for `Sec-WebSocket-Accept` and the random key and masks come from
-# hermitty-crypto (aws-lc-rs); base64 0.22.1 (MIT OR Apache-2.0) encodes
+# crabitty-crypto (aws-lc-rs); base64 0.22.1 (MIT OR Apache-2.0) encodes
 # the key.
 [dependencies]
-hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+crabitty-crypto = { version = "0.0.0", path = "../crypto" }
 base64.workspace = true
 
 # `WSAPoll` through a safe wrapper (already in the graph): the split TCP

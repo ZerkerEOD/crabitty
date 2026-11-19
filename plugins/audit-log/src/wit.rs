@@ -9,7 +9,7 @@
 //! as the component model's canonical ABI lays it out and as the host's
 //! event queue numbers the kinds (`plugin-host` `events::bit`).
 
-use hermitty_plugin_rpc::value::{Reader, Value, ValueError, Writer};
+use crabitty_plugin_rpc::value::{Reader, Value, ValueError, Writer};
 
 /// `events.kinds` bits.
 pub mod kinds {

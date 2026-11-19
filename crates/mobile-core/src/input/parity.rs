@@ -13,9 +13,9 @@
 //! shared input corpus (`crates/core/tests/input-corpus/keys.toml`) pin
 //! the absolute bytes too.
 
-use hermitty_core::keybind::Chord;
-use hermitty_vt_core::input::{KeyEvent as VtKey, KeyEventKind};
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_core::keybind::Chord;
+use crabitty_vt_core::input::{KeyEvent as VtKey, KeyEventKind};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use super::keys;
 use crate::api::{KeyCode, KeyEvent, Modifiers};

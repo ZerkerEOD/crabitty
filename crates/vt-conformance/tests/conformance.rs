@@ -5,9 +5,9 @@
 //! fails it. The test passes when the failures are detected, so `cargo test`
 //! stays green. It skips when the oracle is not cached.
 
-use hermitty_vt_conformance::diff::{self, Factory};
-use hermitty_vt_conformance::{BoxError, EngineKind, corpus, ghostty};
-use hermitty_vt_core::{CellState, CursorState, Engine, Mode, NullEngine, Screen, Size};
+use crabitty_vt_conformance::diff::{self, Factory};
+use crabitty_vt_conformance::{BoxError, EngineKind, corpus, ghostty};
+use crabitty_vt_core::{CellState, CursorState, Engine, Mode, NullEngine, Screen, Size};
 
 fn cases() -> Vec<corpus::Case> {
     corpus::load_all(&corpus::default_corpus_dir()).expect("corpus loads")
@@ -137,16 +137,16 @@ fn oracle_meets_spec_expectations_or_deviation_is_recorded() {
     }
     let root = corpus::default_corpus_dir();
     let make = |s| EngineKind::Oracle.build(s);
-    let rep = hermitty_vt_conformance::expect::run(&cases(), &make)
+    let rep = crabitty_vt_conformance::expect::run(&cases(), &make)
         .unwrap()
         .unwrap();
-    let devs = hermitty_vt_conformance::expect::load_deviations(&root).unwrap();
-    let text = hermitty_vt_conformance::expect::render(&rep, &devs, "oracle");
+    let devs = crabitty_vt_conformance::expect::load_deviations(&root).unwrap();
+    let text = crabitty_vt_conformance::expect::render(&rep, &devs, "oracle");
     println!("{text}");
     assert!(rep.checked >= 250, "{} expectations", rep.checked);
     for f in &rep.mismatches {
         assert!(
-            hermitty_vt_conformance::expect::is_recorded(&devs, f),
+            crabitty_vt_conformance::expect::is_recorded(&devs, f),
             "unrecorded oracle deviation: {f:?}"
         );
     }
@@ -226,8 +226,8 @@ fn feeding_byte_by_byte_matches_bulk_in_oracle() {
         for b in &case.stream {
             bytewise.feed(std::slice::from_ref(b));
         }
-        let a = hermitty_vt_conformance::snapshot::Snapshot::capture(bulk.as_mut());
-        let b = hermitty_vt_conformance::snapshot::Snapshot::capture(bytewise.as_mut());
+        let a = crabitty_vt_conformance::snapshot::Snapshot::capture(bulk.as_mut());
+        let b = crabitty_vt_conformance::snapshot::Snapshot::capture(bytewise.as_mut());
         let d = diff::compare(&a, &b);
         assert!(d.is_empty(), "{}: {d:#?}", case.meta.id);
     }

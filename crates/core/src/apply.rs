@@ -2,16 +2,16 @@
 //! renderer take (renderer spec section 11.2). Pure functions; the window
 //! calls them at start and on every live reload.
 
-use hermitty_config::Config;
-use hermitty_config::model::{CursorShape, Hinting};
-use hermitty_render::{HighlightColors, RenderOptions};
-use hermitty_text::{FontConfig, FontFeature};
-use hermitty_vt_core::config::{ClipboardAccess, ClipboardPolicy, DefaultColors, Identity};
-use hermitty_vt_core::grid::{Rgb, xterm_palette};
-use hermitty_vt_core::term::CursorShape as VtCursorShape;
-use hermitty_vt_core::{Limits, Size};
+use crabitty_config::Config;
+use crabitty_config::model::{CursorShape, Hinting};
+use crabitty_render::{HighlightColors, RenderOptions};
+use crabitty_text::{FontConfig, FontFeature};
+use crabitty_vt_core::config::{ClipboardAccess, ClipboardPolicy, DefaultColors, Identity};
+use crabitty_vt_core::grid::{Rgb, xterm_palette};
+use crabitty_vt_core::term::CursorShape as VtCursorShape;
+use crabitty_vt_core::{Limits, Size};
 
-fn rgb(c: hermitty_config::ColorValue) -> Rgb {
+fn rgb(c: crabitty_config::ColorValue) -> Rgb {
     Rgb::new(c.r, c.g, c.b)
 }
 
@@ -35,10 +35,10 @@ pub fn font_config(config: &Config, size_override: Option<f32>) -> FontConfig {
             .collect(),
         ligatures: config.font.ligatures,
         hinting: match config.font.hinting {
-            Hinting::Auto => hermitty_text::Hinting::Auto,
-            Hinting::None => hermitty_text::Hinting::None,
-            Hinting::Light => hermitty_text::Hinting::Light,
-            Hinting::Full => hermitty_text::Hinting::Full,
+            Hinting::Auto => crabitty_text::Hinting::Auto,
+            Hinting::None => crabitty_text::Hinting::None,
+            Hinting::Light => crabitty_text::Hinting::Light,
+            Hinting::Full => crabitty_text::Hinting::Full,
         },
         builtin_box_drawing: config.font.builtin_box_drawing,
     }
@@ -92,13 +92,13 @@ pub fn default_colors(config: &Config) -> DefaultColors {
 ///
 /// OSC 52 is configured as `write = Allow`, `read = Ask` always; the
 /// window applies the user's policy so changes are live (spec 9.7).
-pub fn engine_config(config: &Config, size: Size) -> hermitty_vt_core::Config {
+pub fn engine_config(config: &Config, size: Size) -> crabitty_vt_core::Config {
     let term = config
         .shell
         .term
         .clone()
         .unwrap_or_else(|| crate::env::DEFAULT_TERM.to_owned());
-    hermitty_vt_core::Config {
+    crabitty_vt_core::Config {
         size,
         limits: Limits {
             scrollback_rows: config.scrollback.lines.as_engine_rows(),
@@ -113,7 +113,7 @@ pub fn engine_config(config: &Config, size: Size) -> hermitty_vt_core::Config {
         identity: Identity {
             xtversion: format!(
                 "{}({})",
-                hermitty_brand::BINARY_NAME,
+                crabitty_brand::BINARY_NAME,
                 env!("CARGO_PKG_VERSION")
             ),
             terminal_name: term,
@@ -122,14 +122,14 @@ pub fn engine_config(config: &Config, size: Size) -> hermitty_vt_core::Config {
         // OSC 8 links with a scheme a plugin registered attach too (panes
         // created after the plugin index was read; plugins spec 4.2).
         hyperlink_schemes: {
-            let mut s = hermitty_vt_core::Config::default().hyperlink_schemes;
+            let mut s = crabitty_vt_core::Config::default().hyperlink_schemes;
             s.extend(crate::links::plugin_schemes());
             // Session links (remote-sessions spec 10.1); opening one
             // always asks (`links::decide_on`).
             s.push(crate::links::SESSION_SCHEME.to_owned());
             s
         },
-        ..hermitty_vt_core::Config::default()
+        ..crabitty_vt_core::Config::default()
     }
     .sanitized()
 }
@@ -147,7 +147,7 @@ pub fn cursor_shape(config: &Config) -> VtCursorShape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_config::ColorValue;
+    use crabitty_config::ColorValue;
 
     #[test]
     fn conversions() {
@@ -161,11 +161,11 @@ mod tests {
         c.window.padding = 7;
         c.scrollback.lines = 123.into();
         c.scrollback.max_memory =
-            hermitty_config::model::MemoryLimit::size(hermitty_config::model::ByteSize::mib(3));
+            crabitty_config::model::MemoryLimit::size(crabitty_config::model::ByteSize::mib(3));
         let f = font_config(&c, None);
         assert_eq!(f.size_pt, 13.0);
         assert_eq!(f.features.len(), 2);
-        assert_eq!(f.hinting, hermitty_text::Hinting::Full);
+        assert_eq!(f.hinting, crabitty_text::Hinting::Full);
         assert_eq!(font_config(&c, Some(1000.0)).size_pt, 200.0);
         assert_eq!(font_config(&c, Some(1.0)).size_pt, 4.0);
         let r = render_options(&c);
@@ -181,16 +181,16 @@ mod tests {
         assert_eq!(e.limits.scrollback_max_bytes, 3 << 20);
         // No limit reaches the engine as its own "no limit" values, kept
         // by `sanitized`.
-        c.scrollback.lines = hermitty_config::model::LineLimit::UNLIMITED;
-        c.scrollback.max_memory = hermitty_config::model::MemoryLimit::UNLIMITED;
+        c.scrollback.lines = crabitty_config::model::LineLimit::UNLIMITED;
+        c.scrollback.max_memory = crabitty_config::model::MemoryLimit::UNLIMITED;
         let e = engine_config(&c, Size::new(100, 30));
         assert_eq!(
             e.limits.scrollback_rows,
-            hermitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS
+            crabitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS
         );
         assert_eq!(
             e.limits.scrollback_max_bytes,
-            hermitty_vt_core::config::UNLIMITED_SCROLLBACK_BYTES
+            crabitty_vt_core::config::UNLIMITED_SCROLLBACK_BYTES
         );
         assert_eq!(e.clipboard.read, ClipboardAccess::Ask);
         assert_eq!(e.clipboard.write, ClipboardAccess::Allow);
@@ -198,7 +198,7 @@ mod tests {
         assert!(
             e.identity
                 .xtversion
-                .starts_with(hermitty_brand::BINARY_NAME)
+                .starts_with(crabitty_brand::BINARY_NAME)
         );
         assert_eq!(cursor_shape(&c), VtCursorShape::Block);
     }

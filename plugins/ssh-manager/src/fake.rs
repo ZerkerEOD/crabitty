@@ -6,8 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use hermitty_plugin_rpc::api::{Command, Output, WitError};
-use hermitty_plugin_rpc::value::Value;
+use crabitty_plugin_rpc::api::{Command, Output, WitError};
+use crabitty_plugin_rpc::value::Value;
 
 use crate::host::{Grants, HostApi, HostError, Stat};
 
@@ -218,7 +218,7 @@ impl HostApi for FakeHost {
                 Ok::<u64, WitError>(id).to_bytes()
             }
             "settings.get-all" => {
-                Ok::<Vec<hermitty_plugin_rpc::api::KeyValue>, WitError>(Vec::new()).to_bytes()
+                Ok::<Vec<crabitty_plugin_rpc::api::KeyValue>, WitError>(Vec::new()).to_bytes()
             }
             _ => Ok::<(), WitError>(()).to_bytes(),
         })

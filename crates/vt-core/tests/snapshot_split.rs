@@ -9,8 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::snapshot::{SaveOptions, SavedState};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 fn save(t: &Terminal) -> SavedState {
     t.save_state(&SaveOptions::default())

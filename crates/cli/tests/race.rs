@@ -2,7 +2,7 @@
 //! no instance at the same moment and all try to become it. Exactly one
 //! binds; every other one hands its request to the winner, which starts
 //! serving only after its "first frame", and exits 0.
-//! (`hermitty_launch::bind_instance_at` is what the GTK host runs before
+//! (`crabitty_launch::bind_instance_at` is what the GTK host runs before
 //! the toolkit starts.)
 
 #![cfg(target_os = "linux")]
@@ -12,9 +12,9 @@ use std::process::ExitCode;
 use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::time::Duration;
 
-use hermitty_core::LaunchOptions;
-use hermitty_ipc::Response;
-use hermitty_launch::ServerRole;
+use crabitty_core::LaunchOptions;
+use crabitty_ipc::Response;
+use crabitty_launch::ServerRole;
 
 #[test]
 fn racing_launches_end_with_one_server_and_the_rest_joined() {
@@ -26,7 +26,7 @@ fn racing_launches_end_with_one_server_and_the_rest_joined() {
         .create(&root)
         .unwrap();
     let rt = root.as_os_str().to_owned();
-    let endpoint = hermitty_ipc::endpoint_from(&move |k| match k {
+    let endpoint = crabitty_ipc::endpoint_from(&move |k| match k {
         "XDG_RUNTIME_DIR" => Some(rt.clone()),
         "WAYLAND_DISPLAY" => Some("wayland-race".into()),
         _ => None,
@@ -46,7 +46,7 @@ fn racing_launches_end_with_one_server_and_the_rest_joined() {
                     ..LaunchOptions::default()
                 };
                 b.wait();
-                match hermitty_launch::bind_instance_at(&e, &options) {
+                match crabitty_launch::bind_instance_at(&e, &options) {
                     ServerRole::Listening(l) => {
                         w.send(l).unwrap();
                         None
@@ -66,7 +66,7 @@ fn racing_launches_end_with_one_server_and_the_rest_joined() {
     let (wake_tx, wake_rx) = mpsc::channel::<()>();
     let wake_tx = Mutex::new(wake_tx);
     let server = listener
-        .serve(hermitty_launch::APP_VERSION, move || {
+        .serve(crabitty_launch::APP_VERSION, move || {
             let _ = wake_tx.lock().unwrap().send(());
         })
         .unwrap();

@@ -6,8 +6,8 @@
 //! UTF-8 without controls, DCS data only between hook and unhook, VT52
 //! actions only in VT52 mode, and string caps.
 
-use hermitty_vt_core::config::{C1Policy, Limits, MAX_INTERMEDIATES, MAX_PARAMS};
-use hermitty_vt_core::parser::{
+use crabitty_vt_core::config::{C1Policy, Limits, MAX_INTERMEDIATES, MAX_PARAMS};
+use crabitty_vt_core::parser::{
     Csi, Dcs, Osc, Params, Parser, ParserMode, Perform, StringKind, Terminator,
 };
 

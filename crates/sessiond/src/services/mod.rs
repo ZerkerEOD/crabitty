@@ -39,16 +39,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{Identity, KeyId, KeySigner, KeyStore};
-use hermitty_grant::{Grant, GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
-use hermitty_pairing::{DeviceEntry, PushEntry};
-use hermitty_relay_client::{Clock, RelayUrl};
-use hermitty_session_proto::msg::{
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{Identity, KeyId, KeySigner, KeyStore};
+use crabitty_grant::{Grant, GrantOutcome, Service, ServiceUrl, Subject, SubjectClass};
+use crabitty_pairing::{DeviceEntry, PushEntry};
+use crabitty_relay_client::{Clock, RelayUrl};
+use crabitty_session_proto::msg::{
     ControlMsg, ErrorAbout, ErrorCode, Platform, ServiceKind, ServiceState,
 };
-use hermitty_session_proto::text;
-use hermitty_session_transport::{PeerInfo, PeerKind};
+use crabitty_session_proto::text;
+use crabitty_session_transport::{PeerInfo, PeerKind};
 
 use crate::devices::DaemonKeys;
 use crate::msg::{AccessAction, AccessRecord, ExporterSource, Persist, ServicesPort};
@@ -139,7 +139,7 @@ impl DeviceDirectory for crate::devices::DeviceService {
 
 /// What the service agent tells the daemon's event bus (15: the event
 /// types `service.ending` and `service.grant_failed`; the integration owner
-/// maps them onto events once `hermitty_notify::EventKind` has them).
+/// maps them onto events once `crabitty_notify::EventKind` has them).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServiceEvent {
     /// The service refused this daemon's subject (`not_entitled`, 9.8):
@@ -178,7 +178,7 @@ pub struct ConfiguredUrls {
 impl ConfiguredUrls {
     /// The configuration's part.
     #[must_use]
-    pub fn of(c: &hermitty_config::Config) -> Self {
+    pub fn of(c: &crabitty_config::Config) -> Self {
         Self {
             relay: c.relay.url.clone(),
             sync: c.services.sync.clone(),
@@ -271,7 +271,7 @@ impl ServicesOptions {
         let device_key = key_store.clone().map(|s| -> DeviceKeyFn {
             Arc::new(move || {
                 let der = s
-                    .get(hermitty_brand::APP_ID, crate::devices::DEVICE_IDENTITY_NAME)
+                    .get(crabitty_brand::APP_ID, crate::devices::DEVICE_IDENTITY_NAME)
                     .ok()??;
                 let der = Zeroizing::new(der);
                 let id = Identity::from_pkcs8(&der).ok()?;
@@ -287,7 +287,7 @@ impl ServicesOptions {
             devices: None,
             relay: None,
             exchanges: None,
-            clock: Arc::new(hermitty_relay_client::SystemClock::new()),
+            clock: Arc::new(crabitty_relay_client::SystemClock::new()),
             persist: None,
             events: None,
             config: ConfiguredUrls::default(),
@@ -334,14 +334,14 @@ fn kind_of(s: Service) -> ServiceKind {
     }
 }
 
-fn proto_platform(p: hermitty_grant::Platform) -> Platform {
+fn proto_platform(p: crabitty_grant::Platform) -> Platform {
     match p {
-        hermitty_grant::Platform::Linux => Platform::Linux,
-        hermitty_grant::Platform::Windows => Platform::Windows,
-        hermitty_grant::Platform::Macos => Platform::Macos,
-        hermitty_grant::Platform::Ios => Platform::Ios,
-        hermitty_grant::Platform::Android => Platform::Android,
-        hermitty_grant::Platform::Other => Platform::Other,
+        crabitty_grant::Platform::Linux => Platform::Linux,
+        crabitty_grant::Platform::Windows => Platform::Windows,
+        crabitty_grant::Platform::Macos => Platform::Macos,
+        crabitty_grant::Platform::Ios => Platform::Ios,
+        crabitty_grant::Platform::Android => Platform::Android,
+        crabitty_grant::Platform::Other => Platform::Other,
     }
 }
 
@@ -350,7 +350,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn log(m: &str) {
-    eprintln!("{}: services: {m}", hermitty_brand::SESSION_BINARY_NAME);
+    eprintln!("{}: services: {m}", crabitty_brand::SESSION_BINARY_NAME);
 }
 
 fn err(code: ErrorCode, m: impl Into<String>) -> ControlMsg {
@@ -390,7 +390,7 @@ pub(crate) fn refusal_text(code: &str) -> String {
 /// A device reference's key id (32 lowercase hex digits).
 fn peer_key_id(p: &PeerInfo) -> Option<KeyId> {
     let s = p.device.as_ref()?.key_id.as_str();
-    hermitty_relay_client::encoding::hex_decode::<16>(s).map(KeyId)
+    crabitty_relay_client::encoding::hex_decode::<16>(s).map(KeyId)
 }
 
 struct Inner {
@@ -698,12 +698,12 @@ impl Inner {
     /// The subjects of a grant request: this daemon, and the device this
     /// daemon holds when there is one (9.6).
     fn subjects(&self, daemon: &Identity) -> Result<Vec<Subject>, String> {
-        let platform = hermitty_grant::Platform::current();
-        if platform == hermitty_grant::Platform::Other {
+        let platform = crabitty_grant::Platform::current();
+        if platform == crabitty_grant::Platform::Other {
             return Err("this platform cannot be named to a grant service".into());
         }
         let install =
-            hermitty_grant::install_id(&self.o.sessiond_dir.join(crate::devices::INSTALL_ID_FILE))
+            crabitty_grant::install_id(&self.o.sessiond_dir.join(crate::devices::INSTALL_ID_FILE))
                 .map_err(|e| format!("the install id: {e}"))?;
         let mut out = vec![Subject {
             key: daemon.public(),
@@ -716,7 +716,7 @@ impl Inner {
             && let Some(dev) = f()
             && dev.key_id() != daemon.key_id()
         {
-            match hermitty_grant::install_id(&dir.join("install-id")) {
+            match crabitty_grant::install_id(&dir.join("install-id")) {
                 Ok(install_id) => out.push(Subject {
                     key: dev.public(),
                     class: SubjectClass::Device,
@@ -802,7 +802,7 @@ impl Inner {
             }
         };
         let ex = exchanges.pinned(&origin, GRANT_TIMEOUT);
-        let outcomes = match hermitty_grant::request_grants(&*ex, url, &subjects) {
+        let outcomes = match crabitty_grant::request_grants(&*ex, url, &subjects) {
             Ok(o) => o,
             Err(e) => {
                 self.failed(s, &e.to_string());
@@ -950,7 +950,7 @@ impl Inner {
                 continue;
             };
             let ex = exchanges.pinned(&origin, GRANT_TIMEOUT);
-            match hermitty_grant::deny(&*ex, &url, &[*id]) {
+            match crabitty_grant::deny(&*ex, &url, &[*id]) {
                 Ok(()) => log(&format!("{}: denied a revoked device's grants", s.as_str())),
                 Err(e) => log(&format!(
                     "{}: the deny list was not reached ({e}); the device's grants run out by themselves",
@@ -1140,7 +1140,7 @@ impl Inner {
                 detail: Some(format!(
                     "{} grant until {}",
                     s.as_str(),
-                    hermitty_notify::format_rfc3339(g.exp_s.saturating_mul(1000))
+                    crabitty_notify::format_rfc3339(g.exp_s.saturating_mul(1000))
                 )),
             });
         }
@@ -1164,7 +1164,7 @@ impl Inner {
             Ok(d) => d,
             Err(e) => return err(ErrorCode::Failed, format!("the daemon identity: {e}")),
         };
-        let install_id = match hermitty_grant::install_id(
+        let install_id = match crabitty_grant::install_id(
             &self.o.sessiond_dir.join(crate::devices::INSTALL_ID_FILE),
         ) {
             Ok(i) => i,
@@ -1180,7 +1180,7 @@ impl Inner {
         ControlMsg::GrantNeedsReply {
             install_id,
             daemon_key: daemon.public().sec1().to_vec(),
-            platform: proto_platform(hermitty_grant::Platform::current()),
+            platform: proto_platform(crabitty_grant::Platform::current()),
             wanted,
         }
     }
@@ -1291,7 +1291,7 @@ impl Inner {
             entry.notify_epoch
         };
         let k = Zeroizing::new(tls.exporter(
-            hermitty_crypto::context::exporter::NOTIFY,
+            crabitty_crypto::context::exporter::NOTIFY,
             Some(&epoch.to_be_bytes()),
         )?);
         let service = crate::relay::watch_key_service();
@@ -1344,7 +1344,7 @@ impl Inner {
         let (Ok(held), Some(k)) = (
             crate::push::load_k_notify(&**store, &id, epoch),
             tls.exporter(
-                hermitty_crypto::context::exporter::NOTIFY,
+                crabitty_crypto::context::exporter::NOTIFY,
                 Some(&epoch.to_be_bytes()),
             ),
         ) else {
@@ -1353,7 +1353,7 @@ impl Inner {
         let k = Zeroizing::new(k);
         // Derived on another connection than the stored key's: the device
         // holds another key; the next announcement corrects it.
-        if !hermitty_crypto::ct_eq(&*k, &*held) {
+        if !crabitty_crypto::ct_eq(&*k, &*held) {
             return false;
         }
         match devices.ack_notify_epoch(&id, epoch) {
@@ -1463,7 +1463,7 @@ impl ServicesPort for ServicesService {
         let _ = self.inner.epoch_ack(peer, epoch, tls);
     }
 
-    fn reconfigure(&self, cfg: &hermitty_config::Config) {
+    fn reconfigure(&self, cfg: &crabitty_config::Config) {
         self.inner.reconfigure(ConfiguredUrls::of(cfg));
     }
 

@@ -2,7 +2,7 @@
 //! (`docs/specs/plugins.md` 11.1, 14.3).
 //!
 //! ```no_run
-//! use hermitty_plugin_testkit::Testkit;
+//! use crabitty_plugin_testkit::Testkit;
 //! let mut kit = Testkit::load("target/wasm32-wasip2/release/hello_plugin.wasm")
 //!     .manifest_file("plugin.toml")
 //!     .grant("ui.notify")
@@ -11,7 +11,7 @@
 //! kit.run_action("greet", Some("you"));
 //! assert!(kit.requests().iter().any(|r| matches!(
 //!     r,
-//!     hermitty_core::plugins::PluginRequest::Notify { .. }
+//!     crabitty_core::plugins::PluginRequest::Notify { .. }
 //! )));
 //! ```
 //!
@@ -43,22 +43,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::events::CommandLog;
-use hermitty_core::layout::{PaneId, TabId, WindowId};
-use hermitty_core::plugins::{
+use crabitty_config::ActionRef;
+use crabitty_core::events::CommandLog;
+use crabitty_core::layout::{PaneId, TabId, WindowId};
+use crabitty_core::plugins::{
     BridgeStart, Contributions, CoreEvent, Invocation, OutputSink, PaneAccess, PaneAccessError,
     PaneSnapshot, PluginBridge, PluginRequest, PluginState, UiEvent,
 };
-use hermitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
-use hermitty_plugin_api::{Capability, Manifest, TrustLevel};
-use hermitty_plugin_host::net::{NetError, NetRequest, NetResponse, NetTransport, Resolver};
-use hermitty_plugin_host::seams::{
+use crabitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
+use crabitty_plugin_api::{Capability, Manifest, TrustLevel};
+use crabitty_plugin_host::net::{NetError, NetRequest, NetResponse, NetTransport, Resolver};
+use crabitty_plugin_host::seams::{
     CapabilityLog, ClipboardSource, Compiler, SecretStore, SettingsSource,
 };
-use hermitty_plugin_host::{HostOptions, HostServices, PluginHost};
-use hermitty_plugin_package::grants::{Grant, GrantHow, Grants};
-use hermitty_plugin_package::store::Layout;
+use crabitty_plugin_host::{HostOptions, HostServices, PluginHost};
+use crabitty_plugin_package::grants::{Grant, GrantHow, Grants};
+use crabitty_plugin_package::store::Layout;
 
 pub mod author;
 
@@ -78,11 +78,11 @@ impl InProcessCompiler {
     /// SHA-256), so a test suite compiles each fixture once.
     pub fn compile_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
         static MEMO: Mutex<Option<HashMap<[u8; 32], Vec<u8>>>> = Mutex::new(None);
-        let key = hermitty_plugin_host::aot::sha256(bytes);
+        let key = crabitty_plugin_host::aot::sha256(bytes);
         if let Some(v) = MEMO.lock().unwrap().get_or_insert_default().get(&key) {
             return Ok(v.clone());
         }
-        let engine = wasmtime::Engine::new(&hermitty_plugin_host::runtime::engine_config())
+        let engine = wasmtime::Engine::new(&crabitty_plugin_host::runtime::engine_config())
             .map_err(|e| e.to_string())?;
         let out = engine
             .precompile_component(bytes)
@@ -332,7 +332,7 @@ pub struct FakeCore {
 }
 
 struct CountingWaker(AtomicU64);
-impl hermitty_core::Waker for CountingWaker {
+impl crabitty_core::Waker for CountingWaker {
     fn wake(&self) {
         self.0.fetch_add(1, Ordering::Relaxed);
     }
@@ -345,7 +345,7 @@ pub struct Builder {
     manifest: Option<String>,
     trust: TrustLevel,
     grants: Vec<String>,
-    config: hermitty_config::model::Plugins,
+    config: crabitty_config::model::Plugins,
     panes: Vec<PaneSnapshot>,
     rows: HashMap<u64, Vec<String>>,
     clipboard: String,
@@ -354,7 +354,7 @@ pub struct Builder {
     responses: HashMap<String, NetResponse>,
     root: Option<PathBuf>,
     extra_files: Vec<(String, Vec<u8>)>,
-    service: hermitty_plugin_host::ServiceOptions,
+    service: crabitty_plugin_host::ServiceOptions,
     secrets: Option<Secrets>,
 }
 
@@ -404,7 +404,7 @@ impl Builder {
     }
 
     /// Changes `[plugins]`.
-    pub fn config(mut self, f: impl FnOnce(&mut hermitty_config::model::Plugins)) -> Self {
+    pub fn config(mut self, f: impl FnOnce(&mut crabitty_config::model::Plugins)) -> Self {
         f(&mut self.config);
         self
     }
@@ -495,7 +495,7 @@ impl Builder {
     }
 
     /// Service plugins: supervision timing.
-    pub fn timing(mut self, t: hermitty_plugin_host::service::Timing) -> Self {
+    pub fn timing(mut self, t: crabitty_plugin_host::service::Timing) -> Self {
         self.service.timing = t;
         self
     }
@@ -509,8 +509,8 @@ impl Builder {
     /// Installs the plugin into fresh directories, starts the host and
     /// waits until its contributions are published.
     pub fn start(self) -> Result<Testkit, String> {
-        if !hermitty_core::trace::first_frame_presented() {
-            hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "testkit");
+        if !crabitty_core::trace::first_frame_presented() {
+            crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "testkit");
         }
         let own_root = self.root.is_none();
         let root = self.root.clone().unwrap_or_else(|| {
@@ -542,12 +542,12 @@ impl Builder {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("plugin.toml"), &text).map_err(|e| e.to_string())?;
         let entry_name = match manifest.kind {
-            hermitty_plugin_api::PluginKind::Component => manifest
+            crabitty_plugin_api::PluginKind::Component => manifest
                 .entry
                 .component
                 .clone()
                 .ok_or("the manifest has no component entry")?,
-            hermitty_plugin_api::PluginKind::Service => if cfg!(windows) {
+            crabitty_plugin_api::PluginKind::Service => if cfg!(windows) {
                 manifest.entry.windows.clone()
             } else {
                 manifest.entry.linux.clone()
@@ -562,7 +562,7 @@ impl Builder {
         }
         std::fs::write(&entry_path, &wasm).map_err(|e| e.to_string())?;
         #[cfg(unix)]
-        if manifest.kind == hermitty_plugin_api::PluginKind::Service {
+        if manifest.kind == crabitty_plugin_api::PluginKind::Service {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&entry_path, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
@@ -576,15 +576,15 @@ impl Builder {
             enabled: true,
             dir: dir.clone(),
             manifest_stamp: FileStamp::of(&dir.join("plugin.toml")).unwrap_or_default(),
-            entry_sha256: hermitty_plugin_host::aot::sha256(&wasm),
+            entry_sha256: crabitty_plugin_host::aot::sha256(&wasm),
             palette: Vec::new(),
             profiles: Vec::new(),
         };
         let index = ManifestIndex {
-            api_version: hermitty_plugin_api::API_VERSION.into(),
+            api_version: crabitty_plugin_api::API_VERSION.into(),
             entries: vec![entry],
         };
-        hermitty_plugin_host::indexio::write(&layout, &index).map_err(|e| e.to_string())?;
+        crabitty_plugin_host::indexio::write(&layout, &index).map_err(|e| e.to_string())?;
         let mut grants = Grants::default();
         for g in &self.grants {
             let caps: Vec<Capability> = if g == "*" {
@@ -715,7 +715,7 @@ pub fn default_tool() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let name = format!(
         "{}{}",
-        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     );
     exe.ancestors()
@@ -741,7 +741,7 @@ impl Testkit {
             manifest: None,
             trust: TrustLevel::Unsigned,
             grants: Vec::new(),
-            config: hermitty_config::model::Plugins::default(),
+            config: crabitty_config::model::Plugins::default(),
             panes: Vec::new(),
             rows: HashMap::new(),
             clipboard: "clipboard text".into(),
@@ -750,7 +750,7 @@ impl Testkit {
             responses: HashMap::new(),
             root: None,
             extra_files: Vec::new(),
-            service: hermitty_plugin_host::ServiceOptions {
+            service: crabitty_plugin_host::ServiceOptions {
                 tool: None,
                 ..Default::default()
             },

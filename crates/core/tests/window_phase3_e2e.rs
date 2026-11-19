@@ -15,23 +15,23 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_config::{ActionRef, Sources};
-use hermitty_core::layout::PaneId;
-use hermitty_core::render::{Image, Renderer, SoftBackend};
-use hermitty_core::{
+use crabitty_config::{ActionRef, Sources};
+use crabitty_core::layout::PaneId;
+use crabitty_core::render::{Image, Renderer, SoftBackend};
+use crabitty_core::{
     InputEvent, KeyInput, LaunchOptions, MouseInput, MouseInputKind, Pane, PaneOptions, Startup,
     TerminalWindow,
 };
-use hermitty_pty::WinSize;
-use hermitty_vt_core::Size;
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
+use crabitty_pty::WinSize;
+use crabitty_vt_core::Size;
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
 use support::{RecordingHost, TestWaker, config, fonts, surface_for};
 
 fn have_sh() -> bool {
     Path::new("/bin/sh").is_file()
 }
 
-fn sh_config() -> hermitty_config::Config {
+fn sh_config() -> crabitty_config::Config {
     let mut cfg = config();
     cfg.shell.program = Some("/bin/sh".into());
     cfg.shell.args = Vec::new();
@@ -49,17 +49,17 @@ struct Live {
     seen: u64,
 }
 
-fn spawn_sh(cfg: &hermitty_config::Config, cols: u16, rows: u16, waker: Arc<TestWaker>) -> Pane {
+fn spawn_sh(cfg: &crabitty_config::Config, cols: u16, rows: u16, waker: Arc<TestWaker>) -> Pane {
     let size = Size::new(cols, rows);
     let opts = PaneOptions {
-        command: hermitty_core::env::child_command(&cfg.shell, &LaunchOptions::default(), &[]),
+        command: crabitty_core::env::child_command(&cfg.shell, &LaunchOptions::default(), &[]),
         size: WinSize {
             cols,
             rows,
             pixel_width: 0,
             pixel_height: 0,
         },
-        engine: hermitty_core::apply::engine_config(cfg, size),
+        engine: crabitty_core::apply::engine_config(cfg, size),
     };
     Pane::spawn_local(opts, waker).expect("spawn sh")
 }
@@ -69,12 +69,12 @@ impl Live {
         Self::with_config(cols, rows, sh_config())
     }
 
-    fn with_config(cols: u16, rows: u16, cfg: hermitty_config::Config) -> Self {
+    fn with_config(cols: u16, rows: u16, cfg: crabitty_config::Config) -> Self {
         let waker = Arc::new(TestWaker::default());
         let pane = spawn_sh(&cfg, cols, rows, waker.clone());
         let renderer = Renderer::new(
             fonts(),
-            hermitty_core::apply::render_options(&cfg),
+            crabitty_core::apply::render_options(&cfg),
             surface_for(Size::new(cols, rows), &cfg),
         );
         let mut window = TerminalWindow::new(cfg, pane, renderer);
@@ -309,7 +309,7 @@ fn set_theme_changes_colours_and_survives_a_reload_of_the_files() {
         [c.r, c.g, c.b]
     };
     assert_eq!(bg(&l), [0, 0, 0], "classic");
-    let coral = hermitty_config::parse_str("theme = \"coral-reef\"", hermitty_config::Layer::User)
+    let coral = crabitty_config::parse_str("theme = \"coral-reef\"", crabitty_config::Layer::User)
         .unwrap()
         .config
         .colors
@@ -537,10 +537,10 @@ fn frame_prepare_time_four_panes() {
     for i in 0..50 {
         // Full damage: a colour change re-captures every row of every view.
         let mut c = l.window.config().clone();
-        c.colors.background = hermitty_config::ColorValue::new(0, 0, (i % 2) as u8);
+        c.colors.background = crabitty_config::ColorValue::new(0, 0, (i % 2) as u8);
         l.window.config_reloaded(
             &mut l.host,
-            hermitty_config::ReloadEvent::Applied {
+            crabitty_config::ReloadEvent::Applied {
                 config: Box::new(c),
                 changes: Vec::new(),
                 warnings: Vec::new(),

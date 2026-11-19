@@ -19,8 +19,8 @@ fn main() -> ExitCode {
     }
     let mask = std::env::args().nth(1).map(|a| a.parse::<u8>());
     let m = match mask {
-        None => hermitty_qr::encode(&input),
-        Some(Ok(k)) if k < 8 => hermitty_qr::encode_with_mask(&input, k),
+        None => crabitty_qr::encode(&input),
+        Some(Ok(k)) if k < 8 => crabitty_qr::encode_with_mask(&input, k),
         Some(_) => {
             eprintln!("usage: qr_dump [MASK 0-7] < input");
             return ExitCode::FAILURE;

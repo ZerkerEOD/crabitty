@@ -10,10 +10,10 @@ type Body = fn(&[u8]);
 const TARGETS: &[(&str, Body)] = &[
     (
         "claude_transcript",
-        hermitty_plugin_agents::fuzz::claude_transcript,
+        crabitty_plugin_agents::fuzz::claude_transcript,
     ),
-    ("codex_rollout", hermitty_plugin_agents::fuzz::codex_rollout),
-    ("hook_json", hermitty_plugin_agents::fuzz::hook_json),
+    ("codex_rollout", crabitty_plugin_agents::fuzz::codex_rollout),
+    ("hook_json", crabitty_plugin_agents::fuzz::hook_json),
 ];
 
 #[test]

@@ -3,7 +3,7 @@
 //! **Linux:** a small launcher that links no toolkit, GPU or font code. It
 //! answers `--version`, `--help` and the `+` subcommands itself, hands a
 //! window request to the running instance when there is one, and
-//! otherwise `exec`s the GTK host (`hermitty_brand::GUI_BINARY_NAME`)
+//! otherwise `exec`s the GTK host (`crabitty_brand::GUI_BINARY_NAME`)
 //! with the same arguments. `exec` keeps the process id, so the startup
 //! trace's process-start `t0` is unchanged; the host takes the `main`
 //! mark itself.
@@ -18,7 +18,7 @@ use std::process::ExitCode;
 #[cfg(windows)]
 use std::time::Instant;
 
-use hermitty_core::{Invocation, launch};
+use crabitty_core::{Invocation, launch};
 
 fn main() -> ExitCode {
     #[cfg(windows)]
@@ -29,11 +29,11 @@ fn main() -> ExitCode {
     // unparsed (a help request too: their detailed usage is there). So is
     // a help request for `relay`, whose detailed usage is there as well.
     if let Some(argv) =
-        hermitty_launch::phase6_ctl_argv(&args).or_else(|| hermitty_launch::ctl_help_argv(&args))
+        crabitty_launch::phase6_ctl_argv(&args).or_else(|| crabitty_launch::ctl_help_argv(&args))
     {
         #[cfg(windows)]
         attach_console();
-        return hermitty_launch::run_phase6_command(&argv);
+        return crabitty_launch::run_phase6_command(&argv);
     }
     // `<command> --help`: that command's usage.
     if let Some(u) = launch::session_command_help(&args) {
@@ -53,14 +53,14 @@ fn main() -> ExitCode {
             Err(e) => {
                 eprintln!(
                     "{}: {e}\n{}",
-                    hermitty_brand::BINARY_NAME,
+                    crabitty_brand::BINARY_NAME,
                     launch::session_usage()
                 );
                 return ExitCode::from(launch::exit_code::USAGE);
             }
         };
-        let Some(options) = hermitty_launch::session_window_options(&cmd) else {
-            return hermitty_launch::run_session_command(&cmd, &args);
+        let Some(options) = crabitty_launch::session_window_options(&cmd) else {
+            return crabitty_launch::run_session_command(&cmd, &args);
         };
         // `--window`: a session window of the GUI (spec 8.3).
         #[cfg(windows)]
@@ -69,7 +69,7 @@ fn main() -> ExitCode {
         }
         #[cfg(not(windows))]
         {
-            let gui_args = hermitty_launch::session_gui_args(&options);
+            let gui_args = crabitty_launch::session_gui_args(&options);
             return launch_unix(&options, &gui_args);
         }
     }
@@ -78,7 +78,7 @@ fn main() -> ExitCode {
         Err(e) => {
             #[cfg(windows)]
             attach_console();
-            eprintln!("{}: {e}\n{}", hermitty_brand::BINARY_NAME, launch::usage());
+            eprintln!("{}: {e}\n{}", crabitty_brand::BINARY_NAME, launch::usage());
             return ExitCode::from(2);
         }
     };
@@ -88,16 +88,16 @@ fn main() -> ExitCode {
     }
     let options = match invocation {
         Invocation::Version => {
-            println!("{}", hermitty_launch::version_line());
+            println!("{}", crabitty_launch::version_line());
             return ExitCode::SUCCESS;
         }
         Invocation::Help => {
             print!("{}", launch::usage());
             return ExitCode::SUCCESS;
         }
-        Invocation::ImportTheme(t) => return hermitty_launch::import_theme(&t),
-        Invocation::Terminfo => return hermitty_launch::print_terminfo(),
-        Invocation::Plugin(args) => return hermitty_launch::run_plugin_tool(&args),
+        Invocation::ImportTheme(t) => return crabitty_launch::import_theme(&t),
+        Invocation::Terminfo => return crabitty_launch::print_terminfo(),
+        Invocation::Plugin(args) => return crabitty_launch::run_plugin_tool(&args),
         Invocation::Run(options) => options,
     };
     #[cfg(windows)]
@@ -112,19 +112,19 @@ fn main() -> ExitCode {
 
 /// Linux (and other Unix): the instance client, else `exec` the GUI.
 #[cfg(not(windows))]
-fn launch_unix(options: &hermitty_core::LaunchOptions, args: &[OsString]) -> ExitCode {
+fn launch_unix(options: &crabitty_core::LaunchOptions, args: &[OsString]) -> ExitCode {
     let mut separate = false;
-    if hermitty_launch::uses_instance(options) {
-        match hermitty_launch::report(hermitty_launch::forward(options)) {
+    if crabitty_launch::uses_instance(options) {
+        match crabitty_launch::report(crabitty_launch::forward(options)) {
             Ok(code) => return code,
             Err(s) => separate = s,
         }
     }
-    hermitty_launch::exec_gui(args, separate)
+    crabitty_launch::exec_gui(args, separate)
 }
 
 /// Windows: the shell takes the bound pipe and serves it after its first
-/// frame (`hermitty_shell_windows::run_with_instance`; as
+/// frame (`crabitty_shell_windows::run_with_instance`; as
 /// `SHELL_SERVES_INSTANCE` in the Linux GTK host).
 #[cfg(windows)]
 const SHELL_SERVES_INSTANCE: bool = true;
@@ -133,36 +133,36 @@ const SHELL_SERVES_INSTANCE: bool = true;
 /// instance answered) the pipe bound before any window exists, then the
 /// shell in this process.
 #[cfg(windows)]
-fn run_windows(options: hermitty_core::LaunchOptions, start: Instant) -> ExitCode {
-    use hermitty_core::trace;
+fn run_windows(options: crabitty_core::LaunchOptions, start: Instant) -> ExitCode {
+    use crabitty_core::trace;
     let mut serve = false;
-    if hermitty_launch::uses_instance(&options) {
-        let outcome = hermitty_launch::forward(&options);
+    if crabitty_launch::uses_instance(&options) {
+        let outcome = crabitty_launch::forward(&options);
         if !matches!(
             outcome,
-            hermitty_launch::Forwarded::Done | hermitty_launch::Forwarded::NoInstance
+            crabitty_launch::Forwarded::Done | crabitty_launch::Forwarded::NoInstance
         ) {
             // `report` prints a message.
             attach_console();
         }
-        match hermitty_launch::report(outcome) {
+        match crabitty_launch::report(outcome) {
             Ok(code) => return code,
             Err(separate) => serve = !separate,
         }
     }
     let mut listener = None;
     if SHELL_SERVES_INSTANCE && serve {
-        match hermitty_launch::bind_instance(&options) {
-            hermitty_launch::ServerRole::Joined(code) => return code,
-            hermitty_launch::ServerRole::Listening(l) => listener = Some(l),
-            hermitty_launch::ServerRole::Standalone => {}
+        match crabitty_launch::bind_instance(&options) {
+            crabitty_launch::ServerRole::Joined(code) => return code,
+            crabitty_launch::ServerRole::Listening(l) => listener = Some(l),
+            crabitty_launch::ServerRole::Standalone => {}
         }
     }
     if let Some(sink) = options.startup_trace.clone() {
         trace::init(sink);
         trace::mark_instant("main", start, &[]);
     }
-    let code = hermitty_shell_windows::run_with_instance(options, listener);
+    let code = crabitty_shell_windows::run_with_instance(options, listener);
     trace::finish();
     code
 }
@@ -174,5 +174,5 @@ fn run_windows(options: hermitty_core::LaunchOptions, start: Instant) -> ExitCod
 /// nowhere, which is what a GUI program started from Explorer does.
 #[cfg(windows)]
 fn attach_console() {
-    let _ = hermitty_shell_windows::attach_parent_console();
+    let _ = crabitty_shell_windows::attach_parent_console();
 }

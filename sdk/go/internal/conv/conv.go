@@ -5,8 +5,8 @@ package conv
 import (
 	witTypes "go.bytecodealliance.org/pkg/wit/types"
 
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	wt "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_types"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	wt "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_types"
 )
 
 // Err converts the WIT error.

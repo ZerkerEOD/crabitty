@@ -10,7 +10,7 @@
 //! test fails when a key has no row, so the screen cannot drift from the
 //! schema. The shells render the model with native widgets (GTK widgets on
 //! Linux, Win32 common controls on Windows) and write changes through
-//! [`hermitty_config::edit`]:
+//! [`crabitty_config::edit`]:
 //!
 //! ```text
 //! let file  = edit::read_config_file(user_path)?;               // text + stamp
@@ -46,8 +46,8 @@
 //! `tabs.title` is a text field too: "auto", "program" or a pattern, all
 //! named in its help text, like the "unlimited" of the scrollback limits.
 
-use hermitty_config::edit::{self, Edit, Table, Value};
-use hermitty_config::{ApplyScope, Config, SETTINGS, Sources};
+use crabitty_config::edit::{self, Edit, Table, Value};
+use crabitty_config::{ApplyScope, Config, SETTINGS, Sources};
 
 /// The input control for one key.
 #[derive(Clone, Debug, PartialEq)]
@@ -199,7 +199,7 @@ impl ValueKind {
 }
 
 /// The word that sets no limit (`scrollback.lines`, `scrollback.max_memory`).
-pub const UNLIMITED: &str = hermitty_config::units::UNLIMITED;
+pub const UNLIMITED: &str = crabitty_config::units::UNLIMITED;
 
 /// One row.
 #[derive(Clone, Debug, PartialEq)]
@@ -493,7 +493,7 @@ impl SettingsModel {
         use crate::plugins::PluginSettingKind as K;
         let mut model = Self::build_with_layers(config, layers);
         for page in pages {
-            if !hermitty_config::plugin::is_plugin_id(&page.plugin) {
+            if !crabitty_config::plugin::is_plugin_id(&page.plugin) {
                 continue;
             }
             let Some(page_id) = intern(&format!("plugin:{}", page.plugin)) else {
@@ -509,7 +509,7 @@ impl SettingsModel {
             };
             let mut any = false;
             for s in &page.settings {
-                if !hermitty_config::plugin::is_setting_key(&s.key) {
+                if !crabitty_config::plugin::is_setting_key(&s.key) {
                     continue;
                 }
                 let Some(path) = intern(&format!("plugin.{}.{}", page.plugin, s.key)) else {
@@ -1460,7 +1460,7 @@ macro_rules! is_color_ref {
 /// Every leaf of the JSON Schema (a property whose definition has no
 /// `properties`; maps are leaves), with its description and kind.
 fn schema_rows() -> Vec<(String, SchemaInfo)> {
-    let schema = hermitty_config::json_schema();
+    let schema = crabitty_config::json_schema();
     let root = schema.as_value();
     let mut out = Vec::new();
     let mut stack = vec![(String::new(), root)];
@@ -1697,7 +1697,7 @@ mod tests {
 
     #[test]
     fn defaults_match_the_schema_defaults() {
-        let schema = hermitty_config::json_schema();
+        let schema = crabitty_config::json_schema();
         let root = schema.as_value();
         let m = SettingsModel::build(&Config::default());
         for row in &m.rows {
@@ -2023,7 +2023,7 @@ mod tests {
             let row = m.row(path).unwrap();
             let out = edit::apply_edits(file, &[row.set(value)])
                 .unwrap_or_else(|e| panic!("{path}: {e}"));
-            let c = hermitty_config::parse_str(&out, hermitty_config::Layer::User)
+            let c = crabitty_config::parse_str(&out, crabitty_config::Layer::User)
                 .unwrap_or_else(|r| panic!("{path}: {:?}", r.diagnostics))
                 .config;
             assert_ne!(c, Config::default(), "{path}");
@@ -2192,7 +2192,7 @@ mod tests {
             let row = m.row(path).unwrap();
             let out = edit::apply_edits(file, &[row.set(value)])
                 .unwrap_or_else(|e| panic!("{path}: {e}"));
-            let c = hermitty_config::parse_str(&out, hermitty_config::Layer::User)
+            let c = crabitty_config::parse_str(&out, crabitty_config::Layer::User)
                 .unwrap_or_else(|r| panic!("{path}: {:?}", r.diagnostics))
                 .config;
             assert_ne!(c, Config::default(), "{path}");

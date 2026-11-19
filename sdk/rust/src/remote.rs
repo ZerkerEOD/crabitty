@@ -10,9 +10,9 @@
 /// through [`crate::Plugin::on_bus_events`].
 pub mod bus {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::events2 as wit;
+    use crate::generated::crabitty::plugin::events2 as wit;
 
-    pub use crate::generated::exports::hermitty::plugin::events2_guest::BusEvent;
+    pub use crate::generated::exports::crabitty::plugin::events2_guest::BusEvent;
 
     /// Replaces the subscription with these type patterns (`command.*`,
     /// `plugin:<id>/*`, `bell`; at most 32; empty stops it). Capability:
@@ -38,9 +38,9 @@ pub mod bus {
 /// Session daemon only; only hooks the manifest declares (`[[hook]]`).
 pub mod hooks {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::hooks as wit;
+    use crate::generated::crabitty::plugin::hooks as wit;
 
-    pub use crate::generated::exports::hermitty::plugin::hooks_guest::{HookCall, HookReply};
+    pub use crate::generated::exports::crabitty::plugin::hooks_guest::{HookCall, HookReply};
 
     /// Answers a pending call: `reply` is the hook program's standard
     /// output (at most 1 MiB). `gone` after the hook's timeout.
@@ -60,9 +60,9 @@ pub mod hooks {
 /// arrive through [`crate::Plugin::on_channel`].
 pub mod channels {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::channels as wit;
+    use crate::generated::crabitty::plugin::channels as wit;
 
-    pub use crate::generated::exports::hermitty::plugin::channels_guest::{
+    pub use crate::generated::exports::crabitty::plugin::channels_guest::{
         ChannelEvent, ChannelOpened, ClientRole, CloseReason,
     };
 
@@ -90,7 +90,7 @@ pub mod channels {
 /// and [`crate::Plugin::deliver`] for the kinds the manifest declares
 /// (`[[channel_kind]]`).
 pub mod notify {
-    use crate::generated::exports::hermitty::plugin::notify_channel as wit;
+    use crate::generated::exports::crabitty::plugin::notify_channel as wit;
 
     pub use wit::{Delivered, DeliveryError};
 
@@ -189,7 +189,7 @@ pub mod notify {
 /// its sessions, in the GUI the sessions it is attached to.
 pub mod sessions {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::sessions as wit;
+    use crate::generated::crabitty::plugin::sessions as wit;
     use crate::types::PaneId;
 
     pub use wit::{Launch, PaneDetails, SessionInfo};
@@ -230,10 +230,10 @@ pub mod sessions {
 /// [`crate::Plugin::on_terminal_events`].
 pub mod terminal2 {
     use crate::error::{Result, r};
-    use crate::generated::hermitty::plugin::terminal2 as wit;
+    use crate::generated::crabitty::plugin::terminal2 as wit;
     use crate::types::PaneId;
 
-    pub use crate::generated::exports::hermitty::plugin::terminal2_guest::{
+    pub use crate::generated::exports::crabitty::plugin::terminal2_guest::{
         CapabilityUse, CommandStart, Kinds2, LossReason, LostDetail, RecordingResize, TerminalEvent,
     };
     pub use wit::Kinds;

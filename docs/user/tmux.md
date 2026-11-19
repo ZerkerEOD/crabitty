@@ -1,17 +1,17 @@
 # tmux
 
-Hermitty can show tmux sessions through tmux's control mode, in two ways.
+Crabitty can show tmux sessions through tmux's control mode, in two ways.
 
-**On another host, over SSH:** `hermitty tmux attach -H HOST -t SESSION` shows a tmux session of
-another host in this terminal; add `--window` to open it in a GUI window instead. Hermitty runs
+**On another host, over SSH:** `crabitty tmux attach -H HOST -t SESSION` shows a tmux session of
+another host in this terminal; add `--window` to open it in a GUI window instead. Crabitty runs
 `ssh … tmux -C attach` itself. Without `-t`, tmux picks the session to attach.
 
 **Adopted by the daemon:** the daemon on a host becomes a tmux client and shows a tmux session
 as one of its own, named `tmux:<name>`, to every client:
 
 ```sh
-hermitty tmux adopt -t main        # the -t is required
-hermitty attach -t tmux:main
+crabitty tmux adopt -t main        # the -t is required
+crabitty attach -t tmux:main
 ```
 
 ```toml
@@ -39,7 +39,7 @@ tmux decides some things itself, and some of our features have no tmux equivalen
 | clear a tab's name | tmux windows always have a name |
 
 Attaching a tmux server of this machine directly (`tmux attach` without `-H HOST`) is refused;
-adopt the session with `hermitty tmux adopt -t NAME`, then `hermitty attach -t tmux:NAME`.
+adopt the session with `crabitty tmux adopt -t NAME`, then `crabitty attach -t tmux:NAME`.
 
 ## Not tested against a real tmux
 

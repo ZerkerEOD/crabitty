@@ -149,7 +149,7 @@ pub fn remote_words(t: &SshTarget) -> Result<Vec<String>, TransportError> {
                 validate_remote_command(c).map_err(TransportError::BadAlias)?;
                 c.clone()
             }
-            None => hermitty_brand::BINARY_NAME.to_owned(),
+            None => crabitty_brand::BINARY_NAME.to_owned(),
         };
         return Ok(vec![bin, "sessiond".into(), "--stdio".into()]);
     }
@@ -671,7 +671,7 @@ mod tests {
                 "ControlPath=none",
                 "--",
                 "prod-db",
-                hermitty_brand::BINARY_NAME,
+                crabitty_brand::BINARY_NAME,
                 "sessiond",
                 "--stdio",
             ]

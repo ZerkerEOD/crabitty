@@ -28,15 +28,15 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::ActionRef;
-use hermitty_core::render::{GridGeometry, Image, Renderer, SoftBackend, SurfaceSize};
-use hermitty_core::{
+use crabitty_config::ActionRef;
+use crabitty_core::render::{GridGeometry, Image, Renderer, SoftBackend, SurfaceSize};
+use crabitty_core::{
     ClipboardKind, ClipboardToken, Host, LaunchOptions, Pane, PaneOptions, PointerShape, PromptId,
     TerminalWindow, Waker,
 };
-use hermitty_pty::WinSize;
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
-use hermitty_vt_core::Size;
+use crabitty_pty::WinSize;
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_vt_core::Size;
 
 #[derive(Default)]
 struct W(Mutex<u64>, Condvar);
@@ -65,7 +65,7 @@ impl Host for H {
     fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
     fn request_surface_size(&mut self, _: u32, _: u32) {}
     fn set_decorations(&mut self, _: bool) {}
-    fn close(&mut self, _: Option<hermitty_pty::ExitStatus>) {}
+    fn close(&mut self, _: Option<crabitty_pty::ExitStatus>) {}
 }
 
 fn pss_kib() -> Option<u64> {
@@ -102,7 +102,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let mut cfg = hermitty_config::Config::default();
+        let mut cfg = crabitty_config::Config::default();
         cfg.font.family = vec!["TestMono".into()];
         cfg.font.size = 12.0;
         cfg.cursor.blink = false;
@@ -118,7 +118,7 @@ impl Rig {
         let fonts = FontSystem::new(
             &fc,
             Scale(1.0),
-            Some(&hermitty_text::test_fonts::mono_record()),
+            Some(&crabitty_text::test_fonts::mono_record()),
         )
         .expect("test font");
         let size = Size::new(100, 40);
@@ -131,16 +131,16 @@ impl Rig {
         };
         let waker = Arc::new(W::default());
         let opts = PaneOptions {
-            command: hermitty_core::env::child_command(&cfg.shell, &LaunchOptions::default(), &[]),
+            command: crabitty_core::env::child_command(&cfg.shell, &LaunchOptions::default(), &[]),
             size: WinSize {
                 cols: 100,
                 rows: 40,
                 ..WinSize::default()
             },
-            engine: hermitty_core::apply::engine_config(&cfg, size),
+            engine: crabitty_core::apply::engine_config(&cfg, size),
         };
         let pane = Pane::spawn_local(opts, waker.clone()).expect("spawn sh");
-        let renderer = Renderer::new(fonts, hermitty_core::apply::render_options(&cfg), surface);
+        let renderer = Renderer::new(fonts, crabitty_core::apply::render_options(&cfg), surface);
         let mut window = TerminalWindow::new(cfg, pane, renderer);
         window.disable_discovery();
         Self {
@@ -296,9 +296,9 @@ fn flood() -> ExitCode {
 /// parked pane, under that pane's lock): 20 lines of a full 200-column
 /// grid with long soft-wrapped lines, timed over 10,000 reads.
 fn read() -> ExitCode {
-    let mut t = hermitty_vt_core::Terminal::new(hermitty_vt_core::Config {
+    let mut t = crabitty_vt_core::Terminal::new(crabitty_vt_core::Config {
         size: Size::new(200, 50),
-        ..hermitty_vt_core::Config::default()
+        ..crabitty_vt_core::Config::default()
     });
     for i in 0..400 {
         t.advance(format!("{i:05} {}\r\n", "x".repeat(150 + i % 300)).as_bytes());
@@ -307,7 +307,7 @@ fn read() -> ExitCode {
     let t0 = Instant::now();
     let mut total = 0usize;
     for _ in 0..n {
-        total += hermitty_core::park::preview_lines(&t, 20).len();
+        total += crabitty_core::park::preview_lines(&t, 20).len();
     }
     let per = t0.elapsed().as_secs_f64() / f64::from(n) * 1e6;
     println!("preview read, 20 lines of 200 columns: {per:.1} us per read ({total} lines)");
@@ -315,7 +315,7 @@ fn read() -> ExitCode {
     let t0 = Instant::now();
     let mut ok = 0;
     for _ in 0..n {
-        ok += usize::from(hermitty_core::jobs::JobsToken::generate().is_some());
+        ok += usize::from(crabitty_core::jobs::JobsToken::generate().is_some());
     }
     let per = t0.elapsed().as_secs_f64() / f64::from(n) * 1e6;
     println!("jobs token per pane spawn: {per:.2} us ({ok} generated)");

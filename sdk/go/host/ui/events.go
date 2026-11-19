@@ -1,7 +1,7 @@
 package ui
 
 import (
-	wu "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_ui"
+	wu "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_ui"
 )
 
 // Event is something the user did in this plugin's UI; switch on its

@@ -63,9 +63,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use hermitty_config::edit::{Edit, EditError};
-use hermitty_config::model::InstanceOpen;
-use hermitty_config::{Config, ReloadEvent, Sources};
+use crabitty_config::edit::{Edit, EditError};
+use crabitty_config::model::InstanceOpen;
+use crabitty_config::{Config, ReloadEvent, Sources};
 
 use crate::layout::{PaneId, TabId, WindowId};
 use crate::pane::lock;
@@ -151,7 +151,7 @@ pub struct PaneRequest {
     /// `shell.working_directory`, else the home directory, apply.
     pub working_directory: Option<PathBuf>,
     /// Initial size.
-    pub size: hermitty_pty::WinSize,
+    pub size: crabitty_pty::WinSize,
 }
 
 /// Starts a pane for a [`PaneRequest`] (`TerminalWindow::set_pane_spawner`).
@@ -196,7 +196,7 @@ pub fn spawn_request_with(
         ..LaunchOptions::default()
     };
     let pc = crate::env::pane_command_with(&req.config, &launch, injected, env);
-    let size = hermitty_vt_core::Size::new(req.size.cols, req.size.rows);
+    let size = crabitty_vt_core::Size::new(req.size.cols, req.size.rows);
     let program = PaneLaunch::program_name(&pc.command.program);
     let options = PaneOptions {
         command: pc.command,
@@ -306,7 +306,7 @@ impl Instance {
     /// [`startup_for`](Self::startup_for).
     pub fn check_open(
         &self,
-        request: &hermitty_ipc::OpenWindow,
+        request: &crabitty_ipc::OpenWindow,
         config: &Config,
     ) -> Result<OpenTarget, String> {
         if let Some(p) = &request.profile {
@@ -354,7 +354,7 @@ impl Instance {
         &mut self,
         host: &mut dyn Host,
         windows: &mut [&mut crate::TerminalWindow],
-        request: &hermitty_ipc::OpenWindow,
+        request: &crabitty_ipc::OpenWindow,
         config: &Config,
     ) -> Result<OpenOutcome, String> {
         let req = match self.check_open(request, config)? {
@@ -538,7 +538,7 @@ impl Instance {
 
 /// [`Instance::apply_setting`] for an explicit file.
 pub fn apply_edits_to(path: &Path, edits: &[Edit]) -> Result<(), EditError> {
-    use hermitty_config::edit;
+    use crabitty_config::edit;
     let mut retried = false;
     loop {
         let file = edit::read_config_file(path)?;
@@ -702,7 +702,7 @@ impl ProcessState {
     }
 
     /// Most recently run actions, most recent first.
-    pub fn recent_actions(&self) -> Vec<hermitty_config::ActionRef> {
+    pub fn recent_actions(&self) -> Vec<crabitty_config::ActionRef> {
         self.with(|u| u.recent.as_slice().to_vec())
     }
 
@@ -828,8 +828,8 @@ impl ProcessState {
                     .list_themes()
                     .into_iter()
                     .map(|l| ThemeInfo {
-                        light: l.variant == hermitty_theme::Variant::Light,
-                        user: l.origin == hermitty_theme::Origin::User,
+                        light: l.variant == crabitty_theme::Variant::Light,
+                        user: l.origin == crabitty_theme::Origin::User,
                         name: l.name,
                         title: l.title,
                     })
@@ -890,7 +890,7 @@ pub struct ConfigService {
 #[derive(Default)]
 struct ServiceInner {
     started: bool,
-    watcher: Option<hermitty_config::Watcher>,
+    watcher: Option<crabitty_config::Watcher>,
     channel: Option<(Sender<ReloadEvent>, Receiver<ReloadEvent>)>,
     /// The sources in force, with the runtime theme override in
     /// `overrides`.
@@ -982,7 +982,7 @@ impl ConfigService {
 
     /// The cached regular face recorded when the service started (`None`
     /// before).
-    pub fn primary_face(&self) -> Option<hermitty_text::FaceRecord> {
+    pub fn primary_face(&self) -> Option<crabitty_text::FaceRecord> {
         lock(&self.inner).faces[0]
             .as_ref()
             .map(cache::CachedFace::to_record)
@@ -1051,7 +1051,7 @@ impl ConfigService {
         let _ = std::thread::Builder::new()
             .name("cache-store".into())
             .spawn(move || {
-                if let Ok(loaded) = hermitty_config::load(&sources) {
+                if let Ok(loaded) = crabitty_config::load(&sources) {
                     let mut c =
                         cache::StartupCache::new(sources.fingerprint(), loaded.config, faces);
                     c.prefers_dark = sources.prefers_dark;
@@ -1089,7 +1089,7 @@ impl ConfigService {
         let tx = self.sender();
         let w = waker.clone();
         let watch_tx = tx.clone();
-        let result = match hermitty_config::Watcher::spawn(
+        let result = match crabitty_config::Watcher::spawn(
             watched,
             current.clone(),
             Box::new(move |ev| {
@@ -1145,11 +1145,11 @@ fn verify_and_store(
     waker: &dyn Waker,
 ) {
     let fingerprint = info.sources.fingerprint();
-    match hermitty_config::load(&info.sources) {
+    match crabitty_config::load(&info.sources) {
         Ok(loaded) => {
             let same = loaded.config == current;
             if !same {
-                let changes = hermitty_config::diff(&current, &loaded.config);
+                let changes = crabitty_config::diff(&current, &loaded.config);
                 let _ = tx.send(ReloadEvent::Applied {
                     config: Box::new(loaded.config.clone()),
                     changes,
@@ -1458,7 +1458,7 @@ pub fn session_connector() -> Option<Arc<dyn crate::session::SessionConnector>> 
 /// by the connector (spec 10.2; see [`AttachTarget`](crate::session::AttachTarget)).
 pub fn session_target(
     w: &crate::launch::SessionWindow,
-    launch: Option<hermitty_session_proto::intent::Launch>,
+    launch: Option<crabitty_session_proto::intent::Launch>,
 ) -> crate::session::AttachTarget {
     use crate::session::AttachTarget;
     if w.tmux {
@@ -1493,8 +1493,8 @@ pub fn session_target(
 }
 
 /// The launch of a new session's first pane from a window request.
-pub fn session_launch(request: &WindowRequest) -> hermitty_session_proto::intent::Launch {
-    hermitty_session_proto::intent::Launch {
+pub fn session_launch(request: &WindowRequest) -> crabitty_session_proto::intent::Launch {
+    crabitty_session_proto::intent::Launch {
         profile: request.profile.clone(),
         cwd: request
             .working_directory
@@ -1674,7 +1674,7 @@ pub(crate) fn askpass_answer(id: u64, answer: Option<String>) {
 
 /// The window request of an `OpenSession` from another launch (IPC
 /// version 2; spec 8.3: `attach --window`, `new --window`).
-pub fn session_request(o: &hermitty_ipc::OpenSessionWindow) -> WindowRequest {
+pub fn session_request(o: &crabitty_ipc::OpenSessionWindow) -> WindowRequest {
     WindowRequest {
         profile: o.profile.clone(),
         command: o.command.clone(),

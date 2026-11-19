@@ -10,8 +10,8 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::RowId;
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::RowId;
 
 use crate::layout::{PaneId, TabId};
 
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn preview_takes_the_last_non_blank_rows_at_or_above_the_cursor() {
-        use hermitty_vt_core::{Config, Size};
+        use crabitty_vt_core::{Config, Size};
         let mut t = Terminal::new(Config {
             size: Size::new(20, 4),
             ..Config::default()

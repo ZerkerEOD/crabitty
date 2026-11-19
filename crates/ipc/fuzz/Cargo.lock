@@ -42,6 +42,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-ipc"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "postcard",
+ "rustix",
+ "serde",
+ "windows-sys",
+]
+
+[[package]]
+name = "crabitty-ipc-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-ipc",
+ "libfuzzer-sys",
+]
+
+[[package]]
 name = "embedded-io"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -78,29 +101,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
-]
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-ipc"
-version = "0.0.0"
-dependencies = [
- "hermitty-brand",
- "postcard",
- "rustix",
- "serde",
- "windows-sys",
-]
-
-[[package]]
-name = "hermitty-ipc-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-ipc",
- "libfuzzer-sys",
 ]
 
 [[package]]

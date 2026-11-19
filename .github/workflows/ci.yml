@@ -105,7 +105,7 @@ jobs:
       # its features never unify with the GUI's (spec 3.1); prove that build.
       - name: session executable builds on its own
         if: ${{ !cancelled() }}
-        run: cargo build -p hermitty-session
+        run: cargo build -p crabitty-session
       # Plugins (ADR 0101, 0108, 0127; remote-sessions spec 3.2): wasmtime,
       # the conformance rig, the test kit and TLS stay where they belong; the
       # same script as `just plugin-guards`.
@@ -140,9 +140,9 @@ jobs:
       # so one run reports every failure; the job still fails if any step did.
       # The Windows service plugin tests start the small test service
       # binary as the plugin (crates/plugin-host/tests/service_windows.rs).
-      - run: cargo build --all-features -p hermitty-plugin-rpc --bin plugin-rpc-test-service
+      - run: cargo build --all-features -p crabitty-plugin-rpc --bin plugin-rpc-test-service
         if: ${{ !cancelled() }}
-      - run: cargo test --workspace --all-features --no-fail-fast --exclude hermitty-pty --exclude hermitty-shell-windows --exclude hermitty-render-wgpu
+      - run: cargo test --workspace --all-features --no-fail-fast --exclude crabitty-pty --exclude crabitty-shell-windows --exclude crabitty-render-wgpu
         if: ${{ !cancelled() }}
         timeout-minutes: 45
       # The Windows-specific tests print what they observed (Windows build,
@@ -155,14 +155,14 @@ jobs:
       - name: ConPTY, window and wgpu tests (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --all-features --no-fail-fast -p hermitty-pty -p hermitty-shell-windows -p hermitty-render-wgpu -- --nocapture
+        run: cargo test --all-features --no-fail-fast -p crabitty-pty -p crabitty-shell-windows -p crabitty-render-wgpu -- --nocapture
       # Service plugins on Windows (plugins spec 8.2, 14.9): AppContainer,
       # the job object, the pipes and the broker's handle passing. Also run
       # by the workspace test above; here with its observations and bounded.
       - name: Windows service plugin tests (observations in the log)
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: cargo test --all-features --no-fail-fast -p hermitty-plugin-host --test service_windows -- --nocapture --test-threads=1
+        run: cargo test --all-features --no-fail-fast -p crabitty-plugin-host --test service_windows -- --nocapture --test-threads=1
       # Phase 3 (daily-driver spec 21, 22.1 item 8): shell integration
       # through the inbox ConPTY (PowerShell 7 when installed, Windows
       # PowerShell, cmd), profile detection, and the named pipe between
@@ -172,9 +172,9 @@ jobs:
         shell: pwsh
         run: |
           $failed = 0
-          cargo test --all-features --no-fail-fast -p hermitty-core --test windows_shells -- --nocapture --test-threads=1
+          cargo test --all-features --no-fail-fast -p crabitty-core --test windows_shells -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
-          cargo test --all-features --no-fail-fast -p hermitty-ipc --test pipe -- --nocapture
+          cargo test --all-features --no-fail-fast -p crabitty-ipc --test pipe -- --nocapture
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
           exit $failed
       # Also proves the snapshot digest goldens are identical on Windows.
@@ -192,9 +192,9 @@ jobs:
         timeout-minutes: 30
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release -p hermitty
+          cargo build --release -p crabitty
           if ($LASTEXITCODE -ne 0) { throw "release build failed" }
-          $exe = Join-Path $PWD 'target\release\hermitty.exe'
+          $exe = Join-Path $PWD 'target\release\crabitty.exe'
           $dir = Join-Path $PWD 'smoke'
           New-Item -ItemType Directory -Force $dir | Out-Null
           function Invoke-Bounded([string[]]$arguments, [string]$name, [int]$seconds) {
@@ -247,12 +247,12 @@ jobs:
             $watch = [Diagnostics.Stopwatch]::StartNew()
             $code = Invoke-Bounded @('-e', 'cmd.exe', '/c', 'echo', 'second') 'second' 30
             $ms = $watch.ElapsedMilliseconds
-            $count = @(Get-Process -Name 'hermitty' -ErrorAction SilentlyContinue).Count
+            $count = @(Get-Process -Name 'crabitty' -ErrorAction SilentlyContinue).Count
             Write-Host "OBSERVED: second launch exit $code after $ms ms; processes now $count; first alive: $(-not $first.HasExited)"
             Get-Content (Join-Path $dir 'second.stderr.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "second stderr: $_" }
             Get-Content (Join-Path $dir 'first.stderr.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "first stderr: $_" }
             if ($code -ne 0) { $failed += "second launch not handed to the instance (exit $code)" }
-            Get-Process -Name 'hermitty' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Get-Process -Name 'crabitty' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           }
           if ($failed.Count -gt 0) {
             $failed | ForEach-Object { Write-Host "::error::smoke: $_" }
@@ -281,22 +281,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/cache@v4
         with:
-          path: ~/.cache/hermitty/conformance/oracles
+          path: ~/.cache/crabitty/conformance/oracles
           key: vt-oracle-${{ hashFiles('crates/vt-conformance/oracles.toml') }}
-      - run: cargo run -p hermitty-vt-conformance -- fetch-oracle
-      - run: cargo test -p hermitty-vt-conformance -- --nocapture
+      - run: cargo run -p crabitty-vt-conformance -- fetch-oracle
+      - run: cargo test -p crabitty-vt-conformance -- --nocapture
       - name: NullEngine must fail the corpus (exit 1)
         shell: bash
         run: |
           set +e
-          cargo run -p hermitty-vt-conformance -- diff --engine null
+          cargo run -p crabitty-vt-conformance -- diff --engine null
           code=$?
           test "$code" -eq 1
       # The engine must match the oracle on the whole corpus (allow-listed
       # divergences carry a spec citation) and meet every spec expectation.
-      - run: cargo run --release -p hermitty-vt-conformance -- diff --engine vt-core
-      - run: cargo run --release -p hermitty-vt-conformance -- expect --engine vt-core
-      - run: cargo run --release -p hermitty-vt-conformance -- expect --engine oracle
+      - run: cargo run --release -p crabitty-vt-conformance -- diff --engine vt-core
+      - run: cargo run --release -p crabitty-vt-conformance -- expect --engine vt-core
+      - run: cargo run --release -p crabitty-vt-conformance -- expect --engine oracle
   # esctest2 is GPL-2 and runs as a separate process over a PTY; it is fetched
   # at a pinned commit (SHA-256 checked), never vendored. The ratchet file
   # lists every expected failure; a new failure or a stale entry fails the job.
@@ -307,15 +307,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/cache@v4
         with:
-          path: ~/.cache/hermitty/conformance
+          path: ~/.cache/crabitty/conformance
           key: vt-externals-${{ hashFiles('crates/vt-conformance/externals.toml', 'crates/vt-conformance/oracles.toml') }}
-      - run: cargo run --release -p hermitty-vt-conformance -- fetch-externals
-      - run: cargo run --release -p hermitty-vt-conformance -- esctest --engine vt-core
+      - run: cargo run --release -p crabitty-vt-conformance -- fetch-externals
+      - run: cargo run --release -p crabitty-vt-conformance -- esctest --engine vt-core
   # The generated Unicode tables must be reproducible from the pinned UCD files.
   unicode-tables:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo run --release -p hermitty-vt-unicode-gen -- fetch
-      - run: cargo run --release -p hermitty-vt-unicode-gen -- check
+      - run: cargo run --release -p crabitty-vt-unicode-gen -- fetch
+      - run: cargo run --release -p crabitty-vt-unicode-gen -- check

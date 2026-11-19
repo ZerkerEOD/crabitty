@@ -1,16 +1,16 @@
-# cargo-fuzz project for hermitty-ipc (daily-driver spec sections 10.5 and
+# cargo-fuzz project for crabitty-ipc (daily-driver spec sections 10.5 and
 # 21: `read_frame` decoding `ClientHello` and `Request`).
 #
 # Kept out of the repository workspace (its own `[workspace]` below), so the
 # root `cargo` commands, `cargo deny` and `just ci` never see libFuzzer. The
-# target body is `hermitty_ipc::fuzz_server_input`, so stable `cargo test -p
-# hermitty-ipc` replays `seeds/` and `regressions/` (tests/hostile_bytes.rs).
+# target body is `crabitty_ipc::fuzz_server_input`, so stable `cargo test -p
+# crabitty-ipc` replays `seeds/` and `regressions/` (tests/hostile_bytes.rs).
 #
 # Run (nightly): cargo +nightly fuzz run read_frame seeds/read_frame
 # A crash found goes into regressions/read_frame/ with the fix.
 
 [package]
-name = "hermitty-ipc-fuzz"
+name = "crabitty-ipc-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -22,7 +22,7 @@ cargo-fuzz = true
 [dependencies]
 # (MIT OR Apache-2.0) AND NCSA, as in crates/vt-core/fuzz.
 libfuzzer-sys = "0.4.13"
-hermitty-ipc = { path = ".." }
+crabitty-ipc = { path = ".." }
 
 [workspace]
 members = ["."]

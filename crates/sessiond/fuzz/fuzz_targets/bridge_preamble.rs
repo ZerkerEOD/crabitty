@@ -3,5 +3,5 @@
 #![no_main]
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    hermitty_sessiond::fuzz::bridge_preamble(data);
+    crabitty_sessiond::fuzz::bridge_preamble(data);
 });

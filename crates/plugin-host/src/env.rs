@@ -8,11 +8,11 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use hermitty_core::plugins::{PaneAccess, PluginRequest};
-use hermitty_plugin_api::{Manifest, TrustLevel};
-use hermitty_plugin_package::store::Layout;
+use crabitty_core::plugins::{PaneAccess, PluginRequest};
+use crabitty_plugin_api::{Manifest, TrustLevel};
+use crabitty_plugin_package::store::Layout;
 
-use crate::bindings::plugin::hermitty::plugin::events::Event;
+use crate::bindings::plugin::crabitty::plugin::events::Event;
 use crate::caps::GrantSet;
 use crate::events::EventQueue;
 use crate::hostloop::HostMsg;
@@ -121,7 +121,7 @@ impl Default for HostServices {
 /// Requests for the UI thread, with the waker that tells it to drain them.
 pub struct RequestQueue {
     queue: Mutex<Vec<PluginRequest>>,
-    waker: Mutex<Option<Arc<dyn hermitty_core::Waker>>>,
+    waker: Mutex<Option<Arc<dyn crabitty_core::Waker>>>,
 }
 
 impl std::fmt::Debug for RequestQueue {
@@ -147,7 +147,7 @@ impl Default for RequestQueue {
 
 impl RequestQueue {
     /// Sets the waker (at start).
-    pub fn set_waker(&self, w: Arc<dyn hermitty_core::Waker>) {
+    pub fn set_waker(&self, w: Arc<dyn crabitty_core::Waker>) {
         *lock(&self.waker) = Some(w);
     }
 
@@ -421,7 +421,7 @@ mod tests {
 
     struct Count(AtomicU64);
 
-    impl hermitty_core::Waker for Count {
+    impl crabitty_core::Waker for Count {
         fn wake(&self) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }

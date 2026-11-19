@@ -10,12 +10,12 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use hermitty_brand::generate::{GeneratedFile, UniffiCrate, mobile_files, uniffi_toml};
+use crabitty_brand::generate::{GeneratedFile, UniffiCrate, mobile_files, uniffi_toml};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.as_slice() == ["mobile-repo-name"] {
-        println!("{}", hermitty_brand::generate::mobile_repo_name());
+        println!("{}", crabitty_brand::generate::mobile_repo_name());
         return ExitCode::SUCCESS;
     }
     let (files, root) = match args.as_slice() {

@@ -6,9 +6,9 @@ mod graphics_support;
 
 use std::sync::Arc;
 
+use crabitty_vt_core::config::EngineRole;
+use crabitty_vt_core::graphics::{DecodeError, ImageFormat, ImageState, OwnedPixels};
 use graphics_support::*;
-use hermitty_vt_core::config::EngineRole;
-use hermitty_vt_core::graphics::{DecodeError, ImageFormat, ImageState, OwnedPixels};
 
 #[test]
 fn query_then_da1_answers_in_order() {

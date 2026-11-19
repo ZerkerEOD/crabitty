@@ -1,7 +1,7 @@
 //! Hostile wire input (spec 14.2): a deterministic mutation run over the
 //! golden fixtures on stable Rust, in the style of the hostile-manifest
 //! test, through the same body the cargo-fuzz target runs
-//! (`hermitty_plugin_rpc::fuzz::wire`). Every input must be decoded or
+//! (`crabitty_plugin_rpc::fuzz::wire`). Every input must be decoded or
 //! rejected without a panic, and the invariants inside the body must hold.
 //! Also replays the fuzz project's committed seeds and regressions.
 
@@ -123,7 +123,7 @@ fn mutated_wire_input_never_panics() {
             for sel in 0u8..5 {
                 let mut input = vec![sel];
                 input.extend_from_slice(&m);
-                hermitty_plugin_rpc::fuzz::wire(&input);
+                crabitty_plugin_rpc::fuzz::wire(&input);
                 runs += 1;
             }
         }
@@ -133,15 +133,15 @@ fn mutated_wire_input_never_panics() {
     big.extend_from_slice(&(1u32 << 20).to_le_bytes());
     big.extend_from_slice(&[0; 5]);
     big.extend(std::iter::repeat_n(0xaa, 1 << 20));
-    hermitty_plugin_rpc::fuzz::wire(&big);
+    crabitty_plugin_rpc::fuzz::wire(&big);
     for sel in 0u8..5 {
-        hermitty_plugin_rpc::fuzz::wire(&[sel]);
-        hermitty_plugin_rpc::fuzz::wire(&[
+        crabitty_plugin_rpc::fuzz::wire(&[sel]);
+        crabitty_plugin_rpc::fuzz::wire(&[
             sel, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         ]);
         let mut deep = vec![sel];
         deep.extend(std::iter::repeat_n(0x80, 4096));
-        hermitty_plugin_rpc::fuzz::wire(&deep);
+        crabitty_plugin_rpc::fuzz::wire(&deep);
     }
     println!("{runs} mutated inputs");
     assert!(runs >= 80_000);
@@ -152,7 +152,7 @@ fn fuzz_seeds_and_regressions_replay() {
     let mut n = 0;
     for dir in ["fuzz/seeds/wire", "fuzz/regressions/wire"] {
         for (path, data) in files(dir) {
-            let r = std::panic::catch_unwind(|| hermitty_plugin_rpc::fuzz::wire(&data));
+            let r = std::panic::catch_unwind(|| crabitty_plugin_rpc::fuzz::wire(&data));
             assert!(r.is_ok(), "{} panics", path.display());
             n += 1;
         }

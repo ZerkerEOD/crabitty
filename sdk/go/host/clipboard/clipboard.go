@@ -3,8 +3,8 @@
 package clipboard
 
 import (
-	wc "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_clipboard"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	wc "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_clipboard"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // WriteText puts text on the clipboard (at most 1 MiB).

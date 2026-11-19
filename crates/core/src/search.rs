@@ -70,12 +70,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hermitty_config::model::{Search as SearchConfig, SearchCase};
-use hermitty_render::{ChromeIcon, ChromeItem, Highlight, HighlightKind, Span, TextAlign};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::{CellFlags, Grid, RowId, RowRef};
-use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
-use hermitty_vt_core::{Screen, Size};
+use crabitty_config::model::{Search as SearchConfig, SearchCase};
+use crabitty_render::{ChromeIcon, ChromeItem, Highlight, HighlightKind, Span, TextAlign};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::grid::{CellFlags, Grid, RowId, RowRef};
+use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
+use crabitty_vt_core::{Screen, Size};
 
 use crate::action::simple_lowercase;
 use crate::palette::{OverlayMetrics, OverlayStyle};
@@ -1196,7 +1196,7 @@ impl Searcher {
     /// on a new thread. Dropping the searcher stops the thread (within one
     /// batch); start a new searcher when the query changes.
     pub fn start(
-        terminal: std::sync::Arc<std::sync::Mutex<hermitty_vt_core::Terminal>>,
+        terminal: std::sync::Arc<std::sync::Mutex<crabitty_vt_core::Terminal>>,
         query: Query,
         max_matches: u32,
         waker: std::sync::Arc<dyn crate::Waker>,
@@ -1697,12 +1697,12 @@ impl SearchBar {
         out.push(rect(
             [x, y, w, h],
             style.background,
-            hermitty_render::RectKind::Solid,
+            crabitty_render::RectKind::Solid,
         ));
         out.push(rect(
             [x, y, w, h],
             style.border,
-            hermitty_render::RectKind::Hollow,
+            crabitty_render::RectKind::Hollow,
         ));
         out.push(ChromeItem::Icon {
             icon: ChromeIcon::Search,
@@ -1721,10 +1721,10 @@ impl SearchBar {
                 out.push(rect(
                     [tx, y + b, 3.0 * cw, h - 2.0 * b],
                     style.selected_background,
-                    hermitty_render::RectKind::Solid,
+                    crabitty_render::RectKind::Solid,
                 ));
             }
-            out.push(ChromeItem::Text(hermitty_render::ChromeText {
+            out.push(ChromeItem::Text(crabitty_render::ChromeText {
                 text: label.into(),
                 rect: [tx, y, 3.0 * cw, h],
                 color: if on { style.foreground } else { style.dim },
@@ -1751,7 +1751,7 @@ impl SearchBar {
         }
         let count_w = (m.text_width(&count) + cw).min(w / 3.0);
         let count_x = case_x - count_w;
-        out.push(ChromeItem::Text(hermitty_render::ChromeText {
+        out.push(ChromeItem::Text(crabitty_render::ChromeText {
             text: count,
             rect: [count_x, y, count_w, h],
             color,
@@ -1775,7 +1775,7 @@ impl SearchBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_vt_core::{Config, Limits};
+    use crabitty_vt_core::{Config, Limits};
 
     struct NoWake;
     impl crate::Waker for NoWake {

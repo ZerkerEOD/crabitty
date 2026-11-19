@@ -36,6 +36,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "crabitty-brand"
+version = "0.0.0"
+
+[[package]]
+name = "crabitty-notify"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "getrandom 0.2.17",
+ "regex",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "crabitty-notify-fuzz"
+version = "0.0.0"
+dependencies = [
+ "crabitty-notify",
+ "libfuzzer-sys",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -74,30 +98,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-
-[[package]]
-name = "hermitty-brand"
-version = "0.0.0"
-
-[[package]]
-name = "hermitty-notify"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "hermitty-brand",
- "regex",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "hermitty-notify-fuzz"
-version = "0.0.0"
-dependencies = [
- "hermitty-notify",
- "libfuzzer-sys",
-]
 
 [[package]]
 name = "indexmap"

@@ -11,8 +11,8 @@
 #                      bindings, as `check-windows` does (no Xcode here, O2)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-crates=(-p hermitty-mobile-core -p hermitty-mobile-push -p hermitty-mobile-surface
-    -p hermitty-mobile-net -p hermitty-device-agent)
+crates=(-p crabitty-mobile-core -p crabitty-mobile-push -p crabitty-mobile-surface
+    -p crabitty-mobile-net -p crabitty-device-agent)
 installed=$(rustup target list --installed 2>/dev/null || true)
 need_target() {
     if ! grep -qx "$1" <<<"$installed"; then

@@ -238,7 +238,7 @@ impl Storage {
                 Err(_) => fs::create_dir(&dir)?,
             }
         }
-        Ok(dir.join(hermitty_plugin_package::hex(key.as_bytes())))
+        Ok(dir.join(crabitty_plugin_package::hex(key.as_bytes())))
     }
 
     fn len_of(p: &Path) -> u64 {

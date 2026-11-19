@@ -34,9 +34,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hermitty_config::Config;
-use hermitty_config::model::Profile;
-use hermitty_config::profile::UnknownProfile;
+use crabitty_config::Config;
+use crabitty_config::model::Profile;
+use crabitty_config::profile::UnknownProfile;
 use serde::{Deserialize, Serialize};
 
 /// What kind of shell a profile runs (also picks the integration script).
@@ -566,7 +566,7 @@ pub fn from_plugin(p: &crate::plugins::ProfileContribution) -> Option<Detected> 
             theme: p
                 .theme
                 .clone()
-                .map(hermitty_config::model::ThemeSetting::Name),
+                .map(crabitty_config::model::ThemeSetting::Name),
             // No shell integration is injected into a plugin's program
             // (it names the program itself, `ssh -- host`).
             shell_integration: Some(false),
@@ -590,12 +590,12 @@ pub fn resolve(
     detected: &[Detected],
 ) -> Result<Config, UnknownProfile> {
     if is_user_profile(config, name) {
-        return hermitty_config::profile::resolve(config, name);
+        return crabitty_config::profile::resolve(config, name);
     }
     offered(config, detected)
         .into_iter()
         .find(|d| d.id == name)
-        .map(|d| hermitty_config::profile::apply(config, &d.profile))
+        .map(|d| crabitty_config::profile::apply(config, &d.profile))
         .ok_or_else(|| UnknownProfile(name.to_owned()))
 }
 
@@ -615,17 +615,17 @@ pub fn resolve_default(config: &Config, detected: &[Detected]) -> Config {
 /// named (a user profile, else an offered detected id; an unknown name is
 /// an error the caller reports), else `default_profile` when it resolves,
 /// else `config` itself. A user profile's `theme` is resolved into its
-/// colours against `sources` (`hermitty_config::profile::resolve_in`).
+/// colours against `sources` (`crabitty_config::profile::resolve_in`).
 /// Returns the profile in force with the configuration.
 pub fn pane_config(
     config: &Config,
     profile: Option<&str>,
     detected: &[Detected],
-    sources: Option<&hermitty_config::Sources>,
+    sources: Option<&crabitty_config::Sources>,
 ) -> Result<(Option<String>, Config), UnknownProfile> {
     let resolve_one = |name: &str| {
         if is_user_profile(config, name) {
-            hermitty_config::profile::resolve_in(config, name, sources)
+            crabitty_config::profile::resolve_in(config, name, sources)
         } else {
             resolve(config, name, detected)
         }
@@ -721,7 +721,7 @@ pub fn palette_entries(entries: &[ProfileEntry]) -> Vec<crate::action::Entry> {
         .iter()
         .filter(|e| !e.hidden)
         .filter_map(|e| {
-            let action = hermitty_config::ActionRef::parse(&format!("new_tab:{}", e.id)).ok()?;
+            let action = crabitty_config::ActionRef::parse(&format!("new_tab:{}", e.id)).ok()?;
             Some(crate::action::Entry {
                 action,
                 title: format!("New tab: {}", e.title).into(),
@@ -739,7 +739,7 @@ pub fn palette_entries(entries: &[ProfileEntry]) -> Vec<crate::action::Entry> {
 pub const CACHE_FILE_NAME: &str = "profiles-v1.bin";
 
 /// First 8 bytes of the detection cache.
-pub const CACHE_MAGIC: [u8; 8] = *b"HMTYPD01";
+pub const CACHE_MAGIC: [u8; 8] = *b"CRBTPD01";
 
 /// Largest detection cache read.
 pub const MAX_CACHE_BYTES: u64 = 1 << 20;
@@ -836,7 +836,7 @@ pub fn decode_cache(bytes: &[u8], fingerprint: u64) -> Option<Vec<Detected>> {
         }
         let mut probe = Config::default();
         probe.profile.insert("cached".into(), d.profile.clone());
-        hermitty_config::validate(&probe).ok()?;
+        crabitty_config::validate(&probe).ok()?;
     }
     Some(file.detected)
 }

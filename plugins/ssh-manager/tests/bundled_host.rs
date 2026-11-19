@@ -22,11 +22,11 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hermitty_core::plugins::{
+use crabitty_core::plugins::{
     PanelContent, PanelModel, PluginBridge, PluginRequest, PluginState, UiEvent,
 };
-use hermitty_plugin_api::TrustLevel;
-use hermitty_plugin_testkit::Testkit;
+use crabitty_plugin_api::TrustLevel;
+use crabitty_plugin_testkit::Testkit;
 
 const MANIFEST: &str = include_str!("../plugin.toml");
 
@@ -55,7 +55,7 @@ impl Fixture {
     /// The bundled plugin in the real host, every declared capability
     /// granted as the declaration grants a bundled plugin.
     fn start(&self) -> Testkit {
-        if hermitty_plugin_testkit::default_tool().is_none() {
+        if crabitty_plugin_testkit::default_tool().is_none() {
             panic!("the plugin tool is missing: build the workspace binaries first");
         }
         let mut kit = Testkit::load_service(env!("CARGO_BIN_EXE_ssh-manager"))
@@ -255,7 +255,7 @@ fn bundled_ssh_manager_lists_edits_and_asks_ssh_through_the_host() {
     );
     let managed = std::fs::read_to_string(f.path(&format!(
         "home/.ssh/config.d/{}.conf",
-        hermitty_brand::DIR_NAME
+        crabitty_brand::DIR_NAME
     )))
     .unwrap();
     assert!(
@@ -265,7 +265,7 @@ fn bundled_ssh_manager_lists_edits_and_asks_ssh_through_the_host() {
     let main = std::fs::read_to_string(f.path("home/.ssh/config")).unwrap();
     assert!(main.starts_with(&format!(
         "# fixture\nInclude ~/.ssh/config.d/{}.conf\n",
-        hermitty_brand::DIR_NAME
+        crabitty_brand::DIR_NAME
     )));
     // Profiles follow the new host.
     kit.wait_for("the new profile", |k| {

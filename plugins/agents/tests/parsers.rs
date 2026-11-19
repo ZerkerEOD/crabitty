@@ -4,10 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use hermitty_plugin_agents::hook::{self, Event};
-use hermitty_plugin_agents::registry::Tail;
-use hermitty_plugin_agents::schema::{Agent, Entry, Kind, Role};
-use hermitty_plugin_agents::transcript::{Format, MAX_TEXT};
+use crabitty_plugin_agents::hook::{self, Event};
+use crabitty_plugin_agents::registry::Tail;
+use crabitty_plugin_agents::schema::{Agent, Entry, Kind, Role};
+use crabitty_plugin_agents::transcript::{Format, MAX_TEXT};
 
 fn fixture(p: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

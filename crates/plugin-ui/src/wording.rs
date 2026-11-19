@@ -2,8 +2,8 @@
 //! sentences are ours). Scopes come from the manifest and are shown
 //! sanitised and cut.
 
-use hermitty_core::plugin_ui::sanitize_line;
-use hermitty_plugin_api::{Capability, Risk};
+use crabitty_core::plugin_ui::sanitize_line;
+use crabitty_plugin_api::{Capability, Risk};
 
 /// Longest scope list shown in one line, characters.
 const SCOPE: usize = 160;

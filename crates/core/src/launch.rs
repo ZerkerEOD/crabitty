@@ -32,10 +32,10 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use hermitty_session_proto::ids::SessionId;
-use hermitty_session_proto::intent::SizePolicy;
-use hermitty_session_proto::msg::SessionInfo;
-use hermitty_session_proto::text::is_session_name;
+use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::intent::SizePolicy;
+use crabitty_session_proto::msg::SessionInfo;
+use crabitty_session_proto::text::is_session_name;
 
 use crate::trace::TraceSink;
 
@@ -218,7 +218,7 @@ pub fn usage() -> String {
          \x20      {0} +plugin COMMAND [ARGS...]  ({0} +plugin help)\n\
          \x20      {0} --version | --help\n\
          {1}",
-        hermitty_brand::BINARY_NAME,
+        crabitty_brand::BINARY_NAME,
         session_usage()
     )
 }
@@ -250,7 +250,7 @@ pub fn session_usage() -> String {
          \x20      {0} notify push -H HOST [--remove]\n\
          exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 background session service not running,\n\
          5 version mismatch, 6 transport failure\n",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     )
 }
 
@@ -286,7 +286,7 @@ pub fn session_command_help(args: &[OsString]) -> Option<String> {
 /// aliases: those that start with it, or name it as an alternative
 /// (`| hook-env`).
 fn command_usage(cmd: &str) -> String {
-    let lead = format!("{} {cmd}", hermitty_brand::BINARY_NAME);
+    let lead = format!("{} {cmd}", crabitty_brand::BINARY_NAME);
     let alt = format!("| {cmd}");
     let ends_word = |rest: &str| rest.is_empty() || rest.starts_with(' ');
     let mut out = String::from("usage:");
@@ -813,7 +813,7 @@ fn utf8(v: OsString, flag: &str) -> Result<String, ArgsError> {
 }
 
 fn check_host(h: &str) -> Result<(), ArgsError> {
-    match hermitty_config::remote::ssh_alias_error(h) {
+    match crabitty_config::remote::ssh_alias_error(h) {
         Some(e) => Err(ArgsError(format!("-H {h:?}: {e}"))),
         None => Ok(()),
     }
@@ -835,7 +835,7 @@ fn check_target(flag: &str, t: &str) -> Result<(), ArgsError> {
 /// bytes without control characters.
 fn check_plain(what: &str, v: &str) -> Result<(), ArgsError> {
     if v.is_empty()
-        || v.len() > hermitty_session_proto::text::NAME_MAX
+        || v.len() > crabitty_session_proto::text::NAME_MAX
         || v.chars().any(char::is_control)
     {
         Err(ArgsError(format!(
@@ -1118,7 +1118,7 @@ fn parse_new(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
             "-c" => {
                 let d = w.value("-c")?;
                 if d.is_empty()
-                    || d.len() > hermitty_session_proto::text::PATH_MAX
+                    || d.len() > crabitty_session_proto::text::PATH_MAX
                     || d.contains('\0')
                 {
                     return Err(ArgsError(format!("-c {d:?}: not a usable directory")));
@@ -1139,8 +1139,8 @@ fn parse_new(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
                 if n.command.is_empty() {
                     return Err(ArgsError("new: `--` needs a program".into()));
                 }
-                let max = hermitty_session_proto::text::ARGV_MAX;
-                let arg_max = hermitty_session_proto::text::ARG_MAX;
+                let max = crabitty_session_proto::text::ARGV_MAX;
+                let arg_max = crabitty_session_proto::text::ARG_MAX;
                 if n.command.len() > max {
                     return Err(ArgsError(format!("new: at most {max} program arguments")));
                 }
@@ -1206,7 +1206,7 @@ fn parse_tmux(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
     let sub = w.next().transpose()?;
     let tmux_name = |w: &mut Words<'_>| -> Result<String, ArgsError> {
         let s = w.value("-t")?;
-        match hermitty_config::remote::tmux_name_error(&s) {
+        match crabitty_config::remote::tmux_name_error(&s) {
             Some(e) if s != "*" => Err(ArgsError(format!("-t {s:?}: {e}"))),
             _ if s == "*" => Err(ArgsError("-t: `*` is not a tmux session name".into())),
             _ => Ok(s),
@@ -1313,7 +1313,7 @@ fn parse_relay(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
                 let url = url
                     .filter(|u| !u.is_empty())
                     .ok_or_else(|| ArgsError("relay enroll needs a URL".into()))?;
-                if let Some(e) = hermitty_config::remote::relay_url_error(&url) {
+                if let Some(e) = crabitty_config::remote::relay_url_error(&url) {
                     return Err(ArgsError(format!("relay enroll: {e}")));
                 }
                 RelayOp::Enroll { url, token_file }
@@ -1601,7 +1601,7 @@ pub fn resolve_target(
             Err(TargetError::Ambiguous(
                 matches
                     .iter()
-                    .map(|s| hermitty_session_proto::text::sanitize(&s.name, 64))
+                    .map(|s| crabitty_session_proto::text::sanitize(&s.name, 64))
                     .collect(),
             ))
         }
@@ -2516,7 +2516,7 @@ mod session_tests {
 
     #[test]
     fn every_session_command_answers_help_with_its_own_usage() {
-        let b = hermitty_brand::BINARY_NAME;
+        let b = crabitty_brand::BINARY_NAME;
         for w in session_command_words() {
             for h in ["--help", "-h"] {
                 let u = session_command_help(&words(&[w, h]))

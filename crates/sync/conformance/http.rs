@@ -9,7 +9,7 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use hermitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
+use crabitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
 
 /// Largest answer read.
 const MAX_ANSWER: usize = 4 << 20;

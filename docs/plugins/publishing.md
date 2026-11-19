@@ -10,8 +10,8 @@ user configured one and asked (search, install, update); there are no background
 ```text
 <base>/v1/index.json           the index (format 1)
 <base>/v1/index.json.minisig   its signature, made with the registry's key
-<base>/<path>/<file>.hermitty-plugin           a package; the path is free
-<base>/<path>/<file>.hermitty-plugin.minisig   the publisher's signature (required when the release names a key)
+<base>/<path>/<file>.crabitty-plugin           a package; the path is free
+<base>/<path>/<file>.crabitty-plugin.minisig   the publisher's signature (required when the release names a key)
 ```
 
 ## The index (`v1/index.json`)
@@ -36,7 +36,7 @@ UTF-8 JSON, at most 32 MiB. **Unknown fields are errors.**
           "api": "1.0.0-draft.1",
           "kind": "component",
           "capabilities": ["ui.notify"],
-          "url": "packages/dev.example.hello/0.1.0.hermitty-plugin",
+          "url": "packages/dev.example.hello/0.1.0.crabitty-plugin",
           "size": 63738,
           "sha256": "<64 lower-case hex digits of the package>",
           "key": "<the publisher's minisign public key, optional>",
@@ -70,11 +70,11 @@ signature is minisign's pre-hashed format over the exact bytes served, with the 
 exactly:
 
 ```text
-hermitty-registry-index-v1 serial=<serial>
+crabitty-registry-index-v1 serial=<serial>
 ```
 
 ```sh
-minisign -S -H -s registry.key -m v1/index.json -t "hermitty-registry-index-v1 serial=42"
+minisign -S -H -s registry.key -m v1/index.json -t "crabitty-registry-index-v1 serial=42"
 ```
 
 ## Using it
@@ -88,11 +88,11 @@ registry_url = "https://plugins.example.org"    # or file:///srv/registry
 ```
 
 ```sh
-hermitty +plugin registry key RWQ...           # pins the registry's public key (shows its fingerprint)
-hermitty +plugin search hello
-hermitty +plugin install dev.example.hello     # or dev.example.hello@0.1.0
-hermitty +plugin outdated
-hermitty +plugin update
+crabitty +plugin registry key RWQ...           # pins the registry's public key (shows its fingerprint)
+crabitty +plugin search hello
+crabitty +plugin install dev.example.hello     # or dev.example.hello@0.1.0
+crabitty +plugin outdated
+crabitty +plugin update
 ```
 
 The client verifies, in order: the index signature with the pinned key, the trusted comment's serial

@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-mobile-core"
+name = "crabitty-mobile-core"
 description = "The one library both phone apps link: the UniFFI interface over hosts, terminal, input, push, agents and theme sync."
 version.workspace = true
 edition.workspace = true
@@ -24,34 +24,34 @@ required-features = ["bindgen"]
 [features]
 # The fakes of 11.5 (`testing`) for other crates' tests and the exit tests.
 # `testing::draw_soft` draws with the test font (exit test E1).
-testing = ["hermitty-text/test-fonts"]
+testing = ["crabitty-text/test-fonts"]
 bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-broker-client = { version = "0.0.0", path = "../broker-client" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-broker-client = { version = "0.0.0", path = "../broker-client" }
 # Without `desktop` (spec 4.3, 19.5): no window, pages or their wording.
-hermitty-core = { version = "0.0.0", path = "../core", default-features = false }
-hermitty-crypto = { version = "0.0.0", path = "../crypto" }
-hermitty-device-agent = { version = "0.0.0", path = "../device-agent" }
-hermitty-grant = { version = "0.0.0", path = "../grant" }
-hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
-hermitty-mobile-net = { version = "0.0.0", path = "../mobile-net" }
-hermitty-mobile-push = { version = "0.0.0", path = "../mobile-push" }
-hermitty-mobile-surface = { version = "0.0.0", path = "../mobile-surface" }
-hermitty-pairing = { version = "0.0.0", path = "../pairing" }
-hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
-hermitty-render = { version = "0.0.0", path = "../render" }
-hermitty-session-client = { version = "0.0.0", path = "../session-client" }
-hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+crabitty-core = { version = "0.0.0", path = "../core", default-features = false }
+crabitty-crypto = { version = "0.0.0", path = "../crypto" }
+crabitty-device-agent = { version = "0.0.0", path = "../device-agent" }
+crabitty-grant = { version = "0.0.0", path = "../grant" }
+crabitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
+crabitty-mobile-net = { version = "0.0.0", path = "../mobile-net" }
+crabitty-mobile-push = { version = "0.0.0", path = "../mobile-push" }
+crabitty-mobile-surface = { version = "0.0.0", path = "../mobile-surface" }
+crabitty-pairing = { version = "0.0.0", path = "../pairing" }
+crabitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+crabitty-render = { version = "0.0.0", path = "../render" }
+crabitty-session-client = { version = "0.0.0", path = "../session-client" }
+crabitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 # MTERM: the dialler implements `session_client::Dialer`, whose signature
 # names the transport types (already in the phone graph through the
 # device agent and the session client).
-hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
-hermitty-sync = { version = "0.0.0", path = "../sync" }
-hermitty-text = { version = "0.0.0", path = "../text" }
-hermitty-theme = { version = "0.0.0", path = "../theme" }
-hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+crabitty-sync = { version = "0.0.0", path = "../sync" }
+crabitty-text = { version = "0.0.0", path = "../text" }
+crabitty-theme = { version = "0.0.0", path = "../theme" }
+crabitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 # The test verifier (`testing::TestTrust`) and the trust adapter's types.
 rustls.workspace = true
 serde.workspace = true
@@ -60,14 +60,14 @@ uniffi.workspace = true
 
 # MTERM's attach, detach, resume and roaming tests against a `TestDaemon`
 # with the test fonts. Host-only: the daemon never enters the phone graph
-# (`cargo tree -p hermitty-mobile-core -e normal`).
+# (`cargo tree -p crabitty-mobile-core -e normal`).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The agents channel test's scripted plugin host (`ActionRef`).
-hermitty-config = { version = "0.0.0", path = "../config" }
+crabitty-config = { version = "0.0.0", path = "../config" }
 # Exit test E1: the pairing URI through a QR code and back (mobile spec 20.4).
-hermitty-qr = { version = "0.0.0", path = "../qr" }
-hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
-hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
+crabitty-qr = { version = "0.0.0", path = "../qr" }
+crabitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+crabitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 
 [lints]
 workspace = true

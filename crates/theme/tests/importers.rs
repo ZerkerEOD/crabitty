@@ -16,8 +16,8 @@
 
 use std::path::PathBuf;
 
-use hermitty_theme::import::{Format, Imported, detect, import, import_report, sniff};
-use hermitty_theme::{MAX_THEME_BYTES, Rgb, ThemeError, Variant, parse};
+use crabitty_theme::import::{Format, Imported, detect, import, import_report, sniff};
+use crabitty_theme::{MAX_THEME_BYTES, Rgb, ThemeError, Variant, parse};
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(dir().join(name)).unwrap()

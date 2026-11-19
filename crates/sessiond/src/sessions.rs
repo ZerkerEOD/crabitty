@@ -10,12 +10,12 @@
 
 use std::collections::BTreeSet;
 
-use hermitty_core::layout::PaneId as CorePane;
-use hermitty_core::session_layout::{IdentityIds, SessionLayout, SessionSize};
-use hermitty_session_proto::ids::{ClientId, SessionId};
-use hermitty_session_proto::intent::SizePolicy;
-use hermitty_session_proto::layout::{LayoutDoc, PaneFacts};
-use hermitty_session_proto::msg::{SessionInfo, SessionTarget};
+use crabitty_core::layout::PaneId as CorePane;
+use crabitty_core::session_layout::{IdentityIds, SessionLayout, SessionSize};
+use crabitty_session_proto::ids::{ClientId, SessionId};
+use crabitty_session_proto::intent::SizePolicy;
+use crabitty_session_proto::layout::{LayoutDoc, PaneFacts};
+use crabitty_session_proto::msg::{SessionInfo, SessionTarget};
 
 /// Longest session name (spec 8.2).
 pub const NAME_MAX: usize = 64;

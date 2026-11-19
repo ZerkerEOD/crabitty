@@ -28,11 +28,11 @@
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use hermitty_crypto::{KeyStore, PublicKey};
-use hermitty_session_proto::msg::ControlMsg;
-use hermitty_session_proto::{MAX_MAX_FRAME, MIN_MAX_FRAME, features};
-use hermitty_session_tls::ExporterHandle;
-use hermitty_session_transport::Transport;
+use crabitty_crypto::{KeyStore, PublicKey};
+use crabitty_session_proto::msg::ControlMsg;
+use crabitty_session_proto::{MAX_MAX_FRAME, MIN_MAX_FRAME, features};
+use crabitty_session_tls::ExporterHandle;
+use crabitty_session_transport::Transport;
 
 use super::known::KnownStore;
 use super::wire::{self, Frame, kinds};
@@ -42,7 +42,7 @@ const PONGS_MAX: usize = 16;
 
 /// A device renews its broker ticket when less than this is left (8.4:
 /// 6 hours); the one definition the phone's device agent uses too.
-pub use hermitty_broker_client::RENEW_BELOW_MS;
+pub use crabitty_broker_client::RENEW_BELOW_MS;
 
 /// The text of the refusal a daemon without a broker registration
 /// answers `TicketRenew` with (`actor::phase6`'s `unsupported`).
@@ -84,7 +84,7 @@ pub(crate) struct SpliceCtx {
 #[derive(Clone, Debug)]
 pub(crate) struct Renew {
     /// The daemon's current key id.
-    pub daemon: hermitty_crypto::KeyId,
+    pub daemon: crabitty_crypto::KeyId,
     /// The known route's routing id.
     pub routing_id: [u8; 16],
     /// The keys a renewed ticket may be signed by: the pinned key and,
@@ -102,8 +102,8 @@ pub(crate) struct Renew {
 /// [`RENEW_BELOW_MS`] left.
 #[must_use]
 pub fn renewal_due(stored: Option<&[u8]>, now_ms: u64) -> bool {
-    let t = stored.and_then(|b| hermitty_broker_client::Ticket::from_bytes(b).ok());
-    hermitty_broker_client::renewal_due_within(t.as_ref(), now_ms, RENEW_BELOW_MS)
+    let t = stored.and_then(|b| crabitty_broker_client::Ticket::from_bytes(b).ok());
+    crabitty_broker_client::renewal_due_within(t.as_ref(), now_ms, RENEW_BELOW_MS)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -380,7 +380,7 @@ fn consume(frames: &[u8], hello: Hello, up: &Mutex<Up>, ctx: &SpliceCtx) -> Resu
         }) => {
             let next =
                 PublicKey::from_sec1(&next_public).map_err(|_| SpliceEnd::RotationRefused)?;
-            if !hermitty_pairing::daemon_rotation_verify(&ctx.pinned, &next, &sig_old, &sig_next) {
+            if !crabitty_pairing::daemon_rotation_verify(&ctx.pinned, &next, &sig_old, &sig_next) {
                 return Err(SpliceEnd::RotationRefused);
             }
             // Stored before it is acknowledged: the daemon may switch as
@@ -419,17 +419,17 @@ fn consume(frames: &[u8], hello: Hello, up: &Mutex<Up>, ctx: &SpliceCtx) -> Resu
 /// route in the known-daemons file. A ticket that does not parse or fails
 /// the bounds the phone's device agent applies too (multi-use, signed by
 /// the daemon, expiry ahead, at most 24 h + 60 s ahead and later than the
-/// stored one; `hermitty_broker_client::renewed_ticket_ok`) is dropped;
+/// stored one; `crabitty_broker_client::renewed_ticket_ok`) is dropped;
 /// the splice goes on either way.
 fn store_ticket(bytes: &[u8], broker_url: &str, ctx: &SpliceCtx) {
     let (Some(r), Some(store)) = (&ctx.renew, &ctx.key_store) else {
         return;
     };
-    let Ok(t) = hermitty_broker_client::Ticket::from_bytes(bytes) else {
+    let Ok(t) = crabitty_broker_client::Ticket::from_bytes(bytes) else {
         return;
     };
     let keys: Vec<&PublicKey> = r.keys.iter().collect();
-    if !hermitty_broker_client::renewed_ticket_ok(&t, &keys, r.now_ms, r.stored_exp_ms) {
+    if !crabitty_broker_client::renewed_ticket_ok(&t, &keys, r.now_ms, r.stored_exp_ms) {
         return;
     }
     if t.routing_id != r.routing_id
@@ -471,7 +471,7 @@ fn notify_epoch(epoch: u32, acks: bool, ctx: &SpliceCtx) -> Result<bool, SpliceE
         .exporter
         .exporter("notify v1", Some(&epoch.to_be_bytes()))
         .map_err(|_| SpliceEnd::Closed)?;
-    let k = hermitty_crypto::zeroize::Zeroizing::new(k);
+    let k = crabitty_crypto::zeroize::Zeroizing::new(k);
     let service = crate::relay::watch_key_service();
     let id = ctx.pinned.key_id();
     store

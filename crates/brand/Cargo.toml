@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-brand"
+name = "crabitty-brand"
 description = "The single source of product naming: name, binary, app ID, paths."
 version.workspace = true
 edition.workspace = true

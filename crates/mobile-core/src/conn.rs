@@ -15,12 +15,12 @@
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use hermitty_crypto::KeyId;
-use hermitty_device_agent::{Connected, NoticeAction, Route};
-use hermitty_session_client::{
+use crabitty_crypto::KeyId;
+use crabitty_device_agent::{Connected, NoticeAction, Route};
+use crabitty_session_client::{
     ClientError, Connection, DaemonNotice, HelloOptions, NoticeReply, NoticeSink,
 };
-use hermitty_session_proto::msg::{ClientKind, Role};
+use crabitty_session_proto::msg::{ClientKind, Role};
 
 use crate::api::DeviceRole;
 use crate::api::ctx::{Ctx, Signal};

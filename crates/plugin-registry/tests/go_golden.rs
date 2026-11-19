@@ -17,12 +17,12 @@
 
 use std::path::PathBuf;
 
-use hermitty_plugin_api::{Manifest, PluginId};
-use hermitty_plugin_registry::RegistryIndex;
+use crabitty_plugin_api::{Manifest, PluginId};
+use crabitty_plugin_registry::RegistryIndex;
 
 /// The sibling repository's directory name.
 fn services() -> String {
-    format!("{}-services", hermitty_brand::DIR_NAME)
+    format!("{}-services", crabitty_brand::DIR_NAME)
 }
 
 fn golden() -> Option<PathBuf> {
@@ -100,7 +100,7 @@ fn differences(g: &std::path::Path) -> Vec<String> {
             };
             assert_eq!(archive.len() as u64, r.size, "{} size", r.version);
             assert_eq!(
-                hermitty_plugin_package::hex(&<sha2::Sha256 as sha2::Digest>::digest(&archive)),
+                crabitty_plugin_package::hex(&<sha2::Sha256 as sha2::Digest>::digest(&archive)),
                 r.sha256,
                 "{} sha256",
                 r.version
@@ -109,16 +109,16 @@ fn differences(g: &std::path::Path) -> Vec<String> {
                 let s = std::fs::read_to_string(format!("{}.minisig", path.display()))
                     .unwrap_or_else(|_| panic!("{}: a keyed release needs .minisig", r.version));
                 let (_, comment) =
-                    hermitty_plugin_package::signature::verify_detached(&archive, &s, &[k])
+                    crabitty_plugin_package::signature::verify_detached(&archive, &s, &[k])
                         .unwrap_or_else(|e| panic!("{} {}: signature: {e:?}", p.id, r.version));
-                let st = hermitty_plugin_package::signature::Statement::parse(&comment)
+                let st = crabitty_plugin_package::signature::Statement::parse(&comment)
                     .expect("statement");
                 assert_eq!(st.id, id);
                 assert_eq!(st.version.to_string(), r.version);
             }
-            match hermitty_plugin_package::archive::scan(
+            match crabitty_plugin_package::archive::scan(
                 &archive,
-                &hermitty_plugin_package::archive::Limits::default(),
+                &crabitty_plugin_package::archive::Limits::default(),
             ) {
                 Ok(scan) => {
                     let m = Manifest::parse(&scan.manifest)

@@ -12,7 +12,7 @@
 //! devices), positive meaning rotated away from the user, or tilted to the
 //! right, and screen coordinates in `lParam`.
 
-use hermitty_core::input::{Modifiers, MouseButton};
+use crabitty_core::input::{Modifiers, MouseButton};
 
 /// `WHEEL_DELTA`.
 pub(crate) const WHEEL_DELTA: i32 = 120;

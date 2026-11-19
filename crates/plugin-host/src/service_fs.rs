@@ -30,7 +30,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use hermitty_plugin_rpc::api::{OpenMode, WitError};
+use crabitty_plugin_rpc::api::{OpenMode, WitError};
 
 /// Largest `fs.replace`.
 pub const MAX_REPLACE: usize = 16 << 20;
@@ -651,7 +651,7 @@ mod tests {
         assert!(!m("~/.ssh/*", "/home/u/.ssh"));
         assert!(m(
             "~/.ssh/config.d/*.conf",
-            "/home/u/.ssh/config.d/hermit.conf"
+            "/home/u/.ssh/config.d/crab.conf"
         ));
         assert!(!m("~/.ssh/**", "/home/u/.ssh/x"));
         assert!(!m("relative/*", "/relative/x"));
@@ -669,7 +669,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("fs-protected-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = root.join("home");
-        let state = home.join(".local/state").join(hermitty_brand::DIR_NAME);
+        let state = home.join(".local/state").join(crabitty_brand::DIR_NAME);
         let secrets = state.join("secrets");
         std::fs::create_dir_all(&secrets).unwrap();
         std::fs::create_dir_all(home.join("granted")).unwrap();
@@ -688,9 +688,9 @@ mod tests {
         for raw in [
             format!(
                 "~/.local/state/{}/secrets/notify-channels.slack",
-                hermitty_brand::DIR_NAME
+                crabitty_brand::DIR_NAME
             ),
-            format!("~/.local/state/{}/secrets", hermitty_brand::DIR_NAME),
+            format!("~/.local/state/{}/secrets", crabitty_brand::DIR_NAME),
             "~/granted/link".to_owned(),
         ] {
             assert!(

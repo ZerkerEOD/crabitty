@@ -47,12 +47,12 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 /// The timestamp header's name: `X-<Brand>-Timestamp`.
 pub fn timestamp_header() -> String {
-    format!("X-{}-Timestamp", hermitty_brand::PROTOCOL_HEADER_PREFIX)
+    format!("X-{}-Timestamp", crabitty_brand::PROTOCOL_HEADER_PREFIX)
 }
 
 /// The signature header's name: `X-<Brand>-Signature`.
 pub fn signature_header() -> String {
-    format!("X-{}-Signature", hermitty_brand::PROTOCOL_HEADER_PREFIX)
+    format!("X-{}-Signature", crabitty_brand::PROTOCOL_HEADER_PREFIX)
 }
 
 /// The signature header's value for a body sent at `timestamp_s`:

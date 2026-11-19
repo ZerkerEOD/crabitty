@@ -4,10 +4,10 @@
 //! failure is a bug in vt-core or a spec ambiguity to resolve, never a reason
 //! to weaken the check silently.
 
-use hermitty_vt_core::config::{EngineRole, MAX_COLS, MAX_ROWS};
-use hermitty_vt_core::event::Event;
-use hermitty_vt_core::grid::{CellFlags, Grid, HyperlinkId, RowRef};
-use hermitty_vt_core::{Screen, Terminal};
+use crabitty_vt_core::config::{EngineRole, MAX_COLS, MAX_ROWS};
+use crabitty_vt_core::event::Event;
+use crabitty_vt_core::grid::{CellFlags, Grid, HyperlinkId, RowRef};
+use crabitty_vt_core::{Screen, Terminal};
 
 /// How the terminal reached its state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub fn terminal(t: &Terminal, origin: Origin) {
     );
     // Only DECSCUSR 1-6 leave a non-block shape, and they mark it chosen.
     assert!(
-        c.shape_chosen || c.shape == hermitty_vt_core::term::CursorShape::Block,
+        c.shape_chosen || c.shape == crabitty_vt_core::term::CursorShape::Block,
         "cursor shape {:?} not chosen by the program",
         c.shape
     );

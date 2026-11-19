@@ -472,11 +472,11 @@ pub trait KeyStore: Send + Sync {
 }
 
 /// A [`KeyStore`] over a keychain (normally
-/// [`hermitty_keychain::headless_chain`]). Keychains store text, so the
+/// [`crabitty_keychain::headless_chain`]). Keychains store text, so the
 /// bytes are kept as lowercase hex; a stored value that is not exactly
 /// that is an error, never an empty key.
 pub struct KeychainStore {
-    keychain: Box<dyn hermitty_keychain::Keychain>,
+    keychain: Box<dyn crabitty_keychain::Keychain>,
 }
 
 impl std::fmt::Debug for KeychainStore {
@@ -488,12 +488,12 @@ impl std::fmt::Debug for KeychainStore {
 impl KeychainStore {
     /// Over `keychain`.
     #[must_use]
-    pub fn new(keychain: Box<dyn hermitty_keychain::Keychain>) -> Self {
+    pub fn new(keychain: Box<dyn crabitty_keychain::Keychain>) -> Self {
         Self { keychain }
     }
 }
 
-fn store_err(e: &hermitty_keychain::KeychainError) -> CryptoError {
+fn store_err(e: &crabitty_keychain::KeychainError) -> CryptoError {
     CryptoError::Store(e.to_string())
 }
 

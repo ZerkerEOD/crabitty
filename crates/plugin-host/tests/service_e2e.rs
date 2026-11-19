@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_api::{Capability, TrustLevel};
-use hermitty_plugin_host::activation::Failure;
-use hermitty_plugin_host::service::{
+use crabitty_plugin_api::{Capability, TrustLevel};
+use crabitty_plugin_host::activation::Failure;
+use crabitty_plugin_host::service::{
     CallError, LaunchPlan, SERVICE_MEMORY, ServiceContext, ServiceError, ServiceHandle,
     ServiceProcess, ServiceSlot, Timing, launch_with,
 };
-use hermitty_plugin_host::service_broker::{Broker, BrokerConfig, MemoryAudit};
-use hermitty_plugin_rpc::api::{ActionContext, Activation};
+use crabitty_plugin_host::service_broker::{Broker, BrokerConfig, MemoryAudit};
+use crabitty_plugin_rpc::api::{ActionContext, Activation};
 
 fn bin_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
@@ -39,7 +39,7 @@ fn bin(name: &str) -> PathBuf {
 }
 
 fn launcher() -> PathBuf {
-    bin(hermitty_brand::PLUGIN_TOOL_BINARY_NAME)
+    bin(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)
 }
 
 /// A fixture tree: `home/` (with a secret and an `.ssh`), `plugin/` (the
@@ -116,7 +116,7 @@ impl Fixture {
             .iter()
             .map(|s| Capability::parse(s).unwrap())
             .collect();
-        let layout = hermitty_plugin_package::store::Layout {
+        let layout = crabitty_plugin_package::store::Layout {
             data: self.path("app/data"),
             state: self.path("app/state"),
             cache: self.path("app/cache"),
@@ -219,7 +219,7 @@ fn sandboxed_service_end_to_end() {
 
     let info = Activation {
         reason: "onStartupFinished".into(),
-        api_version: hermitty_plugin_api::API_VERSION.into(),
+        api_version: crabitty_plugin_api::API_VERSION.into(),
         host_version: "0.0.0".into(),
         granted: granted.iter().map(|s| (*s).to_owned()).collect(),
         restored_state: None,
@@ -378,8 +378,8 @@ fn unanswered_pings_kill_the_plugin() {
     let pid = act(&h, "pid", "");
     // The service stops pumping its channel for a minute.
     let r = h.call(
-        hermitty_plugin_rpc::api::names::GUEST_RUN_ACTION,
-        &hermitty_plugin_rpc::value::Value::to_bytes(&(
+        crabitty_plugin_rpc::api::names::GUEST_RUN_ACTION,
+        &crabitty_plugin_rpc::value::Value::to_bytes(&(
             "stop-answering".to_owned(),
             None::<String>,
             ActionContext::default(),

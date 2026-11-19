@@ -5,9 +5,9 @@
 package settings
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	ws "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_settings"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	ws "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_settings"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // GetAll returns every declared setting with its effective value (the

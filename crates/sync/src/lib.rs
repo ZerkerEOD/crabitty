@@ -6,7 +6,7 @@
 //! - [`seal_blob`] / [`open_blob`]: the blob format of 11.1.
 //! - [`SyncClient`]: the sync server's API (11.4 as amended at J1; the
 //!   services' `internal/sync/WIRE.md` is normative for the bytes) over the
-//!   relay client's [`Exchange`](hermitty_relay_client::Exchange) seam: no
+//!   relay client's [`Exchange`](crabitty_relay_client::Exchange) seam: no
 //!   TLS or socket here.
 //! - [`SyncState`]: `sync.json` (11.2) with the file discipline of 4.2.
 //! - [`plan`], [`resolve_fetched`], [`conflict_copy_name`]: the conflict
@@ -31,8 +31,8 @@
 use std::io;
 use std::path::PathBuf;
 
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{context, hmac_sha256};
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{context, hmac_sha256};
 
 mod client;
 mod conflict;
@@ -80,10 +80,10 @@ impl SyncKey {
     /// 11.1) at `epoch`.
     pub fn generate(epoch: u32) -> Result<Self, SyncError> {
         let k = Zeroizing::new(
-            hermitty_crypto::random::<32>().map_err(|_| SyncError::Invalid("random source"))?,
+            crabitty_crypto::random::<32>().map_err(|_| SyncError::Invalid("random source"))?,
         );
         let mut ns: [u8; 16] =
-            hermitty_crypto::random().map_err(|_| SyncError::Invalid("random source"))?;
+            crabitty_crypto::random().map_err(|_| SyncError::Invalid("random source"))?;
         // The reserved namespace 0…0 is the mailbox's (11.4).
         if ns == RESERVED_NS {
             ns[15] = 1;

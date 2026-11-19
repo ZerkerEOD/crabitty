@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use hermitty_keychain::file::FileStore;
-use hermitty_keychain::systemd_creds::SystemdCreds;
-use hermitty_keychain::tool::ToolStore;
-use hermitty_keychain::tool_wire::{
+use crabitty_keychain::file::FileStore;
+use crabitty_keychain::systemd_creds::SystemdCreds;
+use crabitty_keychain::tool::ToolStore;
+use crabitty_keychain::tool_wire::{
     SecretRequest, SecretResponse, SecretStatus, decode_request, encode_response,
 };
-use hermitty_keychain::{Backend, HeadlessChain, Keychain, KeychainError};
+use crabitty_keychain::{Backend, HeadlessChain, Keychain, KeychainError};
 
 /// Tests write scripts and run them; one at a time, so no other thread
 /// forks while a script is still open for writing (ETXTBSY).
@@ -370,7 +370,7 @@ fn systemd_creds_unavailable_cases() {
 #[test]
 fn systemd_creds_live() {
     let _g = serial();
-    let var = format!("{}_TEST_SYSTEMD_CREDS", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_TEST_SYSTEMD_CREDS", crabitty_brand::ENV_PREFIX);
     if std::env::var(&var).as_deref() != Ok("1") {
         eprintln!("skipped: set {var}=1 to run systemd-creds --user against this machine");
         return;

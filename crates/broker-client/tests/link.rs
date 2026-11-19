@@ -11,12 +11,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{
+use crabitty_broker_client::{
     AddressPolicy, BrokerError, BrokerState, BrokerUrl, DaemonLink, LinkOptions, LinkTiming,
     RendezvousSink, Ticket, connect_client,
 };
-use hermitty_crypto::Identity;
-use hermitty_ws::WsStream;
+use crabitty_crypto::Identity;
+use crabitty_ws::WsStream;
 use support::{FakeBroker, FakeClock, Script, WAIT, eventually, now_ms, quick_timing};
 
 struct NoSink;
@@ -30,7 +30,7 @@ fn link(
     timing: LinkTiming,
     clock: Option<Arc<FakeClock>>,
 ) -> (DaemonLink, [u8; 16]) {
-    let rid: [u8; 16] = hermitty_crypto::random().unwrap();
+    let rid: [u8; 16] = crabitty_crypto::random().unwrap();
     let mut o = LinkOptions::new(
         b.url(),
         Arc::new(Identity::generate().unwrap()),

@@ -12,8 +12,8 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use hermitty_crypto::zeroize::{Zeroize as _, Zeroizing};
-use hermitty_crypto::{KeyId, context, hkdf_sha256, hmac_sha256};
+use crabitty_crypto::zeroize::{Zeroize as _, Zeroizing};
+use crabitty_crypto::{KeyId, context, hkdf_sha256, hmac_sha256};
 use serde::{Deserialize, Serialize};
 
 use crate::RelayError;
@@ -29,7 +29,7 @@ pub const MAX_DAEMONS: usize = MAX_TRIAL_KEYS / 2;
 pub const MAX_PLAINTEXT: usize = 512;
 /// Largest sealed payload: the plaintext cap plus the framing (version,
 /// nonce, tag). The relay accepts up to 640 bytes (10.3).
-pub const MAX_SEALED: usize = MAX_PLAINTEXT + hermitty_crypto::SEAL_OVERHEAD;
+pub const MAX_SEALED: usize = MAX_PLAINTEXT + crabitty_crypto::SEAL_OVERHEAD;
 /// Length of an event id (a ULID in Crockford base32).
 pub const ID_LEN: usize = 26;
 /// Longest event kind, in bytes.
@@ -261,7 +261,7 @@ impl PushPayload {
 /// (at most 2^24, ADR 0113).
 pub fn seal_push(k: &[u8; 32], push_id: &[u8; 16], p: &PushPayload) -> Result<Vec<u8>, RelayError> {
     let json = p.to_json()?;
-    let sealed = hermitty_crypto::seal(k, &push_aad(push_id), &json);
+    let sealed = crabitty_crypto::seal(k, &push_aad(push_id), &json);
     if sealed.is_empty() {
         return Err(RelayError::Invalid("sealing failed"));
     }
@@ -278,7 +278,7 @@ pub fn seal_push_with_nonce(
     p: &PushPayload,
 ) -> Result<Vec<u8>, RelayError> {
     let json = p.to_json()?;
-    let sealed = hermitty_crypto::seal_with_nonce(k, nonce, &push_aad(push_id), &json);
+    let sealed = crabitty_crypto::seal_with_nonce(k, nonce, &push_aad(push_id), &json);
     if sealed.is_empty() {
         return Err(RelayError::Invalid("sealing failed"));
     }
@@ -302,15 +302,15 @@ pub fn open_push_indexed(
     push_id: &[u8; 16],
     sealed: &[u8],
 ) -> Option<(usize, PushPayload)> {
-    if sealed.len() < hermitty_crypto::SEAL_OVERHEAD
+    if sealed.len() < crabitty_crypto::SEAL_OVERHEAD
         || sealed.len() > MAX_SEALED
-        || sealed[0] != hermitty_crypto::SEAL_VERSION
+        || sealed[0] != crabitty_crypto::SEAL_VERSION
     {
         return None;
     }
     let aad = push_aad(push_id);
     for (i, k) in keys.iter().take(MAX_TRIAL_KEYS).enumerate() {
-        if let Some(mut p) = hermitty_crypto::open(k, &aad, sealed) {
+        if let Some(mut p) = crabitty_crypto::open(k, &aad, sealed) {
             let out = PushPayload::from_json(&p).ok();
             p.zeroize();
             // A blob that authenticates under one key cannot under
@@ -357,7 +357,7 @@ impl PushDelivery {
     #[must_use]
     pub fn parse(b: &[u8]) -> Option<Self> {
         match b.first() {
-            Some(&hermitty_crypto::SEAL_VERSION) => (b.len() >= hermitty_crypto::SEAL_OVERHEAD
+            Some(&crabitty_crypto::SEAL_VERSION) => (b.len() >= crabitty_crypto::SEAL_OVERHEAD
                 && b.len() <= MAX_SEALED)
                 .then(|| Self::Payload(b.to_vec())),
             Some(b'{') => {

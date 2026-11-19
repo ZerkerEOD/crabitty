@@ -1,6 +1,6 @@
 //! A minimal plugin: one action that shows a notification.
 
-use hermitty_plugin_sdk::{ActionContext, Activation, Plugin, log, ui};
+use crabitty_plugin_sdk::{ActionContext, Activation, Plugin, log, ui};
 
 struct Hello;
 
@@ -25,4 +25,4 @@ impl Plugin for Hello {
     }
 }
 
-hermitty_plugin_sdk::export!(Hello);
+crabitty_plugin_sdk::export!(Hello);

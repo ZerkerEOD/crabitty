@@ -24,7 +24,7 @@ pub enum InstanceRequest {
 }
 
 /// A validated [`OpenRequest`](crate::OpenRequest). The fields map one to
-/// one onto `hermitty_core::instance::WindowRequest` (with `as_tab`
+/// one onto `crabitty_core::instance::WindowRequest` (with `as_tab`
 /// resolved against `instance.open` when `None`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenWindow {

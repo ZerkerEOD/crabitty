@@ -11,12 +11,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::plugins::{
+use crabitty_core::plugins::{
     BridgeError, BridgeFactory, BridgeStart, ChannelOpen, Contributions, CoreEvent, Invocation,
     PluginBridge, PluginRequest, PluginsConfig, RemoteRequest, UiEvent,
 };
-use hermitty_session_proto::msg::{ControlMsg, DeviceRole, InviteVia};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions, private_root};
+use crabitty_session_proto::msg::{ControlMsg, DeviceRole, InviteVia};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions, private_root};
 
 use super::{AGENTS_CHANNEL, AGENTS_PLUGIN};
 use crate::api::{CoreError, MobileCore};
@@ -41,7 +41,7 @@ struct Seen {
 struct Plugin {
     seen: Arc<Mutex<Seen>>,
     remote: Arc<Mutex<Vec<RemoteRequest>>>,
-    waker: Arc<Mutex<Option<Arc<dyn hermitty_core::Waker>>>>,
+    waker: Arc<Mutex<Option<Arc<dyn crabitty_core::Waker>>>>,
 }
 
 impl Plugin {
@@ -62,10 +62,10 @@ impl PluginBridge for Plugin {
     }
     fn run_action(
         &mut self,
-        a: &hermitty_config::ActionRef,
+        a: &crabitty_config::ActionRef,
         _: Invocation,
-    ) -> Result<(), hermitty_core::action::ActionError> {
-        Err(hermitty_core::action::ActionError::Unknown(a.id().into()))
+    ) -> Result<(), crabitty_core::action::ActionError> {
+        Err(crabitty_core::action::ActionError::Unknown(a.id().into()))
     }
     fn ui_event(&mut self, _: &str, _: UiEvent) {}
     fn core_event(&mut self, _: CoreEvent) {}
@@ -126,7 +126,7 @@ fn the_agents_channel_opens_without_an_attachment_and_a_non_admin_cannot_decide(
     }) {
         Ok(td) => td,
         Err(e) => {
-            hermitty_sessiond::testing::skip("agents daemon test", &format!("{e:?}"));
+            crabitty_sessiond::testing::skip("agents daemon test", &format!("{e:?}"));
             return;
         }
     };

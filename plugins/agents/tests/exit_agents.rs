@@ -42,16 +42,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use hermitty_core::plugins::{
+use crabitty_core::plugins::{
     BridgeStart, ChannelOpen, HookReplier, HookRequest, PluginBridge, RemoteRequest,
 };
-use hermitty_plugin_agents::schema::{ClientMsg, Kind, Outcome, Role, ServerMsg, State};
-use hermitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
-use hermitty_plugin_api::{Manifest, TrustLevel};
-use hermitty_plugin_host::{HostOptions, HostServices, PluginHost};
-use hermitty_plugin_package::grants::{Grant, GrantHow, Grants};
-use hermitty_plugin_package::store::Layout;
-use hermitty_plugin_testkit::{FakePanes, FakeSecrets, FakeSettings, RecordingLog};
+use crabitty_plugin_agents::schema::{ClientMsg, Kind, Outcome, Role, ServerMsg, State};
+use crabitty_plugin_api::index::{FileStamp, IndexEntry, ManifestIndex};
+use crabitty_plugin_api::{Manifest, TrustLevel};
+use crabitty_plugin_host::{HostOptions, HostServices, PluginHost};
+use crabitty_plugin_package::grants::{Grant, GrantHow, Grants};
+use crabitty_plugin_package::store::Layout;
+use crabitty_plugin_testkit::{FakePanes, FakeSecrets, FakeSettings, RecordingLog};
 
 const MANIFEST: &str = include_str!("../plugin.toml");
 const ID: &str = "io.zerkersec.agents";
@@ -61,7 +61,7 @@ const KEY: &str = "claude:5f2c1d7e-8a9b-4c3d-9e0f-1a2b3c4d5e6f";
 const SLOW: Duration = Duration::from_secs(60);
 
 struct NoWake;
-impl hermitty_core::Waker for NoWake {
+impl crabitty_core::Waker for NoWake {
     fn wake(&self) {}
 }
 
@@ -95,7 +95,7 @@ impl Harness {
     /// private directory holding the fixture transcript. `None` (with a
     /// message) when the plugin tool is not built.
     fn start(settings: &[(&str, &str)]) -> Option<Self> {
-        let Some(tool) = hermitty_plugin_testkit::default_tool() else {
+        let Some(tool) = crabitty_plugin_testkit::default_tool() else {
             eprintln!(
                 "SKIPPED: the plugin tool is not built (`just test` builds the workspace binaries)"
             );
@@ -127,19 +127,19 @@ impl Harness {
             std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let index = ManifestIndex {
-            api_version: hermitty_plugin_api::API_VERSION.into(),
+            api_version: crabitty_plugin_api::API_VERSION.into(),
             entries: vec![IndexEntry {
                 manifest: manifest.clone(),
                 trust: TrustLevel::Bundled,
                 enabled: true,
                 dir: dir.clone(),
                 manifest_stamp: FileStamp::of(&dir.join("plugin.toml")).unwrap_or_default(),
-                entry_sha256: hermitty_plugin_host::aot::sha256(&exe),
+                entry_sha256: crabitty_plugin_host::aot::sha256(&exe),
                 palette: Vec::new(),
                 profiles: Vec::new(),
             }],
         };
-        hermitty_plugin_host::indexio::write(&layout, &index).unwrap();
+        crabitty_plugin_host::indexio::write(&layout, &index).unwrap();
         let mut grants = Grants::default();
         for capability in manifest.capabilities.clone() {
             grants
@@ -180,7 +180,7 @@ impl Harness {
         services.service.runtime_dir = Some(root.join("run"));
         services.service.agent = false;
         let mut options =
-            HostOptions::new(layout, hermitty_config::model::Plugins::default()).headless();
+            HostOptions::new(layout, crabitty_config::model::Plugins::default()).headless();
         options.services = services;
         let mut host = PluginHost::new(options);
         let panes = Arc::new(FakePanes::default());
@@ -191,7 +191,7 @@ impl Harness {
         host.start(BridgeStart {
             waker: Arc::new(NoWake),
             panes,
-            commands: Arc::new(hermitty_core::events::CommandLog::new()),
+            commands: Arc::new(crabitty_core::events::CommandLog::new()),
         })
         .unwrap();
         let end = Instant::now() + SLOW;
@@ -228,7 +228,7 @@ impl Harness {
                 hook: "claude".into(),
                 args: vec!["claude".into()],
                 payload,
-                pane: Some(hermitty_core::layout::PaneId(7)),
+                pane: Some(crabitty_core::layout::PaneId(7)),
                 verified,
             },
             HookReplier::new(move |r| {

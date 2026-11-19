@@ -9,7 +9,7 @@
 //! ```
 
 use crate::error::{Result, r};
-use crate::generated::hermitty::plugin::settings as wit;
+use crate::generated::crabitty::plugin::settings as wit;
 
 /// Every declared setting with its effective value (the user's or the
 /// default).

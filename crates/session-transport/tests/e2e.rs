@@ -33,7 +33,7 @@ mod linux {
     use std::sync::{Arc, Barrier};
     use std::time::{Duration, Instant};
 
-    use hermitty_session_transport::{
+    use crabitty_session_transport::{
         AskpassEnv, Autostart, Endpoint, Listener, PeerKind, SshFailure, SshOptions, SshTarget,
         Transport, TransportError, connect_local, connect_ssh_with, preamble, run_bridge,
         ssh_failure,
@@ -153,7 +153,7 @@ mod linux {
             let endpoint = Endpoint {
                 path: root
                     .join("rt")
-                    .join(hermitty_brand::DIR_NAME)
+                    .join(crabitty_brand::DIR_NAME)
                     .join("sessiond.sock"),
             };
             Self { root, endpoint }
@@ -237,7 +237,7 @@ mod linux {
     /// first line describing its start (`PRE <addr>` after a valid bridge
     /// preamble, `BADPRE` for a broken one, `RAW` otherwise).
     fn fake_daemon() -> ! {
-        let detached = hermitty_session_transport::detach();
+        let detached = crabitty_session_transport::detach();
         let path = PathBuf::from(std::env::var_os(ENDPOINT).expect("endpoint"));
         let log = PathBuf::from(std::env::var_os(LOG).expect("log"));
         let stop = PathBuf::from(std::env::var_os(STOP).expect("stop"));

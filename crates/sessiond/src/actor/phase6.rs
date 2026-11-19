@@ -28,8 +28,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use hermitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode};
-use hermitty_session_transport::{PeerInfo, PeerKind};
+use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode};
+use crabitty_session_transport::{PeerInfo, PeerKind};
 
 use super::{Actor, Shared};
 use crate::msg::{ActorMsg, ConnId, KeyId};
@@ -277,7 +277,7 @@ fn broker_status(b: &dyn crate::msg::BrokerPort) -> ControlMsg {
         out
     };
     let mut state = b.state();
-    if let hermitty_session_proto::msg::BrokerState::Refused { reason, limit } = &mut state {
+    if let crabitty_session_proto::msg::BrokerState::Refused { reason, limit } = &mut state {
         *reason = cut(std::mem::take(reason), 256);
         *limit = limit.take().map(|l| cut(l, 64));
     }
@@ -288,7 +288,7 @@ fn broker_status(b: &dyn crate::msg::BrokerPort) -> ControlMsg {
             .into_iter()
             .filter(|(n, _)| n.len() <= 64)
             .take(64)
-            .map(|(name, value)| hermitty_session_proto::msg::NamedLimit { name, value })
+            .map(|(name, value)| crabitty_session_proto::msg::NamedLimit { name, value })
             .collect(),
         last_refusal: b
             .last_refusal()
@@ -300,15 +300,15 @@ fn broker_status(b: &dyn crate::msg::BrokerPort) -> ControlMsg {
 /// The `device.left` event (mobile spec 18.3: `key_id`, `name`; the name
 /// is marked untrusted by the kind's schema).
 pub(crate) fn device_left_event(
-    host: &hermitty_notify::HostRef,
+    host: &crabitty_notify::HostRef,
     key_id: &KeyId,
     name: &str,
     now_ms: u64,
-) -> hermitty_notify::Event {
+) -> crabitty_notify::Event {
     let mut data = serde_json::Map::new();
     data.insert("key_id".into(), key_id.hex().into());
     data.insert("name".into(), name.into());
-    crate::events::host_event(host, hermitty_notify::EventKind::DeviceLeft, data, now_ms)
+    crate::events::host_event(host, crabitty_notify::EventKind::DeviceLeft, data, now_ms)
 }
 
 fn unsupported(what: &str) -> ControlMsg {
@@ -393,13 +393,13 @@ impl Actor {
                     refusal => {
                         super::lock(&leaving).remove(&conn);
                         info.port
-                            .send(hermitty_session_proto::Message::Control(refusal));
+                            .send(crabitty_session_proto::Message::Control(refusal));
                         return;
                     }
                 };
                 // `Done` is queued before the close, which flushes it.
                 info.port
-                    .send(hermitty_session_proto::Message::Control(ControlMsg::Done));
+                    .send(crabitty_session_proto::Message::Control(ControlMsg::Done));
                 info.port.close();
                 super::lock(&leaving).remove(&conn);
                 if let (Some(bus), Some(e)) = (bus, left) {
@@ -476,7 +476,7 @@ impl Actor {
         {
             eprintln!(
                 "{}: dialled connections still open {} s after the stop",
-                hermitty_brand::SESSION_BINARY_NAME,
+                crabitty_brand::SESSION_BINARY_NAME,
                 crate::dial::DIAL_STOP_WAIT.as_secs()
             );
         }
@@ -534,7 +534,7 @@ impl Actor {
         // against this connection's exporter.
         if let ControlMsg::NotifyEpochAck { epoch } = c {
             if let (Some(s), Some(tls)) = (self.ports.services.clone(), info.exporter.clone())
-                && info.features & hermitty_session_proto::features::EPOCH_ACK != 0
+                && info.features & crabitty_session_proto::features::EPOCH_ACK != 0
             {
                 let _ = std::thread::Builder::new()
                     .name("epoch-ack".into())
@@ -670,7 +670,7 @@ impl Actor {
                 let answer = match &self.ports.broker {
                     Some(b) => broker_status(&**b),
                     None => ControlMsg::BrokerLinkStatusReply {
-                        state: hermitty_session_proto::msg::BrokerState::Off,
+                        state: crabitty_session_proto::msg::BrokerState::Off,
                         limits: Vec::new(),
                         last_refusal: None,
                         error: None,
@@ -686,7 +686,7 @@ impl Actor {
                         // 7.7: the devices connected now learn the next key
                         // at once; those connecting later get it from the
                         // registry as they connect.
-                        if step == hermitty_session_proto::msg::RotationStep::Begin
+                        if step == crabitty_session_proto::msg::RotationStep::Begin
                             && matches!(answer, ControlMsg::DaemonKeyRotation { .. })
                             && let Some(m) = d.daemon_rotation()
                         {
@@ -708,7 +708,7 @@ impl Actor {
         for c in &self.accepted {
             if let Some(i) = self.h.port(*c)
                 && key_id_of(&i.peer).is_some()
-                && i.features & hermitty_session_proto::features::DEVICES != 0
+                && i.features & crabitty_session_proto::features::DEVICES != 0
             {
                 self.send(*c, m.clone());
             }
@@ -723,7 +723,7 @@ impl Actor {
             return;
         };
         if key_id_of(&info.peer).is_none()
-            || info.features & hermitty_session_proto::features::DEVICES == 0
+            || info.features & crabitty_session_proto::features::DEVICES == 0
         {
             return;
         }
@@ -732,17 +732,17 @@ impl Actor {
             .name("sessiond-rotation".into())
             .spawn(move || {
                 if let Some(m) = d.daemon_rotation() {
-                    info.port.send(hermitty_session_proto::Message::Control(m));
+                    info.port.send(crabitty_session_proto::Message::Control(m));
                 }
                 // 10.2 (J3): a new `K_notify` epoch on the first attach
                 // more than 30 days after the current one began.
                 // Phase 7: again until a device granted `EPOCH_ACK`
                 // acknowledges it.
-                let acks = info.features & hermitty_session_proto::features::EPOCH_ACK != 0;
+                let acks = info.features & crabitty_session_proto::features::EPOCH_ACK != 0;
                 if let (Some(s), Some(tls)) = (services, info.exporter.as_ref())
                     && let Some(m) = s.notify_epoch_on_attach(&info.peer, tls, acks)
                 {
-                    info.port.send(hermitty_session_proto::Message::Control(m));
+                    info.port.send(crabitty_session_proto::Message::Control(m));
                 }
             });
     }
@@ -785,7 +785,7 @@ fn push_relay_refusal(
             about: ErrorAbout::Request,
         })
     };
-    let Ok(asked) = hermitty_grant::ServiceUrl::parse(asked, hermitty_grant::Service::Relay) else {
+    let Ok(asked) = crabitty_grant::ServiceUrl::parse(asked, crabitty_grant::Service::Relay) else {
         return refuse("the push target's relay URL is not a service URL");
     };
     let enrolled = relay.and_then(|r| r.status().enrollment.map(|e| e.url));
@@ -796,7 +796,7 @@ fn push_relay_refusal(
         );
     };
     // Scheme and host case and the default port do not tell relays apart.
-    let norm = |u: &hermitty_grant::ServiceUrl| {
+    let norm = |u: &crabitty_grant::ServiceUrl| {
         let (base, origin) = (u.base(), u.origin());
         let path = base[origin.len()..].to_owned();
         let mut o = origin.to_ascii_lowercase();
@@ -807,7 +807,7 @@ fn push_relay_refusal(
         }
         o + &path
     };
-    match hermitty_grant::ServiceUrl::parse(&enrolled, hermitty_grant::Service::Relay) {
+    match crabitty_grant::ServiceUrl::parse(&enrolled, crabitty_grant::Service::Relay) {
         Ok(e) if norm(&e) == norm(&asked) => None,
         _ => refuse(
             "the push target names a relay other than the one this daemon is enrolled with; a \
@@ -819,8 +819,8 @@ fn push_relay_refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_session_proto::msg::{DeviceRole, DialTarget, InviteVia, Role, ServiceKind};
-    use hermitty_session_transport::DeviceRef;
+    use crabitty_session_proto::msg::{DeviceRole, DialTarget, InviteVia, Role, ServiceKind};
+    use crabitty_session_transport::DeviceRef;
 
     fn peer(kind: PeerKind, device: Option<&str>) -> PeerInfo {
         PeerInfo {
@@ -873,7 +873,7 @@ mod tests {
 
     #[test]
     fn every_phase6_kind_is_routed_or_daemon_to_client() {
-        use hermitty_session_proto::msg::{IdentityWhich, ServiceKind as S};
+        use crabitty_session_proto::msg::{IdentityWhich, ServiceKind as S};
         let requests = [
             ControlMsg::DevicesList,
             ControlMsg::DaemonInfo,
@@ -899,7 +899,7 @@ mod tests {
     /// `SyncNow` from any admin.
     #[test]
     fn the_j2_kinds_follow_their_transport_rules() {
-        use hermitty_session_proto::msg::{PairTarget, Platform, RotationStep};
+        use crabitty_session_proto::msg::{PairTarget, Platform, RotationStep};
         let tls = peer(PeerKind::Tls, Some(&"ab".repeat(16)));
         let broker = peer(PeerKind::Broker, Some(&"ab".repeat(16)));
         let ssh = peer(PeerKind::Ssh, None);
@@ -987,7 +987,7 @@ mod tests {
                 finished: false,
             },
             ControlMsg::BrokerLinkStatusReply {
-                state: hermitty_session_proto::msg::BrokerState::Off,
+                state: crabitty_session_proto::msg::BrokerState::Off,
                 limits: Vec::new(),
                 last_refusal: None,
                 error: None,
@@ -1007,13 +1007,13 @@ mod tests {
     fn broker_status_is_cut_to_the_caps() {
         struct B;
         impl crate::msg::BrokerPort for B {
-            fn state(&self) -> hermitty_session_proto::msg::BrokerState {
-                hermitty_session_proto::msg::BrokerState::Refused {
+            fn state(&self) -> crabitty_session_proto::msg::BrokerState {
+                crabitty_session_proto::msg::BrokerState::Refused {
                     reason: "r".repeat(300),
                     limit: Some("l".repeat(100)),
                 }
             }
-            fn ticket(&self, _: &KeyId) -> Option<(hermitty_broker_client::Ticket, String)> {
+            fn ticket(&self, _: &KeyId) -> Option<(crabitty_broker_client::Ticket, String)> {
                 None
             }
             fn deny(&self, _: Vec<[u8; 16]>) {}
@@ -1026,14 +1026,14 @@ mod tests {
             fn last_error(&self) -> Option<String> {
                 Some("e".repeat(400))
             }
-            fn reconfigure(&self, _: &hermitty_config::Config) {}
+            fn reconfigure(&self, _: &crabitty_config::Config) {}
             fn stop(&self) {}
         }
         let m = broker_status(&B);
         let mut wire = Vec::new();
-        hermitty_session_proto::Encoder::new(hermitty_session_proto::MAX_MAX_FRAME, false)
+        crabitty_session_proto::Encoder::new(crabitty_session_proto::MAX_MAX_FRAME, false)
             .encode(
-                &hermitty_session_proto::Message::Control(m.clone()),
+                &crabitty_session_proto::Message::Control(m.clone()),
                 &mut wire,
             )
             .expect("within the caps");
@@ -1047,7 +1047,7 @@ mod tests {
     /// with.
     #[test]
     fn a_push_target_on_another_relay_is_refused() {
-        use hermitty_session_proto::msg::{
+        use crabitty_session_proto::msg::{
             HeartbeatResult, RelayEnrollment, RelayStatusReply, WatchGranted, WatchRequest,
         };
         struct Relay(Option<&'static str>);
@@ -1104,20 +1104,20 @@ mod tests {
     /// untrusted and cleaned on the way out.
     #[test]
     fn device_left_carries_its_schema_and_untrusted_name() {
-        let host = hermitty_notify::HostRef {
+        let host = crabitty_notify::HostRef {
             id: "3f9c0a1e5b7d2c48".into(),
             label: "prod1".into(),
             tags: Vec::new(),
         };
         let e = device_left_event(&host, &KeyId([0xab; 16]), "phone\u{1b}[31m", 1);
-        assert_eq!(e.kind, hermitty_notify::EventKind::DeviceLeft);
+        assert_eq!(e.kind, crabitty_notify::EventKind::DeviceLeft);
         assert_eq!(e.kind.as_type(), "device.left");
         assert_eq!(e.data["key_id"], "ab".repeat(16));
         assert_eq!(e.data.len(), 2);
         assert_eq!(e.untrusted, vec!["data.name".to_owned()]);
-        let back = hermitty_notify::Event::from_json(
+        let back = crabitty_notify::Event::from_json(
             &e.to_json(),
-            &hermitty_notify::EventLimits::default(),
+            &crabitty_notify::EventLimits::default(),
         )
         .unwrap();
         assert!(!back.data["name"].as_str().unwrap().contains('\u{1b}'));

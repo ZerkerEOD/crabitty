@@ -9,7 +9,7 @@
 //!   reference engine does not know is skipped; one the engine under test does
 //!   not know, but the reference does, is a divergence.
 
-use hermitty_vt_core::{CellState, CursorState, Engine, Mode, Screen, Size};
+use crabitty_vt_core::{CellState, CursorState, Engine, Mode, Screen, Size};
 
 /// Modes compared at every checkpoint, with a short label for reports.
 pub const TRACKED_MODES: &[(Mode, &str)] = &[
@@ -94,7 +94,7 @@ impl Snapshot {
         for row in &self.rows {
             let mut line = String::new();
             for cell in row.cells.iter().flatten() {
-                if cell.width == hermitty_vt_core::CellWidth::Continuation {
+                if cell.width == crabitty_vt_core::CellWidth::Continuation {
                     continue;
                 }
                 if cell.text.is_empty() {

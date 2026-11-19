@@ -7,14 +7,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hermitty_crypto::{Identity, KeySigner};
-use hermitty_grant::Service;
-use hermitty_grant::testing::{Claims, TestGrantKey};
-use hermitty_relay_client::encoding::{b64_encode, hex_decode};
-use hermitty_relay_client::{
+use crabitty_crypto::{Identity, KeySigner};
+use crabitty_grant::Service;
+use crabitty_grant::testing::{Claims, TestGrantKey};
+use crabitty_relay_client::encoding::{b64_encode, hex_decode};
+use crabitty_relay_client::{
     Clock, Exchange, HttpRequest, ManualClock, header_names, signed_bytes,
 };
-use hermitty_sync::header_name;
+use crabitty_sync::header_name;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -131,7 +131,7 @@ pub fn identity_of_scalar(hex: &str) -> Identity {
 /// ignores grants).
 pub fn mint_grant(
     key: Option<&TestGrantKey>,
-    sub: hermitty_crypto::KeyId,
+    sub: crabitty_crypto::KeyId,
     acct: [u8; 16],
     now_ms: u64,
 ) -> String {
@@ -157,7 +157,7 @@ pub fn run(v: &Vector, t: &Target) -> Result<usize, String> {
     for (name, d) in &v.keys {
         devs.insert(name, (identity_of_scalar(d), 0));
     }
-    let prefix = hermitty_brand::PROTOCOL_HEADER_PREFIX;
+    let prefix = crabitty_brand::PROTOCOL_HEADER_PREFIX;
     let mut skipped = 0;
     for (i, s) in v.steps.iter().enumerate() {
         let where_ = format!("{} step {i} ({} {})", v.name, s.method, s.target);

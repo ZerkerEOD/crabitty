@@ -10,9 +10,9 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use hermitty_core::plugins::CoreEvent;
+use crabitty_core::plugins::CoreEvent;
 
-use crate::bindings::plugin::hermitty::plugin::events::{Event, Kinds};
+use crate::bindings::plugin::crabitty::plugin::events::{Event, Kinds};
 
 /// Most queued events per plugin.
 pub const MAX_EVENTS: usize = 1024;

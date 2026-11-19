@@ -9,13 +9,13 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use hermitty_session_client::blobs::PUSH_GRACE;
-use hermitty_session_proto::ids::{Instance, PaneId};
-use hermitty_session_proto::msg::{ControlMsg, GoneReason, Role, SnapshotMode, StreamMsg};
-use hermitty_session_proto::snapshot::{EncodeOptions, encode};
-use hermitty_session_proto::{Message, features};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::snapshot::SaveOptions;
+use crabitty_session_client::blobs::PUSH_GRACE;
+use crabitty_session_proto::ids::{Instance, PaneId};
+use crabitty_session_proto::msg::{ControlMsg, GoneReason, Role, SnapshotMode, StreamMsg};
+use crabitty_session_proto::snapshot::{EncodeOptions, encode};
+use crabitty_session_proto::{Message, features};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::snapshot::SaveOptions;
 use support::{FakeDaemon, attach, doc, snapshot};
 
 const PANE: PaneId = PaneId(100);
@@ -43,7 +43,7 @@ fn transmit(id: u32, side: u32) -> Vec<u8> {
 /// A byte-mode snapshot at `seq` of an engine holding image `id`, its
 /// pixels left out (a blob the client must fetch); and that blob's hash.
 fn image_snapshot(id: u32, seq: u64) -> (Message, [u8; 32]) {
-    let mut t = Terminal::new(hermitty_vt_core::Config::default());
+    let mut t = Terminal::new(crabitty_vt_core::Config::default());
     t.advance(&transmit(id, 8));
     let e = encode(
         &t.save_state(&SaveOptions::default()),

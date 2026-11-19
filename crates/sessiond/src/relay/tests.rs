@@ -17,12 +17,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hermitty_crypto::{KeyStore as _, MemoryKeyStore};
-use hermitty_notify::{Event, EventKind, HostRef};
-use hermitty_relay_client::{
+use crabitty_crypto::{KeyStore as _, MemoryKeyStore};
+use crabitty_notify::{Event, EventKind, HostRef};
+use crabitty_relay_client::{
     Exchange, ExchangeError, HttpRequest, HttpResponse, ManualClock, RelayUrl, Sequencer,
 };
-use hermitty_session_proto::msg::{ControlMsg, ErrorCode, HeartbeatResult, WatchRequest};
+use crabitty_session_proto::msg::{ControlMsg, ErrorCode, HeartbeatResult, WatchRequest};
 
 use super::exchange::{AddressPolicy, Exchanges, Resolve};
 use super::state::{StateFile, StateSeqStore};
@@ -195,19 +195,19 @@ impl Rig {
     fn opts(&self, name: &str, store: &Arc<MemoryKeyStore>, host: &HostRef) -> RelayOptions {
         let dir = self._tmp.0.join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        let config = hermitty_config::remote::Relay {
-            interval: hermitty_config::units::Duration::from_secs(60),
-            deadline: hermitty_config::units::Duration::from_secs(180),
+        let config = crabitty_config::remote::Relay {
+            interval: crabitty_config::units::Duration::from_secs(60),
+            deadline: crabitty_config::units::Duration::from_secs(180),
             ..Default::default()
         };
         let mut o = RelayOptions::new(
             dir,
-            Some(Arc::clone(store) as Arc<dyn hermitty_crypto::KeyStore>),
+            Some(Arc::clone(store) as Arc<dyn crabitty_crypto::KeyStore>),
             host.clone(),
             config,
         );
         o.exchanges = Some(Arc::new(NetExchanges(Arc::clone(&self.net))));
-        o.clock = Arc::clone(&self.clock) as Arc<dyn hermitty_relay_client::Clock>;
+        o.clock = Arc::clone(&self.clock) as Arc<dyn crabitty_relay_client::Clock>;
         o.poll_wait_s = 0;
         o.max_wait = Duration::from_millis(5);
         o
@@ -279,7 +279,7 @@ fn enroll(d: &Daemon) {
 
 /// The watch handshake of spec 15.2 as `ctl relay watch` drives it: the
 /// watcher's device key, the host's grant, the watcher's install.
-fn handshake(host: &Daemon, watcher: &Daemon) -> hermitty_session_proto::msg::WatchGranted {
+fn handshake(host: &Daemon, watcher: &Daemon) -> crabitty_session_proto::msg::WatchGranted {
     let ControlMsg::IdentityKey { key_id, public } =
         watcher.svc.answer(true, ControlMsg::IdentityRequest)
     else {
@@ -287,7 +287,7 @@ fn handshake(host: &Daemon, watcher: &Daemon) -> hermitty_session_proto::msg::Wa
     };
     assert_eq!(public.len(), 65);
     assert_eq!(
-        hermitty_crypto::PublicKey::from_sec1(&public)
+        crabitty_crypto::PublicKey::from_sec1(&public)
             .unwrap()
             .key_id()
             .0,
@@ -323,12 +323,12 @@ fn enrolment_records_the_relay_and_key_id_and_heartbeats_on_time() {
     // The key id is in the state file for the next start's hello and
     // host id, and the key itself only in the key store.
     let cached = super::cached_key_id(&d.dir).unwrap();
-    assert_eq!(hermitty_relay_client::encoding::hex_encode(&cached), key);
+    assert_eq!(crabitty_relay_client::encoding::hex_encode(&cached), key);
     let text = std::fs::read_to_string(d.dir.join(super::STATE_FILE)).unwrap();
     assert!(text.contains(RELAY) && !text.contains("tok-1"), "{text}");
     assert!(
         d.store
-            .get(hermitty_brand::APP_ID, crate::access_log::IDENTITY_NAME)
+            .get(crabitty_brand::APP_ID, crate::access_log::IDENTITY_NAME)
             .unwrap()
             .is_some()
     );
@@ -442,13 +442,13 @@ fn a_paired_watch_keeps_its_push_flag_across_a_reseal() {
     enroll(&host);
     let watcher = rig.daemon("watcher");
     let phase5 = handshake(&host, &watcher);
-    let device = hermitty_crypto::Identity::generate().unwrap();
+    let device = crabitty_crypto::Identity::generate().unwrap();
     let w = host
         .svc
         .watch_paired(&device.public(), "phone", &[0x5a; 32], true)
         .unwrap();
     let pushes = |h: &[u8; 16]| {
-        rig.relay.state.lock().unwrap().watches[&hermitty_relay_client::encoding::hex_encode(h)]
+        rig.relay.state.lock().unwrap().watches[&crabitty_relay_client::encoding::hex_encode(h)]
             .push
     };
     assert!(pushes(&w.handle));
@@ -497,18 +497,18 @@ fn a_paired_watch_keeps_its_push_flag_across_a_reseal() {
 #[test]
 fn a_paired_watch_is_resealed_when_its_notify_epoch_rolls_over() {
     use crate::push::RelayLink as _;
-    use hermitty_relay_client::{NotifyKey, open_notice};
+    use crabitty_relay_client::{NotifyKey, open_notice};
     let rig = Rig::new();
     let store = Arc::new(MemoryKeyStore::default());
     let host = rig.daemon_in("host", Arc::clone(&store), |_| {});
     enroll(&host);
-    let device = hermitty_crypto::Identity::generate().unwrap();
+    let device = crabitty_crypto::Identity::generate().unwrap();
     let (k1, k2) = ([0x11; 32], [0x22; 32]);
     let w = host
         .svc
         .watch_paired(&device.public(), "phone", &k1, true)
         .unwrap();
-    let hex = hermitty_relay_client::encoding::hex_encode(&w.handle);
+    let hex = crabitty_relay_client::encoding::hex_encode(&w.handle);
     let sealed = || {
         let st = rig.relay.state.lock().unwrap();
         let x = &st.watches[&hex];
@@ -519,11 +519,11 @@ fn a_paired_watch_is_resealed_when_its_notify_epoch_rolls_over() {
 
     // The rollover as the registry reports it: the entry with the new
     // epoch, whose key the service agent stored first.
-    let entry = hermitty_pairing::DeviceEntry {
+    let entry = crabitty_pairing::DeviceEntry {
         key: device.public(),
         name: "phone".into(),
-        platform: hermitty_pairing::Platform::Android,
-        role: hermitty_pairing::Role::ReadWrite,
+        platform: crabitty_pairing::Platform::Android,
+        role: crabitty_pairing::Role::ReadWrite,
         added_by: "local".into(),
         added_ms: 1,
         expires_ms: None,
@@ -563,7 +563,7 @@ fn a_paired_watch_is_resealed_when_its_notify_epoch_rolls_over() {
     assert!(st.grants[0].push);
 
     // A device this daemon granted no watch: nothing to re-seal.
-    let other = hermitty_crypto::Identity::generate().unwrap();
+    let other = crabitty_crypto::Identity::generate().unwrap();
     assert_eq!(host.svc.reseal_paired(&other.public(), &k2), Ok(false));
     assert_eq!(host.svc.core().state.get().grants.len(), 1);
     host.svc.stop(false);
@@ -572,15 +572,15 @@ fn a_paired_watch_is_resealed_when_its_notify_epoch_rolls_over() {
 /// A key store that refuses everything, as a locked keyring does.
 struct Locked;
 
-impl hermitty_crypto::KeyStore for Locked {
-    fn get(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, hermitty_crypto::CryptoError> {
-        Err(hermitty_crypto::CryptoError::Store("locked".into()))
+impl crabitty_crypto::KeyStore for Locked {
+    fn get(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, crabitty_crypto::CryptoError> {
+        Err(crabitty_crypto::CryptoError::Store("locked".into()))
     }
-    fn put(&self, _: &str, _: &str, _: &[u8]) -> Result<(), hermitty_crypto::CryptoError> {
-        Err(hermitty_crypto::CryptoError::Store("locked".into()))
+    fn put(&self, _: &str, _: &str, _: &[u8]) -> Result<(), crabitty_crypto::CryptoError> {
+        Err(crabitty_crypto::CryptoError::Store("locked".into()))
     }
-    fn delete(&self, _: &str, _: &str) -> Result<(), hermitty_crypto::CryptoError> {
-        Err(hermitty_crypto::CryptoError::Store("locked".into()))
+    fn delete(&self, _: &str, _: &str) -> Result<(), crabitty_crypto::CryptoError> {
+        Err(crabitty_crypto::CryptoError::Store("locked".into()))
     }
 }
 
@@ -621,14 +621,14 @@ fn a_locked_key_store_never_blocks_start_or_status() {
 #[test]
 fn the_seq_store_persists_reserves_ahead_and_ignores_replay() {
     let tmp = TempDir::new("seq");
-    let key = hermitty_crypto::KeyId([7; 16]);
+    let key = crabitty_crypto::KeyId([7; 16]);
     let used = {
         let st = StateFile::open(&tmp.0).unwrap();
         let s = Sequencer::new(Box::new(StateSeqStore(Arc::clone(&st))));
         let mut last = 0;
         for _ in 0..40 {
             last = s
-                .begin(key, hermitty_relay_client::Role::Daemon, RELAY)
+                .begin(key, crabitty_relay_client::Role::Daemon, RELAY)
                 .unwrap()
                 .seq();
         }
@@ -639,7 +639,7 @@ fn the_seq_store_persists_reserves_ahead_and_ignores_replay() {
     let st = StateFile::open(&tmp.0).unwrap();
     let s = Sequencer::new(Box::new(StateSeqStore(Arc::clone(&st))));
     let next = s
-        .begin(key, hermitty_relay_client::Role::Device, RELAY)
+        .begin(key, crabitty_relay_client::Role::Device, RELAY)
         .unwrap()
         .seq();
     assert!(next > used, "{next} after {used}");
@@ -697,7 +697,7 @@ fn watch_handshake_then_unreachable_and_recovered_on_the_watchers_bus() {
     let watcher = rig.daemon("watcher");
     enroll(&host);
     let g = handshake(&host, &watcher);
-    let hex = hermitty_relay_client::encoding::hex_encode(&g.handle);
+    let hex = crabitty_relay_client::encoding::hex_encode(&g.handle);
     // K_notify is in both key stores, never in a state file.
     let svc = watch_key_service();
     assert_eq!(
@@ -717,8 +717,8 @@ fn watch_handshake_then_unreachable_and_recovered_on_the_watchers_bus() {
     );
     for d in [&host, &watcher] {
         let text = std::fs::read_to_string(d.dir.join(super::STATE_FILE)).unwrap();
-        let k = hermitty_relay_client::encoding::b64_encode(&g.k_notify);
-        let kh = hermitty_relay_client::encoding::hex_encode(&g.k_notify);
+        let k = crabitty_relay_client::encoding::b64_encode(&g.k_notify);
+        let kh = crabitty_relay_client::encoding::hex_encode(&g.k_notify);
         assert!(!text.contains(&k) && !text.contains(&kh));
     }
     let hs = host.svc.status_now().enrollment.unwrap();
@@ -744,7 +744,7 @@ fn watch_handshake_then_unreachable_and_recovered_on_the_watchers_bus() {
         !watcher.bus.of(EventKind::HostUnreachable).is_empty()
     });
     let e = &watcher.bus.of(EventKind::HostUnreachable)[0];
-    assert_eq!(e.origin, hermitty_notify::Origin::Relay);
+    assert_eq!(e.origin, crabitty_notify::Origin::Relay);
     assert_eq!(e.host.id, host.host.id);
     assert_eq!(e.host.label, "host-label");
     assert_eq!(e.host.tags, vec!["prod".to_string()]);
@@ -817,7 +817,7 @@ fn unwatch_on_both_sides_and_unknown_handles() {
     );
     assert!(rig.relay.state.lock().unwrap().watches.is_empty());
     assert_eq!(host.svc.status_now().enrollment.unwrap().watchers, 0);
-    let hex = hermitty_relay_client::encoding::hex_encode(&g.handle);
+    let hex = crabitty_relay_client::encoding::hex_encode(&g.handle);
     assert!(
         host.store
             .get(&watch_key_service(), &format!("grant-{hex}"))
@@ -892,7 +892,7 @@ fn requests_need_an_admin_and_are_checked() {
         ControlMsg::RelayStatusReply(_)
     ));
     // Not enrolled: no grant.
-    let id = hermitty_crypto::Identity::generate().unwrap();
+    let id = crabitty_crypto::Identity::generate().unwrap();
     let r = d.svc.answer(
         true,
         ControlMsg::WatchRequest(WatchRequest {
@@ -963,7 +963,7 @@ fn requests_need_an_admin_and_are_checked() {
     );
     // Malformed grants are refused by the watcher.
     let w = rig.daemon("watcher");
-    let mut g = hermitty_session_proto::msg::WatchGranted {
+    let mut g = crabitty_session_proto::msg::WatchGranted {
         handle: [1; 16],
         k_notify: [2; 32],
         relay_url: "http://relay.test/path".into(),
@@ -1051,7 +1051,7 @@ fn a_hostile_grant_relay_url_is_held_to_the_address_policy() {
     ));
     // Installing it is allowed (the user confirmed the origin); polling
     // it fails without reaching any relay.
-    let g = hermitty_session_proto::msg::WatchGranted {
+    let g = crabitty_session_proto::msg::WatchGranted {
         handle: [1; 16],
         k_notify: [2; 32],
         relay_url: "http://evil.example".into(),
@@ -1090,7 +1090,7 @@ fn a_slow_relay_never_blocks_status_and_queues_are_bounded() {
     }
     assert!(started.elapsed() < Duration::from_millis(100));
     // Requests pile up only to the queue's size; the rest are refused.
-    let id = hermitty_crypto::Identity::generate().unwrap();
+    let id = crabitty_crypto::Identity::generate().unwrap();
     let svc = Arc::clone(&d.svc);
     let point = id.public().sec1().to_vec();
     let workers: Vec<_> = (0..super::QUEUE + 8)
@@ -1136,7 +1136,7 @@ fn notices_the_watcher_does_not_hold_or_cannot_open_raise_nothing() {
     let g = handshake(&host, &watcher);
     let device = watcher.svc.core().ids.loaded().unwrap().key_id().hex();
     let real = rig.relay.state.lock().unwrap().watches
-        [&hermitty_relay_client::encoding::hex_encode(&g.handle)]
+        [&crabitty_relay_client::encoding::hex_encode(&g.handle)]
         .unreachable
         .clone();
     // A foreign handle, a forged blob, and a real blob under the wrong kind.
@@ -1150,13 +1150,13 @@ fn notices_the_watcher_does_not_hold_or_cannot_open_raise_nothing() {
             (1, "ab".repeat(16), "unreachable", real.clone()),
             (
                 2,
-                hermitty_relay_client::encoding::hex_encode(&g.handle),
+                crabitty_relay_client::encoding::hex_encode(&g.handle),
                 "unreachable",
                 forged,
             ),
             (
                 3,
-                hermitty_relay_client::encoding::hex_encode(&g.handle),
+                crabitty_relay_client::encoding::hex_encode(&g.handle),
                 "recovered",
                 real,
             ),
@@ -1218,7 +1218,7 @@ fn a_relay_down_for_ten_minutes_is_a_local_diagnostic_not_a_host_event() {
 }
 
 impl RelayService {
-    fn status_now(&self) -> hermitty_session_proto::msg::RelayStatusReply {
+    fn status_now(&self) -> crabitty_session_proto::msg::RelayStatusReply {
         crate::msg::RelayPort::status(self)
     }
 }
@@ -1249,7 +1249,7 @@ mod exchange_tests {
     use std::net::{IpAddr, TcpListener};
     use std::sync::atomic::AtomicBool;
 
-    use hermitty_plugin_host::net_helper::{HelperRequest, HelperResponse};
+    use crabitty_plugin_host::net_helper::{HelperRequest, HelperResponse};
 
     use super::super::exchange::{HelperExchange, check_addr, wipe_headers};
     use super::*;
@@ -1495,7 +1495,7 @@ mod exchange_tests {
         let p = exe
             .parent()?
             .parent()?
-            .join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
+            .join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME);
         p.is_file().then_some(p)
     }
 
@@ -1506,7 +1506,7 @@ mod exchange_tests {
         let Some(tool) = plugin_tool() else {
             eprintln!(
                 "skipped: {} is not built beside the tests (`cargo build --bins`)",
-                hermitty_brand::PLUGIN_TOOL_BINARY_NAME
+                crabitty_brand::PLUGIN_TOOL_BINARY_NAME
             );
             return;
         };

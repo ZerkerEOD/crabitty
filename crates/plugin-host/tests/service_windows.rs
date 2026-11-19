@@ -17,16 +17,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_plugin_api::{Capability, TrustLevel};
-use hermitty_plugin_host::service::{
+use crabitty_plugin_api::{Capability, TrustLevel};
+use crabitty_plugin_host::service::{
     LaunchPlan, SERVICE_MEMORY, ServiceContext, ServiceHandle, Timing, launch_with,
 };
-use hermitty_plugin_host::service_broker::{Broker, BrokerConfig, MemoryAudit};
-use hermitty_plugin_rpc::api::ActionContext;
+use crabitty_plugin_host::service_broker::{Broker, BrokerConfig, MemoryAudit};
+use crabitty_plugin_rpc::api::ActionContext;
 
 fn in_service_role() -> bool {
-    std::env::var_os(hermitty_plugin_rpc::client::env_var(
-        hermitty_brand::ENV_PREFIX,
+    std::env::var_os(crabitty_plugin_rpc::client::env_var(
+        crabitty_brand::ENV_PREFIX,
     ))
     .is_some()
 }
@@ -37,7 +37,7 @@ fn service_role() {
     if !in_service_role() {
         return;
     }
-    let code = hermitty_plugin_rpc::test_service::main();
+    let code = crabitty_plugin_rpc::test_service::main();
     // Do not let the test harness run anything else in the plugin.
     std::process::exit(if code == std::process::ExitCode::SUCCESS {
         0
@@ -131,7 +131,7 @@ impl Fixture {
     }
 
     fn broker(&self, granted: &[&str]) -> Arc<Broker> {
-        let layout = hermitty_plugin_package::store::Layout {
+        let layout = crabitty_plugin_package::store::Layout {
             data: self.path("app/data"),
             state: self.path("app/state"),
             cache: self.path("app/cache"),

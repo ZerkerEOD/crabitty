@@ -92,7 +92,7 @@ impl Tx {
         opcode: Opcode,
         payload: &[u8],
     ) -> Result<(), WsError> {
-        let mask = hermitty_crypto::random::<4>()
+        let mask = crabitty_crypto::random::<4>()
             .map_err(|_| WsError::Io(io::Error::other("no random source for the frame mask")))?;
         self.wbuf.clear();
         frame::encode_client_parts(true, opcode, payload, mask, &mut self.wbuf);

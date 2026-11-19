@@ -46,8 +46,8 @@ impl Limits {
     /// From `[plugins]`, then lowered (never raised) by the manifest's
     /// `[limits]` request.
     pub fn from_config(
-        cfg: &hermitty_config::model::Plugins,
-        req: &hermitty_plugin_api::manifest::LimitsRequest,
+        cfg: &crabitty_config::model::Plugins,
+        req: &crabitty_plugin_api::manifest::LimitsRequest,
     ) -> Self {
         let mut l = Self {
             memory: (cfg.memory_limit_mb as usize) << 20,
@@ -265,13 +265,13 @@ impl Runtime {
     /// first frame; the session daemon's has no such gate (remote-sessions
     /// spec 16.1) and is created at its first component activation.
     pub fn for_mode(mode: crate::bridge::HostMode) -> Result<Self, RuntimeError> {
-        if mode == crate::bridge::HostMode::Gui && !hermitty_core::trace::first_frame_presented() {
+        if mode == crate::bridge::HostMode::Gui && !crabitty_core::trace::first_frame_presented() {
             return Err(RuntimeError::BeforeFirstFrame);
         }
         let engine = wasmtime::Engine::new(&engine_config())
             .map_err(|e| RuntimeError::Engine(e.to_string()))?;
         let ticker = EpochTicker::start(engine.clone());
-        hermitty_core::trace::mark_once("plugin_runtime_ready");
+        crabitty_core::trace::mark_once("plugin_runtime_ready");
         Ok(Self {
             engine,
             ticker,
@@ -326,8 +326,8 @@ mod tests {
 
     #[test]
     fn limits_only_go_down() {
-        let cfg = hermitty_config::model::Plugins::default();
-        let mut req = hermitty_plugin_api::manifest::LimitsRequest::default();
+        let cfg = crabitty_config::model::Plugins::default();
+        let mut req = crabitty_plugin_api::manifest::LimitsRequest::default();
         assert_eq!(Limits::from_config(&cfg, &req).memory, 64 << 20);
         req.memory_mb = Some(16);
         req.call_timeout_ms = Some(60_000);

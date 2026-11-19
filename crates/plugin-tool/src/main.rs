@@ -15,7 +15,7 @@ mod sandbox_exec;
 
 use std::process::ExitCode;
 
-use hermitty_plugin_api::{Manifest, PluginKind, TrustLevel};
+use crabitty_plugin_api::{Manifest, PluginKind, TrustLevel};
 
 mod aot;
 mod askpass;
@@ -87,7 +87,7 @@ const COMMANDS: &[(&str, &str)] = &[
 fn usage() -> String {
     let mut s = format!(
         "usage: {} +plugin <command>\n\ncommands:\n",
-        hermitty_brand::BINARY_NAME
+        crabitty_brand::BINARY_NAME
     );
     for (c, d) in COMMANDS {
         s.push_str(&format!("  {c:<28} {d}\n"));
@@ -151,7 +151,7 @@ fn verify(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match hermitty_plugin_package::signature::verify_detached(&data, &sig, &[key.as_str()]) {
+    match crabitty_plugin_package::signature::verify_detached(&data, &sig, &[key.as_str()]) {
         Ok((_, comment)) => {
             println!("good signature; trusted comment: {comment}");
             ExitCode::SUCCESS
@@ -178,9 +178,9 @@ fn main() -> ExitCode {
         Some("--version") => {
             println!(
                 "{} {} (plugin API {})",
-                hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+                crabitty_brand::PLUGIN_TOOL_BINARY_NAME,
                 env!("CARGO_PKG_VERSION"),
-                hermitty_plugin_api::API_VERSION
+                crabitty_plugin_api::API_VERSION
             );
             ExitCode::SUCCESS
         }
@@ -209,7 +209,7 @@ fn main() -> ExitCode {
         {
             eprintln!(
                 "{}: `{cmd}` is not implemented yet (Phase 4 skeleton)",
-                hermitty_brand::PLUGIN_TOOL_BINARY_NAME
+                crabitty_brand::PLUGIN_TOOL_BINARY_NAME
             );
             ExitCode::from(2)
         }

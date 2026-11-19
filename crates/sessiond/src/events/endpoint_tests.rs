@@ -1,13 +1,13 @@
-//! Tests of [`hermitty_notify::endpoint`] (shared with the GUI) that need
+//! Tests of [`crabitty_notify::endpoint`] (shared with the GUI) that need
 //! the plugin host's grammar: its grants admit exactly the channel's
 //! endpoint in the broker's own terms, and its private-address rule is the
 //! broker's.
 
 use std::net::IpAddr;
 
-use hermitty_notify::endpoint::*;
-use hermitty_plugin_api::Capability;
-use hermitty_plugin_host::net::{Pattern, Url};
+use crabitty_notify::endpoint::*;
+use crabitty_plugin_api::Capability;
+use crabitty_plugin_host::net::{Pattern, Url};
 use serde_json::Value;
 
 /// The table shared with the bundled plugins' tests.
@@ -297,7 +297,7 @@ fn the_private_address_rule_is_the_brokers() {
     for a in addrs {
         assert_eq!(
             special_address(a),
-            hermitty_plugin_host::net::is_special(a),
+            crabitty_plugin_host::net::is_special(a),
             "{a}"
         );
     }
@@ -319,26 +319,26 @@ server = "http://10.0.0.5:8080"
 "#
     .parse()
     .unwrap();
-    let (rules, diags) = hermitty_notify::RuleSet::load(&t);
+    let (rules, diags) = crabitty_notify::RuleSet::load(&t);
     assert!(diags.is_empty(), "{diags:?}");
     let spec = rules.channel("phone").unwrap().clone();
-    let host = hermitty_notify::HostRef {
+    let host = crabitty_notify::HostRef {
         id: "0123456789abcdef".into(),
         label: "h".into(),
         tags: Vec::new(),
     };
-    let e = hermitty_notify::Event::new(
-        hermitty_notify::EventKind::Bell,
-        hermitty_notify::Origin::Daemon,
+    let e = crabitty_notify::Event::new(
+        crabitty_notify::EventKind::Bell,
+        crabitty_notify::Origin::Daemon,
         host,
         1_794_837_787_412,
     );
-    let mut d = hermitty_notify::Delivery {
+    let mut d = crabitty_notify::Delivery {
         event: e,
         channel: "phone".into(),
         kind: "ntfy".into(),
         rule: "r".into(),
-        template: hermitty_notify::Template::Short,
+        template: crabitty_notify::Template::Short,
         include_command: false,
         attempt: 0,
     };

@@ -13,11 +13,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_broker_client::{
+use crabitty_broker_client::{
     AddressPolicy, BrokerState, BrokerUrl, DaemonLink, LinkClock, LinkOptions, LinkTiming,
     LinkWake, RendezvousSink, SystemLinkClock,
 };
-use hermitty_crypto::KeySigner;
+use crabitty_crypto::KeySigner;
 
 /// What runs before every reconnection of a link.
 pub type ReconnectHook = Arc<dyn Fn() + Send + Sync>;

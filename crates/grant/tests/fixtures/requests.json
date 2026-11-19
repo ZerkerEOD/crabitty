@@ -4,38 +4,38 @@
     {
       "name": "one device, no name",
       "endpoint": "grant",
-      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"class\":\"device\",\"platform\":\"linux\",\"install_id\":\"00112233445566778899aabbccddeeff\"}]}",
+      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"class\":\"device\",\"platform\":\"linux\",\"install_id\":\"00112233445566778899aabbccddeeff\"}]}",
       "valid": true,
       "subs": [
-        "3c416e2a38358421d89727170529294a"
+        "492e3aeffeee0a0908e6f8365a3a5acd"
       ]
     },
     {
       "name": "device and daemon, a name with a non-ASCII character and a quote",
       "endpoint": "grant",
-      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"class\":\"device\",\"platform\":\"windows\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"name\":\"Ana's laptop é\\\"\"},{\"key\":\"BBSMKPOAQhTqu4CW2VGNiFoS92k5wiRm8eRZdjJPJMn2g_GhsIKu6c3-DyvwO5NHeGWsgMaMsDirC0B61l6d4TQ\",\"class\":\"daemon\",\"platform\":\"macos\",\"install_id\":\"ffeeddccbbaa99887766554433221100\"}]}",
+      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"class\":\"device\",\"platform\":\"windows\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"name\":\"Ana's laptop é\\\"\"},{\"key\":\"BI0LGjiyW8Cz_JRLDXJvUM6b-yIPQco1yMbgW7uEk7mk9xa0utmNLqNgN4czgzAGkDbzqAwFydr8zUwbj4utHSg\",\"class\":\"daemon\",\"platform\":\"macos\",\"install_id\":\"ffeeddccbbaa99887766554433221100\"}]}",
       "valid": true,
       "subs": [
-        "3c416e2a38358421d89727170529294a",
-        "a57b74e7ed37168063fa893c1eaf66f0"
+        "492e3aeffeee0a0908e6f8365a3a5acd",
+        "a4bd75dbf88afc2f7d9edaeb70e20ec5"
       ]
     },
     {
       "name": "platform ios",
       "endpoint": "grant",
-      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"class\":\"device\",\"platform\":\"ios\",\"install_id\":\"00112233445566778899aabbccddeeff\"}]}",
+      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"class\":\"device\",\"platform\":\"ios\",\"install_id\":\"00112233445566778899aabbccddeeff\"}]}",
       "valid": true,
       "subs": [
-        "3c416e2a38358421d89727170529294a"
+        "492e3aeffeee0a0908e6f8365a3a5acd"
       ]
     },
     {
       "name": "platform android",
       "endpoint": "grant",
-      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"class\":\"device\",\"platform\":\"android\",\"install_id\":\"00112233445566778899aabbccddeeff\"}]}",
+      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"class\":\"device\",\"platform\":\"android\",\"install_id\":\"00112233445566778899aabbccddeeff\"}]}",
       "valid": true,
       "subs": [
-        "3c416e2a38358421d89727170529294a"
+        "492e3aeffeee0a0908e6f8365a3a5acd"
       ]
     },
     {
@@ -47,67 +47,67 @@
     {
       "name": "17 subjects",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"}],\"v\":1}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"}],\"v\":1}",
       "valid": false
     },
     {
       "name": "a subject twice",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"},{\"class\":\"daemon\",\"install_id\":\"ffeeddccbbaa99887766554433221100\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"}],\"v\":1}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"},{\"class\":\"daemon\",\"install_id\":\"ffeeddccbbaa99887766554433221100\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"}],\"v\":1}",
       "valid": false
     },
     {
       "name": "version 2",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"}],\"v\":2}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"}],\"v\":2}",
       "valid": false
     },
     {
       "name": "unknown field",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"}],\"v\":1,\"x\":1}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"}],\"v\":1,\"x\":1}",
       "valid": false
     },
     {
       "name": "class phone",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"phone\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"}],\"v\":1}",
+      "body": "{\"subjects\":[{\"class\":\"phone\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"}],\"v\":1}",
       "valid": false
     },
     {
       "name": "platform uppercase",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"Linux\"}],\"v\":1}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"Linux\"}],\"v\":1}",
       "valid": false
     },
     {
       "name": "platform unknown",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"plan9\"}],\"v\":1}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"plan9\"}],\"v\":1}",
       "valid": false
     },
     {
       "name": "install id uppercase",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899AABBCCDDEEFF\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"}],\"v\":1}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899AABBCCDDEEFF\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"}],\"v\":1}",
       "valid": false
     },
     {
       "name": "install id 30 digits",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddee\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"platform\":\"linux\"}],\"v\":1}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddee\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"platform\":\"linux\"}],\"v\":1}",
       "valid": false
     },
     {
       "name": "name over 64 bytes",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I\",\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"platform\":\"linux\"}],\"v\":1}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ\",\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"platform\":\"linux\"}],\"v\":1}",
       "valid": false
     },
     {
       "name": "key compressed",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"AuFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAV\",\"platform\":\"linux\"}],\"v\":1}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"AjcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czT\",\"platform\":\"linux\"}],\"v\":1}",
       "valid": false
     },
     {
@@ -119,7 +119,7 @@
     {
       "name": "key padded",
       "endpoint": "grant",
-      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BOFkky9NjQAZhZQx4j-2PAOcfLJ3Pkvh7aKCfhtRjLAVfXcCl3y0Qrb7S0vNwxZOqFJcLdeW6dEZA7BD-7seZ7I=\",\"platform\":\"linux\"}],\"v\":1}",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BDcZhESTsQu08JvTqpvkdzKQC3HlfbJLcNm_osmf2czTBrsbo8CyusMZp16KLDjypUH0kiVfuufYrWcqnjk2YyQ=\",\"platform\":\"linux\"}],\"v\":1}",
       "valid": false
     },
     {

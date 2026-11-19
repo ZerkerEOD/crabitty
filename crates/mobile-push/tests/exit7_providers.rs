@@ -37,20 +37,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use hermitty_mobile_push::open::fuzz::MemoryStore;
-use hermitty_mobile_push::open::state::{HostEntry, PushFile, RelayEntry};
-use hermitty_mobile_push::open::{
+use crabitty_mobile_push::open::fuzz::MemoryStore;
+use crabitty_mobile_push::open::state::{HostEntry, PushFile, RelayEntry};
+use crabitty_mobile_push::open::{
     WEBPUSH_AUTH, WEBPUSH_PRIVATE, k_notify_name, push_service, relay_service, webpush,
 };
-use hermitty_mobile_push::{PushKeyStore, PushOpen, decode_field};
-use hermitty_relay_client::encoding::{b64_decode, b64_encode, hex_encode};
+use crabitty_mobile_push::{PushKeyStore, PushOpen, decode_field};
+use crabitty_relay_client::encoding::{b64_decode, b64_encode, hex_encode};
 use serde_json::Value;
 
 const COLLAPSE: &str = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
 
 fn skip(why: &str) {
     eprintln!("skipping: exit7_providers: {why}");
-    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)) {
+    if let Some(p) = std::env::var_os(format!("{}_TEST_SKIP_LOG", crabitty_brand::ENV_PREFIX)) {
         use std::io::Write as _;
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
@@ -64,11 +64,11 @@ fn skip(why: &str) {
 
 fn services_repo() -> Option<PathBuf> {
     let ok = |p: &Path| p.join("go.mod").is_file() && p.join("internal/push").is_dir();
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     if let Some(p) = std::env::var_os(var) {
         return Some(PathBuf::from(p)).filter(|p| ok(p));
     }
-    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    let dir = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&dir))
@@ -89,10 +89,10 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Self {
-        let r: [u8; 8] = hermitty_crypto::random().unwrap();
+        let r: [u8; 8] = crabitty_crypto::random().unwrap();
         let d = std::env::temp_dir().join(format!(
             "{}-exit7-{tag}-{}-{}",
-            hermitty_brand::DIR_NAME,
+            crabitty_brand::DIR_NAME,
             std::process::id(),
             hex_encode(&r)
         ));
@@ -401,7 +401,7 @@ impl PhoneState {
     fn open_h(&self, h: &str) -> PushOpen {
         let p = decode_field(h.to_owned()).expect("h is base64url");
         assert_eq!(p, self.sealed, "h carries P unchanged");
-        hermitty_mobile_push::open_push(
+        crabitty_mobile_push::open_push(
             self.dir.0.to_string_lossy().into_owned(),
             Arc::clone(&self.store) as Arc<dyn PushKeyStore>,
             p,
@@ -424,7 +424,7 @@ fn repo_or_skip() -> Option<PathBuf> {
     let Some(repo) = services_repo() else {
         skip(&format!(
             "the services checkout was not found (set {}_SERVICES_REPO)",
-            hermitty_brand::ENV_PREFIX
+            crabitty_brand::ENV_PREFIX
         ));
         return None;
     };
@@ -525,12 +525,12 @@ fn web_push_is_rfc_8291_for_the_phones_keys_and_opens() {
     let st = phone_state("webpush");
     // This phone's Web Push keys, as `MobileCore::webpush_keys` keeps them.
     let (private, public) = loop {
-        let k: [u8; 32] = hermitty_crypto::random().unwrap();
+        let k: [u8; 32] = crabitty_crypto::random().unwrap();
         if let Some(p) = webpush::public_of(&k) {
             break (k, p);
         }
     };
-    let auth: [u8; 16] = hermitty_crypto::random().unwrap();
+    let auth: [u8; 16] = crabitty_crypto::random().unwrap();
     st.store
         .put(&push_service(), WEBPUSH_PRIVATE, &hex_encode(&private));
     st.store
@@ -565,7 +565,7 @@ fn web_push_is_rfc_8291_for_the_phones_keys_and_opens() {
     assert!(!body.windows(16).any(|w| w == &h.as_bytes()[..16]));
     assert!(!body.windows(16).any(|w| w == &st.sealed[..16]));
     assert_eq!(u32::from_be_bytes(body[16..20].try_into().unwrap()), 4096);
-    let opened = hermitty_mobile_push::open_webpush(
+    let opened = crabitty_mobile_push::open_webpush(
         st.dir.0.to_string_lossy().into_owned(),
         Arc::clone(&st.store) as Arc<dyn PushKeyStore>,
         body,

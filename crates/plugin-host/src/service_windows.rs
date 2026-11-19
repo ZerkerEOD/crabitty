@@ -75,7 +75,7 @@ use crate::service::{Child, ExitInfo, LaunchPlan, ServiceError, Spawned};
 pub fn profile_name(plugin_id: &str) -> String {
     let h = crate::aot::sha256(plugin_id.as_bytes());
     let hex: String = h[..8].iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}.plugin.{hex}", hermitty_brand::APP_ID)
+    format!("{}.plugin.{hex}", crabitty_brand::APP_ID)
 }
 
 fn wide(s: &OsStr) -> Vec<u16> {
@@ -463,8 +463,8 @@ pub(crate) fn spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
 
     let rpc_env = format!(
         "{}{}={},{}",
-        hermitty_brand::ENV_PREFIX,
-        hermitty_plugin_rpc::RPC_HANDLES_ENV_SUFFIX,
+        crabitty_brand::ENV_PREFIX,
+        crabitty_plugin_rpc::RPC_HANDLES_ENV_SUFFIX,
         to_plugin_r.as_raw_handle() as usize,
         from_plugin_w.as_raw_handle() as usize
     );
@@ -636,7 +636,7 @@ pub(crate) fn spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
     let log: Box<dyn std::io::Read + Send> = Box::new(std::fs::File::from(log_r));
     let warn: Box<dyn std::io::Read + Send> =
         Box::new(std::io::Cursor::new(warnings.join("\n").into_bytes()));
-    let (reader, writer) = hermitty_plugin_rpc::conn::from_streams(
+    let (reader, writer) = crabitty_plugin_rpc::conn::from_streams(
         std::fs::File::from(from_plugin_r),
         std::fs::File::from(to_plugin_w),
     );

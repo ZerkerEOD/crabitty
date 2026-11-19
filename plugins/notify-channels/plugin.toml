@@ -8,7 +8,7 @@ kind = "component"
 # panes); both deliver through their own instance (remote-sessions 14.1).
 hosts = ["gui", "daemon"]
 description = "Notification channels for rules: ntfy, Gotify, Pushover, Matrix, Discord, Slack, Telegram and a signed webhook. Requests go through the host's network broker."
-publisher = "Hermitty"
+publisher = "Crabitty"
 license = "Apache-2.0"
 activation = [
   "onNotifyKind:ntfy",

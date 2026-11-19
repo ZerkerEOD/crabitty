@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-ipc"
+name = "crabitty-ipc"
 description = "Single-instance IPC: the versioned message format, framing, and the per-user endpoint (Unix socket in a private directory on Linux, a named pipe restricted to the user on Windows). No network listener."
 version.workspace = true
 edition.workspace = true
@@ -13,7 +13,7 @@ publish.workspace = true
 # GTK; ADR 0126: on Linux it must not link it). Only `src/sys/` may use
 # `unsafe` (daily-driver spec section 18); the Linux module needs none.
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 postcard.workspace = true
 serde.workspace = true
 

@@ -2,7 +2,7 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/net-connect@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/net-connect@1.0.0-draft.1`.
 
 Brokered TCP connections for service-tier plugins (API 1.1; ADR 0114's
 Phase 5 amendment; remote-sessions spec 14.2): the host resolves the

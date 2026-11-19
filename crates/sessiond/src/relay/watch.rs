@@ -17,10 +17,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
-use hermitty_notify::{Event, EventKind, HostRef, Origin};
-use hermitty_relay_client::encoding::hex_decode;
-use hermitty_relay_client::{Exchange, HeldWatch, RelayUrl, Watcher, WatcherEvent};
-use hermitty_session_proto::msg::WatchInfo;
+use crabitty_notify::{Event, EventKind, HostRef, Origin};
+use crabitty_relay_client::encoding::hex_decode;
+use crabitty_relay_client::{Exchange, HeldWatch, RelayUrl, Watcher, WatcherEvent};
+use crabitty_session_proto::msg::WatchInfo;
 
 use super::{Core, KEY_RETRY_MS, QUEUE, lock, log};
 use crate::msg::RelayMsg;
@@ -124,7 +124,7 @@ fn load_held(core: &Core, origin: &str) -> Result<Vec<HeldWatch>, String> {
     Ok(out)
 }
 
-fn host_of(h: &hermitty_relay_client::NoticeHost) -> HostRef {
+fn host_of(h: &crabitty_relay_client::NoticeHost) -> HostRef {
     HostRef {
         id: h.id.clone(),
         label: h.label.clone(),
@@ -197,12 +197,12 @@ fn raise(core: &Core, events: Vec<WatcherEvent>, origin: &str) {
 /// "hosted monitoring of <host> ends on <UTC date>", so a silent stop is
 /// never mistaken for "host is fine". Raised once per watch and end time.
 pub(crate) fn service_end_text(label: &str, ends_ms: u64) -> String {
-    let when = hermitty_notify::format_rfc3339(ends_ms);
+    let when = crabitty_notify::format_rfc3339(ends_ms);
     let day = when.get(..10).unwrap_or(&when);
     format!(
         "hosted monitoring of {} ends on {day} (UTC): its daemon's relay service is ending; after \
          that this host's alerts stop",
-        hermitty_session_proto::text::sanitize(label, 64)
+        crabitty_session_proto::text::sanitize(label, 64)
     )
 }
 
@@ -244,8 +244,8 @@ struct Noted {
 impl Exchange for Noted {
     fn exchange(
         &self,
-        r: hermitty_relay_client::HttpRequest,
-    ) -> Result<hermitty_relay_client::HttpResponse, hermitty_relay_client::ExchangeError> {
+        r: crabitty_relay_client::HttpRequest,
+    ) -> Result<crabitty_relay_client::HttpResponse, crabitty_relay_client::ExchangeError> {
         use std::sync::atomic::Ordering;
         let out = self.inner.exchange(r);
         match &out {

@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-keychain"
+name = "crabitty-keychain"
 description = "The OS keychain (docs/specs/plugins.md 6.8): the Secret Service over GIO's D-Bus client on Linux (feature `gio`), Credential Manager on Windows; and the session daemon's headless chain (remote-sessions spec 18.3): the plugin tool's `secret` helper, `systemd-creds --user`, then 0600 files."
 version.workspace = true
 edition.workspace = true
@@ -20,7 +20,7 @@ gio = ["dep:gio"]
 fake-service = ["gio"]
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
+crabitty-brand = { version = "0.0.0", path = "../brand" }
 # Wipes secret copies (helper input and output, file contents); 1.9.1 is
 # already in the graph (Apache-2.0 OR MIT).
 zeroize = "1.9.1"

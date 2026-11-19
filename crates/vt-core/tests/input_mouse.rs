@@ -3,7 +3,7 @@
 //! "Other buttons", "Button-event tracking", "Any-event tracking",
 //! "Extended coordinates"), plus alternate scroll (mode 1007, "Wheel mice").
 
-use hermitty_vt_core::input::{
+use crabitty_vt_core::input::{
     InputModes, KittyKeyboardFlags, Modifiers, MouseButton, MouseEncoding, MouseEvent,
     MouseEventKind, MouseTracking, encode_mouse,
 };

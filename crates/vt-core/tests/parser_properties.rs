@@ -4,15 +4,15 @@
 
 mod parser_support;
 
-use hermitty_vt_core::config::{C1Policy, Limits};
-use hermitty_vt_core::parser::{Parser, ParserTail};
+use crabitty_vt_core::config::{C1Policy, Limits};
+use crabitty_vt_core::parser::{Parser, ParserTail};
 use parser_support::{Action, Recorder, Rng, corpus_streams, generate, normalize, small_limits};
 
 struct Run {
     actions: Vec<Action>,
     tail: Vec<u8>,
     discarding: bool,
-    mode: hermitty_vt_core::parser::ParserMode,
+    mode: crabitty_vt_core::parser::ParserMode,
 }
 
 fn run_chunks<'a>(
@@ -120,7 +120,7 @@ fn check_tail_replay(limits: &Limits, c1: C1Policy, bytes: &[u8], name: &str) {
         let mut pb = Parser::new(limits, c1);
         pb.set_mode(pa.mode());
         let mut rb = Recorder::with_mode_switching();
-        if pa.mode() == hermitty_vt_core::parser::ParserMode::Vt52 {
+        if pa.mode() == crabitty_vt_core::parser::ParserMode::Vt52 {
             // Put the emulated executor in VT52 without emitting actions.
             let mut tmp = Parser::new(limits, c1);
             tmp.advance(&mut rb, b"\x1b[?2l");

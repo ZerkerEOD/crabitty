@@ -2,8 +2,8 @@
 
 mod term_support;
 
-use hermitty_vt_core::config::{C1Policy, EngineRole, Identity};
-use hermitty_vt_core::{Config, Size, Terminal};
+use crabitty_vt_core::config::{C1Policy, EngineRole, Identity};
+use crabitty_vt_core::{Config, Size, Terminal};
 use term_support::*;
 
 fn cfg() -> Config {

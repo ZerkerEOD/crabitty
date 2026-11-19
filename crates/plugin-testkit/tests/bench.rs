@@ -15,15 +15,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hermitty_core::plugins::NoPanes;
-use hermitty_plugin_api::{Manifest, TrustLevel};
-use hermitty_plugin_host::bindings::plugin::exports::hermitty::plugin::guest::ActionContext;
-use hermitty_plugin_host::caps::GrantSet;
-use hermitty_plugin_host::ctx::PluginCtx;
-use hermitty_plugin_host::env::{HostEnv, HostServices, PluginShared, RequestQueue};
-use hermitty_plugin_host::pluginlog::PluginLog;
-use hermitty_plugin_host::runtime::Limits;
-use hermitty_plugin_testkit::{InProcessCompiler, Testkit, fixtures_dir};
+use crabitty_core::plugins::NoPanes;
+use crabitty_plugin_api::{Manifest, TrustLevel};
+use crabitty_plugin_host::bindings::plugin::exports::crabitty::plugin::guest::ActionContext;
+use crabitty_plugin_host::caps::GrantSet;
+use crabitty_plugin_host::ctx::PluginCtx;
+use crabitty_plugin_host::env::{HostEnv, HostServices, PluginShared, RequestQueue};
+use crabitty_plugin_host::pluginlog::PluginLog;
+use crabitty_plugin_host::runtime::Limits;
+use crabitty_plugin_testkit::{InProcessCompiler, Testkit, fixtures_dir};
 
 fn template_manifest() -> String {
     std::fs::read_to_string(
@@ -127,23 +127,23 @@ fn pss_kib() -> Option<u64> {
 #[test]
 #[ignore = "benchmark: run with --release -- --ignored --nocapture"]
 fn call_overhead_and_memory() {
-    if !hermitty_core::trace::first_frame_presented() {
-        hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "bench");
+    if !crabitty_core::trace::first_frame_presented() {
+        crabitty_core::trace::mark_at(crabitty_core::trace::FIRST_FRAME_MARK, 1, "bench");
     }
     let probe = std::fs::read(fixtures_dir().join("probe.wasm")).unwrap();
     // Compiled first: Cranelift's own memory is not the host's.
     let cwasm = InProcessCompiler::compile_bytes(&probe).unwrap();
     let pss0 = pss_kib();
-    let rt = hermitty_plugin_host::runtime::Runtime::new().unwrap();
+    let rt = crabitty_plugin_host::runtime::Runtime::new().unwrap();
     let engine = rt.engine().clone();
     // The artefact goes through the host's checked cache.
     let dir = std::env::temp_dir().join(format!("bench-calls-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let cache = hermitty_plugin_host::aot::AotCache::new(&dir);
-    let key = hermitty_plugin_host::aot::AotKey {
-        component: hermitty_plugin_host::aot::sha256(&probe),
-        fingerprint: hermitty_plugin_host::runtime::fingerprint(),
+    let cache = crabitty_plugin_host::aot::AotCache::new(&dir);
+    let key = crabitty_plugin_host::aot::AotKey {
+        component: crabitty_plugin_host::aot::sha256(&probe),
+        fingerprint: crabitty_plugin_host::runtime::fingerprint(),
     };
     std::fs::write(cache.artefact(&key), &cwasm).unwrap();
     cache.seal(&key).unwrap();
@@ -151,7 +151,7 @@ fn call_overhead_and_memory() {
     let component = cache.load(&engine, &key).unwrap();
     let linker = rt.linker().unwrap();
     let pre =
-        hermitty_plugin_host::worker::Linked::new(linker.instantiate_pre(&component).unwrap())
+        crabitty_plugin_host::worker::Linked::new(linker.instantiate_pre(&component).unwrap())
             .unwrap();
     let manifest = Arc::new(
         Manifest::parse(&std::fs::read(fixtures_dir().join("probe/plugin.toml")).unwrap()).unwrap(),
@@ -162,7 +162,7 @@ fn call_overhead_and_memory() {
         Arc::new(NoPanes),
         HostServices::default(),
         tx,
-        hermitty_plugin_package::store::Layout {
+        crabitty_plugin_package::store::Layout {
             data: dir.join("d"),
             state: dir.join("s"),
             cache: dir.join("c"),

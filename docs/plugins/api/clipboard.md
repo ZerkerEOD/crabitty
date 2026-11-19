@@ -2,13 +2,13 @@
 
 <!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->
 
-WIT interface `hermitty:plugin/clipboard@1.0.0-draft.1`.
+WIT interface `crabitty:plugin/clipboard@1.0.0-draft.1`.
 
 The clipboard (spec 6.8).
 
 | SDK | Where |
 |---|---|
-| Rust | `hermitty_plugin_sdk::clipboard` |
+| Rust | `crabitty_plugin_sdk::clipboard` |
 | Go | `host/clipboard` |
 
 ## Types

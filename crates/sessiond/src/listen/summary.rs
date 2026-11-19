@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hermitty_session_proto::msg::DaemonCounters;
-use hermitty_session_transport::PeerKind;
+use crabitty_session_proto::msg::DaemonCounters;
+use crabitty_session_transport::PeerKind;
 
 use crate::conn::LogSink;
 use crate::msg::{AccessAction, AccessRecord};

@@ -12,9 +12,9 @@
 //! open in the report); a `theme = { dark, light }` table is shown
 //! read-only the same way.
 
-use hermitty_config::ApplyScope;
-use hermitty_config::edit::Value;
-use hermitty_core::settings::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
+use crabitty_config::ApplyScope;
+use crabitty_config::edit::Value;
+use crabitty_core::settings::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
 
 /// The control a row gets.
 #[derive(Clone, Debug, PartialEq)]
@@ -464,14 +464,14 @@ pub(crate) fn rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_config::Config;
+    use crabitty_config::Config;
 
     #[test]
     fn every_editable_row_gets_a_control_and_parses_its_own_value() {
         let model = SettingsModel::build(&Config::default());
         assert!(!model.rows.is_empty());
         for row in &model.rows {
-            let v = row_view(row, &["hermit-crimson".into(), "classic".into()]);
+            let v = row_view(row, &["crab-crimson".into(), "classic".into()]);
             assert_eq!(v.path, row.path);
             if row.read_only_reason().is_some() {
                 assert_eq!(v.control, Control::OpenConfig, "{}", row.path);

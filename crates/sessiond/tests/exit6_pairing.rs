@@ -29,16 +29,16 @@ mod exit6_common;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 
+use crabitty_session_client::fingerprint;
+use crabitty_session_proto::msg::{
+    ClientKind, ControlMsg, DeviceRole, ErrorCode, Platform, Role, SessionTarget,
+};
+use crabitty_session_proto::{Decoder, Encoder, Limits, Message, features};
+use crabitty_session_tls::{PinnedKeys, TlsError};
+use crabitty_sessiond::testing::{TestDaemon, TestOptions};
 use exit6_common::{
     T, connect, daemon, daemon_key, fresh_device, invite, pair_by_uri, session, wait_until,
 };
-use hermitty_session_client::fingerprint;
-use hermitty_session_proto::msg::{
-    ClientKind, ControlMsg, DeviceRole, ErrorCode, Platform, Role, SessionTarget,
-};
-use hermitty_session_proto::{Decoder, Encoder, Limits, Message, features};
-use hermitty_session_tls::{PinnedKeys, TlsError};
-use hermitty_sessiond::testing::{TestDaemon, TestOptions};
 
 #[test]
 fn pairing_by_uri_attaches_types_and_detaches() {
@@ -60,12 +60,12 @@ fn pairing_by_uri_attaches_types_and_detaches() {
     assert!(wait_until(|| td.scripts().written(pane) == b"echo paired\r"));
     net.control(ControlMsg::Detach);
     net.control(ControlMsg::Bye {
-        reason: hermitty_session_proto::msg::ByeReason::Detach,
+        reason: crabitty_session_proto::msg::ByeReason::Detach,
     });
     assert!(net.closed_within(T));
     // The invitation is burned: the same URI pairs nothing again.
     let other = fresh_device();
-    let uri = hermitty_pairing::PairUri::parse(&inv.uri).unwrap();
+    let uri = crabitty_pairing::PairUri::parse(&inv.uri).unwrap();
     let mut n = connect(
         td.tls_addr().unwrap(),
         &other,
@@ -73,7 +73,7 @@ fn pairing_by_uri_attaches_types_and_detaches() {
     )
     .unwrap();
     n.hello(ClientKind::Mobile);
-    let proof = hermitty_pairing::pair_proof(
+    let proof = crabitty_pairing::pair_proof(
         uri.secret.as_bytes(),
         &uri.inv_id,
         &other.public(),
@@ -96,11 +96,11 @@ fn pairing_by_short_code_shows_the_fingerprint_first() {
     let sid = session(&admin, "work");
     let inv = invite(&admin, DeviceRole::ReadWrite);
     // What the daemon shows: the short code and its key's fingerprint.
-    let (prefix, secret16) = hermitty_pairing::short_form(&inv.inv_id, &inv.secret);
-    let code = hermitty_pairing::short_code_encode(prefix, &secret16);
+    let (prefix, secret16) = crabitty_pairing::short_form(&inv.inv_id, &inv.secret);
+    let code = crabitty_pairing::short_code_encode(prefix, &secret16);
     let shown = fingerprint(&daemon_key(&td).key_id().0);
     // The user types the code and the address.
-    let (p, s) = hermitty_pairing::short_code_decode(&code).unwrap();
+    let (p, s) = crabitty_pairing::short_code_decode(&code).unwrap();
     let addr = td.tls_addr().unwrap();
     let dev = fresh_device();
     // First connection: learn the key, send nothing, close.
@@ -112,8 +112,8 @@ fn pairing_by_short_code_shows_the_fingerprint_first() {
     // Second connection: pinned by the confirmed key id; the short proof.
     let mut n = connect(addr, &dev, PinnedKeys::KeyId(learned)).unwrap();
     n.hello(ClientKind::Gui);
-    let proof = hermitty_pairing::pair_proof_short(&s, p, &dev.public(), &n.pair_exporter());
-    match n.pair_request(hermitty_pairing::short_inv_id(p), proof) {
+    let proof = crabitty_pairing::pair_proof_short(&s, p, &dev.public(), &n.pair_exporter());
+    match n.pair_request(crabitty_pairing::short_inv_id(p), proof) {
         ControlMsg::Paired { role, .. } => assert_eq!(role, DeviceRole::ReadWrite),
         m => panic!("{m:?}"),
     }
@@ -136,7 +136,7 @@ fn five_wrong_proofs_burn_the_invitation_and_proofs_are_bound_to_their_session()
     let dev = fresh_device();
     let a = connect(addr, &dev, pin.clone()).unwrap();
     let replayed =
-        hermitty_pairing::pair_proof(&inv.secret, &inv.inv_id, &dev.public(), &a.pair_exporter());
+        crabitty_pairing::pair_proof(&inv.secret, &inv.inv_id, &dev.public(), &a.pair_exporter());
     let mut b = connect(addr, &dev, pin.clone()).unwrap();
     b.hello(ClientKind::Mobile);
     assert!(matches!(
@@ -152,7 +152,7 @@ fn five_wrong_proofs_burn_the_invitation_and_proofs_are_bound_to_their_session()
     let mut c = connect(addr, &dev, pin.clone()).unwrap();
     c.hello(ClientKind::Mobile);
     let good =
-        hermitty_pairing::pair_proof(&inv.secret, &inv.inv_id, &dev.public(), &c.pair_exporter());
+        crabitty_pairing::pair_proof(&inv.secret, &inv.inv_id, &dev.public(), &c.pair_exporter());
     assert!(matches!(
         c.pair_request(inv.inv_id, good),
         ControlMsg::Paired { .. }
@@ -174,7 +174,7 @@ fn five_wrong_proofs_burn_the_invitation_and_proofs_are_bound_to_their_session()
     let mut n = connect(addr, &dev, pin).unwrap();
     n.hello(ClientKind::Mobile);
     let good =
-        hermitty_pairing::pair_proof(&inv.secret, &inv.inv_id, &dev.public(), &n.pair_exporter());
+        crabitty_pairing::pair_proof(&inv.secret, &inv.inv_id, &dev.public(), &n.pair_exporter());
     assert!(matches!(
         n.pair_request(inv.inv_id, good),
         ControlMsg::Error {
@@ -240,19 +240,19 @@ fn the_ssh_bootstrap_registers_an_admin_device() {
     let mut s = UnixStream::connect(&td.socket).unwrap();
     s.set_read_timeout(Some(T)).unwrap();
     let mut out =
-        hermitty_session_transport::preamble::encode(Some("203.0.113.5 50000 192.0.2.1 22"))
+        crabitty_session_transport::preamble::encode(Some("203.0.113.5 50000 192.0.2.1 22"))
             .to_vec();
-    let mut enc = Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+    let mut enc = Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false);
     enc.encode(
         &Message::Control(ControlMsg::ClientHello {
-            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            magic: crabitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "exit6".into(),
             client_kind: ClientKind::Ctl,
             features: features::OFFERED & !features::ZSTD,
-            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
-            saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
-            max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+            conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+            saved_state_versions: vec![crabitty_vt_core::snapshot::SAVED_STATE_VERSION],
+            max_frame: crabitty_session_proto::DEFAULT_MAX_FRAME,
             resume: false,
         }),
         &mut out,
@@ -274,9 +274,9 @@ fn the_ssh_bootstrap_registers_an_admin_device() {
         panic!("nonce")
     };
     assert_eq!(key_id, daemon_key(&td).key_id().0);
-    let m = hermitty_pairing::enroll_ssh_message(
+    let m = crabitty_pairing::enroll_ssh_message(
         &nonce,
-        &hermitty_crypto::KeyId(key_id),
+        &crabitty_crypto::KeyId(key_id),
         &dev.public(),
     );
     send(
@@ -329,7 +329,7 @@ fn next(s: &mut UnixStream, dec: &mut Decoder) -> ControlMsg {
 
 fn send(s: &mut UnixStream, c: ControlMsg) {
     let mut out = Vec::new();
-    Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false)
+    Encoder::new(crabitty_session_proto::DEFAULT_MAX_FRAME, false)
         .encode(&Message::Control(c), &mut out)
         .unwrap();
     s.write_all(&out).unwrap();
@@ -345,7 +345,7 @@ fn an_expired_invitation_pairs_nothing() {
     admin.send(ControlMsg::InviteCreate {
         role: DeviceRole::ReadWrite,
         ttl_s: 30,
-        via: hermitty_session_proto::msg::InviteVia {
+        via: crabitty_session_proto::msg::InviteVia {
             tls: true,
             broker: false,
         },
@@ -381,7 +381,7 @@ fn an_expired_invitation_pairs_nothing() {
     )
     .unwrap();
     n.hello(ClientKind::Mobile);
-    let proof = hermitty_pairing::pair_proof(&secret, &inv_id, &dev.public(), &n.pair_exporter());
+    let proof = crabitty_pairing::pair_proof(&secret, &inv_id, &dev.public(), &n.pair_exporter());
     assert!(matches!(
         n.pair_request(inv_id, proof),
         ControlMsg::Error {
@@ -410,18 +410,18 @@ fn an_expired_invitation_pairs_nothing() {
 fn an_invitation_with_join_hands_the_sync_key_to_the_new_desktop() {
     use std::sync::Arc;
 
+    use crabitty_crypto::KeySigner;
+    use crabitty_session_client::{Connection, HelloOptions, PairTarget, PairedVia, SecretText};
+    use crabitty_session_transport::{Autostart, connect_local};
+    use crabitty_sync::testing::{Authorizer, FakeSyncServer};
     use exit6_common::half_b::SharedExchanges;
-    use hermitty_crypto::KeySigner;
-    use hermitty_session_client::{Connection, HelloOptions, PairTarget, PairedVia, SecretText};
-    use hermitty_session_transport::{Autostart, connect_local};
-    use hermitty_sync::testing::{Authorizer, FakeSyncServer};
 
     let server = Arc::new(FakeSyncServer::new(
-        Arc::new(hermitty_relay_client::SystemClock::new()),
+        Arc::new(crabitty_relay_client::SystemClock::new()),
         Authorizer::None,
     ));
-    let ex: Arc<dyn hermitty_sessiond::relay::Exchanges> = Arc::new(SharedExchanges(
-        server.clone() as Arc<dyn hermitty_relay_client::Exchange>,
+    let ex: Arc<dyn crabitty_sessiond::relay::Exchanges> = Arc::new(SharedExchanges(
+        server.clone() as Arc<dyn crabitty_relay_client::Exchange>,
     ));
     let sync_cfg = "sync.enabled = true\nservices.sync = \"http://127.0.0.1:9\"\nnotify.default_rules = false\n";
     let shower = TestDaemon::start_with(TestOptions {
@@ -451,7 +451,7 @@ fn an_invitation_with_join_hands_the_sync_key_to_the_new_desktop() {
     admin.send(ControlMsg::InviteCreate {
         role: DeviceRole::ReadWrite,
         ttl_s: 120,
-        via: hermitty_session_proto::msg::InviteVia {
+        via: crabitty_session_proto::msg::InviteVia {
             tls: true,
             broker: false,
         },
@@ -463,7 +463,7 @@ fn an_invitation_with_join_hands_the_sync_key_to_the_new_desktop() {
         ControlMsg::Invitation { uri, .. } => uri,
         m => panic!("{m:?}"),
     };
-    let parsed = hermitty_pairing::PairUri::parse(&uri).expect("URI");
+    let parsed = crabitty_pairing::PairUri::parse(&uri).expect("URI");
     assert!(parsed.join.is_some(), "the URI carries j");
 
     // The new desktop: its local daemon holds its device key.

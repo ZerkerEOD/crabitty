@@ -1,5 +1,5 @@
 [package]
-name = "hermitty-shell-windows"
+name = "crabitty-shell-windows"
 description = "The Windows shell: a plain Win32 window, DWM title-bar colours, DirectComposition swapchain through wgpu, IMM32 and the Win32 clipboard (ADR 0110)."
 version.workspace = true
 edition.workspace = true
@@ -9,20 +9,20 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
-hermitty-core = { version = "0.0.0", path = "../../crates/core" }
+crabitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+crabitty-core = { version = "0.0.0", path = "../../crates/core" }
 # Phase 3: config types the shell reads (backdrop, instance mode, settings
 # values) and the single-instance server it serves (daily-driver spec 10).
-hermitty-config = { version = "0.0.0", path = "../../crates/config" }
-hermitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
+crabitty-config = { version = "0.0.0", path = "../../crates/config" }
+crabitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
 # Plugin panels, dialogs and the Plugins page (docs/specs/plugins.md 6.6,
 # 7.2, 9.5): the shared model and the capability and grant types it shows.
 # Workspace crates without a WebAssembly runtime.
-hermitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
-hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
-hermitty-plugin-ui = { version = "0.0.0", path = "../../crates/plugin-ui" }
+crabitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+crabitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
+crabitty-plugin-ui = { version = "0.0.0", path = "../../crates/plugin-ui" }
 # `Scale` for `SurfaceSize` (core does not re-export it; see the WP-W report).
-hermitty-text = { version = "0.0.0", path = "../../crates/text" }
+crabitty-text = { version = "0.0.0", path = "../../crates/text" }
 
 # windows 0.62.2 for the shell including COM (ADR 0110). All FFI lives in
 # src/win/sys.rs. Features, each for the calls named:
@@ -55,32 +55,32 @@ hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 # factory in src/win/plugins.rs (plugins spec 4.1, 9.1; ADR 0127). Workspace
 # crates; wasmtime comes with the host (spec 13.1: on Windows the one
 # executable links the runtime).
-hermitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
-hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
+crabitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
+crabitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
 # Session windows (remote-sessions spec 3.1, 10): the GUI's session
 # connector over `session-client` (`crates/gui/src/connector.rs`, compiled
 # here too: the launcher links this crate, so it cannot depend on the GUI
 # crate). No cryptography or TLS (`just session-guards`).
-hermitty-session-client = { version = "0.0.0", path = "../../crates/session-client" }
-hermitty-session-proto = { version = "0.0.0", path = "../../crates/session-proto" }
-hermitty-session-transport = { version = "0.0.0", path = "../../crates/session-transport" }
-hermitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
+crabitty-session-client = { version = "0.0.0", path = "../../crates/session-client" }
+crabitty-session-proto = { version = "0.0.0", path = "../../crates/session-proto" }
+crabitty-session-transport = { version = "0.0.0", path = "../../crates/session-transport" }
+crabitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
 # The local event bus (remote-sessions spec 12.3; `crates/gui/src/events`,
 # compiled here like the connector): rules, outbox and channels for local
 # panes; channel secrets from the platform keychain (Credential Manager,
 # already linked through the plugin host). No TLS or cryptography
 # (`just session-guards`). serde_json, toml and getrandom are already in
 # the graph through the config and notify crates (MIT OR Apache-2.0).
-hermitty-notify = { version = "0.0.0", path = "../../crates/notify" }
-hermitty-keychain = { version = "0.0.0", path = "../../crates/keychain" }
+crabitty-notify = { version = "0.0.0", path = "../../crates/notify" }
+crabitty-keychain = { version = "0.0.0", path = "../../crates/keychain" }
 serde_json.workspace = true
 toml.workspace = true
 getrandom = "0.2.17"
-hermitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
+crabitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
 # The Phase 6 pairing dialog's QR symbol (supporter-services spec 7.8, 15;
 # `crates/gui/src/manage.rs`, compiled here like the connector). No
 # cryptography; the one Phase 6 crate the GUI may link.
-hermitty-qr = { version = "0.0.0", path = "../../crates/qr" }
+crabitty-qr = { version = "0.0.0", path = "../../crates/qr" }
 windows = { workspace = true, features = [
   "Data_Xml_Dom",
   "Foundation",
@@ -112,9 +112,9 @@ windows = { workspace = true, features = [
 # The headless end-to-end test (tests/e2e.rs, Windows only): the generated
 # test fonts, the engine types and the PTY types it builds windows from.
 [target.'cfg(windows)'.dev-dependencies]
-hermitty-text = { version = "0.0.0", path = "../../crates/text", features = ["test-fonts"] }
-hermitty-pty = { version = "0.0.0", path = "../../crates/pty" }
-hermitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
+crabitty-text = { version = "0.0.0", path = "../../crates/text", features = ["test-fonts"] }
+crabitty-pty = { version = "0.0.0", path = "../../crates/pty" }
+crabitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
 
 [lints]
 workspace = true

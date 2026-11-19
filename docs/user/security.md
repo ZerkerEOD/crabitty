@@ -37,7 +37,7 @@ previous one by SHA-256, and checkpoints are signed with the daemon's identity k
 one, so editing or deleting records is detected:
 
 ```sh
-hermitty sessiond --verify-log
+crabitty sessiond --verify-log
 # ok: 1234 records, 3 checkpoints (3 signed)
 ```
 

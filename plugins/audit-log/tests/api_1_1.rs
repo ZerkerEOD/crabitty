@@ -3,12 +3,12 @@
 //! (`terminal2.set-recording`), losses arrive with their reason, and on a
 //! 1.0 host (no `terminal2`) the plugin keeps working and stops asking.
 
-use hermitty_plugin_audit_log::service::{Host, Service};
-use hermitty_plugin_audit_log::wit as audit_wit;
-use hermitty_plugin_rpc::api::{ActionContext, Activation, WitError};
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::remote::{Kinds, Kinds2, LossReason, LostDetail, TerminalEvent};
-use hermitty_plugin_rpc::value::Value;
+use crabitty_plugin_audit_log::service::{Host, Service};
+use crabitty_plugin_audit_log::wit as audit_wit;
+use crabitty_plugin_rpc::api::{ActionContext, Activation, WitError};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::remote::{Kinds, Kinds2, LossReason, LostDetail, TerminalEvent};
+use crabitty_plugin_rpc::value::Value;
 
 #[derive(Default)]
 struct Fake {
@@ -47,7 +47,7 @@ impl Host for Fake {
             "sessions.pane-info2" => {
                 let (pane,) = <(u64,)>::from_bytes(args).unwrap();
                 self.info2.push(pane);
-                let d = hermitty_plugin_rpc::remote::PaneDetails {
+                let d = crabitty_plugin_rpc::remote::PaneDetails {
                     session: self.session_panes.contains(&pane).then_some(1),
                     ..Default::default()
                 };

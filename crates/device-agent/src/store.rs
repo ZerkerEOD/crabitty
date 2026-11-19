@@ -4,14 +4,14 @@
 //! names are the desktop's (`sessiond::dial::{notify_name, ticket_name}`),
 //! so a state directory reads the same on both.
 
-use hermitty_broker_client::Ticket;
-use hermitty_crypto::zeroize::Zeroizing;
-use hermitty_crypto::{KeyId, KeyStore};
+use crabitty_broker_client::Ticket;
+use crabitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::{KeyId, KeyStore};
 
 /// The key-store service of `K_notify` and tickets: `<APP_ID>.relay`.
 #[must_use]
 pub(crate) fn service() -> String {
-    format!("{}.relay", hermitty_brand::APP_ID)
+    format!("{}.relay", crabitty_brand::APP_ID)
 }
 
 /// `pair-<daemon key id>-<epoch>`.
@@ -107,7 +107,7 @@ pub(crate) fn rename(keys: &dyn KeyStore, old: &KeyId, new: &KeyId, epoch: u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermitty_crypto::MemoryKeyStore;
+    use crabitty_crypto::MemoryKeyStore;
 
     #[test]
     fn names_are_the_desktop_names() {
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(notify_name(&id, 3), format!("pair-{}-3", "ab".repeat(16)));
         assert_eq!(ticket_name(&id), format!("ticket-{}", "ab".repeat(16)));
         assert!(service().ends_with(".relay"));
-        assert!(service().starts_with(hermitty_brand::APP_ID));
+        assert!(service().starts_with(crabitty_brand::APP_ID));
     }
 
     #[test]

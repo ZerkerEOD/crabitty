@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hermitty_plugin_api::{Capability, Manifest, PluginId, TrustLevel};
+use crabitty_plugin_api::{Capability, Manifest, PluginId, TrustLevel};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -288,7 +288,7 @@ impl FsInstaller {
             .layout
             .version_dir(&rec.id, &rec.version)
             .join(archive::MANIFEST_NAME);
-        let b = read_capped(&p, hermitty_plugin_api::manifest::MAX_MANIFEST_BYTES as u64)?
+        let b = read_capped(&p, crabitty_plugin_api::manifest::MAX_MANIFEST_BYTES as u64)?
             .ok_or_else(|| io_other(format!("{} is missing", p.display())))?;
         Manifest::parse(&b).map_err(InstallError::Manifest)
     }
@@ -398,7 +398,7 @@ impl FsInstaller {
         let mut ctx: Vec<(
             PluginId,
             TrustLevel,
-            hermitty_plugin_api::PluginKind,
+            crabitty_plugin_api::PluginKind,
             Vec<Capability>,
         )> = Vec::new();
         for r in &installed.plugin {
@@ -409,7 +409,7 @@ impl FsInstaller {
         for d in self.dev_entries()?.dev {
             if let Ok(Some(b)) = read_capped(
                 &Path::new(&d.path).join(archive::MANIFEST_NAME),
-                hermitty_plugin_api::manifest::MAX_MANIFEST_BYTES as u64,
+                crabitty_plugin_api::manifest::MAX_MANIFEST_BYTES as u64,
             ) && let Ok(m) = Manifest::parse(&b)
                 && m.id == d.id
             {
@@ -457,7 +457,7 @@ impl FsInstaller {
     fn context_of(
         &self,
         id: &PluginId,
-    ) -> Result<(TrustLevel, hermitty_plugin_api::PluginKind, Vec<Capability>), InstallError> {
+    ) -> Result<(TrustLevel, crabitty_plugin_api::PluginKind, Vec<Capability>), InstallError> {
         if let Some(r) = self.installed()?.get(id) {
             let m = self.manifest_of(r)?;
             return Ok((r.trust, m.kind, m.capabilities));
@@ -1098,7 +1098,7 @@ impl FsInstaller {
         dirs: &[PathBuf],
     ) -> Result<Option<FoundArchive>, InstallError> {
         let mut candidates = vec![self.layout.cached_archive(sha256_hex)];
-        let ext = hermitty_brand::PLUGIN_PACKAGE_EXTENSION;
+        let ext = crabitty_brand::PLUGIN_PACKAGE_EXTENSION;
         for d in dirs {
             if let Ok(rd) = std::fs::read_dir(d) {
                 let mut v: Vec<PathBuf> = rd
@@ -1150,7 +1150,7 @@ pub fn sig_path(p: &Path) -> PathBuf {
 /// Reads and parses `DIR/plugin.toml`.
 pub fn read_dev_manifest(dir: &Path) -> Result<Manifest, InstallError> {
     let p = dir.join(archive::MANIFEST_NAME);
-    let b = read_capped(&p, hermitty_plugin_api::manifest::MAX_MANIFEST_BYTES as u64)?
+    let b = read_capped(&p, crabitty_plugin_api::manifest::MAX_MANIFEST_BYTES as u64)?
         .ok_or_else(|| io_other(format!("{} is missing", p.display())))?;
     Manifest::parse(&b).map_err(InstallError::Manifest)
 }

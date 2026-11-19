@@ -20,10 +20,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
-use hermitty_crypto::{KeyId, PublicKey};
-use hermitty_relay_client::answers::json_shape_ok;
-use hermitty_relay_client::encoding::{b64_decode, b64_encode, hex_decode, hex_encode};
-use hermitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
+use crabitty_crypto::{KeyId, PublicKey};
+use crabitty_relay_client::answers::json_shape_ok;
+use crabitty_relay_client::encoding::{b64_decode, b64_encode, hex_decode, hex_encode};
+use crabitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse};
 use serde::Deserialize;
 
 use crate::client::{
@@ -102,12 +102,12 @@ impl TestGrantKey {
     /// A random key.
     #[must_use]
     pub fn generate() -> Self {
-        let seed = hermitty_crypto::random::<32>().unwrap_or_else(|_| {
+        let seed = crabitty_crypto::random::<32>().unwrap_or_else(|_| {
             // Without a random source a test still gets a working key.
             let t = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
-            hermitty_crypto::sha256(&t.to_le_bytes())
+            crabitty_crypto::sha256(&t.to_le_bytes())
         });
         Self::from_seed(&seed)
     }
@@ -309,7 +309,7 @@ impl FakeGrantService {
 
     /// Accept only this credential as the bearer (the `static` authorizer).
     pub fn require_credential(&self, credential: &str) {
-        self.state().credential = Some(hermitty_crypto::sha256(credential.as_bytes()));
+        self.state().credential = Some(crabitty_crypto::sha256(credential.as_bytes()));
     }
 
     /// The account pseudonym put into grants.
@@ -381,7 +381,7 @@ impl FakeGrantService {
         };
         r.header("authorization")
             .and_then(|v| v.strip_prefix("Bearer "))
-            .is_some_and(|c| hermitty_crypto::ct_eq(&hermitty_crypto::sha256(c.as_bytes()), &want))
+            .is_some_and(|c| crabitty_crypto::ct_eq(&crabitty_crypto::sha256(c.as_bytes()), &want))
     }
 
     fn now(st: &State) -> u64 {

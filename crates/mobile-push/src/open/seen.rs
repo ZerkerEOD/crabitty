@@ -68,7 +68,7 @@ fn id_ok(id: &str) -> bool {
 }
 
 fn parse(b: &[u8]) -> Option<SeenFile> {
-    if !hermitty_relay_client::answers::json_shape_ok(b, 3) {
+    if !crabitty_relay_client::answers::json_shape_ok(b, 3) {
         return None;
     }
     let f: SeenFile = serde_json::from_slice(b).ok()?;

@@ -21,8 +21,8 @@
 use aws_lc_rs::aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::agreement::{self, ECDH_P256, PrivateKey, UnparsedPublicKey};
 use aws_lc_rs::encoding::{AsBigEndian as _, EcPrivateKeyBin};
-use hermitty_crypto::hmac_sha256;
-use hermitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::hmac_sha256;
+use crabitty_crypto::zeroize::Zeroizing;
 
 /// Length of the salt.
 pub const SALT_LEN: usize = 16;
@@ -63,7 +63,7 @@ pub fn new_secret() -> Option<WebPushSecret> {
     let mut private = Zeroizing::new([0u8; 32]);
     private.copy_from_slice(bin.as_ref().get(..32)?);
     let public = public_of(&private)?;
-    let auth = Zeroizing::new(hermitty_crypto::random::<AUTH_LEN>().ok()?);
+    let auth = Zeroizing::new(crabitty_crypto::random::<AUTH_LEN>().ok()?);
     Some(WebPushSecret {
         private,
         public,

@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use hermitty_relay_client::encoding::{b64_encode, hex_encode};
-use hermitty_relay_client::push::{PushPayload, k_push, seal_push_with_nonce};
-use hermitty_relay_client::{Notice, NoticeHost, NoticeKind, NotifyKey};
+use crabitty_relay_client::encoding::{b64_encode, hex_encode};
+use crabitty_relay_client::push::{PushPayload, k_push, seal_push_with_nonce};
+use crabitty_relay_client::{Notice, NoticeHost, NoticeKind, NotifyKey};
 
 use super::state::{Current, HostEntry, PushFile, RelayEntry};
 use super::{WEBPUSH_AUTH, WEBPUSH_PRIVATE, push_service, relay_service, webpush};
@@ -169,7 +169,7 @@ pub fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         },
         prepared_at: FUZZ_NOW_MS,
     };
-    if let Ok(n) = hermitty_relay_client::notice::seal_notice_with_nonce(
+    if let Ok(n) = crabitty_relay_client::notice::seal_notice_with_nonce(
         &NotifyKey::from_bytes(FUZZ_K_NOTIFY),
         &[4; 12],
         &FUZZ_HANDLE,

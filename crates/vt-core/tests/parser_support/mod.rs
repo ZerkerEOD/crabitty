@@ -4,8 +4,8 @@
 
 #![allow(dead_code)]
 
-use hermitty_vt_core::config::{C1Policy, Limits};
-use hermitty_vt_core::parser::{
+use crabitty_vt_core::config::{C1Policy, Limits};
+use crabitty_vt_core::parser::{
     Csi, Dcs, Osc, Parser, ParserMode, Perform, StringKind, Terminator,
 };
 
@@ -37,7 +37,7 @@ pub enum Action {
     Vt52Cup(u8, u8),
 }
 
-fn params_of(p: &hermitty_vt_core::parser::Params) -> Vec<(Option<u16>, bool)> {
+fn params_of(p: &crabitty_vt_core::parser::Params) -> Vec<(Option<u16>, bool)> {
     (0..p.len()).map(|i| (p.get(i), p.is_sub(i))).collect()
 }
 

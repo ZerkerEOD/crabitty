@@ -14,7 +14,7 @@
 //! - **Object names** passed to these functions were created by this
 //!   module on the same context and are dropped from the backend's tables
 //!   when deleted, so a name is never used after deletion or on another
-//!   context ([`GlBackend::reset`](hermitty_render::Backend::reset) forgets
+//!   context ([`GlBackend::reset`](crabitty_render::Backend::reset) forgets
 //!   all of them).
 //! - **Memory.** Uploads pass Rust slices whose length is checked here
 //!   against the size GL will read (`width * height * bytes per texel`
@@ -802,10 +802,10 @@ pub(crate) mod offscreen {
         }
 
         /// Reads the framebuffer back as an image, rows top to bottom.
-        pub fn read(&self, gl: &glow::Context, w: u32, h: u32) -> hermitty_render::Image {
+        pub fn read(&self, gl: &glow::Context, w: u32, h: u32) -> crabitty_render::Image {
             let rows = Gl::new(gl).read_pixels(Some(self.fb), 0, 0, w as i32, h as i32);
             let stride = w as usize * 4;
-            let mut img = hermitty_render::Image::new(w, h);
+            let mut img = crabitty_render::Image::new(w, h);
             for (y, row) in rows.chunks_exact(stride.max(1)).enumerate() {
                 let dst = (h as usize - 1 - y) * stride;
                 img.pixels[dst..dst + stride].copy_from_slice(row);

@@ -16,7 +16,7 @@
 //!   file's version have no editor here in this version: the row says why
 //!   (`SettingRow::read_only_reason`) and has a working "Open config file"
 //!   button (spec 12.3 lists them as editable: not done yet).
-//! - Writes go through the lossless editor (`hermitty_config::edit`):
+//! - Writes go through the lossless editor (`crabitty_config::edit`):
 //!   comments and formatting stay, the file is replaced atomically and
 //!   refused when it changed since it was read (then read again and
 //!   retried once). The config watcher reloads every window as for any
@@ -26,10 +26,10 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
+use crabitty_config::edit::{Edit, Value};
+use crabitty_core::settings::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
-use hermitty_config::edit::{Edit, Value};
-use hermitty_core::settings::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
 
 use super::app::App;
 use super::window::Shell;
@@ -110,7 +110,7 @@ struct Inner {
 impl Settings {
     pub(crate) fn new(app: &Rc<App>, from: &Rc<Shell>) -> Self {
         let window = gtk4::Window::builder()
-            .title(format!("{} Settings", hermitty_brand::PRODUCT_NAME))
+            .title(format!("{} Settings", crabitty_brand::PRODUCT_NAME))
             .default_width(900)
             .default_height(600)
             .build();
@@ -294,7 +294,7 @@ impl Inner {
         // The Plugins page holds the installed plugins (plugins spec 9.5)
         // even when the model has no `[plugins]` rows.
         if !pages.iter().any(|p| p.id == "plugins") {
-            pages.push(hermitty_core::settings::Page {
+            pages.push(crabitty_core::settings::Page {
                 id: "plugins",
                 title: "Plugins".into(),
             });
@@ -507,7 +507,7 @@ impl Inner {
                 .upgrade()
                 .or_else(|| app.upgrade().and_then(|a| a.shells().into_iter().next()));
             if let Some(s) = shell
-                && let Ok(a) = hermitty_config::ActionRef::parse("open_config_file")
+                && let Ok(a) = crabitty_config::ActionRef::parse("open_config_file")
             {
                 s.menu_chosen(a);
             }

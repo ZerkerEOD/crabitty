@@ -1,8 +1,8 @@
-# cargo-fuzz project for hermitty-qr (docs/specs/supporter-services.md 23.4).
+# cargo-fuzz project for crabitty-qr (docs/specs/supporter-services.md 23.4).
 #
 # Kept out of the repository workspace like crates/vt-core/fuzz: it declares
 # its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
-# never see libFuzzer. The target's body is `hermitty_qr::fuzz::qr_input`,
+# never see libFuzzer. The target's body is `crabitty_qr::fuzz::qr_input`,
 # which the crate's stable replay test (`tests/fuzz_replay.rs`) also runs
 # over `seeds/` and `regressions/`.
 #
@@ -14,7 +14,7 @@
 # `regressions/<target>/`.
 
 [package]
-name = "hermitty-qr-fuzz"
+name = "crabitty-qr-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -26,7 +26,7 @@ cargo-fuzz = true
 [dependencies]
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
-hermitty-qr = { path = ".." }
+crabitty-qr = { path = ".." }
 
 [workspace]
 members = ["."]

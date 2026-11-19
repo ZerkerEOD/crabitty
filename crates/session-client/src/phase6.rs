@@ -30,11 +30,11 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::msg::{
     ControlMsg, DeviceInfo, DeviceRole, IdentityWhich, InviteVia, Platform, ProofPurpose, Role,
     ServiceKind, ServiceState, SyncStatusInfo,
 };
-use hermitty_session_proto::{Encoder, Message, ProtoError, check_message, features, text};
+use crabitty_session_proto::{Encoder, Message, ProtoError, check_message, features, text};
 use sha2::{Digest, Sha256};
 
 use crate::{ClientError, Connection, HelloOptions, Timing};
@@ -495,9 +495,9 @@ pub struct DaemonInfo {
     /// The TLS listener's address (sanitised).
     pub listen: Option<String>,
     /// The broker link (texts sanitised).
-    pub broker: Option<hermitty_session_proto::msg::BrokerState>,
+    pub broker: Option<crabitty_session_proto::msg::BrokerState>,
     /// Failure counters.
-    pub counters: Option<hermitty_session_proto::msg::DaemonCounters>,
+    pub counters: Option<crabitty_session_proto::msg::DaemonCounters>,
 }
 
 /// The answer to `ServiceStatus` (9.5).
@@ -602,7 +602,7 @@ pub struct OwnKeyRotation {
     pub next_key_id: Option<[u8; 16]>,
     /// Per known daemon: id, name (sanitised) and outcome (reasons
     /// sanitised).
-    pub results: Vec<([u8; 16], String, hermitty_session_proto::msg::OwnKeyOutcome)>,
+    pub results: Vec<([u8; 16], String, crabitty_session_proto::msg::OwnKeyOutcome)>,
     /// The next key replaced the identity in this run.
     pub finished: bool,
 }
@@ -611,7 +611,7 @@ pub struct OwnKeyRotation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokerLinkStatus {
     /// The link's state.
-    pub state: hermitty_session_proto::msg::BrokerState,
+    pub state: crabitty_session_proto::msg::BrokerState,
     /// Named limits as the broker announced them.
     pub limits: Vec<(String, u64)>,
     /// The latest refusal that did not end the registration.
@@ -685,7 +685,7 @@ pub mod answer {
         machine, point, take_secret,
     };
     use super::{DeviceInfo, INVITATION_URI_MAX, ProtoError, SyncStatusInfo, TICKET_LEN, text};
-    use hermitty_session_proto::msg::{BrokerState, ControlMsg as C};
+    use crabitty_session_proto::msg::{BrokerState, ControlMsg as C};
 
     const WRONG: ProtoError = ProtoError::Malformed("a reply of another request");
 
@@ -736,7 +736,7 @@ pub mod answer {
         else {
             return Err(WRONG);
         };
-        let prefix = format!("{}:v1?", hermitty_brand::PAIR_URI_SCHEME);
+        let prefix = format!("{}:v1?", crabitty_brand::PAIR_URI_SCHEME);
         if uri.len() > INVITATION_URI_MAX
             || !uri.is_ascii()
             || !uri.starts_with(&prefix)
@@ -1084,7 +1084,7 @@ pub mod answer {
     /// sanitised.
     pub fn known_daemons(
         m: C,
-    ) -> Result<Vec<hermitty_session_proto::msg::KnownDaemonInfo>, ProtoError> {
+    ) -> Result<Vec<crabitty_session_proto::msg::KnownDaemonInfo>, ProtoError> {
         let C::KnownDaemonsReply { daemons } = m else {
             return Err(WRONG);
         };
@@ -1101,7 +1101,7 @@ pub mod answer {
 
     /// `OwnKeyRotation` (for `RotateOwnKey`); texts sanitised.
     pub fn own_key_rotation(m: C) -> Result<super::OwnKeyRotation, ProtoError> {
-        use hermitty_session_proto::msg::OwnKeyOutcome as O;
+        use crabitty_session_proto::msg::OwnKeyOutcome as O;
         let C::OwnKeyRotation {
             current_key_id,
             next_key_id,
@@ -1196,7 +1196,7 @@ impl Connection {
     /// [`Connection::pair`] until it succeeds. Offer `DEVICES` (and `SYNC`
     /// to fetch a join wrap afterwards) in `h`.
     pub fn open_unpaired(
-        t: Box<dyn hermitty_session_transport::Transport>,
+        t: Box<dyn crabitty_session_transport::Transport>,
         h: HelloOptions,
         timing: Timing,
     ) -> Result<Self, ClientError> {
@@ -1217,7 +1217,7 @@ impl Connection {
     /// connection with the role the daemon gave) and what the device
     /// stores.
     pub fn pair_over(
-        t: Box<dyn hermitty_session_transport::Transport>,
+        t: Box<dyn crabitty_session_transport::Transport>,
         h: HelloOptions,
         timing: Timing,
         args: &PairArgs,
@@ -1513,13 +1513,13 @@ impl Connection {
             PairTarget::Uri(u) => {
                 let u = u.expose().trim();
                 machine("pairing URI", u, 1024).map_err(RequestError::Invalid)?;
-                hermitty_session_proto::msg::PairTarget::Uri { uri: u.to_owned() }
+                crabitty_session_proto::msg::PairTarget::Uri { uri: u.to_owned() }
             }
             PairTarget::ShortCode { endpoint, code } => {
                 let (e, c) = (endpoint.trim(), code.expose().trim());
                 machine("endpoint", e, 255).map_err(RequestError::Invalid)?;
                 machine("short code", c, 64).map_err(RequestError::Invalid)?;
-                hermitty_session_proto::msg::PairTarget::ShortCode {
+                crabitty_session_proto::msg::PairTarget::ShortCode {
                     endpoint: e.to_owned(),
                     short_code: c.to_owned(),
                 }
@@ -1538,7 +1538,7 @@ impl Connection {
     /// only; J2).
     pub fn rotate_daemon_key(
         &mut self,
-        step: hermitty_session_proto::msg::RotationStep,
+        step: crabitty_session_proto::msg::RotationStep,
     ) -> Result<DaemonKeyRotation, RequestError> {
         let r = self.request6(ControlMsg::RotateDaemonKey { step })?;
         self.answer(r, answer::daemon_key_rotation)
@@ -1587,7 +1587,7 @@ impl Connection {
     /// this desktop paired with, from its local daemon's file.
     pub fn known_daemons(
         &mut self,
-    ) -> Result<Vec<hermitty_session_proto::msg::KnownDaemonInfo>, RequestError> {
+    ) -> Result<Vec<crabitty_session_proto::msg::KnownDaemonInfo>, RequestError> {
         let r = self.request6(ControlMsg::KnownDaemons)?;
         self.answer(r, answer::known_daemons)
     }
@@ -1690,7 +1690,7 @@ fn cap_text(what: &'static str, s: &str, max: usize) -> Result<String, RequestEr
 /// and the whole message's size cap.
 pub(crate) fn precheck(
     c: &ControlMsg,
-    l: &hermitty_session_proto::Limits,
+    l: &crabitty_session_proto::Limits,
     max_frame: u32,
 ) -> Result<(), ProtoError> {
     let mut m = Message::Control(c.clone());

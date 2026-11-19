@@ -4,9 +4,9 @@
 //! outside the grants (reported, never asked for), `..` escapes, tokens,
 //! hosts without a directory listing, and hostile encodings.
 
-use hermitty_plugin_ssh_manager::fake::FakeHost;
-use hermitty_plugin_ssh_manager::hosts::inventory;
-use hermitty_plugin_ssh_manager::include::{
+use crabitty_plugin_ssh_manager::fake::FakeHost;
+use crabitty_plugin_ssh_manager::hosts::inventory;
+use crabitty_plugin_ssh_manager::include::{
     Graph, MAX_DEPTH, MAX_FILES, Options, Problem, resolve,
 };
 

@@ -4,8 +4,8 @@
 //! piece of one (as text, as the decimal list a derived `Debug` prints, or
 //! as hex). The wire is untouched: the golden fixtures pin the bytes.
 
-use hermitty_session_proto::Message;
-use hermitty_session_proto::msg::{
+use crabitty_session_proto::Message;
+use crabitty_session_proto::msg::{
     Area, AttachParams, BrokerRoute, ControlMsg, DeviceRole, DialTarget, PairTarget, Platform,
     Presence, Role, ServiceKind, SessionTarget, Subscription, ViewMode, WatchGranted,
 };

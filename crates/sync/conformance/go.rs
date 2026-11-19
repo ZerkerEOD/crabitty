@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use hermitty_grant::testing::TestGrantKey;
+use crabitty_grant::testing::TestGrantKey;
 
 /// Why the Go server is not available.
 pub enum Absent {
@@ -24,12 +24,12 @@ pub enum Absent {
 }
 
 pub fn services_repo() -> Option<PathBuf> {
-    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    let var = format!("{}_SERVICES_REPO", crabitty_brand::ENV_PREFIX);
     let ok = |p: &Path| p.join("go.mod").is_file() && p.join("cmd").join("sync").is_dir();
     if let Some(repo) = std::env::var_os(&var) {
         return Some(PathBuf::from(repo)).filter(|p| ok(p));
     }
-    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    let dir = format!("{}-services", crabitty_brand::DIR_NAME);
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .map(|a| a.join(&dir))
@@ -50,7 +50,7 @@ fn binary() -> Result<PathBuf, Absent> {
         return Err(Absent::Skip(format!(
             "the services checkout was not found next to this one \
              (set {}_SERVICES_REPO to run the conformance suite against the Go server)",
-            hermitty_brand::ENV_PREFIX
+            crabitty_brand::ENV_PREFIX
         )));
     };
     if Command::new("go").arg("version").output().is_err() {
@@ -61,7 +61,7 @@ fn binary() -> Result<PathBuf, Absent> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let tmp = dir.join(format!(
             "{}.{}",
-            hermitty_brand::SYNC_BINARY_NAME,
+            crabitty_brand::SYNC_BINARY_NAME,
             std::process::id()
         ));
         let out = go_env(
@@ -86,7 +86,7 @@ fn binary() -> Result<PathBuf, Absent> {
                     .join(" | ")
             ));
         }
-        let fin = dir.join(hermitty_brand::SYNC_BINARY_NAME);
+        let fin = dir.join(crabitty_brand::SYNC_BINARY_NAME);
         std::fs::rename(&tmp, &fin).map_err(|e| e.to_string())?;
         Ok(fin)
     });
@@ -174,7 +174,7 @@ impl GoSync {
     pub fn start(grants: bool) -> Result<Self, Absent> {
         let bin = binary()?;
         let dir = private_dir();
-        let seed: [u8; 32] = hermitty_crypto::random().unwrap();
+        let seed: [u8; 32] = crabitty_crypto::random().unwrap();
         let key_path = dir.join("grant.pem");
         write_private(&key_path, ed25519_pem(&seed).as_bytes());
         let ready = dir.join("ready");
@@ -195,7 +195,7 @@ impl GoSync {
             // One operator credential nobody uses: the test mints grants
             // with the grant key itself.
             let creds = dir.join("credentials");
-            let h = hermitty_crypto::sha256(&hermitty_crypto::random::<32>().unwrap());
+            let h = crabitty_crypto::sha256(&crabitty_crypto::random::<32>().unwrap());
             let line: String = h.iter().map(|b| format!("{b:02x}")).collect();
             write_private(&creds, format!("{line} conformance\n").as_bytes());
             cmd.args(["--authorizer", "static", "--credentials"])

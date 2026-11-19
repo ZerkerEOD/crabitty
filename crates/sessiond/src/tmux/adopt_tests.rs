@@ -7,11 +7,11 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_core::Waker;
-use hermitty_core::env::SessionEnv;
-use hermitty_core::stream::RingConfig;
-use hermitty_session_proto::ids::{PaneId, SessionId};
-use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+use crabitty_core::Waker;
+use crabitty_core::env::SessionEnv;
+use crabitty_core::stream::RingConfig;
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
 
 use super::adopt::{
     AdoptEvent, AdoptOptions, AdoptSink, Adoption, TmuxIo, adopt_targets, hook_env_lines,
@@ -65,7 +65,7 @@ impl Sink {
 fn text(h: &PaneHandle) -> String {
     let p = h.pane();
     let t = p.lock();
-    String::from_utf8_lossy(&hermitty_core::restore::styled_rows(&t, 200)).into_owned()
+    String::from_utf8_lossy(&crabitty_core::restore::styled_rows(&t, 200)).into_owned()
 }
 
 fn wait_text(h: &PaneHandle, needle: &str) {
@@ -102,7 +102,7 @@ fn start() -> (FakeConn, Arc<Sink>, Adoption, u32) {
             tmux_session: "work".into(),
             session: SessionId(42),
             pause_after_s: 5,
-            engine: hermitty_vt_core::Config::default(),
+            engine: crabitty_vt_core::Config::default(),
             ring: RingConfig { bytes: 1 << 20 },
             size: None,
         },
@@ -289,7 +289,7 @@ fn a_session_that_does_not_exist_ends_at_once() {
             tmux_session: "missing".into(),
             session: SessionId(1),
             pause_after_s: 5,
-            engine: hermitty_vt_core::Config::default(),
+            engine: crabitty_vt_core::Config::default(),
             ring: RingConfig { bytes: 1 << 16 },
             size: Some((100, 30)),
         },
@@ -310,10 +310,10 @@ fn a_session_that_does_not_exist_ends_at_once() {
 
 #[test]
 fn settings_come_from_the_configuration() {
-    let t = hermitty_config::remote::Tmux {
+    let t = crabitty_config::remote::Tmux {
         path: "definitely-not-a-tmux-binary".into(),
         adopt: vec!["*".into()],
-        ..hermitty_config::remote::Tmux::default()
+        ..crabitty_config::remote::Tmux::default()
     };
     let s = super::adopt::TmuxSettings::from_config(&t, None);
     assert_eq!(s.path, None);
@@ -358,7 +358,7 @@ fn adopted_session_names_are_unique_and_valid() {
     assert_eq!(n, "tmux:w-3");
     let long = "x".repeat(64);
     let n = unique_session_name(&long, &|n| n == format!("tmux:{long}"));
-    assert!(hermitty_session_proto::text::is_session_name(&n), "{n}");
+    assert!(crabitty_session_proto::text::is_session_name(&n), "{n}");
     assert!(n.ends_with("-2"));
 }
 
@@ -395,8 +395,8 @@ fn hook_env_quotes_its_values() {
         epoch: 9,
     };
     let out = hook_env_lines(&env, PaneId(77));
-    let s = hermitty_core::env::session_variable();
-    let p = hermitty_core::env::pane_variable();
+    let s = crabitty_core::env::session_variable();
+    let p = crabitty_core::env::pane_variable();
     assert_eq!(
         out,
         format!(

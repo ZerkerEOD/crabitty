@@ -4,9 +4,9 @@
 package profiles
 
 import (
-	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
-	wt "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_profiles"
-	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
+	"github.com/ZerkerEOD/crabitty/sdk/go/host/types"
+	wt "github.com/ZerkerEOD/crabitty/sdk/go/internal/bindings/imports/crabitty_plugin_profiles"
+	"github.com/ZerkerEOD/crabitty/sdk/go/internal/conv"
 )
 
 // Profile is one contributed profile.

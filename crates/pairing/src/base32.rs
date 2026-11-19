@@ -15,7 +15,7 @@
 //! symbols as written (pad bits included); the check symbol is always
 //! present and last; groups of five symbols are joined by hyphens.
 
-use hermitty_crypto::zeroize::Zeroizing;
+use crabitty_crypto::zeroize::Zeroizing;
 
 use crate::PairError;
 

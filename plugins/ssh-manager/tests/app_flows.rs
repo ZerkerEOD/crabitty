@@ -8,20 +8,20 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use hermitty_plugin_rpc::api::{Command, Output, WitError};
-use hermitty_plugin_rpc::value::Value;
-use hermitty_plugin_ssh_manager::app::{App, panels};
-use hermitty_plugin_ssh_manager::fake::FakeHost;
-use hermitty_plugin_ssh_manager::host::{MemStore, Store};
-use hermitty_plugin_ssh_manager::keys::AskpassSeam;
-use hermitty_plugin_ssh_manager::ui::{
+use crabitty_plugin_rpc::api::{Command, Output, WitError};
+use crabitty_plugin_rpc::value::Value;
+use crabitty_plugin_ssh_manager::app::{App, panels};
+use crabitty_plugin_ssh_manager::fake::FakeHost;
+use crabitty_plugin_ssh_manager::host::{MemStore, Store};
+use crabitty_plugin_ssh_manager::keys::AskpassSeam;
+use crabitty_plugin_ssh_manager::ui::{
     self, Button, Entry, Field, FormEvent, ListRow, OpenRequest, Placement, Profile, Prompt,
     RowEvent, UiEvent, limits,
 };
 
 /// `~/.ssh/config.d/<dir>.conf`.
 fn managed() -> String {
-    hermitty_plugin_ssh_manager::app::default_managed_file()
+    crabitty_plugin_ssh_manager::app::default_managed_file()
 }
 
 fn granted() -> Vec<String> {
@@ -113,7 +113,7 @@ fn list(h: &FakeHost) -> (String, Vec<ListRow>, Vec<Button>, Vec<Button>) {
         .rev()
         .find(|(n, _)| n == "ui.show-list-panel")
         .expect("a list panel");
-    let mut r = hermitty_plugin_rpc::value::Reader::new(a);
+    let mut r = crabitty_plugin_rpc::value::Reader::new(a);
     let panel = String::decode(&mut r).unwrap();
     let _ = Option::<u64>::decode(&mut r).unwrap();
     let _title = String::decode(&mut r).unwrap();
@@ -132,7 +132,7 @@ fn text(h: &FakeHost) -> (String, String, String, Vec<Button>) {
         .rev()
         .find(|(n, _)| n == "ui.show-text-panel")
         .expect("a text panel");
-    let mut r = hermitty_plugin_rpc::value::Reader::new(a);
+    let mut r = crabitty_plugin_rpc::value::Reader::new(a);
     let panel = String::decode(&mut r).unwrap();
     let _ = Option::<u64>::decode(&mut r).unwrap();
     let title = String::decode(&mut r).unwrap();
@@ -149,7 +149,7 @@ fn form(h: &FakeHost) -> Vec<Field> {
         .rev()
         .find(|(n, _)| n == "ui.show-form-panel")
         .expect("a form panel");
-    let mut r = hermitty_plugin_rpc::value::Reader::new(a);
+    let mut r = crabitty_plugin_rpc::value::Reader::new(a);
     let _ = String::decode(&mut r).unwrap();
     let _ = Option::<u64>::decode(&mut r).unwrap();
     let _ = String::decode(&mut r).unwrap();
@@ -251,7 +251,7 @@ fn connecting_opens_a_pane_running_the_users_ssh() {
 /// `attach --window`.
 #[test]
 fn attach_sessions_lists_a_host_and_opens_the_chosen_session() {
-    let launcher = hermitty_brand::BINARY_NAME;
+    let launcher = crabitty_brand::BINARY_NAME;
     let mut g = granted();
     g.push(format!("pane.open:ssh,{launcher}"));
     let refs: Vec<&str> = g.iter().map(String::as_str).collect();
@@ -822,7 +822,7 @@ fn a_changed_host_key_is_shown_and_removed_only_after_confirmation() {
         "{body}"
     );
     let recorded =
-        hermitty_plugin_ssh_manager::known_hosts::parse_line(&format!("h ssh-ed25519 {blob}"))
+        crabitty_plugin_ssh_manager::known_hosts::parse_line(&format!("h ssh-ed25519 {blob}"))
             .unwrap()
             .fingerprint();
     assert!(

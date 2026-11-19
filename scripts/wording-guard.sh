@@ -5,12 +5,12 @@
 #
 # No supporter, tier, price or purchase wording in a string literal of any
 # workspace crate the phone libraries link (Apple guideline 3.1.1; ADR 0001
-# item 11): the normal dependency graph of hermitty-mobile-core and
-# hermitty-mobile-push, computed with `cargo metadata --filter-platform
+# item 11): the normal dependency graph of crabitty-mobile-core and
+# crabitty-mobile-push, computed with `cargo metadata --filter-platform
 # aarch64-linux-android` so the list cannot go stale. Only `src/` is read
 # (tests and fixtures do not ship), plus every file a graph crate pulls in
 # with `#[path = "…"]` (the agents schema, sanitiser and model, spec 9).
-# hermitty-core's desktop-only modules (behind its `desktop` feature, off
+# crabitty-core's desktop-only modules (behind its `desktop` feature, off
 # in the phone library, spec 19.5) are skipped, after checking that
 # `crates/core/src/lib.rs` still gates each of them.
 #
@@ -33,7 +33,7 @@ words='supporter|tier|price|pricing|purchase|subscribe|subscription|upgrade to|p
 # control-mode notification `%subscription-changed` and its parser's error
 # text (crates/tmux-cc/src/parser.rs; mobile spec 16 item 1).
 allowed='^(Subscribe|Unsubscribe|EventsSubscribe|subscribe|session\.subscribe|events2?\.subscribe|terminal2\.subscribe|%subscription-changed|no .:. in %subscription-changed)$'
-# hermitty-core's modules behind `desktop` (crates/core/Cargo.toml).
+# crabitty-core's modules behind `desktop` (crates/core/Cargo.toml).
 desktop_mods=(window services_page sync_page pairing_ui devices_ui tray)
 
 scan() {
@@ -67,7 +67,7 @@ if [ -z "$(printf '%s\0' "$fixture" | scan)" ]; then
     exit 1
 fi
 
-# 2. The desktop modules must still be gated in hermitty-core.
+# 2. The desktop modules must still be gated in crabitty-core.
 for m in "${desktop_mods[@]}"; do
     if ! perl -0777 -ne "exit(!/#\[cfg\(feature = \"desktop\"\)\]\n(pub )?mod $m;/)" crates/core/src/lib.rs; then
         echo "wording guard: crates/core/src/lib.rs no longer gates \`$m\` behind \`desktop\`"
@@ -84,7 +84,7 @@ dirs=$(cargo metadata --offline --format-version 1 --filter-platform aarch64-lin
         my %name = map { $_->{id} => $_->{name} } @{$m->{packages}};
         my %deps = map { $_->{id} => [ map { $_->{pkg} } grep {
             grep { !defined $_->{kind} } @{$_->{dep_kinds}} } @{$_->{deps}} ] } @{$m->{resolve}{nodes}};
-        my @todo = grep { $name{$_} =~ /^hermitty-mobile-(core|push)$/ } keys %ws;
+        my @todo = grep { $name{$_} =~ /^crabitty-mobile-(core|push)$/ } keys %ws;
         die "mobile crates missing\n" unless @todo == 2;
         my %seen;
         while (my $id = shift @todo) {

@@ -12,20 +12,20 @@
 //! table), so calls on different broker threads never wait for each other.
 //!
 //! The encodings of the WIT types are here too: the component-model value
-//! encoding of [`hermitty_plugin_rpc::value`], field and case order as in
+//! encoding of [`crabitty_plugin_rpc::value`], field and case order as in
 //! the WIT. `flags kinds` is one byte, bit *i* the *i*-th flag in
 //! declaration order (the wRPC flags encoding for at most 8 flags).
 
 use std::sync::Arc;
 
-use hermitty_plugin_rpc::call::Response;
-use hermitty_plugin_rpc::value::{Reader, Value, ValueError, Writer};
+use crabitty_plugin_rpc::call::Response;
+use crabitty_plugin_rpc::value::{Reader, Value, ValueError, Writer};
 
-use crate::bindings::plugin::exports::hermitty::plugin::guest;
-use crate::bindings::plugin::hermitty::plugin::{
+use crate::bindings::plugin::crabitty::plugin::{
     clipboard, events, files, log, net, palette, profiles, secrets, settings, storage, terminal,
     timers, types, ui,
 };
+use crate::bindings::plugin::exports::crabitty::plugin::guest;
 use crate::ctx::PluginCtx;
 use crate::env::PluginShared;
 use crate::service::HostCalls;
@@ -65,7 +65,7 @@ macro_rules! enumeration {
 /// `types.error`: the same encoding as `plugin_rpc::api::WitError`.
 impl Value for types::Error {
     fn encode(&self, w: &mut Vec<u8>) {
-        use hermitty_plugin_rpc::api::WitError as W;
+        use crabitty_plugin_rpc::api::WitError as W;
         let e = match self.clone() {
             Self::Denied(s) => W::Denied(s),
             Self::Invalid(s) => W::Invalid(s),
@@ -79,7 +79,7 @@ impl Value for types::Error {
         e.encode(w);
     }
     fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
-        use hermitty_plugin_rpc::api::WitError as W;
+        use crabitty_plugin_rpc::api::WitError as W;
         Ok(match W::decode(r)? {
             W::Denied(s) => Self::Denied(s),
             W::Invalid(s) => Self::Invalid(s),

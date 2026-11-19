@@ -15,11 +15,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use hermitty_crypto::KeySigner;
-use hermitty_grant::{Grant, Service, ServiceUrl};
-use hermitty_relay_client::answers::json_shape_ok;
-use hermitty_relay_client::encoding::{b64_encode, hex_decode, hex_encode, parse_decimal};
-use hermitty_relay_client::{
+use crabitty_crypto::KeySigner;
+use crabitty_grant::{Grant, Service, ServiceUrl};
+use crabitty_relay_client::answers::json_shape_ok;
+use crabitty_relay_client::encoding::{b64_encode, hex_decode, hex_encode, parse_decimal};
+use crabitty_relay_client::{
     Clock, Exchange, HttpRequest, HttpResponse, Role, Sequencer, SystemClock, header_names,
     signed_bytes,
 };
@@ -28,9 +28,9 @@ use serde::Deserialize;
 use crate::{ServerCode, SyncError};
 
 /// Smallest sealed blob the server accepts (`0x01 ‖ nonce ‖ tag`).
-pub const MIN_BLOB: usize = hermitty_crypto::SEAL_OVERHEAD;
+pub const MIN_BLOB: usize = crabitty_crypto::SEAL_OVERHEAD;
 /// Largest sealed blob the server accepts (1 MiB + 29 bytes).
-pub const MAX_BLOB: usize = (1 << 20) + hermitty_crypto::SEAL_OVERHEAD;
+pub const MAX_BLOB: usize = (1 << 20) + crabitty_crypto::SEAL_OVERHEAD;
 /// Largest mailbox entry (11.3).
 pub const MAX_MAILBOX: usize = 512;
 /// The reserved namespace of the mailbox routes (`0…0`).
@@ -49,7 +49,7 @@ const MAX_ERROR_ANSWER: usize = 256;
 /// `Grant`, `If-Version`, `Version`).
 #[must_use]
 pub fn header_name(suffix: &str) -> String {
-    format!("{}-{suffix}", hermitty_brand::PROTOCOL_HEADER_PREFIX)
+    format!("{}-{suffix}", crabitty_brand::PROTOCOL_HEADER_PREFIX)
 }
 
 /// One blob as `GET /v1/ns/{ns}/blobs` lists it.
@@ -357,11 +357,11 @@ impl SyncClient {
         }
         let r = self.exchange.exchange(req).map_err(|e| {
             SyncError::Service(match e {
-                hermitty_relay_client::ExchangeError::Policy(m) => {
+                crabitty_relay_client::ExchangeError::Policy(m) => {
                     format!("address refused: {m}")
                 }
-                hermitty_relay_client::ExchangeError::Transport(m) => format!("unreachable: {m}"),
-                hermitty_relay_client::ExchangeError::Timeout => "timed out".into(),
+                crabitty_relay_client::ExchangeError::Transport(m) => format!("unreachable: {m}"),
+                crabitty_relay_client::ExchangeError::Timeout => "timed out".into(),
             })
         });
         drop(ticket);

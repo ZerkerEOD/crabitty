@@ -41,7 +41,7 @@
 
 use std::path::Path;
 
-use hermitty_plugin_rpc::api::WitError;
+use crabitty_plugin_rpc::api::WitError;
 
 /// How paths in arguments are checked (the broker's file policy).
 pub struct PathRules<'a> {

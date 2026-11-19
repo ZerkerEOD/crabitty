@@ -3,7 +3,7 @@
 //! version information, unmasking, the Reed-Solomon check of every block,
 //! the byte segment), in the smallest version, with every mask.
 
-use hermitty_qr::{MAX_BYTES, MAX_VERSION, QrError, encode, encode_with_mask, read};
+use crabitty_qr::{MAX_BYTES, MAX_VERSION, QrError, encode, encode_with_mask, read};
 
 struct Rng(u64);
 

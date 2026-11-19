@@ -29,10 +29,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hermitty_crypto::zeroize::{Zeroize as _, Zeroizing};
-use hermitty_plugin_host::net_helper::{HelperErrorKind, HelperRequest, HelperResponse};
-use hermitty_relay_client::answers::MAX_INBOX_ANSWER;
-use hermitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse, RelayUrl};
+use crabitty_crypto::zeroize::{Zeroize as _, Zeroizing};
+use crabitty_plugin_host::net_helper::{HelperErrorKind, HelperRequest, HelperResponse};
+use crabitty_relay_client::answers::MAX_INBOX_ANSWER;
+use crabitty_relay_client::{Exchange, ExchangeError, HttpRequest, HttpResponse, RelayUrl};
 
 /// Time a helper gets beyond its request's deadline (start-up, exit).
 pub const HELPER_SLACK: Duration = Duration::from_secs(2);
@@ -187,7 +187,7 @@ impl AddressPolicy {
 /// Text from the helper, made safe for logs and status (no control or
 /// bidi characters, at most 200 bytes).
 fn clean(m: &str) -> String {
-    hermitty_session_proto::text::sanitize(m, 200)
+    crabitty_session_proto::text::sanitize(m, 200)
 }
 
 /// Wipes header values (the enrolment token travels in one).
@@ -420,7 +420,7 @@ mod cap_tests {
         const {
             assert!(MAX_SYNC_ANSWER_BODY > MAX_ANSWER_BODY);
             // The helper itself carries bodies of this size.
-            assert!(MAX_SYNC_ANSWER_BODY <= hermitty_plugin_host::net_helper::MAX_BODY);
+            assert!(MAX_SYNC_ANSWER_BODY <= crabitty_plugin_host::net_helper::MAX_BODY);
         };
     }
 }

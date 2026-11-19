@@ -8,12 +8,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hermitty_config::Config;
-use hermitty_pty::{ExitStatus, WinSize};
-use hermitty_render::{Renderer, SurfaceSize};
-use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
-use hermitty_vt_core::Terminal;
-use hermitty_vt_core::config::EngineRole;
+use crabitty_config::Config;
+use crabitty_pty::{ExitStatus, WinSize};
+use crabitty_render::{Renderer, SurfaceSize};
+use crabitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use crabitty_vt_core::Terminal;
+use crabitty_vt_core::config::EngineRole;
 
 use super::TerminalWindow;
 use crate::layout::{PaneId, WindowId};
@@ -125,7 +125,7 @@ impl Harness {
         let fonts = FontSystem::new(
             &fc,
             Scale(1.0),
-            Some(&hermitty_text::test_fonts::mono_record()),
+            Some(&crabitty_text::test_fonts::mono_record()),
         )
         .expect("test font loads");
         let surface = SurfaceSize {
@@ -133,7 +133,7 @@ impl Harness {
             height: 400,
             scale: Scale(1.0),
         };
-        let size = hermitty_vt_core::Size::new(80, 24);
+        let size = crabitty_vt_core::Size::new(80, 24);
         let engine = crate::apply::engine_config(&config, size);
         let (pane, input) =
             Pane::from_source(Terminal::new(engine), Arc::new(Silent), Arc::new(NoWake));
@@ -417,7 +417,7 @@ fn session_panes_raise_nothing_locally() {
                 tmux: false,
             }
         }
-        fn send_intent(&self, _: hermitty_session_proto::intent::Intent) -> IntentId {
+        fn send_intent(&self, _: crabitty_session_proto::intent::Intent) -> IntentId {
             IntentId(1)
         }
         fn take_updates(&self) -> Vec<SessionUpdate> {
@@ -450,7 +450,7 @@ fn session_panes_raise_nothing_locally() {
 #[test]
 fn profile_monitors_raise_activity_and_silence() {
     let mut c = config();
-    let mut p = hermitty_config::model::Profile::default();
+    let mut p = crabitty_config::model::Profile::default();
     p.monitor.activity = true;
     p.monitor.silence = 30;
     c.profile.insert("mon".into(), p);
@@ -464,10 +464,10 @@ fn profile_monitors_raise_activity_and_silence() {
     let fonts = FontSystem::new(
         &fc,
         Scale(1.0),
-        Some(&hermitty_text::test_fonts::mono_record()),
+        Some(&crabitty_text::test_fonts::mono_record()),
     )
     .unwrap();
-    let engine = crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+    let engine = crate::apply::engine_config(&c, crabitty_vt_core::Size::new(80, 24));
     let (mut pane, mut input) =
         Pane::from_source(Terminal::new(engine), Arc::new(Silent), Arc::new(NoWake));
     let mut launch = pane.launch().clone();
@@ -525,7 +525,7 @@ fn plugin_emit_becomes_a_local_plugin_event() {
         }
         fn run_action(
             &mut self,
-            _: &hermitty_config::ActionRef,
+            _: &crabitty_config::ActionRef,
             _: Invocation,
         ) -> Result<(), ActionError> {
             Ok(())
@@ -579,7 +579,7 @@ impl crate::plugins::PluginBridge for QuietBridge {
     }
     fn run_action(
         &mut self,
-        _: &hermitty_config::ActionRef,
+        _: &crabitty_config::ActionRef,
         _: crate::plugins::Invocation,
     ) -> Result<(), crate::action::ActionError> {
         Ok(())
@@ -606,9 +606,9 @@ fn output_lines(bus: &Bus) -> Vec<String> {
 #[test]
 fn triggers_run_with_plugins_enabled_beside_a_plugin_subscriber() {
     use crate::plugins::PaneAccess as _;
-    let mut c = hermitty_config::parse_str(
+    let mut c = crabitty_config::parse_str(
         "[[notify.trigger]]\nname = \"done\"\nregex = 'done'\n",
-        hermitty_config::Layer::User,
+        crabitty_config::Layer::User,
     )
     .expect("trigger config")
     .config;

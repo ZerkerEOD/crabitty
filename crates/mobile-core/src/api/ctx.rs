@@ -9,12 +9,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use hermitty_broker_client::{AddressPolicy, TrustRoots};
-use hermitty_crypto::{KeyId, KeyStore, PublicKey};
-use hermitty_device_agent::{AgentConfig, DeviceAgent};
-use hermitty_keychain::Keychain;
-use hermitty_mobile_net::{ChainVerifier, PlatformVerifier};
-use hermitty_pairing::Platform;
+use crabitty_broker_client::{AddressPolicy, TrustRoots};
+use crabitty_crypto::{KeyId, KeyStore, PublicKey};
+use crabitty_device_agent::{AgentConfig, DeviceAgent};
+use crabitty_keychain::Keychain;
+use crabitty_mobile_net::{ChainVerifier, PlatformVerifier};
+use crabitty_pairing::Platform;
 
 use super::error::CoreError;
 use super::platform::DeviceSigner;

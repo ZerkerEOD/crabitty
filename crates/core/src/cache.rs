@@ -4,14 +4,14 @@
 //!
 //! File: `<cache dir>/<DIR_NAME>/startup-v1.bin` (`$XDG_CACHE_HOME` or
 //! `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows). Format: the 8-byte
-//! magic `HMTYSC01`, then a postcard-encoded [`StartupCache`]. Any decode
+//! magic `CRBTSC01`, then a postcard-encoded [`StartupCache`]. Any decode
 //! error, trailing byte, version mismatch, fingerprint mismatch or invalid
 //! content means "no cache". The file is written atomically (temp file plus
 //! rename) after the first frame.
 //!
 //! The cache directory is user-writable, so the file is untrusted input
 //! (renderer spec section 2, principle 4): it is read with a size cap, the
-//! decoded config must pass [`hermitty_config::validate`], face records are
+//! decoded config must pass [`crabitty_config::validate`], face records are
 //! bounded and must name absolute paths, and nothing here panics on any
 //! input (fuzz-style test below).
 //!
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 pub const CACHE_VERSION: u32 = 3;
 
 /// First 8 bytes of the cache file.
-pub const CACHE_MAGIC: [u8; 8] = *b"HMTYSC01";
+pub const CACHE_MAGIC: [u8; 8] = *b"CRBTSC01";
 
 /// Cache files larger than this are ignored without being read further.
 pub const MAX_CACHE_BYTES: u64 = 4 << 20;
@@ -43,7 +43,7 @@ const MAX_FAMILY_BYTES: usize = 1024;
 /// The cache file's name inside the cache directory.
 pub const FILE_NAME: &str = "startup-v1.bin";
 
-/// A cached face (mirrors `hermitty_text::FaceRecord`).
+/// A cached face (mirrors `crabitty_text::FaceRecord`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedFace {
     /// Path.
@@ -60,7 +60,7 @@ pub struct CachedFace {
 
 impl CachedFace {
     /// From the text crate's record.
-    pub fn from_record(r: &hermitty_text::FaceRecord) -> Self {
+    pub fn from_record(r: &crabitty_text::FaceRecord) -> Self {
         Self {
             path: r.path.clone(),
             index: r.index,
@@ -71,8 +71,8 @@ impl CachedFace {
     }
 
     /// To the text crate's record.
-    pub fn to_record(&self) -> hermitty_text::FaceRecord {
-        hermitty_text::FaceRecord {
+    pub fn to_record(&self) -> crabitty_text::FaceRecord {
+        crabitty_text::FaceRecord {
             path: self.path.clone(),
             index: self.index,
             len: self.len,
@@ -100,7 +100,7 @@ pub struct StartupCache {
     /// and the command-line overrides).
     pub sources_fingerprint: u64,
     /// The resolved configuration.
-    pub config: hermitty_config::Config,
+    pub config: crabitty_config::Config,
     /// Primary family faces: regular, bold, italic, bold italic.
     pub faces: [Option<CachedFace>; 4],
     /// The system appearance last known (daily-driver spec 9.5), used for
@@ -113,7 +113,7 @@ impl StartupCache {
     /// A cache for this build.
     pub fn new(
         sources_fingerprint: u64,
-        config: hermitty_config::Config,
+        config: crabitty_config::Config,
         faces: [Option<CachedFace>; 4],
     ) -> Self {
         Self {
@@ -127,7 +127,7 @@ impl StartupCache {
     }
 
     /// The regular face as a text-crate record.
-    pub fn regular_face(&self) -> Option<hermitty_text::FaceRecord> {
+    pub fn regular_face(&self) -> Option<crabitty_text::FaceRecord> {
         self.faces[0].as_ref().map(CachedFace::to_record)
     }
 }
@@ -163,7 +163,7 @@ pub(crate) fn path_from_env(
     } else {
         abs("XDG_CACHE_HOME").or_else(|| abs("HOME").map(|h| h.join(".cache")))?
     };
-    Some(base.join(hermitty_brand::DIR_NAME).join(FILE_NAME))
+    Some(base.join(crabitty_brand::DIR_NAME).join(FILE_NAME))
 }
 
 /// Encodes a cache file's bytes.
@@ -182,8 +182,8 @@ pub fn decode(bytes: &[u8]) -> Option<StartupCache> {
     if !rest.is_empty()
         || cache.version != CACHE_VERSION
         || cache.app_version != env!("CARGO_PKG_VERSION")
-        || cache.config.version != hermitty_config::SCHEMA_VERSION
-        || hermitty_config::validate(&cache.config).is_err()
+        || cache.config.version != crabitty_config::SCHEMA_VERSION
+        || crabitty_config::validate(&cache.config).is_err()
         || !cache.faces.iter().flatten().all(CachedFace::is_sane)
     {
         return None;
@@ -258,7 +258,7 @@ mod tests {
     }
 
     fn sample() -> StartupCache {
-        let mut config = hermitty_config::Config::default();
+        let mut config = crabitty_config::Config::default();
         config.font.size = 13.5;
         config.font.family = vec!["Mono".into()];
         StartupCache::new(77, config, [Some(face()), None, None, None])
@@ -386,7 +386,7 @@ mod tests {
                 b[at] = next() as u8;
             }
             if let Some(c) = decode(&b) {
-                assert!(hermitty_config::validate(&c.config).is_ok());
+                assert!(crabitty_config::validate(&c.config).is_ok());
             }
         }
     }
@@ -419,7 +419,7 @@ mod tests {
                     .map(|(_, v)| OsString::from(v))
             }
         };
-        let dir = hermitty_brand::DIR_NAME;
+        let dir = crabitty_brand::DIR_NAME;
         assert_eq!(
             path_from_env(false, &env(&[("XDG_CACHE_HOME", "/c"), ("HOME", "/h")])),
             Some(PathBuf::from(format!("/c/{dir}/{FILE_NAME}")))
