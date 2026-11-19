@@ -555,6 +555,8 @@ impl Grid {
         self.first_id += self.history.len() as u64;
         self.history = std::collections::VecDeque::new();
         self.history_bytes = 0;
+        // The mirrored engine cleared its older rows too.
+        self.omitted = 0;
     }
 
     /// Blanks every active row, clears history, the style table and damage
@@ -580,6 +582,7 @@ impl Grid {
         self.max_history_rows = rows;
         self.max_history_bytes = bytes;
         let _ = self.enforce_history_caps();
+        self.clamp_omitted();
     }
 
     /// Resizes. The primary grid reflows; the alternate truncates and pads.

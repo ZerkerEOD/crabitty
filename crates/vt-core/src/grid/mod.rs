@@ -278,6 +278,22 @@ pub struct Grid {
     /// paged in since). Image placements count them as scrollback, so a
     /// placement on a row not paged in yet is kept, as on the saving side
     /// (remote-sessions 6.6, 23.2).
+    ///
+    /// Invariant ([`Grid::clamp_omitted`]): `omitted <= first_id` (the rows
+    /// not held have ids below the oldest held one) and
+    /// `history.len() + omitted <= max_history_rows` (the mirrored engine,
+    /// whose caps the mirror adopts, holds no more than the row cap). Its
+    /// life: set at restore from a partial snapshot; lowered by every page
+    /// (by the rows added, and to what the page says is left); lowered by
+    /// one per row scrolled into a scrollback full at the row cap (the
+    /// mirrored engine evicts its oldest row); zero once this grid evicts a
+    /// held row (the mirrored engine, holding these rows and older ones of
+    /// the same charge, evicted every older row first), on ED 3, RIS and a
+    /// reflow (row ids restart, the old rows cannot be paged); clamped when
+    /// the caps change. The one case it cannot follow is the mirrored
+    /// engine evicting rows this grid never held by the byte cap: it does
+    /// not know their size. It then over-counts until the next page, whose
+    /// `older_remaining` corrects it.
     pub(crate) omitted: u64,
     epoch: u64,
     full_damage: bool,
@@ -363,6 +379,23 @@ impl Grid {
             .saturating_add(usize::try_from(self.omitted).unwrap_or(usize::MAX))
     }
 
+    /// Scrollback rows older than the oldest stored row that the engine
+    /// this grid mirrors still holds, as far as this grid knows: a partial
+    /// snapshot's `history_omitted` less the rows paged in since (0 for a
+    /// grid that is not a mirror, or that holds all of it). See the
+    /// invariant on the field; it can over-count while the mirrored engine
+    /// evicts by its byte cap, until the next history page.
+    pub fn unheld_history_rows(&self) -> u64 {
+        self.omitted
+    }
+
+    /// Restores the invariant on [`Grid::omitted`] after `first_id`, the
+    /// history or the caps changed.
+    pub(crate) fn clamp_omitted(&mut self) {
+        let room = u64::from(self.max_history_rows).saturating_sub(self.history.len() as u64);
+        self.omitted = self.omitted.min(self.first_id).min(room);
+    }
+
     /// The mirrored engine dropped its oldest row when a row went to
     /// scrollback while its scrollback was full: one omitted row fewer.
     fn retire_omitted(&mut self) {
@@ -426,14 +459,16 @@ impl Grid {
     }
 
     /// What the scrollback rows held count against the byte cap (their
-    /// heap bytes plus their ring slots); at most `history_limits().1`.
+    /// cells and side-table entries plus their ring slots); at most
+    /// `history_limits().1`.
     pub fn history_bytes(&self) -> u64 {
         self.history_bytes
     }
 
     /// Approximate heap bytes owned by the grid: the cells and side tables
     /// of every row, the row structs held by the active ring and the
-    /// scrollback ring (by capacity), the style table and the damage bits.
+    /// scrollback ring (by capacity; scrollback rows by what they hold, as
+    /// charged against the byte cap), the style table and the damage bits.
     /// Allocator overhead per allocation (typically 8 to 16 bytes per row)
     /// is not counted.
     pub fn memory_bytes(&self) -> u64 {
@@ -449,10 +484,13 @@ impl Grid {
             + self.damage.capacity() as u64 * 8
     }
 
-    /// What one scrollback row counts against the byte cap: its heap bytes
-    /// plus its slot in the scrollback ring.
+    /// What one scrollback row counts against the byte cap: what it holds
+    /// ([`Row::storage_bytes`], by length, not allocation capacity) plus its
+    /// slot in the scrollback ring. A function of content only: an engine
+    /// and a mirror of it (or a restored copy) holding equal rows evict the
+    /// same ones.
     fn history_row_cost(row: &Row) -> u64 {
-        (row.heap_bytes() + std::mem::size_of::<Row>()) as u64
+        (row.storage_bytes() + std::mem::size_of::<Row>()) as u64
     }
 
     /// Moves active ring slot `p` into scrollback and leaves a row buffer to
@@ -507,6 +545,9 @@ impl Grid {
                 .history_bytes
                 .saturating_sub(Self::history_row_cost(&r));
             self.first_id += 1;
+            // The mirrored engine holds these rows too (charged alike) and
+            // older ones on top: it already evicted every older row.
+            self.omitted = 0;
             if spare.is_none() {
                 spare = Some(r);
             }
@@ -538,6 +579,14 @@ impl Grid {
         }
         if self.history_bytes > self.max_history_bytes {
             return Err("history byte cap".into());
+        }
+        if self.omitted > self.first_id
+            || self.history.len() as u64 + self.omitted > u64::from(self.max_history_rows)
+        {
+            return Err(format!(
+                "{} rows not held break their invariant",
+                self.omitted
+            ));
         }
         let sum: u64 = self.history.iter().map(Self::history_row_cost).sum();
         if sum != self.history_bytes {

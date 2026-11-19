@@ -563,6 +563,9 @@ impl Grid {
         // Rule 6: caps after reflow.
         let _ = self.enforce_history_caps();
         self.first_id = 0;
+        // Row ids restart in the new epoch: rows not held (a mirror's) can
+        // no longer be paged in or named.
+        self.omitted = 0;
         let hist_after = self.history.len() as i64;
         for (m, new) in marks.iter_mut().zip(mark_new) {
             match new {
