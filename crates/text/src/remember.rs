@@ -50,6 +50,13 @@ pub(crate) const MAX_ENTRIES: usize = 1024;
 const MAX_BYTES: u64 = 512 * 1024;
 /// Faces loaded from the file at most (they count against the window's
 /// extra fallback faces).
+#[cfg_attr(
+    not(all(
+        any(target_os = "linux", target_os = "freebsd"),
+        not(target_env = "ohos")
+    )),
+    allow(dead_code)
+)]
 pub(crate) const MAX_FACES: usize = 8;
 
 /// One remembered code point and the face that drew it.
@@ -73,6 +80,13 @@ impl Entry {
         }
     }
 
+    #[cfg_attr(
+        not(all(
+            any(target_os = "linux", target_os = "freebsd"),
+            not(target_env = "ohos")
+        )),
+        allow(dead_code)
+    )]
     fn location(&self) -> Location {
         (self.path.clone(), self.index)
     }
@@ -339,6 +353,13 @@ pub(crate) fn remembered(path: &Path, families: &[String]) -> Vec<(FaceRecord, F
 
 /// [`remembered`] with the check that a file is an installed font passed
 /// in (`listed`: one answer per path).
+#[cfg_attr(
+    not(all(
+        any(target_os = "linux", target_os = "freebsd"),
+        not(target_env = "ohos")
+    )),
+    allow(dead_code)
+)]
 pub(crate) fn remembered_with(
     path: &Path,
     families: &[String],
