@@ -591,8 +591,8 @@ fn mark_private_use(row: &ShapeRow<'_>, glyphs: &mut [ShapedGlyph]) {
             continue;
         }
         let next = u32::from(g.col) + 1;
-        let next_blank = next < u32::from(row.cols)
-            && cluster_at(g.col + 1).is_none_or(|n| n.text == " ");
+        let next_blank =
+            next < u32::from(row.cols) && cluster_at(g.col + 1).is_none_or(|n| n.text == " ");
         let mut flags = g.key.flags.0 | GlyphFlags::FIT.0;
         if next_blank {
             flags |= GlyphFlags::WIDE.0;
