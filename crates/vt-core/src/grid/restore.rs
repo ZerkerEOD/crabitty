@@ -173,8 +173,13 @@ impl Grid {
     /// newest of them first, while both scrollback caps hold. `rows` must
     /// end right before the oldest stored row (the caller checked the ids).
     /// Returns how many were added; the oldest that did not fit are left
-    /// out, as eviction would have dropped them.
-    pub(crate) fn prepend_history(&mut self, rows: Vec<Row>) -> usize {
+    /// out, as eviction would have dropped them. `older_remaining` is what
+    /// the page says the mirrored engine holds older than `rows`: rows not
+    /// held here are then at most those plus the ones left out (it only
+    /// lowers the count, which can be stale after the mirrored engine
+    /// evicted by its byte cap; an empty `rows` applies just that).
+    pub(crate) fn prepend_history(&mut self, rows: Vec<Row>, older_remaining: u64) -> usize {
+        let offered = rows.len();
         let mut added = 0;
         for row in rows.into_iter().rev() {
             let cost = Self::history_row_cost(&row);
@@ -189,7 +194,12 @@ impl Grid {
             self.first_id -= 1;
             added += 1;
         }
-        self.omitted = self.omitted.saturating_sub(added as u64);
+        let left_out = (offered - added) as u64;
+        self.omitted = self
+            .omitted
+            .saturating_sub(added as u64)
+            .min(older_remaining.saturating_add(left_out));
+        self.clamp_omitted();
         added
     }
 

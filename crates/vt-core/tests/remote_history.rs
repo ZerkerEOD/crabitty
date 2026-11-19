@@ -386,3 +386,117 @@ fn placements_on_rows_not_paged_in_yet_survive() {
     assert!(daemon.save_state(&SaveOptions::default()).images.placements[0].is_empty());
     assert!(mirror.save_state(&SaveOptions::default()).images.placements[0].is_empty());
 }
+
+/// A scrollback held to its byte cap: unlimited rows, `bytes` bytes.
+fn byte_capped(cols: u16, rows: u16, bytes: u64) -> Config {
+    let mut c = config(
+        cols,
+        rows,
+        hermitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS,
+    );
+    c.limits.scrollback_max_bytes = bytes;
+    c
+}
+
+#[test]
+fn a_paged_mirror_evicts_by_the_byte_cap_like_its_engine() {
+    // Rows the engine built itself may keep spare buffer capacity that rows
+    // from a page (exact) do not have. The byte cap charges what a row
+    // holds, so both sides evict the same rows: a mirror that held more (or
+    // fewer) rows would also drop a placement at another time, and the
+    // digest that covers placements would make the client resync.
+    let mut rng = Rng(0x0bad_cafe_f00d_d00d);
+    for cols in [1, 3, 80] {
+        let cfg = byte_capped(cols, 4, 24 << 10);
+        let mut daemon = Terminal::new(cfg.clone());
+        daemon.advance(b"\x1b_Ga=T,f=32,s=1,v=1,i=5,q=2;AAAAAA==\x1b\\\r\n");
+        daemon.advance(&b"s\r\n".repeat(150));
+        let snap = daemon.save_state(&SaveOptions {
+            history_rows: Some(10),
+        });
+        let mut mirror = Terminal::restore_state(&snap, cfg).unwrap();
+        page_all(&mut rng, &daemon, &mut mirror);
+        assert_eq!(save(&mirror), save(&daemon), "{cols} cols: paged");
+        // Output scrolls on both until the oldest rows go.
+        for _ in 0..8 {
+            let more = stream(&mut rng, 60);
+            daemon.advance(&more);
+            mirror.advance(&more);
+            assert_eq!(
+                mirror.primary_grid().oldest_row_id(),
+                daemon.primary_grid().oldest_row_id(),
+                "{cols} cols: same rows evicted"
+            );
+            assert_eq!(save(&mirror), save(&daemon), "{cols} cols: after more");
+            assert_eq!(mirror.digest(), daemon.digest(), "{cols} cols: digest");
+        }
+        assert!(
+            daemon.primary_grid().oldest_row_id().0 > 0,
+            "nothing evicted"
+        );
+    }
+}
+
+#[test]
+fn rows_not_held_follow_clears_and_evictions() {
+    let mut rng = Rng(0x5eed_0f0d_dc0f_fee1);
+    // ED 3 clears the rows a mirror never held, on both sides.
+    let cfg = config(20, 4, 500);
+    let mut daemon = Terminal::new(cfg.clone());
+    daemon.advance(&stream(&mut rng, 100));
+    let snap = daemon.save_state(&SaveOptions {
+        history_rows: Some(5),
+    });
+    let mut mirror = Terminal::restore_state(&snap, cfg).unwrap();
+    assert!(mirror.primary_grid().unheld_history_rows() > 0);
+    for t in [&mut daemon, &mut mirror] {
+        t.advance(b"\x1b[3J");
+    }
+    assert_eq!(mirror.primary_grid().unheld_history_rows(), 0);
+    assert_eq!(save(&mirror), save(&daemon), "after ED 3");
+
+    // The engine evicts by its byte cap rows the mirror never held: the
+    // mirror cannot know their size and over-counts them until a page
+    // (here an empty one: nothing older is left) says what is left.
+    let cfg = byte_capped(20, 4, 24 << 10);
+    let mut daemon = Terminal::new(cfg.clone());
+    daemon.advance(&b"s\r\n".repeat(100));
+    let snap = daemon.save_state(&SaveOptions {
+        history_rows: Some(5),
+    });
+    let mut mirror = Terminal::restore_state(&snap, cfg).unwrap();
+    assert_eq!(
+        mirror.primary_grid().unheld_history_rows(),
+        daemon.primary_grid().history_len() as u64 - 5
+    );
+    loop {
+        let more = stream(&mut rng, 20);
+        daemon.advance(&more);
+        mirror.advance(&more);
+        let lost = daemon.primary_grid().oldest_row_id().0;
+        if lost > 0 && lost < mirror.primary_grid().oldest_row_id().0 {
+            break;
+        }
+    }
+    page_all(&mut rng, &daemon, &mut mirror);
+    assert_eq!(mirror.primary_grid().unheld_history_rows(), 0);
+    assert_eq!(save(&mirror), save(&daemon), "paged after byte evictions");
+
+    // Once the mirror evicts a row it holds, the engine (holding that row
+    // and every older one, charged alike) has evicted every older row.
+    let cfg = byte_capped(20, 4, 24 << 10);
+    let mut daemon = Terminal::new(cfg.clone());
+    daemon.advance(&b"s\r\n".repeat(100));
+    let snap = daemon.save_state(&SaveOptions {
+        history_rows: Some(5),
+    });
+    let mut mirror = Terminal::restore_state(&snap, cfg).unwrap();
+    let held_oldest = mirror.primary_grid().oldest_row_id();
+    while mirror.primary_grid().oldest_row_id() == held_oldest {
+        let more = stream(&mut rng, 20);
+        daemon.advance(&more);
+        mirror.advance(&more);
+    }
+    assert_eq!(mirror.primary_grid().unheld_history_rows(), 0);
+    assert_eq!(save(&mirror), save(&daemon), "mirror evicted a held row");
+}

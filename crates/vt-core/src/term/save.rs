@@ -206,7 +206,9 @@ pub(super) fn prepend_page(
         rows.push(row);
     }
     if rows.is_empty() {
-        return Ok(0);
+        // Nothing older, or only `older_remaining` rows: a stale count of
+        // rows not held is corrected.
+        return Ok(state.primary.prepend_history(rows, page.older_remaining));
     }
 
     // Every check passed. Links: the local OSC 8 rules and table cap, as
@@ -273,7 +275,7 @@ pub(super) fn prepend_page(
             |id| link_ids[id.get() as usize - 1].flatten(),
         );
     }
-    Ok(state.primary.prepend_history(rows))
+    Ok(state.primary.prepend_history(rows, page.older_remaining))
 }
 
 impl TermState {
@@ -815,6 +817,7 @@ pub(super) fn restore(
     // Rows the saving side holds but did not include: placements on them
     // stay (a mirror pages those rows in later).
     primary.omitted = pg.history_omitted;
+    primary.clamp_omitted();
     let graphics = super::graphics_save::restore_images(
         &saved.images,
         &limits.images,
