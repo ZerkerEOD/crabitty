@@ -74,9 +74,36 @@ zeno = "0.3.3"
 
 # The phone library (docs/specs/mobile.md 19.1, `just mobile-lib release`):
 # size first; panics still unwind (UniFFI turns a panic into an error).
+# `opt-level = "z"` except the per-frame paths, which keep "s" (as before):
+# the VT engine, the renderer, shaping and rasterising (text, harfrust,
+# skrifa, read-fonts, zeno), zstd decoding and the crypto library. The
+# Android link packs its relocations (crates/mobile-core/build.rs).
 [profile.mobile-release]
 inherits = "release"
 lto = true
 codegen-units = 1
-opt-level = "s"
+opt-level = "z"
 strip = "symbols"
+
+[profile.mobile-release.package.hermitty-vt-core]
+opt-level = "s"
+[profile.mobile-release.package.hermitty-render]
+opt-level = "s"
+[profile.mobile-release.package.hermitty-render-wgpu]
+opt-level = "s"
+[profile.mobile-release.package.hermitty-text]
+opt-level = "s"
+[profile.mobile-release.package.harfrust]
+opt-level = "s"
+[profile.mobile-release.package.skrifa]
+opt-level = "s"
+[profile.mobile-release.package.read-fonts]
+opt-level = "s"
+[profile.mobile-release.package.zeno]
+opt-level = "s"
+[profile.mobile-release.package.ruzstd]
+opt-level = "s"
+[profile.mobile-release.package.aws-lc-sys]
+opt-level = "s"
+[profile.mobile-release.package.aws-lc-rs]
+opt-level = "s"
