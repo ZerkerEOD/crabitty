@@ -150,12 +150,18 @@ fn avatar() -> Option<gtk4::Widget> {
     let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(AVATAR));
     let anim = gdk_pixbuf::PixbufAnimation::from_stream(&stream, None::<&gio::Cancellable>).ok()?;
     let picture = gtk4::Picture::new();
-    picture.set_size_request(AVATAR_PX, AVATAR_PX);
     picture.set_can_shrink(true);
     picture.set_content_fit(gtk4::ContentFit::Cover);
-    picture.set_overflow(gtk4::Overflow::Hidden);
-    picture.add_css_class("about-avatar");
-    picture.set_halign(gtk4::Align::Center);
+    // A picture asks for its image's own size (512 px). It is laid over
+    // an empty box of the wanted size, which alone is measured.
+    let size = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    size.set_size_request(AVATAR_PX, AVATAR_PX);
+    let frame = gtk4::Overlay::new();
+    frame.set_child(Some(&size));
+    frame.add_overlay(&picture);
+    frame.set_overflow(gtk4::Overflow::Hidden);
+    frame.add_css_class("about-avatar");
+    frame.set_halign(gtk4::Align::Center);
     let iter = anim.iter(None);
     let p = picture.downgrade();
     fn step(p: glib::WeakRef<gtk4::Picture>, iter: gdk_pixbuf::PixbufAnimationIter) {
@@ -170,7 +176,7 @@ fn avatar() -> Option<gtk4::Widget> {
         }
     }
     step(p, iter);
-    Some(picture.upcast())
+    Some(frame.upcast())
 }
 
 #[cfg(not(about_avatar))]

@@ -796,7 +796,7 @@ fn check_daily(run: &Run, drawn: bool) {
     assert!(about.starts_with("true"), "{about}");
     assert!(about.contains(crabitty_brand::CREDIT_LINE), "{about}");
     assert!(about.contains(env!("CARGO_PKG_VERSION")), "{about}");
-    assert_eq!(run.want("about_picture"), "false built_with_asset=false");
+    assert_eq!(run.want("about_picture"), "true built_with_asset=true");
     if drawn {
         run.frame_ok("caption");
         let c = run.want("caption");

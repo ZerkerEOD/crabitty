@@ -1,6 +1,6 @@
 //! Sets `about_avatar` when the About animation asset is present
-//! (daily-driver spec 17: `assets/about/avatar.gif`, added only after the
-//! owner approves its licence). Without it the About window shows no
+//! (daily-driver spec 17: `assets/about/avatar.gif`, the owner's artwork
+//! under its own licence note). Without it the About window shows no
 //! picture.
 //!
 //! Cargo reruns this script when the asset (or, while it is missing, the
