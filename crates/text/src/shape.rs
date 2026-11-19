@@ -30,6 +30,9 @@ pub struct ShapeRow<'a> {
     /// of the new colour; to keep a ligature off one cell, such as the
     /// cursor's, list both that column and the next.
     pub breaks: &'a [u16],
+    /// Columns in the row (the grid's width). A cluster in the last column
+    /// has no next cell for an icon to spread into.
+    pub cols: u16,
 }
 
 /// One positioned glyph, locked to the grid.

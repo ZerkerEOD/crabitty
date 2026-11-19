@@ -8,7 +8,8 @@
 #   x86_64     x86_64-linux-android   (the emulator image, android-35 x86_64)
 #
 # Default out-dir: ../<mobile repo>/android/core/src/main/jniLibs. `release`
-# uses the `mobile-release` profile (LTO, one codegen unit, opt-level "s",
+# uses the `mobile-release` profile (LTO, one codegen unit, opt-level "z"
+# outside the per-frame paths, packed relocations,
 # symbols stripped; spec 19.1, budget ≤ 12 MB for arm64-v8a, spec 17); the
 # bindings come from the unstripped host build (`just mobile-bindgen`), so
 # stripping loses nothing. Runs on the laptop: the CI host's container has
