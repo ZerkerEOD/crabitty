@@ -137,6 +137,24 @@ pub fn grid(t: &Terminal, g: &Grid, kind: Screen, origin: Origin) {
             );
         }
     }
+    // Rows a mirror does not hold (`Grid::omitted`'s invariant): their ids
+    // are below the oldest held one, and with the held ones they fit the
+    // row cap; the alternate grid has none.
+    let unheld = g.unheld_history_rows();
+    match kind {
+        Screen::Alternate => assert_eq!(unheld, 0, "alternate grid has unheld rows"),
+        Screen::Primary => {
+            assert!(
+                unheld <= g.oldest_row_id().0,
+                "{unheld} unheld rows but the oldest held row is {}",
+                g.oldest_row_id().0
+            );
+            assert!(
+                h as u64 + unheld <= u64::from(g.history_limits().0),
+                "{h} held and {unheld} unheld rows exceed the row cap"
+            );
+        }
+    }
     let span = g.active_row_id(0).0.checked_sub(g.oldest_row_id().0);
     assert_eq!(span, Some(h as u64), "row ids do not match history length");
     for i in 0..h {

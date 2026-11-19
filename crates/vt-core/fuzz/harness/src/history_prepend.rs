@@ -246,12 +246,15 @@ pub fn run(data: &[u8]) {
         for _ in 0..100_000 {
             let before = mirror.primary_grid().oldest_row_id().0;
             let page = daemon.save_history_page(before, 512);
-            if page.rows.is_empty() {
-                break;
-            }
+            // An empty page is prepended too, as a client does with the
+            // answer to its last request: it says nothing older is left.
             let added = mirror
                 .prepend_history(&page)
                 .unwrap_or_else(|e| panic!("an honest page was refused: {e}"));
+            check::terminal(&mirror, Origin::Restored);
+            if page.rows.is_empty() {
+                break;
+            }
             assert_eq!(
                 added,
                 page.rows.len(),
