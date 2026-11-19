@@ -292,6 +292,7 @@ pub(crate) fn shape<F: GlyphSource>(
         &ShapeRow {
             clusters: &clusters,
             breaks: &breaks,
+            cols: u16::try_from(content.paints.len()).unwrap_or(u16::MAX),
         },
         out,
     );

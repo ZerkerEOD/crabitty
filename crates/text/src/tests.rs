@@ -62,8 +62,24 @@ fn clusters(text: &str) -> Vec<ShapeCluster<'_>> {
 }
 
 fn shape(fs: &mut FontSystem, clusters: &[ShapeCluster<'_>], breaks: &[u16]) -> Vec<ShapedGlyph> {
+    shape_cols(fs, clusters, breaks, 80)
+}
+
+fn shape_cols(
+    fs: &mut FontSystem,
+    clusters: &[ShapeCluster<'_>],
+    breaks: &[u16],
+    cols: u16,
+) -> Vec<ShapedGlyph> {
     let mut out = Vec::new();
-    fs.shape_row(&ShapeRow { clusters, breaks }, &mut out);
+    fs.shape_row(
+        &ShapeRow {
+            clusters,
+            breaks,
+            cols,
+        },
+        &mut out,
+    );
     out
 }
 
@@ -1108,6 +1124,22 @@ fn private_use_icons_are_marked_to_fit_their_cells() {
     assert_eq!(out[1].key.flags, GlyphFlags::NONE);
     let g = shape(&mut fs, &char_clusters("a"), &[])[0];
     assert_eq!(g.key.flags, GlyphFlags::NONE);
+}
+
+#[test]
+fn private_use_icon_in_the_last_column_fits_one_cell() {
+    let mut fs = with_symbols();
+    // `x` then the icon in the last of two columns: no next cell.
+    let out = shape_cols(&mut fs, &char_clusters("x\u{F0001}"), &[], 2);
+    assert!(out[1].key.flags.contains(GlyphFlags::FIT));
+    assert!(!out[1].key.flags.contains(GlyphFlags::WIDE));
+    // One column wider: the blank cell after it is used.
+    let out = shape_cols(&mut fs, &char_clusters("x\u{F0001}"), &[], 3);
+    assert!(out[1].key.flags.contains(GlyphFlags::WIDE));
+    // A one-column grid.
+    let g = shape_cols(&mut fs, &char_clusters("\u{F0001}"), &[], 1)[0];
+    assert!(g.key.flags.contains(GlyphFlags::FIT));
+    assert!(!g.key.flags.contains(GlyphFlags::WIDE));
 }
 
 #[test]

@@ -382,9 +382,11 @@ impl FontSystem {
     /// A cluster of one private-use code point (icon fonts) drawn by one
     /// glyph gets [`GlyphFlags::FIT`]: the glyph is shrunk to its cell, or
     /// to two cells ([`GlyphFlags::WIDE`]) when the next cell is blank (no
-    /// cluster, or a space; at the grid's last column the renderer clips). The engine gives such code points one cell; an
-    /// icon followed by a space may use the space too, as programs that
-    /// print icons expect (the renderer's overflow rule lets it draw there).
+    /// cluster, or a space) and exists: in the row's last column
+    /// ([`ShapeRow::cols`]) it fits one cell. The engine gives such code
+    /// points one cell; an icon followed by a space may use the space too,
+    /// as programs that print icons expect (the renderer's overflow rule
+    /// lets it draw there).
     pub fn shape_row(&mut self, row: &ShapeRow<'_>, out: &mut Vec<ShapedGlyph>) {
         let start = out.len();
         self.shape_row_glyphs(row, out);
@@ -588,7 +590,9 @@ fn mark_private_use(row: &ShapeRow<'_>, glyphs: &mut [ShapedGlyph]) {
         if cluster.width > 1 {
             continue;
         }
-        let next_blank = cluster_at(g.col.saturating_add(1)).is_none_or(|n| n.text == " ");
+        let next = u32::from(g.col) + 1;
+        let next_blank = next < u32::from(row.cols)
+            && cluster_at(g.col + 1).is_none_or(|n| n.text == " ");
         let mut flags = g.key.flags.0 | GlyphFlags::FIT.0;
         if next_blank {
             flags |= GlyphFlags::WIDE.0;
