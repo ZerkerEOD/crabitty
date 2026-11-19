@@ -313,6 +313,126 @@ fn private_use_icons_draw_from_a_fallback_face() {
     assert!(lit((g[0] + g[2] / 2.0) as u32, (g[1] + g[3] / 2.0) as u32));
 }
 
+/// The pixels of grid cell `col` in row 0.
+fn cell_pixels<F: GlyphSource>(r: &Renderer<F>, img: &Image, col: u16) -> Vec<u8> {
+    let m = r.metrics();
+    let (ox, oy) = r.geometry().origin;
+    let (w, h) = (u32::from(m.cell_width), u32::from(m.cell_height));
+    let x0 = ox + u32::from(col) * w;
+    let mut out = Vec::new();
+    for y in oy..oy + h {
+        let s = ((y * img.width + x0) * 4) as usize;
+        out.extend_from_slice(&img.pixels[s..s + (w * 4) as usize]);
+    }
+    out
+}
+
+/// Draws `t` with a backend kept across frames (the atlas lives there).
+fn draw_on<F: GlyphSource>(
+    soft: &mut SoftBackend,
+    r: &mut Renderer<F>,
+    t: &mut Terminal,
+) -> (Image, usize) {
+    r.capture(t, &view(true), Instant::now());
+    let prepared = r.prepare_frame(CAPS);
+    let frame = prepared.frame();
+    let glyphs = frame.passes[0].glyphs.len();
+    let mut img = Image::new(1, 1);
+    soft.draw(&frame, &mut img).expect("soft draw");
+    (img, glyphs)
+}
+
+/// Waits for a fallback job.
+fn finish(mut job: Discovery) -> hermitty_text::DiscoveryResult {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(r) = job.try_take() {
+            return r.expect("fallback search");
+        }
+        assert!(Instant::now() < end, "fallback search timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Daily-driver spec 14.3: while the search for a private-use icon runs,
+/// its cell is blank (no replacement box pixels); once the search answers,
+/// a later frame draws the glyph, or the box when no face has it.
+#[test]
+fn a_pending_icon_draws_blank_then_its_glyph() {
+    let mut fs = FontSystem::new(&font_config(), Scale(1.0), Some(&test_fonts::mono_record()))
+        .expect("TestMono loads");
+    fs.expect_discovery(true);
+    let mut r = renderer(fs, 8, 1);
+    // U+F0E7 (TestSymbols), U+E999 (no test font), each before text.
+    let mut t = term(8, 1, "\u{F0E7}x\u{E999}x\x1b[?25l".as_bytes());
+    let mut soft = SoftBackend::new();
+    let (first, _) = draw_on(&mut soft, &mut r, &mut t);
+    let blank = cell_pixels(&r, &first, 6);
+    assert_eq!(cell_pixels(&r, &first, 0), blank, "first frame: no box");
+    assert_eq!(cell_pixels(&r, &first, 2), blank);
+    let now = Instant::now();
+    assert!(r.fonts().fallback_ready(now));
+    let request = r.fonts_mut().request_fallback(now).expect("icons queued");
+    let files = vec![test_fonts::path("TestSymbols-Regular.ttf")];
+    let result = finish(Discovery::spawn_fallback_from_files(request, files));
+    assert!(r.fonts_mut().install_discovery(result));
+    r.invalidate_rows();
+    let (later, _) = draw_on(&mut soft, &mut r, &mut t);
+    let icon = cell_pixels(&r, &later, 0);
+    let boxed = cell_pixels(&r, &later, 2);
+    assert_ne!(boxed, blank, "U+E999 is answered: the box");
+    assert_ne!(icon, blank, "U+F0E7 drawn");
+    assert_ne!(icon, boxed, "U+F0E7 from the icon font");
+}
+
+/// The same with the fonts installed on this machine: the first frame of
+/// a Nerd Font icon has no box pixels, a frame after the search by code
+/// point draws it. Skips when no installed font covers the icon (the CI
+/// container has none).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pending_icon_draws_blank_then_its_glyph_with_system_fonts() {
+    let config = FontConfig {
+        size_pt: 12.0,
+        ..FontConfig::default()
+    };
+    let Ok(mut fs) = FontSystem::new(&config, Scale(1.0), None) else {
+        eprintln!("skipped: no system font");
+        return;
+    };
+    fs.expect_discovery(true);
+    let mut r = renderer(fs, 8, 1);
+    // U+F07B (a Nerd Font folder icon), U+10FFFD (in practically no font).
+    let mut t = term(8, 1, "\u{F07B}x\u{10FFFD}x\x1b[?25l".as_bytes());
+    let mut soft = SoftBackend::new();
+    let (first, _) = draw_on(&mut soft, &mut r, &mut t);
+    let blank = cell_pixels(&r, &first, 6);
+    assert_eq!(cell_pixels(&r, &first, 0), blank, "first frame: no box");
+    let now = Instant::now();
+    let request = r
+        .fonts_mut()
+        .request_fallback(now)
+        .expect("the icon queued");
+    let t0 = Instant::now();
+    let result = finish(Discovery::spawn_fallback(request));
+    let searched = t0.elapsed();
+    r.fonts_mut().install_discovery(result);
+    r.invalidate_rows();
+    let (later, _) = draw_on(&mut soft, &mut r, &mut t);
+    let icon = cell_pixels(&r, &later, 0);
+    let boxed = cell_pixels(&r, &later, 2);
+    assert_ne!(icon, blank, "answered: the glyph or the box");
+    if boxed == blank {
+        eprintln!("skipped: an installed font covers U+10FFFD");
+        return;
+    }
+    if icon == boxed {
+        eprintln!("skipped: no installed font covers U+F07B (searched {searched:?})");
+        return;
+    }
+    eprintln!("U+F07B found by code point in {searched:?}");
+}
+
 // -------------------------------------------------------------- goldens
 
 #[test]

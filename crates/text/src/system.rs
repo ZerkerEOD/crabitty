@@ -8,9 +8,10 @@ use skrifa::instance::Size;
 use skrifa::outline::{Engine, HintingInstance, HintingOptions, SmoothMode, Target};
 use skrifa::{GlyphId, MetadataProvider, Tag};
 
-use crate::discovery::{FallbackRequest, MAX_EXTRA_FACES};
-use crate::loaded::Face;
+use crate::discovery::{FallbackRequest, MAX_EXTRA_FACES, private_use_only};
+use crate::loaded::{Face, is_default_ignorable};
 use crate::metrics::{cell_metrics, ppem_for};
+use crate::remember::{self, Entry, LearnedFallbacks};
 use crate::{
     CellMetrics, DiscoveryResult, FaceId, FaceRecord, FaceSet, FaceStyle, FontConfig, GlyphFlags,
     GlyphKey, Hinting, RasterizedGlyph, Scale, ShapeCluster, ShapeRow, ShapedGlyph, TextError,
@@ -68,19 +69,42 @@ struct State {
 }
 
 /// Clusters waiting for a targeted fallback search.
+///
+/// With [`FontSystem::expect_discovery`] a queued cluster is *waiting*
+/// until a search answers it: it draws nothing (blank cells) instead of
+/// the replacement box, which appears only once the search found no face.
+/// Every way out of waiting is explicit: an answer
+/// ([`FontSystem::install_discovery`]), a face that covers it, a failed
+/// search ([`FontSystem::fallback_failed`]), the face budget spent, or
+/// [`FontSystem::expect_discovery`]`(false)`.
 #[derive(Debug, Default)]
 struct FallbackQueue {
     /// Discovery was installed: from now on a missing cluster is queued.
     armed: bool,
+    /// The caller runs discovery and targeted searches and reports their
+    /// end: waiting clusters draw blank.
+    blank_pending: bool,
+    /// The full discovery is expected and not installed yet: missing
+    /// clusters are queued already, and private-use ones requested.
+    discovering: bool,
     /// Queued clusters, oldest first.
     pending: Vec<String>,
+    /// Clusters of the request in flight (`blank_pending` only).
+    in_flight: Vec<String>,
+    /// Pending and in-flight clusters that draw blank (`blank_pending`
+    /// only).
+    waiting: HashSet<String>,
     /// Every cluster ever queued (deduplication).
     asked: HashSet<String>,
     /// Start of the current rate window and clusters requested in it.
     window: Option<Instant>,
     in_window: usize,
-    /// Faces added by targeted results.
+    /// Faces added by targeted results, and which.
     extra_faces: usize,
+    extra_ids: Vec<FaceId>,
+    /// Code points a fallback face drew for a waiting cluster, to remember
+    /// across runs ([`FontSystem::take_learned_fallbacks`]).
+    learned: Vec<Entry>,
 }
 
 /// Distinct clusters requested per second at most (spec 14.3).
@@ -94,7 +118,7 @@ const MAX_PENDING: usize = 256;
 
 impl FallbackQueue {
     fn queue(&mut self, text: &str) {
-        if !self.armed
+        if !(self.armed || self.discovering)
             || self.extra_faces >= MAX_EXTRA_FACES
             || self.pending.len() >= MAX_PENDING
             || self.asked.len() >= MAX_ASKED
@@ -104,6 +128,41 @@ impl FallbackQueue {
         }
         self.asked.insert(text.to_owned());
         self.pending.push(text.to_owned());
+        if self.blank_pending {
+            self.waiting.insert(text.to_owned());
+        }
+    }
+
+    /// Whether a request may go out now: something is queued that may be
+    /// asked for (before the full discovery, private-use clusters only),
+    /// the face budget is not spent and the rate window has room.
+    fn ready(&self, now: Instant) -> bool {
+        let askable = if self.armed {
+            !self.pending.is_empty()
+        } else {
+            self.discovering && self.pending.iter().any(|t| private_use_only(t))
+        };
+        let window_open = self.window.is_none_or(|start| {
+            now.saturating_duration_since(start) >= Duration::from_secs(1)
+                || self.in_window < FALLBACK_CLUSTERS_PER_SECOND
+        });
+        askable && self.extra_faces < MAX_EXTRA_FACES && window_open
+    }
+
+    /// Stops waiting for `text`; whether it was waiting.
+    fn unwait(&mut self, text: &str) -> bool {
+        self.pending.retain(|t| t != text);
+        self.waiting.remove(text)
+    }
+
+    /// Drops every queued cluster (the face budget is spent); whether one
+    /// was waiting.
+    fn drop_pending(&mut self) -> bool {
+        let mut any = false;
+        for t in std::mem::take(&mut self.pending) {
+            any |= self.waiting.remove(&t);
+        }
+        any
     }
 }
 
@@ -225,7 +284,10 @@ impl FontSystem {
         }
         if config.families.first() != self.state.config.families.first() {
             let (face, record) = load_primary(config, None)?;
+            let expect = self.state.fallback.blank_pending;
             self.state = State::new(config.clone(), self.state.scale, face, record.clone());
+            // The caller starts a new discovery for the new family.
+            self.expect_discovery(expect);
             self.faces = FaceSet {
                 regular: Some(record),
                 ..FaceSet::default()
@@ -252,17 +314,19 @@ impl FontSystem {
             faces,
             loaded,
             targeted,
+            answered,
         } = result;
         let st = &mut self.state;
         if !targeted {
             st.fallback.armed = true;
+            st.fallback.discovering = false;
         }
         let mut budget = if targeted {
             MAX_EXTRA_FACES.saturating_sub(st.fallback.extra_faces)
         } else {
             usize::MAX
         };
-        let before = (st.styles, st.fallbacks.len());
+        let before = (st.styles, st.fallbacks.clone());
         let mut adopt = |face: Option<Face>, record: &Option<FaceRecord>| {
             let (face, record) = (face?, record.clone()?);
             Some(
@@ -290,25 +354,51 @@ impl FontSystem {
         } else if let Some(i) = italic {
             st.styles[3] = style(i, GlyphFlags::EMBOLDEN);
         }
+        // The full discovery's chain goes before faces found by targeted
+        // searches (they were added only for what the chain lacks), so a
+        // start with remembered faces resolves like one without.
+        let mut chain = Vec::new();
         for (record, face) in loaded.fallbacks {
-            if st.find(&record).is_some() {
+            if let Some(id) = st.find(&record) {
+                if !targeted && st.fallbacks.contains(&id) && !chain.contains(&id) {
+                    // Part of the chain now: no longer an extra face.
+                    if let Some(i) = st.fallback.extra_ids.iter().position(|x| *x == id) {
+                        st.fallback.extra_ids.remove(i);
+                        st.fallback.extra_faces -= 1;
+                    }
+                    chain.push(id);
+                }
                 continue;
             }
             if st.slots.len() >= usize::from(FaceId::MISSING.0) || budget == 0 {
                 break;
             }
             budget -= 1;
+            let id = st.push(face, Some(record));
             if targeted {
                 st.fallback.extra_faces += 1;
+                st.fallback.extra_ids.push(id);
+                st.fallbacks.push(id);
+            } else {
+                chain.push(id);
             }
-            let id = st.push(face, Some(record));
-            st.fallbacks.push(id);
         }
-        let changed = before != (st.styles, st.fallbacks.len());
+        if !targeted {
+            let rest: Vec<FaceId> = st
+                .fallbacks
+                .iter()
+                .copied()
+                .filter(|id| !chain.contains(id))
+                .collect();
+            chain.extend(rest);
+            st.fallbacks = chain;
+        }
+        let changed = before != (st.styles, st.fallbacks.clone());
         if changed {
             st.cluster_faces.clear();
         }
-        changed
+        let settled = st.settle(&answered, changed);
+        changed || settled
     }
 
     /// Targeted font-fallback discovery (daily-driver spec 14.3): the
@@ -316,11 +406,16 @@ impl FontSystem {
     /// as a request for [`Discovery::spawn_fallback`](crate::Discovery::spawn_fallback).
     ///
     /// Shaping queues every cluster no loaded face covers, once per font
-    /// system (deduplicated), and only after
+    /// system (deduplicated), after
     /// [`install_discovery`](Self::install_discovery) installed a full
-    /// discovery: nothing of this runs before the first frame. At most 64
+    /// discovery or, with [`expect_discovery`](Self::expect_discovery),
+    /// from the start. Before the full discovery is installed only
+    /// clusters of private-use code points are requested (no script finds
+    /// them, so the full discovery would not either); the rest wait for it.
+    /// The caller starts searches only after the first frame. At most 64
     /// distinct clusters are requested per second of `now`; the rest wait
-    /// for the next call. `None` when nothing is waiting, the rate window is
+    /// for the next call ([`fallback_ready`](Self::fallback_ready) says
+    /// when to call). `None` when nothing is waiting, the rate window is
     /// spent, or the 16 extra faces this font system may load are loaded.
     ///
     /// The caller runs the request, installs the result with
@@ -329,11 +424,11 @@ impl FontSystem {
     pub fn request_fallback(&mut self, now: Instant) -> Option<FallbackRequest> {
         let st = &mut self.state;
         let q = &mut st.fallback;
-        if !q.armed || q.pending.is_empty() {
+        if !(q.armed || q.discovering) || q.pending.is_empty() {
             return None;
         }
         if q.extra_faces >= MAX_EXTRA_FACES {
-            q.pending.clear();
+            q.drop_pending();
             return None;
         }
         let fresh = q
@@ -349,8 +444,29 @@ impl FontSystem {
         if n == 0 {
             return None;
         }
-        q.in_window += n;
-        let clusters: Vec<String> = q.pending.drain(..n).collect();
+        let clusters: Vec<String> = if q.armed {
+            q.pending.drain(..n).collect()
+        } else {
+            // Before the full discovery, which may cover them, only
+            // private-use clusters: no script finds them.
+            let mut taken = Vec::new();
+            q.pending.retain(|t| {
+                if taken.len() < n && private_use_only(t) {
+                    taken.push(t.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            taken
+        };
+        if clusters.is_empty() {
+            return None;
+        }
+        q.in_window += clusters.len();
+        if q.blank_pending {
+            q.in_flight.extend(clusters.iter().cloned());
+        }
         let max_faces = MAX_EXTRA_FACES - q.extra_faces;
         let exclude = st
             .slots
@@ -370,9 +486,80 @@ impl FontSystem {
         self.state.fallback.extra_faces = MAX_EXTRA_FACES;
     }
 
+    /// Whether [`request_fallback`](Self::request_fallback) would return a
+    /// request at `now`. A caller checks it after drawing a frame, so the
+    /// clusters that frame queued are asked for at once.
+    pub fn fallback_ready(&self, now: Instant) -> bool {
+        self.state.fallback.ready(now)
+    }
+
+    /// Declares that the caller runs the full discovery and targeted
+    /// fallback searches for this font system and reports how they end
+    /// (`true`), or no longer does (`false`). While on, a cluster no loaded
+    /// face covers draws nothing (blank cells, its width kept) as long as a
+    /// search for it is queued or running, and the replacement box only
+    /// once the search found no face (daily-driver spec 14.3); missing
+    /// clusters are queued from the start, before the full discovery. The
+    /// caller must then report every end: [`install_discovery`]
+    /// (Self::install_discovery) for results, [`discovery_failed`]
+    /// (Self::discovery_failed) and [`fallback_failed`]
+    /// (Self::fallback_failed) for jobs that ended without one.
+    ///
+    /// Returns `true` when clusters stopped waiting (`false` only), so rows
+    /// must be re-shaped.
+    pub fn expect_discovery(&mut self, on: bool) -> bool {
+        let q = &mut self.state.fallback;
+        q.blank_pending = on;
+        if on {
+            q.discovering = !q.armed;
+            return false;
+        }
+        q.discovering = false;
+        q.in_flight.clear();
+        let any = !q.waiting.is_empty();
+        q.waiting.clear();
+        any
+    }
+
+    /// The full discovery ended without a result (thread gone, error) or
+    /// is overdue: stop waiting for it. Targeted searches take over: the
+    /// queue is served from now on, so what was waiting for the discovery
+    /// waits for a search instead.
+    pub fn discovery_failed(&mut self) {
+        let q = &mut self.state.fallback;
+        q.discovering = false;
+        q.armed = true;
+    }
+
+    /// The targeted search in flight ended without a result (thread gone,
+    /// error, overdue): its clusters draw the replacement box. Returns
+    /// `true` when rows must be re-shaped.
+    pub fn fallback_failed(&mut self) -> bool {
+        let q = &mut self.state.fallback;
+        let mut any = false;
+        for t in std::mem::take(&mut q.in_flight) {
+            any |= q.waiting.remove(&t);
+        }
+        any
+    }
+
+    /// The code points that fallback faces drew for clusters waiting for a
+    /// search since the last call, to remember for the next start
+    /// ([`LearnedFallbacks::store_in_background`]); `None` when there are
+    /// none.
+    pub fn take_learned_fallbacks(&mut self) -> Option<LearnedFallbacks> {
+        let entries = std::mem::take(&mut self.state.fallback.learned);
+        (!entries.is_empty()).then(|| LearnedFallbacks {
+            families: self.state.config.families.clone(),
+            entries,
+        })
+    }
+
     /// Shapes one row. Appends glyphs in column order to `out`. Clusters no
     /// loaded face covers produce a [`FaceId::MISSING`](crate::FaceId::MISSING)
-    /// glyph until a fallback is installed. Builtin code points produce
+    /// glyph until a fallback is installed, or, while a fallback search for
+    /// them is queued or running ([`expect_discovery`](Self::expect_discovery)),
+    /// no glyph at all. Builtin code points produce
     /// [`FaceId::BUILTIN`](crate::FaceId::BUILTIN) glyphs when enabled.
     ///
     /// Runs end at every face or style change, at every gap between
@@ -422,6 +609,11 @@ impl FontSystem {
             }
             let Some(assigned) = st.face_for(cluster.text, cluster.style) else {
                 st.flush(&mut run, run_face, cw64, out);
+                if st.fallback.waiting.contains(cluster.text) {
+                    // A search for it is queued or running: blank, not the
+                    // box (spec 14.3).
+                    continue;
+                }
                 out.push(ShapedGlyph {
                     col: cluster.col,
                     cells: u16::from(cluster.width.max(1)),
@@ -676,6 +868,49 @@ impl State {
             }
         }
         st
+    }
+
+    /// After an install: the clusters a search answered stop waiting
+    /// (those still uncovered draw the box), everything queued is dropped
+    /// when the face budget is spent, and, when faces were added
+    /// (`faces_changed`), every waiting cluster a face now covers stops
+    /// waiting and its code points are learned. Whether a cluster stopped
+    /// waiting.
+    fn settle(&mut self, answered: &[String], faces_changed: bool) -> bool {
+        let mut any = false;
+        if faces_changed && !self.fallback.waiting.is_empty() {
+            let mut waiting: Vec<String> = self.fallback.waiting.iter().cloned().collect();
+            waiting.sort();
+            for t in waiting {
+                let Some(f) = self.face_for(&t, FaceStyle::Regular) else {
+                    continue;
+                };
+                any |= self.fallback.unwait(&t);
+                if !self.fallbacks.contains(&f.face) {
+                    continue;
+                }
+                let Some(record) = self.slots[usize::from(f.face.0)].record.as_ref() else {
+                    continue;
+                };
+                for c in t.chars().filter(|c| !is_default_ignorable(*c)) {
+                    let learned = &mut self.fallback.learned;
+                    if learned.len() < remember::MAX_ENTRIES && !learned.iter().any(|e| e.c == c) {
+                        learned.push(Entry::of(c, record));
+                    }
+                }
+            }
+        }
+        let q = &mut self.fallback;
+        for t in answered {
+            if let Some(i) = q.in_flight.iter().position(|x| x == t) {
+                q.in_flight.remove(i);
+                any |= q.waiting.remove(t);
+            }
+        }
+        if q.extra_faces >= MAX_EXTRA_FACES {
+            any |= q.drop_pending();
+        }
+        any
     }
 
     /// The loaded face with the same file and index as `record`.

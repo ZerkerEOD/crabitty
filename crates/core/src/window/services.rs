@@ -388,44 +388,73 @@ impl TerminalWindow {
 
     // ---------------------------------------------------- targeted fallback
 
-    /// Font fallback for clusters that drew the replacement box (spec
-    /// 14.3), once the full discovery is installed: starts a request, takes
-    /// its result and re-shapes rows when faces were added. Returns
-    /// whether to redraw.
+    /// Font fallback for clusters no loaded face covers (spec 14.3), from
+    /// the first wake after the first frame: takes the result of the job
+    /// in flight (a search, or the remembered faces) and re-shapes rows
+    /// when it changed what they draw, then starts the next request. While
+    /// a search for them runs such clusters draw blank; a job that fails
+    /// or is overdue turns them into the replacement box. Returns whether
+    /// to redraw.
     pub(super) fn fallback_wake(&mut self, host: &mut dyn Host, now: Instant) -> bool {
         let bg = &mut self.background;
-        if !bg.started || bg.discovery.is_some() || bg.plan == DiscoveryPlan::Off {
+        if !bg.started || bg.plan == DiscoveryPlan::Off {
             return false;
         }
+        let mut redraw = false;
         if let Some(d) = bg.fallback.as_mut() {
-            match d.try_take() {
-                None => {
+            let overdue = bg
+                .fallback_since
+                .is_some_and(|t| now.saturating_duration_since(t) >= super::DISCOVERY_OVERDUE);
+            let changed = match d.try_take() {
+                None if !overdue => {
                     host.schedule_wake(now + super::DISCOVERY_POLL);
                     return false;
                 }
-                Some(result) => {
-                    bg.fallback = None;
-                    if let Ok(r) = result
-                        && self.renderer.fonts_mut().install_discovery(r)
-                    {
-                        self.renderer.invalidate_rows();
-                        // The rest of the queue, if the rate window cut it.
-                        host.schedule_wake(now + FALLBACK_RETRY);
-                        return true;
-                    }
-                    return false;
-                }
+                // Given up on: dropping the job lets its thread finish
+                // unheard.
+                None => self.renderer.fonts_mut().fallback_failed(),
+                Some(Ok(r)) => self.renderer.fonts_mut().install_discovery(r),
+                Some(Err(_)) => self.renderer.fonts_mut().fallback_failed(),
+            };
+            self.background.fallback = None;
+            self.background.fallback_since = None;
+            if changed {
+                crate::trace::mark_once("font_fallback_installed");
+                self.renderer.invalidate_rows();
+                redraw = true;
             }
+            self.remember_fallbacks();
         }
         let Some(req) = self.renderer.fonts_mut().request_fallback(now) else {
-            return false;
+            if self.renderer.fonts().fallback_ready(now + FALLBACK_RETRY) {
+                // The rest of the queue, when the rate window admits it.
+                host.schedule_wake(now + FALLBACK_RETRY);
+            }
+            return redraw;
         };
-        self.background.fallback = Some(match &self.background.plan {
+        let mut job = match &self.background.plan {
             DiscoveryPlan::Files(files) => Discovery::spawn_fallback_from_files(req, files.clone()),
             _ => Discovery::spawn_fallback(req),
-        });
+        };
+        let waker = self.pane().waker().clone();
+        job.notify_when_done(move || waker.wake());
+        self.background.fallback = Some(job);
+        self.background.fallback_since = Some(now);
         host.schedule_wake(now + super::DISCOVERY_POLL);
-        false
+        redraw
+    }
+
+    /// Writes the code points fallback faces drew for waiting clusters to
+    /// the remembered-fallback cache, on a thread of its own (spec 14.3).
+    pub(super) fn remember_fallbacks(&mut self) {
+        let Some(learned) = self.renderer.fonts_mut().take_learned_fallbacks() else {
+            return;
+        };
+        if self.background.plan != DiscoveryPlan::Off
+            && let Some(path) = self.background.fallback_cache.clone()
+        {
+            learned.store_in_background(path);
+        }
     }
 
     // -------------------------------------------------------------- themes
