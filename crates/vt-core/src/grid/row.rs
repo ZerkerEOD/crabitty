@@ -264,6 +264,24 @@ impl Row {
         &mut self.cells
     }
 
+    /// What the row holds, in bytes: its cells plus the side table's
+    /// entries, counted by length (not by allocation capacity). A function
+    /// of the row's content only, so two engines holding equal rows (a
+    /// daemon and a mirror that paged them in, or a restored session) charge
+    /// them the same against the scrollback byte cap and evict the same
+    /// rows. [`Row::reset`] keeps a buffer's capacity within twice the
+    /// width, which bounds what the charge leaves out.
+    pub(crate) fn storage_bytes(&self) -> usize {
+        let extras = self.extras.as_ref().filter(|e| !e.is_empty()).map_or(0, |e| {
+            std::mem::size_of::<RowExtras>()
+                + e.graphemes.len() * std::mem::size_of::<(u16, Box<str>)>()
+                + e.graphemes.iter().map(|(_, s)| s.len()).sum::<usize>()
+                + e.links.len() * std::mem::size_of::<LinkSpan>()
+                + e.marks.len() * std::mem::size_of::<PromptMark>()
+        });
+        self.cells.len() * std::mem::size_of::<Cell>() + extras
+    }
+
     /// Approximate heap bytes: cell capacity plus the side table.
     pub(crate) fn heap_bytes(&self) -> usize {
         let extras = self.extras.as_ref().map_or(0, |e| {
