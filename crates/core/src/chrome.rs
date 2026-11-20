@@ -678,7 +678,7 @@ pub mod glass {
     pub const CARD_BORDER: f32 = 0.12;
     /// The palette's and the search bar's background. Nothing blurs the
     /// text under them, so they stay nearly opaque.
-    pub const OVERLAY: f32 = 0.92;
+    pub const OVERLAY: f32 = 0.97;
     /// Their border: the text colour.
     pub const OVERLAY_BORDER: f32 = 0.16;
     /// Their light top edge: the text colour on a dark theme, white on a
