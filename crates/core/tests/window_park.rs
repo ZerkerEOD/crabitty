@@ -412,10 +412,7 @@ fn the_first_park_says_how_to_bring_the_pane_back() {
     act(&mut h, "park_pane").unwrap();
     assert_eq!(
         h.window.banner(),
-        Some(
-            "The pane is in the tray and keeps running. To bring it back, press \
-             Ctrl+Shift+J or click its card."
-        )
+        Some("Pane parked. Press Ctrl+Shift+J or click its card to bring it back.")
     );
     // A click on the banner dismisses it; the next park says nothing.
     h.render();
@@ -452,10 +449,7 @@ fn the_first_park_hint_without_a_restore_chord() {
     act(&mut h, "park_pane").unwrap();
     assert_eq!(
         h.window.banner(),
-        Some(
-            "The pane is in the tray and keeps running. To bring it back, click its card \
-             in the tray."
-        )
+        Some("Pane parked. Click its card in the tray to bring it back.")
     );
 }
 

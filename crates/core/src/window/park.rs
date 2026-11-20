@@ -445,15 +445,16 @@ impl TerminalWindow {
                 .is_none_or(|i| i.role != crate::session::Role::ReadOnly)
     }
 
-    /// How a parked pane comes back, for banners: the chord bound to
-    /// `restore_parked`, or a click on its card when none is bound.
+    /// How a parked pane comes back, as the end of a banner: the chord
+    /// bound to `restore_parked`, or a click on its card when none is
+    /// bound.
     fn restore_how(&self) -> String {
         ActionRef::parse("restore_parked")
             .ok()
             .and_then(|a| self.keymap.chord_for(&a))
             .map_or_else(
-                || "click its card in the tray".to_owned(),
-                |c| format!("press {c} or click its card"),
+                || "Click its card in the tray to bring it back.".to_owned(),
+                |c| format!("Press {c} or click its card to bring it back."),
             )
     }
 
@@ -463,10 +464,7 @@ impl TerminalWindow {
             return;
         }
         let how = self.restore_how();
-        self.show_banner(
-            format!("The pane is in the tray and keeps running. To bring it back, {how}."),
-            BannerKind::Warning,
-        );
+        self.show_banner(format!("Pane parked. {how}"), BannerKind::Warning);
     }
 
     /// Pointer and link state that named a pane leaving the layout.
@@ -971,7 +969,7 @@ impl TerminalWindow {
         };
         let how = self.restore_how();
         self.show_banner(
-            format!("Parked task \"{title}\" {what}. To bring it back, {how}."),
+            format!("Parked task \"{title}\" {what}. {how}"),
             BannerKind::Warning,
         );
         host.request_redraw();
