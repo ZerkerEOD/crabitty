@@ -1197,6 +1197,7 @@ impl Shell {
         }
         let p = gtk4::PopoverMenu::from_model(None::<&gio::MenuModel>);
         p.set_parent(&self.area);
+        p.add_css_class(super::window_style::MENU_CLASS);
         p.set_has_arrow(false);
         p.set_position(gtk4::PositionType::Bottom);
         p.set_halign(gtk4::Align::Start);
@@ -1220,6 +1221,11 @@ impl Shell {
             }
         });
         let pop = self.ensure_popover();
+        // The menu is drawn with our windows' style sheet, installed by
+        // the first menu or window that opens.
+        if let Some(app) = self.app() {
+            super::window_style::ensure_for(&app);
+        }
         pop.popdown();
         pop.set_menu_model(Some(&model));
         pop.insert_action_group(menu::GROUP, Some(&group));
