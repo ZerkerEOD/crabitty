@@ -463,7 +463,10 @@ fn editing_the_user_file_ignores_a_broken_local_file() {
 fn a_phase5_config_loads_unchanged() {
     let old = include_str!("fixtures/config-phase5.toml");
     assert!(!old.contains("[sync]") && !old.contains("accept_managed"));
-    assert_eq!(accepted(old), Config::default());
+    // It writes out the defaults of its day: `parking.ctrl_z` was off.
+    let mut then = Config::default();
+    then.parking.ctrl_z = false;
+    assert_eq!(accepted(old), then);
     // A Phase 5 file with values set keeps them.
     let c = accepted(include_str!("fixtures/snapshot-v6.toml"));
     assert_eq!(c.sessiond.host_tags, ["prod", "eu"]);
