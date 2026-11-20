@@ -98,11 +98,14 @@ The log never has silent gaps (owner spec 5.7). Each of these writes a `gap` rec
 | `reason` | When | `count` |
 |---|---|---|
 | `events-lost` | the host reported dropped events (queue full, the plugin too slow, or commands recorded while the plugin was disabled); `kinds` names them | events lost |
+| `queue-full` | (API 1.1 hosts, which give the reason) the host dropped events because the plugin did not keep up; `kinds` names them | events lost |
+| `plugin-inactive` | (API 1.1) events happened while the plugin was disabled, unloaded or restarting; `kinds` names them | events lost |
+| `host-limit` | (API 1.1) the host could not produce events (a recording failed, or a limit); `kinds` names them | events lost |
 | `unclean-shutdown` | at start, the last record was not a `shutdown` checkpoint: events between the last durable record and the crash may be missing | null |
 | `torn-record` | at start, the last segment ended in an incomplete or unreadable line; it was cut off | bytes removed |
 | `clock-jump` | the wall clock moved more than 120 s away from the monotonic clock since the last record; `detail` gives the jump in ms | null |
 | `signing-unavailable` | the keychain could not be read or written: checkpoints are unsigned from here until a later session finds the key; `detail` says why | null |
-| `plugin-disabled` | written in the `session` `end` path when the host deactivates the plugin: commands from now until the next `session` `start` are not logged here (the core counts them and reports them as `events-lost` when logging resumes) | null |
+| `plugin-disabled` | written right after the `session` `end` record when the host deactivates the plugin (the user switched it off; hosts that deactivate every plugin before quitting also take this path): commands from now until the next `session` `start` are not logged here (the core counts them and reports them as `events-lost` or `plugin-inactive` when logging resumes). Not written when the host ends the service with `Shutdown` alone, which means the app is quitting. A verifier treats logs with and without it alike. | null |
 | `recording-truncated` | a recording reached its size limit; `detail` names the file | bytes dropped |
 | `write-failed` | records could not be written (disk full, I/O error) and were dropped; written as soon as writing works again | records dropped |
 

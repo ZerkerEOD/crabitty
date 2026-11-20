@@ -89,7 +89,7 @@ fn flood_with_loss_accounting_and_bounded_state() {
         assert!(r.pane_count() <= MAX_PANES);
         assert!(r.held_bytes() <= MAX_RECORDINGS * 4096);
     }
-    r.end("1.0.0-draft.1").unwrap();
+    r.end("1.0.0-draft.1", true).unwrap();
     assert_eq!(r.stats.lost, lost_sent);
     assert_eq!(r.stats.failed, 0);
     assert!(
@@ -145,7 +145,7 @@ fn torn_writes_at_random_points_recover_and_verify() {
         if round % 3 == 0 {
             let mut r = recorder(&store, &recs, &clock, cfg.clone());
             r.on_events(&[cmd(1, false)]);
-            r.end("x").unwrap();
+            r.end("x", true).unwrap();
         }
         let lose = round % 2 == 0;
         store.set_failpoint(Failpoint {
@@ -186,7 +186,7 @@ fn torn_writes_at_random_points_recover_and_verify() {
         );
         r.start("x", &recovery, &KeyState::Loaded(signer()));
         r.on_events(&[cmd(99_999, false)]);
-        r.end("x").unwrap();
+        r.end("x", true).unwrap();
         let rep = check(&segs(&store), &Options::default());
         assert!(rep.ok() && rep.sealed, "round {round}: {rep}");
         if recovery.unclean && !recovery.fresh {
@@ -223,7 +223,7 @@ fn a_failed_write_never_leaves_a_partial_line_and_is_reported() {
     assert!(!store.dead());
     assert_eq!(r.stats.failed, 1);
     r.on_events(&[cmd(3, false), cmd(4, false)]);
-    r.end("x").unwrap();
+    r.end("x", true).unwrap();
     let rep = check(&segs(&store), &Options::default());
     assert!(rep.ok(), "{rep}");
     assert!(rep.gaps.contains_key("write-failed"), "{rep}");

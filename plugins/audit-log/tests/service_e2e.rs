@@ -318,7 +318,11 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
     );
     // The status segment shows the recording.
     let st = host.last("ui.set-status").unwrap();
-    assert!(contains(&st, "REC 1"), "{}", String::from_utf8_lossy(&st));
+    assert!(
+        contains(&st, "Recording 1 pane"),
+        "{}",
+        String::from_utf8_lossy(&st)
+    );
 
     // Verify through the UI.
     assert_eq!(
@@ -326,7 +330,7 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
         Ok(Ok(()))
     );
     let report = text_panel(&host);
-    assert!(report.starts_with("OK: the chain verifies"), "{report}");
+    assert!(report.starts_with("The log is intact."), "{report}");
     assert!(report.contains(&chain::hex(&public)), "{report}");
 
     // The list panel.
@@ -491,7 +495,7 @@ fn without_a_keychain_the_log_continues_unsigned_and_says_so() {
     let mut h = f.start(host.clone());
     send(&h, &[command(1, "id", 0)]);
     let st = host.last("ui.set-status").unwrap();
-    assert!(contains(&st, "unsigned"));
+    assert!(contains(&st, "Audit not signed"));
     h.shutdown();
     let rep = verify::verify_path(&f.data(), &Options::default()).unwrap();
     assert!(rep.ok() && rep.signed == 0 && rep.unsigned > 0, "{rep}");

@@ -15,9 +15,11 @@ use crabitty_plugin_rpc::client::PluginConn;
 use crabitty_plugin_rpc::value::{Reader, Value};
 
 use crate::chain::{self, Hash};
-use crate::clock::{self, SystemClock};
+use crate::clock::{self, Clock, LocalTime, SystemClock};
+use crate::describe::{self, GapReason};
 use crate::keys::{self, KeyState, KeyStore};
 use crate::log::{AuditLog, LogConfig};
+use crate::pager::{self, PAGE_ROWS, Pos, ScanState, View};
 use crate::record::{self, Record};
 use crate::recorder::Recorder;
 use crate::settings::Settings;
@@ -81,10 +83,24 @@ pub struct Filter {
     pub text: String,
     /// Show checkpoints and segment headers too.
     pub checkpoints: bool,
+    /// Show every start, stop, settings and pane record on its own
+    /// instead of one row per app run.
+    pub housekeeping: bool,
 }
 
-/// Parses `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` (UTC) to ms; `end` gives the
-/// end of the day (or minute).
+impl Filter {
+    /// Whether it selects records (beyond what is shown).
+    pub fn selects(&self) -> bool {
+        self.from.is_some()
+            || self.to.is_some()
+            || !self.exit.is_empty()
+            || self.pane.is_some()
+            || !self.text.is_empty()
+    }
+}
+
+/// Parses `YYYY-MM-DD` or `YYYY-MM-DD HH:MM` (as a wall-clock reading,
+/// without a zone) to ms; `end` gives the end of the day (or minute).
 pub fn parse_time(s: &str, end: bool) -> Option<u64> {
     let s = s.trim();
     let (date, time) = match s.split_once([' ', 'T']) {
@@ -152,132 +168,281 @@ impl Filter {
     }
 }
 
-/// Rows shown at most.
-pub const MAX_ROWS: usize = 2000;
 /// Largest export.
 pub const MAX_EXPORT: usize = 64 << 20;
-
-fn fmt_duration(ms: u64) -> String {
-    if ms < 1000 {
-        format!("{ms} ms")
-    } else if ms < 60_000 {
-        format!("{}.{} s", ms / 1000, (ms % 1000) / 100)
-    } else {
-        format!("{} min {} s", ms / 60_000, (ms % 60_000) / 1000)
-    }
-}
-
-/// A list row for a record.
-pub fn row(r: &Record) -> ListRow {
-    let mut badges = Vec::new();
-    let mut tone = Tone::Normal;
-    let mut detail = vec![clock::format_ms(r.t)];
-    let title = match r.kind.as_str() {
-        "command" => {
-            if let Some(e) = r.i64("exit") {
-                detail.push(format!("exit {e}"));
-                if e != 0 {
-                    badges.push(format!("exit {e}"));
-                    tone = Tone::Error;
-                }
-            }
-            if let Some(d) = r.u64("duration_ms") {
-                detail.push(fmt_duration(d));
-            }
-            if let Some(c) = r.str("cwd") {
-                detail.push(c.to_owned());
-            }
-            if let Some(h) = r.str("host") {
-                detail.push(format!("host {h}"));
-            }
-            if !r.list("redacted").is_empty() {
-                badges.push("redacted".into());
-            }
-            r.str("command")
-                .map_or_else(|| "(command text not logged)".to_owned(), str::to_owned)
-        }
-        "gap" => {
-            badges.push("gap".into());
-            tone = Tone::Warning;
-            if let Some(d) = r.str("detail") {
-                detail.push(d.to_owned());
-            }
-            format!(
-                "Gap: {}{}",
-                r.str("reason").unwrap_or("?"),
-                r.u64("count")
-                    .map(|c| format!(" ({c})"))
-                    .unwrap_or_default()
-            )
-        }
-        "session" => format!("Audit log {}", r.str("event").unwrap_or("?")),
-        "pane" => format!(
-            "Pane {} {}{}",
-            r.u64("pane").unwrap_or(0),
-            r.str("event").unwrap_or("?"),
-            r.str("profile")
-                .map(|p| format!(" ({p})"))
-                .unwrap_or_default()
-        ),
-        "recording" => {
-            tone = Tone::Accent;
-            format!(
-                "Recording {}: {}",
-                r.str("event").unwrap_or("?"),
-                r.str("file").unwrap_or("?")
-            )
-        }
-        "settings" => format!(
-            "Settings: command text {}, keep {} days",
-            if matches!(r.get("command_text"), Some(record::Val::B(true))) {
-                "on"
-            } else {
-                "off"
-            },
-            r.u64("retention_days").unwrap_or(0)
-        ),
-        "retention" => format!(
-            "Retention removed {} segment(s) through seq {}",
-            r.u64("segments").unwrap_or(0),
-            r.u64("removed_through_seq").unwrap_or(0)
-        ),
-        "key" => "Signing key changed".to_owned(),
-        "checkpoint" | "segment" => format!(
-            "{} ({}){}",
-            if r.kind == "segment" {
-                "Segment"
-            } else {
-                "Checkpoint"
-            },
-            r.str("reason").unwrap_or("?"),
-            if r.str("sig").is_some() {
-                ", signed"
-            } else {
-                ", unsigned"
-            }
-        ),
-        k => format!("Record of kind {k}"),
-    };
-    if let Some(p) = r.u64("pane")
-        && r.kind == "command"
-    {
-        detail.push(format!("pane {p}"));
-    }
-    let (y, m, d) = clock::civil(clock::day_of(r.t));
-    ListRow {
-        id: format!("seq:{}", r.seq),
-        title: record::clip(&title, 512),
-        detail: Some(record::clip(&detail.join(" · "), 512)),
-        group: Some(format!("{y:04}-{m:02}-{d:02}")),
-        badges,
-        tone,
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {
     Export,
     PublicKey,
+}
+
+/// Why checkpoints are unsigned, as the end of a sentence.
+fn unsigned_because(why: &str) -> &'static str {
+    if why.starts_with("keychain unavailable") {
+        "because the keyring could not be reached"
+    } else if why.starts_with("could not store") {
+        "because the keyring would not keep the signing key"
+    } else {
+        "because no signing key could be made"
+    }
+}
+
+/// The status item: text, tone and a plain tooltip.
+pub fn status_of(rec: &Recorder) -> Status {
+    let n = rec.switched_on().len();
+    let s = rec.settings();
+    let (text, tone) = if n > 0 {
+        (
+            format!(
+                "\u{25cf} Recording {n} pane{}",
+                if n == 1 { "" } else { "s" }
+            ),
+            Tone::Error,
+        )
+    } else if rec.unsigned_reason().is_some() {
+        ("Audit not signed".to_owned(), Tone::Warning)
+    } else if s.command_text {
+        ("Audit on".to_owned(), Tone::Normal)
+    } else {
+        ("Audit, no text".to_owned(), Tone::Normal)
+    };
+    let c = rec.stats.commands;
+    let mut tip = format!(
+        "{} logged since the app started. ",
+        if c == 1 {
+            "1 command".to_owned()
+        } else {
+            format!("{c} commands")
+        }
+    );
+    tip.push_str(if s.command_text {
+        "Command text is stored."
+    } else {
+        "Command text is not stored, only times, folders and exit status."
+    });
+    if let Some(why) = rec.unsigned_reason() {
+        tip.push_str(&format!(
+            " Checkpoints are not signed {}.",
+            unsigned_because(why)
+        ));
+    }
+    if n > 0 {
+        tip.push_str(&format!(
+            " Recording the output of {n} pane{}.",
+            if n == 1 { "" } else { "s" }
+        ));
+    }
+    match rec.stats.lost {
+        0 => {}
+        1 => tip.push_str(" 1 event was lost."),
+        l => tip.push_str(&format!(" {l} events were lost.")),
+    }
+    Status {
+        text,
+        tooltip: Some(record::clip(&tip, 256)),
+        action: Some("show".into()),
+        tone,
+    }
+}
+
+/// The list panel's title: which rows are shown, and how many records
+/// the log keeps when that is known.
+pub fn list_title(before: usize, rows: usize, filtered: bool, kept: Option<u64>) -> String {
+    if rows == 0 {
+        return if filtered {
+            "Audit log: no rows match the filter".to_owned()
+        } else if before > 0 {
+            "Audit log: no older rows".to_owned()
+        } else {
+            "Audit log: nothing logged yet".to_owned()
+        };
+    }
+    let mut t = if before == 0 && rows < PAGE_ROWS {
+        format!("Audit log, {rows} row{}", if rows == 1 { "" } else { "s" })
+    } else {
+        format!("Audit log, rows {} to {}", before + 1, before + rows)
+    };
+    if filtered {
+        t.push_str(" matching the filter");
+    }
+    if let Some(k) = kept {
+        t.push_str(&format!(
+            " \u{b7} {k} record{} kept",
+            if k == 1 { "" } else { "s" }
+        ));
+    }
+    t
+}
+
+/// Whether a signature covers a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Coverage {
+    /// A checkpoint or segment header: signed or not.
+    Itself(bool),
+    /// The next checkpoint (signed or not) at this time.
+    By(bool, u64),
+    /// No checkpoint after it yet; whether it is in the open file.
+    NotYet(bool),
+}
+
+struct Located<'a> {
+    r: &'a Record,
+    line: &'a [u8],
+    prev: Option<&'a Record>,
+    covered: Coverage,
+    file: &'a str,
+    line_no: usize,
+    folder: &'a str,
+    local: &'a LocalTime,
+    now: u64,
+}
+
+/// The details view: a labelled list in words, then the raw record.
+fn details(x: &Located<'_>) -> String {
+    let r = x.r;
+    let d = describe::describe(r, x.prev);
+    let mut out = d.text.title.clone();
+    out.push('\n');
+    if let Some(m) = &d.text.more {
+        out.push_str(m);
+        if !m.ends_with('.') {
+            out.push('.');
+        }
+        out.push('\n');
+    }
+    out.push('\n');
+    let mut item = |label: &str, value: String| {
+        out.push_str(label);
+        out.push_str(": ");
+        out.push_str(&value);
+        out.push('\n');
+    };
+    if x.local.known() {
+        item(
+            "Time",
+            format!("{}, {}", x.local.full(r.t), clock::format_utc(r.t)),
+        );
+    } else {
+        item("Time", clock::format_utc(r.t));
+    }
+    if r.kind == "command" {
+        item(
+            "Command",
+            r.str("command")
+                .unwrap_or("not stored (command text was switched off, or the shell sent none)")
+                .to_owned(),
+        );
+        match r.i64("exit") {
+            Some(0) => item("Exit status", "0, succeeded".into()),
+            Some(e) => item("Exit status", format!("{e}, failed")),
+            None => item("Exit status", "not reported by the shell".into()),
+        }
+        if let Some(ms) = r.u64("duration_ms") {
+            item("Duration", describe::duration(ms));
+        }
+        if let Some(c) = r.str("cwd") {
+            item("Working folder", describe::folder(c).to_owned());
+        }
+        if let Some(h) = r.str("host") {
+            item("Host", h.to_owned());
+        }
+        if !r.list("redacted").is_empty() {
+            item("Hidden by redaction rules", r.list("redacted").join(", "));
+        }
+    }
+    if let Some(p) = r.u64("pane") {
+        let mut v = p.to_string();
+        if let (Some(t), Some(w)) = (r.u64("tab"), r.u64("window")) {
+            v.push_str(&format!(", in tab {t} of window {w}"));
+        }
+        item("Pane", v);
+    }
+    if let Some(p) = r.str("profile") {
+        item("Profile", p.to_owned());
+    }
+    if r.kind == "gap"
+        && let Some(n) = r.str("detail").filter(|n| !n.is_empty())
+    {
+        item("Note in the log", n.to_owned());
+    }
+    if r.kind == "recording"
+        && let Some(f) = r.str("file")
+    {
+        item("Recording file", f.to_owned());
+    }
+    item(
+        "Signed",
+        match x.covered {
+            Coverage::Itself(true) => "yes".into(),
+            Coverage::Itself(false) => "no, there was no signing key".into(),
+            Coverage::By(true, t) => {
+                format!("yes, by the checkpoint at {}", x.local.short(t, x.now))
+            }
+            Coverage::By(false, _) => "no, the checkpoint after it is not signed".into(),
+            Coverage::NotYet(true) => "not yet, the next checkpoint will cover it".into(),
+            Coverage::NotYet(false) => "no checkpoint follows it in its file".into(),
+        },
+    );
+    item("File", format!("{}, line {}", x.file, x.line_no));
+    item("Log folder", x.folder.to_owned());
+    out.push_str("\nRaw record\n");
+    out.push_str(&format!("hash {}\n", chain::link(x.line)));
+    let pretty = serde_json::from_slice::<serde_json::Value>(x.line)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        .unwrap_or_default();
+    out.push_str(&pretty);
+    out
+}
+
+/// The top of the check panel, in words.
+pub fn verify_summary(r: &verify::Report) -> String {
+    let mut t = match &r.broken {
+        None => {
+            "The log is intact. No record was changed, removed or put out of order.\n".to_owned()
+        }
+        Some(b) => format!(
+            "The log was changed or damaged. {} in {}, line {}.\n",
+            b.kind.words(),
+            b.segment,
+            b.line
+        ),
+    };
+    t.push_str(&format!(
+        "{} record{} in {} file{}. ",
+        r.records,
+        if r.records == 1 { "" } else { "s" },
+        r.segments,
+        if r.segments == 1 { "" } else { "s" }
+    ));
+    t.push_str(&match (r.signed, r.unsigned) {
+        (0, 0) => "No checkpoints.\n".to_owned(),
+        (s, 0) => format!("{s} signed checkpoint{}.\n", if s == 1 { "" } else { "s" }),
+        (0, u) => format!(
+            "{u} checkpoint{} not signed.\n",
+            if u == 1 { "" } else { "s" }
+        ),
+        (s, u) => format!("{s} signed checkpoints and {u} not signed.\n"),
+    });
+    if r.starts_after.is_some() {
+        t.push_str("Older records were removed after the time set for keeping logs.\n");
+    }
+    if r.unsigned_tail > 0 {
+        t.push_str(&format!(
+            "The newest {} record{} not yet covered by a signed checkpoint.\n",
+            r.unsigned_tail,
+            if r.unsigned_tail == 1 { " is" } else { "s are" }
+        ));
+    }
+    let gaps: u64 = r.gaps.values().sum();
+    if gaps > 0 {
+        t.push_str(&format!(
+            "The log notes {gaps} gap{}. They are listed in the log.\n",
+            if gaps == 1 { "" } else { "s" }
+        ));
+    }
+    t
 }
 
 /// The service.
@@ -303,6 +468,24 @@ pub struct Service {
     /// asked once per pane. The daemon's instance of this plugin records
     /// those (remote-sessions spec 16.5): this one skips them completely.
     session_panes: BTreeMap<u64, bool>,
+    /// Local time, read when the list is first shown.
+    local: Option<LocalTime>,
+    /// Where each page shown so far starts, newest first, with the number
+    /// of rows before it; the last is the page on screen.
+    pages: Vec<PageStart>,
+    /// Where the next older page starts, if there is one.
+    older: Option<(Option<Pos>, ScanState)>,
+    /// First sequence number of segments read (by index).
+    first_seqs: BTreeMap<u64, u64>,
+    /// Rows on the page on screen.
+    shown: usize,
+}
+
+#[derive(Clone, Debug)]
+struct PageStart {
+    pos: Option<Pos>,
+    state: ScanState,
+    rows_before: usize,
 }
 
 impl std::fmt::Debug for Service {
@@ -338,6 +521,11 @@ impl Service {
             no_terminal2: false,
             gui: None,
             session_panes: BTreeMap::new(),
+            local: None,
+            pages: Vec::new(),
+            older: None,
+            first_seqs: BTreeMap::new(),
+            shown: 0,
         }
     }
 
@@ -503,35 +691,7 @@ impl Service {
             let _ = host.call("ui.set-status", &wit::set_status("state", None));
             return;
         };
-        let n = rec.switched_on().len();
-        let s = rec.settings();
-        let (text, tone) = if n > 0 {
-            (format!("\u{25cf} REC {n}"), Tone::Error)
-        } else if rec.unsigned_reason().is_some() {
-            ("Audit: unsigned".to_owned(), Tone::Warning)
-        } else if s.command_text {
-            ("Audit".to_owned(), Tone::Normal)
-        } else {
-            ("Audit (metadata)".to_owned(), Tone::Normal)
-        };
-        let mut tip = format!(
-            "Audit log: {} commands logged, {} events lost this session; command text {}",
-            rec.stats.commands,
-            rec.stats.lost,
-            if s.command_text { "on" } else { "off" }
-        );
-        if let Some(why) = rec.unsigned_reason() {
-            tip.push_str(&format!("; checkpoints unsigned ({why})"));
-        }
-        if n > 0 {
-            tip.push_str(&format!("; recording {n} pane(s)"));
-        }
-        let st = Status {
-            text,
-            tooltip: Some(record::clip(&tip, 256)),
-            action: Some("show".into()),
-            tone,
-        };
+        let st = status_of(rec);
         let _ = host.call("ui.set-status", &wit::set_status("state", Some(&st)));
     }
 
@@ -557,17 +717,17 @@ impl Service {
             cfg.segment_max = settings.segment_max_mb << 20;
         }
         cfg.retention_days = settings.retention_days;
-        let store =
-            DirStore::new(self.data.join("log")).map_err(|e| format!("log directory: {e}"))?;
+        let store = DirStore::new(self.data.join("log"))
+            .map_err(|e| format!("Could not open the audit log folder: {e}"))?;
         let recs = DirStore::new(self.data.join("recordings"))
-            .map_err(|e| format!("recordings directory: {e}"))?;
+            .map_err(|e| format!("Could not open the recordings folder: {e}"))?;
         let (log, recovery) = AuditLog::open(
             Box::new(store),
             Box::new(SystemClock::default()),
             cfg,
             signer,
         )
-        .map_err(|e| format!("could not open the log: {e}"))?;
+        .map_err(|e| format!("Could not open the audit log: {e}"))?;
         let mut rec = Recorder::new(
             log,
             Box::new(recs),
@@ -620,10 +780,23 @@ impl Service {
         Ok(())
     }
 
-    /// Ends the session (deactivate, shutdown, end of stream).
+    /// Ends the session because the host deactivated the plugin (the
+    /// user switched it off, or a host that deactivates every plugin
+    /// before it quits): `session end` and the `plugin-disabled` gap.
     pub fn deactivate<H: Host>(&mut self, host: &mut H) {
         if let Some(rec) = &mut self.rec {
-            let _ = rec.end(&self.api);
+            let _ = rec.end(&self.api, true);
+        }
+        self.save_anchor(host);
+        self.rec = None;
+    }
+
+    /// Ends the session because the host is quitting: it sent `Shutdown`
+    /// without deactivating the plugin first. `session end` only: a quit
+    /// is not a gap.
+    pub fn quit<H: Host>(&mut self, host: &mut H) {
+        if let Some(rec) = &mut self.rec {
+            let _ = rec.end(&self.api, false);
         }
         self.save_anchor(host);
         self.rec = None;
@@ -632,63 +805,150 @@ impl Service {
     /// Ends the session without a host (the channel is gone).
     pub fn close_without_host(&mut self) {
         if let Some(rec) = &mut self.rec {
-            let _ = rec.end(&self.api);
+            let _ = rec.end(&self.api, true);
         }
         self.rec = None;
     }
 
-    fn records(&self) -> Vec<Record> {
+    fn local(&mut self) -> LocalTime {
+        self.local.get_or_insert_with(LocalTime::system).clone()
+    }
+
+    /// Uses `local` for times (tests).
+    pub fn with_local_time(mut self, local: LocalTime) -> Self {
+        self.local = Some(local);
+        self
+    }
+
+    /// The number of records kept, when it is known without reading
+    /// much: from the first record of the oldest segment (cached) to the
+    /// last one written.
+    fn records_kept(&mut self) -> Option<u64> {
+        let rec = self.rec.as_ref()?;
+        let store = rec.log.store();
+        let oldest = crate::log::segments(store).ok()?.into_iter().next()?;
+        let first = if oldest.index == 0 {
+            0
+        } else if let Some(f) = self.first_seqs.get(&oldest.index) {
+            *f
+        } else {
+            let data = store.read(&oldest.file()).ok()?;
+            let line = data.split(|&b| b == b'\n').next()?;
+            let f = record::parse_line(line).ok()?.seq;
+            self.first_seqs.insert(oldest.index, f);
+            f
+        };
+        Some(rec.log.next_seq().saturating_sub(first))
+    }
+
+    /// Reads the page on top of [`Self::pages`].
+    fn read_page(&mut self, now: u64) -> Vec<ListRow> {
+        let local = self.local();
         let Some(rec) = &self.rec else {
             return Vec::new();
         };
-        let store = rec.log.store();
-        let mut out = Vec::new();
-        let segs = crate::log::segments(store).unwrap_or_default();
-        'outer: for s in segs.iter().rev() {
-            let Ok(data) = store.read(&s.file()) else {
-                continue;
-            };
-            for l in data.split(|&b| b == b'\n').rev() {
-                if let Ok(r) = record::parse_line(l)
-                    && self.filter.accepts(&r)
-                {
-                    out.push(r);
-                    if out.len() >= MAX_ROWS {
-                        break 'outer;
-                    }
-                }
+        let Some(start) = self.pages.last().cloned() else {
+            return Vec::new();
+        };
+        let view = View {
+            filter: &self.filter,
+            local: &local,
+            now,
+            running: rec.started_seq(),
+        };
+        match pager::page(
+            rec.log.store(),
+            start.pos.as_ref(),
+            start.state,
+            &view,
+            PAGE_ROWS,
+            &mut self.first_seqs,
+        ) {
+            Ok(p) => {
+                self.older = p.next;
+                p.rows
+            }
+            Err(_) => {
+                self.older = None;
+                Vec::new()
             }
         }
-        out
     }
 
-    fn show_list<H: Host>(&self, host: &mut H) {
-        let rows: Vec<ListRow> = self.records().iter().map(row).collect();
-        let title = if self.filter == Filter::default() {
-            format!("Audit Log ({} newest records)", rows.len())
+    /// The newest page.
+    fn show_list<H: Host>(&mut self, host: &mut H) {
+        self.pages = vec![PageStart {
+            pos: None,
+            state: ScanState::default(),
+            rows_before: 0,
+        }];
+        self.show_page(host);
+    }
+
+    fn show_page<H: Host>(&mut self, host: &mut H) {
+        let now = SystemClock::default().now_ms();
+        let rows = self.read_page(now);
+        let before = self.pages.last().map_or(0, |p| p.rows_before);
+        let kept = if self.filter.selects() {
+            None
         } else {
-            format!("Audit Log ({} records match the filter)", rows.len())
+            self.records_kept()
         };
+        let title = list_title(before, rows.len(), self.filter.selects(), kept);
+        let mut buttons = vec![
+            Button::new("filter", "Filter\u{2026}"),
+            Button::new("verify", "Verify"),
+            Button::new("export", "Export\u{2026}"),
+            Button::new("refresh", "Refresh"),
+        ];
+        if self.pages.len() > 1 {
+            buttons.push(Button::new("newer", "Newer"));
+        }
+        if self.older.is_some() {
+            buttons.push(Button::new("older", "Older"));
+        }
         let args = wit::show_list_panel(
             "log",
             &title,
             &rows,
             &[Button::new("details", "Details")],
-            &[
-                Button::new("filter", "Filter…"),
-                Button::new("verify", "Verify"),
-                Button::new("export", "Export…"),
-                Button::new("refresh", "Refresh"),
-            ],
+            &buttons,
         );
         if let Err(e) = call_result::<(), H>(host, "ui.show-list-panel", &args) {
             Self::log_line(host, 3, &format!("could not show the list: {e}"));
         }
+        self.shown = rows.len();
     }
 
-    fn show_filter<H: Host>(&self, host: &mut H, errors: &BTreeMap<&str, String>) {
+    /// The next older page.
+    fn show_older<H: Host>(&mut self, host: &mut H) {
+        let Some((pos, state)) = self.older.take() else {
+            return self.show_page(host);
+        };
+        let before = self.pages.last().map_or(0, |p| p.rows_before) + self.shown;
+        if self.pages.len() >= 10_000 {
+            self.pages.remove(1);
+        }
+        self.pages.push(PageStart {
+            pos,
+            state,
+            rows_before: before,
+        });
+        self.show_page(host);
+    }
+
+    /// The page before.
+    fn show_newer<H: Host>(&mut self, host: &mut H) {
+        if self.pages.len() > 1 {
+            self.pages.pop();
+        }
+        self.show_page(host);
+    }
+
+    fn show_filter<H: Host>(&mut self, host: &mut H, errors: &BTreeMap<&str, String>) {
+        let local = self.local();
+        let zone = if local.known() { "local time" } else { "UTC" };
         let f = &self.filter;
-        let fmt = |v: Option<u64>| v.map(clock::format_ms).unwrap_or_default();
         let field = |id: &str, label: &str, help: &str, kind: FieldKind, value: String| Field {
             id: id.into(),
             label: label.into(),
@@ -701,25 +961,28 @@ impl Service {
             field(
                 "from",
                 "From",
-                "YYYY-MM-DD or YYYY-MM-DD HH:MM (UTC); empty for no limit",
+                &format!(
+                    "A date such as 2026-11-20, or a date and time such as 2026-11-20 13:00, in {zone}. Leave empty for no limit."
+                ),
                 FieldKind::Text(false),
-                fmt(f.from),
+                f.from.map(|t| local.input(t)).unwrap_or_default(),
             ),
             field(
                 "to",
                 "To",
-                "YYYY-MM-DD or YYYY-MM-DD HH:MM (UTC), inclusive",
+                &format!("Up to and including this day or minute, in {zone}."),
                 FieldKind::Text(false),
-                fmt(f.to.map(|t| t.saturating_sub(60_000))),
+                f.to.map(|t| local.input(t.saturating_sub(60_000)))
+                    .unwrap_or_default(),
             ),
             field(
                 "exit",
                 "Exit status",
-                "Commands only",
+                "Applies to commands only",
                 FieldKind::Choice(vec![
                     ("any".into(), "Any".into()),
-                    ("ok".into(), "Succeeded (0)".into()),
-                    ("failed".into(), "Failed (not 0)".into()),
+                    ("ok".into(), "Succeeded".into()),
+                    ("failed".into(), "Failed".into()),
                 ]),
                 if f.exit.is_empty() {
                     "any".into()
@@ -730,23 +993,30 @@ impl Service {
             field(
                 "pane",
                 "Pane",
-                "A pane number; empty for all panes",
+                "A pane number. Leave empty for all panes.",
                 FieldKind::Text(false),
                 f.pane.map(|p| p.to_string()).unwrap_or_default(),
             ),
             field(
                 "text",
                 "Text",
-                "Matches the command line, directory and gap details",
+                "Looks in the command, its folder and the notes about gaps",
                 FieldKind::Text(false),
                 f.text.clone(),
             ),
             field(
                 "checkpoints",
                 "Show checkpoints",
-                "Also list checkpoints and segment headers",
+                "Also list the checkpoints and the start of each log file",
                 FieldKind::Toggle,
                 f.checkpoints.to_string(),
+            ),
+            field(
+                "housekeeping",
+                "Show housekeeping",
+                "List every start, stop, settings change and pane on its own row instead of one row per run",
+                FieldKind::Toggle,
+                f.housekeeping.to_string(),
             ),
         ];
         let args = wit::show_form_panel(
@@ -759,6 +1029,7 @@ impl Service {
     }
 
     fn apply_filter<H: Host>(&mut self, host: &mut H, values: &[(String, String)]) {
+        let local = self.local();
         let get = |k: &str| {
             values
                 .iter()
@@ -769,21 +1040,23 @@ impl Service {
         };
         let mut errors = BTreeMap::new();
         let mut f = Filter::default();
+        const BAD_TIME: &str =
+            "Use a date such as 2026-11-20 or a date and time such as 2026-11-20 13:00";
         let from = get("from");
         if !from.is_empty() {
             match parse_time(&from, false) {
-                Some(t) => f.from = Some(t),
+                Some(t) => f.from = Some(local.to_utc(t)),
                 None => {
-                    errors.insert("from", "Use YYYY-MM-DD or YYYY-MM-DD HH:MM".to_owned());
+                    errors.insert("from", BAD_TIME.to_owned());
                 }
             }
         }
         let to = get("to");
         if !to.is_empty() {
             match parse_time(&to, true) {
-                Some(t) => f.to = Some(t),
+                Some(t) => f.to = Some(local.to_utc(t)),
                 None => {
-                    errors.insert("to", "Use YYYY-MM-DD or YYYY-MM-DD HH:MM".to_owned());
+                    errors.insert("to", BAD_TIME.to_owned());
                 }
             }
         }
@@ -797,12 +1070,13 @@ impl Service {
             match pane.parse() {
                 Ok(p) => f.pane = Some(p),
                 Err(_) => {
-                    errors.insert("pane", "A pane number".to_owned());
+                    errors.insert("pane", "Enter a pane number, such as 3".to_owned());
                 }
             }
         }
         f.text = record::clip(&get("text"), 256);
         f.checkpoints = get("checkpoints") == "true";
+        f.housekeeping = get("housekeeping") == "true";
         if errors.is_empty() {
             self.filter = f;
             let _ = host.call("ui.close-panel", &"filter".to_owned().to_bytes());
@@ -812,38 +1086,86 @@ impl Service {
         }
     }
 
-    fn show_details<H: Host>(&self, host: &mut H, id: &str) {
-        let Some(seq) = id.strip_prefix("seq:").and_then(|s| s.parse::<u64>().ok()) else {
-            return;
-        };
+    /// The details view of the record `seq`.
+    pub fn details_text(&mut self, seq: u64) -> String {
+        let local = self.local();
+        let now = SystemClock::default().now_ms();
+        let folder = self.data.join("log");
         let Some(rec) = &self.rec else {
-            return;
+            return "The audit log is not running.".into();
         };
         let store = rec.log.store();
-        let mut text = format!("No record with seq {seq}.");
-        'outer: for s in crate::log::segments(store).unwrap_or_default().iter().rev() {
+        let segs = crate::log::segments(store).unwrap_or_default();
+        let open = segs.last().map(|s| s.index);
+        for s in segs.iter().rev() {
+            if self.first_seqs.get(&s.index).is_some_and(|f| *f > seq) {
+                continue;
+            }
             let Ok(data) = store.read(&s.file()) else {
                 continue;
             };
-            for l in data.split(|&b| b == b'\n') {
-                if let Ok(r) = record::parse_line(l)
-                    && r.seq == seq
-                {
-                    let pretty = serde_json::from_slice::<serde_json::Value>(l)
-                        .ok()
-                        .and_then(|v| serde_json::to_string_pretty(&v).ok())
-                        .unwrap_or_default();
-                    text = format!(
-                        "{} in {}\nhash {}\n\n{pretty}",
-                        clock::format_ms(r.t),
-                        s.file(),
-                        chain::link(l)
-                    );
-                    break 'outer;
+            let lines: Vec<&[u8]> = data.split(|&b| b == b'\n').collect();
+            if let Some(first) = lines.first().and_then(|l| record::parse_line(l).ok()) {
+                self.first_seqs.insert(s.index, first.seq);
+                if first.seq > seq {
+                    continue;
                 }
             }
+            for (i, l) in lines.iter().enumerate() {
+                let Ok(r) = record::parse_line(l) else {
+                    continue;
+                };
+                if r.seq != seq {
+                    continue;
+                }
+                let prev = (r.kind == "settings")
+                    .then(|| {
+                        lines[..i].iter().rev().find_map(|l| {
+                            record::parse_line(l).ok().filter(|p| p.kind == "settings")
+                        })
+                    })
+                    .flatten();
+                let covered = if record::is_signed(&r.kind) {
+                    Coverage::Itself(r.str("sig").is_some())
+                } else {
+                    lines[i + 1..]
+                        .iter()
+                        .filter_map(|l| record::parse_line(l).ok())
+                        .find(|n| record::is_signed(&n.kind))
+                        .map_or(Coverage::NotYet(Some(s.index) == open), |n| {
+                            Coverage::By(n.str("sig").is_some(), n.t)
+                        })
+                };
+                let file = folder.join(s.file());
+                return details(&Located {
+                    r: &r,
+                    line: l,
+                    prev: prev.as_ref(),
+                    covered,
+                    file: &file.display().to_string(),
+                    line_no: i + 1,
+                    folder: &folder.display().to_string(),
+                    local: &local,
+                    now,
+                });
+            }
         }
-        let args = wit::show_text_panel("detail", &format!("Record {seq}"), &text, &[]);
+        format!(
+            "This record is no longer in the log. Old log files are removed after {}.\n\nLog folder: {}",
+            match rec.settings().retention_days {
+                1 => "1 day".to_owned(),
+                d => format!("{d} days"),
+            },
+            folder.display()
+        )
+    }
+
+    fn show_details<H: Host>(&mut self, host: &mut H, id: &str) {
+        let Some(seq) = id.strip_prefix("seq:").and_then(|s| s.parse::<u64>().ok()) else {
+            return;
+        };
+        let text = self.details_text(seq);
+        let args = wit::show_text_panel("detail", "Record details", &text, &[]);
         let _ = call_result::<(), H>(host, "ui.show-text-panel", &args);
     }
 
@@ -861,31 +1183,35 @@ impl Service {
         };
         let report = verify::verify_store(rec.log.store(), &opts);
         self.save_anchor(host);
-        let mut text = match report {
-            Ok(r) => r.to_string(),
-            Err(e) => format!("Could not read the log: {e}"),
+        let mut text = match &report {
+            Ok(r) => verify_summary(r),
+            Err(e) => format!("Could not read the log: {e}\n"),
         };
         text.push('\n');
         match &self.public {
             Some(k) => text.push_str(&format!(
-                "This installation's public key: {k}\nCompare it with an exported copy kept elsewhere.\n"
+                "This installation's public key:\n{k}\nCompare it with a copy you saved somewhere else.\n"
             )),
             None => text.push_str(
-                "No signing key: the keychain is unavailable, so checkpoints are unsigned.\n",
+                "There is no signing key because the keyring could not be reached, so checkpoints are not signed.\n",
             ),
         }
-        if let Some((s, h)) = self.anchor {
-            text.push_str(&format!(
-                "Anchor (latest signed record, kept in the keychain): {s}:{}\n",
-                chain::hex(&h)
-            ));
+        if let Ok(r) = &report {
+            text.push_str("\nTechnical report\n");
+            text.push_str(&r.to_string());
+            if let Some((s, h)) = self.anchor {
+                text.push_str(&format!(
+                    "anchor kept in the keyring: {s}:{}\n",
+                    chain::hex(&h)
+                ));
+            }
         }
         text
     }
 
     fn show_verify<H: Host>(&mut self, host: &mut H) {
         let text = self.verify_text(host);
-        let args = wit::show_text_panel("verify", "Audit Log: Verification", &text, &[]);
+        let args = wit::show_text_panel("verify", "Audit log check", &text, &[]);
         let _ = call_result::<(), H>(host, "ui.show-text-panel", &args);
         self.status(host);
     }
@@ -926,9 +1252,9 @@ impl Service {
                 Some((d, cut)) => (
                     d,
                     if cut {
-                        "Exported the newest segments (older ones did not fit in 64 MiB)."
+                        "Exported the newest part of the log. Older files did not fit in 64 MiB."
                     } else {
-                        "Exported the whole retained log."
+                        "Exported the whole log."
                     },
                 ),
                 None => return,
@@ -940,7 +1266,7 @@ impl Service {
                 ),
                 None => (
                     Vec::new(),
-                    "No signing key (the keychain is unavailable); nothing saved.",
+                    "Nothing saved: there is no signing key because the keyring could not be reached.",
                 ),
             },
         };
@@ -952,7 +1278,7 @@ impl Service {
                     "ui.notify",
                     &wit::notify(
                         "Audit log",
-                        &record::clip(&format!("Could not write: {e}"), 200),
+                        &record::clip(&format!("Could not save the file: {e}"), 200),
                     ),
                 );
                 return;
@@ -975,20 +1301,20 @@ impl Service {
             "filter" => self.show_filter(host, &BTreeMap::new()),
             "record" => {
                 let Some(pane) = ctx.pane else {
-                    return Err("run it from a pane".into());
+                    return Err("Run this from a pane".into());
                 };
                 if self.session_pane(host, pane) {
                     return Err(
-                        "this pane is a session's: the session daemon's audit log records it"
+                        "This pane belongs to a session, and the session keeps its own audit log"
                             .into(),
                     );
                 }
                 if let Some(rec) = &mut self.rec {
                     let on = rec.toggle_recording(pane);
                     let msg = if on {
-                        "Recording this pane's output (never its input) from its next output."
+                        "Recording this pane's output from now on. Input is never recorded."
                     } else {
-                        "Recording of this pane stopped."
+                        "Stopped recording this pane."
                     };
                     let _ = host.call("ui.notify", &wit::notify("Audit log", msg));
                 }
@@ -1006,6 +1332,8 @@ impl Service {
                 "filter" => self.show_filter(host, &BTreeMap::new()),
                 "verify" => self.show_verify(host),
                 "export" => self.ask_file(host, Pending::Export),
+                "older" => self.show_older(host),
+                "newer" => self.show_newer(host),
                 _ => self.show_list(host),
             },
             UiEvent::Row(p, row, _) if p == "log" => self.show_details(host, &row),
@@ -1053,9 +1381,9 @@ impl Service {
                         }
                     }
                     let reason = match l.reason {
-                        LossReason::QueueFull => "queue-full",
-                        LossReason::PluginInactive => "plugin-inactive",
-                        LossReason::HostLimit => "host-limit",
+                        LossReason::QueueFull => GapReason::QueueFull,
+                        LossReason::PluginInactive => GapReason::PluginInactive,
+                        LossReason::HostLimit => GapReason::HostLimit,
                     };
                     status |= rec.lost_detail(kinds, l.count, reason).status_changed;
                 }

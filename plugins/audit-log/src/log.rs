@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::chain::{self, GENESIS, Hash, Signer};
 use crate::clock::{self, Clock};
+use crate::describe::GapReason;
 use crate::record::{self, Body, Record, Val, body};
 use crate::store::Store;
 
@@ -281,7 +282,7 @@ impl AuditLog {
     pub fn record_recovery(&mut self, r: &Recovery) -> io::Result<()> {
         if r.torn_bytes > 0 {
             self.gap(
-                "torn-record",
+                GapReason::TornRecord,
                 Some(r.torn_bytes),
                 vec![],
                 &format!("cut off at start: {}", r.torn_text),
@@ -289,7 +290,7 @@ impl AuditLog {
         }
         if r.unclean && !r.fresh {
             self.gap(
-                "unclean-shutdown",
+                GapReason::UncleanShutdown,
                 None,
                 vec![],
                 "the previous session ended without a shutdown checkpoint; records of its last moments may be missing",
@@ -445,7 +446,7 @@ impl AuditLog {
         if drift > self.cfg.clock_jump.as_millis() as u64 {
             let delta = now as i128 - expected as i128;
             self.write_raw(&body::gap(
-                "clock-jump",
+                GapReason::ClockJump.as_str(),
                 None,
                 vec![],
                 &format!("wall clock moved {delta} ms against the monotonic clock"),
@@ -472,13 +473,13 @@ impl AuditLog {
     /// Appends a gap record.
     pub fn gap(
         &mut self,
-        reason: &str,
+        reason: GapReason,
         count: Option<u64>,
         kinds: Vec<String>,
         detail: &str,
     ) -> io::Result<u64> {
         self.append(&body::gap(
-            reason,
+            reason.as_str(),
             count,
             kinds,
             &record::clip(detail, 1024),
@@ -610,7 +611,7 @@ mod tests {
         )
         .unwrap();
         assert!(r.fresh);
-        log.gap("events-lost", Some(3), vec!["commands".into()], "")
+        log.gap(GapReason::EventsLost, Some(3), vec!["commands".into()], "")
             .unwrap();
         log.close().unwrap();
         let n = log.next_seq();

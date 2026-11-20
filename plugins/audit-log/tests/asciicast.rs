@@ -165,7 +165,7 @@ fn recordings_are_per_pane_opt_in_and_logged() {
         Event::PaneClosed(2),
     ]);
     assert!(r.recording().is_empty());
-    r.end("x").unwrap();
+    r.end("x", true).unwrap();
     let files = recs.list().unwrap();
     assert_eq!(files.len(), 3, "{files:?}");
     let mut all = String::new();

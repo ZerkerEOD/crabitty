@@ -118,7 +118,9 @@ fn serve() -> ExitCode {
                 }
             }
             Ok(Incoming::Shutdown) => {
-                svc.deactivate(&mut conn);
+                // A host that deactivated the plugin first has ended the
+                // session already; one that did not is quitting.
+                svc.quit(&mut conn);
                 return ExitCode::SUCCESS;
             }
             Err(e) => {

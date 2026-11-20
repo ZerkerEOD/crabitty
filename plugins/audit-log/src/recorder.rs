@@ -12,6 +12,7 @@ use std::io;
 
 use crate::cast::CastWriter;
 use crate::clock::{self, Clock};
+use crate::describe::GapReason;
 use crate::keys::KeyState;
 use crate::log::AuditLog;
 use crate::record::{Body, body, clip};
@@ -76,6 +77,8 @@ pub struct Recorder {
     on: BTreeSet<u64>,
     unwritten: u64,
     signing: Option<String>,
+    /// Sequence number of this session's `session start` record.
+    started: Option<u64>,
     /// Counters.
     pub stats: Stats,
 }
@@ -112,6 +115,7 @@ impl Recorder {
             on: BTreeSet::new(),
             unwritten: 0,
             signing: None,
+            started: None,
             stats: Stats::default(),
         };
         let days = r.settings.retention_days;
@@ -127,6 +131,11 @@ impl Recorder {
     /// User patterns that were refused.
     pub fn rejected(&self) -> &[Rejected] {
         &self.rejected
+    }
+
+    /// Sequence number of this session's `session start` record.
+    pub fn started_seq(&self) -> Option<u64> {
+        self.started
     }
 
     /// Why the log is unsigned, if it is.
@@ -163,7 +172,7 @@ impl Recorder {
             if self
                 .log
                 .gap(
-                    "write-failed",
+                    GapReason::WriteFailed,
                     Some(n),
                     vec![],
                     "records could not be written",
@@ -210,16 +219,27 @@ impl Recorder {
             self.unwritten += 1;
         }
         let ct = self.settings.command_text;
+        self.started = Some(self.log.next_seq());
         self.put(&body::session("start", api, crate::VERSION, ct));
         let sb = self.settings_body();
         self.put(&sb);
         match key {
             KeyState::Unavailable(why) => {
                 self.signing = Some(why.clone());
-                self.put(&body::gap("signing-unavailable", None, vec![], why));
+                self.put(&body::gap(
+                    GapReason::SigningUnavailable.as_str(),
+                    None,
+                    vec![],
+                    why,
+                ));
             }
             KeyState::Created(_, Some(why)) => {
-                self.put(&body::gap("signing-unavailable", None, vec![], why));
+                self.put(&body::gap(
+                    GapReason::SigningUnavailable.as_str(),
+                    None,
+                    vec![],
+                    why,
+                ));
             }
             _ => {}
         }
@@ -329,7 +349,7 @@ impl Recorder {
         }
         if self.recordings.len() >= MAX_RECORDINGS {
             self.put(&body::gap(
-                "recording-truncated",
+                GapReason::RecordingTruncated.as_str(),
                 None,
                 vec!["recording".into()],
                 &format!("pane {pane} not recorded: {MAX_RECORDINGS} recordings already run"),
@@ -346,7 +366,7 @@ impl Recorder {
             }
             Err(e) => {
                 self.put(&body::gap(
-                    "recording-truncated",
+                    GapReason::RecordingTruncated.as_str(),
                     None,
                     vec!["recording".into()],
                     &format!("pane {pane}: could not start a recording: {e}"),
@@ -388,7 +408,7 @@ impl Recorder {
             self.stop_recording(pane);
             self.on.remove(&pane);
             self.put(&body::gap(
-                "recording-truncated",
+                GapReason::RecordingTruncated.as_str(),
                 None,
                 vec!["recording".into()],
                 &format!("{name}: write failed"),
@@ -396,7 +416,7 @@ impl Recorder {
         } else if now && !was {
             self.put(&body::recording("truncated", pane, &name, bytes));
             self.put(&body::gap(
-                "recording-truncated",
+                GapReason::RecordingTruncated.as_str(),
                 None,
                 vec!["recording".into()],
                 &format!("{name} reached its size limit"),
@@ -430,16 +450,16 @@ impl Recorder {
 
     /// Events the host dropped, with the reason (API 1.1
     /// `detailed-loss`): a `gap` record naming the kinds and the reason.
-    pub fn lost_detail(&mut self, kinds: Vec<String>, count: u64, reason: &str) -> Outcome {
+    pub fn lost_detail(&mut self, kinds: Vec<String>, count: u64, reason: GapReason) -> Outcome {
         self.stats.lost += count;
         let detail = match reason {
-            "queue-full" => "the host dropped events: this plugin did not keep up",
-            "plugin-inactive" => {
+            GapReason::QueueFull => "the host dropped events: this plugin did not keep up",
+            GapReason::PluginInactive => {
                 "events happened while this plugin was disabled, unloaded or restarting"
             }
             _ => "the host could not produce these events (a recording failed or a limit)",
         };
-        self.put(&body::gap(reason, Some(count), kinds, detail));
+        self.put(&body::gap(reason.as_str(), Some(count), kinds, detail));
         if self.log.end_batch().is_err() {
             self.stats.failed += 1;
         }
@@ -492,7 +512,7 @@ impl Recorder {
                 Event::Lost(k, n) => {
                     self.stats.lost += n;
                     self.put(&body::gap(
-                        "events-lost",
+                        GapReason::EventsLost.as_str(),
                         Some(*n),
                         kinds::names(*k),
                         "the host dropped events (queue full, this plugin too slow, or recorded while it was disabled)",
@@ -539,21 +559,25 @@ impl Recorder {
         self.log.tick()
     }
 
-    /// The session ends (deactivate or shutdown): recordings are closed,
-    /// `session end`, the `plugin-disabled` gap and a shutdown checkpoint.
-    pub fn end(&mut self, api: &str) -> io::Result<()> {
+    /// The session ends: recordings are closed, `session end`, and a
+    /// shutdown checkpoint. `switched_off` (the host deactivated the
+    /// plugin) adds the `plugin-disabled` gap between them; an app quit
+    /// (the host ends the service without deactivating it) does not.
+    pub fn end(&mut self, api: &str, switched_off: bool) -> io::Result<()> {
         let panes: Vec<u64> = self.recordings.keys().copied().collect();
         for p in panes {
             self.stop_recording(p);
         }
         let ct = self.settings.command_text;
         self.put(&body::session("end", api, crate::VERSION, ct));
-        self.put(&body::gap(
-            "plugin-disabled",
+        if switched_off {
+            self.put(&body::gap(
+            GapReason::PluginDisabled.as_str(),
             None,
             vec![],
-            "the audit log stopped; commands until it starts again are counted by the terminal and reported then",
-        ));
+                "the audit log stopped; commands until it starts again are counted by the terminal and reported then",
+            ));
+        }
         self.log.close()
     }
 }

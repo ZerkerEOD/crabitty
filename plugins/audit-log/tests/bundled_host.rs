@@ -158,7 +158,7 @@ fn bundled_audit_log_records_commands_from_the_event_stream_and_verifies() {
         },
         _ => None,
     });
-    assert!(report.starts_with("OK: the chain verifies"), "{report}");
+    assert!(report.starts_with("The log is intact."), "{report}");
     let key_hex = {
         let s = kit.fake.secrets.0.lock().unwrap();
         let (service, v) = s
@@ -253,7 +253,7 @@ fn bundled_audit_log_without_a_keychain_continues_unsigned() {
     kit.fake.commands.push(command("id", 0));
     kit.wait_for("the record", |k| commands_logged(k) >= 1);
     kit.wait_for("the unsigned status", |k| {
-        status_text(k).is_some_and(|t| t.contains("unsigned"))
+        status_text(k).is_some_and(|t| t.contains("not signed"))
     });
     kit.shutdown();
     let rep = verify::verify_path(&data_dir(&kit), &Options::default()).unwrap();

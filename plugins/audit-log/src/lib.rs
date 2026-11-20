@@ -14,6 +14,8 @@
 //! - [`wit`]: the WIT types this plugin exchanges over the service RPC.
 //! - [`recorder`]: events in, records out (no RPC; the flood and torn-write
 //!   tests drive it directly).
+//! - [`describe`]: every record kind and gap reason in plain words.
+//! - [`pager`]: the record list a page at a time, one row per app run.
 //! - [`service`]: the RPC side and the UI.
 
 #![forbid(unsafe_code)]
@@ -21,10 +23,12 @@
 pub mod cast;
 pub mod chain;
 pub mod clock;
+pub mod describe;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod keys;
 pub mod log;
+pub mod pager;
 pub mod record;
 pub mod recorder;
 pub mod redact;

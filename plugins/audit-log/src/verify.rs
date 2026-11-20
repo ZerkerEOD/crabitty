@@ -58,6 +58,25 @@ impl BreakKind {
     }
 }
 
+impl BreakKind {
+    /// What it means, as a sentence start.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Torn => "The last record is incomplete",
+            Self::Malformed => "A record cannot be read",
+            Self::Version => "A record is in a format this version does not know",
+            Self::RemovedSegment => "A log file is missing",
+            Self::Reordered => "Records are out of order or repeated",
+            Self::Removed => "Records are missing",
+            Self::Tampered => "A record was changed",
+            Self::BadSignature => "A checkpoint's signature does not match",
+            Self::WrongKey => "A checkpoint is signed by another key",
+            Self::Truncated => "The end of the log was cut off",
+            Self::Unsigned => "A checkpoint is not signed",
+        }
+    }
+}
+
 /// The first break.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Break {
