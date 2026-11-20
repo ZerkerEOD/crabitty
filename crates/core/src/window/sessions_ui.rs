@@ -613,7 +613,7 @@ impl TerminalWindow {
             format!("{n} detached sessions")
         };
         self.show_banner(
-            format!("Reattach {what}: Command Palette \u{2192} Sessions: Attach\u{2026}"),
+            format!("You have {what}. To reattach, choose Sessions\u{2026} in the new-tab menu."),
             BannerKind::Warning,
         );
     }

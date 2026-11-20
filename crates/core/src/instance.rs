@@ -604,6 +604,8 @@ pub(crate) struct ProcessUi {
     pub(crate) detecting: bool,
     /// A shell-integration failure was shown (once per process).
     pub(crate) integration_reported: bool,
+    /// The first-park hint was shown (once per process).
+    pub(crate) park_hinted: bool,
     /// The reattach banner's check ran (once per process; remote-sessions
     /// spec 10.2).
     pub(crate) reattach_checked: bool,

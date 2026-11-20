@@ -70,9 +70,6 @@ pub(super) struct TrayUi {
     pub ctrl_z: Option<(Instant, PaneId, PaneId)>,
     /// When the elapsed times are redrawn next.
     pub tick: Option<Instant>,
-    /// The first-park hint was shown (once per window: nothing on disk
-    /// remembers it).
-    pub hinted: bool,
 }
 
 fn menu_item(label: &str, action: String) -> MenuItem {
@@ -458,9 +455,13 @@ impl TerminalWindow {
             )
     }
 
-    /// The first park of a window says how to bring the pane back, once.
+    /// The first park since the application started says how to bring the
+    /// pane back, once (nothing on disk remembers it).
     fn first_park_hint(&mut self) {
-        if std::mem::replace(&mut self.tray_ui.hinted, true) {
+        if self
+            .process
+            .with(|u| std::mem::replace(&mut u.park_hinted, true))
+        {
             return;
         }
         let how = self.restore_how();

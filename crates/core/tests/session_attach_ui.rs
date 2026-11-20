@@ -407,8 +407,10 @@ fn sessions_on_host_asks_an_alias_and_lists_that_host() {
     assert_eq!(s.session.as_deref(), Some("work"));
 }
 
+/// The banner sends the user to the new-tab menu's "Sessions…" item; the
+/// action that item runs is a palette entry too.
 #[test]
-fn the_reattach_banner_names_an_existing_palette_entry() {
+fn the_reattach_banner_points_at_the_new_tab_menu() {
     connector();
     let mut c = config();
     c.session.reattach_banner = true;
@@ -416,20 +418,18 @@ fn the_reattach_banner_names_an_existing_palette_entry() {
     h.render();
     h.wake();
     until(&mut h, "the reattach banner", |h| {
-        h.window.banner().is_some_and(|b| b.starts_with("Reattach"))
+        h.window.banner().is_some_and(|b| b.starts_with("You have"))
     });
-    let banner = h.window.banner().unwrap().to_owned();
     assert_eq!(
-        banner,
-        "Reattach 1 detached session: Command Palette \u{2192} Sessions: Attach\u{2026}"
+        h.window.banner().unwrap(),
+        "You have 1 detached session. To reattach, choose Sessions\u{2026} in the new-tab menu."
     );
-    let named = banner.rsplit(" \u{2192} ").next().unwrap();
     let entries = ActionRegistry::new().palette_entries(PaletteMode::Actions, None, &[]);
-    let e = entries
-        .iter()
-        .find(|e| e.title == named)
-        .expect("the entry exists");
-    assert_eq!(e.action.as_str(), "open_palette:sessions");
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.action.as_str() == "open_palette:sessions")
+    );
 }
 
 /// Ctrl+click on the cell at `col`, row 0.

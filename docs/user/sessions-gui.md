@@ -54,8 +54,8 @@ changes:
 | Detached by another client. The session lives on. | someone ran `attach -d` or `detach -s` |
 
 When the local daemon has sessions with no client attached, the first window after the
-application starts shows "Reattach N detached sessions: Command Palette → Sessions: Attach…"
-("1 detached session" for one). Turn it off with `session.reattach_banner = false`.
+application starts shows "You have N detached sessions. To reattach, choose Sessions… in the
+new-tab menu." ("1 detached session" for one). Turn it off with `session.reattach_banner = false`.
 
 When the window is smaller than the session, the session is clipped at the top left; when it is
 larger, the rest is filled (letterbox). The session size follows `[sessiond] size_policy`
