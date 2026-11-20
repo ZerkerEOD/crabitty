@@ -94,6 +94,26 @@ impl TerminalWindow {
         self.plugin_ui.board.visible(self.id)
     }
 
+    /// The plugin segment at `index` of the strip's status list (which
+    /// starts with a session window's chip).
+    pub(super) fn plugin_segment_at(&self, index: usize) -> Option<StatusSegment> {
+        let index = index.checked_sub(self.session_status().len())?;
+        self.plugin_status().into_iter().nth(index)
+    }
+
+    /// The tooltip of the status item at `index` of the strip's status
+    /// list: the text its plugin sent (sanitised and cut by the board),
+    /// `None` when it sent none.
+    pub(super) fn status_tooltip(&self, index: usize) -> Option<String> {
+        self.plugin_segment_at(index).and_then(|s| s.tooltip)
+    }
+
+    /// The indicator's tooltip: each plugin it is lit for and what it is
+    /// doing.
+    pub(super) fn indicator_tooltip(&self) -> Option<String> {
+        plugin_ui::indicator_tooltip(&self.plugin_ui.summaries)
+    }
+
     pub(super) fn status_chrome(&self) -> Vec<StatusChrome> {
         self.plugin_status()
             .into_iter()
@@ -127,7 +147,7 @@ impl TerminalWindow {
     /// (activating the plugin; `onCommand`). Only an action of the
     /// segment's own plugin runs.
     pub(super) fn status_clicked(&mut self, host: &mut dyn Host, index: usize) {
-        let Some(seg) = self.plugin_status().into_iter().nth(index) else {
+        let Some(seg) = self.plugin_segment_at(index) else {
             return;
         };
         let Some(action) = seg.action else {

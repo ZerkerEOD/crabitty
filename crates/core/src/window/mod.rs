@@ -1234,16 +1234,21 @@ impl TerminalWindow {
     }
 
     /// The tooltip for a strip part: a tab's full title (with its pane
-    /// count in words), nothing elsewhere.
+    /// count in words), a status item's tooltip from its plugin, the
+    /// indicator's sentence naming each plugin and what it is doing;
+    /// nothing elsewhere.
     pub fn chrome_tooltip(&self, hit: ChromeHit) -> Option<String> {
-        let ChromeHit::Tab(id) = hit else {
-            return None;
-        };
-        self.chrome_model()
-            .tabs
-            .iter()
-            .find(|t| t.id == id)
-            .map(crate::chrome::tab_tooltip)
+        match hit {
+            ChromeHit::Tab(id) => self
+                .chrome_model()
+                .tabs
+                .iter()
+                .find(|t| t.id == id)
+                .map(crate::chrome::tab_tooltip),
+            ChromeHit::Status(i) => self.status_tooltip(i),
+            ChromeHit::Indicator => self.indicator_tooltip(),
+            _ => None,
+        }
     }
 
     /// The strip's geometry for the current surface.

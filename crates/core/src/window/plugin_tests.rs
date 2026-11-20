@@ -36,10 +36,14 @@ struct Rec {
     confirms: Vec<(PromptId, ConfirmRequest)>,
     settings: u32,
     wakes: Vec<Instant>,
+    tooltip: Option<String>,
 }
 
 impl Host for Rec {
     fn request_redraw(&mut self) {}
+    fn set_tooltip(&mut self, text: Option<&str>) {
+        self.tooltip = text.map(str::to_owned);
+    }
     fn schedule_wake(&mut self, at: Instant) {
         self.wakes.push(at);
     }
@@ -262,7 +266,10 @@ fn indicator_is_drawn_in_the_strip_or_floating_and_opens_settings() {
     // No strip (one tab, `tabs.show = auto`): the indicator floats.
     fake.contributions.lock().unwrap().plugins = vec![summary(true)];
     w.refresh_plugin_status(&mut host, Instant::now());
-    assert_eq!(w.plugin_indicator(), Some("Audit Log"));
+    assert_eq!(
+        w.plugin_indicator(),
+        Some("Audit Log is using a risky permission")
+    );
     let overlay = w.overlay_items();
     let n = overlay.len();
     assert!(matches!(
@@ -296,6 +303,64 @@ fn indicator_is_drawn_in_the_strip_or_floating_and_opens_settings() {
     fake.contributions.lock().unwrap().plugins = vec![summary(false)];
     w.refresh_plugin_status(&mut host, Instant::now());
     assert!(w.strip_layout().indicator.is_none());
+    w.shutdown();
+}
+
+fn hover(w: &mut TerminalWindow, host: &mut Rec, (x, y): (f64, f64)) {
+    w.handle_input(
+        host,
+        InputEvent::Mouse(MouseInput {
+            kind: MouseInputKind::Motion,
+            x,
+            y,
+            mods: Modifiers::NONE,
+            clicks: 0,
+        }),
+    );
+}
+
+/// The pointer over a status item shows the tooltip its plugin sent
+/// (one line, cut), nothing when it sent none; over the indicator, the
+/// plugin and what it is doing.
+#[test]
+fn status_items_and_the_indicator_have_tooltips() {
+    let (mut w, fake) = window();
+    let mut host = Rec::default();
+    w.set_caption_mode(&mut host, CaptionMode::Drawn);
+    let mut with = segment("SSH 3", Some("dev.example.audit.open"));
+    with.item = "hosts".into();
+    with.tooltip = Some(format!("Three hosts\u{202E}\nsaved{}", "x".repeat(400)));
+    let without = segment("Audit: on", None);
+    fake.contributions.lock().unwrap().status = vec![with, without];
+    fake.contributions.lock().unwrap().plugins = vec![PluginSummary {
+        high_risk_capability: Some("terminal.commands".into()),
+        ..summary(true)
+    }];
+    w.refresh_plugin_status(&mut host, Instant::now());
+    let strip = w.strip_layout();
+    let texts: Vec<String> = w
+        .chrome_model()
+        .status
+        .into_iter()
+        .map(|s| s.text)
+        .collect();
+    let at = |text: &str| {
+        let i = texts.iter().position(|t| t == text).unwrap();
+        strip.status.iter().find(|(j, _)| *j == i).unwrap().1
+    };
+    hover(&mut w, &mut host, mid(at("SSH 3")));
+    let tip = host.tooltip.clone().expect("a tooltip");
+    assert!(tip.starts_with("Three hosts saved"), "{tip}");
+    assert!(!tip.contains('\u{202E}'), "{tip}");
+    assert_eq!(tip.chars().count(), crate::plugin_ui::limits::TOOLTIP);
+    hover(&mut w, &mut host, mid(at("Audit: on")));
+    assert_eq!(host.tooltip, None, "the plugin sent none");
+    hover(&mut w, &mut host, mid(strip.indicator.expect("lit")));
+    assert_eq!(
+        host.tooltip.as_deref(),
+        Some("Audit Log is reading commands.")
+    );
+    assert_eq!(w.plugin_indicator(), Some("Audit Log is reading commands"));
     w.shutdown();
 }
 

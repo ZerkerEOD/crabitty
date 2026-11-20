@@ -693,29 +693,114 @@ impl StatusBoard {
 
 // ---------------------------------------------------------- indicator
 
-/// The high-risk indicator's label (spec 7.2): the name of the one plugin
-/// using a high-risk capability now, or how many do; `None` when none
-/// does. A disabled plugin still lights it while its flag is set (the host
-/// clears the flag; the core never hides an indicator early).
+/// What a plugin is doing while it uses each high-risk permission, as the
+/// end of "Audit Log is ...": short, so the label fits the indicator. The
+/// keys are the permission names the plugin host reports; every high-risk
+/// permission has a row (a test in the plugin UI crate checks it against
+/// the permission list, which this crate cannot see).
+pub const ACTIVITY: &[(&str, &str)] = &[
+    ("scrollback.read", "reading the screen"),
+    ("terminal.commands", "reading commands"),
+    ("terminal.record", "recording output"),
+    ("terminal.processes", "reading process ids"),
+    ("pty.write", "typing in a terminal"),
+    ("events.read", "reading events"),
+    ("clipboard.read", "reading the clipboard"),
+    ("fs.read", "reading files"),
+    ("fs.write", "changing files"),
+    ("process.spawn", "running programs"),
+    ("agent.sock", "using your SSH agent"),
+    ("net.connect", "connecting out"),
+    ("plugins.capability-log", "reading plugin activity"),
+];
+
+/// Said of a permission without a row in [`ACTIVITY`] (or when the host
+/// did not say which one).
+const ACTIVITY_UNKNOWN: &str = "using a risky permission";
+
+/// The phrase for `permission` (a name such as `terminal.commands`; a
+/// scope after `:` is ignored), `None` when it has no row.
+pub fn activity_phrase(permission: &str) -> Option<&'static str> {
+    let name = permission.split(':').next().unwrap_or_default();
+    ACTIVITY
+        .iter()
+        .find(|(k, _)| *k == name)
+        .map(|(_, phrase)| *phrase)
+}
+
+fn activity(p: &PluginSummary) -> &'static str {
+    p.high_risk_capability
+        .as_deref()
+        .and_then(activity_phrase)
+        .unwrap_or(ACTIVITY_UNKNOWN)
+}
+
+/// A plugin's name as the indicator shows it: sanitised, short, its id
+/// when the name is empty.
+fn indicator_name(p: &PluginSummary) -> String {
+    let name = sanitize_line(&p.name, limits::INDICATOR_NAME);
+    if name.is_empty() {
+        sanitize_line(&p.id, limits::INDICATOR_NAME)
+    } else {
+        name
+    }
+}
+
+fn lit(plugins: &[PluginSummary]) -> Vec<&PluginSummary> {
+    plugins.iter().filter(|p| p.high_risk_active).collect()
+}
+
+/// The high-risk indicator's label (spec 7.2): what the one plugin using a
+/// high-risk permission is doing ("Audit Log is reading commands"), or
+/// how many are; `None` when none is. A disabled plugin still lights it
+/// while its flag is set (the host clears the flag; the core never hides
+/// an indicator early).
 pub fn indicator_label(plugins: &[PluginSummary]) -> Option<String> {
-    let active: Vec<&PluginSummary> = plugins.iter().filter(|p| p.high_risk_active).collect();
-    match active.as_slice() {
+    match lit(plugins).as_slice() {
         [] => None,
-        [one] => {
-            let name = sanitize_line(&one.name, limits::INDICATOR_NAME);
-            let name = if name.is_empty() {
-                sanitize_line(&one.id, limits::INDICATOR_NAME)
+        [one] => Some(format!("{} is {}", indicator_name(one), activity(one))),
+        many => {
+            let first = activity(many[0]);
+            Some(if many.iter().all(|p| activity(p) == first) {
+                format!("{} plugins are {first}", many.len())
             } else {
-                name
-            };
-            // The capability in use, when the host says which (spec 7.2).
-            Some(match one.high_risk_capability.as_deref() {
-                Some(c) => format!("{name}: {}", sanitize_line(c, limits::INDICATOR_NAME)),
-                None => name,
+                format!("{} plugins use risky permissions", many.len())
             })
         }
-        many => Some(format!("{} plugins", many.len())),
     }
+}
+
+/// Plugins named one by one in the indicator's tooltip; the rest are
+/// counted.
+const TOOLTIP_NAMES: usize = 4;
+
+/// The indicator's tooltip: one sentence naming each plugin and what it is
+/// doing ("Audit Log is reading commands and Hosts is typing in a
+/// terminal."); `None` when the indicator is off.
+pub fn indicator_tooltip(plugins: &[PluginSummary]) -> Option<String> {
+    let lit = lit(plugins);
+    if lit.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = lit
+        .iter()
+        .take(TOOLTIP_NAMES)
+        .map(|p| format!("{} is {}", indicator_name(p), activity(p)))
+        .collect();
+    let rest = lit.len().saturating_sub(TOOLTIP_NAMES);
+    match rest {
+        0 => {}
+        1 => parts.push("one more plugin is using a risky permission".into()),
+        n => parts.push(format!("{n} more plugins are using risky permissions")),
+    }
+    let last = parts.pop().unwrap_or_default();
+    let mut s = parts.join(", ");
+    if !s.is_empty() {
+        s.push_str(" and ");
+    }
+    s.push_str(&last);
+    s.push('.');
+    Some(s)
 }
 
 // -------------------------------------------------------- attribution

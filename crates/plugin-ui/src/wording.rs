@@ -162,4 +162,83 @@ mod tests {
             "Connect to: https://a.example/*, https://b.example/*"
         );
     }
+
+    /// Every high-risk permission has a phrase for the indicator ("Audit
+    /// Log is reading commands"), kept in the core where the indicator is
+    /// drawn. The match lists every capability, so a new one does not
+    /// compile until it is added to the list below.
+    #[test]
+    fn every_high_risk_permission_has_an_indicator_phrase() {
+        use crabitty_core::plugin_ui::activity_phrase;
+        let all = [
+            "ui.notify",
+            "ui.status",
+            "ui.prompt",
+            "ui.panel",
+            "ui.file-dialog",
+            "clipboard.write",
+            "clipboard.read",
+            "terminal.info",
+            "terminal.commands",
+            "scrollback.read",
+            "terminal.record",
+            "pty.write",
+            "pty.write:any",
+            "pane.open",
+            "profiles",
+            "secrets",
+            "net:https://api.example.com/*",
+            "fs.read:~/.ssh/config",
+            "fs.write:~/.ssh/config.d/x.conf",
+            "process.spawn:ssh",
+            "agent.sock",
+            "events.read:command.*",
+            "events.emit",
+            "terminal.processes",
+            "net.connect:example.com:22",
+            "plugins.capability-log",
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for s in all {
+            let c = Capability::parse(s).unwrap();
+            seen.insert(listed(&c));
+            if c.risk() == Risk::High {
+                let phrase = activity_phrase(c.name());
+                assert!(phrase.is_some(), "{s} has no indicator phrase");
+                assert!(!phrase.unwrap().contains('.'), "{s}");
+            }
+        }
+        assert_eq!(seen.len(), 25, "every capability kind is in the list");
+    }
+
+    /// One number per capability kind; exhaustive on purpose.
+    fn listed(c: &Capability) -> u8 {
+        match c {
+            Capability::UiNotify => 0,
+            Capability::UiStatus => 1,
+            Capability::UiPrompt => 2,
+            Capability::UiPanel => 3,
+            Capability::UiFileDialog => 4,
+            Capability::ClipboardWrite => 5,
+            Capability::ClipboardRead => 6,
+            Capability::TerminalInfo => 7,
+            Capability::TerminalCommands => 8,
+            Capability::ScrollbackRead => 9,
+            Capability::TerminalRecord => 10,
+            Capability::PtyWrite { .. } => 11,
+            Capability::PaneOpen { .. } => 12,
+            Capability::Profiles => 13,
+            Capability::Secrets => 14,
+            Capability::Net { .. } => 15,
+            Capability::FsRead { .. } => 16,
+            Capability::FsWrite { .. } => 17,
+            Capability::ProcessSpawn { .. } => 18,
+            Capability::AgentSock => 19,
+            Capability::EventsRead { .. } => 20,
+            Capability::EventsEmit => 21,
+            Capability::TerminalProcesses => 22,
+            Capability::NetConnect { .. } => 23,
+            Capability::PluginsCapabilityLog => 24,
+        }
+    }
 }

@@ -312,23 +312,119 @@ fn summary(name: &str, untrusted: bool, active: bool) -> PluginSummary {
 #[test]
 fn indicator_names_the_plugin_or_counts() {
     assert_eq!(indicator_label(&[summary("A", false, false)]), None);
+    assert_eq!(indicator_tooltip(&[summary("A", false, false)]), None);
     assert_eq!(
         indicator_label(&[
             summary("Audit\u{202E}Log", false, true),
             summary("B", false, false)
         ]),
-        Some("AuditLog".into())
+        Some("AuditLog is using a risky permission".into())
     );
     assert_eq!(
         indicator_label(&[summary("A", true, true), summary("B", false, true)]),
-        Some("2 plugins".into())
+        Some("2 plugins are using a risky permission".into())
     );
     let mut long = summary(&"n".repeat(100), true, true);
     long.name = "n".repeat(100);
+    let label = indicator_label(&[long]).unwrap();
     assert_eq!(
-        indicator_label(&[long]).unwrap().chars().count(),
+        label.split(' ').next().unwrap().chars().count(),
         limits::INDICATOR_NAME
     );
+}
+
+fn using(name: &str, permission: &str) -> PluginSummary {
+    PluginSummary {
+        high_risk_capability: Some(permission.into()),
+        ..summary(name, true, true)
+    }
+}
+
+/// The label says in words what the plugin is doing, never the
+/// permission's identifier; several plugins are counted.
+#[test]
+fn indicator_says_what_the_plugin_is_doing() {
+    let audit = using("Audit Log", "terminal.commands");
+    assert_eq!(
+        indicator_label(std::slice::from_ref(&audit)).as_deref(),
+        Some("Audit Log is reading commands")
+    );
+    assert_eq!(
+        indicator_tooltip(std::slice::from_ref(&audit)).as_deref(),
+        Some("Audit Log is reading commands.")
+    );
+    let scoped = using("Hosts", "pty.write:any");
+    assert_eq!(
+        indicator_label(std::slice::from_ref(&scoped)).as_deref(),
+        Some("Hosts is typing in a terminal")
+    );
+    let both = [audit.clone(), using("Other", "terminal.commands")];
+    assert_eq!(
+        indicator_label(&both).as_deref(),
+        Some("2 plugins are reading commands")
+    );
+    let mixed = [audit.clone(), scoped.clone()];
+    assert_eq!(
+        indicator_label(&mixed).as_deref(),
+        Some("2 plugins use risky permissions")
+    );
+    assert_eq!(
+        indicator_tooltip(&mixed).as_deref(),
+        Some("Audit Log is reading commands and Hosts is typing in a terminal.")
+    );
+    let three = [audit.clone(), scoped.clone(), using("Files", "fs.read")];
+    assert_eq!(
+        indicator_tooltip(&three).as_deref(),
+        Some(
+            "Audit Log is reading commands, Hosts is typing in a terminal and Files is \
+             reading files."
+        )
+    );
+    let many: Vec<PluginSummary> = (0..6)
+        .map(|i| using(&format!("P{i}"), "scrollback.read"))
+        .collect();
+    let tip = indicator_tooltip(&many).unwrap();
+    assert!(tip.starts_with("P0 is reading the screen, P1"), "{tip}");
+    assert!(
+        tip.ends_with(" and 2 more plugins are using risky permissions."),
+        "{tip}"
+    );
+    // No permission identifier on screen, whatever the host sent.
+    for (perm, _) in ACTIVITY {
+        let label = indicator_label(&[using("X", perm)]).unwrap();
+        assert!(!label.contains('.'), "{label}");
+    }
+    let odd = using("X", "made.up");
+    assert_eq!(
+        indicator_label(&[odd]).as_deref(),
+        Some("X is using a risky permission")
+    );
+}
+
+/// The common label fits the indicator at its widest: the chrome font is
+/// the terminal's cell width, about 9 px at the default 11 pt; measured
+/// here at 10 px per character.
+#[test]
+fn common_indicator_labels_fit_without_cutting() {
+    use crate::chrome::metrics;
+    let room = |label: &str| {
+        let text = label.chars().count() as u32 * 10;
+        2 * u32::from(metrics::STATUS_PADDING)
+            + u32::from(metrics::ICON)
+            + text
+            + u32::from(metrics::STATUS_PADDING) / 2
+    };
+    for label in [
+        "Audit Log is reading commands",
+        "SSH Hosts is typing in a terminal",
+        "2 plugins use risky permissions",
+    ] {
+        assert!(
+            room(label) <= u32::from(metrics::INDICATOR_MAX_WIDTH),
+            "{label}: {}",
+            room(label)
+        );
+    }
 }
 
 #[test]

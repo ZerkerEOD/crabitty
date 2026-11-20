@@ -36,15 +36,24 @@
 //! model order), each is at most [`metrics::STATUS_MAX_WIDTH`] wide (text
 //! cut with `…`), and together they take at most two fifths of the strip
 //! and never the room of the first two tabs at their minimum width (our
-//! choice). A click runs the segment's action.
+//! choice). A click runs the segment's action. A segment with an action
+//! sits on a faint rounded background derived from the strip's colours,
+//! with a little space on each side, so it reads as a button; one without
+//! is bare text. The pointer over a segment shows the tooltip its plugin
+//! sent, if any.
 //!
 //! **The indicator** (plugins spec 2.5, 7.2): while a plugin uses
-//! `scrollback.read`, `terminal.commands`, `terminal.record` or `pty.write`,
-//! the strip shows an eye and the plugin's name on a filled red label in
+//! `scrollback.read`, `terminal.commands`, `terminal.record` or `pty.write`
+//! (a bundled plugin using one its manifest declares does not light it;
+//! the plugin host decides), the strip shows an eye and what the plugin
+//! is doing ("Audit Log is reading commands";
+//! [`crate::plugin_ui::indicator_label`]) on a filled red label in
 //! fixed colours (no theme, plugin theme included, can change them), at
 //! the right end next to the caption buttons, drawn after everything else
 //! in the strip. It always gets its room first. Plugin segments cannot
-//! draw icons or filled backgrounds, so a segment cannot look like it.
+//! draw icons, and their only background is the faint one the strip's
+//! own colours give a clickable segment, so a segment cannot look like
+//! it. The pointer over it names each plugin and what it is doing.
 //! When the strip is hidden the window draws the same label floating in
 //! the top-right corner, last in the overlay layer
 //! ([`floating_indicator`]).
@@ -267,8 +276,16 @@ pub mod metrics {
     pub const STATUS_PADDING: u16 = 8;
     /// Widest status segment.
     pub const STATUS_MAX_WIDTH: u16 = 180;
-    /// Widest indicator (it is never narrower than its icon).
-    pub const INDICATOR_MAX_WIDTH: u16 = 200;
+    /// Space a clickable status segment keeps around its background, split
+    /// between its two sides, so two of them side by side read as two
+    /// buttons.
+    pub const STATUS_GAP: u16 = 6;
+    /// Corner radius of a clickable status segment's background.
+    pub const STATUS_RADIUS: u16 = 3;
+    /// Widest indicator (it is never narrower than its icon): room for a
+    /// label such as "Audit Log is reading commands" in the default font,
+    /// with some to spare for a longer name.
+    pub const INDICATOR_MAX_WIDTH: u16 = 360;
     /// Vertical inset of the indicator's label inside the strip.
     pub const INDICATOR_INSET: u16 = 4;
     /// Height of the floating indicator when the strip is hidden.
@@ -334,7 +351,18 @@ pub fn px(logical: u16, scale: f32) -> u32 {
     (f32::from(logical) * s).round() as u32
 }
 
-/// A status segment's width: padding, its icon, its text, capped.
+/// The space a clickable segment keeps on each side of its background
+/// (0 for plain text).
+fn segment_margin(s: &StatusChrome, scale: f32) -> u32 {
+    if s.clickable {
+        px(metrics::STATUS_GAP, scale) / 2
+    } else {
+        0
+    }
+}
+
+/// A status segment's width: padding, its icon, its text, the space
+/// around a clickable one's background, capped.
 fn segment_width(s: &StatusChrome, scale: f32, text_width: &dyn Fn(&str) -> u32) -> u32 {
     let pad = px(metrics::STATUS_PADDING, scale);
     let icon = if s.icon.is_some() {
@@ -342,7 +370,8 @@ fn segment_width(s: &StatusChrome, scale: f32, text_width: &dyn Fn(&str) -> u32)
     } else {
         0
     };
-    (2 * pad + icon + text_width(&s.text)).min(px(metrics::STATUS_MAX_WIDTH, scale))
+    (2 * pad + 2 * segment_margin(s, scale) + icon + text_width(&s.text))
+        .min(px(metrics::STATUS_MAX_WIDTH, scale))
 }
 
 /// The indicator's width for `label`.
@@ -588,6 +617,11 @@ pub struct ChromeColors {
     pub close_hover: [u8; 4],
     /// Warning text (status segments).
     pub warning: [u8; 4],
+    /// Faint background of a clickable status segment: the strip's
+    /// background a little towards the text colour.
+    pub chip: [u8; 4],
+    /// The same while hovered or pressed.
+    pub chip_hover: [u8; 4],
 }
 
 /// The indicator's background: fixed, not from the theme, so neither a
@@ -613,8 +647,9 @@ impl ChromeColors {
         let bg = rgba(c.background);
         let fg = rgba(c.foreground);
         let red = c.palette.get(1).copied().map_or([0xcd, 0, 0, 255], rgba);
+        let bar = c.tab_bar_background.map_or(mix(bg, fg, 0.08), rgba);
         Self {
-            bar: c.tab_bar_background.map_or(mix(bg, fg, 0.08), rgba),
+            bar,
             active_bg: c.tab_active_background.map_or(bg, rgba),
             active_fg: c.tab_active_foreground.map_or(fg, rgba),
             inactive_fg: c.tab_inactive_foreground.map_or(mix(fg, bg, 0.4), rgba),
@@ -624,6 +659,8 @@ impl ChromeColors {
             hover: mix(bg, fg, 0.16),
             close_hover: [0xc4, 0x2b, 0x1c, 255],
             warning: c.palette.get(3).copied().map_or([0xcd, 0xcd, 0, 255], rgba),
+            chip: mix(bar, fg, 0.1),
+            chip_hover: mix(bar, fg, 0.2),
         }
     }
 }
@@ -915,8 +952,10 @@ pub fn strip_items(
     out
 }
 
-/// The status segments: hover background on clickable ones, the icon,
-/// the text in the tone's colour; a short divider before the area.
+/// The status segments: a clickable one on a faint rounded background
+/// (stronger while hovered or pressed) with space around it, a plain one
+/// as bare text; the icon, the text in the tone's colour; a short divider
+/// before the area.
 fn status_items(
     out: &mut Vec<ChromeItem>,
     model: &ChromeModel,
@@ -941,12 +980,30 @@ fn status_items(
         let Some(s) = model.status.get(*i) else {
             continue;
         };
-        if s.clickable
-            && (state.hover == Some(ChromeHit::Status(*i))
-                || state.pressed == Some(ChromeHit::Status(*i)))
-        {
-            out.push(solid(*r, colors.hover));
+        let margin = segment_margin(s, scale);
+        if s.clickable {
+            let active = state.hover == Some(ChromeHit::Status(*i))
+                || state.pressed == Some(ChromeHit::Status(*i));
+            let inset = px(INDICATOR_INSET, scale).min(r[3] / 4);
+            let pill = [
+                r[0] + margin,
+                r[1] + inset,
+                r[2].saturating_sub(2 * margin),
+                r[3].saturating_sub(2 * inset),
+            ];
+            rounded(
+                out,
+                pill,
+                px(STATUS_RADIUS, scale),
+                if active {
+                    colors.chip_hover
+                } else {
+                    colors.chip
+                },
+            );
         }
+        // The text's box: inside the background's side space.
+        let r: Rect = [r[0] + margin, r[1], r[2].saturating_sub(2 * margin), r[3]];
         let color = dim(
             match s.tone {
                 Tone::Normal => colors.inactive_fg,
@@ -975,6 +1032,30 @@ fn status_items(
             align: TextAlign::Start,
             bold: s.tone == Tone::Accent,
         }));
+    }
+}
+
+/// A filled rectangle with its corners rounded by `radius` pixels, as
+/// one-pixel rows at the top and bottom and one rectangle between them
+/// (the renderer has no rounded rectangle; the rows are opaque, so they
+/// do not blend into each other).
+fn rounded(out: &mut Vec<ChromeItem>, r: Rect, radius: u32, color: [u8; 4]) {
+    let [x, y, w, h] = r;
+    let radius = radius.min(w / 2).min(h / 2);
+    if radius == 0 {
+        out.push(solid(r, color));
+        return;
+    }
+    out.push(solid([x, y + radius, w, h - 2 * radius], color));
+    let rf = radius as f32;
+    for k in 0..radius {
+        // How far the circle's edge is from the side at the middle of row
+        // `k` from the top (and from the bottom).
+        let dy = rf - k as f32 - 0.5;
+        let cut = (rf - (rf * rf - dy * dy).max(0.0).sqrt()).round() as u32;
+        let (rx, rw) = (x + cut, w.saturating_sub(2 * cut));
+        out.push(solid([rx, y + k, rw, 1], color));
+        out.push(solid([rx, y + h - 1 - k, rw, 1], color));
     }
 }
 
@@ -1079,7 +1160,8 @@ mod tests {
             assert_eq!(a[0] + a[2], b[0]);
             assert_eq!(b[0] + b[2], ind[0]);
             let pad = px(metrics::STATUS_PADDING, scale);
-            assert_eq!(b[2], 2 * pad + (30.0 * scale).round() as u32);
+            let gap = 2 * (px(metrics::STATUS_GAP, scale) / 2);
+            assert_eq!(b[2], 2 * pad + gap + (30.0 * scale).round() as u32);
             assert!(l.profile_menu[0] + l.profile_menu[2] <= a[0]);
             let (x, y) = mid(a);
             assert_eq!(l.hit(x, y), ChromeHit::Status(1));
@@ -1108,13 +1190,15 @@ mod tests {
     fn status_segments_give_way_by_priority() {
         let mut m = model(8, CaptionMode::System);
         m.status = (0..6).map(|i| segment(&"x".repeat(14), i, true)).collect();
-        m.indicator = Some("a very long plugin name indeed!".into());
-        let l = StripLayout::compute(&m, 600, 1.0, &measure(1.0));
+        m.indicator = Some("a very long plugin name indeed is reading commands".into());
+        let l = StripLayout::compute(&m, 800, 1.0, &measure(1.0));
         let shown: Vec<usize> = l.status.iter().map(|(i, _)| *i).collect();
-        // Each is 156 px; two fifths of 600 is 240: one fits, the highest.
+        // Each is 162 px (with the space around a clickable one); after
+        // the indicator (360) and the room of two tabs, the new-tab and
+        // profile buttons (180), 260 are left: one fits, the highest.
         assert_eq!(shown, [5]);
         let ind = l.indicator.unwrap();
-        assert_eq!(ind[2], 200, "capped");
+        assert_eq!(ind[2], 360, "capped");
         assert!(l.tabs.len() >= 2, "{:?}", l.tabs);
         // A tiny window: the indicator still shows, no segment does.
         let l = StripLayout::compute(&m, 120, 1.0, &measure(1.0));
@@ -1137,6 +1221,147 @@ mod tests {
             }
         )));
         assert!(!items.contains(&solid(l.status[0].1, INDICATOR_BACKGROUND)));
+    }
+
+    /// A clickable segment sits on a faint rounded background inside its
+    /// box, with space on each side; a plain one is bare text and no
+    /// wider than its text and paddings. The background follows the
+    /// theme and gets stronger under the pointer.
+    #[test]
+    fn clickable_segments_read_as_buttons_plain_ones_as_text() {
+        for scale in [1.0f32, 1.25, 2.0] {
+            let mut m = model(1, CaptionMode::System);
+            let plain = StatusChrome {
+                clickable: false,
+                ..segment("abc", 0, true)
+            };
+            m.status = vec![segment("abc", 0, true), segment("abc", 0, true), plain];
+            let l = StripLayout::compute(&m, 1200, scale, &measure(scale));
+            let pad = px(metrics::STATUS_PADDING, scale);
+            let side = px(metrics::STATUS_GAP, scale) / 2;
+            let text = (30.0 * scale).round() as u32;
+            let widths: Vec<u32> = l.status.iter().map(|(_, r)| r[2]).collect();
+            assert_eq!(
+                widths,
+                [
+                    2 * pad + 2 * side + text,
+                    2 * pad + 2 * side + text,
+                    2 * pad + text
+                ]
+            );
+            let colors = ChromeColors::from_config(&Colors::default());
+            let items = strip_items(&m, &l, &colors, &ChromeState::default(), scale, false);
+            let fills = |color: [u8; 4]| -> Vec<[f32; 4]> {
+                items
+                    .iter()
+                    .filter_map(|i| match i {
+                        ChromeItem::Rect { rect, color: c, .. } if *c == color => Some(*rect),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let chip = fills(colors.chip);
+            assert!(!chip.is_empty(), "scale {scale}");
+            assert!(fills(colors.chip_hover).is_empty(), "nothing hovered");
+            // Every piece of a background stays inside its segment's box,
+            // off its sides; the plain segment has none.
+            let boxes: Vec<[f32; 4]> = l.status.iter().map(|(_, r)| rectf(*r)).collect();
+            for r in &chip {
+                let owner = boxes
+                    .iter()
+                    .position(|b| r[0] >= b[0] && r[0] + r[2] <= b[0] + b[2])
+                    .expect("inside a box");
+                assert!(owner < 2, "the plain segment has no background");
+                let b = boxes[owner];
+                assert!(r[0] >= b[0] + side as f32, "{r:?} in {b:?}");
+                assert!(r[0] + r[2] <= b[0] + b[2] - side as f32, "{r:?} in {b:?}");
+                assert!(r[1] > b[1] && r[1] + r[3] < b[1] + b[3], "{r:?} in {b:?}");
+            }
+            // Between the two buttons the strip shows through.
+            let gap_x = boxes[1][0];
+            assert!(
+                !chip
+                    .iter()
+                    .any(|r| r[0] < gap_x + side as f32 && r[0] + r[2] > gap_x - side as f32),
+                "space between neighbours"
+            );
+            // Rounded: the top row is narrower than the middle.
+            let first: Vec<&[f32; 4]> = chip.iter().filter(|r| r[0] < boxes[1][0]).collect();
+            let middle = first.iter().map(|r| r[3]).fold(0.0, f32::max);
+            let top = first.iter().min_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+            let widest = first.iter().map(|r| r[2]).fold(0.0, f32::max);
+            assert!(
+                middle > 1.0 && top[3] == 1.0 && top[2] < widest,
+                "{first:?}"
+            );
+            // The text is drawn inside the background's side space.
+            let texts: Vec<&ChromeText> = items
+                .iter()
+                .filter_map(|i| match i {
+                    ChromeItem::Text(t) if t.text == "abc" => Some(t),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts.len(), 3);
+            assert_eq!(texts[0].rect[0], boxes[0][0] + (side + pad) as f32);
+            assert_eq!(texts[2].rect[0], boxes[2][0] + pad as f32);
+            // Hovered: the stronger background, on that segment only.
+            let state = ChromeState {
+                hover: Some(ChromeHit::Status(l.status[1].0)),
+                pressed: None,
+            };
+            let items = strip_items(&m, &l, &colors, &state, scale, false);
+            let hovered: Vec<[f32; 4]> = items
+                .iter()
+                .filter_map(|i| match i {
+                    ChromeItem::Rect { rect, color, .. } if *color == colors.chip_hover => {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(!hovered.is_empty());
+            assert!(
+                hovered
+                    .iter()
+                    .all(|r| r[0] >= boxes[1][0] && r[0] + r[2] <= boxes[1][0] + boxes[1][2])
+            );
+        }
+        // The background comes from the theme's strip colours.
+        let mut c = Colors::default();
+        let dark = ChromeColors::from_config(&c);
+        c.tab_bar_background = Some(crabitty_config::ColorValue {
+            r: 0x20,
+            g: 0x40,
+            b: 0x60,
+        });
+        let themed = ChromeColors::from_config(&c);
+        assert_ne!(themed.chip, dark.chip);
+        assert_eq!(themed.chip, mix(themed.bar, rgba(c.foreground), 0.1));
+        assert_ne!(themed.chip, themed.bar);
+        assert_ne!(themed.chip_hover, themed.chip);
+    }
+
+    #[test]
+    fn rounded_fill_keeps_inside_its_box() {
+        let mut out = Vec::new();
+        rounded(&mut out, [10, 20, 40, 16], 3, [1, 2, 3, 255]);
+        assert_eq!(out.len(), 1 + 2 * 3);
+        assert_eq!(out[0], solid([10, 23, 40, 10], [1, 2, 3, 255]));
+        for i in &out {
+            let ChromeItem::Rect { rect, .. } = i else {
+                panic!()
+            };
+            assert!(rect[0] >= 10.0 && rect[0] + rect[2] <= 50.0);
+            assert!(rect[1] >= 20.0 && rect[1] + rect[3] <= 36.0);
+        }
+        let mut out = Vec::new();
+        rounded(&mut out, [0, 0, 5, 1], 3, [1, 2, 3, 255]);
+        assert_eq!(
+            out,
+            [solid([0, 0, 5, 1], [1, 2, 3, 255])],
+            "too small to round"
+        );
     }
 
     #[test]
