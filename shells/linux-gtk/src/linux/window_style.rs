@@ -93,6 +93,10 @@ mod tint {
     /// The accent over the popover background on the hovered item.
     pub(super) const MENU_HOVER: f64 = 0.34;
     pub(super) const PILL: f64 = 0.12;
+    /// The error colour behind a destructive button under the pointer, and
+    /// while it is pressed.
+    pub(super) const DANGER_HOVER: f64 = 0.12;
+    pub(super) const DANGER_ACTIVE: f64 = 0.2;
     pub(super) const DISABLED: f64 = 0.5;
 }
 
@@ -229,9 +233,11 @@ pub(crate) struct WindowColors {
     /// Badge backgrounds and text per tone (accent, warning, error).
     pub pill_bg: [Rgb; 3],
     pub pill_fg: [Rgb; 3],
-    /// Button fills per tone (accent, error) and their text.
-    pub button_bg: [Rgb; 2],
-    pub button_fg: [Rgb; 2],
+    /// A destructive button's label and outline: the error colour,
+    /// readable at rest, under the pointer and while pressed.
+    pub danger: Rgb,
+    /// The error colour that tints a destructive button under the pointer.
+    pub danger_tint: Rgb,
     /// Popover background, its hovered item and that item's text.
     pub popover: Rgb,
     pub menu_hover: Rgb,
@@ -317,8 +323,18 @@ impl WindowColors {
         let selected_bg = rgb(c.selection_background);
         let selected_fg = c.selection_foreground.map_or(fg, rgb);
         let selected_fg = readable(selected_fg, selected_fg, selected_bg);
-        let button_bg = [raw[0], raw[2]];
-        let button_fg = button_bg.map(black_or_white);
+        // A destructive button has no fill: its label stands on whatever
+        // is below it, plain or tinted with the error colour.
+        let danger_on: Vec<Rgb> = on
+            .iter()
+            .flat_map(|s| {
+                [
+                    *s,
+                    mix(*s, raw[2], tint::DANGER_HOVER),
+                    mix(*s, raw[2], tint::DANGER_ACTIVE),
+                ]
+            })
+            .collect();
         let menu_hover = mix(popover, raw[0], tint::MENU_HOVER);
         Self {
             bg,
@@ -326,7 +342,7 @@ impl WindowColors {
             secondary: secondary_on(fg, bg, &on),
             disabled: mix(fg, bg, tint::DISABLED),
             accent: raw[0],
-            accent_fg: button_fg[0],
+            accent_fg: black_or_white(raw[0]),
             ring: tone_on(raw[0], &on, LARGE_CONTRAST),
             title: tone_on(raw[0], &on, LARGE_CONTRAST),
             selected_bg,
@@ -335,8 +351,8 @@ impl WindowColors {
             tones: raw.map(|t| tone_on(t, &on, MIN_CONTRAST)),
             pill_bg,
             pill_fg,
-            button_bg,
-            button_fg,
+            danger: tone_on(raw[2], &danger_on, MIN_CONTRAST),
+            danger_tint: raw[2],
             popover,
             menu_hover,
             menu_hover_fg: readable(fg, fg, menu_hover),
@@ -635,34 +651,44 @@ pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
         &[" button.link", " button.link > label", " link"],
         &format!("color: {};", hex(c.tones[0])),
     );
-    for (i, class) in ["suggested-action", "destructive-action"]
-        .iter()
-        .enumerate()
-    {
-        let (b, f) = (c.button_bg[i], c.button_fg[i]);
+    // The primary button is filled with the accent.
+    s.rule(
+        w,
+        &[" button.suggested-action"],
+        &format!("background-color: {accent}; color: {accent_fg}; border-color: {accent};"),
+    );
+    for (state, amount) in [("hover", 0.12), ("active", 0.22)] {
         s.rule(
             w,
-            &[&format!(" button.{class}")],
-            &format!(
-                "background-color: {0}; color: {1}; border-color: {0};",
-                hex(b),
-                hex(f)
-            ),
-        );
-        s.rule(
-            w,
-            &[&format!(" button.{class}:hover")],
+            &[&format!(" button.suggested-action:{state}")],
             &format!(
                 "background-color: {0}; border-color: {0};",
-                hex(mix(b, f, 0.12))
+                hex(mix(c.accent, c.accent_fg, amount))
             ),
         );
+    }
+    // A destructive button is an outline in the error colour, so it is not
+    // taken for the primary one in a theme whose accent is red.
+    let danger = hex(c.danger);
+    s.rule(
+        w,
+        &[" button.destructive-action"],
+        &format!("background-color: transparent; color: {danger}; border-color: {danger};"),
+    );
+    for (state, amount) in [
+        ("hover", tint::DANGER_HOVER),
+        ("active", tint::DANGER_ACTIVE),
+    ] {
         s.rule(
             w,
-            &[&format!(" button.{class}:active")],
+            &[&format!(" button.destructive-action:{state}")],
             &format!(
-                "background-color: {0}; border-color: {0};",
-                hex(mix(b, f, 0.22))
+                "background-color: {};",
+                if c.glass {
+                    rgba(c.danger_tint, amount)
+                } else {
+                    hex(mix(c.bg, c.danger_tint, amount))
+                }
             ),
         );
     }
@@ -1233,9 +1259,7 @@ mod tests {
                     "pill {i}"
                 );
             }
-            for i in 0..2 {
-                assert!(contrast(p.button_fg[i], p.button_bg[i]) >= 4.5);
-            }
+            assert!(contrast(p.accent_fg, p.accent) >= 4.5);
         }
         // The light theme really is light: the check covers both kinds.
         assert!(luminance(rgb(light().background)) > 0.5);
@@ -1379,21 +1403,76 @@ mod tests {
         }
     }
 
+    /// The primary button is filled with the accent. A destructive one is
+    /// an outline in the error colour, with no fill until it is pointed at
+    /// or pressed, and then only a tint that keeps its label readable.
     #[test]
-    fn primary_and_destructive_buttons_keep_their_colours_under_glass() {
-        let c = Colors::default();
-        for look in [SOLID, GLASS] {
-            let p = WindowColors::from_theme(&c, look);
-            let s = css(&p, false);
-            assert!(s.contains(&format!(
-                "window.app-window button.suggested-action {{ background-color: {}; color: {};",
-                hex(p.button_bg[0]),
-                hex(p.button_fg[0])
-            )));
-            assert!(s.contains(&format!(
-                "window.app-window button.destructive-action {{ background-color: {};",
-                hex(p.button_bg[1])
-            )));
+    fn primary_button_is_filled_and_destructive_is_an_outline() {
+        for colors in themes() {
+            for look in [SOLID, GLASS] {
+                let p = WindowColors::from_theme(&colors, look);
+                let s = css(&p, false);
+                assert!(s.contains(&format!(
+                    "window.app-window button.suggested-action {{ background-color: {}; color: {};",
+                    hex(p.accent),
+                    hex(p.accent_fg)
+                )));
+                let all = rules(&s);
+                let rule = |selector: &str| {
+                    all.iter()
+                        .find(|(selectors, _)| selectors.as_slice() == [selector])
+                        .unwrap_or_else(|| panic!("no rule for {selector}"))
+                        .1
+                        .clone()
+                };
+                let value = |declarations: &[(String, String)], key: &str| {
+                    declarations
+                        .iter()
+                        .find(|(k, _)| k == key)
+                        .map(|(_, v)| v.clone())
+                };
+                let rest = rule("window.app-window button.destructive-action");
+                assert_eq!(
+                    value(&rest, "background-color").as_deref(),
+                    Some("transparent")
+                );
+                assert_eq!(value(&rest, "color"), Some(hex(p.danger)));
+                assert_eq!(value(&rest, "border-color"), Some(hex(p.danger)));
+                for (_, v) in &rest {
+                    for fill in [p.accent, p.danger_tint] {
+                        assert!(
+                            v == &hex(p.danger) || !v.contains(&hex(fill)),
+                            "a fill at rest: {v}"
+                        );
+                    }
+                }
+                for (state, amount) in [
+                    ("hover", tint::DANGER_HOVER),
+                    ("active", tint::DANGER_ACTIVE),
+                ] {
+                    let r = rule(&format!(
+                        "window.app-window button.destructive-action:{state}"
+                    ));
+                    let want = if look.glass {
+                        rgba(p.danger_tint, amount)
+                    } else {
+                        hex(mix(p.bg, p.danger_tint, amount))
+                    };
+                    assert_eq!(value(&r, "background-color"), Some(want), "{state}");
+                    assert!(amount <= 0.25, "a tint, not a fill");
+                    // The label reads on every surface under that tint.
+                    for surface in p.surfaces() {
+                        for below in [surface, mix(surface, p.danger_tint, amount)] {
+                            assert!(
+                                contrast(p.danger, below) >= MIN_CONTRAST,
+                                "{:?} on {below:?}, {state}, glass={}",
+                                p.danger,
+                                p.glass
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 

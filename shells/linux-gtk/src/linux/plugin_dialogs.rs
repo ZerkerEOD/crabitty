@@ -202,7 +202,7 @@ pub(crate) fn install_consent(
     }
     let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     buttons.set_halign(gtk4::Align::End);
-    buttons.set_margin_top(6);
+    buttons.set_margin_top(14);
     let cancel = gtk4::Button::with_label("Cancel");
     cancel.set_widget_name("consent-cancel");
     let accept = gtk4::Button::with_label(&consent.accept);
@@ -212,7 +212,7 @@ pub(crate) fn install_consent(
     // The buttons stay visible however long the list is.
     buttons.set_margin_start(20);
     buttons.set_margin_end(20);
-    buttons.set_margin_bottom(18);
+    buttons.set_margin_bottom(14);
     let scroll = gtk4::ScrolledWindow::builder()
         .child(&col)
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -221,6 +221,10 @@ pub(crate) fn install_consent(
         .build();
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     outer.append(&scroll);
+    // A line marks where the list ends and scrolls under.
+    let line = gtk4::Separator::new(gtk4::Orientation::Horizontal);
+    line.set_widget_name("consent-divider");
+    outer.append(&line);
     outer.append(&buttons);
     window.set_child(Some(&outer));
     window.set_default_widget(Some(&cancel));
