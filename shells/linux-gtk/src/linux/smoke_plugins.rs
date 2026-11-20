@@ -582,7 +582,10 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
     say(&lines, "status_click", ran);
 
     // ---- the indicator, dark theme
-    fake.edit(|c| c.plugins[1].high_risk_active = true);
+    fake.edit(|c| {
+        c.plugins[1].high_risk_active = true;
+        c.plugins[1].high_risk_capability = Some("terminal.commands".into());
+    });
     refresh(&shell);
     let ind = shell.with_term(|t, _| t.strip_layout().indicator).flatten();
     sleep(400).await;

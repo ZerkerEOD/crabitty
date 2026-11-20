@@ -1347,7 +1347,7 @@ fn check_plugins(run: &Run) {
     assert_eq!(run.want("status_click"), "true", "the click ran the action");
     assert_eq!(
         run.want("indicator_strip"),
-        "shown=true red=true label=Some(Some(\"Audit Log\"))"
+        "shown=true red=true label=Some(Some(\"Audit Log is reading commands\"))"
     );
     assert_eq!(run.want("indicator_light"), "light=true red=true");
     let floating = run.want("indicator_floating");
@@ -1722,8 +1722,8 @@ fn plugin_end_to_end_under_xvfb() {
 /// run through the real launcher. Their palette entries and status
 /// segments appear after the first frame, the SSH host list opens, a
 /// command in an integrated bash pane reaches the audit log, the
-/// indicator lights, and a parked task, the segments and the indicator
-/// are read back together (screenshots with `SMOKE_SHOT_DIR`). No plugin
+/// indicator stays dark (a bundled plugin doing its declared work), and a
+/// parked task and the segments are read back together (screenshots with `SMOKE_SHOT_DIR`). No plugin
 /// mark precedes `first_frame_presented`.
 fn bundled_run(theme: &str, theme_name: &str) {
     if skip_unless(&["Xvfb", "xauth", "xdotool", "bash", "ssh"]) {
@@ -1797,8 +1797,11 @@ fn bundled_run(theme: &str, theme_name: &str) {
     assert!(status.starts_with("true"), "{status}");
     assert_eq!(run.want("ssh_hosts_panel"), "ok true");
     assert_eq!(run.want("audit_logged"), "true");
-    let indicator = run.want("indicator");
-    assert!(indicator.starts_with("true"), "{indicator}");
+    assert_eq!(
+        run.want("indicator"),
+        "false None",
+        "a bundled plugin doing its declared work does not light the indicator"
+    );
     assert_eq!(run.want("parked"), "ok true");
     run.frame_ok(&format!("bundled_{theme}"));
     assert_eq!(run.want("bundled_listed"), "true []");

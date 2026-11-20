@@ -7,10 +7,11 @@
 //! checks: their palette entries and status segments appear; the SSH host
 //! list panel opens from the action; a command run in a bash pane with
 //! shell integration reaches the audit log's files; the high-risk indicator
-//! lights (the audit log receives command lines, `terminal.commands`); a
-//! running task is parked. One read-back shows the tray band, the plugin
-//! status segments and the indicator together (the theme is the test's
-//! choice, so the test runs once dark and once light). The test reads the
+//! stays dark (the audit log receives command lines, `terminal.commands`,
+//! which is a bundled plugin's declared work); a running task is parked.
+//! One read-back shows the tray band and the plugin status segments
+//! together (the theme is the test's choice, so the test runs once dark
+//! and once light). The test reads the
 //! start-up trace for the plugin marks' order.
 //!
 //! Isolation: the test's HOME and XDG directories, no session bus (so no
@@ -232,12 +233,12 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     type_line(&shell, &plan, &format!("echo {marker}")).await;
     let logged = wait(patient(20), || audit_log_text().contains(&marker)).await;
     say(&lines, "audit_logged", logged);
-    let lit = wait(patient(5), || {
-        shell
-            .with_term(|t, _| t.plugin_indicator().is_some())
-            .unwrap_or(false)
-    })
-    .await;
+    // The indicator stays dark: a bundled plugin reading commands is its
+    // declared work. Long enough for the host's report to have arrived.
+    sleep(1500).await;
+    let lit = shell
+        .with_term(|t, _| t.plugin_indicator().is_some())
+        .unwrap_or(false);
     say(
         &lines,
         "indicator",
@@ -249,7 +250,7 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         ),
     );
 
-    // A parked running task beside the segments and the indicator.
+    // A parked running task beside the segments.
     type_line(
         &shell,
         &plan,
