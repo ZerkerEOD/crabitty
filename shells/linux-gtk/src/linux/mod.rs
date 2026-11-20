@@ -17,6 +17,7 @@
 //! | `plugin_dialogs.rs` | the plugin file chooser and the install and first-use consent dialogs |
 //! | `plugins_page.rs` | installed plugins on the settings window's Plugins page |
 //! | `about.rs` | the About window |
+//! | `window_style.rs` | one style sheet for the settings window, plugin panels, dialogs, About and menus: theme colours, solid or glass |
 //! | `input.rs` | GDK key and pointer events to `InputEvent` |
 //! | `keys.rs` | evdev to `PhysicalKey`, keysym to `NamedKey`, modifiers, repeat, scroll accumulation |
 //! | `ime.rs` | `GtkIMMulticontext` pre-edit attributes |
@@ -55,6 +56,7 @@ mod sys;
 mod timing;
 mod waker;
 mod window;
+pub(crate) mod window_style;
 
 use app::{App, AppHooks};
 use bridge::Prepared;

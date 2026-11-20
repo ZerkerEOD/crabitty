@@ -19,9 +19,11 @@
 //! Every panel names its plugin in host text above the content (its name
 //! as the heading, its trust caption beneath, in the warning tone for an
 //! untrusted plugin) and in the window title; nothing a plugin sends is
-//! markup. Colours come from the terminal theme (`panel_style.rs`). A new model for an open panel replaces its
-//! content in the same window (the seam sends whole models). Closing by
-//! the user sends `PanelClosed`; closing by the plugin does not.
+//! markup. Colours come from the terminal theme and the window style
+//! (`window_style.rs`, the style sheet of all our windows). A new model
+//! for an open panel replaces its content in the same window (the seam
+//! sends whole models). Closing by the user sends `PanelClosed`; closing
+//! by the plugin does not.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -36,8 +38,7 @@ use gtk4::{gio, glib};
 
 use super::app::App;
 
-#[path = "panel_style.rs"]
-pub(crate) mod style;
+pub(crate) use super::window_style as style;
 
 /// Where panel events go (the process's bridge; a test double in tests).
 pub(crate) type EventSink = Rc<dyn Fn(&str, UiEvent)>;
@@ -81,11 +82,9 @@ pub(crate) fn show(
     sink: EventSink,
 ) -> Rc<PanelWindow> {
     let (model, cuts) = clamp_panel(model);
-    // The first panel installs the style sheet; later ones pick up a theme
-    // changed meanwhile.
-    if let Some(d) = gtk4::gdk::Display::default() {
-        style::ensure(&d, &theme_colors(app));
-    }
+    // The first window of ours installs the style sheet; later ones pick
+    // up a theme changed meanwhile.
+    style::ensure_for(app);
     let key = (model.plugin.clone(), model.panel.clone());
     let existing = app.panels.borrow().open.get(&key).cloned();
     let panel = match existing {
@@ -215,11 +214,11 @@ impl PanelWindow {
                 ..PanelState::default()
             };
         }
-        let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-        outer.set_margin_top(10);
-        outer.set_margin_bottom(10);
-        outer.set_margin_start(12);
-        outer.set_margin_end(12);
+        let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        outer.set_margin_top(16);
+        outer.set_margin_bottom(16);
+        outer.set_margin_start(18);
+        outer.set_margin_end(18);
         outer.append(&heading(who));
         let content: gtk4::Widget = match &model.content {
             PanelContent::Text(t) => text_view(t),
@@ -237,8 +236,9 @@ impl PanelWindow {
             outer.append(&l);
         }
         if !model.buttons.is_empty() {
-            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             row.set_halign(gtk4::Align::End);
+            row.set_margin_top(2);
             let form = matches!(model.content, PanelContent::Form(_));
             for (id, label, tone) in &model.buttons {
                 let b = gtk4::Button::with_label(label);
@@ -346,6 +346,7 @@ impl PanelWindow {
             .vexpand(true)
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .build();
+        card(&scroll);
         let empty = gtk4::Label::new(None);
         empty.set_widget_name("panel-empty");
         empty.add_css_class("panel-empty");
@@ -371,12 +372,12 @@ impl PanelWindow {
                 p.refilter(&s.text());
             }
         });
-        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
         col.append(&search);
         col.append(&scroll);
         col.append(&empty);
         if !actions.is_empty() {
-            let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             for (id, label, tone) in actions {
                 let b = gtk4::Button::with_label(label);
                 b.set_widget_name(&format!("row-action:{id}"));
@@ -462,8 +463,8 @@ impl PanelWindow {
 
     fn form_view(self: &Rc<Self>, fields: &[crabitty_core::plugins::FormField]) -> gtk4::Widget {
         let grid = gtk4::Grid::new();
-        grid.set_row_spacing(4);
-        grid.set_column_spacing(12);
+        grid.set_row_spacing(10);
+        grid.set_column_spacing(14);
         let mut widgets = Vec::new();
         for (y, f) in (0i32..).zip(fields) {
             let label = gtk4::Label::new(Some(&f.label));
@@ -488,6 +489,10 @@ impl PanelWindow {
                     t.buffer().set_text(&f.value);
                     t.set_monospace(true);
                     t.add_css_class("panel-field");
+                    t.set_top_margin(6);
+                    t.set_bottom_margin(6);
+                    t.set_left_margin(8);
+                    t.set_right_margin(8);
                     let s = gtk4::ScrolledWindow::builder()
                         .child(&t)
                         .min_content_height(80)
@@ -520,7 +525,7 @@ impl PanelWindow {
             };
             widget.set_widget_name(&format!("field:{}", f.id));
             widget.set_hexpand(true);
-            let col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+            let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
             col.append(&widget);
             if let Some(h) = &f.help {
                 let l = gtk4::Label::new(Some(h));
@@ -663,7 +668,7 @@ pub(crate) fn attribution_bar(who: &str, badge: Option<&str>) -> gtk4::Widget {
 /// warning for an untrusted plugin). Host text only.
 fn heading(who: &Attribution) -> gtk4::Widget {
     let bar = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-    bar.set_margin_bottom(4);
+    bar.set_margin_bottom(2);
     let name = gtk4::Label::new(Some(&who.name));
     name.set_widget_name("panel-who");
     name.set_xalign(0.0);
@@ -857,12 +862,24 @@ fn text_view(text: &str) -> gtk4::Widget {
     view.set_cursor_visible(false);
     view.set_monospace(true);
     view.set_wrap_mode(gtk4::WrapMode::None);
+    view.set_top_margin(10);
+    view.set_bottom_margin(10);
+    view.set_left_margin(12);
+    view.set_right_margin(12);
     view.buffer().set_text(text);
-    gtk4::ScrolledWindow::builder()
+    let scroll = gtk4::ScrolledWindow::builder()
         .child(&view)
         .vexpand(true)
-        .build()
-        .upcast()
+        .build();
+    card(&scroll);
+    scroll.upcast()
+}
+
+/// Draws a scrolled list or text as a card: a lifted surface with a
+/// hairline border, its content clipped to the rounded corners.
+fn card(scroll: &gtk4::ScrolledWindow) {
+    scroll.add_css_class(style::CARD_CLASS);
+    scroll.set_overflow(gtk4::Overflow::Hidden);
 }
 
 fn button_tone(b: &gtk4::Button, tone: Tone) {
@@ -882,21 +899,4 @@ pub(crate) fn who(app: &App, plugin: &str) -> Attribution {
         .with_plugin_bridge(|b| b.contributions())
         .and_then(|c| c.plugins.iter().find(|s| s.id == plugin).cloned());
     plugin_ui::attribution_parts(summary.as_ref(), plugin)
-}
-
-/// The terminal theme's colours: a window's (what the user sees), else the
-/// process's configuration, else the defaults.
-fn theme_colors(app: &App) -> crabitty_config::model::Colors {
-    for s in app.shells() {
-        if let Some(c) = s.with_term(|t, _| t.config().colors.clone()) {
-            return c;
-        }
-    }
-    app.instance
-        .borrow()
-        .process_state()
-        .config()
-        .current()
-        .map(|c| c.colors)
-        .unwrap_or_default()
 }

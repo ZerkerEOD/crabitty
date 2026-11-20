@@ -204,7 +204,7 @@ impl App {
                 .iter()
                 .rfind(|e| matches!(e, crabitty_config::ReloadEvent::Applied { .. }))
             {
-                plugin_panel::style::theme_changed(&config.colors);
+                super::window_style::changed(&config.colors, apply::window_look(&config.window));
             }
         }
         self.serve_requests();
