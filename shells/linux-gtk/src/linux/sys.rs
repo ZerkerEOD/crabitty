@@ -126,6 +126,38 @@ pub(crate) fn wayland_prefers_ssd(display: &gtk4::gdk::Display) -> Option<bool> 
     Some(r != 0)
 }
 
+type QueryRegistry = unsafe extern "C" fn(*mut gtk4::gdk::ffi::GdkDisplay, *const c_char) -> i32;
+
+/// `gdk_wayland_display_query_registry`: whether the compositor of a
+/// Wayland display offers the global interface `interface` (GDK API since
+/// 4.4). `None` when the display is not a Wayland one or GTK has no
+/// Wayland backend. Looked up like [`wayland_prefers_ssd`].
+pub(crate) fn wayland_has_global(display: &gtk4::gdk::Display, interface: &CStr) -> Option<bool> {
+    use gtk4::glib::translate::ToGlibPtr as _;
+    use gtk4::prelude::*;
+    if !display.type_().name().contains("Wayland") {
+        return None;
+    }
+    let this = libloading::os::unix::Library::this();
+    // SAFETY: `gdk_wayland_display_query_registry` has the C signature
+    // `gboolean (GdkDisplay *display, const char *global)` (GDK Wayland
+    // API reference); the symbol comes from libgtk-4, which stays loaded
+    // for the process lifetime, and is copied out before `this` is
+    // dropped (dropping the handle of the main program unloads nothing).
+    let f: QueryRegistry = unsafe {
+        *this
+            .get::<QueryRegistry>(b"gdk_wayland_display_query_registry\0")
+            .ok()?
+    };
+    // SAFETY: `display` is a live `GdkWaylandDisplay` (checked by its type
+    // name above) and `interface` a NUL-terminated string, both borrowed
+    // for the duration of the call; the function only compares the name
+    // with the globals GDK recorded when it opened the display, on the UI
+    // thread.
+    let r = unsafe { f(display.to_glib_none().0, interface.as_ptr()) };
+    Some(r != 0)
+}
+
 /// Sets a variable in our own environment. Call only from `run` before any
 /// thread has been started (start-up rule 1 of ADR 0109).
 pub(crate) fn set_env_before_threads(key: &str, value: &OsStr) {

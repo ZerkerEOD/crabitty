@@ -783,6 +783,9 @@ fn check_daily(run: &Run, drawn: bool) {
         .expect("alpha");
     assert!(glass_alpha < 255, "a glass window is see-through: {g}");
     assert!(g.contains("off=true alpha_after=Some(255)"), "{g}");
+    // No test display has a compositor that blurs on request, so the
+    // window does not ask: GTK would draw the blur itself in every frame.
+    assert!(g.ends_with("blur_asked=false"), "{g}");
     assert_eq!(run.want("settings_open"), "true");
     let settings = run.want("settings_write");
     assert!(

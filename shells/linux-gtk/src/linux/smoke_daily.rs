@@ -955,6 +955,9 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     .await;
     settle(&shell, Duration::from_millis(300), Duration::from_secs(2)).await;
     let glass_alpha = area_alpha(&shell);
+    // Glass asks for blur only where a compositor can give it; no test
+    // display can, and GTK would draw the blur itself in every frame.
+    let blur_asked = shell.window.has_css_class("blurred-background");
     if let Some(p) = &plan.config {
         let _ = std::fs::write(p, DAILY_CONFIG);
     }
@@ -967,7 +970,8 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
         &lines,
         "glass",
         format!(
-            "on={glass_on} min_alpha={glass_alpha:?} off={glass_off} alpha_after={:?}",
+            "on={glass_on} min_alpha={glass_alpha:?} off={glass_off} alpha_after={:?} \
+             blur_asked={blur_asked}",
             area_alpha(&shell)
         ),
     );

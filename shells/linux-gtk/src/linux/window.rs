@@ -370,7 +370,8 @@ impl Shell {
             glib::idle_add_local_once(move || s.apply_appearance());
             return;
         }
-        let want = appearance::Applied::wanted(look.opacity, look.blur);
+        let want =
+            appearance::Applied::wanted(&WidgetExt::display(&self.window), look.opacity, look.blur);
         let before = self.applied.replace(Some(want));
         if before == Some(want) || (before.is_none() && want == appearance::Applied::OPAQUE) {
             return;
@@ -549,6 +550,11 @@ impl Shell {
                     }
                     s.outcome.borrow_mut().stages.window_realized = Some(Instant::now());
                     crabitty_core::trace::mark_once("window_realized");
+                    // A software rasteriser: the window stops asking for
+                    // blur, which GTK would draw itself in every frame.
+                    if appearance::note_gl_renderer(&renderer) {
+                        s.apply_appearance();
+                    }
                     area.queue_render();
                 }
                 Err(e) => {

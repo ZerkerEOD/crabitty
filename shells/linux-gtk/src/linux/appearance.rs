@@ -9,17 +9,28 @@
 //!   translucent: the opaque default adds nothing to start-up.
 //! - `window.blur` (with opacity < 1): GTK binds Wayland's
 //!   `ext-background-effect-v1` itself from 4.23.3 (GTK NEWS) and has no
-//!   API for it (ADR 0106). GTK 4.24's library contains the CSS property
-//!   name `backdrop-filter` next to its background-effect code
-//!   (`set_blur_region`), so the window asks for blur with
-//!   `backdrop-filter: blur(...)` in CSS. **Unverified**: no compositor
-//!   here implements the protocol (cage, Xvfb), so whether GTK turns that
-//!   CSS into a blur region is not observed; the owner's Hyprland check
-//!   (L-7) covers it, and Hyprland blurs translucent windows by its own
-//!   rules anyway. On older GTK the property is unknown to the CSS parser
-//!   (it would warn), so it is not used and blur does nothing.
+//!   API for it (ADR 0106). It takes the region to blur from the window's
+//!   own drawing: a `backdrop-filter: blur(...)` that reaches the
+//!   surface's background, with a blur radius of at least 20, which is a
+//!   CSS length of 10px (GTK 4.24.1, `gdk/wayland/gdksurface-wayland.c`
+//!   and `BACKGROUND_BLUR_THRESHOLD` in `gsk/gskblurutils.c`). So the
+//!   window asks with that CSS property. A compositor may blur a GTK
+//!   window only when asked this way: Hyprland 0.57.2 does not blur a
+//!   surface that has a background-effect object and an empty region
+//!   (`CWindow::shouldBlur`).
+//!
+//!   Asking has a price: GTK also draws that blur itself, over the whole
+//!   window, in every frame. On a graphics card this is not measurable
+//!   (`gtk4-rendernode-tool benchmark` at 2560x1600, 1 ms resolution); on
+//!   a software rasteriser it is about half a second of processor time a
+//!   frame. So the window asks only where the answer can be a blur
+//!   ([`blur_worth_asking`]): on Wayland, when the compositor offers the
+//!   protocol, and when the terminal's GL context is not a software one.
+//!   On older GTK the property is unknown to the CSS parser (it would
+//!   warn), so it is not used and blur does nothing.
 //! - `window.style = "glass"`: the window is translucent whatever the
-//!   opacity and asks for blur as if `window.blur` were set; the core
+//!   opacity and asks for blur as if `window.blur` were set, under the
+//!   same conditions; the core
 //!   says how see-through its background then is
 //!   (`crabitty_core::apply::window_look`) and draws the bars and panels
 //!   as glass once the window tells it so (`TerminalWindow::set_glass`).
@@ -31,6 +42,7 @@
 //! settings screen shows the configured state (spec 16 fallback).
 
 use std::cell::Cell;
+use std::ffi::CStr;
 
 use gtk4::gdk;
 use gtk4::prelude::*;
@@ -39,9 +51,15 @@ use gtk4::prelude::*;
 const TRANSLUCENT: &str = "translucent-background";
 /// The CSS class of a window that asks for background blur.
 const BLURRED: &str = "blurred-background";
-/// Blur radius in logical pixels (our choice; compositors usually apply
-/// their own strength).
+/// Blur radius in logical pixels. Compositors apply their own strength;
+/// GTK passes the request on only from 10px (see the module text).
 const BLUR_RADIUS_PX: u32 = 16;
+// GTK passes a `backdrop-filter` blur on to the compositor only from a
+// blur radius of 20, twice the CSS length.
+const _: () = assert!(BLUR_RADIUS_PX >= 10);
+/// The Wayland global of a compositor that blurs behind windows on
+/// request.
+const BLUR_GLOBAL: &CStr = c"ext_background_effect_manager_v1";
 
 /// What a window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,22 +76,76 @@ impl Applied {
 
     /// From the background's opacity and whether blur is asked for
     /// (`window.opacity` and `window.blur`, or what a glass window makes
-    /// of them) for the running GTK.
-    pub(crate) fn wanted(opacity: f32, blur: bool) -> Self {
-        Self::wanted_for(
-            opacity,
-            blur,
-            gtk_has_blur(gtk4::minor_version(), gtk4::micro_version()),
-        )
+    /// of them) for `display`. The display is looked at only for a
+    /// see-through window that wants blur.
+    pub(crate) fn wanted(display: &gdk::Display, opacity: f32, blur: bool) -> Self {
+        let translucent = opacity.is_finite() && opacity < 1.0;
+        Self::wanted_for(opacity, blur, translucent && blur && can_blur(display))
     }
 
-    pub(crate) fn wanted_for(opacity: f32, blur: bool, gtk_blur: bool) -> Self {
+    /// `can_blur`: asking for blur can give one ([`can_blur`]).
+    pub(crate) fn wanted_for(opacity: f32, blur: bool, can_blur: bool) -> Self {
         let translucent = opacity.is_finite() && opacity < 1.0;
         Self {
             translucent,
-            blur: translucent && blur && gtk_blur,
+            blur: translucent && blur && can_blur,
         }
     }
+}
+
+thread_local! {
+    /// Whether the compositor offers blur, once asked.
+    static COMPOSITOR_BLURS: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The terminal draws with a software rasteriser (known from the
+    /// first GL context on).
+    static SOFTWARE_GL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether asking for blur on `display` can give one, as far as is known
+/// now (see the module text). The answer turns to no once a software GL
+/// context is seen ([`note_gl_renderer`]).
+pub(crate) fn can_blur(display: &gdk::Display) -> bool {
+    let compositor = COMPOSITOR_BLURS.with(|c| {
+        c.get().unwrap_or_else(|| {
+            let offers = super::sys::wayland_has_global(display, BLUR_GLOBAL) == Some(true);
+            c.set(Some(offers));
+            offers
+        })
+    });
+    blur_worth_asking(
+        gtk_has_blur(gtk4::minor_version(), gtk4::micro_version()),
+        compositor,
+        SOFTWARE_GL.with(Cell::get),
+    )
+}
+
+/// The rule of [`can_blur`]: GTK passes the request on, the compositor
+/// offers blur, and GTK's own copy of the blur is not drawn in software.
+pub(crate) fn blur_worth_asking(gtk_blur: bool, compositor_blurs: bool, software_gl: bool) -> bool {
+    gtk_blur && compositor_blurs && !software_gl
+}
+
+/// Whether a `GL_RENDERER` string names a software rasteriser (Mesa's
+/// llvmpipe, softpipe and swrast; SwiftShader).
+pub(crate) fn is_software_renderer(gl_renderer: &str) -> bool {
+    let name = gl_renderer.to_ascii_lowercase();
+    [
+        "llvmpipe",
+        "softpipe",
+        "swrast",
+        "swiftshader",
+        "software rasterizer",
+    ]
+    .iter()
+    .any(|soft| name.contains(soft))
+}
+
+/// Records the terminal's `GL_RENDERER`. Returns whether what
+/// [`can_blur`] answers may have changed, so that the caller applies the
+/// window's look again.
+pub(crate) fn note_gl_renderer(gl_renderer: &str) -> bool {
+    let software = is_software_renderer(gl_renderer);
+    SOFTWARE_GL.with(|s| s.replace(software)) != software
 }
 
 /// GTK binds `ext-background-effect-v1` from 4.23.3 (GTK NEWS).
@@ -81,7 +153,8 @@ pub(crate) fn gtk_has_blur(minor: u32, micro: u32) -> bool {
     minor > 23 || (minor == 23 && micro >= 3)
 }
 
-/// The style sheet (blur only where GTK knows `backdrop-filter`).
+/// The style sheet (the blur rule only where GTK knows
+/// `backdrop-filter`; the class is set only where [`can_blur`]).
 pub(crate) fn css(blur_supported: bool) -> String {
     let mut s = format!("window.{TRANSLUCENT} {{ background: transparent; }}\n");
     if blur_supported {
@@ -148,9 +221,42 @@ mod tests {
                 blur: true
             }
         );
-        // No blur where GTK cannot ask for it, nor on an opaque window.
+        // No blur where asking cannot give one, nor on an opaque window.
         assert!(!Applied::wanted_for(0.85, true, false).blur);
         assert!(!Applied::wanted_for(f32::NAN, true, true).translucent);
+    }
+
+    /// Blur is asked for only where the compositor can give it and GTK's
+    /// own copy of it is cheap: never on X11 or a compositor without the
+    /// protocol (GTK would still draw its blur in every frame), never
+    /// with a software rasteriser.
+    #[test]
+    fn blur_is_asked_only_where_it_can_be_given() {
+        assert!(blur_worth_asking(true, true, false));
+        assert!(!blur_worth_asking(false, true, false), "GTK too old");
+        assert!(!blur_worth_asking(true, false, false), "no protocol");
+        assert!(!blur_worth_asking(true, true, true), "software GL");
+    }
+
+    #[test]
+    fn software_rasterisers_by_name() {
+        for soft in [
+            "llvmpipe (LLVM 21.1.4, 256 bits)",
+            "softpipe",
+            "Software Rasterizer",
+            "Google SwiftShader",
+            "Mesa swrast",
+        ] {
+            assert!(is_software_renderer(soft), "{soft}");
+        }
+        for card in [
+            "AMD Radeon 780M Graphics (radeonsi, phoenix, LLVM 21.1.4, DRM 3.64)",
+            "NVIDIA GeForce RTX 5070/PCIe/SSE2",
+            "Mesa Intel(R) Xe Graphics (TGL GT2)",
+            "Apple M2",
+        ] {
+            assert!(!is_software_renderer(card), "{card}");
+        }
     }
 
     /// A glass window is translucent and asks for blur at any opacity; a
@@ -181,7 +287,7 @@ mod tests {
             ..glass.clone()
         };
         assert_eq!(wanted(&thin), on);
-        // No blur where GTK cannot ask for it: still translucent.
+        // No blur where asking cannot give one: still translucent.
         let look = window_look(&glass);
         assert_eq!(
             Applied::wanted_for(look.opacity, look.blur, false),

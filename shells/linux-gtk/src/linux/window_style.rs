@@ -413,7 +413,8 @@ impl Sheet {
 }
 
 /// The style sheet for `c`. Every rule is under `window.app-window` or
-/// `popover.app-menu`. `blur_supported`: this GTK knows `backdrop-filter`.
+/// `popover.app-menu`. `blur_supported`: asking for blur can give one here
+/// (`appearance::can_blur`).
 pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
     // A tint of the text colour: see-through under glass, the same colour
     // mixed into the background when solid.
@@ -1089,36 +1090,37 @@ pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
 }
 
 thread_local! {
-    static PROVIDER: RefCell<Option<(gtk4::CssProvider, WindowColors)>> =
+    /// The provider, the colours it was written for and whether it asks
+    /// for blur.
+    static PROVIDER: RefCell<Option<(gtk4::CssProvider, WindowColors, bool)>> =
         const { RefCell::new(None) };
-}
-
-fn blur_supported() -> bool {
-    super::appearance::gtk_has_blur(gtk4::minor_version(), gtk4::micro_version())
 }
 
 /// Installs the style sheet for `colors` and `look` (the first window or
 /// menu), or reloads it when either changed.
 pub(crate) fn ensure(display: &gdk::Display, colors: &Colors, look: WindowLook) {
     let want = WindowColors::from_theme(colors, look);
+    // The display is asked about blur only for a look that wants it.
+    let blur = want.blur && super::appearance::can_blur(display);
     PROVIDER.with(|p| {
         let mut p = p.borrow_mut();
         match p.as_mut() {
-            Some((provider, have)) => {
-                if *have != want {
-                    provider.load_from_string(&css(&want, blur_supported()));
+            Some((provider, have, have_blur)) => {
+                if *have != want || *have_blur != blur {
+                    provider.load_from_string(&css(&want, blur));
                     *have = want;
+                    *have_blur = blur;
                 }
             }
             None => {
                 let provider = gtk4::CssProvider::new();
-                provider.load_from_string(&css(&want, blur_supported()));
+                provider.load_from_string(&css(&want, blur));
                 gtk4::style_context_add_provider_for_display(
                     display,
                     &provider,
                     gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
                 );
-                *p = Some((provider, want));
+                *p = Some((provider, want, blur));
             }
         }
     });
@@ -1135,7 +1137,7 @@ pub(crate) fn changed(colors: &Colors, look: WindowLook) {
 
 /// The colours in force, when the style sheet is installed (tests).
 pub(crate) fn installed() -> Option<WindowColors> {
-    PROVIDER.with(|p| p.borrow().as_ref().map(|(_, c)| *c))
+    PROVIDER.with(|p| p.borrow().as_ref().map(|(_, c, _)| *c))
 }
 
 /// The theme and look in force: a window's (what the user sees), else the
