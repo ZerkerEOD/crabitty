@@ -50,8 +50,15 @@ fn values_round_trip_per_service() {
         .unwrap();
     assert_eq!(item.attributes.get("xdg:schema"), Some(&schema()));
     assert_eq!(item.value, b"new");
-    // The session is plain.
+    // The session is plain, and its input was a string wrapped once (the
+    // fake refuses anything else, as GNOME Keyring does).
     assert!(fake.calls().iter().any(|c| c == "OpenSession plain"));
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c == "OpenSession input refused")
+    );
 
     kc.delete(A, "other").unwrap();
     kc.delete(A, "never-set").unwrap();

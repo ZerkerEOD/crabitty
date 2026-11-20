@@ -135,7 +135,10 @@ impl SecretService {
                 SERVICE_PATH,
                 SERVICE,
                 "OpenSession",
-                Some(&("plain", glib::Variant::from("").to_variant()).to_variant()),
+                // `(sv)`: the tuple wraps its second member in the variant
+                // once. Wrapping it here as well sends a variant inside a
+                // variant, which GNOME Keyring refuses.
+                Some(&("plain", "".to_variant()).to_variant()),
                 Some(glib::VariantTy::new("(vo)").expect("type")),
                 gio::DBusCallFlags::NONE,
                 CALL_MS,

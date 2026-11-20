@@ -360,6 +360,17 @@ fn serve(
                         );
                         return;
                     }
+                    // As GNOME Keyring does: the input of `plain` is a
+                    // string in one variant, nothing else.
+                    let input = params.child_value(1).as_variant();
+                    if !input.is_some_and(|v| v.is::<String>()) {
+                        log("OpenSession input refused".to_owned());
+                        inv.return_dbus_error(
+                            "org.freedesktop.DBus.Error.InvalidArgs",
+                            "The session algorithm input argument (plain) was invalid",
+                        );
+                        return;
+                    }
                     let out = ("".to_variant(), op("/org/freedesktop/secrets/session/1"));
                     inv.return_value(Some(&out.to_variant()));
                 }
