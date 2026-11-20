@@ -13,8 +13,8 @@ use crabitty_core::plugins::{
     FieldKind, FormField, PaneAccessError, PaneSnapshot, PanelContent, PanelModel, PanelRow,
     PluginRequest, Tone,
 };
-use crabitty_plugin_api::Capability;
 use crabitty_plugin_api::index::{CachedEntry, CachedProfile};
+use crabitty_plugin_api::{Capability, TrustLevel};
 use wasmtime::component::{Linker, ResourceTable};
 
 use crate::bindings::plugin::crabitty::plugin::{
@@ -53,6 +53,30 @@ pub const MAX_FILE: u64 = 64 << 20;
 pub const MAX_CLIPBOARD: usize = 1 << 20;
 /// How long the high-risk indicator stays lit after a use.
 pub const INDICATOR: Duration = Duration::from_secs(10);
+
+/// Whether a use of the high-risk capability `cap` lights the on-screen
+/// indicator. The one rule for every path that reports a use: a bundled
+/// plugin using a capability its own manifest declares does not (it ships
+/// with the application, and a light on every command teaches users to
+/// ignore it); every other use does, whatever the trust level. Only the
+/// indicator depends on this: the capability log and the capability-use
+/// tally record every use before it is asked.
+pub fn lights_indicator(trust: TrustLevel, declared: &[Capability], cap: &str) -> bool {
+    !(trust == TrustLevel::Bundled && declared.iter().any(|c| c.name() == cap))
+}
+
+impl PluginShared {
+    /// Lights the indicator for a use of `cap` if [`lights_indicator`]
+    /// says so (the caller has already recorded the use).
+    pub(crate) fn light_indicator(&self, cap: &str) {
+        if lights_indicator(self.trust, &self.manifest.capabilities, cap) {
+            let _ = self.env.tx.send(HostMsg::HighRisk {
+                plugin: self.id.clone(),
+                capability: cap.to_owned(),
+            });
+        }
+    }
+}
 
 /// The data of one plugin's `Store`.
 pub struct PluginCtx {
@@ -110,17 +134,15 @@ impl PluginCtx {
     }
 
     /// Records a use of a capability with an indicator (spec 7.2): the
-    /// host thread lights the indicator for [`INDICATOR`].
+    /// host thread lights the indicator for [`INDICATOR`] (unless
+    /// [`lights_indicator`] says this use does not).
     pub(crate) fn used_high(&self, cap: &str, target: &str) {
         self.used(cap, target);
         let now = Instant::now();
         let mut last = lock(&self.shared.last_high_risk);
         if last.is_none_or(|t| now.saturating_duration_since(t) > Duration::from_secs(1)) {
             *last = Some(now);
-            let _ = self.shared.env.tx.send(HostMsg::HighRisk {
-                plugin: self.shared.id.clone(),
-                capability: cap.to_owned(),
-            });
+            self.shared.light_indicator(cap);
         }
     }
 
@@ -1227,4 +1249,46 @@ pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<Plugin
     >(&mut linker, |c| c)?;
     crate::wasi::add_to_linker(&mut linker)?;
     Ok(linker)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a bundled plugin's own declared capabilities stay dark; every
+    /// other trust level lights the indicator for every use, declared or
+    /// not.
+    #[test]
+    fn indicator_rule_for_each_trust_level() {
+        let declared = [
+            Capability::TerminalCommands,
+            Capability::PtyWrite { any: false },
+        ];
+        for trust in [
+            TrustLevel::Bundled,
+            TrustLevel::Trusted,
+            TrustLevel::Signed,
+            TrustLevel::Unsigned,
+        ] {
+            let bundled = trust == TrustLevel::Bundled;
+            assert_eq!(
+                lights_indicator(trust, &declared, "terminal.commands"),
+                !bundled,
+                "{trust:?}"
+            );
+            assert_eq!(
+                lights_indicator(trust, &declared, "pty.write"),
+                !bundled,
+                "{trust:?}: the scope does not matter"
+            );
+            assert!(
+                lights_indicator(trust, &declared, "scrollback.read"),
+                "{trust:?}: not declared, so it lights"
+            );
+            assert!(
+                lights_indicator(trust, &[], "terminal.commands"),
+                "{trust:?}"
+            );
+        }
+    }
 }
