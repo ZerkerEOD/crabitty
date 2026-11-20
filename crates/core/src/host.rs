@@ -380,6 +380,15 @@ pub trait Host {
     /// [`open_file`](Self::open_file)`(Instance::user_config_path)`.
     fn open_settings(&mut self) {}
 
+    /// Opens the shell's own theme chooser (`choose_theme`: a window with
+    /// the theme list and sample output, built only now, never before the
+    /// first frame) and returns `true`. The default returns `false`: a
+    /// shell without such a window, for which the core opens the themes
+    /// palette instead.
+    fn open_theme_chooser(&mut self) -> bool {
+        false
+    }
+
     /// Opens the About dialog (`show_about`: palette, context menu, the
     /// Windows window menu; the animation asset is loaded only now).
     fn show_about(&mut self) {}

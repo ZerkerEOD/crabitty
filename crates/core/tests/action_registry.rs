@@ -14,6 +14,8 @@ use crabitty_core::layout::Direction;
 use crabitty_core::palette::PaletteMode;
 use crabitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 
+mod support;
+
 fn r(s: &str) -> ActionRef {
     ActionRef::parse(s).unwrap_or_else(|e| panic!("{s}: {e}"))
 }
@@ -247,6 +249,7 @@ fn resolve_parses_arguments() {
         ("resize_pane:down", ActionArg::Direction(Direction::Down)),
         ("open_palette", ActionArg::Mode(PaletteMode::Actions)),
         ("open_palette:themes", ActionArg::Mode(PaletteMode::Themes)),
+        ("choose_theme", ActionArg::None),
         (
             "set_theme:crab-crimson",
             ActionArg::Theme("crab-crimson".into()),
@@ -422,4 +425,89 @@ fn plugin_entries_survive_dynamic_refresh_and_cannot_shadow_builtins() {
     assert!(reg.entries().iter().any(|e| e.title == "SSH: Connect"));
     reg.set_plugin_entries(Vec::new());
     assert!(reg.resolve(&r("dev.example.ssh.connect")).is_err());
+}
+
+/// The theme chooser: an application action beside Settings, without a
+/// default chord, listed in the palette next to the session-only "Change
+/// Theme…" entry, which stays.
+#[test]
+fn choose_theme_is_an_app_action_in_the_palette() {
+    let spec = builtin("choose_theme").expect("registered");
+    assert_eq!(spec.title, "Choose Theme\u{2026}");
+    assert_eq!(spec.category, Category::App);
+    assert_eq!(
+        spec.category,
+        builtin("open_settings").expect("registered").category
+    );
+    assert_eq!(spec.arg, ArgKind::None);
+    assert!(spec.default_chords.is_empty());
+    let entries = ActionRegistry::new().entries();
+    let titled = |action: &str| {
+        entries
+            .iter()
+            .find(|e| e.action.as_str() == action)
+            .map(|e| e.title.to_string())
+    };
+    assert_eq!(
+        titled("choose_theme").as_deref(),
+        Some("Choose Theme\u{2026}")
+    );
+    assert_eq!(
+        titled("open_palette:themes").as_deref(),
+        Some("Change Theme\u{2026}")
+    );
+    // An argument is refused: the action takes none.
+    assert!(ActionRegistry::new().resolve(&r("choose_theme:x")).is_err());
+}
+
+/// A host that has a theme chooser of its own and counts how often it was
+/// asked to open it.
+#[derive(Default)]
+struct ChooserHost {
+    opened: u32,
+}
+
+impl crabitty_core::Host for ChooserHost {
+    fn request_redraw(&mut self) {}
+    fn schedule_wake(&mut self, _at: std::time::Instant) {}
+    fn set_title(&mut self, _title: &str) {}
+    fn bell(&mut self) {}
+    fn set_clipboard(&mut self, _kind: crabitty_core::ClipboardKind, _text: String) {}
+    fn read_clipboard(
+        &mut self,
+        _kind: crabitty_core::ClipboardKind,
+        _token: crabitty_core::ClipboardToken,
+    ) {
+    }
+    fn ask_clipboard_read(&mut self, _id: crabitty_core::PromptId) {}
+    fn set_pointer(&mut self, _shape: crabitty_core::PointerShape) {}
+    fn set_ime_cursor_area(&mut self, _rect: [u32; 4]) {}
+    fn request_surface_size(&mut self, _width: u32, _height: u32) {}
+    fn set_decorations(&mut self, _visible: bool) {}
+    fn close(&mut self, _status: Option<crabitty_core::ExitStatus>) {}
+    fn open_theme_chooser(&mut self) -> bool {
+        self.opened += 1;
+        true
+    }
+}
+
+/// `choose_theme` asks the host for its chooser; a host without one (the
+/// trait's default answers `false`) gets the themes palette instead.
+#[test]
+fn choose_theme_falls_back_to_the_themes_palette() {
+    let mut h = support::Harness::new(60, 16);
+    let action = r("choose_theme");
+    assert!(!h.window.palette_open());
+    h.window.perform(&mut h.host, &action).expect("runs");
+    assert_eq!(
+        h.window.palette().map(|p| p.mode),
+        Some(PaletteMode::Themes),
+        "no chooser: the themes palette opens"
+    );
+    // A shell with a chooser opens it, and no palette.
+    let mut h = support::Harness::new(60, 16);
+    let mut own = ChooserHost::default();
+    h.window.perform(&mut own, &action).expect("runs");
+    assert_eq!(own.opened, 1);
+    assert!(!h.window.palette_open(), "the chooser replaces the palette");
 }

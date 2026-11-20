@@ -388,6 +388,7 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
     a("open_config_file", "Open Config File", C::App, K::None, &[]),
     a("reload_config", "Reload Config", C::App, K::None, &[]),
     a("set_theme", "Change Theme", C::View, K::Theme, &[]),
+    a("choose_theme", "Choose Theme\u{2026}", C::App, K::None, &[]),
     a("import_theme", "Import Theme…", C::App, K::None, &[]),
     a(
         "install_terminfo",

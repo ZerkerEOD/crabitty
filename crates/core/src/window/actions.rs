@@ -265,6 +265,13 @@ impl TerminalWindow {
             ("open_config_file", _) => self.open_config_file(host)?,
             ("reload_config", _) => self.reload_now(host)?,
             ("set_theme", ActionArg::Theme(name)) => self.set_theme(host, &name)?,
+            // A shell with a theme chooser opens it; the others get the
+            // themes palette.
+            ("choose_theme", _) => {
+                if !host.open_theme_chooser() {
+                    self.open_palette(host, crate::palette::PaletteMode::Themes);
+                }
+            }
             ("import_theme", _) => {
                 let token = ClipboardToken(self.next_token);
                 self.next_token += 1;
