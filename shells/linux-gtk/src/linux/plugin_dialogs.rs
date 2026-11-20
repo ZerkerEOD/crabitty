@@ -27,6 +27,7 @@ use gtk4::prelude::*;
 use gtk4::{gio, glib};
 
 use super::plugin_panel::{EventSink, attribution_bar};
+use super::window_style;
 
 /// Asks for a file on a plugin's behalf.
 pub(crate) fn choose_file(
@@ -90,6 +91,7 @@ fn dialog_window(parent: Option<&gtk4::Window>, title: &str) -> gtk4::Window {
         .default_width(520)
         .build();
     w.set_widget_name("plugin-consent");
+    window_style::adopt(None, &w);
     if let Some(p) = parent {
         w.set_transient_for(Some(p));
     }
@@ -126,10 +128,10 @@ pub(crate) fn install_consent(
 ) -> Consent {
     let window = dialog_window(parent, &consent.title);
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    col.set_margin_top(14);
+    col.set_margin_top(20);
     col.set_margin_bottom(14);
-    col.set_margin_start(16);
-    col.set_margin_end(16);
+    col.set_margin_start(20);
+    col.set_margin_end(20);
     let heading = wrap_label(&consent.heading, &["title-3"]);
     heading.set_widget_name("consent-heading");
     col.append(&heading);
@@ -148,11 +150,15 @@ pub(crate) fn install_consent(
     let mut checks = Vec::new();
     for (group, rows) in &consent.groups {
         let h = wrap_label(group.title(), &["heading"]);
-        h.set_margin_top(6);
+        h.set_margin_top(8);
         col.append(&h);
+        // One card per group.
+        let card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        card.add_css_class(window_style::CARD_CLASS);
+        card.add_css_class(window_style::PADDED_CLASS);
+        col.append(&card);
         for row in rows {
-            let line = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
-            line.set_margin_start(8);
+            let line = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
             let text = format!("{} ({})", row.text, wording::risk_label(row.risk));
             if *group == crabitty_plugin_ui::ConsentGroup::Individual {
                 let c = gtk4::CheckButton::with_label(&text);
@@ -180,9 +186,13 @@ pub(crate) fn install_consent(
                     &["caption", "dim-label"]
                 },
             );
-            l.set_margin_start(24);
+            l.set_margin_start(if *group == crabitty_plugin_ui::ConsentGroup::Individual {
+                24
+            } else {
+                12
+            });
             line.append(&l);
-            col.append(&line);
+            card.append(&line);
         }
     }
     if let Some(b) = &consent.blocked {
@@ -192,7 +202,7 @@ pub(crate) fn install_consent(
     }
     let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     buttons.set_halign(gtk4::Align::End);
-    buttons.set_margin_top(10);
+    buttons.set_margin_top(6);
     let cancel = gtk4::Button::with_label("Cancel");
     cancel.set_widget_name("consent-cancel");
     let accept = gtk4::Button::with_label(&consent.accept);
@@ -200,9 +210,9 @@ pub(crate) fn install_consent(
     buttons.append(&cancel);
     buttons.append(&accept);
     // The buttons stay visible however long the list is.
-    buttons.set_margin_start(16);
-    buttons.set_margin_end(16);
-    buttons.set_margin_bottom(14);
+    buttons.set_margin_start(20);
+    buttons.set_margin_end(20);
+    buttons.set_margin_bottom(18);
     let scroll = gtk4::ScrolledWindow::builder()
         .child(&col)
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -273,11 +283,11 @@ pub(crate) fn first_use(
     answer: YesNo,
 ) -> Consent {
     let window = dialog_window(parent, &question.heading);
-    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    col.set_margin_top(14);
-    col.set_margin_bottom(14);
-    col.set_margin_start(16);
-    col.set_margin_end(16);
+    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    col.set_margin_top(20);
+    col.set_margin_bottom(18);
+    col.set_margin_start(20);
+    col.set_margin_end(20);
     col.append(&attribution_bar(
         &question.heading,
         question.badge.as_deref(),
@@ -285,6 +295,7 @@ pub(crate) fn first_use(
     col.append(&wrap_label(&question.body, &[]));
     let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     buttons.set_halign(gtk4::Align::End);
+    buttons.set_margin_top(8);
     let cancel = gtk4::Button::with_label(&question.deny);
     cancel.set_widget_name("consent-cancel");
     let accept = gtk4::Button::with_label(&question.allow);

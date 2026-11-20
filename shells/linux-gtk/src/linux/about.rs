@@ -4,8 +4,9 @@
 //! lookup), built when About is opened and never before: product name and
 //! version, the credit line, the licence and links to the licence and the
 //! repository (opened only on click, through `UriLauncher`; `https` only,
-//! the link policy's "open at once" case). Crimson on black regardless of
-//! the terminal theme.
+//! the link policy's "open at once" case). Drawn like our other windows
+//! (`window_style.rs`): the terminal theme's colours, solid or glass, the
+//! product name in the theme's accent.
 //!
 //! The avatar animation (`assets/about/avatar.gif`, spec 17) is shown
 //! only when the build found the asset (`build.rs` sets `about_avatar`
@@ -21,14 +22,7 @@ use gtk4::prelude::*;
 use gtk4::{gio, glib};
 
 use super::window::Shell;
-
-/// The palette of spec 17.
-const CSS: &str = "
-window.about-window { background: #000000; color: #ededed; }
-window.about-window .about-title { color: #b3001b; font-size: 20pt; font-weight: bold; }
-window.about-window .about-avatar { border-radius: 9999px; }
-window.about-window button.link, window.about-window button.link label { color: #ededed; }
-";
+use super::window_style;
 
 /// Logical size of the avatar (spec 17).
 const AVATAR_PX: i32 = 128;
@@ -81,19 +75,6 @@ fn link(label: &str, uri: String, parent: &gtk4::Window) -> gtk4::Button {
 
 /// Builds the window (not shown).
 pub(crate) fn build(from: &Rc<Shell>) -> gtk4::Window {
-    // The style sheet once per process, when About first opens.
-    thread_local! {
-        static STYLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    if !STYLED.with(|s| s.replace(true)) {
-        let provider = gtk4::CssProvider::new();
-        provider.load_from_string(CSS);
-        gtk4::style_context_add_provider_for_display(
-            &WidgetExt::display(&from.window),
-            &provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
     let window = gtk4::Window::builder()
         .title(format!("About {}", crabitty_brand::PRODUCT_NAME))
         .transient_for(&from.window)
@@ -101,11 +82,12 @@ pub(crate) fn build(from: &Rc<Shell>) -> gtk4::Window {
         .modal(false)
         .build();
     window.add_css_class("about-window");
+    window_style::adopt(from.app().as_deref(), &window);
     let column = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    column.set_margin_top(24);
-    column.set_margin_bottom(24);
-    column.set_margin_start(32);
-    column.set_margin_end(32);
+    column.set_margin_top(28);
+    column.set_margin_bottom(22);
+    column.set_margin_start(40);
+    column.set_margin_end(40);
     if let Some(picture) = avatar() {
         column.append(&picture);
     }
@@ -113,13 +95,16 @@ pub(crate) fn build(from: &Rc<Shell>) -> gtk4::Window {
     for (i, text) in lines.iter().enumerate() {
         let l = gtk4::Label::new(Some(text));
         l.set_selectable(false);
-        if i == 0 {
-            l.add_css_class("about-title");
+        match i {
+            0 => l.add_css_class("about-title"),
+            1 => l.add_css_class("dim-label"),
+            _ => {}
         }
         column.append(&l);
     }
     let links = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     links.set_halign(gtk4::Align::Center);
+    links.set_margin_top(10);
     links.append(&link(
         "Licence",
         format!("{}/blob/main/LICENSE", repository()),
