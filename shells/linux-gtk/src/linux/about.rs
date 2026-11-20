@@ -125,6 +125,11 @@ pub(crate) fn build(from: &Rc<Shell>) -> gtk4::Window {
         format!("{}/blob/main/LICENSE", repository()),
         &window,
     ));
+    links.append(&link(
+        "Theme credits",
+        format!("{}/blob/main/THIRD-PARTY-THEMES.md", repository()),
+        &window,
+    ));
     links.append(&link("Source code", repository().to_owned(), &window));
     column.append(&links);
     window.set_child(Some(&column));
@@ -206,6 +211,10 @@ mod tests {
     #[test]
     fn only_https_links_open() {
         assert!(link_allowed(&format!("{}/blob/main/LICENSE", repository())));
+        assert!(link_allowed(&format!(
+            "{}/blob/main/THIRD-PARTY-THEMES.md",
+            repository()
+        )));
         assert!(!link_allowed("http://example.com"));
         assert!(!link_allowed("file:///etc/passwd"));
         assert!(!link_allowed("https://a b"));
