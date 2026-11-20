@@ -790,26 +790,47 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
             "settings_read_only",
             format!("env: {env} opened={opened}; keybinds: {keybinds}"),
         );
-        // The picker saves the theme to the file and drops the session's.
-        let picked = settings_ui(&|s| {
+        // The row's button opens the theme chooser, which saves the theme
+        // to the file and drops the session's.
+        let chooser = settings_ui(&|s| {
             s.select_page("appearance");
-            let Some(d) = s
+            let button = s
                 .control("theme")
-                .and_then(|c| c.downcast::<gtk4::DropDown>().ok())
-            else {
-                return "no-dropdown".into();
-            };
-            let Some(list) = d.model().and_downcast::<gtk4::StringList>() else {
-                return "no-list".into();
-            };
-            match (0..list.n_items()).find(|i| list.string(*i).as_deref() == Some("Abyssal")) {
-                Some(i) => {
-                    d.set_selected(i);
-                    "picked".into()
+                .and_then(|c| super::super::settings_ui::find_named(&c, "choose_theme"))
+                .and_then(|b| b.downcast::<gtk4::Button>().ok());
+            match button {
+                Some(b) => {
+                    b.emit_clicked();
+                    "button".into()
                 }
-                None => "no-abyssal".into(),
+                None => "no-button".into(),
             }
         });
+        let picked = if chooser == "button" {
+            use super::super::theme_chooser::Press;
+            wait(patient(5), || app.theme_chooser.borrow().is_some()).await;
+            let ready = wait(patient(10), || {
+                app.theme_chooser
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|c| c.loaded())
+            })
+            .await;
+            let chosen = app.theme_chooser.borrow().as_ref().is_some_and(|c| {
+                let found = c.select("abyssal");
+                if found {
+                    c.press(Press::Single);
+                }
+                found
+            });
+            match (ready, chosen) {
+                (true, true) => "picked".to_owned(),
+                (false, _) => "no-list".to_owned(),
+                (_, false) => "no-abyssal".to_owned(),
+            }
+        } else {
+            chooser
+        };
         let saved = wait(patient(5), || {
             plan.config
                 .as_ref()
@@ -831,6 +852,15 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
             "settings_theme",
             format!("{picked} saved={saved} session_cleared={session_cleared} applied={applied}"),
         );
+        let chooser = app
+            .theme_chooser
+            .borrow()
+            .as_ref()
+            .map(|c| c.window.clone());
+        if let Some(w) = chooser {
+            w.close();
+            wait(patient(3), || app.theme_chooser.borrow().is_none()).await;
+        }
         // A toggle: cursor.blink.
         let toggled = settings_control(&app, "cursor", "cursor.blink", |c| {
             c.downcast_ref::<gtk4::Switch>()

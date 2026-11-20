@@ -449,6 +449,11 @@ impl Inner {
 
     /// The control for a row, wired to write its key.
     fn control_for(self: &Rc<Self>, r: &SettingRow) -> gtk4::Widget {
+        // The theme is chosen in the theme chooser, which also edits a
+        // dark and light pair: its row always has the button.
+        if r.widget == Widget::Theme {
+            return self.theme_control(r);
+        }
         if let Some(reason) = r.read_only_reason() {
             return self.open_config_control(reason);
         }

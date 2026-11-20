@@ -1965,6 +1965,11 @@ fn theme_chooser_under_xvfb() {
         ),
         "typing searches, the arrows move, Enter uses the theme, Escape clears the search"
     );
+    assert_eq!(
+        run.want("chooser_glass"),
+        "picked=true saved=true styled=true slider=72/95",
+        "glass is written, the chooser turns to glass, the slider shows the glass default"
+    );
     assert_eq!(run.want("chooser_opacity"), "saved=true status=\"\"");
     assert_eq!(run.want("chooser_closed"), "closed=true windows=0");
     assert_eq!(

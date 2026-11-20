@@ -387,7 +387,27 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         }
     }
 
-    // ---- the window's look goes through the same path.
+    // ---- the window's look goes through the same path. Glass: the
+    // slider shows what the window really has, and the window itself
+    // turns to glass with the others.
+    let picked = with(&|c| c.set_style("glass").to_string());
+    let glass = wait(patient(5), || file(&plan).contains("style = \"glass\"")).await;
+    let styled = wait(patient(5), || {
+        super::super::window_style::installed().is_some_and(|c| c.glass)
+    })
+    .await;
+    sleep(900).await;
+    say(
+        &lines,
+        "chooser_glass",
+        format!(
+            "picked={picked} saved={glass} styled={styled} slider={}",
+            with(&|c| c
+                .opacity()
+                .map_or_else(|| "none".into(), |(v, top)| format!("{v:.0}/{top:.0}")))
+        ),
+    );
+    shot(&win, &plan, &lines, "chooser-glass");
     with(&|c| {
         c.set_opacity(85.0);
         String::new()

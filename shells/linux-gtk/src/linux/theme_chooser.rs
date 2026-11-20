@@ -299,6 +299,15 @@ pub(crate) fn edit_opacity(percent: f64) -> Edit {
     Edit::set("window.opacity", Value::Float(p / 100.0))
 }
 
+/// The slider's highest value under glass, in percent: a glass window is
+/// never fully opaque, and a setting of 1 means the glass default.
+pub(crate) const GLASS_OPACITY_MAX: f64 = 95.0;
+
+/// The help beside the slider: the settings model's text gives the range
+/// as a fraction, which does not fit a slider in percent.
+pub(crate) const OPACITY_HELP: &str =
+    "How opaque the window's background is. Text and coloured areas stay opaque.";
+
 /// The slider's value in percent for a `window.opacity` value.
 pub(crate) fn opacity_percent(v: Option<&Value>) -> f64 {
     let f = match v {
@@ -307,6 +316,25 @@ pub(crate) fn opacity_percent(v: Option<&Value>) -> f64 {
         _ => 1.0,
     };
     (f * 100.0).round().clamp(OPACITY_RANGE.0, OPACITY_RANGE.1)
+}
+
+/// What the slider shows for a `window.opacity` value: the opacity the
+/// window really has, in percent, and the slider's highest value. Under
+/// glass a setting of 1 (or none) is the glass default.
+pub(crate) fn opacity_shown(v: Option<&Value>, glass: bool) -> (f64, f64) {
+    if !glass {
+        return (opacity_percent(v), OPACITY_RANGE.1);
+    }
+    let f = match v {
+        Some(Value::Float(f)) => *f as f32,
+        Some(Value::Integer(i)) => *i as f32,
+        _ => 1.0,
+    };
+    let percent = (f64::from(crabitty_core::apply::glass_opacity(f)) * 100.0).round();
+    (
+        percent.clamp(OPACITY_RANGE.0, GLASS_OPACITY_MAX),
+        GLASS_OPACITY_MAX,
+    )
 }
 
 /// The six swatches of a row: background, text, accent and three palette
@@ -928,7 +956,9 @@ impl Chooser {
             .default_width(1100)
             .default_height(780)
             .build();
-        window.add_css_class("app-window");
+        // One of our windows: the shared style sheet draws it from the
+        // theme, solid or glass.
+        super::window_style::adopt(Some(app), &window);
         window.add_css_class("theme-chooser");
         // The fixed part of the style sheet once per process, when the
         // chooser first opens.
@@ -1168,6 +1198,21 @@ impl Chooser {
         Self { window, inner }
     }
 
+    /// The config was reloaded: read it again (from a fresh main-loop
+    /// turn).
+    pub(crate) fn refresh_later(&self) {
+        self.inner.refresh_later();
+    }
+
+    /// Closes the window when the process stops.
+    pub(crate) fn destroy(&self) {
+        gtk4::style_context_remove_provider_for_display(
+            &WidgetExt::display(&self.window),
+            &self.inner.css,
+        );
+        self.window.destroy();
+    }
+
     /// Whether the list of themes has arrived (tests).
     pub(crate) fn loaded(&self) -> bool {
         self.inner.state.borrow().themes.is_some()
@@ -1235,6 +1280,28 @@ impl Chooser {
             Press::Dark => self.inner.dark.button.emit_clicked(),
             Press::Light => self.inner.light.button.emit_clicked(),
         }
+    }
+
+    /// Picks a window style by its config value (tests).
+    pub(crate) fn set_style(&self, value: &str) -> bool {
+        let Some(s) = &self.inner.style else {
+            return false;
+        };
+        match s.values.iter().position(|v| v == value) {
+            Some(i) => {
+                s.control.set_selected(i as u32);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The opacity slider's value and its highest value, in percent (tests).
+    pub(crate) fn opacity(&self) -> Option<(f64, f64)> {
+        self.inner
+            .opacity
+            .as_ref()
+            .map(|o| (o.control.value(), o.control.adjustment().upper()))
     }
 
     /// Moves the opacity slider (tests).
@@ -1322,7 +1389,9 @@ fn opacity_row(model: &SettingsModel) -> (Option<gtk4::Box>, Option<OpacityRow>)
     let value = gtk4::Label::new(None);
     value.set_width_chars(5);
     value.set_xalign(1.0);
-    let (text, note) = setting_text_column(r);
+    let mut shown = r.clone();
+    shown.help = OPACITY_HELP.into();
+    let (text, note) = setting_text_column(&shown);
     let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
     line.append(&text);
     line.append(&control);
@@ -1778,7 +1847,11 @@ impl Inner {
             s.note.set_visible(note_for(r).is_some());
         }
         if let (Some(o), Some(r)) = (&self.opacity, model.row("window.opacity")) {
-            let percent = opacity_percent(r.current.as_ref());
+            let glass = model
+                .row("window.style")
+                .is_some_and(|s| matches!(&s.current, Some(Value::String(v)) if v == "glass"));
+            let (percent, highest) = opacity_shown(r.current.as_ref(), glass);
+            o.control.set_range(OPACITY_RANGE.0, highest);
             o.control.set_value(percent);
             o.value.set_text(&format!("{percent:.0}%"));
             o.control.set_sensitive(editable(r));
@@ -2259,6 +2332,27 @@ mod tests {
         assert_eq!(opacity_percent(Some(&Value::Float(0.05))), 30.0);
         assert_eq!(opacity_percent(Some(&Value::Integer(1))), 100.0);
         assert_eq!(opacity_percent(None), 100.0);
+        // Solid: the setting as it is. Glass: what the window really has,
+        // and never fully opaque.
+        assert_eq!(opacity_shown(None, false), (100.0, 100.0));
+        assert_eq!(
+            opacity_shown(Some(&Value::Float(0.6)), false),
+            (60.0, 100.0)
+        );
+        let glass = (f64::from(crabitty_core::apply::GLASS_OPACITY) * 100.0).round();
+        assert_eq!(opacity_shown(None, true), (glass, GLASS_OPACITY_MAX));
+        assert_eq!(
+            opacity_shown(Some(&Value::Float(1.0)), true),
+            (glass, GLASS_OPACITY_MAX)
+        );
+        assert_eq!(
+            opacity_shown(Some(&Value::Float(0.85)), true),
+            (85.0, GLASS_OPACITY_MAX)
+        );
+        assert_eq!(
+            opacity_shown(Some(&Value::Float(0.99)), true),
+            (GLASS_OPACITY_MAX, GLASS_OPACITY_MAX)
+        );
     }
 
     #[test]

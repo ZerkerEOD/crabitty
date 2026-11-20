@@ -631,6 +631,24 @@ pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
         &[" button:active", " button:checked"],
         &format!("background-color: {};", t(tint::BUTTON_ACTIVE)),
     );
+    // A linked group of toggle buttons is one control in segments: square
+    // inner corners, one line between neighbours, and the chosen segment
+    // marked with the accent.
+    s.rule(
+        w,
+        &[" .linked > button:not(:first-child)"],
+        "border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px;",
+    );
+    s.rule(
+        w,
+        &[" .linked > button:not(:last-child)"],
+        "border-top-right-radius: 0; border-bottom-right-radius: 0;",
+    );
+    s.rule(
+        w,
+        &[" .linked > button:checked"],
+        &format!("box-shadow: inset 0 -2px 0 0 {ring};"),
+    );
     s.rule(
         w,
         &[" button:focus-visible"],

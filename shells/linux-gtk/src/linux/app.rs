@@ -203,6 +203,9 @@ impl App {
             if let Some(st) = self.settings.borrow().as_ref() {
                 st.refresh_later();
             }
+            if let Some(c) = self.theme_chooser.borrow().as_ref() {
+                c.refresh_later();
+            }
             if let Some(crabitty_config::ReloadEvent::Applied { config, .. }) = reloads
                 .iter()
                 .rfind(|e| matches!(e, crabitty_config::ReloadEvent::Applied { .. }))
@@ -295,6 +298,9 @@ impl App {
         }
         if let Some(w) = self.about.borrow_mut().take() {
             w.destroy();
+        }
+        if let Some(c) = self.theme_chooser.borrow_mut().take() {
+            c.destroy();
         }
         self.panels.borrow_mut().close_all();
         waker::set_handler(None);
