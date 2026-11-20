@@ -54,7 +54,7 @@ crabitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 crabitty-plugin-host = { version = "0.0.0", path = "../plugin-host", default-features = false }
 crabitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 crabitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
-wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
+wasmtime = { version = "=48.0.10", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
 # The end-to-end tests (`tests/end_to_end.rs`): `ls --json` against its
 # schema (with serde_json above), signals to the daemon.
 regex = "1.13.1"

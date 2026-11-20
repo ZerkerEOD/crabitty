@@ -6,7 +6,7 @@ deps() { cargo tree "$@" --prefix none --format '{p}' | awk '{print $1}' | sort 
 
 # ADR 0101 as amended by ADR 0127: the rig never enters a product crate; the
 # oracle's wasmtime (50.x) only in the rig.
-oracle_users=$(deps --workspace -i wasmtime@50.0.1 -e normal,build | grep '^crabitty-' || true)
+oracle_users=$(deps --workspace -i wasmtime@50.0.3 -e normal,build | grep '^crabitty-' || true)
 rig_users=$(deps --workspace -i crabitty-vt-conformance -e all)
 if [[ "$oracle_users" != crabitty-vt-conformance ]]; then
     echo "the oracle's wasmtime reaches: $oracle_users"; exit 1
@@ -19,7 +19,7 @@ fi
 # the plugin tool, the test kit, the GUI and the shells, and (since Phase 5,
 # remote-sessions spec 3.2) the session daemon, which hosts plugins, and the
 # session executable.
-users=$(deps --workspace -i wasmtime@48.0.8 -e normal,build | grep '^crabitty-' || true)
+users=$(deps --workspace -i wasmtime@48.0.10 -e normal,build | grep '^crabitty-' || true)
 allowed='^crabitty-(plugin-host|plugin-tool|plugin-testkit|gui|shell-gtk|shell-windows|sessiond|session)$'
 for u in $users; do
     [[ "$u" =~ $allowed ]] || { echo "wasmtime reaches $u"; exit 1; }
