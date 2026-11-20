@@ -1704,6 +1704,13 @@ impl SearchBar {
             style.border,
             crabitty_render::RectKind::Hollow,
         ));
+        if let Some(edge) = style.edge {
+            out.push(rect(
+                [x + b, y + b, w - 2.0 * b, b],
+                edge,
+                crabitty_render::RectKind::Solid,
+            ));
+        }
         out.push(ChromeItem::Icon {
             icon: ChromeIcon::Search,
             rect: crate::chrome::icon_box([x, y, 2.0 * cw, h], m.scale),

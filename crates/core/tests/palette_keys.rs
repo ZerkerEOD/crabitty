@@ -240,6 +240,86 @@ fn overlay_items() {
     );
 }
 
+/// A glass window's palette: a nearly opaque panel (nothing blurs what
+/// is under it, so the text needs it), a translucent border and
+/// selection, a light line under the top border, opaque text, and the
+/// same items as the opaque palette but for that line.
+#[test]
+fn glass_overlay_items() {
+    use crabitty_core::chrome::glass;
+    let alpha = |a: f32| (255.0 * a).round() as u8;
+    let (fg, bg, accent) = ([0xee; 3], [0x11; 3], [0xc0, 0x20, 0x40]);
+    let plain = OverlayStyle::derive(fg, bg, accent);
+    assert_eq!(plain.edge, None);
+    let g = OverlayStyle::glass(fg, bg, accent);
+    assert_eq!(&g.background[..3], &plain.background[..3]);
+    assert_eq!(g.background[3], alpha(glass::OVERLAY));
+    assert!(g.background[3] >= 217 && g.background[3] < 255);
+    assert_eq!(g.border, [0xee, 0xee, 0xee, alpha(glass::OVERLAY_BORDER)]);
+    assert_eq!(
+        g.selected_background,
+        [0xc0, 0x20, 0x40, alpha(glass::OVERLAY_SELECTED)]
+    );
+    assert_eq!(g.edge, Some([0xee, 0xee, 0xee, alpha(glass::OVERLAY_EDGE)]));
+    assert_eq!(
+        (g.foreground, g.dim, g.accent, g.error),
+        (plain.foreground, plain.dim, plain.accent, plain.error)
+    );
+    assert_eq!(g.accent[3], 255);
+    // A light theme catches the light in white, not in its dark text.
+    let light = OverlayStyle::glass([0x30, 0x28, 0x24], [0xf8, 0xf0, 0xe8], accent);
+    assert_eq!(
+        light.edge,
+        Some([255, 255, 255, alpha(glass::OVERLAY_EDGE)])
+    );
+
+    let mut p = actions_palette();
+    type_str(&mut p, "tab");
+    let area = [0.0, 30.0, 1000.0, 600.0];
+    let items = p.overlay(area, &metrics(), &g, None);
+    let solid = p.overlay(area, &metrics(), &plain, None);
+    assert_eq!(items.len(), solid.len() + 1, "one more rectangle");
+    let ChromeItem::Rect { rect: panel, .. } = items[0] else {
+        panic!("first item is the panel");
+    };
+    let edge = ChromeItem::Rect {
+        rect: [panel[0] + 1.0, panel[1] + 1.0, panel[2] - 2.0, 1.0],
+        color: g.edge.unwrap(),
+        kind: RectKind::Solid,
+        border: 0.0,
+    };
+    assert_eq!(items[2], edge);
+    // The selected row: the accent wash and its opaque left edge.
+    let selected: Vec<[f32; 4]> = items
+        .iter()
+        .filter_map(|i| match i {
+            ChromeItem::Rect { rect, color, .. } if *color == g.selected_background => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(selected.len(), 1);
+    let row = selected[0];
+    assert!(items.iter().any(|i| matches!(
+        i,
+        ChromeItem::Rect { rect, color, .. }
+            if *color == g.accent && *rect == [row[0], row[1], 2.0, row[3]]
+    )));
+    for i in &items {
+        match i {
+            ChromeItem::Text(t) => assert_eq!(t.color[3], 255, "{}", t.text),
+            ChromeItem::Icon { color, .. } => assert_eq!(color[3], 255),
+            ChromeItem::Rect { .. } => {}
+        }
+    }
+    // A text prompt has the line too.
+    let prompt = Palette::text_prompt(TextPrompt::RenameTab, "x");
+    let items = prompt.overlay([0.0, 0.0, 800.0, 600.0], &metrics(), &g, None);
+    assert!(items.iter().any(|i| matches!(
+        i,
+        ChromeItem::Rect { color, .. } if Some(*color) == g.edge
+    )));
+}
+
 #[test]
 fn tabs_mode_uses_window_entries() {
     let reg = ActionRegistry::new();

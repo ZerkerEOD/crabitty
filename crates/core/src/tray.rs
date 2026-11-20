@@ -16,7 +16,7 @@
 //!   a "+N more" chip;
 //! - the collapse/expand button at the right end of the title line.
 
-use crabitty_render::{ChromeIcon, ChromeItem, ChromeText, TextAlign};
+use crabitty_render::{ChromeIcon, ChromeItem, ChromeText, RectKind, TextAlign};
 
 use crate::chrome::{ChromeColors, icon_box, px, solid};
 use crate::layout::{PaneId, Rect};
@@ -43,6 +43,9 @@ pub mod metrics {
     pub const MARKER: u16 = 14;
     /// The unseen bar on a card's left edge.
     pub const UNSEEN_BAR: u16 = 2;
+    /// The space between a card's cell and the pane drawn in it under
+    /// the glass window style.
+    pub const CARD_GAP: u16 = 2;
 }
 
 /// What one card shows.
@@ -239,8 +242,13 @@ pub fn tray_items(
     }
     let a = if view.focused { 1.0 } else { 0.6 };
     let border = px(1, scale).max(1).min(bh);
-    out.push(solid(layout.band, colors.bar));
-    out.push(solid([bx, by, bw, border], colors.divider));
+    let glass = colors.glass.as_ref();
+    out.push(solid(layout.band, glass.map_or(colors.bar, |g| g.tray)));
+    out.push(solid(
+        [bx, by, bw, border],
+        glass.map_or(colors.divider, |g| g.hairline),
+    ));
+    let hover_bg = glass.map_or(colors.hover, |g| g.button_hover);
     let pad = px(PAD, scale);
     let marker = px(MARKER, scale);
     for (i, (id, card, close)) in layout.cards.iter().enumerate() {
@@ -248,16 +256,47 @@ pub fn tray_items(
             continue;
         };
         let [cx, cy, cw, ch] = *card;
-        if matches!(hover, TrayHit::Card(h) | TrayHit::Close(h) if h == *id) {
+        let hovered = matches!(hover, TrayHit::Card(h) | TrayHit::Close(h) if h == *id);
+        if let Some(g) = glass {
+            // A pane of glass per card, a little inside its cell so two
+            // cards do not share an edge; the one under the pointer has
+            // its border in the accent colour.
+            let gap = px(CARD_GAP, scale);
+            if cw > 2 * gap + 2 * border && ch > 2 * gap + 2 * border {
+                let pane = [cx + gap, cy + gap, cw - 2 * gap, ch - 2 * gap];
+                out.push(solid(pane, g.card));
+                out.push(ChromeItem::Rect {
+                    rect: rectf(pane),
+                    color: if hovered {
+                        colors.accent
+                    } else {
+                        g.card_border
+                    },
+                    kind: RectKind::Hollow,
+                    border: border as f32,
+                });
+            }
+        } else if hovered {
             out.push(solid(*card, colors.hover));
         }
         if t.unseen {
+            // On glass the bar is the left edge of the card's pane.
+            let gap = if glass.is_some() {
+                px(CARD_GAP, scale).min(ch / 2)
+            } else {
+                0
+            };
             out.push(solid(
-                [cx, cy, px(UNSEEN_BAR, scale).min(cw), ch],
+                [
+                    cx + gap,
+                    cy + gap,
+                    px(UNSEEN_BAR, scale).min(cw),
+                    ch - 2 * gap,
+                ],
                 colors.accent,
             ));
         }
-        if i + 1 < layout.cards.len() || layout.more.is_some() {
+        if glass.is_none() && (i + 1 < layout.cards.len() || layout.more.is_some()) {
             let sw = px(1, scale).max(1);
             let inset = ch / 6;
             out.push(solid(
@@ -317,7 +356,7 @@ pub fn tray_items(
             bold: false,
         }));
         if hover == TrayHit::Close(*id) {
-            out.push(solid(*close, colors.hover));
+            out.push(solid(*close, hover_bg));
         }
         out.push(ChromeItem::Icon {
             icon: ChromeIcon::Close,
@@ -344,7 +383,7 @@ pub fn tray_items(
     }
     if let Some((r, n)) = layout.more {
         if hover == TrayHit::More {
-            out.push(solid(r, colors.hover));
+            out.push(solid(r, hover_bg));
         }
         out.push(ChromeItem::Text(ChromeText {
             text: format!("+{n} more"),
@@ -355,7 +394,7 @@ pub fn tray_items(
         }));
     }
     if hover == TrayHit::Toggle {
-        out.push(solid(layout.toggle, colors.hover));
+        out.push(solid(layout.toggle, hover_bg));
     }
     out.push(ChromeItem::Icon {
         icon: if view.expanded {
@@ -466,6 +505,89 @@ mod tests {
                 .filter(|i| matches!(i, ChromeItem::Text(t) if t.text.len() == 1))
                 .count();
             assert_eq!(previews, want);
+        }
+    }
+
+    /// A glass tray: the band a tint of the bar, each card a pane with a
+    /// border a little inside its cell, the card under the pointer with
+    /// its border in the accent, no separators, and the text opaque.
+    #[test]
+    fn glass_cards_are_bordered_panes_on_a_tinted_band() {
+        let c = crabitty_config::model::Colors::default();
+        let plain_colors = ChromeColors::from_config(&c);
+        let colors = ChromeColors::glass(&c);
+        let g = colors.glass.unwrap();
+        let tw = |s: &str| s.chars().count() as u32 * 8;
+        for scale in [1.0f32, 2.0] {
+            let cell = (16.0 * scale) as u32;
+            let mut v = view(2, true);
+            v.tasks[1].unseen = true;
+            let band = [
+                0,
+                300,
+                (600.0 * scale) as u32,
+                band_height(true, 3, cell, scale),
+            ];
+            let l = TrayLayout::compute(&v, band, scale);
+            let line = px(1, scale).max(1);
+            let gap = px(metrics::CARD_GAP, scale);
+            let hovered = TrayHit::Card(v.tasks[0].id);
+            let items = tray_items(&v, &l, &colors, hovered, scale, cell, &tw);
+            assert_eq!(items[0], solid(band, g.tray));
+            assert_eq!(items[1], solid([0, 300, band[2], line], g.hairline));
+            assert!(g.tray[3] < 255 && g.card[3] < 255 && g.card_border[3] < 255);
+            let mut borders = Vec::new();
+            for (i, (_, card, _)) in l.cards.iter().enumerate() {
+                let [cx, cy, cw, ch] = *card;
+                let pane = [cx + gap, cy + gap, cw - 2 * gap, ch - 2 * gap];
+                assert!(items.contains(&solid(pane, g.card)), "card {i}");
+                let want = ChromeItem::Rect {
+                    rect: rectf(pane),
+                    color: if i == 0 { colors.accent } else { g.card_border },
+                    kind: RectKind::Hollow,
+                    border: line as f32,
+                };
+                assert!(items.contains(&want), "card {i}");
+                borders.push(want);
+                if i == 1 {
+                    // The unseen bar is the pane's left edge.
+                    let bar = [pane[0], pane[1], px(metrics::UNSEEN_BAR, scale), pane[3]];
+                    assert!(items.contains(&solid(bar, colors.accent)));
+                }
+            }
+            let mut rects = 0;
+            for i in &items {
+                match i {
+                    ChromeItem::Rect { rect, color, .. } => {
+                        rects += 1;
+                        assert!(color[3] < 255 || *color == colors.accent, "{rect:?}");
+                        assert_ne!(*color, plain_colors.divider, "a separator: {rect:?}");
+                        assert!(rect[1] >= 300.0 && rect[1] + rect[3] <= (300 + band[3]) as f32);
+                        assert!(rect[0] >= 0.0 && rect[0] + rect[2] <= band[2] as f32);
+                    }
+                    ChromeItem::Text(t) => assert_eq!(t.color[3], 255, "{}", t.text),
+                    ChromeItem::Icon { color, .. } => assert_eq!(color[3], 255),
+                }
+            }
+            // The same text as the opaque tray, and per card one rectangle
+            // more than it draws (pane and border for hover and separator).
+            let plain = tray_items(&v, &l, &plain_colors, hovered, scale, cell, &tw);
+            let texts = |items: &[ChromeItem]| -> Vec<String> {
+                items
+                    .iter()
+                    .filter_map(|i| match i {
+                        ChromeItem::Text(t) => Some(t.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            assert_eq!(texts(&items), texts(&plain));
+            let plain_rects = plain
+                .iter()
+                .filter(|i| matches!(i, ChromeItem::Rect { .. }))
+                .count();
+            assert_eq!(items.len() - plain.len(), rects - plain_rects);
+            assert_eq!(rects - plain_rects, 2);
         }
     }
 }

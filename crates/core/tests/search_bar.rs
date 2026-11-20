@@ -204,6 +204,33 @@ fn overlay_items() {
         );
         assert!(r[1] >= pane[1]);
     }
+    // On a glass window: the same bar with a light line under its top
+    // border, inside the pane, and opaque text.
+    let glass = OverlayStyle::glass([0xdd; 3], [0x22; 3], [0x30, 0x90, 0xf0]);
+    let on_glass = bar.overlay(pane, &m, &glass, None);
+    assert_eq!(on_glass.len(), items.len() + 1);
+    let edges: Vec<[f32; 4]> = on_glass
+        .iter()
+        .filter_map(|i| match i {
+            ChromeItem::Rect { rect, color, .. } if Some(*color) == glass.edge => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edges.len(), 1);
+    let ChromeItem::Rect { rect: panel, .. } = on_glass[0] else {
+        panic!("first item is the panel");
+    };
+    assert_eq!(
+        edges[0],
+        [panel[0] + 1.0, panel[1] + 1.0, panel[2] - 2.0, 1.0]
+    );
+    for i in &on_glass {
+        match i {
+            ChromeItem::Text(t) => assert_eq!(t.color[3], 255, "{}", t.text),
+            ChromeItem::Icon { color, .. } => assert_eq!(color[3], 255),
+            ChromeItem::Rect { .. } => {}
+        }
+    }
     // A narrow pane (24 columns): the short count, never a cut-off one
     // ("3 match…" was shown).
     let narrow = bar.overlay([0.0, 0.0, 24.0 * 8.0, 400.0], &m, &style, None);

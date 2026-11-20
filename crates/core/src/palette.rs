@@ -245,6 +245,9 @@ pub struct OverlayStyle {
     pub accent: [u8; 4],
     /// Error text (invalid regular expression).
     pub error: [u8; 4],
+    /// A light line just inside the top border, the edge of a pane of
+    /// glass ([`OverlayStyle::glass`]); `None` draws none.
+    pub edge: Option<[u8; 4]>,
 }
 
 fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 4] {
@@ -264,6 +267,25 @@ impl OverlayStyle {
             selected_background: mix(background, accent, 0.35),
             accent: mix(accent, accent, 0.0),
             error: mix([0xe0, 0x5a, 0x5a], foreground, 0.1),
+            edge: None,
+        }
+    }
+
+    /// The overlay colours of a glass window: [`derive`](Self::derive)
+    /// with a slightly see-through background, a translucent border and
+    /// selection and a light top edge, at the alphas of
+    /// [`crate::chrome::glass`]. Text keeps its opaque colours.
+    pub fn glass(foreground: [u8; 3], background: [u8; 3], accent: [u8; 3]) -> Self {
+        use crate::chrome::{glass, glass_edge, tint};
+        let base = Self::derive(foreground, background, accent);
+        let fg = base.foreground;
+        let bg = mix(background, background, 0.0);
+        Self {
+            background: tint(base.background, glass::OVERLAY),
+            border: tint(fg, glass::OVERLAY_BORDER),
+            selected_background: tint(base.accent, glass::OVERLAY_SELECTED),
+            edge: Some(tint(glass_edge(bg, fg), glass::OVERLAY_EDGE)),
+            ..base
         }
     }
 }
@@ -661,6 +683,9 @@ impl Palette {
         let height = row_h * (1 + header + list_rows) as f32 + if list_rows > 0 { b } else { 0.0 };
         out.push(rect([x, y, width, height], style.background));
         out.push(frame([x, y, width, height], style.border, b));
+        if let Some(edge) = style.edge {
+            out.push(rect([x + b, y + b, width - 2.0 * b, b], edge));
+        }
         // Who asks: host text, bold, on its own line
         // above anything the plugin supplied.
         let y = if let Some(h) = &self.header {

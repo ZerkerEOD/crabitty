@@ -622,6 +622,127 @@ pub struct ChromeColors {
     pub chip: [u8; 4],
     /// The same while hovered or pressed.
     pub chip_hover: [u8; 4],
+    /// The translucent colours of a glass window ([`ChromeColors::glass`]);
+    /// `None` draws the opaque chrome.
+    pub glass: Option<GlassColors>,
+}
+
+/// The glass look (`window.style = "glass"`): how strongly each part of
+/// the chrome tints what shows through the window. Each value is the
+/// alpha, 0 to 1, of a theme colour (named per constant); the compositor
+/// blurs what is behind, the chrome only tints it and draws thin edges.
+/// Text and icons stay opaque. Our choice, tuned by eye over a blurred
+/// picture with a dark and a light theme.
+pub mod glass {
+    /// How far the quieter text (unselected tabs, status items, a card's
+    /// status and preview) moves towards the text colour: what shows
+    /// through can be bright, and grey text gets lost on it.
+    pub const TEXT: f32 = 0.5;
+    /// The strip: the bar colour.
+    pub const STRIP: f32 = 0.58;
+    /// The line along the strip's bottom edge and between two plain
+    /// tabs: the text colour.
+    pub const HAIRLINE: f32 = 0.10;
+    /// The selected tab's fill on a dark theme: the text colour.
+    pub const TAB: f32 = 0.10;
+    /// The selected tab's fill on a light theme: white (dark text at a
+    /// low alpha would make the selected tab the darkest one).
+    pub const TAB_LIGHT: f32 = 0.45;
+    /// The selected tab's light side edges: the text colour on a dark
+    /// theme, white on a light one.
+    pub const TAB_EDGE: f32 = 0.22;
+    /// A hovered tab's fill on a dark theme: the text colour.
+    pub const TAB_HOVER: f32 = 0.06;
+    /// A hovered tab's fill on a light theme: white.
+    pub const TAB_HOVER_LIGHT: f32 = 0.22;
+    /// The glow under the selected tab's accent bar, one row each going
+    /// away from the bar: the accent colour.
+    pub const GLOW: [f32; 6] = [0.60, 0.42, 0.28, 0.17, 0.09, 0.04];
+    /// The hover background of the strip's buttons and of a tab's close
+    /// button, and a pane-count badge: the text colour.
+    pub const BUTTON_HOVER: f32 = 0.14;
+    /// A clickable status item's fill: the text colour.
+    pub const CHIP: f32 = 0.08;
+    /// Its border: the text colour.
+    pub const CHIP_BORDER: f32 = 0.14;
+    /// Its fill while hovered or pressed: the text colour.
+    pub const CHIP_HOVER: f32 = 0.14;
+    /// The border of a warning or error status item: that state's colour.
+    pub const CHIP_TONE_BORDER: f32 = 0.5;
+    /// The tray's band: the bar colour.
+    pub const TRAY: f32 = 0.66;
+    /// A tray card's fill: the text colour.
+    pub const CARD: f32 = 0.07;
+    /// A tray card's border: the text colour. The card under the pointer
+    /// takes the accent colour, opaque.
+    pub const CARD_BORDER: f32 = 0.12;
+    /// The palette's and the search bar's background. Nothing blurs the
+    /// text under them, so they stay nearly opaque.
+    pub const OVERLAY: f32 = 0.92;
+    /// Their border: the text colour.
+    pub const OVERLAY_BORDER: f32 = 0.16;
+    /// Their light top edge: the text colour on a dark theme, white on a
+    /// light one.
+    pub const OVERLAY_EDGE: f32 = 0.22;
+    /// The palette's selected row and a search switch that is on: the
+    /// accent colour.
+    pub const OVERLAY_SELECTED: f32 = 0.34;
+}
+
+/// The chrome colours of a glass window, straight sRGB RGBA: theme
+/// colours at the alphas of [`glass`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlassColors {
+    /// The strip's tint.
+    pub strip: [u8; 4],
+    /// The strip's bottom line and the separator between plain tabs.
+    pub hairline: [u8; 4],
+    /// Selected tab fill.
+    pub tab: [u8; 4],
+    /// Selected tab side edges.
+    pub tab_edge: [u8; 4],
+    /// Hovered tab fill.
+    pub tab_hover: [u8; 4],
+    /// The rows of glow under the accent bar, nearest first.
+    pub glow: [[u8; 4]; 6],
+    /// Hover background of buttons, pane-count badge.
+    pub button_hover: [u8; 4],
+    /// Clickable status item fill.
+    pub chip: [u8; 4],
+    /// Its border.
+    pub chip_border: [u8; 4],
+    /// Its fill while hovered or pressed.
+    pub chip_hover: [u8; 4],
+    /// The tray's tint.
+    pub tray: [u8; 4],
+    /// Tray card fill.
+    pub card: [u8; 4],
+    /// Tray card border.
+    pub card_border: [u8; 4],
+}
+
+/// `c` at `alpha` (0..=1) of its own alpha.
+pub(crate) fn tint(c: [u8; 4], alpha: f32) -> [u8; 4] {
+    dim(c, alpha.clamp(0.0, 1.0))
+}
+
+/// Whether `background` is lighter than `foreground` (a light theme),
+/// by relative luminance of the sRGB values (no gamma: only the order
+/// matters).
+pub(crate) fn light_theme(background: [u8; 4], foreground: [u8; 4]) -> bool {
+    let luma =
+        |c: [u8; 4]| 0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2]);
+    luma(background) > luma(foreground)
+}
+
+/// The colour of a glass surface's light edge: the text colour on a dark
+/// theme, white on a light one (dark text would draw a shadow there).
+pub(crate) fn glass_edge(background: [u8; 4], foreground: [u8; 4]) -> [u8; 4] {
+    if light_theme(background, foreground) {
+        [255, 255, 255, 255]
+    } else {
+        foreground
+    }
 }
 
 /// The indicator's background: fixed, not from the theme, so neither a
@@ -661,7 +782,42 @@ impl ChromeColors {
             warning: c.palette.get(3).copied().map_or([0xcd, 0xcd, 0, 255], rgba),
             chip: mix(bar, fg, 0.1),
             chip_hover: mix(bar, fg, 0.2),
+            glass: None,
         }
+    }
+
+    /// The strip colours of a glass window: [`from_config`](Self::from_config)
+    /// with the translucent colours of [`glass`].
+    pub fn glass(c: &Colors) -> Self {
+        let mut colors = Self::from_config(c);
+        let fg = rgba(c.foreground);
+        let light = light_theme(rgba(c.background), fg);
+        let edge = glass_edge(rgba(c.background), fg);
+        colors.inactive_fg = mix(colors.inactive_fg, colors.active_fg, glass::TEXT);
+        colors.glass = Some(GlassColors {
+            strip: tint(colors.bar, glass::STRIP),
+            hairline: tint(fg, glass::HAIRLINE),
+            tab: if light {
+                tint(edge, glass::TAB_LIGHT)
+            } else {
+                tint(fg, glass::TAB)
+            },
+            tab_edge: tint(edge, glass::TAB_EDGE),
+            tab_hover: if light {
+                tint(edge, glass::TAB_HOVER_LIGHT)
+            } else {
+                tint(fg, glass::TAB_HOVER)
+            },
+            glow: glass::GLOW.map(|a| tint(colors.accent, a)),
+            button_hover: tint(fg, glass::BUTTON_HOVER),
+            chip: tint(fg, glass::CHIP),
+            chip_border: tint(fg, glass::CHIP_BORDER),
+            chip_hover: tint(fg, glass::CHIP_HOVER),
+            tray: tint(colors.bar, glass::TRAY),
+            card: tint(fg, glass::CARD),
+            card_border: tint(fg, glass::CARD_BORDER),
+        });
+        colors
     }
 }
 
@@ -770,7 +926,10 @@ pub fn elide_middle(text: &str, room: u32, text_width: &dyn Fn(&str) -> u32) -> 
 /// and the hovered tab, the new-tab and profile buttons and, for a drawn
 /// caption, the window buttons. An unfocused window draws its caption text
 /// at 60% alpha. `transparent_bar` leaves the background out (Windows
-/// backdrop, spec section 16).
+/// backdrop, spec section 16). With [`ChromeColors::glass`] the strip is
+/// tinted glass: a translucent bar with a line along its bottom, the
+/// selected tab a lighter pane with light side edges and a glow under its
+/// accent bar, translucent hover backgrounds, bordered status items.
 pub fn strip_items(
     model: &ChromeModel,
     layout: &StripLayout,
@@ -785,9 +944,22 @@ pub fn strip_items(
         return out;
     }
     let alpha = if model.focused { 1.0 } else { 0.6 };
-    if !transparent_bar {
-        out.push(solid(layout.strip, colors.bar));
+    let glass = colors.glass.as_ref();
+    let line = px(1, scale).max(1);
+    match glass {
+        Some(g) => {
+            let [x, y, w, h] = layout.strip;
+            out.push(solid(layout.strip, g.strip));
+            out.push(solid(
+                [x, (y + h).saturating_sub(line), w, line.min(h)],
+                g.hairline,
+            ));
+        }
+        None if !transparent_bar => out.push(solid(layout.strip, colors.bar)),
+        None => {}
     }
+    // Hover backgrounds: translucent on glass.
+    let hover_bg = glass.map_or(colors.hover, |g| g.button_hover);
     let pad = px(TAB_PADDING, scale);
     let marker = px(MARKER_WIDTH, scale);
     let active_id = model.tabs.get(model.active).map(|t| t.id);
@@ -817,17 +989,20 @@ pub fn strip_items(
             let h = r[3] / 2;
             out.push(solid(
                 [(r[0] + r[2]).saturating_sub(w), r[1] + (r[3] - h) / 2, w, h],
-                colors.divider,
+                glass.map_or(colors.divider, |g| g.hairline),
             ));
         }
         if active {
-            out.push(solid(*r, colors.active_bg));
-            out.push(solid(
-                [r[0], r[1], r[2], px(ACCENT_BAR, scale)],
-                colors.accent,
-            ));
+            let bar = px(ACCENT_BAR, scale);
+            match glass {
+                Some(g) => glass_tab(&mut out, *r, bar, line, colors.accent, g),
+                None => {
+                    out.push(solid(*r, colors.active_bg));
+                    out.push(solid([r[0], r[1], r[2], bar], colors.accent));
+                }
+            }
         } else if hovered {
-            out.push(solid(*r, colors.hover));
+            out.push(solid(*r, glass.map_or(colors.hover, |g| g.tab_hover)));
         }
         let fg = dim(
             if active {
@@ -870,7 +1045,10 @@ pub fn strip_items(
             let h = (r[3] / 2).max(1);
             let bx = text_end.saturating_sub(bw.saturating_sub(gap));
             let rect = [bx, r[1] + (r[3] - h) / 2, bw.saturating_sub(gap), h];
-            out.push(solid(rect, colors.divider));
+            out.push(solid(
+                rect,
+                glass.map_or(colors.divider, |g| g.button_hover),
+            ));
             out.push(ChromeItem::Text(ChromeText {
                 text: badge,
                 rect: rectf(rect),
@@ -893,7 +1071,7 @@ pub fn strip_items(
         }));
         if show_close {
             if state.hover == Some(ChromeHit::TabClose(*id)) {
-                out.push(solid(*close, colors.hover));
+                out.push(solid(*close, hover_bg));
             }
             out.push(ChromeItem::Icon {
                 icon: ChromeIcon::Close,
@@ -924,23 +1102,18 @@ pub fn strip_items(
             color: fg,
         });
     };
-    button(
-        ChromeHit::NewTab,
-        layout.new_tab,
-        colors.hover,
-        ChromeIcon::Add,
-    );
+    button(ChromeHit::NewTab, layout.new_tab, hover_bg, ChromeIcon::Add);
     button(
         ChromeHit::ProfileMenu,
         layout.profile_menu,
-        colors.hover,
+        hover_bg,
         ChromeIcon::ChevronDown,
     );
     for (b, r) in &layout.buttons {
         let (hover, icon) = match b {
-            CaptionButton::Minimize => (colors.hover, ChromeIcon::Minimize),
-            CaptionButton::Maximize if model.maximized => (colors.hover, ChromeIcon::Restore),
-            CaptionButton::Maximize => (colors.hover, ChromeIcon::Maximize),
+            CaptionButton::Minimize => (hover_bg, ChromeIcon::Minimize),
+            CaptionButton::Maximize if model.maximized => (hover_bg, ChromeIcon::Restore),
+            CaptionButton::Maximize => (hover_bg, ChromeIcon::Maximize),
             CaptionButton::Close => (colors.close_hover, ChromeIcon::Close),
         };
         button(ChromeHit::Caption(*b), *r, hover, icon);
@@ -969,11 +1142,12 @@ fn status_items(
     let Some((_, first)) = layout.status.first() else {
         return;
     };
+    let glass = colors.glass.as_ref();
     let w = px(1, scale).max(1);
     let h = first[3] / 2;
     out.push(solid(
         [first[0], first[1] + (first[3] - h) / 2, w, h],
-        colors.divider,
+        glass.map_or(colors.divider, |g| g.hairline),
     ));
     let pad = px(STATUS_PADDING, scale);
     for (i, r) in &layout.status {
@@ -991,16 +1165,34 @@ fn status_items(
                 r[2].saturating_sub(2 * margin),
                 r[3].saturating_sub(2 * inset),
             ];
-            rounded(
-                out,
-                pill,
-                px(STATUS_RADIUS, scale),
-                if active {
-                    colors.chip_hover
-                } else {
-                    colors.chip
-                },
-            );
+            let radius = px(STATUS_RADIUS, scale);
+            match glass {
+                Some(g) => {
+                    rounded(
+                        out,
+                        pill,
+                        radius,
+                        if active { g.chip_hover } else { g.chip },
+                    );
+                    // A warning or an error shows in the border too.
+                    let border = match s.tone {
+                        Tone::Warning => tint(colors.warning, glass::CHIP_TONE_BORDER),
+                        Tone::Error => tint(colors.error, glass::CHIP_TONE_BORDER),
+                        Tone::Normal | Tone::Accent => g.chip_border,
+                    };
+                    rounded_outline(out, pill, radius, w, border);
+                }
+                None => rounded(
+                    out,
+                    pill,
+                    radius,
+                    if active {
+                        colors.chip_hover
+                    } else {
+                        colors.chip
+                    },
+                ),
+            }
         }
         // The text's box: inside the background's side space.
         let r: Rect = [r[0] + margin, r[1], r[2].saturating_sub(2 * margin), r[3]];
@@ -1035,10 +1227,49 @@ fn status_items(
     }
 }
 
+/// The selected tab of a glass strip in `r`: a lighter pane, the accent
+/// bar (`bar` pixels) along its top, the glow under the bar (rows of
+/// `line` pixels, fading), and a light edge of `line` pixels down each
+/// side below the bar. The glow lies inside the tab, so nothing is drawn
+/// outside the strip.
+fn glass_tab(
+    out: &mut Vec<ChromeItem>,
+    r: Rect,
+    bar: u32,
+    line: u32,
+    accent: [u8; 4],
+    g: &GlassColors,
+) {
+    let [x, y, w, h] = r;
+    let bar = bar.min(h);
+    out.push(solid(r, g.tab));
+    out.push(solid([x, y, w, bar], accent));
+    let mut row = y + bar;
+    for color in g.glow {
+        if row + line > y + h {
+            break;
+        }
+        out.push(solid([x, row, w, line], color));
+        row += line;
+    }
+    if w >= 2 * line && h > bar {
+        out.push(solid([x, y + bar, line, h - bar], g.tab_edge));
+        out.push(solid([x + w - line, y + bar, line, h - bar], g.tab_edge));
+    }
+}
+
+/// How far a corner of `radius` pixels cuts into row `k` from the top
+/// (and from the bottom): the circle's edge at the middle of the row.
+fn corner_cut(radius: u32, k: u32) -> u32 {
+    let rf = radius as f32;
+    let dy = rf - k as f32 - 0.5;
+    (rf - (rf * rf - dy * dy).max(0.0).sqrt()).round() as u32
+}
+
 /// A filled rectangle with its corners rounded by `radius` pixels, as
 /// one-pixel rows at the top and bottom and one rectangle between them
-/// (the renderer has no rounded rectangle; the rows are opaque, so they
-/// do not blend into each other).
+/// (the renderer has no rounded rectangle; the rows do not overlap, so a
+/// translucent colour does not blend into itself).
 fn rounded(out: &mut Vec<ChromeItem>, r: Rect, radius: u32, color: [u8; 4]) {
     let [x, y, w, h] = r;
     let radius = radius.min(w / 2).min(h / 2);
@@ -1047,16 +1278,68 @@ fn rounded(out: &mut Vec<ChromeItem>, r: Rect, radius: u32, color: [u8; 4]) {
         return;
     }
     out.push(solid([x, y + radius, w, h - 2 * radius], color));
-    let rf = radius as f32;
     for k in 0..radius {
-        // How far the circle's edge is from the side at the middle of row
-        // `k` from the top (and from the bottom).
-        let dy = rf - k as f32 - 0.5;
-        let cut = (rf - (rf * rf - dy * dy).max(0.0).sqrt()).round() as u32;
+        let cut = corner_cut(radius, k);
         let (rx, rw) = (x + cut, w.saturating_sub(2 * cut));
         out.push(solid([rx, y + k, rw, 1], color));
         out.push(solid([rx, y + h - 1 - k, rw, 1], color));
     }
+}
+
+/// The outline of [`rounded`]'s shape, `t` pixels thick, drawn inside it:
+/// the area between that shape and the same shape `t` pixels smaller. The
+/// pieces do not overlap. Straight rows at the top and bottom, one piece
+/// each side per corner row, and one rectangle down each side.
+fn rounded_outline(out: &mut Vec<ChromeItem>, r: Rect, radius: u32, t: u32, color: [u8; 4]) {
+    let [x, y, w, h] = r;
+    let radius = radius.min(w / 2).min(h / 2);
+    let t = t.max(1);
+    if w < 2 * t || h < 2 * t {
+        return;
+    }
+    if radius <= t {
+        // The corner is no deeper than the outline: a plain frame, its
+        // first rows cut as the fill's.
+        for k in 0..radius {
+            let cut = corner_cut(radius, k);
+            out.push(solid([x + cut, y + k, w - 2 * cut, 1], color));
+            out.push(solid([x + cut, y + h - 1 - k, w - 2 * cut, 1], color));
+        }
+        if t > radius {
+            out.push(solid([x, y + radius, w, t - radius], color));
+            out.push(solid([x, y + h - t, w, t - radius], color));
+        }
+        out.push(solid([x, y + t, t, h - 2 * t], color));
+        out.push(solid([x + w - t, y + t, t, h - 2 * t], color));
+        return;
+    }
+    let inner = radius - t;
+    // The corner rows from the top (mirrored at the bottom) until the
+    // outline is a straight side.
+    let mut straight = radius;
+    for k in 0..radius {
+        let cut = corner_cut(radius, k);
+        let (rx, rw) = (x + cut, w.saturating_sub(2 * cut));
+        if k < t {
+            out.push(solid([rx, y + k, rw, 1], color));
+            out.push(solid([rx, y + h - 1 - k, rw, 1], color));
+            continue;
+        }
+        // Where the smaller shape starts in this row.
+        let inside = t + corner_cut(inner, k - t);
+        if cut == 0 && inside == t {
+            straight = k;
+            break;
+        }
+        let piece = inside.saturating_sub(cut).max(1).min(rw / 2);
+        for py in [y + k, y + h - 1 - k] {
+            out.push(solid([rx, py, piece, 1], color));
+            out.push(solid([rx + rw - piece, py, piece, 1], color));
+        }
+    }
+    let side_h = h - 2 * straight;
+    out.push(solid([x, y + straight, t, side_h], color));
+    out.push(solid([x + w - t, y + straight, t, side_h], color));
 }
 
 /// The indicator's label in `r`: filled background, eye, name; fixed
@@ -1656,5 +1939,322 @@ mod tests {
         assert!(items.contains(&solid([r[0], r[1] + r[3] - 2, r[2] / 2, 2], colors.accent)));
         let items = strip_items(&m, &l, &colors, &state, 1.0, true);
         assert!(!items.contains(&solid(l.strip, colors.bar)));
+    }
+
+    // ---------------------------------------------------------------- glass
+
+    fn light_colors() -> Colors {
+        Colors {
+            foreground: crabitty_config::ColorValue {
+                r: 0x30,
+                g: 0x28,
+                b: 0x24,
+            },
+            background: crabitty_config::ColorValue {
+                r: 0xf8,
+                g: 0xf0,
+                b: 0xe8,
+            },
+            ..Colors::default()
+        }
+    }
+
+    fn alpha_of(a: f32) -> u8 {
+        (255.0 * a).round() as u8
+    }
+
+    /// Every glass surface lets the backdrop through at its stated alpha;
+    /// text and the accent stay opaque; the opaque chrome has no glass.
+    #[test]
+    fn glass_colours_are_translucent_and_text_stays_opaque() {
+        for (c, light) in [(Colors::default(), false), (light_colors(), true)] {
+            let solid_colors = ChromeColors::from_config(&c);
+            assert_eq!(solid_colors.glass, None);
+            let colors = ChromeColors::glass(&c);
+            let g = colors.glass.expect("glass colours");
+            let fg = rgba(c.foreground);
+            assert_eq!(
+                g.strip,
+                [
+                    colors.bar[0],
+                    colors.bar[1],
+                    colors.bar[2],
+                    alpha_of(glass::STRIP)
+                ]
+            );
+            assert_eq!(g.tray[3], alpha_of(glass::TRAY));
+            assert_eq!(g.hairline, [fg[0], fg[1], fg[2], alpha_of(glass::HAIRLINE)]);
+            assert_eq!(g.chip, [fg[0], fg[1], fg[2], alpha_of(glass::CHIP)]);
+            assert_eq!(g.chip_border[3], alpha_of(glass::CHIP_BORDER));
+            assert_eq!(g.chip_hover[3], alpha_of(glass::CHIP_HOVER));
+            assert_eq!(g.card[3], alpha_of(glass::CARD));
+            assert_eq!(g.card_border[3], alpha_of(glass::CARD_BORDER));
+            assert_eq!(g.button_hover[3], alpha_of(glass::BUTTON_HOVER));
+            assert_eq!(g.tab_edge[3], alpha_of(glass::TAB_EDGE));
+            if light {
+                // White, not the dark text colour, where glass catches light.
+                assert_eq!(g.tab, [255, 255, 255, alpha_of(glass::TAB_LIGHT)]);
+                assert_eq!(
+                    g.tab_hover,
+                    [255, 255, 255, alpha_of(glass::TAB_HOVER_LIGHT)]
+                );
+                assert_eq!(&g.tab_edge[..3], [255, 255, 255]);
+            } else {
+                assert_eq!(g.tab, [fg[0], fg[1], fg[2], alpha_of(glass::TAB)]);
+                assert_eq!(
+                    g.tab_hover,
+                    [fg[0], fg[1], fg[2], alpha_of(glass::TAB_HOVER)]
+                );
+                assert_eq!(&g.tab_edge[..3], &fg[..3]);
+            }
+            for (row, a) in g.glow.iter().zip(glass::GLOW) {
+                assert_eq!(
+                    *row,
+                    [
+                        colors.accent[0],
+                        colors.accent[1],
+                        colors.accent[2],
+                        alpha_of(a)
+                    ]
+                );
+            }
+            assert!(
+                glass::GLOW.windows(2).all(|w| w[0] > w[1]),
+                "the glow fades"
+            );
+            for surface in [
+                g.strip,
+                g.hairline,
+                g.tab,
+                g.tab_edge,
+                g.tab_hover,
+                g.button_hover,
+                g.chip,
+                g.chip_border,
+                g.chip_hover,
+                g.tray,
+                g.card,
+                g.card_border,
+            ] {
+                assert!(surface[3] < 255 && surface[3] > 0, "{surface:?}");
+            }
+            for text in [
+                colors.active_fg,
+                colors.inactive_fg,
+                colors.accent,
+                colors.warning,
+                colors.error,
+            ] {
+                assert_eq!(text[3], 255);
+            }
+            // The quieter text is nearer the text colour than on the bar.
+            assert_eq!(
+                colors.inactive_fg,
+                mix(
+                    solid_colors.inactive_fg,
+                    solid_colors.active_fg,
+                    glass::TEXT
+                )
+            );
+            // Everything else is the opaque chrome's.
+            assert_eq!(
+                ChromeColors {
+                    glass: None,
+                    inactive_fg: solid_colors.inactive_fg,
+                    ..colors
+                },
+                solid_colors
+            );
+        }
+    }
+
+    fn rects(items: &[ChromeItem]) -> Vec<([f32; 4], [u8; 4])> {
+        items
+            .iter()
+            .filter_map(|i| match i {
+                ChromeItem::Rect { rect, color, .. } => Some((*rect, *color)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The strip of the review pictures: three tabs, the second selected,
+    /// two clickable status items, one of them a warning.
+    fn glass_model() -> ChromeModel {
+        let mut m = model(3, CaptionMode::System);
+        m.active = 1;
+        m.status = vec![
+            segment("main", 0, true),
+            StatusChrome {
+                tone: Tone::Warning,
+                ..segment("3 behind", 1, true)
+            },
+        ];
+        m
+    }
+
+    /// A glass strip: the tinted bar and its bottom line first, the
+    /// selected tab a pane with the accent bar, a fading glow under it and
+    /// side edges, bordered status items, nothing opaque but text, icons
+    /// and the accent bar, and everything inside the strip.
+    #[test]
+    fn glass_strip_is_tinted_with_a_glowing_selected_tab() {
+        for scale in [1.0f32, 1.25, 2.0] {
+            let m = glass_model();
+            let l = StripLayout::compute(&m, (1000.0 * scale) as u32, scale, &measure(scale));
+            let colors = ChromeColors::glass(&Colors::default());
+            let g = colors.glass.unwrap();
+            let items = strip_items(&m, &l, &colors, &ChromeState::default(), scale, false);
+            let line = px(1, scale).max(1);
+            let [sx, sy, sw, sh] = l.strip;
+            assert_eq!(items[0], solid(l.strip, g.strip));
+            assert_eq!(items[1], solid([sx, sy + sh - line, sw, line], g.hairline));
+            let r = l.tabs[1].1;
+            let bar = px(metrics::ACCENT_BAR, scale);
+            assert!(items.contains(&solid(r, g.tab)));
+            assert!(items.contains(&solid([r[0], r[1], r[2], bar], colors.accent)));
+            for (k, color) in g.glow.iter().enumerate() {
+                let y = r[1] + bar + k as u32 * line;
+                assert!(
+                    items.contains(&solid([r[0], y, r[2], line], *color)),
+                    "row {k}"
+                );
+            }
+            let edge_h = r[3] - bar;
+            assert!(items.contains(&solid([r[0], r[1] + bar, line, edge_h], g.tab_edge)));
+            assert!(items.contains(&solid(
+                [r[0] + r[2] - line, r[1] + bar, line, edge_h],
+                g.tab_edge
+            )));
+            let solid_colors = ChromeColors::from_config(&Colors::default());
+            for (rect, color) in rects(&items) {
+                assert!(
+                    color[3] < 255 || color == colors.accent,
+                    "an opaque rectangle {rect:?} {color:?} at scale {scale}"
+                );
+                assert_ne!(color, solid_colors.bar);
+                assert!(rect[0] >= sx as f32 && rect[0] + rect[2] <= (sx + sw) as f32);
+                assert!(rect[1] >= sy as f32 && rect[1] + rect[3] <= (sy + sh) as f32);
+            }
+            // Text and icons: the same as on the opaque strip, and opaque.
+            let plain = strip_items(&m, &l, &solid_colors, &ChromeState::default(), scale, false);
+            let texts = |items: &[ChromeItem]| -> Vec<(String, [f32; 4])> {
+                items
+                    .iter()
+                    .filter_map(|i| match i {
+                        ChromeItem::Text(t) => Some((t.text.clone(), t.rect)),
+                        ChromeItem::Icon { rect, .. } => Some((String::new(), *rect)),
+                        ChromeItem::Rect { .. } => None,
+                    })
+                    .collect()
+            };
+            assert_eq!(texts(&items), texts(&plain));
+            for i in &items {
+                match i {
+                    ChromeItem::Text(t) => assert_eq!(t.color[3], 255, "{}", t.text),
+                    ChromeItem::Icon { color, .. } => assert_eq!(color[3], 255),
+                    ChromeItem::Rect { .. } => {}
+                }
+            }
+            // A warning shows in its item's border.
+            let warn = tint(colors.warning, glass::CHIP_TONE_BORDER);
+            let warning_box = rectf(l.status[1].1);
+            let borders: Vec<[f32; 4]> = rects(&items)
+                .into_iter()
+                .filter(|(_, c)| *c == warn)
+                .map(|(r, _)| r)
+                .collect();
+            assert!(!borders.is_empty());
+            assert!(
+                borders
+                    .iter()
+                    .all(|b| b[0] >= warning_box[0]
+                        && b[0] + b[2] <= warning_box[0] + warning_box[2])
+            );
+            assert!(rects(&items).iter().any(|(_, c)| *c == g.chip_border));
+        }
+    }
+
+    /// What glass costs: the rectangles a frame of the strip draws beyond
+    /// the opaque strip's, for three tabs and two status items.
+    #[test]
+    fn glass_strip_rectangle_count() {
+        let m = glass_model();
+        let count = |scale: f32, colors: &ChromeColors| {
+            let l = StripLayout::compute(&m, (1000.0 * scale) as u32, scale, &measure(scale));
+            let items = strip_items(&m, &l, colors, &ChromeState::default(), scale, false);
+            (rects(&items).len(), items.len())
+        };
+        let c = Colors::default();
+        let (solid_colors, glass_colors) = (ChromeColors::from_config(&c), ChromeColors::glass(&c));
+        let extra = |scale: f32| {
+            let (plain, plain_all) = count(scale, &solid_colors);
+            let (glass, glass_all) = count(scale, &glass_colors);
+            assert_eq!(
+                glass_all - plain_all,
+                glass - plain,
+                "only rectangles are added"
+            );
+            glass - plain
+        };
+        // The bottom line (1), the glow (6) and the side edges (2), and
+        // per status item its border: 8 pieces at scale 1, 16 at scale 2.
+        assert_eq!(extra(1.0), 1 + 6 + 2 + 2 * 8);
+        assert_eq!(extra(2.0), 1 + 6 + 2 + 2 * 14);
+    }
+
+    /// The outline is the fill's rim: inside the fill, no piece over
+    /// another (a translucent colour must not blend into itself), and
+    /// every pixel of the fill that touches the outside is in it.
+    #[test]
+    fn rounded_outline_is_the_rim_of_the_fill() {
+        let paint = |items: &[ChromeItem]| {
+            let mut grid = vec![[0u8; 64]; 40];
+            for (r, _) in rects(items) {
+                let (x, y) = (r[0] as usize, r[1] as usize);
+                for row in &mut grid[y..y + r[3] as usize] {
+                    for cell in &mut row[x..x + r[2] as usize] {
+                        *cell += 1;
+                    }
+                }
+            }
+            grid
+        };
+        for (r, radius, t) in [
+            ([4u32, 4, 40, 18], 3u32, 1u32),
+            ([4, 4, 40, 18], 6, 2),
+            ([4, 4, 40, 18], 4, 1),
+            ([4, 4, 40, 18], 5, 1),
+            ([4, 4, 12, 12], 6, 1),
+            ([4, 4, 30, 9], 8, 1),
+            ([4, 4, 40, 18], 0, 1),
+            ([4, 4, 40, 18], 1, 1),
+            ([4, 4, 40, 18], 2, 2),
+            ([4, 4, 50, 30], 8, 3),
+        ] {
+            let (mut fill, mut rim) = (Vec::new(), Vec::new());
+            rounded(&mut fill, r, radius, [1, 1, 1, 9]);
+            rounded_outline(&mut rim, r, radius, t, [1, 1, 1, 9]);
+            let (fill, rim) = (paint(&fill), paint(&rim));
+            for y in 1..39 {
+                for x in 1..63 {
+                    let what = format!("{r:?} radius {radius} border {t} at {x},{y}");
+                    assert!(rim[y][x] <= 1, "pieces overlap: {what}");
+                    assert!(rim[y][x] <= fill[y][x], "outside the fill: {what}");
+                    let edge = fill[y][x] == 1
+                        && (fill[y - 1][x] == 0
+                            || fill[y + 1][x] == 0
+                            || fill[y][x - 1] == 0
+                            || fill[y][x + 1] == 0);
+                    if edge {
+                        assert_eq!(rim[y][x], 1, "a gap in the rim: {what}");
+                    }
+                }
+            }
+        }
+        // Too small for a border: nothing.
+        let mut out = Vec::new();
+        rounded_outline(&mut out, [0, 0, 1, 1], 3, 1, [1, 1, 1, 9]);
+        assert!(out.is_empty());
     }
 }
