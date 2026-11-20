@@ -863,6 +863,7 @@ version = "0.0.0"
 dependencies = [
  "crabitty-brand",
  "crabitty-core",
+ "crabitty-notify",
  "crabitty-plugin-api",
  "crabitty-plugin-host",
  "crabitty-plugin-package",

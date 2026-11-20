@@ -79,6 +79,18 @@ name = "crabitty-brand"
 version = "0.0.0"
 
 [[package]]
+name = "crabitty-notify"
+version = "0.0.0"
+dependencies = [
+ "crabitty-brand",
+ "getrandom 0.2.17",
+ "regex",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "crabitty-plugin-api"
 version = "0.0.0"
 dependencies = [
@@ -94,6 +106,7 @@ name = "crabitty-plugin-audit-log"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-notify",
  "crabitty-plugin-api",
  "crabitty-plugin-rpc",
  "ed25519-dalek",

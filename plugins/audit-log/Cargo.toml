@@ -19,6 +19,9 @@ crabitty-brand = { version = "0.0.0", path = "../../crates/brand" }
 # The API version this plugin was built for (the `Ready` message).
 crabitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
 crabitty-plugin-rpc = { version = "0.0.0", path = "../../crates/plugin-rpc" }
+# The local time zone (`/etc/localtime`, TZif) for times in the list. A
+# workspace crate whose dependencies are all already in this crate's graph.
+crabitty-notify = { version = "0.0.0", path = "../../crates/notify" }
 # The hash chain (SHA-256). MIT OR Apache-2.0.
 sha2 = "0.11.1"
 # Checkpoint signatures (Ed25519, RFC 8032). BSD-3-Clause; a product
