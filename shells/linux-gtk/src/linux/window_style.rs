@@ -692,7 +692,7 @@ pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
     s.rule(
         w,
         &[" colorswatch overlay"],
-        &format!("border: 1px solid {}; box-shadow: none;", rgba(c.fg, 0.3)),
+        &format!("border: 1px solid {}; box-shadow: none;", t(0.3)),
     );
     s.rule(
         w,
@@ -1018,7 +1018,10 @@ pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
         s.rule(
             w,
             &[&format!(" listview > row:selected .panel-pill.tone-{tone}")],
-            &format!("box-shadow: inset 0 0 0 1px {};", rgba(c.pill_fg[i], 0.45)),
+            &format!(
+                "box-shadow: inset 0 0 0 1px {};",
+                hex(mix(c.pill_bg[i], c.pill_fg[i], 0.45))
+            ),
         );
     }
     // The caption of an untrusted plugin is a warning.
