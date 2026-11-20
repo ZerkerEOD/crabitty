@@ -63,6 +63,10 @@ mod plugin_e2e;
 /// consent, the Plugins page) against a fake bridge.
 #[path = "smoke_plugins.rs"]
 mod plugins;
+/// The look of the settings window, plugin panels, dialogs, About and
+/// menus: one style sheet, solid and glass.
+#[path = "smoke_window_style.rs"]
+mod style;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Plan {
@@ -1121,6 +1125,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "plugin_e2e" => ctx.spawn_local(plugin_e2e::scenario(shell, plan, lines)),
                 "bundled" => ctx.spawn_local(bundled::scenario(shell, plan, lines)),
                 "images" => ctx.spawn_local(images::scenario(shell, plan, lines)),
+                "window_style" => ctx.spawn_local(style::scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),

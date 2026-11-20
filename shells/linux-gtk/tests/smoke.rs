@@ -1848,3 +1848,38 @@ fn bundled_plugins_dark_under_xvfb() {
 fn bundled_plugins_light_under_xvfb() {
     bundled_run("light", "coral-reef");
 }
+
+/// The settings window, plugin panels, the consent dialog, About and the
+/// context menu share one style sheet (`window_style.rs`): it is not
+/// installed before the first of them opens, each of them carries its
+/// class, and a live change of `window.style` reaches an open settings
+/// window (screenshots of every window with `SMOKE_SHOT_DIR`).
+#[test]
+fn window_style_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "window_style".into()));
+    env.push(("GSETTINGS_BACKEND", "memory".into()));
+    let run = run_child("window-style-x11", XVFB, &env);
+    check_common(&run);
+    assert_eq!(run.want("prompt"), "true");
+    assert_eq!(run.want("style_before"), "ready=true installed=false");
+    assert_eq!(run.want("style_first"), "installed=true glass=false");
+    assert_eq!(
+        run.want("style_live"),
+        "glass=true translucent=true solid=true opaque=true",
+        "{}",
+        run.want("style_alpha")
+    );
+    assert_eq!(
+        run.want("style_classes"),
+        "settings=true panel=true consent=true about=true menu=true"
+    );
+    assert!(
+        run.line("shot_error").is_none(),
+        "{:?}",
+        run.line("shot_error")
+    );
+}
