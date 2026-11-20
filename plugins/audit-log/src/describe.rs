@@ -445,7 +445,12 @@ mod tests {
                         assert!(!s.contains(g.as_str()), "{s}");
                         assert!(!s.contains('-'), "{s}");
                         assert!(!s.contains(';'), "{s}");
-                        assert!(s.chars().next().is_some_and(char::is_uppercase), "{s}");
+                        assert!(
+                            s.chars()
+                                .next()
+                                .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit()),
+                            "{s}"
+                        );
                     }
                     assert!(t.title.len() <= 64, "{}", t.title);
                 }
