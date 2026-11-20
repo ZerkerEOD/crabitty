@@ -867,7 +867,9 @@ impl<S: Store> App<S> {
 
     /// The rows of the host list (bounded by the panel limits): what needs
     /// attention first, then the hosts in the order ssh reads them, under
-    /// their group or file, then a row for hosts that did not fit.
+    /// their group or file, then a row for hosts that did not fit. A
+    /// filter asks for hosts, so the attention rows are left out while one
+    /// is set (the status item still says they exist).
     pub fn host_rows(&self) -> Vec<ListRow> {
         let mut rows = Vec::new();
         let all = self.aliases();
@@ -875,7 +877,11 @@ impl<S: Store> App<S> {
             .iter()
             .filter(|(_, e)| hosts::matches_query(e, self.meta.hosts.get(&e.alias), &self.filter))
             .collect();
-        let attention = self.attention();
+        let attention = if self.filter.is_empty() {
+            self.attention()
+        } else {
+            Vec::new()
+        };
         for (i, a) in attention.iter().take(100).enumerate() {
             rows.push(ListRow {
                 id: format!("!problem:{i}"),

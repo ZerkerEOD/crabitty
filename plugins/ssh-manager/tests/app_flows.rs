@@ -1331,6 +1331,12 @@ fn attention_rows_come_first_and_say_what_to_do() {
     let (_, title, body, _) = text(&h);
     assert_eq!(title, "Needs attention");
     assert!(body.starts_with("web1: ProxyCommand"), "{body}");
+    // A filter asks for hosts: the attention rows step aside.
+    a.filter = "db".into();
+    a.show_hosts(&mut h).unwrap();
+    let (_, rows, _, _) = list(&h);
+    let ids: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(ids, ["db"]);
 }
 
 #[test]
