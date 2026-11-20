@@ -3,6 +3,19 @@
 These commands work in any terminal, including a plain SSH login on a server where Crabitty
 is installed. Nothing else needs to run first: the session daemon starts on demand.
 
+## If you know tmux
+
+| To | Run or press |
+|---|---|
+| start a session in this terminal | `crabitty new -s NAME` |
+| detach | `Ctrl+B`, then `d` (in a session window: `Ctrl+Shift+X`, or "Detach Session" in the pane's menu) |
+| list sessions | `crabitty ls` |
+| attach in any terminal | `crabitty attach -t NAME` |
+| attach as a window | `crabitty attach -t NAME --window` |
+| attach to a session on another host | `crabitty attach -H HOST -t NAME` |
+
+`crabitty --help` prints the same table.
+
 ## Start, list, attach, kill
 
 ```sh

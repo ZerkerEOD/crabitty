@@ -5,8 +5,13 @@ session: its tabs, splits and tray belong to the daemon, so every change you mak
 zoom, rename, park) is made in the session and every other client sees it. Local tabs and
 session tabs never mix in one window.
 
+Tabs in an ordinary window are not kept when the window closes. Use a session when you want
+the shells to outlive the window.
+
 ## Opening a session window
 
+- From the new-tab menu (the arrow next to the new-tab button): "New Session…" asks for a name
+  and opens a new session, "Sessions…" lists the sessions you can attach to.
 - From any terminal: `crabitty attach -t work --window`, or `crabitty new -s work --window`.
   Add `-H HOST` for a session on another machine.
 - From the command palette:
@@ -26,11 +31,12 @@ session tabs never mix in one window.
 - From the SSH manager plugin: "SSH: Attach Sessions on…" on a host opens a tab that runs
   `crabitty attach -H <alias> --window`.
 
-Session-window actions: "Detach This Window from Its Session" (`session_detach`), "Kill This
-Session…" (`session_kill`, asks first) and "Follow or Unfollow the Session's View"
-(`session_follow`: with an independent view you look around without moving the others). In a
-session window, "Sessions: Attach…" also offers these, and "Size policy: smallest", "active" and
-"largest" for the session.
+Session-window actions: "Detach This Window from Its Session" (`session_detach`, `Ctrl+Shift+X`,
+also "Detach Session" in the pane's right-click menu), "Kill This Session…" (`session_kill`,
+asks first) and "Follow or Unfollow the Session's View" (`session_follow`: with an independent
+view you look around without moving the others). In a session window, "Sessions: Attach…" also
+offers these, and "Size policy: smallest", "active" and "largest" for the session. Detaching
+closes the window and leaves the session running; attach again to get it back.
 
 ## What the window tells you
 
@@ -54,6 +60,46 @@ application starts shows "Reattach N detached sessions: Command Palette → Sess
 When the window is smaller than the session, the session is clipped at the top left; when it is
 larger, the rest is filled (letterbox). The session size follows `[sessiond] size_policy`
 (`smallest` by default: the smallest attached client decides).
+
+## Parking a pane
+
+Parking moves a pane out of the way without stopping it. Use it when a long command (a build, a
+scan, a download) is running and you want a shell in its place. The pane goes into the **tray**,
+a band at the bottom of the window, as a card that shows its last few lines while it keeps
+running. A fresh shell of the same profile takes its place.
+
+| To | Do |
+|---|---|
+| park the focused pane | `Ctrl+Shift+B`, or "Park Pane" in the pane's right-click menu |
+| park a running command | `Ctrl+Z` while the command runs |
+| bring a parked pane back | click its card, or `Ctrl+Shift+J`, or "Restore Parked Pane…" in the right-click menu |
+| restore in a split or a new tab, or dismiss it | right-click its card (a middle click dismisses) |
+| show or hide the previews | `Ctrl+Shift+Y`, or the button at the right end of the tray |
+
+The first time you park a pane in a window, a banner says how to bring it back.
+
+**Ctrl+Z.** When a command is running in a shell with shell integration, `Ctrl+Z` parks the pane
+instead of suspending the command. Press `Ctrl+Z` again within a second to undo the park: the
+pane comes back and the shell gets its usual suspend. At a prompt, in full-screen programs such as
+editors and pagers, and in programs that read the keyboard in their own way, `Ctrl+Z` goes to the
+program as before. To keep the shell's own `Ctrl+Z` everywhere, set
+`parking.ctrl_z = false` (Settings, "Ctrl+Z parks a running command").
+
+When a parked command finishes, its card says so. A banner tells you too, and a desktop
+notification when the window is in the background; `parking.notify = false` turns both off.
+
+Limits:
+
+- The tray holds at most 16 parked panes per window. Restore or dismiss one to park another.
+- The tray belongs to the window: every tab of the window shares it, and moving a tab to a new
+  window leaves the tray behind.
+- Closing the window ends the programs in its parked panes; it asks first when one is still
+  running.
+- In a session window the tray belongs to the session, so every client sees the same cards. An
+  adopted tmux session has no tray, and a read-only attachment cannot park or restore.
+
+The keys can be changed in `[keybinds]` (`park_pane`, `restore_parked`, `toggle_tray`), and the
+`[parking]` settings choose the preview lines and what happens to the pane a restore replaces.
 
 ## Persistent profiles
 
