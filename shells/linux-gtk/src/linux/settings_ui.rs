@@ -33,6 +33,7 @@ use gtk4::{gdk, glib};
 
 use super::app::App;
 use super::window::Shell;
+use super::window_style;
 
 /// How a value's source is shown.
 pub(crate) fn source_label(s: ValueSource) -> &'static str {
@@ -97,6 +98,8 @@ struct Inner {
     pages: gtk4::ListBox,
     rows: gtk4::Box,
     search: gtk4::SearchEntry,
+    /// The shown page's title above its rows.
+    heading: gtk4::Label,
     status: gtk4::Label,
     page: RefCell<String>,
     model: RefCell<SettingsModel>,
@@ -114,15 +117,17 @@ impl Settings {
             .default_width(900)
             .default_height(600)
             .build();
+        window.set_widget_name("settings");
+        window_style::adopt(Some(app), &window);
         let search = gtk4::SearchEntry::new();
         search.set_placeholder_text(Some("Search settings"));
+        search.set_widget_name("settings-search");
         let pages = gtk4::ListBox::new();
         pages.set_selection_mode(gtk4::SelectionMode::Single);
-        let side = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-        side.set_margin_top(8);
-        side.set_margin_bottom(8);
-        side.set_margin_start(8);
-        side.set_margin_end(8);
+        // The page list is a surface of its own to the window's edge: its
+        // padding comes from the style sheet, not from margins.
+        let side = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        side.add_css_class(window_style::SIDEBAR_CLASS);
         side.append(&search);
         let side_scroll = gtk4::ScrolledWindow::builder()
             .child(&pages)
@@ -130,11 +135,11 @@ impl Settings {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .build();
         side.append(&side_scroll);
-        let rows = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-        rows.set_margin_top(8);
-        rows.set_margin_bottom(8);
-        rows.set_margin_start(12);
-        rows.set_margin_end(12);
+        let rows = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        rows.set_margin_top(4);
+        rows.set_margin_bottom(18);
+        rows.set_margin_start(22);
+        rows.set_margin_end(22);
         // No horizontal scrolling: rows wrap their text to the width, so
         // every control and its Reset button stay visible.
         let main = gtk4::ScrolledWindow::builder()
@@ -146,15 +151,26 @@ impl Settings {
         let status = gtk4::Label::new(None);
         status.set_xalign(0.0);
         status.set_wrap(true);
-        status.set_margin_start(12);
-        status.set_margin_bottom(6);
+        status.set_margin_start(22);
+        status.set_margin_end(22);
+        status.set_margin_bottom(8);
+        status.add_css_class("error");
+        let heading = gtk4::Label::new(None);
+        heading.set_widget_name("page-title");
+        heading.set_xalign(0.0);
+        heading.set_margin_top(18);
+        heading.set_margin_bottom(10);
+        heading.set_margin_start(22);
+        heading.set_margin_end(22);
+        heading.add_css_class(window_style::PAGE_TITLE_CLASS);
         let right = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        right.append(&heading);
         right.append(&main);
         right.append(&status);
         let pane = gtk4::Paned::new(gtk4::Orientation::Horizontal);
         pane.set_start_child(Some(&side));
         pane.set_end_child(Some(&right));
-        pane.set_position(200);
+        pane.set_position(220);
         pane.set_shrink_start_child(false);
         window.set_child(Some(&pane));
 
@@ -164,6 +180,7 @@ impl Settings {
             pages,
             rows,
             search,
+            heading,
             status,
             page: RefCell::new(String::new()),
             model: RefCell::new(SettingsModel::default()),
@@ -302,9 +319,6 @@ impl Inner {
         for p in pages {
             let label = gtk4::Label::new(Some(&p.title));
             label.set_xalign(0.0);
-            label.set_margin_top(4);
-            label.set_margin_bottom(4);
-            label.set_margin_start(6);
             let row = gtk4::ListBoxRow::new();
             row.set_child(Some(&label));
             row.set_widget_name(p.id);
@@ -324,7 +338,20 @@ impl Inner {
         } else {
             model.search(&query).into_iter().take(60).collect()
         };
+        let searching = !query.trim().is_empty();
+        self.heading.set_text(&if searching {
+            "Search results".to_owned()
+        } else {
+            self.page_title(&page)
+        });
         self.filling.set(true);
+        if searching && rows.is_empty() {
+            let none = gtk4::Label::new(Some("No settings match your search"));
+            none.set_widget_name("no-results");
+            none.set_xalign(0.0);
+            none.add_css_class("dim-label");
+            self.rows.append(&none);
+        }
         if page == "plugins"
             && query.trim().is_empty()
             && let Some(app) = self.app.upgrade()
@@ -345,12 +372,30 @@ impl Inner {
         self.filling.set(false);
     }
 
+    /// The title of page `id` as the page list shows it.
+    fn page_title(&self, id: &str) -> String {
+        let mut i = 0;
+        while let Some(row) = self.pages.row_at_index(i) {
+            if row.widget_name() == id {
+                return row
+                    .child()
+                    .and_then(|c| c.downcast::<gtk4::Label>().ok())
+                    .map(|l| l.text().to_string())
+                    .unwrap_or_default();
+            }
+            i += 1;
+        }
+        String::new()
+    }
+
+    /// One setting: a card with its title, help and source at the left,
+    /// its control and Reset at the right.
     fn row_widget(self: &Rc<Self>, r: &SettingRow) -> gtk4::Widget {
-        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
         row.set_widget_name(r.path);
-        row.set_margin_top(6);
-        row.set_margin_bottom(6);
-        let text = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        row.add_css_class(window_style::CARD_CLASS);
+        row.add_css_class(window_style::PADDED_CLASS);
+        let text = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
         text.set_hexpand(true);
         let title = gtk4::Label::new(Some(&r.title));
         title.set_xalign(0.0);
@@ -384,6 +429,7 @@ impl Inner {
         control.set_valign(gtk4::Align::Center);
         row.append(&control);
         let reset = gtk4::Button::with_label("Reset");
+        reset.add_css_class("flat");
         reset.set_valign(gtk4::Align::Center);
         reset.set_sensitive(r.source == ValueSource::User && r.editable);
         reset.set_tooltip_text(Some("Remove this key from your config file"));

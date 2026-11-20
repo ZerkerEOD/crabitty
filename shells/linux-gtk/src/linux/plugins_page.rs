@@ -85,7 +85,6 @@ pub(crate) fn section(app: &Rc<App>, refresh: Rc<dyn Fn()>) -> gtk4::Widget {
     status.set_xalign(0.0);
     status.add_css_class("error");
     col.append(&status);
-    col.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     col.upcast()
 }
 
@@ -106,13 +105,13 @@ fn entry_widget(
 ) -> gtk4::Widget {
     let frame = gtk4::Frame::new(None);
     frame.set_widget_name(&format!("plugin:{}", e.id));
-    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-    col.set_margin_top(8);
-    col.set_margin_bottom(8);
-    col.set_margin_start(10);
-    col.set_margin_end(10);
+    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    col.set_margin_top(12);
+    col.set_margin_bottom(12);
+    col.set_margin_start(14);
+    col.set_margin_end(14);
     // Name, version, badge, state, switch.
-    let head = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let head = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     let name = gtk4::Label::new(Some(&format!("{} {}", e.name, e.version)));
     name.set_xalign(0.0);
     name.add_css_class("heading");
@@ -189,7 +188,8 @@ fn entry_widget(
     // Grants.
     let grants = gtk4::Grid::new();
     grants.set_column_spacing(12);
-    grants.set_row_spacing(2);
+    grants.set_row_spacing(8);
+    grants.set_margin_top(4);
     for (y, g) in e.grants.iter().enumerate() {
         let what = gtk4::Label::new(Some(&g.text));
         what.set_xalign(0.0);
