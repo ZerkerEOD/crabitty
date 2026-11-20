@@ -206,7 +206,8 @@ pub(crate) fn css(c: &PanelColors) -> String {
         s.push_str(&format!(
             "{w} .tone-{tone} {{ color: {t}; }}\n\
              {w} listview > row:selected .tone-{tone} {{ color: {sel_fg}; }}\n\
-             {w} .panel-pill.tone-{tone} {{ background-color: {pb}; color: {pf}; }}\n"
+             {w} .panel-pill.tone-{tone}, {w} listview > row:selected .panel-pill.tone-{tone} \
+             {{ background-color: {pb}; color: {pf}; }}\n"
         ));
     }
     // The caption of an untrusted plugin is a warning.
