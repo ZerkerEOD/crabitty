@@ -1037,10 +1037,10 @@ pub struct Parking {
     pub restore_replaces: RestoreReplaces,
     /// Notify when a command in a parked pane finishes or its program ends.
     pub notify: bool,
-    /// Pressing Ctrl+Z while a command runs parks the pane instead of
-    /// suspending the command. Full-screen programs still get Ctrl+Z, and
-    /// pressing it twice within a second suspends as usual. Needs shell
-    /// integration.
+    /// Ctrl+Z while a command runs parks the pane: the command keeps
+    /// running in the tray and a fresh shell takes its place. A second
+    /// Ctrl+Z within a second gives the shell its usual suspend.
+    /// Full-screen programs always get Ctrl+Z. Needs shell integration.
     pub ctrl_z: bool,
 }
 
@@ -1051,7 +1051,7 @@ impl Default for Parking {
             preview_rows: 3,
             restore_replaces: RestoreReplaces::CloseIdle,
             notify: true,
-            ctrl_z: false,
+            ctrl_z: true,
         }
     }
 }

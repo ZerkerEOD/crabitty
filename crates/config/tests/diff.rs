@@ -95,7 +95,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("parking.preview_rows", "5"),
     ("parking.restore_replaces", "\"park\""),
     ("parking.notify", "false"),
-    ("parking.ctrl_z", "true"),
+    ("parking.ctrl_z", "false"),
     ("jobs.enabled", "false"),
     ("jobs.notify", "false"),
     ("plugins.enabled", "false"),

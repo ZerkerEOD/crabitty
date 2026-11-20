@@ -1115,8 +1115,8 @@
       "description": "`[parking]`: parked panes and the tray.",
       "properties": {
         "ctrl_z": {
-          "default": false,
-          "description": "Pressing Ctrl+Z while a command runs parks the pane instead of\nsuspending the command. Full-screen programs still get Ctrl+Z, and\npressing it twice within a second suspends as usual. Needs shell\nintegration.",
+          "default": true,
+          "description": "Ctrl+Z while a command runs parks the pane: the command keeps\nrunning in the tray and a fresh shell takes its place. A second\nCtrl+Z within a second gives the shell its usual suspend.\nFull-screen programs always get Ctrl+Z. Needs shell integration.",
           "type": "boolean"
         },
         "notify": {
@@ -2344,7 +2344,7 @@
     "parking": {
       "$ref": "#/$defs/Parking",
       "default": {
-        "ctrl_z": false,
+        "ctrl_z": true,
         "notify": true,
         "preview": true,
         "preview_rows": 3,
