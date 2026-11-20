@@ -6,9 +6,11 @@ projects.
 
 ## Choosing a theme
 
+- In the command palette, run "Choose Theme…". It opens the theme chooser, described below.
+- In Settings, under Appearance, the Theme row shows the theme in use. "Choose…" opens the
+  theme chooser.
 - In the command palette, run "Change Theme…". Moving through the list shows each theme in
-  the window before you pick it.
-- In Settings, under Appearance, set Theme.
+  the window before you pick it. This choice lasts until you close the application.
 - In the configuration file, set `theme` to the name from the tables below:
 
 ```toml
@@ -22,6 +24,34 @@ theme = { dark = "catppuccin-mocha", light = "catppuccin-latte" }
 ```
 
 Colours you set yourself under `[colors]` in the configuration file win over the theme.
+
+## The theme chooser
+
+The theme chooser is a window with every theme on the left and sample terminal output on the
+right.
+
+- The list has our own themes first, then the themes of other projects by family, then your
+  own theme files. Each row shows the theme's main colours. A check mark is on the theme in
+  use.
+- Type to search. "All", "Dark" and "Light" narrow the list. The arrow keys move through it.
+- Selecting a theme draws the sample in its colours: a prompt, a file listing, a change
+  summary, an error and a warning, the sixteen colours, selected text, search matches and
+  the cursor. Nothing changes in your terminals yet.
+- "Use this theme" saves the theme. Enter and a double click do the same. Open windows change
+  at once.
+
+To follow the dark and light mode of your system, turn on "Follow the system's dark and
+light mode". The theme in use stays for its own mode, and the other mode gets the matching
+theme of the same family, or one of ours when the family has none. Select a theme and press
+"Use for dark mode" or "Use for light mode" to change either one. Turning the switch off
+saves the selected theme as the only one.
+
+Below that, "Window style" and "Background opacity" set how the window is drawn. They are
+the same two settings as in Settings, under Window.
+
+Every choice is saved to the configuration file: the theme as `theme`, the window's look as
+`style` and `opacity` under `[window]`. Other lines and comments in the file stay as they
+are.
 
 ## Our own themes
 
