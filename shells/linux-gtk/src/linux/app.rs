@@ -200,6 +200,12 @@ impl App {
             if let Some(st) = self.settings.borrow().as_ref() {
                 st.refresh_later();
             }
+            if let Some(crabitty_config::ReloadEvent::Applied { config, .. }) = reloads
+                .iter()
+                .rfind(|e| matches!(e, crabitty_config::ReloadEvent::Applied { .. }))
+            {
+                plugin_panel::style::theme_changed(&config.colors);
+            }
         }
         self.serve_requests();
     }
@@ -546,9 +552,9 @@ impl App {
         self: &Rc<Self>,
         model: &crabitty_core::plugins::PanelModel,
     ) -> Rc<plugin_panel::PanelWindow> {
-        let (who, badge) = plugin_panel::who(self, &model.plugin);
+        let who = plugin_panel::who(self, &model.plugin);
         let sink = self.plugin_sink();
-        plugin_panel::show(self, model, &who, badge.as_deref(), sink)
+        plugin_panel::show(self, model, &who, sink)
     }
 
     /// Opens (or raises) the About window, built on first use.

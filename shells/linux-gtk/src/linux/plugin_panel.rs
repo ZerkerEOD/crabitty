@@ -6,16 +6,20 @@
 //! - **Text**: a read-only `GtkTextView` in a monospace font.
 //! - **List**: a search entry, then a `GtkListView` (virtualised: ten
 //!   thousand rows cost ten thousand small objects, not widgets) of group
-//!   headings and rows (title, detail, badges, tone). Enter or a double
+//!   headings and rows (title, detail, up to four badges drawn as pills,
+//!   tone). A row's widgets are made once per recycled list item and only
+//!   refilled when it is bound. A cut title or detail shows in full as the
+//!   row's tooltip. An empty list says so in one line. Enter or a double
 //!   click sends a row event without an action; the row-action buttons
 //!   under the list act on the selected row.
 //! - **Form**: the settings screen's widgets (entry, password entry,
 //!   multi-line text, switch, spin button, drop-down) with help and
 //!   validation text; every button submits all values.
 //!
-//! Every panel names its plugin in host text above the content and in the
-//! window title, with the trust badge of an untrusted plugin; nothing a
-//! plugin sends is markup. A new model for an open panel replaces its
+//! Every panel names its plugin in host text above the content (its name
+//! as the heading, its trust caption beneath, in the warning tone for an
+//! untrusted plugin) and in the window title; nothing a plugin sends is
+//! markup. Colours come from the terminal theme (`panel_style.rs`). A new model for an open panel replaces its
 //! content in the same window (the seam sends whole models). Closing by
 //! the user sends `PanelClosed`; closing by the plugin does not.
 
@@ -23,12 +27,17 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use crabitty_core::plugin_ui::{self, clamp_panel, filter_rows, group_rows};
+use crabitty_core::plugin_ui::{
+    self, Attribution, clamp_panel, filter_rows, group_rows, panel_window_title,
+};
 use crabitty_core::plugins::{FieldKind, PanelContent, PanelModel, PanelRow, Tone, UiEvent};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 
 use super::app::App;
+
+#[path = "panel_style.rs"]
+pub(crate) mod style;
 
 /// Where panel events go (the process's bridge; a test double in tests).
 pub(crate) type EventSink = Rc<dyn Fn(&str, UiEvent)>;
@@ -64,15 +73,19 @@ impl Panels {
 }
 
 /// Opens or replaces a panel. `who` is the host's attribution of the
-/// plugin, `badge` its trust badge when untrusted.
+/// plugin.
 pub(crate) fn show(
     app: &Rc<App>,
     model: &PanelModel,
-    who: &str,
-    badge: Option<&str>,
+    who: &Attribution,
     sink: EventSink,
 ) -> Rc<PanelWindow> {
     let (model, cuts) = clamp_panel(model);
+    // The first panel installs the style sheet; later ones pick up a theme
+    // changed meanwhile.
+    if let Some(d) = gtk4::gdk::Display::default() {
+        style::ensure(&d, &theme_colors(app));
+    }
     let key = (model.plugin.clone(), model.panel.clone());
     let existing = app.panels.borrow().open.get(&key).cloned();
     let panel = match existing {
@@ -83,7 +96,7 @@ pub(crate) fn show(
             p
         }
     };
-    panel.fill(&model, who, badge, cuts.note());
+    panel.fill(&model, who, cuts.note());
     panel.window.present();
     panel
 }
@@ -150,6 +163,8 @@ struct PanelState {
     rows: Vec<PanelRow>,
     store: Option<gio::ListStore>,
     selection: Option<gtk4::SingleSelection>,
+    /// The empty-list line and the list it stands in for.
+    empty: Option<(gtk4::Label, gtk4::ScrolledWindow)>,
     fields: Vec<(String, FieldWidget)>,
 }
 
@@ -160,6 +175,7 @@ impl PanelWindow {
             .default_height(440)
             .build();
         window.set_widget_name("plugin-panel");
+        window.add_css_class(style::WINDOW_CLASS);
         let p = Rc::new(Self {
             window,
             plugin: model.plugin.clone(),
@@ -189,18 +205,8 @@ impl PanelWindow {
     }
 
     /// Builds the window's content from a clamped model.
-    fn fill(
-        self: &Rc<Self>,
-        model: &PanelModel,
-        who: &str,
-        badge: Option<&str>,
-        note: Option<String>,
-    ) {
-        let title = if model.title.is_empty() {
-            who.to_owned()
-        } else {
-            format!("{} \u{2014} {who}", model.title)
-        };
+    fn fill(self: &Rc<Self>, model: &PanelModel, who: &Attribution, note: Option<String>) {
+        let title = panel_window_title(&model.title, &who.name);
         self.window.set_title(Some(&title));
         {
             let mut st = self.state.borrow_mut();
@@ -210,11 +216,11 @@ impl PanelWindow {
             };
         }
         let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-        outer.set_margin_top(8);
-        outer.set_margin_bottom(8);
-        outer.set_margin_start(10);
-        outer.set_margin_end(10);
-        outer.append(&attribution_bar(who, badge));
+        outer.set_margin_top(10);
+        outer.set_margin_bottom(10);
+        outer.set_margin_start(12);
+        outer.set_margin_end(12);
+        outer.append(&heading(who));
         let content: gtk4::Widget = match &model.content {
             PanelContent::Text(t) => text_view(t),
             PanelContent::List { rows, row_actions } => self.list_view(rows, row_actions),
@@ -237,7 +243,7 @@ impl PanelWindow {
             for (id, label, tone) in &model.buttons {
                 let b = gtk4::Button::with_label(label);
                 b.set_widget_name(&format!("button:{id}"));
-                tone_class(&b, *tone, true);
+                button_tone(&b, *tone);
                 let weak = Rc::downgrade(self);
                 let id = id.clone();
                 b.connect_clicked(move |_| {
@@ -283,32 +289,9 @@ impl PanelWindow {
         selection.set_can_unselect(true);
         let factory = gtk4::SignalListItemFactory::new();
         factory.connect_setup(|_, obj| {
-            let Some(item) = obj.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            let b = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
-            b.set_margin_top(3);
-            b.set_margin_bottom(3);
-            b.set_margin_start(4);
-            let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-            let title = gtk4::Label::new(None);
-            title.set_xalign(0.0);
-            title.set_hexpand(true);
-            title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            let badges = gtk4::Label::new(None);
-            badges.add_css_class("dim-label");
-            badges.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            badges.set_max_width_chars(28);
-            title.set_width_chars(12);
-            top.append(&title);
-            top.append(&badges);
-            let detail = gtk4::Label::new(None);
-            detail.set_xalign(0.0);
-            detail.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            detail.add_css_class("dim-label");
-            b.append(&top);
-            b.append(&detail);
-            item.set_child(Some(&b));
+            if let Some(item) = obj.downcast_ref::<gtk4::ListItem>() {
+                item.set_child(Some(&row_widgets()));
+            }
         });
         let weak = Rc::downgrade(self);
         factory.connect_bind(move |_, obj| {
@@ -322,36 +305,15 @@ impl PanelWindow {
             else {
                 return;
             };
-            let Some(b) = item.child().and_then(|c| c.downcast::<gtk4::Box>().ok()) else {
+            let Some(w) = item.child().as_ref().and_then(RowParts::of) else {
                 return;
             };
-            let Some(top) = b.first_child().and_then(|c| c.downcast::<gtk4::Box>().ok()) else {
-                return;
-            };
-            let title = top
-                .first_child()
-                .and_then(|c| c.downcast::<gtk4::Label>().ok());
-            let badges = top
-                .last_child()
-                .and_then(|c| c.downcast::<gtk4::Label>().ok());
-            let detail = b
-                .last_child()
-                .and_then(|c| c.downcast::<gtk4::Label>().ok());
-            let (Some(title), Some(badges), Some(detail)) = (title, badges, detail) else {
-                return;
-            };
-            for c in ["heading", "error", "warning", "accent", "success"] {
-                title.remove_css_class(c);
-            }
             let it = entry.borrow::<Item>().clone();
             match it {
                 Item::Header(h) => {
-                    title.set_text(&h);
-                    title.add_css_class("heading");
                     item.set_selectable(false);
                     item.set_activatable(false);
-                    badges.set_text("");
-                    detail.set_visible(false);
+                    w.show_group(&h);
                 }
                 Item::Row(i) => {
                     let st = p.state.borrow();
@@ -360,17 +322,7 @@ impl PanelWindow {
                     };
                     item.set_selectable(true);
                     item.set_activatable(true);
-                    title.set_text(&r.title);
-                    tone_class(&title, r.tone, false);
-                    badges.set_text(
-                        &r.badges
-                            .iter()
-                            .map(|b| format!("[{b}]"))
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    );
-                    detail.set_text(r.detail.as_deref().unwrap_or(""));
-                    detail.set_visible(r.detail.is_some());
+                    w.show_row(r);
                 }
             }
         });
@@ -394,6 +346,14 @@ impl PanelWindow {
             .vexpand(true)
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .build();
+        let empty = gtk4::Label::new(None);
+        empty.set_widget_name("panel-empty");
+        empty.add_css_class("panel-empty");
+        empty.set_vexpand(true);
+        empty.set_halign(gtk4::Align::Center);
+        empty.set_valign(gtk4::Align::Center);
+        empty.set_justify(gtk4::Justification::Center);
+        empty.set_visible(false);
         let search = gtk4::SearchEntry::new();
         search.set_widget_name("panel-search");
         search.set_placeholder_text(Some("Filter"));
@@ -402,6 +362,7 @@ impl PanelWindow {
             st.rows = rows.to_vec();
             st.store = Some(store);
             st.selection = Some(selection.clone());
+            st.empty = Some((empty.clone(), scroll.clone()));
         }
         self.refilter("");
         let weak = Rc::downgrade(self);
@@ -413,12 +374,13 @@ impl PanelWindow {
         let col = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
         col.append(&search);
         col.append(&scroll);
+        col.append(&empty);
         if !actions.is_empty() {
             let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
             for (id, label, tone) in actions {
                 let b = gtk4::Button::with_label(label);
                 b.set_widget_name(&format!("row-action:{id}"));
-                tone_class(&b, *tone, true);
+                button_tone(&b, *tone);
                 b.set_sensitive(false);
                 let weak = Rc::downgrade(self);
                 let id = id.clone();
@@ -488,7 +450,14 @@ impl PanelWindow {
             }
             (store, items)
         };
+        let none = items.is_empty();
         store.splice(0, store.n_items(), &items);
+        let empty = self.state.borrow().empty.clone();
+        if let Some((label, list)) = empty {
+            label.set_text(empty_text(query));
+            label.set_visible(none);
+            list.set_visible(!none);
+        }
     }
 
     fn form_view(self: &Rc<Self>, fields: &[crabitty_core::plugins::FormField]) -> gtk4::Widget {
@@ -518,6 +487,7 @@ impl PanelWindow {
                     let t = gtk4::TextView::new();
                     t.buffer().set_text(&f.value);
                     t.set_monospace(true);
+                    t.add_css_class("panel-field");
                     let s = gtk4::ScrolledWindow::builder()
                         .child(&t)
                         .min_content_height(80)
@@ -580,9 +550,41 @@ impl PanelWindow {
 
     // ------------------------------------------------------------ tests
 
-    /// Text of the attribution line.
+    /// The heading: the plugin's name.
     pub(crate) fn attribution_text(&self) -> String {
         named_label_text(&self.window, "panel-who")
+    }
+
+    /// The trust caption under the heading, and whether it is drawn as a
+    /// warning.
+    pub(crate) fn caption(&self) -> (String, bool) {
+        let warns = self
+            .widget("panel-caption")
+            .is_some_and(|w| w.has_css_class("untrusted"));
+        (named_label_text(&self.window, "panel-caption"), warns)
+    }
+
+    /// Whether the panel is drawn with the theme's style sheet.
+    pub(crate) fn styled(&self) -> bool {
+        self.window.has_css_class(style::WINDOW_CLASS) && style::installed().is_some()
+    }
+
+    /// The empty-list line, when shown.
+    pub(crate) fn empty_text(&self) -> Option<String> {
+        self.widget("panel-empty")
+            .filter(|w| w.is_visible())
+            .and_then(|w| w.downcast::<gtk4::Label>().ok())
+            .map(|l| l.text().to_string())
+    }
+
+    /// The list rows bound to widgets now: (title, shown badge widgets,
+    /// the tooltip a cut row shows), group headings as `#title`.
+    pub(crate) fn bound_rows(&self) -> Vec<(String, Vec<String>, Option<String>)> {
+        let mut out = Vec::new();
+        if let Some(list) = self.widget("panel-list") {
+            collect_rows(&list, &mut out);
+        }
+        out
     }
 
     /// The items the list shows: `#heading` or row ids.
@@ -640,6 +642,7 @@ fn named_label_text(window: &gtk4::Window, name: &str) -> String {
 }
 
 /// The host's line naming the plugin, with its badge: never plugin text.
+/// (The plugin dialogs' header.)
 pub(crate) fn attribution_bar(who: &str, badge: Option<&str>) -> gtk4::Widget {
     let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let l = gtk4::Label::new(Some(who));
@@ -654,6 +657,197 @@ pub(crate) fn attribution_bar(who: &str, badge: Option<&str>) -> gtk4::Widget {
         bar.append(&badge);
     }
     bar.upcast()
+}
+
+/// A panel's heading: the plugin's name, its trust caption beneath (a
+/// warning for an untrusted plugin). Host text only.
+fn heading(who: &Attribution) -> gtk4::Widget {
+    let bar = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    bar.set_margin_bottom(4);
+    let name = gtk4::Label::new(Some(&who.name));
+    name.set_widget_name("panel-who");
+    name.set_xalign(0.0);
+    name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    name.add_css_class("panel-heading");
+    let caption = gtk4::Label::new(Some(who.caption));
+    caption.set_widget_name("panel-caption");
+    caption.set_xalign(0.0);
+    caption.add_css_class("panel-caption");
+    if who.untrusted {
+        caption.add_css_class("untrusted");
+    }
+    bar.append(&name);
+    bar.append(&caption);
+    bar.upcast()
+}
+
+/// The line an empty list shows.
+fn empty_text(query: &str) -> &'static str {
+    if query.trim().is_empty() {
+        "Nothing to show yet"
+    } else {
+        "No rows match the filter"
+    }
+}
+
+const TONES: [&str; 3] = ["tone-accent", "tone-warning", "tone-error"];
+
+fn set_tone(w: &impl IsA<gtk4::Widget>, tone: Tone) {
+    for c in TONES {
+        w.remove_css_class(c);
+    }
+    let class = match tone {
+        Tone::Normal => return,
+        Tone::Accent => TONES[0],
+        Tone::Warning => TONES[1],
+        Tone::Error => TONES[2],
+    };
+    w.add_css_class(class);
+}
+
+/// A list item's widgets, made once per item the view recycles: the
+/// title and up to [`plugin_ui::limits::BADGES`] badge pills on one line,
+/// the detail beneath.
+fn row_widgets() -> gtk4::Widget {
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    root.add_css_class("panel-row");
+    root.set_margin_start(12);
+    root.set_margin_end(12);
+    let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let title = gtk4::Label::new(None);
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
+    title.set_width_chars(12);
+    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    let pills = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    pills.set_valign(gtk4::Align::Center);
+    for _ in 0..plugin_ui::limits::BADGES {
+        let pill = gtk4::Label::new(None);
+        pill.add_css_class("panel-pill");
+        pill.set_visible(false);
+        pills.append(&pill);
+    }
+    top.append(&title);
+    top.append(&pills);
+    let detail = gtk4::Label::new(None);
+    detail.set_xalign(0.0);
+    detail.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    detail.add_css_class("panel-row-detail");
+    root.append(&top);
+    root.append(&detail);
+    root.set_has_tooltip(true);
+    root.connect_query_tooltip(|w, _, _, _, tip| {
+        match RowParts::of(w.upcast_ref()).and_then(|p| p.cut_text()) {
+            Some(t) => {
+                tip.set_text(Some(&t));
+                true
+            }
+            None => false,
+        }
+    });
+    root.upcast()
+}
+
+/// The widgets of [`row_widgets`].
+struct RowParts {
+    root: gtk4::Box,
+    title: gtk4::Label,
+    pills: gtk4::Box,
+    detail: gtk4::Label,
+}
+
+impl RowParts {
+    fn of(w: &gtk4::Widget) -> Option<Self> {
+        let root = w.clone().downcast::<gtk4::Box>().ok()?;
+        let top = root.first_child()?.downcast::<gtk4::Box>().ok()?;
+        Some(Self {
+            title: top.first_child()?.downcast().ok()?,
+            pills: top.last_child()?.downcast().ok()?,
+            detail: root.last_child()?.downcast().ok()?,
+            root,
+        })
+    }
+
+    fn pill_labels(&self) -> impl Iterator<Item = gtk4::Label> {
+        let mut next = self.pills.first_child();
+        std::iter::from_fn(move || {
+            let w = next.take()?;
+            next = w.next_sibling();
+            w.downcast::<gtk4::Label>().ok()
+        })
+    }
+
+    fn show_group(&self, heading: &str) {
+        self.root.set_margin_top(14);
+        self.root.set_margin_bottom(4);
+        self.title.set_text(heading);
+        set_tone(&self.title, Tone::Normal);
+        self.title.add_css_class("panel-group");
+        self.pills.set_visible(false);
+        self.detail.set_visible(false);
+    }
+
+    fn show_row(&self, r: &PanelRow) {
+        self.root.set_margin_top(8);
+        self.root.set_margin_bottom(8);
+        self.title.remove_css_class("panel-group");
+        self.title.set_text(&r.title);
+        set_tone(&self.title, r.tone);
+        for (i, pill) in self.pill_labels().enumerate() {
+            match r.badges.get(i) {
+                Some(b) => {
+                    pill.set_text(b);
+                    set_tone(&pill, r.tone);
+                    pill.set_visible(true);
+                }
+                None => pill.set_visible(false),
+            }
+        }
+        self.pills.set_visible(!r.badges.is_empty());
+        self.detail.set_text(r.detail.as_deref().unwrap_or(""));
+        self.detail.set_visible(r.detail.is_some());
+    }
+
+    /// The full title and detail when either is cut on screen.
+    fn cut_text(&self) -> Option<String> {
+        let detail = self.detail.is_visible();
+        let cut =
+            self.title.layout().is_ellipsized() || (detail && self.detail.layout().is_ellipsized());
+        cut.then(|| {
+            if detail {
+                format!("{}\n{}", self.title.text(), self.detail.text())
+            } else {
+                self.title.text().to_string()
+            }
+        })
+    }
+}
+
+fn collect_rows(w: &gtk4::Widget, out: &mut Vec<(String, Vec<String>, Option<String>)>) {
+    if w.has_css_class("panel-row")
+        && let Some(p) = RowParts::of(w)
+    {
+        if !w.is_visible() || !w.is_mapped() {
+            return;
+        }
+        let title = p.title.text().to_string();
+        if p.title.has_css_class("panel-group") {
+            out.push((format!("#{title}"), Vec::new(), None));
+        } else {
+            let pills = p
+                .pill_labels()
+                .filter(|l| l.is_visible())
+                .map(|l| l.text().to_string())
+                .collect();
+            out.push((title, pills, p.cut_text()));
+        }
+        return;
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        collect_rows(&c, out);
+        child = c.next_sibling();
+    }
 }
 
 fn text_view(text: &str) -> gtk4::Widget {
@@ -671,29 +865,38 @@ fn text_view(text: &str) -> gtk4::Widget {
         .upcast()
 }
 
-fn tone_class(w: &impl IsA<gtk4::Widget>, tone: Tone, button: bool) {
-    let class = match (tone, button) {
-        (Tone::Normal, _) => return,
-        (Tone::Accent, true) => "suggested-action",
-        (Tone::Error, true) => "destructive-action",
-        (Tone::Warning, true) => return,
-        (Tone::Accent, false) => "accent",
-        (Tone::Warning, false) => "warning",
-        (Tone::Error, false) => "error",
-    };
-    w.add_css_class(class);
+fn button_tone(b: &gtk4::Button, tone: Tone) {
+    match tone {
+        Tone::Accent => b.add_css_class("suggested-action"),
+        Tone::Error => b.add_css_class("destructive-action"),
+        Tone::Normal | Tone::Warning => {}
+    }
 }
 
-/// The plugin's attribution and badge as the process knows them.
-pub(crate) fn who(app: &App, plugin: &str) -> (String, Option<String>) {
+/// The plugin's attribution as the process knows it.
+pub(crate) fn who(app: &App, plugin: &str) -> Attribution {
     let summary = app
         .instance
         .borrow()
         .process_state()
         .with_plugin_bridge(|b| b.contributions())
         .and_then(|c| c.plugins.iter().find(|s| s.id == plugin).cloned());
-    (
-        plugin_ui::attribution(summary.as_ref(), plugin),
-        plugin_ui::badge(summary.as_ref()),
-    )
+    plugin_ui::attribution_parts(summary.as_ref(), plugin)
+}
+
+/// The terminal theme's colours: a window's (what the user sees), else the
+/// process's configuration, else the defaults.
+fn theme_colors(app: &App) -> crabitty_config::model::Colors {
+    for s in app.shells() {
+        if let Some(c) = s.with_term(|t, _| t.config().colors.clone()) {
+            return c;
+        }
+    }
+    app.instance
+        .borrow()
+        .process_state()
+        .config()
+        .current()
+        .map(|c| c.colors)
+        .unwrap_or_default()
 }

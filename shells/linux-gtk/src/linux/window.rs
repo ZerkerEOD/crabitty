@@ -1737,7 +1737,7 @@ impl Host for HostRef<'_> {
             title.to_owned(),
         );
         glib::idle_add_local_once(move || {
-            let (who, _) = super::plugin_panel::who(&app, &plugin);
+            let who = super::plugin_panel::who(&app, &plugin).line();
             let sink = app.plugin_sink();
             super::plugin_dialogs::choose_file(
                 &window,

@@ -1356,15 +1356,37 @@ fn check_plugins(run: &Run) {
         "{floating}"
     );
     assert_eq!(run.want("indicator_off"), "true");
+    // The heading is the plugin's name, its trust caption beneath (a
+    // warning for an untrusted plugin); the window title does not repeat
+    // what the panel title already says.
     assert_eq!(
         run.want("panel_text"),
-        "open=true title=\"Changes to ~/.ssh/config \u{2014} Hosts (unsigned plugin)\" \
-         who=\"Hosts (unsigned plugin)\" badge=true"
+        "open=true title=\"Changes to ~/.ssh/config \u{b7} Hosts\" \
+         who=\"Hosts\" caption=\"Unsigned plugin\" warns=true"
     );
+    // The theme's style sheet is in force: the background is the theme's,
+    // opaque, where nothing is drawn.
+    assert_eq!(run.want("panel_style"), "styled=true background=theme");
     assert_eq!(run.want("panel_button"), "true");
     assert_eq!(
         run.want("panel_list"),
         "items=#prod,web-1,db-1,#lab,lab-1,#Other,pi filtered=#prod,web-1,db-1 row_events=true"
+    );
+    assert_eq!(run.want("panel_pills"), "prod");
+    assert_eq!(
+        run.want("panel_no_match"),
+        "Some(\"No rows match the filter\")"
+    );
+    assert_eq!(
+        run.want("panel_empty"),
+        "Some(\"Nothing to show yet\") title=\"Hosts\""
+    );
+    // Four badges as four widgets; a cut row shows its full text as a
+    // tooltip; group headings (the rows further down may be off screen).
+    let mixed = run.want("panel_mixed");
+    assert!(
+        mixed.starts_with("styled=true most_badges=4 cut_tooltip=true groups=Today"),
+        "{mixed}"
     );
     assert_eq!(
         run.want("panel_form"),
@@ -1378,8 +1400,8 @@ fn check_plugins(run: &Run) {
     assert_eq!(run.want("panel_plugin_close"), "gone=true quiet=true");
     let hostile = run.want("hostile_list");
     assert!(
-        // The title is cut to 128 characters, then " — " and who asks.
-        hostile.starts_with("rows=10000 title_len=154 title_clean=true note=\"Shortened by"),
+        // The title is cut to 128 characters, then " · " and the name.
+        hostile.starts_with("rows=10000 title_len=136 title_clean=true note=\"Shortened by"),
         "{hostile}"
     );
     assert!(hostile.ends_with("responsive=true"), "{hostile}");

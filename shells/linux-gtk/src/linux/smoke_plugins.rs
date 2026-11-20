@@ -181,6 +181,146 @@ fn panel(
     }
 }
 
+/// The panel background where nothing is drawn: the caption line's empty
+/// right end, as rendered; `-` when not read back.
+async fn panel_background(p: &plugin_panel::PanelWindow) -> String {
+    let Some(want) = plugin_panel::style::installed() else {
+        return "no-style".into();
+    };
+    let w: gtk4::Widget = p.window.clone().upcast();
+    let Some(cap) = p.widget("panel-caption") else {
+        return "-".into();
+    };
+    let Some(b) = cap.compute_bounds(&w) else {
+        return "-".into();
+    };
+    let mut t = None;
+    for _ in 0..10 {
+        t = texture(&w);
+        if t.is_some() {
+            break;
+        }
+        sleep(200).await;
+    }
+    let Some(t) = t else {
+        return "-".into();
+    };
+    let got = pixel(
+        &t,
+        &w,
+        f64::from(b.x() + b.width() - 4.0),
+        f64::from(b.y() + b.height() / 2.0),
+    );
+    let bg = want.bg;
+    if near(got, [bg[0], bg[1], bg[2], 255]) {
+        "theme".into()
+    } else {
+        format!("{got:?} want {bg:?}")
+    }
+}
+
+/// About ten rows of every kind, for the screenshot and the row checks.
+fn mixed_list() -> PanelModel {
+    let r = |id: &str,
+             title: &str,
+             group: Option<&str>,
+             detail: Option<&str>,
+             badges: &[&str],
+             tone| {
+        PanelRow {
+            badges: badges.iter().map(|b| (*b).to_owned()).collect(),
+            tone,
+            ..row(id, title, group, detail)
+        }
+    };
+    let rows = vec![
+        r(
+            "1",
+            "Signed in from a new device",
+            Some("Today"),
+            Some("13:12 from 192.168.1.20"),
+            &["new"],
+            Tone::Normal,
+        ),
+        r(
+            "2",
+            "Password changed",
+            Some("Today"),
+            Some("12:40"),
+            &["account"],
+            Tone::Accent,
+        ),
+        r(
+            "3",
+            "Sign-in failed twice",
+            Some("Today"),
+            Some("11:05 from 203.0.113.9"),
+            &["security", "2 tries"],
+            Tone::Warning,
+        ),
+        r(
+            "4",
+            "Server refused the key",
+            Some("Today"),
+            Some("10:58 on build-1"),
+            &["ssh", "prod", "blocked", "urgent"],
+            Tone::Error,
+        ),
+        r(
+            "5",
+            "Copied 1,204 files from the old home folder to the new disk while the backup was still running in the background",
+            Some("Today"),
+            Some(
+                "Files that already existed on the new disk were kept in place and the copies were skipped, see the log for the full list",
+            ),
+            &[],
+            Tone::Normal,
+        ),
+        r(
+            "6",
+            "Opened a shell on db-1",
+            Some("20 Nov"),
+            None,
+            &["prod"],
+            Tone::Warning,
+        ),
+        r(
+            "7",
+            "Closed the shell on db-1",
+            Some("20 Nov"),
+            Some("after 42 minutes"),
+            &[],
+            Tone::Normal,
+        ),
+        r(
+            "8",
+            "Plugin updated",
+            Some("20 Nov"),
+            Some("Version 1.2.0"),
+            &["update"],
+            Tone::Accent,
+        ),
+        r(
+            "9",
+            "Disk almost full",
+            None,
+            Some("2 GB left on /home"),
+            &["disk"],
+            Tone::Error,
+        ),
+        r("10", "Scheduled check ran", None, None, &[], Tone::Normal),
+    ];
+    panel(
+        "log",
+        "Hosts activity",
+        PanelContent::List {
+            rows,
+            row_actions: Vec::new(),
+        },
+        &[],
+    )
+}
+
 fn field(id: &str, label: &str, kind: FieldKind, value: &str, help: Option<&str>) -> FormField {
     FormField {
         id: id.into(),
@@ -562,15 +702,21 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
     if let Some(p) = &p {
         wait(patient(3), || p.window.is_mapped()).await;
         sleep(300).await;
-        let badge = p.widget("panel-badge").is_some();
+        let (caption, warns) = p.caption();
+        let background = panel_background(p).await;
         say(
             &lines,
             "panel_text",
             format!(
-                "open={open} title={:?} who={:?} badge={badge}",
+                "open={open} title={:?} who={:?} caption={caption:?} warns={warns}",
                 p.title(),
                 p.attribution_text()
             ),
+        );
+        say(
+            &lines,
+            "panel_style",
+            format!("styled={} background={background}", p.styled()),
         );
         shot(&p.window, &plan, &lines, "panel_text").await;
         if let Some(b) = button(p, "button:apply") {
@@ -617,6 +763,13 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
         wait(patient(2), || p.list_items().len() == 3).await;
     }
     let filtered = p.list_items().join(",");
+    // Badges are widgets of their own (db-1 has one).
+    let pills = p
+        .bound_rows()
+        .into_iter()
+        .find(|(t, _, _)| t == "db-1")
+        .map(|(_, pills, _)| pills.join("|"))
+        .unwrap_or_default();
     let pos = p.select_row("db-1");
     if let Some(b) = button(&p, "row-action:connect") {
         wait(patient(1), || b.is_sensitive()).await;
@@ -634,6 +787,23 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
         "panel_list",
         format!("items={items} filtered={filtered} row_events={action}"),
     );
+    say(&lines, "panel_pills", pills);
+    // A filter that matches nothing says so.
+    let mut no_match = None;
+    if let Some(s) = p
+        .widget("panel-search")
+        .and_then(|w| w.downcast::<gtk4::SearchEntry>().ok())
+    {
+        s.set_text("no such host");
+        wait(patient(2), || {
+            no_match = p.empty_text();
+            no_match.is_some()
+        })
+        .await;
+        s.set_text("");
+        wait(patient(2), || p.empty_text().is_none()).await;
+    }
+    say(&lines, "panel_no_match", format!("{no_match:?}"));
 
     // ---- dark GTK appearance for the same panel
     if let Some(settings) = gtk4::Settings::default() {
@@ -642,6 +812,55 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
         shot(&p.window, &plan, &lines, "panel_list_dark").await;
         dark(&settings, false);
     }
+
+    // ---- an empty list
+    let nothing = panel(
+        "nothing",
+        "Hosts",
+        PanelContent::List {
+            rows: Vec::new(),
+            row_actions: Vec::new(),
+        },
+        &[],
+    );
+    let p = app.show_plugin_panel(&nothing);
+    wait(patient(3), || p.window.is_mapped()).await;
+    say(
+        &lines,
+        "panel_empty",
+        format!("{:?} title={:?}", p.empty_text(), p.title()),
+    );
+    p.window.close();
+
+    // ---- a list of mixed rows: tones, badges, groups, long text
+    let p = app.show_plugin_panel(&mixed_list());
+    // Tall enough for every row in the screenshot.
+    p.window.set_size_request(620, 760);
+    wait(patient(3), || p.window.is_mapped()).await;
+    sleep(400).await;
+    let bound = p.bound_rows();
+    let most = bound.iter().map(|(_, b, _)| b.len()).max().unwrap_or(0);
+    let cut = bound
+        .iter()
+        .find(|(t, _, _)| t.starts_with("Copied 1,204 files"))
+        .and_then(|(_, _, tip)| tip.clone());
+    let groups: Vec<&str> = bound
+        .iter()
+        .filter_map(|(t, _, _)| t.strip_prefix('#'))
+        .collect();
+    say(
+        &lines,
+        "panel_mixed",
+        format!(
+            "styled={} most_badges={most} cut_tooltip={} groups={} rows={}",
+            p.styled(),
+            cut.is_some_and(|t| t.contains("kept in place") && t.contains('\n')),
+            groups.join("|"),
+            bound.len(),
+        ),
+    );
+    shot(&p.window, &plan, &lines, "panel_list_mixed").await;
+    p.window.close();
 
     // ---- a form panel
     let form = panel(
