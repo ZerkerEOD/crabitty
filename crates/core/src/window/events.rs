@@ -634,8 +634,7 @@ impl TerminalWindow {
                     }
                 }
                 if live.contains(&Section::Colors) || live.contains(&Section::Window) {
-                    self.renderer
-                        .set_options(apply::render_options(&self.config));
+                    self.renderer.set_options(self.render_options());
                     self.renderer
                         .set_highlight_colors(apply::highlight_colors(&self.config));
                     self.sync_grid();

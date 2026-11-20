@@ -503,6 +503,9 @@ pub struct TerminalWindow {
     /// system backdrop shows through (Windows Mica, Mica Alt, Acrylic;
     /// daily-driver spec 4.3, 16). Default false.
     transparent_strip: bool,
+    /// The shell shows the window as glass
+    /// ([`set_glass`](TerminalWindow::set_glass)). Default false.
+    glass: bool,
     /// Strip height last reported through `Host::chrome_changed`.
     strip_height: u32,
     spawner: Option<PaneSpawner>,
@@ -679,6 +682,7 @@ impl TerminalWindow {
             fullscreen: false,
             chrome_state: ChromeState::default(),
             transparent_strip: false,
+            glass: false,
             strip_height: 0,
             spawner: None,
             injected: Vec::new(),
@@ -1294,6 +1298,40 @@ impl TerminalWindow {
         self.transparent_strip
     }
 
+    /// Whether the shell shows the window as glass (`window.style`): a
+    /// see-through surface that the compositor may blur. The surface is
+    /// then cleared transparent, each pane draws its own background at
+    /// [`glass_opacity`](crate::apply::glass_opacity), and the strip, the
+    /// tray, the palette and the search bar are drawn as tinted glass
+    /// ([`crate::chrome::glass`]). A shell that cannot show a see-through
+    /// window does not call this, and nothing changes. Default false.
+    pub fn set_glass(&mut self, host: &mut dyn Host, glass: bool) {
+        if self.glass != glass {
+            self.glass = glass;
+            self.renderer.set_options(self.render_options());
+            host.request_redraw();
+        }
+    }
+
+    /// Whether the window is drawn as glass ([`set_glass`](Self::set_glass)).
+    pub fn glass(&self) -> bool {
+        self.glass
+    }
+
+    /// The renderer's options for the configuration and the glass state.
+    pub(super) fn render_options(&self) -> crabitty_render::RenderOptions {
+        apply::render_options_for(&self.config, self.glass)
+    }
+
+    /// The strip's and the tray's colours, as glass when the window is.
+    pub(super) fn chrome_colors(&self) -> ChromeColors {
+        if self.glass {
+            ChromeColors::glass(&self.config.colors)
+        } else {
+            ChromeColors::from_config(&self.config.colors)
+        }
+    }
+
     /// The window was maximised or restored (the maximise button's icon,
     /// the resize band).
     pub fn set_maximized(&mut self, host: &mut dyn Host, maximized: bool) {
@@ -1691,13 +1729,13 @@ impl TerminalWindow {
             }
         } else {
             let (had_output, outcome, views, chrome) = self.capture_scene(now);
-            // A transparent strip: only the panes keep the window's
-            // background (spec 4.3, 16).
+            // A transparent strip or a glass window: only the panes keep
+            // the window's background.
             let scene = Scene {
                 views: &views,
                 chrome: &chrome,
                 overlay: &overlay,
-                clear_outside_views: self.transparent_strip,
+                clear_outside_views: self.transparent_strip || self.glass,
             };
             let prepared = self.renderer.prepare_scene(backend.caps(), &scene);
             (had_output, outcome, backend.draw(&prepared.frame(), target))
@@ -1926,7 +1964,7 @@ impl TerminalWindow {
 
     /// Strip, divider and focus-border items for the frame.
     fn chrome_items(&self, layout: &Layout) -> Vec<ChromeItem> {
-        let colors = ChromeColors::from_config(&self.config.colors);
+        let colors = self.chrome_colors();
         let scale = self.renderer.geometry().surface.scale.0;
         let model = self.chrome_model();
         let strip = self.strip_layout();

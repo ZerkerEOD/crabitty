@@ -202,7 +202,7 @@ impl TerminalWindow {
             return Vec::new();
         };
         let g = self.renderer.geometry();
-        let colors = ChromeColors::from_config(&self.config.colors);
+        let colors = self.chrome_colors();
         tray_items(
             &self.tray_view(now),
             &layout,

@@ -37,7 +37,12 @@ impl TerminalWindow {
     pub(super) fn overlay_style(&self) -> OverlayStyle {
         let c = &self.config.colors;
         let accent = ChromeColors::from_config(c).accent;
-        OverlayStyle::derive(
+        let derive = if self.glass {
+            OverlayStyle::glass
+        } else {
+            OverlayStyle::derive
+        };
+        derive(
             [c.foreground.r, c.foreground.g, c.foreground.b],
             [c.background.r, c.background.g, c.background.b],
             [accent[0], accent[1], accent[2]],
@@ -334,7 +339,8 @@ impl TerminalWindow {
             };
             st.with_term(|t| t.set_default_colors(colors));
         }
-        self.renderer.set_options(apply::render_options(c));
+        self.renderer
+            .set_options(apply::render_options_for(c, self.glass));
         self.renderer
             .set_highlight_colors(apply::highlight_colors(c));
     }
