@@ -737,7 +737,8 @@ impl ProcessState {
     /// Every colour the theme `name` (a [`ThemeInfo::name`]) gives under
     /// the configuration in force, as the palette's theme preview shows
     /// it: colours the user's files set explicitly still win. For a
-    /// chooser's sample pane.
+    /// chooser's sample pane. A name that is no theme gives the default
+    /// theme's colours, as loading the configuration does.
     ///
     /// This reads the configuration files and parses the one theme, so
     /// call it when the selection changes, never while drawing a frame.
@@ -1499,7 +1500,14 @@ mod tests {
             c.palette.iter().copied().map(rgb).collect::<Vec<_>>(),
             dracula.colors.palette
         );
-        assert!(state.theme_colors("no-such-theme").is_err());
+        // A name that is no theme gives the default theme, as the
+        // loader does.
+        let fallback = state.theme_colors("no-such-theme").unwrap();
+        assert_eq!(
+            fallback,
+            state.theme_colors(crabitty_theme::DEFAULT_THEME).unwrap()
+        );
+        assert_ne!(fallback, c);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
