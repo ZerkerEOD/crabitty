@@ -95,9 +95,9 @@ pub fn diff(before: &Effective, after: &Effective) -> Vec<Change> {
 /// A report of changes for a text panel.
 pub fn describe(alias: &str, changes: &[Change]) -> String {
     if changes.is_empty() {
-        return format!("Effective settings for {alias}: unchanged.\n");
+        return format!("The settings ssh uses for {alias} did not change.\n");
     }
-    let mut s = format!("Effective settings for {alias} (ssh -G), what changed:\n");
+    let mut s = format!("What changed in the settings ssh uses for {alias} (ssh -G):\n");
     for c in changes {
         let show = |v: &[String]| {
             if v.is_empty() {
@@ -107,7 +107,7 @@ pub fn describe(alias: &str, changes: &[Change]) -> String {
             }
         };
         s.push_str(&format!(
-            "  {}: {} -> {}\n",
+            "  {}: was {}, now {}\n",
             c.key,
             show(&c.before),
             show(&c.after)
@@ -129,7 +129,7 @@ mod tests {
         let d = diff(&a, &b);
         let keys: Vec<&str> = d.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(keys, ["hostname", "identityfile", "user"]);
-        assert!(describe("web", &d).contains("hostname: 10.0.0.1 -> 10.0.0.2"));
+        assert!(describe("web", &d).contains("hostname: was 10.0.0.1, now 10.0.0.2"));
         let c = command("web", Some("~/.ssh/config")).unwrap();
         assert_eq!(c.args, ["-G", "-F", "~/.ssh/config", "--", "web"]);
         assert!(command("-oProxyCommand=x", None).is_err());

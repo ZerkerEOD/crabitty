@@ -186,8 +186,11 @@ fn bundled_ssh_manager_lists_edits_and_asks_ssh_through_the_host() {
         panic!("a list: {hosts:?}")
     };
     assert!(
-        rows.iter()
-            .any(|r| r.id == "web" && r.detail.as_deref().unwrap_or("").contains("10.0.0.5:2200")),
+        rows.iter().any(|r| r.id == "web"
+            && r.detail
+                .as_deref()
+                .unwrap_or("")
+                .contains("10.0.0.5, port 2200")),
         "{rows:#?}"
     );
 
@@ -199,7 +202,7 @@ fn bundled_ssh_manager_lists_edits_and_asks_ssh_through_the_host() {
         },
         "report",
     );
-    assert_eq!(eff.title, "Effective settings: web");
+    assert_eq!(eff.title, "web");
     assert!(text(&eff).contains("hostname 10.0.0.5"), "{}", text(&eff));
     assert!(text(&eff).contains("port 2200"), "{}", text(&eff));
     // The test kit gives brokered programs no agent socket: whatever agent
@@ -249,7 +252,7 @@ fn bundled_ssh_manager_lists_edits_and_asks_ssh_through_the_host() {
     );
     assert_eq!(saved.title, "Saved", "{}", text(&saved));
     assert!(
-        text(&saved).contains("hostname: added -> 192.0.2.9"),
+        text(&saved).contains("hostname: was added, now 192.0.2.9"),
         "{}",
         text(&saved)
     );

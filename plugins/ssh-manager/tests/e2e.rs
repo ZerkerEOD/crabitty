@@ -317,13 +317,13 @@ fn the_plugin_in_its_sandbox_reads_edits_and_asks_ssh() {
     let rows = rec.rows();
     assert!(
         rows.iter()
-            .any(|r| r.id == "web" && r.detail.as_deref().unwrap().contains("10.0.0.5:2200"))
+            .any(|r| r.id == "web" && r.detail.as_deref().unwrap().contains("10.0.0.5, port 2200"))
     );
 
     // ssh -G through the broker, inside the sandbox.
     on_ui(&h, row("effective", "web"));
     let (title, text, _) = rec.text();
-    assert_eq!(title, "Effective settings: web");
+    assert_eq!(title, "web");
     assert!(text.contains("hostname 10.0.0.5"), "{text}");
     assert!(text.contains("port 2200"), "{text}");
     // The broker withheld the agent: ssh was told to use none.
@@ -352,11 +352,17 @@ fn the_plugin_in_its_sandbox_reads_edits_and_asks_ssh() {
     on_ui(&h, UiEvent::Button("diff".into(), "apply".into()));
     let (title, report, buttons) = rec.text();
     assert_eq!(title, "Saved", "{report}");
-    assert!(report.contains("Effective settings for added"), "{report}");
+    assert!(report.contains("settings ssh uses for added"), "{report}");
     // Before the write ssh's default for an unknown alias is the alias
     // itself; after it, the new block.
-    assert!(report.contains("hostname: added -> 192.0.2.9"), "{report}");
-    assert!(report.contains("identitiesonly: no -> yes"), "{report}");
+    assert!(
+        report.contains("hostname: was added, now 192.0.2.9"),
+        "{report}"
+    );
+    assert!(
+        report.contains("identitiesonly: was no, now yes"),
+        "{report}"
+    );
     assert_eq!(buttons[0].id, "undo");
     let managed =
         std::fs::read_to_string(f.path(&format!("home/.ssh/config.d/{}", managed_name()))).unwrap();

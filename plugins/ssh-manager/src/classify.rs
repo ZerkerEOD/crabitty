@@ -89,7 +89,7 @@ pub const RULES: &[Rule] = &[
         family: Family::Auth,
         needles: &["agent refused operation"],
         title: "The SSH agent refused to sign",
-        advice: "The agent holding the key refused (locked, a confirmation declined, or a hardware key not touched).",
+        advice: "The agent holding the key refused to use it. It may be locked, a confirmation may have been declined, or a security key was not touched. Unlock the agent or touch the key, then try again.",
         platforms: "linux windows",
         since: "8.1",
     },
@@ -178,7 +178,7 @@ pub const RULES: &[Rule] = &[
         family: Family::Network,
         needles: &["Unable to negotiate with"],
         title: "No common algorithm with the server",
-        advice: "The server only offers algorithms this ssh no longer allows. The server should be updated.",
+        advice: "The server only offers algorithms this ssh no longer allows. Ask the server's administrator to update it.",
         platforms: "linux windows",
         since: "8.1",
     },
@@ -191,7 +191,7 @@ pub const RULES: &[Rule] = &[
             "kex_exchange_identification",
         ],
         title: "The server closed the connection",
-        advice: "The server ended the connection before login (limits, a blocklist, or the service is not SSH).",
+        advice: "The server ended the connection before login. It may limit connections, block your address, or not be an SSH server on that port.",
         platforms: "linux windows",
         since: "8.1",
     },
@@ -240,19 +240,24 @@ impl Diagnosis {
         self.rule.map_or("unknown", |r| r.id)
     }
 
+    /// What went wrong, in a few words ("The connection timed out").
+    pub fn summary(&self) -> &'static str {
+        self.rule.map_or("The connection failed", |r| r.title)
+    }
+
     /// A short notification (title, body) that names only the alias the
     /// plugin knows; details stay in the panel.
     pub fn notice(&self, alias: &str) -> (String, String) {
-        match self.rule {
-            Some(r) => (
-                format!("SSH {alias}: {}", r.title.to_lowercase()),
-                "Details are in SSH Hosts.".to_owned(),
-            ),
-            None => (
-                format!("SSH {alias}: the connection failed"),
-                "Details are in SSH Hosts.".to_owned(),
-            ),
-        }
+        let what = self.summary();
+        let mut c = what.chars();
+        let what: String = c
+            .next()
+            .map(|f| f.to_lowercase().chain(c).collect())
+            .unwrap_or_default();
+        (
+            format!("{alias}: {what}"),
+            "The SSH host list has the details.".to_owned(),
+        )
     }
 
     /// The full report for a text panel.
@@ -263,12 +268,12 @@ impl Diagnosis {
                 s.push_str(&format!("{alias}: {}\n\n{}\n", r.title, r.advice));
             }
             None => s.push_str(&format!(
-                "{alias}: ssh failed with a message this version does not recognise.\n"
+                "{alias}: ssh failed with a message the SSH manager does not recognise.\n"
             )),
         }
         let c = &self.captures;
         if let Some(h) = &c.host {
-            s.push_str(&format!("\nHost as ssh named it: {h}\n"));
+            s.push_str(&format!("\nHost as ssh names it: {h}\n"));
         }
         if let Some(fp) = &c.new_fingerprint {
             s.push_str(&format!(
@@ -277,13 +282,19 @@ impl Diagnosis {
             ));
         }
         if let Some((f, l)) = &c.offending {
-            s.push_str(&format!("Recorded key: {f}, line {l}\n"));
+            s.push_str(&format!(
+                "Recorded key: {}, line {l}\n",
+                crate::ui::show_path(f)
+            ));
         }
         if let Some(m) = &c.methods {
             s.push_str(&format!("Methods the server accepts: {m}\n"));
         }
         if let Some((f, l)) = &c.config_at {
-            s.push_str(&format!("Configuration: {f}, line {l}\n"));
+            s.push_str(&format!(
+                "In your SSH config: {}, line {l}\n",
+                crate::ui::show_path(f)
+            ));
         }
         if let Some(x) = &self.excerpt {
             s.push_str("\nText from ssh:\n");

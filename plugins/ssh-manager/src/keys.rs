@@ -112,10 +112,9 @@ impl std::fmt::Display for KeyError {
         match self {
             Self::Invalid(m) => f.write_str(m),
             Self::NoAskpass => f.write_str(
-                "a passphrase can only be entered through the host's prompt, which is not available yet; \
-                 generate the key in a terminal with ssh-keygen, or without a passphrase",
+                "A passphrase dialog is not available in this version. Create the key without a passphrase, or run ssh-keygen in a terminal.",
             ),
-            Self::TooOld(v) => write!(f, "FIDO keys need a newer OpenSSH than {v}"),
+            Self::TooOld(v) => write!(f, "Keys on a security key need a newer OpenSSH than {v}."),
         }
     }
 }
@@ -201,7 +200,7 @@ pub fn generate_command(
 ) -> Result<Command, KeyError> {
     if !name_ok(&spec.name) {
         return Err(KeyError::Invalid(
-            "the name must be 1 to 32 letters, digits, '-' or '_'".into(),
+            "Use 1 to 32 letters, digits, dashes or underscores.".into(),
         ));
     }
     if spec.comment.len() > 128
@@ -209,7 +208,7 @@ pub fn generate_command(
         || spec.comment.starts_with('-')
     {
         return Err(KeyError::Invalid(
-            "the comment must be at most 128 printable characters".into(),
+            "Use at most 128 printable characters in the comment.".into(),
         ));
     }
     if spec.passphrase && askpass == AskpassSeam::Unavailable {
@@ -219,7 +218,11 @@ pub fn generate_command(
         match version {
             Some(v) if v.supports_sk() => {}
             Some(v) => return Err(KeyError::TooOld(v.to_string())),
-            None => return Err(KeyError::TooOld("an unknown version".into())),
+            None => {
+                return Err(KeyError::TooOld(
+                    "the installed one, whose version could not be read".into(),
+                ));
+            }
         }
     }
     let mut args = vec![

@@ -42,39 +42,39 @@ argument = "optional"
 
 [[actions]]
 name = "attach"
-title = "SSH: Attach Sessions on…"
+title = "SSH: Attach sessions on…"
 argument = "optional"
 
 [[actions]]
 name = "hosts"
-title = "SSH: Manage Hosts"
+title = "SSH: Manage hosts"
 
 [[actions]]
 name = "add-host"
-title = "SSH: Add Host"
+title = "SSH: Add host"
 
 [[actions]]
 name = "new-key"
-title = "SSH: Generate Key"
+title = "SSH: Generate key"
 
 [[actions]]
 name = "agent-keys"
-title = "SSH: List Agent Keys"
+title = "SSH: List agent keys"
 
 [[actions]]
 name = "check"
-title = "SSH: Check Connection"
+title = "SSH: Test connection"
 argument = "required"
 palette = false
 
 [[actions]]
 name = "reload"
-title = "SSH: Reload Configuration"
+title = "SSH: Reload config"
 
 [[menus]]
 location = "new_tab"
 action = "hosts"
-title = "SSH Hosts…"
+title = "SSH hosts…"
 
 [[status]]
 id = "summary"
@@ -83,47 +83,48 @@ side = "right"
 
 [[panels]]
 id = "hosts"
-title = "SSH Hosts"
+title = "SSH hosts"
 
 [[panels]]
 id = "edit"
-title = "Edit Host"
+title = "Edit host"
 
 [[panels]]
 id = "diff"
-title = "Review Changes"
+title = "Review changes"
 
 [[panels]]
 id = "key"
-title = "New SSH Key"
+title = "New SSH key"
 
 [[panels]]
 id = "report"
-title = "SSH Report"
+title = "SSH report"
 
 [[settings]]
 key = "managed_file"
 type = "string"
 default = "\"~/.ssh/config.d/crabitty.conf\""
 title = "Managed file"
-description = "Hosts added here are written to this file, included from the top of ~/.ssh/config. It must be a file the plugin may write."
+description = "Hosts you add are written to this file, which is included from the top of ~/.ssh/config. The SSH manager must be allowed to write it."
 
 [[settings]]
 key = "ssh_config_file"
 type = "string"
 default = "\"\""
 title = "Configuration file"
-description = "An absolute path passed to ssh with -F and read instead of ~/.ssh/config; empty for ssh's default. It must be a file the plugin may read."
+description = "A full path read instead of ~/.ssh/config and passed to ssh with -F. The SSH manager must be allowed to read it. Leave empty to use ~/.ssh/config."
 
 [[settings]]
 key = "identities_only"
 type = "bool"
 default = "true"
-title = "IdentitiesOnly for managed hosts"
+title = "IdentitiesOnly for hosts you add"
+description = "Hosts you add with an identity file get IdentitiesOnly yes, so ssh offers only that key."
 
 [[settings]]
 key = "wsl_distributions"
 type = "string"
 default = "\"\""
 title = "WSL distributions (Windows)"
-description = "distro:user pairs, comma-separated; each is a separate SSH environment with its own ~/.ssh."
+description = "Pairs of distro:user, separated by commas. Each is listed as its own SSH environment with its own ~/.ssh."

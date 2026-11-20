@@ -26,6 +26,59 @@ pub fn clip(s: &str, n: usize) -> String {
     out
 }
 
+/// A path as a person reads it: a file in a home folder is written with
+/// `~` (`/home/<name>/x`, `/Users/<name>/x`, `/root/x`, `C:\Users\<name>\x`
+/// and a WSL share's `\home\<name>\x`). For display only: the plugin
+/// process has no home directory of its own, so the shape decides, and
+/// every path it reads or writes stays as it was.
+pub fn show_path(p: &str) -> String {
+    if p.starts_with('~') {
+        return p.to_owned();
+    }
+    let home_rest = |rest: &str, sep: char| -> Option<String> {
+        let (name, rest) = rest.split_once(sep).unwrap_or((rest, ""));
+        (!name.is_empty()).then(|| {
+            if rest.is_empty() {
+                "~".to_owned()
+            } else {
+                format!("~{sep}{rest}")
+            }
+        })
+    };
+    if p == "/root" {
+        return "~".into();
+    }
+    if let Some(rest) = p.strip_prefix("/root/") {
+        return format!("~/{rest}");
+    }
+    for prefix in ["/home/", "/Users/"] {
+        if let Some(s) = p.strip_prefix(prefix).and_then(|r| home_rest(r, '/')) {
+            return s;
+        }
+    }
+    let b = p.as_bytes();
+    if b.len() > 9
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b[2], b'\\' | b'/')
+        && p.get(3..8).is_some_and(|u| u.eq_ignore_ascii_case("users"))
+        && matches!(b[8], b'\\' | b'/')
+        && let Some(s) = home_rest(&p[9..], b[8] as char)
+    {
+        return s;
+    }
+    for share in [r"\\wsl.localhost\", r"\\wsl$\"] {
+        if let Some(rest) = p.strip_prefix(share)
+            && let Some((_, rest)) = rest.split_once('\\')
+            && let Some(rest) = rest.strip_prefix(r"home\")
+            && let Some(s) = home_rest(rest, '\\')
+        {
+            return s.replace('\\', "/");
+        }
+    }
+    p.to_owned()
+}
+
 /// As [`clip`], keeping line breaks (text panels, notes).
 pub fn clip_block(s: &str, max_bytes: usize) -> String {
     let clean = crate::classify::sanitise(s);

@@ -286,8 +286,8 @@ impl<S: Store> App<S> {
                             self.settings.managed_file = p;
                         } else {
                             self.say(format!(
-                                "managed_file {p} is not a file this plugin may write; using {}",
-                                self.settings.managed_file
+                                "The SSH manager may not write {p}, so hosts you add go to {}.",
+                                ui::show_path(&self.settings.managed_file)
                             ));
                         }
                     }
@@ -301,7 +301,7 @@ impl<S: Store> App<S> {
                             self.paths.ssh_config = Some(p);
                         } else {
                             self.say(format!(
-                                "ssh_config_file {p} must be an absolute path this plugin may read; ignored"
+                                "The configuration file setting {p} is ignored: it must be a full path the SSH manager may read."
                             ));
                         }
                     }
@@ -457,18 +457,14 @@ impl<S: Store> App<S> {
         ok_or_log(&mut self.messages, "profiles", r);
         let r = ui::set_entries(h, entries);
         ok_or_log(&mut self.messages, "palette", r);
-        let n = list.len();
-        let problems = self.problems().len();
+        let problems = self.attention().len();
+        let (text, tooltip) = status_text(list.len(), problems);
         let r = ui::set_status(
             h,
             "summary",
             Some(ui::Status {
-                text: if problems > 0 {
-                    format!("SSH {n} · {problems} to check")
-                } else {
-                    format!("SSH {n}")
-                },
-                tooltip: Some(format!("{n} SSH hosts")),
+                text,
+                tooltip: Some(tooltip),
                 action: Some("hosts".into()),
                 tone: if problems > 0 {
                     Tone::Warning
@@ -480,23 +476,53 @@ impl<S: Store> App<S> {
         ok_or_log(&mut self.messages, "status", r);
     }
 
-    /// Problems of every source, plus warnings about directives that run
-    /// commands (owner spec 5.7).
-    pub fn problems(&self) -> Vec<String> {
+    /// What needs the user's attention in every source: problems reading
+    /// the configuration, and lines that run commands.
+    pub fn attention(&self) -> Vec<Attention> {
         let mut out = Vec::new();
         for s in &self.sources {
+            let label = s.env.as_ref().map(Environment::label).unwrap_or_default();
+            let named = |t: String| {
+                if label.is_empty() {
+                    t
+                } else {
+                    format!("{label}: {t}")
+                }
+            };
             for p in &s.graph.problems {
-                out.push(p.describe());
+                let (title, detail) = p.explain(&ui::show_path);
+                out.push(Attention {
+                    title: named(title),
+                    detail,
+                });
             }
             for (f, l, what) in s.graph.command_directives() {
-                out.push(format!(
-                    "{}:{} runs a command ({what}); check it is yours",
-                    s.graph.files[f].path,
-                    l + 1
-                ));
+                let file = &s.graph.files[f];
+                let shown = ui::show_path(&file.path);
+                let (name, when) = match what.as_str() {
+                    "proxycommand" => ("ProxyCommand", "when you connect"),
+                    "localcommand" => ("LocalCommand", "after you connect"),
+                    "knownhostscommand" => ("KnownHostsCommand", "when you connect"),
+                    _ => ("Match exec", "each time ssh reads your SSH config"),
+                };
+                out.push(Attention {
+                    title: named(block_name(&file.doc, l).unwrap_or_else(|| shown.clone())),
+                    detail: format!(
+                        "{name} runs a program {when} ({shown}, line {}). Remove it if you did not add it yourself.",
+                        l + 1
+                    ),
+                });
             }
         }
         out
+    }
+
+    /// [`Self::attention`] as one line each (logs and tests).
+    pub fn problems(&self) -> Vec<String> {
+        self.attention()
+            .into_iter()
+            .map(|a| format!("{}: {}", a.title, a.detail))
+            .collect()
     }
 
     // ---- actions -------------------------------------------------------
@@ -526,7 +552,7 @@ impl<S: Store> App<S> {
                 self.refresh(h);
                 Ok(())
             }
-            (other, _) => Err(format!("unknown action {other}")),
+            (other, _) => Err(format!("Unknown action {other}.")),
         }
     }
 
@@ -539,7 +565,7 @@ impl<S: Store> App<S> {
         placement: Placement,
         window: Option<u64>,
     ) -> Result<(), String> {
-        let (si, alias) = self.parse_row_id(row).ok_or("unknown host")?;
+        let (si, alias) = self.parse_row_id(row).ok_or(GONE)?;
         let env = self
             .sources
             .get(si)
@@ -567,7 +593,7 @@ impl<S: Store> App<S> {
                 Ok(())
             }
             Err(e) => {
-                let m = format!("could not open a pane for {alias}: {e}");
+                let m = format!("Could not open a pane for {alias}: {e}");
                 self.say(m.clone());
                 Err(m)
             }
@@ -587,7 +613,7 @@ impl<S: Store> App<S> {
             .map(|(si, e)| PickItem {
                 id: self.row_id(si, &e.alias),
                 title: ui::clip(&e.alias, 128),
-                detail: Some(ui::clip(&e.target(), 128)),
+                detail: Some(ui::clip(&address(e), 128)),
                 keywords: self
                     .meta
                     .hosts
@@ -618,7 +644,7 @@ impl<S: Store> App<S> {
             .map(|(_, e)| PickItem {
                 id: e.alias.clone(),
                 title: ui::clip(&e.alias, 128),
-                detail: Some(ui::clip(&e.target(), 128)),
+                detail: Some(ui::clip(&address(e), 128)),
                 keywords: String::new(),
             })
             .collect();
@@ -641,9 +667,11 @@ impl<S: Store> App<S> {
         row: &str,
         window: Option<u64>,
     ) -> Result<(), String> {
-        let (si, alias) = self.parse_row_id(row).ok_or("unknown host")?;
+        let (si, alias) = self.parse_row_id(row).ok_or(GONE)?;
         if si != 0 {
-            return Err("sessions are attached on hosts of this machine's own ssh".into());
+            return Err(
+                "Sessions can be attached only on hosts of this computer's own SSH config.".into(),
+            );
         }
         let alias = alias.to_owned();
         crate::alias::validate(&alias).map_err(|e| e.0.to_owned())?;
@@ -653,10 +681,7 @@ impl<S: Store> App<S> {
             .iter()
             .any(|p| p == crabitty_brand::BINARY_NAME)
         {
-            return Err(format!(
-                "opening session windows is not granted (pane.open:{})",
-                crabitty_brand::BINARY_NAME
-            ));
+            return Err("The SSH manager is not allowed to open session windows.".into());
         }
         let (sessions, note) = self.list_sessions(h, &alias);
         let mut items: Vec<PickItem> = sessions
@@ -685,7 +710,7 @@ impl<S: Store> App<S> {
             keywords: String::new(),
         });
         if let Some(n) = &note {
-            self.say(format!("{alias}: sessions not listed: {n}"));
+            self.say(format!("Sessions on {alias} were not listed: {n}"));
         }
         let id = ui::open_prompt(h, window, Prompt::Pick(items)).map_err(|e| e.to_string())?;
         self.prompts.insert(id, Intent::AttachPick(alias, window));
@@ -699,7 +724,7 @@ impl<S: Store> App<S> {
         alias: &str,
     ) -> (Vec<sessions::RemoteSession>, Option<String>) {
         if !self.grants.may_spawn("ssh") {
-            return (Vec::new(), Some("running ssh is not granted".into()));
+            return (Vec::new(), Some(NO_SSH.into()));
         }
         let args = match sessions::list_args(self.paths.ssh_config.as_deref(), alias) {
             Ok(a) => a,
@@ -716,17 +741,18 @@ impl<S: Store> App<S> {
         };
         match out.code {
             Some(0) => match sessions::parse_list(&out.stdout) {
-                Ok(list) if list.is_empty() => (list, Some("no sessions yet".into())),
+                Ok(list) if list.is_empty() => (list, Some("No sessions there yet".into())),
                 Ok(list) => (list, None),
                 Err(e) => (Vec::new(), Some(e)),
             },
-            Some(sessions::NOT_RUNNING) => {
-                (Vec::new(), Some("no session daemon runs there".into()))
-            }
+            Some(sessions::NOT_RUNNING) => (
+                Vec::new(),
+                Some("There is no session daemon running there yet".into()),
+            ),
             Some(sessions::NOT_FOUND) => (
                 Vec::new(),
                 Some(format!(
-                    "{} is not installed there (or not on its PATH)",
+                    "{} is not installed there, or not on its PATH",
                     crabitty_brand::BINARY_NAME
                 )),
             ),
@@ -736,7 +762,7 @@ impl<S: Store> App<S> {
                 } else {
                     classify::classify(&out.stderr)
                 };
-                (Vec::new(), Some(d.notice(alias).0))
+                (Vec::new(), Some(d.summary().to_owned()))
             }
         }
     }
@@ -751,7 +777,7 @@ impl<S: Store> App<S> {
         item: &str,
         window: Option<u64>,
     ) -> Result<(), String> {
-        let target = Target::from_id(item).ok_or("unknown choice")?;
+        let target = Target::from_id(item).ok_or("That choice is no longer offered.")?;
         let argv = sessions::open_argv(alias, &target).map_err(|e| e.0.to_owned())?;
         match ui::open_pane(
             h,
@@ -773,7 +799,7 @@ impl<S: Store> App<S> {
                 Ok(())
             }
             Err(e) => {
-                let m = format!("could not open a session window for {alias}: {e}");
+                let m = format!("Could not open a session window for {alias}: {e}");
                 self.say(m.clone());
                 Err(m)
             }
@@ -782,6 +808,9 @@ impl<S: Store> App<S> {
 
     // ---- the host list -------------------------------------------------
 
+    /// The heading a host is listed under: its group if the user gave it
+    /// one, else the file it is defined in (home folder as `~`). Never
+    /// empty, so no host lands under a heading the plugin did not choose.
     fn group_of(&self, si: usize, e: &HostEntry) -> String {
         let src = &self.sources[si];
         let env = src.env.as_ref().map(Environment::label).unwrap_or_default();
@@ -789,15 +818,17 @@ impl<S: Store> App<S> {
             .meta
             .hosts
             .get(&e.alias)
-            .filter(|m| !m.group.is_empty())
+            .filter(|m| !m.group.trim().is_empty())
         {
             Some(m) => m.group.clone(),
             None => src
                 .graph
                 .files
                 .get(e.file)
-                .map(|f| f.path.clone())
-                .unwrap_or_default(),
+                .or_else(|| src.graph.files.first())
+                .map(|f| ui::show_path(&f.path))
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| ui::show_path(&self.paths.main)),
         };
         ui::clip(
             &if env.is_empty() {
@@ -809,7 +840,34 @@ impl<S: Store> App<S> {
         )
     }
 
-    /// The rows of the host list (bounded by the panel limits).
+    /// The detail line of a host's row: where it connects, when it was
+    /// last used, its jump hosts and the last check's result, as far as
+    /// each is known.
+    fn host_detail(&self, e: &HostEntry, now: u64) -> String {
+        let mut parts = Vec::new();
+        let addr = address(e);
+        if addr != e.alias {
+            parts.push(addr);
+        }
+        if let Some(t) = self.meta.hosts.get(&e.alias).and_then(|m| m.last_connected) {
+            parts.push(format!("used {}", format_age(now.saturating_sub(t))));
+        }
+        let jumps = e.jump_hosts();
+        if !jumps.is_empty() {
+            parts.push(format!("via {}", jumps.join(", then ")));
+        }
+        if let Some(d) = self.diagnoses.get(&e.alias) {
+            parts.push(match d.rule {
+                Some(r) => format!("last check: {}", lower_first(r.title)),
+                None => "last check failed".to_owned(),
+            });
+        }
+        parts.join(" · ")
+    }
+
+    /// The rows of the host list (bounded by the panel limits): what needs
+    /// attention first, then the hosts in the order ssh reads them, under
+    /// their group or file, then a row for hosts that did not fit.
     pub fn host_rows(&self) -> Vec<ListRow> {
         let mut rows = Vec::new();
         let all = self.aliases();
@@ -817,8 +875,19 @@ impl<S: Store> App<S> {
             .iter()
             .filter(|(_, e)| hosts::matches_query(e, self.meta.hosts.get(&e.alias), &self.filter))
             .collect();
-        let problems = self.problems();
-        let room = limits::ROWS - problems.len().min(100) - 1;
+        let attention = self.attention();
+        for (i, a) in attention.iter().take(100).enumerate() {
+            rows.push(ListRow {
+                id: format!("!problem:{i}"),
+                title: ui::clip(&a.title, limits::ROW_TITLE),
+                detail: Some(ui::clip(&a.detail, limits::ROW_DETAIL)),
+                group: Some(NEEDS_ATTENTION.into()),
+                badges: Vec::new(),
+                tone: Tone::Warning,
+            });
+        }
+        let room = limits::ROWS - attention.len().min(100) - 1;
+        let now = now_secs();
         for (si, e) in shown.iter().take(room) {
             let m = self.meta.hosts.get(&e.alias);
             let mut badges = Vec::new();
@@ -836,63 +905,35 @@ impl<S: Store> App<S> {
                 .take(limits::BADGES)
                 .map(|b| ui::clip(&b, limits::BADGE))
                 .collect();
-            let src = &self.sources[*si];
-            let file = src
-                .graph
-                .files
-                .get(e.file)
-                .map(|f| f.path.as_str())
-                .unwrap_or("");
-            let mut detail = format!("{} · {}:{}", e.target(), file, e.header + 1);
-            let jumps = e.jump_hosts();
-            if !jumps.is_empty() {
-                detail.push_str(&format!(" · via {}", jumps.join(" → ")));
-            }
-            if let Some(t) = m.and_then(|m| m.last_connected) {
-                detail.push_str(&format!(
-                    " · last {}",
-                    format_age(now_secs().saturating_sub(t))
-                ));
-            }
             let diag = self.diagnoses.get(&e.alias);
             let tone = match diag.map(Diagnosis::id) {
                 Some("hostkey.changed" | "hostkey.revoked") => Tone::Error,
                 Some(_) => Tone::Warning,
                 None => Tone::Normal,
             };
-            if let Some(d) = diag {
-                detail.push_str(&format!(
-                    " · {}",
-                    d.rule.map_or("last check failed", |r| r.title)
-                ));
-            }
+            let detail = self.host_detail(e, now);
             rows.push(ListRow {
                 id: self.row_id(*si, &e.alias),
                 title: ui::clip(&e.alias, limits::ROW_TITLE),
-                detail: Some(ui::clip(&detail, limits::ROW_DETAIL)),
+                detail: (!detail.is_empty()).then(|| ui::clip(&detail, limits::ROW_DETAIL)),
                 group: Some(self.group_of(*si, e)),
                 badges,
                 tone,
             });
         }
         if shown.len() > room {
+            let more = shown.len() - room;
             rows.push(ListRow {
                 id: "!more".into(),
-                title: format!("{} more hosts: refine the filter", shown.len() - room),
-                detail: None,
-                group: Some("…".into()),
+                title: if more == 1 {
+                    "1 more host is not shown".to_owned()
+                } else {
+                    format!("{more} more hosts are not shown")
+                },
+                detail: Some("Type in the filter to narrow the list.".into()),
+                group: Some("Not shown".into()),
                 badges: Vec::new(),
                 tone: Tone::Normal,
-            });
-        }
-        for (i, p) in problems.iter().take(100).enumerate() {
-            rows.push(ListRow {
-                id: format!("!problem:{i}"),
-                title: ui::clip(p, limits::ROW_TITLE),
-                detail: Some(ui::clip(p, limits::ROW_DETAIL)),
-                group: Some("To check".into()),
-                badges: Vec::new(),
-                tone: Tone::Warning,
             });
         }
         rows
@@ -902,9 +943,9 @@ impl<S: Store> App<S> {
     pub fn show_hosts(&mut self, h: &mut dyn HostApi) -> Result<(), String> {
         let rows = self.host_rows();
         let title = if self.filter.is_empty() {
-            "SSH Hosts".to_owned()
+            "SSH hosts".to_owned()
         } else {
-            format!("SSH Hosts (filter: {})", self.filter)
+            format!("SSH hosts matching {}", self.filter)
         };
         let actions = vec![
             Button::new("connect", "Connect", Tone::Accent),
@@ -912,8 +953,8 @@ impl<S: Store> App<S> {
             Button::new("edit", "Edit", Tone::Normal),
             Button::new("duplicate", "Duplicate", Tone::Normal),
             Button::new("delete", "Delete", Tone::Error),
-            Button::new("check", "Check", Tone::Normal),
-            Button::new("effective", "Effective settings", Tone::Normal),
+            Button::new("check", "Test connection", Tone::Normal),
+            Button::new("effective", "Details", Tone::Normal),
             Button::new("attach", "Attach sessions", Tone::Normal),
         ];
         let buttons = vec![
@@ -975,7 +1016,7 @@ impl<S: Store> App<S> {
                 .map(|v| v.get(k).to_owned())
                 .unwrap_or_else(|| initial.get(k).cloned().unwrap_or_default())
         };
-        let mut agent_choices = vec![(String::new(), "ssh's default".to_owned())];
+        let mut agent_choices = vec![(String::new(), "Default agent".to_owned())];
         for (label, path) in keys::known_agents(crate::platform::is_windows()) {
             let found = if self.agents_found.iter().any(|p| p == path) {
                 " (found)"
@@ -1016,26 +1057,26 @@ impl<S: Store> App<S> {
             f(
                 "hostname",
                 "Host name",
-                Some("Name or address (HostName)."),
+                Some("The server's name or IP address (HostName)."),
                 FieldKind::Text(false),
             ),
             f("user", "User", None, FieldKind::Text(false)),
             f(
                 "port",
                 "Port",
-                Some("Empty for ssh's default (22)."),
+                Some("Leave empty for port 22."),
                 FieldKind::Text(false),
             ),
             f(
                 "identity",
                 "Identity file",
-                Some("Path of the private key (it is never read by this plugin)."),
+                Some("Path of the private key. The SSH manager never reads it."),
                 FieldKind::Text(false),
             ),
             f(
                 "jump",
                 "Jump hosts",
-                Some("ProxyJump: [user@]host[:port], comma-separated."),
+                Some("ProxyJump. One or more [user@]host[:port], separated by commas."),
                 FieldKind::Text(false),
             ),
             f(
@@ -1053,13 +1094,15 @@ impl<S: Store> App<S> {
             f(
                 "group",
                 "Group",
-                Some("Kept by this plugin, not in ssh_config."),
+                Some(
+                    "Lists the host under this heading. Kept by the SSH manager, not in your SSH config.",
+                ),
                 FieldKind::Text(false),
             ),
             f(
                 "tags",
                 "Tags",
-                Some("Comma-separated."),
+                Some("Separated by commas."),
                 FieldKind::Text(false),
             ),
             f("env", "Environment", None, FieldKind::Choice(env_choices)),
@@ -1088,12 +1131,12 @@ impl<S: Store> App<S> {
     ) -> Result<(), String> {
         let (entry, new_alias, title) = match (alias, duplicate_of) {
             (Some(a), _) => {
-                let e = self.entry(a).cloned().ok_or("unknown host")?;
+                let e = self.entry(a).cloned().ok_or(GONE)?;
                 self.editing = Some((e.alias.clone(), e.header));
                 (Some(e), None, format!("Edit {a}"))
             }
             (None, Some(d)) => {
-                let e = self.entry(d).cloned().ok_or("unknown host")?;
+                let e = self.entry(d).cloned().ok_or(GONE)?;
                 self.editing = None;
                 (Some(e), Some(format!("{d}-copy")), format!("Duplicate {d}"))
             }
@@ -1110,7 +1153,8 @@ impl<S: Store> App<S> {
                 errors.insert(
                     "alias",
                     format!(
-                        "Defined in {path}, which this plugin may not change: only group, tags, environment and notes are saved. Use Duplicate to manage a copy."
+                        "Defined in {}, which the SSH manager may not change. Only group, tags, environment and notes are saved. Use Duplicate to make a copy you can edit.",
+                        ui::show_path(path)
                     ),
                 );
             }
@@ -1139,14 +1183,18 @@ impl<S: Store> App<S> {
         let mut err: BTreeMap<&'static str, String> = BTreeMap::new();
         let alias = v.get("alias").trim().to_owned();
         if let Err(e) = crate::alias::validate(&alias) {
-            err.insert("alias", format!("Alias: {}", e.0));
+            err.insert("alias", e.0.to_owned());
         } else if editing != Some(alias.as_str())
             && let Some(other) = self.entry(&alias)
         {
             let f = &self.sources[0].graph.files[other.file].path;
             err.insert(
                 "alias",
-                format!("{alias} is already defined in {f}:{}", other.header + 1),
+                format!(
+                    "{alias} is already defined in {}, line {}.",
+                    ui::show_path(f),
+                    other.header + 1
+                ),
             );
         }
         let simple = |s: &str| {
@@ -1159,7 +1207,7 @@ impl<S: Store> App<S> {
         {
             err.insert(
                 "hostname",
-                "Letters, digits, '.', '-', '_', ':' and brackets only.".into(),
+                "Use only letters, digits, dots, dashes, underscores, colons and brackets.".into(),
             );
         }
         let user = v.get("user").trim().to_owned();
@@ -1170,11 +1218,14 @@ impl<S: Store> App<S> {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || "._-@\\$".contains(c)))
         {
-            err.insert("user", "Letters, digits, '.', '_', '-', '@' only.".into());
+            err.insert(
+                "user",
+                "Use only letters, digits, dots, underscores, dashes and @.".into(),
+            );
         }
         let port = v.get("port").trim().to_owned();
         if !port.is_empty() && !matches!(port.parse::<u32>(), Ok(1..=65535)) {
-            err.insert("port", "A number from 1 to 65535.".into());
+            err.insert("port", "Enter a number from 1 to 65535.".into());
         }
         let identity = v.get("identity").trim().to_owned();
         if !identity.is_empty()
@@ -1185,7 +1236,7 @@ impl<S: Store> App<S> {
         {
             err.insert(
                 "identity",
-                "A file path without quotes or control characters.".into(),
+                "Enter a file path without quotes or control characters.".into(),
             );
         }
         let jump = v.get("jump").trim().to_owned();
@@ -1198,17 +1249,20 @@ impl<S: Store> App<S> {
                     .split(',')
                     .any(|j| j.trim().starts_with('-') || j.trim().is_empty()))
         {
-            err.insert("jump", "[user@]host[:port], comma-separated.".into());
+            err.insert(
+                "jump",
+                "Enter one or more [user@]host[:port], separated by commas.".into(),
+            );
         }
         let agent = v.get("agent").trim().to_owned();
         if !agent.is_empty()
             && (agent.contains('"') || agent.chars().any(char::is_control) || agent.len() > 1024)
         {
-            err.insert("agent", "A socket or pipe path.".into());
+            err.insert("agent", "Enter the path of a socket or pipe.".into());
         }
         let env = v.get("env").trim().to_owned();
         if !env.is_empty() && !meta::ENVIRONMENTS.contains(&env.as_str()) {
-            err.insert("env", "prod, stage or lab.".into());
+            err.insert("env", "Choose prod, stage or lab.".into());
         }
         let notes = v.get("notes");
         if notes.len() > meta::MAX_NOTES {
@@ -1291,15 +1345,20 @@ impl<S: Store> App<S> {
         let editing = self.editing.clone();
         let (alias, opts, m) = self.validate_form(v, editing.as_ref().map(|(a, _)| a.as_str()))?;
         let Some(src) = self.native() else {
-            return Err([("alias", "nothing was read yet".to_owned())].into());
+            return Err([(
+                "alias",
+                "Your SSH config has not been read yet. Reload the list and try again.".to_owned(),
+            )]
+            .into());
         };
         let mut files = Vec::new();
         let old_alias = editing.as_ref().map(|(a, _)| a.clone());
         let summary = match &editing {
             Some((orig, _)) => {
-                let e = self.entry(orig).cloned().ok_or_else(|| {
-                    BTreeMap::from([("alias", "the host is gone; reload".to_owned())])
-                })?;
+                let e = self
+                    .entry(orig)
+                    .cloned()
+                    .ok_or_else(|| BTreeMap::from([("alias", GONE.to_owned())]))?;
                 let file = &src.graph.files[e.file];
                 if !self.writable(&file.path) {
                     // Metadata only.
@@ -1307,7 +1366,7 @@ impl<S: Store> App<S> {
                         files: Vec::new(),
                         aliases: Vec::new(),
                         meta: Some((orig.clone(), m, None)),
-                        summary: format!("Saved notes for {orig}."),
+                        summary: format!("Saved the notes of {orig}."),
                     }));
                 }
                 let mut doc = file.doc.clone();
@@ -1367,7 +1426,10 @@ impl<S: Store> App<S> {
                 if self.grants.may_write(&managed) != Some(true) {
                     return Err(BTreeMap::from([(
                         "alias",
-                        format!("{managed} is not a file this plugin may write"),
+                        format!(
+                            "The SSH manager may not write {}. Choose another managed file in the settings.",
+                            ui::show_path(&managed)
+                        ),
                     )]));
                 }
                 let (old, existed) = match src.graph.index_of(&managed) {
@@ -1405,8 +1467,10 @@ impl<S: Store> App<S> {
                         return Err(BTreeMap::from([(
                             "alias",
                             format!(
-                                "{managed} is not included from {} and this plugin may not add the Include line",
-                                main.path
+                                "{} is not included from {}, and the SSH manager may not add the Include line. Add the line Include {managed} to {} yourself.",
+                                ui::show_path(&managed),
+                                ui::show_path(&main.path),
+                                ui::show_path(&main.path)
                             ),
                         )]));
                     }
@@ -1438,12 +1502,12 @@ impl<S: Store> App<S> {
         for f in &c.files {
             if f.hand_edited {
                 s.push_str(&format!(
-                    "{} is your own file: only the lines below change.\n",
-                    f.path
+                    "{} is your own file. Only the lines below change.\n",
+                    ui::show_path(&f.path)
                 ));
             }
             if !f.existed {
-                s.push_str(&format!("{} will be created.\n", f.path));
+                s.push_str(&format!("{} will be created.\n", ui::show_path(&f.path)));
             }
         }
         s.push('\n');
@@ -1452,7 +1516,7 @@ impl<S: Store> App<S> {
             s.push('\n');
         }
         s.push_str(
-            "Apply writes these files (each is backed up into the plugin's storage before its first change) and then compares ssh -G before and after.\n",
+            "Apply writes these files. Each file is backed up before its first change, and the settings ssh uses are compared before and after.\n",
         );
         s
     }
@@ -1476,7 +1540,7 @@ impl<S: Store> App<S> {
     fn save_meta(&mut self) {
         let b = self.meta.to_bytes();
         if let Err(e) = self.store.save(meta::FILE, &b) {
-            self.say(format!("could not save the host notes: {e}"));
+            self.say(format!("Could not save the host notes: {e}"));
         }
     }
 
@@ -1484,7 +1548,7 @@ impl<S: Store> App<S> {
 
     fn ssh_g(&mut self, h: &mut dyn HostApi, alias: &str) -> Result<Effective, String> {
         if !self.grants.may_spawn("ssh") {
-            return Err("running ssh is not granted".into());
+            return Err(NO_SSH.into());
         }
         let cmd = effective::command(alias, self.paths.ssh_config.as_deref())
             .map_err(|e| e.0.to_owned())?;
@@ -1505,13 +1569,18 @@ impl<S: Store> App<S> {
 
     /// Applies the pending change. Returns the report shown.
     pub fn apply(&mut self, h: &mut dyn HostApi) -> Result<String, String> {
-        let c = self.pending.take().ok_or("nothing to apply")?;
+        let c = self.pending.take().ok_or("There is no change to apply.")?;
         // 1. Every file must be as it was planned against.
         for f in &c.files {
             let current = match h.read(&f.path, crate::config::MAX_BYTES) {
                 Ok(b) => Some(b),
                 Err(e) if e.is_not_found() => None,
-                Err(e) => return Err(format!("{} could not be re-read: {e}", f.path)),
+                Err(e) => {
+                    return Err(format!(
+                        "Could not read {} again ({e}). Nothing was written.",
+                        ui::show_path(&f.path)
+                    ));
+                }
             };
             let same = match &current {
                 Some(b) => f.existed && include::digest(b) == include::digest(&f.old),
@@ -1520,8 +1589,8 @@ impl<S: Store> App<S> {
             if !same {
                 self.refresh(h);
                 return Err(format!(
-                    "{} changed since it was read. Nothing was written; review the change again.",
-                    f.path
+                    "{} changed since it was read. Nothing was written. Review the change again.",
+                    ui::show_path(&f.path)
                 ));
             }
         }
@@ -1549,8 +1618,8 @@ impl<S: Store> App<S> {
                 );
                 if let Err(e) = self.store.save(&name, &f.old) {
                     return Err(format!(
-                        "could not back up {} ({e}); nothing was written",
-                        f.path
+                        "Could not back up {} ({e}). Nothing was written.",
+                        ui::show_path(&f.path)
                     ));
                 }
                 self.meta.backups.insert(f.path.clone(), name);
@@ -1573,18 +1642,18 @@ impl<S: Store> App<S> {
                 Ok(false) => {
                     self.refresh(h);
                     let mut m = format!(
-                        "{} changed since it was read. Nothing more was written; review the change again.",
-                        f.path
+                        "{} changed since it was read. Nothing more was written. Review the change again.",
+                        ui::show_path(&f.path)
                     );
                     if !written.is_empty() {
-                        m.push_str(&format!(" Already written: {}.", written.join(", ")));
+                        m.push_str(&format!(" Already written: {}.", shown_list(&written)));
                     }
                     return Err(m);
                 }
                 Err(e) => {
-                    let mut m = format!("writing {} failed: {e}.", f.path);
+                    let mut m = format!("Could not write {} ({e}).", ui::show_path(&f.path));
                     if !written.is_empty() {
-                        m.push_str(&format!(" Already written: {}.", written.join(", ")));
+                        m.push_str(&format!(" Already written: {}.", shown_list(&written)));
                     }
                     if e.is_not_found() {
                         m.push_str(" Its directory may not exist yet; create it and try again.");
@@ -1612,12 +1681,13 @@ impl<S: Store> App<S> {
         }
         self.refresh(h);
         // 6. Effective settings after.
-        let mut report = format!("{} saved.\n\n", c.summary);
+        let paths: Vec<String> = c.files.iter().map(|f| f.path.clone()).collect();
+        let mut report = format!("Saved {}.\n\n", shown_list(&paths));
         if c.files.is_empty() {
             report = format!("{}\n", c.summary);
         } else if gate {
             report.push_str(
-                "Effective settings were not compared: your configuration has Match exec, which ssh -G would run. Use Effective settings on the host to run it.\n",
+                "The settings ssh uses were not compared, because ssh -G would run the Match exec lines of your SSH config. Open Details on the host to run it.\n",
             );
         } else {
             for a in &c.aliases {
@@ -1628,7 +1698,7 @@ impl<S: Store> App<S> {
                     }
                     Err(why) => {
                         report.push_str(&format!(
-                            "ssh -G {a} failed after the change; use Undo if this is wrong.\n{why}\n"
+                            "ssh -G {a} failed after the change. Use Undo if the change is wrong.\n{why}\n"
                         ));
                     }
                 }
@@ -1643,12 +1713,12 @@ impl<S: Store> App<S> {
     /// Reverts the last applied change if the files still hold what it
     /// wrote.
     pub fn undo(&mut self, h: &mut dyn HostApi) -> Result<String, String> {
-        let c = self.applied.take().ok_or("nothing to undo")?;
+        let c = self.applied.take().ok_or("There is no change to undo.")?;
         let mut rev = Change {
             files: Vec::new(),
             aliases: c.aliases.clone(),
             meta: None,
-            summary: format!("Undo: {}", c.summary),
+            summary: format!("Undo {}", lower_first(&c.summary)),
         };
         for f in c.files.iter().rev() {
             rev.files.push(FileChange {
@@ -1671,7 +1741,7 @@ impl<S: Store> App<S> {
     pub fn check(&mut self, h: &mut dyn HostApi, alias: &str) -> Result<(), String> {
         crate::alias::validate(alias).map_err(|e| e.0.to_owned())?;
         if !self.grants.may_spawn("ssh") {
-            return Err("running ssh is not granted".into());
+            return Err(NO_SSH.into());
         }
         let mut args = Vec::new();
         if let Some(c) = &self.paths.ssh_config {
@@ -1702,12 +1772,12 @@ impl<S: Store> App<S> {
             let r = ui::show_text(
                 h,
                 panels::REPORT,
-                &format!("{alias}: reachable"),
-                &format!("{alias}: connected and logged in without prompts.\n"),
+                &format!("{alias} is reachable"),
+                &format!("Connected to {alias} and logged in without any prompt.\n"),
                 Vec::new(),
             );
             ok_or_log(&mut self.messages, "report", r);
-            self.say(format!("{alias}: reachable"));
+            self.say(format!("{alias} is reachable"));
             return Ok(());
         }
         let d = if out.timed_out {
@@ -1729,11 +1799,11 @@ impl<S: Store> App<S> {
                     None => text.push_str("The recorded line could not be read as a key.\n"),
                 },
                 Err(e) => text.push_str(&format!(
-                    "The recorded key could not be read ({e}); compare with ssh-keygen -l -F {host}.\n"
+                    "The recorded key could not be read ({e}). Compare it with ssh-keygen -l -F {host}.\n"
                 )),
             }
             text.push_str(&format!(
-                "\nIf the administrator confirms the new key, remove the old one with ssh-keygen -R {host} -f {file} (the button below asks again first). The next connection will then ask you to accept the new key.\n"
+                "\nIf the server's administrator confirms the new key, remove the old one with the button below, which asks again first. It runs ssh-keygen -R {host} -f {file}. The next connection then asks you to accept the new key.\n"
             ));
             self.prompts
                 .retain(|_, i| !matches!(i, Intent::Forget { .. }));
@@ -1745,14 +1815,17 @@ impl<S: Store> App<S> {
         ok_or_log(&mut self.messages, "notify", r);
         let r = ui::show_text(h, panels::REPORT, &title, &text, buttons);
         ok_or_log(&mut self.messages, "report", r);
-        self.say(format!("{alias}: {}", d.id()));
+        self.say(d.notice(alias).0);
         self.last_report = text;
         self.diagnoses.insert(alias.to_owned(), d);
         Ok(())
     }
 
     fn ask_forget(&mut self, h: &mut dyn HostApi) -> Result<(), String> {
-        let (alias, host, file) = self.forget_target.clone().ok_or("nothing to remove")?;
+        let (alias, host, file) = self
+            .forget_target
+            .clone()
+            .ok_or("There is no recorded key to remove.")?;
         let fp = self
             .diagnoses
             .get(&alias)
@@ -1764,7 +1837,7 @@ impl<S: Store> App<S> {
             Prompt::Confirm(ui::ConfirmPrompt {
                 title: format!("Remove the recorded key of {host}?"),
                 detail: format!(
-                    "Only after the server's administrator confirmed the new key {fp}. Runs ssh-keygen -R {host} -f {file}; ssh keeps the old file as {file}.old."
+                    "Do this only after the server's administrator has confirmed the new key {fp}. This runs ssh-keygen -R {host} -f {file}, and ssh keeps the old file as {file}.old."
                 ),
                 accept_label: "Remove key".into(),
                 destructive: true,
@@ -1783,7 +1856,8 @@ impl<S: Store> App<S> {
         host: &str,
         file: &str,
     ) -> Result<String, String> {
-        let cmd = keys::remove_known_host_command(host, file).ok_or("bad host")?;
+        let cmd = keys::remove_known_host_command(host, file)
+            .ok_or("This host name cannot be passed to ssh-keygen.")?;
         let out = h.run(&cmd).map_err(|e| e.to_string())?;
         if out.code == Some(0) {
             self.diagnoses
@@ -1807,23 +1881,77 @@ impl<S: Store> App<S> {
 
     // ---- effective settings, agent, keys ------------------------------
 
-    fn show_effective(&mut self, h: &mut dyn HostApi, alias: &str) -> Result<(), String> {
-        let text = match self.ssh_g(h, alias) {
-            Ok(e) => {
-                let mut s = format!("ssh -G {alias}\n\n");
-                for (k, vs) in &e {
-                    for v in vs {
-                        s.push_str(&format!("{k} {v}\n"));
+    /// What the plugin knows about a host without running anything: where
+    /// it is defined and the user's own notes.
+    pub fn host_details(&self, alias: &str) -> String {
+        let mut s = String::new();
+        if let Some(e) = self.entry(alias) {
+            let path = &self.sources[0].graph.files[e.file].path;
+            s.push_str(&format!(
+                "Defined in {}, line {}.\n",
+                ui::show_path(path),
+                e.header + 1
+            ));
+            if e.conditional {
+                s.push_str(
+                    "It applies only when the Host or Match block around its Include matches.\n",
+                );
+            }
+        }
+        if let Some(m) = self.meta.hosts.get(alias) {
+            if !m.group.is_empty() {
+                s.push_str(&format!("Group: {}\n", m.group));
+            }
+            if !m.env.is_empty() {
+                s.push_str(&format!("Environment: {}\n", m.env));
+            }
+            if !m.tags.is_empty() {
+                s.push_str(&format!("Tags: {}\n", m.tags.join(", ")));
+            }
+            if let Some(t) = m.last_connected {
+                s.push_str(&format!(
+                    "Last used {}.\n",
+                    format_age(now_secs().saturating_sub(t))
+                ));
+            }
+            if !m.notes.is_empty() {
+                s.push_str(&format!("\nNotes:\n{}\n", m.notes));
+            }
+        }
+        s
+    }
+
+    /// The details view of a host; with `run`, also the settings ssh uses
+    /// for it (`ssh -G`).
+    fn show_effective(
+        &mut self,
+        h: &mut dyn HostApi,
+        alias: &str,
+        run: bool,
+    ) -> Result<(), String> {
+        let mut text = self.host_details(alias);
+        text.push('\n');
+        if run {
+            match self.ssh_g(h, alias) {
+                Ok(e) => {
+                    text.push_str(&format!(
+                        "Settings ssh uses for this host (ssh -G {alias}):\n\n"
+                    ));
+                    for (k, vs) in &e {
+                        for v in vs {
+                            text.push_str(&format!("{k} {v}\n"));
+                        }
                     }
                 }
-                s
+                Err(why) => text.push_str(&why),
             }
-            Err(why) => why,
-        };
+        } else {
+            text.push_str("The settings ssh uses were not computed, because ssh -G would run the Match exec lines of your SSH config.\n");
+        }
         ui::show_text(
             h,
             panels::REPORT,
-            &format!("Effective settings: {alias}"),
+            &ui::clip(alias, limits::TITLE),
             &text,
             Vec::new(),
         )
@@ -1836,8 +1964,8 @@ impl<S: Store> App<S> {
                 h,
                 None,
                 Prompt::Confirm(ui::ConfirmPrompt {
-                    title: "Run ssh -G?".into(),
-                    detail: "Your configuration has Match exec lines: ssh runs those commands while it computes the effective settings.".into(),
+                    title: "Run the Match exec commands?".into(),
+                    detail: "Your SSH config has Match exec lines. To show the settings ssh uses for this host, ssh -G runs those commands.".into(),
                     accept_label: "Run ssh -G".into(),
                     destructive: false,
                 }),
@@ -1846,7 +1974,7 @@ impl<S: Store> App<S> {
             self.prompts.insert(id, Intent::Effective(alias.to_owned()));
             Ok(())
         } else {
-            self.show_effective(h, alias)
+            self.show_effective(h, alias, true)
         }
     }
 
@@ -1854,14 +1982,18 @@ impl<S: Store> App<S> {
     /// agent only with `agent.sock`).
     pub fn show_agent(&mut self, h: &mut dyn HostApi) -> Result<(), String> {
         if !self.grants.may_spawn("ssh-add") {
-            return Err("running ssh-add is not granted".into());
+            return Err("The SSH manager is not allowed to run ssh-add.".into());
         }
         let out = h
             .run(&keys::list_agent_command())
             .map_err(|e| e.to_string())?;
         let text = match keys::agent_state(out.code, &out.stdout, &out.stderr) {
             keys::AgentState::Keys(ids) => {
-                let mut s = format!("{} keys in the agent:\n\n", ids.len());
+                let mut s = if ids.len() == 1 {
+                    "1 key in the agent:\n\n".to_owned()
+                } else {
+                    format!("{} keys in the agent:\n\n", ids.len())
+                };
                 for i in ids {
                     s.push_str(&format!(
                         "{} {} {} ({})\n",
@@ -1873,10 +2005,9 @@ impl<S: Store> App<S> {
             keys::AgentState::Empty => "The agent holds no keys.\n".into(),
             keys::AgentState::NoAgent => {
                 if self.grants.has("agent.sock") {
-                    "No agent is running (or it does not answer).\n".into()
+                    "No agent is running, or it does not answer.\n".into()
                 } else {
-                    "The agent is not available to this plugin (agent.sock is not granted).\n"
-                        .into()
+                    "The SSH manager is not allowed to use the agent.\n".into()
                 }
             }
             keys::AgentState::Error(e) => format!("ssh-add failed: {e}\n"),
@@ -1938,23 +2069,24 @@ impl<S: Store> App<S> {
                 "passphrase",
                 "Protect with a passphrase",
                 Some(if can_ask {
-                    "Asked by a dialog; it goes straight to ssh-keygen and is never stored.".into()
+                    "A dialog asks for it. It goes straight to ssh-keygen and is never stored."
+                        .into()
                 } else {
-                    "Not available yet: this needs the host's passphrase dialog. Use ssh-keygen in a terminal for a protected key.".into()
+                    "Not available in this version. To protect a key with a passphrase, run ssh-keygen in a terminal.".into()
                 }),
                 FieldKind::Toggle,
                 val("passphrase", if can_ask { "true" } else { "false" }),
             ),
             f(
                 "resident",
-                "FIDO: store on the security key",
+                "Store the key on the security key (FIDO)",
                 None,
                 FieldKind::Toggle,
                 val("resident", "false"),
             ),
             f(
                 "verify",
-                "FIDO: require the PIN",
+                "Require the security key's PIN (FIDO)",
                 None,
                 FieldKind::Toggle,
                 val("verify", "false"),
@@ -1991,7 +2123,10 @@ impl<S: Store> App<S> {
             verify_required: v.get("verify") == "true",
         };
         if !self.grants.may_spawn("ssh-keygen") {
-            return Err(one("name", "Running ssh-keygen is not granted.".into()));
+            return Err(one(
+                "name",
+                "The SSH manager is not allowed to run ssh-keygen.".into(),
+            ));
         }
         if spec.kind.is_sk() && self.version.is_none() {
             let out = h.run(&keys::version_command()).ok();
@@ -2009,14 +2144,17 @@ impl<S: Store> App<S> {
         if self.grants.may_write(&tilde) == Some(false) {
             return Err(one(
                 "name",
-                format!("{tilde} is not a file this plugin may create."),
+                format!("The SSH manager may not create {tilde}. Choose another name."),
             ));
         }
         // Existence: fs.stat needs a read grant, which private keys never
         // get; when it is denied, ssh-keygen itself refuses to overwrite
         // (it asks on standard input, which is empty, and exits).
         if h.stat(&tilde).is_ok() {
-            return Err(one("name", format!("{tilde} already exists.")));
+            return Err(one(
+                "name",
+                format!("{tilde} already exists. Choose another name."),
+            ));
         }
         // The broker expands a leading `~/` in the path arguments it
         // checked (plugins spec 8.6), so `-f ~/.ssh/...` reaches ssh-keygen
@@ -2024,7 +2162,10 @@ impl<S: Store> App<S> {
         let out = h.run(&cmd).map_err(|e| one("name", e.to_string()))?;
         if out.code != Some(0) {
             if String::from_utf8_lossy(&out.stderr).contains("already exists") {
-                return Err(one("name", format!("{tilde} already exists.")));
+                return Err(one(
+                    "name",
+                    format!("{tilde} already exists. Choose another name."),
+                ));
             }
             let d = classify::classify(&out.stderr);
             let first = classify::sanitise(
@@ -2053,7 +2194,9 @@ impl<S: Store> App<S> {
                 i.fingerprint, i.key_type
             ));
         }
-        s.push_str("Use it for a host by setting its identity file to this path.\n");
+        s.push_str(&format!(
+            "To use it for a host, enter {tilde} as the host's identity file.\n"
+        ));
         Ok(s)
     }
 
@@ -2070,12 +2213,12 @@ impl<S: Store> App<S> {
                         .and_then(|i| i.parse::<usize>().ok())
                         && let Some(p) = self.problems().get(i).cloned()
                     {
-                        return ui::show_text(h, panels::REPORT, "To check", &p, Vec::new())
+                        return ui::show_text(h, panels::REPORT, NEEDS_ATTENTION, &p, Vec::new())
                             .map_err(|e| e.to_string());
                     }
                     return Ok(());
                 }
-                let (si, alias) = self.parse_row_id(&r.row).ok_or("unknown host")?;
+                let (si, alias) = self.parse_row_id(&r.row).ok_or(GONE)?;
                 let alias = alias.to_owned();
                 let native = si == 0;
                 match r.action.as_str() {
@@ -2087,7 +2230,7 @@ impl<S: Store> App<S> {
                     "check" if native => self.check(h, &alias),
                     "effective" if native => self.effective_or_ask(h, &alias),
                     "attach" if native => self.attach_sessions(h, &alias, None),
-                    _ => Err("not available for this host".into()),
+                    _ => Err("This action is not available for hosts in WSL.".into()),
                 }
             }
             UiEvent::Button(p, b) if p == panels::HOSTS => match b.as_str() {
@@ -2101,7 +2244,7 @@ impl<S: Store> App<S> {
                         h,
                         None,
                         Prompt::Text(ui::TextPrompt {
-                            label: "Filter hosts (name, address, group, tag)".into(),
+                            label: "Show hosts whose name, address, group or tag contains".into(),
                             initial: self.filter.clone(),
                             secret: false,
                         }),
@@ -2216,6 +2359,10 @@ impl<S: Store> App<S> {
                     return Ok(());
                 };
                 if !yes {
+                    // Declining to run ssh -G still shows what is known.
+                    if let Intent::Effective(alias) = intent {
+                        return self.show_effective(h, &alias, false);
+                    }
                     return Ok(());
                 }
                 match intent {
@@ -2232,7 +2379,7 @@ impl<S: Store> App<S> {
                         ui::show_text(h, panels::REPORT, title, &text, Vec::new())
                             .map_err(|e| e.to_string())
                     }
-                    Intent::Effective(alias) => self.show_effective(h, &alias),
+                    Intent::Effective(alias) => self.show_effective(h, &alias, true),
                     _ => Ok(()),
                 }
             }
@@ -2267,11 +2414,12 @@ impl<S: Store> App<S> {
     }
 
     fn ask_delete(&mut self, h: &mut dyn HostApi, alias: &str) -> Result<(), String> {
-        let e = self.entry(alias).cloned().ok_or("unknown host")?;
+        let e = self.entry(alias).cloned().ok_or(GONE)?;
         let path = self.sources[0].graph.files[e.file].path.clone();
         if !self.writable(&path) {
             return Err(format!(
-                "{alias} is defined in {path}, which this plugin may not change"
+                "{alias} is defined in {}, which the SSH manager may not change.",
+                ui::show_path(&path)
             ));
         }
         let id = ui::open_prompt(
@@ -2279,7 +2427,10 @@ impl<S: Store> App<S> {
             None,
             Prompt::Confirm(ui::ConfirmPrompt {
                 title: format!("Delete {alias}?"),
-                detail: format!("Its lines in {path} are removed after you review the change."),
+                detail: format!(
+                    "Its lines in {} are removed after you review the change.",
+                    ui::show_path(&path)
+                ),
                 accept_label: "Review deletion".into(),
                 destructive: true,
             }),
@@ -2292,7 +2443,7 @@ impl<S: Store> App<S> {
     /// Plans removing `alias` (its whole block, or just its pattern when the
     /// `Host` line names others too).
     pub fn plan_delete(&self, alias: &str) -> Result<Change, String> {
-        let e = self.entry(alias).cloned().ok_or("unknown host")?;
+        let e = self.entry(alias).cloned().ok_or(GONE)?;
         let file = &self.sources[0].graph.files[e.file];
         let mut doc = file.doc.clone();
         if e.patterns.len() > 1 {
@@ -2322,12 +2473,104 @@ impl<S: Store> App<S> {
     }
 }
 
-fn format_age(secs: u64) -> String {
+/// The error when a host the user acted on is no longer in the config.
+const GONE: &str = "This host is no longer in your SSH config. Reload the list.";
+/// The error when the plugin may not run ssh.
+const NO_SSH: &str = "The SSH manager is not allowed to run ssh.";
+
+/// Paths for a sentence: home folder as `~`, joined by commas and "and".
+fn shown_list(paths: &[String]) -> String {
+    let shown: Vec<String> = paths.iter().map(|p| ui::show_path(p)).collect();
+    match shown.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The group heading of rows that need attention.
+pub const NEEDS_ATTENTION: &str = "Needs attention";
+
+/// Something in the configuration that needs the user's attention.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attention {
+    /// What it is about: the host's alias, or the file or pattern.
+    pub title: String,
+    /// What is wrong and what to do about it.
+    pub detail: String,
+}
+
+/// The status item's text and tooltip for `hosts` hosts and `problems`
+/// things that need attention.
+pub fn status_text(hosts: usize, problems: usize) -> (String, String) {
+    let noun = if hosts == 1 { "host" } else { "hosts" };
+    let mut tooltip = format!("{hosts} {noun} in your SSH config");
+    if problems > 0 {
+        let verb = if problems == 1 { "needs" } else { "need" };
+        tooltip.push_str(&format!(
+            ". {problems} {verb} attention. Click to open the list."
+        ));
+    }
+    (format!("SSH {hosts}"), tooltip)
+}
+
+/// Where a host connects as a person reads it: `user@host`, and the port
+/// only when it is not 22.
+pub fn address(e: &HostEntry) -> String {
+    let host = e.get("hostname").unwrap_or(&e.alias);
+    let user = e.get("user").map(|u| format!("{u}@")).unwrap_or_default();
+    match e.get("port") {
+        Some(p) if p != "22" => format!("{user}{host}, port {p}"),
+        _ => format!("{user}{host}"),
+    }
+}
+
+/// The aliases a `Host` block names, for the line `line` of `doc` (the
+/// nearest block start above it); `None` outside a `Host` block.
+fn block_name(doc: &Document, line: usize) -> Option<String> {
+    let start = doc
+        .lines
+        .get(..=line)?
+        .iter()
+        .rev()
+        .find(|l| l.kind.is_header())?;
+    let Kind::Host(patterns) = &start.kind else {
+        return None;
+    };
+    let concrete: Vec<&str> = patterns
+        .iter()
+        .filter(|p| hosts::is_concrete(p))
+        .map(String::as_str)
+        .collect();
+    Some(if concrete.is_empty() {
+        format!("Host {}", patterns.join(" "))
+    } else {
+        concrete.join(", ")
+    })
+}
+
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_lowercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// How long ago, in words.
+pub fn format_age(secs: u64) -> String {
+    let n = |v: u64, one: &str, many: &str| {
+        if v == 1 {
+            format!("1 {one} ago")
+        } else {
+            format!("{v} {many} ago")
+        }
+    };
     match secs {
         0..=89 => "just now".into(),
-        90..=5399 => format!("{} min ago", secs / 60),
-        5400..=129_599 => format!("{} h ago", secs / 3600),
-        _ => format!("{} days ago", secs / 86_400),
+        90..=5399 => n(secs / 60, "minute", "minutes"),
+        5400..=129_599 => n(secs / 3600, "hour", "hours"),
+        _ => n(secs / 86_400, "day", "days"),
     }
 }
 

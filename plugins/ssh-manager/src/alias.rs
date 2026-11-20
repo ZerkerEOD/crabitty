@@ -34,10 +34,10 @@ pub struct BadAlias(pub &'static str);
 /// (`crates/session-transport/src/ssh.rs`) applies the same rule.
 pub fn validate(alias: &str) -> Result<(), BadAlias> {
     if alias.is_empty() || alias.len() > MAX_ALIAS {
-        return Err(BadAlias("1 to 255 bytes"));
+        return Err(BadAlias("Use 1 to 255 characters."));
     }
     if alias.starts_with('-') {
-        return Err(BadAlias("must not start with '-'"));
+        return Err(BadAlias("Must not start with a dash."));
     }
     let (user, host) = match alias.split_once('@') {
         Some((u, h)) => (Some(u), h),
@@ -53,7 +53,7 @@ pub fn validate(alias: &str) -> Result<(), BadAlias> {
         return if ok {
             Ok(())
         } else {
-            Err(BadAlias("a bracketed host must be exactly an IPv6 address"))
+            Err(BadAlias("A host in brackets must be an IPv6 address."))
         };
     }
     word(host)
@@ -63,13 +63,15 @@ pub fn validate(alias: &str) -> Result<(), BadAlias> {
 fn word(w: &str) -> Result<(), BadAlias> {
     let mut chars = w.chars();
     match chars.next() {
-        None => Err(BadAlias("empty user or host around '@'")),
+        None => Err(BadAlias("Enter a user and a host around the @.")),
         Some(c) if !c.is_ascii_alphanumeric() => {
-            Err(BadAlias("user and host must start with a letter or digit"))
+            Err(BadAlias("User and host must start with a letter or digit."))
         }
-        Some(_) if chars.any(|c| !(c.is_ascii_alphanumeric() || "._-".contains(c))) => Err(
-            BadAlias("only letters, digits, '.', '_', '-' and one '@' (or [IPv6])"),
-        ),
+        Some(_) if chars.any(|c| !(c.is_ascii_alphanumeric() || "._-".contains(c))) => {
+            Err(BadAlias(
+                "Use only letters, digits, dots, underscores, dashes and one @, or an IPv6 address in brackets.",
+            ))
+        }
         Some(_) => Ok(()),
     }
 }

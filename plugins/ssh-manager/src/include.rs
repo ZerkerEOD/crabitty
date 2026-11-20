@@ -127,43 +127,80 @@ pub enum Problem {
 }
 
 impl Problem {
-    /// One line for the user.
-    pub fn describe(&self) -> String {
-        let at = |a: &(String, usize)| format!("{}:{}", a.0, a.1);
+    /// What a person reads: a short heading (the file or pattern it is
+    /// about) and a sentence or two saying what is wrong and what to do.
+    /// `show` writes a path for display (home folder as `~`).
+    pub fn explain(&self, show: &dyn Fn(&str) -> String) -> (String, String) {
+        let at = |a: &(String, usize)| format!("{}, line {}", show(&a.0), a.1);
         match self {
-            Self::OutsideGrants { path, at: a } => format!(
-                "{path} (included at {}) is outside the files this plugin may read; not read",
-                at(a)
+            Self::OutsideGrants { path, at: a } => (
+                show(path),
+                format!(
+                    "Not read, because the SSH manager may only read ~/.ssh/config and the files in ~/.ssh/config.d. Move it there to list its hosts. Included from {}.",
+                    at(a)
+                ),
             ),
-            Self::Cycle { path, at: a } => {
-                format!("{path} includes itself (at {}); the cycle is cut", at(a))
+            Self::Cycle { path, at: a } => (
+                show(path),
+                format!(
+                    "This file includes itself, so it is read only once. Remove the Include line that loops back: {}.",
+                    at(a)
+                ),
+            ),
+            Self::TooDeep { at: a } => (
+                show(&a.0),
+                format!(
+                    "Includes go more than {MAX_DEPTH} levels deep at line {}, so the deeper files are not read. ssh stops there too.",
+                    a.1
+                ),
+            ),
+            Self::TooMany => (
+                "Too many included files".to_owned(),
+                format!(
+                    "Your SSH config includes more than {MAX_FILES} files or {} MB, so the rest is not read and its hosts are not listed.",
+                    MAX_TOTAL >> 20
+                ),
+            ),
+            Self::TooLarge { path } => (
+                show(path),
+                "Too large to read, so its hosts are not listed.".to_owned(),
+            ),
+            Self::NotListable { pattern, at: a } => (
+                show(pattern),
+                format!(
+                    "This Include uses a wildcard, and only the files the SSH manager already knows were read. Hosts in other matching files are not listed. Included from {}.",
+                    at(a)
+                ),
+            ),
+            Self::Tokens { path, at: a } => (
+                show(path),
+                format!(
+                    "This Include uses % tokens or ${{}} variables, which the SSH manager does not expand, so its hosts are not listed. Included from {}.",
+                    at(a)
+                ),
+            ),
+            Self::Unreadable { path, why } => {
+                (show(path), format!("Could not be read: {why}."))
             }
-            Self::TooDeep { at: a } => format!(
-                "includes nested deeper than {MAX_DEPTH} levels at {}; not followed",
-                at(a)
+            Self::Utf16 { path } => (
+                show(path),
+                "Saved as UTF-16, which ssh cannot read. Save it as UTF-8.".to_owned(),
             ),
-            Self::TooMany => format!(
-                "more than {MAX_FILES} included files or {} MiB; the rest is not read",
-                MAX_TOTAL >> 20
+            Self::Bom { path } => (
+                show(path),
+                "Starts with a byte-order mark, which ssh reads as part of the first keyword. Save it as UTF-8 without a byte-order mark.".to_owned(),
             ),
-            Self::TooLarge { path } => format!("{path} is too large to read"),
-            Self::NotListable { pattern, at: a } => format!(
-                "{pattern} (at {}) needs a directory listing the host does not offer yet; only known files were read",
-                at(a)
+            Self::Binary { path } => (
+                show(path),
+                "Contains binary data, so it is not read as an SSH config file. Check that the Include names the right file.".to_owned(),
             ),
-            Self::Tokens { path, at: a } => format!(
-                "{path} (at {}) uses % tokens or ${{}} variables; not expanded here",
-                at(a)
-            ),
-            Self::Unreadable { path, why } => format!("{path} could not be read: {why}"),
-            Self::Utf16 { path } => {
-                format!("{path} is saved as UTF-16, which ssh cannot read; save it as UTF-8")
-            }
-            Self::Bom { path } => format!(
-                "{path} starts with a byte-order mark, which ssh reads as part of the first keyword"
-            ),
-            Self::Binary { path } => format!("{path} contains binary bytes"),
         }
+    }
+
+    /// One line for the user and the log: the heading and what to do.
+    pub fn describe(&self) -> String {
+        let (title, detail) = self.explain(&|p| p.to_owned());
+        format!("{title}: {detail}")
     }
 }
 

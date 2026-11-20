@@ -195,7 +195,13 @@ fn activation_publishes_profiles_palette_and_status() {
     assert_eq!(entries[2].title, "SSH: Connect to db");
     let (item, _, status): (String, Option<u64>, Option<ui::Status>) = last(&h, "ui.set-status");
     assert_eq!(item, "summary");
-    assert_eq!(status.unwrap().text, "SSH 3");
+    let status = status.unwrap();
+    assert_eq!(status.text, "SSH 3");
+    assert_eq!(
+        status.tooltip.as_deref(),
+        Some("3 hosts in your SSH config")
+    );
+    assert_eq!(status.tone, ui::Tone::Normal);
 }
 
 #[test]
@@ -384,7 +390,7 @@ fn attach_sessions_lists_a_host_and_opens_the_chosen_session() {
         plain
             .run_action(&mut h, "attach", Some("web1"), None)
             .unwrap_err()
-            .contains("not granted")
+            .contains("not allowed")
     );
     assert_eq!(runs.borrow().len(), before);
 }
@@ -431,7 +437,23 @@ fn the_list_stays_within_the_panel_limits() {
         assert!(r.badges.len() <= limits::BADGES);
         assert!(r.badges.iter().all(|b| b.chars().count() <= limits::BADGE));
     }
-    assert!(rows.iter().any(|r| r.id == "!more"));
+    // The row for hosts that did not fit says how many and what to do.
+    let more = rows
+        .iter()
+        .find(|r| r.id == "!more")
+        .expect("a row for the rest");
+    let hidden: usize = more
+        .title
+        .strip_suffix(" more hosts are not shown")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{}", more.title));
+    let listed = rows.iter().filter(|r| !r.id.starts_with('!')).count();
+    assert_eq!(hidden + listed, 12_000);
+    assert_eq!(
+        more.detail.as_deref(),
+        Some("Type in the filter to narrow the list.")
+    );
+    assert_eq!(more.group.as_deref(), Some("Not shown"));
     assert!(actions.len() <= limits::BUTTONS && buttons.len() <= limits::BUTTONS);
     // Profiles and palette entries are capped too.
     let (profiles,): (Vec<Profile>,) = last(&h, "profiles.set-profiles");
@@ -757,7 +779,7 @@ fn match_exec_gates_ssh_g() {
     let (mut h, runs) = setup(b"Match exec \"test -f /tmp/vpn\"\n  User v\nHost a\n");
     let mut a = app();
     a.activate(&mut h).unwrap();
-    assert!(a.problems().iter().any(|p| p.contains("match exec")));
+    assert!(a.problems().iter().any(|p| p.contains("Match exec")));
     a.run_action(&mut h, "add-host", None, None).unwrap();
     a.on_ui(&mut h, submit(panels::EDIT, "save", &[("alias", "b")]))
         .unwrap();
@@ -775,6 +797,23 @@ fn match_exec_gates_ssh_g() {
     )
     .unwrap();
     assert!(runs.borrow().is_empty());
+    // Declining still shows what is known, without running anything.
+    let (id, _) = last_prompt(&h);
+    a.on_ui(&mut h, UiEvent::Confirmed(id, false)).unwrap();
+    assert!(runs.borrow().is_empty());
+    let (_, title, body, _) = text(&h);
+    assert_eq!(title, "a");
+    assert!(body.contains("Defined in ~/.ssh/config, line 3."), "{body}");
+    assert!(body.contains("were not computed"), "{body}");
+    a.on_ui(
+        &mut h,
+        UiEvent::Row(RowEvent {
+            panel: panels::HOSTS.into(),
+            row: "a".into(),
+            action: "effective".into(),
+        }),
+    )
+    .unwrap();
     let (id, _) = last_prompt(&h);
     a.on_ui(&mut h, UiEvent::Confirmed(id, true)).unwrap();
     assert_eq!(runs.borrow().len(), 1);
@@ -1117,4 +1156,214 @@ fn metadata_only_edits_for_files_the_plugin_may_not_write() {
         .unwrap();
     assert!(form(&h)[0].error.as_deref().unwrap().contains("Include"));
     let _ = WitError::Gone;
+}
+
+/// Rows a person can scan: the alias as the title; where it connects
+/// (`user@host`, the port only when it is not 22), when it was last used,
+/// its jump hosts and the last check in the detail; the file it is defined
+/// in as the heading, never on the row itself.
+#[test]
+fn host_rows_read_as_address_use_and_jumps() {
+    let (mut h, _) = setup(
+        b"Host web1 web2\n  HostName 10.0.0.1\n  User deploy\n\nHost db\n  HostName db.example\n  Port 2222\n\nHost plain\n  Port 22\n\nHost inner\n  HostName 10.1.0.5\n  ProxyJump jump1,jump2\n\nHost one\n  ProxyJump jump1\n",
+    );
+    let mut a = app();
+    a.activate(&mut h).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    a.meta
+        .hosts
+        .entry("web1".into())
+        .or_default()
+        .last_connected = Some(now - 3 * 86_400 - 60);
+    a.meta.hosts.entry("one".into()).or_default().last_connected = Some(now - 130_000);
+    a.diagnoses.insert(
+        "db".into(),
+        crabitty_plugin_ssh_manager::classify::classify(
+            b"ssh: connect to host db.example port 2222: Connection timed out\n",
+        ),
+    );
+    a.show_hosts(&mut h).unwrap();
+    let (_, rows, actions, _) = list(&h);
+    let detail = |id: &str| {
+        rows.iter()
+            .find(|r| r.id == id)
+            .unwrap_or_else(|| panic!("no row {id}"))
+            .detail
+            .clone()
+    };
+    assert_eq!(
+        detail("web1").as_deref(),
+        Some("deploy@10.0.0.1 · used 3 days ago")
+    );
+    assert_eq!(detail("web2").as_deref(), Some("deploy@10.0.0.1"));
+    assert_eq!(
+        detail("db").as_deref(),
+        Some("db.example, port 2222 · last check: the connection timed out")
+    );
+    assert_eq!(
+        detail("plain"),
+        None,
+        "port 22 and the alias itself are not repeated"
+    );
+    assert_eq!(
+        detail("inner").as_deref(),
+        Some("10.1.0.5 · via jump1, then jump2")
+    );
+    assert_eq!(detail("one").as_deref(), Some("used 1 day ago · via jump1"));
+    for r in &rows {
+        assert_eq!(r.group.as_deref(), Some("~/.ssh/config"), "{r:?}");
+        assert!(
+            r.detail
+                .as_deref()
+                .is_none_or(|d| !d.contains("config") && !d.contains(" line ")),
+            "{r:?}"
+        );
+        assert_ne!(r.detail.as_deref(), Some(r.title.as_str()));
+    }
+    // The order ssh reads them in.
+    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["web1", "web2", "db", "plain", "inner", "one"]);
+    let labels: Vec<&str> = actions.iter().map(|b| b.label.as_str()).collect();
+    assert!(labels.contains(&"Details") && labels.contains(&"Test connection"));
+    // A group the user chose replaces the file as the heading.
+    a.meta.hosts.entry("db".into()).or_default().group = "Data".into();
+    let rows = a.host_rows();
+    let db = rows.iter().find(|r| r.id == "db").unwrap();
+    assert_eq!(db.group.as_deref(), Some("Data"));
+    assert!(rows.iter().all(|r| {
+        r.group
+            .as_deref()
+            .is_some_and(|g| !g.is_empty() && g != "Other")
+    }));
+}
+
+/// The details view says where the host is defined (home folder as `~`).
+#[test]
+fn details_name_the_file_and_line() {
+    let (mut h, _) = setup(MAIN);
+    let mut a = app();
+    a.activate(&mut h).unwrap();
+    a.meta.hosts.entry("db".into()).or_default().notes = "Backups at night".into();
+    a.on_ui(
+        &mut h,
+        UiEvent::Row(RowEvent {
+            panel: panels::HOSTS.into(),
+            row: "db".into(),
+            action: "effective".into(),
+        }),
+    )
+    .unwrap();
+    let (_, title, body, _) = text(&h);
+    assert_eq!(title, "db");
+    assert!(
+        body.starts_with("Defined in ~/.ssh/config, line 10.\n"),
+        "{body}"
+    );
+    assert!(body.contains("Backups at night"), "{body}");
+    assert!(
+        body.contains("Settings ssh uses for this host (ssh -G db):"),
+        "{body}"
+    );
+    assert!(body.contains("hostname db.resolved"), "{body}");
+}
+
+/// What needs attention comes first, titled by the host it concerns (or
+/// the file), with a detail that says what is wrong and what to do; the
+/// status item stays short and its tooltip says the rest.
+#[test]
+fn attention_rows_come_first_and_say_what_to_do() {
+    let (mut h, _) = setup(
+        b"Host web1\n  ProxyCommand nc %h %p\n\nHost *.internal\n  ProxyCommand nc %h %p\n\nMatch exec \"true\"\n  User v\n\nHost db\n  HostName db.example\n",
+    );
+    let mut a = app();
+    a.activate(&mut h).unwrap();
+    let (_, _, status): (String, Option<u64>, Option<ui::Status>) = last(&h, "ui.set-status");
+    let status = status.unwrap();
+    assert_eq!(status.text, "SSH 2");
+    assert_eq!(
+        status.tooltip.as_deref(),
+        Some("2 hosts in your SSH config. 3 need attention. Click to open the list.")
+    );
+    assert_eq!(status.tone, ui::Tone::Warning);
+    a.show_hosts(&mut h).unwrap();
+    let (_, rows, _, _) = list(&h);
+    let attention: Vec<&ListRow> = rows
+        .iter()
+        .take_while(|r| r.group.as_deref() == Some("Needs attention"))
+        .collect();
+    assert_eq!(attention.len(), 3, "{rows:?}");
+    assert!(
+        rows[3..]
+            .iter()
+            .all(|r| r.group.as_deref() != Some("Needs attention"))
+    );
+    let titles: Vec<&str> = attention.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(titles, ["web1", "Host *.internal", "~/.ssh/config"]);
+    assert_eq!(
+        attention[0].detail.as_deref(),
+        Some(
+            "ProxyCommand runs a program when you connect (~/.ssh/config, line 2). Remove it if you did not add it yourself."
+        )
+    );
+    assert!(
+        attention[2]
+            .detail
+            .as_deref()
+            .unwrap()
+            .starts_with("Match exec runs a program")
+    );
+    for r in &attention {
+        assert_ne!(r.detail.as_deref(), Some(r.title.as_str()));
+        assert_eq!(r.tone, ui::Tone::Warning);
+    }
+    a.on_ui(
+        &mut h,
+        UiEvent::Row(RowEvent {
+            panel: panels::HOSTS.into(),
+            row: attention[0].id.clone(),
+            action: String::new(),
+        }),
+    )
+    .unwrap();
+    let (_, title, body, _) = text(&h);
+    assert_eq!(title, "Needs attention");
+    assert!(body.starts_with("web1: ProxyCommand"), "{body}");
+}
+
+#[test]
+fn wording_helpers() {
+    use crabitty_plugin_ssh_manager::app::{format_age, status_text};
+    assert_eq!(
+        status_text(1, 0),
+        ("SSH 1".to_owned(), "1 host in your SSH config".to_owned())
+    );
+    assert_eq!(
+        status_text(39, 1).1,
+        "39 hosts in your SSH config. 1 needs attention. Click to open the list."
+    );
+    assert_eq!(format_age(30), "just now");
+    assert_eq!(format_age(120), "2 minutes ago");
+    assert_eq!(format_age(3 * 3600), "3 hours ago");
+    assert_eq!(format_age(130_000), "1 day ago");
+    assert_eq!(format_age(2 * 86_400), "2 days ago");
+    for (path, shown) in [
+        ("/home/u/.ssh/config", "~/.ssh/config"),
+        ("/Users/me/.ssh/config.d/a.conf", "~/.ssh/config.d/a.conf"),
+        ("/root/.ssh/config", "~/.ssh/config"),
+        ("/home/u", "~"),
+        ("~/.ssh/config", "~/.ssh/config"),
+        ("/etc/ssh/ssh_config", "/etc/ssh/ssh_config"),
+        ("/home/", "/home/"),
+        (r"C:\Users\me\.ssh\config", r"~\.ssh\config"),
+        (
+            r"\\wsl.localhost\Ubuntu\home\me\.ssh\config",
+            "~/.ssh/config",
+        ),
+        ("C:ü", "C:ü"),
+    ] {
+        assert_eq!(ui::show_path(path), shown, "{path}");
+    }
 }

@@ -158,7 +158,7 @@ pub fn open_argv(alias: &str, target: &Target) -> Result<Vec<String>, BadAlias> 
     v.extend(host);
     if let Target::Session(n) = target {
         if !valid_name(n) {
-            return Err(BadAlias("not a session name"));
+            return Err(BadAlias("That is not a session name."));
         }
         v.extend(["-t".to_owned(), n.clone()]);
     }
@@ -175,16 +175,16 @@ pub fn parse_list(stdout: &[u8]) -> Result<Vec<RemoteSession>, String> {
         .rev()
         .map(str::trim)
         .find(|l| l.starts_with('{'))
-        .ok_or("the host printed no session list")?;
-    let v: serde_json::Value =
-        serde_json::from_str(line).map_err(|_| "the host's session list is not valid")?;
+        .ok_or("The host printed no session list")?;
+    let v: serde_json::Value = serde_json::from_str(line)
+        .map_err(|_| "The host sent a session list that could not be read")?;
     if v.get("v").and_then(serde_json::Value::as_u64) != Some(1) {
-        return Err("the host's session list has another version".into());
+        return Err("The host's session list is from another version".into());
     }
     let list = v
         .get("sessions")
         .and_then(serde_json::Value::as_array)
-        .ok_or("the host's session list is not valid")?;
+        .ok_or("The host sent a session list that could not be read")?;
     let num = |s: &serde_json::Value, k: &str| s.get(k).and_then(serde_json::Value::as_u64);
     let flag = |s: &serde_json::Value, k: &str| {
         s.get(k)
