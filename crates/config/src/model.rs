@@ -400,6 +400,10 @@ pub struct Window {
     /// Automatic uses Mica Alt, or Acrylic when blur is on. Has no effect
     /// on other systems.
     pub backdrop: Backdrop,
+    /// How the window is drawn. Glass shows what is behind the window
+    /// through the background, the tab bar and the panels. It needs a
+    /// compositor that blurs what is behind a window to look right.
+    pub style: WindowStyle,
 }
 
 impl Default for Window {
@@ -412,8 +416,20 @@ impl Default for Window {
             opacity: 1.0,
             blur: false,
             backdrop: Backdrop::Auto,
+            style: WindowStyle::Solid,
         }
     }
+}
+
+/// `window.style`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowStyle {
+    /// An opaque window. Only the background opacity makes it see-through.
+    #[default]
+    Solid,
+    /// A see-through window with translucent bars and panels.
+    Glass,
 }
 
 /// `window.decorations`.

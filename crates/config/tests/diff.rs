@@ -50,6 +50,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("window.opacity", "0.9"),
     ("window.blur", "true"),
     ("window.backdrop", "\"acrylic\""),
+    ("window.style", "\"glass\""),
     ("shell.program", "\"/bin/zsh\""),
     ("shell.args", "[\"-l\"]"),
     ("shell.login", "true"),

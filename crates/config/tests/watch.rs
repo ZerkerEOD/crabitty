@@ -8,7 +8,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
 use common::TempDir;
-use crabitty_config::{Config, ReloadEvent, Severity, Sources, Watcher, load};
+use crabitty_config::model::WindowStyle;
+use crabitty_config::{ApplyScope, Config, ReloadEvent, Severity, Sources, Watcher, load};
 
 const WAIT: Duration = Duration::from_secs(15);
 /// How long "nothing else happens" is watched for.
@@ -95,6 +96,27 @@ fn write_in_place_reloads() {
     assert_eq!(config.font.size, 14.0);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].path, "font.size");
+    rig.assert_quiet();
+}
+
+#[test]
+fn window_style_reloads_as_a_live_change() {
+    let rig = Rig::new("style", Some("font.size = 12\n"));
+    std::fs::write(rig.file(), "font.size = 12\nwindow.style = \"glass\"\n").unwrap();
+    let ev = rig.next();
+    let ReloadEvent::Applied {
+        config, changes, ..
+    } = ev
+    else {
+        panic!("{ev:#?}")
+    };
+    assert_eq!(config.window.style, WindowStyle::Glass);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, "window.style");
+    assert_eq!(changes[0].scope, ApplyScope::Live);
+    // And back to the default by removing the key.
+    std::fs::write(rig.file(), "font.size = 12\n").unwrap();
+    assert_eq!(rig.next_applied().window.style, WindowStyle::Solid);
     rig.assert_quiet();
 }
 

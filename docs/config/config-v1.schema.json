@@ -2158,9 +2158,29 @@
           "maximum": 4096,
           "minimum": 1,
           "type": "integer"
+        },
+        "style": {
+          "$ref": "#/$defs/WindowStyle",
+          "default": "solid",
+          "description": "How the window is drawn. Glass shows what is behind the window\nthrough the background, the tab bar and the panels. It needs a\ncompositor that blurs what is behind a window to look right."
         }
       },
       "type": "object"
+    },
+    "WindowStyle": {
+      "description": "`window.style`.",
+      "oneOf": [
+        {
+          "const": "solid",
+          "description": "An opaque window. Only the background opacity makes it see-through.",
+          "type": "string"
+        },
+        {
+          "const": "glass",
+          "description": "A see-through window with translucent bars and panels.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2556,7 +2576,8 @@
         "decorations": "auto",
         "opacity": 1.0,
         "padding": 2,
-        "rows": 24
+        "rows": 24,
+        "style": "solid"
       },
       "description": "Window."
     }

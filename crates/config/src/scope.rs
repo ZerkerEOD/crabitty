@@ -79,6 +79,7 @@ pub const SETTINGS: &[Setting] = &[
     s("window.opacity", Live),
     s("window.blur", Live),
     s("window.backdrop", Live),
+    s("window.style", Live),
     s("shell.program", NewSurface),
     s("shell.args", NewSurface),
     s("shell.login", NewSurface),

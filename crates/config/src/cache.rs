@@ -37,12 +37,12 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// (`[sessiond.listen]`, `[broker]`, `[services]`, `[sync]`) and
 /// `notify.accept_managed` (supporter-services spec 19). 8:
 /// `scrollback.max_memory`, and `scrollback.lines` may be unlimited (its
-/// encoding is unchanged). 9: `tabs.title`. Version 5 and 6 snapshots are
-/// migrated (the `v5` and `v6` modules: the new keys take their
-/// defaults); a version 7 or 8 snapshot is not migrated and is simply not
-/// used (the header also names the build, so it only ever served starts of
-/// the same build).
-pub const SNAPSHOT_VERSION: u32 = 9;
+/// encoding is unchanged). 9: `tabs.title`. 10: `window.style`. Version 5
+/// and 6 snapshots are migrated (the `v5` and `v6` modules: the new keys
+/// take their defaults); a version 7, 8 or 9 snapshot is not migrated and
+/// is simply not used (the header also names the build, so it only ever
+/// served starts of the same build).
+pub const SNAPSHOT_VERSION: u32 = 10;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -196,7 +196,7 @@ mod v5 {
         font: m::Font,
         colors: Colors,
         cursor: m::Cursor,
-        window: m::Window,
+        window: super::Window9,
         shell: m::Shell,
         scrollback: super::Scrollback7,
         clipboard: m::Clipboard,
@@ -318,7 +318,7 @@ mod v5 {
                 font: c.font,
                 colors: c.colors.into(),
                 cursor: c.cursor,
-                window: c.window,
+                window: c.window.into(),
                 shell: c.shell,
                 scrollback: c.scrollback.into(),
                 clipboard: c.clipboard,
@@ -377,7 +377,7 @@ mod v6 {
         font: m::Font,
         colors: m::Colors,
         cursor: m::Cursor,
-        window: m::Window,
+        window: super::Window9,
         shell: m::Shell,
         scrollback: super::Scrollback7,
         clipboard: m::Clipboard,
@@ -472,7 +472,7 @@ mod v6 {
                 font: c.font,
                 colors: c.colors,
                 cursor: c.cursor,
-                window: c.window,
+                window: c.window.into(),
                 shell: c.shell,
                 scrollback: c.scrollback.into(),
                 clipboard: c.clipboard,
@@ -535,6 +535,33 @@ impl From<Tabs8> for crate::model::Tabs {
             new_tab_position: t.new_tab_position,
             working_directory: t.working_directory,
             confirm_close: t.confirm_close,
+            ..Self::default()
+        }
+    }
+}
+
+/// `[window]` up to snapshot version 9: without `style`.
+#[derive(Deserialize)]
+struct Window9 {
+    columns: u16,
+    rows: u16,
+    padding: u16,
+    decorations: crate::model::Decorations,
+    opacity: f32,
+    blur: bool,
+    backdrop: crate::model::Backdrop,
+}
+
+impl From<Window9> for crate::model::Window {
+    fn from(w: Window9) -> Self {
+        Self {
+            columns: w.columns,
+            rows: w.rows,
+            padding: w.padding,
+            decorations: w.decorations,
+            opacity: w.opacity,
+            blur: w.blur,
+            backdrop: w.backdrop,
             ..Self::default()
         }
     }

@@ -259,6 +259,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
         "window.backdrop",
         Kind::Enum(&["auto", "mica", "mica_alt", "acrylic", "none"]),
     ),
+    ("window.style", Kind::Enum(&["solid", "glass"])),
     ("shell.program", Str),
     ("shell.args", StrList),
     ("shell.login", Bool),

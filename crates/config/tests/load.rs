@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use common::TempDir;
-use crabitty_config::model::{CursorShape, Hinting, OnExit};
+use crabitty_config::model::{CursorShape, Hinting, OnExit, WindowStyle};
 use crabitty_config::{
     Action, ColorValue, Config, Diagnostic, Layer, Rejected, SETTINGS, Severity, Sources, load,
     parse_str,
@@ -92,6 +92,30 @@ fn bad_enum_value_lists_the_choices() {
         d.message.contains("block") && d.message.contains("underline"),
         "{d}"
     );
+}
+
+#[test]
+fn window_style_is_solid_or_glass() {
+    assert_eq!(Config::default().window.style, WindowStyle::Solid);
+    let glass = parse_str("[window]\nstyle = \"glass\"\n", Layer::User)
+        .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+        .config;
+    assert_eq!(glass.window.style, WindowStyle::Glass);
+    // Nothing else of `[window]` follows the style.
+    assert_eq!(glass.window.opacity, 1.0);
+    assert!(!glass.window.blur);
+    let solid = parse_str("window.style = \"solid\"\n", Layer::User)
+        .unwrap()
+        .config;
+    assert_eq!(solid, Config::default());
+    let d = only_error(parse_str("[window]\nstyle = \"frosted\"\n", Layer::User));
+    assert_eq!(at(&d), (2, 9), "{d}");
+    assert!(
+        d.message.contains("solid") && d.message.contains("glass"),
+        "{d}"
+    );
+    let d = only_error(parse_str("window.style = true\n", Layer::User));
+    assert_eq!(at(&d), (1, 16), "{d}");
 }
 
 #[test]

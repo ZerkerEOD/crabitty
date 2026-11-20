@@ -144,6 +144,10 @@ blur = false
 # Windows 11 backdrop: "auto", "mica", "mica_alt", "acrylic" or "none".
 # (live)
 backdrop = "auto"
+# "solid" or "glass". Glass shows what is behind the window through the
+# background, the tab bar and the panels, and needs a compositor that
+# blurs to look right. (live)
+style = "solid"
 
 [shell]
 # Program; unset uses $SHELL then /bin/sh on Unix, and pwsh.exe,
