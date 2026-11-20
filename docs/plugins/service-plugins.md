@@ -108,6 +108,9 @@ executable is marked executable in the package.
 - Windows: an AppContainer with no capabilities, a job object (one process, a memory limit, killed
   when the terminal exits), and two inherited pipe handles (`CRABITTY_RPC_HANDLES=<read>,<write>`).
 - Memory: 256 MiB. Standard output and standard error go to the plugin's log (last 1000 lines).
+- `guest.deactivate` is called when the plugin is switched off or reloaded, and `Shutdown`
+  follows it. When the terminal quits, the process gets `Shutdown` alone, so work that must
+  happen on every exit belongs in the `Shutdown` handler.
 - The host pings every 5 s; `Shutdown` gives 2 s to exit; a crash or a protocol error ends the
   process, and the next activation event starts it again (3 failures in 5 minutes: off for the
   session).

@@ -31,8 +31,9 @@ type Handlers struct {
 	// Activate is the first call of a process (guest.activate); an error
 	// deactivates the plugin.
 	Activate func(c *Conn, info Activation) error
-	// Deactivate is called before the host stops the process (not
-	// guaranteed: a killed plugin gets none).
+	// Deactivate is called when the plugin is switched off or reloaded,
+	// before the host stops the process. It is not called when the
+	// application quits (Shutdown is), nor for a killed plugin.
 	Deactivate func(c *Conn)
 	// Actions by name.
 	Actions map[string]ActionFunc
@@ -43,6 +44,7 @@ type Handlers struct {
 	// uses the default (on-* do nothing, save-state returns none).
 	Other func(c *Conn, name string, args []byte) (r Response, ok bool)
 	// Shutdown runs when the host asks the process to exit (2 s to do so).
+	// It follows Deactivate, or comes alone when the application quits.
 	Shutdown func(c *Conn)
 
 	// API 1.1 exports (WIRE.md 5.5). A nil handler leaves the export

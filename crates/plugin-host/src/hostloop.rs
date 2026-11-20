@@ -874,11 +874,15 @@ impl HostLoop {
 
     /// Asks an active instance to end.
     fn deactivate(&mut self, id: &str, after: AfterStop) {
+        let quitting = self.shutting_down.is_some();
         let Some(s) = self.slot(id) else { return };
         match s.state {
             SlotState::Active | SlotState::Activating => {
                 if let Some(w) = &s.worker {
-                    let _ = w.send(WorkerMsg::Stop { save_state: false });
+                    let _ = w.send(WorkerMsg::Stop {
+                        save_state: false,
+                        quitting,
+                    });
                 }
                 s.state = SlotState::Stopping;
                 s.after_stop = after;
@@ -1713,6 +1717,7 @@ impl HostLoop {
         {
             let _ = w.send(WorkerMsg::Stop {
                 save_state: was == SlotState::Active,
+                quitting: false,
             });
         }
         let log = self.slots[i].log.clone();

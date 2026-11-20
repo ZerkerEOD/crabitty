@@ -231,7 +231,10 @@ fn every_1_0_component_still_loads_and_a_hook_gets_no_decision() {
             .unwrap_or_else(|f| panic!("{name} does not load on plugin-ext: {}", f.message()));
         // No `hooks-guest` export: fail open, at once.
         assert_eq!(hook(&r, 1), None, "{name}");
-        let _ = r.tx.send(WorkerMsg::Stop { save_state: false });
+        let _ = r.tx.send(WorkerMsg::Stop {
+            save_state: false,
+            quitting: false,
+        });
     }
 }
 
@@ -244,5 +247,8 @@ fn the_1_1_template_loads_and_its_default_hook_answer_is_none() {
         r.shared.ext.hooks.lock().unwrap().is_empty(),
         "answered calls leave nothing pending"
     );
-    let _ = r.tx.send(WorkerMsg::Stop { save_state: false });
+    let _ = r.tx.send(WorkerMsg::Stop {
+        save_state: false,
+        quitting: false,
+    });
 }

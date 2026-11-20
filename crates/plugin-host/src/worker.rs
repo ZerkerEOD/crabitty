@@ -124,6 +124,10 @@ pub enum WorkerMsg {
     Stop {
         /// Call `save-state` first (developer-mode reload).
         save_state: bool,
+        /// The application is quitting. A service process is then told to
+        /// shut down without `deactivate`, so it can tell a quit from
+        /// being switched off.
+        quitting: bool,
     },
     /// The instance died on its own (a service process exited or broke
     /// the protocol; the supervisor reports it).
@@ -623,7 +627,7 @@ pub(crate) trait Guest {
     /// `on-events`.
     fn on_events(&mut self, list: &[ev::Event]) -> Result<(), Failure>;
     /// `save-state` (when asked), `deactivate`, then the instance ends.
-    fn stop(&mut self, save_state: bool) -> Option<Vec<u8>>;
+    fn stop(&mut self, save_state: bool, quitting: bool) -> Option<Vec<u8>>;
 
     /// `hooks-guest.on-hook`; `None` when the plugin does not export it.
     fn on_hook(&mut self, call: &rr::HookCall) -> Result<Option<rr::HookReply>, Failure> {
@@ -684,7 +688,7 @@ impl Guest for Instance {
         self.call("on-events", timeout, |s, p| p.call_on_events(s, list))
     }
 
-    fn stop(&mut self, save_state: bool) -> Option<Vec<u8>> {
+    fn stop(&mut self, save_state: bool, _quitting: bool) -> Option<Vec<u8>> {
         let mut state = None;
         if save_state {
             state = self
@@ -840,14 +844,14 @@ pub(crate) fn serve(
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => {
-                    inst.stop(false);
+                    inst.stop(false, false);
                     return;
                 }
             },
             None => match rx.recv() {
                 Ok(m) => Some(m),
                 Err(_) => {
-                    inst.stop(false);
+                    inst.stop(false, false);
                     return;
                 }
             },
@@ -877,8 +881,11 @@ pub(crate) fn serve(
                 report(WorkerEvent::Failed(f));
                 return;
             }
-            Some(WorkerMsg::Stop { save_state }) => {
-                let state = inst.stop(save_state);
+            Some(WorkerMsg::Stop {
+                save_state,
+                quitting,
+            }) => {
+                let state = inst.stop(save_state, quitting);
                 report(WorkerEvent::Stopped(state));
                 return;
             }

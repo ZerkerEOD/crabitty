@@ -420,7 +420,7 @@ impl Guest for ServiceGuest {
         self.unit("on-events", r)
     }
 
-    fn stop(&mut self, save_state: bool) -> Option<Vec<u8>> {
+    fn stop(&mut self, save_state: bool, quitting: bool) -> Option<Vec<u8>> {
         let mut state = None;
         if save_state
             && let Ok(Response::Returned(b)) =
@@ -433,9 +433,14 @@ impl Guest for ServiceGuest {
                 .map(|b| b.0)
                 .filter(|s| s.len() <= MAX_SAVED_STATE);
         }
-        let _ = self
-            .handle
-            .call(names::GUEST_DEACTIVATE, &[], LIFECYCLE_TIMEOUT);
+        // `deactivate` means the plugin is being switched off or reloaded.
+        // When the application quits, the process gets the shutdown
+        // message alone.
+        if !quitting {
+            let _ = self
+                .handle
+                .call(names::GUEST_DEACTIVATE, &[], LIFECYCLE_TIMEOUT);
+        }
         let _ = self.handle.shutdown();
         state
     }
