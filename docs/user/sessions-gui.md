@@ -28,7 +28,7 @@ the shells to outlive the window.
   sessions on the SSH host “<alias>”? This connects to that host with ssh." On yes it lists that
   host's sessions; opening one is a further pick. A link whose alias is not a valid SSH alias is
   refused.
-- From the SSH manager plugin: "SSH: Attach Sessions on…" on a host opens a tab that runs
+- From the SSH manager plugin: "SSH: Attach sessions on…" on a host opens a tab that runs
   `crabitty attach -H <alias> --window`.
 
 Session-window actions: "Detach This Window from Its Session" (`session_detach`, `Ctrl+Shift+X`,
