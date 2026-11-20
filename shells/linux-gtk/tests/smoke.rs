@@ -1883,3 +1883,100 @@ fn window_style_under_xvfb() {
         run.line("shot_error")
     );
 }
+
+/// The theme chooser: nothing of it at start-up, opened once by the
+/// action, the config written by its buttons and its switch, the search,
+/// the keyboard, and the settings row that opens it.
+#[test]
+fn theme_chooser_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "theme_chooser".into()));
+    let run = run_child("theme-chooser-x11", XVFB, &env);
+    check_common(&run);
+    assert_eq!(
+        run.want("chooser_start"),
+        "built=0 held=false windows=0",
+        "nothing of the chooser is built before it is opened"
+    );
+    assert_eq!(
+        run.want("chooser_open"),
+        "asked=true opened=true mapped=true built=1 title=Themes"
+    );
+    assert_eq!(
+        run.want("chooser_again"),
+        "same=true built=1 windows=1",
+        "a second call raises the window that is open"
+    );
+    let list = run.want("chooser_list");
+    assert!(list.starts_with("loaded=true rows="), "{list}");
+    assert!(
+        list.ends_with(
+            "marked=crab-crimson selected=crab-crimson own_heading=true family_heading=true"
+        ),
+        "{list}"
+    );
+    assert_eq!(
+        run.want("chooser_select"),
+        "dark=true light=true selected=catppuccin-latte \
+         named=Some((\"Catppuccin Latte\", \"by Catppuccin, MIT licence\")) file_theme=\"\"",
+        "selecting a row writes nothing"
+    );
+    assert_eq!(
+        run.want("chooser_use"),
+        "saved=true applied=true marked=catppuccin-latte status=\"\" \
+         line=theme = \"catppuccin-latte\""
+    );
+    let follow = run.want("chooser_follow");
+    assert!(
+        follow.starts_with(
+            "saved=true on=true cards=Some((\"Catppuccin Mocha\", \"Catppuccin Latte\")) line=theme = {"
+        ),
+        "{follow}"
+    );
+    let modes = run.want("chooser_modes");
+    assert!(
+        modes.starts_with(
+            "dark=true light=true applied=true \
+             cards=Some((\"Tokyo Night\", \"Tokyo Night Day\")) marked=tokyo-night line=theme = {"
+        ),
+        "{modes}"
+    );
+    assert_eq!(
+        run.want("chooser_single"),
+        "saved=true on=false marked=tokyo-night-storm line=theme = \"tokyo-night-storm\""
+    );
+    let search = run.want("chooser_search");
+    assert!(
+        search.starts_with(
+            "found=tokyo-night,tokyo-night-storm,tokyo-night-day light=tokyo-night-day \
+             selected=tokyo-night-day none=0 told=true all="
+        ),
+        "{search}"
+    );
+    assert_eq!(
+        run.want("chooser_keys"),
+        format!(
+            "typed=gruvbox-dark,gruvbox-light first=gruvbox-dark down=gruvbox-light \
+             up=gruvbox-dark entered=true cleared={} open=true",
+            search.rsplit("all=").next().unwrap_or_default()
+        ),
+        "typing searches, the arrows move, Enter uses the theme, Escape clears the search"
+    );
+    assert_eq!(run.want("chooser_opacity"), "saved=true status=\"\"");
+    assert_eq!(run.want("chooser_closed"), "closed=true windows=0");
+    assert_eq!(
+        run.want("chooser_settings_row"),
+        "settings=true title=\"Gruvbox Light\" button=\"Choose\u{2026}\" opened=true \
+         mapped=true built=2"
+    );
+    let pair = run.want("chooser_settings_pair");
+    assert!(
+        pair.starts_with(
+            "shown=true title=\"Dark: Gruvbox Dark, light: Gruvbox Light\" button=true line=theme = {"
+        ),
+        "{pair}"
+    );
+}

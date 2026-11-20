@@ -17,7 +17,7 @@
 //!   `xprop` reads `WM_CLASS`; Wayland: `wlr-randr` resizes the headless
 //!   output, and input goes through `TerminalWindow::handle_input`).
 //! - `SMOKE_SCENARIO` = `shell` | `app` | `spawn_fail` | `daily` | `notify`
-//!   | `ipc` | `plugins`.
+//!   | `ipc` | `plugins` | `theme_chooser`.
 //! - `SMOKE_APP` = `vim` | `htop` | `btop` (scenario `app`).
 //! - `SMOKE_CONFIG`: the config file (the test writes it; hot reload
 //!   rewrites it).
@@ -67,6 +67,9 @@ mod plugins;
 /// menus: one style sheet, solid and glass.
 #[path = "smoke_window_style.rs"]
 mod style;
+/// The theme chooser: opening, choosing, dark and light, the settings row.
+#[path = "smoke_theme_chooser.rs"]
+mod theme_chooser;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Plan {
@@ -1126,6 +1129,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "bundled" => ctx.spawn_local(bundled::scenario(shell, plan, lines)),
                 "images" => ctx.spawn_local(images::scenario(shell, plan, lines)),
                 "window_style" => ctx.spawn_local(style::scenario(shell, plan, lines)),
+                "theme_chooser" => ctx.spawn_local(theme_chooser::scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),
