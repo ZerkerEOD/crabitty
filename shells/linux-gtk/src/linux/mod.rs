@@ -11,7 +11,7 @@
 //! | `menu.rs` | `GtkPopoverMenu` models from the core's `MenuItem`s |
 //! | `notify.rs` | desktop notifications over D-Bus (GIO), portal under Flatpak |
 //! | `portal.rs` | the settings portal's colour scheme (light/dark) |
-//! | `appearance.rs` | `window.opacity` and `window.blur` |
+//! | `appearance.rs` | `window.style`, `window.opacity` and `window.blur` |
 //! | `settings_ui.rs` | the settings window, generated from the core's settings model |
 //! | `plugin_panel.rs` | plugin panels (text, list, form) from the core's `PanelModel` |
 //! | `plugin_dialogs.rs` | the plugin file chooser and the install and first-use consent dialogs |
