@@ -688,10 +688,11 @@ pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
     // ---- fields
     // A colour button's swatch: its edge is a line in the text colour, not
     // the toolkit theme's (which differs between its light and dark form).
+    s.rule(w, &[" colorswatch"], "box-shadow: none;");
     s.rule(
         w,
         &[" colorswatch overlay"],
-        &format!("border: 1px solid {};", rgba(c.fg, 0.3)),
+        &format!("border: 1px solid {}; box-shadow: none;", rgba(c.fg, 0.3)),
     );
     s.rule(
         w,
