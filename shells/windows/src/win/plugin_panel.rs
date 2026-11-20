@@ -11,8 +11,8 @@
 //!   numeric `EDIT` and drop-down per the field kinds; every button
 //!   submits all values.
 //!
-//! The first line is host text naming the plugin and the badge of an
-//! untrusted plugin; the window title carries the attribution too. Closing
+//! The first line is host text naming the plugin and its trust caption
+//! ("Hosts (unsigned plugin)"); the window title names the plugin too. Closing
 //! the window sends `PanelClosed`; the plugin closing it (`DestroyWindow`
 //! from the process) does not. Type-checked from Linux; not run on Windows
 //! in this package (the owner's Phase 4 Windows checklist).
@@ -20,7 +20,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crabitty_core::plugin_ui::clamp_panel;
+use crabitty_core::plugin_ui::{Attribution, clamp_panel, panel_window_title};
 use crabitty_core::plugins::{FieldKind, PanelContent, PanelModel, UiEvent};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -63,8 +63,7 @@ struct FieldCtl {
 /// One panel window's state.
 pub(crate) struct PanelWin {
     model: PanelModel,
-    who: String,
-    badge: Option<String>,
+    who: Attribution,
     note: Option<String>,
     sink: Sink,
     dpi: u32,
@@ -87,26 +86,20 @@ pub(crate) fn register() -> windows::core::Result<WindowClass<PanelWin>> {
     WindowClass::register(&format!("{}.PluginPanel", crabitty_brand::APP_ID))
 }
 
-fn title(model: &PanelModel, who: &str) -> String {
-    if model.title.is_empty() {
-        who.to_owned()
-    } else {
-        format!("{} \u{2014} {who}", model.title)
-    }
+fn title(model: &PanelModel, who: &Attribution) -> String {
+    panel_window_title(&model.title, &who.name)
 }
 
 /// Opens a panel window.
 pub(crate) fn open(
     class: &WindowClass<PanelWin>,
     model: &PanelModel,
-    who: &str,
-    badge: Option<String>,
+    who: &Attribution,
     sink: Sink,
 ) -> Option<Window<PanelWin>> {
     let (model, cuts) = clamp_panel(model);
     let state = PanelWin {
-        who: who.to_owned(),
-        badge,
+        who: who.clone(),
         note: cuts.note(),
         sink,
         dpi: geometry::BASE_DPI,
@@ -150,17 +143,10 @@ pub(crate) fn open(
 
 impl PanelWin {
     /// Replaces the model of an open panel (the seam sends whole models).
-    pub(crate) fn replace(
-        &mut self,
-        hwnd: HWND,
-        model: &PanelModel,
-        who: &str,
-        badge: Option<String>,
-    ) {
+    pub(crate) fn replace(&mut self, hwnd: HWND, model: &PanelModel, who: &Attribution) {
         let (model, cuts) = clamp_panel(model);
         self.model = model;
-        self.who = who.to_owned();
-        self.badge = badge;
+        self.who = who.clone();
         self.note = cuts.note();
         sys::set_title(hwnd, &title(&self.model, who));
         self.build(hwnd);
@@ -200,10 +186,7 @@ impl PanelWin {
         self.font = ui::message_font(self.dpi, 1.0, false);
         self.bold = ui::message_font(self.dpi, 1.0, true);
         self.mono = ui::mono_font(self.dpi);
-        let mut who = self.who.clone();
-        if let Some(b) = &self.badge {
-            who.push_str(&format!("   \u{26a0} {b}"));
-        }
+        let who = self.who.line();
         self.who_label = self.add(hwnd, Kind::Label, 0, &who);
         if let (Some(l), Some(b)) = (self.who_label, &self.bold) {
             ui::set_font(l, b.0);

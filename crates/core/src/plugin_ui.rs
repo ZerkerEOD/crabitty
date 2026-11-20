@@ -805,29 +805,80 @@ pub fn indicator_tooltip(plugins: &[PluginSummary]) -> Option<String> {
 
 // -------------------------------------------------------- attribution
 
-/// How a plugin is named on every prompt, panel and dialog it causes:
-/// its name (or id), and its trust label when it is untrusted (spec 6.6:
-/// "every UI element of an untrusted plugin carries its badge").
-pub fn attribution(summary: Option<&PluginSummary>, plugin: &str) -> String {
+/// How a plugin is named on every prompt, panel and dialog it causes: its
+/// name (or id) and a caption saying how far it is trusted. A plugin that
+/// is untrusted (or unknown) is `untrusted`: its caption is drawn in the
+/// warning tone, and every UI element it causes carries the caption
+/// (spec 6.6: "every UI element of an untrusted plugin carries its badge").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attribution {
+    /// The plugin's name, sanitised (its id when it has no name).
+    pub name: String,
+    /// "Bundled plugin", "Trusted plugin", "Signed plugin, publisher not
+    /// verified", "Unsigned plugin" or "Unknown plugin".
+    pub caption: &'static str,
+    /// Draw the caption as a warning.
+    pub untrusted: bool,
+}
+
+impl Attribution {
+    /// The one-line form, `"{name} ({caption in lower case})"`.
+    pub fn line(&self) -> String {
+        format!("{} ({})", self.name, self.caption.to_lowercase())
+    }
+}
+
+/// The caption of a trust label (`TrustLevel::label` of the plugin API:
+/// `bundled`, `trusted`, `signed (not endorsed)`, `unsigned`). A label
+/// that does not agree with the untrusted flag, or that is not one of
+/// these, reads "Unknown plugin" and is treated as untrusted.
+fn trust_caption(summary: Option<&PluginSummary>) -> (&'static str, bool) {
+    const UNKNOWN: (&str, bool) = ("Unknown plugin", true);
+    let Some(s) = summary else {
+        return UNKNOWN;
+    };
+    match (s.trust, s.untrusted) {
+        ("bundled", false) => ("Bundled plugin", false),
+        ("trusted", false) => ("Trusted plugin", false),
+        ("signed (not endorsed)", true) => ("Signed plugin, publisher not verified", true),
+        ("unsigned", true) => ("Unsigned plugin", true),
+        _ => UNKNOWN,
+    }
+}
+
+/// The plugin's name and trust caption, separately (panels draw the name
+/// as a heading and the caption beneath it).
+pub fn attribution_parts(summary: Option<&PluginSummary>, plugin: &str) -> Attribution {
     let name = summary
         .map(|s| sanitize_line(&s.name, limits::NAME))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| sanitize_line(plugin, limits::NAME));
-    match summary {
-        Some(s) if s.untrusted => format!("{name} ({} plugin)", s.trust),
-        Some(_) => format!("{name} (plugin)"),
-        None => format!("{name} (unknown plugin)"),
+    let (caption, untrusted) = trust_caption(summary);
+    Attribution {
+        name,
+        caption,
+        untrusted,
     }
 }
 
-/// The badge text of an untrusted plugin, `None` for a trusted or bundled
-/// one.
-pub fn badge(summary: Option<&PluginSummary>) -> Option<String> {
-    match summary {
-        Some(s) if !s.untrusted => None,
-        Some(s) => Some(s.trust.to_owned()),
-        None => Some("unknown".to_owned()),
+/// [`attribution_parts`] on one line, for places with room for one:
+/// `"Hosts (unsigned plugin)"`.
+pub fn attribution(summary: Option<&PluginSummary>, plugin: &str) -> String {
+    attribution_parts(summary, plugin).line()
+}
+
+/// A panel window's title: the panel's title alone when it is the
+/// plugin's name or starts with it (ignoring case), otherwise
+/// `"{title} · {name}"`; the name alone for an untitled panel. Both are
+/// sanitised already.
+pub fn panel_window_title(title: &str, name: &str) -> String {
+    if title.is_empty() {
+        return name.to_owned();
     }
+    if name.is_empty() || title.to_lowercase().starts_with(&name.to_lowercase()) {
+        return title.to_owned();
+    }
+    format!("{title} \u{b7} {name}")
 }
 
 /// A plugin's yes/no question as the shell asks it (`Host::confirm`): the

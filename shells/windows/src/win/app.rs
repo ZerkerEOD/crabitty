@@ -260,27 +260,24 @@ impl App {
         })
     }
 
-    /// The plugin's attribution and badge.
-    fn who(&self, plugin: &str) -> (String, Option<String>) {
+    /// The plugin's attribution.
+    fn who(&self, plugin: &str) -> crabitty_core::plugin_ui::Attribution {
         let summary = self
             .instance
             .process_state()
             .with_plugin_bridge(|b| b.contributions())
             .and_then(|c| c.plugins.iter().find(|s| s.id == plugin).cloned());
-        (
-            crabitty_core::plugin_ui::attribution(summary.as_ref(), plugin),
-            crabitty_core::plugin_ui::badge(summary.as_ref()),
-        )
+        crabitty_core::plugin_ui::attribution_parts(summary.as_ref(), plugin)
     }
 
     /// Opens or replaces a plugin panel.
     fn show_panel(&mut self, model: &crabitty_core::plugins::PanelModel) {
         self.panels.retain(|(_, w)| sys::is_window(w.hwnd));
-        let (who, badge) = self.who(&model.plugin);
+        let who = self.who(&model.plugin);
         let key = (model.plugin.clone(), model.panel.clone());
         if let Some((_, w)) = self.panels.iter().find(|(k, _)| *k == key) {
             let hwnd = w.hwnd;
-            w.with(|p, _| p.replace(hwnd, model, &who, badge));
+            w.with(|p, _| p.replace(hwnd, model, &who));
             sys::shell::foreground(hwnd);
             return;
         }
@@ -292,7 +289,7 @@ impl App {
         let Some(class) = &self.panel_class else {
             return;
         };
-        if let Some(w) = plugin_panel::open(class, model, &who, badge, sink) {
+        if let Some(w) = plugin_panel::open(class, model, &who, sink) {
             self.panels.push((key, w));
         }
     }

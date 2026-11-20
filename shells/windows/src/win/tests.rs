@@ -349,7 +349,8 @@ fn plugin_panel_and_consent_windows() {
         },
         buttons: vec![("refresh".into(), "Refresh".into(), Tone::Normal)],
     };
-    let Some(win) = plugin_panel::open(&class, &model, "P (plugin)", None, sink) else {
+    let who = crabitty_core::plugin_ui::attribution_parts(None, "dev.example.p");
+    let Some(win) = plugin_panel::open(&class, &model, &who, sink) else {
         return skip("plugin panel", "window creation refused");
     };
     let lines = win.with(|p, _| p.list_texts()).unwrap_or_default();

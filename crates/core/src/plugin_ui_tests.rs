@@ -431,10 +431,8 @@ fn common_indicator_labels_fit_without_cutting() {
 fn prompts_name_the_plugin_and_its_badge() {
     let s = summary("Hosts", true, false);
     assert_eq!(attribution(Some(&s), &s.id), "Hosts (unsigned plugin)");
-    assert_eq!(badge(Some(&s)), Some("unsigned".into()));
     let b = summary("Audit", false, false);
-    assert_eq!(attribution(Some(&b), &b.id), "Audit (plugin)");
-    assert_eq!(badge(Some(&b)), None);
+    assert_eq!(attribution(Some(&b), &b.id), "Audit (bundled plugin)");
     assert_eq!(
         attribution(None, "dev.x.y\u{202E}"),
         "dev.x.y (unknown plugin)"
@@ -461,4 +459,60 @@ fn prompts_name_the_plugin_and_its_badge() {
     assert_eq!(items.len(), limits::PICK_ITEMS);
     assert_eq!(items[0].title, "t x");
     assert_eq!(items[0].detail, None);
+}
+
+#[test]
+fn attribution_names_the_plugin_and_captions_its_trust() {
+    let at = |trust: &'static str, untrusted: bool| {
+        let mut s = summary("Hosts", untrusted, false);
+        s.trust = trust;
+        attribution_parts(Some(&s), &s.id)
+    };
+    let cases = [
+        ("bundled", false, "Bundled plugin", false),
+        ("trusted", false, "Trusted plugin", false),
+        (
+            "signed (not endorsed)",
+            true,
+            "Signed plugin, publisher not verified",
+            true,
+        ),
+        ("unsigned", true, "Unsigned plugin", true),
+        // A label that disagrees with the flag, or a new one, is unknown
+        // and warned about.
+        ("bundled", true, "Unknown plugin", true),
+        ("unsigned", false, "Unknown plugin", true),
+        ("someday", false, "Unknown plugin", true),
+    ];
+    for (trust, untrusted, caption, warn) in cases {
+        let a = at(trust, untrusted);
+        assert_eq!(a.name, "Hosts");
+        assert_eq!((a.caption, a.untrusted), (caption, warn), "{trust}");
+    }
+    assert_eq!(
+        at("signed (not endorsed)", true).line(),
+        "Hosts (signed plugin, publisher not verified)"
+    );
+    let none = attribution_parts(None, "dev.x.y\u{202E}");
+    assert_eq!(none.name, "dev.x.y");
+    assert_eq!((none.caption, none.untrusted), ("Unknown plugin", true));
+    // A plugin without a name is named by its id.
+    let mut s = summary("", false, false);
+    s.id = "dev.example.x".into();
+    assert_eq!(attribution_parts(Some(&s), &s.id).name, "dev.example.x");
+}
+
+#[test]
+fn panel_window_title_drops_a_repeated_name() {
+    assert_eq!(panel_window_title("", "Audit Log"), "Audit Log");
+    assert_eq!(panel_window_title("Audit Log", "Audit Log"), "Audit Log");
+    assert_eq!(
+        panel_window_title("audit log: today", "Audit Log"),
+        "audit log: today"
+    );
+    assert_eq!(
+        panel_window_title("SSH hosts", "Hosts"),
+        "SSH hosts \u{b7} Hosts"
+    );
+    assert_eq!(panel_window_title("Anything", ""), "Anything");
 }
