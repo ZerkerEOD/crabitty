@@ -613,17 +613,34 @@ pub(crate) struct ProcessUi {
     pub(crate) plugin_profiles: Arc<Vec<Detected>>,
 }
 
-/// One theme of the list, for the palette and menus.
+/// The colours of a [`ThemeInfo`] for swatches, and the colour type they
+/// are made of, for shells that draw a theme list.
+pub use crabitty_theme::{Preview as ThemePreview, Rgb as ThemeRgb};
+
+/// One theme of the list, for the palette, the menus and a theme
+/// chooser. It carries what a list row shows, so a shell parses nothing;
+/// every colour of one theme comes from [`ProcessState::theme_colors`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeInfo {
     /// The name for `theme = "..."` and `set_theme:NAME`.
     pub name: String,
     /// The title.
     pub title: String,
+    /// The family the theme belongs to ("Catppuccin"), for themes of
+    /// other projects. Themes of one family follow each other in the
+    /// list. Our own themes and most user themes have none.
+    pub family: Option<String>,
     /// A light theme.
     pub light: bool,
-    /// A user theme (from the theme directory).
+    /// A user theme (from the theme directory); otherwise bundled.
     pub user: bool,
+    /// Who made the theme, when its file says.
+    pub author: Option<String>,
+    /// The theme's licence (an SPDX identifier), when its file says.
+    pub license: Option<String>,
+    /// Background, foreground, cursor, accent, selection and the sixteen
+    /// ANSI colours, for swatches.
+    pub preview: ThemePreview,
 }
 
 impl std::fmt::Debug for ProcessState {
@@ -715,6 +732,25 @@ impl ProcessState {
 
     pub(crate) fn themes_generation(&self) -> u64 {
         self.with(|u| u.themes_generation)
+    }
+
+    /// Every colour the theme `name` (a [`ThemeInfo::name`]) gives under
+    /// the configuration in force, as the palette's theme preview shows
+    /// it: colours the user's files set explicitly still win. For a
+    /// chooser's sample pane.
+    ///
+    /// This reads the configuration files and parses the one theme, so
+    /// call it when the selection changes, never while drawing a frame.
+    /// The window's own colours do not change.
+    pub fn theme_colors(
+        &self,
+        name: &str,
+    ) -> Result<crabitty_config::model::Colors, crabitty_config::Rejected> {
+        let sources = self.config().sources();
+        crabitty_config::theme_colors(
+            sources.as_ref(),
+            &crabitty_config::model::ThemeSetting::Name(name.to_owned()),
+        )
     }
 
     /// Detected profiles known so far (empty before the cache was read),
@@ -817,7 +853,8 @@ impl ProcessState {
 
     /// Lists the themes of `sources` on a thread (spec 9: bundled and
     /// user themes), marks `themes_listed`, stores the list and wakes
-    /// `waker`. Does nothing while a listing runs.
+    /// `waker`. Does nothing while a listing runs. This is the only place
+    /// that parses every bundled theme, and it runs after the first frame.
     pub(crate) fn list_themes(&self, sources: Sources, waker: Arc<dyn Waker>) {
         if self.with(|u| std::mem::replace(&mut u.listing, true)) {
             return;
@@ -834,6 +871,10 @@ impl ProcessState {
                         user: l.origin == crabitty_theme::Origin::User,
                         name: l.name,
                         title: l.title,
+                        family: l.family,
+                        author: l.author,
+                        license: l.license,
+                        preview: l.preview,
                     })
                     .collect();
                 trace::mark_once("themes_listed");
@@ -1382,6 +1423,84 @@ mod tests {
         assert_eq!(log.drain(), [CommandEvent::Finished(record(-2))]);
         log.detach();
         assert!(!log.is_attached());
+    }
+
+    #[test]
+    fn the_theme_list_carries_what_a_chooser_shows() {
+        struct Flag(Sender<()>);
+        impl Waker for Flag {
+            fn wake(&self) {
+                let _ = self.0.send(());
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("core-themes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        let user = dir.join("config.toml");
+        std::fs::write(&user, "").unwrap();
+        std::fs::write(
+            dir.join("themes/kelp.toml"),
+            "name = \"kelp\"\nvariant = \"light\"\nfamily = \"Seaweed\"\n\
+             [colors]\nbackground = \"#f0f1f2\"\nforeground = \"#101112\"\n",
+        )
+        .unwrap();
+        let sources = Sources {
+            system: None,
+            user: Some(user),
+            overrides: Vec::new(),
+            prefers_dark: None,
+        };
+        let state = ProcessState::new();
+        assert!(state.themes().is_none());
+        let (tx, rx) = mpsc::channel();
+        state.list_themes(sources, Arc::new(Flag(tx)));
+        rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let list = state.themes().unwrap();
+        let bundled = crabitty_theme::bundled();
+        assert_eq!(list.len(), bundled.len() + 1);
+        for (info, b) in list.iter().zip(bundled) {
+            let t = b.theme().unwrap();
+            assert_eq!(info.name, b.name);
+            assert_eq!(info.title, t.title);
+            assert_eq!(info.family, t.family);
+            assert_eq!(info.author, t.author);
+            assert_eq!(info.license, t.license);
+            assert_eq!(info.light, t.variant == crabitty_theme::Variant::Light);
+            assert!(!info.user);
+            assert_eq!(info.preview, t.preview());
+        }
+        // Our own themes have no family; a theme of another project
+        // names its family, its author and its licence.
+        assert_eq!(list[0].name, crabitty_theme::DEFAULT_THEME);
+        assert_eq!(list[0].family, None);
+        let mocha = list.iter().find(|t| t.name == "catppuccin-mocha").unwrap();
+        assert_eq!(mocha.family.as_deref(), Some("Catppuccin"));
+        assert_eq!(mocha.license.as_deref(), Some("MIT"));
+        assert!(mocha.author.is_some());
+        assert!(!mocha.light);
+        let kelp = list.last().unwrap();
+        assert_eq!(kelp.name, "kelp");
+        assert!(kelp.user && kelp.light);
+        assert_eq!(kelp.family.as_deref(), Some("Seaweed"));
+        assert_eq!(kelp.preview.background, ThemeRgb(0xf0, 0xf1, 0xf2));
+
+        // Every colour of one theme, on demand. No sources are known to
+        // this state, so the theme stands over the defaults.
+        let c = state.theme_colors("dracula").unwrap();
+        let dracula = crabitty_theme::find_bundled("dracula")
+            .unwrap()
+            .theme()
+            .unwrap();
+        let rgb = |v: crabitty_config::ColorValue| ThemeRgb(v.r, v.g, v.b);
+        assert_eq!(Some(rgb(c.background)), dracula.colors.background);
+        assert_eq!(Some(rgb(c.foreground)), dracula.colors.foreground);
+        assert_eq!(c.accent.map(rgb), dracula.colors.accent);
+        assert_eq!(
+            c.palette.iter().copied().map(rgb).collect::<Vec<_>>(),
+            dracula.colors.palette
+        );
+        assert!(state.theme_colors("no-such-theme").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
