@@ -155,6 +155,9 @@ impl Settings {
         status.set_margin_end(22);
         status.set_margin_bottom(8);
         status.add_css_class("error");
+        // An empty line takes no room below the settings.
+        status.set_visible(false);
+        status.connect_label_notify(|l| l.set_visible(!l.text().is_empty()));
         let heading = gtk4::Label::new(None);
         heading.set_widget_name("page-title");
         heading.set_xalign(0.0);

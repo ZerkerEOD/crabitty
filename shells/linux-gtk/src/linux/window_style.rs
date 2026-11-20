@@ -686,6 +686,13 @@ pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
     );
 
     // ---- fields
+    // A colour button's swatch: its edge is a line in the text colour, not
+    // the toolkit theme's (which differs between its light and dark form).
+    s.rule(
+        w,
+        &[" colorswatch overlay"],
+        &format!("border: 1px solid {};", rgba(c.fg, 0.3)),
+    );
     s.rule(
         w,
         &[" entry", " spinbutton", " textview.panel-field"],
@@ -1004,6 +1011,13 @@ pub(crate) fn css(c: &WindowColors, blur_supported: bool) -> String {
                 hex(c.pill_bg[i]),
                 hex(c.pill_fg[i])
             ),
+        );
+        // On the selected row a pill keeps an edge, so it stays a pill
+        // when the selection's colour is close to its own.
+        s.rule(
+            w,
+            &[&format!(" listview > row:selected .panel-pill.tone-{tone}")],
+            &format!("box-shadow: inset 0 0 0 1px {};", rgba(c.pill_fg[i], 0.45)),
         );
     }
     // The caption of an untrusted plugin is a warning.

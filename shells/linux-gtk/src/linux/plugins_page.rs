@@ -33,7 +33,6 @@ use super::app::App;
 pub(crate) fn section(app: &Rc<App>, refresh: Rc<dyn Fn()>) -> gtk4::Widget {
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     col.set_widget_name("plugins-section");
-    col.set_margin_bottom(12);
     let title = gtk4::Label::new(Some("Installed plugins"));
     title.set_xalign(0.0);
     title.add_css_class("title-4");
@@ -84,6 +83,9 @@ pub(crate) fn section(app: &Rc<App>, refresh: Rc<dyn Fn()>) -> gtk4::Widget {
     status.set_widget_name("plugins-status");
     status.set_xalign(0.0);
     status.add_css_class("error");
+    // An empty line takes no room: the cards below keep an even gap.
+    status.set_visible(false);
+    status.connect_label_notify(|l| l.set_visible(!l.text().is_empty()));
     col.append(&status);
     col.upcast()
 }
