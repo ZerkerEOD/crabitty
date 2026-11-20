@@ -572,9 +572,9 @@ impl Recorder {
         self.put(&body::session("end", api, crate::VERSION, ct));
         if switched_off {
             self.put(&body::gap(
-            GapReason::PluginDisabled.as_str(),
-            None,
-            vec![],
+                GapReason::PluginDisabled.as_str(),
+                None,
+                vec![],
                 "the audit log stopped; commands until it starts again are counted by the terminal and reported then",
             ));
         }

@@ -384,6 +384,14 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
     };
     let rep = verify::verify_path(&f.data(), &opts).unwrap();
     assert!(rep.ok() && rep.sealed, "{rep}");
+    // The anchor kept in the keyring is the shutdown checkpoint itself:
+    // the host still answers the plugin while it shuts it down.
+    assert_eq!(
+        verify::parse_anchor(&anchor).map(|a| a.0),
+        rep.last_signed.as_ref().map(|l| l.0)
+    );
+    // A quit is not a gap.
+    assert_eq!(rep.gaps.get("plugin-disabled"), None, "{rep}");
     assert_eq!(rep.gaps.get("events-lost"), Some(&1));
     // The secret is nowhere in the data directory: log or recording.
     let everything = all_bytes(&f.data());
