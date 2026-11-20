@@ -55,12 +55,14 @@ pub const MAX_CLIPBOARD: usize = 1 << 20;
 pub const INDICATOR: Duration = Duration::from_secs(10);
 
 /// Whether a use of the high-risk capability `cap` lights the on-screen
-/// indicator. The one rule for every path that reports a use: a bundled
+/// indicator. The one rule for host calls and event delivery: a bundled
 /// plugin using a capability its own manifest declares does not (it ships
 /// with the application, and a light on every command teaches users to
 /// ignore it); every other use does, whatever the trust level. Only the
 /// indicator depends on this: the capability log and the capability-use
-/// tally record every use before it is asked.
+/// tally record every use before it is asked. A running recording of a
+/// pane's output is not asked: the host loop keeps the indicator lit for
+/// as long as any plugin records, bundled or not.
 pub fn lights_indicator(trust: TrustLevel, declared: &[Capability], cap: &str) -> bool {
     !(trust == TrustLevel::Bundled && declared.iter().any(|c| c.name() == cap))
 }

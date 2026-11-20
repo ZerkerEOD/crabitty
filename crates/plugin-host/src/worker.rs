@@ -607,10 +607,7 @@ pub(crate) fn take_batch(shared: &PluginShared) -> Option<Vec<ev::Event>> {
                 .services
                 .capability_log
                 .record(&shared.id, cap, "events");
-            let _ = shared.env.tx.send(HostMsg::HighRisk {
-                plugin: shared.id.clone(),
-                capability: cap.to_owned(),
-            });
+            shared.light_indicator(cap);
         }
     }
     list.extend(batch.events);
