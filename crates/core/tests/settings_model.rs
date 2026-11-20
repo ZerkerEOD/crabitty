@@ -156,6 +156,31 @@ fn widgets_and_kinds_come_from_the_schema() {
         }
         other => panic!("{other:?}"),
     }
+    // The window style: a choice of two, labelled in plain words, on the
+    // window page, described by what glass shows and what it needs.
+    let style = r("window.style");
+    assert_eq!(
+        (style.title.as_str(), style.page),
+        ("Window style", "window")
+    );
+    assert_eq!(
+        style.widget,
+        Widget::Choice(vec!["solid".into(), "glass".into()])
+    );
+    match &style.kind {
+        ValueKind::Enum(choices) => {
+            let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
+            assert_eq!(labels, ["Solid", "Glass"]);
+            assert!(choices.iter().all(|c| !c.description.is_empty()));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        style.help.contains("behind the window") && style.help.contains("compositor"),
+        "{}",
+        style.help
+    );
+    assert!(style.editable);
     assert_eq!(r("font.ligatures").widget, Widget::Toggle);
     assert_eq!(r("font.ligatures").kind, ValueKind::Bool);
     assert_eq!(

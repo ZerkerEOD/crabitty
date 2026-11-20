@@ -941,6 +941,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("window.opacity", "window", "Background opacity"),
     ("window.blur", "window", "Blur behind the window"),
     ("window.backdrop", "window", "Windows backdrop"),
+    ("window.style", "window", "Window style"),
     ("instance.mode", "window", "Running copies"),
     ("instance.open", "window", "When launched again"),
     // Shell.
@@ -1249,6 +1250,8 @@ pub const CHOICE_LABELS: &[(&str, &str, &str)] = &[
     ("window.backdrop", "mica_alt", "Mica Alt"),
     ("window.backdrop", "acrylic", "Acrylic"),
     ("window.backdrop", "none", "None"),
+    ("window.style", "solid", "Solid"),
+    ("window.style", "glass", "Glass"),
     ("instance.mode", "single", "One for all windows"),
     ("instance.mode", "multiple", "One per launch"),
     ("instance.open", "window", "A new window"),

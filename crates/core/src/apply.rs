@@ -3,7 +3,7 @@
 //! calls them at start and on every live reload.
 
 use crabitty_config::Config;
-use crabitty_config::model::{CursorShape, Hinting};
+use crabitty_config::model::{CursorShape, Hinting, Window, WindowStyle};
 use crabitty_render::{HighlightColors, RenderOptions};
 use crabitty_text::{FontConfig, FontFeature};
 use crabitty_vt_core::config::{ClipboardAccess, ClipboardPolicy, DefaultColors, Identity};
@@ -42,6 +42,65 @@ pub fn font_config(config: &Config, size_override: Option<f32>) -> FontConfig {
         },
         builtin_box_drawing: config.font.builtin_box_drawing,
     }
+}
+
+/// Background opacity of a glass window whose `window.opacity` is 1: glass
+/// with an opaque background would show nothing behind the text.
+pub const GLASS_OPACITY: f32 = 0.72;
+
+/// What a window shows for `[window]`: whether it is glass, how opaque
+/// its default background is, and whether blur is asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowLook {
+    /// `window.style = "glass"`.
+    pub glass: bool,
+    /// Opacity of the default background, 0.05 to 1.
+    pub opacity: f32,
+    /// Ask for blur behind the window.
+    pub blur: bool,
+}
+
+/// The look `[window]` asks for. A solid window keeps `window.opacity`
+/// and `window.blur`. A glass window is always see-through, at
+/// `window.opacity` when that is below 1 and at [`GLASS_OPACITY`]
+/// otherwise, and always asks for blur.
+pub fn window_look(window: &Window) -> WindowLook {
+    let opacity = if window.opacity.is_finite() {
+        window.opacity.clamp(0.05, 1.0)
+    } else {
+        1.0
+    };
+    match window.style {
+        WindowStyle::Solid => WindowLook {
+            glass: false,
+            opacity,
+            blur: window.blur,
+        },
+        WindowStyle::Glass => WindowLook {
+            glass: true,
+            opacity: glass_opacity(opacity),
+            blur: true,
+        },
+    }
+}
+
+/// The background opacity of a glass window for `window.opacity`.
+pub fn glass_opacity(opacity: f32) -> f32 {
+    if opacity.is_finite() && opacity < 1.0 {
+        opacity.clamp(0.05, 1.0)
+    } else {
+        GLASS_OPACITY
+    }
+}
+
+/// [`render_options`] for a window whose shell shows it as glass
+/// (`glass`) or not: glass replaces the opacity by [`glass_opacity`].
+pub fn render_options_for(config: &Config, glass: bool) -> RenderOptions {
+    let mut o = render_options(config);
+    if glass {
+        o.opacity = glass_opacity(config.window.opacity);
+    }
+    o
 }
 
 /// `[colors]` and `[window] padding` as the renderer takes them.
@@ -148,6 +207,79 @@ pub fn cursor_shape(config: &Config) -> VtCursorShape {
 mod tests {
     use super::*;
     use crabitty_config::ColorValue;
+
+    #[test]
+    fn glass_is_always_see_through_and_blurred() {
+        let mut w = Config::default().window;
+        // The default: opaque, no blur, not glass.
+        assert_eq!(
+            window_look(&w),
+            WindowLook {
+                glass: false,
+                opacity: 1.0,
+                blur: false
+            }
+        );
+        // Solid keeps what the two keys say.
+        w.opacity = 0.5;
+        w.blur = true;
+        assert_eq!(
+            window_look(&w),
+            WindowLook {
+                glass: false,
+                opacity: 0.5,
+                blur: true
+            }
+        );
+        // Glass at the default opacity takes its own, and asks for blur
+        // whatever `window.blur` says.
+        w = Config::default().window;
+        w.style = WindowStyle::Glass;
+        assert_eq!(
+            window_look(&w),
+            WindowLook {
+                glass: true,
+                opacity: GLASS_OPACITY,
+                blur: true
+            }
+        );
+        // An opacity below 1 is the user's choice and stays.
+        for o in [0.05, 0.4, 0.99] {
+            w.opacity = o;
+            assert_eq!(window_look(&w).opacity, o);
+            assert!(window_look(&w).blur);
+        }
+        // Out of range values cannot make glass opaque or invisible.
+        w.opacity = 7.0;
+        assert_eq!(window_look(&w).opacity, GLASS_OPACITY);
+        w.opacity = f32::NAN;
+        assert_eq!(window_look(&w).opacity, GLASS_OPACITY);
+        w.opacity = 0.0;
+        assert_eq!(window_look(&w).opacity, 0.05);
+        w.style = WindowStyle::Solid;
+        w.opacity = f32::NAN;
+        assert_eq!(window_look(&w).opacity, 1.0);
+    }
+
+    #[test]
+    fn render_options_follow_the_glass_the_shell_shows() {
+        let mut c = Config::default();
+        // Solid: exactly what `render_options` gives.
+        assert_eq!(render_options_for(&c, false), render_options(&c));
+        assert_eq!(render_options_for(&c, true).opacity, GLASS_OPACITY);
+        c.window.opacity = 0.6;
+        assert_eq!(render_options_for(&c, true).opacity, 0.6);
+        assert_eq!(render_options_for(&c, false).opacity, 0.6);
+        // Only the opacity differs.
+        let mut glass = render_options_for(&c, true);
+        glass.opacity = render_options(&c).opacity;
+        assert_eq!(glass, render_options(&c));
+        // A shell that does not show glass keeps the configured opacity
+        // even when the file asks for glass.
+        c.window.opacity = 1.0;
+        c.window.style = WindowStyle::Glass;
+        assert_eq!(render_options_for(&c, false).opacity, 1.0);
+    }
 
     #[test]
     fn conversions() {

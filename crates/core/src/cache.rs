@@ -25,8 +25,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever [`StartupCache`]'s encoding changes.
-/// 3: config snapshot version 6 (Phase 5 tables).
-pub const CACHE_VERSION: u32 = 3;
+/// 3: config snapshot version 6 (Phase 5 tables). 4: config snapshot
+/// version 10 (`window.style`).
+pub const CACHE_VERSION: u32 = 4;
 
 /// First 8 bytes of the cache file.
 pub const CACHE_MAGIC: [u8; 8] = *b"CRBTSC01";
