@@ -389,6 +389,17 @@ pub trait Host {
         false
     }
 
+    /// The window now shows `colors` with `look` without a config reload
+    /// behind it: the palette's theme preview, and its undo. A shell whose
+    /// other windows follow the theme restyles them; the default does
+    /// nothing.
+    fn colors_shown(
+        &mut self,
+        _colors: &crabitty_config::model::Colors,
+        _look: crate::apply::WindowLook,
+    ) {
+    }
+
     /// Opens the About dialog (`show_about`: palette, context menu, the
     /// Windows window menu; the animation asset is loaded only now).
     fn show_about(&mut self) {}

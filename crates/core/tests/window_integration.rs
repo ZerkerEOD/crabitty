@@ -276,8 +276,14 @@ fn themes_are_listed_previewed_and_restored() {
     act(&mut h, "open_palette:themes");
     type_text(&mut h, "coral");
     assert_ne!(background(&h), classic, "previewed");
+    // The shell hears of the preview, so its other windows can follow, and
+    // of the undo.
+    let own = h.window.config().colors.clone();
+    let told = h.host.colors_shown.last().cloned().expect("told");
+    assert_ne!(told.background, own.background, "the previewed theme");
     named(&mut h, NamedKey::Escape);
     assert_eq!(background(&h), classic, "restored");
+    assert_eq!(h.host.colors_shown.last(), Some(&own), "the undo");
     // Running the entry keeps the theme (no config files here: applied
     // directly).
     act(&mut h, "open_palette:themes");

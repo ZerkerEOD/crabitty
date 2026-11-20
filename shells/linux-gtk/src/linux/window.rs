@@ -1683,6 +1683,11 @@ impl Host for HostRef<'_> {
         });
     }
 
+    fn colors_shown(&mut self, colors: &crabitty_config::model::Colors, look: apply::WindowLook) {
+        // Nothing unless one of our other windows has been opened.
+        super::window_style::changed(colors, look);
+    }
+
     fn open_theme_chooser(&mut self) -> bool {
         self.shell.record(|| "open_theme_chooser".into());
         let s = self.shell.clone();

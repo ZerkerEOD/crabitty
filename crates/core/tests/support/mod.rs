@@ -55,6 +55,8 @@ pub struct RecordingHost {
     /// it back.
     pub take_tabs: bool,
     pub moved_tabs: Vec<crabitty_core::DetachedTab>,
+    /// `colors_shown` calls: the colours of a theme preview and of its undo.
+    pub colors_shown: Vec<crabitty_config::model::Colors>,
 }
 
 impl Host for RecordingHost {
@@ -103,6 +105,13 @@ impl Host for RecordingHost {
     }
     fn chrome_changed(&mut self) {
         self.chrome_changes += 1;
+    }
+    fn colors_shown(
+        &mut self,
+        colors: &crabitty_config::model::Colors,
+        _look: crabitty_core::apply::WindowLook,
+    ) {
+        self.colors_shown.push(colors.clone());
     }
     fn show_menu(&mut self, items: &[MenuItem], _x: f64, _y: f64) {
         self.menus.push(items.to_vec());

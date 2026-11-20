@@ -186,6 +186,7 @@ impl TerminalWindow {
         if let Some(p) = self.palette.take() {
             if p.previewing && !keep_preview {
                 self.restore_colors();
+                host.colors_shown(&self.config.colors, apply::window_look(&self.config.window));
             }
             // An SSH prompt closed without an answer: cancelled.
             if let Some(id) = p.palette.askpass_id() {
@@ -227,7 +228,7 @@ impl TerminalWindow {
     fn palette_outcome(&mut self, host: &mut dyn Host, outcome: PaletteOutcome) {
         match outcome {
             PaletteOutcome::Open => {
-                self.preview_selected();
+                self.preview_selected(host);
                 host.request_redraw();
             }
             PaletteOutcome::Closed => self.close_palette(host, false),
@@ -282,7 +283,7 @@ impl TerminalWindow {
     }
 
     /// Themes mode: shows the highlighted theme's colours.
-    fn preview_selected(&mut self) {
+    fn preview_selected(&mut self, host: &mut dyn Host) {
         let Some(p) = self.palette.as_ref() else {
             return;
         };
@@ -305,6 +306,7 @@ impl TerminalWindow {
             let mut c = self.config.clone();
             c.colors = colors;
             self.apply_colors_of(&c, true);
+            host.colors_shown(&c.colors, apply::window_look(&c.window));
             if let Some(p) = self.palette.as_mut() {
                 p.previewing = true;
             }
