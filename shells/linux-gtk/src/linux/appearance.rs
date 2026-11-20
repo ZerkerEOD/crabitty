@@ -18,6 +18,11 @@
 //!   (L-7) covers it, and Hyprland blurs translucent windows by its own
 //!   rules anyway. On older GTK the property is unknown to the CSS parser
 //!   (it would warn), so it is not used and blur does nothing.
+//! - `window.style = "glass"`: the window is translucent whatever the
+//!   opacity and asks for blur as if `window.blur` were set; the core
+//!   says how see-through its background then is
+//!   (`crabitty_core::apply::window_look`) and draws the bars and panels
+//!   as glass once the window tells it so (`TerminalWindow::set_glass`).
 //! - X11: translucency needs a compositing manager; GTK picks an RGBA
 //!   visual when the screen is composited. No blur (no standard
 //!   protocol).
@@ -51,7 +56,9 @@ impl Applied {
         blur: false,
     };
 
-    /// From `window.opacity` and `window.blur` for the running GTK.
+    /// From the background's opacity and whether blur is asked for
+    /// (`window.opacity` and `window.blur`, or what a glass window makes
+    /// of them) for the running GTK.
     pub(crate) fn wanted(opacity: f32, blur: bool) -> Self {
         Self::wanted_for(
             opacity,
@@ -144,6 +151,45 @@ mod tests {
         // No blur where GTK cannot ask for it, nor on an opaque window.
         assert!(!Applied::wanted_for(0.85, true, false).blur);
         assert!(!Applied::wanted_for(f32::NAN, true, true).translucent);
+    }
+
+    /// A glass window is translucent and asks for blur at any opacity; a
+    /// solid one follows `window.opacity` and `window.blur` as before.
+    #[test]
+    fn glass_is_translucent_at_full_opacity() {
+        use crabitty_config::model::{Window, WindowStyle};
+        use crabitty_core::apply::window_look;
+        let wanted = |w: &Window| {
+            let look = window_look(w);
+            Applied::wanted_for(look.opacity, look.blur, true)
+        };
+        let solid = Window::default();
+        assert_eq!(wanted(&solid), Applied::OPAQUE);
+        let glass = Window {
+            style: WindowStyle::Glass,
+            ..Window::default()
+        };
+        assert_eq!(glass.opacity, 1.0);
+        assert!(!glass.blur);
+        let on = Applied {
+            translucent: true,
+            blur: true,
+        };
+        assert_eq!(wanted(&glass), on);
+        let thin = Window {
+            opacity: 0.4,
+            ..glass.clone()
+        };
+        assert_eq!(wanted(&thin), on);
+        // No blur where GTK cannot ask for it: still translucent.
+        let look = window_look(&glass);
+        assert_eq!(
+            Applied::wanted_for(look.opacity, look.blur, false),
+            Applied {
+                translucent: true,
+                blur: false
+            }
+        );
     }
 
     #[test]

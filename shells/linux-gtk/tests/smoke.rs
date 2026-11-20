@@ -771,6 +771,18 @@ fn check_daily(run: &Run, drawn: bool) {
     );
     assert!(t.contains("off=true alpha_after=Some(255)"), "{t}");
     run.frame_ok("translucent");
+    // window.style = "glass" by hot reload at full opacity: a translucent
+    // surface drawn as glass, and back to an opaque one.
+    let g = run.want("glass");
+    assert!(g.starts_with("on=true min_alpha=Some("), "{g}");
+    let glass_alpha: u8 = g
+        .split("min_alpha=Some(")
+        .nth(1)
+        .and_then(|s| s.split(')').next())
+        .and_then(|s| s.parse().ok())
+        .expect("alpha");
+    assert!(glass_alpha < 255, "a glass window is see-through: {g}");
+    assert!(g.contains("off=true alpha_after=Some(255)"), "{g}");
     assert_eq!(run.want("settings_open"), "true");
     let settings = run.want("settings_write");
     assert!(

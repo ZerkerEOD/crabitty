@@ -23,7 +23,7 @@ use crabitty_core::render::{BackendError, SurfaceSize};
 use crabitty_core::{
     ClipboardKind, ClipboardToken, ConfirmRequest, DetachedTab, ExitStatus, FilePurpose, Host,
     ImeEvent, InputEvent, MenuItem, MouseInput, MouseInputKind, PointerShape, PromptId, Scale,
-    ScrollInput, TerminalWindow,
+    ScrollInput, TerminalWindow, apply,
 };
 use crabitty_render_gl::GlBackend;
 use gtk4::prelude::*;
@@ -155,7 +155,8 @@ pub(crate) struct Shell {
     closing: Cell<bool>,
     /// The open native menu.
     pub(crate) popover: RefCell<Option<gtk4::PopoverMenu>>,
-    /// Translucency and blur as applied (`window.opacity`, `window.blur`).
+    /// Translucency and blur as applied (`window.style`, `window.opacity`,
+    /// `window.blur`).
     applied: Cell<Option<appearance::Applied>>,
     /// Host requests, for the smoke tests ([`Hooks::record`]).
     pub(crate) events: RefCell<Vec<String>>,
@@ -349,16 +350,27 @@ impl Shell {
         }
     }
 
-    /// `window.opacity` and `window.blur` as the window shows them
-    /// (spec 16): a translucent surface only when opacity < 1, so the
-    /// opaque default adds nothing to start-up.
+    /// `window.style`, `window.opacity` and `window.blur` as the window
+    /// shows them: a translucent surface only for a glass window or when
+    /// opacity < 1, so the opaque default adds nothing to start-up. The core draws glass only once the window is see-through
+    /// here, and goes back to solid on a live change.
     pub(crate) fn apply_appearance(self: &Rc<Self>) {
         let Ok(st) = self.state.try_borrow() else {
             return;
         };
-        let w = &st.term.config().window;
-        let want = appearance::Applied::wanted(w.opacity, w.blur);
+        let look = apply::window_look(&st.term.config().window);
+        let drawn_as_glass = st.term.glass();
         drop(st);
+        if drawn_as_glass != look.glass
+            && self
+                .with_state(|st, host| st.term.set_glass(host, look.glass))
+                .is_none()
+        {
+            let s = self.clone();
+            glib::idle_add_local_once(move || s.apply_appearance());
+            return;
+        }
+        let want = appearance::Applied::wanted(look.opacity, look.blur);
         let before = self.applied.replace(Some(want));
         if before == Some(want) || (before.is_none() && want == appearance::Applied::OPAQUE) {
             return;

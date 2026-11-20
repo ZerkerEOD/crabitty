@@ -914,6 +914,34 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
         ),
     );
 
+    // ---- glass with hot reload: translucent at full opacity, and back
+    if let Some(p) = &plan.config {
+        let _ = std::fs::write(p, format!("{DAILY_CONFIG}\n[window]\nstyle = \"glass\"\n"));
+    }
+    let glass_now = |shell: &Rc<Shell>| shell.with_term(|t, _| t.glass()) == Some(true);
+    let glass_on = wait(patient(5), || {
+        shell.window.has_css_class("translucent-background") && glass_now(&shell)
+    })
+    .await;
+    settle(&shell, Duration::from_millis(300), Duration::from_secs(2)).await;
+    let glass_alpha = area_alpha(&shell);
+    if let Some(p) = &plan.config {
+        let _ = std::fs::write(p, DAILY_CONFIG);
+    }
+    let glass_off = wait(patient(5), || {
+        !shell.window.has_css_class("translucent-background") && !glass_now(&shell)
+    })
+    .await;
+    settle(&shell, Duration::from_millis(300), Duration::from_secs(2)).await;
+    say(
+        &lines,
+        "glass",
+        format!(
+            "on={glass_on} min_alpha={glass_alpha:?} off={glass_off} alpha_after={:?}",
+            area_alpha(&shell)
+        ),
+    );
+
     // ---- About
     shell.menu_chosen(ActionRef::parse("show_about").expect("action id"));
     let about = wait(patient(5), || app.about.borrow().is_some()).await;
