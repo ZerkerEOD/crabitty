@@ -476,9 +476,9 @@ fn the_pane_menu_follows_the_tray() {
         let items = h.host.menus.last().cloned().expect("a menu");
         let state = |label: &str| {
             items.iter().find_map(|i| match i {
-                crabitty_core::MenuItem::Action { label: l, enabled, .. } if l == label => {
-                    Some(*enabled)
-                }
+                crabitty_core::MenuItem::Action {
+                    label: l, enabled, ..
+                } if l == label => Some(*enabled),
                 _ => None,
             })
         };
@@ -601,12 +601,7 @@ fn the_last_pane_closing_restores_the_most_recent_task() {
     assert!(h.window.pane_by_id(third).is_none());
     assert_eq!(h.window.focused_pane(), second, "the most recent came back");
     assert_eq!(h.window.parked_panes(), [first]);
-    assert!(
-        h.window
-            .banner()
-            .unwrap()
-            .contains("came back")
-    );
+    assert!(h.window.banner().unwrap().contains("came back"));
 }
 
 // --------------------------------------------------------- restoring

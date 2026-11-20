@@ -1033,7 +1033,10 @@ fn check_new_tab_menu(w: &TerminalWindow) {
         rows[n - 2],
         Some(("New Session\u{2026}".to_owned(), sessions, None))
     );
-    assert_eq!(rows[n - 1], Some(("Sessions\u{2026}".to_owned(), sessions, None)));
+    assert_eq!(
+        rows[n - 1],
+        Some(("Sessions\u{2026}".to_owned(), sessions, None))
+    );
 }
 
 #[test]
@@ -1054,7 +1057,10 @@ fn a_local_windows_menus_offer_parking_and_sessions() {
         Some((false, Some("Ctrl+Shift+J".into()))),
         "nothing is parked"
     );
-    assert_eq!(menu_row(&m, "Copy"), Some((false, Some("Ctrl+Shift+C".into()))));
+    assert_eq!(
+        menu_row(&m, "Copy"),
+        Some((false, Some("Ctrl+Shift+C".into())))
+    );
     let rows = menu_rows(&m);
     assert_eq!(
         rows.last().cloned().flatten().map(|r| r.0),
@@ -1069,11 +1075,7 @@ fn a_session_windows_menus_offer_parking_and_detaching() {
     let m = w.context_menu(w.focused_pane());
     assert_eq!(
         parking_block(&m),
-        [
-            "Park Pane",
-            "Restore Parked Pane\u{2026}",
-            "Detach Session"
-        ]
+        ["Park Pane", "Restore Parked Pane\u{2026}", "Detach Session"]
     );
     assert!(menu_row(&m, "Park Pane").unwrap().0);
     assert!(!menu_row(&m, "Restore Parked Pane\u{2026}").unwrap().0);
