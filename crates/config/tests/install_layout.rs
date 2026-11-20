@@ -105,8 +105,14 @@ fn check_install(prefix: Option<&str>, tag: &str) {
         Some(p) => PathBuf::from(p),
         None => home.join(".local"),
     };
-    run("install", &home, &destdir, prefix.map(Path::new), &bin);
     let root = under(&destdir, &prefix_path);
+    // An earlier install left the large drawing in scalable/apps.
+    let stale = root
+        .join("share/icons/hicolor/scalable/apps")
+        .join(format!("{app_id}.svg"));
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, "<svg/>").unwrap();
+    run("install", &home, &destdir, prefix.map(Path::new), &bin);
     let lib = root.join("lib").join(dir);
 
     // The launcher and its helpers where the launcher looks for them.
@@ -156,23 +162,30 @@ fn check_install(prefix: Option<&str>, tag: &str) {
             .join(format!("{app_id}.metainfo.xml"))
             .is_file()
     );
-    assert!(
-        root.join("share/icons/hicolor/scalable/apps")
-            .join(format!("{app_id}.svg"))
-            .is_file()
-    );
+    // The large drawing answers 64 pixels and up. It is not in
+    // scalable/apps, which answers every size and which a shell that keeps
+    // one file per icon name takes first.
+    let large = root
+        .join("share/icons/hicolor/512x512/apps")
+        .join(format!("{app_id}.svg"));
+    assert!(large.is_file());
+    assert!(!stale.exists(), "large icon left in scalable/apps");
     assert!(
         root.join("share/icons/hicolor/symbolic/apps")
             .join(format!("{app_id}-symbolic.svg"))
             .is_file()
     );
-    // The small sizes have their own drawing.
-    let sized = |size: u32| {
-        root.join(format!("share/icons/hicolor/{size}x{size}/apps"))
+    // The small sizes have their own drawing, also at a display scale of 2.
+    let sized = |size: u32, scale: &str| {
+        root.join(format!("share/icons/hicolor/{size}x{size}{scale}/apps"))
             .join(format!("{app_id}.svg"))
     };
-    for size in [16, 22, 24, 32, 48] {
-        assert!(sized(size).is_file(), "{size} px icon");
+    let sizes = [16, 22, 24, 32, 48];
+    let scales = ["", "@2"];
+    for size in sizes {
+        for scale in scales {
+            assert!(sized(size, scale).is_file(), "{size}{scale} px icon");
+        }
     }
     let unit_dir = if prefix.is_none() {
         root.join("share/systemd/user")
@@ -206,8 +219,12 @@ fn check_install(prefix: Option<&str>, tag: &str) {
             .join(format!("{app_id}.desktop"))
             .exists()
     );
-    for size in [16, 22, 24, 32, 48] {
-        assert!(!sized(size).exists(), "{size} px icon left behind");
+    assert!(!large.exists(), "large icon left behind");
+    for size in sizes {
+        for scale in scales {
+            let left = sized(size, scale);
+            assert!(!left.exists(), "{size}{scale} px icon left behind");
+        }
     }
     let _ = std::fs::remove_dir_all(&base);
 }

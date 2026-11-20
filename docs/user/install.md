@@ -25,7 +25,7 @@ binaries are (default: the cargo target directory's `release`).
 | `lib/crabitty/plugins/<id>/` | The bundled plugins (SSH manager, agents, audit log, notification channels, e-mail). |
 | `share/applications/io.zerkersec.Crabitty.desktop` | Desktop entry. `Exec=` names the installed launcher by its full path. |
 | `share/metainfo/io.zerkersec.Crabitty.metainfo.xml` | AppStream description for software centres. |
-| `share/icons/hicolor/scalable/apps/io.zerkersec.Crabitty.svg` | Icon. Also `16x16`, `22x22`, `24x24`, `32x32` and `48x48/apps/` with a simpler drawing for small sizes, and `symbolic/apps/…-symbolic.svg` for panels. |
+| `share/icons/hicolor/512x512/apps/io.zerkersec.Crabitty.svg` | Icon for 64 pixels and up. Also `16x16`, `22x22`, `24x24`, `32x32` and `48x48/apps/` (each with its `@2` directory) with a simpler drawing for small sizes, and `symbolic/apps/…-symbolic.svg` for panels. |
 | `share/systemd/user/crabitty-sessiond.service` | The background session service's user unit, installed but **not enabled** (for another prefix: `lib/systemd/user/`). |
 | `~/.terminfo/x/xterm-crabitty` | The terminfo entry, compiled with `tic` (for another prefix or with `DESTDIR`: `<prefix>/share/terminfo`). |
 

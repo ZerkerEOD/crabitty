@@ -84,7 +84,7 @@ fn icons_are_named_by_the_app_id() {
     assert!(!symbolic.contains("stroke"), "symbolic icon uses strokes");
 }
 
-/// The sizes `scripts/install-linux.sh` installs beside the scalable icon,
+/// The sizes `scripts/install-linux.sh` installs beside the large icon,
 /// each drawn for its own pixel grid.
 #[test]
 fn sized_icons_are_named_by_the_app_id() {

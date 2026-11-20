@@ -8,8 +8,9 @@
 #   <prefix>/lib/<DIR_NAME>/plugins/<id>/            the bundled plugins
 #   <prefix>/share/applications/<APP_ID>.desktop
 #   <prefix>/share/metainfo/<APP_ID>.metainfo.xml
-#   <prefix>/share/icons/hicolor/scalable/apps/<APP_ID>.svg
-#   <prefix>/share/icons/hicolor/<N>x<N>/apps/<APP_ID>.svg   N = 16 22 24 32 48
+#   <prefix>/share/icons/hicolor/512x512/apps/<APP_ID>.svg   64 pixels and up
+#   <prefix>/share/icons/hicolor/<N>x<N>/apps/<APP_ID>.svg   N = 16 22 24 32 48,
+#                                                            and <N>x<N>@2
 #   <prefix>/share/icons/hicolor/symbolic/apps/<APP_ID>-symbolic.svg
 #   <systemd user dir>/<unit>                        not enabled
 #   <terminfo dir>/<letter>/<TERM_NAME>              compiled with tic
@@ -84,13 +85,24 @@ unit_src="$root/packaging/systemd/$binary-$(brand SESSION_SOCKET_NAME).service"
 unit_name="$(basename "$unit_src")"
 desktop="$d/share/applications/$app_id.desktop"
 metainfo="$d/share/metainfo/$app_id.metainfo.xml"
-icon="$d/share/icons/hicolor/scalable/apps/$app_id.svg"
+# The large drawing is a vector, but it does not go to scalable/apps: that
+# directory answers every size from 1 pixel up, and a desktop shell that
+# keeps one file per icon name takes it first, so the detailed drawing
+# ended up in 16 pixel panels. The hicolor index declares 512x512/apps
+# scalable from 64 to 512 pixels, which is the range it is drawn for.
+icon="$d/share/icons/hicolor/512x512/apps/$app_id.svg"
+# Where earlier installs put it; removed on install and on uninstall.
+stale_icon="$d/share/icons/hicolor/scalable/apps/$app_id.svg"
 symbolic="$d/share/icons/hicolor/symbolic/apps/$app_id-symbolic.svg"
 # The sizes with their own drawing (packaging/linux/icons/hicolor/): the
-# scalable icon is too detailed below 64 pixels.
+# large icon is too detailed below 64 pixels. Each also goes to the "@2"
+# directory of its size, or a display with a scale of 2 gets the large
+# drawing for a 32 or 48 pixel icon.
 icon_sizes=(16 22 24 32 48)
+icon_scales=("" "@2")
+# sized_icon <size> <scale suffix>
 sized_icon() {
-    echo "share/icons/hicolor/${1}x${1}/apps/$app_id.svg"
+    echo "share/icons/hicolor/${1}x${1}${2}/apps/$app_id.svg"
 }
 
 # The release binaries, each package built on its own so that features do
@@ -156,10 +168,13 @@ install_all() {
     install -Dm644 "$root/packaging/linux/$app_id.metainfo.xml" "$metainfo"
     install -Dm644 "$root/packaging/linux/icons/$app_id.svg" "$icon"
     install -Dm644 "$root/packaging/linux/icons/$app_id-symbolic.svg" "$symbolic"
-    local s
+    rm -f "$stale_icon"
+    local s x
     for s in "${icon_sizes[@]}"; do
-        install -Dm644 "$root/packaging/linux/icons/hicolor/${s}x${s}/apps/$app_id.svg" \
-            "$d/$(sized_icon "$s")"
+        for x in "${icon_scales[@]}"; do
+            install -Dm644 "$root/packaging/linux/icons/hicolor/${s}x${s}/apps/$app_id.svg" \
+                "$d/$(sized_icon "$s" "$x")"
+        done
     done
 
     # The user unit, pointed at this prefix; installed, never enabled.
@@ -180,10 +195,12 @@ install_all() {
 }
 
 uninstall_all() {
-    rm -f "$d/bin/$binary" "$desktop" "$metainfo" "$icon" "$symbolic"
-    local s
+    rm -f "$d/bin/$binary" "$desktop" "$metainfo" "$icon" "$stale_icon" "$symbolic"
+    local s x
     for s in "${icon_sizes[@]}"; do
-        rm -f "$d/$(sized_icon "$s")"
+        for x in "${icon_scales[@]}"; do
+            rm -f "$d/$(sized_icon "$s" "$x")"
+        done
     done
     # Only our own directory under lib: never a parent.
     if [[ -n "$dir" && -d "$lib" ]]; then
