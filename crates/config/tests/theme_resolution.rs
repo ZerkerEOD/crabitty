@@ -348,8 +348,12 @@ fn listing_combines_bundled_and_user_themes() {
     std::fs::write(rig.dir.join("user/themes/Bad Name.toml"), KELP).unwrap();
     let list = rig.sources(&[], None).list_themes();
     let names: Vec<&str> = list.iter().map(|l| l.name.as_str()).collect();
+    // Every bundled theme in its order (our own, then the themes of
+    // other projects), then the user themes that are not replacements.
+    let bundled = crabitty_theme::bundled();
+    let mut want: Vec<&str> = bundled.iter().map(|b| b.name).collect();
     assert_eq!(
-        names,
+        want[..crabitty_theme::OWN_THEMES],
         [
             "crab-crimson",
             "tidepool",
@@ -358,14 +362,25 @@ fn listing_combines_bundled_and_user_themes() {
             "coral-reef",
             "sand-dollar",
             "classic",
-            "kelp"
         ]
     );
+    assert_eq!(want.len(), 34);
+    want.push("kelp");
+    assert_eq!(names, want);
     assert_eq!(list[1].origin, crabitty_theme::Origin::User);
+    assert!(
+        list.iter()
+            .enumerate()
+            .all(|(i, l)| i == 1 || i == 34 || l.origin == crabitty_theme::Origin::Bundled)
+    );
+    assert_eq!(list[34].origin, crabitty_theme::Origin::User);
     assert_eq!(
-        list[7].preview.background,
+        list[34].preview.background,
         crabitty_theme::Rgb(0x10, 0x11, 0x12)
     );
+    assert_eq!(list[34].family, None);
+    assert_eq!(list[7].name, "ayu-dark");
+    assert_eq!(list[7].family.as_deref(), Some("Ayu"));
     // No user directory: the bundled list.
     assert_eq!(
         Sources::default().list_themes().len(),

@@ -1,9 +1,30 @@
 //! The theme format, the bundled themes and the catalogue.
 
 use crabitty_theme::{
-    MAX_THEME_BYTES, ProblemSeverity, Rgb, Theme, ThemeColors, ThemeError, Variant, bundled,
-    catalog, contrast_ratio, find_bundled, parse, parse_checked, to_toml, to_toml_with_comments,
+    MAX_THEME_BYTES, OWN_THEMES, ProblemSeverity, Rgb, Theme, ThemeColors, ThemeError, Variant,
+    bundled, catalog, contrast_ratio, find_bundled, parse, parse_checked, to_toml,
+    to_toml_with_comments,
 };
+
+/// Where `theme` misses the contrast rule: 4.5:1 for foreground on
+/// background, 3:1 for each of palette 1 to 6 and 9 to 14 on the
+/// background. Each entry names the colour and its ratio.
+fn contrast_misses(theme: &Theme) -> Vec<String> {
+    let c = &theme.colors;
+    let (fg, bg) = (c.foreground.unwrap(), c.background.unwrap());
+    let mut out = Vec::new();
+    let r = contrast_ratio(fg, bg);
+    if r < 4.5 {
+        out.push(format!("foreground {r:.2}"));
+    }
+    for i in (1..=6).chain(9..=14) {
+        let r = contrast_ratio(c.palette[i], bg);
+        if r < 3.0 {
+            out.push(format!("palette {i} {r:.2}"));
+        }
+    }
+    out
+}
 
 /// Spec section 9.3: "Every bundled theme meets WCAG 2.x contrast 4.5:1
 /// for foreground on background and 3:1 for each of palette 1 to 6 and 9
@@ -12,34 +33,181 @@ use crabitty_theme::{
 /// One exception, recorded in `classic.toml` and reported to the owner:
 /// `classic` reproduces the Phase 2 colours, whose xterm palette 4
 /// (`#0000ee`) is 2.2:1 on black.
+///
+/// The rule binds our own themes. The themes of other projects keep their
+/// published colours and are exempt; see
+/// `themes_of_other_projects_that_miss_the_contrast_rule`.
 #[test]
-fn every_bundled_theme_meets_the_contrast_rule() {
+fn every_theme_of_our_own_meets_the_contrast_rule() {
     let mut failures = Vec::new();
-    for b in bundled() {
+    for b in &bundled()[..OWN_THEMES] {
         let t = b.theme().unwrap_or_else(|| panic!("{} parses", b.name));
-        let c = &t.colors;
-        let (fg, bg) = (c.foreground.unwrap(), c.background.unwrap());
-        let r = contrast_ratio(fg, bg);
-        if r < 4.5 {
-            failures.push(format!("{}: foreground {r:.2}", b.name));
+        assert!(
+            t.colors.palette.len() >= 16,
+            "{}: sixteen ANSI colours",
+            b.name
+        );
+        let mut misses = contrast_misses(&t);
+        if b.name == "classic" {
+            let before = misses.len();
+            misses.retain(|m| !m.starts_with("palette 4 "));
+            assert!(
+                misses.len() < before,
+                "the classic exception is no longer needed"
+            );
         }
-        assert!(c.palette.len() >= 16, "{}: sixteen ANSI colours", b.name);
-        for i in (1..=6).chain(9..=14) {
-            let r = contrast_ratio(c.palette[i], bg);
-            let exempt = b.name == "classic" && i == 4;
-            if r < 3.0 && !exempt {
-                failures.push(format!("{}: palette {i} {r:.2}", b.name));
-            }
-            if exempt {
-                assert!(r < 3.0, "the classic exception is no longer needed");
-            }
-        }
+        failures.extend(misses.into_iter().map(|m| format!("{}: {m}", b.name)));
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// The themes of other projects, by name. A theme that is bundled and not
+/// named here (or in `OWN`) fails the tests below, so adding one is a
+/// decision: check its licence and add it to `THIRD-PARTY-THEMES.md`.
+const OTHER_PROJECTS: [(&str, Variant); 27] = [
+    ("ayu-dark", Variant::Dark),
+    ("ayu-mirage", Variant::Dark),
+    ("ayu-light", Variant::Light),
+    ("catppuccin-frappe", Variant::Dark),
+    ("catppuccin-macchiato", Variant::Dark),
+    ("catppuccin-mocha", Variant::Dark),
+    ("catppuccin-latte", Variant::Light),
+    ("dracula", Variant::Dark),
+    ("everforest-dark", Variant::Dark),
+    ("everforest-light", Variant::Light),
+    ("github-dark", Variant::Dark),
+    ("github-light", Variant::Light),
+    ("gruvbox-dark", Variant::Dark),
+    ("gruvbox-light", Variant::Light),
+    ("kanagawa-wave", Variant::Dark),
+    ("night-owl", Variant::Dark),
+    ("nord", Variant::Dark),
+    ("one-dark", Variant::Dark),
+    ("one-light", Variant::Light),
+    ("rose-pine", Variant::Dark),
+    ("rose-pine-moon", Variant::Dark),
+    ("rose-pine-dawn", Variant::Light),
+    ("solarized-dark", Variant::Dark),
+    ("solarized-light", Variant::Light),
+    ("tokyo-night", Variant::Dark),
+    ("tokyo-night-storm", Variant::Dark),
+    ("tokyo-night-day", Variant::Light),
+];
+
 #[test]
-fn the_spec_list_is_bundled_with_the_right_variants() {
+fn themes_of_other_projects_are_bundled_whole() {
+    let got: Vec<(&str, Variant)> = bundled()[OWN_THEMES..]
+        .iter()
+        .map(|b| (b.name, b.theme().unwrap().variant))
+        .collect();
+    assert_eq!(got, OTHER_PROJECTS);
+    for b in &bundled()[OWN_THEMES..] {
+        let (t, warnings) = parse_checked(b.source).unwrap();
+        assert!(warnings.is_empty(), "{}: {warnings:?}", b.name);
+        assert_eq!(t.name, b.name);
+        let license = t.license.as_deref().unwrap_or_default();
+        assert!(
+            ["MIT", "Apache-2.0"].contains(&license),
+            "{}: licence {license:?}",
+            b.name
+        );
+        assert!(
+            t.author.as_deref().is_some_and(|a| !a.trim().is_empty()),
+            "{}: author",
+            b.name
+        );
+        assert!(
+            t.family.as_deref().is_some_and(|f| !f.trim().is_empty()),
+            "{}: family",
+            b.name
+        );
+        assert!(
+            t.title.starts_with(t.family.as_deref().unwrap()),
+            "{}: the title starts with the family",
+            b.name
+        );
+        let c = &t.colors;
+        assert_eq!(
+            Variant::of_background(c.background.unwrap()),
+            t.variant,
+            "{}",
+            b.name
+        );
+        assert!(c.palette.len() >= 16, "{}: sixteen ANSI colours", b.name);
+        // Every colour is set, so the strip and the search highlights
+        // look like the theme and not like a mix of defaults.
+        assert_eq!(c.entries().len(), 16, "{}: every colour", b.name);
+        assert_eq!(parse(&to_toml(&t)).as_ref(), Ok(&t), "{}", b.name);
+        // The file names where the colours were read and when.
+        assert!(b.source.contains("https://"), "{}: source", b.name);
+        assert!(b.source.contains("read 20"), "{}: date read", b.name);
+    }
+}
+
+/// The themes of other projects keep their published colours, so the
+/// contrast rule does not bind them. This records which of them miss it
+/// and by how much; a change in the list fails with the full account.
+#[test]
+fn themes_of_other_projects_that_miss_the_contrast_rule() {
+    let mut report = Vec::new();
+    for b in &bundled()[OWN_THEMES..] {
+        let misses = contrast_misses(&b.theme().unwrap());
+        if !misses.is_empty() {
+            report.push(format!("{}: {}", b.name, misses.join(", ")));
+        }
+    }
+    println!("{}", report.join("\n"));
+    let names: Vec<&str> = report
+        .iter()
+        .map(|l| l.split(':').next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "ayu-light",
+            "catppuccin-latte",
+            "everforest-light",
+            "gruvbox-dark",
+            "gruvbox-light",
+            "rose-pine-dawn",
+            "solarized-dark",
+            "solarized-light",
+            "tokyo-night-day",
+        ],
+        "{report:#?}"
+    );
+}
+
+/// Every theme of another project has its entry in the notices file.
+#[test]
+fn themes_of_other_projects_have_a_notice() {
+    let notices = include_str!("../../../THIRD-PARTY-THEMES.md");
+    for b in &bundled()[OWN_THEMES..] {
+        let t = b.theme().unwrap();
+        assert!(
+            notices.contains(&format!("`{}`", b.name)),
+            "{} has no entry in THIRD-PARTY-THEMES.md",
+            b.name
+        );
+        assert!(
+            notices.contains(&t.title),
+            "{} is not named in THIRD-PARTY-THEMES.md",
+            t.title
+        );
+        let heading = match t.license.as_deref() {
+            Some("MIT") => "## MIT License",
+            Some("Apache-2.0") => "## Apache License, Version 2.0",
+            other => panic!("{}: licence {other:?}", b.name),
+        };
+        assert!(notices.contains(heading), "{}: {heading}", b.name);
+    }
+    for b in &bundled()[..OWN_THEMES] {
+        assert!(!notices.contains(&format!("`{}`", b.name)), "{}", b.name);
+    }
+}
+
+#[test]
+fn our_own_themes_are_bundled_first_with_the_right_variants() {
     let want = [
         ("crab-crimson", Variant::Dark),
         ("tidepool", Variant::Dark),
@@ -49,16 +217,19 @@ fn the_spec_list_is_bundled_with_the_right_variants() {
         ("sand-dollar", Variant::Light),
         ("classic", Variant::Dark),
     ];
-    let got: Vec<(&str, Variant)> = bundled()
+    assert_eq!(want.len(), OWN_THEMES);
+    assert_eq!(bundled().len(), OWN_THEMES + OTHER_PROJECTS.len());
+    let got: Vec<(&str, Variant)> = bundled()[..OWN_THEMES]
         .iter()
         .map(|b| (b.name, b.theme().unwrap().variant))
         .collect();
     assert_eq!(got, want);
-    for b in bundled() {
+    for b in &bundled()[..OWN_THEMES] {
         let (t, warnings) = parse_checked(b.source).unwrap();
         assert!(warnings.is_empty(), "{}: {warnings:?}", b.name);
         assert_eq!(t.name, b.name);
         assert_eq!(t.license.as_deref(), Some("Apache-2.0"), "{}", b.name);
+        assert_eq!(t.family, None, "{}", b.name);
         // The variant agrees with the background.
         assert_eq!(
             Variant::of_background(t.colors.background.unwrap()),
@@ -100,6 +271,7 @@ fn sample() -> Theme {
         name: "kelp".into(),
         title: "Kelp \"Forest\" \\ 2".into(),
         variant: Variant::Light,
+        family: Some("Kelp \"Beds\"".into()),
         author: Some("Ann Author".into()),
         license: Some("MIT OR Apache-2.0".into()),
         colors: ThemeColors {
@@ -122,7 +294,11 @@ fn writer_round_trips() {
         with.starts_with("# line one\n# line two\n#  bell\n"),
         "{with}"
     );
-    assert_eq!(parse(&with), Ok(t));
+    assert_eq!(parse(&with), Ok(t.clone()));
+    // A theme without a family writes no `family` line.
+    let plain = Theme { family: None, ..t };
+    assert!(!to_toml(&plain).contains("family"));
+    assert_eq!(parse(&to_toml(&plain)), Ok(plain));
     for b in bundled() {
         let t = b.theme().unwrap();
         assert_eq!(parse(&to_toml(&t)).as_ref(), Ok(&t), "{}", b.name);
@@ -209,6 +385,20 @@ fn invalid_files() {
 }
 
 #[test]
+fn family_is_a_known_key() {
+    let (t, warnings) =
+        parse_checked("name = \"x\"\nvariant = \"dark\"\nfamily = \"Kelp\"\n").unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(t.family.as_deref(), Some("Kelp"));
+    let t = parse("name = \"x\"\nvariant = \"dark\"\n").unwrap();
+    assert_eq!(t.family, None);
+    match parse("name = \"x\"\nvariant = \"dark\"\nfamily = 3\n") {
+        Err(ThemeError::Invalid(m)) => assert!(m.contains("must be a string"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn title_defaults_from_the_name_and_bom_is_accepted() {
     let t = parse("\u{feff}name = \"moon-snail-2\"\nvariant = \"light\"\n").unwrap();
     assert_eq!(t.title, "Moon Snail 2");
@@ -232,7 +422,9 @@ fn catalogue_previews_every_bundled_theme() {
     for l in &list {
         let t = find_bundled(&l.name).unwrap().theme().unwrap();
         assert_eq!(l.preview.background, t.colors.background.unwrap());
+        assert_eq!(l.preview.palette[..], t.colors.palette[..16]);
         assert_eq!(l.title, t.title);
+        assert_eq!(l.family, t.family);
     }
 }
 

@@ -4,6 +4,7 @@
 //! ```toml
 //! name = "crab-crimson"     # required; lower-case words joined by `-`
 //! title = "Crab Crimson"    # optional; derived from `name` when absent
+//! family = "..."              # optional; themes of one family list together
 //! variant = "dark"            # required; "dark" or "light"
 //! author = "..."              # optional
 //! license = "Apache-2.0"      # optional
@@ -31,8 +32,8 @@ pub const MAX_PALETTE: usize = 256;
 /// Longest theme name, in bytes.
 pub const MAX_NAME_BYTES: usize = 64;
 
-/// Longest `title`, `author` or `license`, in characters (longer ones are
-/// clipped with a warning).
+/// Longest `title`, `family`, `author` or `license`, in characters (longer
+/// ones are clipped with a warning).
 const MAX_TEXT_CHARS: usize = 200;
 
 /// Most problems reported per file.
@@ -288,7 +289,7 @@ fn walk(doc: &DeTable<'_>, doc_start: usize, r: &mut Report<'_>) -> Theme {
                     }
                 }
             }
-            "title" | "author" | "license" => {
+            "title" | "family" | "author" | "license" => {
                 if let Some(s) = string(value, k, r) {
                     let s = if s.chars().count() > MAX_TEXT_CHARS {
                         r.warning(
@@ -305,6 +306,7 @@ fn walk(doc: &DeTable<'_>, doc_start: usize, r: &mut Report<'_>) -> Theme {
                     }
                     match k {
                         "title" => theme.title = s,
+                        "family" => theme.family = Some(s),
                         "author" => theme.author = Some(s),
                         _ => theme.license = Some(s),
                     }
@@ -520,6 +522,9 @@ pub(crate) fn write(theme: &Theme, header: &[String]) -> String {
     }
     let _ = writeln!(out, "name = {}", quoted(&theme.name));
     let _ = writeln!(out, "title = {}", quoted(&theme.title));
+    if let Some(f) = &theme.family {
+        let _ = writeln!(out, "family = {}", quoted(f));
+    }
     let variant = match theme.variant {
         Variant::Dark => "dark",
         Variant::Light => "light",

@@ -384,6 +384,7 @@ impl Builder {
                 name,
                 title,
                 variant,
+                family: None,
                 author: clean(self.author),
                 license: clean(self.license),
                 colors: self.colors,

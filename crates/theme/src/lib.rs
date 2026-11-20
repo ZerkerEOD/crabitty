@@ -2,8 +2,8 @@
 //!
 //! - **Format** ([`parse`], [`parse_checked`], [`to_toml`]). A theme is a
 //!   TOML file: `name`, `variant` (`dark` or `light`), optional `title`,
-//!   `author` and `license`, and a `[colors]` table with the same keys as
-//!   the config's `[colors]` (foreground, background, cursor, cursor_text,
+//!   `family`, `author` and `license`, and a `[colors]` table with the same
+//!   keys as the config's `[colors]` (foreground, background, cursor, cursor_text,
 //!   selection_*, palette, and the Phase 3 chrome and search colours).
 //!   Unknown keys are ignored with a warning; colours are `#rrggbb`. Files
 //!   are untrusted input: at most 64 KiB, at most 256 palette entries.
@@ -115,6 +115,9 @@ pub struct Theme {
     pub title: String,
     /// Light or dark.
     pub variant: Variant,
+    /// The family the theme belongs to ("Catppuccin"), if given. Themes of
+    /// one family are listed together. Our own themes have none.
+    pub family: Option<String>,
     /// Author, if given.
     pub author: Option<String>,
     /// Licence, if given (SPDX expression).
@@ -171,7 +174,11 @@ impl Bundled {
     }
 }
 
-const BUNDLED: [Bundled; 7] = [
+/// How many of the bundled themes are our own. They come first in
+/// [`bundled`]; the rest are well-known themes of other projects.
+pub const OWN_THEMES: usize = 7;
+
+const BUNDLED: [Bundled; 34] = [
     Bundled {
         name: "crab-crimson",
         source: include_str!("../themes/crab-crimson.toml"),
@@ -200,10 +207,123 @@ const BUNDLED: [Bundled; 7] = [
         name: "classic",
         source: include_str!("../themes/classic.toml"),
     },
+    // Themes of other projects, in the order of the list: by family, dark
+    // before light, then by title. `THIRD-PARTY-THEMES.md` at the top of
+    // the repository names each one's source and licence.
+    Bundled {
+        name: "ayu-dark",
+        source: include_str!("../themes/ayu-dark.toml"),
+    },
+    Bundled {
+        name: "ayu-mirage",
+        source: include_str!("../themes/ayu-mirage.toml"),
+    },
+    Bundled {
+        name: "ayu-light",
+        source: include_str!("../themes/ayu-light.toml"),
+    },
+    Bundled {
+        name: "catppuccin-frappe",
+        source: include_str!("../themes/catppuccin-frappe.toml"),
+    },
+    Bundled {
+        name: "catppuccin-macchiato",
+        source: include_str!("../themes/catppuccin-macchiato.toml"),
+    },
+    Bundled {
+        name: "catppuccin-mocha",
+        source: include_str!("../themes/catppuccin-mocha.toml"),
+    },
+    Bundled {
+        name: "catppuccin-latte",
+        source: include_str!("../themes/catppuccin-latte.toml"),
+    },
+    Bundled {
+        name: "dracula",
+        source: include_str!("../themes/dracula.toml"),
+    },
+    Bundled {
+        name: "everforest-dark",
+        source: include_str!("../themes/everforest-dark.toml"),
+    },
+    Bundled {
+        name: "everforest-light",
+        source: include_str!("../themes/everforest-light.toml"),
+    },
+    Bundled {
+        name: "github-dark",
+        source: include_str!("../themes/github-dark.toml"),
+    },
+    Bundled {
+        name: "github-light",
+        source: include_str!("../themes/github-light.toml"),
+    },
+    Bundled {
+        name: "gruvbox-dark",
+        source: include_str!("../themes/gruvbox-dark.toml"),
+    },
+    Bundled {
+        name: "gruvbox-light",
+        source: include_str!("../themes/gruvbox-light.toml"),
+    },
+    Bundled {
+        name: "kanagawa-wave",
+        source: include_str!("../themes/kanagawa-wave.toml"),
+    },
+    Bundled {
+        name: "night-owl",
+        source: include_str!("../themes/night-owl.toml"),
+    },
+    Bundled {
+        name: "nord",
+        source: include_str!("../themes/nord.toml"),
+    },
+    Bundled {
+        name: "one-dark",
+        source: include_str!("../themes/one-dark.toml"),
+    },
+    Bundled {
+        name: "one-light",
+        source: include_str!("../themes/one-light.toml"),
+    },
+    Bundled {
+        name: "rose-pine",
+        source: include_str!("../themes/rose-pine.toml"),
+    },
+    Bundled {
+        name: "rose-pine-moon",
+        source: include_str!("../themes/rose-pine-moon.toml"),
+    },
+    Bundled {
+        name: "rose-pine-dawn",
+        source: include_str!("../themes/rose-pine-dawn.toml"),
+    },
+    Bundled {
+        name: "solarized-dark",
+        source: include_str!("../themes/solarized-dark.toml"),
+    },
+    Bundled {
+        name: "solarized-light",
+        source: include_str!("../themes/solarized-light.toml"),
+    },
+    Bundled {
+        name: "tokyo-night",
+        source: include_str!("../themes/tokyo-night.toml"),
+    },
+    Bundled {
+        name: "tokyo-night-storm",
+        source: include_str!("../themes/tokyo-night-storm.toml"),
+    },
+    Bundled {
+        name: "tokyo-night-day",
+        source: include_str!("../themes/tokyo-night-day.toml"),
+    },
 ];
 
-/// The bundled themes (sea-life names; the default, `crab-crimson`,
-/// is crimson on black, ADR 0001), the default first. Spec section 9.3.
+/// The bundled themes, the default first: our own ([`OWN_THEMES`] of
+/// them, sea-life names; the default, `crab-crimson`, is crimson on
+/// black), then the themes of other projects by family, dark before
+/// light, then by title.
 pub fn bundled() -> &'static [Bundled] {
     &BUNDLED
 }
@@ -250,7 +370,13 @@ mod tests {
         let b = bundled();
         assert!(b.iter().any(|t| t.name == "crab-crimson"));
         assert_eq!(b[0].name, DEFAULT_THEME);
-        for t in b {
+        for (i, t) in b.iter().enumerate() {
+            assert_eq!(
+                b.iter().position(|o| o.name == t.name),
+                Some(i),
+                "{} is bundled once",
+                t.name
+            );
             assert!(t.source.len() <= MAX_THEME_BYTES);
             let v: toml::Table = toml::from_str(t.source).expect("valid TOML");
             assert_eq!(v["name"].as_str(), Some(t.name));

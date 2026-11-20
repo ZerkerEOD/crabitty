@@ -69,6 +69,9 @@ pub struct Listed {
     pub variant: Variant,
     /// Bundled or user.
     pub origin: Origin,
+    /// The family, if the file names one ("Catppuccin"). Our own themes
+    /// have none.
+    pub family: Option<String>,
     /// Author, if the file names one.
     pub author: Option<String>,
     /// Licence, if the file names one.
@@ -84,6 +87,7 @@ impl Listed {
             title: theme.title.clone(),
             variant: theme.variant,
             origin,
+            family: theme.family.clone(),
             author: theme.author.clone(),
             license: theme.license.clone(),
             preview: theme.preview(),
@@ -91,10 +95,12 @@ impl Listed {
     }
 }
 
-/// Every available theme: the bundled ones in their order (a user theme
-/// of the same name replaces the bundled one in place), then the other
-/// user themes by name. `user` holds the valid user themes; the config
-/// crate's `Sources::list_themes` reads them from the theme directory.
+/// Every available theme: the bundled ones in their order (the default,
+/// our own, then the themes of other projects by family, dark before
+/// light, then by title; a user theme of the same name replaces the
+/// bundled one in place), then the other user themes by name. `user`
+/// holds the valid user themes; the config crate's `Sources::list_themes`
+/// reads them from the theme directory.
 pub fn catalog(user: impl IntoIterator<Item = Theme>) -> Vec<Listed> {
     let mut user: Vec<Theme> = user.into_iter().collect();
     user.sort_by(|a, b| a.name.cmp(&b.name));
@@ -127,8 +133,11 @@ mod tests {
         };
         let list = catalog([extra("zz"), mine, extra("aa")]);
         let names: Vec<&str> = list.iter().map(|l| l.name.as_str()).collect();
+        let bundled: Vec<&str> = BUNDLED.iter().map(|b| b.name).collect();
+        assert_eq!(names[..bundled.len()], bundled[..]);
+        assert_eq!(names[bundled.len()..], ["aa", "zz"]);
         assert_eq!(
-            names,
+            names[..crate::OWN_THEMES],
             [
                 "crab-crimson",
                 "tidepool",
@@ -137,13 +146,40 @@ mod tests {
                 "coral-reef",
                 "sand-dollar",
                 "classic",
-                "aa",
-                "zz"
             ]
         );
         assert_eq!(list[1].title, "My Tidepool");
         assert_eq!(list[1].origin, Origin::User);
         assert_eq!(list[0].origin, Origin::Bundled);
+    }
+
+    /// Our own themes have no family; the others follow them sorted by
+    /// family, dark before light, then title.
+    #[test]
+    fn themes_of_other_projects_are_listed_by_family() {
+        let list = catalog(Vec::new());
+        let (own, others) = list.split_at(crate::OWN_THEMES);
+        assert!(own.iter().all(|l| l.family.is_none()));
+        let key = |l: &Listed| {
+            (
+                l.family.clone().expect("a family").to_lowercase(),
+                l.variant == Variant::Light,
+                l.title.to_lowercase(),
+            )
+        };
+        for pair in others.windows(2) {
+            assert!(
+                key(&pair[0]) < key(&pair[1]),
+                "{} is listed before {}",
+                pair[0].name,
+                pair[1].name
+            );
+        }
+        let mocha = list.iter().find(|l| l.name == "catppuccin-mocha").unwrap();
+        assert_eq!(mocha.family.as_deref(), Some("Catppuccin"));
+        assert_eq!(mocha.author.as_deref(), Some("Catppuccin"));
+        assert_eq!(mocha.license.as_deref(), Some("MIT"));
+        assert_eq!(mocha.origin, Origin::Bundled);
     }
 
     #[test]
