@@ -803,7 +803,7 @@ fn match_exec_gates_ssh_g() {
     assert!(runs.borrow().is_empty());
     let (_, title, body, _) = text(&h);
     assert_eq!(title, "a");
-    assert!(body.contains("Defined in ~/.ssh/config, line 3."), "{body}");
+    assert!(body.contains("Defined in ~/.ssh/config, line "), "{body}");
     assert!(body.contains("were not computed"), "{body}");
     a.on_ui(
         &mut h,

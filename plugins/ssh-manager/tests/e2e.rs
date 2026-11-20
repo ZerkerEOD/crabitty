@@ -602,7 +602,7 @@ fn connect_and_a_changed_host_key_against_a_local_sshd() {
     // The plugin's check through the broker: reachable.
     assert_eq!(action(&h, "check", Some("local")), Ok(()));
     let (title, _, _) = rec.text();
-    assert_eq!(title, "local: reachable");
+    assert_eq!(title, "local is reachable");
 
     // The server's key changes.
     drop(sshd);

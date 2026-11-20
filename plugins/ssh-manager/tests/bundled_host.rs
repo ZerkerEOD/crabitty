@@ -565,7 +565,7 @@ fn bundled_ssh_manager_connects_and_handles_a_changed_host_key() {
         },
         "report",
     );
-    assert_eq!(r.title, "local: reachable", "{}", text(&r));
+    assert_eq!(r.title, "local is reachable", "{}", text(&r));
 
     // The server's key changes.
     drop(sshd);
