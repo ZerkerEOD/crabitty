@@ -18,6 +18,7 @@
 //! | `plugins_page.rs` | installed plugins on the settings window's Plugins page |
 //! | `about.rs` | the About window |
 //! | `window_style.rs` | one style sheet for the settings window, plugin panels, dialogs, About and menus: theme colours, solid or glass |
+//! | `theme_chooser.rs` | the theme chooser window: the list, the sample, dark and light |
 //! | `input.rs` | GDK key and pointer events to `InputEvent` |
 //! | `keys.rs` | evdev to `PhysicalKey`, keysym to `NamedKey`, modifiers, repeat, scroll accumulation |
 //! | `ime.rs` | `GtkIMMulticontext` pre-edit attributes |
@@ -53,6 +54,7 @@ mod settings_ui;
 pub(crate) mod smoke;
 pub(crate) mod startup;
 mod sys;
+mod theme_chooser;
 mod timing;
 mod waker;
 mod window;

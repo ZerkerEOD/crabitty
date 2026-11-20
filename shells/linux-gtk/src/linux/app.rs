@@ -34,7 +34,7 @@ use super::notify::Notifier;
 use super::timing::Stages;
 use super::waker::{self, GlibWaker};
 use super::window::{ExitWhen, Hooks, Shell};
-use super::{about, plugin_panel, portal, settings_ui};
+use super::{about, plugin_panel, portal, settings_ui, theme_chooser};
 
 /// The grants file in the state directory, or (without one) grants held
 /// in memory.
@@ -76,6 +76,8 @@ pub(crate) struct App {
     notifier: RefCell<Option<Notifier>>,
     pub(crate) settings: RefCell<Option<settings_ui::Settings>>,
     pub(crate) about: RefCell<Option<gtk4::Window>>,
+    /// The theme chooser, while it is open.
+    pub(crate) theme_chooser: RefCell<Option<theme_chooser::Chooser>>,
     /// Open plugin panels (`docs/specs/plugins.md` 6.6).
     pub(crate) panels: RefCell<plugin_panel::Panels>,
     /// Grants and logs for the plugins page (spec 7.2, 9.5).
@@ -114,6 +116,7 @@ impl App {
             notifier: RefCell::new(None),
             settings: RefCell::new(None),
             about: RefCell::new(None),
+            theme_chooser: RefCell::new(None),
             panels: RefCell::new(plugin_panel::Panels::default()),
             plugin_admin: RefCell::new(default_admin()),
             started: Cell::new(false),
@@ -532,6 +535,22 @@ impl App {
         let s = settings_ui::Settings::new(self, from);
         s.window.present();
         *self.settings.borrow_mut() = Some(s);
+    }
+
+    /// Opens (or raises) the theme chooser, built on first use.
+    pub(crate) fn open_theme_chooser(self: &Rc<Self>) {
+        let existing = self
+            .theme_chooser
+            .borrow()
+            .as_ref()
+            .map(|c| c.window.clone());
+        if let Some(w) = existing {
+            w.present();
+            return;
+        }
+        let c = theme_chooser::Chooser::new(self);
+        c.window.present();
+        *self.theme_chooser.borrow_mut() = Some(c);
     }
 
     // ------------------------------------------------------------ plugins

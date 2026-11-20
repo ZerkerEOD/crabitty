@@ -505,7 +505,7 @@ impl Inner {
                 });
                 d.upcast()
             }
-            (Widget::Theme, _) => self.theme_control(r, set),
+            (Widget::Theme, _) => self.theme_control(r),
             (Widget::Text, _) | (Widget::TextList, _) => {
                 let e = gtk4::Entry::new();
                 e.set_width_chars(24);
@@ -577,39 +577,38 @@ impl Inner {
         col.upcast()
     }
 
-    /// The theme picker: bundled and user themes once listed (after the
-    /// first frame), else a text entry.
-    fn theme_control(&self, r: &SettingRow, set: impl Fn(Value) + 'static) -> gtk4::Widget {
+    /// The theme row: the theme's title (both titles of a dark and light
+    /// pair) and the button that opens the theme chooser, where the choice
+    /// is made and saved.
+    fn theme_control(&self, r: &SettingRow) -> gtk4::Widget {
         let themes = self
             .from
             .upgrade()
             .and_then(|s| s.with_term(|t, _| t.process_state().themes()))
             .flatten();
-        let current = match &r.current {
-            Some(Value::String(s)) => Some(s.clone()),
-            _ => None,
-        };
-        match themes {
-            Some(list) if !list.is_empty() && (current.is_some() || r.current.is_none()) => {
-                let names: Vec<String> = list.iter().map(|t| t.name.clone()).collect();
-                let titles: Vec<&str> = list.iter().map(|t| t.title.as_str()).collect();
-                let d = gtk4::DropDown::from_strings(&titles);
-                if let Some(i) = names.iter().position(|n| Some(n) == current.as_ref()) {
-                    d.set_selected(i as u32);
-                }
-                d.connect_selected_notify(move |d| {
-                    if let Some(n) = names.get(d.selected() as usize) {
-                        set(Value::String(n.clone()));
-                    }
-                });
-                d.upcast()
+        let setting = super::theme_chooser::setting_of(r.current.as_ref());
+        let text = super::theme_chooser::setting_text(
+            themes.as_ref().map_or(&[][..], |l| l.as_slice()),
+            &setting,
+        );
+        let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        let title = gtk4::Label::new(Some(&text));
+        title.set_widget_name("theme_title");
+        title.set_xalign(1.0);
+        title.set_wrap(true);
+        title.set_max_width_chars(28);
+        line.append(&title);
+        let choose = gtk4::Button::with_label("Choose\u{2026}");
+        choose.set_widget_name("choose_theme");
+        choose.set_valign(gtk4::Align::Center);
+        let app = self.app.clone();
+        choose.connect_clicked(move |_| {
+            if let Some(app) = app.upgrade() {
+                app.open_theme_chooser();
             }
-            _ => {
-                // `{ dark, light }` or no list yet: shown as text.
-                let l = gtk4::Label::new(r.current.as_ref().map(value_text).as_deref());
-                l.upcast()
-            }
-        }
+        });
+        line.append(&choose);
+        line.upcast()
     }
 
     /// Writes edits to the user file.

@@ -1683,6 +1683,17 @@ impl Host for HostRef<'_> {
         });
     }
 
+    fn open_theme_chooser(&mut self) -> bool {
+        self.shell.record(|| "open_theme_chooser".into());
+        let s = self.shell.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(app) = s.app() {
+                app.open_theme_chooser();
+            }
+        });
+        true
+    }
+
     fn show_about(&mut self) {
         self.shell.record(|| "show_about".into());
         let s = self.shell.clone();
