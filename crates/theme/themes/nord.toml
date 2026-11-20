@@ -1,0 +1,36 @@
+# Nord. Colours from the Nord palette and the project's own terminal ports:
+# https://github.com/nordtheme/nord, https://github.com/nordtheme/xresources
+# and https://github.com/nordtheme/alacritty (read 2026-11-20).
+# Copyright (c) 2016-present Sven Greb. MIT licence.
+# The search match colour is the port's. The accent, divider, tab and
+# current match colours are our own choice from the palette.
+name = "nord"
+title = "Nord"
+family = "Nord"
+variant = "dark"
+author = "Sven Greb"
+license = "MIT"
+
+[colors]
+foreground = "#d8dee9"
+background = "#2e3440"
+cursor = "#d8dee9"
+cursor_text = "#2e3440"
+selection_background = "#4c566a"
+selection_foreground = "#d8dee9"
+palette = [
+  "#3b4252", "#bf616a", "#a3be8c", "#ebcb8b",
+  "#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
+  "#4c566a", "#bf616a", "#a3be8c", "#ebcb8b",
+  "#81a1c1", "#b48ead", "#8fbcbb", "#eceff4",
+]
+accent = "#88c0d0"
+divider = "#434c5e"
+tab_bar_background = "#3b4252"
+tab_active_background = "#2e3440"
+tab_active_foreground = "#eceff4"
+tab_inactive_foreground = "#a5abb6"
+search_match_background = "#88c0d0"
+search_match_foreground = "#2e3440"
+search_current_background = "#ebcb8b"
+search_current_foreground = "#2e3440"

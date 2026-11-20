@@ -1,0 +1,36 @@
+# Catppuccin Mocha. Colours from the Catppuccin palette, version 1.8.0
+# (palette.json, including its sixteen terminal colours):
+# https://github.com/catppuccin/palette (read 2026-11-20).
+# Copyright (c) 2021 Catppuccin. MIT licence.
+# The cursor, selection, accent, divider, tab and search colours are our
+# own choice from the palette; the palette file does not assign them.
+name = "catppuccin-mocha"
+title = "Catppuccin Mocha"
+family = "Catppuccin"
+variant = "dark"
+author = "Catppuccin"
+license = "MIT"
+
+[colors]
+foreground = "#cdd6f4"
+background = "#1e1e2e"
+cursor = "#f5e0dc"
+cursor_text = "#1e1e2e"
+selection_background = "#45475a"
+selection_foreground = "#cdd6f4"
+palette = [
+  "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af",
+  "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8",
+  "#585b70", "#f37799", "#89d88b", "#ebd391",
+  "#74a8fc", "#f2aede", "#6bd7ca", "#bac2de",
+]
+accent = "#cba6f7"
+divider = "#313244"
+tab_bar_background = "#11111b"
+tab_active_background = "#313244"
+tab_active_foreground = "#cdd6f4"
+tab_inactive_foreground = "#a6adc8"
+search_match_background = "#f9e2af"
+search_match_foreground = "#1e1e2e"
+search_current_background = "#cba6f7"
+search_current_foreground = "#1e1e2e"

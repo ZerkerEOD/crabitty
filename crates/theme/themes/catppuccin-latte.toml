@@ -1,0 +1,36 @@
+# Catppuccin Latte. Colours from the Catppuccin palette, version 1.8.0
+# (palette.json, including its sixteen terminal colours):
+# https://github.com/catppuccin/palette (read 2026-11-20).
+# Copyright (c) 2021 Catppuccin. MIT licence.
+# The cursor, selection, accent, divider, tab and search colours are our
+# own choice from the palette; the palette file does not assign them.
+name = "catppuccin-latte"
+title = "Catppuccin Latte"
+family = "Catppuccin"
+variant = "light"
+author = "Catppuccin"
+license = "MIT"
+
+[colors]
+foreground = "#4c4f69"
+background = "#eff1f5"
+cursor = "#dc8a78"
+cursor_text = "#eff1f5"
+selection_background = "#bcc0cc"
+selection_foreground = "#4c4f69"
+palette = [
+  "#5c5f77", "#d20f39", "#40a02b", "#df8e1d",
+  "#1e66f5", "#ea76cb", "#179299", "#acb0be",
+  "#6c6f85", "#de293e", "#49af3d", "#eea02d",
+  "#456eff", "#fe85d8", "#2d9fa8", "#bcc0cc",
+]
+accent = "#8839ef"
+divider = "#ccd0da"
+tab_bar_background = "#dce0e8"
+tab_active_background = "#ccd0da"
+tab_active_foreground = "#4c4f69"
+tab_inactive_foreground = "#6c6f85"
+search_match_background = "#df8e1d"
+search_match_foreground = "#4c4f69"
+search_current_background = "#8839ef"
+search_current_foreground = "#eff1f5"

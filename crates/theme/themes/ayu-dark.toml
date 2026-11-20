@@ -1,0 +1,38 @@
+# Ayu Dark. Colours from the project's own editor theme, which includes its
+# terminal colours: https://github.com/ayu-theme/vscode-ayu (ayu-dark.json,
+# read 2026-11-20), palette at https://github.com/ayu-theme/ayu-colors.
+# Copyright (c) 2016 Ike Kurghinyan; palette copyright (c) Konstantin
+# Pschera. MIT licence.
+# The editor theme gives the text, selection, inactive tab and search
+# match colours as translucent; we give them as they look on the
+# background. The accent is the theme's own accent.
+name = "ayu-dark"
+title = "Ayu Dark"
+family = "Ayu"
+variant = "dark"
+author = "Ike Kurghinyan and Konstantin Pschera"
+license = "MIT"
+
+[colors]
+foreground = "#bebcb5"
+background = "#0d1017"
+cursor = "#e6b450"
+cursor_text = "#0d1017"
+selection_background = "#172e51"
+selection_foreground = "#bebcb5"
+palette = [
+  "#1b1f29", "#f06b73", "#70bf56", "#fdb04c",
+  "#4fbfff", "#d0a1ff", "#93e2c8", "#c7c7c7",
+  "#686868", "#f07178", "#aad94c", "#ffb454",
+  "#59c2ff", "#d2a6ff", "#95e6cb", "#ffffff",
+]
+accent = "#e6b450"
+divider = "#1b1f29"
+tab_bar_background = "#0d1017"
+tab_active_background = "#10141c"
+tab_active_foreground = "#bfbdb6"
+tab_inactive_foreground = "#5a6378"
+search_match_background = "#2d291f"
+search_match_foreground = "#bebcb5"
+search_current_background = "#4c4126"
+search_current_foreground = "#bebcb5"

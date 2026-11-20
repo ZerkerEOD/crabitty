@@ -1,0 +1,36 @@
+# Dracula. Colours from the Dracula specification and the project's own
+# terminal port:
+# https://spec.draculatheme.com and https://github.com/dracula/alacritty
+# (read 2026-11-20). Copyright (c) 2023 Dracula Theme. MIT licence.
+# The search colours are the port's. The accent, divider and tab colours
+# are our own choice from the specification's colours.
+name = "dracula"
+title = "Dracula"
+family = "Dracula"
+variant = "dark"
+author = "Dracula Theme"
+license = "MIT"
+
+[colors]
+foreground = "#f8f8f2"
+background = "#282a36"
+cursor = "#f8f8f2"
+cursor_text = "#282a36"
+selection_background = "#44475a"
+selection_foreground = "#f8f8f2"
+palette = [
+  "#21222c", "#ff5555", "#50fa7b", "#f1fa8c",
+  "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+  "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5",
+  "#d6acff", "#ff92df", "#a4ffff", "#ffffff",
+]
+accent = "#bd93f9"
+divider = "#44475a"
+tab_bar_background = "#21222c"
+tab_active_background = "#343746"
+tab_active_foreground = "#f8f8f2"
+tab_inactive_foreground = "#6272a4"
+search_match_background = "#50fa7b"
+search_match_foreground = "#44475a"
+search_current_background = "#ffb86c"
+search_current_foreground = "#44475a"

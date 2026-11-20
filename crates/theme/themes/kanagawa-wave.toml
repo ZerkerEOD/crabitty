@@ -1,0 +1,37 @@
+# Kanagawa Wave. Colours from the project's own terminal file and palette:
+# https://github.com/rebelot/kanagawa.nvim (extras/alacritty/kanagawa_wave.toml,
+# lua/kanagawa/colors.lua, read 2026-11-20).
+# Copyright (c) 2021 Tommaso Laurenzi. MIT licence.
+# The selection is the terminal file's; the search colours follow the editor
+# theme. The cursor, accent, divider and tab colours are our own choice from
+# the palette.
+name = "kanagawa-wave"
+title = "Kanagawa Wave"
+family = "Kanagawa"
+variant = "dark"
+author = "Tommaso Laurenzi"
+license = "MIT"
+
+[colors]
+foreground = "#dcd7ba"
+background = "#1f1f28"
+cursor = "#c8c093"
+cursor_text = "#1f1f28"
+selection_background = "#2d4f67"
+selection_foreground = "#c8c093"
+palette = [
+  "#090618", "#c34043", "#76946a", "#c0a36e",
+  "#7e9cd8", "#957fb8", "#6a9589", "#c8c093",
+  "#727169", "#e82424", "#98bb6c", "#e6c384",
+  "#7fb4ca", "#938aa9", "#7aa89f", "#dcd7ba",
+]
+accent = "#7e9cd8"
+divider = "#54546d"
+tab_bar_background = "#16161d"
+tab_active_background = "#363646"
+tab_active_foreground = "#dcd7ba"
+tab_inactive_foreground = "#727169"
+search_match_background = "#2d4f67"
+search_match_foreground = "#dcd7ba"
+search_current_background = "#ff9e3b"
+search_current_foreground = "#223249"

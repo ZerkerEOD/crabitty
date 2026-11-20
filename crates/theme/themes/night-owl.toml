@@ -1,0 +1,37 @@
+# Night Owl. Colours from the project's own editor theme, which includes its
+# terminal colours: https://github.com/sdras/night-owl-vscode-theme
+# (version 2.1.1, themes/Night Owl-color-theme.json, read 2026-11-20).
+# Copyright (c) 2018 Sarah Drasner. MIT licence.
+# The cursor, selection and tab colours are the editor theme's. Its search
+# colours are translucent; we give them as they look on the background.
+# The accent and divider are our own choice from the theme's colours.
+name = "night-owl"
+title = "Night Owl"
+family = "Night Owl"
+variant = "dark"
+author = "Sarah Drasner"
+license = "MIT"
+
+[colors]
+foreground = "#d6deeb"
+background = "#011627"
+cursor = "#80a4c2"
+cursor_text = "#011627"
+selection_background = "#1d3b53"
+selection_foreground = "#d6deeb"
+palette = [
+  "#011627", "#ef5350", "#22da6e", "#c5e478",
+  "#82aaff", "#c792ea", "#21c7a8", "#ffffff",
+  "#575656", "#ef5350", "#22da6e", "#ffeb95",
+  "#82aaff", "#c792ea", "#7fdbca", "#ffffff",
+]
+accent = "#7e57c2"
+divider = "#122d42"
+tab_bar_background = "#01111d"
+tab_active_background = "#0b2942"
+tab_active_foreground = "#d2dee7"
+tab_inactive_foreground = "#5f7e97"
+search_match_background = "#063e5d"
+search_match_foreground = "#d6deeb"
+search_current_background = "#2e475c"
+search_current_foreground = "#d6deeb"

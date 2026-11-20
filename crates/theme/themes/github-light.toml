@@ -1,0 +1,37 @@
+# GitHub Light, the default light theme of Primer's editor theme. Colours from
+# https://github.com/primer/github-vscode-theme (version 6.3.5, src/theme.js
+# with the colours of @primer/primitives 7.10.0, read 2026-11-20).
+# Copyright (c) 2020 Primer. MIT licence.
+# The terminal, cursor, tab and divider colours are the editor theme's. Its
+# selection and search match colours are translucent; we give them as they
+# look on the background. The accent is the theme's focus colour.
+name = "github-light"
+title = "GitHub Light"
+family = "GitHub"
+variant = "light"
+author = "Primer"
+license = "MIT"
+
+[colors]
+foreground = "#1f2328"
+background = "#ffffff"
+cursor = "#0969da"
+cursor_text = "#ffffff"
+selection_background = "#cee1f8"
+selection_foreground = "#1f2328"
+palette = [
+  "#24292f", "#cf222e", "#116329", "#4d2d00",
+  "#0969da", "#8250df", "#1b7c83", "#6e7781",
+  "#57606a", "#a40e26", "#1a7f37", "#633c01",
+  "#218bff", "#a475f9", "#3192aa", "#8c959f",
+]
+accent = "#0969da"
+divider = "#d0d7de"
+tab_bar_background = "#f6f8fa"
+tab_active_background = "#ffffff"
+tab_active_foreground = "#1f2328"
+tab_inactive_foreground = "#656d76"
+search_match_background = "#fcf0be"
+search_match_foreground = "#1f2328"
+search_current_background = "#bf8700"
+search_current_foreground = "#1f2328"

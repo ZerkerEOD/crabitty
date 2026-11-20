@@ -1,0 +1,36 @@
+# Catppuccin Macchiato. Colours from the Catppuccin palette, version 1.8.0
+# (palette.json, including its sixteen terminal colours):
+# https://github.com/catppuccin/palette (read 2026-11-20).
+# Copyright (c) 2021 Catppuccin. MIT licence.
+# The cursor, selection, accent, divider, tab and search colours are our
+# own choice from the palette; the palette file does not assign them.
+name = "catppuccin-macchiato"
+title = "Catppuccin Macchiato"
+family = "Catppuccin"
+variant = "dark"
+author = "Catppuccin"
+license = "MIT"
+
+[colors]
+foreground = "#cad3f5"
+background = "#24273a"
+cursor = "#f4dbd6"
+cursor_text = "#24273a"
+selection_background = "#494d64"
+selection_foreground = "#cad3f5"
+palette = [
+  "#494d64", "#ed8796", "#a6da95", "#eed49f",
+  "#8aadf4", "#f5bde6", "#8bd5ca", "#a5adcb",
+  "#5b6078", "#ec7486", "#8ccf7f", "#e1c682",
+  "#78a1f6", "#f2a9dd", "#63cbc0", "#b8c0e0",
+]
+accent = "#c6a0f6"
+divider = "#363a4f"
+tab_bar_background = "#181926"
+tab_active_background = "#363a4f"
+tab_active_foreground = "#cad3f5"
+tab_inactive_foreground = "#a5adcb"
+search_match_background = "#eed49f"
+search_match_foreground = "#24273a"
+search_current_background = "#c6a0f6"
+search_current_foreground = "#24273a"

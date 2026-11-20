@@ -1,0 +1,37 @@
+# Everforest Dark (medium contrast). Colours from the project's palette and the
+# terminal colours of its Vim theme: https://github.com/sainnhe/everforest
+# (autoload/everforest.vim, colors/everforest.vim, read 2026-11-20).
+# Copyright (c) 2019 sainnhe. MIT licence.
+# The selection, active tab and search colours follow the Vim theme. The
+# accent, divider, tab strip and inactive tab colours are our own choice
+# from the palette.
+name = "everforest-dark"
+title = "Everforest Dark"
+family = "Everforest"
+variant = "dark"
+author = "sainnhe"
+license = "MIT"
+
+[colors]
+foreground = "#d3c6aa"
+background = "#2d353b"
+cursor = "#d3c6aa"
+cursor_text = "#2d353b"
+selection_background = "#543a48"
+selection_foreground = "#d3c6aa"
+palette = [
+  "#475258", "#e67e80", "#a7c080", "#dbbc7f",
+  "#7fbbb3", "#d699b6", "#83c092", "#d3c6aa",
+  "#475258", "#e67e80", "#a7c080", "#dbbc7f",
+  "#7fbbb3", "#d699b6", "#83c092", "#d3c6aa",
+]
+accent = "#a7c080"
+divider = "#4f585e"
+tab_bar_background = "#232a2e"
+tab_active_background = "#a7c080"
+tab_active_foreground = "#2d353b"
+tab_inactive_foreground = "#9da9a0"
+search_match_background = "#a7c080"
+search_match_foreground = "#2d353b"
+search_current_background = "#e67e80"
+search_current_foreground = "#2d353b"

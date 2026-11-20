@@ -1,0 +1,36 @@
+# Catppuccin Frappé. Colours from the Catppuccin palette, version 1.8.0
+# (palette.json, including its sixteen terminal colours):
+# https://github.com/catppuccin/palette (read 2026-11-20).
+# Copyright (c) 2021 Catppuccin. MIT licence.
+# The cursor, selection, accent, divider, tab and search colours are our
+# own choice from the palette; the palette file does not assign them.
+name = "catppuccin-frappe"
+title = "Catppuccin Frappé"
+family = "Catppuccin"
+variant = "dark"
+author = "Catppuccin"
+license = "MIT"
+
+[colors]
+foreground = "#c6d0f5"
+background = "#303446"
+cursor = "#f2d5cf"
+cursor_text = "#303446"
+selection_background = "#51576d"
+selection_foreground = "#c6d0f5"
+palette = [
+  "#51576d", "#e78284", "#a6d189", "#e5c890",
+  "#8caaee", "#f4b8e4", "#81c8be", "#a5adce",
+  "#626880", "#e67172", "#8ec772", "#d9ba73",
+  "#7b9ef0", "#f2a4db", "#5abfb5", "#b5bfe2",
+]
+accent = "#ca9ee6"
+divider = "#414559"
+tab_bar_background = "#232634"
+tab_active_background = "#414559"
+tab_active_foreground = "#c6d0f5"
+tab_inactive_foreground = "#a5adce"
+search_match_background = "#e5c890"
+search_match_foreground = "#303446"
+search_current_background = "#ca9ee6"
+search_current_foreground = "#303446"

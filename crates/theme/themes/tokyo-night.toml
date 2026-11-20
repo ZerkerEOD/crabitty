@@ -1,0 +1,37 @@
+# Tokyo Night. Colours from the project's own generated terminal files and
+# palette: https://github.com/folke/tokyonight.nvim (extras/kitty,
+# extras/alacritty and extras/lua, read 2026-11-20).
+# By Folke Lemaitre, after the editor theme by Enkia. Apache-2.0 licence.
+# The active tab and search colours are the project's. The accent,
+# divider, tab strip and inactive tab colours are our own choice from
+# its palette.
+name = "tokyo-night"
+title = "Tokyo Night"
+family = "Tokyo Night"
+variant = "dark"
+author = "Folke Lemaitre"
+license = "Apache-2.0"
+
+[colors]
+foreground = "#c0caf5"
+background = "#1a1b26"
+cursor = "#c0caf5"
+cursor_text = "#1a1b26"
+selection_background = "#283457"
+selection_foreground = "#c0caf5"
+palette = [
+  "#15161e", "#f7768e", "#9ece6a", "#e0af68",
+  "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+  "#414868", "#ff899d", "#9fe044", "#faba4a",
+  "#8db0ff", "#c7a9ff", "#a4daff", "#c0caf5",
+]
+accent = "#7aa2f7"
+divider = "#292e42"
+tab_bar_background = "#16161e"
+tab_active_background = "#7aa2f7"
+tab_active_foreground = "#16161e"
+tab_inactive_foreground = "#737aa2"
+search_match_background = "#3d59a1"
+search_match_foreground = "#c0caf5"
+search_current_background = "#ff9e64"
+search_current_foreground = "#15161e"

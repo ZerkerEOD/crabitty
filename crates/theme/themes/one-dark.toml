@@ -1,0 +1,36 @@
+# One Dark, the Atom editor's theme. Atom publishes the colours as HSL values:
+# https://github.com/atom/atom (packages/one-dark-syntax/styles/colors.less,
+# read 2026-11-20). Copyright (c) 2016 GitHub Inc. MIT licence.
+# Atom has no terminal port. The conversion to hex, the order of the
+# sixteen terminal colours and the accent, divider, tab and search
+# colours are ours, from the theme's own colours and formulas.
+name = "one-dark"
+title = "One Dark"
+family = "One"
+variant = "dark"
+author = "GitHub Inc."
+license = "MIT"
+
+[colors]
+foreground = "#abb2bf"
+background = "#282c34"
+cursor = "#528bff"
+cursor_text = "#282c34"
+selection_background = "#3e4451"
+selection_foreground = "#abb2bf"
+palette = [
+  "#282c34", "#e06c75", "#98c379", "#e5c07b",
+  "#61afef", "#c678dd", "#56b6c2", "#828997",
+  "#5c6370", "#e06c75", "#98c379", "#e5c07b",
+  "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+]
+accent = "#528bff"
+divider = "#3e4451"
+tab_bar_background = "#282c34"
+tab_active_background = "#3e4451"
+tab_active_foreground = "#abb2bf"
+tab_inactive_foreground = "#828997"
+search_match_background = "#324365"
+search_match_foreground = "#abb2bf"
+search_current_background = "#528bff"
+search_current_foreground = "#282c34"

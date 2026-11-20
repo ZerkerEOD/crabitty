@@ -1,0 +1,36 @@
+# Rosé Pine. Colours from the project's own terminal port:
+# https://github.com/rose-pine/alacritty, palette at
+# https://rosepinetheme.com/palette (read 2026-11-20).
+# Copyright (c) 2023 Rosé Pine. MIT licence.
+# The cursor, selection and search colours are the port's. The accent,
+# divider and tab colours are our own choice from the port's colours.
+name = "rose-pine"
+title = "Rosé Pine"
+family = "Rosé Pine"
+variant = "dark"
+author = "Rosé Pine"
+license = "MIT"
+
+[colors]
+foreground = "#e0def4"
+background = "#191724"
+cursor = "#524f67"
+cursor_text = "#e0def4"
+selection_background = "#403d52"
+selection_foreground = "#e0def4"
+palette = [
+  "#26233a", "#eb6f92", "#31748f", "#f6c177",
+  "#9ccfd8", "#c4a7e7", "#ebbcba", "#e0def4",
+  "#6e6a86", "#eb6f92", "#31748f", "#f6c177",
+  "#9ccfd8", "#c4a7e7", "#ebbcba", "#e0def4",
+]
+accent = "#ebbcba"
+divider = "#403d52"
+tab_bar_background = "#1f1d2e"
+tab_active_background = "#26233a"
+tab_active_foreground = "#e0def4"
+tab_inactive_foreground = "#908caa"
+search_match_background = "#26233a"
+search_match_foreground = "#908caa"
+search_current_background = "#ebbcba"
+search_current_foreground = "#191724"

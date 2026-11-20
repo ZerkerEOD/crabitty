@@ -1,0 +1,35 @@
+# Solarized Light. Colours from the Solarized palette and its own terminal port:
+# https://github.com/altercation/solarized (xresources, read 2026-11-20).
+# Copyright (c) 2011 Ethan Schoonover. MIT licence.
+# The selection, accent, divider, tab and search colours are our own
+# choice from the palette; the port does not define them.
+name = "solarized-light"
+title = "Solarized Light"
+family = "Solarized"
+variant = "light"
+author = "Ethan Schoonover"
+license = "MIT"
+
+[colors]
+foreground = "#657b83"
+background = "#fdf6e3"
+cursor = "#586e75"
+cursor_text = "#fdf6e3"
+selection_background = "#eee8d5"
+selection_foreground = "#586e75"
+palette = [
+  "#073642", "#dc322f", "#859900", "#b58900",
+  "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+  "#002b36", "#cb4b16", "#586e75", "#657b83",
+  "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
+]
+accent = "#268bd2"
+divider = "#93a1a1"
+tab_bar_background = "#eee8d5"
+tab_active_background = "#fdf6e3"
+tab_active_foreground = "#586e75"
+tab_inactive_foreground = "#839496"
+search_match_background = "#b58900"
+search_match_foreground = "#fdf6e3"
+search_current_background = "#cb4b16"
+search_current_foreground = "#fdf6e3"

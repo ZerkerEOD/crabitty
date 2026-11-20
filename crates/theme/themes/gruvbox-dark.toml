@@ -1,0 +1,36 @@
+# Gruvbox Dark. Colours from the Gruvbox palette and the project's own terminal
+# port: https://github.com/morhetz/gruvbox and
+# https://github.com/morhetz/gruvbox-contrib (xresources, read 2026-11-20).
+# By Pavel Pertsev. MIT licence.
+# The cursor, selection, accent, divider, tab and search colours are our
+# own choice from the palette; the port does not define them.
+name = "gruvbox-dark"
+title = "Gruvbox Dark"
+family = "Gruvbox"
+variant = "dark"
+author = "Pavel Pertsev"
+license = "MIT"
+
+[colors]
+foreground = "#ebdbb2"
+background = "#282828"
+cursor = "#ebdbb2"
+cursor_text = "#282828"
+selection_background = "#504945"
+selection_foreground = "#ebdbb2"
+palette = [
+  "#282828", "#cc241d", "#98971a", "#d79921",
+  "#458588", "#b16286", "#689d6a", "#a89984",
+  "#928374", "#fb4934", "#b8bb26", "#fabd2f",
+  "#83a598", "#d3869b", "#8ec07c", "#ebdbb2",
+]
+accent = "#fe8019"
+divider = "#3c3836"
+tab_bar_background = "#1d2021"
+tab_active_background = "#3c3836"
+tab_active_foreground = "#ebdbb2"
+tab_inactive_foreground = "#a89984"
+search_match_background = "#fabd2f"
+search_match_foreground = "#282828"
+search_current_background = "#fe8019"
+search_current_foreground = "#282828"

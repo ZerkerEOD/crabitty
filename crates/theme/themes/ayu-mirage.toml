@@ -1,0 +1,38 @@
+# Ayu Mirage. Colours from the project's own editor theme, which includes its
+# terminal colours: https://github.com/ayu-theme/vscode-ayu (ayu-mirage.json,
+# read 2026-11-20), palette at https://github.com/ayu-theme/ayu-colors.
+# Copyright (c) 2016 Ike Kurghinyan; palette copyright (c) Konstantin
+# Pschera. MIT licence.
+# The editor theme gives the text, selection, inactive tab and search
+# match colours as translucent; we give them as they look on the
+# background. The accent is the theme's own accent.
+name = "ayu-mirage"
+title = "Ayu Mirage"
+family = "Ayu"
+variant = "dark"
+author = "Ike Kurghinyan and Konstantin Pschera"
+license = "MIT"
+
+[colors]
+foreground = "#cac8c1"
+background = "#1f2430"
+cursor = "#ffcc66"
+cursor_text = "#1f2430"
+selection_background = "#274364"
+selection_foreground = "#cac8c1"
+palette = [
+  "#171b24", "#f28273", "#87d96c", "#fcca60",
+  "#6acdff", "#ddbbff", "#93e2c8", "#c7c7c7",
+  "#686868", "#f28779", "#d5ff80", "#ffcd66",
+  "#73d0ff", "#dfbfff", "#95e6cb", "#ffffff",
+]
+accent = "#ffcc66"
+divider = "#171b24"
+tab_bar_background = "#1f2430"
+tab_active_background = "#242936"
+tab_active_foreground = "#cccac2"
+tab_inactive_foreground = "#707a8c"
+search_match_background = "#41403d"
+search_match_foreground = "#cac8c1"
+search_current_background = "#736950"
+search_current_foreground = "#cac8c1"

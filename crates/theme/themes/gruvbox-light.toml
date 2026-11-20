@@ -1,0 +1,36 @@
+# Gruvbox Light. Colours from the Gruvbox palette and the project's own terminal
+# port: https://github.com/morhetz/gruvbox and
+# https://github.com/morhetz/gruvbox-contrib (xresources, read 2026-11-20).
+# By Pavel Pertsev. MIT licence.
+# The cursor, selection, accent, divider, tab and search colours are our
+# own choice from the palette; the port does not define them.
+name = "gruvbox-light"
+title = "Gruvbox Light"
+family = "Gruvbox"
+variant = "light"
+author = "Pavel Pertsev"
+license = "MIT"
+
+[colors]
+foreground = "#3c3836"
+background = "#fbf1c7"
+cursor = "#3c3836"
+cursor_text = "#fbf1c7"
+selection_background = "#d5c4a1"
+selection_foreground = "#3c3836"
+palette = [
+  "#fdf4c1", "#cc241d", "#98971a", "#d79921",
+  "#458588", "#b16286", "#689d6a", "#7c6f64",
+  "#928374", "#9d0006", "#79740e", "#b57614",
+  "#076678", "#8f3f71", "#427b58", "#3c3836",
+]
+accent = "#af3a03"
+divider = "#d5c4a1"
+tab_bar_background = "#ebdbb2"
+tab_active_background = "#fbf1c7"
+tab_active_foreground = "#3c3836"
+tab_inactive_foreground = "#7c6f64"
+search_match_background = "#b57614"
+search_match_foreground = "#fbf1c7"
+search_current_background = "#af3a03"
+search_current_foreground = "#fbf1c7"
