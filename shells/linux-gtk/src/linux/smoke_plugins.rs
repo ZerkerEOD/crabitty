@@ -271,7 +271,9 @@ fn mixed_list() -> PanelModel {
             "Copied 1,204 files from the old home folder to the new disk while the backup was still running in the background",
             Some("Today"),
             Some(
-                "Files that already existed on the new disk were kept in place and the copies were skipped, see the log for the full list",
+                "Files that already existed on the new disk were kept in place and the copies were skipped. \
+                 Folders you excluded in the settings were left out as well, and three files that could not be \
+                 read were listed in the log with the reason for each",
             ),
             &[],
             Tone::Normal,
