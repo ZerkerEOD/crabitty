@@ -217,9 +217,30 @@ pub fn usage() -> String {
          \x20      {0} +terminfo\n\
          \x20      {0} +plugin COMMAND [ARGS...]  ({0} +plugin help)\n\
          \x20      {0} --version | --help\n\
-         {1}",
+         {1}{2}",
         crabitty_brand::BINARY_NAME,
-        session_usage()
+        session_usage(),
+        tmux_table()
+    )
+}
+
+/// The session commands for someone who knows tmux, at the end of the
+/// usage text (not part of [`session_usage`], whose lines are each one
+/// command's usage).
+fn tmux_table() -> String {
+    let detach = crate::keybind::Chord::parse(crate::action::SESSION_DETACH_CHORD)
+        .map(|c| c.to_string())
+        .unwrap_or_default();
+    format!(
+        "sessions for tmux users:\n\
+         \x20      start a session in this terminal   {0} new -s NAME\n\
+         \x20      detach                             Ctrl+B, then d ({1} in a session window)\n\
+         \x20      list sessions                      {0} ls\n\
+         \x20      attach in any terminal             {0} attach -t NAME\n\
+         \x20      attach as a window                 {0} attach -t NAME --window\n\
+         \x20      attach to a session on a host      {0} attach -H HOST -t NAME\n",
+        crabitty_brand::BINARY_NAME,
+        detach
     )
 }
 
@@ -2501,6 +2522,24 @@ mod session_tests {
             panic!("ambiguous");
         };
         assert!(c.iter().all(|n| !n.contains('\u{1b}')), "{c:?}");
+    }
+
+    #[test]
+    fn usage_has_a_table_for_tmux_users() {
+        let b = crabitty_brand::BINARY_NAME;
+        let u = usage();
+        for line in [
+            format!("{b} new -s NAME"),
+            "Ctrl+B, then d (Ctrl+Shift+X in a session window)".to_owned(),
+            format!("{b} ls"),
+            format!("{b} attach -t NAME --window"),
+            format!("{b} attach -H HOST -t NAME"),
+        ] {
+            assert!(u.contains(&line), "{line}");
+        }
+        // The table is not a command's usage.
+        let u = session_command_help(&words(&["attach", "--help"])).unwrap();
+        assert!(!u.contains("tmux users"), "{u}");
     }
 
     #[test]

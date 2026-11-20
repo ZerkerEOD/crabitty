@@ -160,7 +160,7 @@ impl TerminalWindow {
         if self.preedit.is_some() {
             return;
         }
-        // The opt-in Ctrl+Z (background-tasks spec 8).
+        // Ctrl+Z parks a running command (background-tasks spec 8).
         if pressed && self.ctrl_z(host, &ev) {
             self.consumed_keys.insert(ev.key);
             return;
@@ -680,11 +680,23 @@ impl TerminalWindow {
         items
     }
 
+    /// A menu item that shows the chord bound to its action, if any.
+    fn keyed(&self, label: &str, action: &str, enabled: bool) -> MenuItem {
+        let action = ActionRef::parse(action).unwrap_or_else(|_| ActionRef::none());
+        MenuItem::Action {
+            label: label.into(),
+            chord: self.keymap.chord_for(&action).map(|c| c.to_string()),
+            action,
+            enabled,
+        }
+    }
+
     /// The new-tab drop-down (spec 8.4): the default, then every visible
     /// profile ([`profile::entries`](crate::profile::entries): user
-    /// profiles, then the detected ones).
-    fn profile_menu(&self) -> Vec<MenuItem> {
-        let mut items = vec![menu("New Tab", "new_tab")];
+    /// profiles, then the detected ones), then the session pickers (greyed
+    /// out when this build has no sessions), then plugin items.
+    pub(super) fn profile_menu(&self) -> Vec<MenuItem> {
+        let mut items = vec![self.keyed("New Tab", "new_tab", true)];
         for e in self.profile_entries() {
             if let Ok(action) = ActionRef::parse(&format!("new_tab:{}", e.id)) {
                 items.push(MenuItem::Action {
@@ -695,6 +707,12 @@ impl TerminalWindow {
                 });
             }
         }
+        let sessions = crate::instance::session_connector().is_some();
+        items.extend([
+            MenuItem::Separator,
+            self.keyed("New Session\u{2026}", "open_palette:session_new", sessions),
+            self.keyed("Sessions\u{2026}", "open_palette:sessions", sessions),
+        ]);
         let plugins = self.plugin_menu_items(crate::plugins::MenuPlace::NewTab);
         if !plugins.is_empty() {
             items.push(MenuItem::Separator);
@@ -704,27 +722,30 @@ impl TerminalWindow {
     }
 
     /// The pane context menu (spec section 14.5; search and links join
-    /// through their packages).
-    fn context_menu(&self, id: PaneId) -> Vec<MenuItem> {
+    /// through their packages), with parking and, in a session window,
+    /// detaching. Items that cannot run here are greyed out.
+    pub(super) fn context_menu(&self, id: PaneId) -> Vec<MenuItem> {
         let has_selection = self.selection_text_of(id).is_some();
-        let mut copy = menu("Copy", "copy");
-        if let MenuItem::Action { enabled, .. } = &mut copy {
-            *enabled = has_selection;
-        }
-        let mut search = menu("Search for Selection", "search");
-        if let MenuItem::Action { enabled, .. } = &mut search {
-            *enabled = has_selection;
-        }
         let mut items = vec![
-            copy,
-            menu("Paste", "paste"),
-            menu("Select All", "select_all"),
-            search,
+            self.keyed("Copy", "copy", has_selection),
+            self.keyed("Paste", "paste", true),
+            self.keyed("Select All", "select_all", true),
+            self.keyed("Search for Selection", "search", has_selection),
             MenuItem::Separator,
-            menu("Split Right", "split_right"),
-            menu("Split Down", "split_down"),
-            menu("Close Pane", "close_pane"),
+            self.keyed("Split Right", "split_right", true),
+            self.keyed("Split Down", "split_down", true),
+            self.keyed("Close Pane", "close_pane", true),
+            MenuItem::Separator,
+            self.keyed("Park Pane", "park_pane", self.can_park()),
+            self.keyed(
+                "Restore Parked Pane\u{2026}",
+                "restore_parked",
+                self.can_restore(),
+            ),
         ];
+        if self.is_session() {
+            items.push(self.keyed("Detach Session", "session_detach", true));
+        }
         let plugins = self.plugin_menu_items(crate::plugins::MenuPlace::Context);
         if !plugins.is_empty() {
             items.push(MenuItem::Separator);
@@ -732,8 +753,8 @@ impl TerminalWindow {
         }
         items.extend([
             MenuItem::Separator,
-            menu("Settings", "open_settings"),
-            menu("About", "show_about"),
+            self.keyed("Settings", "open_settings", true),
+            self.keyed("About", "show_about", true),
         ]);
         items
     }

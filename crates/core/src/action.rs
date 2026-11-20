@@ -115,6 +115,33 @@ const fn a(
 use ArgKind as K;
 use Category as C;
 
+/// Default chord of `toggle_tray` (expand or collapse the parked-pane
+/// tray).
+///
+/// This chord and [`SESSION_DETACH_CHORD`] were added to make two features
+/// easier to find; they are kept here, together, so they are easy to
+/// review or change. Both are Ctrl+Shift chords: with the legacy key
+/// encoding a program cannot tell Ctrl+Shift+letter from Ctrl+letter, so
+/// shells and programs in the terminal bind neither. Rejected for both:
+///
+/// - every Ctrl+Shift chord already in the default table (B, C, D, E, F,
+///   J, N, P, T, V, W, Z, brackets, arrows, Page Up/Down, Tab);
+/// - Ctrl+Shift+U (Unicode entry in GTK and IBus) and Ctrl+Shift+I (the
+///   GTK inspector);
+/// - Ctrl+Shift+Q (quits the window in several terminal emulators);
+/// - Ctrl+Shift+A, G, H, K, L, M, O, R, S (often bound by other terminal
+///   emulators, so a user may expect their meaning there);
+/// - Alt+letter and Ctrl+letter (readline, Emacs and tmux use them);
+/// - function keys (programs such as htop and Midnight Commander use
+///   them).
+pub const TOGGLE_TRAY_CHORD: &str = "ctrl+shift+y";
+
+/// Default chord of `session_detach`. It runs only in a session window;
+/// in a local window the action is unavailable and the key goes on to the
+/// program, as an unbound key would. See [`TOGGLE_TRAY_CHORD`] for the
+/// chords that were rejected.
+pub const SESSION_DETACH_CHORD: &str = "ctrl+shift+x";
+
 /// Every built-in action. Ids are the `[keybinds]` values; the Phase 2
 /// ids keep their meaning. A test checks this list against
 /// `crabitty_config::BUILTIN_ACTION_IDS` (the validator's list).
@@ -424,7 +451,7 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         "Expand or Collapse the Tray",
         C::Pane,
         K::None,
-        &[],
+        &[TOGGLE_TRAY_CHORD],
     ),
     a(
         "job_foreground",
@@ -447,7 +474,7 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         "Detach This Window from Its Session",
         C::Window,
         K::None,
-        &[],
+        &[SESSION_DETACH_CHORD],
     ),
     a(
         "session_kill",
@@ -1088,6 +1115,37 @@ mod tests {
                     spec.id
                 );
             }
+        }
+    }
+
+    /// No chord of the default table runs two actions, and the chords
+    /// added for the tray and for detaching are where the table says.
+    #[test]
+    fn default_chords_never_collide() {
+        let all = crate::keybind::default_bindings();
+        for (i, (c, a)) in all.iter().enumerate() {
+            for (d, b) in &all[i + 1..] {
+                assert!(c != d, "{c} is bound to {} and {}", a.as_str(), b.as_str());
+            }
+        }
+        for (chord, id) in [
+            (TOGGLE_TRAY_CHORD, "toggle_tray"),
+            (SESSION_DETACH_CHORD, "session_detach"),
+        ] {
+            let c = crate::keybind::Chord::parse(chord).unwrap();
+            let bound: Vec<_> = all.iter().filter(|(d, _)| *d == c).collect();
+            assert_eq!(bound.len(), 1, "{chord}");
+            assert_eq!(bound[0].1.as_str(), id);
+            // Ctrl+Shift and a letter: nothing a program sees as its own
+            // with the legacy encoding.
+            assert_eq!(
+                c.mods,
+                crabitty_vt_core::input::Modifiers(
+                    crabitty_vt_core::input::Modifiers::CTRL.0
+                        | crabitty_vt_core::input::Modifiers::SHIFT.0
+                ),
+                "{chord}"
+            );
         }
     }
 }

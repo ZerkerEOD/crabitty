@@ -1,5 +1,5 @@
 //! Parked panes: the window's tray model, task states, the preview text
-//! and the opt-in Ctrl+Z rule (`docs/specs/background-tasks.md` sections
+//! and the Ctrl+Z rule (`docs/specs/background-tasks.md` sections
 //! 2 to 5 and 8).
 //!
 //! A parked pane keeps its [`PaneId`] and its whole pane state; it is a
@@ -193,7 +193,7 @@ impl std::fmt::Display for TrayError {
         match self {
             Self::Full => write!(
                 f,
-                "The tray holds at most {MAX_PARKED} parked tasks; restore or dismiss one first"
+                "The tray holds at most {MAX_PARKED} parked tasks. Restore or dismiss one first."
             ),
             Self::NoTask => f.write_str("no such parked task"),
             Self::Ambiguous => f.write_str("several parked tasks: choose one"),
@@ -371,7 +371,7 @@ pub fn preview_lines(t: &Terminal, rows: usize) -> Vec<String> {
     out
 }
 
-/// What decides an opt-in Ctrl+Z (spec 8).
+/// What decides a Ctrl+Z (spec 8).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CtrlZFacts {
     /// `parking.ctrl_z`.
@@ -515,12 +515,14 @@ mod tests {
         );
     }
 
-    /// The opt-in Ctrl+Z rule table (spec 8): running command vs prompt vs
+    /// The Ctrl+Z rule table (spec 8): running command vs prompt vs
     /// full-screen program vs double press.
     #[test]
     fn ctrl_z_rule_table() {
+        // On by default: a plain Ctrl+Z on a running command parks.
+        assert!(crabitty_config::Config::default().parking.ctrl_z);
         let running = CtrlZFacts {
-            enabled: true,
+            enabled: crabitty_config::Config::default().parking.ctrl_z,
             integrated: true,
             command_running: true,
             ..CtrlZFacts::default()

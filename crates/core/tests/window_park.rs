@@ -401,6 +401,105 @@ fn the_tray_is_full_at_its_limit() {
     check_invariant(&h);
 }
 
+/// The first park says how to bring the pane back, naming the chord bound
+/// to `restore_parked`; later parks in the window do not.
+#[test]
+fn the_first_park_says_how_to_bring_the_pane_back() {
+    let mut h = Harness::new(80, 24);
+    let _s = shells(&mut h);
+    act(&mut h, "split_right").unwrap();
+    assert_eq!(h.window.banner(), None);
+    act(&mut h, "park_pane").unwrap();
+    assert_eq!(
+        h.window.banner(),
+        Some(
+            "The pane is in the tray and keeps running. To bring it back, press \
+             Ctrl+Shift+J or click its card."
+        )
+    );
+    // A click on the banner dismisses it; the next park says nothing.
+    h.render();
+    let focused = h.window.focused_pane();
+    let (_, r) = h
+        .window
+        .layout()
+        .panes
+        .into_iter()
+        .find(|(p, _)| *p == focused)
+        .unwrap();
+    h.send(InputEvent::Mouse(MouseInput {
+        kind: MouseInputKind::Press(MouseButton::Left),
+        x: f64::from(r[0] + 20),
+        y: f64::from(r[1] + 2),
+        mods: Modifiers::NONE,
+        clicks: 1,
+    }));
+    assert_eq!(h.window.banner(), None);
+    act(&mut h, "park_pane").unwrap();
+    assert_eq!(h.window.parked_panes().len(), 2);
+    assert_eq!(h.window.banner(), None);
+}
+
+/// With no chord bound to `restore_parked`, the hint says to click the
+/// card.
+#[test]
+fn the_first_park_hint_without_a_restore_chord() {
+    let mut c = config();
+    c.keybinds
+        .insert("ctrl+shift+j".into(), crabitty_config::Action::None.into());
+    let mut h = Harness::with_config(80, 24, c);
+    let _s = shells(&mut h);
+    act(&mut h, "park_pane").unwrap();
+    assert_eq!(
+        h.window.banner(),
+        Some(
+            "The pane is in the tray and keeps running. To bring it back, click its card \
+             in the tray."
+        )
+    );
+}
+
+/// The pane menu's parking items follow the tray: restore greyed out while
+/// it is empty, park greyed out while it is full.
+#[test]
+fn the_pane_menu_follows_the_tray() {
+    let mut h = Harness::new(80, 24);
+    let _s = shells(&mut h);
+    let menu = |h: &mut Harness| {
+        h.send(InputEvent::Mouse(MouseInput {
+            kind: MouseInputKind::Press(MouseButton::Right),
+            x: 200.0,
+            y: 200.0,
+            mods: Modifiers::NONE,
+            clicks: 1,
+        }));
+        let items = h.host.menus.last().cloned().expect("a menu");
+        let state = |label: &str| {
+            items.iter().find_map(|i| match i {
+                crabitty_core::MenuItem::Action { label: l, enabled, .. } if l == label => {
+                    Some(*enabled)
+                }
+                _ => None,
+            })
+        };
+        (
+            state("Park Pane"),
+            state("Restore Parked Pane\u{2026}"),
+            state("Detach Session"),
+        )
+    };
+    h.render();
+    assert_eq!(menu(&mut h), (Some(true), Some(false), None));
+    act(&mut h, "park_pane").unwrap();
+    h.render();
+    assert_eq!(menu(&mut h), (Some(true), Some(true), None));
+    for _ in 1..MAX_PARKED {
+        act(&mut h, "park_pane").unwrap();
+    }
+    h.render();
+    assert_eq!(menu(&mut h), (Some(false), Some(true), None));
+}
+
 // ------------------------------------------------- notices and states
 
 /// A parked command finishes: state, unseen card, banner, and a desktop
@@ -506,7 +605,7 @@ fn the_last_pane_closing_restores_the_most_recent_task() {
         h.window
             .banner()
             .unwrap()
-            .contains("restored the parked task")
+            .contains("came back")
     );
 }
 
@@ -703,7 +802,7 @@ fn closing_the_window_names_running_parked_tasks() {
         "{}",
         req.detail
     );
-    assert!(req.detail.contains("closing the window ends them"));
+    assert!(req.detail.contains("Closing the window ends them"));
     // A finished parked task does not keep the window.
     feed(&mut h, &s, 0, b"\x1b]133;D;0\x07");
     let n = h.host.confirms.len();
@@ -845,9 +944,26 @@ fn ctrl_z_parks_a_running_command_and_a_double_press_suspends() {
     assert!(h.window.parked_panes().is_empty());
 }
 
+/// `parking.ctrl_z` is on by default: a plain window parks a running
+/// command on Ctrl+Z.
+#[test]
+fn ctrl_z_parks_by_default() {
+    assert!(crabitty_config::Config::default().parking.ctrl_z);
+    let mut h = Harness::new(80, 24);
+    let s = shells(&mut h);
+    act(&mut h, "split_right").unwrap();
+    let pane = h.window.focused_pane();
+    command(&mut h, &s, 0, "scan");
+    ctrl_z(&mut h);
+    assert_eq!(h.window.parked_panes(), [pane]);
+    assert!(written(&s, 0).is_empty());
+}
+
 #[test]
 fn ctrl_z_passes_through_when_the_setting_is_off() {
-    let mut h = Harness::new(80, 24);
+    let mut c = config();
+    c.parking.ctrl_z = false;
+    let mut h = Harness::with_config(80, 24, c);
     let s = shells(&mut h);
     act(&mut h, "split_right").unwrap();
     command(&mut h, &s, 0, "scan");

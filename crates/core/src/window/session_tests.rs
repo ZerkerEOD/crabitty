@@ -979,3 +979,153 @@ fn a_session_panes_commands_feed_no_local_capture_hook() {
     let events = w.command_log().drain();
     assert!(events.is_empty(), "nothing in the local command log");
 }
+
+/// Label, enabled and chord of a menu's items; `None` for a separator.
+fn menu_rows(items: &[crate::MenuItem]) -> Vec<Option<(String, bool, Option<String>)>> {
+    items
+        .iter()
+        .map(|i| match i {
+            crate::MenuItem::Action {
+                label,
+                enabled,
+                chord,
+                ..
+            } => Some((label.clone(), *enabled, chord.clone())),
+            crate::MenuItem::Separator => None,
+        })
+        .collect()
+}
+
+fn menu_row(items: &[crate::MenuItem], label: &str) -> Option<(bool, Option<String>)> {
+    menu_rows(items)
+        .into_iter()
+        .flatten()
+        .find(|(l, _, _)| l == label)
+        .map(|(_, e, c)| (e, c))
+}
+
+/// The labels after "Close Pane" up to the next separator.
+fn parking_block(items: &[crate::MenuItem]) -> Vec<String> {
+    let rows = menu_rows(items);
+    let close = rows
+        .iter()
+        .position(|r| r.as_ref().is_some_and(|(l, _, _)| l == "Close Pane"))
+        .expect("Close Pane");
+    assert_eq!(rows[close + 1], None, "a separator after Close Pane");
+    rows[close + 2..]
+        .iter()
+        .map_while(|r| r.as_ref().map(|(l, _, _)| l.clone()))
+        .collect()
+}
+
+/// The new-tab drop-down ends with the session pickers after a
+/// separator (greyed out when this build has no sessions).
+fn check_new_tab_menu(w: &TerminalWindow) {
+    let rows = menu_rows(&w.profile_menu());
+    assert_eq!(
+        rows[0].as_ref().map(|(l, _, _)| l.as_str()),
+        Some("New Tab")
+    );
+    let n = rows.len();
+    let sessions = crate::instance::session_connector().is_some();
+    assert_eq!(rows[n - 3], None, "{rows:?}");
+    assert_eq!(
+        rows[n - 2],
+        Some(("New Session\u{2026}".to_owned(), sessions, None))
+    );
+    assert_eq!(rows[n - 1], Some(("Sessions\u{2026}".to_owned(), sessions, None)));
+}
+
+#[test]
+fn a_local_windows_menus_offer_parking_and_sessions() {
+    let w = local_window(Config::default());
+    let m = w.context_menu(w.focused_pane());
+    assert_eq!(
+        parking_block(&m),
+        ["Park Pane", "Restore Parked Pane\u{2026}"],
+        "no detach in a local window"
+    );
+    assert_eq!(
+        menu_row(&m, "Park Pane"),
+        Some((true, Some("Ctrl+Shift+B".into())))
+    );
+    assert_eq!(
+        menu_row(&m, "Restore Parked Pane\u{2026}"),
+        Some((false, Some("Ctrl+Shift+J".into()))),
+        "nothing is parked"
+    );
+    assert_eq!(menu_row(&m, "Copy"), Some((false, Some("Ctrl+Shift+C".into()))));
+    let rows = menu_rows(&m);
+    assert_eq!(
+        rows.last().cloned().flatten().map(|r| r.0),
+        Some("About".to_owned())
+    );
+    check_new_tab_menu(&w);
+}
+
+#[test]
+fn a_session_windows_menus_offer_parking_and_detaching() {
+    let (mut w, mut host, link, _a, _b) = attached();
+    let m = w.context_menu(w.focused_pane());
+    assert_eq!(
+        parking_block(&m),
+        [
+            "Park Pane",
+            "Restore Parked Pane\u{2026}",
+            "Detach Session"
+        ]
+    );
+    assert!(menu_row(&m, "Park Pane").unwrap().0);
+    assert!(!menu_row(&m, "Restore Parked Pane\u{2026}").unwrap().0);
+    assert_eq!(
+        menu_row(&m, "Detach Session"),
+        Some((true, Some("Ctrl+Shift+X".into())))
+    );
+    check_new_tab_menu(&w);
+
+    // A task parked in the session can be restored.
+    let (mut l, a, _) = split_layout();
+    ctx_apply(
+        &mut l,
+        &Intent::Park {
+            pane: crabitty_session_proto::ids::PaneId(a.0),
+            reason: crabitty_session_proto::intent::ParkReason::User,
+        },
+    );
+    link.push(layout_update(l, 2));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.tray().len(), 1);
+    let m = w.context_menu(w.focused_pane());
+    assert!(menu_row(&m, "Restore Parked Pane\u{2026}").unwrap().0);
+    assert!(menu_row(&m, "Park Pane").unwrap().0);
+
+    // An adopted tmux session has no tray.
+    link.with(|s| {
+        s.info = Some(SessionInfoView {
+            tmux: true,
+            ..info(
+                Role::ReadWrite,
+                ViewMode::Follow,
+                ConnectionState::Connected { screen_mode: false },
+            )
+        });
+    });
+    w.on_wake(&mut host, Instant::now());
+    let m = w.context_menu(w.focused_pane());
+    assert!(!menu_row(&m, "Park Pane").unwrap().0);
+    assert!(menu_row(&m, "Detach Session").unwrap().0);
+
+    // A read-only attachment cannot park or restore, but can detach.
+    link.with(|s| {
+        s.info = Some(info(
+            Role::ReadOnly,
+            ViewMode::Follow,
+            ConnectionState::Connected { screen_mode: false },
+        ));
+    });
+    w.on_wake(&mut host, Instant::now());
+    let m = w.context_menu(w.focused_pane());
+    assert!(!menu_row(&m, "Park Pane").unwrap().0);
+    assert!(!menu_row(&m, "Restore Parked Pane\u{2026}").unwrap().0);
+    assert!(menu_row(&m, "Detach Session").unwrap().0);
+}

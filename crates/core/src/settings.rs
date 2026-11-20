@@ -1014,7 +1014,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "tabs",
         "Restoring a parked pane",
     ),
-    ("parking.ctrl_z", "tabs", "Ctrl+Z parks a command"),
+    ("parking.ctrl_z", "tabs", "Ctrl+Z parks a running command"),
     // Search.
     ("search.case", "search", "Match case"),
     ("search.regex", "search", "Regular expressions"),

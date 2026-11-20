@@ -1,7 +1,7 @@
 //! Parked panes and the shell jobs list in the window
 //! (`docs/specs/background-tasks.md`): parking, restoring, dismissing,
 //! the tray band (size, drawing, pointer), parked panes' events and
-//! notices, the opt-in Ctrl+Z, the job reports, the jobs indicator and the
+//! notices, the Ctrl+Z park, the job reports, the jobs indicator and the
 //! `fg`/`bg` actions.
 
 use std::time::{Duration, Instant};
@@ -70,6 +70,9 @@ pub(super) struct TrayUi {
     pub ctrl_z: Option<(Instant, PaneId, PaneId)>,
     /// When the elapsed times are redrawn next.
     pub tick: Option<Instant>,
+    /// The first-park hint was shown (once per window: nothing on disk
+    /// remembers it).
+    pub hinted: bool,
 }
 
 fn menu_item(label: &str, action: String) -> MenuItem {
@@ -327,6 +330,9 @@ impl TerminalWindow {
                 reason,
             };
             self.session_intent(park, Instant::now());
+            if self.can_park() {
+                self.first_park_hint();
+            }
             return Ok(None);
         }
         if self.tray.is_full() {
@@ -336,7 +342,7 @@ impl TerminalWindow {
         }
         if self.state(id).exited.is_some() {
             self.show_banner(
-                "The program in this pane has ended; close the pane instead".into(),
+                "The program in this pane has ended. Close the pane instead.".into(),
                 BannerKind::Warning,
             );
             host.request_redraw();
@@ -414,8 +420,53 @@ impl TerminalWindow {
             self.send_focus(new, true);
         }
         self.reset_blink(host);
+        self.first_park_hint();
         self.chrome_update(host);
         Ok(Some(new))
+    }
+
+    /// Whether `park_pane` can work in this window now: the tray has room,
+    /// and in a session window the attachment may change the layout and
+    /// the session is not an adopted tmux session (tmux has no tray).
+    pub(super) fn can_park(&self) -> bool {
+        if self.tray.is_full() {
+            return false;
+        }
+        self.session_info()
+            .is_none_or(|i| !i.tmux && i.role != crate::session::Role::ReadOnly)
+    }
+
+    /// Whether a parked pane can be restored: one is parked and the window
+    /// may change the layout.
+    pub(super) fn can_restore(&self) -> bool {
+        !self.tray.is_empty()
+            && self
+                .session_info()
+                .is_none_or(|i| i.role != crate::session::Role::ReadOnly)
+    }
+
+    /// How a parked pane comes back, for banners: the chord bound to
+    /// `restore_parked`, or a click on its card when none is bound.
+    fn restore_how(&self) -> String {
+        ActionRef::parse("restore_parked")
+            .ok()
+            .and_then(|a| self.keymap.chord_for(&a))
+            .map_or_else(
+                || "click its card in the tray".to_owned(),
+                |c| format!("press {c} or click its card"),
+            )
+    }
+
+    /// The first park of a window says how to bring the pane back, once.
+    fn first_park_hint(&mut self) {
+        if std::mem::replace(&mut self.tray_ui.hinted, true) {
+            return;
+        }
+        let how = self.restore_how();
+        self.show_banner(
+            format!("The pane is in the tray and keeps running. To bring it back, {how}."),
+            BannerKind::Warning,
+        );
     }
 
     /// Pointer and link state that named a pane leaving the layout.
@@ -624,7 +675,7 @@ impl TerminalWindow {
             .unwrap_or_default();
         self.swapped(host, parked, closing, now);
         self.show_banner(
-            format!("The last pane closed; restored the parked task \"{title}\""),
+            format!("The last pane closed, so the parked task \"{title}\" came back."),
             BannerKind::Warning,
         );
         true
@@ -734,7 +785,7 @@ impl TerminalWindow {
             "tasks are"
         };
         Some(format!(
-            "{} parked {noun} still running: {list}; closing the window ends them.",
+            "{} parked {noun} still running: {list}. Closing the window ends them.",
             names.len()
         ))
     }
@@ -918,13 +969,9 @@ impl TerminalWindow {
             ),
             _ => return,
         };
-        let chord = ActionRef::parse("restore_parked")
-            .ok()
-            .and_then(|a| self.keymap.chord_for(&a))
-            .map(|c| format!("; restore it with {c}"))
-            .unwrap_or_default();
+        let how = self.restore_how();
         self.show_banner(
-            format!("Parked task \"{title}\" {what}{chord}"),
+            format!("Parked task \"{title}\" {what}. To bring it back, {how}."),
             BannerKind::Warning,
         );
         host.request_redraw();
@@ -959,7 +1006,7 @@ impl TerminalWindow {
 
     // ---------------------------------------------------------- Ctrl+Z
 
-    /// The opt-in Ctrl+Z (spec 8). Returns whether the key was consumed
+    /// Ctrl+Z on a running command (spec 8, on by default). Returns whether the key was consumed
     /// (the pane was parked); `false` passes it on to the focused pane,
     /// which after an undo is the restored one.
     pub(super) fn ctrl_z(&mut self, host: &mut dyn Host, ev: &KeyEvent) -> bool {
