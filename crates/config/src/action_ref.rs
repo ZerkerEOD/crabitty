@@ -71,6 +71,7 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "open_config_file",
     "reload_config",
     "set_theme",
+    "choose_theme",
     "import_theme",
     "install_terminfo",
     "show_about",
