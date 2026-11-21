@@ -1,8 +1,8 @@
 //! The glass window style (`window.style = "glass"`) drawn through the soft
 //! backend: what `set_glass` changes in a frame and what it leaves alone,
 //! goldens of the strip, the tray and the palette for a dark and a light
-//! theme, and (ignored, run by hand) pictures of the same window in both
-//! styles for looking at.
+//! theme and of a toast in both styles, and (ignored, run by hand)
+//! pictures of the same window in both styles for looking at.
 
 mod support;
 
@@ -14,8 +14,9 @@ use crabitty_core::instance::PaneRequest;
 use crabitty_core::jobs::JobsToken;
 use crabitty_core::plugins::{StatusSegment, Tone};
 use crabitty_core::render::{GridGeometry, Image, Renderer, SurfaceSize};
-use crabitty_core::{Pane, PaneInput, TerminalWindow};
+use crabitty_core::{InputEvent, MouseInput, MouseInputKind, Pane, PaneInput, TerminalWindow};
 use crabitty_text::{FaceRecord, FontConfig, FontSystem, Hinting, Scale};
+use crabitty_vt_core::input::{Modifiers, MouseButton};
 use crabitty_vt_core::{Size, Terminal};
 use support::{Harness, RecordingHost, Sink, TestWaker};
 
@@ -405,6 +406,59 @@ fn glass_palette_goldens() {
     }
 }
 
+/// OSC 52: "hi" for the clipboard. The window says that a program copied.
+const PROGRAM_COPY: &[u8] = b"\x1b]52;c;aGk=\x07";
+
+/// Lets the pane shown copy to the clipboard and draws the frame at `now`,
+/// which is also when the toast about it starts.
+fn render_with_toast(h: &mut Harness, s: &Spawns, now: Instant) -> Image {
+    let shown = s.lock().unwrap().len() - 1;
+    s.lock().unwrap()[shown].feed(PROGRAM_COPY);
+    let img = render_at(h, now);
+    assert_eq!(h.window.toast(), Some("A program copied to the clipboard"));
+    img
+}
+
+/// A toast over the sample window, in a solid and in a glass window: a
+/// pill at the bottom centre of the content, above the tray. On glass it
+/// is nearly opaque, so the text under it does not show through.
+#[test]
+fn toast_goldens() {
+    for (glass, name) in [(false, "toast_dark_solid"), (true, "toast_dark_glass")] {
+        let (mut h, s, now) = scene(&Look::golden("crab-crimson", glass));
+        let plain = render_at(&mut h, now);
+        let img = render_with_toast(&mut h, &s, now);
+        let [x, y, w, height] = h.window.toast_rect().expect("the toast is drawn");
+        let band = h.window.tray_layout().expect("the tray shows").band;
+        assert!(
+            y + height < band[1],
+            "above the tray: {y} + {height}, {band:?}"
+        );
+        assert!(img.width - (2 * x + w) <= 1, "centred: {x} + {w}");
+        // The middle row of the pill, between its round ends: opaque in a
+        // solid window, at least the overlay's alpha in a glass one.
+        let (low, _) = alpha_range(&img, [x + height / 2, y + height / 2, w - height, 1]);
+        let least = if glass {
+            (crabitty_core::chrome::glass::OVERLAY * 255.0).round() as u8
+        } else {
+            255
+        };
+        assert!(low >= least, "pill alpha {low}, expected {least} or more");
+        // Nothing else in the frame changed.
+        for py in 0..img.height {
+            for px in 0..img.width {
+                if pixel(&img, px, py) != pixel(&plain, px, py) {
+                    assert!(
+                        px >= x && px < x + w && py >= y && py < y + height,
+                        "pixel {px},{py} outside the pill"
+                    );
+                }
+            }
+        }
+        support::check_golden(name, &img);
+    }
+}
+
 // ---------------------------------------------------------------- pictures
 
 /// `img` (premultiplied) as a PNG with straight alpha, which is what a PNG
@@ -469,6 +523,46 @@ fn pictures() {
                 act(&mut h, "open_palette");
                 let img = render_at(&mut h, now);
                 save("palette", &img);
+                // Toasts: what a program's copy says, then the copy
+                // action's own after a drag over part of a line.
+                let (mut h, s, now) = scene(&look);
+                let img = render_with_toast(&mut h, &s, now);
+                save("toast_program", &img);
+                let g = h.window.geometry();
+                let drag = |h: &mut Harness, kind, col: u16| {
+                    let r = g.cell_rect(col, 5);
+                    h.window.handle_input(
+                        &mut h.host,
+                        InputEvent::Mouse(MouseInput {
+                            kind,
+                            x: f64::from(r[0] + r[2] / 2),
+                            y: f64::from(r[1] + r[3] / 2),
+                            mods: Modifiers::NONE,
+                            clicks: 1,
+                        }),
+                    );
+                };
+                drag(&mut h, MouseInputKind::Press(MouseButton::Left), 1);
+                drag(&mut h, MouseInputKind::Motion, 28);
+                drag(&mut h, MouseInputKind::Release(MouseButton::Left), 28);
+                act(&mut h, "copy");
+                let img = render_at(&mut h, Instant::now());
+                assert_eq!(h.window.toast(), Some("Copied"));
+                save("toast_copied", &img);
+                // A window too narrow for the text: the pill shrinks and
+                // the text is cut.
+                let narrow = Look {
+                    cols: 26,
+                    rows: 10,
+                    ..look.clone()
+                };
+                let (mut h, _s) = window(&narrow);
+                h.output(SAMPLE.as_bytes());
+                h.input.feed(PROGRAM_COPY);
+                let now = Instant::now();
+                let img = render_at(&mut h, now);
+                assert!(h.window.toast_rect().is_some());
+                save("toast_narrow", &img);
             }
         }
     }
