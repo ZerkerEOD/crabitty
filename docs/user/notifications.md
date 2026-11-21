@@ -129,7 +129,8 @@ limits. A notification older than 60 s is dropped.
 Some actions answer with a short note at the bottom of the window. It goes away by itself after
 about a second and a half, and it takes no clicks or keys: what is under it works as usual.
 
-- "Copied", or "Copied 3 lines", after you copy a selection with the copy key or the menu.
+- "Copied", or "Copied 3 lines", after you copy a selection with the copy key or the menu, or
+  copy a command's output.
 - "Config reloaded" after "Reload Config" read your configuration without a problem.
 - "A program copied to the clipboard" when a program in the terminal put text on your clipboard
   (OSC 52) and `clipboard.osc52_write` allows it.

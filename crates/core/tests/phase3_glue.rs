@@ -523,6 +523,12 @@ fn shell_session(shell: &str) {
         "{:?}",
         l.host.clipboard
     );
+    // The copy is confirmed in the window.
+    assert!(
+        l.window.toast().is_some_and(|t| t.starts_with("Copied")),
+        "{:?}",
+        l.window.toast()
+    );
 
     // Push the prompts into the scrollback, then jump back to them.
     l.type_line(pane, "seq 1 60");

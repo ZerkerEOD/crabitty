@@ -241,7 +241,9 @@ impl TerminalWindow {
                 if action.id() == "copy_command_output"
                     && let Some(text) = self.selection_text_of(id)
                 {
+                    let said = super::toast::copied(&text);
                     host.set_clipboard(crate::ClipboardKind::Clipboard, text);
+                    self.show_toast(host, said, now);
                 }
                 host.request_redraw();
             }
