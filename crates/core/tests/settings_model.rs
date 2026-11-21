@@ -181,6 +181,19 @@ fn widgets_and_kinds_come_from_the_schema() {
         style.help
     );
     assert!(style.editable);
+    // Confirmations: a switch on the window page, described by what shows.
+    let toasts = r("window.toasts");
+    assert_eq!(
+        (toasts.title.as_str(), toasts.page),
+        ("Show confirmations", "window")
+    );
+    assert_eq!(toasts.widget, Widget::Toggle);
+    assert_eq!(toasts.kind, ValueKind::Bool);
+    assert_eq!(
+        toasts.help,
+        "A short note in the window when something like a copy has happened."
+    );
+    assert!(toasts.editable);
     assert_eq!(r("font.ligatures").widget, Widget::Toggle);
     assert_eq!(r("font.ligatures").kind, ValueKind::Bool);
     assert_eq!(

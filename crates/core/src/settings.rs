@@ -942,6 +942,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("window.blur", "window", "Blur behind the window"),
     ("window.backdrop", "window", "Windows backdrop"),
     ("window.style", "window", "Window style"),
+    ("window.toasts", "window", "Show confirmations"),
     ("instance.mode", "window", "Running copies"),
     ("instance.open", "window", "When launched again"),
     // Shell.
