@@ -263,7 +263,13 @@ impl TerminalWindow {
             ("open_palette", ActionArg::Mode(m)) => self.open_palette(host, m),
             ("open_settings", _) => host.open_settings(),
             ("open_config_file", _) => self.open_config_file(host)?,
-            ("reload_config", _) => self.reload_now(host)?,
+            ("reload_config", _) => {
+                // What an earlier reload said no longer holds.
+                self.clear_toast();
+                if self.reload_now(host)? {
+                    self.show_toast(host, super::toast::CONFIG_RELOADED.to_owned(), now);
+                }
+            }
             ("set_theme", ActionArg::Theme(name)) => self.set_theme(host, &name)?,
             // A shell with a theme chooser opens it; the others get the
             // themes palette.

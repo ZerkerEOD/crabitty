@@ -1325,7 +1325,7 @@ impl TerminalWindow {
     }
 
     /// The visible panes and their rectangles.
-    fn visible_rects(&self) -> Vec<(PaneId, Rect)> {
+    pub(super) fn visible_rects(&self) -> Vec<(PaneId, Rect)> {
         if self.single_view() {
             let g = self.renderer.geometry();
             vec![(

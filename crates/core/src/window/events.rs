@@ -326,8 +326,15 @@ impl TerminalWindow {
             }
             Event::ClipboardWrite { targets, data } => {
                 let text = osc52::write_text(&data);
-                for kind in osc52::write_targets(self.config.clipboard.osc52_write, targets) {
+                let kinds = osc52::write_targets(self.config.clipboard.osc52_write, targets);
+                // The user did not ask for this copy: say that it happened.
+                // An empty write only clears, nothing was copied.
+                let copied = !kinds.is_empty() && !data.is_empty();
+                for kind in kinds {
                     host.set_clipboard(kind, text.clone());
+                }
+                if copied {
+                    self.show_toast(host, super::toast::PROGRAM_COPIED.to_owned(), now);
                 }
             }
             Event::ClipboardReadRequest { id: req, targets } => {
@@ -677,6 +684,10 @@ impl TerminalWindow {
                         host.chrome_changed();
                     }
                     self.sync_grid();
+                }
+                // `window.toasts` is live: turned off, the one showing goes.
+                if !self.config.window.toasts {
+                    self.clear_toast();
                 }
                 // `tabs.title` is live: titles are made when asked for, so
                 // the new mode shows at once; the window title follows.

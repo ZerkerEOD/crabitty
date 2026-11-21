@@ -15,9 +15,9 @@
 //!
 //! Modules: `input` (keys, mouse, wheel, IME and the strip), `actions`
 //! (`perform`, tabs, splits, closing), `events` (wakes, pane events,
-//! config reloads), `overlays` (palette and search bars), `services`
-//! (notifications, links, themes, targeted font fallback, moving tabs
-//! between windows).
+//! config reloads), `overlays` (palette and search bars), `toast` (short
+//! confirmations over the content), `services` (notifications, links,
+//! themes, targeted font fallback, moving tabs between windows).
 
 mod actions;
 mod events;
@@ -45,6 +45,7 @@ mod sessions_ui;
 #[cfg(test)]
 mod strip_tests;
 mod title;
+mod toast;
 
 pub use services::DetachedTab;
 
@@ -97,8 +98,8 @@ pub struct RenderReport {
     /// The frame contained program output for the first time (startup
     /// trace mark `first_content_presented` follows on presentation).
     pub first_content: bool,
-    /// Render again no later than this (synchronized-update timeout); the
-    /// shell schedules a wake or a redraw.
+    /// Render again no later than this (synchronized-update timeout, the
+    /// end of a toast); the shell schedules a wake or a redraw.
     pub wake_at: Option<Instant>,
 }
 
@@ -470,6 +471,10 @@ pub struct TerminalWindow {
     blink_on: bool,
     next_blink: Option<Instant>,
     banner: Option<Banner>,
+    /// The confirmation showing (`toast`).
+    toast: Option<toast::Toast>,
+    /// A toast appeared, was replaced or went since the last frame.
+    toast_changed: bool,
     font_size: Option<f32>,
     next_token: u64,
     reads: HashMap<u64, (PaneId, ReadPurpose)>,
@@ -658,6 +663,8 @@ impl TerminalWindow {
             blink_on: true,
             next_blink: None,
             banner: None,
+            toast: None,
+            toast_changed: false,
             font_size: None,
             next_token: 1,
             reads: HashMap::new(),
@@ -1698,6 +1705,7 @@ impl TerminalWindow {
     ) -> Result<RenderReport, BackendError> {
         self.sync_grid();
         let pty_wake = self.flush_pty_sizes(now);
+        let toast_wake = self.toast_frame(now);
         let overlay = self.overlay_items();
         let (had_output, outcome, result) = if self.single_view() {
             let (had_output, outcome) = self.capture_single(now);
@@ -1782,12 +1790,12 @@ impl TerminalWindow {
         } else {
             outcome.wake_at
         };
-        let wake_at = match (wake_at, pty_wake) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let wake_at = [pty_wake, toast_wake]
+            .into_iter()
+            .flatten()
+            .fold(wake_at, |at, w| Some(at.map_or(w, |a| a.min(w))));
         Ok(RenderReport {
-            drew: outcome.changed,
+            drew: outcome.changed | std::mem::take(&mut self.toast_changed),
             first_content,
             wake_at,
         })

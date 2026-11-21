@@ -574,6 +574,8 @@ fn clipboard_reads_are_always_asked_and_writes_follow_the_policy() {
         host.clipboard,
         vec![(ClipboardKind::Clipboard, "copied".into())]
     );
+    // The window says so: nobody at this keyboard asked for that copy.
+    assert_eq!(w.toast(), Some("A program copied to the clipboard"));
 }
 
 /// `clipboard.osc52_write = "deny"` (threat model check 7): a session
@@ -601,6 +603,7 @@ fn osc52_write_deny_drops_session_pane_writes() {
     }
     w.on_wake(&mut host, Instant::now());
     assert!(host.clipboard.is_empty(), "{:?}", host.clipboard);
+    assert_eq!(w.toast(), None, "nothing was copied, nothing is said");
     link.push(SessionUpdate::ClipboardRead {
         id: 9,
         pane: b,

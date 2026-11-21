@@ -1669,6 +1669,20 @@ impl SearchBar {
         }
     }
 
+    /// The bar's box in `pane` (`x, y, width, height`, physical pixels):
+    /// one text row high at the pane's top right, at most 48 cells wide.
+    pub fn overlay_rect(pane: [f32; 4], m: &OverlayMetrics) -> [f32; 4] {
+        let (cw, ch) = (m.cell_width.max(1.0), m.cell_height.max(1.0));
+        let pad = (ch * 0.25).round();
+        let w = (48.0 * cw).min(pane[2] - 2.0 * cw).max(12.0 * cw);
+        [
+            pane[0] + (pane[2] - w - cw).max(0.0),
+            pane[1] + pad,
+            w,
+            ch + 2.0 * pad,
+        ]
+    }
+
     /// Overlay items: a bar at the top-right of `pane` (`x, y, width,
     /// height` in physical pixels) with the magnifier, the query (and IME
     /// pre-edit), the count or error, the case (`Aa`) and regex (`.*`)
@@ -1681,13 +1695,9 @@ impl SearchBar {
         preedit: Option<&str>,
     ) -> Vec<ChromeItem> {
         let mut out = Vec::new();
-        let (cw, ch) = (m.cell_width.max(1.0), m.cell_height.max(1.0));
-        let pad = (ch * 0.25).round();
+        let cw = m.cell_width.max(1.0);
         let b = m.scale.max(1.0).round();
-        let h = ch + 2.0 * pad;
-        let w = (48.0 * cw).min(pane[2] - 2.0 * cw).max(12.0 * cw);
-        let x = pane[0] + (pane[2] - w - cw).max(0.0);
-        let y = pane[1] + pad;
+        let [x, y, w, h] = Self::overlay_rect(pane, m);
         let rect = |r: [f32; 4], color: [u8; 4], kind| ChromeItem::Rect {
             rect: r,
             color,

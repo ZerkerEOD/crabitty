@@ -1001,6 +1001,13 @@ impl TerminalWindow {
         }
         let text = crate::osc52::write_text(data);
         host.set_clipboard(local_kind(kind), text);
+        if !data.is_empty() {
+            self.show_toast(
+                host,
+                super::toast::PROGRAM_COPIED.to_owned(),
+                Instant::now(),
+            );
+        }
     }
 
     /// An OSC 52 read from a session pane: always asked (spec 5.8; threat

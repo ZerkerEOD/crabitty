@@ -49,12 +49,15 @@ impl TerminalWindow {
         )
     }
 
-    /// Overlay items for the frame: the search bars of the visible panes,
-    /// then the palette on top.
+    /// Overlay items for the frame: the toast, the search bars of the
+    /// visible panes, then the palette on top.
     pub(super) fn overlay_items(&self) -> Vec<ChromeItem> {
         // Jobs indicators under the search bars and the palette
         // (background-tasks spec 7.3).
         let mut out = self.job_chip_items();
+        // The toast under them too: it never covers a field that has the
+        // keyboard.
+        out.extend(self.toast_items());
         out.extend(self.search_and_palette_items());
         // The high-risk indicator when there is no strip to carry it:
         // floating top right, drawn last (plugins spec 7.2).

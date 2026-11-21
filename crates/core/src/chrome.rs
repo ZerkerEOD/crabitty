@@ -676,8 +676,9 @@ pub mod glass {
     /// A tray card's border: the text colour. The card under the pointer
     /// takes the accent colour, opaque.
     pub const CARD_BORDER: f32 = 0.12;
-    /// The palette's and the search bar's background. Nothing blurs the
-    /// text under them, so they stay nearly opaque.
+    /// The palette's and the search bar's background, and a toast's fill
+    /// (the bar colour). Nothing blurs the text under them, so they stay
+    /// nearly opaque.
     pub const OVERLAY: f32 = 0.97;
     /// Their border: the text colour.
     pub const OVERLAY_BORDER: f32 = 0.16;
@@ -719,6 +720,10 @@ pub struct GlassColors {
     pub card: [u8; 4],
     /// Tray card border.
     pub card_border: [u8; 4],
+    /// A toast's fill.
+    pub toast: [u8; 4],
+    /// A toast's border.
+    pub toast_border: [u8; 4],
 }
 
 /// `c` at `alpha` (0..=1) of its own alpha.
@@ -816,6 +821,8 @@ impl ChromeColors {
             tray: tint(colors.bar, glass::TRAY),
             card: tint(fg, glass::CARD),
             card_border: tint(fg, glass::CARD_BORDER),
+            toast: tint(colors.bar, glass::OVERLAY),
+            toast_border: tint(fg, glass::OVERLAY_BORDER),
         });
         colors
     }
@@ -1381,6 +1388,86 @@ pub fn floating_indicator(
     let mut out = Vec::new();
     indicator_items(&mut out, r, label, scale);
     (r, out)
+}
+
+/// The fewest cells of text a toast is drawn with: three characters and
+/// the mark that the rest was cut.
+pub const TOAST_MIN_CELLS: u32 = 4;
+
+/// The space between a toast's end and its text: the round end and half
+/// a cell.
+fn toast_side(height: u32, cell_width: u32) -> u32 {
+    height / 2 + cell_width / 2
+}
+
+/// Where a toast goes: a pill one text row high (as high as the search
+/// bar) at the bottom centre of `area` (the window's content between the
+/// strip and the tray, physical pixels), one cell height above its lower
+/// edge. `cell` is the cell's width and height, `text_width` the width of
+/// the toast's text. The pill is as wide as its text needs and keeps a
+/// cell free on each side of the area; where the area is narrower than
+/// that the pill takes what there is and the text is cut. `None` when
+/// fewer than [`TOAST_MIN_CELLS`] cells of text would show or the area is
+/// not high enough: the toast is then not drawn.
+pub fn toast_rect(area: Rect, cell: (u32, u32), text_width: u32) -> Option<Rect> {
+    let (cw, ch) = (cell.0.max(1), cell.1.max(1));
+    let [ax, ay, aw, ah] = area;
+    let pad = (ch as f32 * 0.25).round() as u32;
+    let h = ch + 2 * pad;
+    let side = toast_side(h, cw);
+    let margin = ch;
+    let room = aw.checked_sub(2 * cw)?;
+    if room < 2 * side + TOAST_MIN_CELLS * cw || ah < h + margin {
+        return None;
+    }
+    let w = text_width.saturating_add(2 * side).min(room);
+    Some([ax + (aw - w) / 2, ay + ah - margin - h, w, h])
+}
+
+/// A toast in `pill` ([`toast_rect`]): one centred line of text on a
+/// rounded fill with a border. A solid window fills with the bar colour
+/// and borders with the divider colour. A glass window fills with the
+/// bar colour at [`glass::OVERLAY`], borders with the text colour at
+/// [`glass::OVERLAY_BORDER`] and adds a line in the accent colour along
+/// the bottom, between the round ends. The text is opaque in both and is
+/// cut with a trailing `…` when the pill is narrower than it.
+pub fn toast_items(
+    text: &str,
+    pill: Rect,
+    cell_width: u32,
+    colors: &ChromeColors,
+    scale: f32,
+) -> Vec<ChromeItem> {
+    let [x, y, w, h] = pill;
+    let radius = h / 2;
+    let line = px(1, scale).max(1);
+    let mut out = Vec::new();
+    match &colors.glass {
+        Some(g) => {
+            rounded(&mut out, pill, radius, g.toast);
+            rounded_outline(&mut out, pill, radius, line, g.toast_border);
+            let bar = px(metrics::ACCENT_BAR, scale).max(1);
+            if w > 2 * radius && h > 2 * (line + bar) {
+                out.push(solid(
+                    [x + radius, y + h - line - bar, w - 2 * radius, bar],
+                    colors.accent,
+                ));
+            }
+        }
+        None => {
+            rounded(&mut out, pill, radius, colors.bar);
+            rounded_outline(&mut out, pill, radius, line, colors.divider);
+        }
+    }
+    let side = toast_side(h, cell_width.max(1));
+    out.push(ChromeItem::Text(ChromeText {
+        text: text.to_owned(),
+        rect: rectf([x + side, y, w.saturating_sub(2 * side), h]),
+        color: colors.active_fg,
+        align: TextAlign::Center,
+        bold: false,
+    }));
+    out
 }
 
 #[cfg(test)]
@@ -2256,5 +2343,106 @@ mod tests {
         let mut out = Vec::new();
         rounded_outline(&mut out, [0, 0, 1, 1], 3, 1, [1, 1, 1, 9]);
         assert!(out.is_empty());
+    }
+
+    // ---------------------------------------------------------------- toast
+
+    /// The pill sits at the bottom centre, a cell height above the edge,
+    /// as wide as its text needs; a narrow area cuts it; below four cells
+    /// of text, or without the height, there is none.
+    #[test]
+    fn toast_sits_bottom_centre_and_gives_way_in_a_small_area() {
+        let cell = (10, 16);
+        // 16 + 2 * 4 high, 12 + 5 at each end.
+        let r = toast_rect([0, 30, 800, 400], cell, 60).unwrap();
+        assert_eq!(r, [(800 - 94) / 2, 30 + 400 - 16 - 24, 94, 24]);
+        // An area with an offset keeps the pill inside it.
+        let r = toast_rect([100, 0, 300, 200], cell, 60).unwrap();
+        assert_eq!(r, [100 + (300 - 94) / 2, 200 - 16 - 24, 94, 24]);
+        // Text wider than the area: a cell stays free on each side.
+        let r = toast_rect([0, 0, 200, 100], cell, 330).unwrap();
+        assert_eq!(r, [10, 100 - 16 - 24, 180, 24]);
+        // Four cells of text and the ends just fit; one pixel less does not.
+        let least = 2 * 10 + 2 * 17 + 4 * 10;
+        assert!(toast_rect([0, 0, least, 100], cell, 330).is_some());
+        assert_eq!(toast_rect([0, 0, least - 1, 100], cell, 330), None);
+        // The pill and the space under it need 40 pixels of height.
+        assert!(toast_rect([0, 0, 800, 40], cell, 60).is_some());
+        assert_eq!(toast_rect([0, 0, 800, 39], cell, 60), None);
+        assert_eq!(toast_rect([0, 0, 0, 0], cell, 60), None);
+        // Twice the scale, twice the size.
+        let r = toast_rect([0, 0, 1600, 800], (20, 32), 120).unwrap();
+        assert_eq!(r, [(1600 - 188) / 2, 800 - 32 - 48, 188, 48]);
+    }
+
+    /// Solid: the bar colour and the divider colour, opaque. Glass: the
+    /// bar colour nearly opaque, a faint border and the accent line. The
+    /// text is opaque, centred between the round ends, in both.
+    #[test]
+    fn toast_is_a_bordered_pill_with_an_accent_line_on_glass() {
+        let c = Colors::default();
+        let pill = [100, 50, 94, 24];
+        for scale in [1.0f32, 2.0] {
+            let solid_colors = ChromeColors::from_config(&c);
+            let items = toast_items("Copied", pill, 10, &solid_colors, scale);
+            let all = rects(&items);
+            assert!(
+                all.iter()
+                    .all(|(_, color)| *color == solid_colors.bar || *color == solid_colors.divider),
+                "{all:?}"
+            );
+            assert!(all.iter().any(|(_, color)| *color == solid_colors.divider));
+            // Inside the pill, and rounded: the top row is the narrowest.
+            for (r, _) in &all {
+                assert!(r[0] >= 100.0 && r[0] + r[2] <= 194.0, "{r:?}");
+                assert!(r[1] >= 50.0 && r[1] + r[3] <= 74.0, "{r:?}");
+            }
+            let fill: Vec<_> = all
+                .iter()
+                .filter(|(_, color)| *color == solid_colors.bar)
+                .collect();
+            let top = fill.iter().find(|(r, _)| r[1] == 50.0).unwrap();
+            assert!(top.0[2] < 94.0 && top.0[3] == 1.0, "{top:?}");
+            let text = items
+                .iter()
+                .find_map(|i| match i {
+                    ChromeItem::Text(t) => Some(t),
+                    _ => None,
+                })
+                .expect("the text");
+            assert_eq!(text.text, "Copied");
+            assert_eq!(text.rect, [117.0, 50.0, 60.0, 24.0]);
+            assert_eq!(text.align, TextAlign::Center);
+            assert_eq!(text.color, solid_colors.active_fg);
+            assert_eq!(text.color[3], 255);
+
+            let glass_colors = ChromeColors::glass(&c);
+            let g = glass_colors.glass.unwrap();
+            assert_eq!(g.toast[..3], glass_colors.bar[..3]);
+            assert_eq!(g.toast[3], alpha_of(glass::OVERLAY));
+            assert_eq!(g.toast_border[3], alpha_of(glass::OVERLAY_BORDER));
+            let items = toast_items("Copied", pill, 10, &glass_colors, scale);
+            let all = rects(&items);
+            let accent: Vec<_> = all
+                .iter()
+                .filter(|(_, color)| *color == glass_colors.accent)
+                .collect();
+            let line = px(1, scale) as f32;
+            let bar = px(metrics::ACCENT_BAR, scale) as f32;
+            assert_eq!(accent.len(), 1, "{all:?}");
+            assert_eq!(
+                accent[0].0,
+                [112.0, 74.0 - line - bar, 70.0, bar],
+                "between the round ends, inside the border"
+            );
+            assert!(all.iter().any(|(_, color)| *color == g.toast));
+            assert!(all.iter().any(|(_, color)| *color == g.toast_border));
+            assert!(
+                all.iter().all(|(_, color)| *color == g.toast
+                    || *color == g.toast_border
+                    || *color == glass_colors.accent),
+                "{all:?}"
+            );
+        }
     }
 }

@@ -200,7 +200,9 @@ impl TerminalWindow {
             Action::None => {}
             Action::Copy => {
                 if let Some(text) = self.selection_text() {
+                    let said = super::toast::copied(&text);
                     host.set_clipboard(ClipboardKind::Clipboard, text);
+                    self.show_toast(host, said, Instant::now());
                 }
             }
             Action::Paste => {

@@ -607,8 +607,10 @@ impl TerminalWindow {
         Ok(())
     }
 
-    /// `reload_config`: reads the files now.
-    pub(super) fn reload_now(&mut self, host: &mut dyn Host) -> Result<(), ActionError> {
+    /// `reload_config`: reads the files now. Returns whether they loaded
+    /// and were applied without a problem (no error, no warning, nothing
+    /// the window had to report in its banner).
+    pub(super) fn reload_now(&mut self, host: &mut dyn Host) -> Result<bool, ActionError> {
         let sources = self
             .process
             .config()
@@ -627,8 +629,9 @@ impl TerminalWindow {
                 diagnostics: r.diagnostics,
             },
         };
+        let applied = matches!(event, ReloadEvent::Applied { .. });
         self.config_reloaded(host, event);
-        Ok(())
+        Ok(applied && self.banner.is_none())
     }
 
     // ------------------------------------------------------------ windows
