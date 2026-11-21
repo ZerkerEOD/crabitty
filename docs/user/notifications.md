@@ -123,3 +123,22 @@ The `desktop` channel shows the notification in an attached GUI (or in every in-
 with `client.desktop_notifications = true`); when no client takes it, the daemon shows it
 through the desktop's notification service itself, under the `[notifications]` policy and rate
 limits. A notification older than 60 s is dropped.
+
+## Confirmations in the window
+
+Some actions answer with a short note at the bottom of the window. It goes away by itself after
+about a second and a half, and it takes no clicks or keys: what is under it works as usual.
+
+- "Copied", or "Copied 3 lines", after you copy a selection with the copy key or the menu.
+- "Config reloaded" after "Reload Config" read your configuration without a problem.
+- "A program copied to the clipboard" when a program in the terminal put text on your clipboard
+  (OSC 52) and `clipboard.osc52_write` allows it.
+
+Selecting text with `clipboard.copy_on_select` shows no note, and problems are still shown in
+the banner at the top of the window. To turn the notes off, switch off "Show confirmations"
+under Window in Settings, or set:
+
+```toml
+[window]
+toasts = false
+```
