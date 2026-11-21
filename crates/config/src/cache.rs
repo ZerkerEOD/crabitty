@@ -37,12 +37,12 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// (`[sessiond.listen]`, `[broker]`, `[services]`, `[sync]`) and
 /// `notify.accept_managed` (supporter-services spec 19). 8:
 /// `scrollback.max_memory`, and `scrollback.lines` may be unlimited (its
-/// encoding is unchanged). 9: `tabs.title`. 10: `window.style`. Version 5
-/// and 6 snapshots are migrated (the `v5` and `v6` modules: the new keys
-/// take their defaults); a version 7, 8 or 9 snapshot is not migrated and
-/// is simply not used (the header also names the build, so it only ever
-/// served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 10;
+/// encoding is unchanged). 9: `tabs.title`. 10: `window.style`. 11:
+/// `window.toasts`. Version 5 and 6 snapshots are migrated (the `v5` and
+/// `v6` modules: the new keys take their defaults); a version 7, 8, 9 or
+/// 10 snapshot is not migrated and is simply not used (the header also
+/// names the build, so it only ever served starts of the same build).
+pub const SNAPSHOT_VERSION: u32 = 11;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -540,7 +540,7 @@ impl From<Tabs8> for crate::model::Tabs {
     }
 }
 
-/// `[window]` up to snapshot version 9: without `style`.
+/// `[window]` up to snapshot version 9: without `style` and `toasts`.
 #[derive(Deserialize)]
 struct Window9 {
     columns: u16,

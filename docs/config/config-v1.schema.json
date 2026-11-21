@@ -2165,6 +2165,11 @@
           "$ref": "#/$defs/WindowStyle",
           "default": "solid",
           "description": "How the window is drawn. Glass shows what is behind the window\nthrough the background, the tab bar and the panels. It needs a\ncompositor that blurs what is behind a window to look right."
+        },
+        "toasts": {
+          "default": true,
+          "description": "A short note in the window when something like a copy has happened.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -2579,7 +2584,8 @@
         "opacity": 1.0,
         "padding": 2,
         "rows": 24,
-        "style": "solid"
+        "style": "solid",
+        "toasts": true
       },
       "description": "Window."
     }

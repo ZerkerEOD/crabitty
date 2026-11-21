@@ -148,6 +148,9 @@ backdrop = "auto"
 # background, the tab bar and the panels, and needs a compositor that
 # blurs to look right. (live)
 style = "solid"
+# Show a short note in the window when something like a copy has
+# happened. (live)
+toasts = true
 
 [shell]
 # Program; unset uses $SHELL then /bin/sh on Unix, and pwsh.exe,

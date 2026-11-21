@@ -121,6 +121,27 @@ fn window_style_reloads_as_a_live_change() {
 }
 
 #[test]
+fn window_toasts_reloads_as_a_live_change() {
+    let rig = Rig::new("toasts", Some("font.size = 12\n"));
+    std::fs::write(rig.file(), "font.size = 12\nwindow.toasts = false\n").unwrap();
+    let ev = rig.next();
+    let ReloadEvent::Applied {
+        config, changes, ..
+    } = ev
+    else {
+        panic!("{ev:#?}")
+    };
+    assert!(!config.window.toasts);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, "window.toasts");
+    assert_eq!(changes[0].scope, ApplyScope::Live);
+    // And back to the default by removing the key.
+    std::fs::write(rig.file(), "font.size = 12\n").unwrap();
+    assert!(rig.next_applied().window.toasts);
+    rig.assert_quiet();
+}
+
+#[test]
 fn atomic_rename_save_reloads_and_keeps_working() {
     let rig = Rig::new("rename", Some("font.size = 12\n"));
     atomic_write(&rig.file(), "font.size = 15\n");

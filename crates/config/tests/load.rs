@@ -119,6 +119,23 @@ fn window_style_is_solid_or_glass() {
 }
 
 #[test]
+fn window_toasts_is_on_unless_turned_off() {
+    assert!(Config::default().window.toasts);
+    let off = parse_str("[window]\ntoasts = false\n", Layer::User)
+        .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+        .config;
+    assert!(!off.window.toasts);
+    // Nothing else of `[window]` follows it.
+    assert_eq!(off.window.style, WindowStyle::Solid);
+    let on = parse_str("window.toasts = true\n", Layer::User)
+        .unwrap()
+        .config;
+    assert_eq!(on, Config::default());
+    let d = only_error(parse_str("[window]\ntoasts = \"no\"\n", Layer::User));
+    assert_eq!(at(&d), (2, 10), "{d}");
+}
+
+#[test]
 fn bad_colour_points_at_the_value() {
     let d = only_error(parse_str("colors.foreground = \"red\"\n", Layer::User));
     assert_eq!(at(&d), (1, 21), "{d}");

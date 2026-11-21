@@ -404,6 +404,8 @@ pub struct Window {
     /// through the background, the tab bar and the panels. It needs a
     /// compositor that blurs what is behind a window to look right.
     pub style: WindowStyle,
+    /// A short note in the window when something like a copy has happened.
+    pub toasts: bool,
 }
 
 impl Default for Window {
@@ -417,6 +419,7 @@ impl Default for Window {
             blur: false,
             backdrop: Backdrop::Auto,
             style: WindowStyle::Solid,
+            toasts: true,
         }
     }
 }

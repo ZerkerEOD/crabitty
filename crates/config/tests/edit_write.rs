@@ -169,6 +169,26 @@ fn window_style_is_written_and_refused_when_unknown() {
 }
 
 #[test]
+fn window_toasts_is_written_and_refused_when_not_a_boolean() {
+    let dir = TempDir::new("edit-toasts");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, START).unwrap();
+    let read = edit::read_config_file(&path).unwrap();
+    let stamp =
+        edit::write_user_file(&path, read.stamp, &[Edit::set("window.toasts", false)]).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(START), "{text}");
+    assert!(text.contains("[window]\ntoasts = false\n"), "{text}");
+    let r = edit::write_user_file(
+        &path,
+        Some(stamp),
+        &[Edit::set("window.toasts", "sometimes")],
+    );
+    assert!(matches!(r, Err(EditError::Invalid(_))), "{r:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
 fn invalid_result_writes_nothing() {
     let dir = TempDir::new("edit-invalid");
     let path = dir.join("config.toml");
