@@ -1980,6 +1980,16 @@ fn theme_chooser_under_xvfb() {
          shown=Some(4.5)/Some(\"4.5\") status=\"\"",
         "the slider starts at the default, the sample follows it before the save, the key is written"
     );
+    assert_eq!(
+        run.want("chooser_hard_to_read"),
+        "selected=true \
+         line=Some(\"Some colours of this theme are hard to read on its background: green, \
+         yellow, cyan. They are drawn darker.\") \
+         off=Some(\"Some colours of this theme are hard to read on its background: green, \
+         yellow, cyan.\") default=true default_line=None",
+        "a theme with colours that are hard to read says so, the line follows the slider, \
+         the default theme has none"
+    );
     assert_eq!(run.want("chooser_closed"), "closed=true windows=0");
     assert_eq!(
         run.want("chooser_settings_row"),
