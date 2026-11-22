@@ -6,7 +6,8 @@
 //! the search and the filter narrow the list; the keyboard moves through
 //! it and Enter uses the theme; the settings window's Theme row opens the
 //! chooser; the contrast slider redraws the sample and writes
-//! `colors.minimum_contrast`. Every step prints a `smoke chooser_<step>`
+//! `colors.minimum_contrast`; a theme with colours that are hard to read
+//! says so under the sample. Every step prints a `smoke chooser_<step>`
 //! line. With `SMOKE_SHOT_DIR` set, the window is saved as a picture with
 //! a dark theme, with a light theme, with the switch on and with a search
 //! typed.
@@ -448,6 +449,35 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         ),
     );
     shot(&win, &plan, &lines, "chooser-contrast");
+
+    // ---- colours that are hard to read: a theme that has some says so
+    // under the sample, the line follows the contrast slider, and the
+    // default theme has no line.
+    let weak = with(&|c| c.select("gruvbox-light").to_string());
+    sleep(300).await;
+    let told = with(&|c| format!("{:?}", c.hard_to_read()));
+    with(&|c| {
+        c.set_contrast(1.0);
+        String::new()
+    });
+    let off = with(&|c| format!("{:?}", c.hard_to_read()));
+    with(&|c| {
+        c.set_contrast(4.5);
+        String::new()
+    });
+    // The slider is back where it was; its save has passed.
+    sleep(500).await;
+    let plain = with(&|c| c.select(crabitty_config::model::DEFAULT_THEME).to_string());
+    sleep(300).await;
+    say(
+        &lines,
+        "chooser_hard_to_read",
+        format!(
+            "selected={weak} line={told} off={off} default={plain} default_line={}",
+            with(&|c| format!("{:?}", c.hard_to_read()))
+        ),
+    );
+    shot(&win, &plan, &lines, "chooser-hard-to-read");
 
     // ---- closing drops it; the settings row opens a new one.
     win.close();
