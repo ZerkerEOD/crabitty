@@ -873,6 +873,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "appearance",
         "Bold text in bright colours",
     ),
+    ("colors.minimum_contrast", "appearance", "Minimum contrast"),
     ("colors.accent", "appearance", "Accent colour"),
     ("colors.divider", "appearance", "Divider colour"),
     (

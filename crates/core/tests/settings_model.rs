@@ -194,6 +194,34 @@ fn widgets_and_kinds_come_from_the_schema() {
         "A short note in the window when something like a copy has happened."
     );
     assert!(toasts.editable);
+    // Minimum contrast: a number on the appearance page, in half steps.
+    let contrast = r("colors.minimum_contrast");
+    assert_eq!(
+        (contrast.title.as_str(), contrast.page),
+        ("Minimum contrast", "appearance")
+    );
+    assert_eq!(
+        contrast.widget,
+        Widget::Number {
+            min: 1.0,
+            max: 21.0,
+            integer: false
+        }
+    );
+    assert_eq!(
+        contrast.kind,
+        ValueKind::Float {
+            min: 1.0,
+            max: 21.0,
+            step: 0.5
+        }
+    );
+    assert_eq!(
+        contrast.help,
+        "Lightens or darkens text that a program draws too close to its background. \
+         1 leaves every colour as the program asked."
+    );
+    assert!(contrast.editable);
     assert_eq!(r("font.ligatures").widget, Widget::Toggle);
     assert_eq!(r("font.ligatures").kind, ValueKind::Bool);
     assert_eq!(

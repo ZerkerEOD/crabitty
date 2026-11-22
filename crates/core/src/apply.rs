@@ -109,6 +109,7 @@ pub fn render_options(config: &Config) -> RenderOptions {
     RenderOptions {
         padding: config.window.padding,
         bold_is_bright: c.bold_is_bright,
+        minimum_contrast: c.minimum_contrast,
         selection_bg: rgb(c.selection_background),
         selection_fg: c.selection_foreground.map(rgb),
         cursor_text: c.cursor_text.map(rgb),
@@ -302,6 +303,11 @@ mod tests {
         assert_eq!(font_config(&c, Some(1.0)).size_pt, 4.0);
         let r = render_options(&c);
         assert_eq!(r.padding, 7);
+        // The minimum contrast: the config's default, then what is set.
+        assert_eq!(r.minimum_contrast, 3.0);
+        c.colors.minimum_contrast = 4.5;
+        assert_eq!(render_options(&c).minimum_contrast, 4.5);
+        assert_eq!(render_options_for(&c, true).minimum_contrast, 4.5);
         assert_eq!(r.cursor_text, Some(Rgb::new(8, 8, 8)));
         let d = default_colors(&c);
         assert_eq!(d.palette[0], Rgb::new(1, 2, 3));
