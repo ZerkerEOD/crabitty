@@ -18,7 +18,7 @@ selection_foreground = "#ededed"
 palette = [
   "#1c1c1c", "#d7263d", "#5faf5f", "#d7af5f",
   "#5f87d7", "#af5f87", "#5fafaf", "#a3a3a3",
-  "#4a4a4a", "#ff4d5e", "#87d787", "#f0d58c",
+  "#5a5a5a", "#ff4d5e", "#87d787", "#f0d58c",
   "#87afff", "#d787af", "#87d7d7", "#ededed",
 ]
 accent = "#b3001b"

@@ -101,7 +101,7 @@ builtin_box_drawing = true
 # Palette entries 0 upwards, at most 256; missing entries keep the xterm
 # defaults. Setting it replaces the theme's whole palette.
 # palette = ["#1c1c1c", "#d7263d", "#5faf5f", "#d7af5f", "#5f87d7", "#af5f87", "#5fafaf", "#a3a3a3",
-#            "#4a4a4a", "#ff4d5e", "#87d787", "#f0d58c", "#87afff", "#d787af", "#87d7d7", "#ededed"]
+#            "#5a5a5a", "#ff4d5e", "#87d787", "#f0d58c", "#87afff", "#d787af", "#87d7d7", "#ededed"]
 # Draw bold text in the bright variant of palette colours 0-7.
 bold_is_bright = false
 # Lighten or darken text that a program draws too close to its
