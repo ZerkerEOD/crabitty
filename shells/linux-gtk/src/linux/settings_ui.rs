@@ -80,6 +80,19 @@ pub(crate) fn number_value(v: f64, integer: bool) -> Value {
     }
 }
 
+/// What the "Background opacity" row shows for the stored `value` and
+/// its highest value `max`. A glass window has the glass default while
+/// the setting is 1 and is never opaque: the row then shows the opacity
+/// the window has, and stops below 1.
+pub(crate) fn opacity_row(value: f64, max: f64, glass: bool) -> (f64, f64) {
+    if !glass {
+        return (value, max);
+    }
+    let shown = f64::from(crabitty_core::apply::glass_opacity(value as f32));
+    let highest = f64::from(crabitty_core::apply::GLASS_OPACITY_HIGHEST) / 100.0;
+    ((shown * 100.0).round() / 100.0, max.min(highest))
+}
+
 /// `#rrggbb` from a GDK colour.
 pub(crate) fn hex(c: &gdk::RGBA) -> String {
     let b = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -481,13 +494,21 @@ impl Inner {
                     _ => 1.0,
                 }
                 .max(if *integer { 1.0 } else { 0.01 });
-                let b = gtk4::SpinButton::with_range(*min, *max, step);
-                b.set_digits(if *integer { 0 } else { 2 });
                 let v = match &r.current {
                     Some(Value::Integer(i)) => *i as f64,
                     Some(Value::Float(f)) => *f,
                     _ => *min,
                 };
+                let (v, max) = if path == "window.opacity" {
+                    let glass = self.model.borrow().row("window.style").is_some_and(
+                        |s| matches!(&s.current, Some(Value::String(v)) if v == "glass"),
+                    );
+                    opacity_row(v, *max, glass)
+                } else {
+                    (v, *max)
+                };
+                let b = gtk4::SpinButton::with_range(*min, max, step);
+                b.set_digits(if *integer { 0 } else { 2 });
                 b.set_value(v);
                 let integer = *integer;
                 b.connect_value_changed(move |b| set(number_value(b.value(), integer)));
@@ -640,6 +661,21 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_opacity_row_shows_the_opacity_a_glass_window_has() {
+        // Solid: the setting as it is.
+        assert_eq!(opacity_row(1.0, 1.0, false), (1.0, 1.0));
+        assert_eq!(opacity_row(0.6, 1.0, false), (0.6, 1.0));
+        // Glass: the glass default for a setting of 1, the setting below
+        // it, and never up to 1.
+        let glass = f64::from(crabitty_core::apply::GLASS_OPACITY);
+        assert_eq!(
+            opacity_row(1.0, 1.0, true),
+            ((glass * 100.0).round() / 100.0, 0.95)
+        );
+        assert_eq!(opacity_row(0.6, 1.0, true), (0.6, 0.95));
+    }
 
     #[test]
     fn values_as_text() {
