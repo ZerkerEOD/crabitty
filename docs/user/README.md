@@ -12,7 +12,7 @@ Installing from source on Linux: [Installing](install.md).
 | [Sessions in the GUI](sessions-gui.md) | Session windows, opening them (new-tab menu, palette, links), parking panes in the tray, persistent profiles, banners |
 | [The session daemon](daemon.md) | How it starts, the systemd user unit, where its files live, limits, live upgrade |
 | [Notifications](notifications.md) | Rules, channels, secrets, private endpoints, confirmations in the window |
-| [Themes](themes.md) | The bundled themes, choosing one, following the system, your own themes |
+| [Themes](themes.md) | The bundled themes, choosing one, following the system, background opacity, text that is hard to read, your own themes |
 | [The relay](relay.md) | Being alerted when a host goes silent: enrol, watch, what an alert means |
 | [tmux](tmux.md) | Adopting tmux sessions, and what is refused |
 | [The agents plugin](agents.md) | Claude Code and Codex in session panes: what it reads, hooks, permissions |

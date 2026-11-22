@@ -35,8 +35,9 @@ right.
   use.
 - Type to search. "All", "Dark" and "Light" narrow the list. The arrow keys move through it.
 - Selecting a theme draws the sample in its colours: a prompt, a file listing, a change
-  summary, an error and a warning, the sixteen colours, selected text, search matches and
-  the cursor. Nothing changes in your terminals yet.
+  summary, an error and a warning, the sixteen colours, selected text, search matches, a
+  line of text close to the background colour and the cursor. Nothing changes in your
+  terminals yet.
 - "Use this theme" saves the theme. Enter and a double click do the same. Open windows change
   at once.
 
@@ -47,11 +48,54 @@ theme of the same family, or one of ours when the family has none. Select a them
 saves the selected theme as the only one.
 
 Below that, "Window style" and "Background opacity" set how the window is drawn. They are
-the same two settings as in Settings, under Window.
+the same two settings as in Settings, under Window. "Minimum contrast" is the setting of the
+same name in Settings, under Appearance, described under
+[Text that is hard to read](#text-that-is-hard-to-read). The sample follows its slider while
+you move it.
 
 Every choice is saved to the configuration file: the theme as `theme`, the window's look as
-`style` and `opacity` under `[window]`. Other lines and comments in the file stay as they
-are.
+`style` and `opacity` under `[window]`, the minimum contrast as `minimum_contrast` under
+`[colors]`. Other lines and comments in the file stay as they are.
+
+## Background opacity from the command palette
+
+The command palette has "More Opaque" and "More Transparent". Each one changes the
+background opacity by 5 % and saves it, so every window follows and the next start keeps
+it. A short note in the window says the new value. The steps stop at 30 % and at 100 %. In
+a glass window they stop at 95 %, because glass is never fully opaque.
+
+Neither has a key of its own. To give them keys, bind `opacity_up` and `opacity_down` under
+`[keybinds]` in the configuration file.
+
+## Text that is hard to read
+
+Some programs draw text in a colour close to the background, such as dark blue on black.
+The terminal draws such text lighter or darker, by just enough to read it. Text that
+already reads well keeps its colour exactly.
+
+How far text must stand out is the minimum contrast: a ratio from 1, which is no difference
+at all, to 21, which is black on white. The default is 3. Change it in Settings, under
+Appearance, with "Minimum contrast", with the slider in the theme chooser, or in the
+configuration file:
+
+```toml
+[colors]
+minimum_contrast = 4.5
+```
+
+Set it to 1 to switch it off. Every colour is then drawn as the program asked.
+
+Some things keep their colour at every setting:
+
+- Line-drawing, block and powerline characters. Programs build frames, pictures and prompt
+  segments from them, and a shape has to match the colour beside it.
+- Text that a program hides.
+- The cursor and the character under a block cursor.
+- An underline that has a colour of its own.
+- The tab strip, the command palette and the other parts of the window around the terminal.
+
+Selected text and search matches are checked against the colour of the selection or the
+match. Faint text is checked as it looks after it is faded.
 
 ## Our own themes
 
@@ -69,7 +113,9 @@ are.
 
 These keep the colours their projects publish. Where a project does not say which colour a
 tab or a search match gets, we picked one from its palette. Some of the light themes have a
-few colours that are faint on their background, as their projects made them.
+few colours that are faint on their background, as their projects made them. Text in those
+colours is drawn darker while the minimum contrast is on, as described under
+[Text that is hard to read](#text-that-is-hard-to-read).
 
 | Family | Theme | Name | Look |
 |---|---|---|---|
