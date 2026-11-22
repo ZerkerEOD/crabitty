@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crabitty_config::edit::{Edit, Table, Value};
-use crabitty_config::model::{Colors, DEFAULT_THEME, ThemeSetting};
+use crabitty_config::model::{Colors, DEFAULT_MINIMUM_CONTRAST, DEFAULT_THEME, ThemeSetting};
 use crabitty_core::chrome::ChromeColors;
 use crabitty_core::instance::{ThemeInfo, ThemePreview, ThemeRgb as Rgb};
 use crabitty_core::render::{contrast_ratio, ensure_contrast};
@@ -365,7 +365,10 @@ pub(crate) fn contrast_step(value: f64) -> f64 {
 
 /// `colors.minimum_contrast` for the slider's value.
 pub(crate) fn edit_contrast(value: f64) -> Edit {
-    Edit::set("colors.minimum_contrast", Value::Float(contrast_step(value)))
+    Edit::set(
+        "colors.minimum_contrast",
+        Value::Float(contrast_step(value)),
+    )
 }
 
 /// The slider's value for a `colors.minimum_contrast` value.
@@ -373,7 +376,7 @@ pub(crate) fn contrast_shown(v: Option<&Value>) -> f64 {
     contrast_step(match v {
         Some(Value::Float(f)) => *f,
         Some(Value::Integer(i)) => *i as f64,
-        _ => f64::from(Colors::default().minimum_contrast),
+        _ => f64::from(DEFAULT_MINIMUM_CONTRAST),
     })
 }
 
@@ -2002,10 +2005,11 @@ impl Inner {
     /// The minimum contrast the sample is drawn with: the slider's value,
     /// which is the setting's until the slider moves.
     fn sample_contrast(&self) -> f32 {
-        self.contrast.as_ref().map_or_else(
-            || Colors::default().minimum_contrast,
-            |c| contrast_step(c.control.value()) as f32,
-        )
+        self.contrast
+            .as_ref()
+            .map_or(DEFAULT_MINIMUM_CONTRAST, |c| {
+                contrast_step(c.control.value()) as f32
+            })
     }
 
     /// Draws the sample text in the colours last read, with the contrast
@@ -2660,7 +2664,12 @@ mod tests {
             assert_eq!(dark.drawn(role, 21.0), dark.of(role), "{role:?}");
         }
         // The markup carries the corrected colour.
-        let line = |m: &str| m.lines().find(|l| l.contains(SAMPLE_CLOSE)).unwrap().to_owned();
+        let line = |m: &str| {
+            m.lines()
+                .find(|l| l.contains(SAMPLE_CLOSE))
+                .unwrap()
+                .to_owned()
+        };
         assert_eq!(
             line(&sample_markup(&dark, 1.0)),
             format!("<span foreground=\"#000087\">{SAMPLE_CLOSE}</span>")

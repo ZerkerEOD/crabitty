@@ -292,6 +292,10 @@ pub struct Colors {
     pub letterbox: Option<ColorValue>,
 }
 
+/// The default of `colors.minimum_contrast`: enough to read text by,
+/// while colours a theme chose with care are rarely changed.
+pub const DEFAULT_MINIMUM_CONTRAST: f32 = 3.0;
+
 /// The default colours are the default theme, `crab-crimson`, as the
 /// loader resolves it (daily-driver spec 9.3; ADR 0001), so that
 /// `Config::default()` equals loading no file. A test in
@@ -325,7 +329,7 @@ impl Default for Colors {
                 c(0xed, 0xed, 0xed),
             ],
             bold_is_bright: false,
-            minimum_contrast: 3.0,
+            minimum_contrast: DEFAULT_MINIMUM_CONTRAST,
             accent: Some(c(0xb3, 0x00, 0x1b)),
             divider: Some(c(0x22, 0x22, 0x22)),
             tab_bar_background: Some(c(0x0a, 0x0a, 0x0a)),
