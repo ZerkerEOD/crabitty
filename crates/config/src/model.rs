@@ -250,6 +250,12 @@ pub struct Colors {
     /// Show bold text in the bright version of the first eight palette
     /// colours, as many older programs expect.
     pub bold_is_bright: bool,
+    /// Lightens or darkens text that a program draws too close to its
+    /// background. 1 leaves every colour as the program asked.
+    // A contrast ratio as WCAG 2 defines it, from 1 (no difference) to 21
+    // (black on white).
+    #[schemars(range(min = 1.0, max = 21.0))]
+    pub minimum_contrast: f32,
     /// Colour of the active tab marker, the focused pane's border and the
     /// highlighted entry in the command palette. When not set, the theme's
     /// colour is used.
@@ -319,6 +325,7 @@ impl Default for Colors {
                 c(0xed, 0xed, 0xed),
             ],
             bold_is_bright: false,
+            minimum_contrast: 3.0,
             accent: Some(c(0xb3, 0x00, 0x1b)),
             divider: Some(c(0x22, 0x22, 0x22)),
             tab_bar_background: Some(c(0x0a, 0x0a, 0x0a)),

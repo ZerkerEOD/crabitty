@@ -38,11 +38,12 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// `notify.accept_managed` (supporter-services spec 19). 8:
 /// `scrollback.max_memory`, and `scrollback.lines` may be unlimited (its
 /// encoding is unchanged). 9: `tabs.title`. 10: `window.style`. 11:
-/// `window.toasts`. Version 5 and 6 snapshots are migrated (the `v5` and
-/// `v6` modules: the new keys take their defaults); a version 7, 8, 9 or
-/// 10 snapshot is not migrated and is simply not used (the header also
-/// names the build, so it only ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 11;
+/// `window.toasts`. 12: `colors.minimum_contrast`. Version 5 and 6
+/// snapshots are migrated (the `v5` and `v6` modules: the new keys take
+/// their defaults); a version 7, 8, 9, 10 or 11 snapshot is not migrated
+/// and is simply not used (the header also names the build, so it only
+/// ever served starts of the same build).
+pub const SNAPSHOT_VERSION: u32 = 12;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -278,7 +279,7 @@ mod v5 {
                 search_match_foreground: c.search_match_foreground,
                 search_current_background: c.search_current_background,
                 search_current_foreground: c.search_current_foreground,
-                letterbox: None,
+                ..Self::default()
             }
         }
     }
@@ -375,7 +376,7 @@ mod v6 {
         profile: BTreeMap<String, m::Profile>,
         profile_detection: m::ProfileDetection,
         font: m::Font,
-        colors: m::Colors,
+        colors: super::Colors11,
         cursor: m::Cursor,
         window: super::Window9,
         shell: m::Shell,
@@ -470,7 +471,7 @@ mod v6 {
                 profile: c.profile,
                 profile_detection: c.profile_detection,
                 font: c.font,
-                colors: c.colors,
+                colors: c.colors.into(),
                 cursor: c.cursor,
                 window: c.window.into(),
                 shell: c.shell,
@@ -535,6 +536,57 @@ impl From<Tabs8> for crate::model::Tabs {
             new_tab_position: t.new_tab_position,
             working_directory: t.working_directory,
             confirm_close: t.confirm_close,
+            ..Self::default()
+        }
+    }
+}
+
+/// `[colors]` of snapshot versions 6 to 11: without `minimum_contrast`.
+#[derive(Deserialize)]
+struct Colors11 {
+    foreground: crate::ColorValue,
+    background: crate::ColorValue,
+    cursor: Option<crate::ColorValue>,
+    cursor_text: Option<crate::ColorValue>,
+    selection_background: crate::ColorValue,
+    selection_foreground: Option<crate::ColorValue>,
+    palette: Vec<crate::ColorValue>,
+    bold_is_bright: bool,
+    accent: Option<crate::ColorValue>,
+    divider: Option<crate::ColorValue>,
+    tab_bar_background: Option<crate::ColorValue>,
+    tab_active_background: Option<crate::ColorValue>,
+    tab_active_foreground: Option<crate::ColorValue>,
+    tab_inactive_foreground: Option<crate::ColorValue>,
+    search_match_background: Option<crate::ColorValue>,
+    search_match_foreground: Option<crate::ColorValue>,
+    search_current_background: Option<crate::ColorValue>,
+    search_current_foreground: Option<crate::ColorValue>,
+    letterbox: Option<crate::ColorValue>,
+}
+
+impl From<Colors11> for crate::model::Colors {
+    fn from(c: Colors11) -> Self {
+        Self {
+            foreground: c.foreground,
+            background: c.background,
+            cursor: c.cursor,
+            cursor_text: c.cursor_text,
+            selection_background: c.selection_background,
+            selection_foreground: c.selection_foreground,
+            palette: c.palette,
+            bold_is_bright: c.bold_is_bright,
+            accent: c.accent,
+            divider: c.divider,
+            tab_bar_background: c.tab_bar_background,
+            tab_active_background: c.tab_active_background,
+            tab_active_foreground: c.tab_active_foreground,
+            tab_inactive_foreground: c.tab_inactive_foreground,
+            search_match_background: c.search_match_background,
+            search_match_foreground: c.search_match_foreground,
+            search_current_background: c.search_current_background,
+            search_current_foreground: c.search_current_foreground,
+            letterbox: c.letterbox,
             ..Self::default()
         }
     }

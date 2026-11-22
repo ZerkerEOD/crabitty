@@ -136,6 +136,29 @@ fn window_toasts_is_on_unless_turned_off() {
 }
 
 #[test]
+fn minimum_contrast_is_three_unless_set_from_one_to_twenty_one() {
+    assert_eq!(Config::default().colors.minimum_contrast, 3.0);
+    for (text, want) in [("1", 1.0), ("1.0", 1.0), ("4.5", 4.5), ("21", 21.0)] {
+        let c = parse_str(&format!("[colors]\nminimum_contrast = {text}\n"), Layer::User)
+            .unwrap_or_else(|r| panic!("{text}: {:#?}", r.diagnostics))
+            .config;
+        assert_eq!(c.colors.minimum_contrast, want, "{text}");
+        // No colour follows it.
+        assert_eq!(c.colors.palette, Config::default().colors.palette);
+    }
+    for bad in ["0.9", "21.5", "-3", "\"high\"", "true", "nan", "inf"] {
+        let d = only_error(parse_str(
+            &format!("[colors]\nminimum_contrast = {bad}\n"),
+            Layer::User,
+        ));
+        assert_eq!(at(&d), (2, 20), "{bad}: {d}");
+        let mut c = Config::default();
+        c.colors.minimum_contrast = bad.parse().unwrap_or(0.0);
+        assert!(crabitty_config::validate(&c).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn bad_colour_points_at_the_value() {
     let d = only_error(parse_str("colors.foreground = \"red\"\n", Layer::User));
     assert_eq!(at(&d), (1, 21), "{d}");

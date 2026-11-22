@@ -163,6 +163,9 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "colors.selection_foreground" => field!(colors.selection_foreground),
         "colors.palette" => field!(colors.palette),
         "colors.bold_is_bright" => field!(colors.bold_is_bright),
+        "colors.minimum_contrast" => {
+            a.colors.minimum_contrast.to_bits() != b.colors.minimum_contrast.to_bits()
+        }
         "cursor.shape" => field!(cursor.shape),
         "cursor.blink" => field!(cursor.blink),
         "cursor.blink_interval_ms" => field!(cursor.blink_interval_ms),

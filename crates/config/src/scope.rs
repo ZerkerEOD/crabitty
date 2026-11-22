@@ -58,6 +58,7 @@ pub const SETTINGS: &[Setting] = &[
     s("colors.selection_foreground", Live),
     s("colors.palette", Live),
     s("colors.bold_is_bright", Live),
+    s("colors.minimum_contrast", Live),
     s("colors.accent", Live),
     s("colors.divider", Live),
     s("colors.tab_bar_background", Live),

@@ -104,6 +104,11 @@ builtin_box_drawing = true
 #            "#4a4a4a", "#ff4d5e", "#87d787", "#f0d58c", "#87afff", "#d787af", "#87d7d7", "#ededed"]
 # Draw bold text in the bright variant of palette colours 0-7.
 bold_is_bright = false
+# Lighten or darken text that a program draws too close to its
+# background, until the two have this contrast ratio (1 to 21; black on
+# white is 21). 1 leaves every colour as the program asked. Line-drawing,
+# block and powerline characters always keep their colour.
+minimum_contrast = 3.0
 # Chrome and search colours.
 # accent = "#b3001b"
 # divider = "#222222"

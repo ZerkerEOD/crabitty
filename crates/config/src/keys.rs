@@ -223,6 +223,13 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
         },
     ),
     ("colors.bold_is_bright", Bool),
+    (
+        "colors.minimum_contrast",
+        Float {
+            min: 1.0,
+            max: 21.0,
+        },
+    ),
     ("colors.accent", Color),
     ("colors.divider", Color),
     ("colors.tab_bar_background", Color),

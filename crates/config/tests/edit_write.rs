@@ -189,6 +189,30 @@ fn window_toasts_is_written_and_refused_when_not_a_boolean() {
 }
 
 #[test]
+fn minimum_contrast_is_written_and_refused_out_of_range() {
+    let dir = TempDir::new("edit-contrast");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, START).unwrap();
+    let read = edit::read_config_file(&path).unwrap();
+    let stamp = edit::write_user_file(
+        &path,
+        read.stamp,
+        &[Edit::set("colors.minimum_contrast", 4.5)],
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(START), "{text}");
+    assert!(text.contains("minimum_contrast = 4.5\n"), "{text}");
+    let r = edit::write_user_file(
+        &path,
+        Some(stamp),
+        &[Edit::set("colors.minimum_contrast", 0.5)],
+    );
+    assert!(matches!(r, Err(EditError::Invalid(_))), "{r:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
 fn invalid_result_writes_nothing() {
     let dir = TempDir::new("edit-invalid");
     let path = dir.join("config.toml");

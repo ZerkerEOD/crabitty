@@ -1243,6 +1243,7 @@ pub fn validate(config: &Config) -> Result<(), String> {
         i64::from(c.notifications.command_finished_seconds),
     )?;
     for (path, value) in [
+        ("colors.minimum_contrast", c.colors.minimum_contrast),
         ("window.opacity", c.window.opacity),
         ("splits.inactive_dim", c.splits.inactive_dim),
     ] {
@@ -1331,6 +1332,8 @@ mod tests {
             Box::new(|c| c.version = 0),
             Box::new(|c| c.font.size = f32::NAN),
             Box::new(|c| c.font.size = 3.0),
+            Box::new(|c| c.colors.minimum_contrast = 0.5),
+            Box::new(|c| c.colors.minimum_contrast = f32::NAN),
             Box::new(|c| c.cursor.blink_interval_ms = 99),
             Box::new(|c| c.window.columns = 1),
             Box::new(|c| c.window.rows = 0),
