@@ -15,6 +15,9 @@
 //!   `<config dir>/themes/<name>.toml` and take precedence by name.
 //!   [`catalog`] lists both with a [`Preview`] for the palette and the
 //!   settings screen.
+//! - **The contrast rule** ([`contrast_misses`]) names the colours of a
+//!   set that are hard to read on its background. It binds our own
+//!   themes; a chooser uses it to say so about any theme.
 //! - **Importers** ([`import`]) convert other terminals' scheme files into
 //!   [`Theme`]s, from the formats' published documentation only
 //!   (clean-room). They run on demand (palette action, the
@@ -29,11 +32,13 @@
 
 mod catalog;
 mod color;
+mod contrast;
 mod format;
 pub mod import;
 
 pub use catalog::{Listed, Origin, Preview, catalog};
 pub use color::{XTERM_16, contrast_ratio};
+pub use contrast::{ContrastMiss, PALETTE_CONTRAST, TEXT_CONTRAST, contrast_misses};
 pub use format::{
     MAX_NAME_BYTES, MAX_PALETTE, Problem, ProblemSeverity, is_valid_name, parse_checked, slug,
     title_from_name,

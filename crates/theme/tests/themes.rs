@@ -1,29 +1,25 @@
 //! The theme format, the bundled themes and the catalogue.
 
 use crabitty_theme::{
-    MAX_THEME_BYTES, OWN_THEMES, ProblemSeverity, Rgb, Theme, ThemeColors, ThemeError, Variant,
-    bundled, catalog, contrast_ratio, find_bundled, parse, parse_checked, to_toml,
-    to_toml_with_comments,
+    ContrastMiss, MAX_THEME_BYTES, OWN_THEMES, ProblemSeverity, Rgb, Theme, ThemeColors,
+    ThemeError, Variant, bundled, catalog, contrast_misses, find_bundled, parse, parse_checked,
+    to_toml, to_toml_with_comments,
 };
 
-/// Where `theme` misses the contrast rule: 4.5:1 for foreground on
-/// background, 3:1 for each of palette 1 to 6 and 9 to 14 on the
-/// background. Each entry names the colour and its ratio.
-fn contrast_misses(theme: &Theme) -> Vec<String> {
+/// Where `theme` misses the contrast rule ([`contrast_misses`]): 4.5:1
+/// for foreground on background, 3:1 for each of palette 1 to 6 and 9 to
+/// 14 on the background.
+fn misses_of(theme: &Theme) -> Vec<ContrastMiss> {
     let c = &theme.colors;
-    let (fg, bg) = (c.foreground.unwrap(), c.background.unwrap());
-    let mut out = Vec::new();
-    let r = contrast_ratio(fg, bg);
-    if r < 4.5 {
-        out.push(format!("foreground {r:.2}"));
+    contrast_misses(c.foreground.unwrap(), c.background.unwrap(), &c.palette)
+}
+
+/// A miss as the reports below name it: the colour and its ratio.
+fn named(m: &ContrastMiss) -> String {
+    match m.palette {
+        None => format!("foreground {:.2}", m.ratio),
+        Some(i) => format!("palette {i} {:.2}", m.ratio),
     }
-    for i in (1..=6).chain(9..=14) {
-        let r = contrast_ratio(c.palette[i], bg);
-        if r < 3.0 {
-            out.push(format!("palette {i} {r:.2}"));
-        }
-    }
-    out
 }
 
 /// Spec section 9.3: "Every bundled theme meets WCAG 2.x contrast 4.5:1
@@ -47,16 +43,16 @@ fn every_theme_of_our_own_meets_the_contrast_rule() {
             "{}: sixteen ANSI colours",
             b.name
         );
-        let mut misses = contrast_misses(&t);
+        let mut misses = misses_of(&t);
         if b.name == "classic" {
             let before = misses.len();
-            misses.retain(|m| !m.starts_with("palette 4 "));
+            misses.retain(|m| m.palette != Some(4));
             assert!(
                 misses.len() < before,
                 "the classic exception is no longer needed"
             );
         }
-        failures.extend(misses.into_iter().map(|m| format!("{}: {m}", b.name)));
+        failures.extend(misses.iter().map(|m| format!("{}: {}", b.name, named(m))));
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
@@ -151,7 +147,7 @@ fn themes_of_other_projects_are_bundled_whole() {
 fn themes_of_other_projects_that_miss_the_contrast_rule() {
     let mut report = Vec::new();
     for b in &bundled()[OWN_THEMES..] {
-        let misses = contrast_misses(&b.theme().unwrap());
+        let misses: Vec<String> = misses_of(&b.theme().unwrap()).iter().map(named).collect();
         if !misses.is_empty() {
             report.push(format!("{}: {}", b.name, misses.join(", ")));
         }
