@@ -739,6 +739,16 @@ fn finish(
                     *slot = None;
                 }
             }
+            if let Some(message) = text_contrast_warning(&config.colors) {
+                diags.push(Diagnostic {
+                    severity: Severity::Warning,
+                    layer: Layer::Defaults,
+                    file: None,
+                    line: 0,
+                    column: 0,
+                    message,
+                });
+            }
             Ok(Loaded {
                 config,
                 warnings: diags,
@@ -761,6 +771,30 @@ fn finish(
             Err(Rejected { diagnostics: diags })
         }
     }
+}
+
+/// The contrast of text on the background below which a load warns. Lower
+/// than a theme of our own must reach, so a quiet choice that can still be
+/// read does not warn at every start.
+const READABLE_TEXT_CONTRAST: f64 = 3.0;
+
+/// The warning for colours in force (the theme with `[colors]` applied)
+/// whose text is hard to read on the background. Only this pair is
+/// judged: well-known themes have palette colours close to their
+/// background.
+fn text_contrast_warning(colors: &crate::model::Colors) -> Option<String> {
+    let rgb = |c: crate::ColorValue| crabitty_theme::Rgb(c.r, c.g, c.b);
+    let ratio = crabitty_theme::contrast_ratio(rgb(colors.foreground), rgb(colors.background));
+    if ratio >= READABLE_TEXT_CONTRAST {
+        return None;
+    }
+    // Cut, not rounded, to one decimal: a ratio just under the limit is
+    // not shown as the limit.
+    let shown = (ratio * 10.0).floor() / 10.0;
+    Some(format!(
+        "The text colour is hard to read on the background colour (contrast {shown:.1} to 1). \
+         Change `colors.foreground` or `colors.background`, or choose another theme."
+    ))
 }
 
 /// The optional colour field named by a `[colors]` key.

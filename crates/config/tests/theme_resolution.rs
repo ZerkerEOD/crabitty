@@ -432,3 +432,60 @@ fn theme_dir_is_next_to_the_user_file() {
     assert_eq!(s.theme_dir().as_deref(), Some(Path::new("/x/y/themes")));
     assert_eq!(Sources::default().theme_dir(), None);
 }
+
+/// The warning for text that is hard to read on the background, with the
+/// contrast it names.
+fn hard_to_read(contrast: &str) -> String {
+    format!(
+        "The text colour is hard to read on the background colour (contrast {contrast} to 1). \
+         Change `colors.foreground` or `colors.background`, or choose another theme."
+    )
+}
+
+#[test]
+fn text_close_to_the_background_warns_once() {
+    // On the default theme's black.
+    let l = parse_str("[colors]\nforeground = \"#333333\"\n", Layer::User).unwrap();
+    assert_eq!(l.warnings.len(), 1, "{:#?}", l.warnings);
+    let w = &l.warnings[0];
+    assert_eq!(w.severity, Severity::Warning);
+    assert_eq!(w.message, hard_to_read("1.6"));
+    assert_eq!((w.file.as_deref(), w.line), (None, 0));
+    // The colours in force are judged: a theme's background with a text
+    // colour from another layer.
+    let rig = Rig::new("contrast");
+    rig.user("theme = \"sand-dollar\"\n");
+    let l = load(&rig.sources(&["colors.foreground=\"#eeeeee\""], None)).unwrap();
+    let messages: Vec<&str> = l.warnings.iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(
+        messages[0].starts_with("The text colour is hard to read"),
+        "{messages:#?}"
+    );
+    // The same colour twice is 1 to 1.
+    let same = "[colors]\nforeground = \"#101010\"\nbackground = \"#101010\"\n";
+    let l = parse_str(same, Layer::User).unwrap();
+    assert_eq!(l.warnings.len(), 1, "{:#?}", l.warnings);
+    assert_eq!(l.warnings[0].message, hard_to_read("1.0"));
+    // Just under 3 to 1 is not shown as 3.0; at 3 to 1 nothing is said.
+    let l = parse_str("[colors]\nforeground = \"#595959\"\n", Layer::User).unwrap();
+    assert_eq!(l.warnings.len(), 1, "{:#?}", l.warnings);
+    assert_eq!(l.warnings[0].message, hard_to_read("2.9"));
+    let l = parse_str("[colors]\nforeground = \"#5a5a5a\"\n", Layer::User).unwrap();
+    assert!(l.warnings.is_empty(), "{:#?}", l.warnings);
+    // Palette colours close to the background do not warn.
+    let weak = "[colors]\npalette = [\"#000000\", \"#010101\", \"#020202\"]\n";
+    let l = parse_str(weak, Layer::User).unwrap();
+    assert!(l.warnings.is_empty(), "{:#?}", l.warnings);
+}
+
+#[test]
+fn the_default_config_and_every_bundled_theme_do_not_warn() {
+    let l = load(&Sources::default()).unwrap();
+    assert!(l.warnings.is_empty(), "{:#?}", l.warnings);
+    for b in crabitty_theme::bundled() {
+        let l = parse_str(&format!("theme = \"{}\"\n", b.name), Layer::User).unwrap();
+        assert_eq!(l.config.theme, ThemeSetting::Name(b.name.into()));
+        assert!(l.warnings.is_empty(), "{}: {:#?}", b.name, l.warnings);
+    }
+}
