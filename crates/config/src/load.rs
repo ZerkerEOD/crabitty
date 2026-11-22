@@ -773,15 +773,15 @@ fn finish(
     }
 }
 
-/// The contrast of text on the background below which a load warns. Lower
-/// than a theme of our own must reach, so a quiet choice that can still be
-/// read does not warn at every start.
+/// The contrast of text on the background below which a load warns. It
+/// is less than the theme contrast rule asks of text: a soft theme is a
+/// choice, and the warning is for text that is a strain to read.
 const READABLE_TEXT_CONTRAST: f64 = 3.0;
 
 /// The warning for colours in force (the theme with `[colors]` applied)
-/// whose text is hard to read on the background. Only this pair is
-/// judged: well-known themes have palette colours close to their
-/// background.
+/// whose text is hard to read on the background. The palette is not
+/// judged here: some bundled themes of other projects have palette
+/// colours that miss the rule, and each start with one would warn.
 fn text_contrast_warning(colors: &crate::model::Colors) -> Option<String> {
     let rgb = |c: crate::ColorValue| crabitty_theme::Rgb(c.r, c.g, c.b);
     let ratio = crabitty_theme::contrast_ratio(rgb(colors.foreground), rgb(colors.background));

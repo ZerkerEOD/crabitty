@@ -3,8 +3,8 @@
 //!
 //! Text on the background needs [`TEXT_CONTRAST`]; palette entries 1 to 6
 //! and 9 to 14 on the background need [`PALETTE_CONTRAST`]. Entries 0, 7,
-//! 8 and 15 are the blacks and the whites, which sit near the background
-//! by design in a dark or in a light theme, so they are not judged.
+//! 8 and 15 are not judged: a theme's black or white is meant to be
+//! close to a dark or to a light background.
 
 use crate::{Preview, Rgb, contrast_ratio};
 
