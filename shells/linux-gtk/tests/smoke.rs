@@ -1974,6 +1974,12 @@ fn theme_chooser_under_xvfb() {
         "glass is written, the chooser turns to glass, the slider shows the glass default"
     );
     assert_eq!(run.want("chooser_opacity"), "saved=true status=\"\"");
+    assert_eq!(
+        run.want("chooser_contrast"),
+        "start=Some(3.0)/Some(\"3\") followed=true unsaved=true saved=true \
+         shown=Some(4.5)/Some(\"4.5\") status=\"\"",
+        "the slider starts at the default, the sample follows it before the save, the key is written"
+    );
     assert_eq!(run.want("chooser_closed"), "closed=true windows=0");
     assert_eq!(
         run.want("chooser_settings_row"),
