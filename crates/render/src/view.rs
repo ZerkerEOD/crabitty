@@ -35,6 +35,12 @@ pub struct RenderOptions {
     pub padding: u16,
     /// Draw SGR 1 text in palette colours 0-7 with colours 8-15.
     pub bold_is_bright: bool,
+    /// `colors.minimum_contrast`: text whose contrast ratio against its
+    /// cell's background is below this is drawn lighter or darker until it
+    /// reaches it ([`ensure_contrast`](crate::ensure_contrast)). 1 draws
+    /// every colour as the program asked, which is the default here; the
+    /// config's own default is higher.
+    pub minimum_contrast: f32,
     /// Selection background.
     pub selection_bg: Rgb,
     /// Selection foreground; `None` keeps each cell's foreground.
@@ -56,6 +62,7 @@ impl Default for RenderOptions {
         Self {
             padding: 2,
             bold_is_bright: false,
+            minimum_contrast: 1.0,
             selection_bg: Rgb::new(0x44, 0x44, 0x66),
             selection_fg: None,
             cursor_text: None,

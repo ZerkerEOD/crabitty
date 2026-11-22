@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use crabitty_text::Scale;
+use crabitty_vt_core::grid::Rgb;
 use crabitty_vt_core::term::CursorShape;
 use crabitty_vt_core::{Config, Size, Terminal};
 
@@ -810,6 +811,109 @@ fn bold_is_bright_option_recaptures() {
     let c1 = r.prepare_frame(CAPS).frame().passes[0].glyphs[0].color;
     assert_eq!(c0, [0xcd, 0, 0, 255]);
     assert_eq!(c1, [0xff, 0, 0, 255]);
+}
+
+#[test]
+fn minimum_contrast_option_recaptures() {
+    // Colour 17 of the 256-colour table on the black default background.
+    let mut t = term(4, 1, b"\x1b[?25l\x1b[38;5;17ma");
+    let mut r = renderer_for(&t, 1.0, RenderOptions::default());
+    r.capture(&mut t, &view(), Instant::now());
+    let c0 = r.prepare_frame(CAPS).frame().passes[0].glyphs[0].color;
+    r.set_options(RenderOptions {
+        minimum_contrast: 3.0,
+        ..RenderOptions::default()
+    });
+    let o = r.capture(&mut t, &view(), Instant::now());
+    assert!(o.changed);
+    let c1 = r.prepare_frame(CAPS).frame().passes[0].glyphs[0].color;
+    assert_eq!(c0, [0, 0, 0x5f, 255]);
+    assert_eq!(c1, [0x53, 0x53, 0x93, 255]);
+}
+
+#[test]
+fn minimum_contrast_leaves_hidden_text_hidden() {
+    let mut t = term(4, 1, b"\x1b[?25l\x1b[8;4;38;5;17ma");
+    let mut r = renderer_for(
+        &t,
+        1.0,
+        RenderOptions {
+            minimum_contrast: 3.0,
+            ..RenderOptions::default()
+        },
+    );
+    r.capture(&mut t, &view(), Instant::now());
+    let p = r.prepare_frame(CAPS);
+    let f = p.frame();
+    assert!(f.passes[0].glyphs.is_empty());
+    assert!(f.passes[0].above.is_empty() && f.passes[0].below.is_empty());
+}
+
+/// The cursor's colour and the colour of the character under a block
+/// cursor are the user's or the program's own and stay as they are. A
+/// cursor without a colour of its own takes the colour its cell's text
+/// is drawn in.
+#[test]
+fn minimum_contrast_leaves_the_cursor_colours() {
+    let at_three = || RenderOptions {
+        minimum_contrast: 3.0,
+        cursor_text: Some(Rgb::new(0, 0, 0x10)),
+        ..RenderOptions::default()
+    };
+    // OSC 12: a dark blue cursor, on a dark blue letter.
+    let mut t = term(4, 1, b"\x1b]12;rgb:00/00/5f\x07\x1b[38;5;17mab\x1b[1;1H");
+    let mut r = renderer_for(&t, 1.0, at_three());
+    r.capture(&mut t, &view(), Instant::now());
+    let p = r.prepare_frame(CAPS);
+    let f = p.frame();
+    let block = f.passes[0].below.last().expect("the block cursor");
+    assert_eq!(block.color, [0, 0, 0x5f, 255]);
+    assert_eq!(f.passes[0].glyphs[0].color, [0, 0, 0x10, 255]);
+    assert_eq!(f.passes[0].glyphs[1].color, [0x53, 0x53, 0x93, 255]);
+    drop(p);
+    // No cursor colour: the block is drawn in the text colour shown.
+    let mut t = term(4, 1, b"\x1b[38;5;17mab\x1b[1;1H");
+    let mut r = renderer_for(&t, 1.0, at_three());
+    r.capture(&mut t, &view(), Instant::now());
+    let p = r.prepare_frame(CAPS);
+    let f = p.frame();
+    let block = f.passes[0].below.last().expect("the block cursor");
+    assert_eq!(block.color, [0x53, 0x53, 0x93, 255]);
+    assert_eq!(f.passes[0].glyphs[0].color, [0, 0, 0x10, 255]);
+}
+
+/// Text being composed is drawn in the default text colour on the default
+/// background, and is kept readable like the cells around it.
+#[test]
+fn minimum_contrast_covers_composed_text() {
+    // OSC 10 and 11: nearly black text on black.
+    let dark = b"\x1b]10;rgb:10/10/10\x07\x1b]11;rgb:00/00/00\x07";
+    let pe = Preedit {
+        text: "ab".into(),
+        caret: None,
+        highlight: None,
+    };
+    let v = ViewInput {
+        preedit: Some(&pe),
+        ..view()
+    };
+    let colour = |minimum: f32| {
+        let mut t = term(10, 2, dark);
+        let mut r = renderer_for(
+            &t,
+            1.0,
+            RenderOptions {
+                minimum_contrast: minimum,
+                ..RenderOptions::default()
+            },
+        );
+        r.capture(&mut t, &v, Instant::now());
+        let p = r.prepare_frame(CAPS);
+        let o = &p.frame().passes[1];
+        (o.glyphs[0].color, o.above[0].color)
+    };
+    assert_eq!(colour(1.0), ([0x10, 0x10, 0x10, 255], [0x10, 0x10, 0x10, 255]));
+    assert_eq!(colour(3.0), ([0x5a, 0x5a, 0x5a, 255], [0x5a, 0x5a, 0x5a, 255]));
 }
 
 #[test]

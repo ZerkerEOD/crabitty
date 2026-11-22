@@ -15,6 +15,7 @@ use crabitty_vt_core::grid::{CellFlags, LineAttr, RowRef};
 use crabitty_vt_core::grid::Underline;
 
 use crate::color::{Colors, Paint, resolve_marked};
+use crate::contrast::keeps_its_colour;
 use crate::view::HighlightColors;
 use crate::{Highlight, HighlightKind, RenderOptions, Span};
 
@@ -120,6 +121,9 @@ impl RowContent {
         let mut last_style = None;
         let mut last_mark = Mark::default();
         let mut last_paint = Paint::default();
+        // The run's paint as the program asked for it, where the minimum
+        // contrast changed the text colour.
+        let mut last_asked = None;
         for cell in row.cells() {
             let col = self.paints.len() as u16;
             let mark = Mark::at(col, selected, marks);
@@ -138,14 +142,23 @@ impl RowContent {
                         _ => None,
                     }
                 };
-                let mut p = resolve_marked(style, colors, colours, opts);
+                let (mut p, mut asked) = resolve_marked(style, colors, colours, opts);
+                let corrected = p != asked;
                 if mark.link && p.underline == Underline::None {
                     p.underline = Underline::Single;
+                    asked.underline = Underline::Single;
                 }
                 last_style = Some(sid);
                 last_mark = mark;
                 last_paint = p;
+                last_asked = corrected.then_some(asked);
                 p
+            };
+            // Shapes that programs build pictures and prompts from keep
+            // their colour; decided per cell, the run is resolved once.
+            let paint = match last_asked {
+                Some(asked) if cell.cell().ch().is_some_and(keeps_its_colour) => asked,
+                _ => paint,
             };
             self.paints.push(paint);
             let flags = cell.flags();
@@ -308,6 +321,105 @@ mod tests {
             ]
         );
         assert!(r.is_blank(5) && !r.is_blank(2) && !r.is_blank(0));
+    }
+
+    /// Colours 17 and 16 of the 256-colour table on the black default
+    /// background, with line-drawing, block and powerline characters
+    /// between the letters.
+    const DARK: &str = "\x1b[38;5;17ma\u{2502}b\u{2588}\x1b[38;5;16mc\u{1FB00}d\u{E0B0}";
+
+    fn cap_at(t: &Terminal, minimum: f32, sel: &[Span], marks: &[Highlight]) -> RowContent {
+        let mut r = RowContent::default();
+        r.capture(
+            t.grid().active_row(0).unwrap(),
+            &Colors::from_terminal(t),
+            &RenderOptions {
+                minimum_contrast: minimum,
+                ..RenderOptions::default()
+            },
+            sel,
+            marks,
+            &HighlightColors::default(),
+            None,
+            false,
+        );
+        r
+    }
+
+    #[test]
+    fn shapes_keep_their_colour_in_a_run_of_corrected_text() {
+        use crabitty_vt_core::grid::Rgb;
+        let t = term(12, 1, DARK.as_bytes());
+        let asked = cap_at(&t, 1.0, &[], &[]);
+        let drawn = cap_at(&t, 3.0, &[], &[]);
+        let blue = Rgb::new(0, 0, 0x5f);
+        let black = Rgb::new(0, 0, 0);
+        let col_of = |ch: &str| {
+            let c = drawn
+                .clusters
+                .iter()
+                .find(|c| drawn.cluster_text(c) == ch)
+                .unwrap_or_else(|| panic!("{ch}"));
+            usize::from(c.col)
+        };
+        // Off: every cell as the program asked.
+        for ch in ["a", "\u{2502}", "b", "\u{2588}"] {
+            assert_eq!(asked.paints[col_of(ch)].fg, blue, "{ch}");
+        }
+        // On: the letters are lightened, the shapes between them are not.
+        for (ch, was) in [("a", blue), ("b", blue), ("c", black), ("d", black)] {
+            let p = drawn.paints[col_of(ch)];
+            assert_ne!(p.fg, was, "{ch}");
+            assert!(crate::contrast_ratio(p.fg, p.bg) >= 3.0, "{ch}");
+            assert_eq!(p.deco, p.fg, "{ch}");
+        }
+        for (ch, was) in [
+            ("\u{2502}", blue),
+            ("\u{2588}", blue),
+            ("\u{1FB00}", black),
+            ("\u{E0B0}", black),
+        ] {
+            let p = drawn.paints[col_of(ch)];
+            assert_eq!((p.fg, p.deco), (was, was), "{ch}");
+            assert_eq!(p, asked.paints[col_of(ch)], "{ch}");
+        }
+        // Blank cells after the text are untouched.
+        assert_eq!(drawn.paints[11], asked.paints[11]);
+        assert_ne!(drawn, asked);
+        assert_ne!(drawn.hash64(), asked.hash64());
+    }
+
+    #[test]
+    fn marked_text_is_corrected_against_the_mark() {
+        let t = term(12, 1, DARK.as_bytes());
+        let all = Span {
+            row: 0,
+            start: 0,
+            end: 12,
+        };
+        let hl = HighlightColors::default();
+        let opts = RenderOptions::default();
+        // Selected: the selection's background, the text kept or
+        // corrected against it; a shape keeps the colour asked.
+        let sel = cap_at(&t, 3.0, &[all], &[]);
+        let off = cap_at(&t, 1.0, &[all], &[]);
+        assert_eq!(sel.paints[0].bg, opts.selection_bg);
+        assert_ne!(sel.paints[0].fg, off.paints[0].fg);
+        assert!(crate::contrast_ratio(sel.paints[0].fg, sel.paints[0].bg) >= 3.0);
+        assert_eq!(sel.paints[1], off.paints[1]);
+        // A search match brings its own text colour, which reads on its
+        // background: nothing changes. A hovered link adds its underline
+        // to corrected text and to a shape alike.
+        let mark = |kind| Highlight { span: all, kind };
+        let found = cap_at(&t, 3.0, &[], &[mark(HighlightKind::SearchMatch)]);
+        assert_eq!(found.paints[0].bg, hl.search_match_bg);
+        assert_eq!(Some(found.paints[0].fg), hl.search_match_fg);
+        let link = cap_at(&t, 3.0, &[], &[mark(HighlightKind::LinkHover)]);
+        let plain = cap_at(&t, 3.0, &[], &[]);
+        for col in [0, 1] {
+            assert_eq!(link.paints[col].underline, Underline::Single);
+            assert_eq!(link.paints[col].fg, plain.paints[col].fg);
+        }
     }
 
     #[test]

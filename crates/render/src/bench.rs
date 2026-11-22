@@ -169,6 +169,30 @@ fn bench_full_screen_new_content() {
     timing.report("200x60 full redraw, every row new (row cache misses)");
 }
 
+/// The full redraw of [`bench_full_screen_new_content`] with the minimum
+/// contrast off (1) and at the config's default (3). Of the screen's six
+/// colour pairs one, blue on black, is below 3 and is corrected.
+#[test]
+#[ignore = "benchmark"]
+fn bench_full_screen_minimum_contrast() {
+    for minimum in [1.0, 3.0] {
+        let (mut t, mut r) = setup();
+        r.set_options(RenderOptions {
+            minimum_contrast: minimum,
+            ..RenderOptions::default()
+        });
+        frame(&mut t, &mut r, &mut Timing::new());
+        let mut timing = Timing::new();
+        for i in 0..N {
+            t.advance(&screen(i + 1));
+            frame(&mut t, &mut r, &mut timing);
+        }
+        timing.report(&format!(
+            "200x60 full redraw, every row new, minimum contrast {minimum}"
+        ));
+    }
+}
+
 #[test]
 #[ignore = "benchmark"]
 fn bench_full_screen_scroll() {

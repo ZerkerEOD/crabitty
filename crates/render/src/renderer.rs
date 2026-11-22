@@ -1058,6 +1058,7 @@ impl<F: GlyphSource> Renderer<F> {
         let layout = self.layout(cols);
         let fg = colors.screen_fg();
         let bg = colors.screen_bg();
+        let minimum_contrast = self.options.minimum_contrast;
         let regular = crabitty_text::FaceStyle::Regular;
         if let Some(banner) = banner {
             // Our choice: palette 1 (red) background, palette 15 text.
@@ -1079,6 +1080,9 @@ impl<F: GlyphSource> Renderer<F> {
                 .map(|g| u16::from(unicode::cluster_width(g, amb).max(1)))
                 .sum();
             let start = c.col.min(cols.saturating_sub(total));
+            // Composed text is default-coloured text: the same minimum
+            // contrast as the cells around it.
+            let fg = crate::contrast::ensure_contrast(fg, bg, minimum_contrast, false);
             let paint = Paint {
                 fg,
                 bg,

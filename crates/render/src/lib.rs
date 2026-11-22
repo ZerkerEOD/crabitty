@@ -24,6 +24,7 @@ mod bench;
 mod build;
 mod capture;
 mod color;
+mod contrast;
 mod frame;
 mod geometry;
 mod images;
@@ -41,6 +42,7 @@ mod tests;
 mod view;
 
 pub use backend::{Backend, BackendCaps, BackendError, FrameStats};
+pub use contrast::{MAX_CONTRAST, contrast_ratio, ensure_contrast, keeps_its_colour};
 pub use frame::{
     AtlasFormat, AtlasPageDesc, AtlasUpload, Frame, GlyphInstance, ImageInstance, ImageTextureDesc,
     ImageUpload, Pass, RectInstance, RectKind,

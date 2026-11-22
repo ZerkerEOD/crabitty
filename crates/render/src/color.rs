@@ -19,13 +19,21 @@
 //!    stays.
 //! 7. The underline colour is SGR 58 if set (palette or direct, no
 //!    bold-is-bright), else the final foreground.
-//!
-//! There is no minimum-contrast adjustment: the spec does not define one.
+//! 8. Minimum contrast (`minimum_contrast` above 1): a foreground whose
+//!    contrast ratio against the final background is below the setting is
+//!    mixed towards white or black until it reaches it
+//!    ([`ensure_contrast`]). Faint text is judged as it shows after rule
+//!    5. An underline colour that follows the foreground follows the new
+//!    one; an SGR 58 colour is left alone, and so is invisible text. The
+//!    caller keeps the colour as asked for box-drawing, block, legacy
+//!    computing and powerline characters
+//!    ([`keeps_its_colour`](crate::contrast::keeps_its_colour)).
 
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::grid::{Color, Rgb, Style, Underline};
 
 use crate::RenderOptions;
+use crate::contrast::{FAINT_ALPHA, ensure_contrast};
 
 /// The terminal's colour state, copied under the lock.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,7 +123,7 @@ impl Paint {
 
     /// Text alpha: 50% when faint.
     pub fn alpha(&self) -> u8 {
-        if self.has(FAINT) { 128 } else { 255 }
+        if self.has(FAINT) { FAINT_ALPHA } else { 255 }
     }
 
     /// Premultiplied text colour.
@@ -154,17 +162,22 @@ pub(crate) fn resolve(
         selected.then_some((opts.selection_bg, opts.selection_fg)),
         opts,
     )
+    .0
 }
 
 /// Resolves one cell; `mark` replaces the background and, when set, the
 /// foreground (rule 4: the selection, or a search highlight, which uses the
 /// same rule with its own colours).
+///
+/// Returns the paint to draw and the paint as the program asked for it.
+/// The two differ only where rule 8 changed the foreground; a cell whose
+/// character keeps its colour is drawn with the second.
 pub(crate) fn resolve_marked(
     style: &Style,
     colors: &Colors,
     mark: Option<(Rgb, Option<Rgb>)>,
     opts: &RenderOptions,
-) -> Paint {
+) -> (Paint, Paint) {
     let a = style.attributes;
     let fg_color = match style.fg {
         Color::Palette(i) if a.bold && opts.bold_is_bright && i < 8 => Color::Palette(i + 8),
@@ -206,13 +219,30 @@ pub(crate) fn resolve_marked(
     if bg_default {
         bits |= BG_DEFAULT;
     }
-    Paint {
+    let asked = Paint {
         fg,
         bg,
         deco,
         underline: style.underline,
         bits,
+    };
+    // Off (1, the renderer's default) costs this one comparison.
+    if opts.minimum_contrast > 1.0 && !a.invisible {
+        let text = ensure_contrast(fg, bg, opts.minimum_contrast, a.faint);
+        if text != fg {
+            let drawn = Paint {
+                fg: text,
+                deco: if style.underline_color == Color::Default {
+                    text
+                } else {
+                    deco
+                },
+                ..asked
+            };
+            return (drawn, asked);
+        }
     }
+    (asked, asked)
 }
 
 #[cfg(test)]
@@ -431,6 +461,128 @@ mod tests {
         let r = resolve(&s, &c, &o, false);
         assert!(r.has(HIDDEN));
         assert_eq!(r.bg, c.palette[1]);
+    }
+
+    fn at_least(minimum: f32) -> RenderOptions {
+        RenderOptions {
+            minimum_contrast: minimum,
+            ..RenderOptions::default()
+        }
+    }
+
+    const DARK_BLUE: Rgb = Rgb::new(0, 0, 0x5f);
+
+    #[test]
+    fn minimum_contrast_changes_only_text_that_is_too_close() {
+        let c = colors();
+        let o = at_least(3.0);
+        assert_eq!(c.palette[17], DARK_BLUE);
+        // Colour 17 on the black default background: drawn lighter, and
+        // the caller gets the colour as asked beside it.
+        let mut s = style(Color::Palette(17), Color::Default, |_| {});
+        s.underline = Underline::Single;
+        let (drawn, asked) = resolve_marked(&s, &c, None, &o);
+        assert_eq!(asked, resolve_marked(&s, &c, None, &at_least(1.0)).0);
+        assert_eq!((asked.fg, asked.deco), (DARK_BLUE, DARK_BLUE));
+        assert_eq!(drawn.fg, Rgb::new(0x53, 0x53, 0x93));
+        assert_eq!(drawn.deco, drawn.fg, "the underline follows the text");
+        assert_eq!(
+            (drawn.bg, drawn.bits, drawn.underline),
+            (asked.bg, asked.bits, asked.underline)
+        );
+        assert!(drawn.has(BG_DEFAULT));
+        // An underline colour of its own stays as asked.
+        s.underline_color = Color::Palette(18);
+        let (drawn, asked) = resolve_marked(&s, &c, None, &o);
+        assert_eq!(drawn.fg, Rgb::new(0x53, 0x53, 0x93));
+        assert_eq!((drawn.deco, asked.deco), (c.palette[18], c.palette[18]));
+        // Text that reads well is the same paint twice.
+        let s = style(Color::Palette(1), Color::Default, |_| {});
+        let (drawn, asked) = resolve_marked(&s, &c, None, &o);
+        assert_eq!(drawn, asked);
+        assert_eq!(drawn.fg, c.palette[1]);
+        // Text in exactly the background's colour becomes readable.
+        let s = style(Color::Palette(16), Color::Default, |_| {});
+        assert_eq!(resolve(&s, &c, &o, false).fg, Rgb::new(0x5a, 0x5a, 0x5a));
+        // Invisible text stays as it is: nothing of it is drawn.
+        let s = style(Color::Palette(17), Color::Default, |a| a.invisible = true);
+        let (drawn, asked) = resolve_marked(&s, &c, None, &o);
+        assert_eq!(drawn, asked);
+        assert!(drawn.has(HIDDEN));
+        assert_eq!(drawn.fg, DARK_BLUE);
+    }
+
+    #[test]
+    fn minimum_contrast_is_judged_against_the_background_drawn() {
+        let c = colors();
+        let o = at_least(3.0);
+        // Inverse: the dark blue is the background, the black default
+        // background the text.
+        let s = style(Color::Palette(17), Color::Default, |a| a.inverse = true);
+        let r = resolve(&s, &c, &o, false);
+        assert_eq!(r.bg, DARK_BLUE);
+        assert_ne!(r.fg, BG);
+        assert!(crate::contrast_ratio(r.fg, r.bg) >= 3.0);
+        // Selected: readable text on the selection's background stays,
+        // and text that the selection's colour swallows is corrected
+        // against that colour, not against the cell's own background.
+        let sel = RenderOptions {
+            selection_bg: Rgb::new(0xdd, 0xdd, 0xdd),
+            ..at_least(3.0)
+        };
+        let r = resolve(&Style::DEFAULT, &c, &sel, true);
+        assert_eq!(r.bg, sel.selection_bg);
+        assert_ne!(r.fg, FG, "light text on a light selection");
+        assert!(crate::contrast_ratio(r.fg, r.bg) >= 3.0);
+        assert!(crate::contrast_ratio(FG, BG) >= 3.0);
+        let s = style(Color::Palette(17), Color::Default, |_| {});
+        assert_eq!(
+            resolve(&s, &c, &sel, true).fg,
+            DARK_BLUE,
+            "dark text reads on the light selection"
+        );
+        // A selection text colour of its own is corrected the same way.
+        let both = RenderOptions {
+            selection_fg: Some(Rgb::new(0xd0, 0xd0, 0xd0)),
+            ..sel.clone()
+        };
+        let r = resolve(&Style::DEFAULT, &c, &both, true);
+        assert!(crate::contrast_ratio(r.fg, r.bg) >= 3.0);
+        assert_eq!(r.deco, r.fg);
+        // A search match: its background, with and without its own text
+        // colour.
+        let mark_bg = Rgb::new(0x10, 0x10, 0x40);
+        let s = style(Color::Palette(17), Color::Default, |_| {});
+        let (drawn, asked) = resolve_marked(&s, &c, Some((mark_bg, None)), &o);
+        assert_eq!((asked.fg, asked.bg, drawn.bg), (DARK_BLUE, mark_bg, mark_bg));
+        assert!(crate::contrast_ratio(drawn.fg, mark_bg) >= 3.0);
+        let (drawn, asked) =
+            resolve_marked(&s, &c, Some((mark_bg, Some(Rgb::new(0x20, 0x20, 0x50)))), &o);
+        assert_eq!(asked.fg, Rgb::new(0x20, 0x20, 0x50));
+        assert!(crate::contrast_ratio(drawn.fg, mark_bg) >= 3.0);
+        assert!(!drawn.has(BG_DEFAULT));
+    }
+
+    #[test]
+    fn minimum_contrast_judges_faint_text_as_it_shows() {
+        let c = colors();
+        let o = at_least(3.0);
+        // A mid grey reads on black (5.3) but not at half strength (2).
+        let grey = Color::Rgb(0x80, 0x80, 0x80);
+        let plain = resolve(&style(grey, Color::Default, |_| {}), &c, &o, false);
+        assert_eq!(plain.fg, Rgb::new(0x80, 0x80, 0x80));
+        let faint = resolve(&style(grey, Color::Default, |a| a.faint = true), &c, &o, false);
+        assert!(faint.has(FAINT));
+        assert_eq!(faint.fg, Rgb::new(0xb3, 0xb3, 0xb3));
+        assert_eq!(faint.fg_premul(), [0x5a, 0x5a, 0x5a, 128]);
+        // Off: as asked.
+        let off = resolve(
+            &style(grey, Color::Default, |a| a.faint = true),
+            &c,
+            &at_least(1.0),
+            false,
+        );
+        assert_eq!(off.fg, Rgb::new(0x80, 0x80, 0x80));
     }
 
     #[test]
