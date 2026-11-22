@@ -38,6 +38,9 @@ right.
   summary, an error and a warning, the sixteen colours, selected text, search matches, a
   line of text close to the background colour and the cursor. Nothing changes in your
   terminals yet.
+- When some of the theme's colours are hard to read on its background, a line under the
+  sample names them, such as "blue, bright blue". While the minimum contrast is on, the
+  line also says that they are drawn lighter or darker.
 - "Use this theme" saves the theme. Enter and a double click do the same. Open windows change
   at once.
 
@@ -84,6 +87,11 @@ minimum_contrast = 4.5
 ```
 
 Set it to 1 to switch it off. Every colour is then drawn as the program asked.
+
+A theme can have such colours of its own. The theme chooser names them under its sample.
+When the text colour itself is hard to read on the background colour, with a contrast
+under 3 to 1, a warning about your configuration says so and gives the contrast. Change
+`foreground` or `background` under `[colors]`, or choose another theme.
 
 Some things keep their colour at every setting:
 
