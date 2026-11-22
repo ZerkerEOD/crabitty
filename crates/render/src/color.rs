@@ -19,21 +19,21 @@
 //!    stays.
 //! 7. The underline colour is SGR 58 if set (palette or direct, no
 //!    bold-is-bright), else the final foreground.
-//! 8. Minimum contrast (`minimum_contrast` above 1): a foreground whose
-//!    contrast ratio against the final background is below the setting is
-//!    mixed towards white or black until it reaches it
-//!    ([`ensure_contrast`]). Faint text is judged as it shows after rule
-//!    5. An underline colour that follows the foreground follows the new
-//!    one; an SGR 58 colour is left alone, and so is invisible text. The
-//!    caller keeps the colour as asked for box-drawing, block, legacy
-//!    computing and powerline characters
+//! 8. Minimum contrast (`minimum_contrast` above 1; [`readable`]): a
+//!    foreground whose contrast ratio against the final background is
+//!    below the setting is mixed towards white or black until it reaches
+//!    it ([`ensure_contrast`](crate::ensure_contrast)). Faint text is
+//!    judged as it shows after rule 5. An underline colour that follows
+//!    the foreground follows the new one; an SGR 58 colour is left alone,
+//!    and so is invisible text. The capture keeps the colour as asked for
+//!    box-drawing, block, legacy computing and powerline characters
 //!    ([`keeps_its_colour`](crate::contrast::keeps_its_colour)).
 
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::grid::{Color, Rgb, Style, Underline};
 
 use crate::RenderOptions;
-use crate::contrast::{FAINT_ALPHA, ensure_contrast};
+use crate::contrast::{ContrastMemo, FAINT_ALPHA};
 
 /// The terminal's colour state, copied under the lock.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,28 +156,58 @@ pub(crate) fn resolve(
     opts: &RenderOptions,
     selected: bool,
 ) -> Paint {
-    resolve_marked(
+    let mut paint = resolve_marked(
         style,
         colors,
         selected.then_some((opts.selection_bg, opts.selection_fg)),
         opts,
-    )
-    .0
+    );
+    readable(&mut paint, style, opts, &mut ContrastMemo::default());
+    paint
 }
 
-/// Resolves one cell; `mark` replaces the background and, when set, the
-/// foreground (rule 4: the selection, or a search highlight, which uses the
-/// same rule with its own colours).
+/// Rule 8: brings the text of `paint`, which [`resolve_marked`] gave for
+/// `style`, to the minimum contrast. Only a text too close to its
+/// background is changed: the text colour, and the decoration colour
+/// when that follows the text. Returns whether it changed anything.
+/// `memo` is the capture's memo of the pairs judged so far.
 ///
-/// Returns the paint to draw and the paint as the program asked for it.
-/// The two differ only where rule 8 changed the foreground; a cell whose
-/// character keeps its colour is drawn with the second.
+/// The caller draws a cell whose character keeps its colour
+/// ([`keeps_its_colour`](crate::contrast::keeps_its_colour)) with the
+/// paint as it was. This is a step of its own, after rules 1 to 7, so
+/// that with the setting off a capture pays one comparison per run of
+/// cells and nothing else.
+#[inline(always)]
+pub(crate) fn readable(
+    paint: &mut Paint,
+    style: &Style,
+    opts: &RenderOptions,
+    memo: &mut ContrastMemo,
+) -> bool {
+    if opts.minimum_contrast <= 1.0 || opts.minimum_contrast.is_nan() || paint.has(HIDDEN) {
+        return false;
+    }
+    let text = memo.text(paint.fg, paint.bg, opts.minimum_contrast, paint.has(FAINT));
+    if text == paint.fg {
+        return false;
+    }
+    if style.underline_color == Color::Default {
+        paint.deco = text;
+    }
+    paint.fg = text;
+    true
+}
+
+/// Resolves one cell by rules 1 to 7: the paint as the program asked for
+/// it. `mark` replaces the background and, when set, the foreground (rule
+/// 4: the selection, or a search highlight, which uses the same rule with
+/// its own colours). Rule 8 is [`readable`], applied to the result.
 pub(crate) fn resolve_marked(
     style: &Style,
     colors: &Colors,
     mark: Option<(Rgb, Option<Rgb>)>,
     opts: &RenderOptions,
-) -> (Paint, Paint) {
+) -> Paint {
     let a = style.attributes;
     let fg_color = match style.fg {
         Color::Palette(i) if a.bold && opts.bold_is_bright && i < 8 => Color::Palette(i + 8),
@@ -219,30 +249,13 @@ pub(crate) fn resolve_marked(
     if bg_default {
         bits |= BG_DEFAULT;
     }
-    let asked = Paint {
+    Paint {
         fg,
         bg,
         deco,
         underline: style.underline,
         bits,
-    };
-    // Off (1, the renderer's default) costs this one comparison.
-    if opts.minimum_contrast > 1.0 && !a.invisible {
-        let text = ensure_contrast(fg, bg, opts.minimum_contrast, a.faint);
-        if text != fg {
-            let drawn = Paint {
-                fg: text,
-                deco: if style.underline_color == Color::Default {
-                    text
-                } else {
-                    deco
-                },
-                ..asked
-            };
-            return (drawn, asked);
-        }
     }
-    (asked, asked)
 }
 
 #[cfg(test)]
@@ -463,6 +476,20 @@ mod tests {
         assert_eq!(r.bg, c.palette[1]);
     }
 
+    /// The paint drawn and the paint as asked.
+    fn two(
+        style: &Style,
+        colors: &Colors,
+        mark: Option<(Rgb, Option<Rgb>)>,
+        opts: &RenderOptions,
+    ) -> (Paint, Paint) {
+        let asked = resolve_marked(style, colors, mark, opts);
+        let mut drawn = asked;
+        let changed = readable(&mut drawn, style, opts, &mut ContrastMemo::default());
+        assert_eq!(changed, drawn != asked);
+        (drawn, asked)
+    }
+
     fn at_least(minimum: f32) -> RenderOptions {
         RenderOptions {
             minimum_contrast: minimum,
@@ -481,8 +508,8 @@ mod tests {
         // the caller gets the colour as asked beside it.
         let mut s = style(Color::Palette(17), Color::Default, |_| {});
         s.underline = Underline::Single;
-        let (drawn, asked) = resolve_marked(&s, &c, None, &o);
-        assert_eq!(asked, resolve_marked(&s, &c, None, &at_least(1.0)).0);
+        let (drawn, asked) = two(&s, &c, None, &o);
+        assert_eq!(asked, two(&s, &c, None, &at_least(1.0)).0);
         assert_eq!((asked.fg, asked.deco), (DARK_BLUE, DARK_BLUE));
         assert_eq!(drawn.fg, Rgb::new(0x53, 0x53, 0x93));
         assert_eq!(drawn.deco, drawn.fg, "the underline follows the text");
@@ -493,12 +520,12 @@ mod tests {
         assert!(drawn.has(BG_DEFAULT));
         // An underline colour of its own stays as asked.
         s.underline_color = Color::Palette(18);
-        let (drawn, asked) = resolve_marked(&s, &c, None, &o);
+        let (drawn, asked) = two(&s, &c, None, &o);
         assert_eq!(drawn.fg, Rgb::new(0x53, 0x53, 0x93));
         assert_eq!((drawn.deco, asked.deco), (c.palette[18], c.palette[18]));
         // Text that reads well is the same paint twice.
         let s = style(Color::Palette(1), Color::Default, |_| {});
-        let (drawn, asked) = resolve_marked(&s, &c, None, &o);
+        let (drawn, asked) = two(&s, &c, None, &o);
         assert_eq!(drawn, asked);
         assert_eq!(drawn.fg, c.palette[1]);
         // Text in exactly the background's colour becomes readable.
@@ -506,7 +533,7 @@ mod tests {
         assert_eq!(resolve(&s, &c, &o, false).fg, Rgb::new(0x5a, 0x5a, 0x5a));
         // Invisible text stays as it is: nothing of it is drawn.
         let s = style(Color::Palette(17), Color::Default, |a| a.invisible = true);
-        let (drawn, asked) = resolve_marked(&s, &c, None, &o);
+        let (drawn, asked) = two(&s, &c, None, &o);
         assert_eq!(drawn, asked);
         assert!(drawn.has(HIDDEN));
         assert_eq!(drawn.fg, DARK_BLUE);
@@ -553,13 +580,13 @@ mod tests {
         // colour.
         let mark_bg = Rgb::new(0x10, 0x10, 0x40);
         let s = style(Color::Palette(17), Color::Default, |_| {});
-        let (drawn, asked) = resolve_marked(&s, &c, Some((mark_bg, None)), &o);
+        let (drawn, asked) = two(&s, &c, Some((mark_bg, None)), &o);
         assert_eq!(
             (asked.fg, asked.bg, drawn.bg),
             (DARK_BLUE, mark_bg, mark_bg)
         );
         assert!(crate::contrast_ratio(drawn.fg, mark_bg) >= 3.0);
-        let (drawn, asked) = resolve_marked(
+        let (drawn, asked) = two(
             &s,
             &c,
             Some((mark_bg, Some(Rgb::new(0x20, 0x20, 0x50)))),

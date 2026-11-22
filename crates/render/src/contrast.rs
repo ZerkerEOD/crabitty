@@ -161,6 +161,19 @@ pub fn ensure_contrast(fg: Rgb, bg: Rgb, minimum: f32, faint: bool) -> Rgb {
     }
     let want = f64::from(minimum.min(MAX_CONTRAST));
     let against = luminance(bg);
+    let shown = luminance(if faint { faded(fg, bg) } else { fg });
+    // Nearly every pair leaves here, without a division. The margin is
+    // far wider than a rounding error, so a pair that passes this test
+    // has a ratio of at least `want`; the few it holds back are judged
+    // exactly below.
+    let (hi, lo) = if shown >= against {
+        (shown, against)
+    } else {
+        (against, shown)
+    };
+    if hi + 0.05 >= want * (lo + 0.05) * (1.0 + 1e-9) {
+        return fg;
+    }
     let ratio = |text: Rgb| {
         let shown = if faint { faded(text, bg) } else { text };
         ratio_of(luminance(shown), against)
@@ -202,6 +215,71 @@ pub fn ensure_contrast(fg: Rgb, bg: Rgb, minimum: f32, faint: bool) -> Rgb {
                 BLACK
             }
         }
+    }
+}
+
+/// The pairs one capture has judged already. A screen uses few colour
+/// pairs and uses them again and again, so nearly every run of cells
+/// finds its answer here instead of working it out.
+///
+/// One memo serves one minimum: a capture makes its own, and the options
+/// do not change during a capture.
+pub(crate) struct ContrastMemo {
+    /// The pair, faint, and a bit that marks the slot as used; 0 is an
+    /// empty slot.
+    keys: [u64; Self::SLOTS],
+    /// The text colour to draw for the key in the same slot.
+    text: [Rgb; Self::SLOTS],
+}
+
+impl Default for ContrastMemo {
+    fn default() -> Self {
+        Self {
+            keys: [0; Self::SLOTS],
+            text: [BLACK; Self::SLOTS],
+        }
+    }
+}
+
+impl ContrastMemo {
+    const SLOTS: usize = 64;
+    /// A pair lives in its home slot or in one of the next three, so a
+    /// few pairs with the same home do not push each other out.
+    const REACH: usize = 4;
+
+    /// [`ensure_contrast`], remembered.
+    #[inline(always)]
+    pub(crate) fn text(&mut self, fg: Rgb, bg: Rgb, minimum: f32, faint: bool) -> Rgb {
+        let rgb = |c: Rgb| u64::from(c.r) | u64::from(c.g) << 8 | u64::from(c.b) << 16;
+        let key = 1 << 49 | u64::from(faint) << 48 | rgb(fg) << 24 | rgb(bg);
+        // The top six bits of a multiplicative hash pick the home slot.
+        let home = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) as usize;
+        if self.keys[home] == key {
+            return self.text[home];
+        }
+        self.find(home, key, fg, bg, minimum, faint)
+    }
+
+    /// A pair that is not in its home slot: in a slot after it, or new.
+    #[inline(never)]
+    fn find(&mut self, home: usize, key: u64, fg: Rgb, bg: Rgb, minimum: f32, faint: bool) -> Rgb {
+        let mut free = (self.keys[home] == 0).then_some(home);
+        for step in 1..Self::REACH {
+            let at = (home + step) % Self::SLOTS;
+            if self.keys[at] == key {
+                return self.text[at];
+            }
+            if free.is_none() && self.keys[at] == 0 {
+                free = Some(at);
+            }
+        }
+        // New: into a free slot within reach, else in place of the pair
+        // in the home slot.
+        let text = ensure_contrast(fg, bg, minimum, faint);
+        let at = free.unwrap_or(home);
+        self.keys[at] = key;
+        self.text[at] = text;
+        text
     }
 }
 
@@ -418,6 +496,65 @@ mod tests {
             }
         }
         assert!(corrected > 1000, "{corrected}");
+    }
+
+    #[test]
+    fn a_pair_at_the_minimum_itself_is_left_alone() {
+        // The ratio of each of these pairs, taken as the minimum: the
+        // pair reaches it exactly and must come back unchanged.
+        for (fg, bg) in [
+            (0x5a5a5a, 0x000000),
+            (0x767676, 0xffffff),
+            (0x00005f, 0x000000),
+            (0xd7263d, 0x101010),
+            (0xffffff, 0x000000),
+        ] {
+            let (fg, bg) = (rgb(fg), rgb(bg));
+            let exact = contrast_ratio(fg, bg) as f32;
+            // The nearest `f32` at or below the ratio.
+            let minimum = if f64::from(exact) > contrast_ratio(fg, bg) {
+                f32::from_bits(exact.to_bits() - 1)
+            } else {
+                exact
+            };
+            assert_eq!(ensure_contrast(fg, bg, minimum, false), fg, "{fg:?} {bg:?}");
+        }
+    }
+
+    #[test]
+    fn the_memo_answers_as_the_function_does() {
+        let mut memo = ContrastMemo::default();
+        // More pairs than slots, each asked twice in two orders, so that
+        // slots are filled, hit and taken over.
+        let mut pairs = vec![];
+        for i in 0..200u32 {
+            let fg = rgb((i * 0x030507) & 0xffffff);
+            let bg = rgb(if i % 3 == 0 {
+                0
+            } else {
+                (i * 0x110b05) & 0xffffff
+            });
+            pairs.push((fg, bg, i % 5 == 0));
+        }
+        for round in 0..4 {
+            let order: Vec<_> = if round % 2 == 0 {
+                pairs.iter().collect()
+            } else {
+                pairs.iter().rev().collect()
+            };
+            for &&(fg, bg, faint) in &order {
+                let want = ensure_contrast(fg, bg, 4.5, faint);
+                assert_eq!(memo.text(fg, bg, 4.5, faint), want, "{fg:?} {bg:?} {faint}");
+                assert_eq!(memo.text(fg, bg, 4.5, faint), want, "{fg:?} {bg:?} {faint}");
+            }
+        }
+        // Black on black, faint or not, is not the empty slot.
+        let mut memo = ContrastMemo::default();
+        assert_eq!(memo.text(BLACK, BLACK, 3.0, false), rgb(0x5a5a5a));
+        assert_eq!(
+            memo.text(BLACK, BLACK, 3.0, true),
+            ensure_contrast(BLACK, BLACK, 3.0, true)
+        );
     }
 
     #[test]

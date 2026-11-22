@@ -435,6 +435,7 @@ impl<F: GlyphSource> Renderer<F> {
         }
         let mut sel: Vec<Span> = Vec::new();
         let mut marks: Vec<Highlight> = Vec::new();
+        let mut memo = crate::contrast::ContrastMemo::default();
         for (r, row) in slot.rows.iter_mut().enumerate() {
             if !need[r] {
                 continue;
@@ -463,6 +464,7 @@ impl<F: GlyphSource> Renderer<F> {
                     &self.highlight_colors,
                     cursor_col,
                     slot.ambiguous_wide,
+                    &mut memo,
                 ),
                 None => row.content = RowContent::default(),
             }

@@ -10,12 +10,12 @@
 use std::hash::{Hash, Hasher};
 
 use crabitty_text::FaceStyle;
-use crabitty_vt_core::grid::{CellFlags, LineAttr, RowRef};
+use crabitty_vt_core::grid::{CellFlags, LineAttr, RowRef, Style};
 
 use crabitty_vt_core::grid::Underline;
 
-use crate::color::{Colors, Paint, resolve_marked};
-use crate::contrast::keeps_its_colour;
+use crate::color::{Colors, Paint, readable, resolve_marked};
+use crate::contrast::{ContrastMemo, keeps_its_colour};
 use crate::view::HighlightColors;
 use crate::{Highlight, HighlightKind, RenderOptions, Span};
 
@@ -100,7 +100,8 @@ impl RowContent {
 
     /// Captures `row` with resolved colours. `selected` holds this row's
     /// selection spans, `marks` its highlights (search matches, hovered
-    /// links) drawn with `hl`.
+    /// links) drawn with `hl`. `memo` is shared by the rows of one
+    /// capture.
     #[allow(clippy::too_many_arguments)]
     pub fn capture(
         &mut self,
@@ -112,6 +113,7 @@ impl RowContent {
         hl: &HighlightColors,
         cursor_col: Option<u16>,
         ambiguous_wide: bool,
+        memo: &mut ContrastMemo,
     ) {
         self.paints.clear();
         self.text.clear();
@@ -121,9 +123,8 @@ impl RowContent {
         let mut last_style = None;
         let mut last_mark = Mark::default();
         let mut last_paint = Paint::default();
-        // The run's paint as the program asked for it, where the minimum
-        // contrast changed the text colour.
-        let mut last_asked = None;
+        // Whether the minimum contrast changed a text colour in this row.
+        let mut corrected = false;
         for cell in row.cells() {
             let col = self.paints.len() as u16;
             let mark = Mark::at(col, selected, marks);
@@ -133,32 +134,15 @@ impl RowContent {
                 last_paint
             } else {
                 let style = cell.style();
-                let colours = if mark.selected {
-                    Some((opts.selection_bg, opts.selection_fg))
-                } else {
-                    match mark.search {
-                        2 => Some((hl.search_current_bg, hl.search_current_fg)),
-                        1 => Some((hl.search_match_bg, hl.search_match_fg)),
-                        _ => None,
-                    }
-                };
-                let (mut p, mut asked) = resolve_marked(style, colors, colours, opts);
-                let corrected = p != asked;
-                if mark.link && p.underline == Underline::None {
-                    p.underline = Underline::Single;
-                    asked.underline = Underline::Single;
+                let mut p = mark.paint(style, colors, opts, hl);
+                // Off (1, the renderer's default) costs this comparison.
+                if opts.minimum_contrast > 1.0 {
+                    corrected |= readable(&mut p, style, opts, memo);
                 }
                 last_style = Some(sid);
                 last_mark = mark;
                 last_paint = p;
-                last_asked = corrected.then_some(asked);
                 p
-            };
-            // Shapes that programs build pictures and prompts from keep
-            // their colour; decided per cell, the run is resolved once.
-            let paint = match last_asked {
-                Some(asked) if cell.cell().ch().is_some_and(keeps_its_colour) => asked,
-                _ => paint,
             };
             self.paints.push(paint);
             let flags = cell.flags();
@@ -193,6 +177,41 @@ impl RowContent {
                 squeezed,
             });
         }
+        if corrected {
+            self.keep_shape_colours(row, colors, opts, selected, marks, hl);
+        }
+    }
+
+    /// Gives the cells whose character keeps its colour
+    /// ([`keeps_its_colour`]) the paint the program asked for. Only a row
+    /// in which the minimum contrast changed a text colour comes here, so
+    /// every other row pays nothing for these characters. A run of such
+    /// cells is resolved once.
+    fn keep_shape_colours(
+        &mut self,
+        row: RowRef<'_>,
+        colors: &Colors,
+        opts: &RenderOptions,
+        selected: &[Span],
+        marks: &[Highlight],
+        hl: &HighlightColors,
+    ) {
+        let mut last_style = None;
+        let mut last_mark = Mark::default();
+        let mut last_paint = Paint::default();
+        for (col, (cell, paint)) in row.cells().zip(&mut self.paints).enumerate() {
+            if !cell.cell().ch().is_some_and(keeps_its_colour) {
+                continue;
+            }
+            let mark = Mark::at(col as u16, selected, marks);
+            let sid = cell.cell().style_id();
+            if last_style != Some(sid) || last_mark != mark {
+                last_style = Some(sid);
+                last_mark = mark;
+                last_paint = mark.paint(cell.style(), colors, opts, hl);
+            }
+            *paint = last_paint;
+        }
     }
 }
 
@@ -206,6 +225,32 @@ struct Mark {
 }
 
 impl Mark {
+    /// The paint of a cell of `style` with this mark, as the program
+    /// asked for it: the selection's colours, else a search highlight's,
+    /// and a hovered link's underline where the cell has none.
+    fn paint(
+        self,
+        style: &Style,
+        colors: &Colors,
+        opts: &RenderOptions,
+        hl: &HighlightColors,
+    ) -> Paint {
+        let colours = if self.selected {
+            Some((opts.selection_bg, opts.selection_fg))
+        } else {
+            match self.search {
+                2 => Some((hl.search_current_bg, hl.search_current_fg)),
+                1 => Some((hl.search_match_bg, hl.search_match_fg)),
+                _ => None,
+            }
+        };
+        let mut p = resolve_marked(style, colors, colours, opts);
+        if self.link && p.underline == Underline::None {
+            p.underline = Underline::Single;
+        }
+        p
+    }
+
     fn at(col: u16, selected: &[Span], marks: &[Highlight]) -> Self {
         let inside = |s: &Span| s.start <= col && col < s.end;
         let mut m = Self {
@@ -297,6 +342,7 @@ mod tests {
             &HighlightColors::default(),
             cursor,
             false,
+            &mut ContrastMemo::default(),
         );
         r
     }
@@ -342,6 +388,7 @@ mod tests {
             &HighlightColors::default(),
             None,
             false,
+            &mut ContrastMemo::default(),
         );
         r
     }

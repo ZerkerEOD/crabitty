@@ -170,12 +170,14 @@ fn bench_full_screen_new_content() {
 }
 
 /// The full redraw of [`bench_full_screen_new_content`] with the minimum
-/// contrast off (1) and at the config's default (3). Of the screen's six
-/// colour pairs one, blue on black, is below 3 and is corrected.
+/// contrast off (1), on at a value every pair of the screen passes
+/// (1.01: the cost of the check alone) and at the config's default (3).
+/// Of the screen's six colour pairs one, blue on black, is below 3 and
+/// is corrected.
 #[test]
 #[ignore = "benchmark"]
 fn bench_full_screen_minimum_contrast() {
-    for minimum in [1.0, 3.0] {
+    for minimum in [1.0, 1.01, 3.0] {
         let (mut t, mut r) = setup();
         r.set_options(RenderOptions {
             minimum_contrast: minimum,
