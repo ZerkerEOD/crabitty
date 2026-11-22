@@ -23,7 +23,10 @@
 //!    foreground whose contrast ratio against the final background is
 //!    below the setting is mixed towards white or black until it reaches
 //!    it ([`ensure_contrast`](crate::ensure_contrast)). Faint text is
-//!    judged as it shows after rule 5. An underline colour that follows
+//!    judged as it shows after rule 5. A cell on the default background
+//!    of a see-through window (`opacity` below 1) is judged against that
+//!    background with a mid-grey backdrop let through
+//!    ([`seen_through`](crate::seen_through)). An underline colour that follows
 //!    the foreground follows the new one; an SGR 58 colour is left alone,
 //!    and so is invisible text. The capture keeps the colour as asked for
 //!    box-drawing, block, legacy computing and powerline characters
@@ -33,7 +36,7 @@ use crabitty_vt_core::Terminal;
 use crabitty_vt_core::grid::{Color, Rgb, Style, Underline};
 
 use crate::RenderOptions;
-use crate::contrast::{ContrastMemo, FAINT_ALPHA};
+use crate::contrast::{ContrastMemo, FAINT_ALPHA, seen_through};
 
 /// The terminal's colour state, copied under the lock.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,7 +190,14 @@ pub(crate) fn readable(
     if opts.minimum_contrast <= 1.0 || opts.minimum_contrast.is_nan() || paint.has(HIDDEN) {
         return false;
     }
-    let text = memo.text(paint.fg, paint.bg, opts.minimum_contrast, paint.has(FAINT));
+    // A cell that shows the default background shows it at the window
+    // opacity: it is judged with what is behind the window let through.
+    let behind = if paint.has(BG_DEFAULT) && opts.opacity < 1.0 {
+        seen_through(paint.bg, opts.opacity)
+    } else {
+        paint.bg
+    };
+    let text = memo.text(paint.fg, behind, opts.minimum_contrast, paint.has(FAINT));
     if text == paint.fg {
         return false;
     }
@@ -537,6 +547,47 @@ mod tests {
         assert_eq!(drawn, asked);
         assert!(drawn.has(HIDDEN));
         assert_eq!(drawn.fg, DARK_BLUE);
+    }
+
+    #[test]
+    fn text_on_a_see_through_background_is_judged_with_the_backdrop() {
+        let c = colors();
+        let opaque = at_least(3.0);
+        let glass = RenderOptions {
+            opacity: 0.72,
+            ..at_least(3.0)
+        };
+        let behind = crate::seen_through(c.bg, 0.72);
+        // Black text on the default background: raised further where the
+        // background lets the backdrop through, and it reads on both.
+        let s = style(Color::Palette(16), Color::Default, |_| {});
+        let (solid, _) = two(&s, &c, None, &opaque);
+        let (seen, asked) = two(&s, &c, None, &glass);
+        assert_eq!(solid.fg, Rgb::new(0x5a, 0x5a, 0x5a));
+        assert!(crate::contrast_ratio(solid.fg, behind) < 3.0);
+        assert!(crate::contrast_ratio(seen.fg, behind) >= 3.0);
+        assert!(crate::contrast_ratio(seen.fg, c.bg) > crate::contrast_ratio(solid.fg, c.bg));
+        // The cell keeps its background and stays see-through.
+        assert_eq!((seen.bg, seen.bits), (asked.bg, asked.bits));
+        assert!(seen.has(BG_DEFAULT));
+        // The default text reads there as it is.
+        let (seen, asked) = two(&Style::DEFAULT, &c, None, &glass);
+        assert_eq!(seen, asked);
+        // A background a program set is drawn opaque: the same text as in
+        // an opaque window.
+        let s = style(Color::Palette(17), Color::Palette(16), |_| {});
+        assert_eq!(two(&s, &c, None, &glass).0, two(&s, &c, None, &opaque).0);
+        // So is the selection's.
+        let sel = Some((glass.selection_bg, glass.selection_fg));
+        let s = style(Color::Palette(16), Color::Default, |_| {});
+        assert_eq!(two(&s, &c, sel, &glass).0, two(&s, &c, sel, &opaque).0);
+        // Off stays off.
+        let off = RenderOptions {
+            opacity: 0.72,
+            ..at_least(1.0)
+        };
+        let (seen, asked) = two(&s, &c, None, &off);
+        assert_eq!(seen, asked);
     }
 
     #[test]

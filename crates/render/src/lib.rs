@@ -42,7 +42,7 @@ mod tests;
 mod view;
 
 pub use backend::{Backend, BackendCaps, BackendError, FrameStats};
-pub use contrast::{MAX_CONTRAST, contrast_ratio, ensure_contrast, keeps_its_colour};
+pub use contrast::{MAX_CONTRAST, contrast_ratio, ensure_contrast, keeps_its_colour, seen_through};
 /// The colour type of [`RenderOptions`], [`HighlightColors`] and
 /// [`ensure_contrast`], re-exported so their callers need not depend on
 /// the engine crate for it.

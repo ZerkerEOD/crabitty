@@ -218,6 +218,31 @@ pub fn ensure_contrast(fg: Rgb, bg: Rgb, minimum: f32, faint: bool) -> Rgb {
     }
 }
 
+/// The grey level a see-through background is taken to have behind it.
+/// What is really there (a wallpaper, another window) is not known to the
+/// terminal, so the middle is assumed: a dark background is judged a little
+/// lighter than it is, a light one a little darker.
+const BACKDROP: f32 = 128.0;
+
+/// The colour text on a see-through background is judged against: `bg`
+/// drawn at `opacity` (0 to 1) over a mid-grey backdrop, per channel in
+/// sRGB. An opaque background, or an `opacity` that is not a number, is
+/// `bg` itself.
+///
+/// A background drawn at 72 % lets 28 % of what is behind the window
+/// through. Text that just reaches the minimum against the background
+/// colour alone would fall short of it there, so the cells that show the
+/// see-through background are judged against this colour instead.
+pub fn seen_through(bg: Rgb, opacity: f32) -> Rgb {
+    if opacity.is_nan() || opacity >= 1.0 {
+        return bg;
+    }
+    let o = opacity.max(0.0);
+    // Between the channel and the backdrop, so in 0..=255.
+    let ch = |c: u8| (f32::from(c) * o + BACKDROP * (1.0 - o)).round() as u8;
+    Rgb::new(ch(bg.r), ch(bg.g), ch(bg.b))
+}
+
 /// The pairs one capture has judged already. A screen uses few colour
 /// pairs and uses them again and again, so nearly every run of cells
 /// finds its answer here instead of working it out.
@@ -519,6 +544,30 @@ mod tests {
             };
             assert_eq!(ensure_contrast(fg, bg, minimum, false), fg, "{fg:?} {bg:?}");
         }
+    }
+
+    #[test]
+    fn a_see_through_background_is_judged_over_mid_grey() {
+        // Opaque, and anything that is not an opacity: the colour itself.
+        for o in [1.0, 1.5, f32::NAN, f32::INFINITY] {
+            assert_eq!(seen_through(rgb(0x102030), o), rgb(0x102030), "{o}");
+        }
+        // Black at 72 %: 28 % of the backdrop shows.
+        assert_eq!(seen_through(BLACK, 0.72), rgb(0x242424));
+        assert_eq!(seen_through(WHITE, 0.72), rgb(0xdbdbdb));
+        // Nothing of the background left: the backdrop.
+        assert_eq!(seen_through(BLACK, 0.0), rgb(0x808080));
+        assert_eq!(seen_through(WHITE, -1.0), rgb(0x808080));
+        // Mid grey stays what it is at every opacity.
+        assert_eq!(seen_through(rgb(0x808080), 0.3), rgb(0x808080));
+        // Text that just reaches 3 on black falls short of it on black
+        // seen through, and is raised further there.
+        let glass = seen_through(BLACK, 0.72);
+        assert!(contrast_ratio(rgb(0x5a5a5a), BLACK) >= 3.0);
+        assert!(contrast_ratio(rgb(0x5a5a5a), glass) < 3.0);
+        let raised = ensure_contrast(BLACK, glass, 3.0, false);
+        assert!(contrast_ratio(raised, glass) >= 3.0);
+        assert!(contrast_ratio(raised, BLACK) > contrast_ratio(rgb(0x5a5a5a), BLACK));
     }
 
     #[test]

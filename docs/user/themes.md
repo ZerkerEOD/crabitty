@@ -105,6 +105,12 @@ Some things keep their colour at every setting:
 Selected text and search matches are checked against the colour of the selection or the
 match. Faint text is checked as it looks after it is faded.
 
+When the background is see-through (the glass style, or a background opacity below 100 %),
+part of what is behind the window shows through it. The terminal cannot see what is there,
+so it assumes a mid grey and checks text against the background with that much of it let
+through. Text is therefore drawn a little stronger in a see-through window than in an opaque
+one. Over a very bright wallpaper, raise the minimum contrast or the background opacity.
+
 ## Our own themes
 
 | Theme | Name | Look |
