@@ -9,7 +9,8 @@
 //!   "Light" and a strip of swatches; the theme in use has a check mark.
 //! - Right: sample terminal output in the colours of the selected theme
 //!   (`ProcessState::theme_colors`), in the terminal's font and size, with
-//!   the title and the credit below it; the switch for following the
+//!   a line below it when some of those colours are hard to read on the
+//!   background, then the title and the credit; the switch for following the
 //!   system's dark and light mode with the buttons that save the choice;
 //!   and the window style, the background opacity and the minimum
 //!   contrast, which the sample follows while its slider moves.
@@ -390,6 +391,54 @@ pub(crate) fn contrast_label(value: f64) -> String {
     }
 }
 
+/// What palette colours 0 to 7 are called. Colours 8 to 15 are their
+/// bright forms.
+const COLOUR_NAMES: [&str; 8] = [
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+];
+
+/// The plain name of a colour the contrast rule judges: `None` is the
+/// text colour, a number is a palette colour from 0 to 15.
+fn colour_name(colour: Option<usize>) -> Option<String> {
+    match colour {
+        None => Some("text".to_owned()),
+        Some(i @ 0..=7) => Some(COLOUR_NAMES[i].to_owned()),
+        Some(i @ 8..=15) => Some(format!("bright {}", COLOUR_NAMES[i - 8])),
+        Some(_) => None,
+    }
+}
+
+/// The line under the sample for a theme with colours that are hard to
+/// read on its background (`hard`, as [`SampleColors::hard_to_read`]
+/// gives them), or nothing when every colour reads well. While the
+/// minimum contrast is on (`minimum`, the slider's value), it also says
+/// which way the terminal moves those colours: darker on a light theme,
+/// lighter on a dark one.
+pub(crate) fn hard_to_read_note(
+    hard: &[Option<usize>],
+    light: bool,
+    minimum: f64,
+) -> Option<String> {
+    let names: Vec<String> = hard.iter().filter_map(|c| colour_name(*c)).collect();
+    let one = names.len() == 1;
+    let mut text = match names.len() {
+        0 => return None,
+        1 => "One colour of this theme is hard to read on its background: ".to_owned(),
+        _ => "Some colours of this theme are hard to read on its background: ".to_owned(),
+    };
+    text.push_str(&names.join(", "));
+    text.push('.');
+    if contrast_step(minimum) > CONTRAST_RANGE.0 {
+        text.push_str(match (one, light) {
+            (true, true) => " It is drawn darker.",
+            (true, false) => " It is drawn lighter.",
+            (false, true) => " They are drawn darker.",
+            (false, false) => " They are drawn lighter.",
+        });
+    }
+    Some(text)
+}
+
 /// The six swatches of a row: background, text, accent and three palette
 /// colours that differ from them.
 pub(crate) fn swatches(p: &ThemePreview) -> [Rgb; 6] {
@@ -737,6 +786,32 @@ impl SampleColors {
         }
     }
 
+    /// The colours that are hard to read on the background by the theme
+    /// contrast rule, in its order: `None` is the text colour, a number a
+    /// palette colour.
+    pub(crate) fn hard_to_read(&self) -> Vec<Option<usize>> {
+        // The rule is the theme crate's. It is asked through the type
+        // of a row's swatches, which holds the colours it judges.
+        ThemePreview {
+            foreground: self.foreground,
+            background: self.background,
+            cursor: self.cursor,
+            accent: self.accent,
+            selection_background: self.selection_bg,
+            palette: self.palette,
+        }
+        .contrast_misses()
+        .iter()
+        .map(|m| m.palette)
+        .collect()
+    }
+
+    /// Whether the background is a light one, for a theme that the list
+    /// does not name.
+    fn light(&self) -> bool {
+        self.close() == CLOSE_ON_LIGHT
+    }
+
     /// [`of`](Self::of) as the terminal draws it with `minimum` as the
     /// minimum contrast: text is kept that far from what is behind it.
     /// The cursor's own colours and the colour blocks stay as they are.
@@ -936,6 +1011,8 @@ struct Inner {
     scroller: gtk4::ScrolledWindow,
     empty: gtk4::Label,
     sample_text: gtk4::Label,
+    /// The line under the sample about colours that are hard to read.
+    hard_note: gtk4::Label,
     name: gtk4::Label,
     credit: gtk4::Label,
     follow: gtk4::Switch,
@@ -952,6 +1029,9 @@ struct Inner {
     /// The selected theme's colours, kept so that the contrast slider
     /// redraws the sample without reading the theme again.
     sample_colors: RefCell<Option<SampleColors>>,
+    /// The selected theme's colours that are hard to read and whether it
+    /// is a light theme, found when it is selected.
+    hard_to_read: RefCell<(Vec<Option<usize>>, bool)>,
     rows: RefCell<Vec<ListRow>>,
     state: RefCell<State>,
     /// Controls are being filled from the configuration: no writes.
@@ -1166,6 +1246,9 @@ impl Chooser {
         sample.set_overflow(gtk4::Overflow::Hidden);
         sample.append(&tabs);
         sample.append(&clip);
+        let hard_note = dim("");
+        hard_note.add_css_class("caption");
+        hard_note.set_visible(false);
 
         // Title, credit and the button for a single theme.
         let name = gtk4::Label::new(None);
@@ -1218,6 +1301,7 @@ impl Chooser {
         right.set_margin_start(16);
         right.set_margin_end(16);
         right.append(&sample);
+        right.append(&hard_note);
         right.append(&head);
         right.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
         right.append(&follow_row);
@@ -1254,6 +1338,7 @@ impl Chooser {
             scroller,
             empty,
             sample_text,
+            hard_note,
             name,
             credit,
             follow,
@@ -1267,6 +1352,7 @@ impl Chooser {
             status,
             css,
             sample_colors: RefCell::new(None),
+            hard_to_read: RefCell::new((Vec::new(), false)),
             rows: RefCell::new(Vec::new()),
             state: RefCell::new(State {
                 themes: None,
@@ -1454,6 +1540,13 @@ impl Chooser {
     /// The sample's markup as it is shown (tests).
     pub(crate) fn sample(&self) -> String {
         self.inner.sample_text.label().to_string()
+    }
+
+    /// The line under the sample about colours that are hard to read,
+    /// when it is shown (tests).
+    pub(crate) fn hard_to_read(&self) -> Option<String> {
+        let l = &self.inner.hard_note;
+        l.is_visible().then(|| l.text().to_string())
     }
 
     /// The status line (last write error, if any).
@@ -1776,8 +1869,10 @@ impl Inner {
                 if let Some(c) = &inner.contrast {
                     c.value.set_text(&contrast_label(value));
                 }
-                // The sample follows the slider at once.
+                // The sample follows the slider at once, and so does the
+                // line under it.
                 inner.draw_sample();
+                inner.show_hard_to_read();
                 if inner.filling.get() {
                     return;
                 }
@@ -1982,19 +2077,23 @@ impl Inner {
             return;
         };
         let colors = app.instance.borrow().process_state().theme_colors(&name);
+        let info = self.theme(&name);
         match colors {
             Ok(c) => {
                 let colors = SampleColors::from_colors(&c);
                 self.css.load_from_string(&sample_css(&colors));
+                let light = info.as_ref().map_or_else(|| colors.light(), |t| t.light);
+                *self.hard_to_read.borrow_mut() = (colors.hard_to_read(), light);
                 *self.sample_colors.borrow_mut() = Some(colors);
                 self.draw_sample();
             }
             Err(_) => {
                 *self.sample_colors.borrow_mut() = None;
+                self.hard_to_read.borrow_mut().0.clear();
                 self.sample_text.set_text("This theme could not be read.");
             }
         }
-        let info = self.theme(&name);
+        self.show_hard_to_read();
         self.name
             .set_text(info.as_ref().map_or(name.as_str(), |t| t.title.as_str()));
         let credit = info.as_ref().and_then(credit);
@@ -2010,6 +2109,17 @@ impl Inner {
             .map_or(DEFAULT_MINIMUM_CONTRAST, |c| {
                 contrast_step(c.control.value()) as f32
             })
+    }
+
+    /// Shows or hides the line about colours that are hard to read, for
+    /// the colours last read and the contrast slider's value.
+    fn show_hard_to_read(&self) {
+        let note = {
+            let hard = self.hard_to_read.borrow();
+            hard_to_read_note(&hard.0, hard.1, f64::from(self.sample_contrast()))
+        };
+        self.hard_note.set_text(note.as_deref().unwrap_or(""));
+        self.hard_note.set_visible(note.is_some());
     }
 
     /// Draws the sample text in the colours last read, with the contrast
@@ -2677,6 +2787,130 @@ mod tests {
         let corrected = line(&sample_markup(&dark, 3.0));
         assert_ne!(corrected, line(&sample_markup(&dark, 1.0)));
         assert_ne!(corrected, line(&sample_markup(&dark, 7.0)));
+    }
+
+    #[test]
+    fn hard_to_read_line_names_the_colours_and_follows_the_slider() {
+        const SOME: &str = "Some colours of this theme are hard to read on its background: ";
+        const ONE: &str = "One colour of this theme is hard to read on its background: ";
+        let note = |hard: &[Option<usize>], light, minimum| {
+            hard_to_read_note(hard, light, minimum).unwrap_or_default()
+        };
+        // Every colour reads well: no line.
+        assert_eq!(hard_to_read_note(&[], false, 3.0), None);
+        assert_eq!(hard_to_read_note(&[], true, 1.0), None);
+        let blues = [Some(4), Some(12)];
+        assert_eq!(
+            note(&blues, false, 3.0),
+            format!("{SOME}blue, bright blue. They are drawn lighter.")
+        );
+        assert_eq!(
+            note(&blues, true, 3.0),
+            format!("{SOME}blue, bright blue. They are drawn darker.")
+        );
+        // With the minimum contrast off, the colours are drawn as they are.
+        assert_eq!(
+            note(&blues, false, 1.0),
+            format!("{SOME}blue, bright blue.")
+        );
+        assert_eq!(note(&blues, true, 1.2), format!("{SOME}blue, bright blue."));
+        assert_eq!(
+            note(&blues, true, 1.5),
+            format!("{SOME}blue, bright blue. They are drawn darker.")
+        );
+        // The text colour first, then the palette in its order.
+        let all: Vec<Option<usize>> = std::iter::once(None)
+            .chain((1..=6).chain(9..=14).map(Some))
+            .collect();
+        assert_eq!(
+            note(&all, false, 1.0),
+            format!(
+                "{SOME}text, red, green, yellow, blue, magenta, cyan, bright red, bright green, \
+                 bright yellow, bright blue, bright magenta, bright cyan."
+            )
+        );
+        // One colour is not "some".
+        assert_eq!(
+            note(&[Some(1)], false, 3.0),
+            format!("{ONE}red. It is drawn lighter.")
+        );
+        assert_eq!(
+            note(&[None], true, 4.5),
+            format!("{ONE}text. It is drawn darker.")
+        );
+        assert_eq!(note(&[Some(10)], true, 1.0), format!("{ONE}bright green."));
+        // A number that is no colour of the sixteen is not named.
+        assert_eq!(hard_to_read_note(&[Some(16)], false, 3.0), None);
+        for text in [note(&all, true, 3.0), note(&[Some(1)], false, 3.0)] {
+            assert!(!text.contains(['!', ';', '_', '(']), "{text}");
+        }
+    }
+
+    #[test]
+    fn bundled_themes_with_colours_that_are_hard_to_read() {
+        // Every bundled theme as the chooser reads it, with no config
+        // file: the ones that get the line, and the colours it names.
+        let mut got = Vec::new();
+        for t in crabitty_config::Sources::default().list_themes() {
+            let setting = ThemeSetting::Name(t.name.clone());
+            let colors = crabitty_config::theme_colors(None, &setting).unwrap();
+            let sample = SampleColors::from_colors(&colors);
+            let names: Vec<String> = sample
+                .hard_to_read()
+                .into_iter()
+                .filter_map(colour_name)
+                .collect();
+            if !names.is_empty() {
+                got.push((t.name, names.join(", "), sample.light()));
+            }
+        }
+        let got: Vec<(&str, &str, bool)> = got
+            .iter()
+            .map(|(name, names, light)| (name.as_str(), names.as_str(), *light))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("classic", "blue", false),
+                (
+                    "ayu-light",
+                    "red, green, yellow, blue, cyan, bright red, bright green, bright yellow, \
+                     bright blue, bright cyan",
+                    true
+                ),
+                (
+                    "catppuccin-latte",
+                    "green, yellow, magenta, bright green, bright yellow, bright magenta, \
+                     bright cyan",
+                    true
+                ),
+                (
+                    "everforest-light",
+                    "green, yellow, magenta, cyan, bright green, bright yellow, bright magenta, \
+                     bright cyan",
+                    true
+                ),
+                ("gruvbox-dark", "red", false),
+                ("gruvbox-light", "green, yellow, cyan", true),
+                (
+                    "rose-pine-dawn",
+                    "yellow, cyan, bright yellow, bright cyan",
+                    true
+                ),
+                ("solarized-dark", "bright green", false),
+                (
+                    "solarized-light",
+                    "text, green, yellow, cyan, bright blue, bright cyan",
+                    true
+                ),
+                (
+                    "tokyo-night-day",
+                    "bright red, bright blue, bright magenta",
+                    true
+                ),
+            ],
+            "{got:#?}"
+        );
     }
 
     #[test]
