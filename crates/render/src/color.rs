@@ -554,10 +554,17 @@ mod tests {
         let mark_bg = Rgb::new(0x10, 0x10, 0x40);
         let s = style(Color::Palette(17), Color::Default, |_| {});
         let (drawn, asked) = resolve_marked(&s, &c, Some((mark_bg, None)), &o);
-        assert_eq!((asked.fg, asked.bg, drawn.bg), (DARK_BLUE, mark_bg, mark_bg));
+        assert_eq!(
+            (asked.fg, asked.bg, drawn.bg),
+            (DARK_BLUE, mark_bg, mark_bg)
+        );
         assert!(crate::contrast_ratio(drawn.fg, mark_bg) >= 3.0);
-        let (drawn, asked) =
-            resolve_marked(&s, &c, Some((mark_bg, Some(Rgb::new(0x20, 0x20, 0x50)))), &o);
+        let (drawn, asked) = resolve_marked(
+            &s,
+            &c,
+            Some((mark_bg, Some(Rgb::new(0x20, 0x20, 0x50)))),
+            &o,
+        );
         assert_eq!(asked.fg, Rgb::new(0x20, 0x20, 0x50));
         assert!(crate::contrast_ratio(drawn.fg, mark_bg) >= 3.0);
         assert!(!drawn.has(BG_DEFAULT));
@@ -571,7 +578,12 @@ mod tests {
         let grey = Color::Rgb(0x80, 0x80, 0x80);
         let plain = resolve(&style(grey, Color::Default, |_| {}), &c, &o, false);
         assert_eq!(plain.fg, Rgb::new(0x80, 0x80, 0x80));
-        let faint = resolve(&style(grey, Color::Default, |a| a.faint = true), &c, &o, false);
+        let faint = resolve(
+            &style(grey, Color::Default, |a| a.faint = true),
+            &c,
+            &o,
+            false,
+        );
         assert!(faint.has(FAINT));
         assert_eq!(faint.fg, Rgb::new(0xb3, 0xb3, 0xb3));
         assert_eq!(faint.fg_premul(), [0x5a, 0x5a, 0x5a, 128]);

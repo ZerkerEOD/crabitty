@@ -236,13 +236,9 @@ mod tests {
         if shown_ratio(fg, bg, faint) >= minimum {
             return fg;
         }
-        let first = |end: Rgb| {
-            (0..=255u32).find(|&k| shown_ratio(mix(fg, end, k), bg, faint) >= minimum)
-        };
-        let (w, b) = (
-            shown_ratio(WHITE, bg, faint),
-            shown_ratio(BLACK, bg, faint),
-        );
+        let first =
+            |end: Rgb| (0..=255u32).find(|&k| shown_ratio(mix(fg, end, k), bg, faint) >= minimum);
+        let (w, b) = (shown_ratio(WHITE, bg, faint), shown_ratio(BLACK, bg, faint));
         let lighter = match (first(WHITE), first(BLACK)) {
             (Some(kw), Some(kb)) if kw != kb => {
                 return if kw < kb {
@@ -294,7 +290,11 @@ mod tests {
                 let src = f32::from(crate::color::premul(Rgb::new(t, t, t), FAINT_ALPHA)[0]);
                 let out = src / 255.0 + (f32::from(b) / 255.0) * (1.0 - a);
                 let want = (out * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8;
-                assert_eq!(faded(Rgb::new(t, t, t), Rgb::new(b, b, b)).r, want, "{t} {b}");
+                assert_eq!(
+                    faded(Rgb::new(t, t, t), Rgb::new(b, b, b)).r,
+                    want,
+                    "{t} {b}"
+                );
             }
         }
     }
@@ -423,14 +423,36 @@ mod tests {
     #[test]
     fn characters_that_keep_their_colour() {
         for ch in [
-            '\u{2500}', '\u{2502}', '\u{256C}', '\u{2580}', '\u{2588}', '\u{2591}', '\u{259F}',
-            '\u{1FB00}', '\u{1FB3B}', '\u{1FBFF}', '\u{E0B0}', '\u{E0B2}', '\u{E0D7}',
+            '\u{2500}',
+            '\u{2502}',
+            '\u{256C}',
+            '\u{2580}',
+            '\u{2588}',
+            '\u{2591}',
+            '\u{259F}',
+            '\u{1FB00}',
+            '\u{1FB3B}',
+            '\u{1FBFF}',
+            '\u{E0B0}',
+            '\u{E0B2}',
+            '\u{E0D7}',
         ] {
             assert!(keeps_its_colour(ch), "{ch:?}");
         }
         for ch in [
-            'a', ' ', '#', '\u{24FF}', '\u{25A0}', '\u{2800}', '\u{28FF}', '\u{E0A0}', '\u{E0AF}',
-            '\u{E0D8}', '\u{1FAFF}', '\u{1FC00}', '中',
+            'a',
+            ' ',
+            '#',
+            '\u{24FF}',
+            '\u{25A0}',
+            '\u{2800}',
+            '\u{28FF}',
+            '\u{E0A0}',
+            '\u{E0AF}',
+            '\u{E0D8}',
+            '\u{1FAFF}',
+            '\u{1FC00}',
+            '中',
         ] {
             assert!(!keeps_its_colour(ch), "{ch:?}");
         }

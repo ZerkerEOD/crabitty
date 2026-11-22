@@ -144,11 +144,7 @@ fn window_toasts_reloads_as_a_live_change() {
 #[test]
 fn minimum_contrast_reloads_as_a_live_change() {
     let rig = Rig::new("contrast", Some("font.size = 12\n"));
-    std::fs::write(
-        rig.file(),
-        "font.size = 12\ncolors.minimum_contrast = 1\n",
-    )
-    .unwrap();
+    std::fs::write(rig.file(), "font.size = 12\ncolors.minimum_contrast = 1\n").unwrap();
     let ev = rig.next();
     let ReloadEvent::Applied {
         config, changes, ..

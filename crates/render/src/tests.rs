@@ -912,8 +912,14 @@ fn minimum_contrast_covers_composed_text() {
         let o = &p.frame().passes[1];
         (o.glyphs[0].color, o.above[0].color)
     };
-    assert_eq!(colour(1.0), ([0x10, 0x10, 0x10, 255], [0x10, 0x10, 0x10, 255]));
-    assert_eq!(colour(3.0), ([0x5a, 0x5a, 0x5a, 255], [0x5a, 0x5a, 0x5a, 255]));
+    assert_eq!(
+        colour(1.0),
+        ([0x10, 0x10, 0x10, 255], [0x10, 0x10, 0x10, 255])
+    );
+    assert_eq!(
+        colour(3.0),
+        ([0x5a, 0x5a, 0x5a, 255], [0x5a, 0x5a, 0x5a, 255])
+    );
 }
 
 #[test]
