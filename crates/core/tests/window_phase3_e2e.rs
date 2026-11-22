@@ -334,6 +334,70 @@ fn set_theme_changes_colours_and_survives_a_reload_of_the_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The opacity actions with the config watcher running: the saved value
+/// comes back as a reload a moment later, and a second step taken before
+/// that starts from the first.
+#[test]
+fn opacity_steps_follow_each_other_before_the_reload_arrives() {
+    if !have_sh() {
+        eprintln!("SKIP: /bin/sh is not installed");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("core-p3-opacity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let user = dir.join("config.toml");
+    let base = "theme = \"classic\"\n[font]\nfamily = [\"TestMono\"]\nsize = 12.0\nhinting = \"none\"\n\
+                [cursor]\nblink = false\n[shell]\nprogram = \"/bin/sh\"\nlogin = false\n";
+    std::fs::write(&user, base).unwrap();
+    let sources = Sources {
+        user: Some(user.clone()),
+        ..Sources::default()
+    };
+    let startup = Startup::load_from(sources, None);
+    assert!(startup.load_ok, "{:?}", startup.diagnostics);
+    let waker = Arc::new(TestWaker::default());
+    let pane = spawn_sh(&startup.config, 80, 24, waker.clone());
+    let surface = surface_for(Size::new(80, 24), &startup.config);
+    let mut window = TerminalWindow::create_with_fonts(startup, pane, fonts(), surface);
+    window.disable_discovery();
+    window.set_pty_resize_debounce(std::time::Duration::ZERO);
+    let mut l = Live::from_window(window, waker);
+    // The first frame starts the watcher.
+    l.pump();
+    l.pump();
+    assert!(l.window.process_state().config().watching());
+    let saved = |user: &Path| {
+        std::fs::read_to_string(user)
+            .unwrap_or_default()
+            .lines()
+            .find(|line| line.starts_with("opacity"))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    // Two steps at once: the window still has the old value, the file
+    // and the toast have the second step.
+    l.act("opacity_down");
+    assert_eq!(l.window.toast(), Some("Background 95 %"));
+    assert_eq!(saved(&user), "opacity = 0.95");
+    l.act("opacity_down");
+    assert_eq!(l.window.toast(), Some("Background 90 %"));
+    assert_eq!(saved(&user), "opacity = 0.9");
+    l.until("the reload", |l| l.window.config().window.opacity == 0.9);
+    // What the file set before is still there.
+    assert!(std::fs::read_to_string(&user).unwrap().starts_with(base));
+    assert_eq!(l.window.config().font.size, 12.0);
+    // The next step starts from what the reload brought.
+    l.act("opacity_up");
+    assert_eq!(l.window.toast(), Some("Background 95 %"));
+    l.until("the second reload", |l| {
+        l.window.config().window.opacity == 0.95
+    });
+    assert_eq!(saved(&user), "opacity = 0.95");
+    l.window.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn notifications_from_a_hidden_tab_are_shown_once_and_limited() {
     if !have_sh() {
