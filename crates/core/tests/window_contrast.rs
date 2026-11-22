@@ -18,8 +18,8 @@ use support::{Harness, RecordingHost, Sink, TestWaker};
 /// The family name the window's font goes by, whichever file it is.
 const FAMILY: &str = "TestMono";
 
-/// The default configuration (the default theme, a minimum contrast of 3)
-/// with the test font, or with `minimum` as the minimum contrast.
+/// The default configuration (the default theme, the default minimum
+/// contrast) with the test font, or with `minimum` as the minimum contrast.
 fn config(minimum: Option<f32>) -> crabitty_config::Config {
     let mut c = crabitty_config::Config::default();
     c.font.family = vec![FAMILY.into()];
@@ -80,10 +80,15 @@ const LIFTED_BLUE: [u8; 3] = [0x53, 0x53, 0x93];
 
 #[test]
 fn a_reload_with_a_new_value_changes_the_next_frame() {
-    // The default: 3. A full block is a shape that keeps its colour; the
-    // letter beside it is text.
-    let mut h = Harness::with_config(12, 2, config(None));
-    assert_eq!(h.window.config().colors.minimum_contrast, 3.0);
+    // The default is in force without a setting.
+    let h = Harness::with_config(12, 2, config(None));
+    assert_eq!(
+        h.window.config().colors.minimum_contrast,
+        crabitty_config::model::DEFAULT_MINIMUM_CONTRAST
+    );
+    // At 3. A full block is a shape that keeps its colour; the letter
+    // beside it is text.
+    let mut h = Harness::with_config(12, 2, config(Some(3.0)));
     h.output("\x1b[?25l\x1b[38;5;17m\u{2588}M".as_bytes());
     let img = render(&mut h);
     assert_eq!(cell_colours(&h, &img, 0, 0), [DARK_BLUE]);
@@ -112,8 +117,8 @@ fn a_reload_with_a_new_value_changes_the_next_frame() {
     let lightest = text.iter().map(|p| p[1]).max().unwrap_or(0);
     assert!(lightest > LIFTED_BLUE[1], "{text:?}");
 
-    // And back to the default.
-    reload(&mut h, config(None));
+    // And back to 3.
+    reload(&mut h, config(Some(3.0)));
     let img = render(&mut h);
     assert!(cell_colours(&h, &img, 1, 0).contains(&LIFTED_BLUE));
 }
@@ -182,9 +187,9 @@ fn same_cells(h: &Harness, a: &Image, b: &Image, row: u16, cols: std::ops::Range
 
 #[test]
 fn dark_colours_on_the_default_theme_golden() {
-    let mut h = scene(None, support::fonts(), 1.0);
+    let mut h = scene(Some(3.0), support::fonts(), 1.0);
     let img = render(&mut h);
-    // What the setting changes, against the same frame with it off.
+    // What the setting changes at 3, against the same frame with it off.
     let mut off = scene(Some(1.0), support::fonts(), 1.0);
     let plain = render(&mut off);
     assert_eq!((img.width, img.height), (plain.width, plain.height));
@@ -220,7 +225,7 @@ fn pictures() {
     std::fs::create_dir_all(&dir).expect("the output directory can be made");
     let file = std::env::var_os("CONTRAST_SHOTS_FONT").map(std::path::PathBuf::from);
     for scale in [1.0, 2.0] {
-        for (minimum, name) in [(None, "at-3"), (Some(1.0), "at-1"), (Some(4.5), "at-4.5")] {
+        for (minimum, name) in [(Some(3.0), "at-3"), (Some(1.0), "at-1"), (None, "default")] {
             let font = FontConfig {
                 families: vec![FAMILY.into()],
                 size_pt: 12.0,

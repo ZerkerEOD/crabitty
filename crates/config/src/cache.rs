@@ -38,12 +38,13 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// `notify.accept_managed` (supporter-services spec 19). 8:
 /// `scrollback.max_memory`, and `scrollback.lines` may be unlimited (its
 /// encoding is unchanged). 9: `tabs.title`. 10: `window.style`. 11:
-/// `window.toasts`. 12: `colors.minimum_contrast`. Version 5 and 6
+/// `window.toasts`. 12: `colors.minimum_contrast`. 13: its default went
+/// from 3 to 4.5 (a snapshot holds defaults too). Version 5 and 6
 /// snapshots are migrated (the `v5` and `v6` modules: the new keys take
-/// their defaults); a version 7, 8, 9, 10 or 11 snapshot is not migrated
+/// their defaults); a version 7 to 12 snapshot is not migrated
 /// and is simply not used (the header also names the build, so it only
 /// ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 12;
+pub const SNAPSHOT_VERSION: u32 = 13;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;

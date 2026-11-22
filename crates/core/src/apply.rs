@@ -392,7 +392,7 @@ mod tests {
         let r = render_options(&c);
         assert_eq!(r.padding, 7);
         // The minimum contrast: the config's default, then what is set.
-        assert_eq!(r.minimum_contrast, 3.0);
+        assert_eq!(r.minimum_contrast, 4.5);
         c.colors.minimum_contrast = 4.5;
         assert_eq!(render_options(&c).minimum_contrast, 4.5);
         assert_eq!(render_options_for(&c, true).minimum_contrast, 4.5);

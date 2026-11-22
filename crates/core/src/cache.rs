@@ -28,8 +28,9 @@ use serde::{Deserialize, Serialize};
 /// 3: config snapshot version 6 (Phase 5 tables). 4: config snapshot
 /// version 10 (`window.style`). 5: config snapshot version 11
 /// (`window.toasts`). 6: config snapshot version 12
-/// (`colors.minimum_contrast`).
-pub const CACHE_VERSION: u32 = 6;
+/// (`colors.minimum_contrast`). 7: config snapshot version 13 (the
+/// default of that key).
+pub const CACHE_VERSION: u32 = 7;
 
 /// First 8 bytes of the cache file.
 pub const CACHE_MAGIC: [u8; 8] = *b"CRBTSC01";

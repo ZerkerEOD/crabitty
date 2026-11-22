@@ -29,7 +29,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("colors.selection_foreground", "\"#060606\""),
     ("colors.palette", "[\"#070707\"]"),
     ("colors.bold_is_bright", "true"),
-    ("colors.minimum_contrast", "4.5"),
+    ("colors.minimum_contrast", "7"),
     ("colors.accent", "\"#080808\""),
     ("colors.divider", "\"#090909\""),
     ("colors.tab_bar_background", "\"#0a0a0b\""),

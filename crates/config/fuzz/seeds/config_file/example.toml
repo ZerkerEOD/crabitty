@@ -108,7 +108,7 @@ bold_is_bright = false
 # background, until the two have this contrast ratio (1 to 21; black on
 # white is 21). 1 leaves every colour as the program asked. Line-drawing,
 # block and powerline characters always keep their colour.
-minimum_contrast = 3.0
+minimum_contrast = 4.5
 # Chrome and search colours.
 # accent = "#b3001b"
 # divider = "#222222"

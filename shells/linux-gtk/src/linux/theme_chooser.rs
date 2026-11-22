@@ -2730,7 +2730,7 @@ mod tests {
         assert_eq!(contrast_shown(Some(&Value::Integer(2))), 2.0);
         assert_eq!(contrast_shown(Some(&Value::Float(21.0))), 7.0);
         assert_eq!(contrast_shown(Some(&Value::Float(3.2))), 3.0);
-        assert_eq!(contrast_shown(None), 3.0);
+        assert_eq!(contrast_shown(None), 4.5);
         assert_eq!(contrast_label(1.0), "Off");
         assert_eq!(contrast_label(3.0), "3");
         assert_eq!(contrast_label(4.5), "4.5");

@@ -1976,8 +1976,8 @@ fn theme_chooser_under_xvfb() {
     assert_eq!(run.want("chooser_opacity"), "saved=true status=\"\"");
     assert_eq!(
         run.want("chooser_contrast"),
-        "start=Some(3.0)/Some(\"3\") followed=true unsaved=true saved=true \
-         shown=Some(4.5)/Some(\"4.5\") status=\"\"",
+        "start=Some(4.5)/Some(\"4.5\") followed=true unsaved=true saved=true \
+         shown=Some(6.0)/Some(\"6\") status=\"\"",
         "the slider starts at the default, the sample follows it before the save, the key is written"
     );
     assert_eq!(

@@ -158,7 +158,7 @@ fn minimum_contrast_reloads_as_a_live_change() {
     assert_eq!(changes[0].scope, ApplyScope::Live);
     // And back to the default by removing the key.
     std::fs::write(rig.file(), "font.size = 12\n").unwrap();
-    assert_eq!(rig.next_applied().colors.minimum_contrast, 3.0);
+    assert_eq!(rig.next_applied().colors.minimum_contrast, 4.5);
     rig.assert_quiet();
 }
 

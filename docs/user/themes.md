@@ -77,13 +77,13 @@ The terminal draws such text lighter or darker, by just enough to read it. Text 
 already reads well keeps its colour exactly.
 
 How far text must stand out is the minimum contrast: a ratio from 1, which is no difference
-at all, to 21, which is black on white. The default is 3. Change it in Settings, under
+at all, to 21, which is black on white. The default is 4.5. Change it in Settings, under
 Appearance, with "Minimum contrast", with the slider in the theme chooser, or in the
 configuration file:
 
 ```toml
 [colors]
-minimum_contrast = 4.5
+minimum_contrast = 7
 ```
 
 Set it to 1 to switch it off. Every colour is then drawn as the program asked.

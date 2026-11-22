@@ -292,9 +292,10 @@ pub struct Colors {
     pub letterbox: Option<ColorValue>,
 }
 
-/// The default of `colors.minimum_contrast`: enough to read text by,
-/// while colours a theme chose with care are rarely changed.
-pub const DEFAULT_MINIMUM_CONTRAST: f32 = 3.0;
+/// The default of `colors.minimum_contrast`: the ratio WCAG asks of body
+/// text, so that text a program draws dark on a dark background reads
+/// without effort, also behind a see-through window.
+pub const DEFAULT_MINIMUM_CONTRAST: f32 = 4.5;
 
 /// The default colours are the default theme, `crab-crimson`, as the
 /// loader resolves it (daily-driver spec 9.3; ADR 0001), so that

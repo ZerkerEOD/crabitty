@@ -458,7 +458,7 @@
           "description": "Colour of the part of a window that a session does not fill, which\nhappens when a smaller screen shows the same session. When not set,\na shade between the background and text colours is used."
         },
         "minimum_contrast": {
-          "default": 3.0,
+          "default": 4.5,
           "description": "Lightens or darkens text that a program draws too close to its\nbackground. 1 leaves every colour as the program asked.",
           "format": "float",
           "maximum": 21.0,
@@ -2255,7 +2255,7 @@
         "divider": "#222222",
         "foreground": "#ededed",
         "letterbox": null,
-        "minimum_contrast": 3.0,
+        "minimum_contrast": 4.5,
         "palette": [
           "#1c1c1c",
           "#d7263d",

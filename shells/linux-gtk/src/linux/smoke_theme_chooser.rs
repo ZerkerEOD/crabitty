@@ -428,13 +428,13 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     let start = with(&|c| format!("{:?}/{:?}", c.contrast(), c.contrast_text()));
     let sample = with(&|c| c.sample());
     with(&|c| {
-        c.set_contrast(4.5);
+        c.set_contrast(6.0);
         String::new()
     });
     let followed = !sample.is_empty() && with(&|c| c.sample()) != sample;
     let unsaved = !file(&plan).contains("minimum_contrast");
     let contrast = wait(patient(5), || {
-        file(&plan).contains("minimum_contrast = 4.5")
+        file(&plan).contains("minimum_contrast = 6.0")
     })
     .await;
     sleep(900).await;
@@ -462,7 +462,7 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     });
     let off = with(&|c| format!("{:?}", c.hard_to_read()));
     with(&|c| {
-        c.set_contrast(4.5);
+        c.set_contrast(6.0);
         String::new()
     });
     // The slider is back where it was; its save has passed.

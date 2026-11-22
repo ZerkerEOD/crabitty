@@ -137,7 +137,7 @@ fn window_toasts_is_on_unless_turned_off() {
 
 #[test]
 fn minimum_contrast_is_three_unless_set_from_one_to_twenty_one() {
-    assert_eq!(Config::default().colors.minimum_contrast, 3.0);
+    assert_eq!(Config::default().colors.minimum_contrast, 4.5);
     for (text, want) in [("1", 1.0), ("1.0", 1.0), ("4.5", 4.5), ("21", 21.0)] {
         let c = parse_str(
             &format!("[colors]\nminimum_contrast = {text}\n"),
