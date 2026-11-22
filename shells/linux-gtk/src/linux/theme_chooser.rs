@@ -11,7 +11,8 @@
 //!   (`ProcessState::theme_colors`), in the terminal's font and size, with
 //!   the title and the credit below it; the switch for following the
 //!   system's dark and light mode with the buttons that save the choice;
-//!   and the window style and background opacity.
+//!   and the window style, the background opacity and the minimum
+//!   contrast, which the sample follows while its slider moves.
 //! - Selecting a row changes the sample only. A button, the switch, Enter
 //!   or a double click on a row writes the user config file through
 //!   `Instance::apply_setting`, as the settings window does; the running
@@ -31,6 +32,7 @@ use crabitty_config::edit::{Edit, Table, Value};
 use crabitty_config::model::{Colors, DEFAULT_THEME, ThemeSetting};
 use crabitty_core::chrome::ChromeColors;
 use crabitty_core::instance::{ThemeInfo, ThemePreview, ThemeRgb as Rgb};
+use crabitty_core::render::{contrast_ratio, ensure_contrast};
 use crabitty_core::settings::{SettingRow, SettingsModel, ValueSource, Widget};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib, graphene, gsk, pango};
@@ -337,6 +339,54 @@ pub(crate) fn opacity_shown(v: Option<&Value>, glass: bool) -> (f64, f64) {
     )
 }
 
+/// The lowest and highest minimum contrast of the slider. The setting
+/// itself goes up to 21; beyond 7 nearly all text is black or white.
+pub(crate) const CONTRAST_RANGE: (f64, f64) = (1.0, 7.0);
+
+/// The slider's step.
+pub(crate) const CONTRAST_STEP: f64 = 0.5;
+
+/// The help beside the slider: the settings model's text names the value
+/// that switches it off, which the slider shows in words.
+pub(crate) const CONTRAST_HELP: &str =
+    "Lightens or darkens text that a program draws too close to its background.";
+
+/// What the slider's value label says at its lowest value, where every
+/// colour is drawn as the program asked.
+pub(crate) const CONTRAST_OFF: &str = "Off";
+
+/// A value on the slider: a multiple of its step within its range.
+pub(crate) fn contrast_step(value: f64) -> f64 {
+    if !value.is_finite() {
+        return CONTRAST_RANGE.0;
+    }
+    ((value / CONTRAST_STEP).round() * CONTRAST_STEP).clamp(CONTRAST_RANGE.0, CONTRAST_RANGE.1)
+}
+
+/// `colors.minimum_contrast` for the slider's value.
+pub(crate) fn edit_contrast(value: f64) -> Edit {
+    Edit::set("colors.minimum_contrast", Value::Float(contrast_step(value)))
+}
+
+/// The slider's value for a `colors.minimum_contrast` value.
+pub(crate) fn contrast_shown(v: Option<&Value>) -> f64 {
+    contrast_step(match v {
+        Some(Value::Float(f)) => *f,
+        Some(Value::Integer(i)) => *i as f64,
+        _ => f64::from(Colors::default().minimum_contrast),
+    })
+}
+
+/// The label beside the slider for its value: "Off", "3", "4.5".
+pub(crate) fn contrast_label(value: f64) -> String {
+    let v = contrast_step(value);
+    if v <= CONTRAST_RANGE.0 {
+        CONTRAST_OFF.to_owned()
+    } else {
+        format!("{v}")
+    }
+}
+
 /// The six swatches of a row: background, text, accent and three palette
 /// colours that differ from them.
 pub(crate) fn swatches(p: &ThemePreview) -> [Rgb; 6] {
@@ -433,6 +483,9 @@ pub(crate) enum Role {
     Cursor,
     /// A block filled with one of the sixteen colours.
     Block(u8),
+    /// Text in a colour close to the background, whatever the theme: what
+    /// the minimum contrast is for.
+    Close,
 }
 
 /// A stretch of one sample line.
@@ -495,8 +548,19 @@ fn blocks(first: u8) -> Vec<Span> {
     line
 }
 
+/// The sample's line in a colour close to the background.
+pub(crate) const SAMPLE_CLOSE: &str = "Text close to the background colour";
+
+/// Colour 18 of the 256-colour table, a dark blue: the sample's
+/// [`Role::Close`] text on a dark background.
+const CLOSE_ON_DARK: Rgb = Rgb(0x00, 0x00, 0x87);
+/// Colour 230 of the 256-colour table, a pale yellow: the same on a
+/// light background.
+const CLOSE_ON_LIGHT: Rgb = Rgb(0xff, 0xff, 0xd7);
+
 /// The sample: a prompt, a listing, a change summary, compiler messages,
-/// the sixteen colours, a selection, search matches and the cursor.
+/// the sixteen colours, a selection, search matches, text close to the
+/// background and the cursor.
 pub(crate) fn sample_lines() -> Vec<Vec<Span>> {
     let mut last = prompt("");
     last.push(span(" ", Role::Cursor));
@@ -543,6 +607,7 @@ pub(crate) fn sample_lines() -> Vec<Vec<Span>> {
             plain(" and the "),
             span("current match", Role::CurrentMatch),
         ],
+        vec![span(SAMPLE_CLOSE, Role::Close)],
         last,
     ]
 }
@@ -652,8 +717,40 @@ impl SampleColors {
             ),
             Role::Cursor => (self.cursor_text, Some(self.cursor)),
             Role::Block(n) => (ansi(n), Some(ansi(n))),
+            Role::Close => (self.close(), None),
         }
     }
+
+    /// The [`Role::Close`] colour: dark on a background that white reads
+    /// better on than black, pale on the others.
+    fn close(&self) -> Rgb {
+        let bg = vt(self.background);
+        let white = contrast_ratio(vt(Rgb(255, 255, 255)), bg);
+        let black = contrast_ratio(vt(Rgb(0, 0, 0)), bg);
+        if white >= black {
+            CLOSE_ON_DARK
+        } else {
+            CLOSE_ON_LIGHT
+        }
+    }
+
+    /// [`of`](Self::of) as the terminal draws it with `minimum` as the
+    /// minimum contrast: text is kept that far from what is behind it.
+    /// The cursor's own colours and the colour blocks stay as they are.
+    pub(crate) fn drawn(&self, role: Role, minimum: f32) -> (Rgb, Option<Rgb>) {
+        let (fg, bg) = self.of(role);
+        if matches!(role, Role::Cursor | Role::Block(_)) {
+            return (fg, bg);
+        }
+        let behind = vt(bg.unwrap_or(self.background));
+        let c = ensure_contrast(vt(fg), behind, minimum, false);
+        (Rgb(c.r, c.g, c.b), bg)
+    }
+}
+
+/// A colour as the renderer takes it.
+fn vt(c: Rgb) -> crabitty_core::render::Rgb {
+    crabitty_core::render::Rgb::new(c.0, c.1, c.2)
 }
 
 fn hex(c: Rgb) -> String {
@@ -672,15 +769,16 @@ fn escape(text: &str, out: &mut String) {
     }
 }
 
-/// The sample as Pango markup: every stretch with its colours.
-pub(crate) fn sample_markup(colors: &SampleColors) -> String {
+/// The sample as Pango markup: every stretch with its colours, drawn
+/// with `minimum` as the minimum contrast.
+pub(crate) fn sample_markup(colors: &SampleColors, minimum: f32) -> String {
     let mut out = String::new();
     for (i, line) in sample_lines().iter().enumerate() {
         if i > 0 {
             out.push('\n');
         }
         for s in line {
-            let (fg, bg) = colors.of(s.role);
+            let (fg, bg) = colors.drawn(s.role, minimum);
             out.push_str("<span foreground=\"");
             out.push_str(&hex(fg));
             out.push('"');
@@ -808,6 +906,12 @@ struct OpacityRow {
     note: gtk4::Label,
 }
 
+struct ContrastRow {
+    control: gtk4::Scale,
+    value: gtk4::Label,
+    note: gtk4::Label,
+}
+
 struct State {
     themes: Option<Arc<Vec<ThemeInfo>>>,
     /// The theme setting in force.
@@ -838,9 +942,13 @@ struct Inner {
     light: Card,
     style: Option<StyleRow>,
     opacity: Option<OpacityRow>,
+    contrast: Option<ContrastRow>,
     status: gtk4::Label,
     /// The sample's colours, reloaded for every selected theme.
     css: gtk4::CssProvider,
+    /// The selected theme's colours, kept so that the contrast slider
+    /// redraws the sample without reading the theme again.
+    sample_colors: RefCell<Option<SampleColors>>,
     rows: RefCell<Vec<ListRow>>,
     state: RefCell<State>,
     /// Controls are being filled from the configuration: no writes.
@@ -848,6 +956,8 @@ struct Inner {
     refresh_pending: Cell<bool>,
     /// Counts slider moves, so only the last one within a moment is saved.
     opacity_turn: Cell<u64>,
+    /// The same for the contrast slider.
+    contrast_turn: Cell<u64>,
 }
 
 fn rgba(c: Rgb) -> gdk::RGBA {
@@ -1093,6 +1203,7 @@ impl Chooser {
         let model = app.instance.borrow().settings_model();
         let (style_box, style) = style_row(&model);
         let (opacity_box, opacity) = opacity_row(&model);
+        let (contrast_box, contrast) = contrast_row(&model);
 
         let status = gtk4::Label::new(None);
         status.set_xalign(0.0);
@@ -1113,6 +1224,9 @@ impl Chooser {
             right.append(b);
         }
         if let Some(b) = &opacity_box {
+            right.append(b);
+        }
+        if let Some(b) = &contrast_box {
             right.append(b);
         }
         right.append(&status);
@@ -1146,8 +1260,10 @@ impl Chooser {
             light,
             style,
             opacity,
+            contrast,
             status,
             css,
+            sample_colors: RefCell::new(None),
             rows: RefCell::new(Vec::new()),
             state: RefCell::new(State {
                 themes: None,
@@ -1161,6 +1277,7 @@ impl Chooser {
             filling: Cell::new(false),
             refresh_pending: Cell::new(false),
             opacity_turn: Cell::new(0),
+            contrast_turn: Cell::new(0),
         });
         inner.connect();
         inner.refresh();
@@ -1311,6 +1428,31 @@ impl Chooser {
         }
     }
 
+    /// The contrast slider's value (tests).
+    pub(crate) fn contrast(&self) -> Option<f64> {
+        self.inner.contrast.as_ref().map(|c| c.control.value())
+    }
+
+    /// Moves the contrast slider (tests).
+    pub(crate) fn set_contrast(&self, value: f64) {
+        if let Some(c) = &self.inner.contrast {
+            c.control.set_value(value);
+        }
+    }
+
+    /// The label beside the contrast slider (tests).
+    pub(crate) fn contrast_text(&self) -> Option<String> {
+        self.inner
+            .contrast
+            .as_ref()
+            .map(|c| c.value.text().to_string())
+    }
+
+    /// The sample's markup as it is shown (tests).
+    pub(crate) fn sample(&self) -> String {
+        self.inner.sample_text.label().to_string()
+    }
+
     /// The status line (last write error, if any).
     pub(crate) fn status(&self) -> String {
         self.inner.status.text().to_string()
@@ -1399,6 +1541,39 @@ fn opacity_row(model: &SettingsModel) -> (Option<gtk4::Box>, Option<OpacityRow>)
     (
         Some(line),
         Some(OpacityRow {
+            control,
+            value,
+            note,
+        }),
+    )
+}
+
+fn contrast_row(model: &SettingsModel) -> (Option<gtk4::Box>, Option<ContrastRow>) {
+    let Some(r) = model.row("colors.minimum_contrast") else {
+        return (None, None);
+    };
+    let control = gtk4::Scale::with_range(
+        gtk4::Orientation::Horizontal,
+        CONTRAST_RANGE.0,
+        CONTRAST_RANGE.1,
+        CONTRAST_STEP,
+    );
+    control.set_draw_value(false);
+    control.set_size_request(200, -1);
+    control.set_valign(gtk4::Align::Center);
+    let value = gtk4::Label::new(None);
+    value.set_width_chars(5);
+    value.set_xalign(1.0);
+    let mut shown = r.clone();
+    shown.help = CONTRAST_HELP.into();
+    let (text, note) = setting_text_column(&shown);
+    let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    line.append(&text);
+    line.append(&control);
+    line.append(&value);
+    (
+        Some(line),
+        Some(ContrastRow {
             control,
             value,
             note,
@@ -1583,6 +1758,35 @@ impl Inner {
                         && inner.opacity_turn.get() == turn
                     {
                         inner.write(vec![edit_opacity(percent)]);
+                        inner.refresh_soon();
+                    }
+                });
+            });
+        }
+        if let Some(contrast) = &self.contrast {
+            let weak = Rc::downgrade(self);
+            contrast.control.connect_value_changed(move |scale| {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let value = contrast_step(scale.value());
+                if let Some(c) = &inner.contrast {
+                    c.value.set_text(&contrast_label(value));
+                }
+                // The sample follows the slider at once.
+                inner.draw_sample();
+                if inner.filling.get() {
+                    return;
+                }
+                // Saved once the slider rests, not for every step of a drag.
+                let turn = inner.contrast_turn.get() + 1;
+                inner.contrast_turn.set(turn);
+                let weak = Rc::downgrade(&inner);
+                glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                    if let Some(inner) = weak.upgrade()
+                        && inner.contrast_turn.get() == turn
+                    {
+                        inner.write(vec![edit_contrast(value)]);
                         inner.refresh_soon();
                     }
                 });
@@ -1779,9 +1983,11 @@ impl Inner {
             Ok(c) => {
                 let colors = SampleColors::from_colors(&c);
                 self.css.load_from_string(&sample_css(&colors));
-                self.sample_text.set_markup(&sample_markup(&colors));
+                *self.sample_colors.borrow_mut() = Some(colors);
+                self.draw_sample();
             }
             Err(_) => {
+                *self.sample_colors.borrow_mut() = None;
                 self.sample_text.set_text("This theme could not be read.");
             }
         }
@@ -1791,6 +1997,24 @@ impl Inner {
         let credit = info.as_ref().and_then(credit);
         self.credit.set_text(credit.as_deref().unwrap_or(""));
         self.credit.set_visible(credit.is_some());
+    }
+
+    /// The minimum contrast the sample is drawn with: the slider's value,
+    /// which is the setting's until the slider moves.
+    fn sample_contrast(&self) -> f32 {
+        self.contrast.as_ref().map_or_else(
+            || Colors::default().minimum_contrast,
+            |c| contrast_step(c.control.value()) as f32,
+        )
+    }
+
+    /// Draws the sample text in the colours last read, with the contrast
+    /// slider's value.
+    fn draw_sample(&self) {
+        if let Some(colors) = self.sample_colors.borrow().as_ref() {
+            self.sample_text
+                .set_markup(&sample_markup(colors, self.sample_contrast()));
+        }
     }
 
     /// Reads the configuration in force: the theme setting, the system's
@@ -1857,6 +2081,14 @@ impl Inner {
             o.control.set_sensitive(editable(r));
             o.note.set_text(note_for(r).unwrap_or(""));
             o.note.set_visible(note_for(r).is_some());
+        }
+        if let (Some(c), Some(r)) = (&self.contrast, model.row("colors.minimum_contrast")) {
+            let value = contrast_shown(r.current.as_ref());
+            c.control.set_value(value);
+            c.value.set_text(&contrast_label(value));
+            c.control.set_sensitive(editable(r));
+            c.note.set_text(note_for(r).unwrap_or(""));
+            c.note.set_visible(note_for(r).is_some());
         }
         self.filling.set(false);
     }
@@ -2356,6 +2588,89 @@ mod tests {
     }
 
     #[test]
+    fn contrast_is_written_in_half_steps_within_the_sliders_range() {
+        assert_eq!(
+            edit_contrast(4.5),
+            Edit::set("colors.minimum_contrast", Value::Float(4.5))
+        );
+        // A drag stops anywhere: the nearest half step is saved.
+        assert_eq!(
+            edit_contrast(3.3),
+            Edit::set("colors.minimum_contrast", Value::Float(3.5))
+        );
+        assert_eq!(
+            edit_contrast(0.2),
+            Edit::set("colors.minimum_contrast", Value::Float(1.0))
+        );
+        assert_eq!(
+            edit_contrast(12.0),
+            Edit::set("colors.minimum_contrast", Value::Float(7.0))
+        );
+        assert_eq!(
+            edit_contrast(f64::NAN),
+            Edit::set("colors.minimum_contrast", Value::Float(1.0))
+        );
+        // What the slider shows: the setting, the default when it is not
+        // set, and its own highest value for a setting beyond it.
+        assert_eq!(contrast_shown(Some(&Value::Float(4.5))), 4.5);
+        assert_eq!(contrast_shown(Some(&Value::Integer(2))), 2.0);
+        assert_eq!(contrast_shown(Some(&Value::Float(21.0))), 7.0);
+        assert_eq!(contrast_shown(Some(&Value::Float(3.2))), 3.0);
+        assert_eq!(contrast_shown(None), 3.0);
+        assert_eq!(contrast_label(1.0), "Off");
+        assert_eq!(contrast_label(3.0), "3");
+        assert_eq!(contrast_label(4.5), "4.5");
+        assert_eq!(contrast_label(7.0), "7");
+    }
+
+    #[test]
+    fn sample_text_follows_the_minimum_contrast() {
+        let dark = SampleColors::from_colors(&colors());
+        // On a dark theme the line is dark blue, as a program would ask.
+        assert_eq!(dark.of(Role::Close), (CLOSE_ON_DARK, None));
+        assert_eq!(dark.drawn(Role::Close, 1.0), (CLOSE_ON_DARK, None));
+        let ratio = |c: &SampleColors, minimum: f32| {
+            let (fg, _) = c.drawn(Role::Close, minimum);
+            contrast_ratio(vt(fg), vt(c.background))
+        };
+        assert!(ratio(&dark, 1.0) < 1.5);
+        for minimum in [3.0, 4.5, 7.0] {
+            assert!(ratio(&dark, minimum) >= f64::from(minimum), "{minimum}");
+        }
+        // On a light theme it is a pale colour, and is darkened.
+        let v = |n: u8| crabitty_config::ColorValue::new(n, n, n);
+        let light = SampleColors::from_colors(&Colors {
+            foreground: v(20),
+            background: v(250),
+            ..colors()
+        });
+        assert_eq!(light.of(Role::Close), (CLOSE_ON_LIGHT, None));
+        assert!(ratio(&light, 1.0) < 1.5);
+        assert!(ratio(&light, 3.0) >= 3.0);
+        // Every other text of the sample is drawn as the terminal draws
+        // it: kept as it is where it reads, corrected against what is
+        // behind it where it does not.
+        assert_eq!(dark.drawn(Role::Text, 3.0), dark.of(Role::Text));
+        assert_eq!(dark.drawn(Role::Selected, 3.0), dark.of(Role::Selected));
+        let (fg, bg) = dark.drawn(Role::Selected, 7.0);
+        assert_eq!(bg, Some(dark.selection_bg));
+        assert!(contrast_ratio(vt(fg), vt(dark.selection_bg)) >= 7.0);
+        // The cursor and the colour blocks are never changed.
+        for role in [Role::Cursor, Role::Block(0), Role::Block(9)] {
+            assert_eq!(dark.drawn(role, 21.0), dark.of(role), "{role:?}");
+        }
+        // The markup carries the corrected colour.
+        let line = |m: &str| m.lines().find(|l| l.contains(SAMPLE_CLOSE)).unwrap().to_owned();
+        assert_eq!(
+            line(&sample_markup(&dark, 1.0)),
+            format!("<span foreground=\"#000087\">{SAMPLE_CLOSE}</span>")
+        );
+        let corrected = line(&sample_markup(&dark, 3.0));
+        assert_ne!(corrected, line(&sample_markup(&dark, 1.0)));
+        assert_ne!(corrected, line(&sample_markup(&dark, 7.0)));
+    }
+
+    #[test]
     fn swatches_are_background_text_accent_and_three_other_colours() {
         let p = preview();
         assert_eq!(
@@ -2485,9 +2800,11 @@ mod tests {
             Role::Ansi(3),
             Role::Ansi(4),
             Role::Ansi(6),
+            Role::Close,
         ] {
             assert!(roles.contains(&want), "{want:?}");
         }
+        assert!(text.iter().any(|l| l == SAMPLE_CLOSE));
         // Two rows of eight blocks, and the cursor ends the last line.
         let blocks = |l: &Vec<Span>| {
             l.iter()
@@ -2584,7 +2901,7 @@ mod tests {
     #[test]
     fn markup_and_style_sheet_carry_the_colours() {
         let c = SampleColors::from_colors(&colors());
-        let m = sample_markup(&c);
+        let m = sample_markup(&c, 1.0);
         assert_eq!(m.lines().count(), sample_lines().len());
         assert!(m.contains("<span foreground=\"#666666\" weight=\"bold\">you@harbor</span>"));
         assert!(
@@ -2621,6 +2938,10 @@ mod tests {
             USE_LIGHT,
             FOLLOW,
             USER_HEADING,
+            OPACITY_HELP,
+            CONTRAST_HELP,
+            CONTRAST_OFF,
+            SAMPLE_CLOSE,
         ] {
             assert!(!text.contains(['!', ';', '_']), "{text}");
             assert!(!text.to_lowercase().contains("please"), "{text}");

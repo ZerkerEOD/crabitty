@@ -5,9 +5,11 @@
 //! a single name, as a dark and light pair, and as a single name again;
 //! the search and the filter narrow the list; the keyboard moves through
 //! it and Enter uses the theme; the settings window's Theme row opens the
-//! chooser. Every step prints a `smoke chooser_<step>` line. With
-//! `SMOKE_SHOT_DIR` set, the window is saved as a picture with a dark
-//! theme, with a light theme, with the switch on and with a search typed.
+//! chooser; the contrast slider redraws the sample and writes
+//! `colors.minimum_contrast`. Every step prints a `smoke chooser_<step>`
+//! line. With `SMOKE_SHOT_DIR` set, the window is saved as a picture with
+//! a dark theme, with a light theme, with the switch on and with a search
+//! typed.
 
 use std::rc::Rc;
 
@@ -419,6 +421,33 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         "chooser_opacity",
         format!("saved={opacity} status={:?}", with(&|c| c.status())),
     );
+
+    // ---- the minimum contrast: the slider starts at the setting, the
+    // sample follows it at once and the value is saved when it rests.
+    let start = with(&|c| format!("{:?}/{:?}", c.contrast(), c.contrast_text()));
+    let sample = with(&|c| c.sample());
+    with(&|c| {
+        c.set_contrast(4.5);
+        String::new()
+    });
+    let followed = !sample.is_empty() && with(&|c| c.sample()) != sample;
+    let unsaved = !file(&plan).contains("minimum_contrast");
+    let contrast = wait(patient(5), || {
+        file(&plan).contains("minimum_contrast = 4.5")
+    })
+    .await;
+    sleep(900).await;
+    say(
+        &lines,
+        "chooser_contrast",
+        format!(
+            "start={start} followed={followed} unsaved={unsaved} saved={contrast} shown={} \
+             status={:?}",
+            with(&|c| format!("{:?}/{:?}", c.contrast(), c.contrast_text())),
+            with(&|c| c.status())
+        ),
+    );
+    shot(&win, &plan, &lines, "chooser-contrast");
 
     // ---- closing drops it; the settings row opens a new one.
     win.close();
