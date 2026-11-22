@@ -43,6 +43,10 @@ mod view;
 
 pub use backend::{Backend, BackendCaps, BackendError, FrameStats};
 pub use contrast::{MAX_CONTRAST, contrast_ratio, ensure_contrast, keeps_its_colour};
+/// The colour type of [`RenderOptions`], [`HighlightColors`] and
+/// [`ensure_contrast`], re-exported so their callers need not depend on
+/// the engine crate for it.
+pub use crabitty_vt_core::grid::Rgb;
 pub use frame::{
     AtlasFormat, AtlasPageDesc, AtlasUpload, Frame, GlyphInstance, ImageInstance, ImageTextureDesc,
     ImageUpload, Pass, RectInstance, RectKind,
