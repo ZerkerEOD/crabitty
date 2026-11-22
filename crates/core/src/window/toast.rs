@@ -31,6 +31,11 @@ pub(super) const PROGRAM_COPIED: &str = "A program copied to the clipboard";
 /// After the reload action, when the files loaded without a problem.
 pub(super) const CONFIG_RELOADED: &str = "Config reloaded";
 
+/// After an opacity action: the background opacity now, in percent.
+pub(super) fn background(percent: u8) -> String {
+    format!("Background {percent} %")
+}
+
 /// What the copy action says about `text`, the text it copied.
 pub(super) fn copied(text: &str) -> String {
     match text.lines().count() {
@@ -143,6 +148,12 @@ impl TerminalWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_background_opacity_is_said_in_percent() {
+        assert_eq!(background(65), "Background 65 %");
+        assert_eq!(background(100), "Background 100 %");
+    }
 
     #[test]
     fn copy_counts_lines() {

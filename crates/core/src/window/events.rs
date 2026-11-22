@@ -618,6 +618,7 @@ impl TerminalWindow {
             } => {
                 self.banner = None;
                 let old = std::mem::replace(&mut self.config, *config);
+                self.opacity_reloaded();
                 // The watcher diffs against its own snapshot, which may be
                 // older than ours (the cache verifier applies too), so the
                 // change list is recomputed here as well.

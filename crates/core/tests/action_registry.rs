@@ -250,6 +250,8 @@ fn resolve_parses_arguments() {
         ("open_palette", ActionArg::Mode(PaletteMode::Actions)),
         ("open_palette:themes", ActionArg::Mode(PaletteMode::Themes)),
         ("choose_theme", ActionArg::None),
+        ("opacity_up", ActionArg::None),
+        ("opacity_down", ActionArg::None),
         (
             "set_theme:crab-crimson",
             ActionArg::Theme("crab-crimson".into()),
@@ -458,6 +460,37 @@ fn choose_theme_is_an_app_action_in_the_palette() {
     );
     // An argument is refused: the action takes none.
     assert!(ActionRegistry::new().resolve(&r("choose_theme:x")).is_err());
+}
+
+/// The opacity actions: application actions in the palette under plain
+/// titles, without default chords and without an argument.
+#[test]
+fn the_opacity_actions_are_in_the_palette_without_default_chords() {
+    let reg = ActionRegistry::new();
+    let entries = reg.entries();
+    for (id, title) in [
+        ("opacity_up", "More Opaque"),
+        ("opacity_down", "More Transparent"),
+    ] {
+        let spec = builtin(id).expect("registered");
+        assert_eq!(spec.title, title);
+        assert_eq!(spec.category, Category::App);
+        assert_eq!(spec.arg, ArgKind::None);
+        assert!(spec.default_chords.is_empty(), "{id}");
+        let entry = entries
+            .iter()
+            .find(|e| e.action.as_str() == id)
+            .unwrap_or_else(|| panic!("{id} is not in the palette"));
+        assert_eq!(entry.title, title);
+        assert!(reg.resolve(&r(&format!("{id}:5"))).is_err());
+    }
+    // No chord of the default key map runs either.
+    let (map, errs) = Keymap::build(&BTreeMap::new());
+    assert!(errs.is_empty());
+    for id in ["opacity_up", "opacity_down"] {
+        assert_eq!(map.chord_for(&r(id)), None, "{id}");
+        assert!(default_bindings().iter().all(|(_, a)| a.as_str() != id));
+    }
 }
 
 /// A host that has a theme chooser of its own and counts how often it was

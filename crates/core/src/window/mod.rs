@@ -30,6 +30,7 @@ mod local_events_tests;
 mod model;
 #[cfg(test)]
 mod model_tests;
+mod opacity;
 mod overlays;
 mod park;
 mod plugin_glue;
@@ -475,6 +476,9 @@ pub struct TerminalWindow {
     toast: Option<toast::Toast>,
     /// A toast appeared, was replaced or went since the last frame.
     toast_changed: bool,
+    /// The background opacity an opacity action last saved, in percent,
+    /// and when: the next step starts from it until the reload shows it.
+    opacity_saved: Option<(u8, Instant)>,
     font_size: Option<f32>,
     next_token: u64,
     reads: HashMap<u64, (PaneId, ReadPurpose)>,
@@ -665,6 +669,7 @@ impl TerminalWindow {
             banner: None,
             toast: None,
             toast_changed: false,
+            opacity_saved: None,
             font_size: None,
             next_token: 1,
             reads: HashMap::new(),

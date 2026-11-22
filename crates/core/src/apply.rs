@@ -93,6 +93,44 @@ pub fn glass_opacity(opacity: f32) -> f32 {
     }
 }
 
+/// The lowest background opacity the "More Transparent" action goes to,
+/// in percent.
+pub const OPACITY_STEP_LOWEST: u8 = 30;
+
+/// The highest background opacity the "More Opaque" action goes to in a
+/// glass window, in percent: glass is never opaque, and a setting of 1
+/// means [`GLASS_OPACITY`].
+pub const GLASS_OPACITY_HIGHEST: u8 = 95;
+
+/// One step of the "More Opaque" (`up`) or "More Transparent" action from
+/// the background opacity `in_use` (0 to 1): the next multiple of 5
+/// percent in that direction, from [`OPACITY_STEP_LOWEST`] to 100, or to
+/// [`GLASS_OPACITY_HIGHEST`] for a `glass` window. Returns percent. At a
+/// limit, and for a value already beyond it, the result is `in_use`
+/// itself in whole percent.
+pub fn opacity_step(in_use: f32, glass: bool, up: bool) -> u8 {
+    let now = if in_use.is_finite() {
+        (in_use.clamp(0.0, 1.0) * 100.0).round() as i32
+    } else {
+        100
+    };
+    let highest = if glass {
+        i32::from(GLASS_OPACITY_HIGHEST)
+    } else {
+        100
+    };
+    let next = if up {
+        (now / 5 + 1) * 5
+    } else {
+        (now + 4) / 5 * 5 - 5
+    }
+    .clamp(i32::from(OPACITY_STEP_LOWEST), highest);
+    // Never against the direction asked for.
+    let moved = if up { next > now } else { next < now };
+    // 0 to 100 by construction.
+    (if moved { next } else { now }) as u8
+}
+
 /// [`render_options`] for a window whose shell shows it as glass
 /// (`glass`) or not: glass replaces the opacity by [`glass_opacity`].
 pub fn render_options_for(config: &Config, glass: bool) -> RenderOptions {
@@ -260,6 +298,56 @@ mod tests {
         w.style = WindowStyle::Solid;
         w.opacity = f32::NAN;
         assert_eq!(window_look(&w).opacity, 1.0);
+    }
+
+    #[test]
+    fn opacity_steps_are_multiples_of_five_within_the_range() {
+        // Solid: 30 to 100.
+        assert_eq!(opacity_step(1.0, false, true), 100);
+        assert_eq!(opacity_step(1.0, false, false), 95);
+        assert_eq!(opacity_step(0.95, false, true), 100);
+        assert_eq!(opacity_step(0.65, false, false), 60);
+        assert_eq!(opacity_step(0.65, false, true), 70);
+        assert_eq!(opacity_step(0.35, false, false), 30);
+        assert_eq!(opacity_step(0.30, false, false), 30);
+        // Between two steps: to the next one in the direction asked for.
+        assert_eq!(opacity_step(0.72, false, true), 75);
+        assert_eq!(opacity_step(0.72, false, false), 70);
+        assert_eq!(opacity_step(0.31, false, false), 30);
+        assert_eq!(opacity_step(0.99, false, true), 100);
+        // Glass: the default is between two steps, the top is 95.
+        assert_eq!(opacity_step(GLASS_OPACITY, true, true), 75);
+        assert_eq!(opacity_step(GLASS_OPACITY, true, false), 70);
+        assert_eq!(opacity_step(0.90, true, true), 95);
+        assert_eq!(opacity_step(0.95, true, true), 95);
+        assert_eq!(opacity_step(0.95, true, false), 90);
+        // A value set by hand beyond a limit stays, and comes back into
+        // the range from the other side.
+        assert_eq!(opacity_step(0.10, false, false), 10);
+        assert_eq!(opacity_step(0.10, false, true), 30);
+        assert_eq!(opacity_step(0.98, true, true), 98);
+        assert_eq!(opacity_step(0.98, true, false), 95);
+        assert_eq!(opacity_step(f32::NAN, false, false), 95);
+        // Every step from the top to the bottom and back.
+        let mut at = 1.0;
+        let mut seen = vec![];
+        loop {
+            let next = opacity_step(at, false, false);
+            if f32::from(next) / 100.0 == at {
+                break;
+            }
+            seen.push(next);
+            at = f32::from(next) / 100.0;
+        }
+        assert_eq!(
+            seen,
+            [95, 90, 85, 80, 75, 70, 65, 60, 55, 50, 45, 40, 35, 30]
+        );
+        for want in seen.iter().rev().skip(1) {
+            let next = opacity_step(at, false, true);
+            assert_eq!(next, *want);
+            at = f32::from(next) / 100.0;
+        }
     }
 
     #[test]

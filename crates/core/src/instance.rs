@@ -1065,6 +1065,12 @@ impl ConfigService {
         }
     }
 
+    /// Whether the watcher runs: a change to a config file then arrives
+    /// as a reload event by itself.
+    pub fn watching(&self) -> bool {
+        lock(&self.inner).watcher.is_some()
+    }
+
     /// The system appearance changed or became known (spec 9.5): the
     /// watcher reloads when it differs, and the startup cache records it
     /// (with the configuration it resolves to) for the next start. Before

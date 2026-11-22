@@ -280,6 +280,8 @@ impl TerminalWindow {
                     self.open_palette(host, crate::palette::PaletteMode::Themes);
                 }
             }
+            ("opacity_up", _) => self.step_opacity(host, true, now)?,
+            ("opacity_down", _) => self.step_opacity(host, false, now)?,
             ("import_theme", _) => {
                 let token = ClipboardToken(self.next_token);
                 self.next_token += 1;
