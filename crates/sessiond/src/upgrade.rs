@@ -58,6 +58,8 @@
 pub mod wire;
 
 #[cfg(target_os = "linux")]
+pub mod adopt;
+#[cfg(target_os = "linux")]
 pub mod binary;
 #[cfg(target_os = "linux")]
 pub mod pane;
@@ -77,6 +79,14 @@ use crate::{DaemonError, DaemonOptions};
 #[must_use]
 pub fn request_path(e: &crabitty_session_transport::Endpoint) -> PathBuf {
     e.path.with_extension("upgrade")
+}
+
+/// The endpoint at which a window of this user hands itself over to the
+/// daemon ([`adopt`], window-handover 4): `<socket>` with the extension
+/// `adopt`, in the same checked private directory.
+#[must_use]
+pub fn adopt_path(e: &crabitty_session_transport::Endpoint) -> PathBuf {
+    e.path.with_extension("adopt")
 }
 
 /// Runs the session daemon (Linux: able to hand over, module comment;
@@ -190,4 +200,10 @@ pub fn systemd_unit_allows_upgrade(
 /// Fuzz body of `handover` (spec 23.4): the hand-over frame decoder.
 pub fn fuzz_handover(data: &[u8]) {
     wire::fuzz(data);
+}
+
+/// Fuzz body of `adopt` (window-handover 12): the decoder of the frames a
+/// window sends when it hands itself over.
+pub fn fuzz_adopt(data: &[u8]) {
+    wire::adopt::fuzz(data);
 }

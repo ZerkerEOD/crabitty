@@ -105,6 +105,7 @@ enum ActionJson {
     Dial,
     ManagedApply,
     DeviceLeave,
+    Promote,
 }
 
 impl From<AccessAction> for ActionJson {
@@ -131,6 +132,7 @@ impl From<AccessAction> for ActionJson {
             AccessAction::Dial => Self::Dial,
             AccessAction::ManagedApply => Self::ManagedApply,
             AccessAction::DeviceLeave => Self::DeviceLeave,
+            AccessAction::Promote => Self::Promote,
         }
     }
 }

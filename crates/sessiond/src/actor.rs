@@ -433,6 +433,16 @@ pub(crate) struct Actor {
     /// Intents handed to an adoption: our id to the client's.
     tmux_intents: HashMap<u64, (ConnId, crabitty_session_proto::ids::IntentId, SessionId)>,
     next_tmux_intent: u64,
+    /// What is held for a window that is handing over (window-handover 4):
+    /// its name and ids count as taken until it is bound or released.
+    adopt_hold: Option<AdoptHeld>,
+}
+
+/// See `Actor::adopt_hold`.
+#[derive(Debug)]
+struct AdoptHeld {
+    hold: crate::msg::AdoptHold,
+    name: String,
 }
 
 /// An adoption's events into the actor's queue; its panes wake the pump.
@@ -511,6 +521,7 @@ impl Actor {
             tmux_waiting: BTreeMap::new(),
             tmux_intents: HashMap::new(),
             next_tmux_intent: 1,
+            adopt_hold: None,
         }
     }
 
@@ -633,6 +644,35 @@ impl Actor {
                     .collect();
                 let _ = reply.send(failed);
             }
+            ActorMsg::AdoptReserve {
+                name,
+                tabs,
+                panes,
+                parked,
+                reply,
+            } => {
+                let _ = reply.send(self.adopt_reserve(&name, tabs, panes, parked));
+            }
+            ActorMsg::AdoptRelease(sid) => {
+                if self
+                    .adopt_hold
+                    .as_ref()
+                    .is_some_and(|h| h.hold.session == sid)
+                {
+                    self.adopt_hold = None;
+                }
+            }
+            ActorMsg::Adopt {
+                saved,
+                pid,
+                uid,
+                reply,
+            } => {
+                let _ = reply.send(self.adopt(*saved, pid, uid));
+            }
+            ActorMsg::AdoptQuery { session, reply } => {
+                let _ = reply.send(self.sessions.contains_key(&session));
+            }
             ActorMsg::DeviceRevoked { key_id, done } => self.device_revoked(key_id, &done),
             ActorMsg::DaemonRotationAnnounce(m) => self.announce_rotation(&m),
             ActorMsg::Shutdown(r) => {
@@ -695,6 +735,22 @@ impl Actor {
 
     fn conn_info(&self, conn: ConnId) -> Option<ConnInfo> {
         self.h.port(conn)
+    }
+
+    /// A running session, or a window that is handing over, has the name.
+    pub(crate) fn name_in_use(&self, name: &str) -> bool {
+        self.sessions.values().any(|s| s.name == name) || self.name_held(name)
+    }
+
+    /// A window that is handing over holds the name.
+    pub(crate) fn name_held(&self, name: &str) -> bool {
+        self.adopt_hold.as_ref().is_some_and(|h| h.name == name)
+    }
+
+    /// Sessions that count against the limit: the running ones and the
+    /// one held for a window that is handing over.
+    fn session_count(&self) -> usize {
+        self.sessions.len() + usize::from(self.adopt_hold.is_some())
     }
 
     fn access(
@@ -1211,7 +1267,7 @@ impl Actor {
                     self.error(conn, ErrorCode::Invalid, &m, ErrorAbout::Request);
                     return;
                 }
-                if self.sessions.values().any(|s| s.name == n) {
+                if self.name_in_use(&n) {
                     self.error(
                         conn,
                         ErrorCode::Exists,
@@ -1222,12 +1278,12 @@ impl Actor {
                 }
                 n
             }
-            None => sessions::pick_name(&|n| self.sessions.values().any(|s| s.name == n)),
+            None => sessions::pick_name(&|n| self.name_in_use(n)),
         };
         if let Err(e) = self
             .cfg
             .limits
-            .check_new_session(self.sessions.len(), self.h.panes().len())
+            .check_new_session(self.session_count(), self.pane_count())
         {
             self.error(conn, ErrorCode::Limit, &e.to_string(), ErrorAbout::Request);
             return;
@@ -1312,6 +1368,7 @@ impl Actor {
             .sessions
             .values()
             .any(|s| s.name == name && s.id != sid)
+            || self.name_held(name)
         {
             return Err((
                 ErrorCode::Exists,
@@ -1468,8 +1525,8 @@ impl Actor {
             );
         }
         if let Err(e) = self.cfg.limits.check_new_session(
-            self.sessions.len() + self.tmux_waiting.len(),
-            self.h.panes().len(),
+            self.session_count() + self.tmux_waiting.len(),
+            self.pane_count(),
         ) {
             return fail(self, ErrorCode::Limit, &e.to_string());
         }
@@ -1584,7 +1641,7 @@ impl Actor {
                 if let Err(e) = self
                     .cfg
                     .limits
-                    .check_new_panes(in_session, self.h.panes().len(), 1)
+                    .check_new_panes(in_session, self.pane_count(), 1)
                 {
                     handle.terminate();
                     let reason = format!("the tmux session is too large to adopt: {e}");
@@ -1630,7 +1687,7 @@ impl Actor {
                         .map(|(_, n)| n.clone())
                         .unwrap_or_default();
                     let name = crate::tmux::adopt::unique_session_name(&tmux_name, &|n| {
-                        self.sessions.values().any(|s| s.name == n)
+                        self.name_in_use(n)
                     });
                     self.recent += 1;
                     let mut size = sizing::DEFAULT_SIZE;
@@ -1754,8 +1811,10 @@ impl Actor {
         self.cfg.limits
     }
 
+    /// Panes that count against the daemon's limit: the running ones and
+    /// those held for a window that is handing over.
     pub(crate) fn pane_count(&self) -> usize {
-        self.h.panes().len()
+        self.h.panes().len() + self.adopt_hold.as_ref().map_or(0, |h| h.hold.panes.len())
     }
 
     pub(crate) fn pane_handle(&self, p: PaneId) -> Option<PaneHandle> {

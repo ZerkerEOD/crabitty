@@ -185,13 +185,28 @@ pub mod features {
     pub const EPOCH_ACK: u64 = 1 << 14;
     /// Every Phase 7 bit.
     pub const PHASE7: u64 = CHANNELS_UNATTACHED | EPOCH_ACK;
+    /// Window hand-over (window-handover 4): the daemon has the local
+    /// endpoint through which a window of the same user on the same
+    /// machine hands its running panes over to become a session. No
+    /// message of this protocol depends on the bit; a client reads it to
+    /// know whether asking is worth it.
+    pub const PROMOTE: u64 = 1 << 15;
+    /// The window hand-over bit where this build has the endpoint (Linux),
+    /// nothing elsewhere.
+    #[cfg(target_os = "linux")]
+    pub const HANDOVER: u64 = PROMOTE;
+    /// The window hand-over bit where this build has the endpoint (Linux),
+    /// nothing elsewhere.
+    #[cfg(not(target_os = "linux"))]
+    pub const HANDOVER: u64 = 0;
     /// What this build offers in its hello: every version-1 bit, the
-    /// Phase 6 bits and the Phase 7 bits. `ZSTD` is
+    /// Phase 6 bits, the Phase 7 bits and, on Linux, window hand-over.
+    /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
     /// in any case (`codec::decompress_bounded`: the kind's cap and 1:256,
     /// checked before every append).
-    pub const OFFERED: u64 = ALL_V1 | PHASE6 | PHASE7;
+    pub const OFFERED: u64 = ALL_V1 | PHASE6 | PHASE7 | HANDOVER;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

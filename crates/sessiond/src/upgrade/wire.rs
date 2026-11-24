@@ -35,6 +35,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use crabitty_crypto::zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize};
 
+pub mod adopt;
+
 /// First bytes of a hello.
 pub const MAGIC: [u8; 8] = *b"CRBTUPG\0";
 /// This build's hand-over version.
@@ -289,34 +291,39 @@ fn validate(m: &Msg) -> Result<(), WireError> {
                 return Err(bad("tmux name"));
             }
         }
-        Msg::Pane(p) => {
-            let l = &p.launch;
-            let texts = [
-                l.profile.as_deref(),
-                l.integration_error.as_deref(),
-                l.warning.as_deref(),
-                Some(l.program.as_str()),
-                l.jobs_token.as_deref(),
-            ];
-            if texts.into_iter().flatten().any(|t| !text_ok(t)) {
-                return Err(bad("pane text"));
-            }
-            if p.pending_input.len() > MAX_PENDING_INPUT {
-                return Err(bad("pending input"));
-            }
-            if p.live && (p.pid <= 1 || p.exited.is_some()) {
-                return Err(bad("live pane"));
-            }
-            if p.size[0] == 0 || p.size[1] == 0 {
-                return Err(bad("pane size"));
-            }
-        }
+        Msg::Pane(p) => validate_pane(p)?,
         Msg::Failed(s) => {
             if !text_ok(s) {
                 return Err(bad("message"));
             }
         }
         Msg::End | Msg::Ready | Msg::Commit | Msg::Bound | Msg::Released => {}
+    }
+    Ok(())
+}
+
+/// The checks of a `Pane` frame (both endpoints).
+fn validate_pane(p: &PaneMsg) -> Result<(), WireError> {
+    let bad = WireError::Invalid;
+    let l = &p.launch;
+    let texts = [
+        l.profile.as_deref(),
+        l.integration_error.as_deref(),
+        l.warning.as_deref(),
+        Some(l.program.as_str()),
+        l.jobs_token.as_deref(),
+    ];
+    if texts.into_iter().flatten().any(|t| !text_ok(t)) {
+        return Err(bad("pane text"));
+    }
+    if p.pending_input.len() > MAX_PENDING_INPUT {
+        return Err(bad("pending input"));
+    }
+    if p.live && (p.pid <= 1 || p.exited.is_some()) {
+        return Err(bad("live pane"));
+    }
+    if p.size[0] == 0 || p.size[1] == 0 {
+        return Err(bad("pane size"));
     }
     Ok(())
 }
@@ -353,53 +360,80 @@ impl Channel {
         if fds.len() != m.fds() {
             return Err(WireError::Invalid("descriptor count"));
         }
-        let f = encode(m)?;
+        self.send_frame(&encode(m)?, fds)
+    }
+
+    /// Sends one encoded frame (length and body) with `fds`.
+    pub(crate) fn send_frame(&self, f: &Frame, fds: &[BorrowedFd<'_>]) -> Result<(), WireError> {
         if fds.is_empty() {
-            (&self.sock).write_all(&f)?;
+            (&self.sock).write_all(f)?;
         } else {
-            crabitty_pty::handover::send_fds(&self.sock, &f, fds)?;
+            crabitty_pty::handover::send_fds(&self.sock, f, fds)?;
         }
         Ok(())
     }
 
     /// Receives one message and the descriptors that came with it.
     pub fn recv(&self) -> Result<(Msg, Vec<OwnedFd>), WireError> {
+        let (body, fds) = self.recv_frame(MAX_FRAME, None)?;
+        let m = decode(&body, fds.len())?;
+        Ok((m, fds))
+    }
+
+    /// Receives one frame body of at most `max` bytes and the descriptors
+    /// that came with it. With `until`, the whole frame must be in by then
+    /// (the read timeout is set to what is left before every read, so a
+    /// peer that sends a byte now and then does not stretch it); without,
+    /// the timeout of [`Channel::set_deadline`] bounds each read.
+    pub(crate) fn recv_frame(
+        &self,
+        max: usize,
+        until: Option<std::time::Instant>,
+    ) -> Result<(Frame, Vec<OwnedFd>), WireError> {
         let mut fds = Vec::new();
         let mut len = [0u8; 4];
-        self.fill(&mut len, &mut fds)?;
+        let mut at = 0;
+        while at < len.len() {
+            at += self.read_some(&mut len[at..], &mut fds, until)?;
+        }
         let n = u32::from_le_bytes(len) as usize;
-        if n == 0 || n > MAX_FRAME {
+        if n == 0 || n > max {
             return Err(WireError::Invalid("frame size"));
         }
         let mut body: Frame = Zeroizing::new(Vec::new());
         // Grow as bytes arrive: a forged length allocates no more than the
         // peer actually sends.
-        let mut chunk = Zeroizing::new(vec![0u8; 256 << 10]);
+        let mut chunk = Zeroizing::new(vec![0u8; n.min(256 << 10)]);
         while body.len() < n {
             let want = (n - body.len()).min(chunk.len());
-            let got = crabitty_pty::handover::recv_fds(&self.sock, &mut chunk[..want], &mut fds)?;
-            if got == 0 {
-                return Err(WireError::Io(io::ErrorKind::UnexpectedEof.into()));
-            }
+            let got = self.read_some(&mut chunk[..want], &mut fds, until)?;
             body.extend_from_slice(&chunk[..got]);
-            if fds.len() > crabitty_pty::handover::MAX_FDS {
-                return Err(WireError::Invalid("descriptor count"));
-            }
         }
-        let m = decode(&body, fds.len())?;
-        Ok((m, fds))
+        Ok((body, fds))
     }
 
-    fn fill(&self, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> Result<(), WireError> {
-        let mut at = 0;
-        while at < buf.len() {
-            let got = crabitty_pty::handover::recv_fds(&self.sock, &mut buf[at..], fds)?;
-            if got == 0 {
-                return Err(WireError::Io(io::ErrorKind::UnexpectedEof.into()));
+    /// One read of at least one byte, with any descriptors that came.
+    fn read_some(
+        &self,
+        buf: &mut [u8],
+        fds: &mut Vec<OwnedFd>,
+        until: Option<std::time::Instant>,
+    ) -> Result<usize, WireError> {
+        if let Some(t) = until {
+            let left = t.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(WireError::Io(io::ErrorKind::TimedOut.into()));
             }
-            at += got;
+            self.sock.set_read_timeout(Some(left))?;
         }
-        Ok(())
+        let got = crabitty_pty::handover::recv_fds(&self.sock, buf, fds)?;
+        if got == 0 {
+            return Err(WireError::Io(io::ErrorKind::UnexpectedEof.into()));
+        }
+        if fds.len() > crabitty_pty::handover::MAX_FDS {
+            return Err(WireError::Invalid("descriptor count"));
+        }
+        Ok(got)
     }
 
     /// Reads to the end (the peer closed) without decoding, so a peer

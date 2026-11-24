@@ -27,6 +27,12 @@ pub fn handover(data: &[u8]) {
     crate::upgrade::fuzz_handover(data);
 }
 
+/// Window hand-over frames (window-handover 12): the descriptor count,
+/// then a frame body.
+pub fn adopt(data: &[u8]) {
+    crate::upgrade::fuzz_adopt(data);
+}
+
 /// Managed notification-rule documents (supporter-services 23.4;
 /// WP-SYNCD).
 pub fn managed_doc(data: &[u8]) {

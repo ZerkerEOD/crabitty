@@ -1002,21 +1002,21 @@ impl Actor {
             return Err("a session with this id is running".into());
         }
         let name = d.saved.doc.name.clone();
-        if self.sessions.values().any(|s| s.name == name) {
+        if self.name_in_use(&name) {
             return Err(format!(
                 "a running session is named {name:?}: rename it first"
             ));
         }
         self.cfg
             .limits
-            .check_new_session(self.sessions.len(), self.h.panes().len())
+            .check_new_session(self.session_count(), self.pane_count())
             .map_err(|e| e.to_string())?;
         let plan = crate::persist::plan_resurrection(&d, &crate::persist::default_is_shell)
             .map_err(|e| format!("the saved session cannot be used: {e}"))?;
         let n = plan.panes.len();
         self.cfg
             .limits
-            .check_new_panes(0, self.h.panes().len(), n)
+            .check_new_panes(0, self.pane_count(), n)
             .map_err(|e| e.to_string())?;
         let doc = &d.saved.doc;
         let mut layout = plan.layout;
@@ -1085,6 +1085,206 @@ impl Actor {
             self.raise_session_created(id, true);
         }
         Ok(id)
+    }
+
+    /// `ActorMsg::AdoptReserve` (window-handover 4): checks the name
+    /// against running and saved sessions and the limits against what
+    /// runs, then holds the name and fresh ids from the daemon's counters.
+    /// While held they count as taken everywhere a name or a limit is
+    /// checked.
+    pub(super) fn adopt_reserve(
+        &mut self,
+        name: &str,
+        tabs: u32,
+        panes: u32,
+        parked: u32,
+    ) -> Result<crate::msg::AdoptHold, crate::msg::AdoptRefusal> {
+        use crate::msg::AdoptRefusal as No;
+        if self.stop.is_some() || self.h.stopping() {
+            return Err(No::Other("the daemon is stopping".into()));
+        }
+        if self.adopt_hold.is_some() {
+            return Err(No::Busy("another window is being handed over".into()));
+        }
+        crate::sessions::validate_name(name).map_err(No::Other)?;
+        if self.name_in_use(name) || self.dormant.values().any(|d| d.saved.doc.name == name) {
+            return Err(No::NameTaken(format!("a session named {name:?} exists")));
+        }
+        let total = (panes as usize).saturating_add(parked as usize);
+        let limits = &self.cfg.limits;
+        limits
+            .check_new_session(
+                self.session_count() + self.tmux_waiting.len(),
+                self.pane_count(),
+            )
+            .and_then(|()| limits.check_new_panes(0, self.pane_count(), total))
+            .and_then(|()| limits.check_new_tab((tabs as usize).saturating_sub(1)))
+            .map_err(|e| No::Limits(e.to_string()))?;
+        if tabs == 0 || (panes as usize) < tabs as usize {
+            return Err(No::Other("a window has a pane in every tab".into()));
+        }
+        // From the one counter every id of this process comes from: never
+        // an id in use, never one given out again.
+        let session = loop {
+            let id = SessionId(WindowId::next().0);
+            if !self.sessions.contains_key(&id) && !self.dormant.contains_key(&id) {
+                break id;
+            }
+        };
+        let hold = crate::msg::AdoptHold {
+            session,
+            tabs: (0..tabs).map(|_| CoreTab::next().0).collect(),
+            panes: (0..total).map(|_| wire_pane(CorePane::next())).collect(),
+        };
+        self.adopt_hold = Some(super::AdoptHeld {
+            hold: hold.clone(),
+            name: name.to_owned(),
+        });
+        Ok(hold)
+    }
+
+    /// `ActorMsg::Adopt` (window-handover 4): the held window becomes a
+    /// running session whose panes are the ones the factory took over, by
+    /// the path of a live upgrade's import ([`Actor::resurrect_as`]). It is
+    /// a new session: created now, announced with `session.created`,
+    /// without a banner, and recorded once (`Promote`). Everything that can
+    /// refuse is checked before the first pane starts; the hold ends either
+    /// way. Returns the panes that could not be started (each shows why,
+    /// held, as at any spawn).
+    pub(super) fn adopt(
+        &mut self,
+        saved: crate::persist::SavedSession,
+        pid: u32,
+        uid: u32,
+    ) -> Result<Vec<PaneId>, String> {
+        let held = self
+            .adopt_hold
+            .take()
+            .ok_or("nothing is held for this window")?;
+        let doc = &saved.doc;
+        let id = doc.session;
+        if held.hold.session != id || held.name != doc.name {
+            return Err("the layout is not the one that was held".into());
+        }
+        if doc.tabs.iter().any(|t| !held.hold.tabs.contains(&t.id.0))
+            || doc.panes.iter().any(|f| !held.hold.panes.contains(&f.pane))
+        {
+            return Err("the layout uses ids that were not held".into());
+        }
+        if self.stop.is_some() || self.h.stopping() {
+            return Err("the daemon is stopping".into());
+        }
+        if self.sessions.contains_key(&id) || self.dormant.contains_key(&id) {
+            return Err("a session with this id exists".into());
+        }
+        let name = doc.name.clone();
+        if self.name_in_use(&name) || self.dormant.values().any(|d| d.saved.doc.name == name) {
+            return Err(format!("a session named {name:?} exists"));
+        }
+        let n = doc.panes.len();
+        let limits = &self.cfg.limits;
+        limits
+            .check_new_session(
+                self.session_count() + self.tmux_waiting.len(),
+                self.pane_count(),
+            )
+            .and_then(|()| limits.check_new_panes(0, self.pane_count(), n))
+            .and_then(|()| limits.check_new_tab(doc.tabs.len().saturating_sub(1)))
+            .map_err(|e| e.to_string())?;
+        let mut layout = saved
+            .validate()
+            .map_err(|e| format!("the layout cannot be used: {e}"))?;
+        layout.set_rules(self.cfg.limits.layout_rules(self.cfg.rules));
+        let mut size = crate::sizing::DEFAULT_SIZE;
+        size.cols = doc.cols.clamp(1, 4096);
+        size.rows = doc.rows.clamp(1, 4096);
+        let sizes: BTreeMap<CorePane, (u16, u16)> = layout
+            .resize_all(size.cols, size.rows)
+            .into_iter()
+            .filter_map(|fx| match fx {
+                Effect::Resize { pane, cols, rows } => Some((pane, (cols, rows))),
+                _ => None,
+            })
+            .collect();
+        let created_ms = now_ms();
+        self.recent += 1;
+        self.sessions.insert(
+            id,
+            crate::sessions::Session {
+                id,
+                name,
+                created_ms,
+                last_attached_ms: None,
+                recent: self.recent,
+                layout,
+                policy: doc.policy,
+                size,
+                rev: 1,
+                clients: std::collections::BTreeSet::new(),
+            },
+        );
+        self.idle_since = None;
+        let mut not_started = Vec::new();
+        for f in &doc.panes {
+            let cp = core_pane(f.pane);
+            let fact = saved.launch.iter().find(|l| l.pane == f.pane);
+            let launch = Launch {
+                profile: f.profile.clone(),
+                cwd: fact.and_then(|l| l.cwd.clone()),
+                argv: fact.map(|l| l.argv.clone()).filter(|a| !a.is_empty()),
+            };
+            let at = sizes.get(&cp).copied().unwrap_or((size.cols, size.rows));
+            // Nothing is written before the program's own output: no
+            // banner, no saved rows (the pane's engine came with it).
+            let _ = self.spawn_with(id, cp, &launch, None, at, true, Vec::new());
+            match self.panes.get_mut(&f.pane) {
+                Some(st) if st.hold.is_none() => {
+                    if let Some(l) = fact {
+                        st.title.clone_from(&l.title);
+                    }
+                }
+                _ => {
+                    not_started.push(f.pane);
+                    continue;
+                }
+            }
+            // The size a pane came with is the window's word: one that is
+            // not its place's size in this layout is brought to it (engine
+            // and PTY), as the daemon's own records say it is.
+            if let Some(h) = self.h.panes().get(f.pane) {
+                let pane = h.pane();
+                let now = pane.lock().size();
+                if (now.cols, now.rows) != at {
+                    pane.resize_recorded(crabitty_pty::WinSize {
+                        cols: at.0,
+                        rows: at.1,
+                        pixel_width: at.0.saturating_mul(size.cell_px.0),
+                        pixel_height: at.1.saturating_mul(size.cell_px.1),
+                    });
+                }
+            }
+        }
+        if let Some(f) = &self.ports.files {
+            f.set_created(id, created_ms);
+        }
+        self.persist_layout(id);
+        self.publish_view();
+        self.raise_session_created(id, false);
+        if let Some(p) = &self.ports.persist {
+            p.access(crate::msg::AccessRecord {
+                time_ms: now_ms(),
+                action: crate::msg::AccessAction::Promote,
+                session: Some(id),
+                client_kind: None,
+                role: None,
+                transport: crabitty_session_transport::PeerKind::Local,
+                pid: Some(pid),
+                uid: Some(uid),
+                bridge_addr: None,
+                detail: Some(format!("panes={n} not_started={}", not_started.len())),
+            });
+        }
+        Ok(not_started)
     }
 
     /// Saves every pane's state for `persist_scrollback` (every 60 s and at

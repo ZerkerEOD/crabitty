@@ -969,9 +969,24 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
     // (supporter-services 10.2 as amended): `NotifyEpochAck`.
     assert_eq!(features::CHANNELS_UNATTACHED, 1 << 13);
     assert_eq!(features::EPOCH_ACK, 1 << 14);
+    // Window hand-over: bit 15, no new kind; offered where the build has
+    // the endpoint (Linux), nowhere else.
+    assert_eq!(features::PROMOTE, 1 << 15);
+    assert_eq!(
+        features::HANDOVER,
+        if cfg!(target_os = "linux") {
+            features::PROMOTE
+        } else {
+            0
+        }
+    );
     assert_eq!(
         features::OFFERED,
-        features::ALL_V1 | (0b111 << 10) | features::CHANNELS_UNATTACHED | features::EPOCH_ACK
+        features::ALL_V1
+            | (0b111 << 10)
+            | features::CHANNELS_UNATTACHED
+            | features::EPOCH_ACK
+            | features::HANDOVER
     );
 }
 
