@@ -1122,6 +1122,7 @@ dependencies = [
  "crabitty-plugin-api",
  "crabitty-plugin-host",
  "crabitty-plugin-package",
+ "crabitty-pty",
  "crabitty-qr",
  "crabitty-session-client",
  "crabitty-session-proto",
