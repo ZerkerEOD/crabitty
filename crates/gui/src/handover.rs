@@ -1,0 +1,801 @@
+//! The window's side of the session daemon's hand-over endpoint
+//! (`docs/specs/window-handover.md` 4, 5): the
+//! [`HandoverConnector`](crabitty_core::session::handover::HandoverConnector)
+//! the core uses when a plain window gives its running programs to the
+//! local daemon. Linux only.
+//!
+//! The GUI must not link the daemon's crate (`just session-guards`), so
+//! [`wire`] is this side's own copy of the endpoint's frames. The copy is
+//! held to the daemon's by `tests/handover.rs`: the same version and
+//! magic, every kind of frame encoded here decodes there and the reverse,
+//! and whole hand-overs against a daemon.
+//!
+//! Every call here may block and runs on the core's hand-over thread,
+//! never on the UI thread.
+
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crabitty_core::Waker;
+use crabitty_core::session::handover::{
+    Bound, HandoverChannel, HandoverConnector, HandoverError, PaneOffer, PaneStart, Query, Refusal,
+    Reserve, Reserved,
+};
+use crabitty_core::session::{AttachTarget, Role, SessionConnector, SessionLink, ViewMode};
+use crabitty_session_proto::layout::LayoutDoc;
+use zeroize::Zeroizing;
+
+use crate::connector::Connector;
+
+/// How long one step of the daemon may take before the window gives up
+/// (the daemon's own wait for a step is as long).
+pub const STEP_WAIT: Duration = Duration::from_secs(30);
+/// How long the daemon may take to say whether it runs a session.
+pub const QUERY_WAIT: Duration = Duration::from_secs(5);
+/// How long the window waits for the daemon's last words after a failed
+/// send.
+const LAST_WORDS_WAIT: Duration = Duration::from_secs(1);
+
+/// The frames of the endpoint as this side reads and writes them: `len:
+/// u32` little-endian, then one [`Msg`](wire::Msg) in postcard with
+/// nothing after it. A `Pane` frame of a running program carries two
+/// descriptors (the PTY master, then the pidfd); no other frame carries
+/// any.
+pub mod wire {
+    use crabitty_session_proto::layout::LayoutDoc;
+    use serde::{Deserialize, Serialize};
+    use zeroize::{Zeroize, Zeroizing};
+
+    /// First bytes of a hello on this endpoint.
+    pub const MAGIC: [u8; 8] = *b"CRBTADP\0";
+    /// This build's version of the endpoint.
+    pub const VERSION: u32 = 1;
+    /// The largest `Pane` frame.
+    pub const MAX_FRAME: usize = 512 << 20;
+    /// The largest frame of a kind without a larger cap of its own.
+    pub const MAX_SMALL_FRAME: usize = 64 << 10;
+    /// The largest `Session` frame.
+    pub const MAX_SESSION_FRAME: usize = 4 << 20;
+    /// The most unwritten input one pane may bring.
+    pub const MAX_PENDING_INPUT: usize = 16 << 20;
+    /// Bytes of one text.
+    pub const MAX_TEXT: usize = 4096;
+    /// Tabs in one window.
+    pub const MAX_TABS: usize = 512;
+    /// Panes in one window, parked ones included.
+    pub const MAX_WINDOW_PANES: usize = 1024;
+
+    /// Who the window is.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Hello {
+        /// [`MAGIC`].
+        pub magic: [u8; 8],
+        /// [`VERSION`].
+        pub version: u32,
+        /// The window's process id.
+        pub pid: u32,
+        /// Its package version.
+        pub app_version: String,
+        /// Its engine's conformance revision.
+        pub conformance_rev: u32,
+        /// The saved-state version its snapshots use.
+        pub saved_state_version: u32,
+    }
+
+    /// How a pane's program was started.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct LaunchMsg {
+        /// Profile.
+        pub profile: Option<String>,
+        /// The integration script was injected.
+        pub integrated: bool,
+        /// Why integration could not be prepared.
+        pub integration_error: Option<String>,
+        /// Another start-up problem.
+        pub warning: Option<String>,
+        /// The program's file name.
+        pub program: String,
+        /// The job-report secret (wiped on drop of the [`PaneMsg`]).
+        pub jobs_token: Option<String>,
+    }
+
+    /// One pane.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PaneMsg {
+        /// Session.
+        pub session: u64,
+        /// Pane.
+        pub pane: u64,
+        /// PTY size: columns, rows, pixel width, pixel height.
+        pub size: [u16; 4],
+        /// How it was started.
+        pub launch: LaunchMsg,
+        /// The program's process id; 0 for a pane without one.
+        pub pid: u32,
+        /// The program runs and the frame carries its master and pidfd.
+        pub live: bool,
+        /// The program exited: `(code, signal)` as far as known.
+        pub exited: Option<(Option<i32>, Option<i32>)>,
+        /// Input not yet written to the program (wiped on drop).
+        pub pending_input: Vec<u8>,
+        /// The engine's saved state as a snapshot container with the whole
+        /// history and inline images (wiped on drop).
+        pub snapshot: Vec<u8>,
+    }
+
+    impl Drop for PaneMsg {
+        fn drop(&mut self) {
+            self.pending_input.zeroize();
+            if let Some(t) = &mut self.launch.jobs_token {
+                t.zeroize();
+            }
+            self.snapshot.zeroize();
+        }
+    }
+
+    /// Why the daemon will not take the window.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum RefuseReason {
+        /// A session has the name.
+        NameTaken,
+        /// A limit of the daemon would be passed.
+        Limits,
+        /// The daemon is held by another hand-over.
+        Busy,
+        /// The two sides speak different versions.
+        Version,
+        /// Anything else.
+        Other,
+    }
+
+    /// The daemon's answer to a hello.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Welcome {
+        /// [`VERSION`].
+        pub version: u32,
+        /// The daemon engine's conformance revision.
+        pub conformance_rev: u32,
+        /// The newest saved-state version the daemon reads.
+        pub saved_state_version: u32,
+    }
+
+    /// What the window asks the daemon to hold.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Reserve {
+        /// The session's name.
+        pub name: String,
+        /// The window's size in cells.
+        pub cols: u16,
+        /// See `cols`.
+        pub rows: u16,
+        /// Tabs.
+        pub tabs: u32,
+        /// Panes shown in tabs.
+        pub panes: u32,
+        /// Parked panes.
+        pub parked: u32,
+    }
+
+    /// The ids the daemon holds for the window.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Reserved {
+        /// The session's id.
+        pub session: u64,
+        /// One id per tab.
+        pub tab_ids: Vec<u64>,
+        /// One id per pane, parked ones included.
+        pub pane_ids: Vec<u64>,
+    }
+
+    /// How a pane was started, for the daemon's records.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PaneStart {
+        /// Pane.
+        pub pane: u64,
+        /// Profile.
+        pub profile: Option<String>,
+        /// Program and arguments (empty: the profile's own).
+        pub argv: Vec<String>,
+        /// Folder.
+        pub cwd: Option<String>,
+        /// Title.
+        pub title: String,
+    }
+
+    /// The window as a session.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SessionDoc {
+        /// The layout with the reserved ids.
+        pub doc: LayoutDoc,
+        /// At most one entry per pane of the layout.
+        pub facts: Vec<PaneStart>,
+    }
+
+    /// A frame of the endpoint.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Msg {
+        /// Window: who it is.
+        Hello(Hello),
+        /// Daemon: go on.
+        Welcome(Welcome),
+        /// Daemon: no, and nothing is held.
+        Refused {
+            /// Why.
+            reason: RefuseReason,
+            /// The daemon's words.
+            text: String,
+        },
+        /// Window: hold a name and ids.
+        Reserve(Reserve),
+        /// Daemon: held.
+        Reserved(Reserved),
+        /// Window: the layout.
+        Session(Box<SessionDoc>),
+        /// Window: one pane, with its descriptors when its program runs.
+        Pane(PaneMsg),
+        /// Window: every pane was sent.
+        End,
+        /// Daemon: the session runs.
+        Bound {
+            /// The session.
+            session: u64,
+            /// Panes the daemon does not run; the window keeps them.
+            not_started: Vec<u64>,
+        },
+        /// Either side: stop; the daemon holds nothing afterwards.
+        Failed(String),
+        /// Window, on a new connection: does that session run?
+        Query {
+            /// The session of the `Reserved`.
+            session: u64,
+        },
+        /// Daemon: no such session.
+        Unknown,
+    }
+
+    impl Msg {
+        /// How many descriptors travel with this frame.
+        #[must_use]
+        pub fn fds(&self) -> usize {
+            match self {
+                Self::Pane(p) if p.live => 2,
+                _ => 0,
+            }
+        }
+
+        /// The largest frame this kind may use.
+        #[must_use]
+        pub fn max_frame(&self) -> usize {
+            match self {
+                Self::Pane(_) => MAX_FRAME,
+                Self::Session(_) => MAX_SESSION_FRAME,
+                _ => MAX_SMALL_FRAME,
+            }
+        }
+    }
+
+    /// Why a frame could not be written or read.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum WireError {
+        /// The message does not fit a frame of its kind.
+        TooLarge,
+        /// The bytes are not one message of this endpoint.
+        Invalid,
+    }
+
+    /// Encodes `m` as one frame, length first. The buffer is wiped when
+    /// dropped: it may hold typed input.
+    pub fn encode(m: &Msg) -> Result<Zeroizing<Vec<u8>>, WireError> {
+        let body = Zeroizing::new(postcard::to_allocvec(m).map_err(|_| WireError::Invalid)?);
+        if body.is_empty() || body.len() > m.max_frame() {
+            return Err(WireError::TooLarge);
+        }
+        let len = u32::try_from(body.len()).map_err(|_| WireError::TooLarge)?;
+        let mut f = Zeroizing::new(Vec::with_capacity(body.len() + 4));
+        f.extend_from_slice(&len.to_le_bytes());
+        f.extend_from_slice(&body);
+        Ok(f)
+    }
+
+    /// Decodes one frame body: postcard without trailing bytes, within
+    /// the size its kind may have, texts and id lists within their caps.
+    pub fn decode(body: &[u8]) -> Result<Msg, WireError> {
+        if body.is_empty() || body.len() > MAX_FRAME {
+            return Err(WireError::Invalid);
+        }
+        let (m, rest): (Msg, &[u8]) =
+            postcard::take_from_bytes(body).map_err(|_| WireError::Invalid)?;
+        if !rest.is_empty() || body.len() > m.max_frame() {
+            return Err(WireError::Invalid);
+        }
+        let ok = match &m {
+            Msg::Refused { text, .. } | Msg::Failed(text) => text.len() <= MAX_TEXT,
+            Msg::Reserved(r) => r.tab_ids.len() <= MAX_TABS && r.pane_ids.len() <= MAX_WINDOW_PANES,
+            Msg::Bound { not_started, .. } => not_started.len() <= MAX_WINDOW_PANES,
+            _ => true,
+        };
+        if ok { Ok(m) } else { Err(WireError::Invalid) }
+    }
+}
+
+use wire::Msg;
+
+// ------------------------------------------------------------------ sentences
+
+const NO_ANSWER: &str = "The background session service did not answer in time.";
+const LOST: &str = "The connection to the background session service was lost.";
+const NOT_UNDERSTOOD: &str =
+    "The background session service gave an answer this window does not understand.";
+const TOO_OLD: &str =
+    "The background session service is an older version that cannot take a window.";
+const NOT_READY: &str = "The background session service is not ready to take a window.";
+const OTHER_VERSION: &str =
+    "The background session service is a different version from this window and cannot take it.";
+const NOT_OURS: &str = "The background session service's connection point does not belong to you, so the \
+                        window was not sent.";
+const NO_WATCH: &str =
+    "The background session service could not be watched, so the window was not sent.";
+const TOO_MUCH_HISTORY: &str = "A pane holds more history than can be moved to a session.";
+const TOO_MUCH_INPUT: &str = "A pane holds more unsent input than can be moved to a session.";
+
+/// A sentence with the daemon's own words in brackets when it gave any.
+fn with_detail(sentence: &str, detail: &str) -> String {
+    let detail = detail.trim().trim_end_matches('.');
+    if detail.is_empty() {
+        return format!("{sentence}.");
+    }
+    format!("{sentence} ({detail}).")
+}
+
+fn channel(e: &io::Error) -> HandoverError {
+    HandoverError::Channel(
+        match e.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => NO_ANSWER,
+            io::ErrorKind::InvalidData => NOT_UNDERSTOOD,
+            _ => LOST,
+        }
+        .into(),
+    )
+}
+
+/// The daemon said no.
+fn said_no(m: Msg) -> HandoverError {
+    match m {
+        Msg::Failed(text) => HandoverError::Failed(with_detail(
+            "The background session service could not take the window",
+            &text,
+        )),
+        Msg::Refused { reason, text } => {
+            let (reason, text) = match reason {
+                wire::RefuseReason::NameTaken => (
+                    Refusal::NameTaken,
+                    "A session of that name exists already.".to_owned(),
+                ),
+                wire::RefuseReason::Limits => (
+                    Refusal::Limits,
+                    with_detail(
+                        "The background session service cannot hold a window of this size",
+                        &text,
+                    ),
+                ),
+                wire::RefuseReason::Busy => (
+                    Refusal::Busy,
+                    "The background session service is busy with another window or with an update. \
+                     Try again in a moment."
+                        .to_owned(),
+                ),
+                wire::RefuseReason::Version => {
+                    return HandoverError::Unsupported(OTHER_VERSION.into());
+                }
+                wire::RefuseReason::Other => (
+                    Refusal::Other,
+                    with_detail("The background session service refused the window", &text),
+                ),
+            };
+            HandoverError::Refused { reason, text }
+        }
+        _ => HandoverError::Channel(NOT_UNDERSTOOD.into()),
+    }
+}
+
+/// `s` cut to the endpoint's text cap on a character boundary.
+fn clip(s: &str) -> String {
+    let mut end = s.len().min(wire::MAX_TEXT);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+// ------------------------------------------------------------------ one socket
+
+/// One connection to the endpoint after its hello was welcomed.
+struct Line {
+    sock: UnixStream,
+}
+
+impl Line {
+    /// Connects to the daemon's endpoint at `path` and says hello. The
+    /// socket and the process behind it must be this user's.
+    fn open(path: &Path, wait: Duration) -> Result<(Self, u32), HandoverError> {
+        let me = rustix::process::geteuid().as_raw();
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(HandoverError::Unsupported(NOT_READY.into()));
+            }
+            Err(e) => return Err(channel(&e)),
+        };
+        if !meta.file_type().is_socket() || meta.uid() != me {
+            return Err(HandoverError::Channel(NOT_OURS.into()));
+        }
+        let sock = UnixStream::connect(path).map_err(|e| channel(&e))?;
+        let peer = crabitty_pty::handover::peer_cred(&sock).map_err(|e| channel(&e))?;
+        if peer.uid != me {
+            return Err(HandoverError::Channel(NOT_OURS.into()));
+        }
+        sock.set_write_timeout(Some(wait))
+            .map_err(|e| channel(&e))?;
+        let line = Self { sock };
+        line.send(
+            &Msg::Hello(wire::Hello {
+                magic: wire::MAGIC,
+                version: wire::VERSION,
+                pid: std::process::id(),
+                app_version: clip(env!("CARGO_PKG_VERSION")),
+                conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
+                saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
+            }),
+            &[],
+        )?;
+        match line.recv(wait)? {
+            Msg::Welcome(w) if w.version == wire::VERSION => Ok((line, peer.pid)),
+            Msg::Welcome(_) => Err(HandoverError::Unsupported(OTHER_VERSION.into())),
+            m => Err(said_no(m)),
+        }
+    }
+
+    /// Writes one frame. When that fails because the daemon has closed
+    /// already, its last words (a refusal or a failure) are the error.
+    fn send(&self, m: &Msg, fds: &[BorrowedFd<'_>]) -> Result<(), HandoverError> {
+        if fds.len() != m.fds() {
+            return Err(HandoverError::Channel(NOT_UNDERSTOOD.into()));
+        }
+        let frame = wire::encode(m).map_err(|e| match (e, m) {
+            (wire::WireError::TooLarge, Msg::Pane(_)) => {
+                HandoverError::Failed(TOO_MUCH_HISTORY.into())
+            }
+            _ => HandoverError::Channel(NOT_UNDERSTOOD.into()),
+        })?;
+        let sent = if fds.is_empty() {
+            (&self.sock).write_all(&frame)
+        } else {
+            crabitty_pty::handover::send_fds(&self.sock, &frame, fds)
+        };
+        match sent {
+            Ok(()) => Ok(()),
+            Err(e) => match self.recv(LAST_WORDS_WAIT) {
+                Ok(m @ (Msg::Failed(_) | Msg::Refused { .. })) => Err(said_no(m)),
+                _ => Err(channel(&e)),
+            },
+        }
+    }
+
+    /// Reads one frame, all of it within `wait`. The daemon sends this
+    /// side small frames only and never a descriptor.
+    fn recv(&self, wait: Duration) -> Result<Msg, HandoverError> {
+        let until = Instant::now() + wait;
+        let mut len = [0u8; 4];
+        self.fill(&mut len, until).map_err(|e| channel(&e))?;
+        let n = u32::from_le_bytes(len) as usize;
+        if n == 0 || n > wire::MAX_SMALL_FRAME {
+            return Err(HandoverError::Channel(NOT_UNDERSTOOD.into()));
+        }
+        let mut body = Zeroizing::new(vec![0u8; n]);
+        self.fill(&mut body, until).map_err(|e| channel(&e))?;
+        wire::decode(&body).map_err(|_| HandoverError::Channel(NOT_UNDERSTOOD.into()))
+    }
+
+    fn fill(&self, mut buf: &mut [u8], until: Instant) -> io::Result<()> {
+        while !buf.is_empty() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.sock.set_read_timeout(Some(left))?;
+            match (&self.sock).read(buf) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => buf = &mut buf[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// The next frame, a refusal or a failure turned into the error.
+    fn answer(&self, wait: Duration) -> Result<Msg, HandoverError> {
+        match self.recv(wait)? {
+            m @ (Msg::Failed(_) | Msg::Refused { .. }) => Err(said_no(m)),
+            m => Ok(m),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the channel
+
+/// One hand-over as the core drives it.
+struct Channel {
+    /// The daemon's endpoint.
+    path: PathBuf,
+    /// The connection the hand-over runs on. `None` after the daemon
+    /// refused (it closes then) and after the window gave up.
+    line: Option<Line>,
+    /// The daemon's process as it was at the last connect.
+    daemon: Option<OwnedFd>,
+}
+
+impl Channel {
+    fn connect(path: PathBuf) -> Result<Self, HandoverError> {
+        let mut ch = Self {
+            path,
+            line: None,
+            daemon: None,
+        };
+        ch.reconnect()?;
+        Ok(ch)
+    }
+
+    /// A new connection, and a watch on the process that answered it.
+    fn reconnect(&mut self) -> Result<(), HandoverError> {
+        self.line = None;
+        let (line, pid) = Line::open(&self.path, STEP_WAIT)?;
+        let watch = i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok())
+            .ok_or_else(|| HandoverError::Channel(NO_WATCH.into()))?;
+        self.daemon = Some(watch);
+        self.line = Some(line);
+        Ok(())
+    }
+
+    fn line(&self) -> Result<&Line, HandoverError> {
+        self.line
+            .as_ref()
+            .ok_or_else(|| HandoverError::Channel(LOST.into()))
+    }
+}
+
+impl HandoverChannel for Channel {
+    fn reserve(&mut self, r: &Reserve) -> Result<Reserved, HandoverError> {
+        // After a refusal the daemon has closed: another name is tried on
+        // a new connection.
+        if self.line.is_none() {
+            self.reconnect()?;
+        }
+        let line = self.line()?;
+        let asked = line
+            .send(
+                &Msg::Reserve(wire::Reserve {
+                    name: r.name.clone(),
+                    cols: r.cols,
+                    rows: r.rows,
+                    tabs: r.tabs,
+                    panes: r.panes,
+                    parked: r.parked,
+                }),
+                &[],
+            )
+            .and_then(|()| line.answer(STEP_WAIT));
+        match asked {
+            Ok(Msg::Reserved(got))
+                if got.tab_ids.len() == r.tabs as usize
+                    && got.pane_ids.len()
+                        == (r.panes as usize).saturating_add(r.parked as usize) =>
+            {
+                Ok(Reserved {
+                    session: got.session,
+                    tab_ids: got.tab_ids,
+                    pane_ids: got.pane_ids,
+                })
+            }
+            Ok(_) => {
+                self.line = None;
+                Err(HandoverError::Channel(NOT_UNDERSTOOD.into()))
+            }
+            Err(e) => {
+                self.line = None;
+                Err(e)
+            }
+        }
+    }
+
+    fn send_session(&mut self, doc: LayoutDoc, facts: Vec<PaneStart>) -> Result<(), HandoverError> {
+        let facts = facts
+            .into_iter()
+            .map(|f| wire::PaneStart {
+                pane: f.pane,
+                profile: f.profile.as_deref().map(clip),
+                argv: f.argv.iter().map(|a| clip(a)).collect(),
+                // A folder cut short would be another folder.
+                cwd: f.cwd.filter(|c| c.len() <= wire::MAX_TEXT),
+                title: clip(&f.title),
+            })
+            .collect();
+        self.line()?.send(
+            &Msg::Session(Box::new(wire::SessionDoc { doc, facts })),
+            &[],
+        )
+    }
+
+    fn send_pane(&mut self, p: &PaneOffer<'_>) -> Result<(), HandoverError> {
+        if p.quiet.pending.len() > wire::MAX_PENDING_INPUT {
+            return Err(HandoverError::Failed(TOO_MUCH_INPUT.into()));
+        }
+        let snapshot = crabitty_session_proto::snapshot::encode(
+            p.state,
+            p.params,
+            &crabitty_session_proto::snapshot::EncodeOptions {
+                history_rows: None,
+                inline_images: true,
+                seq: p.seq,
+                input_ack: 0,
+            },
+        )
+        .map_err(|_| HandoverError::Failed(TOO_MUCH_HISTORY.into()))?
+        .bytes;
+        let fds = p.quiet.fds.as_ref();
+        let msg = Msg::Pane(wire::PaneMsg {
+            session: p.session,
+            pane: p.pane,
+            size: [
+                p.size.cols.max(1),
+                p.size.rows.max(1),
+                p.size.pixel_width,
+                p.size.pixel_height,
+            ],
+            launch: wire::LaunchMsg {
+                profile: p.launch.profile.as_deref().map(clip),
+                integrated: p.launch.integrated,
+                integration_error: p.launch.integration_error.as_deref().map(clip),
+                warning: p.launch.warning.as_deref().map(clip),
+                program: clip(&p.launch.program),
+                jobs_token: p.launch.jobs_token.as_ref().map(|t| t.as_str().to_owned()),
+            },
+            pid: fds.map_or(0, |f| f.pid),
+            live: fds.is_some(),
+            exited: fds
+                .is_none()
+                .then(|| p.quiet.exit.map_or((None, None), |s| (s.code, s.signal))),
+            pending_input: p.quiet.pending.clone(),
+            snapshot,
+        });
+        let line = self.line()?;
+        match fds {
+            Some(f) => line.send(&msg, &[f.master.as_fd(), f.pidfd.as_fd()]),
+            None => line.send(&msg, &[]),
+        }
+    }
+
+    fn end(&mut self) -> Result<Bound, HandoverError> {
+        let line = self.line()?;
+        line.send(&Msg::End, &[])?;
+        match line.answer(STEP_WAIT)? {
+            Msg::Bound {
+                session,
+                not_started,
+            } => Ok(Bound {
+                session,
+                not_started,
+            }),
+            _ => Err(HandoverError::Channel(NOT_UNDERSTOOD.into())),
+        }
+    }
+
+    fn abandon(&mut self, why: &str) {
+        if let Some(line) = self.line.take() {
+            if let Ok(frame) = wire::encode(&Msg::Failed(clip(why))) {
+                let _ = (&line.sock).write_all(&frame);
+            }
+        }
+    }
+
+    fn query(&mut self, session: u64) -> Result<Query, HandoverError> {
+        // The old connection is of no use once its end went unanswered.
+        self.line = None;
+        let (line, _) = Line::open(&self.path, QUERY_WAIT)?;
+        line.send(&Msg::Query { session }, &[])?;
+        // Only the two plain answers decide. Anything else, a failure
+        // included, leaves the question open: the window must not read
+        // while the daemon may.
+        match line.recv(QUERY_WAIT)? {
+            Msg::Bound {
+                session: s,
+                not_started,
+            } if s == session => Ok(Query::Bound(Bound {
+                session,
+                not_started,
+            })),
+            Msg::Unknown => Ok(Query::Unknown),
+            _ => Err(HandoverError::Channel(NOT_UNDERSTOOD.into())),
+        }
+    }
+
+    fn daemon_exited(&mut self, wait: Duration) -> bool {
+        let Some(fd) = &self.daemon else {
+            std::thread::sleep(wait);
+            return false;
+        };
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let Ok(t) = rustix::event::Timespec::try_from(left) else {
+                return false;
+            };
+            let mut p = [rustix::event::PollFd::new(fd, rustix::event::PollFlags::IN)];
+            match rustix::event::poll(&mut p, Some(&t)) {
+                Ok(n) => return n > 0,
+                Err(rustix::io::Errno::INTR) if !left.is_zero() => {}
+                Err(_) => {
+                    std::thread::sleep(until.saturating_duration_since(Instant::now()));
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the connector
+
+impl HandoverConnector for Connector {
+    fn connect(&self) -> Result<Box<dyn HandoverChannel>, HandoverError> {
+        // The usual connection first: it starts the daemon when none
+        // runs, and its hello says whether this daemon takes windows.
+        let conn = self.admin_connection(None).map_err(|e| {
+            HandoverError::Channel(with_detail(
+                "The background session service could not be reached",
+                &e,
+            ))
+        })?;
+        let takes = conn.server().features & crabitty_session_proto::features::PROMOTE != 0;
+        drop(conn);
+        if !takes {
+            return Err(HandoverError::Unsupported(TOO_OLD.into()));
+        }
+        let endpoint = self.local_endpoint().map_err(|e| {
+            HandoverError::Channel(with_detail(
+                "The background session service could not be reached",
+                &e,
+            ))
+        })?;
+        Ok(Box::new(Channel::connect(
+            endpoint.path.with_extension("adopt"),
+        )?))
+    }
+
+    fn attach(&self, name: &str, waker: Arc<dyn Waker>) -> Result<Box<dyn SessionLink>, String> {
+        SessionConnector::attach(
+            self,
+            AttachTarget::Local {
+                session: Some(name.to_owned()),
+                new: false,
+                launch: None,
+            },
+            Role::ReadWrite,
+            ViewMode::Follow,
+            waker,
+        )
+    }
+}
+
+/// Installs a [`Connector`] as the core's hand-over connector; like
+/// [`crate::install`] this connects to nothing.
+pub fn install(launch: &crabitty_core::LaunchOptions) {
+    crabitty_core::instance::set_handover_connector(Some(Arc::new(Connector::lazy(launch))));
+}
