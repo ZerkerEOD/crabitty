@@ -485,6 +485,7 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::SecretDelete { .. }
             | ControlMsg::TmuxAdopt { .. }
             | ControlMsg::TmuxPane { .. }
+            | ControlMsg::WhereAmI
             | ControlMsg::VerifyLog
             | ControlMsg::SetSizePolicy { .. } => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
@@ -580,6 +581,8 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::IdentityKey { .. }
             | ControlMsg::RelayStatusReply(_)
             | ControlMsg::TmuxPaneIs { .. }
+            | ControlMsg::Here { .. }
+            | ControlMsg::Nowhere
             | ControlMsg::LogVerdict(_) => false,
         },
         Message::Input(_) => true,

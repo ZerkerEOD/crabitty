@@ -57,6 +57,7 @@ mod relay_glue;
 #[cfg(all(test, unix))]
 pub(crate) use relay_glue::RELAY_WORKERS;
 pub(crate) mod services;
+mod whereami;
 
 pub use services::{DaemonPanes, channel_secret_service};
 
@@ -1198,6 +1199,8 @@ impl Actor {
             // tmux adoption (spec 11.1).
             ControlMsg::TmuxAdopt { target } => self.tmux_adopt(Some(conn), target),
             ControlMsg::TmuxPane { pane } => self.tmux_pane(conn, pane),
+            // Which pane the asking process runs in (window hand-over).
+            ControlMsg::WhereAmI => self.where_am_i(conn),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
