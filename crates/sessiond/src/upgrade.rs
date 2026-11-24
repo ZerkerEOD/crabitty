@@ -191,3 +191,9 @@ pub fn systemd_unit_allows_upgrade(
 pub fn fuzz_handover(data: &[u8]) {
     wire::fuzz(data);
 }
+
+/// Fuzz body of `adopt` (window-handover 12): the decoder of the frames a
+/// window sends when it hands itself over.
+pub fn fuzz_adopt(data: &[u8]) {
+    wire::adopt::fuzz(data);
+}

@@ -15,6 +15,7 @@ const TARGETS: &[(&str, Body)] = &[
         crabitty_sessiond::fuzz::persisted_layout,
     ),
     ("handover", crabitty_sessiond::fuzz::handover),
+    ("adopt", crabitty_sessiond::fuzz::adopt),
     ("managed_doc", crabitty_sessiond::fuzz::managed_doc),
     ("splice_frames", crabitty_sessiond::fuzz::splice_frames),
     ("services_json", crabitty_sessiond::fuzz::services_json),

@@ -63,6 +63,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "adopt"
+path = "fuzz_targets/adopt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "managed_doc"
 path = "fuzz_targets/managed_doc.rs"
 test = false
