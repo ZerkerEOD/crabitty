@@ -58,6 +58,8 @@
 pub mod wire;
 
 #[cfg(target_os = "linux")]
+pub mod adopt;
+#[cfg(target_os = "linux")]
 pub mod binary;
 #[cfg(target_os = "linux")]
 pub mod pane;
@@ -77,6 +79,14 @@ use crate::{DaemonError, DaemonOptions};
 #[must_use]
 pub fn request_path(e: &crabitty_session_transport::Endpoint) -> PathBuf {
     e.path.with_extension("upgrade")
+}
+
+/// The endpoint at which a window of this user hands itself over to the
+/// daemon ([`adopt`], window-handover 4): `<socket>` with the extension
+/// `adopt`, in the same checked private directory.
+#[must_use]
+pub fn adopt_path(e: &crabitty_session_transport::Endpoint) -> PathBuf {
+    e.path.with_extension("adopt")
 }
 
 /// Runs the session daemon (Linux: able to hand over, module comment;

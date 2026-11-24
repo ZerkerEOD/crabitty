@@ -494,8 +494,9 @@ struct Ctx {
     accept_shared: Arc<AcceptShared>,
     accept: Mutex<Option<Accept>>,
     services: Arc<Services>,
-    /// One upgrade at a time.
-    busy: Mutex<()>,
+    /// One upgrade at a time, and none while a window is handed over
+    /// (`super::adopt`), which holds it as well.
+    busy: Arc<Mutex<()>>,
     /// After a successful hand-over: the channel on which the main thread
     /// says `Released` once the services stopped.
     released: Mutex<Option<Channel>>,
@@ -610,6 +611,7 @@ fn serve(
         sink
     });
     let registry = Arc::new(Registry::default());
+    let adopt_startup = startup.clone();
     let factory = Box::new(UpgradeFactory::new(
         startup,
         Arc::clone(&registry),
@@ -679,7 +681,7 @@ fn serve(
         accept_shared,
         accept: Mutex::new(Some(accept)),
         services: Arc::clone(&services),
-        busy: Mutex::new(()),
+        busy: Arc::default(),
         released: Mutex::new(None),
         o,
     });
@@ -695,10 +697,29 @@ fn serve(
             }
         }
     };
+    // Windows of this user may hand themselves over (window-handover 4).
+    // Started after the take-over's panes were claimed above: the table is
+    // this endpoint's from here on.
+    let adopt = match super::adopt::Server::start(
+        super::adopt_path(&ctx.o.endpoint),
+        super::adopt::Deps {
+            handle: handle.clone(),
+            adopted: Arc::clone(&start.adopted),
+            startup: adopt_startup,
+            gate: Arc::clone(&ctx.busy),
+        },
+    ) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            log(&format!("windows cannot be handed over: {e}"));
+            None
+        }
+    };
     let reason = running.wait();
     // The port goes before `Released`, so a successor can bind it.
     listen.stop();
     drop(request);
+    drop(adopt);
     if reason != ShutdownReason::Upgrade {
         // `bye` on a clean stop (15.4).
         services.stop_relay(true);
@@ -757,8 +778,8 @@ impl Quiesced {
 /// thread. `Ok` once the new daemon holds the endpoint; on any failure the
 /// old daemon serves on, every pane reading again.
 fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
-    let Ok(_one) = ctx.busy.try_lock() else {
-        return Err("an upgrade is already in progress".into());
+    let Ok(one) = ctx.busy.try_lock() else {
+        return Err("an upgrade or a window's hand-over is in progress".into());
     };
     if ctx.handle.stopping() {
         return Err("the daemon is stopping".into());
@@ -798,6 +819,8 @@ fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
     };
     match r {
         Ok(()) => {
+            // This daemon is leaving: it takes no window any more.
+            std::mem::forget(one);
             let _ = std::thread::Builder::new()
                 .name("sessiond-reap".into())
                 .spawn(reap);
@@ -1369,10 +1392,6 @@ fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<Received, S
     }
     let adopted = Adoptions::default();
     let mut display = 0;
-    let limits = crabitty_session_proto::Limits {
-        snapshot_bytes: wire::MAX_FRAME,
-        ..crabitty_session_proto::Limits::default()
-    };
     for _ in 0..manifest.panes {
         let (m, mut fds) = ch.recv().map_err(|e| e.to_string())?;
         let Msg::Pane(mut p) = m else {
@@ -1383,61 +1402,8 @@ fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<Received, S
             return Err("a pane of a session that was not handed over".into());
         }
         fail_point("pane")?;
-        let snap = crabitty_session_proto::snapshot::decode(&p.snapshot, &limits)
-            .map_err(|e| format!("pane {}: {e}", p.pane))?;
-        if !snap.blobs.is_empty() {
-            return Err(format!("pane {}: the snapshot refers to blobs", p.pane));
-        }
-        let config = super::pane::restore_config(
-            startup,
-            p.launch.profile.as_deref(),
-            (p.size[0], p.size[1]),
-            &snap.params,
-        );
-        let (terminal, via_display) = super::pane::restore_engine(&snap.state, config)
-            .map_err(|e| format!("pane {}: {e}", p.pane))?;
+        let (a, via_display) = adopt_pane(startup, &mut p, &mut fds)?;
         display += usize::from(via_display);
-        let pty = if p.live {
-            let pidfd = fds.pop().ok_or("no pidfd")?;
-            let master = fds.pop().ok_or("no master")?;
-            Some(
-                super::pane::adopt_pty(crabitty_pty::handover::PtyHandover {
-                    master,
-                    pidfd,
-                    pid: p.pid,
-                })
-                .map_err(|e| format!("pane {}: {e}", p.pane))?,
-            )
-        } else {
-            None
-        };
-        let launch = crabitty_core::PaneLaunch {
-            profile: p.launch.profile.take(),
-            integrated: p.launch.integrated,
-            integration_error: p.launch.integration_error.take(),
-            warning: p.launch.warning.take(),
-            program: std::mem::take(&mut p.launch.program),
-            jobs_token: p
-                .launch
-                .jobs_token
-                .as_deref()
-                .and_then(crabitty_core::jobs::JobsToken::from_text),
-        };
-        let a = Adopted {
-            pty,
-            terminal,
-            launch,
-            pending: std::mem::take(&mut p.pending_input),
-            exit: p
-                .exited
-                .map(|(code, signal)| crabitty_pty::ExitStatus { code, signal }),
-            size: crabitty_pty::WinSize {
-                cols: p.size[0],
-                rows: p.size[1],
-                pixel_width: p.size[2],
-                pixel_height: p.size[3],
-            },
-        };
         lock(&adopted).insert((sid, PaneId(p.pane)), a);
     }
     match ch.recv().map_err(|e| e.to_string())?.0 {
@@ -1451,4 +1417,75 @@ fn receive(ch: &Channel, startup: &crabitty_core::Startup) -> Result<Received, S
         adopted,
         display,
     })
+}
+
+/// One handed pane (a live upgrade's or a window's, window-handover 4):
+/// its engine restored from the saved state and, when its program runs,
+/// its PTY adopted from the two descriptors that came with the frame (the
+/// master, then the pidfd). Nothing is read from the PTY here. The flag
+/// says the engine was restored in display mode.
+pub(super) fn adopt_pane(
+    startup: &crabitty_core::Startup,
+    p: &mut wire::PaneMsg,
+    fds: &mut Vec<std::os::fd::OwnedFd>,
+) -> Result<(Adopted, bool), String> {
+    let limits = crabitty_session_proto::Limits {
+        snapshot_bytes: wire::MAX_FRAME,
+        ..crabitty_session_proto::Limits::default()
+    };
+    let snap = crabitty_session_proto::snapshot::decode(&p.snapshot, &limits)
+        .map_err(|e| format!("pane {}: {e}", p.pane))?;
+    if !snap.blobs.is_empty() {
+        return Err(format!("pane {}: the snapshot refers to blobs", p.pane));
+    }
+    let config = super::pane::restore_config(
+        startup,
+        p.launch.profile.as_deref(),
+        (p.size[0], p.size[1]),
+        &snap.params,
+    );
+    let (terminal, via_display) = super::pane::restore_engine(&snap.state, config)
+        .map_err(|e| format!("pane {}: {e}", p.pane))?;
+    let pty = if p.live {
+        let pidfd = fds.pop().ok_or("no pidfd")?;
+        let master = fds.pop().ok_or("no master")?;
+        Some(
+            super::pane::adopt_pty(crabitty_pty::handover::PtyHandover {
+                master,
+                pidfd,
+                pid: p.pid,
+            })
+            .map_err(|e| format!("pane {}: {e}", p.pane))?,
+        )
+    } else {
+        None
+    };
+    let launch = crabitty_core::PaneLaunch {
+        profile: p.launch.profile.take(),
+        integrated: p.launch.integrated,
+        integration_error: p.launch.integration_error.take(),
+        warning: p.launch.warning.take(),
+        program: std::mem::take(&mut p.launch.program),
+        jobs_token: p
+            .launch
+            .jobs_token
+            .as_deref()
+            .and_then(crabitty_core::jobs::JobsToken::from_text),
+    };
+    let a = Adopted {
+        pty,
+        terminal,
+        launch,
+        pending: std::mem::take(&mut p.pending_input),
+        exit: p
+            .exited
+            .map(|(code, signal)| crabitty_pty::ExitStatus { code, signal }),
+        size: crabitty_pty::WinSize {
+            cols: p.size[0],
+            rows: p.size[1],
+            pixel_width: p.size[2],
+            pixel_height: p.size[3],
+        },
+    };
+    Ok((a, via_display))
 }
