@@ -835,6 +835,13 @@ fn phase6() -> Vec<ControlMsg> {
         // Phase 7 (mobile spec 18.2).
         C::DeviceLeave,
         C::NotifyEpochAck { epoch: 3 },
+        // Window hand-over: which pane the asker runs in.
+        C::WhereAmI,
+        C::Here {
+            session: SessionId(4),
+            pane: PaneId(9),
+        },
+        C::Nowhere,
     ]
 }
 

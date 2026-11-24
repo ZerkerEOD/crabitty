@@ -26,6 +26,11 @@ use support::samples;
 
 // ------------------------------------------------------------------ helpers
 
+/// What the receiving side of these tests negotiated: every bit a build
+/// may offer. `PROMOTE` is named because `OFFERED` holds it on Linux only,
+/// and its kinds are tested on every platform.
+const EVERY_BIT: u64 = features::OFFERED | features::PROMOTE;
+
 /// The Phase 6 samples of the golden fixtures (control kinds from 0x70).
 fn phase6_samples() -> Vec<ControlMsg> {
     samples::all()
@@ -95,7 +100,7 @@ fn accepted(c: &ControlMsg) -> bool {
     {
         return false;
     }
-    decode(&out, features::OFFERED) == Ok(Some(m))
+    decode(&out, EVERY_BIT) == Ok(Some(m))
 }
 
 /// The sender refuses `c` and the receiver refuses its raw frame.
@@ -104,7 +109,7 @@ fn refused(c: &ControlMsg) -> bool {
     let sender = Encoder::new(MAX_MAX_FRAME, false)
         .encode(&m, &mut Vec::new())
         .is_err();
-    let receiver = decode(&raw_msg(c), features::OFFERED).is_err();
+    let receiver = decode(&raw_msg(c), EVERY_BIT).is_err();
     sender && receiver
 }
 
@@ -634,7 +639,7 @@ fn every_capped_phase6_field_is_accepted_at_its_cap_and_refused_one_over() {
         }
         // The receiver's verdict for a field over its cap is a message error
         // (the caller closes, spec 6.13): never a panic, never the message.
-        let over = decode(&raw_msg(&(f.make)(f.cap + 1)), features::OFFERED);
+        let over = decode(&raw_msg(&(f.make)(f.cap + 1)), EVERY_BIT);
         assert!(
             matches!(
                 over,
@@ -689,6 +694,9 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "JoinMint",
         "DeviceLeave",
         "NotifyEpochAck",
+        "WhereAmI",
+        "Here",
+        "Nowhere",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -738,7 +746,7 @@ fn a_managed_rules_document_fills_the_large_control_cap() {
         .encode(&Message::Control(m.clone()), &mut out)
         .unwrap();
     assert_eq!(
-        decode(&out, features::OFFERED | features::ZSTD),
+        decode(&out, EVERY_BIT | features::ZSTD),
         Ok(Some(Message::Control(m)))
     );
     let mut out = Vec::new();
@@ -746,7 +754,7 @@ fn a_managed_rules_document_fills_the_large_control_cap() {
         .encode(&Message::Control(doc(most)), &mut out)
         .unwrap();
     assert!(out.len() > 16 * usize::try_from(MIN_MAX_FRAME).unwrap());
-    assert!(decode(&out, features::OFFERED).unwrap().is_some());
+    assert!(decode(&out, EVERY_BIT).unwrap().is_some());
     // One more byte: the message is over its cap at the sender and closes
     // the receiver's stream while reassembling.
     assert!(refused(&doc(most + 1)));
@@ -756,7 +764,7 @@ fn a_managed_rules_document_fills_the_large_control_cap() {
     wire.extend_from_slice(a);
     wire.extend_from_slice(&header(Lane::Control, 0xA5, b.len(), 0));
     wire.extend_from_slice(b);
-    let mut d = decoder(features::OFFERED);
+    let mut d = decoder(EVERY_BIT);
     assert!(matches!(
         d.push(&wire),
         Err(ProtoError::TooLarge {
@@ -825,7 +833,7 @@ fn hostile_length_prefixes_are_refused_before_allocation() {
         b.extend_from_slice(b"x");
         cases.push(("ManagedApply", 0xA5, b));
         for (what, k, b) in cases {
-            let r = decode(&raw(Lane::Control, k, &b), features::OFFERED);
+            let r = decode(&raw(Lane::Control, k, &b), EVERY_BIT);
             assert!(r.is_err(), "{what} claiming {claimed}: {r:?}");
         }
     }
@@ -841,7 +849,7 @@ fn fragments_over_the_kind_cap_close_before_buffering_more() {
         (0xA5, l.large_control_bytes), // ManagedApply (1 MiB)
     ] {
         let piece = vec![b'x'; 60 << 10];
-        let mut d = decoder(features::OFFERED);
+        let mut d = decoder(EVERY_BIT);
         let mut sent = 0;
         let err = loop {
             let mut w = header(Lane::Control, k, piece.len(), FLAG_MORE).to_vec();
@@ -879,7 +887,7 @@ fn every_unassigned_kind_on_every_lane_closes() {
             if lane == Lane::Control {
                 free_control.push(k);
             }
-            let mut d = decoder(features::OFFERED);
+            let mut d = decoder(EVERY_BIT);
             assert_eq!(
                 d.push(&raw(lane, k, &[])),
                 Err(ProtoError::Malformed("unknown kind")),
@@ -892,7 +900,8 @@ fn every_unassigned_kind_on_every_lane_closes() {
     for k in (0x63..=0x6F)
         .chain(0x99..=0x9F)
         .chain(0xB7..=0xBF)
-        .chain(0xC2..=0xFF)
+        .chain(0xC2..=0xCF)
+        .chain(0xD3..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
     }
@@ -903,7 +912,7 @@ fn every_unassigned_kind_on_every_lane_closes() {
 fn phase6_kinds_on_another_lane_close() {
     for c in phase6_samples() {
         for lane in [Lane::Input, Lane::Stream, Lane::Bulk, Lane::Plugin] {
-            let mut d = decoder(features::OFFERED);
+            let mut d = decoder(EVERY_BIT);
             assert_eq!(
                 d.push(&raw(lane, kind(&c), &body(&c))),
                 Err(ProtoError::Malformed("unknown kind")),
@@ -949,7 +958,10 @@ fn feature_of(name: &str) -> u64 {
         "JoinMint",
         "JoinMinted",
     ];
-    if SERVICES.contains(&name) {
+    const PROMOTE: &[&str] = &["WhereAmI", "Here", "Nowhere"];
+    if PROMOTE.contains(&name) {
+        features::PROMOTE
+    } else if SERVICES.contains(&name) {
         features::SERVICES
     } else if SYNC.contains(&name) {
         features::SYNC
@@ -969,8 +981,8 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
     // (supporter-services 10.2 as amended): `NotifyEpochAck`.
     assert_eq!(features::CHANNELS_UNATTACHED, 1 << 13);
     assert_eq!(features::EPOCH_ACK, 1 << 14);
-    // Window hand-over: bit 15, no new kind; offered where the build has
-    // the endpoint (Linux), nowhere else.
+    // Window hand-over: bit 15, with `WhereAmI` and its two answers;
+    // offered where the build has the endpoint (Linux), nowhere else.
     assert_eq!(features::PROMOTE, 1 << 15);
     assert_eq!(
         features::HANDOVER,
@@ -993,7 +1005,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 66);
+    assert_eq!(samples.len(), 69);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);
@@ -1004,7 +1016,7 @@ fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
             .encode(&m, &mut wire)
             .unwrap();
         // Never negotiated: refused, and the stream stays in sync.
-        for have in [0, features::ALL_V1, features::OFFERED & !bit] {
+        for have in [0, features::ALL_V1, EVERY_BIT & !bit] {
             let mut d = decoder(have);
             d.push(&wire).unwrap();
             d.push(&raw(Lane::Control, 0x04, &[7])).unwrap();
@@ -1163,7 +1175,7 @@ fn nested_phase6_enums_are_pinned_and_round_trip() {
     }
     let want = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert!(want == bytes, "{} differs", path.display());
-    let mut d = decoder(features::OFFERED);
+    let mut d = decoder(EVERY_BIT);
     d.push(&want).unwrap();
     for c in nested() {
         assert_eq!(d.next(), Ok(Some(Message::Control(c))));
@@ -1186,7 +1198,7 @@ fn nested_j2_enums_are_pinned_and_round_trip() {
     }
     let want = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert!(want == bytes, "{} differs", path.display());
-    let mut d = decoder(features::OFFERED);
+    let mut d = decoder(EVERY_BIT);
     d.push(&want).unwrap();
     for c in samples::j2_nested() {
         assert_eq!(d.next(), Ok(Some(Message::Control(c))));
@@ -1210,7 +1222,7 @@ fn nested_post6_enums_are_pinned_and_round_trip() {
     }
     let want = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert!(want == bytes, "{} differs", path.display());
-    let mut d = decoder(features::OFFERED);
+    let mut d = decoder(EVERY_BIT);
     d.push(&want).unwrap();
     for c in samples::post6_nested() {
         assert_eq!(d.next(), Ok(Some(Message::Control(c))));
@@ -1293,7 +1305,7 @@ fn every_phase6_kind_round_trips() {
             e.queue(&Message::Control(c.clone())).unwrap();
         }
         while e.next_frame(&mut wire).is_some() {}
-        let mut d = decoder(features::OFFERED);
+        let mut d = decoder(EVERY_BIT);
         let mut got = Vec::new();
         for chunk in wire.chunks(97) {
             d.push(chunk).unwrap();
@@ -1322,7 +1334,7 @@ fn hostile_phase6_bodies_are_refused() {
     };
     let good = pair(0, b"laptop");
     assert!(matches!(
-        decode(&raw(Lane::Control, 0x70, &good), features::OFFERED),
+        decode(&raw(Lane::Control, 0x70, &good), EVERY_BIT),
         Ok(Some(Message::Control(C::PairRequest { .. })))
     ));
     let mut long = good.clone();
@@ -1372,7 +1384,7 @@ fn hostile_phase6_bodies_are_refused() {
         ("body for a kind without fields", 0x78, vec![0]),
     ];
     for (what, k, b) in cases {
-        let r = decode(&raw(Lane::Control, k, &b), features::OFFERED);
+        let r = decode(&raw(Lane::Control, k, &b), EVERY_BIT);
         assert!(r.is_err(), "{what}: {r:?}");
     }
 }
@@ -1385,12 +1397,12 @@ fn truncated_and_extended_phase6_bodies_are_refused() {
         let b = body(&c);
         let k = kind(&c);
         for cut in 0..b.len() {
-            let r = decode(&raw(Lane::Control, k, &b[..cut]), features::OFFERED);
+            let r = decode(&raw(Lane::Control, k, &b[..cut]), EVERY_BIT);
             assert!(r.is_err(), "{c:?} cut at {cut}: {r:?}");
         }
         let mut more = b.clone();
         more.push(0);
-        assert!(decode(&raw(Lane::Control, k, &more), features::OFFERED).is_err());
+        assert!(decode(&raw(Lane::Control, k, &more), EVERY_BIT).is_err());
     }
 }
 
@@ -1427,7 +1439,7 @@ fn non_minimal_varints_decode_and_re_encode_minimally() {
     for (b, epoch) in [(vec![0x80, 0x00], 0), (vec![0x85, 0x80, 0x00], 5)] {
         let m = Message::Control(ControlMsg::NotifyEpoch { epoch });
         assert_eq!(
-            decode(&raw(Lane::Control, 0x85, &b), features::OFFERED),
+            decode(&raw(Lane::Control, 0x85, &b), EVERY_BIT),
             Ok(Some(m.clone()))
         );
         let mut out = Vec::new();

@@ -141,9 +141,11 @@ pub(crate) struct Live {
 }
 
 impl Live {
-    /// Control commands; `events` also offers `EVENTS`.
+    /// Control commands; `events` also offers `EVENTS`. The window
+    /// hand-over bit is offered for `WhereAmI` (`detach` without `-s` in a
+    /// shell that has no session variable).
     pub(crate) fn new(events: bool) -> Self {
-        let mut f = features::ZSTD | features::TMUX_SESSIONS;
+        let mut f = features::ZSTD | features::TMUX_SESSIONS | features::HANDOVER;
         if events {
             f |= features::EVENTS;
         }

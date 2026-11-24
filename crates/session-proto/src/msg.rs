@@ -1746,6 +1746,27 @@ pub enum ControlMsg {
         /// The epoch the device now holds.
         epoch: u32,
     },
+    // -------------------------------------------------- Window hand-over
+    /// Client → daemon: which pane of which session does the asking
+    /// process run in? (feature `PROMOTE`). The message carries nothing:
+    /// the daemon works the answer out from what its own machine tells it
+    /// about the peer of a local connection, so a shell that a window
+    /// handed over, and that has no session variable, still gets one.
+    /// Answered `Here` or `Nowhere`. A hint against attaching a session
+    /// inside itself, never a permission.
+    WhereAmI,
+    /// The answer to `WhereAmI` when the asking process is the program of
+    /// a pane, or a descendant of it (feature `PROMOTE`).
+    Here {
+        /// The session the pane belongs to.
+        session: SessionId,
+        /// The pane.
+        pane: PaneId,
+    },
+    /// The answer to `WhereAmI` when the daemon found no pane, cannot
+    /// know (the peer is not local, or the platform has no way to ask),
+    /// or does not tell (feature `PROMOTE`).
+    Nowhere,
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -1969,6 +1990,9 @@ impl Message {
                     mode: SubscribeMode::Screens,
                     ..
                 } => features::SCREEN_MODE,
+                ControlMsg::WhereAmI | ControlMsg::Here { .. } | ControlMsg::Nowhere => {
+                    features::PROMOTE
+                }
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,

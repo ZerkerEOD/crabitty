@@ -485,6 +485,7 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::SecretDelete { .. }
             | ControlMsg::TmuxAdopt { .. }
             | ControlMsg::TmuxPane { .. }
+            | ControlMsg::WhereAmI
             | ControlMsg::VerifyLog
             | ControlMsg::SetSizePolicy { .. } => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
@@ -580,6 +581,8 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::IdentityKey { .. }
             | ControlMsg::RelayStatusReply(_)
             | ControlMsg::TmuxPaneIs { .. }
+            | ControlMsg::Here { .. }
+            | ControlMsg::Nowhere
             | ControlMsg::LogVerdict(_) => false,
         },
         Message::Input(_) => true,
@@ -2916,6 +2919,53 @@ mod tests {
                 ..
             })
         )));
+    }
+
+    /// The which-pane question is behind the window hand-over bit: on a
+    /// connection without the bit the decoder refuses it as it refuses
+    /// every gated kind and the actor never sees it; with the bit the
+    /// actor gets the question.
+    #[test]
+    fn the_which_pane_question_needs_its_feature_bit() {
+        let mut r = rig_with(features::OFFERED & !features::PROMOTE, |_| {});
+        r.c.control(ControlMsg::WhereAmI);
+        let rest = r.c.rest();
+        assert!(
+            rest.iter().any(|m| matches!(
+                m,
+                Message::Control(ControlMsg::Error {
+                    code: ErrorCode::Protocol,
+                    ..
+                })
+            )),
+            "{rest:?}"
+        );
+        assert!(
+            !rest.iter().any(|m| matches!(
+                m,
+                Message::Control(ControlMsg::Here { .. } | ControlMsg::Nowhere)
+            )),
+            "{rest:?}"
+        );
+        assert!(
+            r.actor
+                .try_iter()
+                .all(|m| !matches!(m, ActorMsg::Control(..))),
+            "the question reached the actor"
+        );
+        // The bit is offered where a window can hand its shells over.
+        #[cfg(target_os = "linux")]
+        {
+            let mut r = rig();
+            r.c.control(ControlMsg::WhereAmI);
+            loop {
+                match r.actor.recv_timeout(T).expect("the question") {
+                    ActorMsg::Control(_, ControlMsg::WhereAmI) => break,
+                    ActorMsg::Control(_, m) => panic!("{m:?}"),
+                    _ => {}
+                }
+            }
+        }
     }
 
     #[test]

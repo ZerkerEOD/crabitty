@@ -64,6 +64,10 @@ crabitty-plugin-agents = { version = "0.0.0", path = "../../plugins/agents" }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["std", "process", "pty"] }
+# `tests/whereami.rs`: a shell on a pseudoterminal of the test's own, handed
+# to the daemon as a window hands its shells over. Already in this
+# executable's graph through the daemon.
+crabitty-pty = { version = "0.0.0", path = "../pty" }
 
 [lints]
 workspace = true

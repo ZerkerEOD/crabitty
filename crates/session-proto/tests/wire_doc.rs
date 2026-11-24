@@ -93,6 +93,7 @@ fn the_kind_tables_match_the_codec() {
                 features::DEVICES => "(`DEVICES`)",
                 features::SERVICES => "(`SERVICES`)",
                 features::SYNC => "(`SYNC`)",
+                features::PROMOTE => "(`PROMOTE`)",
                 x => panic!("{name}: feature {x:#x}"),
             };
             assert!(fields.ends_with(bit), "{name}: {fields}");

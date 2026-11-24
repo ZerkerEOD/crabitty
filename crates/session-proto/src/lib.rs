@@ -187,9 +187,10 @@ pub mod features {
     pub const PHASE7: u64 = CHANNELS_UNATTACHED | EPOCH_ACK;
     /// Window hand-over (window-handover 4): the daemon has the local
     /// endpoint through which a window of the same user on the same
-    /// machine hands its running panes over to become a session. No
-    /// message of this protocol depends on the bit; a client reads it to
-    /// know whether asking is worth it.
+    /// machine hands its running panes over to become a session. A client
+    /// reads it to know whether asking is worth it. Three control kinds
+    /// depend on the bit: `WhereAmI` and its answers `Here` and `Nowhere`,
+    /// by which a process asks which pane it runs in.
     pub const PROMOTE: u64 = 1 << 15;
     /// The window hand-over bit where this build has the endpoint (Linux),
     /// nothing elsewhere.

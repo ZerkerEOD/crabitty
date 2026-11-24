@@ -4,6 +4,9 @@
 //! `verified` only when found. Linux reads `/proc/<pid>/stat`; elsewhere
 //! (Windows in Phase 5) a call is never verified.
 //!
+//! The same walk answers a process that asks which pane it runs in
+//! ([`nearest`]).
+//!
 //! Residual: a pid can be reused between the connection and the walk; the
 //! flag only lets a plugin hold a decision for the user, never grants
 //! anything by itself (spec 17.4).
@@ -81,6 +84,35 @@ pub fn descends_from(tree: &dyn ProcTree, pid: u32, ancestor: u32) -> bool {
     false
 }
 
+/// What `known` says about `pid` or, failing that, about its nearest
+/// ancestor `known` has an answer for, within [`MAX_STEPS`] steps (so at
+/// most that many reads of the tree). Pid 0 and 1 are never asked about,
+/// and the walk ends where a process has no parent to read or names itself.
+pub fn nearest<T>(
+    tree: &dyn ProcTree,
+    pid: u32,
+    mut known: impl FnMut(u32) -> Option<T>,
+) -> Option<T> {
+    let mut cur = pid;
+    let mut steps = 0;
+    loop {
+        if cur <= 1 {
+            return None;
+        }
+        if let Some(found) = known(cur) {
+            return Some(found);
+        }
+        if steps == MAX_STEPS {
+            return None;
+        }
+        steps += 1;
+        match tree.parent(cur) {
+            Some(p) if p != cur => cur = p,
+            _ => return None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +123,16 @@ mod tests {
     impl ProcTree for Tree {
         fn parent(&self, pid: u32) -> Option<u32> {
             self.0.get(&pid).copied()
+        }
+    }
+
+    /// A tree that counts how often it is read.
+    struct Counting(Tree, std::cell::Cell<usize>);
+
+    impl ProcTree for Counting {
+        fn parent(&self, pid: u32) -> Option<u32> {
+            self.1.set(self.1.get() + 1);
+            self.0.parent(pid)
         }
     }
 
@@ -126,6 +168,60 @@ mod tests {
         let deep = Tree((2..200).map(|p| (p + 1, p)).collect());
         assert!(descends_from(&deep, 66, 2));
         assert!(!descends_from(&deep, 199, 2));
+    }
+
+    /// Whole lines as the kernel writes them, with a command name that
+    /// holds spaces, parentheses and what looks like the fields after it.
+    #[test]
+    fn whole_stat_lines_with_spaces_and_parentheses_in_the_name() {
+        let tail = "0 0 0 0 20 0 1 0 5000 1000000 200 18446744073709551615 0 0 0 0 0 0 0";
+        for (name, want) in [
+            ("sh", 4321),
+            ("my tool", 4322),
+            ("a (b) c", 4323),
+            (") S 1 1 1", 4324),
+            ("((", 4325),
+            ("x) R 7 (y", 4326),
+            ("", 4327),
+        ] {
+            let line = format!("977 ({name}) S {want} 977 977 34817 977 4194304 {tail}\n");
+            assert_eq!(parse_stat_ppid(line.as_bytes()), Some(want), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_nearest_known_ancestor_is_found_within_the_bound() {
+        // 100 → 50 → 10 → 5 → 1; 10 and 5 are both known.
+        let t = Tree([(100, 50), (50, 10), (10, 5), (5, 1)].into_iter().collect());
+        let known = |p: u32| [10, 5].contains(&p).then_some(p);
+        assert_eq!(nearest(&t, 100, known), Some(10), "the inner one wins");
+        assert_eq!(nearest(&t, 50, known), Some(10));
+        assert_eq!(nearest(&t, 10, known), Some(10), "the process itself");
+        assert_eq!(nearest(&t, 5, known), Some(5));
+        assert_eq!(nearest(&t, 77, known), None, "no such process");
+        assert_eq!(nearest(&t, 100, |_| None::<u32>), None);
+        // Pid 0 and 1 are never asked about.
+        let all = |p: u32| Some(p);
+        assert_eq!(nearest(&t, 0, all), None);
+        assert_eq!(nearest(&t, 1, all), None);
+        assert_eq!(nearest(&t, 5, |p| (p == 1).then_some(p)), None);
+        // A cycle or a self-parent ends the walk.
+        let c = Tree([(5, 6), (6, 5)].into_iter().collect());
+        assert_eq!(nearest(&c, 5, |p| (p == 99).then_some(p)), None);
+        let s = Tree([(5, 5)].into_iter().collect());
+        assert_eq!(nearest(&s, 5, |p| (p == 99).then_some(p)), None);
+        // 64 steps up and no further, with one read of the tree per step.
+        let deep = Counting(
+            Tree((2..200).map(|p| (p + 1, p)).collect()),
+            std::cell::Cell::new(0),
+        );
+        let two = |p: u32| (p == 2).then_some(p);
+        assert_eq!(nearest(&deep, 66, two), Some(2));
+        assert_eq!(deep.1.get(), MAX_STEPS);
+        deep.1.set(0);
+        assert_eq!(nearest(&deep, 67, two), None);
+        assert_eq!(nearest(&deep, 199, two), None);
+        assert_eq!(deep.1.get(), 2 * MAX_STEPS);
     }
 
     #[cfg(target_os = "linux")]

@@ -977,6 +977,8 @@ impl Link {
                 | C::RelayStatusReply(_)
                 | C::LogVerdict(_)
                 | C::TmuxPaneIs { .. }
+                | C::Here { .. }
+                | C::Nowhere
                 | C::WatchGranted(_)
                 | C::Paired { .. }
                 | C::Invitation { .. }

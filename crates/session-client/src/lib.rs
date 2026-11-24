@@ -666,6 +666,7 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::RelayStatus => |m| matches!(m, C::RelayStatusReply(_)),
         C::VerifyLog => |m| matches!(m, C::LogVerdict(_)),
         C::TmuxPane { .. } => |m| matches!(m, C::TmuxPaneIs { .. }),
+        C::WhereAmI => |m| matches!(m, C::Here { .. } | C::Nowhere),
         C::DetachClients { .. }
         | C::KillSession { .. }
         | C::RenameSession { .. }
@@ -740,6 +741,8 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::RelayStatusReply(_)
             | C::LogVerdict(_)
             | C::TmuxPaneIs { .. }
+            | C::Here { .. }
+            | C::Nowhere
             | C::Done
             | C::Attached { .. }
             // Phase 6.
