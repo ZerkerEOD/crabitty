@@ -511,3 +511,189 @@ pub trait LocalEventSink: Send + Sync {
     /// The window's presence (rule facts for local panes).
     fn presence(&self, p: Presence);
 }
+
+/// Giving a plain window's running programs to the local session daemon
+/// (window hand-over): the calls the window makes, carried out by the GUI
+/// executable. The window drives the transaction; an implementation only
+/// moves messages and descriptors.
+#[cfg(target_os = "linux")]
+pub mod handover {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crabitty_pty::WinSize;
+    use crabitty_session_proto::layout::LayoutDoc;
+    use crabitty_vt_core::EngineParams;
+    use crabitty_vt_core::snapshot::SavedState;
+
+    use super::SessionLink;
+    use crate::gated::Quiet;
+    use crate::{PaneLaunch, Waker};
+
+    /// Why the daemon refused before anything was sent.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Refusal {
+        /// A session of that name exists.
+        NameTaken,
+        /// The window is larger than the daemon's limits.
+        Limits,
+        /// The daemon is busy with another hand-over or an upgrade.
+        Busy,
+        /// The two sides do not speak the same version.
+        Version,
+        /// Anything else.
+        Other,
+    }
+
+    /// A failed step. Every text is a plain sentence fit for a banner.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum HandoverError {
+        /// Hand-over is not possible here (no daemon that takes windows).
+        Unsupported(String),
+        /// The daemon refused; it holds nothing.
+        Refused {
+            /// Why.
+            reason: Refusal,
+            /// The daemon's words.
+            text: String,
+        },
+        /// The daemon said it failed; it holds nothing.
+        Failed(String),
+        /// The connection failed. After [`HandoverChannel::end`] this means
+        /// the outcome is not known.
+        Channel(String),
+    }
+
+    impl HandoverError {
+        /// The sentence to show.
+        #[must_use]
+        pub fn text(&self) -> &str {
+            match self {
+                Self::Unsupported(t) | Self::Failed(t) | Self::Channel(t) => t,
+                Self::Refused { text, .. } => text,
+            }
+        }
+    }
+
+    /// What the window asks the daemon to reserve.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Reserve {
+        /// The session's name.
+        pub name: String,
+        /// The session's size in cells.
+        pub cols: u16,
+        /// See `cols`.
+        pub rows: u16,
+        /// Tabs.
+        pub tabs: u32,
+        /// Panes in tabs.
+        pub panes: u32,
+        /// Parked panes.
+        pub parked: u32,
+    }
+
+    /// The ids the daemon reserved: `tabs` tab ids and `panes + parked`
+    /// pane ids.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Reserved {
+        /// The session.
+        pub session: u64,
+        /// One per tab.
+        pub tab_ids: Vec<u64>,
+        /// One per pane, parked panes included.
+        pub pane_ids: Vec<u64>,
+    }
+
+    /// What a pane was started with, for the daemon's records.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct PaneStart {
+        /// The reserved pane id.
+        pub pane: u64,
+        /// Its profile.
+        pub profile: Option<String>,
+        /// Program and arguments (empty: the profile's own).
+        pub argv: Vec<String>,
+        /// Its folder.
+        pub cwd: Option<String>,
+        /// Its title.
+        pub title: String,
+    }
+
+    /// One quiesced pane as it is sent.
+    #[derive(Debug)]
+    pub struct PaneOffer<'a> {
+        /// The reserved session.
+        pub session: u64,
+        /// The reserved pane id.
+        pub pane: u64,
+        /// The PTY's size.
+        pub size: WinSize,
+        /// How the pane was started.
+        pub launch: &'a PaneLaunch,
+        /// Unwritten input and the program's descriptors.
+        pub quiet: &'a Quiet,
+        /// The engine's state with its whole history.
+        pub state: &'a SavedState,
+        /// The engine's parameters.
+        pub params: &'a EngineParams,
+        /// The stream position the state reflects.
+        pub seq: u64,
+    }
+
+    /// The daemon runs the session.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Bound {
+        /// The session.
+        pub session: u64,
+        /// Panes the daemon could not start and has let go without a
+        /// signal: they stay the window's.
+        pub not_started: Vec<u64>,
+    }
+
+    /// The answer to a question about a hand-over whose end was not heard.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Query {
+        /// The daemon runs the session.
+        Bound(Bound),
+        /// The daemon has no such session: it holds nothing.
+        Unknown,
+    }
+
+    /// One hand-over connection, used by one thread that is not the UI
+    /// thread: every call may block.
+    pub trait HandoverChannel: Send {
+        /// Reserves the name and the ids.
+        fn reserve(&mut self, r: &Reserve) -> Result<Reserved, HandoverError>;
+        /// Sends the layout with the reserved ids and the panes' facts.
+        fn send_session(
+            &mut self,
+            doc: LayoutDoc,
+            facts: Vec<PaneStart>,
+        ) -> Result<(), HandoverError>;
+        /// Sends one pane with its descriptors.
+        fn send_pane(&mut self, p: &PaneOffer<'_>) -> Result<(), HandoverError>;
+        /// Ends the transfer and waits for the daemon's answer. From this
+        /// call on the window cannot take the transfer back.
+        fn end(&mut self) -> Result<Bound, HandoverError>;
+        /// Tells the daemon the window gave up (before
+        /// [`HandoverChannel::end`]): the daemon lets everything go
+        /// without a signal.
+        fn abandon(&mut self, why: &str);
+        /// Asks on a new connection whether the daemon runs `session`.
+        fn query(&mut self, session: u64) -> Result<Query, HandoverError>;
+        /// Waits at most `wait` for the daemon's process (as it was when
+        /// this channel connected) to end; whether it has ended.
+        fn daemon_exited(&mut self, wait: Duration) -> bool;
+    }
+
+    /// Makes hand-over connections; installed by the GUI executable
+    /// ([`crate::instance::set_handover_connector`]).
+    pub trait HandoverConnector: Send + Sync {
+        /// Connects to the local daemon's hand-over endpoint, starting the
+        /// daemon when it does not run.
+        fn connect(&self) -> Result<Box<dyn HandoverChannel>, HandoverError>;
+        /// Attaches to the local session `name`, read-write and following
+        /// (the window binds to the session it has just made).
+        fn attach(&self, name: &str, waker: Arc<dyn Waker>) -> Result<Box<dyn SessionLink>, String>;
+    }
+}
