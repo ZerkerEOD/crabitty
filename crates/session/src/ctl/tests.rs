@@ -29,6 +29,8 @@ struct Script {
     replies: VecDeque<ControlMsg>,
     events: VecDeque<String>,
     connect_error: Option<MakeError>,
+    /// Every request fails with this (a daemon that cannot be asked).
+    control_error: Option<MakeError>,
     // What happened.
     connects: Vec<(Option<String>, Option<PathBuf>, bool)>,
     lists: Vec<bool>,
@@ -52,6 +54,10 @@ impl Fake {
 
     fn fail_connect(&self, e: impl Fn() -> ClientError + Send + 'static) {
         self.0.lock().unwrap().connect_error = Some(Box::new(e));
+    }
+
+    fn fail_control(&self, e: impl Fn() -> ClientError + Send + 'static) {
+        self.0.lock().unwrap().control_error = Some(Box::new(e));
     }
 
     fn sent(&self) -> Vec<ControlMsg> {
@@ -79,6 +85,9 @@ impl Port for FakePort {
     fn control(&mut self, c: ControlMsg) -> Result<ControlMsg, ClientError> {
         let mut s = self.0.lock().unwrap();
         s.sent.push(c);
+        if let Some(e) = &s.control_error {
+            return Err(e());
+        }
         Ok(s.replies.pop_front().unwrap_or(ControlMsg::Done))
     }
 
@@ -502,10 +511,13 @@ fn detach_inside_a_pane_uses_the_panes_daemon() {
             all_but_me: false
         }]
     );
-    // Outside a pane: a usage error.
+    // Outside a pane (no variable, and the local daemon, asked without
+    // being started, names no pane): a usage error.
     let f = Fake::default();
+    f.reply(ControlMsg::Nowhere);
     assert_eq!(run(&["detach"], &f).code, exit_code::USAGE);
-    assert!(f.connects().is_empty());
+    assert_eq!(f.connects(), [(None, None, false)]);
+    assert_eq!(f.sent(), [ControlMsg::WhereAmI]);
     // -s NAME: every client of that session.
     let f = Fake::with(sessions());
     assert_eq!(run(&["detach-client", "-s", "web"], &f).code, 0);
@@ -923,6 +935,140 @@ fn the_nesting_check_before_an_attach() {
     // An unknown target: exit 3.
     let (r, _) = check(&["attach", "-t", "nope"], None);
     assert_eq!(r, Err(exit_code::NO_SESSION));
+}
+
+/// A shell a window handed over runs in a session pane without the session
+/// variable: the local daemon is asked, and its answer stands in for the
+/// variable.
+#[test]
+fn without_the_variable_the_nesting_check_asks_the_local_daemon() {
+    let here = PathBuf::from("/run/user/1000/app/sessiond.sock");
+    let variable = SessionEnv {
+        socket: here.clone(),
+        session: 3,
+        epoch: 1,
+    };
+    let check = |args: &[&str], f: &Fake, daemon: Option<&Path>, inside: Option<SessionEnv>| {
+        let words: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let cmd = parse_session_command(&words).unwrap().unwrap();
+        let mut port = f.connect(None, None, false).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut ask = |_: &str| false;
+        let mut stdin: &[u8] = &[];
+        let mut con = Console {
+            out: &mut out,
+            err: &mut err,
+            interactive: true,
+            ask: &mut ask,
+            stdin: &mut stdin,
+            now_ms: NOW,
+            inside,
+            cwd: None,
+        };
+        let r = run::attach_nesting(&cmd, port.as_mut(), daemon, &mut con);
+        (r, String::from_utf8(err).unwrap())
+    };
+    let in_web = || {
+        let f = Fake::with(sessions());
+        f.reply(ControlMsg::Here {
+            session: SessionId(3),
+            pane: PaneId(9),
+        });
+        f
+    };
+    // In a pane of the session it names: refused as with the variable.
+    let f = in_web();
+    let (r, err) = check(&["attach", "-t", "web"], &f, Some(&here), None);
+    assert_eq!(r, Err(exit_code::FAILURE));
+    assert!(err.contains("--nested"), "{err}");
+    assert_eq!(f.sent(), [ControlMsg::WhereAmI]);
+    // In a pane of another session: the warning, and the attach goes on.
+    let f = in_web();
+    let (r, err) = check(&["attach", "-t", "work"], &f, Some(&here), None);
+    assert_eq!(r, Ok(Some(SessionId(1))));
+    assert!(err.contains("warning"), "{err}");
+    // A new session attached from a pane: the warning as well.
+    let f = in_web();
+    let (r, err) = check(&["new", "-s", "x"], &f, Some(&here), None);
+    assert_eq!(r, Ok(None));
+    assert!(err.contains("warning"), "{err}");
+    // Outside every pane: silent.
+    let f = Fake::with(sessions());
+    f.reply(ControlMsg::Nowhere);
+    let (r, err) = check(&["attach", "-t", "web"], &f, Some(&here), None);
+    assert_eq!(r, Ok(Some(SessionId(3))));
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(f.sent(), [ControlMsg::WhereAmI]);
+    // A daemon that cannot be asked, one that refuses and one that answers
+    // something else: unknown, so the attach goes on as it did before.
+    let f = Fake::with(sessions());
+    f.fail_control(|| ClientError::Unsupported("the daemon did not negotiate this feature"));
+    let (r, err) = check(&["attach", "-t", "web"], &f, Some(&here), None);
+    assert_eq!(r, Ok(Some(SessionId(3))));
+    assert!(err.is_empty(), "{err}");
+    for answer in [
+        ControlMsg::Error {
+            code: ErrorCode::Failed,
+            message: "no".into(),
+            about: ErrorAbout::Request,
+        },
+        ControlMsg::Done,
+    ] {
+        let f = Fake::with(sessions());
+        f.reply(answer);
+        let (r, err) = check(&["attach", "-t", "web"], &f, Some(&here), None);
+        assert_eq!(r, Ok(Some(SessionId(3))));
+        assert!(err.is_empty(), "{err}");
+    }
+    // Not asked: with --nested, of a daemon that is not the local one, and
+    // when the variable is set (the variable wins).
+    let f = in_web();
+    let (r, _) = check(&["attach", "-t", "web", "--nested"], &f, Some(&here), None);
+    assert_eq!(r, Ok(Some(SessionId(3))));
+    assert!(f.sent().is_empty());
+    let f = in_web();
+    let (r, err) = check(&["attach", "-t", "web"], &f, None, None);
+    assert_eq!(r, Ok(Some(SessionId(3))));
+    assert!(err.is_empty() && f.sent().is_empty());
+    let f = in_web();
+    let (r, _) = check(&["attach", "-t", "work"], &f, Some(&here), Some(variable));
+    assert_eq!(r, Ok(Some(SessionId(1))));
+    assert!(f.sent().is_empty());
+}
+
+/// `detach` without `-s` and without the variable: the session the local
+/// daemon places this process in.
+#[test]
+fn detach_without_the_variable_asks_the_local_daemon() {
+    let f = Fake::default();
+    f.reply(ControlMsg::Here {
+        session: SessionId(7),
+        pane: PaneId(2),
+    });
+    let r = run(&["detach"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+    // The local daemon, never started for the question.
+    assert_eq!(f.connects(), [(None, None, false)]);
+    assert_eq!(
+        f.sent(),
+        [
+            ControlMsg::WhereAmI,
+            ControlMsg::DetachClients {
+                target: SessionTarget::Id(SessionId(7)),
+                all_but_me: false
+            }
+        ]
+    );
+    // No daemon, or one that cannot be asked: the usage error as before.
+    let f = Fake::default();
+    f.fail_connect(|| ClientError::Transport(TransportError::NotRunning));
+    let r = run(&["detach"], &f);
+    assert_eq!(r.code, exit_code::USAGE);
+    assert!(r.err.contains("inside a session pane"), "{}", r.err);
+    let f = Fake::default();
+    f.fail_control(|| ClientError::Unsupported("the daemon did not negotiate this feature"));
+    assert_eq!(run(&["detach"], &f).code, exit_code::USAGE);
+    assert_eq!(f.sent(), [ControlMsg::WhereAmI]);
 }
 
 /// `<command> --help` or `-h`: the Phase 6 commands' own usage, the

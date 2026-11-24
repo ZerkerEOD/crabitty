@@ -401,19 +401,54 @@ fn kill_server(
     Ok(exit_code::SUCCESS)
 }
 
+/// The session this process runs in, as the local daemon behind `port`
+/// (at `daemon`) works it out from the process's ancestry (`WhereAmI`):
+/// for a shell without the session variable, which a shell that a window
+/// handed over is. `None` when the daemon found no pane, cannot be asked
+/// (it did not negotiate the feature) or the request failed: the caller
+/// then does what it does outside a session pane. A hint against
+/// confusion, as the variable is; never a permission.
+pub(crate) fn ask_inside(port: &mut dyn Port, daemon: &Path) -> Option<SessionEnv> {
+    match port.control(ControlMsg::WhereAmI) {
+        Ok(ControlMsg::Here { session, .. }) => Some(SessionEnv {
+            socket: daemon.to_path_buf(),
+            session: session.0,
+            epoch: port.daemon_epoch(),
+        }),
+        _ => None,
+    }
+}
+
+/// `detach` without `-s` where the session variable is not set: the local
+/// daemon's connection and the session it places this process in.
+fn asked_session(c: &dyn Connector) -> Option<(Box<dyn Port>, u64)> {
+    let daemon = c.local_endpoint()?;
+    let mut p = c.connect(None, None, false).ok()?;
+    let inside = ask_inside(p.as_mut(), &daemon)?;
+    Some((p, inside.session))
+}
+
 fn detach(c: &dyn Connector, scope: &DetachScope, con: &mut Console<'_>) -> Result<u8, Fail> {
     match scope {
         DetachScope::Current => {
-            let Some(inside) = con.inside.clone() else {
-                return Err(Fail::Code(con.fail(
-                    exit_code::USAGE,
-                    "detach without -s works inside a session pane only",
-                )));
+            let (mut p, session) = match con.inside.clone() {
+                // The daemon this pane belongs to (spec 5.11).
+                Some(inside) => (
+                    c.connect(None, Some(&inside.socket), false)?,
+                    inside.session,
+                ),
+                None => match asked_session(c) {
+                    Some(found) => found,
+                    None => {
+                        return Err(Fail::Code(con.fail(
+                            exit_code::USAGE,
+                            "detach without -s works inside a session pane only",
+                        )));
+                    }
+                },
             };
-            // The daemon this pane belongs to (spec 5.11).
-            let mut p = c.connect(None, Some(&inside.socket), false)?;
             expect_done(p.control(ControlMsg::DetachClients {
-                target: SessionTarget::Id(SessionId(inside.session)),
+                target: SessionTarget::Id(SessionId(session)),
                 all_but_me: false,
             })?)?;
             Ok(exit_code::SUCCESS)
@@ -672,7 +707,9 @@ pub(crate) fn human_event(json: &str) -> String {
 
 /// The nesting check before an attach (spec 8.3), for the in-terminal
 /// client (WP-TUIC's `client.rs`): resolves `cmd`'s target on `port` and
-/// applies [`crabitty_core::launch::nesting_check`]. `Err` carries the
+/// applies [`crabitty_core::launch::nesting_check`], with the session
+/// variable or, without one, with what the local daemon answers
+/// ([`ask_inside`]). `Err` carries the
 /// exit status after the message was printed; a warning is printed and
 /// `Ok` returned.
 pub(crate) fn attach_nesting(
@@ -692,7 +729,15 @@ pub(crate) fn attach_nesting(
         }
         _ => None,
     };
-    match crabitty_core::launch::nesting_check(cmd, con.inside.as_ref(), daemon, target) {
+    // Without the session variable the local daemon is asked: a shell a
+    // window handed over runs in a session pane and has no variable. With
+    // `--nested` the answer would change nothing.
+    let asked = match daemon {
+        Some(d) if con.inside.is_none() && !cmd.nested_allowed() => ask_inside(port, d),
+        _ => None,
+    };
+    let inside = con.inside.as_ref().or(asked.as_ref());
+    match crabitty_core::launch::nesting_check(cmd, inside, daemon, target) {
         Nesting::Ok => Ok(target),
         Nesting::Warn(w) => {
             let _ = writeln!(con.err, "{}: warning: {w}", crabitty_brand::BINARY_NAME);

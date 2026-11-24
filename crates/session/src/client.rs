@@ -219,6 +219,10 @@ impl Port for ConnPort<'_> {
             "events on an attaching connection",
         ))
     }
+
+    fn daemon_epoch(&self) -> u64 {
+        self.0.server().daemon_epoch
+    }
 }
 
 /// `-c DIR` of `new`: a local daemon resolves a relative path in its own
