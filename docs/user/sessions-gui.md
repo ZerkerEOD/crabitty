@@ -40,7 +40,7 @@ Detaching closes the window and leaves the session running; attach again to get 
 
 On Linux an ordinary window can become a session without restarting anything in it. "Make This
 Window a Session" (`session_promote`, also in the new-tab menu) gives the window's running
-programs to the background service and keeps the window open as a window of that session.
+programs to the background session service and keeps the window open as a window of that session.
 "Detach This Window" in an ordinary window does the same and then closes the window. The
 programs are not interrupted, and keys typed meanwhile arrive afterwards. Run the command again
 to stop while the banner still says so. If it cannot be done, the window stays as it was and a

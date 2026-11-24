@@ -548,8 +548,8 @@ fn a_failure_before_the_end_leaves_the_window_as_it_was() {
     let cases: [(&str, fn(&mut Plan), &str); 6] = [
         (
             "connecting",
-            |p| p.connect = Some("The background service is not running."),
-            "The background service is not running.",
+            |p| p.connect = Some("The background session service is not running."),
+            "The background session service is not running.",
         ),
         (
             "reserving",
@@ -902,7 +902,7 @@ fn an_end_without_an_answer_keeps_the_panes_paused_until_it_is_known() {
     r.run("session_detach").expect("starts");
     r.until("the unknown outcome", |r| {
         r.w.banner()
-            .is_some_and(|b| b.starts_with("The background service has not answered"))
+            .is_some_and(|b| b.starts_with("The background session service has not answered"))
     });
     r.until("questions", |r| r.daemon.seen(|s| s.queries) >= 3);
     let frozen = r.text(pane);

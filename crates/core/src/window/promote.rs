@@ -314,7 +314,7 @@ mod linux {
     const DETACHING: &str = "Detaching… Run the command again to stop.";
     const PROMOTING: &str = "Making this window a session… Run the command again to stop.";
     const STOPPING: &str = "Stopping…";
-    const UNKNOWN: &str = "The background service has not answered. The panes are paused \
+    const UNKNOWN: &str = "The background session service has not answered. The panes are paused \
         until it is known whether the session exists.";
     const STOPPED: &str = "Stopped. The window is as it was.";
 
@@ -516,7 +516,7 @@ mod linux {
             let (name, ids) = self.reserve(ch)?;
             if ids.tab_ids.len() != self.tabs.len() || ids.pane_ids.len() != self.panes.len() {
                 return Err(HandoverError::Failed(
-                    "The background service reserved the wrong number of panes.".into(),
+                    "The background session service reserved the wrong number of panes.".into(),
                 ));
             }
             if self.cancelled() {
@@ -664,7 +664,7 @@ mod linux {
                 match ch.query(session) {
                     Ok(Query::Bound(b)) => return Ok(b),
                     Ok(Query::Unknown) => {
-                        return Err("The background service did not take the session. \
+                        return Err("The background session service did not take the session. \
                             The window is as it was."
                             .into());
                     }
@@ -673,7 +673,7 @@ mod linux {
                 }
                 if ch.daemon_exited(ASK_EVERY) {
                     return Err(
-                        "The background service stopped before it took the session. \
+                        "The background session service stopped before it took the session. \
                         The window is as it was."
                             .into(),
                     );
