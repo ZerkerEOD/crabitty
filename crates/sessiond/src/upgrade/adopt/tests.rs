@@ -37,6 +37,8 @@ const SLEEP: &str = "exec sleep 600";
 const SIZE: (u16, u16) = (80, 24);
 const FULL: SaveOptions = SaveOptions { history_rows: None };
 
+mod whereami;
+
 // ------------------------------------------------------------- the daemon
 
 #[derive(Default)]
@@ -206,6 +208,11 @@ impl Daemon {
 
     /// An in-process connection, as a client that passed its hello.
     fn conn(&self) -> Conn {
+        self.conn_from(PeerKind::Local, Some(std::process::id()))
+    }
+
+    /// As [`Self::conn`], from a peer of `kind` whose process is `pid`.
+    fn conn_from(&self, kind: PeerKind, pid: Option<u32>) -> Conn {
         let (tx, rx) = channel();
         let id = self.handle.next_conn_id();
         let registered = self.handle.register(
@@ -217,9 +224,9 @@ impl Daemon {
                 conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
                 saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
                 peer: PeerInfo {
-                    kind: PeerKind::Local,
+                    kind,
                     admin: true,
-                    pid: Some(std::process::id()),
+                    pid,
                     uid: crate::hardening::current_euid(),
                     bridge_addr: None,
                     device: None,

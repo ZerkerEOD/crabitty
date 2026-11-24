@@ -2921,6 +2921,53 @@ mod tests {
         )));
     }
 
+    /// The which-pane question is behind the window hand-over bit: on a
+    /// connection without the bit the decoder refuses it as it refuses
+    /// every gated kind and the actor never sees it; with the bit the
+    /// actor gets the question.
+    #[test]
+    fn the_which_pane_question_needs_its_feature_bit() {
+        let mut r = rig_with(features::OFFERED & !features::PROMOTE, |_| {});
+        r.c.control(ControlMsg::WhereAmI);
+        let rest = r.c.rest();
+        assert!(
+            rest.iter().any(|m| matches!(
+                m,
+                Message::Control(ControlMsg::Error {
+                    code: ErrorCode::Protocol,
+                    ..
+                })
+            )),
+            "{rest:?}"
+        );
+        assert!(
+            !rest.iter().any(|m| matches!(
+                m,
+                Message::Control(ControlMsg::Here { .. } | ControlMsg::Nowhere)
+            )),
+            "{rest:?}"
+        );
+        assert!(
+            r.actor
+                .try_iter()
+                .all(|m| !matches!(m, ActorMsg::Control(..))),
+            "the question reached the actor"
+        );
+        // The bit is offered where a window can hand its shells over.
+        #[cfg(target_os = "linux")]
+        {
+            let mut r = rig();
+            r.c.control(ControlMsg::WhereAmI);
+            loop {
+                match r.actor.recv_timeout(T).expect("the question") {
+                    ActorMsg::Control(_, ControlMsg::WhereAmI) => break,
+                    ActorMsg::Control(_, m) => panic!("{m:?}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     #[test]
     fn compressed_input_flows_when_zstd_was_negotiated() {
         let r = rig();
