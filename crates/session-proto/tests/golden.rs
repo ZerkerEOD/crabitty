@@ -46,7 +46,9 @@ fn frame(m: &Message) -> Vec<u8> {
 
 fn decoder() -> Decoder {
     let mut d = Decoder::new(Limits::default());
-    d.set_features(features::OFFERED);
+    // `PROMOTE` by name: `OFFERED` holds it on Linux only, and its kinds
+    // have fixtures on every platform.
+    d.set_features(features::OFFERED | features::PROMOTE);
     d
 }
 

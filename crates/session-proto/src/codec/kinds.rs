@@ -230,6 +230,10 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     // After Phase 6 (feature DEVICES; `devices rotate-key`).
     (0xC0, "RotateOwnKey", Cap::Control),
     (0xC1, "OwnKeyRotation", Cap::Control),
+    // Window hand-over (feature PROMOTE): which pane the asker runs in.
+    (0xD0, "WhereAmI", Cap::Control),
+    (0xD1, "Here", Cap::Control),
+    (0xD2, "Nowhere", Cap::Control),
 ];
 
 /// Lane 1.

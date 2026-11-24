@@ -202,7 +202,8 @@ behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
-reused by accident: 0x63 to 0x6F, 0x99 to 0x9F, 0xB7 to 0xBF, 0xC2 to 0xFF.
+reused by accident: 0x63 to 0x6F, 0x99 to 0x9F, 0xB7 to 0xBF, 0xC2 to 0xCF,
+0xD3 to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
 the daemon key rotation trigger); their numbers are as final as the rest.
@@ -213,6 +214,10 @@ broker link's status and the join wrap for another host's invitation).
 The kinds 0xB5 (`DeviceLeave`, mobile spec 18.2) and 0xB6 (`NotifyEpochAck`,
 supporter-services 10.2 as amended in Phase 7; sent only on a connection
 granted `EPOCH_ACK`, bit 14) were added in Phase 7.
+The kinds 0xD0 to 0xD2 (`WhereAmI` and its answers `Here` and `Nowhere`)
+came with window hand-over and need `PROMOTE` (bit 15). They are not Phase 6
+kinds; they are listed here because they follow the same rules: additive,
+behind a feature bit, refused by the decoder without it.
 
 | Kind | Message | Cap | Body fields (in order) |
 |---|---|---|---|
@@ -282,6 +287,9 @@ granted `EPOCH_ACK`, bit 14) were added in Phase 7.
 | 0xB6 | `NotifyEpochAck` | C | `epoch: u32` (Phase 7; sent only when `EPOCH_ACK` was granted) (`DEVICES`) |
 | 0xC0 | `RotateOwnKey` | C | `finish: bool` (`DEVICES`) |
 | 0xC1 | `OwnKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `results: Vec<OwnKeyResult>` (≤ 256; `OwnKeyResult` = `daemon_key_id: [u8; 16]`, `name: String` (≤ 255), `outcome: OwnKeyOutcome`), `finished: bool` (`DEVICES`) |
+| 0xD0 | `WhereAmI` | C | — (the daemon reads the asking process from the local connection, never from the message) (`PROMOTE`) |
+| 0xD1 | `Here` | C | `session: SessionId`, `pane: PaneId` (`PROMOTE`) |
+| 0xD2 | `Nowhere` | C | — (`PROMOTE`) |
 
 `ManagedApply` is a large control kind: its whole body, the document's
 length varint included, is at most 1 MiB, so the longest document that
@@ -356,6 +364,9 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `JoinMinted` | daemon | — |
 | `DeviceLeave` | a paired device (TLS or broker peer with a registry entry), for itself; local and SSH peers get `Error{Invalid}` | `Done`, then the daemon closes the connection (Phase 7) |
 | `NotifyEpochAck` | a paired device, for itself, after it stored `K_notify` of that epoch from this connection's exporter; on a connection granted `EPOCH_ACK` only | none (the registry records it; an epoch other than the device's current one is ignored) (Phase 7) |
+| `WhereAmI` | any client; only a peer on the daemon's local socket gets a real answer | `Here` when the asking process is the program of a pane or a descendant of it, else `Nowhere`; a peer that is not local, and a platform where the daemon cannot ask, always get `Nowhere` (a hint against attaching a session inside itself, not a permission) |
+| `Here` | daemon | — |
+| `Nowhere` | daemon | — |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3).
 A kind received from the wrong side is a protocol error for its receiver.
@@ -701,8 +712,10 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 12 | `SYNC` (Phase 6) |
 | 13 | `CHANNELS_UNATTACHED` (Phase 7: `ChannelOpen` before or without an attachment; mobile spec 18.1) |
 | 14 | `EPOCH_ACK` (Phase 7: the client answers `NotifyEpoch` with `NotifyEpochAck`; the daemon repeats an unacknowledged epoch's announcement on such connections; supporter-services 10.2) |
+| 15 | `PROMOTE` (window hand-over: the daemon has the local endpoint through which a window of the same user hands its running panes over; allows `WhereAmI`, `Here` and `Nowhere`) |
 
-`features::ALL_V1` stays bits 0 to 9. This build offers all fifteen
+`features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14 on
+every platform and bit 15 on Linux only, where the hand-over endpoint exists
 (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a
 channel-only client slot (mobile spec 18.1).
