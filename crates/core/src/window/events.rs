@@ -50,6 +50,10 @@ impl TerminalWindow {
         // A session window's link first: new panes and layouts are then
         // drained like the others (`session`).
         let mut session_redraw = self.session_wake(host, now);
+        #[cfg(target_os = "linux")]
+        {
+            session_redraw |= self.handover_wake(host, now);
+        }
         self.take_session_reads(host);
         session_redraw |= self.sessions_ui_wake(host);
         session_redraw |= self.askpass_wake(host);

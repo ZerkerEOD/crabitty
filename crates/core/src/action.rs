@@ -136,10 +136,13 @@ use Category as C;
 ///   them).
 pub const TOGGLE_TRAY_CHORD: &str = "ctrl+shift+y";
 
-/// Default chord of `session_detach`. It runs only in a session window;
-/// in a local window the action is unavailable and the key goes on to the
-/// program, as an unbound key would. See [`TOGGLE_TRAY_CHORD`] for the
-/// chords that were rejected.
+/// Default chord of `session_detach`. In a session window it detaches;
+/// in a plain window it gives the window's programs to the session daemon
+/// and closes the window. Where that is not possible the action is
+/// unavailable and the key goes on to the program, as an unbound key
+/// would. See [`TOGGLE_TRAY_CHORD`] for the chords that were rejected.
+/// `session_promote` has no default chord: none of the Ctrl+Shift letters
+/// left is clearly free.
 pub const SESSION_DETACH_CHORD: &str = "ctrl+shift+x";
 
 /// Every built-in action. Ids are the `[keybinds]` values; the Phase 2
@@ -470,14 +473,22 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         K::Job,
         &[],
     ),
-    // Session windows (docs/specs/remote-sessions.md 10.1); unavailable
-    // in a local window.
+    // Session windows (docs/specs/remote-sessions.md 10.1). Detaching a
+    // plain window first makes it a session, as `session_promote` does;
+    // the other two are unavailable in a plain window.
     a(
         "session_detach",
-        "Detach This Window from Its Session",
+        "Detach This Window (Its Programs Keep Running)",
         C::Window,
         K::None,
         &[SESSION_DETACH_CHORD],
+    ),
+    a(
+        "session_promote",
+        "Make This Window a Session",
+        C::Window,
+        K::None,
+        &[],
     ),
     a(
         "session_kill",

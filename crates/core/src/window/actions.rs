@@ -101,6 +101,22 @@ impl TerminalWindow {
             self.action(host, a);
             return Ok(());
         }
+        // A plain window gives its programs to the session daemon
+        // (`promote`): detaching closes the window afterwards, promoting
+        // keeps it as a session window. Run again, either one stops a
+        // transfer that is not final yet.
+        match action.id() {
+            "session_detach" if !self.is_session() => {
+                return self.handover_start(host, super::promote::Then::Close);
+            }
+            "session_promote" => return self.handover_start(host, super::promote::Then::Keep),
+            _ => {}
+        }
+        if self.handover_busy() && action.id() != "close_window" {
+            return Err(ActionError::Unavailable(
+                "this window is being moved to a session",
+            ));
+        }
         // A session window sends layout actions to its daemon
         // (remote-sessions 5.6, 10.1).
         if let Some(r) = self.session_perform(host, action.id(), &arg) {
@@ -324,7 +340,7 @@ impl TerminalWindow {
             ("job_foreground" | "job_background", ActionArg::Job(n)) => {
                 self.job_action(host, n, action.id() == "job_background")?;
             }
-            ("session_detach" | "session_kill" | "session_follow", _) => {
+            ("session_kill" | "session_follow", _) => {
                 return Err(ActionError::Unavailable("this window shows no session"));
             }
             (id, _) => return Err(ActionError::Unknown(id.to_owned())),
@@ -1047,6 +1063,11 @@ impl TerminalWindow {
     }
 
     fn close_now(&mut self, host: &mut dyn Host, target: CloseTarget) {
+        // While the window's panes are being moved to a session only the
+        // whole window can close; the banner says what is going on.
+        if self.handover_busy() && !matches!(target, CloseTarget::Window) {
+            return;
+        }
         match target {
             CloseTarget::Pane(p) => self.remove_pane(host, p, None),
             CloseTarget::Tab(t) => self.remove_tab(host, t, None),
@@ -1063,6 +1084,7 @@ impl TerminalWindow {
                 }
             }
             CloseTarget::Window => {
+                self.handover_before_close();
                 for st in self.panes.values() {
                     st.pane.terminate();
                 }
@@ -1129,6 +1151,7 @@ impl TerminalWindow {
             // The last tab: the window closes (Phase 2: `Host::close` with
             // the program's status). The pane stays until the shell drops
             // the window.
+            self.handover_before_close();
             for st in self.panes.values() {
                 st.pane.terminate();
             }

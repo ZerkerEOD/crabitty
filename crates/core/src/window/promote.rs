@@ -1,0 +1,1151 @@
+//! Window hand-over, the window's side: a plain window gives its running
+//! programs to the local session daemon and becomes a session.
+//!
+//! The transfer runs on its own thread (connecting, waiting for the panes
+//! to come to rest and saving long histories all take time); the window
+//! stays responsive and learns of the outcome on its next wake. Rules the
+//! code below keeps:
+//!
+//! - **One reader.** A pane is read either here or by the daemon. Panes
+//!   are resumed only when the daemon holds nothing: it said so, it has no
+//!   such session, or its process has ended.
+//! - **All or nothing.** Until the end of the transfer is sent, any
+//!   failure or a cancel leaves the window exactly as it was.
+//! - **No signal.** A pane the daemon took is released, never terminated.
+//!   A window that goes away while the outcome is unknown releases its
+//!   panes too: the programs then end only if nobody else holds their
+//!   terminals.
+//! - **Typed keys are kept.** From the start of a transfer every byte for
+//!   a pane's program waits in the pane's hold and is delivered once, in
+//!   order: to the local pane if the window keeps it, to the session's
+//!   pane once the window shows it.
+
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+use super::{PaneState, TerminalWindow};
+use crate::pane::lock;
+
+/// Most names tried when the daemon answers that a name is taken.
+pub const NAME_TRIES: u32 = 64;
+
+/// The longest session name.
+const NAME_MAX: usize = 64;
+
+/// Names of this process's windows.
+static NAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Whether `name` follows the session name rule: 1 to 64 characters of
+/// letters, digits, `.`, `_` and `-`.
+#[must_use]
+pub fn valid_name(name: &str) -> bool {
+    (1..=NAME_MAX).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A profile's name as the start of a window name.
+fn stem(profile: Option<&str>) -> String {
+    let s: String = profile
+        .unwrap_or("default")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    let s = s.trim_matches('-');
+    if s.is_empty() || s.starts_with('.') {
+        "default".to_owned()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// The name after `name`: its counter plus one (`work-3` after `work-2`,
+/// `work-2` after `work`).
+fn name_after(name: &str) -> String {
+    let (stem, n) = match name.rsplit_once('-') {
+        Some((s, n)) if !s.is_empty() => match n.parse::<u32>() {
+            Ok(n) => (s, n),
+            Err(_) => (name, 1),
+        },
+        _ => (name, 1),
+    };
+    let tail = format!("-{}", n.saturating_add(1));
+    let keep = NAME_MAX.saturating_sub(tail.len()).min(stem.len());
+    format!("{}{tail}", &stem[..keep])
+}
+
+/// A window's name: unique among this process's windows while it lives.
+#[derive(Debug)]
+pub(super) struct WindowName(String);
+
+impl WindowName {
+    /// The first free `<profile>-<counter>`.
+    pub(super) fn new(profile: Option<&str>) -> Self {
+        let stem = stem(profile);
+        let mut names = lock(&NAMES);
+        let mut n = 1u32;
+        loop {
+            let name = format!("{stem}-{n}");
+            if names.insert(name.clone()) {
+                return Self(name);
+            }
+            n = n.saturating_add(1);
+        }
+    }
+
+    fn set(&mut self, name: &str) -> bool {
+        if name == self.0 {
+            return true;
+        }
+        if !valid_name(name) {
+            return false;
+        }
+        let mut names = lock(&NAMES);
+        if !names.insert(name.to_owned()) {
+            return false;
+        }
+        names.remove(&self.0);
+        name.clone_into(&mut self.0);
+        true
+    }
+}
+
+impl Drop for WindowName {
+    fn drop(&mut self) {
+        lock(&NAMES).remove(&self.0);
+    }
+}
+
+/// Bytes that may be a password being typed: overwritten when dropped and
+/// when the buffer moves. (The core has no wiping type of its own; this is
+/// the same store the gated pane uses, as far as the language promises
+/// without `unsafe`.)
+#[derive(Default)]
+pub(super) struct Wiped(Vec<u8>);
+
+impl Wiped {
+    fn push(&mut self, mut bytes: Vec<u8>) {
+        if self.0.len() + bytes.len() > self.0.capacity() {
+            // Grown by hand: a reallocation would leave the old store
+            // behind unwiped.
+            let mut next = Vec::with_capacity((self.0.len() + bytes.len()).max(256) * 2);
+            next.extend_from_slice(&self.0);
+            wipe(&mut self.0);
+            self.0 = next;
+        }
+        self.0.extend_from_slice(&bytes);
+        wipe(&mut bytes);
+    }
+
+    fn take(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+fn wipe(bytes: &mut Vec<u8>) {
+    bytes.fill(0);
+    std::hint::black_box(bytes);
+}
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+impl PaneState {
+    /// Queues input for the pane's program, or keeps it while a hand-over
+    /// holds the window's input.
+    pub(super) fn write(&self, bytes: Vec<u8>) {
+        let mut hold = lock(&self.hold);
+        match hold.as_mut() {
+            Some(h) => h.push(bytes),
+            None => {
+                drop(hold);
+                self.pane.write(bytes);
+            }
+        }
+    }
+
+    /// From now on input is kept.
+    #[cfg(target_os = "linux")]
+    fn hold_input(&self) {
+        lock(&self.hold).get_or_insert_with(Wiped::default);
+    }
+
+    /// Ends the hold: what was kept goes to the pane the state has now.
+    #[cfg(target_os = "linux")]
+    fn release_input(&self) {
+        let held = lock(&self.hold).take();
+        if let Some(mut h) = held {
+            let bytes = h.take();
+            if !bytes.is_empty() {
+                self.pane.write(bytes);
+            }
+        }
+    }
+
+    /// Ends the hold and wipes what was kept.
+    #[cfg(target_os = "linux")]
+    fn drop_input(&self) {
+        lock(&self.hold).take();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn holds_input(&self) -> bool {
+        lock(&self.hold).as_ref().is_some_and(|h| !h.0.is_empty())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn holding(&self) -> bool {
+        lock(&self.hold).is_some()
+    }
+}
+
+/// What happens to the window once the daemon runs the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Then {
+    /// The window closes (`session_detach`).
+    Close,
+    /// The window shows the session (`session_promote`).
+    Keep,
+}
+
+impl TerminalWindow {
+    /// The window's name: `<profile>-<counter>` from when it opened, or
+    /// what [`TerminalWindow::set_window_name`] gave it. It names the
+    /// session the window becomes.
+    #[must_use]
+    pub fn window_name(&self) -> &str {
+        &self.name.0
+    }
+
+    /// Renames the window. `false` (and no change) for a name that breaks
+    /// the session name rule ([`valid_name`]) or that another window of
+    /// this process has.
+    pub fn set_window_name(&mut self, name: &str) -> bool {
+        self.name.set(name)
+    }
+
+    /// Names the window after its first pane's profile.
+    pub(super) fn name_after_profile(&mut self, profile: Option<&str>) {
+        if profile.is_some() {
+            self.name = WindowName::new(profile);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl TerminalWindow {
+    /// `session_detach` and `session_promote` in a plain window.
+    pub(super) fn handover_start(
+        &mut self,
+        _host: &mut dyn crate::Host,
+        _then: Then,
+    ) -> Result<(), crate::action::ActionError> {
+        Err(crate::action::ActionError::Unavailable(
+            if self.session.is_some() {
+                "this window already shows a session"
+            } else {
+                "a window can be turned into a session only on Linux"
+            },
+        ))
+    }
+
+    /// Whether a hand-over holds the window (never here).
+    pub(super) fn handover_busy(&self) -> bool {
+        false
+    }
+
+    /// Nothing to stop here.
+    pub(super) fn handover_before_close(&mut self) {}
+
+    /// Whether this window could be handed to the session daemon (never
+    /// here).
+    pub(super) fn handover_possible(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) use linux::Promote;
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crabitty_session_proto::ids as wire;
+    use crabitty_session_proto::intent::SizePolicy;
+    use crabitty_session_proto::layout::{ExitDoc, PaneFacts};
+    use crabitty_vt_core::snapshot::SaveOptions;
+
+    use super::{NAME_TRIES, NAMES, Then, name_after};
+    use crate::action::ActionError;
+    use crate::gated::{HandoverHandle, Quiet};
+    use crate::layout::{PaneId, TabId};
+    use crate::pane::lock;
+    use crate::session::handover::{
+        Bound, HandoverChannel, HandoverConnector, HandoverError, PaneOffer, PaneStart, Query,
+        Refusal, Reserve, Reserved,
+    };
+    use crate::session_layout::{SessionLayout, WireIds};
+    use crate::window::{Banner, BannerKind, TerminalWindow};
+    use crate::{Host, Waker};
+
+    /// How often the daemon is asked about a hand-over whose end was not
+    /// heard.
+    const ASK_EVERY: Duration = Duration::from_secs(2);
+
+    /// How long a closing window waits for the session's panes so that
+    /// typed keys reach them.
+    const CLOSE_WAIT: Duration = Duration::from_secs(10);
+
+    const DETACHING: &str = "Detaching… Run the command again to stop.";
+    const PROMOTING: &str = "Making this window a session… Run the command again to stop.";
+    const STOPPING: &str = "Stopping…";
+    const UNKNOWN: &str = "The background service has not answered. The panes are paused \
+        until it is known whether the session exists.";
+    const STOPPED: &str = "Stopped. The window is as it was.";
+
+    /// How far the transfer is. Its lock orders the worker's last steps
+    /// against a cancel and against the window going away.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Stage {
+        /// Nothing is final: a failure or a cancel resumes every pane.
+        Before,
+        /// The user or the closing window asked to stop.
+        Cancelled,
+        /// The end was sent: only the daemon's answer decides.
+        Committed,
+        /// The panes were released or resumed.
+        Done,
+        /// The window went away after the end was sent: its panes were
+        /// released, the worker touches nothing.
+        Gone,
+    }
+
+    struct Shared {
+        stage: Mutex<Stage>,
+        handles: Vec<HandoverHandle>,
+    }
+
+    /// The window's part of the state.
+    enum Phase {
+        /// The worker runs.
+        Transfer,
+        /// The end was sent and no answer came.
+        Unknown,
+        /// The window is attached to the session and waits for its panes.
+        Binding {
+            /// Reserved pane id to the window's pane before the session's
+            /// first layout.
+            wire: HashMap<u64, PaneId>,
+            /// The session's layout arrived and the panes were re-keyed.
+            laid_out: bool,
+            /// Panes that still show their last local frame.
+            waiting: HashSet<PaneId>,
+            /// A closing window gives up then.
+            deadline: Option<Instant>,
+        },
+    }
+
+    enum Event {
+        /// The end was sent and the answer did not come.
+        Unknown,
+        Done(Outcome),
+    }
+
+    enum Outcome {
+        /// The daemon holds nothing and every pane reads again.
+        Local { why: String },
+        /// The daemon runs the session.
+        Bound {
+            name: String,
+            /// The window's panes and their reserved ids.
+            ids: Vec<(PaneId, u64)>,
+            /// Panes the daemon could not start: resumed, still the
+            /// window's.
+            not_started: Vec<PaneId>,
+        },
+    }
+
+    /// A hand-over in progress.
+    pub(in crate::window) struct Promote {
+        then: Then,
+        shared: Arc<Shared>,
+        rx: Receiver<Event>,
+        connector: Arc<dyn HandoverConnector>,
+        phase: Phase,
+    }
+
+    impl Drop for Promote {
+        /// The window stops caring (it finished, or it is going away with
+        /// its panes): before the end was sent the worker gives up and the
+        /// panes are the window's to end; after it, with no answer yet, the
+        /// panes are released so that nothing here signals a program the
+        /// daemon may run.
+        fn drop(&mut self) {
+            let mut stage = lock(&self.shared.stage);
+            match *stage {
+                Stage::Before => *stage = Stage::Cancelled,
+                Stage::Committed => {
+                    for h in &self.shared.handles {
+                        h.handed();
+                    }
+                    *stage = Stage::Gone;
+                }
+                Stage::Cancelled | Stage::Done | Stage::Gone => {}
+            }
+        }
+    }
+
+    struct JobPane {
+        id: PaneId,
+        handle: HandoverHandle,
+        facts: PaneFacts,
+        start: PaneStart,
+    }
+
+    struct Job {
+        connector: Arc<dyn HandoverConnector>,
+        shared: Arc<Shared>,
+        name: String,
+        cols: u16,
+        rows: u16,
+        layout: SessionLayout,
+        tabs: Vec<TabId>,
+        in_tabs: u32,
+        parked: u32,
+        panes: Vec<JobPane>,
+        tx: Sender<Event>,
+        waker: Arc<dyn Waker>,
+    }
+
+    /// The window's ids as the reserved ones.
+    struct ReservedIds {
+        panes: HashMap<PaneId, u64>,
+        tabs: HashMap<TabId, u64>,
+        first_tab: u64,
+    }
+
+    impl WireIds for ReservedIds {
+        fn pane(&mut self, w: u64) -> PaneId {
+            self.panes
+                .iter()
+                .find_map(|(p, id)| (*id == w).then_some(*p))
+                .unwrap_or_else(PaneId::next)
+        }
+        fn tab(&mut self, w: u64) -> TabId {
+            self.tabs
+                .iter()
+                .find_map(|(t, id)| (*id == w).then_some(*t))
+                .unwrap_or_else(TabId::next)
+        }
+        fn wire_pane(&self, p: PaneId) -> u64 {
+            self.panes.get(&p).copied().unwrap_or(0)
+        }
+        fn wire_tab(&self, t: TabId) -> u64 {
+            // A parked pane may remember a tab that has closed.
+            self.tabs.get(&t).copied().unwrap_or(self.first_tab)
+        }
+    }
+
+    impl Job {
+        fn cancelled(&self) -> bool {
+            *lock(&self.shared.stage) != Stage::Before
+        }
+
+        fn resume_all(&self) {
+            for p in &self.panes {
+                p.handle.resume();
+            }
+        }
+
+        /// Reserves under the window's name, or under the next free one
+        /// when the daemon has a session of that name.
+        fn reserve(
+            &self,
+            ch: &mut dyn HandoverChannel,
+        ) -> Result<(String, Reserved), HandoverError> {
+            let mut name = self.name.clone();
+            let mut last = None;
+            for _ in 0..NAME_TRIES {
+                let r = Reserve {
+                    name: name.clone(),
+                    cols: self.cols,
+                    rows: self.rows,
+                    tabs: u32::try_from(self.tabs.len()).unwrap_or(u32::MAX),
+                    panes: self.in_tabs,
+                    parked: self.parked,
+                };
+                match ch.reserve(&r) {
+                    Ok(ids) => return Ok((name, ids)),
+                    Err(
+                        e @ HandoverError::Refused {
+                            reason: Refusal::NameTaken,
+                            ..
+                        },
+                    ) => last = Some(e),
+                    Err(e) => return Err(e),
+                }
+                // Not a name another window of this process has.
+                loop {
+                    name = name_after(&name);
+                    if !lock(&NAMES).contains(&name) {
+                        break;
+                    }
+                }
+            }
+            Err(last.unwrap_or_else(|| HandoverError::Failed("no free session name".into())))
+        }
+
+        /// Every step before the end. On an error the caller resumes.
+        fn offer(&self, ch: &mut dyn HandoverChannel) -> Result<(String, Reserved), HandoverError> {
+            let stopped = || HandoverError::Failed(STOPPED.into());
+            let (name, ids) = self.reserve(ch)?;
+            if ids.tab_ids.len() != self.tabs.len() || ids.pane_ids.len() != self.panes.len() {
+                return Err(HandoverError::Failed(
+                    "The background service reserved the wrong number of panes.".into(),
+                ));
+            }
+            if self.cancelled() {
+                return Err(stopped());
+            }
+            // Every pane comes to rest, parked ones included.
+            let mut quiets: Vec<Quiet> = Vec::with_capacity(self.panes.len());
+            for p in &self.panes {
+                let q = p.handle.quiesce().map_err(|e| {
+                    HandoverError::Failed(format!("A pane could not be paused: {e}."))
+                })?;
+                quiets.push(q);
+            }
+            let map = ReservedIds {
+                panes: self
+                    .panes
+                    .iter()
+                    .zip(&ids.pane_ids)
+                    .map(|(p, id)| (p.id, *id))
+                    .collect(),
+                tabs: self
+                    .tabs
+                    .iter()
+                    .copied()
+                    .zip(ids.tab_ids.iter().copied())
+                    .collect(),
+                first_tab: ids.tab_ids.first().copied().unwrap_or(0),
+            };
+            let facts: HashMap<PaneId, PaneFacts> = self
+                .panes
+                .iter()
+                .zip(&quiets)
+                .map(|(p, q)| {
+                    let mut f = p.facts.clone();
+                    f.exited = if q.fds.is_some() {
+                        None
+                    } else {
+                        Some(q.exit.map_or(
+                            ExitDoc {
+                                code: None,
+                                signal: None,
+                            },
+                            |s| ExitDoc {
+                                code: s.code,
+                                signal: s.signal,
+                            },
+                        ))
+                    };
+                    (p.id, f)
+                })
+                .collect();
+            let mut doc = self.layout.to_doc(&map, &|p| {
+                facts
+                    .get(&p)
+                    .cloned()
+                    .unwrap_or_else(|| blank_facts(None, "", false))
+            });
+            doc.rev = 1;
+            doc.session = wire::SessionId(ids.session);
+            doc.name.clone_from(&name);
+            doc.cols = self.cols;
+            doc.rows = self.rows;
+            doc.policy = SizePolicy::default();
+            let starts = self
+                .panes
+                .iter()
+                .zip(&ids.pane_ids)
+                .map(|(p, id)| PaneStart {
+                    pane: *id,
+                    ..p.start.clone()
+                })
+                .collect();
+            ch.send_session(doc, starts)?;
+            let options = SaveOptions { history_rows: None };
+            for ((p, id), quiet) in self.panes.iter().zip(&ids.pane_ids).zip(quiets) {
+                if self.cancelled() {
+                    return Err(stopped());
+                }
+                let (state, params, seq) = p.handle.snapshot(&options);
+                ch.send_pane(&PaneOffer {
+                    session: ids.session,
+                    pane: *id,
+                    size: p.handle.size(),
+                    launch: p.handle.launch(),
+                    quiet: &quiet,
+                    state: &state,
+                    params: &params,
+                    seq,
+                })?;
+                // `quiet` ends here: its copies of the descriptors close.
+            }
+            Ok((name, ids))
+        }
+
+        /// The daemon answered: the panes are released or resumed. `None`
+        /// when the window went away meanwhile.
+        fn settle(
+            &self,
+            name: String,
+            ids: &Reserved,
+            bound: Result<Bound, String>,
+        ) -> Option<Outcome> {
+            let mut stage = lock(&self.shared.stage);
+            if *stage == Stage::Gone {
+                return None;
+            }
+            *stage = Stage::Done;
+            match bound {
+                Err(why) => {
+                    self.resume_all();
+                    Some(Outcome::Local { why })
+                }
+                Ok(b) => {
+                    let mut not_started = Vec::new();
+                    for (p, id) in self.panes.iter().zip(&ids.pane_ids) {
+                        if b.not_started.contains(id) {
+                            p.handle.resume();
+                            not_started.push(p.id);
+                        } else {
+                            // Quiesced by this thread: it cannot fail.
+                            let _ = p.handle.release();
+                        }
+                    }
+                    Some(Outcome::Bound {
+                        name,
+                        ids: self
+                            .panes
+                            .iter()
+                            .zip(&ids.pane_ids)
+                            .map(|(p, id)| (p.id, *id))
+                            .collect(),
+                        not_started,
+                    })
+                }
+            }
+        }
+
+        /// The end was sent and no answer came: asks until the daemon says
+        /// whether it runs the session, or its process is gone.
+        fn ask(&self, ch: &mut dyn HandoverChannel, session: u64) -> Result<Bound, String> {
+            loop {
+                if *lock(&self.shared.stage) == Stage::Gone {
+                    return Err(String::new());
+                }
+                match ch.query(session) {
+                    Ok(Query::Bound(b)) => return Ok(b),
+                    Ok(Query::Unknown) => {
+                        return Err("The background service did not take the session. \
+                            The window is as it was."
+                            .into());
+                    }
+                    Err(HandoverError::Failed(t)) => return Err(t),
+                    Err(_) => {}
+                }
+                if ch.daemon_exited(ASK_EVERY) {
+                    return Err(
+                        "The background service stopped before it took the session. \
+                        The window is as it was."
+                            .into(),
+                    );
+                }
+            }
+        }
+
+        fn transfer(&self) -> Option<Outcome> {
+            let local = |why: String| Some(Outcome::Local { why });
+            let mut ch = match self.connector.connect() {
+                Ok(ch) => ch,
+                Err(e) => {
+                    *lock(&self.shared.stage) = Stage::Done;
+                    return local(e.text().to_owned());
+                }
+            };
+            let offered = self.offer(ch.as_mut());
+            // The last moment to stop: under the lock a cancel and a
+            // closing window are either seen here or come too late.
+            let committed = offered.and_then(|o| {
+                let mut stage = lock(&self.shared.stage);
+                if *stage == Stage::Before {
+                    *stage = Stage::Committed;
+                    Ok(o)
+                } else {
+                    Err(HandoverError::Failed(STOPPED.into()))
+                }
+            });
+            let (name, ids) = match committed {
+                Ok(o) => o,
+                Err(e) => {
+                    // The daemon lets go first, then the panes read again.
+                    ch.abandon(e.text());
+                    drop(ch);
+                    self.resume_all();
+                    *lock(&self.shared.stage) = Stage::Done;
+                    return local(e.text().to_owned());
+                }
+            };
+            let bound = match ch.end() {
+                Ok(b) => Ok(b),
+                Err(HandoverError::Channel(_)) => {
+                    let _ = self.tx.send(Event::Unknown);
+                    self.waker.wake();
+                    self.ask(ch.as_mut(), ids.session)
+                }
+                Err(e) => Err(e.text().to_owned()),
+            };
+            self.settle(name, &ids, bound)
+        }
+    }
+
+    fn run(job: &Job) {
+        if let Some(outcome) = job.transfer() {
+            let _ = job.tx.send(Event::Done(outcome));
+            job.waker.wake();
+        }
+    }
+
+    fn blank_facts(profile: Option<String>, program: &str, integrated: bool) -> PaneFacts {
+        PaneFacts {
+            pane: wire::PaneId(0),
+            instance: wire::Instance(1),
+            profile,
+            program: program.to_owned(),
+            integrated,
+            exited: None,
+            command_since_ms: None,
+            program_running: None,
+            monitor_activity: false,
+            monitor_silence_s: 0,
+        }
+    }
+
+    impl TerminalWindow {
+        /// Uses `connector` for this window's hand-over instead of the
+        /// process's ([`crate::instance::set_handover_connector`]).
+        pub fn set_handover_connector(&mut self, connector: Option<Arc<dyn HandoverConnector>>) {
+            self.handover = connector;
+        }
+
+        /// A hand-over is under way or its outcome is not known yet.
+        #[must_use]
+        pub fn handover_active(&self) -> bool {
+            self.promote.is_some()
+        }
+
+        /// The transfer runs or its outcome is unknown: the layout must
+        /// not change.
+        pub(in crate::window) fn handover_busy(&self) -> bool {
+            self.promote
+                .as_ref()
+                .is_some_and(|p| !matches!(p.phase, Phase::Binding { .. }))
+        }
+
+        /// Whether a way to the session daemon is installed.
+        pub(in crate::window) fn handover_possible(&self) -> bool {
+            self.handover.is_some() || crate::instance::handover_connector().is_some()
+        }
+
+        /// The window is about to end its panes: a transfer not yet final
+        /// is stopped; one whose outcome is unknown releases the panes
+        /// instead, so nothing here signals them.
+        pub(in crate::window) fn handover_before_close(&mut self) {
+            self.promote = None;
+        }
+
+        /// `session_detach` and `session_promote` in a plain window: starts
+        /// the hand-over, or stops the one that runs.
+        pub(in crate::window) fn handover_start(
+            &mut self,
+            host: &mut dyn Host,
+            then: Then,
+        ) -> Result<(), ActionError> {
+            if self.session.is_some() {
+                return Err(ActionError::Unavailable(
+                    "this window already shows a session",
+                ));
+            }
+            if let Some(p) = self.promote.as_ref() {
+                let mut stage = lock(&p.shared.stage);
+                if *stage != Stage::Before {
+                    return Err(ActionError::Unavailable(
+                        "the session is being made and can no longer be stopped",
+                    ));
+                }
+                *stage = Stage::Cancelled;
+                drop(stage);
+                self.banner = Some(Banner {
+                    text: STOPPING.into(),
+                    until: None,
+                });
+                host.request_redraw();
+                return Ok(());
+            }
+            let connector = self
+                .handover
+                .clone()
+                .or_else(crate::instance::handover_connector)
+                .ok_or(ActionError::Unavailable(
+                    "sessions are not set up in this program",
+                ))?;
+            let layout = self.model.layout().clone();
+            let mut panes = Vec::new();
+            for id in layout.pane_ids() {
+                let unsupported = ActionError::Unavailable(
+                    "a pane of this window does not run a local program and cannot move to a session",
+                );
+                let Some(st) = self.panes.get(&id) else {
+                    return Err(unsupported);
+                };
+                let Ok(handle) = st.pane.handover_handle() else {
+                    return Err(unsupported);
+                };
+                let cwd = st
+                    .pane
+                    .process_cwd()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                    .filter(|p| p.len() <= 4096 && !p.chars().any(char::is_control));
+                let title: String = st.title.chars().take(256).collect();
+                panes.push(JobPane {
+                    id,
+                    handle,
+                    facts: blank_facts(st.profile.clone(), &st.program, st.integrated),
+                    start: PaneStart {
+                        pane: 0,
+                        profile: st.profile.clone(),
+                        // The window does not keep a pane's argument list:
+                        // empty stands for the profile's own program.
+                        argv: Vec::new(),
+                        cwd,
+                        title,
+                    },
+                });
+            }
+            let tabs: Vec<TabId> = self.model.tabs().iter().map(|t| t.id()).collect();
+            let in_tabs: usize = self
+                .model
+                .tabs()
+                .iter()
+                .map(|t| t.tree().panes().len())
+                .sum();
+            let parked = self.model.tray().len();
+            let (cols, rows) = self.handover_cells();
+            let shared = Arc::new(Shared {
+                stage: Mutex::new(Stage::Before),
+                handles: panes.iter().map(|p| p.handle.clone()).collect(),
+            });
+            let (tx, rx) = mpsc::channel();
+            let job = Job {
+                connector: connector.clone(),
+                shared: shared.clone(),
+                name: self.name.0.clone(),
+                cols,
+                rows,
+                layout,
+                tabs,
+                in_tabs: u32::try_from(in_tabs).unwrap_or(u32::MAX),
+                parked: u32::try_from(parked).unwrap_or(u32::MAX),
+                panes,
+                tx,
+                waker: self.pane().waker().clone(),
+            };
+            // Typed keys wait from here on.
+            for st in self.panes.values() {
+                st.hold_input();
+            }
+            let spawned = std::thread::Builder::new()
+                .name("window-handover".into())
+                .spawn(move || run(&job));
+            if spawned.is_err() {
+                for st in self.panes.values() {
+                    st.release_input();
+                }
+                return Err(ActionError::Unavailable("the system refused a new thread"));
+            }
+            self.promote = Some(Box::new(Promote {
+                then,
+                shared,
+                rx,
+                connector,
+                phase: Phase::Transfer,
+            }));
+            self.banner = Some(Banner {
+                text: match then {
+                    Then::Close => DETACHING,
+                    Then::Keep => PROMOTING,
+                }
+                .into(),
+                until: None,
+            });
+            host.request_redraw();
+            Ok(())
+        }
+
+        /// The session's size: the window's area in cells.
+        fn handover_cells(&self) -> (u16, u16) {
+            let (cols, rows) = self.available_cells();
+            (cols.clamp(1, 4096), rows.clamp(1, 4096))
+        }
+
+        /// Takes the worker's news. Returns whether to redraw.
+        pub(in crate::window) fn handover_wake(
+            &mut self,
+            host: &mut dyn Host,
+            now: Instant,
+        ) -> bool {
+            let Some(p) = self.promote.as_mut() else {
+                return false;
+            };
+            let mut redraw = false;
+            let mut done = None;
+            loop {
+                match p.rx.try_recv() {
+                    Ok(Event::Unknown) => {
+                        p.phase = Phase::Unknown;
+                        self.banner = Some(Banner {
+                            text: UNKNOWN.into(),
+                            until: None,
+                        });
+                        redraw = true;
+                    }
+                    Ok(Event::Done(o)) => {
+                        done = Some(o);
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        // The worker ended without an outcome. Before the
+                        // end was sent the daemon holds nothing; after it
+                        // the panes stay paused: nothing here may read.
+                        let mut stage = lock(&p.shared.stage);
+                        if matches!(p.phase, Phase::Transfer | Phase::Unknown)
+                            && matches!(*stage, Stage::Before | Stage::Cancelled)
+                        {
+                            *stage = Stage::Done;
+                            for h in &p.shared.handles {
+                                h.resume();
+                            }
+                            done = Some(Outcome::Local {
+                                why: "The hand-over stopped unexpectedly. The window is as it was."
+                                    .into(),
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some(o) = done {
+                self.handover_done(host, o, now);
+                redraw = true;
+            }
+            redraw | self.handover_binding(host, now)
+        }
+
+        fn handover_done(&mut self, host: &mut dyn Host, outcome: Outcome, now: Instant) {
+            let Some(p) = self.promote.as_ref() else {
+                return;
+            };
+            let then = p.then;
+            let connector = p.connector.clone();
+            self.banner = None;
+            match outcome {
+                Outcome::Local { why } => {
+                    self.promote = None;
+                    for st in self.panes.values() {
+                        st.release_input();
+                    }
+                    self.show_banner(why, BannerKind::Warning);
+                }
+                Outcome::Bound {
+                    name,
+                    ids,
+                    not_started,
+                } => {
+                    let _ = self.name.set(&name);
+                    if !not_started.is_empty() {
+                        // The window stays plain with what the daemon
+                        // could not take.
+                        self.promote = None;
+                        self.handover_moved(&name, &not_started);
+                        let n = not_started.len();
+                        self.show_banner(
+                            format!(
+                                "{n} {} could not move and {} in this window. The others now run in the session {name}.",
+                                if n == 1 { "pane" } else { "panes" },
+                                if n == 1 { "stays" } else { "stay" },
+                            ),
+                            BannerKind::Warning,
+                        );
+                        return;
+                    }
+                    let held = self.panes.values().any(super::PaneState::holds_input);
+                    if then == Then::Close && !held {
+                        self.promote = None;
+                        host.close(None);
+                        return;
+                    }
+                    let waker = self.pane().waker().clone();
+                    match connector.attach(&name, waker) {
+                        Ok(link) => {
+                            let deadline = (then == Then::Close).then(|| now + CLOSE_WAIT);
+                            if let Some(p) = self.promote.as_mut() {
+                                p.phase = Phase::Binding {
+                                    wire: ids.iter().map(|(p, w)| (*w, *p)).collect(),
+                                    laid_out: false,
+                                    waiting: ids.iter().map(|(p, _)| *p).collect(),
+                                    deadline,
+                                };
+                            }
+                            if let Some(at) = deadline {
+                                host.schedule_wake(at);
+                            }
+                            self.attach_session(host, link);
+                        }
+                        Err(e) if then == Then::Close => {
+                            let _ = e;
+                            self.promote = None;
+                            host.close(None);
+                        }
+                        Err(e) => {
+                            self.promote = None;
+                            self.handover_moved(&name, &[]);
+                            self.show_banner(
+                                format!(
+                                    "The session {name} runs in the background, but this window could not show it: {e}"
+                                ),
+                                BannerKind::Warning,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        /// The window stays plain after the daemon took its panes (all
+        /// but `kept`): each pane that moved says where it went, as an
+        /// ended pane does.
+        fn handover_moved(&mut self, name: &str, kept: &[PaneId]) {
+            for (id, st) in &mut self.panes {
+                if kept.contains(id) {
+                    st.release_input();
+                } else {
+                    st.drop_input();
+                    st.exited.get_or_insert(None);
+                    st.exit_banner = Some(format!("This pane now runs in the session {name}."));
+                }
+            }
+        }
+
+        /// The session's first layout arrived in a window that has just
+        /// become that session: each pane's state moves to the session's
+        /// id for it, so the pane keeps showing its last frame until its
+        /// mirror arrives. Call before placeholders are made. Returns
+        /// whether it did that.
+        pub(in crate::window) fn handover_layout(&mut self, facts: &[(PaneId, PaneFacts)]) -> bool {
+            let Some(Phase::Binding {
+                wire,
+                laid_out,
+                waiting,
+                ..
+            }) = self.promote.as_mut().map(|p| &mut p.phase)
+            else {
+                return false;
+            };
+            if *laid_out {
+                return false;
+            }
+            *laid_out = true;
+            waiting.clear();
+            let mut old: HashMap<u64, super::PaneState> = wire
+                .drain()
+                .filter_map(|(w, id)| self.panes.remove(&id).map(|st| (w, st)))
+                .collect();
+            for (new, f) in facts {
+                if let Some(st) = old.remove(&f.pane.0) {
+                    self.panes.insert(*new, st);
+                    waiting.insert(*new);
+                }
+            }
+            // What is left in `old` is not in the session: dropped. The
+            // panes were released, so that signals nothing.
+            true
+        }
+
+        /// A session pane's mirror replaced the pane's last local frame:
+        /// the keys kept for it go to the session.
+        pub(in crate::window) fn handover_mirror(&mut self, pane: PaneId) {
+            let Some(Phase::Binding { waiting, .. }) = self.promote.as_mut().map(|p| &mut p.phase)
+            else {
+                return;
+            };
+            if waiting.remove(&pane)
+                && let Some(st) = self.panes.get(&pane)
+            {
+                st.release_input();
+            }
+        }
+
+        /// Ends the binding once every pane shows its mirror (or the
+        /// session ended, or a closing window waited long enough).
+        fn handover_binding(&mut self, host: &mut dyn Host, now: Instant) -> bool {
+            let Some(p) = self.promote.as_ref() else {
+                return false;
+            };
+            let Phase::Binding {
+                laid_out,
+                waiting,
+                deadline,
+                ..
+            } = &p.phase
+            else {
+                return false;
+            };
+            let ended = self.session.as_ref().is_none_or(|s| s.end.is_some());
+            let late = deadline.is_some_and(|d| now >= d);
+            if !(ended || late || (*laid_out && waiting.is_empty())) {
+                return false;
+            }
+            let then = p.then;
+            self.promote = None;
+            for st in self.panes.values() {
+                if st.holding() {
+                    // No mirror came for it: nothing can take the keys.
+                    st.drop_input();
+                }
+            }
+            if then == Then::Close {
+                self.detach_session();
+                host.close(None);
+            }
+            true
+        }
+    }
+}

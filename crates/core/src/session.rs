@@ -694,6 +694,7 @@ pub mod handover {
         fn connect(&self) -> Result<Box<dyn HandoverChannel>, HandoverError>;
         /// Attaches to the local session `name`, read-write and following
         /// (the window binds to the session it has just made).
-        fn attach(&self, name: &str, waker: Arc<dyn Waker>) -> Result<Box<dyn SessionLink>, String>;
+        fn attach(&self, name: &str, waker: Arc<dyn Waker>)
+        -> Result<Box<dyn SessionLink>, String>;
     }
 }

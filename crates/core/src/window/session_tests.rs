@@ -24,7 +24,7 @@ use crate::{
     ClipboardKind, ClipboardToken, ConfirmRequest, Host, Pane, PointerShape, PromptId, Waker,
 };
 
-struct NoWake;
+pub(super) struct NoWake;
 
 impl Waker for NoWake {
     fn wake(&self) {}
@@ -32,7 +32,7 @@ impl Waker for NoWake {
 
 /// What the window did to its link.
 #[derive(Default)]
-struct Script {
+pub(super) struct Script {
     updates: Vec<SessionUpdate>,
     intents: Vec<(IntentId, Intent)>,
     areas: Vec<(u16, u16, (u16, u16))>,
@@ -46,13 +46,13 @@ struct Script {
 }
 
 #[derive(Clone, Default)]
-struct FakeLink(Arc<Mutex<Script>>);
+pub(super) struct FakeLink(Arc<Mutex<Script>>);
 
 impl FakeLink {
     fn with<R>(&self, f: impl FnOnce(&mut Script) -> R) -> R {
         f(&mut self.0.lock().unwrap())
     }
-    fn push(&self, u: SessionUpdate) {
+    pub(super) fn push(&self, u: SessionUpdate) {
         self.with(|s| s.updates.push(u));
     }
     fn intents(&self) -> Vec<Intent> {
@@ -60,6 +60,9 @@ impl FakeLink {
     }
     fn last_id(&self) -> IntentId {
         self.with(|s| s.intents.last().unwrap().0)
+    }
+    pub(super) fn detached(&self) -> bool {
+        self.with(|s| s.detached)
     }
 }
 
@@ -124,8 +127,8 @@ impl SessionLink for FakeLink {
 
 /// A host that records what the window asked of it.
 #[derive(Default)]
-struct TestHost {
-    closed: bool,
+pub(super) struct TestHost {
+    pub(super) closed: bool,
     confirms: Vec<(PromptId, ConfirmRequest)>,
     clipboard: Vec<(ClipboardKind, String)>,
     reads: Vec<(ClipboardKind, ClipboardToken)>,
@@ -1031,14 +1034,30 @@ fn check_new_tab_menu(w: &TerminalWindow) {
     );
     let n = rows.len();
     let sessions = crate::instance::session_connector().is_some();
-    assert_eq!(rows[n - 3], None, "{rows:?}");
+    assert_eq!(rows[n - 5], None, "{rows:?}");
     assert_eq!(
-        rows[n - 2],
+        rows[n - 4],
         Some(("New Session\u{2026}".to_owned(), sessions, None))
     );
     assert_eq!(
-        rows[n - 1],
+        rows[n - 3],
         Some(("Sessions\u{2026}".to_owned(), sessions, None))
+    );
+    // Making a session of the window and detaching it: only where a way
+    // to the session daemon is installed, or (detaching) in a session
+    // window.
+    let handover = w.handover_possible();
+    assert_eq!(
+        rows[n - 2],
+        Some((
+            "Make This Window a Session".to_owned(),
+            handover && !w.is_session(),
+            None
+        ))
+    );
+    assert_eq!(
+        rows[n - 1].as_ref().map(|r| (r.0.as_str(), r.1)),
+        Some(("Detach This Window", handover || w.is_session()))
     );
 }
 

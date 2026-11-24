@@ -66,7 +66,7 @@ impl TerminalWindow {
         if let Some(st) = self.panes.get(&id) {
             let mut out = Vec::new();
             st.with_term(|t| t.encode_focus(focused, &mut out));
-            st.pane.write(out);
+            st.write(out);
         }
     }
 
@@ -170,7 +170,7 @@ impl TerminalWindow {
         let mut out = Vec::new();
         let wrote = st.with_term(|t| t.encode_key(&ev, &mut out));
         if wrote && !out.is_empty() {
-            st.pane.write(out);
+            st.write(out);
             if pressed {
                 self.after_typing(host);
             }
@@ -305,7 +305,7 @@ impl TerminalWindow {
         let mut out = Vec::new();
         st.with_term(|t| t.encode_paste(&text, &mut out));
         if !out.is_empty() {
-            st.pane.write(out);
+            st.write(out);
             if let Some(st) = self.panes.get_mut(&id)
                 && st.scroll_top.is_some()
             {
@@ -348,7 +348,7 @@ impl TerminalWindow {
                 } else if self.search_has_keyboard() {
                     self.search_text(host, &text, Instant::now());
                 } else if !text.is_empty() {
-                    self.pane().write(text.into_bytes());
+                    self.state(self.focused_pane()).write(text.into_bytes());
                     self.after_typing(host);
                 }
                 host.request_redraw();
@@ -710,10 +710,23 @@ impl TerminalWindow {
             }
         }
         let sessions = crate::instance::session_connector().is_some();
+        // A plain window can become a session; a session window can only
+        // be detached.
+        let handover = self.handover_possible();
         items.extend([
             MenuItem::Separator,
             self.keyed("New Session\u{2026}", "open_palette:session_new", sessions),
             self.keyed("Sessions\u{2026}", "open_palette:sessions", sessions),
+            self.keyed(
+                "Make This Window a Session",
+                "session_promote",
+                handover && !self.is_session(),
+            ),
+            self.keyed(
+                "Detach This Window",
+                "session_detach",
+                handover || self.is_session(),
+            ),
         ]);
         let plugins = self.plugin_menu_items(crate::plugins::MenuPlace::NewTab);
         if !plugins.is_empty() {
@@ -995,7 +1008,7 @@ impl TerminalWindow {
         let st = self.state(id);
         let mut out = Vec::new();
         st.with_term(|t| t.encode_mouse(&ev, &mut out));
-        st.pane.write(out);
+        st.write(out);
     }
 
     fn scroll(&mut self, host: &mut dyn Host, s: ScrollInput) {
@@ -1082,7 +1095,7 @@ impl TerminalWindow {
                 t.encode_mouse(&ev, &mut out);
             }
         });
-        st.pane.write(out);
+        st.write(out);
     }
 
     // ------------------------------------------------------------ surface
