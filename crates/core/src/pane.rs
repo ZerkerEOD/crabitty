@@ -1,7 +1,9 @@
 //! Panes: one engine fed by one source (ADR 0112 `PaneSource`).
 //!
 //! Threads per local pane (renderer spec section 4.1, with the IO thread
-//! split in two so reading and parsing overlap):
+//! split in two so reading and parsing overlap). On Linux they run in
+//! `pane::gated`, where reads and writes can be paused so a pane can be given
+//! to another process; elsewhere they are the blocking threads below.
 //! - **Reader thread**: blocking `read` of up to 256 KiB into one of
 //!   [`READ_BUFFERS`] recycled buffers, handed to the parser thread through
 //!   a bounded channel (when the parser falls behind the reader blocks, the
@@ -30,13 +32,16 @@
 //! read its input (a reply flood cannot grow memory without bound); user
 //! input is never dropped.
 
+#[cfg(not(target_os = "linux"))]
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crabitty_pty::{Command, ExitStatus, PtyControl, WinSize};
+#[cfg(not(target_os = "linux"))]
+use crabitty_pty::PtyControl;
+use crabitty_pty::{Command, ExitStatus, WinSize};
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::config::EngineRole;
 
@@ -45,6 +50,9 @@ use crabitty_session_proto::records::Record;
 use crate::layout::PaneId;
 use crate::plugins::{OutputSink, RecordSink};
 use crate::{CoreError, Waker};
+
+#[cfg(target_os = "linux")]
+pub mod gated;
 
 /// Bytes read and parsed per lock (renderer spec section 4.2).
 pub const READ_CHUNK: usize = 64 * 1024;
@@ -461,7 +469,8 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     format!("the pane's parser failed: {clean}")
 }
 
-/// The direct PTY source.
+/// The direct PTY source (on Linux: `gated::HandoverSource`).
+#[cfg(not(target_os = "linux"))]
 struct LocalPty {
     control: PtyControl,
     input: Mutex<Sender<Vec<u8>>>,
@@ -469,6 +478,7 @@ struct LocalPty {
     pid: u32,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl PaneSource for LocalPty {
     fn write(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
@@ -547,6 +557,9 @@ pub struct Pane {
     launch: PaneLaunch,
     /// The record ring of a streamed pane.
     stream: Option<Arc<crate::stream::StreamTap>>,
+    /// The state of a local PTY pane ([`gated::start`]).
+    #[cfg(target_os = "linux")]
+    gated: Option<Arc<gated::Live>>,
 }
 
 /// How a pane was started: its profile and whether shell integration was
@@ -642,7 +655,7 @@ impl Pane {
     fn spawn_pty(
         options: PaneOptions,
         waker: Arc<dyn Waker>,
-        stream: Option<Arc<crate::stream::StreamTap>>,
+        ring: Option<crate::stream::RingConfig>,
         prelude: &[u8],
     ) -> Result<Self, CoreError> {
         let mut engine = options.engine;
@@ -654,6 +667,40 @@ impl Pane {
             size: options.size,
             conpty: crabitty_pty::ConptySource::Auto,
         })?;
+        #[cfg(target_os = "linux")]
+        let pane = gated::start(
+            pty,
+            terminal,
+            waker,
+            ring,
+            options.size,
+            prelude,
+            Vec::new(),
+        )
+        .map(|(pane, _)| pane)
+        .map_err(|e| CoreError::Pty(crabitty_pty::PtyError::Io(e)))?;
+        #[cfg(not(target_os = "linux"))]
+        let pane = Self::start_blocking(
+            pty,
+            terminal,
+            waker,
+            ring.map(|r| Arc::new(crate::stream::StreamTap::new(r))),
+            prelude,
+        )?;
+        crate::trace::mark_with("pty_spawned", &[crate::trace::Field::Str("thread", "pty")]);
+        Ok(pane)
+    }
+
+    /// The pane's threads over blocking reads and writes (every platform
+    /// but Linux, whose panes are `gated`).
+    #[cfg(not(target_os = "linux"))]
+    fn start_blocking(
+        pty: crabitty_pty::Pty,
+        terminal: Terminal,
+        waker: Arc<dyn Waker>,
+        stream: Option<Arc<crate::stream::StreamTap>>,
+        prelude: &[u8],
+    ) -> Result<Self, CoreError> {
         let crabitty_pty::Pty {
             mut reader,
             mut writer,
@@ -786,7 +833,6 @@ impl Pane {
                 }
             }),
         )?;
-        crate::trace::mark_with("pty_spawned", &[crate::trace::Field::Str("thread", "pty")]);
         Ok(pane)
     }
 
@@ -909,6 +955,8 @@ impl Pane {
                 relay,
                 launch: PaneLaunch::default(),
                 stream,
+                #[cfg(target_os = "linux")]
+                gated: None,
             },
             input,
         )
@@ -977,12 +1025,7 @@ impl Pane {
         ring: crate::stream::RingConfig,
         prelude: &[u8],
     ) -> Result<Self, CoreError> {
-        Self::spawn_pty(
-            options,
-            waker,
-            Some(Arc::new(crate::stream::StreamTap::new(ring))),
-            prelude,
-        )
+        Self::spawn_pty(options, waker, Some(ring), prelude)
     }
 
     /// The pane's record ring, when it was spawned streamed.

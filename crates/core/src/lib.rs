@@ -108,6 +108,8 @@ pub use input::{
     ImeEvent, InputEvent, KeyInput, MouseInput, MouseInputKind, PhysicalKey, ScrollInput,
 };
 pub use launch::{ExitAfter, Invocation, LaunchOptions};
+#[cfg(target_os = "linux")]
+pub use pane::gated;
 pub use pane::{
     EXIT_DRAIN, MAX_QUEUED_REPLY_BYTES, Pane, PaneEvent, PaneInput, PaneInputHandle, PaneLaunch,
     PaneOptions, PaneSource, READ_CHUNK, TerminalGuard,
