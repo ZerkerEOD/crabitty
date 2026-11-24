@@ -214,6 +214,31 @@ pub enum RelayMsg {
     Diagnostic(String),
 }
 
+/// What the actor holds for a window that is handing over
+/// ([`ActorMsg::AdoptReserve`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdoptHold {
+    /// The session's id.
+    pub session: SessionId,
+    /// One id per tab.
+    pub tabs: Vec<u64>,
+    /// One id per pane, parked ones included.
+    pub panes: Vec<PaneId>,
+}
+
+/// Why [`ActorMsg::AdoptReserve`] was refused, with a text for a person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdoptRefusal {
+    /// A running or saved session has the name.
+    NameTaken(String),
+    /// A limit of the daemon.
+    Limits(String),
+    /// Another window holds the daemon.
+    Busy(String),
+    /// Anything else.
+    Other(String),
+}
+
 /// The actor's queue (spec 3.3).
 #[derive(Debug)]
 pub enum ActorMsg {
@@ -251,6 +276,45 @@ pub enum ActorMsg {
         ids: Vec<SessionId>,
         /// `(session, why not)` for each one that failed.
         reply: std::sync::mpsc::Sender<Vec<(SessionId, String)>>,
+    },
+    /// Window hand-over (window-handover 4): holds `name` and fresh ids
+    /// for a window that is about to hand its panes over. One hold at a
+    /// time; it ends with `Adopt` or `AdoptRelease`.
+    AdoptReserve {
+        /// The session's name.
+        name: String,
+        /// Tabs.
+        tabs: u32,
+        /// Panes shown in tabs.
+        panes: u32,
+        /// Parked panes.
+        parked: u32,
+        /// The held ids, or why not.
+        reply: std::sync::mpsc::Sender<Result<AdoptHold, AdoptRefusal>>,
+    },
+    /// Ends the hold of this session id, if it is still held.
+    AdoptRelease(SessionId),
+    /// Makes the held session from the window's layout; its panes are the
+    /// ones the factory took over (as `Import`, but the session is new:
+    /// `session.created` is raised and one `Promote` record written). The
+    /// reply names the panes that could not be started, or says why
+    /// nothing was made.
+    Adopt {
+        /// The layout with the held ids.
+        saved: Box<crate::persist::SavedSession>,
+        /// The window's process (the socket's peer), for the record.
+        pid: u32,
+        /// Its user (the socket's peer; ours).
+        uid: u32,
+        /// Panes not started, or the failure.
+        reply: std::sync::mpsc::Sender<Result<Vec<PaneId>, String>>,
+    },
+    /// Whether a session with this id runs.
+    AdoptQuery {
+        /// The session.
+        session: SessionId,
+        /// The answer.
+        reply: std::sync::mpsc::Sender<bool>,
     },
     /// Phase 6 (supporter-services spec 4.4): the device registry removed
     /// this device; the actor closes every connection authenticated by it,
@@ -488,6 +552,10 @@ pub enum AccessAction {
     /// A paired device removed itself with `DeviceLeave` (mobile spec
     /// 18.2): its key id.
     DeviceLeave,
+    /// A window of this user handed its panes over and became a session
+    /// (window-handover 4): the window's pid, the pane count in the
+    /// detail.
+    Promote,
 }
 
 /// One access-log record (spec 16.5); the hash chain is added by
