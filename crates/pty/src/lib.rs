@@ -322,7 +322,10 @@ impl PtyControl {
 #[cfg(unix)]
 impl PtyReader {
     /// Reads unless `gate` is closed ([`handover::Gated::Paused`]: nothing
-    /// was read). `Done(0)` at end of output.
+    /// was read). `Done(0)` at end of output. The master must be
+    /// non-blocking ([`PtyReader::set_nonblocking`]): the read comes first
+    /// and the wait only when there is nothing to read, so on a blocking
+    /// master a closing gate would not be seen until the program writes.
     pub fn read_gated(
         &mut self,
         buf: &mut [u8],

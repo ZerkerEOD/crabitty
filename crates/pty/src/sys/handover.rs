@@ -487,12 +487,22 @@ pub(crate) fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
 
 pub(crate) fn read_gated(r: &Reader, buf: &mut [u8], gate: &Gate) -> io::Result<Gated> {
     loop {
-        if !gate.wait(r.fd(), PollFlags::IN)? {
+        // The gate is looked at before every read; the wait in `poll` is
+        // only for a master with nothing to read, so a program that writes
+        // without a pause costs one system call per read. The master must
+        // be non-blocking (`set_nonblocking`): a blocking read would not
+        // see the gate close.
+        if gate.is_paused() {
             return Ok(Gated::Paused);
         }
         match rustix::io::read(r.fd(), &mut *buf) {
             Ok(n) => return Ok(Gated::Done(n)),
-            Err(Errno::INTR | Errno::AGAIN) => {}
+            Err(Errno::INTR) => {}
+            Err(Errno::AGAIN) => {
+                if !gate.wait(r.fd(), PollFlags::IN)? {
+                    return Ok(Gated::Paused);
+                }
+            }
             Err(Errno::IO) => return Ok(Gated::Done(0)),
             Err(e) => return Err(e.into()),
         }
