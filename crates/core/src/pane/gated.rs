@@ -34,7 +34,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use crabitty_pty::handover::{Gate, Gated, PtyHandover};
-use crabitty_pty::{ExitStatus, PtyControl, PtyReader, PtyWriter, WinSize};
+use crabitty_pty::{ExitStatus, PtyControl, PtyError, PtyReader, PtyWriter, WinSize};
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::config::EngineRole;
 
@@ -90,7 +90,8 @@ pub struct Live {
     quiet: Mutex<bool>,
     quiet_cv: Condvar,
     handed: AtomicBool,
-    exit: Mutex<Option<ExitStatus>>,
+    /// The program's exit and when the waiter learned of it.
+    exit: Mutex<Option<(ExitStatus, Instant)>>,
     size: Mutex<WinSize>,
     /// Tests: the pane's threads, as `/proc/thread-self` named them.
     #[cfg(test)]
@@ -155,7 +156,7 @@ impl Live {
     /// The program's exit status, once it has exited.
     #[must_use]
     pub fn exit(&self) -> Option<ExitStatus> {
-        *lock(&self.exit)
+        lock(&self.exit).map(|(status, _)| status)
     }
 
     /// Stops reading and writing after the current transfer and waits (at
@@ -163,32 +164,91 @@ impl Live {
     /// and the writer is idle. On success the engine and the queued input
     /// stay as they are until [`Live::resume`] or [`Live::handed`], unless
     /// the caller changes them; an exit of the program is reported only
-    /// after [`Live::resume`]. On an error the pane runs on as before.
+    /// after [`Live::resume`]. On an error the pane runs on, not quiesced.
+    ///
+    /// A program that has ended is given away without its PTY
+    /// ([`Quiet::fds`] is `None`), so what it wrote last is read first: as
+    /// an exit report does, this waits for the end of its output, at most
+    /// until [`EXIT_DRAIN`] after the exit.
     ///
     /// The parser needs the terminal lock to finish: do not hold it here.
-    /// Called again on a quiesced pane it only captures again (input
-    /// queued since is in the new [`Quiet::pending`]).
+    /// Called again on a quiesced pane it captures again: input queued
+    /// since is in the new [`Quiet::pending`], and the last output of a
+    /// program that ended meanwhile is read as above, so the engine is
+    /// snapshotted after the last call.
     pub fn quiesce(&self) -> Result<Quiet, String> {
         let mut quiet = lock(&self.quiet);
         if self.is_handed() {
             return Err(format!("pane of pid {} was released", self.pid));
         }
-        if !*quiet {
-            if let Err(e) = self.stop(Instant::now() + QUIESCE_WAIT) {
+        let fds = match self.settle(*quiet) {
+            Ok(fds) => fds,
+            Err(e) => {
                 self.open();
+                *quiet = false;
+                self.quiet_cv.notify_all();
                 return Err(e);
             }
-            *quiet = true;
-        }
-        let pending: Vec<u8> = lock(&self.input).queue.iter().flatten().copied().collect();
-        let exit = self.exit();
-        let fds = if exit.is_some() || *lock(&self.shared.eof) {
-            None
-        } else {
-            // `None`: exited between the checks, given away as exited.
-            self.control.handover().ok()
         };
+        *quiet = true;
+        let pending: Vec<u8> = lock(&self.input).queue.iter().flatten().copied().collect();
+        // Nothing is left to read at the end of the output: no PTY to give.
+        let fds = fds.filter(|_| !self.at_end());
+        // With descriptors the next owner learns of an exit from them, as
+        // it does of one that comes later.
+        let exit = if fds.is_some() { None } else { self.exit() };
         Ok(Quiet { pending, fds, exit })
+    }
+
+    /// Brings the pane to rest (`stopped`: it is already) and returns the
+    /// descriptors of its program, if that still runs.
+    fn settle(&self, stopped: bool) -> Result<Option<PtyHandover>, String> {
+        if !stopped {
+            self.stop(Instant::now() + QUIESCE_WAIT)?;
+        }
+        let (fds, drain_until) = self.program();
+        let left = match drain_until {
+            Some(until) if !self.at_end() => until.saturating_duration_since(Instant::now()),
+            _ => Duration::ZERO,
+        };
+        if left.is_zero() {
+            return Ok(fds);
+        }
+        // Ended with output still unread: read on to its end, then stop
+        // again. Input stays where it is.
+        self.read_gate.resume();
+        self.wake_reader();
+        {
+            let eof = lock(&self.shared.eof);
+            let _ = self
+                .shared
+                .eof_cv
+                .wait_timeout_while(eof, left, |done| !*done);
+        }
+        self.stop(Instant::now() + QUIESCE_WAIT)?;
+        Ok(None)
+    }
+
+    /// The end of the program's output was read and parsed.
+    fn at_end(&self) -> bool {
+        *lock(&self.shared.eof)
+    }
+
+    /// The descriptors of a program that runs. For one that has ended:
+    /// none, and until when its last output is waited for.
+    fn program(&self) -> (Option<PtyHandover>, Option<Instant>) {
+        if let Some((_, at)) = *lock(&self.exit) {
+            return (None, Some(at + EXIT_DRAIN));
+        }
+        match self.control.handover() {
+            Ok(fds) => (Some(fds), None),
+            // The PTY was closed here (`terminate`), or this kernel has no
+            // pidfds: nothing to give and nothing to wait for.
+            Err(PtyError::Io(e)) if e.kind() == io::ErrorKind::NotConnected => (None, None),
+            Err(PtyError::Unsupported(_)) => (None, None),
+            // Ended this instant: the waiter has not said so yet.
+            Err(_) => (None, Some(Instant::now() + EXIT_DRAIN)),
+        }
     }
 
     /// Closes the gates and waits for the reader, the parser and the
@@ -391,9 +451,10 @@ impl Pane {
     /// closing anything ([`Live::quiesce`]), so the pane can be given to
     /// another process: the returned [`Quiet`] holds the descriptors to
     /// send and the input not yet written. Waits for the pane's threads,
-    /// usually a few milliseconds and at most [`QUIESCE_WAIT`]; the caller
-    /// must not hold the terminal lock. [`UNSUPPORTED`] for a pane that is
-    /// not a local PTY.
+    /// usually a few milliseconds and at most [`QUIESCE_WAIT`] (and for
+    /// the last output of a program that has just ended, at most
+    /// [`EXIT_DRAIN`]); the caller must not hold the terminal lock.
+    /// [`UNSUPPORTED`] for a pane that is not a local PTY.
     pub fn handover_quiesce(&self) -> Result<Quiet, String> {
         self.gated()?.quiesce()
     }
@@ -711,10 +772,11 @@ fn waiter_loop(
     if live.is_handed() {
         return;
     }
-    *lock(&live.exit) = Some(status.unwrap_or(ExitStatus {
+    let known = status.unwrap_or(ExitStatus {
         code: None,
         signal: None,
-    }));
+    });
+    *lock(&live.exit) = Some((known, Instant::now()));
     loop {
         {
             // A quiesced pane is as its snapshot says until it is resumed
@@ -986,6 +1048,31 @@ mod tests {
         until("the program to end", || !exists(pid));
         std::thread::sleep(Duration::from_millis(200));
         assert!(!saw_exit(&pane), "an exit was reported for a quiesced pane");
+        pane.handover_resume().expect("resume");
+        until("the exit", || saw_exit(&pane));
+    }
+
+    #[test]
+    fn the_last_output_of_a_program_that_ended_is_read_before_the_pane_is_quiet() {
+        let home = Home::new();
+        let pane = home.spawn("sleep 0.3; printf '%03000d' 7; exit 3");
+        let tape = Tape::on(&pane);
+        let pid = pane.process_id().expect("pid");
+        // Paused before the program writes: its output waits in the PTY
+        // while it ends and is reaped.
+        drop(pane.handover_quiesce().expect("quiesce"));
+        until("the program to end", || !exists(pid));
+        assert_eq!(tape.len(), 0);
+        pane.handover_resume().expect("resume");
+        // At once, before the reader can have read anything: given away
+        // as exited, the pane must hold everything the program wrote.
+        let quiet = pane.handover_quiesce().expect("quiesce again");
+        assert!(quiet.fds.is_none());
+        assert_eq!(quiet.exit.and_then(|e| e.code), Some(3));
+        assert_eq!(tape.len(), 3000, "output was left behind in the PTY");
+        assert!(lock(&tape.bytes).ends_with(b"0007"));
+        assert!(!saw_exit(&pane), "an exit was reported for a quiesced pane");
+        drop(quiet);
         pane.handover_resume().expect("resume");
         until("the exit", || saw_exit(&pane));
     }
