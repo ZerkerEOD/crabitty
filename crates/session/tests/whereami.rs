@@ -226,9 +226,7 @@ fn a_handed_over_shell_is_known_to_be_in_its_session() {
     // No session variable in that shell, and still: attaching the pane's
     // own session from inside it is refused as recursion.
     std::fs::write(at("go1"), "").expect("the first go-ahead");
-    root.wait_until("the attach inside the pane ended", || {
-        at("code1").exists()
-    });
+    root.wait_until("the attach inside the pane ended", || at("code1").exists());
     let said = read(&at("said1"));
     assert_eq!(read(&at("code1")).trim(), FAILURE.to_string(), "{said}");
     assert!(said.contains("--nested"), "{said}");
@@ -241,9 +239,7 @@ fn a_handed_over_shell_is_known_to_be_in_its_session() {
     // ... and inside the handed-over pane it means this pane's session:
     // the client attached above is sent away.
     std::fs::write(at("go2"), "").expect("the second go-ahead");
-    root.wait_until("the detach inside the pane ended", || {
-        at("code2").exists()
-    });
+    root.wait_until("the detach inside the pane ended", || at("code2").exists());
     assert_eq!(
         read(&at("code2")).trim(),
         OK.to_string(),

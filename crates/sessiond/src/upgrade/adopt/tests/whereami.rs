@@ -131,7 +131,11 @@ fn a_process_in_a_pane_the_daemon_started_is_told_its_pane() {
         ControlMsg::Attached { layout, .. } => layout.panes[0].pane,
         _ => unreachable!(),
     };
-    let h = d.handle.panes().get(pane).expect("the daemon runs the pane");
+    let h = d
+        .handle
+        .panes()
+        .get(pane)
+        .expect("the daemon runs the pane");
     eventually("the pane's shell runs", || h.pid().is_some());
     let shell = h.pid().expect("the shell's process id");
 
