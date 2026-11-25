@@ -46,6 +46,24 @@ pub(super) struct KnownPlace {
     desktop: Option<DesktopPlace>,
 }
 
+impl KnownPlace {
+    /// The workspace and the monitor as a layout file names them: the
+    /// workspace by its number when it has one, else by its name, and
+    /// the monitor by its connector. A part nobody told is `None`.
+    pub(super) fn names(&self) -> (Option<String>, Option<String>) {
+        let workspace = self
+            .desktop
+            .as_ref()
+            .and_then(|d| d.workspace.as_ref())
+            .map(|w| match w.number {
+                Some(number) if number >= 1 => number.to_string(),
+                _ => w.name.clone(),
+            });
+        let monitor = self.monitor.as_ref().map(|m| m.connector.clone());
+        (workspace, monitor)
+    }
+}
+
 /// What the layout document is given for a pane: its id only.
 fn blank_facts(pane: PaneId) -> PaneFacts {
     PaneFacts {
