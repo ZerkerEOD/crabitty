@@ -946,6 +946,9 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("window.toasts", "window", "Show confirmations"),
     ("instance.mode", "window", "Running copies"),
     ("instance.open", "window", "When launched again"),
+    ("restore.windows", "window", "Reopen last windows"),
+    ("restore.placement", "window", "Reopened window placement"),
+    ("restore.max_windows", "window", "Most windows reopened"),
     // Shell.
     ("default_profile", "shell", "Default profile"),
     ("profile", "shell", "Profiles"),
@@ -1258,6 +1261,12 @@ pub const CHOICE_LABELS: &[(&str, &str, &str)] = &[
     ("instance.mode", "multiple", "One per launch"),
     ("instance.open", "window", "A new window"),
     ("instance.open", "tab", "A new tab in the last used window"),
+    ("restore.windows", "off", "Never"),
+    ("restore.windows", "ask", "Ask first"),
+    ("restore.windows", "always", "Always"),
+    ("restore.placement", "full", "Workspace, monitor and size"),
+    ("restore.placement", "state", "Size and state only"),
+    ("restore.placement", "off", "Leave it to the desktop"),
     ("shell.on_exit", "close", "Close it"),
     ("shell.on_exit", "hold", "Keep it open"),
     (
