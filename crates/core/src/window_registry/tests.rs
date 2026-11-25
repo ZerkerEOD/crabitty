@@ -1059,6 +1059,101 @@ mod files {
     }
 }
 
+// ------------------------------------------------------------------- seeds
+
+/// The inputs the fuzz target starts from: records this version writes,
+/// and the same bytes damaged in the ways a reader meets.
+fn seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let empty = document(id(1), Vec::new());
+
+    let mut window = plain("work", &[&[1, 2], &[3]]);
+    {
+        let (_, _, panes) = plain_parts(&mut window);
+        panes[0].folder = Some("/home/user/src".into());
+        panes[1].folder = Some("/srv/www".into());
+        panes[2].custom_program = true;
+    }
+    let one = document(id(2), vec![window.clone()]);
+
+    let mut on_session = WindowRecord::new(
+        WindowKind::Session {
+            name: "logs".into(),
+            read_only: true,
+            independent: true,
+        },
+        132,
+        43,
+    );
+    on_session.order = 3;
+    on_session.focused = true;
+    on_session.state = WindowState::Maximized;
+    on_session.monitor = Some(MonitorRecord {
+        connector: "DP-1".into(),
+        description: "Example 27 inch".into(),
+    });
+    on_session.workspace = Some(WorkspaceRecord {
+        name: "2".into(),
+        number: Some(2),
+    });
+    on_session.floating = Some(true);
+    on_session.position = Some((10, -20));
+    on_session.pixel_size = Some((1280, 720));
+    on_session.desktop = Some(Desktop::Sway);
+    let mut remote = WindowRecord::new(
+        WindowKind::Remote {
+            host: "box".into(),
+            name: "main".into(),
+        },
+        80,
+        24,
+    );
+    remote.order = 1;
+    remote.state = WindowState::Fullscreen;
+    let mut tmux = WindowRecord::new(
+        WindowKind::Tmux {
+            name: "main".into(),
+        },
+        200,
+        50,
+    );
+    tmux.order = 2;
+    let mut kinds = document(id(3), vec![window, on_session, remote, tmux]);
+    kinds.adopted = vec![id(4), id(5)];
+    kinds.attempts = 2;
+
+    let good = encode(&one).unwrap();
+    let mut newer = good.clone();
+    newer[8] = 2;
+    let mut damaged = good.clone();
+    *damaged.last_mut().unwrap() ^= 0x40;
+    vec![
+        ("empty", encode(&empty).unwrap()),
+        ("plain", good.clone()),
+        ("kinds", encode(&kinds).unwrap()),
+        ("newer", newer),
+        ("damaged", damaged),
+        ("cut", good[..good.len() / 2].to_vec()),
+        ("header", good[..HEADER_LEN].to_vec()),
+    ]
+}
+
+/// The committed seeds are these bytes. A change of the written form
+/// shows here first: it needs a new format version, and then new seeds.
+#[test]
+fn the_seeds_of_the_fuzz_target_are_what_this_version_writes() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/registry_decode");
+    for (name, bytes) in seeds() {
+        let committed = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(committed, bytes, "{name}");
+        let read = decode(&bytes);
+        match name {
+            "empty" | "plain" | "kinds" => assert!(read.is_ok(), "{name}: {read:?}"),
+            "newer" => assert_eq!(read, Err(Refusal::Newer(2))),
+            _ => assert!(matches!(read, Err(Refusal::Malformed(_))), "{name}"),
+        }
+    }
+}
+
 // ---------------------------------------------------------------- recorder
 
 #[cfg(target_os = "linux")]

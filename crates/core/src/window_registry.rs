@@ -28,6 +28,7 @@ use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod fuzz;
 pub mod recorder;
 #[cfg(target_os = "linux")]
 pub mod store;
