@@ -43,6 +43,7 @@ mod margins;
 mod modes;
 mod modes_handlers;
 mod osc;
+mod pins;
 mod print;
 mod rect;
 mod remote;
@@ -54,6 +55,7 @@ mod window;
 
 pub use graphics::Z_BELOW_BACKGROUNDS;
 pub use modes::{KNOWN_MODES, Mode, ModeState, PERMANENT_MODES};
+pub use pins::{Pin, PinLoss};
 pub use state::{Charset, CursorShape, CursorView, Stats, WorkingDirectory};
 
 use std::collections::VecDeque;
@@ -151,6 +153,9 @@ pub(crate) struct TermState {
     /// Inline images: image table, placements, transmission in progress
     /// (`term/graphics.rs`; inline-images spec).
     pub graphics: crate::graphics::Graphics,
+    /// Position pins of the primary screen (`term/pins.rs`). Not snapshot
+    /// state.
+    pub pins: pins::PinTable,
     pub stats: Stats,
 }
 
@@ -206,6 +211,7 @@ impl TermState {
             attr_change_rect: false,
             conformance_level: 65,
             graphics: crate::graphics::Graphics::default(),
+            pins: pins::PinTable::default(),
             stats: Stats::default(),
             config,
         }
@@ -336,8 +342,13 @@ impl TermState {
         }
         let mut p_marks = self.image_marks(0);
         let mut a_marks = self.image_marks(1);
+        // Pins ride the same reflow, after the image anchors.
+        let images = p_marks.len();
+        self.pins.push_marks(&self.primary, &mut p_marks);
         self.primary
             .resize_with_marks(size, &mut p_anchors, &mut p_marks);
+        self.pins.apply_marks(&self.primary, &p_marks[images..]);
+        p_marks.truncate(images);
         self.primary.set_history_limits(
             self.config.limits.scrollback_rows,
             self.config.limits.scrollback_max_bytes,

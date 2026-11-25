@@ -39,7 +39,7 @@ impl TermState {
             }
             3 if !selective => {
                 // xterm ctlseqs "Erase Saved Lines": scrollback only.
-                self.grid_mut().clear_history();
+                self.clear_history_and_pins();
                 self.images_clear_history();
                 return;
             }

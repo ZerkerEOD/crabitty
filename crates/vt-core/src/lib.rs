@@ -51,7 +51,7 @@ pub use engine::{CellState, CellWidth, CursorState, Engine};
 pub use event::Event;
 pub use grid::{Attributes, Color, Screen, Size, Style, Underline};
 pub use null::NullEngine;
-pub use term::{Mode, Terminal};
+pub use term::{Mode, Pin, PinLoss, Terminal};
 
 /// Engine conformance revision.
 ///
