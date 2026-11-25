@@ -12,12 +12,17 @@
 //!   exports are all 1.1 export interfaces, which such a host ignores.
 //! - Both also link against `plugin-ext2` (API 1.2), the world the host
 //!   serves: an older component runs on the newer host unchanged.
+//! - A component built with the 1.2 SDK (`tests/fixtures/sdk-1.2-template.wasm`,
+//!   the same template built for the world `plugin-ext2`) still imports
+//!   only 1.0 interfaces, so it links on hosts that serve `plugin` or
+//!   `plugin-ext`; its one new export is `windows-guest`.
 //!
 //! This is the type-level half of "an old plugin still loads"; the test
 //! kit's conformance tests instantiate the same fixtures in the real host.
-//! Rebuild the 1.1 fixture after an SDK change with
+//! Rebuild the newest fixture after an SDK change with
 //! `cargo build --release --target wasm32-wasip2` in `sdk/rust/template`
-//! and copy `hello_plugin.wasm` here.
+//! and copy `hello_plugin.wasm` here; the 1.1 fixture stays as it was
+//! built by the 1.1 SDK.
 
 mod wit_render;
 
@@ -149,6 +154,10 @@ fn live_wit() -> PathBuf {
     crate_dir().join("wit")
 }
 
+/// The test kit's one component that calls the API 1.2 interfaces
+/// (`sdk/rust/examples/windows`); every other one there is older.
+const WINDOWS_EXAMPLE: &str = "windows.wasm";
+
 /// The 1.0-draft components committed by Phase 4 (Rust and Go SDKs, the
 /// host's probe).
 fn old_fixtures() -> Vec<(String, Vec<u8>)> {
@@ -156,7 +165,11 @@ fn old_fixtures() -> Vec<(String, Vec<u8>)> {
     let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
         .unwrap()
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".wasm"))
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.ends_with(".wasm") && name != WINDOWS_EXAMPLE
+        })
         .map(|e| {
             (
                 e.file_name().to_string_lossy().into_owned(),
@@ -217,6 +230,71 @@ fn a_1_1_sdk_component_links_on_a_1_0_host() {
         assert!(
             exports.iter().any(|x| x == e),
             "{e} not exported: {exports:?}"
+        );
+    }
+}
+
+#[test]
+fn a_1_2_sdk_component_links_on_older_hosts() {
+    let bytes = std::fs::read(crate_dir().join("tests/fixtures/sdk-1.2-template.wasm")).unwrap();
+    for target in [
+        crabitty_plugin_api::worlds::PLUGIN,
+        crabitty_plugin_api::worlds::PLUGIN_EXT,
+        crabitty_plugin_api::worlds::PLUGIN_EXT2,
+    ] {
+        let p = link_problems(&bytes, &live_wit(), target);
+        assert!(p.is_empty(), "against {target}: {p:#?}");
+    }
+    let Ok(DecodedWasm::Component(r, w)) = decode(&bytes) else {
+        panic!("not a component")
+    };
+    // It uses no window call, so it imports none of the 1.2 interfaces.
+    let imports: Vec<String> = named(&r, &r.worlds[w].imports)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    for i in ["windows", "sessions2"] {
+        assert!(!imports.iter().any(|x| x == i), "{i} imported: {imports:?}");
+    }
+    // It does export the 1.2 interface (the SDK's default) beside the
+    // 1.1 ones.
+    let exports: Vec<String> = named(&r, &r.worlds[w].exports)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    for e in ["terminal2-guest", "windows-guest"] {
+        assert!(
+            exports.iter().any(|x| x == e),
+            "{e} not exported: {exports:?}"
+        );
+    }
+}
+
+/// A component that calls the window interface links only where the
+/// host serves it. (An older host refuses such a plugin earlier still:
+/// its manifest names a capability that host does not know.)
+#[test]
+fn a_component_that_calls_windows_links_only_on_a_1_2_host() {
+    let bytes = std::fs::read(
+        crate_dir()
+            .join("../plugin-testkit/fixtures")
+            .join(WINDOWS_EXAMPLE),
+    )
+    .unwrap();
+    let p = link_problems(
+        &bytes,
+        &live_wit(),
+        crabitty_plugin_api::worlds::PLUGIN_EXT2,
+    );
+    assert!(p.is_empty(), "{p:#?}");
+    for target in [
+        crabitty_plugin_api::worlds::PLUGIN,
+        crabitty_plugin_api::worlds::PLUGIN_EXT,
+    ] {
+        let p = link_problems(&bytes, &live_wit(), target);
+        assert!(
+            p.iter().any(|x| x.starts_with("import windows:")),
+            "against {target}: {p:#?}"
         );
     }
 }
