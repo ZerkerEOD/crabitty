@@ -45,6 +45,7 @@ pub mod reach;
 mod registry;
 #[cfg(all(test, target_os = "linux"))]
 mod registry_tests;
+mod restored;
 mod services;
 mod session;
 pub mod session_picker;
@@ -538,6 +539,8 @@ pub struct TerminalWindow {
     caption: CaptionMode,
     maximized: bool,
     fullscreen: bool,
+    /// A key or composed text has gone to this window (`restored`).
+    touched: bool,
     chrome_state: ChromeState,
     /// The strip and caption are drawn without their opaque bar, so a
     /// system backdrop shows through (Windows Mica, Mica Alt, Acrylic;
@@ -731,6 +734,7 @@ impl TerminalWindow {
             caption: CaptionMode::System,
             maximized: false,
             fullscreen: false,
+            touched: false,
             chrome_state: ChromeState::default(),
             transparent_strip: false,
             glass: false,

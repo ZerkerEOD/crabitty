@@ -99,6 +99,7 @@ pub mod tray;
 #[cfg(feature = "desktop")]
 mod window;
 pub mod window_registry;
+pub mod window_restore;
 
 pub use error::CoreError;
 pub use host::{

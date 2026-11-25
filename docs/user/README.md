@@ -37,6 +37,9 @@ Phase 7 adds the phone:
 |---|---|
 | [The phone app](mobile.md) | Pairing a phone, sessions and typing on it, notifications, agents, what it stores, its status |
 
+[Restoring windows](restore.md) describes how the windows of the last run come back at the next
+start: what comes back, the question at the start, the settings and the two command-line flags.
+
 [Layout files](layouts.md) describes the format of a file that lists windows, tabs, panes and
 the programs in them, and the `layout` commands that list your layouts, check what a file would
 do and record that you trust it. Applying and saving a layout are not built yet.

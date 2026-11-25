@@ -56,6 +56,7 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "equalize_panes",
     "new_window",
     "close_window",
+    "restore_windows",
     "toggle_fullscreen",
     "search",
     "search_next",

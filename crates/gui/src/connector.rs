@@ -722,6 +722,11 @@ impl SessionConnector for Connector {
         conn.list(true).map_err(|e| text(&e))
     }
 
+    fn list_starting(&self) -> Result<Vec<SessionInfo>, String> {
+        let mut conn = self.connection(None, true)?;
+        conn.list(true).map_err(|e| text(&e))
+    }
+
     fn known_daemons(&self) -> Result<Vec<crabitty_core::session_picker::KnownDaemon>, String> {
         Ok(self.known()?.iter().map(manage::picker_daemon).collect())
     }

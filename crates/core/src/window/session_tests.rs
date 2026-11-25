@@ -143,6 +143,8 @@ pub(super) struct TestHost {
     pub(super) windows: Vec<crate::instance::WindowRequest>,
     /// The activation tokens the window was brought to the front with.
     pub(super) presented: Vec<Option<String>>,
+    /// Times the window asked for the windows from last time.
+    pub(super) restores: u32,
 }
 
 impl TestHost {
@@ -183,6 +185,9 @@ impl Host for TestHost {
     }
     fn present_window(&mut self, token: Option<&str>) {
         self.presented.push(token.map(str::to_owned));
+    }
+    fn restore_windows(&mut self) {
+        self.restores += 1;
     }
     fn ask_close(&mut self, id: PromptId, p: &crate::ClosePrompt) -> bool {
         if self.close_dialog {

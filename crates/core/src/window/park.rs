@@ -378,6 +378,7 @@ impl TerminalWindow {
                 pixel_width: grid.grid.cols.saturating_mul(grid.cell_width),
                 pixel_height: grid.grid.rows.saturating_mul(grid.cell_height),
             },
+            notes: Vec::new(),
         };
         let pane = match self.spawn(&req) {
             Ok(p) => p,

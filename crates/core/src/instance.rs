@@ -157,6 +157,9 @@ pub struct PaneRequest {
     pub working_directory: Option<PathBuf>,
     /// Initial size.
     pub size: crabitty_pty::WinSize,
+    /// Lines shown in the pane before its program writes, one dim line
+    /// each (a restored pane says what did not come back). Usually empty.
+    pub notes: Vec<String>,
 }
 
 /// Starts a pane for a [`PaneRequest`] (`TerminalWindow::set_pane_spawner`).
@@ -208,7 +211,8 @@ pub fn spawn_request_with(
         size: req.size,
         engine: crate::apply::engine_config(&req.config, size),
     };
-    let mut pane = Pane::spawn_local(options, waker)?;
+    let prelude = crate::window_restore::notes_prelude(&req.notes);
+    let mut pane = Pane::spawn_local_with_prelude(options, waker, &prelude)?;
     pane.set_launch(PaneLaunch {
         profile: req.profile.clone(),
         integrated: pc.integrated,
@@ -561,7 +565,7 @@ pub fn apply_edits_to(path: &Path, edits: &[Edit]) -> Result<(), EditError> {
 
 /// A working directory from another launch, checked again on the UI
 /// thread: absolute, no control characters, an existing directory now.
-fn working_directory_is_acceptable(d: &Path) -> bool {
+pub(crate) fn working_directory_is_acceptable(d: &Path) -> bool {
     d.is_absolute()
         && !d.to_string_lossy().chars().any(char::is_control)
         && std::fs::metadata(d).is_ok_and(|m| m.is_dir())
@@ -596,6 +600,8 @@ struct ProcessInner {
     /// The record of this process's windows for the next start; off until
     /// the shell turns it on.
     registry: crate::window_registry::Recorder,
+    /// The shell found windows of an earlier run that can come back.
+    restore_available: std::sync::atomic::AtomicBool,
 }
 
 /// The mutable part of [`ProcessState`], used on the UI thread.
@@ -694,6 +700,24 @@ impl ProcessState {
     /// [`Recorder::set_recording`](crate::window_registry::Recorder::set_recording).
     pub fn window_registry(&self) -> &crate::window_registry::Recorder {
         &self.inner.registry
+    }
+
+    /// Windows of an earlier run can be brought back: the palette lists
+    /// `restore_windows` and the action is allowed. Set by the shell from
+    /// what it found in the state folder; `false` until then.
+    #[must_use]
+    pub fn restore_available(&self) -> bool {
+        self.inner
+            .restore_available
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Says whether windows of an earlier run can be brought back
+    /// ([`restore_available`](Self::restore_available)).
+    pub fn set_restore_available(&self, yes: bool) {
+        self.inner
+            .restore_available
+            .store(yes, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&mut ProcessUi) -> R) -> R {

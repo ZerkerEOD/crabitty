@@ -221,6 +221,36 @@ impl Startup {
         (w, h + strip)
     }
 
+    /// The initial surface size of a window that comes back with `tabs`
+    /// tabs and, when `grid` is given, that many columns and rows for its
+    /// panes together (what the window registry records) instead of the
+    /// configured size: as [`surface_size_for`](Self::surface_size_for),
+    /// with the strip a window of that many tabs shows.
+    pub fn surface_size_of(
+        &self,
+        fonts: &FontSystem,
+        scale: Scale,
+        caption: crate::chrome::CaptionMode,
+        grid: Option<(u16, u16)>,
+        tabs: usize,
+    ) -> (u32, u32) {
+        let size = grid.map_or_else(|| self.initial_size(), |(c, r)| Size::new(c, r));
+        let (w, h) = crabitty_render::GridGeometry::surface_for(
+            size,
+            &fonts.metrics(),
+            self.config.window.padding,
+            scale,
+        );
+        let strip = crate::chrome::strip_height(
+            self.config.tabs.show,
+            caption,
+            false,
+            tabs.max(1),
+            scale.0,
+        );
+        (w, h + strip)
+    }
+
     /// Spawns the pane (marks `pty_spawned`). Call it as early as possible,
     /// before toolkit initialisation. The pane runs the profile's program
     /// with shell integration
@@ -269,19 +299,17 @@ impl Startup {
             .into_owned();
         let text = failure_text(&program, &error.to_string());
         let engine = apply::engine_config(&config, self.initial_size());
-        Pane::message(
-            &text,
-            "The program could not start. Press a key to close.",
-            engine,
-            waker,
-        )
+        Pane::message(&text, FAILED_STATUS, engine, waker)
     }
 }
+
+/// What the banner of a pane says whose program could not start.
+pub(crate) const FAILED_STATUS: &str = "The program could not start. Press a key to close.";
 
 /// The grid text of a failed spawn: a blank row for the banner, then the
 /// program and the error in red. Control characters from the error or the
 /// program name are dropped (they are not trusted).
-fn failure_text(program: &str, error: &str) -> String {
+pub(crate) fn failure_text(program: &str, error: &str) -> String {
     let clean = |s: &str| -> String {
         s.chars()
             .map(|c| if c == '\n' { ' ' } else { c })

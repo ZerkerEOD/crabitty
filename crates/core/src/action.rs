@@ -332,6 +332,15 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         &["ctrl+shift+n"],
     ),
     a("close_window", "Close Window", C::Window, K::None, &[]),
+    // Listed and allowed only while the shell knows of windows from an
+    // earlier run (`ProcessState::restore_available`).
+    a(
+        "restore_windows",
+        crate::window_restore::ACTION_TITLE,
+        C::Window,
+        K::None,
+        &[],
+    ),
     a(
         "toggle_fullscreen",
         "Toggle Full Screen",

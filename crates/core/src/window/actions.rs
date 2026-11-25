@@ -78,7 +78,7 @@ fn session_launch_of(req: &PaneRequest) -> pi::Launch {
     }
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(super) fn home_dir() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var)
         .filter(|v| !v.is_empty())
@@ -314,6 +314,14 @@ impl TerminalWindow {
             }
             ("install_terminfo", _) => self.install_terminfo(host),
             ("show_about", _) => host.show_about(),
+            ("restore_windows", _) => {
+                if !self.process.restore_available() {
+                    return Err(ActionError::Unavailable(
+                        crate::window_restore::NOTHING_TO_RESTORE,
+                    ));
+                }
+                host.restore_windows();
+            }
             (
                 name @ ("pair_device" | "pair_host" | "manage_devices" | "manage_services"
                 | "manage_sync"),
@@ -600,6 +608,7 @@ impl TerminalWindow {
             command: request.command.clone(),
             working_directory: request.working_directory.clone(),
             size,
+            notes: Vec::new(),
         };
         self.open_tab(host, req)
     }
@@ -745,6 +754,7 @@ impl TerminalWindow {
             config,
             command: Vec::new(),
             size: self.new_tab_size(),
+            notes: Vec::new(),
         };
         self.open_tab(host, req).map(|_| ())
     }
@@ -793,6 +803,13 @@ impl TerminalWindow {
     }
 
     pub(super) fn insert_pane(&mut self, id: PaneId, pane: Pane, req: &PaneRequest) {
+        self.place_pane(id, pane, req);
+        self.record_window();
+    }
+
+    /// [`insert_pane`](Self::insert_pane) without the report to the
+    /// window registry (several panes are placed, then one report).
+    pub(super) fn place_pane(&mut self, id: PaneId, pane: Pane, req: &PaneRequest) {
         let launch = pane.launch().clone();
         self.report_launch(&launch);
         let mut st = PaneState::new(pane);
@@ -811,7 +828,6 @@ impl TerminalWindow {
         }
         self.panes.insert(id, st);
         self.model.set_profile(id, req.profile.clone());
-        self.record_window();
     }
 
     /// Starts a pane: the spawner when one is set, else a local PTY with
@@ -857,6 +873,7 @@ impl TerminalWindow {
                 config,
                 command,
                 size: self.new_tab_size(),
+                notes: Vec::new(),
             };
             let split = Intent::Split {
                 pane: wp(self.focused_pane()),
@@ -897,6 +914,7 @@ impl TerminalWindow {
                 pixel_width: g.grid.cols.saturating_mul(g.cell_width),
                 pixel_height: g.grid.rows.saturating_mul(g.cell_height),
             },
+            notes: Vec::new(),
         };
         let pane = match self.spawn(&req) {
             Ok(p) => p,

@@ -399,6 +399,13 @@ pub trait SessionConnector: Send + Sync {
     /// Lists a host's sessions (`None`: the local daemon, never started for
     /// a list).
     fn list(&self, host: Option<&str>) -> Result<Vec<SessionInfo>, String>;
+    /// Lists the local daemon's sessions and starts the daemon when it
+    /// does not run, as an attach does (a restore asks this before it
+    /// attaches the session windows it brings back). A connector that
+    /// cannot start a daemon lists as [`list`](Self::list) does.
+    fn list_starting(&self) -> Result<Vec<SessionInfo>, String> {
+        self.list(None)
+    }
     /// The daemons this desktop paired with, from the local daemon
     /// (`KnownDaemons`; supporter-services 6.5, 15 "Connect"); empty when
     /// the local daemon does not run (never started for it). Desktop only:

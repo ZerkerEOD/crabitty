@@ -52,6 +52,7 @@ mod plugin_dialogs;
 mod plugin_panel;
 mod plugins_page;
 mod portal;
+mod restore;
 mod settings_ui;
 pub(crate) mod smoke;
 pub(crate) mod startup;
@@ -82,6 +83,8 @@ pub(crate) struct RunConfig {
     /// The single-instance endpoint, bound before the toolkit started;
     /// served after the first frame.
     listener: Option<crabitty_ipc::Listener>,
+    /// What this start does about the windows of an earlier run.
+    restore: restore::Start,
 }
 
 /// The start-up sequence (spec 12). Must be called on the main thread
@@ -97,7 +100,18 @@ pub(crate) fn run(options: LaunchOptions, listener: Option<crabitty_ipc::Listene
     // initialisation. Its wakes are queued on the default main context
     // until the main loop runs.
     let waker = Arc::new(waker::GlibWaker::new());
-    let prepared = bridge::prepare(&options, &injected, waker.clone());
+    let startup = crabitty_core::Startup::load(&options);
+    // A start that brings the windows of the last run back without a
+    // question reads their records here, before any program is started;
+    // every other start leaves them alone until its first frame.
+    let restore = restore::Start::decide(&options, &startup.config);
+    let prepared = if restore.first.is_some() {
+        // The first window is one of those windows: it starts nothing
+        // by itself.
+        bridge::prepare_blank(startup, waker.clone())
+    } else {
+        bridge::prepare_from(startup, &options, &injected, waker.clone())
+    };
     stages.pty_spawned = Some(Instant::now());
     let spawn_failed = prepared.spawn_error.is_some();
 
@@ -116,6 +130,7 @@ pub(crate) fn run(options: LaunchOptions, listener: Option<crabitty_ipc::Listene
         injected,
         waker,
         listener,
+        restore,
     });
     if outcome.failure.is_some()
         || spawn_failed
@@ -140,6 +155,7 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
         injected,
         waker,
         listener,
+        mut restore,
     } = config;
     if let Err(e) = startup::init_gtk() {
         let failure = format!("cannot initialise GTK: {e}");
@@ -161,7 +177,12 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
         };
     };
     let session = prepared.session.clone();
-    let (term, size) = match bridge::build(prepared, &display) {
+    // A first window that comes back opens with its recorded size.
+    let first = restore.first.take();
+    let (grid, tabs) = first.as_ref().map_or((None, 1), |record| {
+        restore::first_size(record, &prepared.startup.config)
+    });
+    let (term, size) = match bridge::build_sized(prepared, &display, grid, tabs) {
         Ok(t) => t,
         Err(e) => {
             let failure = format!("cannot load the font: {e}");
@@ -184,10 +205,13 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
         // through the connector; it returns at once (remote-sessions 10).
         shell.with_term(|t, host| t.open_session_window(host, request));
     }
+    // Its tabs, and maximised or full screen, before it is shown.
+    let shown = restore::started(&app, restore, &shell, first.as_ref());
     shell.outcome.borrow_mut().stages.window_built = Some(Instant::now());
-    shell.window.present();
+    shown.as_ref().unwrap_or(&shell).window.present();
     shell.outcome.borrow_mut().stages.window_presented = Some(Instant::now());
     main_loop.run();
+    restore::stop(&app);
     // Destroy the windows while their GL contexts are still alive, so
     // `unrealize` can release the backends' objects.
     for s in app.shells() {

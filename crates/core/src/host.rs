@@ -421,6 +421,13 @@ pub trait Host {
     ) {
     }
 
+    /// Brings back the windows of an earlier run (`restore_windows`; the
+    /// window only asks while
+    /// [`ProcessState::restore_available`](crate::instance::ProcessState::restore_available)
+    /// says there are some). The default does nothing: a shell without
+    /// window restore.
+    fn restore_windows(&mut self) {}
+
     /// Opens the About dialog (`show_about`: palette, context menu, the
     /// Windows window menu; the animation asset is loaded only now).
     fn show_about(&mut self) {}

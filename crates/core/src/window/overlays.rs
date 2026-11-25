@@ -157,9 +157,12 @@ impl TerminalWindow {
             PaletteMode::Jobs => self.job_entries(),
             _ => self.tab_entries(),
         };
-        let entries = self
+        let mut entries = self
             .registry
             .palette_entries(mode, Some(&self.keymap), &tabs);
+        if !self.process.restore_available() {
+            entries.retain(|e| e.action.id() != "restore_windows");
+        }
         let recent = self.process.recent_actions();
         palette.set_candidates(entries, &recent);
         self.palette = Some(PaletteState {

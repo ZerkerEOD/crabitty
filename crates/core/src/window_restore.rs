@@ -1,0 +1,890 @@
+//! Bringing back the windows of an earlier run
+//! (`docs/specs/window-restore.md` section 3): whether a start restores,
+//! offers or does nothing, which windows of the records open and in which
+//! order, what each pane starts with, and the one message at the end.
+//!
+//! Nothing here opens a window. The shell asks [`at_start`] once, lets
+//! [`look`] read the records, and then walks a [`Run`]: one window at a
+//! time, the next when the last one is on screen.
+//!
+//! A record is read as untrusted input although the store checks the
+//! file's owner and mode: every folder, profile, session name, size and
+//! count is checked again here or by the code that uses it. A restore
+//! starts nothing but a profile's own program; no command comes from a
+//! record, because a record holds none.
+
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crabitty_config::layout::quoted;
+use crabitty_config::model::{RestorePlacement, RestoreWindows};
+use crabitty_config::remote::Resurrect;
+use crabitty_session_proto::layout::LayoutDoc;
+use crabitty_session_proto::msg::SessionInfo;
+
+use crate::launch::LaunchOptions;
+use crate::session_layout::{IdentityIds, SessionLayout};
+use crate::window_registry::{
+    Document, MAX_WINDOWS, PaneRecord, Recorder, WindowKind, WindowRecord, WindowState, name_ok,
+};
+
+/// Panes one restore starts, over all its windows.
+pub const MAX_PANES: usize = 256;
+/// The next window opens when the last one is on screen, or after this.
+pub const NEXT_WINDOW_WAIT: Duration = Duration::from_secs(2);
+/// A record whose restore has started this many times without finishing
+/// is not restored without a question.
+pub const FAILED_ATTEMPTS: u32 = 2;
+/// When a scan found no record to bring back but saw records that looked
+/// in use, the folder is read once more after this. A record can look in
+/// use for a moment: the lock belongs to the open file, and a child
+/// process holds a copy of it from its start until it runs its program.
+pub const SECOND_LOOK: Duration = Duration::from_secs(3);
+/// The widest window a record can ask for, in cells. The shell also keeps
+/// the window inside the monitor.
+pub const MAX_COLS: u16 = 1000;
+/// The tallest window a record can ask for, in cells.
+pub const MAX_ROWS: u16 = 500;
+/// Sentences about single sessions and hosts in one message; what is
+/// beyond is counted in one last sentence.
+const MAX_NAMED: usize = 6;
+/// Characters of a folder or a reason shown in a line.
+const SHOWN_CHARS: usize = 200;
+
+// ------------------------------------------------------------------ texts
+
+/// The offer's second line.
+pub const OFFER_BODY: &str = "Tabs, splits and folders come back. Programs are not started again.";
+/// Added to the offer when the records were tried before.
+pub const OFFER_FAILED: &str = "The last two attempts to restore these windows failed.";
+/// The offer's first button.
+pub const OFFER_RESTORE: &str = "Restore";
+/// The offer's second button.
+pub const OFFER_LATER: &str = "Not now";
+/// The offer's third button.
+pub const OFFER_NEVER: &str = "Don't ask again";
+/// The palette entry that restores the windows of an earlier run.
+pub const ACTION_TITLE: &str = "Restore windows from last time";
+/// Why that entry does nothing when no such window is left.
+pub const NOTHING_TO_RESTORE: &str = "there is no window from last time";
+/// The line in a pane that had been started with a command.
+pub const NOTE_COMMAND: &str = "A command ran here before. It was not started again.";
+
+/// The offer's first line for `windows` windows.
+#[must_use]
+pub fn offer_title(windows: usize) -> String {
+    if windows == 1 {
+        "Restore one window from last time?".to_owned()
+    } else {
+        format!("Restore {windows} windows from last time?")
+    }
+}
+
+fn clipped(text: &str) -> String {
+    let mut out: String = text.chars().take(SHOWN_CHARS).collect();
+    if text.chars().nth(SHOWN_CHARS).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+// ------------------------------------------------------------- the start
+
+/// What a starting process does about the records of earlier runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtStart {
+    /// Nothing: the records are neither read nor changed.
+    Nothing,
+    /// Nothing comes back, and the records are deleted after the first
+    /// frame (`restore.windows = "off"`).
+    Forget,
+    /// The window that was asked for opens; the records are read after
+    /// its first frame and offered.
+    Offer,
+    /// The records are read before the first window is built and their
+    /// windows come back.
+    Restore {
+        /// The first restored window takes the place of the window a
+        /// start opens. `false`: the start described a window of its
+        /// own, which opens first and stays.
+        in_place: bool,
+        /// Asked for on the command line: records that failed before
+        /// come back too, and the setting is not looked at.
+        explicit: bool,
+    },
+}
+
+/// Whether the start describes a window of its own: a program, a folder,
+/// a profile, a tab or a session.
+#[must_use]
+pub fn describes_window(launch: &LaunchOptions) -> bool {
+    !launch.command.is_empty()
+        || launch.working_directory.is_some()
+        || launch.profile.is_some()
+        || launch.tab
+        || launch.session.is_some()
+}
+
+/// The table of spec 3.2. Asked once, by a process that shows its own
+/// first window; a start that a running process answers never gets here.
+///
+/// A process given its own configuration file, a setting on the command
+/// line, a start-up trace or a time to exit does nothing whatever else
+/// was asked: it neither records nor restores. `--no-restore` then wins
+/// over the setting and `--restore` over both.
+#[must_use]
+pub fn at_start(launch: &LaunchOptions, key: RestoreWindows) -> AtStart {
+    if !Recorder::may_record(launch) {
+        return AtStart::Nothing;
+    }
+    let described = describes_window(launch);
+    match (launch.restore, key) {
+        (Some(false), _) => AtStart::Nothing,
+        (Some(true), _) => AtStart::Restore {
+            in_place: !described,
+            explicit: true,
+        },
+        (None, RestoreWindows::Off) => AtStart::Forget,
+        (None, RestoreWindows::Ask) => AtStart::Offer,
+        (None, RestoreWindows::Always) if described => AtStart::Offer,
+        (None, RestoreWindows::Always) => AtStart::Restore {
+            in_place: true,
+            explicit: false,
+        },
+    }
+}
+
+/// Whether a process started with `launch` under `key` keeps a record of
+/// its own windows.
+#[must_use]
+pub fn records(launch: &LaunchOptions, key: RestoreWindows) -> bool {
+    Recorder::may_record(launch) && key != RestoreWindows::Off
+}
+
+// --------------------------------------------------------------- the plan
+
+/// Why a window of the records did not come back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// Its session is not on the local daemon's list.
+    SessionGone(String),
+    /// Its session is saved but not running, and the daemon brings a
+    /// saved session back only on request.
+    SessionDormant(String),
+    /// Its session could not be reached; the text says why.
+    SessionRefused {
+        /// The session.
+        name: String,
+        /// The daemon's or the connector's reason.
+        reason: String,
+    },
+    /// It was attached to a session on another host.
+    Remote {
+        /// The host as the user names it.
+        host: String,
+    },
+    /// It showed a tmux session.
+    Tmux,
+    /// It was beyond the number of windows or panes one restore opens.
+    OverLimit,
+    /// It could not be opened: its record was not usable or the display
+    /// refused.
+    NotOpened,
+}
+
+/// Which windows a restore opens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// The windows to open, in opening order: oldest first, the window
+    /// that had the focus last.
+    pub windows: Vec<WindowRecord>,
+    /// All windows the records hold.
+    pub found: usize,
+    /// One entry per window that is not opened.
+    pub notes: Vec<Note>,
+    /// A restore of one of the records has started twice or more without
+    /// finishing.
+    pub failed_before: bool,
+}
+
+fn pane_count(w: &WindowRecord) -> usize {
+    match &w.kind {
+        WindowKind::Plain { panes, .. } => panes.len(),
+        _ => 0,
+    }
+}
+
+/// Whether a plain window's record holds together: the saved document is
+/// a valid layout with nothing parked, and every pane of its tabs has
+/// exactly one record. A window is built only from such a record, so one
+/// that fails here is counted as not opened before any window exists.
+#[must_use]
+pub fn holds_together(layout: &LayoutDoc, panes: &[PaneRecord]) -> bool {
+    if panes.is_empty()
+        || panes.len() > MAX_PANES
+        || layout.panes.len() != panes.len()
+        || !layout.tray.is_empty()
+    {
+        return false;
+    }
+    let Ok(built) = SessionLayout::from_doc(layout, &mut IdentityIds) else {
+        return false;
+    };
+    let shown: HashSet<u64> = built.pane_ids().iter().map(|p| p.0).collect();
+    let recorded: HashSet<u64> = panes.iter().map(|p| p.pane).collect();
+    recorded.len() == panes.len() && shown == recorded
+}
+
+/// Whether a record's window can be opened at all: its names pass the
+/// record's own checks once more, and a plain window's record holds
+/// together.
+fn usable(w: &WindowRecord) -> bool {
+    match &w.kind {
+        WindowKind::Plain {
+            name,
+            layout,
+            panes,
+        } => name_ok(name) && holds_together(layout, panes),
+        WindowKind::Session { name, .. } => name_ok(name),
+        WindowKind::Remote { .. } | WindowKind::Tmux { .. } => false,
+    }
+}
+
+/// The plan for the given records (spec 3.3, 3.5). Windows on another
+/// host and tmux windows are never opened. Of the rest the newest
+/// `max_windows` are kept (1 to 64, whatever the caller passes), then the
+/// oldest are dropped until at most [`MAX_PANES`] panes start. Age is the
+/// record's time of writing first, then the window's place in the
+/// stacking order.
+#[must_use]
+pub fn plan(docs: &[&Document], max_windows: u32) -> Plan {
+    let max = usize::try_from(max_windows)
+        .unwrap_or(MAX_WINDOWS)
+        .clamp(1, MAX_WINDOWS);
+    let mut out = Plan {
+        failed_before: docs.iter().any(|d| d.attempts >= FAILED_ATTEMPTS),
+        ..Plan::default()
+    };
+    // Oldest record first; within a record, lowest in the stack first.
+    let mut ordered: Vec<&Document> = docs.to_vec();
+    ordered.sort_by_key(|d| d.written_ms);
+    let newest = ordered.last().map(|d| d.instance);
+    let mut all: Vec<(bool, &WindowRecord)> = Vec::new();
+    for d in &ordered {
+        let mut ws: Vec<&WindowRecord> = d.windows.iter().collect();
+        ws.sort_by_key(|w| w.order);
+        for w in ws {
+            out.found += 1;
+            match &w.kind {
+                WindowKind::Remote { host, .. } => {
+                    out.notes.push(Note::Remote { host: host.clone() });
+                }
+                WindowKind::Tmux { .. } => out.notes.push(Note::Tmux),
+                _ if !usable(w) => out.notes.push(Note::NotOpened),
+                _ => all.push((w.focused && Some(d.instance) == newest, w)),
+            }
+        }
+    }
+    let over = all.len().saturating_sub(max);
+    let mut dropped = over;
+    let mut kept: Vec<(bool, &WindowRecord)> = all.split_off(over);
+    let mut panes: usize = kept.iter().map(|(_, w)| pane_count(w)).sum();
+    while panes > MAX_PANES && !kept.is_empty() {
+        let (_, w) = kept.remove(0);
+        panes -= pane_count(w);
+        dropped += 1;
+    }
+    out.notes.resize(out.notes.len() + dropped, Note::OverLimit);
+    // The window that had the focus opens last, so it ends on top.
+    if let Some(at) = kept.iter().rposition(|(focused, _)| *focused) {
+        let w = kept.remove(at);
+        kept.push(w);
+    }
+    out.windows = kept.into_iter().map(|(_, w)| w.clone()).collect();
+    out
+}
+
+impl Plan {
+    /// Whether the plan may run without a question: it opens a window and
+    /// no record has failed twice.
+    #[must_use]
+    pub fn automatic(&self) -> bool {
+        !self.windows.is_empty() && !self.failed_before
+    }
+
+    /// Takes the first plain window out of the plan, for a start that
+    /// builds it in place of the window it would open. `None` when the
+    /// plan holds only session windows.
+    pub fn take_first_plain(&mut self) -> Option<WindowRecord> {
+        let at = self
+            .windows
+            .iter()
+            .position(|w| matches!(w.kind, WindowKind::Plain { .. }))?;
+        Some(self.windows.remove(at))
+    }
+}
+
+// ----------------------------------------------------- a window's shape
+
+/// The size and state a restored window opens with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    /// Columns and rows; `None`: the configured size.
+    pub cells: Option<(u16, u16)>,
+    /// Normal, maximised or full screen.
+    pub state: WindowState,
+}
+
+impl Shape {
+    /// The grid the window is sized for before it is shown: the recorded
+    /// one for a normal window. A maximised or full screen window opens
+    /// at the configured size under its state, so leaving the state gives
+    /// a window of a usual size.
+    #[must_use]
+    pub fn grid(&self) -> Option<(u16, u16)> {
+        self.cells.filter(|_| self.state == WindowState::Normal)
+    }
+}
+
+/// How much of a window's place is put back. `full` is `state` until the
+/// placement package provides the desktop's part: this one function is
+/// what it replaces.
+#[must_use]
+pub const fn effective_placement(setting: RestorePlacement) -> RestorePlacement {
+    match setting {
+        RestorePlacement::Full | RestorePlacement::State => RestorePlacement::State,
+        RestorePlacement::Off => RestorePlacement::Off,
+    }
+}
+
+/// The shape for `record` under `restore.placement`. The size is bounded
+/// again ([`MAX_COLS`], [`MAX_ROWS`]).
+#[must_use]
+pub fn shape(record: &WindowRecord, setting: RestorePlacement) -> Shape {
+    match effective_placement(setting) {
+        RestorePlacement::Off => Shape {
+            cells: None,
+            state: WindowState::Normal,
+        },
+        _ => Shape {
+            cells: Some((
+                record.cols.clamp(1, MAX_COLS),
+                record.rows.clamp(1, MAX_ROWS),
+            )),
+            state: record.state,
+        },
+    }
+}
+
+// ------------------------------------------------------------- one pane
+
+/// What a restored pane starts with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaneStart {
+    /// The profile; `None`: the default one.
+    pub profile: Option<String>,
+    /// The folder; `None`: the profile's own, else the home folder.
+    pub folder: Option<PathBuf>,
+    /// Lines shown above the prompt, in this order.
+    pub notes: Vec<String>,
+}
+
+/// Resolves one pane of a record (spec 3.4). `profile_exists` and
+/// `folder_usable` are asked now, at use: the record only says what was
+/// there at the time of writing. A folder that is gone gives `home`.
+#[must_use]
+pub fn pane_start(
+    rec: &PaneRecord,
+    profile_exists: &dyn Fn(&str) -> bool,
+    folder_usable: &dyn Fn(&Path) -> bool,
+    home: Option<&Path>,
+) -> PaneStart {
+    let mut out = PaneStart::default();
+    if rec.custom_program {
+        out.notes.push(NOTE_COMMAND.to_owned());
+    }
+    match rec.folder.as_deref() {
+        Some(f) if crate::window_registry::folder_ok(f) && folder_usable(Path::new(f)) => {
+            out.folder = Some(PathBuf::from(f));
+        }
+        Some(f) => {
+            out.folder = home.map(Path::to_path_buf);
+            out.notes.push(format!(
+                "The folder {} no longer exists. This pane started in the home folder.",
+                quoted(&clipped(f))
+            ));
+        }
+        None => {}
+    }
+    match rec.profile.as_deref() {
+        Some(p) if profile_exists(p) => out.profile = Some(p.to_owned()),
+        Some(p) => out.notes.push(format!(
+            "The profile {} no longer exists. This pane uses the default profile.",
+            quoted(&clipped(p))
+        )),
+        None => {}
+    }
+    out
+}
+
+/// The bytes that show `notes` in a new pane before its program writes:
+/// one dim line each. Control characters are dropped.
+#[must_use]
+pub fn notes_prelude(notes: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for n in notes {
+        let line: String = n.chars().filter(|c| !c.is_control()).collect();
+        if line.is_empty() {
+            continue;
+        }
+        out.extend_from_slice(b"\x1b[2m");
+        out.extend_from_slice(line.as_bytes());
+        out.extend_from_slice(b"\x1b[0m\r\n");
+    }
+    out
+}
+
+// ------------------------------------------------------------- sessions
+
+/// What to do with a recorded session window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionFate {
+    /// Attach by name with the recorded role and view.
+    Attach,
+    /// The session is not on the list: skip the window.
+    Gone,
+    /// The session is saved but not running and the daemon does not
+    /// bring it back on an attach: skip the window and say how to.
+    Dormant,
+}
+
+/// The fate of the session window `name`, from the local daemon's list
+/// (spec 3.4). The name matches exactly: a restore never picks a session
+/// by a prefix.
+#[must_use]
+pub fn session_fate(name: &str, sessions: &[SessionInfo], resurrect: Resurrect) -> SessionFate {
+    match sessions.iter().find(|s| s.name == name && !s.tmux) {
+        None => SessionFate::Gone,
+        Some(s) if s.dormant && resurrect != Resurrect::Shells => SessionFate::Dormant,
+        Some(_) => SessionFate::Attach,
+    }
+}
+
+// ---------------------------------------------------------- the summary
+
+/// What a restore did, for the one message at its end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// Windows in the records.
+    pub found: usize,
+    /// Windows that were opened.
+    pub restored: usize,
+    /// Why the others were not.
+    pub notes: Vec<Note>,
+}
+
+/// One of two sentences by count; `many` gets the count.
+fn counted(n: usize, one: &str, many: impl FnOnce(usize) -> String) -> String {
+    if n == 1 { one.to_owned() } else { many(n) }
+}
+
+impl Summary {
+    /// The message, or `None` when every window came back. `binary` is
+    /// the program's name on the command line. Names are shown in quotes
+    /// with everything that is not plain text escaped.
+    #[must_use]
+    pub fn text(&self, binary: &str) -> Option<String> {
+        if self.restored >= self.found && self.notes.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if self.restored == 0 {
+            parts.push("No window was restored.".to_owned());
+        } else if self.restored < self.found {
+            parts.push(format!(
+                "Restored {} of {} windows.",
+                self.restored, self.found
+            ));
+        }
+        let mut named = 0usize;
+        let mut unnamed = 0usize;
+        let mut hosts: Vec<(&str, usize)> = Vec::new();
+        let (mut tmux, mut over, mut failed) = (0usize, 0usize, 0usize);
+        for n in &self.notes {
+            let sentence = match n {
+                Note::SessionGone(name) => {
+                    format!("Session {} no longer exists.", quoted(name))
+                }
+                Note::SessionDormant(name) if name_ok(name) => format!(
+                    "Session {} is not running. To start it again, run \"{binary} resurrect -t {name}\".",
+                    quoted(name)
+                ),
+                Note::SessionDormant(name) => {
+                    format!("Session {} is not running.", quoted(name))
+                }
+                Note::SessionRefused { name, reason } => {
+                    let reason = crate::notify::sanitize(reason, SHOWN_CHARS);
+                    let reason = reason.trim_end_matches('.');
+                    if reason.is_empty() {
+                        format!("Session {} could not be attached.", quoted(name))
+                    } else {
+                        format!("Session {} could not be attached: {reason}.", quoted(name))
+                    }
+                }
+                Note::Remote { host } => {
+                    match hosts.iter_mut().find(|(h, _)| *h == host.as_str()) {
+                        Some((_, count)) => *count += 1,
+                        None => hosts.push((host, 1)),
+                    }
+                    continue;
+                }
+                Note::Tmux => {
+                    tmux += 1;
+                    continue;
+                }
+                Note::OverLimit => {
+                    over += 1;
+                    continue;
+                }
+                Note::NotOpened => {
+                    failed += 1;
+                    continue;
+                }
+            };
+            if named < MAX_NAMED {
+                named += 1;
+                parts.push(sentence);
+            } else {
+                unnamed += 1;
+            }
+        }
+        for (host, n) in hosts {
+            if named < MAX_NAMED {
+                named += 1;
+                let host = quoted(&clipped(host));
+                parts.push(counted(
+                    n,
+                    &format!("One window was attached to host {host} and was not reopened."),
+                    |n| format!("{n} windows were attached to host {host} and were not reopened."),
+                ));
+            } else {
+                unnamed += n;
+            }
+        }
+        if tmux > 0 {
+            parts.push(counted(
+                tmux,
+                "One window showed a tmux session and was not reopened.",
+                |n| format!("{n} windows showed tmux sessions and were not reopened."),
+            ));
+        }
+        if over > 0 {
+            parts.push(counted(
+                over,
+                "One window was over the limit and was not reopened.",
+                |n| format!("{n} windows were over the limit and were not reopened."),
+            ));
+        }
+        if failed > 0 {
+            parts.push(counted(failed, "One window could not be opened.", |n| {
+                format!("{n} windows could not be opened.")
+            }));
+        }
+        if unnamed > 0 {
+            parts.push(counted(unnamed, "One more window was not reopened.", |n| {
+                format!("{n} more windows were not reopened.")
+            }));
+        }
+        Some(parts.join(" "))
+    }
+}
+
+// --------------------------------------------------------------- the run
+
+/// The next thing a restore does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Open this plain window, then report [`Run::opened`] or
+    /// [`Run::failed`].
+    Plain(Box<WindowRecord>),
+    /// Attach a window to this session of the local daemon, then report.
+    Session {
+        /// The session.
+        name: String,
+        /// Without the right to type.
+        read_only: bool,
+        /// With its own active tab and focus.
+        independent: bool,
+        /// Size and state.
+        record: Box<WindowRecord>,
+    },
+    /// The local daemon's list of sessions is needed first: fetch it
+    /// (starting the daemon when it does not run, as an attach does),
+    /// hand it to [`Run::sessions_listed`] and ask again.
+    ListSessions,
+    /// Every window was handled.
+    Done,
+}
+
+/// One restore, window by window. The shell opens what [`step`](Self::step)
+/// says and waits for the window to be on screen (or
+/// [`NEXT_WINDOW_WAIT`]) before it asks again.
+#[derive(Clone, Debug)]
+pub struct Run {
+    queue: VecDeque<WindowRecord>,
+    summary: Summary,
+    sessions: Option<Result<Vec<SessionInfo>, String>>,
+    resurrect: Resurrect,
+    /// A step was handed out and not yet reported.
+    open: bool,
+}
+
+impl Run {
+    /// A run over `plan`. `resurrect` is `sessiond.resurrect`.
+    #[must_use]
+    pub fn new(plan: Plan, resurrect: Resurrect) -> Self {
+        Self {
+            queue: plan.windows.into(),
+            summary: Summary {
+                found: plan.found,
+                restored: 0,
+                notes: plan.notes,
+            },
+            sessions: None,
+            resurrect,
+            open: false,
+        }
+    }
+
+    /// Windows still to open.
+    #[must_use]
+    pub fn left(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// The answer to [`Step::ListSessions`]: the list, or why there is
+    /// none.
+    pub fn sessions_listed(&mut self, list: Result<Vec<SessionInfo>, String>) {
+        self.sessions = Some(list);
+    }
+
+    /// The next step. A session window whose session is gone or dormant
+    /// is noted and passed over here.
+    pub fn step(&mut self) -> Step {
+        loop {
+            let Some(w) = self.queue.front() else {
+                return Step::Done;
+            };
+            let WindowKind::Session {
+                name,
+                read_only,
+                independent,
+            } = &w.kind
+            else {
+                self.open = true;
+                return match self.queue.pop_front() {
+                    Some(w) => Step::Plain(Box::new(w)),
+                    None => Step::Done,
+                };
+            };
+            let fate = match &self.sessions {
+                None => return Step::ListSessions,
+                Some(Err(reason)) => Err(Note::SessionRefused {
+                    name: name.clone(),
+                    reason: reason.clone(),
+                }),
+                Some(Ok(list)) => match session_fate(name, list, self.resurrect) {
+                    SessionFate::Attach => Ok((name.clone(), *read_only, *independent)),
+                    SessionFate::Gone => Err(Note::SessionGone(name.clone())),
+                    SessionFate::Dormant => Err(Note::SessionDormant(name.clone())),
+                },
+            };
+            let record = self.queue.pop_front();
+            match (fate, record) {
+                (Ok((name, read_only, independent)), Some(record)) => {
+                    self.open = true;
+                    return Step::Session {
+                        name,
+                        read_only,
+                        independent,
+                        record: Box::new(record),
+                    };
+                }
+                (Err(note), _) => self.summary.notes.push(note),
+                (Ok(_), None) => return Step::Done,
+            }
+        }
+    }
+
+    /// The window of the last step is open.
+    pub fn opened(&mut self) {
+        if std::mem::take(&mut self.open) {
+            self.summary.restored += 1;
+        }
+    }
+
+    /// The window of the last step could not be opened.
+    pub fn failed(&mut self, note: Note) {
+        if std::mem::take(&mut self.open) {
+            self.summary.notes.push(note);
+        }
+    }
+
+    /// A window was opened outside the steps (the one built in place of
+    /// the start's own window).
+    pub fn opened_in_place(&mut self) {
+        self.summary.restored += 1;
+    }
+
+    /// A window outside the steps could not be opened.
+    pub fn failed_in_place(&mut self, note: Note) {
+        self.summary.notes.push(note);
+    }
+
+    /// What was done so far.
+    #[must_use]
+    pub fn summary(&self) -> &Summary {
+        &self.summary
+    }
+}
+
+// -------------------------------------------------------------- the files
+
+#[cfg(target_os = "linux")]
+pub use files::{Found, finish, forget, look};
+
+#[cfg(target_os = "linux")]
+mod files {
+    use std::io;
+    use std::path::Path;
+
+    use super::{Plan, plan};
+    use crate::window_registry::store::{FOLDER, Orphan, Store};
+    use crate::window_registry::{Document, Recorder, now_ms};
+
+    /// The records a scan found and what a restore of them would open.
+    /// The records are held while this value lives: no other process can
+    /// take them.
+    #[derive(Debug)]
+    pub struct Found {
+        orphans: Vec<Orphan>,
+        /// The windows to open.
+        pub plan: Plan,
+        /// Records that looked in use. Not final: see
+        /// [`SECOND_LOOK`](super::SECOND_LOOK).
+        pub running: usize,
+        /// The folder held no more entries than one scan reads. When
+        /// `false` a record that names another as already restored may
+        /// not have been seen, so nothing is restored without a question.
+        pub complete: bool,
+    }
+
+    /// Reads the records under `state_dir`. `None` when the registry's
+    /// folder does not exist: nothing is created by looking. A record
+    /// that holds no window a restore can open is deleted here; such a
+    /// record has nothing to offer at any later start either.
+    pub fn look(state_dir: &Path, max_windows: u32) -> io::Result<Option<Found>> {
+        if !state_dir.join(FOLDER).is_dir() {
+            return Ok(None);
+        }
+        let scan = Store::open(state_dir)?.scan(now_ms())?;
+        let mut orphans = Vec::new();
+        for o in scan.orphans {
+            if plan(&[o.document()], max_windows).windows.is_empty() {
+                let _ = o.delete();
+            } else {
+                orphans.push(o);
+            }
+        }
+        let docs: Vec<&Document> = orphans.iter().map(Orphan::document).collect();
+        let plan = plan(&docs, max_windows);
+        Ok(Some(Found {
+            orphans,
+            plan,
+            running: scan.running,
+            complete: scan.complete,
+        }))
+    }
+
+    impl Found {
+        /// Whether there is a window to bring back.
+        #[must_use]
+        pub fn any(&self) -> bool {
+            !self.plan.windows.is_empty()
+        }
+
+        /// Whether the restore may run without a question (spec 3.6 and
+        /// the scan's limit).
+        #[must_use]
+        pub fn automatic(&self) -> bool {
+            self.complete && self.plan.automatic()
+        }
+
+        /// Counts one more started restore in every record, before the
+        /// first window opens: a restore that ends the process is then
+        /// known at the next start.
+        pub fn begin(&mut self) -> io::Result<()> {
+            for o in &mut self.orphans {
+                o.bump_attempts()?;
+            }
+            Ok(())
+        }
+
+        /// The held records, for [`finish`].
+        #[must_use]
+        pub fn into_orphans(self) -> Vec<Orphan> {
+            self.orphans
+        }
+
+        /// The plan, for a [`Run`](super::Run), and the held records, for
+        /// [`finish`].
+        #[must_use]
+        pub fn into_parts(self) -> (Plan, Vec<Orphan>) {
+            (self.plan, self.orphans)
+        }
+    }
+
+    /// Ends a restore whose windows are open: each record is first named
+    /// in this process's own record as restored, then deleted. Call it
+    /// after recording was turned on and every open window reported, so
+    /// that the windows are in this process's record before the old one
+    /// goes. With recording off the records are just deleted.
+    pub fn finish(orphans: Vec<Orphan>, recorder: &Recorder) {
+        for o in orphans {
+            let id = o.id();
+            if recorder.is_on() {
+                if recorder.adopt(id).is_err() {
+                    // The old record stays; its count of started
+                    // restores keeps it from coming back unasked twice.
+                    continue;
+                }
+                let _ = o.delete();
+                recorder.adoption_done(id);
+            } else {
+                let _ = o.delete();
+            }
+        }
+    }
+
+    /// Deletes every record no process holds (`restore.windows = "off"`,
+    /// "Don't ask again"). Returns how many records were left because
+    /// they looked in use; the caller looks once more later when that is
+    /// not zero. Nothing is created when the folder does not exist.
+    pub fn forget(state_dir: &Path) -> io::Result<usize> {
+        if !state_dir.join(FOLDER).is_dir() {
+            return Ok(0);
+        }
+        let store = Store::open(state_dir)?;
+        store.delete_orphans()?;
+        let scan = store.scan(now_ms())?;
+        let left = scan.running;
+        for o in scan.orphans {
+            let _ = o.delete();
+        }
+        Ok(left)
+    }
+}
+
+#[cfg(test)]
+mod tests;

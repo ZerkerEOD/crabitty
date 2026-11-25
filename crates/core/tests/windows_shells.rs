@@ -87,6 +87,7 @@ impl Session {
             command: Vec::new(),
             working_directory: None,
             size,
+            notes: Vec::new(),
         };
         let var = |k: &str| std::env::var_os(k);
         let pane = spawn_request_with(

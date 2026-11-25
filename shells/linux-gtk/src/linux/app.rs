@@ -74,7 +74,7 @@ pub(crate) struct App {
     pub(crate) waker: Arc<GlibWaker>,
     injected: Vec<OsString>,
     /// The first launch's options (config file, `-o`), for new windows.
-    base: LaunchOptions,
+    pub(crate) base: LaunchOptions,
     listener: RefCell<Option<crabitty_ipc::Listener>>,
     server: RefCell<Option<crabitty_ipc::Server>>,
     /// Requests to hand a window over whose outcome is not known yet.
@@ -94,6 +94,8 @@ pub(crate) struct App {
     /// Notifications approved before the first frame (sent after it).
     early_notifications: RefCell<Vec<DesktopNotification>>,
     pub(crate) hooks: RefCell<AppHooks>,
+    /// The windows of an earlier run and this process's own record.
+    pub(crate) restore: super::restore::State,
 }
 
 impl std::fmt::Debug for App {
@@ -132,6 +134,7 @@ impl App {
             started: Cell::new(false),
             early_notifications: RefCell::new(Vec::new()),
             hooks: RefCell::new(AppHooks::default()),
+            restore: super::restore::State::default(),
         });
         let weak = Rc::downgrade(&app);
         waker::set_handler(Some(Box::new(move || {
@@ -188,6 +191,7 @@ impl App {
     /// A window closed. The last one ends the process.
     pub(crate) fn window_closed(&self, shell: &Rc<Shell>) {
         self.shells.borrow_mut().retain(|s| !Rc::ptr_eq(s, shell));
+        super::restore::window_closed(self, shell);
         if let Some(id) = shell.window_id() {
             self.instance.borrow_mut().remove_window(id);
         }
@@ -221,8 +225,10 @@ impl App {
                 .rfind(|e| matches!(e, crabitty_config::ReloadEvent::Applied { .. }))
             {
                 super::window_style::changed(&config.colors, apply::window_look(&config.window));
+                super::restore::config_reloaded(self, config);
             }
         }
+        super::restore::on_wake(self);
         self.serve_requests();
     }
 
@@ -235,6 +241,7 @@ impl App {
         if self.started.replace(true) {
             return;
         }
+        super::restore::after_first_frame(self);
         let Some((info, config, faces)) =
             shell.with_term(|t, _| (t.take_startup_info(), t.config().clone(), t.cached_faces()))
         else {
@@ -535,6 +542,20 @@ impl App {
         self: &Rc<Self>,
         request: &WindowRequest,
     ) -> Result<Rc<Shell>, String> {
+        let shell = self.build_window(request, None)?;
+        shell.mark_mapped_on_map();
+        shell.present_with(request.activation_token.as_deref());
+        Ok(shell)
+    }
+
+    /// Builds the window [`open_window`](Self::open_window) shows, not
+    /// yet shown. `grid`: columns and rows instead of the configured
+    /// size (a window that comes back).
+    pub(crate) fn build_window(
+        self: &Rc<Self>,
+        request: &WindowRequest,
+        grid: Option<(u16, u16)>,
+    ) -> Result<Rc<Shell>, String> {
         let options = LaunchOptions {
             config: self.base.config.clone(),
             overrides: self.base.overrides.clone(),
@@ -552,7 +573,8 @@ impl App {
         let prepared = bridge::prepare_from(startup, &options, &self.injected, waker);
         let session = prepared.session.clone();
         let display = gdk::Display::default().ok_or("no display")?;
-        let (term, size) = bridge::build(prepared, &display).map_err(|e| e.to_string())?;
+        let (term, size) =
+            bridge::build_sized(prepared, &display, grid, 1).map_err(|e| e.to_string())?;
         let shell = self.add_window(
             term,
             size,
@@ -564,8 +586,6 @@ impl App {
             // A session window (remote-sessions 10.1, 10.2).
             shell.with_term(|t, host| t.open_session_window(host, request));
         }
-        shell.mark_mapped_on_map();
-        shell.present_with(request.activation_token.as_deref());
         Ok(shell)
     }
 

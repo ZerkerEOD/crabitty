@@ -1257,6 +1257,26 @@ impl Shell {
         pop.popup();
     }
 
+    /// Takes down a window that was built and never shown (closing does
+    /// nothing to a window the toolkit never realized): its panes end and
+    /// the process forgets it.
+    pub(crate) fn discard(self: &Rc<Self>) {
+        self.closing.set(true);
+        self.with_state(|st, _| st.term.shutdown());
+        for timer in [&self.wake_timer, &self.redraw_timer] {
+            if let Some((_, id)) = timer.borrow_mut().take() {
+                id.remove();
+            }
+        }
+        if let Some(p) = self.popover.borrow_mut().take() {
+            p.unparent();
+        }
+        if let Some(app) = self.app() {
+            app.window_closed(self);
+        }
+        self.window.destroy();
+    }
+
     /// Closes the window from a fresh main-loop turn.
     pub(crate) fn close_later(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
@@ -1754,6 +1774,16 @@ impl Host for HostRef<'_> {
             }
         });
         true
+    }
+
+    fn restore_windows(&mut self) {
+        self.shell.record(|| "restore_windows".into());
+        let s = self.shell.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(app) = s.app() {
+                super::restore::requested(&app);
+            }
+        });
     }
 
     fn show_about(&mut self) {

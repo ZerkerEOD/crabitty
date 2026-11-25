@@ -3,6 +3,7 @@
 //! ```text
 //! <binary> [--config PATH] [-o KEY=VALUE]... [--working-directory DIR]
 //!          [--profile NAME] [--tab] [--new-instance]
+//!          [--restore | --no-restore]
 //!          [--startup-trace[=PATH]] [--exit-after first-frame|first-content]
 //!          [-e PROGRAM [ARGS...]]
 //! <binary> +import-theme FILE [--name NAME] [--force]
@@ -76,6 +77,11 @@ pub struct LaunchOptions {
     /// and `new --window`). For a new session, `profile`,
     /// `working_directory` and `command` describe its first pane.
     pub session: Option<SessionWindow>,
+    /// `--restore` (`Some(true)`): bring back the windows of the last run
+    /// whatever `restore.windows` says. `--no-restore` (`Some(false)`):
+    /// leave them alone at this start. The last one given counts. Only a
+    /// process that shows its own first window looks at it.
+    pub restore: Option<bool>,
 }
 
 /// A session window to open (remote-sessions spec 8.3): what `--window`
@@ -208,6 +214,7 @@ pub fn usage() -> String {
     format!(
         "usage: {0} [--config PATH] [-o KEY=VALUE]... [--working-directory DIR]\n\
          \x20      [--profile NAME] [--tab] [--new-instance]\n\
+         \x20      [--restore | --no-restore]\n\
          \x20      [--startup-trace[=PATH]] [--exit-after first-frame|first-content]\n\
          \x20      [--session [--session-host HOST] [--session-name NAME] [--session-new]\n\
          \x20       [--session-paired NAME [--session-via direct|hosted]]\n\
@@ -398,6 +405,8 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
             }
             "--tab" => opts.tab = true,
             "--new-instance" => opts.new_instance = true,
+            "--restore" => opts.restore = Some(true),
+            "--no-restore" => opts.restore = Some(false),
             "--session" => {
                 opts.session.get_or_insert_default();
             }
@@ -1733,6 +1742,27 @@ mod tests {
     }
 
     #[test]
+    fn restore_flags() {
+        let run = |args: &[&str]| match parse(args) {
+            Ok(Invocation::Run(o)) => o,
+            other => panic!("{args:?}: {other:?}"),
+        };
+        assert_eq!(run(&[]).restore, None);
+        assert_eq!(run(&["--restore"]).restore, Some(true));
+        assert_eq!(run(&["--no-restore"]).restore, Some(false));
+        // The last one given counts.
+        assert_eq!(run(&["--restore", "--no-restore"]).restore, Some(false));
+        assert_eq!(run(&["--no-restore", "--restore"]).restore, Some(true));
+        // After `-e` the words belong to the program.
+        let o = run(&["-e", "sh", "--restore"]);
+        assert_eq!(o.restore, None);
+        assert_eq!(o.command, ["sh", "--restore"]);
+        // Neither flag starts a process of its own.
+        assert!(!run(&["--restore"]).bypasses_instance());
+        assert!(!run(&["--no-restore"]).bypasses_instance());
+    }
+
+    #[test]
     fn bypasses() {
         for args in [
             &["--new-instance"][..],
@@ -1818,6 +1848,8 @@ mod tests {
             "--profile",
             "--tab",
             "--new-instance",
+            "--restore",
+            "--no-restore",
             "+import-theme",
             "+terminfo",
             "--exit-after",
