@@ -54,6 +54,11 @@ getrandom = "0.2.17"
 # workspace dependency already (session-proto's codec, session-client);
 # MIT OR Apache-2.0.
 sha2.workspace = true
+# Wiping of typed input that is kept for a moment and may be a password
+# (the gated pane's unwritten input, a window's held input during a
+# hand-over, the pairing dialog's secret). Already in the workspace graph
+# (keychain, crypto, the GUI crate). Apache-2.0 OR MIT.
+zeroize = "1.9.1"
 
 # The startup trace reads CLOCK_MONOTONIC, CLOCK_BOOTTIME and the clock tick
 # rate through rustix's safe wrappers (already in the graph through the pty

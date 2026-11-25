@@ -132,11 +132,8 @@ impl std::fmt::Debug for Quiet {
 
 impl Drop for Quiet {
     fn drop(&mut self) {
-        // Typed input may be a secret. Overwritten in place; `black_box`
-        // keeps the store from being optimised away as far as the
-        // language promises without `unsafe`.
-        self.pending.fill(0);
-        std::hint::black_box(&mut self.pending);
+        // Typed input may be a secret.
+        zeroize::Zeroize::zeroize(&mut self.pending);
     }
 }
 

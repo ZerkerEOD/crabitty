@@ -162,10 +162,8 @@ impl Drop for WindowName {
     }
 }
 
-/// Bytes that may be a password being typed: overwritten when dropped and
-/// when the buffer moves. (The core has no wiping type of its own; this is
-/// the same store the gated pane uses, as far as the language promises
-/// without `unsafe`.)
+/// Bytes that may be a password being typed: wiped when dropped and when
+/// the buffer moves.
 #[derive(Default)]
 pub(super) struct Wiped(Vec<u8>);
 
@@ -189,9 +187,9 @@ impl Wiped {
     }
 }
 
+/// Wipes the whole store, spare room included, and leaves it empty.
 fn wipe(bytes: &mut Vec<u8>) {
-    bytes.fill(0);
-    std::hint::black_box(bytes);
+    zeroize::Zeroize::zeroize(bytes);
 }
 
 impl Drop for Wiped {

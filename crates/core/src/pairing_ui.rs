@@ -76,9 +76,7 @@ impl std::fmt::Debug for SecretString {
 
 impl Drop for SecretString {
     fn drop(&mut self) {
-        let mut b = std::mem::take(&mut self.0).into_bytes();
-        b.fill(0);
-        std::hint::black_box(&b);
+        zeroize::Zeroize::zeroize(&mut self.0);
     }
 }
 
