@@ -547,21 +547,25 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
         ];
     });
     refresh(&shell);
+    // The window's own name is in the status area too (first, and the
+    // first to give way): the plugins' segments are the rest.
+    let segments = |t: &crabitty_core::window::TerminalWindow| {
+        let name = t.window_name().to_owned();
+        t.chrome_model()
+            .status
+            .into_iter()
+            .filter(|s| s.text != name)
+            .map(|s| s.text)
+            .collect::<Vec<_>>()
+    };
     let shown = wait(patient(3), || {
         shell
-            .with_term(|t, _| t.chrome_model().status.len() == 2)
+            .with_term(|t, _| segments(t).len() == 2)
             .unwrap_or(false)
     })
     .await;
     let texts = shell
-        .with_term(|t, _| {
-            t.chrome_model()
-                .status
-                .iter()
-                .map(|s| s.text.clone())
-                .collect::<Vec<_>>()
-                .join("|")
-        })
+        .with_term(|t, _| segments(t).join("|"))
         .unwrap_or_default();
     say(&lines, "status_shown", format!("{shown} {texts}"));
     // The segment with an action (the plugin id orders the two).
