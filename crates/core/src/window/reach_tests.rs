@@ -9,8 +9,8 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use super::super::reach::{
-    ANSWER_WITHIN, HandoverReport, PARENT_STEPS, Pending, STILL_CHECKED, WindowFacts, parent_of,
-    pick, window_of,
+    ANSWER_WITHIN, HandoverReport, PARENT_STEPS, Pending, STILL_CHECKED, WindowFacts, inside,
+    parent_of, pick, window_of,
 };
 use super::super::sessions_ui::Daemon as Listed;
 use super::{ECHO, End, Plan, Rig, TICK};
@@ -34,6 +34,30 @@ fn facts(id: u64, name: &str, session: bool, pids: &[u32]) -> WindowFacts {
 fn chain(pairs: &[(u32, u32)]) -> impl Fn(u32) -> Option<u32> {
     let map: HashMap<u32, u32> = pairs.iter().copied().collect();
     move |p| map.get(&p).copied()
+}
+
+#[test]
+fn inside_is_true_only_for_a_process_under_a_plain_window() {
+    use crabitty_ipc::Response;
+    let windows = [
+        facts(1, "work-1", false, &[100]),
+        facts(2, "build", true, &[]),
+    ];
+    let up = chain(&[(300, 200), (200, 100), (900, 800)]);
+    // A pane's own program, and a program started two steps under it.
+    assert_eq!(inside(&windows, Some(100), &up), Response::Inside(true));
+    assert_eq!(inside(&windows, Some(300), &up), Response::Inside(true));
+    // A process elsewhere, one whose parents are not known, and a peer
+    // the socket could not name.
+    assert_eq!(inside(&windows, Some(900), &up), Response::Inside(false));
+    assert_eq!(inside(&windows, Some(555), &up), Response::Inside(false));
+    assert_eq!(inside(&windows, None, &up), Response::Inside(false));
+    // A session window lists no programs: nothing is found in it.
+    assert_eq!(
+        inside(&[facts(2, "build", true, &[])], Some(100), &up),
+        Response::Inside(false)
+    );
+    assert_eq!(inside(&[], Some(100), &up), Response::Inside(false));
 }
 
 #[test]

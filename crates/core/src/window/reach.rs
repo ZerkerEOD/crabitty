@@ -135,6 +135,19 @@ pub fn listing(windows: &[WindowFacts]) -> crabitty_ipc::Response {
     )
 }
 
+/// The answer to "does the requesting process run in one of the plain
+/// windows?": `peer` is that process as the socket reports it, never as a
+/// message says. A session window's panes run in the daemon, so a process
+/// in one of them is not found.
+#[must_use]
+pub fn inside(
+    windows: &[WindowFacts],
+    peer: Option<u32>,
+    parent: &dyn Fn(u32) -> Option<u32>,
+) -> crabitty_ipc::Response {
+    crabitty_ipc::Response::Inside(peer.and_then(|p| window_of(windows, p, parent)).is_some())
+}
+
 /// The plain window a hand-over request means, or why none: `window` is
 /// its name (`None`: the window the requesting process runs in), `peer`
 /// the requesting process as the socket reports it (never as the message

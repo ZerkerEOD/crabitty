@@ -392,6 +392,12 @@ impl App {
                 inc.reply(reach::listing(&facts));
                 return;
             }
+            // Read from the socket's peer and its parents: the request
+            // carries nothing.
+            WindowsRequest::Inside => {
+                inc.reply(reach::inside(&facts, inc.peer_pid, &reach::parent_of));
+                return;
+            }
             WindowsRequest::Promote(p) => p,
         };
         // Which window the requester runs in is read from the socket's

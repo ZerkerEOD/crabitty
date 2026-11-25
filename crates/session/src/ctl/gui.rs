@@ -67,7 +67,7 @@ impl Gui for Live {
             // The reason is the instance's text; a title or a name in it
             // is what a program wrote.
             Ok(Response::Failed(why)) => Err(sanitize(&why, MESSAGE_MAX)),
-            Ok(Response::Done | Response::Windows(_)) => Err(format!(
+            Ok(Response::Done | Response::Windows(_) | Response::Inside(_)) => Err(format!(
                 "the running {} gave an answer that does not fit the request",
                 crabitty_brand::PRODUCT_NAME
             )),

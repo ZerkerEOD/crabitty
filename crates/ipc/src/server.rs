@@ -20,9 +20,10 @@
 //! [`InstanceRequest`] are unchanged, so a shell that knows nothing of
 //! sessions keeps working.
 //!
-//! Version 3: `Windows` and `Promote` go to a third queue
+//! Version 3: `Windows`, `Promote` and `Inside` go to a third queue
 //! ([`Server::try_next_windows`], [`IncomingWindows`]) when the shell
-//! serves them ([`ServeOptions::windows`]). A `Promote` is answered when
+//! serves them ([`ServeOptions::windows`]). An `Inside` is answered from
+//! [`IncomingWindows::peer_pid`], never from anything the client sent. A `Promote` is answered when
 //! the hand-over's outcome is known, so its connection waits up to
 //! [`PROMOTE_REPLY_TIMEOUT`] instead of [`REPLY_TIMEOUT`]; the UI thread
 //! never waits, it replies when it knows. At most [`MAX_PROMOTES`] such
@@ -50,7 +51,7 @@ pub struct ServeOptions {
     /// [`Server::try_next_session`]; without it they are answered
     /// [`Response::Failed`] at once.
     pub sessions: bool,
-    /// Queue `Windows` and `Promote` requests (version 3) for
+    /// Queue `Windows`, `Promote` and `Inside` requests (version 3) for
     /// [`Server::try_next_windows`]; without it they are answered
     /// [`Response::Failed`] at once.
     pub windows: bool,
@@ -62,7 +63,8 @@ pub struct ServeOptions {
 /// The message for an `OpenSession` a shell does not serve.
 pub(crate) const NO_SESSIONS: &str = "this instance cannot open session windows";
 
-/// The message for a `Windows` or `Promote` a shell does not serve.
+/// The message for a `Windows`, `Promote` or `Inside` a shell does not
+/// serve.
 pub(crate) const NO_WINDOWS: &str = "this instance cannot list its windows or hand them over";
 
 /// The message when a hand-over's outcome is not known in time.
@@ -76,14 +78,15 @@ pub(crate) const PROMOTE_BUSY: &str = "too many hand-overs are waiting for their
 /// answered [`Response::Failed`] at once.
 pub(crate) const MAX_PROMOTES: usize = 4;
 
-/// A `Windows` or `Promote` request waiting for the UI thread (version 3).
+/// A `Windows`, `Promote` or `Inside` request waiting for the UI thread
+/// (version 3).
 #[derive(Debug)]
 pub struct IncomingWindows {
     /// What the client asked for, validated.
     pub request: WindowsRequest,
-    /// As [`Incoming::peer_pid`]. A `Promote` is judged by it: which
-    /// window the requester runs in is found from this process id, never
-    /// from the message.
+    /// As [`Incoming::peer_pid`]. A `Promote` and an `Inside` are judged
+    /// by it: which window the requester runs in is found from this
+    /// process id, never from the message.
     pub peer_pid: Option<u32>,
     /// As [`Incoming::received`].
     pub received: Instant,
@@ -224,7 +227,7 @@ impl Server {
         self.sessions.try_recv().ok()
     }
 
-    /// The next queued `Windows` or `Promote` request, if any (UI thread,
+    /// The next queued `Windows`, `Promote` or `Inside` request, if any (UI thread,
     /// after a wake; only with [`ServeOptions::windows`]).
     pub fn try_next_windows(&self) -> Option<IncomingWindows> {
         self.windows.try_recv().ok()
@@ -550,6 +553,13 @@ mod tests {
                                 i.reply(Response::Windows(listed2.lock().unwrap().clone()));
                                 continue;
                             }
+                            WindowsRequest::Inside => {
+                                // This stand-in's one window holds the
+                                // test process and nothing else.
+                                let inside = i.peer_pid == Some(std::process::id());
+                                i.reply(Response::Inside(inside));
+                                continue;
+                            }
                             WindowsRequest::Promote(p) => p.clone(),
                         };
                         let window = p.window.clone().unwrap_or_else(|| "own-1".into());
@@ -716,6 +726,7 @@ mod tests {
                 name: None,
                 nested: false,
             },
+            Request::Inside,
         ] {
             let (hello, response) = raw(&ep, vec![1, 2], &frame(&r));
             assert!(
@@ -916,10 +927,35 @@ mod tests {
     }
 
     #[test]
+    fn inside_is_answered_from_the_peer_process() {
+        let (_d, ep) = runtime("inside");
+        let ui = Ui::start(&ep, windows());
+        let t = Instant::now();
+        assert_eq!(
+            connect_at(&ep, &Request::Inside, APP).unwrap(),
+            Response::Inside(true)
+        );
+        assert!(t.elapsed() < REPLY_TIMEOUT, "{:?}", t.elapsed());
+        // The request has no fields: what the UI thread judges is the
+        // process id the socket reports.
+        let me = std::process::id();
+        assert_eq!(ui.seen(), [format!("windows Inside from Some({me})")]);
+        // Bytes after the request kind do not make it another request: the
+        // frame does not decode and the connection closes unanswered.
+        let (_, response) = raw(&ep, vec![3], &[2, 0, 0, 0, 5, 1]);
+        assert_eq!(response, None);
+        assert_eq!(ui.seen().len(), 1, "{:?}", ui.seen());
+    }
+
+    #[test]
     fn a_shell_without_windows_answers_failed_at_once() {
         let (_d, ep) = runtime("nowin");
         let ui = Ui::start(&ep, sessions());
-        for r in [Request::Windows, promote(Some("default-1"), None)] {
+        for r in [
+            Request::Windows,
+            promote(Some("default-1"), None),
+            Request::Inside,
+        ] {
             let t = Instant::now();
             assert_eq!(
                 connect_at(&ep, &r, APP).unwrap(),
@@ -982,7 +1018,7 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&ep).unwrap();
         let server = std::thread::spawn(move || {
             let mut read = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let (mut c, _) = listener.accept().unwrap();
                 c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let hello: ClientHello = read_frame(&mut c).unwrap();
@@ -1012,12 +1048,16 @@ mod tests {
             connect_at(&ep, &promote(Some("default-1"), None), APP),
             Err(IpcError::Incompatible)
         ));
+        assert!(matches!(
+            connect_at(&ep, &Request::Inside, APP),
+            Err(IpcError::Incompatible)
+        ));
         assert_eq!(
             connect_at(&ep, &session_request(), APP).unwrap(),
             Response::Done
         );
         let read = server.join().unwrap();
-        assert_eq!(read, [None, None, Some(session_request())]);
+        assert_eq!(read, [None, None, None, Some(session_request())]);
     }
 
     /// A version-1 server (hand-written: it accepts version 1 and reads the

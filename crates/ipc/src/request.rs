@@ -83,6 +83,10 @@ pub enum WindowsRequest {
     List,
     /// [`Request::Promote`].
     Promote(PromoteWindow),
+    /// [`Request::Inside`]: answer
+    /// [`Response::Inside`](crate::Response::Inside) from the peer's
+    /// process id.
+    Inside,
 }
 
 /// A validated [`Request::Promote`]: both names follow the name rule
@@ -107,7 +111,7 @@ pub(crate) enum Validated {
     Instance(InstanceRequest),
     /// `OpenSession` (version 2).
     Session(OpenSessionWindow),
-    /// `Windows` or `Promote` (version 3).
+    /// `Windows`, `Promote` or `Inside` (version 3).
     Windows(WindowsRequest),
 }
 
@@ -239,6 +243,7 @@ pub(crate) fn validate(req: Request) -> Result<Validated, String> {
     match req {
         Request::OpenSession(o) => validate_session(o).map(Validated::Session),
         Request::Windows => Ok(Validated::Windows(WindowsRequest::List)),
+        Request::Inside => Ok(Validated::Windows(WindowsRequest::Inside)),
         Request::Promote {
             window,
             keep_open,
@@ -265,9 +270,10 @@ pub(crate) fn validate(req: Request) -> Result<Validated, String> {
 
 fn validate_v1(req: Request) -> Result<InstanceRequest, String> {
     match req {
-        Request::OpenSession(_) | Request::Windows | Request::Promote { .. } => {
-            Err("not a version-1 request".into())
-        }
+        Request::OpenSession(_)
+        | Request::Windows
+        | Request::Promote { .. }
+        | Request::Inside => Err("not a version-1 request".into()),
         Request::Activate { activation_token } => Ok(InstanceRequest::Activate {
             activation_token: check_token(activation_token)?,
         }),
@@ -342,6 +348,10 @@ mod tests {
         assert_eq!(
             validate(Request::Windows).unwrap(),
             Validated::Windows(WindowsRequest::List)
+        );
+        assert_eq!(
+            validate(Request::Inside).unwrap(),
+            Validated::Windows(WindowsRequest::Inside)
         );
         assert_eq!(
             validate(Request::Promote {
