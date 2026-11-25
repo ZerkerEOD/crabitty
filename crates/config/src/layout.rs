@@ -1935,6 +1935,91 @@ pub fn user_layout_path(config_dir: &Path, name: &str) -> Option<PathBuf> {
     valid_layout_name(name).then(|| user_layouts_dir(config_dir).join(format!("{name}.toml")))
 }
 
+/// A number no other writer is likely to pick. The temporary file is
+/// created with "must not exist", so a guessed name makes the write fail,
+/// not follow.
+fn random() -> u64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.finish()
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+#[cfg(unix)]
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+/// Writes `text` as the file `name` in `dir`, readable by its owner only:
+/// whole in a file beside it first, which then takes the name. Without
+/// `replace`, a file that has the name stays as it is, and the answer is
+/// `false`. The one write of a layout file: the command line and the
+/// plugin host both save through it.
+pub fn write_layout_file(
+    dir: &Path,
+    name: &str,
+    text: &[u8],
+    replace: bool,
+) -> std::io::Result<bool> {
+    create_private_dir(dir)?;
+    let file = dir.join(name);
+    let temp = dir.join(format!(".{name}.{:016x}.tmp", random()));
+    let written = (|| {
+        use std::io::Write as _;
+        let mut new = create_private(&temp)?;
+        new.write_all(text)?;
+        new.sync_all()?;
+        drop(new);
+        if replace {
+            return std::fs::rename(&temp, &file).map(|()| true);
+        }
+        // A second name for the new file fails when the name is taken,
+        // which a rename would not.
+        match std::fs::hard_link(&temp, &file) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            // No second names in this folder: the name was free a moment
+            // ago, when the command looked.
+            Err(_) if std::fs::symlink_metadata(&file).is_err() => {
+                std::fs::rename(&temp, &file).map(|()| true)
+            }
+            Err(e) => Err(e),
+        }
+    })();
+    // Gone already when it took the name by a rename.
+    let _ = std::fs::remove_file(&temp);
+    written
+}
+
 /// One of the user's own layouts, for a list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListedLayout {
