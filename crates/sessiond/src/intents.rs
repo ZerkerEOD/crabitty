@@ -242,6 +242,7 @@ impl Actor {
                 Effect::TypeJob { pane, bytes } => {
                     if let Some(h) = self.pane_handle(wire_pane(pane)) {
                         h.write(bytes);
+                        self.pane_typed();
                     }
                 }
                 Effect::Respawn { pane } => {
