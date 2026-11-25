@@ -87,9 +87,13 @@ fn shape(w: &TerminalWindow) -> (Vec<u16>, Option<usize>) {
 
 #[test]
 fn a_window_comes_back_with_its_tabs_its_splits_and_its_folders_and_runs_no_command() {
-    let (a, record) = three_panes();
+    let (mut a, _) = three_panes();
+    // Names are unique in a process, and the windows of the other tests
+    // are in this one: a name none of them gets.
+    let name = "came-back-zq7";
+    assert!(a.w.set_window_name(name));
+    let record = a.only();
     let before = shape(&a.w);
-    let name = a.w.window_name().to_owned();
     let old: Vec<PaneId> = a.w.pane_ids();
     // The window is gone; its folders are still there.
     let Rig {

@@ -13,16 +13,18 @@
 //! starts nothing but a profile's own program; no command comes from a
 //! record, because a record holds none.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crabitty_config::layout::quoted;
 use crabitty_config::model::{RestorePlacement, RestoreWindows};
 use crabitty_config::remote::Resurrect;
+use crabitty_session_proto::layout::LayoutDoc;
 use crabitty_session_proto::msg::SessionInfo;
 
 use crate::launch::LaunchOptions;
+use crate::session_layout::{IdentityIds, SessionLayout};
 use crate::window_registry::{
     Document, MAX_WINDOWS, PaneRecord, Recorder, WindowKind, WindowRecord, WindowState, name_ok,
 };
@@ -213,15 +215,37 @@ fn pane_count(w: &WindowRecord) -> usize {
     }
 }
 
+/// Whether a plain window's record holds together: the saved document is
+/// a valid layout with nothing parked, and every pane of its tabs has
+/// exactly one record. A window is built only from such a record, so one
+/// that fails here is counted as not opened before any window exists.
+#[must_use]
+pub fn holds_together(layout: &LayoutDoc, panes: &[PaneRecord]) -> bool {
+    if panes.is_empty()
+        || panes.len() > MAX_PANES
+        || layout.panes.len() != panes.len()
+        || !layout.tray.is_empty()
+    {
+        return false;
+    }
+    let Ok(built) = SessionLayout::from_doc(layout, &mut IdentityIds) else {
+        return false;
+    };
+    let shown: HashSet<u64> = built.pane_ids().iter().map(|p| p.0).collect();
+    let recorded: HashSet<u64> = panes.iter().map(|p| p.pane).collect();
+    recorded.len() == panes.len() && shown == recorded
+}
+
 /// Whether a record's window can be opened at all: its names pass the
-/// record's own checks once more.
+/// record's own checks once more, and a plain window's record holds
+/// together.
 fn usable(w: &WindowRecord) -> bool {
     match &w.kind {
         WindowKind::Plain {
             name,
             layout,
             panes,
-        } => name_ok(name) && !panes.is_empty() && layout.panes.len() == panes.len(),
+        } => name_ok(name) && holds_together(layout, panes),
         WindowKind::Session { name, .. } => name_ok(name),
         WindowKind::Remote { .. } | WindowKind::Tmux { .. } => false,
     }

@@ -516,6 +516,46 @@ fn a_window_whose_names_fail_the_checks_is_not_opened() {
 }
 
 #[test]
+fn a_plain_window_whose_record_does_not_hold_together_is_not_opened() {
+    let panes_of = |w: &mut WindowRecord, f: &dyn Fn(&mut LayoutDoc, &mut Vec<PaneRecord>)| {
+        if let WindowKind::Plain { layout, panes, .. } = &mut w.kind {
+            f(layout, panes);
+        }
+    };
+    // Two records for one pane.
+    let mut twice = plain("t", &[&[1, 2]]);
+    panes_of(&mut twice, &|_, panes| panes[1].pane = 1);
+    // A record for a pane no tab shows.
+    let mut stranger = plain("s", &[&[1, 2]]);
+    panes_of(&mut stranger, &|_, panes| panes[0].pane = 99);
+    // No tab at all.
+    let mut empty = plain("e", &[&[1]]);
+    panes_of(&mut empty, &|layout, _| layout.tabs.clear());
+    // A tab whose focused pane is not in it.
+    let mut lost = plain("l", &[&[1]]);
+    panes_of(&mut lost, &|layout, _| {
+        layout.tabs[0].focused = wire::PaneId(7);
+    });
+    for w in [&twice, &stranger, &empty, &lost] {
+        let WindowKind::Plain { layout, panes, .. } = &w.kind else {
+            unreachable!()
+        };
+        assert!(!holds_together(layout, panes), "{w:?}");
+    }
+    let good = plain("ok", &[&[1], &[2, 3]]);
+    let WindowKind::Plain { layout, panes, .. } = &good.kind else {
+        unreachable!()
+    };
+    assert!(holds_together(layout, panes));
+
+    let d = doc(1, NOW, vec![twice, stranger, empty, lost, good]);
+    let p = plan(&[&d], 16);
+    assert_eq!(names(&p), ["ok"]);
+    assert_eq!(p.notes, vec![Note::NotOpened; 4]);
+    assert_eq!(p.found, 5);
+}
+
+#[test]
 fn a_record_that_failed_twice_is_not_restored_without_a_question() {
     let mut d = doc(1, NOW, vec![plain("a", &[&[1]])]);
     d.attempts = 1;
@@ -1206,6 +1246,8 @@ mod files {
         // A running process's record stays.
         let recorder = Recorder::manual();
         recorder.enable(state.dir()).unwrap();
+        // A process has a record once it has something to write.
+        recorder.adopt(InstanceId([9; 16])).unwrap();
         let own = recorder.instance_id().unwrap().to_hex();
         assert!(settled(|| {
             let left = forget(state.dir()).unwrap();
