@@ -751,6 +751,53 @@ impl TestDaemon {
         ceiling: Role,
         admin: bool,
     ) -> TestConn {
+        self.connect_with(
+            kind,
+            features,
+            PeerInfo {
+                kind: PeerKind::Local,
+                admin,
+                pid: Some(std::process::id()),
+                uid: crate::hardening::current_euid(),
+                bridge_addr: None,
+                device: None,
+                role_ceiling: ceiling,
+                scope: crabitty_session_transport::Scope::All,
+                account: None,
+            },
+        )
+    }
+
+    /// An in-process connection of a peer from another account
+    /// (`PeerKind::Shared`): never an admin, with this role ceiling, and
+    /// with these session names as its scope. It has the features a
+    /// guest's hello ends with. Like every in-process connection it
+    /// talks to the actor directly, so the checks of the connection's
+    /// reader and writer are not in its path.
+    #[must_use]
+    pub fn connect_guest(&self, kind: ClientKind, ceiling: Role, sessions: &[&str]) -> TestConn {
+        self.connect_with(
+            kind,
+            features::OFFERED & crate::conn::GUEST_FEATURES,
+            PeerInfo {
+                kind: PeerKind::Shared,
+                admin: false,
+                pid: Some(std::process::id()),
+                uid: Some(60_001),
+                bridge_addr: None,
+                device: None,
+                role_ceiling: ceiling,
+                scope: crabitty_session_transport::Scope::Sessions(
+                    sessions.iter().map(|s| (*s).to_owned()).collect(),
+                ),
+                account: Some("guest".into()),
+            },
+        )
+    }
+
+    /// An in-process connection of this peer.
+    #[must_use]
+    pub fn connect_with(&self, kind: ClientKind, features: u64, peer: PeerInfo) -> TestConn {
         let (tx, rx) = channel();
         let port = Arc::new(TestPort {
             tx: Mutex::new(tx),
@@ -765,15 +812,7 @@ impl TestDaemon {
                 features,
                 conformance_rev: crabitty_vt_core::CONFORMANCE_REV,
                 saved_state_version: crabitty_vt_core::snapshot::SAVED_STATE_VERSION,
-                peer: PeerInfo {
-                    kind: PeerKind::Local,
-                    admin,
-                    pid: Some(std::process::id()),
-                    uid: crate::hardening::current_euid(),
-                    bridge_addr: None,
-                    device: None,
-                    role_ceiling: ceiling,
-                },
+                peer: peer.normalized(),
                 exporter: None,
             },
         );

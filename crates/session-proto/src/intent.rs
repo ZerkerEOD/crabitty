@@ -303,7 +303,9 @@ pub enum IntentOutcome {
     NeedsConfirm(String),
     /// An id in the intent no longer exists: re-read the layout.
     Stale,
-    /// Refused for this client's role (read-only).
+    /// Refused for this client's role or rights: a read-only client, or
+    /// an intent that takes an admin (renaming the session, its size
+    /// policy) from a client that is not one.
     Forbidden,
     /// Over the 50 intents per second rate.
     Limited,

@@ -1959,6 +1959,7 @@ impl Link {
             Some(PeerKind::Ssh) => "ssh",
             Some(PeerKind::Tls) => "tls",
             Some(PeerKind::Broker) => "broker",
+            Some(PeerKind::Shared) => "shared",
             Some(PeerKind::Local) | None => "local",
         }
     }

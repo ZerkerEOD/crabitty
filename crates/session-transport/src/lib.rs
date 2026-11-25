@@ -156,6 +156,35 @@ pub enum PeerKind {
     Tls,
     /// Phase 6: the hosted broker.
     Broker,
+    /// Another account of this machine, let in by the owner's sharing
+    /// list. Never an admin; in every rule that looks at the kind it is
+    /// treated as the least trusted kind, never as [`PeerKind::Local`].
+    Shared,
+}
+
+/// Which sessions a peer may see and attach to.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// Every session of the daemon: every peer that is not
+    /// [`PeerKind::Shared`].
+    All,
+    /// Only the sessions with these names (1 to 64 valid session names).
+    /// A name is matched whole; a session created or renamed later under
+    /// a listed name is inside the scope, one renamed away is outside.
+    Sessions(Vec<String>),
+}
+
+impl Scope {
+    /// Whether a session called `name` is inside this scope by its name
+    /// alone. The daemon adds its own rules for the sessions a shared
+    /// peer never sees.
+    #[must_use]
+    pub fn names(&self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Sessions(names) => names.iter().any(|n| n == name),
+        }
+    }
 }
 
 /// A paired device (Phase 6; always `None` in Phase 5).
@@ -182,6 +211,12 @@ pub struct PeerInfo {
     pub device: Option<DeviceRef>,
     /// The highest role this peer may attach with.
     pub role_ceiling: Role,
+    /// The sessions this peer may see: [`Scope::All`] for every peer that
+    /// is not [`PeerKind::Shared`].
+    pub scope: Scope,
+    /// The account name of a [`PeerKind::Shared`] peer, as the daemon
+    /// resolved it from the peer's uid; `None` for every other kind.
+    pub account: Option<String>,
 }
 
 impl PeerInfo {
@@ -195,6 +230,8 @@ impl PeerInfo {
             bridge_addr: None,
             device: None,
             role_ceiling: Role::ReadWrite,
+            scope: Scope::All,
+            account: None,
         }
     }
 }
@@ -204,16 +241,16 @@ impl PeerInfo {
     /// a connection that [`Listener::accept`] returned (spec 4.2 item 3,
     /// 7.2): `kind` [`PeerKind::Ssh`], `bridge_addr` the preamble's address
     /// (`None` when empty); `pid` (the bridge process), `uid`, `admin`,
-    /// `device` and `role_ceiling` unchanged. `accept` itself never reads
+    /// `device`, `role_ceiling`, `scope` and `account` unchanged. `accept` itself never reads
     /// a byte, so it always answers [`PeerKind::Local`]; the connection
     /// reader (WP-STREAM) calls this once it has parsed the preamble. The
     /// address is same-uid input: for the access log only, never a
     /// decision input.
     ///
     /// Only a [`PeerKind::Local`] peer can come through the bridge: for any
-    /// other peer (a TLS or broker connection whose first bytes look like
-    /// a preamble) the peer is returned unchanged, so a network peer can
-    /// never make itself an SSH peer (supporter-services spec 6.6 refuses
+    /// other peer (a TLS, broker or shared connection whose first bytes
+    /// look like a preamble) the peer is returned unchanged, so a network
+    /// or shared peer can never make itself an SSH peer (supporter-services spec 6.6 refuses
     /// `EnrollOverSsh` and friends on network paths by kind).
     #[must_use]
     pub fn via_bridge(&self, p: &preamble::Preamble) -> Self {
@@ -225,6 +262,19 @@ impl PeerInfo {
             bridge_addr: (!p.addr.is_empty()).then(|| p.addr.clone()),
             ..self.clone()
         }
+    }
+}
+
+impl PeerInfo {
+    /// The peer as a daemon may rely on it: a peer of kind
+    /// [`PeerKind::Shared`] is never an admin, whatever the transport
+    /// that built it said. Every other peer is returned as it is.
+    #[must_use]
+    pub fn normalized(mut self) -> Self {
+        if self.kind == PeerKind::Shared {
+            self.admin = false;
+        }
+        self
     }
 }
 

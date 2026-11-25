@@ -16,6 +16,7 @@ use crabitty_session_proto::ids::{ClientId, SessionId};
 use crabitty_session_proto::intent::SizePolicy;
 use crabitty_session_proto::layout::{LayoutDoc, PaneFacts};
 use crabitty_session_proto::msg::{SessionInfo, SessionTarget};
+use crabitty_session_transport::Scope;
 
 /// Longest session name (spec 8.2).
 pub const NAME_MAX: usize = 64;
@@ -43,6 +44,22 @@ pub fn pick_name(used: &dyn Fn(&str) -> bool) -> String {
         .find(|n| !used(n))
         .unwrap_or_default()
 }
+
+/// Whether a peer with this scope may see and attach to a session.
+/// Every session is inside [`Scope::All`]. A list of names holds a session
+/// only by its whole name, and never a dormant session or one that mirrors
+/// a tmux server: those are the owner's alone, whatever the list says.
+#[must_use]
+pub fn in_scope(scope: &Scope, name: &str, dormant: bool, tmux: bool) -> bool {
+    match scope {
+        Scope::All => true,
+        Scope::Sessions(_) => !dormant && !tmux && scope.names(name),
+    }
+}
+
+/// The one answer a shared peer gets for a session it may not see and for
+/// a session that does not exist: the two must not differ in a byte.
+pub const NO_SUCH_SESSION: &str = "no such session";
 
 /// Why a target named no session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,5 +271,31 @@ mod tests {
             resolve(&[], &SessionTarget::MostRecent),
             Err(TargetError::NotFound)
         );
+    }
+
+    #[test]
+    fn scopes() {
+        let all = Scope::All;
+        for (dormant, tmux) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(in_scope(&all, "work", dormant, tmux));
+        }
+        let listed = Scope::Sessions(vec!["work".into(), "demo".into()]);
+        assert!(in_scope(&listed, "work", false, false));
+        assert!(in_scope(&listed, "demo", false, false));
+        // A whole name, never a prefix, a longer name or another case.
+        for other in ["wor", "workshop", "Work", "", "play"] {
+            assert!(!in_scope(&listed, other, false, false), "{other:?}");
+        }
+        // Dormant sessions and tmux mirrors stay the owner's.
+        assert!(!in_scope(&listed, "work", true, false));
+        assert!(!in_scope(&listed, "work", false, true));
+        assert!(!in_scope(&listed, "work", true, true));
+        // An empty list holds nothing.
+        assert!(!in_scope(
+            &Scope::Sessions(Vec::new()),
+            "work",
+            false,
+            false
+        ));
     }
 }

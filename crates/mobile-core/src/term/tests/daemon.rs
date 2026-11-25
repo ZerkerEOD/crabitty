@@ -76,6 +76,8 @@ impl RefusingDaemon {
                 uid: None,
                 bridge_addr: None,
                 role_ceiling: crabitty_session_transport::Role::ReadOnly,
+                scope: crabitty_session_transport::Scope::All,
+                account: None,
                 device: None,
             },
         }

@@ -354,6 +354,8 @@ fn peer(kind: PeerKind, device: Option<&KeyId>) -> PeerInfo {
         bridge_addr: None,
         device: device.map(|k| DeviceRef { key_id: k.hex() }),
         role_ceiling: AttachRole::ReadWrite,
+        scope: crabitty_session_transport::Scope::All,
+        account: None,
     }
 }
 

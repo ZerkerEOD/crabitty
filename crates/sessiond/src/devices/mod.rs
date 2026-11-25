@@ -398,6 +398,8 @@ pub fn device_peer(kind: PeerKind, bridge_addr: Option<String>, e: &DeviceEntry)
             key_id: e.key_id().hex(),
         }),
         role_ceiling: ceiling(e.role),
+        scope: crabitty_session_transport::Scope::All,
+        account: None,
     }
 }
 
@@ -473,17 +475,25 @@ fn rank(r: DeviceRole) -> u8 {
 }
 
 /// `added_by` / the invitation's creator for a peer: its device key id,
-/// or `local` / `ssh`.
+/// or `local` / `ssh`. A shared peer never gets as far as a request that
+/// records this (it is no admin); it is named for what it is all the same.
 fn who(peer: &PeerInfo) -> String {
     match (&peer.device, peer.kind) {
         (Some(d), _) => d.key_id.clone(),
         (None, PeerKind::Ssh) => "ssh".into(),
-        _ => "local".into(),
+        (None, PeerKind::Shared) => "shared".into(),
+        (None, PeerKind::Local | PeerKind::Tls | PeerKind::Broker) => "local".into(),
     }
 }
 
+/// A peer that is not one of this machine's owner's own connections: a
+/// network peer, or another account on the shared socket (which has no
+/// device entry, so every rule below that asks for one refuses it).
 fn network(p: &PeerInfo) -> bool {
-    matches!(p.kind, PeerKind::Tls | PeerKind::Broker)
+    match p.kind {
+        PeerKind::Tls | PeerKind::Broker | PeerKind::Shared => true,
+        PeerKind::Local | PeerKind::Ssh => false,
+    }
 }
 
 /// The `DeviceInfo` of an entry (`this_device`: it is the asker's own).

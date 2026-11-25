@@ -22,7 +22,7 @@ use crabitty_vt_core::Screen;
 
 use crate::actor::{Actor, wire_pane};
 use crate::clients::StreamCmd;
-use crate::msg::ConnId;
+use crate::msg::{AccessAction, ConnId};
 
 /// Navigation an independent client keeps to itself (spec 5.5): its tab
 /// switches and focus moves never change the session.
@@ -35,6 +35,52 @@ pub fn is_navigation(i: &Intent) -> bool {
             | Intent::FocusDirection { .. }
             | Intent::CyclePane { .. }
     )
+}
+
+/// Whether a client must be an admin to send this intent: the session's
+/// name and its size policy are managed like the session itself.
+#[must_use]
+pub fn needs_admin(i: &Intent) -> bool {
+    matches!(
+        i,
+        Intent::RenameSession { .. } | Intent::SetSizePolicy { .. }
+    )
+}
+
+/// Whether a read-write peer from another account may send this intent:
+/// the layout of the session it shares (tabs, panes, focus, sizes, the
+/// tray, jobs), and nothing about the session itself. An allow list:
+/// every intent is named, and a new one does not compile until it is
+/// placed. Place it under `false` unless there is a reason and a test
+/// for the other.
+#[must_use]
+pub fn guest_intent_allowed(i: &Intent) -> bool {
+    match i {
+        Intent::NewTab(_)
+        | Intent::Split { .. }
+        | Intent::DuplicateTab { .. }
+        | Intent::CloseTab { .. }
+        | Intent::ClosePane { .. }
+        | Intent::GotoTab { .. }
+        | Intent::MoveTab { .. }
+        | Intent::RenameTab { .. }
+        | Intent::FocusPane { .. }
+        | Intent::FocusDirection { .. }
+        | Intent::CyclePane { .. }
+        | Intent::ResizePane { .. }
+        | Intent::DragDivider { .. }
+        | Intent::Equalize { .. }
+        | Intent::ToggleZoom { .. }
+        | Intent::Park { .. }
+        | Intent::RestoreParked { .. }
+        | Intent::DismissParked { .. }
+        | Intent::UndoPark { .. }
+        | Intent::ToggleTraySeen
+        | Intent::Job { .. }
+        | Intent::RespawnPane { .. }
+        | Intent::SetMonitor { .. } => true,
+        Intent::RenameSession { .. } | Intent::SetSizePolicy { .. } => false,
+    }
 }
 
 /// The most panes an intent can add (for the daemon-wide limit, spec 4.5;
@@ -77,6 +123,18 @@ impl Actor {
             self.intent_result(conn, id, IntentOutcome::Forbidden);
             return;
         }
+        // After the role: a guest's intents are the listed ones only, and
+        // the session's name and size policy take an admin from anybody.
+        let guest = slot.guest;
+        if (guest && !guest_intent_allowed(intent))
+            || (needs_admin(intent) && !self.may_manage(conn))
+        {
+            self.intent_result(conn, id, IntentOutcome::Forbidden);
+            return;
+        }
+        let Some(slot) = self.clients.get_mut(&cid) else {
+            return;
+        };
         if !slot.intents.allow(now) {
             self.intent_result(conn, id, IntentOutcome::Limited);
             return;
@@ -95,7 +153,10 @@ impl Actor {
             Intent::RenameSession { name } => {
                 let r = self.rename_for_intent(sid, name);
                 match r {
-                    Ok(()) => self.applied(conn, id, sid, Vec::new()),
+                    Ok(()) => {
+                        self.access(Some(conn), AccessAction::Rename, Some(sid), None);
+                        self.applied(conn, id, sid, Vec::new());
+                    }
                     Err(m) => self.intent_result(conn, id, IntentOutcome::Failed(m)),
                 }
                 return;
@@ -139,6 +200,9 @@ impl Actor {
         if let Some(s) = self.sessions.get_mut(&sid) {
             s.name = name.to_owned();
         }
+        // Before the new name is published: a guest that may not see it
+        // is gone first.
+        self.drop_guests_out_of_scope(sid);
         self.session_services_changed(sid);
         Ok(())
     }

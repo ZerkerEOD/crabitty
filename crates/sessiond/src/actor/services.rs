@@ -24,6 +24,7 @@ use crabitty_session_proto::msg::{
     SessionTarget,
 };
 use crabitty_session_proto::text;
+use crabitty_session_transport::PeerKind;
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::grid::RowId;
 
@@ -671,9 +672,15 @@ impl Actor {
     /// in-terminal client attached to the session. `false` when nobody
     /// showed it.
     pub(super) fn desktop(&mut self, session: Option<SessionId>, delivery: Notification) -> bool {
+        // A peer from another account is never shown the owner's
+        // notifications: not as the session's window, not as the fallback
+        // (which may be about a session outside its scope), not in its
+        // status line.
         let gui = |a: &Self, c: ConnId| {
-            a.h.port(c)
-                .is_some_and(|i| i.kind == crabitty_session_proto::msg::ClientKind::Gui)
+            a.h.port(c).is_some_and(|i| {
+                i.kind == crabitty_session_proto::msg::ClientKind::Gui
+                    && i.peer.kind != PeerKind::Shared
+            })
         };
         let in_session = session.and_then(|sid| {
             let s = self.sessions.get(&sid)?;
@@ -698,7 +705,11 @@ impl Actor {
         });
         // In-terminal clients of the session show it in their status line
         // (and as an OSC notification when configured), each of them.
-        let kind_of = |a: &Self, c: ConnId| a.h.port(c).map(|i| i.kind);
+        let kind_of = |a: &Self, c: ConnId| {
+            a.h.port(c)
+                .filter(|i| i.peer.kind != PeerKind::Shared)
+                .map(|i| i.kind)
+        };
         let terminals: Vec<ConnId> = session
             .and_then(|sid| self.sessions.get(&sid))
             .map(|s| {
@@ -736,7 +747,7 @@ impl Actor {
             );
             return;
         }
-        if !self.may_manage(conn) {
+        if !self.may_write(conn) {
             self.forbidden(conn);
             return;
         }
@@ -808,7 +819,7 @@ impl Actor {
     }
 
     pub(super) fn notify_test(&self, conn: ConnId, channel: String) {
-        if !self.may_manage(conn) {
+        if !self.may_write(conn) {
             self.forbidden(conn);
             return;
         }
@@ -936,7 +947,7 @@ impl Actor {
             );
             return None;
         }
-        if !self.may_manage(conn) {
+        if !self.may_write(conn) {
             self.forbidden(conn);
             return None;
         }
@@ -950,7 +961,7 @@ impl Actor {
     }
 
     pub(super) fn resurrect_request(&mut self, conn: ConnId, target: &SessionTarget) {
-        if !self.may_manage(conn) {
+        if !self.may_write(conn) {
             self.forbidden(conn);
             return;
         }
@@ -1421,7 +1432,9 @@ impl Actor {
     /// Whether the connection's peer is an admin of this daemon (every
     /// local and SSH peer; a device paired as admin, 4.3).
     pub(super) fn peer_is_admin(&self, conn: ConnId) -> bool {
-        self.h.port(conn).is_some_and(|i| i.peer.admin)
+        self.h
+            .port(conn)
+            .is_some_and(|i| i.peer.admin && i.peer.kind != PeerKind::Shared)
     }
 
     pub(super) fn conn_gone_from_services(&mut self, conn: ConnId) {
