@@ -116,7 +116,7 @@ mod tests {
         });
         assert_eq!(
             describe(&old, &Caps::toolkit()),
-            "This version of Hyprland is older than 0.55, so a window cannot be put back on its workspace. Windows come back with their size, and maximised or full screen, on the workspace you are on."
+            "This version of Hyprland is older than 0.56, so a window cannot be put back on its workspace. Windows come back with their size, and maximised or full screen, on the workspace you are on."
         );
     }
 

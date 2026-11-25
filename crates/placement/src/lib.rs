@@ -70,10 +70,13 @@ pub const MAX_DEPTH: usize = 32;
 /// So many failed requests in a row turn an adapter off.
 pub const MAX_FAILURES: u8 = 3;
 
-/// The oldest Hyprland the adapter speaks to.
+/// The oldest Hyprland the adapter speaks to. Hyprland's manual for 0.55
+/// lists no way to name the window in the calls that move one to a
+/// workspace, to a monitor or to a position; from 0.56 on it does. A
+/// call without the window would move whichever window has the focus.
 pub const HYPRLAND_MINIMUM: Version = Version {
     major: 0,
-    minor: 55,
+    minor: 56,
     patch: 0,
 };
 

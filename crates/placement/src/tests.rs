@@ -209,6 +209,9 @@ impl Drop for Fake {
 
 const VERSION_057: &str = r#"{"branch":"","commit":"0123456789abcdef0123456789abcdef01234567","version":"0.57.2","dirty":false,"commit_message":"version: bump","commit_date":"Thu Nov 5 12:00:00 2026","tag":"v0.57.2","commits":"7000","flags":[]}"#;
 
+const VERSION_056: &str =
+    r#"{"branch":"","commit":"0123","version":"0.56.1","dirty":false,"tag":"v0.56.1","flags":[]}"#;
+
 const VERSION_054: &str =
     r#"{"branch":"","commit":"0123","version":"0.54.2","dirty":false,"tag":"v0.54.2","flags":[]}"#;
 
@@ -383,6 +386,92 @@ fn a_window_is_found_and_moved_to_its_workspace() {
     );
 }
 
+/// A desktop that takes every call and puts the window a call names on
+/// the numbered workspace the call asks for.
+fn obeys(wins: Vec<Win>) -> Script {
+    const NAMES: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    world(wins, |wins, request| {
+        let number = request
+            .split_once("workspace = \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .and_then(|(n, _)| n.parse::<usize>().ok())
+            .filter(|n| *n < NAMES.len());
+        if let Some(n) = number {
+            for w in wins.iter_mut() {
+                if request.contains(&format!("address:0x{:x}\"", w.address)) {
+                    w.workspace = (i32::try_from(n).unwrap(), NAMES[n]);
+                }
+            }
+        }
+        ok()
+    })
+}
+
+#[test]
+fn a_call_that_is_taken_and_moves_nothing_is_not_counted_as_done() {
+    // The desktop says ok, and its window list still has the window on
+    // the workspace it was on.
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Failed);
+    assert!(!done.complete());
+    assert_eq!(done.facts.workspace, Some(ws("1", Some(1))));
+    assert_eq!(
+        fake.requests(),
+        [
+            "j/version".to_owned(),
+            "j/clients".to_owned(),
+            move_to(ADDR, "3"),
+            "j/clients".to_owned()
+        ]
+    );
+    // Taken calls are not refusals: the adapter stays on.
+    assert_eq!(adapter.caps(), Caps::hyprland());
+}
+
+#[test]
+fn before_0_57_a_named_workspace_follows_its_prefix() {
+    let fake = Fake::start(Box::new({
+        let mut wins = vec![Win::ours(ADDR)];
+        move |request| match request {
+            "j/version" => text(VERSION_056),
+            "j/clients" => text(&clients(&wins)),
+            other => {
+                if other.contains("workspace = \"name:mail\"") {
+                    wins[0].workspace = (-1337, "mail");
+                }
+                ok()
+            }
+        }
+    }));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        workspace: Some(ws("mail", None)),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert_eq!(fake.requests()[2], move_to(ADDR, "name:mail"));
+    // A name Hyprland 0.57 would read as something else is sent to none.
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        workspace: Some(ws("previous", None)),
+        ..Placement::default()
+    };
+    assert_eq!(
+        adapter.before_show(&Expect::now(), &want).err(),
+        Some(PlaceError::BadName)
+    );
+    assert_eq!(fake.requests(), ["j/version"]);
+}
+
 #[test]
 fn a_window_that_is_where_it_should_be_is_not_moved() {
     let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3")]));
@@ -397,7 +486,12 @@ fn a_window_that_is_where_it_should_be_is_not_moved() {
 
 #[test]
 fn a_named_workspace_and_a_monitor_are_asked_for_by_name() {
-    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
+        if request.contains("workspace = \"mail\"") {
+            wins[0].workspace = (-1337, "mail");
+        }
+        ok()
+    }));
     let mut adapter = fake.connect();
 
     let want = Placement {
@@ -423,7 +517,7 @@ fn a_named_workspace_and_a_monitor_are_asked_for_by_name() {
     assert_eq!(done.monitor, Part::Applied);
 
     let requests = fake.requests();
-    assert_eq!(requests[2], move_to(ADDR, "name:mail"));
+    assert_eq!(requests[2], move_to(ADDR, "mail"));
     assert_eq!(
         requests[5],
         format!(
@@ -473,7 +567,7 @@ fn a_reply_that_never_comes_costs_one_deadline() {
 
 #[test]
 fn a_window_of_another_application_that_opens_first_is_passed_over() {
-    let fake = Fake::with_clients(&clients(&[Win::ours(OTHER).of(PID + 1), Win::ours(ADDR)]));
+    let fake = Fake::start(obeys(vec![Win::ours(OTHER).of(PID + 1), Win::ours(ADDR)]));
     let mut adapter = fake.connect();
     let want = want_workspace(3);
     let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
@@ -705,8 +799,9 @@ fn a_refused_request_fails_its_part_and_nothing_else() {
 
 #[test]
 fn three_refused_calls_in_a_row_turn_the_adapter_off() {
-    let fake = Fake::start(world(vec![Win::ours(ADDR)], |_, request| {
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
         if request.contains("workspace = \"7\"") {
+            wins[0].workspace = (7, "7");
             ok()
         } else {
             text("error: not understood")
@@ -819,7 +914,7 @@ fn an_older_version_gets_the_adapter_without_a_socket() {
     assert!(adapter.events().is_none());
     assert!(
         crate::describe(&desktop, &adapter.caps())
-            .starts_with("This version of Hyprland is older than 0.55")
+            .starts_with("This version of Hyprland is older than 0.56")
     );
     assert!(fake.requests().iter().all(|r| r == "j/version"));
 }
@@ -881,7 +976,7 @@ fn a_floating_window_gets_its_position_and_size() {
             "j/version".to_owned(),
             "j/clients".to_owned(),
             move_to(ADDR, "4"),
-            format!("/dispatch hl.dsp.window.float({{ window = {window} }})"),
+            format!("/dispatch hl.dsp.window.float({{ window = {window}, action = \"enable\" }})"),
             "j/clients".to_owned(),
             format!(
                 "/dispatch hl.dsp.window.move({{ window = {window}, x = 310, y = -40, relative = false }})"
@@ -1097,7 +1192,7 @@ fn a_window_that_never_announces_itself_is_not_placed() {
 
 #[test]
 fn an_announcement_from_before_the_ticket_is_not_used() {
-    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR), Win::ours(OTHER)]));
+    let fake = Fake::start(obeys(vec![Win::ours(ADDR), Win::ours(OTHER)]));
     let mut adapter = fake.connect();
     adapter.bind_wait = Duration::from_millis(120);
     // A window of ours that nobody asked about opens and is seen.

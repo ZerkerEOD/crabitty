@@ -765,7 +765,8 @@ mod tests {
             assert_eq!(parse_version(bad), None, "{bad:?}");
         }
         assert!(parse_version("0.54.9").unwrap() < crate::HYPRLAND_MINIMUM);
-        assert!(parse_version("0.55").unwrap() >= crate::HYPRLAND_MINIMUM);
+        assert!(parse_version("0.55.4").unwrap() < crate::HYPRLAND_MINIMUM);
+        assert!(parse_version("0.56").unwrap() >= crate::HYPRLAND_MINIMUM);
         assert!(parse_version("1.0").unwrap() >= crate::HYPRLAND_MINIMUM);
     }
 

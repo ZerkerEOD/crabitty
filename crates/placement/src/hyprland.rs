@@ -116,10 +116,16 @@ fn rule_name(app_id: &str, slot: usize) -> String {
 
 /// The request that sets a rule for the window whose first title is
 /// `title`: it opens on `workspace` without the view following.
-fn rule_request(app_id: &str, slot: usize, title: &str, workspace: &Workspace) -> Option<String> {
+fn rule_request(
+    app_id: &str,
+    slot: usize,
+    title: &str,
+    workspace: &Workspace,
+    version: Version,
+) -> Option<String> {
     let name = literal(&rule_name(app_id, slot))?;
     let title = literal(title)?;
-    let target = workspace_target(workspace)?;
+    let target = workspace_target(workspace, version)?;
     let effect = quote(format!("{target} silent").as_bytes());
     Some(format!(
         "/eval _G[{name}] = hl.window_rule({{ name = {name}, match = {{ initial_title = {title} }}, workspace = {effect} }})"
@@ -414,15 +420,23 @@ impl Hyprland {
         let window = quote(address_selector(address).as_bytes());
         // The facts in `done` are older than a request that was sent.
         let mut old = false;
+        // A call for the workspace was sent and taken.
+        let mut moved = false;
+        let version = self.version;
 
         if let Some(workspace) = &want.workspace {
             done.workspace = if same_workspace(done.facts.workspace.as_ref(), workspace) {
                 Part::Applied
-            } else if let Some(target) = workspace_target(workspace).and_then(|t| literal(&t)) {
+            } else if let Some(target) =
+                workspace_target(workspace, version).and_then(|t| literal(&t))
+            {
                 old = true;
-                applied(self.dispatch(&format!(
-                    "hl.dsp.window.move({{ window = {window}, workspace = {target}, follow = false }})"
-                )))
+                moved = self
+                    .dispatch(&format!(
+                        "hl.dsp.window.move({{ window = {window}, workspace = {target}, follow = false }})"
+                    ))
+                    .is_ok();
+                if moved { Part::Applied } else { Part::Failed }
             } else {
                 Part::Failed
             };
@@ -443,7 +457,9 @@ impl Hyprland {
             let mut floats = done.facts.floating == Some(true);
             if !floats
                 && self
-                    .dispatch(&format!("hl.dsp.window.float({{ window = {window} }})"))
+                    .dispatch(&format!(
+                        "hl.dsp.window.float({{ window = {window}, action = \"enable\" }})"
+                    ))
                     .is_ok()
                 && let Some(facts) = self.reread(address)
             {
@@ -477,6 +493,17 @@ impl Hyprland {
 
         if old && let Some(facts) = self.reread(address) {
             done.facts = facts;
+            old = false;
+        }
+        // `ok` says the call was taken, not where the window went. When
+        // the window list was read after the call and has the window on
+        // another workspace, the workspace was not set.
+        if moved
+            && !old
+            && let (Some(now), Some(wanted)) = (&done.facts.workspace, &want.workspace)
+            && !same_workspace(Some(now), wanted)
+        {
+            done.workspace = Part::Failed;
         }
     }
 }
@@ -514,7 +541,7 @@ impl Placer for Hyprland {
         if want
             .workspace
             .as_ref()
-            .is_some_and(|ws| workspace_target(ws).is_none())
+            .is_some_and(|ws| workspace_target(ws, self.version).is_none())
             || want.monitor.as_deref().is_some_and(|m| !name_ok(m))
         {
             return Err(PlaceError::BadName);
@@ -522,7 +549,8 @@ impl Placer for Hyprland {
         let mut rule = None;
         if self.rule_before_show
             && let (Some(title), Some(workspace)) = (&w.title, &want.workspace)
-            && let Some(request) = rule_request(&self.app_id, self.next_rule, title, workspace)
+            && let Some(request) =
+                rule_request(&self.app_id, self.next_rule, title, workspace, self.version)
         {
             let slot = self.next_rule;
             self.next_rule = (slot + 1) % RULES;
@@ -612,8 +640,13 @@ mod tests {
     #[test]
     fn the_rule_requests_hold_only_checked_names() {
         let app = "test.app.Terminal";
+        let v = Version {
+            major: 0,
+            minor: 57,
+            patch: 2,
+        };
         assert_eq!(
-            rule_request(app, 0, "t-1a2b3c", &ws("3", Some(3))).as_deref(),
+            rule_request(app, 0, "t-1a2b3c", &ws("3", Some(3)), v).as_deref(),
             Some(
                 "/eval _G[\"test.app.Terminal-restore-1\"] = hl.window_rule({ name = \"test.app.Terminal-restore-1\", match = { initial_title = \"t-1a2b3c\" }, workspace = \"3 silent\" })"
             )
@@ -624,9 +657,9 @@ mod tests {
                 "/eval local rule = _G[\"test.app.Terminal-restore-8\"]; if rule then rule:set_enabled(false) end"
             )
         );
-        assert_eq!(rule_request(app, 0, "a title", &ws("3", Some(3))), None);
-        assert_eq!(rule_request(app, 0, "t\"x", &ws("3", Some(3))), None);
-        assert_eq!(rule_request(app, 0, "t", &ws("my mail", None)), None);
-        assert_eq!(rule_request("an app", 0, "t", &ws("3", Some(3))), None);
+        assert_eq!(rule_request(app, 0, "a title", &ws("3", Some(3)), v), None);
+        assert_eq!(rule_request(app, 0, "t\"x", &ws("3", Some(3)), v), None);
+        assert_eq!(rule_request(app, 0, "t", &ws("my mail", None), v), None);
+        assert_eq!(rule_request("an app", 0, "t", &ws("3", Some(3)), v), None);
     }
 }

@@ -70,7 +70,7 @@ its own way to move a window, and some give an application no way at all.
 
 ### Hyprland
 
-This needs Hyprland 0.55 or newer.
+This needs Hyprland 0.56 or newer.
 
 - A window is put back on the workspace it was on. That can be a numbered workspace, a named
   one or a special one.
@@ -90,7 +90,7 @@ To do this, the application talks to Hyprland through Hyprland's own two sockets
 runtime folder. It asks which windows are its own, and it moves only those. It does this only
 with `restore.placement = "full"` and only while windows are recorded.
 
-If Hyprland is older than 0.55, or does not answer, or answers with something the application
+If Hyprland is older than 0.56, or does not answer, or answers with something the application
 does not understand, the windows come back without their workspace and the application leaves
 Hyprland alone until its next start. The settings window says which of these is the case.
 

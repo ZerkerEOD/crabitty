@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use crate::Workspace;
+use crate::{Version, Workspace};
 
 /// The longest name that is sent.
 pub const MAX_NAME_BYTES: usize = 128;
@@ -65,19 +65,48 @@ pub fn literal(name: &str) -> Option<String> {
     name_ok(name).then(|| quote(name.as_bytes()))
 }
 
-/// How Hyprland is told which workspace is meant: the number where the
-/// workspace has one, the name as it is for a special workspace, and
-/// `name:` before any other name. `None` when the result may not be
-/// sent.
+/// From this version on Hyprland's manual writes a workspace's name as it
+/// is; in the versions before, a name follows `name:`.
+pub const PLAIN_NAMES_FROM: Version = Version {
+    major: 0,
+    minor: 57,
+    patch: 0,
+};
+
+/// Whether Hyprland reads `name`, written as it is, as something other
+/// than the workspace of that name: a number, a step from the current
+/// workspace, or one of its words for "the workspace before" and "an empty
+/// workspace".
+fn plain_name_means_more(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let stepped = |rest: &[u8]| matches!(rest.first(), Some(b'+' | b'-'));
+    bytes.iter().all(u8::is_ascii_digit)
+        || stepped(bytes)
+        || (matches!(bytes.first(), Some(b'e' | b'm' | b'r')) && stepped(&bytes[1..]))
+        || name == "previous"
+        || name == "previous_per_monitor"
+        || name
+            .strip_prefix("empty")
+            .is_some_and(|rest| rest.bytes().all(|b| matches!(b, b'm' | b'n')))
+}
+
+/// How Hyprland of `version` is told which workspace is meant: the number
+/// where the workspace has one, and the name as it is for a special
+/// workspace. Any other name follows `name:` before
+/// [`PLAIN_NAMES_FROM`] and is written as it is from then on. `None` when
+/// the result may not be sent, or when Hyprland would read a name written
+/// as it is as something else.
 #[must_use]
-pub fn workspace_target(workspace: &Workspace) -> Option<String> {
+pub fn workspace_target(workspace: &Workspace, version: Version) -> Option<String> {
     let target = match workspace.number {
         Some(n) if n >= 1 => n.to_string(),
         Some(_) => return None,
         None if workspace.name.starts_with("special:") || workspace.name == "special" => {
             workspace.name.clone()
         }
-        None => format!("name:{}", workspace.name),
+        None if version < PLAIN_NAMES_FROM => format!("name:{}", workspace.name),
+        None if plain_name_means_more(&workspace.name) => return None,
+        None => workspace.name.clone(),
     };
     (name_ok(&workspace.name) && name_ok(&target)).then_some(target)
 }
@@ -219,30 +248,113 @@ mod tests {
         assert_eq!(quote(b"\x07" as &[u8]), "\"\\007\"");
     }
 
-    #[test]
-    fn a_workspace_is_named_by_its_number_first() {
-        let ws = |name: &str, number| Workspace {
+    const V056: Version = Version {
+        major: 0,
+        minor: 56,
+        patch: 3,
+    };
+    const V057: Version = Version {
+        major: 0,
+        minor: 57,
+        patch: 2,
+    };
+
+    fn ws(name: &str, number: Option<i32>) -> Workspace {
+        Workspace {
             name: name.to_owned(),
             number,
-        };
-        assert_eq!(workspace_target(&ws("3", Some(3))).as_deref(), Some("3"));
-        assert_eq!(workspace_target(&ws("mail", Some(4))).as_deref(), Some("4"));
+        }
+    }
+
+    #[test]
+    fn a_workspace_is_named_by_its_number_first() {
+        for v in [V056, V057] {
+            assert_eq!(workspace_target(&ws("3", Some(3)), v).as_deref(), Some("3"));
+            assert_eq!(
+                workspace_target(&ws("mail", Some(4)), v).as_deref(),
+                Some("4")
+            );
+            assert_eq!(
+                workspace_target(&ws("special:pad", None), v).as_deref(),
+                Some("special:pad")
+            );
+            assert_eq!(
+                workspace_target(&ws("special", None), v).as_deref(),
+                Some("special")
+            );
+            assert_eq!(workspace_target(&ws("3", Some(0)), v), None);
+            assert_eq!(workspace_target(&ws("3", Some(-4)), v), None);
+            assert_eq!(workspace_target(&ws("my mail", None), v), None);
+            assert_eq!(workspace_target(&ws("my mail", Some(2)), v), None);
+            assert_eq!(workspace_target(&ws("", None), v), None);
+        }
+    }
+
+    #[test]
+    fn a_name_follows_its_prefix_before_0_57_and_stands_alone_after() {
         assert_eq!(
-            workspace_target(&ws("mail", None)).as_deref(),
+            workspace_target(&ws("mail", None), V056).as_deref(),
             Some("name:mail")
         );
         assert_eq!(
-            workspace_target(&ws("special:pad", None)).as_deref(),
-            Some("special:pad")
+            workspace_target(&ws("mail", None), V057).as_deref(),
+            Some("mail")
         );
-        assert_eq!(workspace_target(&ws("3", Some(0))), None);
-        assert_eq!(workspace_target(&ws("3", Some(-4))), None);
-        assert_eq!(workspace_target(&ws("my mail", None)), None);
-        assert_eq!(workspace_target(&ws("my mail", Some(2))), None);
-        assert_eq!(workspace_target(&ws("", None)), None);
+        assert_eq!(
+            workspace_target(&ws("mail", None), PLAIN_NAMES_FROM).as_deref(),
+            Some("mail")
+        );
         // `name:` and the name together stay within the limit.
-        assert!(workspace_target(&ws(&"a".repeat(123), None)).is_some());
-        assert_eq!(workspace_target(&ws(&"a".repeat(124), None)), None);
+        assert!(workspace_target(&ws(&"a".repeat(123), None), V056).is_some());
+        assert_eq!(workspace_target(&ws(&"a".repeat(124), None), V056), None);
+        assert!(workspace_target(&ws(&"a".repeat(128), None), V057).is_some());
+        assert_eq!(workspace_target(&ws(&"a".repeat(129), None), V057), None);
+    }
+
+    /// Written as it is, a name must not be one of Hyprland's own words
+    /// for another workspace. After `name:` it cannot be.
+    #[test]
+    fn a_name_hyprland_reads_as_something_else_is_not_sent_alone() {
+        for name in [
+            "7",
+            "2147483647",
+            "+1",
+            "-3",
+            "e+1",
+            "e-10",
+            "m+1",
+            "m-2",
+            "r+1",
+            "previous",
+            "previous_per_monitor",
+            "empty",
+            "emptym",
+            "emptyn",
+            "emptynm",
+        ] {
+            assert_eq!(workspace_target(&ws(name, None), V057), None, "{name}");
+            assert_eq!(
+                workspace_target(&ws(name, None), V056),
+                Some(format!("name:{name}")),
+                "{name}"
+            );
+        }
+        for name in [
+            "m3",
+            "e",
+            "mail",
+            "r2d2",
+            "emptying",
+            "previous2",
+            "web-1",
+            "7a",
+        ] {
+            assert_eq!(
+                workspace_target(&ws(name, None), V057).as_deref(),
+                Some(name),
+                "{name}"
+            );
+        }
     }
 
     #[test]
