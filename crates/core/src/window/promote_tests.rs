@@ -109,7 +109,12 @@ struct Plan {
     /// Answers to questions about a lost end, in order; none left: the
     /// question's connection fails.
     queries: VecDeque<Query>,
+    /// So many questions are answered with a failure first.
+    failed_queries: u32,
     daemon_gone: bool,
+    /// The answer of the daemon that took the place of the one that is
+    /// gone (it runs what the first one ran).
+    after_exit: Option<Query>,
     /// The transfer waits at its first step while this is set.
     wait: bool,
 }
@@ -124,7 +129,9 @@ impl Default for Plan {
             pane_fails: None,
             end: End::Bound,
             queries: VecDeque::new(),
+            failed_queries: 0,
             daemon_gone: false,
+            after_exit: None,
             wait: false,
         }
     }
@@ -144,6 +151,10 @@ struct Seen {
     reserved: Option<Reserved>,
     session: Option<(LayoutDoc, Vec<PaneStart>)>,
     panes: Vec<SeenPane>,
+    /// The terminal size sent with each pane, in order.
+    sizes: Vec<WinSize>,
+    /// The window saw the daemon's process end.
+    exit_seen: bool,
     ended: bool,
     abandoned: Vec<String>,
     queries: u32,
@@ -239,6 +250,7 @@ impl HandoverChannel for Line {
         if self.0.plan.lock().unwrap().pane_fails == Some(seen.panes.len()) {
             return Err(HandoverError::Channel("The connection broke.".into()));
         }
+        seen.sizes.push(p.size);
         seen.panes.push(SeenPane {
             pane: p.pane,
             live: p.quiet.fds.is_some(),
@@ -289,7 +301,19 @@ impl HandoverChannel for Line {
     fn query(&mut self, _: u64) -> Result<Query, HandoverError> {
         let mut seen = self.0.seen.lock().unwrap();
         seen.queries += 1;
-        match self.0.plan.lock().unwrap().queries.pop_front() {
+        let mut plan = self.0.plan.lock().unwrap();
+        if seen.exit_seen
+            && let Some(q) = plan.after_exit.take()
+        {
+            return Ok(q);
+        }
+        if plan.failed_queries > 0 {
+            plan.failed_queries -= 1;
+            return Err(HandoverError::Failed(
+                "The question could not be read.".into(),
+            ));
+        }
+        match plan.queries.pop_front() {
             Some(q) => {
                 if q == Query::Unknown {
                     seen.panes.clear();
@@ -302,9 +326,16 @@ impl HandoverChannel for Line {
 
     fn daemon_exited(&mut self, _: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(10));
-        let gone = self.0.plan.lock().unwrap().daemon_gone;
+        let (gone, replaced) = {
+            let plan = self.0.plan.lock().unwrap();
+            (plan.daemon_gone, plan.after_exit.is_some())
+        };
         if gone {
-            self.0.seen.lock().unwrap().panes.clear();
+            let mut seen = self.0.seen.lock().unwrap();
+            seen.exit_seen = true;
+            if !replaced {
+                seen.panes.clear();
+            }
         }
         gone
     }
@@ -967,6 +998,117 @@ fn an_end_without_an_answer_keeps_the_panes_paused_until_it_is_known() {
     r.until("the window to close", |r| r.host.closed);
     assert_eq!(r.text(pane), frozen);
     assert!(runs(pids[0]));
+}
+
+/// A failure on the question's own connection says nothing about the
+/// session: the panes stay paused until a plain answer comes.
+#[test]
+fn a_question_that_fails_leaves_the_outcome_open() {
+    let mut r = Rig::new(
+        Plan {
+            end: End::Lost,
+            failed_queries: 3,
+            ..Plan::default()
+        },
+        &[TICK],
+    );
+    let pane = r.w.focused_pane();
+    r.ready(pane, "tick 3");
+    let pids = r.pids();
+    r.run("session_detach").expect("starts");
+    r.until("questions", |r| r.daemon.seen(|s| s.queries) >= 5);
+    let frozen = r.text(pane);
+    std::thread::sleep(Duration::from_millis(300));
+    r.wake();
+    assert!(r.w.handover_active());
+    assert_eq!(r.text(pane), frozen, "nothing reads the terminal meanwhile");
+    r.daemon.plan(|p| {
+        p.queries.push_back(Query::Bound(Bound {
+            session: 7,
+            not_started: Vec::new(),
+        }));
+    });
+    r.until("the window to close", |r| r.host.closed);
+    assert_eq!(r.text(pane), frozen);
+    assert!(runs(pids[0]));
+}
+
+/// The daemon's process ends because another took its place (an update):
+/// that one runs the session, and the window must not read.
+#[test]
+fn a_daemon_that_was_replaced_is_asked_before_the_window_reads() {
+    let mut r = Rig::new(
+        Plan {
+            end: End::Lost,
+            ..Plan::default()
+        },
+        &[TICK],
+    );
+    let pane = r.w.focused_pane();
+    r.ready(pane, "tick 3");
+    let pids = r.pids();
+    r.run("session_detach").expect("starts");
+    r.until("questions", |r| r.daemon.seen(|s| s.queries) >= 2);
+    let frozen = r.text(pane);
+    r.daemon.plan(|p| {
+        p.after_exit = Some(Query::Bound(Bound {
+            session: 7,
+            not_started: Vec::new(),
+        }));
+        p.daemon_gone = true;
+    });
+    r.until("the window to close", |r| r.host.closed);
+    assert!(r.daemon.seen(|s| s.exit_seen));
+    assert_eq!(r.text(pane), frozen);
+    assert!(runs(pids[0]));
+}
+
+/// The daemon gets each pane's screen and its terminal at one size: a
+/// size still held back is applied before the state is taken, and a
+/// window resized while the transfer runs changes no pane.
+#[test]
+fn the_panes_keep_one_size_from_the_start_to_the_outcome() {
+    fn surface(width: u32, height: u32) -> SurfaceSize {
+        SurfaceSize {
+            width,
+            height,
+            scale: Scale(1.0),
+        }
+    }
+    let mut r = Rig::new(
+        Plan {
+            wait: true,
+            end: End::Failed,
+            ..Plan::default()
+        },
+        &[ECHO],
+    );
+    let pane = r.w.focused_pane();
+    r.ready(pane, "ready");
+    let cells = |r: &Rig| {
+        let t = r.w.pane_by_id(pane).unwrap().lock();
+        (t.size().cols, t.size().rows)
+    };
+    r.w.set_pty_resize_debounce(Duration::from_secs(60));
+    r.w.surface_changed(&mut r.host, surface(800, 600));
+    assert!(r.w.panes[&pane].pty_pending.is_some());
+    let before = cells(&r);
+    r.run("session_promote").expect("starts");
+    let st = &r.w.panes[&pane];
+    assert!(st.pty_pending.is_none());
+    assert_eq!(st.pty_sent.map(|s| (s.cols, s.rows)), Some(before));
+    r.w.surface_changed(&mut r.host, surface(1200, 900));
+    assert_eq!(cells(&r), before);
+    assert!(r.w.panes[&pane].pty_pending.is_none());
+    r.daemon.plan(|p| p.wait = false);
+    r.settled();
+    let sent: Vec<(u16, u16)> = r
+        .daemon
+        .seen(|s| s.sizes.iter().map(|s| (s.cols, s.rows)).collect());
+    assert_eq!(sent, vec![before]);
+    // The window is as it was and follows its own size again.
+    r.w.sync_grid();
+    assert_ne!(cells(&r), before);
 }
 
 #[test]

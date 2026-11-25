@@ -709,11 +709,14 @@ impl HandoverChannel for Channel {
     fn query(&mut self, session: u64) -> Result<Query, HandoverError> {
         // The old connection is of no use once its end went unanswered.
         self.line = None;
-        let (line, _) = Line::open(&self.path, QUERY_WAIT)?;
-        line.send(&Msg::Query { session }, &[])?;
         // Only the two plain answers decide. Anything else, a failure
         // included, leaves the question open: the window must not read
-        // while the daemon may.
+        // while the daemon may. That holds for the hello as well: the
+        // daemon says "failed" for a connection it could not serve, and
+        // that says nothing about the session.
+        let open = |e: HandoverError| HandoverError::Channel(e.text().to_owned());
+        let (line, _) = Line::open(&self.path, QUERY_WAIT).map_err(open)?;
+        line.send(&Msg::Query { session }, &[]).map_err(open)?;
         match line.recv(QUERY_WAIT)? {
             Msg::Bound {
                 session: s,
@@ -798,4 +801,129 @@ impl HandoverConnector for Connector {
 /// [`crate::install`] this connects to nothing.
 pub fn install(launch: &crabitty_core::LaunchOptions) {
     crabitty_core::instance::set_handover_connector(Some(Arc::new(Connector::lazy(launch))));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    /// A stand-in for the daemon's endpoint that serves one connection:
+    /// for each frame the window sends, the next of `answers`.
+    fn serve(tag: &str, answers: Vec<Msg>) -> (PathBuf, std::thread::JoinHandle<()>) {
+        let dir =
+            std::env::temp_dir().join(format!("gui-handover-unit-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("folder");
+        let path = dir.join("s.adopt");
+        let listener = UnixListener::bind(&path).expect("bind");
+        let served = std::thread::spawn(move || {
+            let (sock, _) = listener.accept().expect("accept");
+            let line = Line { sock };
+            for a in answers {
+                if line.recv(Duration::from_secs(5)).is_err() {
+                    return;
+                }
+                let frame = wire::encode(&a).expect("frame");
+                if (&line.sock).write_all(&frame).is_err() {
+                    return;
+                }
+            }
+            // Keeps the socket until the window has read the last answer.
+            let _ = line.recv(Duration::from_secs(5));
+        });
+        (path, served)
+    }
+
+    fn ask(tag: &str, answers: Vec<Msg>) -> Result<Query, HandoverError> {
+        let (path, served) = serve(tag, answers);
+        let mut ch = Channel {
+            path: path.clone(),
+            line: None,
+            daemon: None,
+        };
+        let got = ch.query(7);
+        drop(ch);
+        served.join().expect("the stand-in");
+        let _ = std::fs::remove_dir_all(path.parent().expect("folder"));
+        got
+    }
+
+    fn welcome() -> Msg {
+        Msg::Welcome(wire::Welcome {
+            version: wire::VERSION,
+            conformance_rev: 0,
+            saved_state_version: 0,
+        })
+    }
+
+    /// After an unanswered end the window reads its terminals again only
+    /// on a plain "no such session". A failure or a refusal on the
+    /// question's own connection says nothing about the session.
+    #[test]
+    fn only_a_plain_answer_to_the_question_decides() {
+        let open: Vec<(&str, Vec<Msg>)> = vec![
+            (
+                "hello-failed",
+                vec![Msg::Failed("the hello could not be read".into())],
+            ),
+            (
+                "hello-busy",
+                vec![Msg::Refused {
+                    reason: wire::RefuseReason::Busy,
+                    text: String::new(),
+                }],
+            ),
+            (
+                "hello-version",
+                vec![Msg::Refused {
+                    reason: wire::RefuseReason::Version,
+                    text: String::new(),
+                }],
+            ),
+            (
+                "question-failed",
+                vec![welcome(), Msg::Failed("the daemon is stopping".into())],
+            ),
+            (
+                "other-session",
+                vec![
+                    welcome(),
+                    Msg::Bound {
+                        session: 8,
+                        not_started: Vec::new(),
+                    },
+                ],
+            ),
+            ("no-answer", vec![welcome()]),
+        ];
+        for (tag, answers) in open {
+            let got = ask(tag, answers);
+            assert!(
+                matches!(got, Err(HandoverError::Channel(_))),
+                "{tag}: {got:?}"
+            );
+        }
+        assert_eq!(
+            ask("unknown", vec![welcome(), Msg::Unknown]),
+            Ok(Query::Unknown)
+        );
+        assert_eq!(
+            ask(
+                "bound",
+                vec![
+                    welcome(),
+                    Msg::Bound {
+                        session: 7,
+                        not_started: vec![3],
+                    },
+                ],
+            ),
+            Ok(Query::Bound(Bound {
+                session: 7,
+                not_started: vec![3],
+            }))
+        );
+    }
 }

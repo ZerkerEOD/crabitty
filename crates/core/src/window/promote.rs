@@ -309,6 +309,12 @@ mod linux {
     /// How often the daemon is asked about a hand-over whose end was not
     /// heard.
     const ASK_EVERY: Duration = Duration::from_secs(2);
+    /// How often the endpoint is asked once the daemon's process is gone,
+    /// and how long between two such questions.
+    const ASKS_AFTER_EXIT: u32 = 2;
+    const ASK_AFTER_EXIT_EVERY: Duration = Duration::from_millis(500);
+    const NOT_TAKEN: &str =
+        "The background session service did not take the session. The window is as it was.";
 
     /// How long a closing window waits for the session's panes so that
     /// typed keys reach them.
@@ -658,7 +664,9 @@ mod linux {
         }
 
         /// The end was sent and no answer came: asks until the daemon says
-        /// whether it runs the session, or its process is gone.
+        /// whether it runs the session, or its process is gone. Only the
+        /// two plain answers decide: a question that fails, whatever the
+        /// failure says, leaves the outcome open.
         fn ask(&self, ch: &mut dyn HandoverChannel, session: u64) -> Result<Bound, String> {
             loop {
                 if *lock(&self.shared.stage) == Stage::Gone {
@@ -666,22 +674,40 @@ mod linux {
                 }
                 match ch.query(session) {
                     Ok(Query::Bound(b)) => return Ok(b),
-                    Ok(Query::Unknown) => {
-                        return Err("The background session service did not take the session. \
-                            The window is as it was."
-                            .into());
-                    }
-                    Err(HandoverError::Failed(t)) => return Err(t),
+                    Ok(Query::Unknown) => return Err(NOT_TAKEN.into()),
                     Err(_) => {}
                 }
                 if ch.daemon_exited(ASK_EVERY) {
-                    return Err(
-                        "The background session service stopped before it took the session. \
-                        The window is as it was."
-                            .into(),
-                    );
+                    return self.ask_after_exit(ch, session);
                 }
             }
+        }
+
+        /// The process that was asked is gone. An update of the daemon may
+        /// have put another in its place that runs the session, so the
+        /// endpoint is asked again before the window reads.
+        fn ask_after_exit(
+            &self,
+            ch: &mut dyn HandoverChannel,
+            session: u64,
+        ) -> Result<Bound, String> {
+            for nth in 0..ASKS_AFTER_EXIT {
+                if nth > 0 {
+                    std::thread::sleep(ASK_AFTER_EXIT_EVERY);
+                }
+                if *lock(&self.shared.stage) == Stage::Gone {
+                    return Err(String::new());
+                }
+                match ch.query(session) {
+                    Ok(Query::Bound(b)) => return Ok(b),
+                    Ok(Query::Unknown) => return Err(NOT_TAKEN.into()),
+                    Err(_) => {}
+                }
+            }
+            Err(
+                "The background session service stopped before it took the session.                 The window is as it was."
+                    .into(),
+            )
         }
 
         fn transfer(&self) -> Option<Outcome> {
@@ -819,6 +845,10 @@ mod linux {
                 .ok_or(ActionError::Unavailable(
                     "sessions are not set up in this program",
                 ))?;
+            // Each pane's terminal gets its final size before its state is
+            // taken; from here until the outcome is known nothing here
+            // resizes a pane (`sync_grid`).
+            self.handover_sizes();
             let layout = self.model.layout().clone();
             let mut panes = Vec::new();
             for id in layout.pane_ids() {
@@ -910,6 +940,21 @@ mod linux {
             });
             host.request_redraw();
             Ok(())
+        }
+
+        /// Brings every shown pane to its place's size and applies the
+        /// terminal sizes that were still held back, so that what the
+        /// daemon gets (the saved state and the terminal itself) agree.
+        fn handover_sizes(&mut self) {
+            self.sync_grid();
+            for st in self.panes.values_mut() {
+                if let Some((ws, _)) = st.pty_pending.take()
+                    && st.pty_sent != Some(ws)
+                {
+                    st.pane.resize(ws);
+                    st.pty_sent = Some(ws);
+                }
+            }
         }
 
         /// The session's size: the window's area in cells.

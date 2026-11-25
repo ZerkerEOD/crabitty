@@ -680,6 +680,8 @@ pub mod handover {
         /// without a signal.
         fn abandon(&mut self, why: &str);
         /// Asks on a new connection whether the daemon runs `session`.
+        /// Only an answer decides: an error of any kind leaves the
+        /// question open.
         fn query(&mut self, session: u64) -> Result<Query, HandoverError>;
         /// Waits at most `wait` for the daemon's process (as it was when
         /// this channel connected) to end; whether it has ended.

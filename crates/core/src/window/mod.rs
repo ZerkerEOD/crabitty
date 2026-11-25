@@ -1545,6 +1545,13 @@ impl TerminalWindow {
             self.session_sync();
             return;
         }
+        if self.handover_busy() {
+            // The panes are on their way to the daemon with the sizes they
+            // have: a change here would leave the daemon's copy of a
+            // screen and its terminal at two sizes. The next frame after
+            // the outcome brings the panes that stay up to date.
+            return;
+        }
         if self.single_view() {
             let id = self.focused_pane();
             let g = self.renderer.geometry();
@@ -1561,6 +1568,9 @@ impl TerminalWindow {
     /// Applies the PTY sizes held back by [`PTY_RESIZE_DEBOUNCE`] that
     /// have stayed the same long enough; returns when to look again.
     fn flush_pty_sizes(&mut self, now: Instant) -> Option<Instant> {
+        if self.handover_busy() {
+            return None;
+        }
         let debounce = self.pty_debounce;
         let mut next: Option<Instant> = None;
         for st in self.panes.values_mut() {
