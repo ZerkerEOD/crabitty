@@ -481,6 +481,10 @@ impl SessionLink for AttachedSession {
         lock(&self.shared.st).info.clone()
     }
 
+    fn admin(&self) -> bool {
+        self.server_role().0
+    }
+
     fn send_intent(&self, i: Intent) -> IntentId {
         let id = self.shared.next_intent.fetch_add(1, Ordering::Relaxed);
         if lock(&self.shared.st).closed {

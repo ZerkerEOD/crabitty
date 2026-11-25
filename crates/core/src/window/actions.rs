@@ -116,6 +116,11 @@ impl TerminalWindow {
                 return Ok(());
             }
             "rename_window" if !self.handover_busy() => {
+                // A session window renames its session, which is the
+                // owner's or an admin device's to do.
+                if self.session.as_ref().is_some_and(|s| !s.may_manage()) {
+                    return Err(ActionError::Unavailable(super::session::NOT_ADMIN));
+                }
                 self.open_window_name_prompt(host);
                 return Ok(());
             }

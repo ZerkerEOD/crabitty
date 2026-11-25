@@ -55,6 +55,10 @@ use crate::{ClipboardKind, ConfirmRequest, Host, Pane, PaneSource, PromptId, Wak
 /// rows (spec 6.6; the client's prefetch distance).
 const HISTORY_PREFETCH_ROWS: u64 = 200;
 
+/// Why an action that manages the session is not available on a
+/// connection that is no admin's.
+pub(super) const NOT_ADMIN: &str = "only the owner or an admin device can do this";
+
 /// The source of a pane whose mirror has not arrived (or has ended): no
 /// program; input is dropped; the window never sizes it.
 #[derive(Debug)]
@@ -161,6 +165,14 @@ impl SessionView {
 
     fn read_only(&self) -> bool {
         self.info.role == Role::ReadOnly
+    }
+
+    /// Whether this window may manage its session (end or rename it, set
+    /// its size policy): attached read-write on a connection the daemon
+    /// called an admin's. The daemon decides; this keeps the window from
+    /// offering what it would refuse.
+    pub(super) fn may_manage(&self) -> bool {
+        !self.read_only() && self.link.admin()
     }
 
     fn independent_view(&self) -> bool {
@@ -1183,6 +1195,9 @@ impl TerminalWindow {
                     return Some(Err(ActionError::Unavailable(
                         "this window is attached read-only",
                     )));
+                }
+                if self.session.as_ref().is_some_and(|s| !s.may_manage()) {
+                    return Some(Err(ActionError::Unavailable(NOT_ADMIN)));
                 }
                 self.ask_kill_session(host);
                 return Some(Ok(()));

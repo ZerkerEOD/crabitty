@@ -367,6 +367,32 @@ fn close_asks_for_confirmation_when_the_daemon_wants_one() {
 }
 
 #[test]
+fn a_client_that_is_no_admin_is_told_so_instead_of_asked_for_a_name() {
+    let mut h = H::session();
+    h.s().no_admin = true;
+    h.type_bytes(b"\x02$");
+    h.frame();
+    assert!(
+        h.row(23).contains(super::state::NOT_ADMIN_RENAME),
+        "{:?}",
+        h.row(23)
+    );
+    // No prompt is open: what is typed next goes to the program, and
+    // nothing was sent to the daemon.
+    h.type_bytes(b"prod-2\r");
+    assert!(h.sent().is_empty(), "{:?}", h.sent());
+    // A tab is still this client's to rename.
+    h.type_bytes(b"\x02,logs\r");
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::RenameTab {
+            tab: TabId(1),
+            name: Some("logs".into())
+        })
+    );
+}
+
+#[test]
 fn rename_prompts_take_the_status_line() {
     let mut h = H::session();
     h.type_bytes(b"\x02,");

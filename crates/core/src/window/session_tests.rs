@@ -43,6 +43,8 @@ pub(super) struct Script {
     history: Vec<(PaneId, u64)>,
     detached: bool,
     pub(super) info: Option<SessionInfoView>,
+    /// The daemon said this connection is no admin.
+    pub(super) no_admin: bool,
 }
 
 #[derive(Clone, Default)]
@@ -122,6 +124,9 @@ impl SessionLink for FakeLink {
     }
     fn independent_focus(&self, tab: TabId, pane: PaneId) {
         self.with(|s| s.independent.push((tab, pane)));
+    }
+    fn admin(&self) -> bool {
+        !self.with(|s| s.no_admin)
     }
 }
 
@@ -946,6 +951,56 @@ fn session_actions_are_bindable_and_need_a_session() {
             "{a}: {r:?}"
         );
     }
+}
+
+/// The titles of the session picker's rows.
+fn picker_rows(w: &mut TerminalWindow, host: &mut TestHost) -> Vec<String> {
+    w.sessions_listed_with(host, super::sessions_ui::Daemon::Local, Ok(Vec::new()), &[]);
+    let rows = w
+        .palette()
+        .expect("the picker")
+        .rows()
+        .iter()
+        .map(|e| e.title.to_string())
+        .collect();
+    w.close_palette(host, false);
+    rows
+}
+
+#[test]
+fn a_window_that_is_no_admin_is_not_offered_to_manage_its_session() {
+    let manages = |t: &String| t.starts_with("Kill this session") || t.starts_with("Size policy");
+    // The owner's window is offered all of it.
+    let (mut w, mut host, link, _, _) = attached();
+    let rows = picker_rows(&mut w, &mut host);
+    assert_eq!(rows.iter().filter(|t| manages(t)).count(), 4, "{rows:?}");
+
+    // A connection the daemon did not call an admin's: the rows are left
+    // out, the rest stays.
+    link.with(|s| s.no_admin = true);
+    let rows = picker_rows(&mut w, &mut host);
+    assert!(!rows.iter().any(manages), "{rows:?}");
+    assert!(rows.iter().any(|t| t == "Detach this window"), "{rows:?}");
+    assert!(
+        rows.iter().any(|t| t.contains("independent view")),
+        "{rows:?}"
+    );
+
+    // The two actions say why and ask nothing.
+    for a in ["session_kill", "rename_window"] {
+        let r = w.perform(&mut host, &ActionRef::parse(a).unwrap());
+        assert!(
+            matches!(r, Err(crate::action::ActionError::Unavailable(why)) if why.contains("admin")),
+            "{a}: {r:?}"
+        );
+    }
+    assert!(host.confirms.is_empty(), "no question");
+    assert!(w.palette().is_none(), "no name prompt");
+    assert!(link.intents().is_empty(), "nothing was sent");
+
+    // What a client that may write does still works.
+    run(&mut w, &mut host, "session_follow");
+    assert_eq!(link.with(|s| s.views.clone()), vec![ViewMode::Independent]);
 }
 
 pub(super) fn local_window(c: Config) -> TerminalWindow {

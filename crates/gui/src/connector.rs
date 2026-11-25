@@ -893,6 +893,12 @@ impl SessionLink for PendingLink {
         })
     }
 
+    fn admin(&self) -> bool {
+        // Not known before the connection is made; nothing can be asked
+        // of the daemon until then either.
+        self.with(|s| s.link.as_ref().is_none_or(|l| l.admin()))
+    }
+
     fn send_intent(&self, i: Intent) -> IntentId {
         self.with(|s| match &s.link {
             Some(l) => l.send_intent(i),

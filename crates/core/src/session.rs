@@ -325,6 +325,15 @@ pub trait SessionLink: Send {
     /// Asks the daemon for its sessions; the answer arrives as
     /// [`SessionUpdate::Sessions`] (spec 9.4 session picker).
     fn list_sessions(&self) {}
+
+    /// Whether this connection may manage the session: end or rename it,
+    /// detach its other clients, set its size policy. The daemon's hello
+    /// says so, and the daemon refuses these from anybody else; the
+    /// window asks so that it does not offer what would be refused. A
+    /// link that cannot know says yes.
+    fn admin(&self) -> bool {
+        true
+    }
 }
 
 /// What to attach to (spec 8.1, 10.1, 11.1).
