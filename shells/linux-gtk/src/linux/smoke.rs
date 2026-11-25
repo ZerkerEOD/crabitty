@@ -17,13 +17,15 @@
 //!   `xprop` reads `WM_CLASS`; Wayland: `wlr-randr` resizes the headless
 //!   output, and input goes through `TerminalWindow::handle_input`).
 //! - `SMOKE_SCENARIO` = `shell` | `app` | `spawn_fail` | `daily` | `notify`
-//!   | `ipc` | `plugins` | `theme_chooser`.
+//!   | `ipc` | `plugins` | `theme_chooser` | `restore` | `placement`.
 //! - `SMOKE_APP` = `vim` | `htop` | `btop` (scenario `app`).
 //! - `SMOKE_CONFIG`: the config file (the test writes it; hot reload
 //!   rewrites it).
 //! - `SMOKE_SHOTS`: a directory for PNG screenshots of the read-back.
 //! - `SMOKE_FIXED_OUTPUTS=1`: the compositor cannot change its outputs
 //!   (cage 0.1.x aborts), so scenarios skip their output-changing steps.
+//! - `SMOKE_STEP`, `SMOKE_ANSWER`, `SMOKE_WORK`, `SMOKE_HYPR`: what one run
+//!   of the scenarios `restore` and `placement` does (`smoke_restore.rs`).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -63,6 +65,10 @@ mod plugin_e2e;
 /// consent, the Plugins page) against a fake bridge.
 #[path = "smoke_plugins.rs"]
 mod plugins;
+/// Windows that come back at the next start, and a pretend desktop that
+/// puts them back where they were.
+#[path = "smoke_restore.rs"]
+mod restoring;
 /// The look of the settings window, plugin panels, dialogs, About and
 /// menus: one style sheet, solid and glass.
 #[path = "smoke_window_style.rs"]
@@ -1081,7 +1087,15 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     } else {
         None
     };
-    let prepared = bridge::prepare(&options, &[], waker.clone());
+    // The restore scenarios start as the product does: from the files in
+    // the private folders, with the decision about last time's windows.
+    let (options, prepared, restore) = match restoring::start(&plan, &waker) {
+        Some(start) => start,
+        None => {
+            let prepared = bridge::prepare(&options, &[], waker.clone());
+            (options, prepared, super::restore::Start::none())
+        }
+    };
     let (fr, fr2, l2) = (frames.clone(), frames.clone(), lines.clone());
     let started = RefCell::new(false);
     let plan2 = plan.clone();
@@ -1130,6 +1144,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "images" => ctx.spawn_local(images::scenario(shell, plan, lines)),
                 "window_style" => ctx.spawn_local(style::scenario(shell, plan, lines)),
                 "theme_chooser" => ctx.spawn_local(theme_chooser::scenario(shell, plan, lines)),
+                "restore" | "placement" => ctx.spawn_local(restoring::scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),
@@ -1146,7 +1161,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
         injected: Vec::new(),
         waker,
         listener,
-        restore: super::restore::Start::none(),
+        restore,
     });
     say(
         &lines,
