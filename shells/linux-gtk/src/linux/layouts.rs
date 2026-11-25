@@ -167,7 +167,7 @@ fn next_token(app: &App) -> u64 {
 /// the main loop, after the file passed the same admission a request from
 /// another launch gets.
 pub(crate) fn started(app: &Rc<App>, shell: &Rc<Shell>) -> bool {
-    let Some(start) = app.base.layout.clone() else {
+    let Some(start) = app.base.layout.as_deref().cloned() else {
         return true;
     };
     *app.layouts.spare.borrow_mut() = Some(Rc::downgrade(shell));

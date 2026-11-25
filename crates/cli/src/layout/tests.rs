@@ -1621,7 +1621,7 @@ fn apply_with_no_instance_running_starts_one_with_the_path_and_the_hash() {
     assert_eq!(args, start.gui_args());
     assert_eq!(s.asked().len(), 1);
     match launch::parse_args(args) {
-        Ok(launch::Invocation::Run(options)) => assert_eq!(options.layout, Some(start)),
+        Ok(launch::Invocation::Run(options)) => assert_eq!(options.layout.as_deref(), Some(&start)),
         other => panic!("{other:?}"),
     }
 

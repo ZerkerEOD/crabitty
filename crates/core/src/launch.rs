@@ -84,8 +84,9 @@ pub struct LaunchOptions {
     pub restore: Option<bool>,
     /// `--layout-file` and its `--layout-*` companions: the windows of a
     /// layout file instead of a first window. Written by `layout apply`
-    /// when no instance runs; not for a person to type.
-    pub layout: Option<LayoutStart>,
+    /// when no instance runs; not for a person to type. (Boxed: few starts
+    /// have one.)
+    pub layout: Option<Box<LayoutStart>>,
 }
 
 /// A layout file to open at the start (window-restore spec 7.3): what
@@ -142,9 +143,10 @@ fn hash_from_hex(digits: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut hash = [0u8; 32];
-    for (byte, pair) in hash.iter_mut().zip(digits.chunks_exact(2)) {
-        let high = char::from(pair[0]).to_digit(16)?;
-        let low = char::from(pair[1]).to_digit(16)?;
+    let (pairs, _) = digits.as_chunks::<2>();
+    for (byte, [high, low]) in hash.iter_mut().zip(pairs) {
+        let high = char::from(*high).to_digit(16)?;
+        let low = char::from(*low).to_digit(16)?;
         *byte = u8::try_from(high * 16 + low).ok()?;
     }
     Some(hash)
@@ -560,12 +562,12 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
                     "--layout-file excludes the options that describe a window".into(),
                 ));
             }
-            opts.layout = Some(LayoutStart {
+            opts.layout = Some(Box::new(LayoutStart {
                 path,
                 file_hash,
                 user,
                 json,
-            });
+            }));
         }
         _ => {
             return Err(ArgsError(
@@ -1980,7 +1982,7 @@ mod tests {
         let Ok(Invocation::Run(o)) = parse_args(args) else {
             panic!("the options of a layout start parse");
         };
-        assert_eq!(o.layout, Some(start.clone()));
+        assert_eq!(o.layout.as_deref(), Some(&start));
         assert!(!o.bypasses_instance());
         let json = LayoutStart {
             user: false,
@@ -1990,7 +1992,7 @@ mod tests {
         let Ok(Invocation::Run(o)) = parse_args(json.gui_args()) else {
             panic!("the options of a layout start parse");
         };
-        assert_eq!(o.layout, Some(json));
+        assert_eq!(o.layout.as_deref(), Some(&json));
         let long = format!("/{}", "a".repeat(MAX_LAYOUT_START_PATH_BYTES));
         for wrong in [
             &["--layout-file", "/w/dev.toml"][..],
