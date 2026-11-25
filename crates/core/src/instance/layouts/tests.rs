@@ -400,6 +400,64 @@ fn a_new_session_is_created_under_its_name() {
 }
 
 #[test]
+fn a_window_of_a_session_is_asked_for_with_its_program_as_an_argument_list() {
+    let s = Scratch::new("request");
+    let text = format!(
+        "version = 1\n\
+         [[window]]\nsession = \"api\"\n[[window.tab]]\n[[window.tab.pane]]\n\
+         cwd = \"{}\"\nprofile = \"work\"\nrun = [\"tool\", \"a b\", \"$(c)\"]\n\
+         [[window]]\nsession = \"web\"\n[[window.tab]]\n[[window.tab.pane]]\nrun = [\"tool\"]\n\
+         [[window]]\n",
+        s.folders.home.display()
+    );
+    let path = s.own("request", &text);
+    let planned = s
+        .admit(&Scratch::request(&path, true))
+        .unwrap()
+        .planned(&|name| name == "web")
+        .unwrap();
+    let w = planned.windows();
+
+    // A new session: its first pane, with the program as the file's list.
+    let api = w[0].session_request(&|_| true).unwrap();
+    let session = api.session.clone().unwrap();
+    assert_eq!(session.session.as_deref(), Some("api"));
+    assert!(session.new);
+    assert_eq!(
+        (session.host, session.paired, session.tmux),
+        (None, None, false)
+    );
+    assert_eq!(
+        api.command,
+        ["tool", "a b", "$(c)"].map(OsString::from).to_vec()
+    );
+    assert_eq!(api.profile.as_deref(), Some("work"));
+    assert_eq!(
+        api.working_directory.as_deref(),
+        Some(s.folders.home.as_path())
+    );
+    assert!(!api.as_tab);
+
+    // The folder is asked about again: gone, the session starts in the
+    // usual folder and the file's program is not started there.
+    let gone = w[0].session_request(&|_| false).unwrap();
+    assert_eq!(gone.working_directory, None);
+    assert!(gone.command.is_empty());
+    assert!(gone.session.unwrap().new);
+
+    // A session that exists: its window, and nothing of the file's.
+    let web = w[1].session_request(&|_| true).unwrap();
+    let session = web.session.clone().unwrap();
+    assert_eq!(session.session.as_deref(), Some("web"));
+    assert!(!session.new);
+    assert!(web.command.is_empty());
+    assert_eq!((web.profile, web.working_directory), (None, None));
+
+    // A plain window is not opened this way.
+    assert_eq!(w[2].session_request(&|_| true), None);
+}
+
+#[test]
 fn a_session_that_exists_stops_the_whole_apply_when_the_file_says_so() {
     let s = Scratch::new("fail");
     let text = "version = 1\n[[window]]\n\

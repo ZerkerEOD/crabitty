@@ -286,6 +286,47 @@ impl WindowPlan {
         self.tabs.first()?.panes.first()
     }
 
+    /// The request that opens this window when it is a session's window;
+    /// `None` for a plain one. A session that exists is attached and
+    /// nothing of the file goes with the request. A new session gets the
+    /// first pane's profile, folder and program, the program as the
+    /// argument list the file has.
+    ///
+    /// `folder_usable` asks about the folder again, now: a session whose
+    /// folder is gone starts in the usual folder, and the file's program
+    /// is not started in a place the file did not name.
+    #[must_use]
+    pub fn session_request(
+        &self,
+        folder_usable: &dyn Fn(&Path) -> bool,
+    ) -> Option<super::WindowRequest> {
+        let window = |name: &str, new: bool| crate::launch::SessionWindow {
+            session: Some(name.to_owned()),
+            new,
+            ..crate::launch::SessionWindow::default()
+        };
+        match self.opening() {
+            Opening::Plain => None,
+            Opening::Attach(name) => Some(super::WindowRequest {
+                session: Some(window(name, false)),
+                ..super::WindowRequest::default()
+            }),
+            Opening::Create(name) => {
+                let pane = self.first_pane();
+                let folder = pane.and_then(PanePlan::folder);
+                let there = folder.is_none_or(folder_usable);
+                let program = pane.and_then(PanePlan::program).filter(|_| there);
+                Some(super::WindowRequest {
+                    profile: pane.and_then(PanePlan::profile).map(str::to_owned),
+                    command: program.map(|p| p.argv().to_vec()).unwrap_or_default(),
+                    working_directory: folder.filter(|_| there).map(Path::to_path_buf),
+                    session: Some(window(name, true)),
+                    ..super::WindowRequest::default()
+                })
+            }
+        }
+    }
+
     fn panes(&self) -> impl Iterator<Item = &PanePlan> {
         self.tabs.iter().flat_map(|t| t.panes.iter())
     }
@@ -854,6 +895,38 @@ pub fn admit(request: &ApplyLayout, checks: &Checks<'_>) -> Result<Admitted, Lay
         )));
     }
     Ok(Admitted { shown, windows })
+}
+
+/// [`admit`] with the checks of a running instance: its folders from the
+/// environment, the profiles `config` offers with the detected ones, and
+/// the rule for a folder a new window may start in.
+///
+/// # Errors
+///
+/// As [`admit`], and when the folders cannot be found.
+pub fn admit_here(
+    request: &ApplyLayout,
+    config: &crabitty_config::Config,
+    detected: &[crate::profile::Detected],
+) -> Result<Admitted, LayoutReport> {
+    let Some(folders) = Folders::from_env() else {
+        return Err(no_folders());
+    };
+    admit(
+        request,
+        &Checks {
+            folders: &folders,
+            profile_exists: &|name| crate::profile::exists(config, name, detected),
+            folder_usable: &super::working_directory_is_acceptable,
+        },
+    )
+}
+
+/// Whether a session's window of a layout may start in `folder` now, for
+/// [`WindowPlan::session_request`].
+#[must_use]
+pub fn folder_usable(folder: &Path) -> bool {
+    super::working_directory_is_acceptable(folder)
 }
 
 impl Admitted {
