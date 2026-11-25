@@ -46,6 +46,7 @@ create-session: func(request: create-request) -> result<string, error>;
 
 Starts a session on this computer's session daemon without opening
 a window, starting the daemon when it does not run, and answers the
-session's name. At most 8 calls per minute. Capability:
-`sessions.create`.
+session's name. Where a session cannot be started without a window
+the call fails with `unsupported`. At most 8 calls per minute.
+Capability: `sessions.create`.
 

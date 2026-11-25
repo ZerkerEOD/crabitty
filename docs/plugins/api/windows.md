@@ -171,9 +171,10 @@ variant launch {
 ```wit
 /// A window to open.
 record open-window-request {
-    /// Show this session of the local session daemon (by name)
+    /// Show this session of the local session daemon (by name, 1 to
+    /// 64 of `A-Z a-z 0-9 . _ -`, not starting with a dot or a dash)
     /// instead of starting a program. Never a session on another
-    /// computer.
+    /// computer and never a tmux session.
     session: option<string>,
     /// What the window starts; `none` starts the default profile. Not
     /// together with `session`.
@@ -253,8 +254,10 @@ place: func(window: window-id, want: placement) -> result<parts, error>;
 ```
 
 Moves or resizes a window of this process and answers the parts
-that were done. It cannot close, hide or focus a window. At most
-32 calls in 10 seconds. Capability: `windows.manage`.
+that were done; a part the desktop did not confirm is not in the
+answer, and `can-place` tells which parts a window on screen can
+get. It cannot close, hide or focus a window. At most 32 calls in
+10 seconds. Capability: `windows.manage`.
 
 ### `restore-pending`
 
@@ -293,7 +296,8 @@ apply-layout: func(name: string) -> result<u32, error>;
 ```
 
 Opens one of the user's saved layouts by name (1 to 64 of `A-Z a-z
-0-9 . _ -`; never a path) and answers how many windows it opened.
+0-9 . _ -`, not starting with a dot or a dash; never a path) and
+answers how many windows it opened.
 When the layout starts programs, the user is asked first, with the
 layout's name and the number of programs; without a yes nothing is
 started and the call fails with `cancelled`. At most one call in 10

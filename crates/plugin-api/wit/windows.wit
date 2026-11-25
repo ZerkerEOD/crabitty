@@ -113,9 +113,10 @@ interface windows {
 
     /// A window to open.
     record open-window-request {
-        /// Show this session of the local session daemon (by name)
+        /// Show this session of the local session daemon (by name, 1 to
+        /// 64 of `A-Z a-z 0-9 . _ -`, not starting with a dot or a dash)
         /// instead of starting a program. Never a session on another
-        /// computer.
+        /// computer and never a tmux session.
         session: option<string>,
         /// What the window starts; `none` starts the default profile. Not
         /// together with `session`.
@@ -163,8 +164,10 @@ interface windows {
     open-window: func(request: open-window-request) -> result<opened, error>;
 
     /// Moves or resizes a window of this process and answers the parts
-    /// that were done. It cannot close, hide or focus a window. At most
-    /// 32 calls in 10 seconds. Capability: `windows.manage`.
+    /// that were done; a part the desktop did not confirm is not in the
+    /// answer, and `can-place` tells which parts a window on screen can
+    /// get. It cannot close, hide or focus a window. At most 32 calls in
+    /// 10 seconds. Capability: `windows.manage`.
     place: func(window: window-id, want: placement) -> result<parts, error>;
 
     /// How many windows of the last run can be brought back; 0 when there
@@ -183,7 +186,8 @@ interface windows {
     list-layouts: func() -> result<list<layout-info>, error>;
 
     /// Opens one of the user's saved layouts by name (1 to 64 of `A-Z a-z
-    /// 0-9 . _ -`; never a path) and answers how many windows it opened.
+    /// 0-9 . _ -`, not starting with a dot or a dash; never a path) and
+    /// answers how many windows it opened.
     /// When the layout starts programs, the user is asked first, with the
     /// layout's name and the number of programs; without a yes nothing is
     /// started and the call fails with `cancelled`. At most one call in 10
@@ -241,7 +245,8 @@ interface sessions2 {
 
     /// Starts a session on this computer's session daemon without opening
     /// a window, starting the daemon when it does not run, and answers the
-    /// session's name. At most 8 calls per minute. Capability:
-    /// `sessions.create`.
+    /// session's name. Where a session cannot be started without a window
+    /// the call fails with `unsupported`. At most 8 calls per minute.
+    /// Capability: `sessions.create`.
     create-session: func(request: create-request) -> result<string, error>;
 }
