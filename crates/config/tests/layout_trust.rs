@@ -542,14 +542,15 @@ fn the_check_text_is_the_trust_text_or_says_the_layout_is_your_own() {
     let theirs: Vec<&str> = trust.lines().collect();
     let mine: Vec<&str> = own.lines().collect();
     assert_eq!(mine.len(), theirs.len());
-    for (n, (mine, theirs)) in mine.iter().zip(&theirs).enumerate() {
+    let last = theirs.len() - 1;
+    for (n, (own_line, trust_line)) in mine.iter().zip(&theirs).enumerate() {
         match n {
             2 => assert_eq!(
-                *mine,
+                *own_line,
                 "This file is one of your own layouts. Applying it will:"
             ),
-            n if n == theirs.len() - 1 => assert_eq!(*mine, "Nothing else is run."),
-            _ => assert_eq!(mine, theirs, "line {n}"),
+            n if n == last => assert_eq!(*own_line, "Nothing else is run."),
+            _ => assert_eq!(own_line, trust_line, "line {n}"),
         }
     }
     assert!(own.ends_with("\n\nNothing else is run.\n"));
