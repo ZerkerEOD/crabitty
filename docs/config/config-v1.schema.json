@@ -1493,7 +1493,7 @@
       "properties": {
         "max_windows": {
           "default": 16,
-          "description": "The most windows brought back at one start, from 1 to 64.",
+          "description": "Bring back at most this many windows at one start, from 1 to 64.",
           "format": "uint32",
           "maximum": 64,
           "minimum": 1,

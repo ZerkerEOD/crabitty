@@ -948,7 +948,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("instance.open", "window", "When launched again"),
     ("restore.windows", "window", "Reopen last windows"),
     ("restore.placement", "window", "Reopened window placement"),
-    ("restore.max_windows", "window", "Most windows reopened"),
+    ("restore.max_windows", "window", "Maximum reopened windows"),
     // Shell.
     ("default_profile", "shell", "Default profile"),
     ("profile", "shell", "Profiles"),

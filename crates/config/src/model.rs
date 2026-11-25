@@ -1124,7 +1124,7 @@ pub struct Restore {
     /// How much of a window's place is put back: its workspace, monitor,
     /// position and size, only its size and state, or nothing.
     pub placement: RestorePlacement,
-    /// The most windows brought back at one start, from 1 to 64.
+    /// Bring back at most this many windows at one start, from 1 to 64.
     #[schemars(range(min = 1, max = 64))]
     pub max_windows: u32,
 }
