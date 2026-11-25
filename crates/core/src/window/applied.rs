@@ -174,6 +174,11 @@ impl TerminalWindow {
     /// With `commands`, each pane also says the command line it was
     /// started with and what its shell runs now; without, neither is
     /// read.
+    ///
+    /// The workspace and the monitor are the ones the shell last told
+    /// this window ([`set_desktop_place`](Self::set_desktop_place),
+    /// [`set_monitor`](Self::set_monitor)); a part nobody told is left
+    /// out.
     #[must_use]
     pub fn open_window(&self, commands: bool) -> OpenWindow {
         let session = match self.session.as_ref().map(|s| &s.info) {
@@ -231,6 +236,7 @@ impl TerminalWindow {
                 }
             }
         };
+        let (workspace, monitor) = self.place.names();
         OpenWindow {
             name,
             kind,
@@ -243,8 +249,8 @@ impl TerminalWindow {
                 WindowState::Normal
             },
             focused: self.focused,
-            workspace: None,
-            monitor: None,
+            workspace,
+            monitor,
         }
     }
 }

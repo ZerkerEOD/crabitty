@@ -4,14 +4,21 @@
 //!
 //! The adapter speaks to the desktop's sockets on a thread of its own;
 //! nothing here waits for it. It is started after the first frame, and
-//! only while the windows are recorded and `restore.placement` is
-//! `full`; under `state` and `off` no socket of a desktop is opened.
+//! only under `restore.placement = "full"`: while the windows are
+//! recorded, and while a layout that names a workspace or a monitor is
+//! being applied ([`lend`]). Under `state` and `off`, and in a process
+//! that takes no part in restore, no socket of a desktop is opened.
 //!
 //! One window at a time is with the adapter. A window that is shown
 //! while another is being found waits its turn, and a restore opens its
 //! next window when the one before has its answer. A desktop that does
 //! not answer costs the place and nothing else: the adapter is dropped
 //! and every window opens where the desktop puts it.
+//!
+//! Two callers ask for a place: a restore, which counts the windows that
+//! did not get theirs, and a layout that is being applied, whose answer
+//! names what each window got ([`want_of_layout`]). Each hears only
+//! about the windows it asked for.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -19,11 +26,12 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use crabitty_config::model::RestorePlacement;
+use crabitty_core::instance::layouts::Placed as Confirmed;
 use crabitty_core::window_registry::{Desktop as RecordDesktop, MonitorRecord, WorkspaceRecord};
 use crabitty_core::window_restore::Place;
 use crabitty_core::{DesktopPlace, TerminalWindow, Waker};
 use crabitty_placement::{
-    self as engine, BIND_WAIT, Caps, Desktop, DesktopKind, Env, Expect, Facts, Handle, Limit,
+    self as engine, BIND_WAIT, Caps, Desktop, DesktopKind, Env, Expect, Facts, Handle, Limit, Part,
     Placement, Report, SetWhen, What, Worker, Workspace,
 };
 use gtk4::prelude::*;
@@ -38,12 +46,52 @@ use super::window::Shell;
 /// follow, each with its own deadline, fit well inside it.
 const ANSWER_WAIT: Duration = BIND_WAIT.saturating_add(Duration::from_secs(3));
 
+/// How long the answer of a layout waits for the desktop's word about
+/// one window, from when that window is on screen: the time the adapter
+/// gives a window to appear, and half a second for its requests. A word
+/// that comes later is not waited for, and the place is then reported as
+/// not applied.
+pub(crate) const LAYOUT_WAIT: Duration = BIND_WAIT.saturating_add(Duration::from_millis(500));
+
+/// Who hears what became of the place a window was to get.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owes {
+    /// Nobody: nothing was asked of the desktop.
+    Nobody,
+    /// A restore, which counts the windows that did not get their place.
+    Restore,
+    /// The layout that is being applied, whose answer names what each
+    /// window got.
+    Layout,
+}
+
+impl Owes {
+    /// For a window a restore opens with `place`.
+    const fn restore(place: &Place) -> Self {
+        if place.asks() {
+            Self::Restore
+        } else {
+            Self::Nobody
+        }
+    }
+}
+
+/// What a layout's answer may say of a window the adapter found: a part
+/// counts only when the adapter says the window has it. A part it did
+/// not ask the desktop for, or that failed, does not.
+fn confirmed(workspace: Part, monitor: Part) -> Confirmed {
+    Confirmed {
+        workspace: workspace == Part::Applied,
+        monitor: monitor == Part::Applied,
+    }
+}
+
 /// The window that is with the adapter.
 struct Flight {
     key: u64,
     shell: Weak<Shell>,
-    /// Its record asked the desktop for a place.
-    asks: bool,
+    /// Who hears what the desktop did for it.
+    owes: Owes,
 }
 
 /// The process's part of placement (one per [`App`]).
@@ -62,8 +110,10 @@ pub(crate) struct State {
     waiting: RefCell<VecDeque<Weak<Shell>>>,
     /// The windows the adapter has found.
     bound: RefCell<Vec<(Handle, Weak<Shell>)>>,
-    /// Where windows that are not found yet should go.
-    wants: RefCell<Vec<(Weak<Shell>, Place)>>,
+    /// Where windows that are not found yet should go, and who asked.
+    wants: RefCell<Vec<(Weak<Shell>, Place, Owes)>>,
+    /// A layout that names a workspace or a monitor is being applied.
+    lent: Cell<bool>,
 }
 
 impl State {
@@ -82,10 +132,11 @@ impl State {
                 .is_some_and(|f| Self::is(shell, &f.shell))
     }
 
-    fn take_want(&self, shell: &Rc<Shell>) -> Option<Place> {
+    fn take_want(&self, shell: &Rc<Shell>) -> Option<(Place, Owes)> {
         let mut wants = self.wants.borrow_mut();
-        let at = wants.iter().position(|(s, _)| Self::is(shell, s))?;
-        Some(wants.swap_remove(at).1)
+        let at = wants.iter().position(|(s, _, _)| Self::is(shell, s))?;
+        let (_, place, owes) = wants.swap_remove(at);
+        Some((place, owes))
     }
 
     fn take_flight(&self, key: u64) -> Option<Flight> {
@@ -194,9 +245,22 @@ pub(crate) fn setting_changed(app: &Rc<App>, setting: RestorePlacement) {
     }
 }
 
+/// A layout that names a workspace or a monitor is being applied (`on`),
+/// or is done. While one is, the adapter runs under `restore.placement =
+/// "full"` whether or not the windows are recorded.
+pub(crate) fn lend(app: &Rc<App>, on: bool) {
+    let st = state(app);
+    if st.lent.replace(on) == on || !st.begun.get() {
+        return;
+    }
+    let setting = app.config_in_force().map(|c| c.restore.placement);
+    follow(app, setting.unwrap_or_default());
+}
+
 fn follow(app: &Rc<App>, setting: RestorePlacement) {
     let st = state(app);
-    let wanted = app.restore.records() && setting == RestorePlacement::Full;
+    let wanted = setting == RestorePlacement::Full
+        && (app.restore.records() || (st.lent.get() && app.restore.on()));
     let running = st.worker.borrow().is_some();
     if wanted && !running && !st.gave_up.get() {
         start(app);
@@ -261,8 +325,8 @@ fn drop_adapter(app: &Rc<App>) {
     st.waiting.borrow_mut().clear();
     st.bound.borrow_mut().clear();
     let flight = st.flight.borrow_mut().take();
-    if flight.is_some_and(|f| f.asks) {
-        super::restore::not_placed(app);
+    if let Some(flight) = flight {
+        refuse(app, flight.owes, &flight.shell);
     }
     for shell in app.shells() {
         tell(&shell, |t| t.set_desktop_place(None));
@@ -282,12 +346,24 @@ pub(crate) fn stop(app: &App) {
 }
 
 /// Without an adapter no window is waited for: the windows whose records
-/// asked for a place are counted now.
+/// asked for a place are counted now, and a layout hears that its
+/// windows got none.
 fn settle(app: &Rc<App>) {
     let wants = std::mem::take(&mut *state(app).wants.borrow_mut());
-    for (_, place) in wants {
-        if place.asks() {
-            super::restore::not_placed(app);
+    for (shell, _, owes) in wants {
+        refuse(app, owes, &shell);
+    }
+}
+
+/// Whoever asked for the place of `shell` hears that it was not given.
+fn refuse(app: &Rc<App>, owes: Owes, shell: &Weak<Shell>) {
+    match owes {
+        Owes::Nobody => {}
+        Owes::Restore => super::restore::not_placed(app),
+        Owes::Layout => {
+            if let Some(shell) = shell.upgrade() {
+                super::layouts::placed(app, &shell, Confirmed::default());
+            }
         }
     }
 }
@@ -384,8 +460,33 @@ pub(crate) fn want(app: &Rc<App>, shell: &Rc<Shell>, place: Place) {
         return;
     }
     if place != Place::default() {
-        st.wants.borrow_mut().push((Rc::downgrade(shell), place));
+        let owes = Owes::restore(&place);
+        st.wants
+            .borrow_mut()
+            .push((Rc::downgrade(shell), place, owes));
     }
+}
+
+/// A window of a layout, not yet shown, should go to `place`.
+///
+/// `true`: the adapter is asked when the window is shown, and
+/// [`layouts::placed`](super::layouts::placed) is called once with what
+/// it says the window got, or with nothing when it says nothing. `false`:
+/// nobody will say (nothing is asked, this process does not talk to a
+/// desktop, or its desktop has no adapter), and the place counts as not
+/// given.
+pub(crate) fn want_of_layout(app: &Rc<App>, shell: &Rc<Shell>, place: Place) -> bool {
+    let st = state(app);
+    if place == Place::default() || !app.restore.on() {
+        return false;
+    }
+    if st.begun.get() && st.worker.borrow().is_none() {
+        return false;
+    }
+    st.wants
+        .borrow_mut()
+        .push((Rc::downgrade(shell), place, Owes::Layout));
+    true
 }
 
 /// The window is being shown: the adapter looks for it.
@@ -423,9 +524,10 @@ fn placement_of(place: Place) -> Placement {
 
 fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect) {
     let st = state(app);
-    let place = st.take_want(shell);
-    let asks = place.as_ref().is_some_and(Place::asks);
-    let want = place.map(placement_of).unwrap_or_default();
+    let (want, owes) = match st.take_want(shell) {
+        Some((place, owes)) => (placement_of(place), owes),
+        None => (Placement::default(), Owes::Nobody),
+    };
     let key = st.next_key.get() + 1;
     st.next_key.set(key);
     match st.worker.borrow().as_ref() {
@@ -435,7 +537,7 @@ fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect) {
     *st.flight.borrow_mut() = Some(Flight {
         key,
         shell: Rc::downgrade(shell),
-        asks,
+        owes,
     });
     let weak = Rc::downgrade(app);
     glib::timeout_add_local_once(ANSWER_WAIT, move || {
@@ -482,7 +584,9 @@ fn pump(app: &Rc<App>) {
 /// A window closed.
 pub(crate) fn closed(app: &App, shell: &Rc<Shell>) {
     let st = state(app);
-    st.wants.borrow_mut().retain(|(s, _)| !State::is(shell, s));
+    st.wants
+        .borrow_mut()
+        .retain(|(s, _, _)| !State::is(shell, s));
     st.waiting.borrow_mut().retain(|s| !State::is(shell, s));
     let mut gone = Vec::new();
     st.bound.borrow_mut().retain(|(handle, s)| {
@@ -545,10 +649,18 @@ pub(crate) fn on_wake(app: &Rc<App>) {
                 answered = true;
                 let (Some(shell), Some(desktop)) = (flight.shell.upgrade(), named) else {
                     st.forget(done.window);
+                    if flight.owes == Owes::Layout {
+                        refuse(app, flight.owes, &flight.shell);
+                    }
                     continue;
                 };
-                if flight.asks && !done.complete() {
-                    super::restore::not_placed(app);
+                match flight.owes {
+                    Owes::Restore if !done.complete() => super::restore::not_placed(app),
+                    Owes::Layout => {
+                        let said = confirmed(done.workspace, done.monitor);
+                        super::layouts::placed(app, &shell, said);
+                    }
+                    Owes::Restore | Owes::Nobody => {}
                 }
                 st.bound
                     .borrow_mut()
@@ -558,9 +670,7 @@ pub(crate) fn on_wake(app: &Rc<App>) {
             Report::Unplaced { key, .. } => {
                 if let Some(flight) = st.take_flight(key) {
                     answered = true;
-                    if flight.asks {
-                        super::restore::not_placed(app);
-                    }
+                    refuse(app, flight.owes, &flight.shell);
                 }
             }
             Report::Changed(change) => match change.what {
@@ -623,6 +733,62 @@ mod tests {
             size: Some((640, 480)),
         };
         assert_eq!(placement_of(place), want);
+    }
+
+    #[test]
+    fn a_layout_hears_only_what_the_adapter_says_it_did() {
+        let said = |workspace, monitor| {
+            let c = confirmed(workspace, monitor);
+            (c.workspace, c.monitor)
+        };
+        assert_eq!(said(Part::Applied, Part::Applied), (true, true));
+        // With a workspace the adapter does not ask for the monitor: the
+        // monitor is then not said to be applied.
+        assert_eq!(said(Part::Applied, Part::NotAsked), (true, false));
+        assert_eq!(said(Part::NotAsked, Part::Applied), (false, true));
+        assert_eq!(said(Part::Failed, Part::Failed), (false, false));
+        assert_eq!(said(Part::Failed, Part::Applied), (false, true));
+        assert_eq!(said(Part::NotAsked, Part::NotAsked), (false, false));
+    }
+
+    #[test]
+    fn a_restore_hears_only_of_a_place_it_asked_the_desktop_for() {
+        // The monitor alone is the toolkit's: nobody is owed an answer.
+        let monitor = Place {
+            monitor: Some("DP-1".to_owned()),
+            ..Place::default()
+        };
+        assert_eq!(Owes::restore(&monitor), Owes::Nobody);
+        assert_eq!(Owes::restore(&Place::default()), Owes::Nobody);
+        let floating = Place {
+            floating: true,
+            ..Place::default()
+        };
+        assert_eq!(Owes::restore(&floating), Owes::Restore);
+        let workspace = Place {
+            workspace: Some(WorkspaceRecord {
+                name: "3".to_owned(),
+                number: Some(3),
+            }),
+            ..Place::default()
+        };
+        assert_eq!(Owes::restore(&workspace), Owes::Restore);
+    }
+
+    #[test]
+    fn the_answer_of_a_layout_waits_two_and_a_half_seconds_for_a_window() {
+        // The number is in the user's documentation. It is longer than
+        // the adapter gives a window to appear, and shorter than the wait
+        // after which the adapter is given up.
+        assert_eq!(LAYOUT_WAIT, Duration::from_millis(2500));
+        assert_eq!(
+            LAYOUT_WAIT.checked_sub(BIND_WAIT),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(
+            ANSWER_WAIT.checked_sub(LAYOUT_WAIT),
+            Some(Duration::from_millis(2500))
+        );
     }
 
     #[test]

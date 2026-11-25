@@ -213,3 +213,56 @@ fn a_window_in_use_and_a_session_s_plan_are_left_alone() {
     assert!(b.w.apply_layout(&mut b.host, &plan.windows()[0]));
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn a_window_says_where_the_desktop_last_had_it() {
+    let (mut b, _) = blank();
+    let plan = planned(&b.home, "version = 1\n[[window]]\n");
+    assert!(b.w.apply_layout(&mut b.host, &plan.windows()[0]));
+    let place = |w: &TerminalWindow| {
+        let open = w.open_window(false);
+        (open.workspace, open.monitor)
+    };
+    // Nobody told where the window is.
+    assert_eq!(place(&b.w), (None, None));
+    let LayoutSaved::Text(quiet) =
+        saved(&[b.w.open_window(false)], &SaveLayout::default()).unwrap()
+    else {
+        panic!("a text");
+    };
+    assert!(!quiet.text.contains("workspace"), "{}", quiet.text);
+    assert!(!quiet.text.contains("monitor"), "{}", quiet.text);
+
+    // The toolkit tells the monitor, an adapter the workspace: by its
+    // number when it has one, else by its name.
+    b.w.set_monitor(Some(monitor("DP-1", "A monitor")));
+    assert_eq!(place(&b.w), (None, Some("DP-1".to_owned())));
+    b.w.set_desktop_place(Some(on_workspace("three", Some(3))));
+    assert_eq!(place(&b.w), (Some("3".to_owned()), Some("DP-1".to_owned())));
+    b.w.set_desktop_place(Some(on_workspace("notes", None)));
+    assert_eq!(
+        place(&b.w),
+        (Some("notes".to_owned()), Some("DP-1".to_owned()))
+    );
+    let LayoutSaved::Text(told) = saved(&[b.w.open_window(false)], &SaveLayout::default()).unwrap()
+    else {
+        panic!("a text");
+    };
+    assert!(
+        told.text.contains("workspace = \"notes\"\n"),
+        "{}",
+        told.text
+    );
+    assert!(told.text.contains("monitor = \"DP-1\"\n"), "{}", told.text);
+
+    // A name that is not a plain one was never kept.
+    b.w.set_desktop_place(Some(on_workspace("two words", None)));
+    b.w.set_monitor(Some(monitor("DP 1", "")));
+    assert_eq!(place(&b.w), (None, None));
+
+    // The adapter is gone: the last workspace goes with it.
+    b.w.set_monitor(Some(monitor("DP-1", "")));
+    b.w.set_desktop_place(Some(on_workspace("3", Some(3))));
+    b.w.set_desktop_place(None);
+    assert_eq!(place(&b.w), (None, Some("DP-1".to_owned())));
+}

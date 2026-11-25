@@ -268,8 +268,8 @@ fn placed(record: &WindowRecord, setting: RestorePlacement) -> (plan::Shape, pla
 }
 
 /// Maximised or full screen, before the window is shown; full screen on
-/// the monitor the record names when that monitor is there.
-fn set_state(shell: &Shell, state: WindowState, monitor: Option<&str>) {
+/// the monitor the record or the layout names when that monitor is there.
+pub(crate) fn set_state(shell: &Shell, state: WindowState, monitor: Option<&str>) {
     match state {
         WindowState::Normal => {}
         WindowState::Maximized => shell.window.maximize(),
