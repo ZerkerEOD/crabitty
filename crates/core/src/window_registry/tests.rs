@@ -1037,11 +1037,15 @@ mod files {
         assert!(!scan.complete);
         assert_eq!(scan.orphans.len(), 64);
         drop(scan);
-        let mut rounds = 0;
+        // Every round deletes what it can lock. A lock can look held for a
+        // moment: a child another test starts carries a copy of the open
+        // lock files from its fork until it runs its program. So the
+        // rounds are bounded by time, not by a count.
+        let until = std::time::Instant::now() + Duration::from_secs(20);
         while fs::read_dir(store.dir()).unwrap().count() > 0 {
             store.delete_orphans().unwrap();
-            rounds += 1;
-            assert!(rounds < 10);
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
