@@ -10,6 +10,8 @@
 //!   the Rust template built for the world `plugin-ext`) imports only 1.0
 //!   interfaces, so it links on a host that serves only `plugin`; its extra
 //!   exports are all 1.1 export interfaces, which such a host ignores.
+//! - Both also link against `plugin-ext2` (API 1.2), the world the host
+//!   serves: an older component runs on the newer host unchanged.
 //!
 //! This is the type-level half of "an old plugin still loads"; the test
 //! kit's conformance tests instantiate the same fixtures in the real host.
@@ -103,7 +105,7 @@ fn link_problems(component: &[u8], live: &Path, target: &str) -> Vec<String> {
     };
     let (lr, pkg) = load(live);
     let lw = &lr.worlds[world(&lr, pkg, target)];
-    let ext = &lr.worlds[world(&lr, pkg, crabitty_plugin_api::worlds::PLUGIN_EXT)];
+    let ext = &lr.worlds[world(&lr, pkg, crabitty_plugin_api::worlds::NEWEST_PLUGIN)];
     let live_version = lr.packages[pkg].name.version.clone();
     let mut out = Vec::new();
     let host_imports = named(&lr, &lw.imports);
@@ -178,6 +180,7 @@ fn draft_1_0_components_still_link() {
         for target in [
             crabitty_plugin_api::worlds::PLUGIN,
             crabitty_plugin_api::worlds::PLUGIN_EXT,
+            crabitty_plugin_api::worlds::PLUGIN_EXT2,
         ] {
             let p = link_problems(bytes, &live_wit(), target);
             assert!(p.is_empty(), "{name} against {target}: {p:#?}");
@@ -191,6 +194,7 @@ fn a_1_1_sdk_component_links_on_a_1_0_host() {
     for target in [
         crabitty_plugin_api::worlds::PLUGIN,
         crabitty_plugin_api::worlds::PLUGIN_EXT,
+        crabitty_plugin_api::worlds::PLUGIN_EXT2,
     ] {
         let p = link_problems(&bytes, &live_wit(), target);
         assert!(p.is_empty(), "against {target}: {p:#?}");
