@@ -241,3 +241,48 @@ fn run_action(id: String, arg: Option<String>, _: ActionContext) -> Result<(), S
 
 The profiles appear as `<plugin name>: web1` in the new-tab menu and are addressed
 `dev.example.hosts/web1`. `terminal.open` returns the new pane's id once the window opened it.
+
+## Opening a window where you want it
+
+API 1.2. Ask what the desktop can do, open a window, and read what it really got. The answer
+names only the parts that were confirmed, so a plugin never has to guess.
+
+```toml
+capabilities = ["windows.read", "windows.manage"]
+
+[[actions]]
+name = "logs"
+title = "Logs: Open on workspace 3"
+```
+
+```rust
+fn run_action(_: String, _: Option<String>, _: ActionContext) -> Result<(), String> {
+    let can = windows::can_place().map_err(|e| e.to_string())?;
+    let want = windows::Placement {
+        // Only ask for what this desktop can give a new window.
+        workspace: windows::has(can.set_before_show, windows::Parts::WORKSPACE)
+            .then(|| "3".to_owned()),
+        monitor: None,
+        state: None,
+        columns: Some(120),
+        rows: Some(40),
+        floating: None,
+        position: None,
+    };
+    let opened = windows::open_profile(None, Some(want)).map_err(|e| e.to_string())?;
+    if !windows::has(opened.placed, windows::Parts::WORKSPACE) {
+        log::info("the window stayed on the current workspace");
+    }
+    Ok(())
+}
+```
+
+`can-place` also carries one sentence for the user about what is missing on this desktop. A window
+that is already on screen can be made maximized, full screen or normal with `windows::place`; the
+other parts are given when a window opens. No call closes or hides a window or gives it the focus.
+
+Saved layouts are reached by name only: `windows::layouts()` lists them with their counts,
+`windows::apply_layout("work")` opens one (the user is asked first when it starts programs), and
+`windows::save_layout("work", false)` writes the open windows as a layout that starts no program.
+Window events arrive in `on_window_event` with `windows.read`. Every call has its own rate limit and
+answers `limited` over it; the limits are in the [API reference](api/windows.md).
