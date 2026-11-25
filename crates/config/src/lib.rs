@@ -19,6 +19,10 @@
 //! are in [`services`]; which keys are synced, host-only, or may come from
 //! a managed document is in [`placement`]. The `Local` layer
 //! (`local.toml`, never synced) sits between the user file and profiles.
+//!
+//! Layout files are not configuration but live beside it: [`layout`]
+//! reads, checks and writes them, and [`layout_trust`] records which
+//! files from outside the user's own layouts folder were trusted.
 
 #![forbid(unsafe_code)]
 
@@ -31,6 +35,8 @@ pub mod edit;
 #[cfg(test)]
 mod fuzz;
 mod keys;
+pub mod layout;
+pub mod layout_trust;
 mod load;
 pub mod model;
 pub mod placement;
