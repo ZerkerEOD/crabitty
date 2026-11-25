@@ -5,8 +5,8 @@ session: its tabs, splits and tray belong to the daemon, so every change you mak
 zoom, rename, park) is made in the session and every other client sees it. Local tabs and
 session tabs never mix in one window.
 
-Tabs in an ordinary window are not kept when the window closes. Use a session when you want
-the shells to outlive the window.
+Use a session when you want the shells to outlive the window. Closing a window asks what to do
+with its programs; see [Closing a window](#closing-a-window).
 
 ## Opening a session window
 
@@ -45,6 +45,47 @@ programs to the background session service and keeps the window open as a window
 programs are not interrupted, and keys typed meanwhile arrive afterwards. Run the command again
 to stop while the banner still says so. If it cannot be done, the window stays as it was and a
 banner says why.
+
+## Closing a window
+
+Closing a whole window (its close button, "Close Window", or "Quit") asks one question, "Close
+this window?", with three answers:
+
+| Answer | An ordinary window | A session window |
+|---|---|---|
+| Detach (the default button) | its programs keep running in a new session named after the window, and the window closes | the session keeps running and the window closes |
+| Close | the programs end | the session ends, with every program in it |
+| Cancel | nothing happens | nothing happens |
+
+The question names the session and says how to come back: run `crabitty attach -t NAME`, or
+choose "Sessions…" in the new-tab menu. It also says when a program or a parked task is still
+running. If the programs cannot be moved to a session, the window stays open and a banner says
+why.
+
+Tick "Do not ask again" to keep the answer. It is stored in `sessions.on_close`, which you can
+also set in Settings ("When a window closes") or in the config file:
+
+```toml
+[sessions]
+on_close = "ask"      # "ask", "detach" or "close"
+```
+
+| Value | Closing a window |
+|---|---|
+| `ask` (default) | asks each time |
+| `detach` | keeps its programs running, without a question |
+| `close` | ends its programs, and the session of a session window, without a question |
+
+"Quit" (`quit`, no key by default) closes every window and asks once for all of them.
+
+Where the programs cannot be kept, there is no Detach: the window asks "Close this window?"
+only when a program is still running (`tabs.confirm_close`), as before. That is the case on
+Windows, when the background session service is not available, and for a window with a pane that
+is not a local program. A session window that is read-only, disconnected or already ended closes
+without a question and leaves the session alone.
+
+Closing a tab or a pane is not affected (`tabs.confirm_close`), and a window whose last shell
+exits closes without a question.
 
 ## What the window tells you
 
@@ -101,8 +142,8 @@ Limits:
 - The tray holds at most 16 parked panes per window. Restore or dismiss one to park another.
 - The tray belongs to the window: every tab of the window shares it, and moving a tab to a new
   window leaves the tray behind.
-- Closing the window ends the programs in its parked panes; it asks first when one is still
-  running.
+- Closing the window asks what to do with its programs, the parked ones included: Detach keeps
+  them, Close ends them (see [Closing a window](#closing-a-window)).
 - In a session window the tray belongs to the session, so every client sees the same cards. An
   adopted tmux session has no tray, and a read-only attachment cannot park or restore.
 
@@ -112,7 +153,7 @@ The keys can be changed in `[keybinds]` (`park_pane`, `restore_parked`, `toggle_
 ## Persistent profiles
 
 Mark a profile `persistent` and every new window of it becomes a session window on the local
-daemon, so closing the window only detaches it:
+daemon, so its shells can outlive the window:
 
 ```toml
 [profile.work]
