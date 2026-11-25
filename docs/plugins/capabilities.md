@@ -51,6 +51,14 @@ channels and notification channel kinds need no capability but a manifest declar
 desktop notification), `palette` and `clipboard` answer `unsupported`, and first-use questions go
 to the most recently active read-write client, or are denied when none is attached. The session daemon never offers "always" in those questions.
 
+In the session daemon, a plugin that holds `terminal.commands` gets a `commands` event for each
+command that ended with the shell's end mark, as in a window. With `terminal.commands` and an
+`events2` subscription whose pattern names them (`shell.*` or the exact type; `*` does not cover
+them), it also gets the bus events `shell.prompt`, `shell.command_started` and
+`shell.command_ended`, one for every prompt and command of a shell. These events never start a
+plugin. All of it is what the pane printed: a program can print the same marks as a shell, so a
+plugin must not take a command line or an exit code from them as a fact.
+
 Session panes in the application window (API 1.1 hosts): a pane of a session attached
 read-only takes no input from plugins, whatever was granted: `terminal.send-text` answers
 `denied` (`pty.write: the pane's session is attached read-only`), and `terminal.open` into such
