@@ -116,10 +116,7 @@ pub fn quit_plan(windows: &[CloseState]) -> QuitPlan {
     if windows.iter().any(|w| w.step == Step::Ask) {
         return QuitPlan::Ask(prompt(windows));
     }
-    let asking: Vec<&CloseState> = windows
-        .iter()
-        .filter(|w| w.step == Step::Confirm)
-        .collect();
+    let asking: Vec<&CloseState> = windows.iter().filter(|w| w.step == Step::Confirm).collect();
     match asking.as_slice() {
         [] => QuitPlan::Close,
         [one] if windows.len() == 1 => match &one.confirm {
@@ -630,3 +627,7 @@ impl TerminalWindow {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "close_tests.rs"]
+mod tests;

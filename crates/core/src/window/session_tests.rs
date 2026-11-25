@@ -143,6 +143,16 @@ pub(super) struct TestHost {
     windows: Vec<crate::instance::WindowRequest>,
 }
 
+impl TestHost {
+    /// A shell that has the three-way close question.
+    pub(super) fn asking() -> Self {
+        Self {
+            close_dialog: true,
+            ..Self::default()
+        }
+    }
+}
+
 impl Host for TestHost {
     fn request_redraw(&mut self) {}
     fn schedule_wake(&mut self, _: Instant) {}
