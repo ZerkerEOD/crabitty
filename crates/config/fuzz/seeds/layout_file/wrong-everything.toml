@@ -1,0 +1,23 @@
+version = 2
+env = { A = "b" }
+include = "x"
+[[window]]
+session = "a b"
+if_exists = 1
+workspace = 0
+monitor = ""
+size = [1, 0]
+state = "tiny"
+focus = "yes"
+focus2 = true
+[[window.tab]]
+name = ""
+[[window.tab.pane]]
+split = "down"
+of = "nobody"
+ratio = 1.0
+run = []
+cwd = 3
+[[window.tab.pane]]
+ratio = nan
+run = ["", 1, ["x"]]

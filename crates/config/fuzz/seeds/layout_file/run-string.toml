@@ -1,0 +1,5 @@
+version = 1
+[[window]]
+[[window.tab]]
+[[window.tab.pane]]
+run = "make watch"

@@ -1,0 +1,26 @@
+version = 1
+[[window]]
+session = "api"
+if_exists = "new"
+cwd = "."
+workspace = "web"
+monitor = "DP-1"
+size = [80, 24]
+state = "fullscreen"
+[[window.tab]]
+name = "run"
+[[window.tab.pane]]
+name = "a"
+run = ["./scripts/serve", "--port", "8080"]
+[[window.tab.pane]]
+name = "b"
+split = "right"
+of = "a"
+ratio = 0.25
+cwd = "../other"
+profile = "logs"
+focus = true
+[[window.tab.pane]]
+split = "up"
+of = "a"
+cwd = "~/notes"

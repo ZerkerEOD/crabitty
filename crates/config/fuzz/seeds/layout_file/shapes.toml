@@ -1,0 +1,5 @@
+version = 1
+[window]
+tab = 1
+[window.tab.pane]
+run = ["a"]
