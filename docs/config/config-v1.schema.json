@@ -62,6 +62,7 @@
         "import_theme",
         "install_terminfo",
         "show_about",
+        "quit",
         "pair_device",
         "pair_host",
         "manage_devices",
@@ -285,6 +286,7 @@
         "import_theme",
         "install_terminfo",
         "show_about",
+        "quit",
         "pair_device",
         "pair_host",
         "manage_devices",
@@ -1072,6 +1074,26 @@
         }
       ]
     },
+    "OnClose": {
+      "description": "`sessions.on_close`: what closing a window does with its programs.",
+      "oneOf": [
+        {
+          "const": "ask",
+          "description": "Ask each time: detach, close or cancel.",
+          "type": "string"
+        },
+        {
+          "const": "detach",
+          "description": "Keep the programs running in a session, without asking.",
+          "type": "string"
+        },
+        {
+          "const": "close",
+          "description": "End the programs, without asking.",
+          "type": "string"
+        }
+      ]
+    },
     "OnExit": {
       "description": "`shell.on_exit`.",
       "oneOf": [
@@ -1853,6 +1875,17 @@
       },
       "type": "object"
     },
+    "Sessions": {
+      "description": "`[sessions]`.",
+      "properties": {
+        "on_close": {
+          "$ref": "#/$defs/OnClose",
+          "default": "ask",
+          "description": "What happens to a window's programs when you close the window.\n\"ask\" lets you choose each time. \"detach\" keeps them running in a\nsession that you can attach to again. \"close\" ends them, and\nclosing a session window ends its session. Where a window cannot be\ndetached, as on Windows, closing it ends its programs. Closing a\ntab or a pane is not affected."
+        }
+      },
+      "type": "object"
+    },
     "SettingsSync": {
       "description": "`[sync]`: encrypted settings sync on this device. Off by default.",
       "properties": {
@@ -2517,6 +2550,13 @@
         "size_policy": "smallest"
       },
       "description": "The session daemon on this host."
+    },
+    "sessions": {
+      "$ref": "#/$defs/Sessions",
+      "default": {
+        "on_close": "ask"
+      },
+      "description": "What closing a window does with its programs."
     },
     "shell": {
       "$ref": "#/$defs/Shell",

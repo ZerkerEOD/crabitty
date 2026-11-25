@@ -9,7 +9,7 @@ Installing from source on Linux: [Installing](install.md).
 | Page | What it covers |
 |---|---|
 | [Sessions from a terminal](sessions-terminal.md) | `new`, `attach`, `ls`, `kill`, detaching, the prefix keys, copy mode, mouse |
-| [Sessions in the GUI](sessions-gui.md) | Session windows, opening them (new-tab menu, palette, links), parking panes in the tray, persistent profiles, banners |
+| [Sessions in the GUI](sessions-gui.md) | Session windows, opening them (new-tab menu, palette, links), closing a window (Detach, Close, `sessions.on_close`), parking panes in the tray, persistent profiles, banners |
 | [The session daemon](daemon.md) | How it starts, the systemd user unit, where its files live, limits, live upgrade |
 | [Notifications](notifications.md) | Rules, channels, secrets, private endpoints, confirmations in the window |
 | [Themes](themes.md) | The bundled themes, choosing one, following the system, background opacity, text that is hard to read, your own themes |

@@ -24,17 +24,20 @@ use crabitty_config::model::InstanceMode;
 use crabitty_core::instance::{Instance, OpenTarget, WindowRequest};
 use crabitty_core::notify::{DesktopNotification, NotificationId};
 use crabitty_core::render::{Renderer, SurfaceSize};
-use crabitty_core::{DetachedTab, LaunchOptions, Scale, TerminalWindow, apply, trace};
+use crabitty_core::{
+    CloseAnswer, CloseChoice, DetachedTab, LaunchOptions, QuitPlan, Scale, TerminalWindow, apply,
+    quit_plan, trace,
+};
 use crabitty_ipc::{InstanceRequest, Response};
 use gtk4::prelude::*;
-use gtk4::{gdk, glib};
+use gtk4::{gdk, gio, glib};
 
 use super::bridge;
 use super::notify::Notifier;
 use super::timing::Stages;
 use super::waker::{self, GlibWaker};
 use super::window::{ExitWhen, Hooks, Shell};
-use super::{about, plugin_panel, portal, settings_ui, theme_chooser};
+use super::{about, close_dialog, plugin_panel, portal, settings_ui, theme_chooser};
 
 /// The grants file in the state directory, or (without one) grants held
 /// in memory.
@@ -76,6 +79,8 @@ pub(crate) struct App {
     notifier: RefCell<Option<Notifier>>,
     pub(crate) settings: RefCell<Option<settings_ui::Settings>>,
     pub(crate) about: RefCell<Option<gtk4::Window>>,
+    /// The open question of an application that quits.
+    quit_dialog: RefCell<Option<gtk4::Window>>,
     /// The theme chooser, while it is open.
     pub(crate) theme_chooser: RefCell<Option<theme_chooser::Chooser>>,
     /// Open plugin panels (`docs/specs/plugins.md` 6.6).
@@ -116,6 +121,7 @@ impl App {
             notifier: RefCell::new(None),
             settings: RefCell::new(None),
             about: RefCell::new(None),
+            quit_dialog: RefCell::new(None),
             theme_chooser: RefCell::new(None),
             panels: RefCell::new(plugin_panel::Panels::default()),
             plugin_admin: RefCell::new(default_admin()),
@@ -526,6 +532,91 @@ impl App {
         let ours = shell.with_term(|t, host| t.notification_clicked(host, id));
         if ours == Some(true) {
             shell.present_with(token.as_deref());
+        }
+    }
+
+    // --------------------------------------------------------------- quit
+
+    /// `quit`: closes every window, with at most one question for all of
+    /// them. What is asked and what each window then does is the core's
+    /// (`quit_plan`, `TerminalWindow::quit_close`).
+    pub(crate) fn quit_requested(self: &Rc<Self>, from: &Rc<Shell>) {
+        let open = self.quit_dialog.borrow().clone();
+        if let Some(w) = open.filter(|w| w.is_visible()) {
+            w.present();
+            return;
+        }
+        let states: Vec<_> = self
+            .shells()
+            .iter()
+            .filter_map(|s| s.with_term(|t, _| t.close_state()))
+            .collect();
+        match quit_plan(&states) {
+            QuitPlan::Close => self.quit_all(None),
+            QuitPlan::Ask(prompt) => {
+                from.record(|| format!("ask_quit {:?}", prompt.title));
+                let (weak, asked) = (Rc::downgrade(self), Rc::downgrade(from));
+                let w = close_dialog::show(
+                    &from.window,
+                    &prompt,
+                    Box::new(move |answer| {
+                        if let Some(a) = weak.upgrade() {
+                            a.quit_dialog.borrow_mut().take();
+                            a.quit_answered(asked.upgrade().as_ref(), answer);
+                        }
+                    }),
+                );
+                *self.quit_dialog.borrow_mut() = Some(w);
+            }
+            QuitPlan::Confirm(request) => {
+                from.record(|| format!("confirm_quit {:?}", request.title));
+                let dialog = gtk4::AlertDialog::builder()
+                    .modal(true)
+                    .message(request.title.as_str())
+                    .detail(request.detail.as_str())
+                    .buttons(["Cancel", request.accept.as_str()])
+                    .cancel_button(0)
+                    // A destructive answer is never the default.
+                    .default_button(if request.destructive { 0 } else { 1 })
+                    .build();
+                let weak = Rc::downgrade(self);
+                dialog.choose(Some(&from.window), None::<&gio::Cancellable>, move |res| {
+                    if res == Ok(1)
+                        && let Some(a) = weak.upgrade()
+                    {
+                        a.quit_all(None);
+                    }
+                });
+            }
+        }
+    }
+
+    /// The one question was answered. A ticked box stores the answer
+    /// first; when that fails nothing closes (the window says why).
+    fn quit_answered(self: &Rc<Self>, asked: Option<&Rc<Shell>>, answer: CloseAnswer) {
+        if answer.choice == CloseChoice::Cancel {
+            return;
+        }
+        if answer.remember {
+            let shells = self.shells();
+            // The window that asked, or (it closed meanwhile) another.
+            let keeper = asked
+                .filter(|s| shells.iter().any(|o| Rc::ptr_eq(o, s)))
+                .or(shells.first());
+            let stored =
+                keeper.and_then(|s| s.with_term(|t, host| t.remember_close(host, answer.choice)));
+            if stored != Some(true) {
+                return;
+            }
+        }
+        self.quit_all(Some(answer.choice));
+    }
+
+    /// Gives every window its part of the quit.
+    fn quit_all(self: &Rc<Self>, choice: Option<CloseChoice>) {
+        for s in self.shells() {
+            s.record(|| format!("quit_close {choice:?}"));
+            s.with_term(|t, host| t.quit_close(host, choice));
         }
     }
 

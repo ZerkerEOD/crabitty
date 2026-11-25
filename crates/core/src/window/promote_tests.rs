@@ -33,7 +33,7 @@ use crate::{Pane, PaneOptions, Waker};
 
 /// A private home for the programs: nothing of the real one is read or
 /// written, and none of the session's own folders either.
-struct Home(PathBuf);
+pub(super) struct Home(pub(super) PathBuf);
 
 impl Home {
     fn new() -> Self {
@@ -83,14 +83,14 @@ impl Drop for Home {
 }
 
 /// Echoes what is typed, byte for byte, and says when a hang-up arrives.
-const ECHO: &str = "trap 'echo hung-up > hup' HUP; stty raw -echo; echo ready; exec cat";
+pub(super) const ECHO: &str = "trap 'echo hung-up > hup' HUP; stty raw -echo; echo ready; exec cat";
 
 /// Counts on, twenty times a second.
-const TICK: &str = "i=0; while :; do i=$((i+1)); echo tick $i; sleep 0.05; done";
+pub(super) const TICK: &str = "i=0; while :; do i=$((i+1)); echo tick $i; sleep 0.05; done";
 
 /// How the scripted daemon answers the end of a transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum End {
+pub(super) enum End {
     Bound,
     /// Bound, but this pane (its place in the reserved ids) did not start.
     NotStarted(usize),
@@ -99,24 +99,24 @@ enum End {
     Lost,
 }
 
-struct Plan {
-    connect: Option<&'static str>,
-    names_taken: u32,
-    limits: bool,
-    session_fails: bool,
-    pane_fails: Option<usize>,
-    end: End,
+pub(super) struct Plan {
+    pub(super) connect: Option<&'static str>,
+    pub(super) names_taken: u32,
+    pub(super) limits: bool,
+    pub(super) session_fails: bool,
+    pub(super) pane_fails: Option<usize>,
+    pub(super) end: End,
     /// Answers to questions about a lost end, in order; none left: the
     /// question's connection fails.
-    queries: VecDeque<Query>,
+    pub(super) queries: VecDeque<Query>,
     /// So many questions are answered with a failure first.
-    failed_queries: u32,
-    daemon_gone: bool,
+    pub(super) failed_queries: u32,
+    pub(super) daemon_gone: bool,
     /// The answer of the daemon that took the place of the one that is
     /// gone (it runs what the first one ran).
-    after_exit: Option<Query>,
+    pub(super) after_exit: Option<Query>,
     /// The transfer waits at its first step while this is set.
-    wait: bool,
+    pub(super) wait: bool,
 }
 
 impl Default for Plan {
@@ -137,7 +137,7 @@ impl Default for Plan {
     }
 }
 
-struct SeenPane {
+pub(super) struct SeenPane {
     pane: u64,
     live: bool,
     /// The program's terminal, kept open as the daemon would.
@@ -145,23 +145,23 @@ struct SeenPane {
 }
 
 #[derive(Default)]
-struct Seen {
-    connects: u32,
-    reserves: Vec<Reserve>,
-    reserved: Option<Reserved>,
-    session: Option<(LayoutDoc, Vec<PaneStart>)>,
-    panes: Vec<SeenPane>,
+pub(super) struct Seen {
+    pub(super) connects: u32,
+    pub(super) reserves: Vec<Reserve>,
+    pub(super) reserved: Option<Reserved>,
+    pub(super) session: Option<(LayoutDoc, Vec<PaneStart>)>,
+    pub(super) panes: Vec<SeenPane>,
     /// The terminal size sent with each pane, in order.
-    sizes: Vec<WinSize>,
+    pub(super) sizes: Vec<WinSize>,
     /// The window saw the daemon's process end.
-    exit_seen: bool,
-    ended: bool,
-    abandoned: Vec<String>,
-    queries: u32,
+    pub(super) exit_seen: bool,
+    pub(super) ended: bool,
+    pub(super) abandoned: Vec<String>,
+    pub(super) queries: u32,
 }
 
 #[derive(Default)]
-struct Daemon {
+pub(super) struct Daemon {
     plan: Mutex<Plan>,
     go: Condvar,
     seen: Mutex<Seen>,
@@ -169,24 +169,24 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn with(plan: Plan) -> Arc<Self> {
+    pub(super) fn with(plan: Plan) -> Arc<Self> {
         Arc::new(Self {
             plan: Mutex::new(plan),
             ..Self::default()
         })
     }
 
-    fn plan(&self, f: impl FnOnce(&mut Plan)) {
+    pub(super) fn plan(&self, f: impl FnOnce(&mut Plan)) {
         f(&mut self.plan.lock().unwrap());
         self.go.notify_all();
     }
 
-    fn seen<R>(&self, f: impl FnOnce(&Seen) -> R) -> R {
+    pub(super) fn seen<R>(&self, f: impl FnOnce(&Seen) -> R) -> R {
         f(&self.seen.lock().unwrap())
     }
 }
 
-struct Door(Arc<Daemon>);
+pub(super) struct Door(pub(super) Arc<Daemon>);
 struct Line(Arc<Daemon>);
 
 impl HandoverConnector for Door {
@@ -341,20 +341,25 @@ impl HandoverChannel for Line {
     }
 }
 
-struct Rig {
-    home: Home,
-    daemon: Arc<Daemon>,
-    w: TerminalWindow,
-    host: TestHost,
+pub(super) struct Rig {
+    pub(super) home: Home,
+    pub(super) daemon: Arc<Daemon>,
+    pub(super) w: TerminalWindow,
+    pub(super) host: TestHost,
 }
 
 impl Rig {
     /// A window whose first pane runs `scripts[0]`; the further scripts
     /// run in the panes the test opens, in order.
-    fn bare(plan: Plan, scripts: &[&str]) -> Self {
-        let home = Home::new();
+    pub(super) fn bare(plan: Plan, scripts: &[&str]) -> Self {
         let mut config = Config::default();
         config.window.padding = 0;
+        Self::with_config(plan, scripts, config)
+    }
+
+    /// The same with this configuration.
+    pub(super) fn with_config(plan: Plan, scripts: &[&str], config: Config) -> Self {
+        let home = Home::new();
         let fc = FontConfig {
             families: vec!["TestMono".into()],
             size_pt: 12.0,
@@ -394,7 +399,7 @@ impl Rig {
 
     /// A window whose first pane runs `scripts[0]`; each further script
     /// runs in a tab of its own.
-    fn new(plan: Plan, scripts: &[&str]) -> Self {
+    pub(super) fn new(plan: Plan, scripts: &[&str]) -> Self {
         let mut rig = Self::bare(plan, scripts);
         for _ in 1..scripts.len() {
             rig.run("new_tab").expect("a new tab");
@@ -402,16 +407,16 @@ impl Rig {
         rig
     }
 
-    fn run(&mut self, action: &str) -> Result<(), ActionError> {
+    pub(super) fn run(&mut self, action: &str) -> Result<(), ActionError> {
         self.w
             .perform(&mut self.host, &ActionRef::parse(action).unwrap())
     }
 
-    fn wake(&mut self) {
+    pub(super) fn wake(&mut self) {
         self.w.on_wake(&mut self.host, Instant::now());
     }
 
-    fn until(&mut self, what: &str, mut f: impl FnMut(&mut Self) -> bool) {
+    pub(super) fn until(&mut self, what: &str, mut f: impl FnMut(&mut Self) -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         loop {
             self.wake();
@@ -427,7 +432,7 @@ impl Rig {
         }
     }
 
-    fn text(&self, pane: PaneId) -> String {
+    pub(super) fn text(&self, pane: PaneId) -> String {
         let t = self.w.pane_by_id(pane).expect("pane").lock();
         (0..t.size().rows)
             .filter_map(|r| {
@@ -439,19 +444,19 @@ impl Rig {
             .join("\n")
     }
 
-    fn ready(&mut self, pane: PaneId, word: &str) {
+    pub(super) fn ready(&mut self, pane: PaneId, word: &str) {
         self.until(word, |r| r.text(pane).contains(word));
     }
 
     /// Types into the focused pane, as the keyboard does.
-    fn type_text(&mut self, text: &str) {
+    pub(super) fn type_text(&mut self, text: &str) {
         self.w.handle_input(
             &mut self.host,
             InputEvent::Ime(ImeEvent::Commit(text.into())),
         );
     }
 
-    fn pids(&self) -> Vec<u32> {
+    pub(super) fn pids(&self) -> Vec<u32> {
         let mut ids = self.w.pane_ids();
         ids.extend(self.w.parked_panes());
         ids.iter()
@@ -459,16 +464,16 @@ impl Rig {
             .collect()
     }
 
-    fn settled(&mut self) {
+    pub(super) fn settled(&mut self) {
         self.until("the outcome", |r| !r.w.handover_active());
     }
 
-    fn hung_up(&self) -> bool {
+    pub(super) fn hung_up(&self) -> bool {
         self.home.0.join("hup").exists()
     }
 }
 
-fn runs(pid: u32) -> bool {
+pub(super) fn runs(pid: u32) -> bool {
     // A process that ended and was not collected yet still has a folder:
     // its state says so.
     std::fs::read_to_string(format!("/proc/{pid}/stat"))

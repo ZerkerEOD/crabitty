@@ -20,6 +20,7 @@
 //! themes, targeted font fallback, moving tabs between windows).
 
 mod actions;
+mod close;
 mod events;
 #[cfg(test)]
 mod fallback_tests;
@@ -51,6 +52,7 @@ mod strip_tests;
 mod title;
 mod toast;
 
+pub use close::{CloseState, QuitPlan, quit_plan};
 pub use services::DetachedTab;
 
 use std::collections::{HashMap, HashSet};
@@ -397,6 +399,9 @@ enum CloseTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Pending {
     Close(CloseTarget),
+    /// The question of `Host::ask_close`: what closing the window does
+    /// with its programs (`close`).
+    CloseWindow,
     /// Open this link target once allowed (spec section 14.2).
     Link(String),
     /// A plugin's yes/no prompt (plugins spec 6.6).
@@ -503,6 +508,8 @@ pub struct TerminalWindow {
     prompt: Option<(PromptId, PaneId, ClipboardRequestId, ClipboardKind)>,
     pending_prompt_read: Option<(PaneId, ClipboardRequestId, ClipboardKind)>,
     closes: HashMap<PromptId, Pending>,
+    /// What a close request left behind for the next one (`close`).
+    closing: close::Closing,
     mouse: MouseState,
     pointer: PointerShape,
     consumed_keys: HashSet<Key>,
@@ -700,6 +707,7 @@ impl TerminalWindow {
             prompt: None,
             pending_prompt_read: None,
             closes: HashMap::new(),
+            closing: close::Closing::default(),
             mouse: MouseState::default(),
             pointer: PointerShape::Text,
             consumed_keys: HashSet::new(),

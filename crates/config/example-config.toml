@@ -362,6 +362,15 @@ reattach_banner = true
 # remote_command = "~/.local/bin/crabitty"
 # read_only = false
 
+[sessions]
+# What closing a window does with its programs: "ask" (choose each time),
+# "detach" (keep them running in a session you can attach to again) or
+# "close" (end them; closing a session window ends its session). Where a
+# window cannot be detached, as on Windows, closing it ends its programs
+# and tabs.confirm_close decides whether it asks first. Closing a tab or a
+# pane is not affected. (live)
+on_close = "ask"
+
 [sessiond]
 # The session daemon, read by the daemon on its own host.
 # How a session shown by several clients is sized: "smallest", "active"

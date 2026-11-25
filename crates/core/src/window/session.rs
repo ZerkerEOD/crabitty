@@ -1279,8 +1279,8 @@ impl TerminalWindow {
             ("toggle_zoom", _) => Intent::ToggleZoom { tab },
             ("equalize_panes", _) => Intent::Equalize { tab },
             ("close_window", _) => {
-                self.detach_session();
-                host.close(None);
+                // `sessions.on_close` decides (`close`).
+                self.close_window_action(host);
                 return Some(Ok(()));
             }
             ("park_pane", _) => Intent::Park {

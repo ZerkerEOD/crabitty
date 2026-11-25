@@ -77,6 +77,7 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "import_theme",
     "install_terminfo",
     "show_about",
+    "quit",
     // Phase 6 pages (docs/specs/supporter-services.md 15).
     "pair_device",
     "pair_host",

@@ -35,7 +35,7 @@ use super::input::{self, RawKey};
 use super::keys::{KeyTracker, ScrollAccumulator, ScrollUnit};
 use super::sys::{self, GlPlatform};
 use super::timing::{PresentSource, Stages};
-use super::{appearance, ime, menu};
+use super::{appearance, close_dialog, ime, menu};
 
 /// How long the window waits for the compositor to apply a size the
 /// program asked for (DECCOLM) before it tells the core the size stayed.
@@ -1169,6 +1169,23 @@ impl Shell {
         }
     }
 
+    /// The question before closing was answered.
+    fn close_answered(self: &Rc<Self>, id: PromptId, answer: crabitty_core::CloseAnswer) {
+        self.record(|| {
+            format!(
+                "answer_close {:?} remember={}",
+                answer.choice, answer.remember
+            )
+        });
+        if self
+            .with_state(|st, host| st.term.answer_close(host, id, answer))
+            .is_none()
+        {
+            let s = self.clone();
+            glib::idle_add_local_once(move || s.close_answered(id, answer));
+        }
+    }
+
     /// A file was chosen (or the dialog was dismissed).
     fn file_chosen(self: &Rc<Self>, token: ClipboardToken, path: Option<std::path::PathBuf>) {
         let p2 = path.clone();
@@ -1524,6 +1541,40 @@ impl Host for HostRef<'_> {
         dialog.choose(Some(&shell.window), None::<&gio::Cancellable>, move |res| {
             if let Some(s) = weak.upgrade() {
                 s.prompt_answered(id, res == Ok(1));
+            }
+        });
+        true
+    }
+
+    /// The question before the window closes (`close_dialog`). Shown from
+    /// a fresh turn; the answer arrives later through `answer_close`.
+    fn ask_close(&mut self, id: PromptId, prompt: &crabitty_core::ClosePrompt) -> bool {
+        self.shell
+            .record(|| format!("ask_close {:?}", prompt.title));
+        let (weak, prompt) = (Rc::downgrade(self.shell), prompt.clone());
+        glib::idle_add_local_once(move || {
+            let Some(s) = weak.upgrade() else { return };
+            let weak = Rc::downgrade(&s);
+            close_dialog::show(
+                &s.window,
+                &prompt,
+                Box::new(move |answer| {
+                    if let Some(s) = weak.upgrade() {
+                        s.close_answered(id, answer);
+                    }
+                }),
+            );
+        });
+        true
+    }
+
+    /// `quit`: the process asks once for all its windows.
+    fn quit(&mut self) -> bool {
+        self.shell.record(|| "quit".into());
+        let s = self.shell.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(app) = s.app() {
+                app.quit_requested(&s);
             }
         });
         true

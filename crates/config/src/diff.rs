@@ -49,7 +49,7 @@ pub enum Section {
     Parking,
     /// `[jobs]` (Phase 4, background tasks).
     Jobs,
-    /// `[session]` (Phase 5).
+    /// `[session]` (Phase 5) and `[sessions]`.
     Session,
     /// `[sessiond]`, `[sessiond.limits]` (Phase 5) and `[sessiond.listen]`
     /// (Phase 6).
@@ -127,7 +127,7 @@ fn section_of(path: &str) -> Option<Section> {
         "plugins" | "plugin" => Section::Plugins,
         "parking" => Section::Parking,
         "jobs" => Section::Jobs,
-        "session" => Section::Session,
+        "session" | "sessions" => Section::Session,
         "sessiond" => Section::Sessiond,
         "client" => Section::Client,
         "notify" => Section::Notify,
@@ -258,6 +258,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "session.subscribe" => field!(session.subscribe),
         "session.reattach_banner" => field!(session.reattach_banner),
         "session.host" => field!(session.host),
+        "sessions.on_close" => field!(sessions.on_close),
         "sessiond.size_policy" => field!(sessiond.size_policy),
         "sessiond.exit_when_idle" => field!(sessiond.exit_when_idle),
         "sessiond.output_ring" => field!(sessiond.output_ring),

@@ -276,6 +276,26 @@ impl TerminalWindow {
     pub(super) fn handover_possible(&self) -> bool {
         false
     }
+
+    /// Whether a hand-over could start now (never here).
+    pub(super) fn handover_ready(&self) -> bool {
+        false
+    }
+
+    /// Whether a transfer runs (never here).
+    pub(super) fn handover_transfers(&self) -> bool {
+        false
+    }
+
+    /// Whether a hand-over is under way in any phase (never here).
+    pub(super) fn handover_holds(&self) -> bool {
+        false
+    }
+
+    /// Nothing runs that a close request could wait for.
+    pub(super) fn handover_then_close(&mut self, _host: &mut dyn crate::Host) -> bool {
+        false
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -801,6 +821,59 @@ mod linux {
         /// Whether a way to the session daemon is installed.
         pub(in crate::window) fn handover_possible(&self) -> bool {
             self.handover.is_some() || crate::instance::handover_connector().is_some()
+        }
+
+        /// Whether a hand-over could start now: a plain window with a way
+        /// to the daemon, no hand-over under way, and in every pane a
+        /// local program.
+        pub(in crate::window) fn handover_ready(&self) -> bool {
+            self.session.is_none()
+                && self.promote.is_none()
+                && self.handover_possible()
+                && self.model.layout().pane_ids().iter().all(|id| {
+                    self.panes
+                        .get(id)
+                        .is_some_and(|st| st.pane.handover_handle().is_ok())
+                })
+        }
+
+        /// The transfer runs: its outcome is on the way.
+        pub(in crate::window) fn handover_transfers(&self) -> bool {
+            self.promote
+                .as_ref()
+                .is_some_and(|p| matches!(p.phase, Phase::Transfer))
+        }
+
+        /// A hand-over is under way in any phase.
+        pub(in crate::window) fn handover_holds(&self) -> bool {
+            self.promote.is_some()
+        }
+
+        /// A request to close the window while the transfer runs: nothing
+        /// is started and nothing is stopped; the window closes when the
+        /// session is made, and stays when it is not. `false` when no
+        /// transfer runs (also when its outcome is unknown: that window
+        /// closes the usual way, see
+        /// [`handover_before_close`](Self::handover_before_close)).
+        pub(in crate::window) fn handover_then_close(&mut self, host: &mut dyn Host) -> bool {
+            let Some(p) = self.promote.as_mut() else {
+                return false;
+            };
+            if !matches!(p.phase, Phase::Transfer) {
+                return false;
+            }
+            // A transfer that was told to stop ends with the window as
+            // it was: its banner stays.
+            let stopping = *lock(&p.shared.stage) == Stage::Cancelled;
+            if p.then != Then::Close && !stopping {
+                p.then = Then::Close;
+                self.banner = Some(Banner {
+                    text: DETACHING.into(),
+                    until: None,
+                });
+                host.request_redraw();
+            }
+            true
         }
 
         /// The window is about to end its panes: a transfer not yet final

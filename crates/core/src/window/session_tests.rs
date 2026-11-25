@@ -42,32 +42,31 @@ pub(super) struct Script {
     independent: Vec<(TabId, PaneId)>,
     history: Vec<(PaneId, u64)>,
     detached: bool,
-    info: Option<SessionInfoView>,
+    pub(super) info: Option<SessionInfoView>,
 }
 
 #[derive(Clone, Default)]
 pub(super) struct FakeLink(Arc<Mutex<Script>>);
 
 impl FakeLink {
-    fn with<R>(&self, f: impl FnOnce(&mut Script) -> R) -> R {
+    pub(super) fn with<R>(&self, f: impl FnOnce(&mut Script) -> R) -> R {
         f(&mut self.0.lock().unwrap())
     }
     pub(super) fn push(&self, u: SessionUpdate) {
         self.with(|s| s.updates.push(u));
     }
-    fn intents(&self) -> Vec<Intent> {
+    pub(super) fn intents(&self) -> Vec<Intent> {
         self.with(|s| s.intents.iter().map(|(_, i)| i.clone()).collect())
     }
     fn last_id(&self) -> IntentId {
         self.with(|s| s.intents.last().unwrap().0)
     }
-    #[cfg(target_os = "linux")]
     pub(super) fn detached(&self) -> bool {
         self.with(|s| s.detached)
     }
 }
 
-fn info(role: Role, view: ViewMode, state: ConnectionState) -> SessionInfoView {
+pub(super) fn info(role: Role, view: ViewMode, state: ConnectionState) -> SessionInfoView {
     SessionInfoView {
         name: "work".into(),
         host: "box".into(),
@@ -130,10 +129,28 @@ impl SessionLink for FakeLink {
 #[derive(Default)]
 pub(super) struct TestHost {
     pub(super) closed: bool,
-    confirms: Vec<(PromptId, ConfirmRequest)>,
+    pub(super) confirms: Vec<(PromptId, ConfirmRequest)>,
+    /// The shell has the three-way close question (`Host::ask_close`).
+    /// Off by default: the window then closes as it did before the
+    /// question existed.
+    pub(super) close_dialog: bool,
+    pub(super) asked: Vec<(PromptId, crate::ClosePrompt)>,
+    /// The shell can close every window (`Host::quit`).
+    pub(super) can_quit: bool,
+    pub(super) quits: u32,
     clipboard: Vec<(ClipboardKind, String)>,
     reads: Vec<(ClipboardKind, ClipboardToken)>,
     windows: Vec<crate::instance::WindowRequest>,
+}
+
+impl TestHost {
+    /// A shell that has the three-way close question.
+    pub(super) fn asking() -> Self {
+        Self {
+            close_dialog: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl Host for TestHost {
@@ -162,11 +179,23 @@ impl Host for TestHost {
     fn request_window(&mut self, r: crate::instance::WindowRequest) {
         self.windows.push(r);
     }
+    fn ask_close(&mut self, id: PromptId, p: &crate::ClosePrompt) -> bool {
+        if self.close_dialog {
+            self.asked.push((id, p.clone()));
+        }
+        self.close_dialog
+    }
+    fn quit(&mut self) -> bool {
+        if self.can_quit {
+            self.quits += 1;
+        }
+        self.can_quit
+    }
 }
 
 const SURFACE: (u32, u32) = (1000, 700);
 
-fn window_with(config: Config, link: &FakeLink) -> (TerminalWindow, TestHost) {
+pub(super) fn window_with(config: Config, link: &FakeLink) -> (TerminalWindow, TestHost) {
     let fc = FontConfig {
         families: vec!["TestMono".into()],
         size_pt: 12.0,
@@ -213,7 +242,7 @@ fn ctx_apply(l: &mut SessionLayout, i: &Intent) -> Vec<Effect> {
 }
 
 /// A session of one tab split in two (left `a`, right `b`, `b` focused).
-fn split_layout() -> (SessionLayout, PaneId, PaneId) {
+pub(super) fn split_layout() -> (SessionLayout, PaneId, PaneId) {
     let (mut l, fx) = SessionLayout::start(
         Launch {
             profile: None,
@@ -248,7 +277,7 @@ fn split_layout() -> (SessionLayout, PaneId, PaneId) {
     (l, a, b)
 }
 
-fn layout_update(l: SessionLayout, rev: u64) -> SessionUpdate {
+pub(super) fn layout_update(l: SessionLayout, rev: u64) -> SessionUpdate {
     SessionUpdate::Layout(Box::new(LayoutView {
         name: "work".into(),
         layout: l,
@@ -909,7 +938,7 @@ fn session_actions_are_bindable_and_need_a_session() {
     }
 }
 
-fn local_window(c: Config) -> TerminalWindow {
+pub(super) fn local_window(c: Config) -> TerminalWindow {
     #[derive(Debug)]
     struct Sink;
     impl crate::PaneSource for Sink {

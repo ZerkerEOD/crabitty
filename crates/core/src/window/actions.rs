@@ -110,6 +110,11 @@ impl TerminalWindow {
                 return self.handover_start(host, super::promote::Then::Close);
             }
             "session_promote" => return self.handover_start(host, super::promote::Then::Keep),
+            // Every window closes, with one question at most (`close`).
+            "quit" => {
+                self.quit(host);
+                return Ok(());
+            }
             _ => {}
         }
         if self.handover_busy() && action.id() != "close_window" {
@@ -234,7 +239,7 @@ impl TerminalWindow {
                     ..WindowRequest::default()
                 });
             }
-            ("close_window", _) => self.request_close(host, CloseTarget::Window),
+            ("close_window", _) => self.close_window_action(host),
             ("toggle_fullscreen", _) => host.toggle_fullscreen(),
             ("search", _) => self.open_search(host, now),
             ("search_next" | "search_previous", _) => {
@@ -558,20 +563,12 @@ impl TerminalWindow {
 
     /// The user asked to close the native window (title bar button,
     /// Alt+F4, the window menu). Returns `true` when it may close now;
-    /// `false` when a confirmation is pending (the window then closes
-    /// through [`Host::close`] if the user agrees).
+    /// `false` when a question is open or the window's programs are on
+    /// their way to a session (the window then closes through
+    /// [`Host::close`] if the user agrees, or when they have arrived).
+    /// What happens to the programs is `sessions.on_close` (`close`).
     pub fn close_requested(&mut self, host: &mut dyn Host) -> bool {
-        if self.is_session() {
-            // Closing a session window detaches, without a question
-            // (remote-sessions 10.1).
-            self.detach_session();
-            return true;
-        }
-        if !self.needs_confirmation(CloseTarget::Window) {
-            return true;
-        }
-        self.ask_close(host, CloseTarget::Window);
-        false
+        self.close_window(host)
     }
 
     /// Names a tab (`None` returns to the focused pane's title).
@@ -991,7 +988,7 @@ impl TerminalWindow {
     }
 
     /// `tabs.confirm_close` (spec section 3.5).
-    fn needs_confirmation(&self, target: CloseTarget) -> bool {
+    pub(super) fn needs_confirmation(&self, target: CloseTarget) -> bool {
         match self.config.tabs.confirm_close {
             ConfirmClose::Never => false,
             ConfirmClose::Always => true,
@@ -1017,7 +1014,18 @@ impl TerminalWindow {
         }
     }
 
-    fn ask_close(&mut self, host: &mut dyn Host, target: CloseTarget) {
+    pub(super) fn ask_close(&mut self, host: &mut dyn Host, target: CloseTarget) {
+        let id = PromptId(self.next_token);
+        self.next_token += 1;
+        let request = self.close_question(target);
+        // A shell without a prompt answers `false`: treated as "no".
+        if host.confirm(id, &request) {
+            self.closes.insert(id, Pending::Close(target));
+        }
+    }
+
+    /// The yes/no question before `target` closes and its programs end.
+    pub(super) fn close_question(&self, target: CloseTarget) -> ConfirmRequest {
         let what = match target {
             CloseTarget::Pane(_) => "pane",
             CloseTarget::Tab(_) => "tab",
@@ -1029,8 +1037,6 @@ impl TerminalWindow {
             CloseTarget::OtherTabs(_) => (format!("Close {what}?"), what.to_owned()),
             _ => (format!("Close this {what}?"), format!("this {what}")),
         };
-        let id = PromptId(self.next_token);
-        self.next_token += 1;
         // Running parked tasks are named when the window goes (spec 6).
         let parked = self
             .closes_window(target)
@@ -1050,19 +1056,15 @@ impl TerminalWindow {
             Some(p) => p,
             None => format!("A program is still running in {place}. Closing it ends the program."),
         };
-        let request = ConfirmRequest {
+        ConfirmRequest {
             title: question,
             detail,
             accept: "Close".into(),
             destructive: true,
-        };
-        // A shell without a prompt answers `false`: treated as "no".
-        if host.confirm(id, &request) {
-            self.closes.insert(id, Pending::Close(target));
         }
     }
 
-    fn close_now(&mut self, host: &mut dyn Host, target: CloseTarget) {
+    pub(super) fn close_now(&mut self, host: &mut dyn Host, target: CloseTarget) {
         // While the window's panes are being moved to a session only the
         // whole window can close; the banner says what is going on.
         if self.handover_busy() && !matches!(target, CloseTarget::Window) {
