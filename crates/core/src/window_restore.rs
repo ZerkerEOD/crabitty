@@ -26,7 +26,8 @@ use crabitty_session_proto::msg::SessionInfo;
 use crate::launch::LaunchOptions;
 use crate::session_layout::{IdentityIds, SessionLayout};
 use crate::window_registry::{
-    Document, MAX_WINDOWS, PaneRecord, Recorder, WindowKind, WindowRecord, WindowState, name_ok,
+    Desktop, Document, MAX_PIXELS, MAX_WINDOWS, PaneRecord, Recorder, WindowKind, WindowRecord,
+    WindowState, WorkspaceRecord, name_ok, place_name_ok,
 };
 
 /// Panes one restore starts, over all its windows.
@@ -347,27 +348,17 @@ impl Shape {
     }
 }
 
-/// How much of a window's place is put back. `full` is `state` until the
-/// placement package provides the desktop's part: this one function is
-/// what it replaces.
-#[must_use]
-pub const fn effective_placement(setting: RestorePlacement) -> RestorePlacement {
-    match setting {
-        RestorePlacement::Full | RestorePlacement::State => RestorePlacement::State,
-        RestorePlacement::Off => RestorePlacement::Off,
-    }
-}
-
-/// The shape for `record` under `restore.placement`. The size is bounded
-/// again ([`MAX_COLS`], [`MAX_ROWS`]).
+/// The shape for `record` under `restore.placement`: the size and the
+/// state under `full` and `state`, neither under `off`. The size is
+/// bounded again ([`MAX_COLS`], [`MAX_ROWS`]).
 #[must_use]
 pub fn shape(record: &WindowRecord, setting: RestorePlacement) -> Shape {
-    match effective_placement(setting) {
+    match setting {
         RestorePlacement::Off => Shape {
             cells: None,
             state: WindowState::Normal,
         },
-        _ => Shape {
+        RestorePlacement::Full | RestorePlacement::State => Shape {
             cells: Some((
                 record.cols.clamp(1, MAX_COLS),
                 record.rows.clamp(1, MAX_ROWS),
@@ -375,6 +366,86 @@ pub fn shape(record: &WindowRecord, setting: RestorePlacement) -> Shape {
             state: record.state,
         },
     }
+}
+
+// ----------------------------------------------------- a window's place
+
+/// The desktop a restore runs on.
+#[derive(Clone, Copy, Debug)]
+pub struct Here<'a> {
+    /// The desktop that can be asked to place a window now; `None` when
+    /// none can.
+    pub desktop: Option<Desktop>,
+    /// The connectors of the monitors that are there.
+    pub monitors: &'a [String],
+}
+
+/// Where a restored window is put, beyond its size and state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Place {
+    /// The connector of the monitor, when the record names one that is
+    /// there.
+    pub monitor: Option<String>,
+    /// The workspace.
+    pub workspace: Option<WorkspaceRecord>,
+    /// The window floated.
+    pub floating: bool,
+    /// The position of a floating window, in the desktop's coordinates.
+    pub position: Option<(i32, i32)>,
+    /// The size of a floating window in pixels.
+    pub pixel_size: Option<(u32, u32)>,
+}
+
+impl Place {
+    /// Whether the desktop is asked for anything. A window whose place
+    /// asks and is not given all of it is counted in the summary.
+    #[must_use]
+    pub const fn asks(&self) -> bool {
+        self.workspace.is_some() || self.floating
+    }
+}
+
+/// The shape and the place for `record` under `restore.placement`.
+///
+/// Only `full` asks for a place. A monitor that is gone takes the
+/// position with it, and a full screen window is then maximised. What a
+/// desktop told is asked of that desktop only: under another one the
+/// workspace, the floating state, the position and the pixel size are
+/// ignored. Position and size are for a floating window that is neither
+/// maximised nor full screen. Every name and number is checked again.
+#[must_use]
+pub fn placed(record: &WindowRecord, setting: RestorePlacement, here: Here<'_>) -> (Shape, Place) {
+    let mut shape = shape(record, setting);
+    let mut place = Place::default();
+    if setting != RestorePlacement::Full {
+        return (shape, place);
+    }
+    let there = record
+        .monitor
+        .as_ref()
+        .map(|m| m.connector.as_str())
+        .filter(|c| place_name_ok(c) && here.monitors.iter().any(|m| m == c));
+    let gone = record.monitor.is_some() && there.is_none();
+    if gone && shape.state == WindowState::Fullscreen {
+        shape.state = WindowState::Maximized;
+    }
+    place.monitor = there.map(str::to_owned);
+    if record.desktop.is_none() || record.desktop != here.desktop {
+        return (shape, place);
+    }
+    place.workspace = record
+        .workspace
+        .clone()
+        .filter(|w| place_name_ok(&w.name) && w.number.is_none_or(|n| n >= 1));
+    if shape.state == WindowState::Normal && record.floating == Some(true) {
+        place.floating = true;
+        place.position = record.position.filter(|_| !gone);
+        let pixels = 1..=MAX_PIXELS;
+        place.pixel_size = record
+            .pixel_size
+            .filter(|(w, h)| pixels.contains(w) && pixels.contains(h));
+    }
+    (shape, place)
 }
 
 // ------------------------------------------------------------- one pane
@@ -482,6 +553,9 @@ pub struct Summary {
     pub restored: usize,
     /// Why the others were not.
     pub notes: Vec<Note>,
+    /// Windows that were opened but not put back on their workspace, or
+    /// not at their position and size.
+    pub unplaced: usize,
 }
 
 /// One of two sentences by count; `many` gets the count.
@@ -490,12 +564,13 @@ fn counted(n: usize, one: &str, many: impl FnOnce(usize) -> String) -> String {
 }
 
 impl Summary {
-    /// The message, or `None` when every window came back. `binary` is
+    /// The message, or `None` when every window came back where it was
+    /// asked to be. `binary` is
     /// the program's name on the command line. Names are shown in quotes
     /// with everything that is not plain text escaped.
     #[must_use]
     pub fn text(&self, binary: &str) -> Option<String> {
-        if self.restored >= self.found && self.notes.is_empty() {
+        if self.restored >= self.found && self.notes.is_empty() && self.unplaced == 0 {
             return None;
         }
         let mut parts: Vec<String> = Vec::new();
@@ -596,6 +671,13 @@ impl Summary {
                 format!("{n} more windows were not reopened.")
             }));
         }
+        if self.unplaced > 0 {
+            parts.push(counted(
+                self.unplaced,
+                "One window could not be put back where it was.",
+                |n| format!("{n} windows could not be put back where they were."),
+            ));
+        }
         Some(parts.join(" "))
     }
 }
@@ -650,6 +732,7 @@ impl Run {
                 found: plan.found,
                 restored: 0,
                 notes: plan.notes,
+                unplaced: 0,
             },
             sessions: None,
             resurrect,
@@ -740,6 +823,13 @@ impl Run {
     /// A window outside the steps could not be opened.
     pub fn failed_in_place(&mut self, note: Note) {
         self.summary.notes.push(note);
+    }
+
+    /// A window that was opened is not on its workspace, or not at its
+    /// position and size: the desktop was asked and did not do it, or
+    /// could not be asked.
+    pub fn unplaced(&mut self) {
+        self.summary.unplaced += 1;
     }
 
     /// What was done so far.

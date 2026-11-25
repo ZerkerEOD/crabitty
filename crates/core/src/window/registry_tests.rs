@@ -21,7 +21,8 @@ use crate::input::{ImeEvent, InputEvent};
 use crate::instance::ProcessState;
 use crate::layout::PaneId;
 use crate::window_registry::{
-    Document, PaneRecord, Recorder, WindowKind, WindowRecord, WindowState, decode, name_ok,
+    Desktop, Document, MonitorRecord, PaneRecord, Recorder, WindowKind, WindowRecord, WindowState,
+    WorkspaceRecord, decode, name_ok,
 };
 use crate::{Pane, PaneOptions};
 
@@ -401,6 +402,117 @@ fn typing_has_the_folders_read_again_and_a_report_is_written_soon() {
         panes(&r.only())[0].folder.as_deref(),
         Some(data.to_str().unwrap())
     );
+}
+
+fn monitor(connector: &str, description: &str) -> MonitorRecord {
+    MonitorRecord {
+        connector: connector.into(),
+        description: description.into(),
+    }
+}
+
+fn on_workspace(name: &str, number: Option<i32>) -> super::DesktopPlace {
+    super::DesktopPlace {
+        desktop: Desktop::Hyprland,
+        workspace: Some(WorkspaceRecord {
+            name: name.into(),
+            number,
+        }),
+        floating: Some(true),
+        position: Some((40, -20)),
+        pixel_size: Some((800, 600)),
+    }
+}
+
+#[test]
+fn the_place_a_shell_tells_is_recorded_and_a_change_of_it_is_written() {
+    let mut r = Rig::new(&["echo ready; exec cat".into()]);
+    let first = r.w.focused_pane();
+    r.ready(first, "ready");
+    let before = r.only();
+    assert_eq!(before.monitor, None);
+    assert_eq!(before.desktop, None);
+
+    r.w.set_monitor(Some(monitor("DP-1", "A monitor")));
+    assert!(r.due());
+    assert_eq!(r.only().monitor, Some(monitor("DP-1", "A monitor")));
+    r.w.set_monitor(Some(monitor("DP-1", "A monitor")));
+    assert!(!r.due(), "the same monitor is not a change");
+
+    r.w.set_desktop_place(Some(on_workspace("3", Some(3))));
+    assert!(r.due());
+    let w = r.only();
+    assert_eq!(w.desktop, Some(Desktop::Hyprland));
+    assert_eq!(
+        w.workspace,
+        Some(WorkspaceRecord {
+            name: "3".into(),
+            number: Some(3)
+        })
+    );
+    assert_eq!(w.floating, Some(true));
+    assert_eq!(w.position, Some((40, -20)));
+    assert_eq!(w.pixel_size, Some((800, 600)));
+    assert_eq!(w.monitor, Some(monitor("DP-1", "A monitor")));
+    r.w.set_desktop_place(Some(on_workspace("3", Some(3))));
+    assert!(!r.due(), "the same place is not a change");
+
+    r.w.set_desktop_place(None);
+    r.w.set_monitor(None);
+    assert!(r.due());
+    let w = r.only();
+    assert_eq!((w.monitor, w.workspace, w.desktop), (None, None, None));
+    assert_eq!((w.floating, w.position, w.pixel_size), (None, None, None));
+}
+
+/// What a desktop says goes into a record a later start reads and sends
+/// back to a desktop. Whatever it says, the record stays one the store
+/// accepts, and holds no name that could not be sent.
+#[test]
+fn a_place_that_breaks_the_record_s_rules_is_left_out() {
+    let mut r = Rig::new(&["echo ready; exec cat".into()]);
+    let first = r.w.focused_pane();
+    r.ready(first, "ready");
+
+    let long = "n".repeat(129);
+    for connector in ["", "two words", "a\"b", "x\ny", long.as_str()] {
+        r.w.set_monitor(Some(monitor(connector, "A monitor")));
+        assert_eq!(r.only().monitor, None, "{connector:?}");
+    }
+    // A description is only shown: one that is not plain is dropped, the
+    // monitor is kept.
+    for description in ["a\u{1b}[31m", "b\nc", long.as_str()] {
+        r.w.set_monitor(Some(monitor("DP-1", description)));
+        assert_eq!(
+            r.only().monitor,
+            Some(monitor("DP-1", "")),
+            "{description:?}"
+        );
+    }
+
+    for (name, number) in [
+        ("", Some(3)),
+        ("two words", None),
+        ("a\"b", None),
+        (long.as_str(), None),
+        ("3", Some(0)),
+        ("3", Some(-4)),
+    ] {
+        r.w.set_desktop_place(Some(on_workspace(name, number)));
+        let w = r.only();
+        assert_eq!(w.workspace, None, "{name:?} {number:?}");
+        // The rest of what the desktop told is kept.
+        assert_eq!(w.desktop, Some(Desktop::Hyprland));
+        assert_eq!(w.floating, Some(true));
+    }
+    for size in [(0, 600), (800, 0), (70_000, 600), (800, u32::MAX)] {
+        let mut place = on_workspace("3", Some(3));
+        place.pixel_size = Some(size);
+        r.w.set_desktop_place(Some(place));
+        let w = r.only();
+        assert_eq!(w.pixel_size, None, "{size:?}");
+        assert_eq!(w.position, Some((40, -20)));
+    }
 }
 
 #[test]

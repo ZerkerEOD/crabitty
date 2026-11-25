@@ -12,7 +12,7 @@ use crabitty_session_proto::layout::{LayoutDoc, Node, PaneFacts, Progress, TabDo
 use super::*;
 use crate::launch::SessionWindow;
 use crate::trace::TraceSink;
-use crate::window_registry::InstanceId;
+use crate::window_registry::{InstanceId, MonitorRecord};
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -599,12 +599,8 @@ fn the_shape_follows_the_placement_setting() {
     let full = shape(&w, RestorePlacement::Full);
     assert_eq!(full.cells, Some((120, 40)));
     assert_eq!(full.state, WindowState::Maximized);
-    // Until the desktop's part exists, `full` is `state`.
+    // The size and the state are the same under `full` and `state`.
     assert_eq!(shape(&w, RestorePlacement::State), full);
-    assert_eq!(
-        effective_placement(RestorePlacement::Full),
-        RestorePlacement::State
-    );
     let off = shape(&w, RestorePlacement::Off);
     assert_eq!(off.cells, None);
     assert_eq!(off.state, WindowState::Normal);
@@ -785,7 +781,248 @@ fn a_session_window_follows_the_daemons_list() {
     );
 }
 
+// ------------------------------------------------------------------- place
+
+fn monitors(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| (*n).to_owned()).collect()
+}
+
+/// A floating window as Hyprland's adapter records it.
+fn floating_on_three() -> WindowRecord {
+    let mut w = plain("a", &[&[1]]);
+    w.monitor = Some(MonitorRecord {
+        connector: "DP-1".into(),
+        description: "A monitor".into(),
+    });
+    w.workspace = Some(WorkspaceRecord {
+        name: "3".into(),
+        number: Some(3),
+    });
+    w.floating = Some(true);
+    w.position = Some((40, -20));
+    w.pixel_size = Some((800, 600));
+    w.desktop = Some(Desktop::Hyprland);
+    w
+}
+
+#[test]
+fn only_the_full_setting_asks_for_a_place() {
+    let w = floating_on_three();
+    let there = monitors(&["DP-1"]);
+    let here = Here {
+        desktop: Some(Desktop::Hyprland),
+        monitors: &there,
+    };
+    let (shape_full, place) = placed(&w, RestorePlacement::Full, here);
+    assert_eq!(shape_full, shape(&w, RestorePlacement::Full));
+    assert_eq!(
+        place,
+        Place {
+            monitor: Some("DP-1".into()),
+            workspace: w.workspace.clone(),
+            floating: true,
+            position: Some((40, -20)),
+            pixel_size: Some((800, 600)),
+        }
+    );
+    assert!(place.asks());
+    for setting in [RestorePlacement::State, RestorePlacement::Off] {
+        let (s, place) = placed(&w, setting, here);
+        assert_eq!(s, shape(&w, setting));
+        assert_eq!(place, Place::default());
+        assert!(!place.asks());
+    }
+}
+
+#[test]
+fn a_record_of_another_desktop_keeps_its_monitor_only() {
+    let w = floating_on_three();
+    let there = monitors(&["HDMI-A-1", "DP-1"]);
+    for desktop in [None, Some(Desktop::Sway), Some(Desktop::Gnome)] {
+        let here = Here {
+            desktop,
+            monitors: &there,
+        };
+        let (_, place) = placed(&w, RestorePlacement::Full, here);
+        assert_eq!(
+            place,
+            Place {
+                monitor: Some("DP-1".into()),
+                ..Place::default()
+            },
+            "{desktop:?}"
+        );
+        assert!(!place.asks());
+    }
+    // A record that names no desktop has nothing a desktop is asked for.
+    let mut unnamed = floating_on_three();
+    unnamed.desktop = None;
+    let here = Here {
+        desktop: None,
+        monitors: &there,
+    };
+    assert!(!placed(&unnamed, RestorePlacement::Full, here).1.asks());
+}
+
+#[test]
+fn a_monitor_that_is_gone_takes_the_position_and_full_screen_with_it() {
+    let mut w = floating_on_three();
+    let there = monitors(&["eDP-1"]);
+    let here = Here {
+        desktop: Some(Desktop::Hyprland),
+        monitors: &there,
+    };
+    let (s, place) = placed(&w, RestorePlacement::Full, here);
+    assert_eq!(s.state, WindowState::Normal);
+    assert_eq!(place.monitor, None);
+    assert_eq!(place.position, None);
+    // The workspace and the size do not depend on the monitor.
+    assert_eq!(place.workspace, w.workspace);
+    assert!(place.floating);
+    assert_eq!(place.pixel_size, Some((800, 600)));
+
+    w.state = WindowState::Fullscreen;
+    assert_eq!(
+        placed(&w, RestorePlacement::Full, here).0.state,
+        WindowState::Maximized
+    );
+    w.state = WindowState::Maximized;
+    assert_eq!(
+        placed(&w, RestorePlacement::Full, here).0.state,
+        WindowState::Maximized
+    );
+    // With the monitor there, full screen stays full screen; so it does
+    // for a record that names no monitor, and under `state`, which does
+    // not look at monitors.
+    w.state = WindowState::Fullscreen;
+    let both = monitors(&["eDP-1", "DP-1"]);
+    let with = Here {
+        desktop: Some(Desktop::Hyprland),
+        monitors: &both,
+    };
+    assert_eq!(
+        placed(&w, RestorePlacement::Full, with).0.state,
+        WindowState::Fullscreen
+    );
+    assert_eq!(
+        placed(&w, RestorePlacement::State, here).0.state,
+        WindowState::Fullscreen
+    );
+    w.monitor = None;
+    assert_eq!(
+        placed(&w, RestorePlacement::Full, here).0.state,
+        WindowState::Fullscreen
+    );
+}
+
+#[test]
+fn only_a_normal_floating_window_gets_its_position_and_size() {
+    let there = monitors(&["DP-1"]);
+    let here = Here {
+        desktop: Some(Desktop::Hyprland),
+        monitors: &there,
+    };
+    let mut tiled = floating_on_three();
+    tiled.floating = Some(false);
+    let (_, place) = placed(&tiled, RestorePlacement::Full, here);
+    assert!(!place.floating);
+    assert_eq!((place.position, place.pixel_size), (None, None));
+    assert_eq!(place.workspace, tiled.workspace);
+    assert!(place.asks());
+
+    for state in [WindowState::Maximized, WindowState::Fullscreen] {
+        let mut w = floating_on_three();
+        w.state = state;
+        let (s, place) = placed(&w, RestorePlacement::Full, here);
+        assert_eq!(s.state, state);
+        assert!(!place.floating, "{state:?}");
+        assert_eq!((place.position, place.pixel_size), (None, None));
+        assert_eq!(place.workspace, w.workspace);
+    }
+}
+
+#[test]
+fn a_place_is_checked_again_before_it_is_asked_for() {
+    let there = monitors(&["DP-1", "bad name"]);
+    let here = Here {
+        desktop: Some(Desktop::Hyprland),
+        monitors: &there,
+    };
+    for name in ["", "two words", "a\"b", "x\ny", &"n".repeat(129)] {
+        let mut w = floating_on_three();
+        w.workspace = Some(WorkspaceRecord {
+            name: name.to_owned(),
+            number: None,
+        });
+        w.floating = Some(false);
+        let (_, place) = placed(&w, RestorePlacement::Full, here);
+        assert_eq!(place.workspace, None, "{name:?}");
+    }
+    let mut w = floating_on_three();
+    w.workspace = Some(WorkspaceRecord {
+        name: "3".into(),
+        number: Some(0),
+    });
+    assert_eq!(placed(&w, RestorePlacement::Full, here).1.workspace, None);
+
+    let mut w = floating_on_three();
+    w.monitor = Some(MonitorRecord {
+        connector: "bad name".into(),
+        description: String::new(),
+    });
+    w.pixel_size = Some((0, 70_000));
+    let (_, place) = placed(&w, RestorePlacement::Full, here);
+    assert_eq!(place.monitor, None);
+    assert_eq!(place.position, None);
+    assert_eq!(place.pixel_size, None);
+}
+
 // ----------------------------------------------------------------- summary
+
+#[test]
+fn windows_that_were_not_put_back_are_counted_in_one_sentence() {
+    let one = Summary {
+        found: 3,
+        restored: 3,
+        unplaced: 1,
+        ..Summary::default()
+    };
+    assert_eq!(
+        one.text("term").as_deref(),
+        Some("One window could not be put back where it was.")
+    );
+    let more = Summary {
+        found: 5,
+        restored: 4,
+        notes: vec![Note::Tmux],
+        unplaced: 3,
+    };
+    assert_eq!(
+        more.text("term").as_deref(),
+        Some(
+            "Restored 4 of 5 windows. One window showed a tmux session and was not reopened. \
+             3 windows could not be put back where they were."
+        )
+    );
+}
+
+#[test]
+fn a_run_counts_the_windows_that_were_not_put_back() {
+    let d = doc(1, NOW, vec![plain("a", &[&[1]]), plain("b", &[&[2]])]);
+    let mut run = Run::new(plan(&[&d], 16), Resurrect::Shells);
+    assert_eq!(run.summary().unplaced, 0);
+    let _ = run.step();
+    run.opened();
+    run.unplaced();
+    let _ = run.step();
+    run.opened();
+    run.unplaced();
+    assert_eq!(run.summary().unplaced, 2);
+    assert_eq!(
+        run.summary().text("term").as_deref(),
+        Some("2 windows could not be put back where they were.")
+    );
+}
 
 #[test]
 fn no_message_when_every_window_came_back() {
@@ -793,6 +1030,7 @@ fn no_message_when_every_window_came_back() {
         found: 3,
         restored: 3,
         notes: Vec::new(),
+        ..Summary::default()
     };
     assert_eq!(s.text("term"), None);
     assert_eq!(Summary::default().text("term"), None);
@@ -809,6 +1047,7 @@ fn the_message_of_the_specification() {
                 host: "build".into(),
             },
         ],
+        ..Summary::default()
     };
     assert_eq!(
         s.text("term").as_deref(),
@@ -847,6 +1086,7 @@ fn every_kind_of_note_has_its_sentence() {
             Note::OverLimit,
             Note::NotOpened,
         ],
+        ..Summary::default()
     };
     assert_eq!(
         s.text("term").as_deref(),
@@ -865,6 +1105,7 @@ fn every_kind_of_note_has_its_sentence() {
         found: 3,
         restored: 0,
         notes: vec![Note::Tmux, Note::OverLimit, Note::NotOpened],
+        ..Summary::default()
     };
     assert_eq!(
         s.text("term").as_deref(),
@@ -896,6 +1137,7 @@ fn names_in_the_message_are_escaped() {
                 reason: "no\x1b[31m\u{202e}way".into(),
             },
         ],
+        ..Summary::default()
     };
     let text = s.text("term").unwrap();
     assert!(!text.chars().any(char::is_control), "{text:?}");
@@ -922,6 +1164,7 @@ fn a_long_list_of_names_ends_in_a_count() {
             }))
             .chain([Note::Remote { host: "h0".into() }])
             .collect(),
+        ..Summary::default()
     };
     let text = s.text("term").unwrap();
     assert_eq!(text.matches("no longer exists").count(), 6);
