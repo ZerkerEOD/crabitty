@@ -14,6 +14,9 @@ with its programs; see [Closing a window](#closing-a-window).
   and opens a new session, "Sessions…" lists the sessions you can attach to.
 - From any terminal: `crabitty attach -t work --window`, or `crabitty new -s work --window`.
   Add `-H HOST` for a session on another machine.
+- From the in-terminal client, when it runs in a Crabitty window on this machine: the prefix
+  (`Ctrl+B`), then `w`. The session opens in a session window and the client detaches (see
+  [Sessions from a terminal](sessions-terminal.md)).
 - From the command palette:
   - "Sessions: Attach…" lists the local daemon's sessions. Pick one to open it in a new window,
     or pick "New session…".
@@ -55,6 +58,9 @@ name. "Rename This Window or Its Session…" (`rename_window`) changes it before
 window the same action renames the session. From a terminal, `crabitty ls` lists these windows,
 `crabitty promote -t NAME` makes one a session and `crabitty attach -t NAME` makes it a session
 and attaches to it (see [Sessions from a terminal](sessions-terminal.md)).
+`crabitty attach -t NAME --window` with the name of such a window, when no session has that
+name, makes the window a session where it is and brings it to the front instead of opening a
+second window.
 
 ## Closing a window
 
