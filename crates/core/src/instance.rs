@@ -77,6 +77,8 @@ use crate::{CoreError, Host, LaunchOptions, Pane, PaneLaunch, PaneOptions, Waker
 #[cfg(feature = "desktop")]
 pub use crate::window::reach;
 
+pub mod layouts;
+
 /// A window or tab to open (from a key binding, the palette, a tab dragged
 /// out, or another launch through IPC).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
