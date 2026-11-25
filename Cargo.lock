@@ -820,6 +820,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-placement"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crabitty-plugin-agents"
 version = "0.0.0"
 dependencies = [

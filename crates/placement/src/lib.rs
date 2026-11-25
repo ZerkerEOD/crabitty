@@ -1,0 +1,468 @@
+//! Where a window goes on the desktop.
+//!
+//! A terminal window that comes back after a restart should come back on
+//! its workspace and its monitor. A toolkit cannot do that on Wayland, so
+//! the shell asks the desktop itself, through an adapter: one
+//! implementation of [`Placer`] per desktop. This crate holds the trait,
+//! the report of what an adapter can do ([`Caps`]), the choice of the
+//! adapter from the environment ([`Env`], [`expected`], [`open`]), the
+//! adapter for desktops that offer nothing ([`Toolkit`]), and the adapter
+//! for Hyprland. It links no toolkit.
+//!
+//! # Rules every adapter obeys
+//!
+//! - A socket is used only when its directory and the socket itself
+//!   belong to this user, and the process behind it runs as this user.
+//! - A name is sent to a desktop only when [`names::name_ok`] accepts it,
+//!   and the encoder escapes it as well.
+//! - A reply is input from outside: at most [`MAX_REPLY_BYTES`] long, at
+//!   most [`MAX_DEPTH`] levels deep, read within [`REQUEST_DEADLINE`].
+//!   Only what describes this process's own windows is kept, and nothing
+//!   of a reply is logged.
+//! - A request that fails never holds a window back. After
+//!   [`MAX_FAILURES`] failures in a row the adapter turns itself off until
+//!   the program starts again.
+//! - An adapter never switches the visible workspace and never asks for
+//!   the focus.
+//!
+//! A request can take as long as its deadline, so the shell runs an
+//! adapter that speaks to a socket on a thread of its own (`Worker`, on
+//! Linux).
+
+use std::time::{Duration, Instant};
+
+pub mod fuzz;
+pub mod names;
+pub mod reply;
+
+#[cfg(target_os = "linux")]
+mod hyprland;
+mod select;
+#[cfg(target_os = "linux")]
+mod socket;
+mod text;
+mod toolkit;
+#[cfg(target_os = "linux")]
+mod worker;
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
+pub use select::{Env, expected, open};
+pub use text::describe;
+pub use toolkit::Toolkit;
+#[cfg(target_os = "linux")]
+pub use worker::{Report, Worker};
+
+/// How long an adapter looks for a window that was just shown.
+pub const BIND_WAIT: Duration = Duration::from_secs(2);
+
+/// How long one request may take, from the connect to the end of the
+/// reply.
+pub const REQUEST_DEADLINE: Duration = Duration::from_millis(250);
+
+/// The longest reply that is read.
+pub const MAX_REPLY_BYTES: usize = 4 << 20;
+
+/// The deepest nesting of a reply that is read.
+pub const MAX_DEPTH: usize = 32;
+
+/// So many failed requests in a row turn an adapter off.
+pub const MAX_FAILURES: u8 = 3;
+
+/// The oldest Hyprland the adapter speaks to.
+pub const HYPRLAND_MINIMUM: Version = Version {
+    major: 0,
+    minor: 55,
+    patch: 0,
+};
+
+/// A desktop an adapter is chosen for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DesktopKind {
+    /// Hyprland.
+    Hyprland,
+    /// sway.
+    Sway,
+    /// i3.
+    I3,
+    /// Another X11 window manager.
+    X11,
+    /// KDE on Wayland.
+    Kde,
+    /// GNOME on Wayland.
+    Gnome,
+    /// Any other desktop.
+    Other,
+}
+
+/// A version number as a desktop reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    /// The first number.
+    pub major: u32,
+    /// The second number.
+    pub minor: u32,
+    /// The third number; 0 when the desktop gave none.
+    pub patch: u32,
+}
+
+/// Why a desktop that has an adapter of its own is served without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// The adapter for this desktop is not built yet.
+    NotBuilt,
+    /// The desktop is older than the adapter needs.
+    TooOld,
+    /// The desktop's socket failed a check or did not answer.
+    NoAnswer,
+}
+
+/// The desktop an adapter serves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Desktop {
+    /// Which desktop.
+    pub kind: DesktopKind,
+    /// Its version, when the adapter asked for it.
+    pub version: Option<Version>,
+    /// The desktop's own name for [`DesktopKind::Other`], from the
+    /// environment and reduced to plain characters.
+    pub name: Option<String>,
+    /// Whether the session is a Wayland session.
+    pub wayland: bool,
+    /// Why the desktop's own adapter is not in use.
+    pub limit: Option<Limit>,
+}
+
+/// When an adapter can set one part of a window's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetWhen {
+    /// Never.
+    No,
+    /// Once the window is on screen: it shows where the desktop put it
+    /// and is moved then.
+    AfterShow,
+    /// Before the window shows.
+    BeforeShow,
+}
+
+/// What an adapter can do with one part of a window's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cap {
+    /// Whether it can read the part.
+    pub read: bool,
+    /// When it can set the part.
+    pub set: SetWhen,
+}
+
+impl Cap {
+    /// Neither read nor set.
+    pub const NONE: Self = Self {
+        read: false,
+        set: SetWhen::No,
+    };
+
+    const fn new(read: bool, set: SetWhen) -> Self {
+        Self { read, set }
+    }
+}
+
+/// What an adapter can really do on this desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    /// The workspace.
+    pub workspace: Cap,
+    /// The monitor.
+    pub monitor: Cap,
+    /// The position of a floating window.
+    pub position: Cap,
+    /// The size.
+    pub size: Cap,
+    /// Whether the window floats.
+    pub floating: Cap,
+}
+
+impl Caps {
+    /// Nothing at all: an adapter that turned itself off.
+    pub const NONE: Self = Self {
+        workspace: Cap::NONE,
+        monitor: Cap::NONE,
+        position: Cap::NONE,
+        size: Cap::NONE,
+        floating: Cap::NONE,
+    };
+
+    /// What the toolkit alone offers: it tells the monitor and the size,
+    /// and a window can be given its size before it shows.
+    #[must_use]
+    pub const fn toolkit() -> Self {
+        Self {
+            workspace: Cap::NONE,
+            monitor: Cap::new(true, SetWhen::No),
+            position: Cap::NONE,
+            size: Cap::new(true, SetWhen::BeforeShow),
+            floating: Cap::NONE,
+        }
+    }
+
+    /// What the Hyprland adapter offers: every part is read, and set once
+    /// the window is on screen.
+    #[must_use]
+    pub const fn hyprland() -> Self {
+        let after = Cap::new(true, SetWhen::AfterShow);
+        Self {
+            workspace: after,
+            monitor: after,
+            position: after,
+            size: after,
+            floating: after,
+        }
+    }
+
+    /// Whether the adapter can do nothing.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        *self == Self::NONE
+    }
+
+    /// Whether any part is set before the window shows by the desktop
+    /// (the size a toolkit gives a window is not counted).
+    #[must_use]
+    pub fn sets_before_show(&self) -> bool {
+        [self.workspace, self.monitor, self.position, self.floating]
+            .iter()
+            .any(|c| c.set == SetWhen::BeforeShow)
+    }
+}
+
+/// A workspace as the desktop names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    /// The workspace's name.
+    pub name: String,
+    /// Its number, where the desktop has one (1 or more).
+    pub number: Option<i32>,
+}
+
+/// Where a window should go. A part that is `None` is left alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// The workspace.
+    pub workspace: Option<Workspace>,
+    /// The monitor's connector, such as `DP-1`.
+    pub monitor: Option<String>,
+    /// Whether the window floats.
+    pub floating: Option<bool>,
+    /// The position of a floating window, in the desktop's coordinates.
+    pub position: Option<(i32, i32)>,
+    /// The size of a floating window in pixels.
+    pub size: Option<(u32, u32)>,
+}
+
+impl Placement {
+    /// Whether nothing is asked for.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// What the shell tells an adapter about a window it is about to show.
+#[derive(Clone, Debug)]
+pub struct Expect {
+    /// Taken just before the window is shown: the adapter looks for a
+    /// window that appeared at or after this moment.
+    pub since: Instant,
+    /// The window is on screen already (the first window of a start,
+    /// shown before the adapter was ready).
+    pub mapped: bool,
+    /// The title the window starts with, when it ends in a token of this
+    /// start. Only an adapter that sets a place before the window shows
+    /// uses it.
+    pub title: Option<String>,
+}
+
+impl Expect {
+    /// A window that is shown right after this call.
+    #[must_use]
+    pub fn now() -> Self {
+        Self {
+            since: Instant::now(),
+            mapped: false,
+            title: None,
+        }
+    }
+
+    /// A window that is on screen already.
+    #[must_use]
+    pub fn mapped() -> Self {
+        Self {
+            since: Instant::now(),
+            mapped: true,
+            title: None,
+        }
+    }
+}
+
+/// A window an adapter was told about and has not found yet.
+#[derive(Debug)]
+pub struct Ticket {
+    pub(crate) since: Instant,
+    pub(crate) mapped: bool,
+    /// The rule that waits for this window, for an adapter that set one
+    /// before the window showed.
+    pub(crate) rule: Option<usize>,
+}
+
+/// A window an adapter has found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Handle(pub(crate) u64);
+
+/// What became of one part of a wanted place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// It was not wanted, or this adapter leaves it to the shell.
+    NotAsked,
+    /// The window has it.
+    Applied,
+    /// It could not be given.
+    Failed,
+}
+
+/// What an adapter reads of a window. A part it cannot read is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// The workspace.
+    pub workspace: Option<Workspace>,
+    /// Whether the window floats.
+    pub floating: Option<bool>,
+    /// The position; kept only for a floating window.
+    pub position: Option<(i32, i32)>,
+    /// The size in pixels; kept only for a floating window.
+    pub size: Option<(u32, u32)>,
+}
+
+/// A window was found; which parts of the wanted place it was given, and
+/// where it is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Done {
+    /// The window, for [`Placer::forget`] and for [`Change`].
+    pub window: Handle,
+    /// The workspace.
+    pub workspace: Part,
+    /// The monitor.
+    pub monitor: Part,
+    /// Floating.
+    pub floating: Part,
+    /// The position.
+    pub position: Part,
+    /// The size.
+    pub size: Part,
+    /// Where the window is now.
+    pub facts: Facts,
+}
+
+impl Done {
+    /// Whether no wanted part failed.
+    #[must_use]
+    pub fn complete(&self) -> bool {
+        [
+            self.workspace,
+            self.monitor,
+            self.floating,
+            self.position,
+            self.size,
+        ]
+        .iter()
+        .all(|p| *p != Part::Failed)
+    }
+}
+
+/// What changed for a window an adapter has found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum What {
+    /// The window moved to another workspace, changed between floating
+    /// and tiled, or was read again: where it is now.
+    Moved(Facts),
+    /// The window is gone.
+    Closed,
+}
+
+/// A change of one of this process's windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// The window.
+    pub window: Handle,
+    /// What changed.
+    pub what: What,
+}
+
+/// Why a window was not placed. None of these holds a window back, and
+/// none carries text of a reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceError {
+    /// The adapter is off.
+    Off,
+    /// A wanted name is not one that may be sent to a desktop.
+    BadName,
+    /// No window of this process appeared in time.
+    NotFound,
+    /// The window that appeared is not one of this process.
+    NotOurs,
+    /// The socket or its directory failed a check.
+    Untrusted,
+    /// The reply did not come in time.
+    Timeout,
+    /// The reply was longer than [`MAX_REPLY_BYTES`].
+    TooLarge,
+    /// The reply was not what the desktop documents.
+    Malformed,
+    /// The desktop refused the request.
+    Refused,
+    /// The socket could not be used.
+    Io,
+}
+
+/// One desktop's way to read and set where a window is.
+///
+/// The shell calls [`before_show`](Self::before_show) just before it
+/// shows a window and [`after_show`](Self::after_show) right after; the
+/// second call may wait up to [`BIND_WAIT`] for the window to appear. One
+/// window at a time: a ticket is used before the next one is taken.
+pub trait Placer {
+    /// Which desktop this adapter serves, with the version it asked for.
+    fn desktop(&self) -> Desktop;
+
+    /// What the adapter can really do here, now.
+    fn caps(&self) -> Caps;
+
+    /// A window is about to show and should go to `want`.
+    ///
+    /// # Errors
+    ///
+    /// The adapter is off, or a name in `want` may not be sent.
+    fn before_show(&mut self, w: &Expect, want: &Placement) -> Result<Ticket, PlaceError>;
+
+    /// The window was shown: find it and give it what `want` asks for.
+    ///
+    /// # Errors
+    ///
+    /// The window was not found or is not ours, or the desktop did not
+    /// answer. A part that could not be given is not an error: it is
+    /// [`Part::Failed`] in the result.
+    fn after_show(&mut self, t: Ticket, want: &Placement) -> Result<Done, PlaceError>;
+
+    /// Changes of this process's windows since the last call. Never
+    /// waits.
+    fn poll(&mut self) -> Vec<Change>;
+
+    /// The window closed.
+    fn forget(&mut self, w: Handle);
+
+    /// A descriptor that is readable when [`poll`](Self::poll) has
+    /// something to report, for an adapter that listens to the desktop.
+    #[cfg(unix)]
+    fn events(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
+}
