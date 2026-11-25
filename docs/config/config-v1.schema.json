@@ -1488,6 +1488,50 @@
       },
       "type": "object"
     },
+    "Restore": {
+      "description": "`[restore]`: bringing back the windows that were open when the program\nlast closed. The three keys describe this machine's desktop and are\nnever synced ([`crate::placement::HOST_ONLY`]).",
+      "properties": {
+        "max_windows": {
+          "default": 16,
+          "description": "The most windows brought back at one start, from 1 to 64.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "placement": {
+          "$ref": "#/$defs/RestorePlacement",
+          "default": "full",
+          "description": "How much of a window's place is put back: its workspace, monitor,\nposition and size, only its size and state, or nothing."
+        },
+        "windows": {
+          "$ref": "#/$defs/RestoreWindows",
+          "default": "ask",
+          "description": "Whether the windows that were open last time come back at the next\nstart: never, after asking, or always."
+        }
+      },
+      "type": "object"
+    },
+    "RestorePlacement": {
+      "description": "`restore.placement`.",
+      "oneOf": [
+        {
+          "const": "full",
+          "description": "Workspace, monitor, position and size, where the desktop allows it.",
+          "type": "string"
+        },
+        {
+          "const": "state",
+          "description": "Size, maximized and full screen only.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "The default size, wherever the desktop puts the window.",
+          "type": "string"
+        }
+      ]
+    },
     "RestoreReplaces": {
       "description": "`parking.restore_replaces`: what happens to the focused pane when a\nparked pane is restored into its place.",
       "oneOf": [
@@ -1499,6 +1543,26 @@
         {
           "const": "park",
           "description": "Always park it (the two panes swap places).",
+          "type": "string"
+        }
+      ]
+    },
+    "RestoreWindows": {
+      "description": "`restore.windows`.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Keep no record of open windows and bring none back.",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "description": "Offer to bring the windows back after the first window is shown.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Bring the windows back at every plain start.",
           "type": "string"
         }
       ]
@@ -2441,6 +2505,15 @@
         "url": ""
       },
       "description": "The self-hosted relay (alerts when this host goes silent)."
+    },
+    "restore": {
+      "$ref": "#/$defs/Restore",
+      "default": {
+        "max_windows": 16,
+        "placement": "full",
+        "windows": "ask"
+      },
+      "description": "Bringing back the windows of the last run."
     },
     "scrollback": {
       "$ref": "#/$defs/Scrollback",

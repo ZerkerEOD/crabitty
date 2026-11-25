@@ -49,6 +49,8 @@ pub enum Section {
     Parking,
     /// `[jobs]` (Phase 4, background tasks).
     Jobs,
+    /// `[restore]` (window restore).
+    Restore,
     /// `[session]` (Phase 5).
     Session,
     /// `[sessiond]`, `[sessiond.limits]` (Phase 5) and `[sessiond.listen]`
@@ -127,6 +129,7 @@ fn section_of(path: &str) -> Option<Section> {
         "plugins" | "plugin" => Section::Plugins,
         "parking" => Section::Parking,
         "jobs" => Section::Jobs,
+        "restore" => Section::Restore,
         "session" => Section::Session,
         "sessiond" => Section::Sessiond,
         "client" => Section::Client,
@@ -244,6 +247,9 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "parking.ctrl_z" => field!(parking.ctrl_z),
         "jobs.enabled" => field!(jobs.enabled),
         "jobs.notify" => field!(jobs.notify),
+        "restore.windows" => field!(restore.windows),
+        "restore.placement" => field!(restore.placement),
+        "restore.max_windows" => field!(restore.max_windows),
         "plugins.enabled" => field!(plugins.enabled),
         "plugins.allow_untrusted" => field!(plugins.allow_untrusted),
         "plugins.disabled" => field!(plugins.disabled),

@@ -22,7 +22,7 @@
 //! `persistent` and `monitor`. Phase 6 (`docs/specs/supporter-services.md`
 //! section 19) adds `[sessiond.listen]`, `[broker]`, `[services]`,
 //! `[sync]` (the types live in [`crate::services`]) and
-//! `notify.accept_managed`.
+//! `notify.accept_managed`. Window restore adds `[restore]`.
 
 use std::collections::BTreeMap;
 
@@ -97,6 +97,8 @@ pub struct Config {
     pub parking: Parking,
     /// The shell jobs list (`docs/specs/background-tasks.md` section 7).
     pub jobs: Jobs,
+    /// Bringing back the windows of the last run.
+    pub restore: Restore,
     /// Plugins (`docs/specs/plugins.md` section 9.3).
     pub plugins: Plugins,
     /// Each plugin's settings, `[plugin."<plugin id>"]`: the keys its
@@ -153,6 +155,7 @@ impl Default for Config {
             instance: Instance::default(),
             parking: Parking::default(),
             jobs: Jobs::default(),
+            restore: Restore::default(),
             plugins: Plugins::default(),
             plugin: BTreeMap::new(),
             keybinds: BTreeMap::new(),
@@ -1107,6 +1110,59 @@ impl Default for Jobs {
             notify: true,
         }
     }
+}
+
+/// `[restore]`: bringing back the windows that were open when the program
+/// last closed. The three keys describe this machine's desktop and are
+/// never synced ([`crate::placement::HOST_ONLY`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Restore {
+    /// Whether the windows that were open last time come back at the next
+    /// start: never, after asking, or always.
+    pub windows: RestoreWindows,
+    /// How much of a window's place is put back: its workspace, monitor,
+    /// position and size, only its size and state, or nothing.
+    pub placement: RestorePlacement,
+    /// The most windows brought back at one start, from 1 to 64.
+    #[schemars(range(min = 1, max = 64))]
+    pub max_windows: u32,
+}
+
+impl Default for Restore {
+    fn default() -> Self {
+        Self {
+            windows: RestoreWindows::default(),
+            placement: RestorePlacement::default(),
+            max_windows: 16,
+        }
+    }
+}
+
+/// `restore.windows`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreWindows {
+    /// Keep no record of open windows and bring none back.
+    Off,
+    /// Offer to bring the windows back after the first window is shown.
+    #[default]
+    Ask,
+    /// Bring the windows back at every plain start.
+    Always,
+}
+
+/// `restore.placement`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RestorePlacement {
+    /// Workspace, monitor, position and size, where the desktop allows it.
+    #[default]
+    Full,
+    /// Size, maximized and full screen only.
+    State,
+    /// The default size, wherever the desktop puts the window.
+    Off,
 }
 
 /// `search.case`.

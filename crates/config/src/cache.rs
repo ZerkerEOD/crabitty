@@ -39,12 +39,13 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// `scrollback.max_memory`, and `scrollback.lines` may be unlimited (its
 /// encoding is unchanged). 9: `tabs.title`. 10: `window.style`. 11:
 /// `window.toasts`. 12: `colors.minimum_contrast`. 13: its default went
-/// from 3 to 4.5 (a snapshot holds defaults too). Version 5 and 6
+/// from 3 to 4.5 (a snapshot holds defaults too). 14: `[restore]`.
+/// Version 5 and 6
 /// snapshots are migrated (the `v5` and `v6` modules: the new keys take
-/// their defaults); a version 7 to 12 snapshot is not migrated
+/// their defaults); a version 7 to 13 snapshot is not migrated
 /// and is simply not used (the header also names the build, so it only
 /// ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 13;
+pub const SNAPSHOT_VERSION: u32 = 14;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -335,6 +336,7 @@ mod v5 {
                 instance: c.instance,
                 parking: c.parking,
                 jobs: c.jobs,
+                restore: m::Restore::default(),
                 plugins: c.plugins,
                 plugin: c.plugin,
                 keybinds: c.keybinds,
@@ -489,6 +491,7 @@ mod v6 {
                 instance: c.instance,
                 parking: c.parking,
                 jobs: c.jobs,
+                restore: m::Restore::default(),
                 plugins: c.plugins,
                 plugin: c.plugin,
                 keybinds: c.keybinds,
