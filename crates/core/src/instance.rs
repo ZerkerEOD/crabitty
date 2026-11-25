@@ -77,6 +77,8 @@ use crate::{CoreError, Host, LaunchOptions, Pane, PaneLaunch, PaneOptions, Waker
 #[cfg(feature = "desktop")]
 pub use crate::window::reach;
 
+pub mod layouts;
+
 /// A window or tab to open (from a key binding, the palette, a tab dragged
 /// out, or another launch through IPC).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -221,7 +223,7 @@ pub fn spawn_request_with(
         program,
         jobs_token: pc.jobs_token,
     });
-    pane.set_custom_program(!req.command.is_empty());
+    pane.set_started_with(&req.command);
     Ok(pane)
 }
 

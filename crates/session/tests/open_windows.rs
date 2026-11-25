@@ -128,6 +128,7 @@ impl Desk {
                     sessions: false,
                     windows: true,
                     promote_reply: reply_in,
+                    ..ServeOptions::default()
                 },
                 move || {
                     let _ = wake_tx.lock().expect("wake").send(());

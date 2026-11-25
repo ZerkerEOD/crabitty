@@ -211,6 +211,16 @@ fn described_starts() -> Vec<LaunchOptions> {
             session: Some(SessionWindow::default()),
             ..LaunchOptions::default()
         },
+        // The windows of a layout file.
+        LaunchOptions {
+            layout: Some(Box::new(crate::launch::LayoutStart {
+                path: "/w/dev.toml".into(),
+                file_hash: [7; 32],
+                user: false,
+                json: false,
+            })),
+            ..LaunchOptions::default()
+        },
     ]
 }
 

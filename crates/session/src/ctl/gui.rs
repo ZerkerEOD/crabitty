@@ -136,7 +136,13 @@ impl Gui for Live {
             // The reason is the instance's text; a title or a name in it
             // is what a program wrote.
             Ok(Response::Failed(why)) => Err(sanitize(&why, MESSAGE_MAX)),
-            Ok(Response::Done | Response::Windows(_) | Response::Inside(_)) => Err(misfit()),
+            Ok(
+                Response::Done
+                | Response::Windows(_)
+                | Response::Inside(_)
+                | Response::LayoutApplied(_)
+                | Response::LayoutSaved(_),
+            ) => Err(misfit()),
             Err(IpcError::Unresponsive) => Err(format!(
                 "the running {} did not answer in time; `{} ls` shows whether the window became a session",
                 crabitty_brand::PRODUCT_NAME,
@@ -158,7 +164,13 @@ impl Gui for Live {
         match crabitty_ipc::connect(&request, env!("CARGO_PKG_VERSION")) {
             Ok(Response::Done) => Ok(()),
             Ok(Response::Failed(why)) => Err(sanitize(&why, MESSAGE_MAX)),
-            Ok(Response::Windows(_) | Response::Promoted(_) | Response::Inside(_)) => Err(misfit()),
+            Ok(
+                Response::Windows(_)
+                | Response::Promoted(_)
+                | Response::Inside(_)
+                | Response::LayoutApplied(_)
+                | Response::LayoutSaved(_),
+            ) => Err(misfit()),
             Err(IpcError::Unresponsive) => Err(format!(
                 "the running {} did not answer in time",
                 crabitty_brand::PRODUCT_NAME

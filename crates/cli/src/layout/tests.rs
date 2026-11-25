@@ -3,14 +3,18 @@
 //! state and home folders, the search path and the layout files. Nothing
 //! here reads the home, configuration or state folder of whoever runs the
 //! tests, the environment or a terminal, and nothing starts a program.
+//! The running instance is a list of answers the test gives, and a start
+//! of an instance is a note of its arguments: no socket is opened.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 
 use super::*;
 use crabitty_config::layout::{TRUST_QUESTION, is_never_raw};
 use crabitty_config::layout_trust::{MAX_RECORDS, hex, sha256};
+use crabitty_ipc::{LayoutOutcome, LayoutWindowReport, SavedLayout};
 
 const BIN: &str = crabitty_brand::BINARY_NAME;
 
@@ -29,10 +33,21 @@ const BROKEN: &str = "version = 2\n[[window]]\n";
 const NOW: u64 = 1_700_000_000;
 const NOW_SHOWN: &str = "2023-11-14 22:13 UTC";
 
+/// The exit status a start of an instance gives in a sandbox, so that a
+/// test sees it passed on.
+const STARTED: u8 = 99;
+
 struct Sandbox {
     root: PathBuf,
     now: Cell<u64>,
     home: Cell<bool>,
+    /// What the running instance answers, in order. With none left, no
+    /// instance runs.
+    gui: RefCell<VecDeque<Result<Response, IpcError>>>,
+    /// What the running instance was asked.
+    asked: RefCell<Vec<Request>>,
+    /// The arguments of each instance that would have been started.
+    started: RefCell<Vec<Vec<OsString>>>,
 }
 
 struct Ran {
@@ -99,7 +114,43 @@ impl Sandbox {
             root,
             now: Cell::new(NOW),
             home: Cell::new(true),
+            gui: RefCell::default(),
+            asked: RefCell::default(),
+            started: RefCell::default(),
         }
+    }
+
+    /// The next answer of the running instance.
+    fn answers(&self, answer: Result<Response, IpcError>) {
+        self.gui.borrow_mut().push_back(answer);
+    }
+
+    /// What the running instance was asked since the last call.
+    fn asked(&self) -> Vec<Request> {
+        std::mem::take(&mut self.asked.borrow_mut())
+    }
+
+    /// The arguments of the instances started since the last call.
+    fn started(&self) -> Vec<Vec<OsString>> {
+        std::mem::take(&mut self.started.borrow_mut())
+    }
+
+    /// Whether no instance was asked and none started since the last
+    /// look.
+    fn kept_to_itself(&self) -> bool {
+        self.asked().is_empty() && self.started().is_empty()
+    }
+
+    /// The files of the user's layouts folder, sorted.
+    fn layouts(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.path("config/layouts"))
+            .map(|dir| {
+                dir.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
     }
 
     fn path(&self, rel: &str) -> PathBuf {
@@ -136,6 +187,17 @@ impl Sandbox {
     fn run_os(&self, words: &[OsString], terminal: bool, answer: &[u8]) -> Ran {
         let mut answer = answer;
         let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut gui = |request: &Request| {
+            self.asked.borrow_mut().push(request.clone());
+            self.gui
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Err(IpcError::NoInstance))
+        };
+        let mut start = |args: &[OsString]| {
+            self.started.borrow_mut().push(args.to_vec());
+            STARTED
+        };
         let mut host = Host {
             config: Some(self.path("config")),
             state: Some(self.path("state")),
@@ -146,6 +208,8 @@ impl Sandbox {
             answer: &mut answer,
             out: &mut out,
             err: &mut err,
+            gui: &mut gui,
+            start: &mut start,
         };
         let code = run(words, &mut host);
         Ran {
@@ -229,7 +293,16 @@ fn the_command_line_is_read_as_the_grammar_says() {
             vec!["apply", "--check", "--", "-odd.toml"],
             apply(path("-odd.toml"), true, false),
         ),
-        (vec!["save", "work"], Command::Save),
+        (
+            vec!["save", "work"],
+            Command::Save(Save {
+                name: "work".to_owned(),
+                force: false,
+                with_commands: false,
+                window: None,
+                stdout: false,
+            }),
+        ),
         (
             vec![
                 "save",
@@ -240,7 +313,13 @@ fn the_command_line_is_read_as_the_grammar_says() {
                 "main",
                 "--stdout",
             ],
-            Command::Save,
+            Command::Save(Save {
+                name: "work".to_owned(),
+                force: true,
+                with_commands: true,
+                window: Some("main".to_owned()),
+                stdout: true,
+            }),
         ),
         // `trust` and `forget` take a path, whatever it looks like.
         (vec!["trust", "dev.toml"], trust("dev.toml", None)),
@@ -298,7 +377,10 @@ fn a_wrong_command_line_is_a_usage_error_and_touches_nothing() {
         vec!["save", "a.toml/"],
         vec!["save", "x", "y"],
         vec!["save", "x", "--window"],
+        vec!["save", "x", "--window", "a b"],
+        vec!["save", "x", "--window", ""],
         vec!["save", "x", "--json"],
+        vec!["save", "--stdout"],
         vec!["trust"],
         vec!["trust", ""],
         vec!["trust", "a.toml", "--yes"],
@@ -328,9 +410,10 @@ fn a_wrong_command_line_is_a_usage_error_and_touches_nothing() {
         assert!(first.ends_with('.'), "{words:?}: {first}");
         // The usage of the layout commands follows.
         let usage: Vec<&str> = lines.collect();
-        assert_eq!(usage.len(), 2, "{words:?}: {}", ran.err);
+        assert_eq!(usage.len(), 3, "{words:?}: {}", ran.err);
         assert!(usage[0].contains("layout list [--json]"), "{}", ran.err);
-        assert!(usage[1].contains("layout forget --all"), "{}", ran.err);
+        assert!(usage[1].contains("layout save NAME"), "{}", ran.err);
+        assert!(usage[2].contains("layout forget --all"), "{}", ran.err);
         if words.contains(&"--json") {
             let object = json(&ran.out);
             assert_eq!(keys(&object), ["error", "ok"]);
@@ -362,7 +445,7 @@ fn a_word_echoed_in_a_usage_error_is_escaped_and_short() {
         "{}",
         ran.err
     );
-    assert_eq!(ran.err.lines().count(), 3);
+    assert_eq!(ran.err.lines().count(), 4);
 
     let long = "x".repeat(100_000);
     for words in [
@@ -1185,67 +1268,706 @@ fn a_layout_that_does_not_exist_is_its_own_exit_status() {
     assert!(!s.path("state").exists());
 }
 
-// ---- exit status 5: what this version cannot do yet ----
+// ---- apply: the running instance ----
+
+fn window(name: Option<&str>, placed: &[&str], not_placed: &[&str]) -> LayoutWindowReport {
+    LayoutWindowReport {
+        name: name.map(str::to_owned),
+        session: name.is_some(),
+        placed: placed.iter().map(|&p| p.to_owned()).collect(),
+        not_placed: not_placed.iter().map(|&p| p.to_owned()).collect(),
+        note: None,
+    }
+}
+
+/// What an instance answers when both windows of `DEV` opened.
+fn both_opened() -> LayoutReport {
+    LayoutReport {
+        outcome: LayoutOutcome::Done,
+        message: "Opened 2 windows from dev.".to_owned(),
+        details: Vec::new(),
+        windows: vec![
+            window(Some("api"), &["size"], &["workspace"]),
+            window(None, &[], &[]),
+        ],
+        programs: 1,
+    }
+}
+
+fn apply_of(file: &Path, text: &str, user: bool) -> Request {
+    Request::LayoutApply {
+        path: OsBytes::from_os_str(file.as_os_str()),
+        file_hash: sha256(text.as_bytes()),
+        user,
+    }
+}
 
 #[test]
-fn apply_and_save_say_that_this_version_cannot_do_them_yet() {
-    let s = Sandbox::new("not-yet");
+fn apply_hands_the_file_and_the_hash_of_what_was_read_to_the_running_instance() {
+    let s = Sandbox::new("apply-done");
+    s.tool();
+    let own = s.put("config/layouts/dev.toml", DEV);
+    let lines = "Opened 2 windows from dev.\n\
+                 Window 1, session api: Applied from the layout: size. Not applied: workspace.\n";
+
+    // By name: one of the user's own layouts, which needs no trust.
+    s.answers(Ok(Response::LayoutApplied(both_opened())));
+    let ran = s.run(&["apply", "dev"]);
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err.as_str()),
+        (0, lines, "")
+    );
+    assert_eq!(s.asked(), [apply_of(&own, DEV, true)]);
+    assert!(s.started().is_empty());
+
+    // By path, the same file is still the user's own.
+    s.answers(Ok(Response::LayoutApplied(both_opened())));
+    let ran = s.run(&["apply", text_of(&own)]);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(s.asked(), [apply_of(&own, DEV, true)]);
+
+    // A file elsewhere that starts nothing is asked about all the same,
+    // and is handed over as a file that is not the user's own.
+    let other = s.put("work/small.toml", SMALL);
+    let ran = s.run(&["apply", text_of(&other)]);
+    assert_eq!(ran.code, EXIT_REFUSED, "{}", ran.err);
+    assert!(s.kept_to_itself());
+    s.answers(Ok(Response::LayoutApplied(LayoutReport::default())));
+    let ran = s.answer(&["apply", text_of(&other)], b"yes\n");
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(s.asked(), [apply_of(&other, SMALL, false)]);
+
+    // Nothing of this started a program or an instance.
+    assert!(s.started().is_empty());
+    assert!(s.nothing_ran());
+}
+
+#[test]
+fn each_way_an_apply_ends_has_its_exit_status() {
+    let s = Sandbox::new("apply-codes");
     s.tool();
     s.put("config/layouts/dev.toml", DEV);
-    let file = s.put("work/dev.toml", DEV);
-    let apply = format!(
-        "{BIN}: this version cannot apply a layout yet. Add --check to see what the layout would \
-         do: {BIN} layout apply NAME --check\n"
-    );
-    for target in ["dev", text_of(&file), "nosuch", "/dev/null"] {
-        let ran = s.answer(&["apply", target], b"yes\n");
+    for (outcome, code) in [
+        (LayoutOutcome::Failed, 1),
+        (LayoutOutcome::Errors, 2),
+        (LayoutOutcome::Refused, EXIT_REFUSED),
+    ] {
+        let report = LayoutReport {
+            outcome,
+            message: "The windows are not all there.".to_owned(),
+            details: vec!["line 3: this is wrong".to_owned()],
+            windows: vec![LayoutWindowReport {
+                note: Some("This window could not be opened.".to_owned()),
+                ..LayoutWindowReport::default()
+            }],
+            programs: 0,
+        };
+        s.answers(Ok(Response::LayoutApplied(report)));
+        let ran = s.run(&["apply", "dev"]);
         assert_eq!(
             (ran.code, ran.out.as_str(), ran.err.as_str()),
-            (5, "", apply.as_str())
+            (
+                code,
+                "",
+                "line 3: this is wrong\nThe windows are not all there.\n\
+                 Window 1: This window could not be opened.\n"
+            ),
+            "{outcome:?}"
         );
+        assert_eq!(s.asked().len(), 1);
     }
-    let ran = s.run(&["apply", "dev", "--json"]);
+
+    // Exit status 5: the instance that runs cannot do this.
+    s.answers(Err(IpcError::Incompatible));
+    let ran = s.run(&["apply", "dev"]);
     assert_eq!(ran.code, 5);
-    assert_eq!(ran.err, apply);
+    assert_eq!(ran.out, "");
+    assert_eq!(
+        ran.err,
+        format!(
+            "{BIN}: the {0} that is running is another version than this command and cannot \
+             apply or save layouts for it. Close all its windows, start it again, and run this \
+             command again.\n",
+            crabitty_brand::PRODUCT_NAME
+        )
+    );
+
+    // Exit status 1: an answer that is no answer to this, a sentence in
+    // its place, and an instance that cannot be asked.
+    for answer in [
+        Ok(Response::Done),
+        Ok(Response::LayoutSaved(LayoutSaved::NoWindow)),
+        Ok(Response::Failed(
+            "this instance cannot apply or save layouts".to_owned(),
+        )),
+        Ok(Response::Failed("odd\x1b[2J\nlines".to_owned())),
+        Err(IpcError::Unresponsive),
+        Err(IpcError::Protocol("bad \x07 frame".to_owned())),
+        // An answer over the limits of an answer is not believed.
+        Ok(Response::LayoutApplied(LayoutReport {
+            windows: vec![LayoutWindowReport::default(); 17],
+            ..LayoutReport::default()
+        })),
+    ] {
+        s.answers(answer);
+        let ran = s.run(&["apply", "dev"]);
+        assert_eq!(ran.code, 1, "{}", ran.err);
+        assert_eq!(ran.out, "");
+        assert!(ran.err.starts_with(&format!("{BIN}: ")), "{:?}", ran.err);
+        assert!(ran.err.ends_with(".\n"), "{:?}", ran.err);
+        assert_eq!(ran.err.lines().count(), 1, "{:?}", ran.err);
+        assert!(harmless(&ran.err), "{:?}", ran.err);
+    }
+    let said = format!(
+        "{BIN}: the running {} answered: this instance cannot apply or save layouts.\n",
+        crabitty_brand::PRODUCT_NAME
+    );
+    s.answers(Ok(Response::Failed(
+        "this instance cannot apply or save layouts".to_owned(),
+    )));
+    assert_eq!(s.run(&["apply", "dev"]).err, said);
+
+    // None of these starts an instance of its own.
+    assert!(s.started().is_empty());
+    assert!(s.nothing_ran());
+}
+
+#[test]
+fn a_file_that_cannot_be_used_is_not_handed_to_anyone() {
+    let s = Sandbox::new("apply-unused");
+    s.tool();
+    s.put("config/layouts/bad.toml", BROKEN);
+    let project = s.put("work/dev.toml", DEV);
+    // An instance runs and would answer.
+    for (words, code) in [
+        (vec!["apply", "nosuch"], 3),
+        (vec!["apply", "work/nosuch.toml"], 3),
+        (vec!["apply", "bad"], 2),
+        (vec!["apply", "/dev/null"], 2),
+    ] {
+        let ran = s.run(&words);
+        assert_eq!(ran.code, code, "{words:?}: {}", ran.err);
+        assert_eq!(ran.out, "", "{words:?}");
+        assert!(s.kept_to_itself(), "{words:?}");
+    }
+
+    // Exit status 7: not trusted and no terminal to ask on.
+    let ran = s.run(&["apply", text_of(&project)]);
+    assert_eq!(ran.code, EXIT_REFUSED);
+    assert!(ran.err.contains("is not trusted, and there is no terminal"));
+    assert!(s.kept_to_itself());
+    // Exit status 7: asked, and the answer is not `yes`.
+    for answer in [&b"no\n"[..], b"y\n", b"", b"YES\n"] {
+        let ran = s.answer(&["apply", text_of(&project)], answer);
+        assert_eq!(ran.code, EXIT_REFUSED, "{answer:?}");
+        assert!(ran.err.contains(TRUST_QUESTION), "{:?}", ran.err);
+        assert!(
+            ran.err
+                .contains("was not trusted, because the answer was not yes.")
+        );
+        assert!(s.kept_to_itself(), "{answer:?}");
+    }
+    assert!(!s.store().exists());
+
+    // `yes` trusts the file as `layout trust` does, and then it is handed
+    // over; the next time nothing is asked.
+    s.answers(Ok(Response::LayoutApplied(both_opened())));
+    let ran = s.answer(&["apply", text_of(&project)], b"yes\n");
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.err.contains(TRUST_QUESTION));
+    assert_eq!(s.asked(), [apply_of(&project, DEV, false)]);
+    assert_eq!(mode_of(&s.store()), 0o600);
+    s.answers(Ok(Response::LayoutApplied(both_opened())));
+    let ran = s.run(&["apply", text_of(&project)]);
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert_eq!(s.asked(), [apply_of(&project, DEV, false)]);
+
+    // A changed file is another file.
+    let changed = DEV.replace("watch", "serve");
+    s.put("work/dev.toml", &changed);
+    let ran = s.run(&["apply", text_of(&project)]);
+    assert_eq!(ran.code, EXIT_REFUSED);
+    assert!(s.kept_to_itself());
+    assert!(s.nothing_ran());
+}
+
+#[test]
+fn apply_with_json_prints_one_object_whatever_happens() {
+    let s = Sandbox::new("apply-json");
+    s.put("config/layouts/dev.toml", DEV);
+    s.answers(Ok(Response::LayoutApplied(both_opened())));
+    let ran = s.run(&["apply", "dev", "--json"]);
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert_eq!(
+        json(&ran.out),
+        serde_json::json!({
+            "ok": true,
+            "error": null,
+            "windows": [
+                {
+                    "name": "api",
+                    "kind": "session",
+                    "placed": ["size"],
+                    "not_placed": ["workspace"],
+                    "note": null,
+                },
+                {"name": null, "kind": "plain", "placed": [], "not_placed": [], "note": null},
+            ],
+            "programs": 1,
+        })
+    );
+
+    // An answer that says no: the object, and the lines for a person.
+    s.answers(Ok(Response::LayoutApplied(LayoutReport::refused(
+        LayoutOutcome::Refused,
+        "dev is over a limit of layout files, so nothing was opened.",
+    ))));
+    let ran = s.run(&["apply", "--json", "dev"]);
+    assert_eq!(ran.code, EXIT_REFUSED);
     assert_eq!(
         json(&ran.out),
         serde_json::json!({
             "ok": false,
-            "error": apply.strip_prefix(&format!("{BIN}: ")).unwrap().trim_end(),
+            "error": "dev is over a limit of layout files, so nothing was opened.",
+            "windows": [],
+            "programs": 0,
         })
     );
+    assert_eq!(
+        ran.err,
+        "dev is over a limit of layout files, so nothing was opened.\n"
+    );
 
-    let save = format!("{BIN}: this version cannot save a layout yet.\n");
-    for words in [
-        vec!["save", "work"],
-        vec!["save", "dev", "--force"],
-        vec![
-            "save",
-            "work",
-            "--force",
-            "--with-commands",
-            "--window",
-            "main",
-            "--stdout",
-        ],
+    // No answer at all, and a file that is not there.
+    for (answer, words, code) in [
+        (Err(IpcError::Incompatible), ["apply", "dev", "--json"], 5),
+        (Ok(Response::Done), ["apply", "dev", "--json"], 1),
+        (Ok(Response::Done), ["apply", "nosuch", "--json"], 3),
     ] {
+        s.answers(answer);
         let ran = s.run(&words);
+        assert_eq!(ran.code, code, "{}", ran.err);
+        let object = json(&ran.out);
+        assert_eq!(keys(&object), ["error", "ok"]);
+        assert_eq!(object["ok"], false);
+        assert_eq!(
+            ran.err,
+            format!("{BIN}: {}\n", object["error"].as_str().unwrap())
+        );
+        s.gui.borrow_mut().clear();
+    }
+
+    // Hostile text in an answer stays inside the strings of one line.
+    let mut hostile = both_opened();
+    hostile.message = "a\x1b]0;x\x07b\u{202e}c\nd".to_owned();
+    hostile.windows[0].note = Some("\"}\n{\"ok\":false\r\x1b[2K".to_owned());
+    s.answers(Ok(Response::LayoutApplied(hostile.clone())));
+    let ran = s.run(&["apply", "dev", "--json"]);
+    assert_eq!(ran.code, 0);
+    let object = json(&ran.out);
+    assert_eq!(object["ok"], true);
+    assert_eq!(object["windows"][0]["name"], "api");
+    assert_eq!(object["windows"][0]["note"], "\"}\n{\"ok\":false\r\x1b[2K");
+    // A name that no window can have is an answer that is not believed.
+    let mut named = both_opened();
+    named.windows[0].name = Some("\"}\n{\"ok\":false".to_owned());
+    s.answers(Ok(Response::LayoutApplied(named)));
+    let ran = s.run(&["apply", "dev", "--json"]);
+    assert_eq!(ran.code, 1);
+    assert_eq!(keys(&json(&ran.out)), ["error", "ok"]);
+    s.answers(Ok(Response::LayoutApplied(hostile)));
+    let ran = s.run(&["apply", "dev"]);
+    assert_eq!(ran.code, 0);
+    assert!(harmless(&ran.out), "{:?}", ran.out);
+    assert_eq!(ran.out.lines().count(), 2, "{:?}", ran.out);
+    assert!(s.started().is_empty());
+}
+
+#[test]
+fn apply_with_no_instance_running_starts_one_with_the_path_and_the_hash() {
+    let s = Sandbox::new("apply-start");
+    s.tool();
+    let own = s.put("config/layouts/dev.toml", DEV);
+    let project = s.put("work/dev.toml", DEV);
+    let hash = hex(&sha256(DEV.as_bytes()));
+
+    // The exit status is the one of the start.
+    let ran = s.run(&["apply", "dev"]);
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err.as_str()),
+        (STARTED, "", "")
+    );
+    assert_eq!(s.asked(), [apply_of(&own, DEV, true)]);
+    assert_eq!(
+        s.started(),
+        [vec![
+            OsString::from("--layout-file"),
+            own.clone().into_os_string(),
+            OsString::from("--layout-hash"),
+            OsString::from(&hash),
+            OsString::from("--layout-own"),
+        ]]
+    );
+    // What is started is what a start reads back.
+    let start = LayoutStart {
+        path: own,
+        file_hash: sha256(DEV.as_bytes()),
+        user: true,
+        json: true,
+    };
+    let ran = s.run(&["apply", "dev", "--json"]);
+    assert_eq!(ran.code, STARTED);
+    let args = s.started().remove(0);
+    assert_eq!(args, start.gui_args());
+    assert_eq!(s.asked().len(), 1);
+    match launch::parse_args(args) {
+        Ok(launch::Invocation::Run(options)) => assert_eq!(options.layout.as_deref(), Some(&start)),
+        other => panic!("{other:?}"),
+    }
+
+    // A file that is not the user's own is asked about first, here, where
+    // the terminal is; without an answer nothing starts.
+    let ran = s.run(&["apply", text_of(&project)]);
+    assert_eq!(ran.code, EXIT_REFUSED);
+    assert!(s.kept_to_itself());
+    let ran = s.answer(&["apply", text_of(&project)], b"yes\n");
+    assert_eq!(ran.code, STARTED);
+    assert_eq!(s.asked(), [apply_of(&project, DEV, false)]);
+    assert_eq!(
+        s.started(),
+        [vec![
+            OsString::from("--layout-file"),
+            project.into_os_string(),
+            OsString::from("--layout-hash"),
+            OsString::from(&hash),
+        ]]
+    );
+
+    // An instance this build cannot talk to counts as none.
+    s.answers(Err(IpcError::Unsupported));
+    assert_eq!(s.run(&["apply", "dev"]).code, STARTED);
+    assert_eq!(s.started().len(), 1);
+    assert_eq!(s.asked().len(), 1);
+    // `--check` never asks and never starts.
+    assert_eq!(s.run(&["apply", "dev", "--check"]).code, 0);
+    assert!(s.kept_to_itself());
+    assert!(s.nothing_ran());
+}
+
+// ---- save ----
+
+fn saved(text: &str, left_out: u32) -> Result<Response, IpcError> {
+    Ok(Response::LayoutSaved(LayoutSaved::Text(SavedLayout {
+        text: text.to_owned(),
+        windows: 1,
+        left_out,
+    })))
+}
+
+fn save_of(window: Option<&str>, with_commands: bool) -> Request {
+    Request::LayoutSave {
+        window: window.map(str::to_owned),
+        with_commands,
+    }
+}
+
+#[test]
+fn save_writes_the_open_windows_as_a_private_layout_file() {
+    let s = Sandbox::new("save");
+    s.tool();
+    // The layouts folder is made when it is not there.
+    std::fs::remove_dir(s.path("config/layouts")).unwrap();
+    s.answers(saved(SMALL, 0));
+    let ran = s.run(&["save", "work"]);
+    let file = s.path("config/layouts/work.toml");
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err.as_str()),
+        (
+            0,
+            format!(
+                "Saved 1 window as your layout work, in the file {}.\n",
+                shown_path(&file)
+            )
+            .as_str(),
+            ""
+        )
+    );
+    assert_eq!(s.asked(), [save_of(None, false)]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), SMALL);
+    assert_eq!(mode_of(&file), 0o600);
+    assert_eq!(mode_of(&s.path("config/layouts")), 0o700);
+    assert_eq!(s.layouts(), ["work.toml"]);
+
+    // The file is one of the user's layouts now.
+    let ran = s.run(&["apply", "work", "--check"]);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+
+    // Exit status 7: the name is taken, and the instance is not asked.
+    s.answers(saved(DEV, 0));
+    let ran = s.run(&["save", "work"]);
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err.as_str()),
+        (
+            EXIT_REFUSED,
+            "",
+            format!("{BIN}: you already have a layout named work. To replace it, add --force.\n")
+                .as_str()
+        )
+    );
+    assert!(s.asked().is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), SMALL);
+    // A name that is taken by something that is not a file is taken too.
+    std::os::unix::fs::symlink(s.path("nowhere"), s.path("config/layouts/link.toml")).unwrap();
+    assert_eq!(s.run(&["save", "link"]).code, EXIT_REFUSED);
+    assert!(!s.path("nowhere").exists());
+    std::fs::remove_file(s.path("config/layouts/link.toml")).unwrap();
+
+    // `--force` replaces it, with the programs when they were asked for,
+    // and with the window that was asked for.
+    let ran = s.run(&[
+        "save",
+        "work",
+        "--force",
+        "--with-commands",
+        "--window",
+        "api",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(
+        ran.out,
+        format!(
+            "Saved 2 windows as your layout work, in the file {}. Applying it starts 1 program.\n",
+            shown_path(&file)
+        )
+    );
+    assert_eq!(s.asked(), [save_of(Some("api"), true)]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), DEV);
+    assert_eq!(mode_of(&file), 0o600);
+    assert_eq!(s.layouts(), ["work.toml"]);
+
+    // A file that was open to others is private after it was replaced.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    s.answers(saved(SMALL, 3));
+    let ran = s.run(&["save", "--force", "work"]);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        ran.out.ends_with(
+            " 3 windows were left out: a layout holds at most 16 windows, and none of a session \
+             on another machine or of a tmux session.\n"
+        ),
+        "{:?}",
+        ran.out
+    );
+    assert_eq!(mode_of(&file), 0o600);
+    assert_eq!(s.layouts(), ["work.toml"]);
+    assert!(s.started().is_empty());
+    assert!(s.nothing_ran());
+}
+
+#[test]
+fn save_to_standard_output_writes_no_file() {
+    let s = Sandbox::new("save-stdout");
+    s.put("config/layouts/work.toml", SMALL);
+    s.answers(saved(DEV, 1));
+    // A layout of that name does not matter: nothing is written.
+    let ran = s.run(&["save", "work", "--stdout", "--with-commands"]);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(ran.out, DEV);
+    assert_eq!(
+        ran.err,
+        "This is a layout of 2 windows. 1 window was left out: a layout holds at most 16 \
+         windows, and none of a session on another machine or of a tmux session. Applying it \
+         starts 1 program.\n"
+    );
+    assert_eq!(s.asked(), [save_of(None, true)]);
+    assert_eq!(
+        std::fs::read_to_string(s.path("config/layouts/work.toml")).unwrap(),
+        SMALL
+    );
+    assert_eq!(s.layouts(), ["work.toml"]);
+}
+
+#[test]
+fn each_way_a_save_fails_has_its_exit_status_and_writes_nothing() {
+    let s = Sandbox::new("save-codes");
+    let product = crabitty_brand::PRODUCT_NAME;
+    let failed = |ran: &Ran, code: u8, message: &str| {
         assert_eq!(
             (ran.code, ran.out.as_str(), ran.err.as_str()),
-            (5, "", save.as_str())
+            (code, "", format!("{BIN}: {message}\n").as_str())
         );
+        assert!(s.layouts().is_empty());
+        assert!(s.started().is_empty());
+    };
+
+    // Exit status 4: no instance runs, and none is started for this.
+    let ran = s.run(&["save", "work"]);
+    failed(
+        &ran,
+        4,
+        &format!("{product} is not running, so there are no windows to save."),
+    );
+    assert_eq!(s.asked(), [save_of(None, false)]);
+    s.answers(Err(IpcError::Unsupported));
+    assert_eq!(s.run(&["save", "work", "--stdout"]).code, 4);
+
+    // Exit status 3: no such window, or no window at all.
+    s.answers(Ok(Response::LayoutSaved(LayoutSaved::NoWindow)));
+    let ran = s.run(&["save", "work", "--window", "main"]);
+    failed(&ran, 3, "no open window is named main.");
+    s.answers(Ok(Response::LayoutSaved(LayoutSaved::NoWindow)));
+    let ran = s.run(&["save", "work"]);
+    failed(&ran, 3, "there is no open window to save.");
+
+    // Exit status 5: the instance that runs cannot do this.
+    s.answers(Err(IpcError::Incompatible));
+    let ran = s.run(&["save", "work"]);
+    assert_eq!(ran.code, 5);
+    assert!(ran.err.contains("is another version than this command"));
+
+    // Exit status 1: a sentence in place of the answer, an answer to
+    // something else, and no answer.
+    s.answers(Ok(Response::Failed(
+        "the running instance did not describe its windows in time".to_owned(),
+    )));
+    let ran = s.run(&["save", "work"]);
+    failed(
+        &ran,
+        1,
+        &format!(
+            "the running {product} answered: the running instance did not describe its windows \
+             in time."
+        ),
+    );
+    s.answers(Ok(Response::LayoutApplied(LayoutReport::default())));
+    let ran = s.run(&["save", "work"]);
+    failed(
+        &ran,
+        1,
+        &format!("the running {product} gave an answer that does not fit the question."),
+    );
+    s.answers(Err(IpcError::Unresponsive));
+    assert_eq!(s.run(&["save", "work"]).code, 1);
+
+    // Exit status 1: a write that fails. The folder cannot be made where
+    // a file is in the way.
+    std::fs::remove_dir(s.path("config/layouts")).unwrap();
+    std::fs::write(s.path("config/layouts"), "in the way").unwrap();
+    s.answers(saved(SMALL, 0));
+    let ran = s.run(&["save", "work"]);
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.err
+            .starts_with(&format!("{BIN}: cannot write the layout file ")),
+        "{:?}",
+        ran.err
+    );
+    assert_eq!(ran.out, "");
+    assert_eq!(
+        std::fs::read_to_string(s.path("config/layouts")).unwrap(),
+        "in the way"
+    );
+    assert!(s.started().is_empty());
+}
+
+#[test]
+fn a_text_that_is_not_a_harmless_layout_is_never_written_or_printed() {
+    let s = Sandbox::new("save-hostile");
+    s.tool();
+    s.put("config/layouts/kept.toml", SMALL);
+    let product = crabitty_brand::PRODUCT_NAME;
+    let not_a_layout = format!(
+        "{BIN}: the running {product} gave a text that is not a layout, so nothing was written.\n"
+    );
+    let escape = format!("{SMALL}# \x1b]0;title\x07\n");
+    let turned = format!("{SMALL}# \u{202e}txt\n");
+    let returned = SMALL.replace('\n', "\r\n");
+    let huge = format!("{SMALL}{}", "# x\n".repeat(64 * 1024));
+    for (text, with_commands, message) in [
+        (escape.as_str(), true, not_a_layout.clone()),
+        ("", false, not_a_layout.clone()),
+        ("not a layout", false, not_a_layout.clone()),
+        (BROKEN, false, not_a_layout.clone()),
+        (escape.as_str(), false, not_a_layout.clone()),
+        (turned.as_str(), false, not_a_layout.clone()),
+        (returned.as_str(), false, not_a_layout.clone()),
+        // Over the limit of an answer: not looked at.
+        (
+            huge.as_str(),
+            false,
+            format!(
+                "{BIN}: the running {product} gave an answer that does not fit the question.\n"
+            ),
+        ),
+        // A program nobody asked for.
+        (
+            DEV,
+            false,
+            format!(
+                "{BIN}: the running {product} gave a layout that starts programs, which was not \
+                 asked for, so nothing was written.\n"
+            ),
+        ),
+    ] {
+        for words in [
+            vec!["save", "work"],
+            vec!["save", "work", "--stdout"],
+            vec!["save", "kept", "--force"],
+        ] {
+            let mut words = words;
+            if with_commands {
+                words.push("--with-commands");
+            }
+            s.answers(saved(text, 0));
+            let ran = s.run(&words);
+            assert_eq!(
+                (ran.code, ran.out.as_str(), ran.err.as_str()),
+                (1, "", message.as_str()),
+                "{words:?}"
+            );
+            assert_eq!(s.layouts(), ["kept.toml"], "{words:?}");
+            assert_eq!(
+                std::fs::read_to_string(s.path("config/layouts/kept.toml")).unwrap(),
+                SMALL
+            );
+        }
     }
-    // Nothing was written, replaced or started.
-    assert_eq!(
-        std::fs::read_to_string(s.path("config/layouts/dev.toml")).unwrap(),
-        DEV
-    );
-    assert_eq!(
-        std::fs::read_dir(s.path("config/layouts")).unwrap().count(),
-        1
-    );
-    assert!(!s.path("state").exists());
+    assert!(s.started().is_empty());
     assert!(s.nothing_ran());
+}
+
+#[test]
+fn a_layout_is_written_whole_or_not_at_all_and_never_over_another() {
+    let dir = Sandbox::new("save-write");
+    let layouts = dir.path("config/layouts");
+    // A name that was free when the command looked and is taken when the
+    // file is ready: the file that took it stays.
+    std::fs::write(layouts.join("a.toml"), "theirs").unwrap();
+    assert!(!write_layout_file(&layouts, "a.toml", b"ours", false).unwrap());
+    assert_eq!(
+        std::fs::read_to_string(layouts.join("a.toml")).unwrap(),
+        "theirs"
+    );
+    assert_eq!(dir.layouts(), ["a.toml"]);
+    // Asked to replace, it replaces the name, not what a link points at.
+    std::fs::remove_file(layouts.join("a.toml")).unwrap();
+    let elsewhere = dir.put("work/elsewhere", "theirs");
+    std::os::unix::fs::symlink(&elsewhere, layouts.join("a.toml")).unwrap();
+    assert!(write_layout_file(&layouts, "a.toml", b"ours", true).unwrap());
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "theirs");
+    let meta = std::fs::symlink_metadata(layouts.join("a.toml")).unwrap();
+    assert!(meta.is_file());
+    assert_eq!(std::fs::read(layouts.join("a.toml")).unwrap(), b"ours");
+    assert_eq!(mode_of(&layouts.join("a.toml")), 0o600);
+    assert_eq!(dir.layouts(), ["a.toml"]);
+    // A folder that cannot be written leaves nothing behind.
+    std::fs::set_permissions(&layouts, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let written = write_layout_file(&layouts, "b.toml", b"ours", false);
+    std::fs::set_permissions(&layouts, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Whoever may write everywhere is not stopped by the mode.
+    if written.is_err() {
+        assert_eq!(dir.layouts(), ["a.toml"]);
+    }
 }
 
 // ---- hostile text ----

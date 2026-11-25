@@ -1616,3 +1616,33 @@ fn the_user_guide_shows_the_example_and_the_limits() {
     );
     assert!(run("run = \"make watch\"").is_err());
 }
+
+/// The guide's layout of three windows with two shells each is a layout
+/// this build reads, and it is what the guide says it is.
+#[test]
+fn the_user_guide_shows_three_windows_with_two_shells_each() {
+    let page = include_str!("../../../docs/user/layouts.md");
+    let example = include_str!("fixtures/layout-three-windows.toml");
+    assert!(
+        page.contains(&format!("```toml\n{example}```\n")),
+        "docs/user/layouts.md does not show tests/fixtures/layout-three-windows.toml"
+    );
+    let parsed = parse_as(LayoutKind::User, example.as_bytes()).unwrap_or_else(|errors| {
+        panic!("{}", shown(&errors).join("\n"));
+    });
+    let layout = &parsed.layout;
+    assert_eq!(layout.windows.len(), 3);
+    assert_eq!(layout.summary().programs, 6);
+    for window in &layout.windows {
+        assert_eq!(window.session, None);
+        assert_eq!(window.tabs.len(), 1);
+        let panes = &window.tabs[0].panes;
+        assert_eq!(panes.len(), 2);
+        for pane in panes {
+            let run = pane.run.as_deref().expect("each shell runs a command");
+            assert_eq!(&run[..2], strings(&["bash", "-c"]));
+            assert!(run[2].ends_with("; exec bash"), "{run:?}");
+        }
+    }
+    assert!(layout.windows[0].focus);
+}

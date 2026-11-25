@@ -96,6 +96,8 @@ pub(crate) struct App {
     pub(crate) hooks: RefCell<AppHooks>,
     /// The windows of an earlier run and this process's own record.
     pub(crate) restore: super::restore::State,
+    /// The layout files this process was asked to open.
+    pub(crate) layouts: super::layouts::State,
 }
 
 impl std::fmt::Debug for App {
@@ -135,6 +137,7 @@ impl App {
             early_notifications: RefCell::new(Vec::new()),
             hooks: RefCell::new(AppHooks::default()),
             restore: super::restore::State::default(),
+            layouts: super::layouts::State::default(),
         });
         let weak = Rc::downgrade(&app);
         waker::set_handler(Some(Box::new(move || {
@@ -229,6 +232,7 @@ impl App {
             }
         }
         super::restore::on_wake(self);
+        super::layouts::on_wake(self);
         self.serve_requests();
     }
 
@@ -242,9 +246,11 @@ impl App {
             return;
         }
         super::restore::after_first_frame(self);
-        let Some((info, config, faces)) =
+        // A start that opens a layout keeps its first window hidden: the
+        // facts are that window's.
+        let Some((info, config, faces)) = super::layouts::first_facts(self).or_else(|| {
             shell.with_term(|t, _| (t.take_startup_info(), t.config().clone(), t.cached_faces()))
-        else {
+        }) else {
             return;
         };
         let multiple = config.instance.mode == InstanceMode::Multiple;
@@ -287,11 +293,13 @@ impl App {
         }
         let waker = self.waker.clone();
         // `OpenSession` (IPC version 2: `attach --window`, remote-sessions
-        // 8.3) and the requests about the plain windows (version 3) are
-        // queued for `serve_requests`.
+        // 8.3), the requests about the plain windows (version 3) and the
+        // ones about layout files (version 4) are queued for
+        // `serve_requests`.
         let options = crabitty_ipc::ServeOptions {
             sessions: true,
             windows: true,
+            layouts: true,
             ..crabitty_ipc::ServeOptions::default()
         };
         match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
@@ -334,6 +342,7 @@ impl App {
         let mut incoming = Vec::new();
         let mut sessions = Vec::new();
         let mut windows = Vec::new();
+        let mut layouts = Vec::new();
         if let Some(server) = self.server.borrow().as_ref() {
             while let Some(inc) = server.try_next() {
                 incoming.push(inc);
@@ -344,12 +353,19 @@ impl App {
             while let Some(inc) = server.try_next_windows() {
                 windows.push(inc);
             }
+            while let Some(inc) = server.try_next_layout() {
+                layouts.push(inc);
+            }
         }
         for inc in windows {
             trace::mark_instant("ipc_request_received", inc.received, &[]);
             self.serve_windows(inc);
         }
         self.answer_promotes();
+        for inc in layouts {
+            trace::mark_instant("ipc_request_received", inc.received, &[]);
+            super::layouts::serve(self, inc);
+        }
         for inc in sessions {
             trace::mark_instant("ipc_request_received", inc.received, &[]);
             let request = crabitty_core::instance::session_request(&inc.request);

@@ -11,6 +11,12 @@
 //! this process. A pane never gets a command from here: the request's
 //! command is always empty, so what starts is what a new tab of the
 //! profile starts.
+//!
+//! The rebuilding itself ([`Rebuild`]) is shared with the windows of a
+//! layout file (`super::applied`). A pane of it runs a command only when
+//! it is given a [`Program`], and only the admission of a layout file
+//! makes one: a record has no way to one, so the restore always passes
+//! `None`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -19,18 +25,39 @@ use std::time::Instant;
 use crabitty_pty::WinSize;
 
 use super::{BannerKind, TerminalWindow};
+use crate::instance::layouts::Program;
 use crate::instance::{PaneRequest, working_directory_is_acceptable};
 use crate::layout::{PaneId, Rect, TabId};
 use crate::session_layout::{LayoutTab, SessionLayout, WireIds};
 use crate::window_registry::{PaneRecord, WindowKind, WindowRecord, name_ok};
-use crate::window_restore::{MAX_PANES, pane_start};
+use crate::window_restore::{MAX_PANES, PaneStart, pane_start};
 use crate::{CoreError, Host, LaunchOptions, Pane, Waker};
 
 /// New ids of this process for the ids of a record.
 #[derive(Default)]
-struct FreshIds {
-    panes: HashMap<u64, PaneId>,
+pub(super) struct FreshIds {
+    pub(super) panes: HashMap<u64, PaneId>,
     tabs: HashMap<u64, TabId>,
+}
+
+/// What a blank window is rebuilt as.
+pub(super) struct Rebuild<'a> {
+    /// The tabs and the splits, with ids of this process.
+    pub layout: SessionLayout,
+    /// Every pane of the tabs, once.
+    pub panes: Vec<RebuildPane<'a>>,
+    /// The window's name, taken if it is a valid one that is free.
+    pub name: Option<&'a str>,
+}
+
+/// One pane of a [`Rebuild`].
+pub(super) struct RebuildPane<'a> {
+    pub id: PaneId,
+    /// Its profile, its folder and the lines shown above its prompt.
+    pub start: PaneStart,
+    /// The program it runs in place of its profile's. Only a layout file
+    /// that passed its admission has one to give.
+    pub program: Option<&'a Program>,
 }
 
 impl WireIds for FreshIds {
@@ -50,10 +77,19 @@ impl WireIds for FreshIds {
 
 /// The pane shown where a program could not start: the reason as text.
 fn unstarted(req: &PaneRequest, error: &CoreError, waker: Arc<dyn Waker>) -> Pane {
-    let program = crate::env::child_command(&req.config.shell, &LaunchOptions::default(), &[])
-        .program
-        .to_string_lossy()
-        .into_owned();
+    // The name of what did not start, shown as text: no control
+    // character of it reaches the grid.
+    let program: String = match req.command.first() {
+        Some(program) => program.to_string_lossy().into_owned(),
+        None => crate::env::child_command(&req.config.shell, &LaunchOptions::default(), &[])
+            .program
+            .to_string_lossy()
+            .into_owned(),
+    }
+    .chars()
+    .filter(|c| !c.is_control())
+    .take(256)
+    .collect();
     let text = crate::startup::failure_text(&program, &error.to_string());
     let size = crabitty_vt_core::Size::new(req.size.cols, req.size.rows);
     let engine = crate::apply::engine_config(&req.config, size);
@@ -97,7 +133,7 @@ impl TerminalWindow {
         else {
             return false;
         };
-        if self.session.is_some() || self.handover_busy() || !self.blank() {
+        if !self.rebuildable() {
             return false;
         }
         if records.is_empty()
@@ -127,20 +163,56 @@ impl TerminalWindow {
             return false;
         }
 
+        let detected = self.process.detected();
+        let home = super::actions::home_dir();
+        let panes = order
+            .iter()
+            .map(|id| RebuildPane {
+                id: *id,
+                start: pane_start(
+                    by_pane[id],
+                    &|n| crate::profile::exists(&self.config, n, &detected),
+                    &working_directory_is_acceptable,
+                    home.as_deref(),
+                ),
+                // A record never names a program.
+                program: None,
+            })
+            .collect();
+        self.rebuild(
+            host,
+            Rebuild {
+                layout,
+                panes,
+                name: Some(name),
+            },
+        );
+        true
+    }
+
+    /// Whether this window can be rebuilt: it is not a session's window,
+    /// hands nothing over and shows one tab of one pane.
+    pub(super) fn rebuildable(&self) -> bool {
+        self.session.is_none() && !self.handover_busy() && self.blank()
+    }
+
+    /// Makes this window what `rebuild` describes and ends the pane it
+    /// had. For a window that is [`rebuildable`](Self::rebuildable); the
+    /// caller has checked that every pane of the tabs is in the list
+    /// once. A program that cannot start leaves its pane with the reason,
+    /// as a first window does.
+    pub(super) fn rebuild(&mut self, host: &mut dyn Host, rebuild: Rebuild<'_>) {
+        let Rebuild {
+            layout,
+            panes,
+            name,
+        } = rebuild;
         // The programs start before the window changes: one that cannot
         // start still gets its pane.
         let sizes = self.sizes_in(&layout);
-        let detected = self.process.detected();
-        let home = super::actions::home_dir();
         let waker = self.pane().waker().clone();
-        let mut started = Vec::with_capacity(order.len());
-        for id in &order {
-            let start = pane_start(
-                by_pane[id],
-                &|n| crate::profile::exists(&self.config, n, &detected),
-                &working_directory_is_acceptable,
-                home.as_deref(),
-            );
+        let mut started = Vec::with_capacity(panes.len());
+        for RebuildPane { id, start, program } in panes {
             let (profile, config) = self
                 .profile_config(start.profile.as_deref())
                 .or_else(|_| self.profile_config(None))
@@ -148,10 +220,10 @@ impl TerminalWindow {
             let req = PaneRequest {
                 profile,
                 config,
-                command: Vec::new(),
+                command: program.map(|p| p.argv().to_vec()).unwrap_or_default(),
                 working_directory: start.folder,
                 size: sizes
-                    .get(id)
+                    .get(&id)
                     .copied()
                     .unwrap_or_else(|| self.new_tab_size()),
                 notes: start.notes,
@@ -160,7 +232,7 @@ impl TerminalWindow {
                 Ok(p) => p,
                 Err(e) => unstarted(&req, &e, waker.clone()),
             };
-            started.push((*id, pane, req));
+            started.push((id, pane, req));
         }
 
         let now = Instant::now();
@@ -186,8 +258,10 @@ impl TerminalWindow {
         for tab in hidden {
             self.model.set_hidden(tab, Some(now));
         }
-        // The old name if it is free; else the one the window has.
-        if name_ok(name) {
+        // The name if it is free; else the one the window has.
+        if let Some(name) = name
+            && name_ok(name)
+        {
             let _ = self.set_window_name(name);
         }
         self.mouse.selecting = None;
@@ -200,7 +274,6 @@ impl TerminalWindow {
         self.reset_blink(host);
         self.chrome_update(host);
         self.record_window();
-        true
     }
 
     /// The size each pane of `layout` gets in this window's surface: its

@@ -1,0 +1,44 @@
+# Three windows for one project. Each has two shells side by side, and
+# each shell runs one command first.
+version = 1
+
+[[window]]
+cwd = "~/src/shop"
+size = [160, 45]
+focus = true
+
+[[window.tab]]
+name = "code"
+
+[[window.tab.pane]]
+run = ["bash", "-c", "git status; exec bash"]
+
+[[window.tab.pane]]
+split = "right"
+run = ["bash", "-c", "ls; exec bash"]
+
+[[window]]
+cwd = "~/src/shop/server"
+
+[[window.tab]]
+name = "server"
+
+[[window.tab.pane]]
+run = ["bash", "-c", "make run; exec bash"]
+
+[[window.tab.pane]]
+split = "right"
+run = ["bash", "-c", "tail -f log/server.log; exec bash"]
+
+[[window]]
+cwd = "~/src/shop/web"
+
+[[window.tab]]
+name = "web"
+
+[[window.tab.pane]]
+run = ["bash", "-c", "npm run dev; exec bash"]
+
+[[window.tab.pane]]
+split = "right"
+run = ["bash", "-c", "npm test; exec bash"]

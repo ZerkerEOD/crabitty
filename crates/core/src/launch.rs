@@ -82,6 +82,74 @@ pub struct LaunchOptions {
     /// leave them alone at this start. The last one given counts. Only a
     /// process that shows its own first window looks at it.
     pub restore: Option<bool>,
+    /// `--layout-file` and its `--layout-*` companions: the windows of a
+    /// layout file instead of a first window. Written by `layout apply`
+    /// when no instance runs; not for a person to type. (Boxed: few starts
+    /// have one.)
+    pub layout: Option<Box<LayoutStart>>,
+}
+
+/// A layout file to open at the start (window-restore spec 7.3): what
+/// `layout apply` asked for when no instance was running to ask. It says
+/// which file and which bytes were meant, nothing more: the process that
+/// gets it reads the file itself, compares the hash and decides about
+/// trust, as it does for a request from another process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutStart {
+    /// `--layout-file PATH`: an absolute path of at most
+    /// [`MAX_LAYOUT_START_PATH_BYTES`].
+    pub path: PathBuf,
+    /// `--layout-hash HEX`: the SHA-256 of the bytes that were read.
+    pub file_hash: [u8; 32],
+    /// `--layout-own`: the file was found to be one of the user's own
+    /// layouts. Only a claim.
+    pub user: bool,
+    /// `--layout-json`: what was opened is printed as one JSON object.
+    pub json: bool,
+}
+
+/// Longest `--layout-file` value, in bytes (the IPC cap).
+pub const MAX_LAYOUT_START_PATH_BYTES: usize = 4096;
+
+impl LayoutStart {
+    /// The GUI command-line options carrying this start (the inverse of
+    /// [`parse_args`]'s `--layout-*` options).
+    #[must_use]
+    pub fn gui_args(&self) -> Vec<OsString> {
+        let mut hex = String::with_capacity(64);
+        for byte in self.file_hash {
+            hex.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+            hex.push(char::from_digit(u32::from(byte & 15), 16).unwrap_or('0'));
+        }
+        let mut a: Vec<OsString> = vec![
+            "--layout-file".into(),
+            self.path.clone().into(),
+            "--layout-hash".into(),
+            hex.into(),
+        ];
+        for (on, flag) in [(self.user, "--layout-own"), (self.json, "--layout-json")] {
+            if on {
+                a.push(flag.into());
+            }
+        }
+        a
+    }
+}
+
+/// 64 hexadecimal digits as the 32 bytes they spell.
+fn hash_from_hex(digits: &str) -> Option<[u8; 32]> {
+    let digits = digits.as_bytes();
+    if digits.len() != 64 {
+        return None;
+    }
+    let mut hash = [0u8; 32];
+    let (pairs, _) = digits.as_chunks::<2>();
+    for (byte, [high, low]) in hash.iter_mut().zip(pairs) {
+        let high = char::from(*high).to_digit(16)?;
+        let low = char::from(*low).to_digit(16)?;
+        *byte = u8::try_from(high * 16 + low).ok()?;
+    }
+    Some(hash)
 }
 
 /// A session window to open (remote-sessions spec 8.3): what `--window`
@@ -271,7 +339,8 @@ pub fn session_usage() -> String {
          \x20      {0} notify test CHANNEL [-H HOST] | notify secret set|delete NAME [-H HOST]\n\
          \x20      {0} relay enroll URL | status | watch -H HOST | unwatch -H HOST\n\
          \x20      {0} hook PLUGIN-ID [ARGS...] | hook-env\n\
-         \x20      {0} layout list [--json] | layout apply NAME|PATH --check [--json]\n\
+         \x20      {0} layout list [--json] | layout apply NAME|PATH [--check] [--json]\n\
+         \x20      {0} layout save NAME [--force] [--with-commands] [--window NAME] [--stdout]\n\
          \x20      {0} layout trust PATH [--hash HEX] | layout trust --list [--json] | layout forget PATH | layout forget --all\n\
          \x20      {0} pair [-H HOST] [--role ro|rw|admin] [--broker] [--join] [--ttl S] [--no-wait] | pair accept\n\
          \x20      {0} remote add ALIAS\n\
@@ -372,6 +441,8 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
         }
         _ => {}
     }
+    // `--layout-file`, `--layout-hash`, `--layout-own`, `--layout-json`.
+    let mut layout: (Option<PathBuf>, Option<[u8; 32]>, bool, bool) = (None, None, false, false);
     while let Some(arg) = args.next() {
         let Some(s) = arg.to_str() else {
             return Err(ArgsError(format!("unexpected argument {arg:?}")));
@@ -436,6 +507,25 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
             "--session-tmux" => opts.session.get_or_insert_default().tmux = true,
             "--session-read-only" => opts.session.get_or_insert_default().read_only = true,
             "--session-independent" => opts.session.get_or_insert_default().independent = true,
+            "--layout-file" => {
+                let v = PathBuf::from(value(s)?);
+                if !v.is_absolute()
+                    || v.as_os_str().len() > MAX_LAYOUT_START_PATH_BYTES
+                    || v.as_os_str().as_encoded_bytes().contains(&0)
+                {
+                    return Err(ArgsError(format!("{s}: not an absolute path")));
+                }
+                layout.0 = Some(v);
+            }
+            "--layout-hash" => {
+                let v = utf8(value(s)?, s)?;
+                layout.1 = Some(
+                    hash_from_hex(&v)
+                        .ok_or_else(|| ArgsError(format!("{s}: not 64 hexadecimal digits")))?,
+                );
+            }
+            "--layout-own" => layout.2 = true,
+            "--layout-json" => layout.3 = true,
             "--startup-trace" => opts.startup_trace = Some(TraceSink::Stderr),
             "--exit-after" => {
                 let v = value("--exit-after")?;
@@ -455,6 +545,34 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
                 Some(path) => opts.startup_trace = Some(TraceSink::File(path.into())),
                 None => return Err(ArgsError(format!("unknown argument {s:?}"))),
             },
+        }
+    }
+    match layout {
+        (None, None, false, false) => {}
+        (Some(path), Some(file_hash), user, json) => {
+            // The file says what its windows start; nothing of a window
+            // of the start's own goes with it.
+            if !opts.command.is_empty()
+                || opts.working_directory.is_some()
+                || opts.profile.is_some()
+                || opts.tab
+                || opts.session.is_some()
+            {
+                return Err(ArgsError(
+                    "--layout-file excludes the options that describe a window".into(),
+                ));
+            }
+            opts.layout = Some(Box::new(LayoutStart {
+                path,
+                file_hash,
+                user,
+                json,
+            }));
+        }
+        _ => {
+            return Err(ArgsError(
+                "--layout-file and --layout-hash go together".into(),
+            ));
         }
     }
     if let Some(w) = &opts.session
@@ -1842,6 +1960,95 @@ mod tests {
     }
 
     #[test]
+    fn a_layout_start_takes_a_file_and_its_hash_and_nothing_of_a_window() {
+        let hex = "0f".repeat(32);
+        let start = LayoutStart {
+            path: PathBuf::from("/w/dev layout.toml"),
+            file_hash: [0x0f; 32],
+            user: true,
+            json: false,
+        };
+        let args = start.gui_args();
+        assert_eq!(
+            args,
+            [
+                "--layout-file",
+                "/w/dev layout.toml",
+                "--layout-hash",
+                &hex,
+                "--layout-own"
+            ]
+        );
+        let Ok(Invocation::Run(o)) = parse_args(args) else {
+            panic!("the options of a layout start parse");
+        };
+        assert_eq!(o.layout.as_deref(), Some(&start));
+        assert!(!o.bypasses_instance());
+        let json = LayoutStart {
+            user: false,
+            json: true,
+            ..start
+        };
+        let Ok(Invocation::Run(o)) = parse_args(json.gui_args()) else {
+            panic!("the options of a layout start parse");
+        };
+        assert_eq!(o.layout.as_deref(), Some(&json));
+        let long = format!("/{}", "a".repeat(MAX_LAYOUT_START_PATH_BYTES));
+        for wrong in [
+            &["--layout-file", "/w/dev.toml"][..],
+            &["--layout-hash", &hex],
+            &["--layout-own"],
+            &["--layout-json"],
+            &["--layout-file", "dev.toml", "--layout-hash", &hex],
+            &["--layout-file", &long, "--layout-hash", &hex],
+            &["--layout-file", "/w/dev.toml", "--layout-hash", "0f"],
+            &[
+                "--layout-file",
+                "/w/dev.toml",
+                "--layout-hash",
+                &"0g".repeat(32),
+            ],
+            &[
+                "--layout-file",
+                "/w/dev.toml",
+                "--layout-hash",
+                &hex,
+                "--tab",
+            ],
+            &[
+                "--layout-file",
+                "/w/dev.toml",
+                "--layout-hash",
+                &hex,
+                "--session",
+            ],
+            &[
+                "--layout-file",
+                "/w/dev.toml",
+                "--layout-hash",
+                &hex,
+                "--profile",
+                "p",
+            ],
+            &[
+                "--layout-file",
+                "/w/dev.toml",
+                "--layout-hash",
+                &hex,
+                "-e",
+                "sh",
+            ],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
+        // After `-e` the words are the program's.
+        let Ok(Invocation::Run(o)) = parse(&["-e", "sh", "--layout-own"]) else {
+            panic!("-e takes every word after it");
+        };
+        assert_eq!(o.layout, None);
+    }
+
+    #[test]
     fn usage_mentions_every_option() {
         let u = usage();
         for o in [
@@ -2704,8 +2911,9 @@ mod session_tests {
         // `layout` is in the table for its usage; the launcher runs it, and
         // this parser has no command for it.
         let u = session_command_help(&words(&["layout", "trust", "--help"])).unwrap();
-        assert_eq!(u.lines().count(), 2, "{u}");
+        assert_eq!(u.lines().count(), 3, "{u}");
         assert!(u.contains("--check") && u.contains("forget --all"), "{u}");
+        assert!(u.contains("layout save NAME [--force]"), "{u}");
         assert!(matches!(
             parse_session_command(&words(&["layout", "list"])),
             Some(Err(_))

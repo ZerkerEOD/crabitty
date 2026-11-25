@@ -117,7 +117,7 @@ pub enum AtStart {
 }
 
 /// Whether the start describes a window of its own: a program, a folder,
-/// a profile, a tab or a session.
+/// a profile, a tab, a session, or the windows of a layout file.
 #[must_use]
 pub fn describes_window(launch: &LaunchOptions) -> bool {
     !launch.command.is_empty()
@@ -125,6 +125,7 @@ pub fn describes_window(launch: &LaunchOptions) -> bool {
         || launch.profile.is_some()
         || launch.tab
         || launch.session.is_some()
+        || launch.layout.is_some()
 }
 
 /// The table of spec 3.2. Asked once, by a process that shows its own

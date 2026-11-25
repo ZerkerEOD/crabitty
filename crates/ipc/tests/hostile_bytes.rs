@@ -189,4 +189,48 @@ fn committed_seeds_and_regressions_replay() {
         );
     }
     assert!(seed("promote_long_name.bin").1.unwrap().check().is_err());
+    // The version-4 ones: a layout to apply (a path and a hash, never the
+    // file's text) and the open windows to save.
+    let (versions, request) = seed("hello_layout_apply.bin");
+    assert_eq!(versions, [4]);
+    assert_eq!(
+        request.unwrap(),
+        Request::LayoutApply {
+            path: OsBytes(b"/home/u/dev.toml".to_vec()),
+            file_hash: [7; 32],
+            user: true,
+        }
+    );
+    let (versions, request) = seed("hello_layout_save.bin");
+    assert_eq!(versions, [1, 2, 3, 4]);
+    assert_eq!(
+        request.unwrap(),
+        Request::LayoutSave {
+            window: Some("default-1".into()),
+            with_commands: true,
+        }
+    );
+    assert_eq!(
+        seed("hello_layout_save_all.bin").1.unwrap(),
+        Request::LayoutSave {
+            window: None,
+            with_commands: false,
+        }
+    );
+    // A version-3 hello before a layout request, a path over the cap, a
+    // path that is not absolute and a window name that is not a name: all
+    // decode as frames and are for the server to refuse.
+    assert_eq!(seed("hello_v3_layout_apply.bin").0, [1, 2, 3]);
+    for name in ["layout_long_path.bin", "layout_relative_path.bin"] {
+        let (_, request) = seed(name);
+        assert!(
+            matches!(&request, Ok(Request::LayoutApply { .. })),
+            "{name}: {request:?}"
+        );
+    }
+    assert!(seed("layout_long_path.bin").1.unwrap().check().is_err());
+    assert!(matches!(
+        seed("layout_bad_window.bin").1,
+        Ok(Request::LayoutSave { .. })
+    ));
 }

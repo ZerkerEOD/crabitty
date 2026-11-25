@@ -58,6 +58,24 @@
 //! shows the terminal the client runs in, so a window it opens appears in
 //! front of the user.
 //!
+//! **Version 4** (layout files) is version 3 plus two request kinds,
+//! appended in the same way: [`Request::LayoutApply`] asks the instance to
+//! open the windows a layout file describes and [`Request::LayoutSave`]
+//! asks for its open windows as the text of a layout file. Two answers come
+//! with them, [`Response::LayoutApplied`] and [`Response::LayoutSaved`];
+//! they are only ever sent to a version-4 request. The client offers
+//! `[1, 2, 3, 4]`. A version-3 client is still answered: under version 3
+//! the server decodes the frozen version-3 request enum, in which the two
+//! new kinds do not exist. A client that needs one of them and gets an
+//! older version treats the server as [`IpcError::Incompatible`] and sends
+//! nothing. A `LayoutApply` carries the file's path and the SHA-256 of the
+//! bytes the client read, never the file's text: the instance reads the
+//! file itself, refuses when the hash differs, and decides by itself
+//! whether the file needs trust and has it. Windows open one at a time, so
+//! the answer takes as long as they do: the server waits up to
+//! [`LAYOUT_REPLY_TIMEOUT`] for it and the client
+//! [`LAYOUT_RESPONSE_TIMEOUT`].
+//!
 //! **Roles.**
 //! - Client: [`connect`] (the launcher; on Windows also the single
 //!   executable before any window exists).
@@ -83,21 +101,29 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 pub mod endpoint;
+mod layout;
 mod request;
 mod server;
 mod sys;
 
-pub use request::{
-    InstanceRequest, OpenSessionWindow, OpenWindow, PromoteWindow, WindowsRequest,
-    window_name_is_valid,
+pub use layout::{
+    LayoutOutcome, LayoutReport, LayoutSaved, LayoutWindowReport, MAX_LAYOUT_LINE_BYTES,
+    MAX_LAYOUT_LINES, MAX_LAYOUT_NOTE_BYTES, MAX_LAYOUT_PART_BYTES, MAX_LAYOUT_PARTS,
+    MAX_LAYOUT_PATH_BYTES, MAX_LAYOUT_TEXT_BYTES, MAX_LAYOUT_WINDOWS, SavedLayout,
 };
-pub use server::{Incoming, IncomingSession, IncomingWindows, Replier, ServeOptions, Server};
+pub use request::{
+    ApplyLayout, InstanceRequest, LayoutRequest, OpenSessionWindow, OpenWindow, PromoteWindow,
+    SaveLayout, WindowsRequest, window_name_is_valid,
+};
+pub use server::{
+    Incoming, IncomingLayout, IncomingSession, IncomingWindows, Replier, ServeOptions, Server,
+};
 
 /// First field of every hello: `CRBTIPC` and a NUL.
 pub const MAGIC: [u8; 8] = *b"CRBTIPC\0";
 
 /// The newest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// The oldest protocol version this build still answers (frozen format).
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
@@ -164,6 +190,24 @@ pub const PROMOTE_REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the client waits for the [`Response`] to a
 /// [`Request::Promote`] ([`PROMOTE_REPLY_TIMEOUT`] plus slack).
 pub const PROMOTE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// How long the server waits for the UI thread's answer to a
+/// [`Request::LayoutApply`]: the answer comes when the last window of the
+/// layout has opened, and they open one at a time.
+pub const LAYOUT_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long the client waits for the [`Response`] to a
+/// [`Request::LayoutApply`] ([`LAYOUT_REPLY_TIMEOUT`] plus slack).
+pub const LAYOUT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(65);
+
+/// How long the server waits for the UI thread's answer to a
+/// [`Request::LayoutSave`] (the UI thread reads each pane's folder and
+/// foreground program for it).
+pub const LAYOUT_SAVE_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long the client waits for the [`Response`] to a
+/// [`Request::LayoutSave`] ([`LAYOUT_SAVE_REPLY_TIMEOUT`] plus slack).
+pub const LAYOUT_SAVE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The client's first frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +280,30 @@ pub enum Request {
     /// plain windows? The server finds out from the peer's process id; the
     /// message carries nothing. Answered [`Response::Inside`].
     Inside,
+    /// Version 4: open the windows a layout file describes. Answered
+    /// [`Response::LayoutApplied`] when the last of them has opened.
+    LayoutApply {
+        /// The layout file, as an absolute path of at most
+        /// [`MAX_LAYOUT_PATH_BYTES`]. The instance reads the file itself.
+        path: OsBytes,
+        /// The SHA-256 of the bytes the client read and showed the user.
+        /// The instance refuses a file whose bytes hash to anything else.
+        file_hash: [u8; 32],
+        /// The client found the file to be one of the user's own layouts.
+        /// Only a claim: the instance finds out by itself, and refuses when
+        /// it finds otherwise. It never makes a file trusted.
+        user: bool,
+    },
+    /// Version 4: the instance's open windows as the text of a layout
+    /// file. Answered [`Response::LayoutSaved`].
+    LayoutSave {
+        /// Only the window of this name (a plain window's name, or a
+        /// session window's session); `None`: every window.
+        window: Option<String>,
+        /// Write the program of a pane that was started with an argument
+        /// list of its own.
+        with_commands: bool,
+    },
 }
 
 /// One plain window of the instance (version 3).
@@ -251,6 +319,49 @@ pub struct WindowInfo {
     /// Its title, as programs set it: untrusted text, at most
     /// [`MAX_TITLE_BYTES`].
     pub title: String,
+}
+
+/// The version-3 request enum, frozen: what a server decodes when version
+/// 3 was negotiated (the same encoding as the first six kinds of
+/// [`Request`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum RequestV3 {
+    Open(OpenRequest),
+    Activate {
+        activation_token: Option<String>,
+    },
+    OpenSession(OpenSessionRequest),
+    Windows,
+    Promote {
+        window: Option<String>,
+        keep_open: bool,
+        name: Option<String>,
+        nested: bool,
+    },
+    Inside,
+}
+
+impl From<RequestV3> for Request {
+    fn from(r: RequestV3) -> Self {
+        match r {
+            RequestV3::Open(o) => Self::Open(o),
+            RequestV3::Activate { activation_token } => Self::Activate { activation_token },
+            RequestV3::OpenSession(o) => Self::OpenSession(o),
+            RequestV3::Windows => Self::Windows,
+            RequestV3::Promote {
+                window,
+                keep_open,
+                name,
+                nested,
+            } => Self::Promote {
+                window,
+                keep_open,
+                name,
+                nested,
+            },
+            RequestV3::Inside => Self::Inside,
+        }
+    }
 }
 
 /// The version-2 request enum, frozen: what a server decodes when version
@@ -357,6 +468,14 @@ pub enum Response {
     /// Version 3, to [`Request::Inside`]: whether the requesting process
     /// runs in one of the instance's plain windows.
     Inside(bool),
+    /// Version 4, to [`Request::LayoutApply`]: what became of the layout,
+    /// window by window. Also the answer when nothing was opened (the file
+    /// has errors, is not trusted, is not the file the client read): the
+    /// report says which.
+    LayoutApplied(LayoutReport),
+    /// Version 4, to [`Request::LayoutSave`]: the layout's text, or that no
+    /// window has the name asked for.
+    LayoutSaved(LayoutSaved),
 }
 
 /// Why IPC failed. Every failure except `Incompatible` from a reachable
@@ -479,6 +598,7 @@ pub(crate) fn read_request(r: &mut impl Read, version: u16) -> Result<Request, I
     match version {
         1 => read_frame::<RequestV1>(r).map(Request::from),
         2 => read_frame::<RequestV2>(r).map(Request::from),
+        3 => read_frame::<RequestV3>(r).map(Request::from),
         _ => read_frame::<Request>(r),
     }
 }
@@ -567,6 +687,21 @@ impl Request {
                 }
                 Ok(())
             }
+            Self::LayoutApply { path, .. } => {
+                if path.0.len() > MAX_LAYOUT_PATH_BYTES {
+                    return Err(IpcError::Protocol("request over a size cap".into()));
+                }
+                Ok(())
+            }
+            Self::LayoutSave { window, .. } => {
+                if window
+                    .as_ref()
+                    .is_some_and(|w| w.len() > MAX_WINDOW_NAME_BYTES)
+                {
+                    return Err(IpcError::Protocol("request over a size cap".into()));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -575,6 +710,8 @@ impl Request {
     pub fn response_timeout(&self) -> Duration {
         match self {
             Self::Promote { .. } => PROMOTE_RESPONSE_TIMEOUT,
+            Self::LayoutApply { .. } => LAYOUT_RESPONSE_TIMEOUT,
+            Self::LayoutSave { .. } => LAYOUT_SAVE_RESPONSE_TIMEOUT,
             _ => RESPONSE_TIMEOUT,
         }
     }
@@ -586,6 +723,7 @@ impl Request {
             Self::Open(_) | Self::Activate { .. } => 1,
             Self::OpenSession(_) => 2,
             Self::Windows | Self::Promote { .. } | Self::Inside => 3,
+            Self::LayoutApply { .. } | Self::LayoutSave { .. } => 4,
         }
     }
 }
@@ -603,6 +741,8 @@ impl Response {
                         .all(|w| window_name_is_valid(&w.name) && w.title.len() <= MAX_TITLE_BYTES)
             }
             Self::Promoted(name) => window_name_is_valid(name),
+            Self::LayoutApplied(report) => report.fits(),
+            Self::LayoutSaved(saved) => saved.fits(),
         };
         if ok {
             Ok(())
@@ -615,7 +755,10 @@ impl Response {
     /// entries and each title to [`MAX_TITLE_BYTES`] (at a character
     /// boundary), so that it always fits a frame and passes
     /// [`Response::check`]. Entries whose name breaks the name rule are
-    /// left out.
+    /// left out. A layout report is cut to its caps in the same way; a
+    /// saved layout longer than [`MAX_LAYOUT_TEXT_BYTES`] cannot be cut
+    /// (half a layout file is not a layout file) and becomes
+    /// [`Response::Failed`].
     #[must_use]
     pub fn bounded(self) -> Self {
         match self {
@@ -632,6 +775,10 @@ impl Response {
                     }
                 }
                 Self::Windows(list)
+            }
+            Self::LayoutApplied(report) => Self::LayoutApplied(report.bounded()),
+            Self::LayoutSaved(saved) if !saved.fits() => {
+                Self::Failed(server::LAYOUT_TOO_LONG.to_owned())
             }
             other => other,
         }
@@ -1094,6 +1241,142 @@ mod tests {
         }
     }
 
+    fn layout_apply() -> Request {
+        Request::LayoutApply {
+            path: OsBytes(b"/home/u/dev.toml".to_vec()),
+            file_hash: [7; 32],
+            user: true,
+        }
+    }
+
+    fn layout_save() -> Request {
+        Request::LayoutSave {
+            window: Some("default-1".into()),
+            with_commands: true,
+        }
+    }
+
+    #[test]
+    fn version_4_keeps_the_older_encodings() {
+        let older = [
+            (
+                Request::Open(OpenRequest {
+                    command: vec![OsBytes(b"htop".to_vec())],
+                    ..OpenRequest::default()
+                }),
+                RequestV3::Open(OpenRequest {
+                    command: vec![OsBytes(b"htop".to_vec())],
+                    ..OpenRequest::default()
+                }),
+            ),
+            (
+                Request::Activate {
+                    activation_token: Some("t".into()),
+                },
+                RequestV3::Activate {
+                    activation_token: Some("t".into()),
+                },
+            ),
+            (
+                Request::OpenSession(OpenSessionRequest {
+                    session: Some("work".into()),
+                    ..OpenSessionRequest::default()
+                }),
+                RequestV3::OpenSession(OpenSessionRequest {
+                    session: Some("work".into()),
+                    ..OpenSessionRequest::default()
+                }),
+            ),
+            (Request::Windows, RequestV3::Windows),
+            (
+                promote(),
+                RequestV3::Promote {
+                    window: Some("default-1".into()),
+                    keep_open: true,
+                    name: Some("work".into()),
+                    nested: false,
+                },
+            ),
+            (Request::Inside, RequestV3::Inside),
+        ];
+        for (new, old) in older {
+            assert_eq!(
+                postcard::to_stdvec(&new).unwrap(),
+                postcard::to_stdvec(&old).unwrap()
+            );
+            let mut buf = Vec::new();
+            write_frame(&mut buf, &new).unwrap();
+            assert_eq!(read_request(&mut buf.as_slice(), 3).unwrap(), new);
+            assert_eq!(read_request(&mut buf.as_slice(), 4).unwrap(), new);
+        }
+        // The layout kinds exist only in version 4.
+        for r in [layout_apply(), layout_save()] {
+            let mut buf = Vec::new();
+            write_frame(&mut buf, &r).unwrap();
+            for older in 1..=3 {
+                assert!(
+                    read_request(&mut buf.as_slice(), older).is_err(),
+                    "{r:?} under version {older}"
+                );
+            }
+            assert_eq!(read_request(&mut buf.as_slice(), 4).unwrap(), r);
+            assert_eq!(read_frame::<Request>(&mut buf.as_slice()).unwrap(), r);
+            assert_eq!(r.min_version(), 4);
+            assert!(r.check().is_ok());
+        }
+        // Appended: the seventh and eighth kinds, the sixth and seventh
+        // answers.
+        assert_eq!(
+            postcard::to_stdvec(&layout_apply()).unwrap(),
+            [&[6, 16][..], b"/home/u/dev.toml", &[7; 32], &[1]].concat()
+        );
+        assert_eq!(
+            postcard::to_stdvec(&layout_save()).unwrap(),
+            [&[7, 1, 9][..], b"default-1", &[1]].concat()
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Response::LayoutApplied(LayoutReport::default())).unwrap(),
+            [5, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Response::LayoutSaved(LayoutSaved::NoWindow)).unwrap(),
+            [6, 1]
+        );
+        // The answers of version 3 keep theirs.
+        assert_eq!(
+            postcard::to_stdvec(&Response::Inside(true)).unwrap(),
+            [4, 1]
+        );
+    }
+
+    #[test]
+    fn layout_request_caps_and_waits() {
+        let long = Request::LayoutApply {
+            path: OsBytes(vec![b'a'; MAX_LAYOUT_PATH_BYTES + 1]),
+            file_hash: [0; 32],
+            user: false,
+        };
+        assert!(long.check().is_err());
+        let most = Request::LayoutApply {
+            path: OsBytes(vec![b'a'; MAX_LAYOUT_PATH_BYTES]),
+            file_hash: [0; 32],
+            user: false,
+        };
+        assert!(most.check().is_ok());
+        let named = Request::LayoutSave {
+            window: Some("n".repeat(MAX_WINDOW_NAME_BYTES + 1)),
+            with_commands: false,
+        };
+        assert!(named.check().is_err());
+        assert_eq!(layout_apply().response_timeout(), LAYOUT_RESPONSE_TIMEOUT);
+        assert_eq!(
+            layout_save().response_timeout(),
+            LAYOUT_SAVE_RESPONSE_TIMEOUT
+        );
+        assert!(LAYOUT_REPLY_TIMEOUT < LAYOUT_RESPONSE_TIMEOUT);
+        assert!(LAYOUT_SAVE_REPLY_TIMEOUT < LAYOUT_SAVE_RESPONSE_TIMEOUT);
+    }
+
     #[test]
     fn promote_and_answer_caps() {
         assert!(promote().check().is_ok());
@@ -1154,13 +1437,14 @@ mod tests {
 
     #[test]
     fn negotiation_picks_the_highest_common_version() {
-        assert_eq!(ClientHello::current("x").versions, [1, 2, 3]);
+        assert_eq!(ClientHello::current("x").versions, [1, 2, 3, 4]);
         assert_eq!(negotiate(&[1]), Some(1));
         assert_eq!(negotiate(&[1, 2]), Some(2));
         assert_eq!(negotiate(&[2, 1, 7]), Some(2));
         assert_eq!(negotiate(&[1, 2, 3]), Some(3));
-        assert_eq!(negotiate(&[3, 4]), Some(3));
-        assert_eq!(negotiate(&[4, 5]), None);
+        assert_eq!(negotiate(&[3, 4]), Some(4));
+        assert_eq!(negotiate(&[4, 5]), Some(4));
+        assert_eq!(negotiate(&[5, 6]), None);
         assert_eq!(negotiate(&[0]), None);
         assert_eq!(negotiate(&[]), None);
     }
