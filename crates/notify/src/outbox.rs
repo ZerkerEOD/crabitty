@@ -98,7 +98,10 @@ fn key_field(k: &EventKind) -> Option<&'static str> {
         EventKind::TransportRestored | EventKind::HostRecovered => "down_ms",
         EventKind::HostUnreachable => "deadline_s",
         EventKind::SessionCreated => "resurrected",
-        EventKind::PaneExited | EventKind::CommandFinished => "exit_code",
+        EventKind::PaneExited | EventKind::CommandFinished | EventKind::ShellCommandEnded => {
+            "exit_code"
+        }
+        EventKind::ShellCommandStarted => "command",
         EventKind::OutputMatched => "excerpt",
         EventKind::Activity => "quiet_ms",
         EventKind::Silence => "seconds",
@@ -109,7 +112,7 @@ fn key_field(k: &EventKind) -> Option<&'static str> {
         EventKind::ServiceEnding => "service",
         EventKind::SyncConflict => "file",
         EventKind::DeviceLeft => "name",
-        EventKind::Bell | EventKind::Plugin { .. } => return None,
+        EventKind::Bell | EventKind::ShellPrompt | EventKind::Plugin { .. } => return None,
     })
 }
 

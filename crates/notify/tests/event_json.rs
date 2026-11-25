@@ -152,6 +152,20 @@ fn samples() -> Vec<Event> {
             base(K::DeviceLeft, Origin::Daemon, &id(23)),
             json!({"key_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "name": "phone"}),
         ),
+        // The quiet types (shell integration marks).
+        data(
+            with_pane(base(K::ShellPrompt, Origin::Daemon, &id(24))),
+            json!({"after": 41}),
+        ),
+        data(
+            with_pane(base(K::ShellCommandStarted, Origin::Daemon, &id(25))),
+            json!({"record": 42, "command": "make release", "started_ms": T}),
+        ),
+        data(
+            with_pane(base(K::ShellCommandEnded, Origin::Daemon, &id(26))),
+            json!({"record": 42, "end": "finished", "exit_code": 2, "duration_ms": 734_012,
+                   "alt_screen": false, "command": "make release", "dropped": 3}),
+        ),
         data(
             with_pane(base(
                 K::Plugin {
@@ -177,11 +191,14 @@ fn fixture(e: &Event) -> PathBuf {
 fn every_type_has_a_golden_fixture_and_round_trips() {
     let samples = samples();
     let mut kinds: Vec<EventKind> = samples.iter().map(|e| e.kind.clone()).collect();
-    for k in EventKind::BUILTIN {
+    for k in EventKind::BUILTIN.into_iter().chain(EventKind::QUIET) {
         assert!(kinds.contains(&k), "no sample for {}", k.as_type());
     }
     kinds.dedup();
-    assert_eq!(kinds.len(), EventKind::BUILTIN.len() + 1);
+    assert_eq!(
+        kinds.len(),
+        EventKind::BUILTIN.len() + EventKind::QUIET.len() + 1
+    );
     let update = std::env::var_os("UPDATE_GOLDENS").is_some();
     let l = EventLimits::default();
     for e in samples {

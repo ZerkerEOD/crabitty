@@ -56,6 +56,14 @@ pub enum EventKind {
     /// `device.left` (mobile spec 18.3: a paired device left the registry
     /// for itself with `DeviceLeave`).
     DeviceLeft,
+    /// `shell.prompt`: the pane's shell reported a prompt after not being
+    /// at one. Quiet ([`EventKind::QUIET`]).
+    ShellPrompt,
+    /// `shell.command_started`: the pane's shell reported the start of a
+    /// command's output. Quiet.
+    ShellCommandStarted,
+    /// `shell.command_ended`: a command's record was closed. Quiet.
+    ShellCommandEnded,
     /// `plugin:<id>/<name>`.
     Plugin {
         /// Plugin id.
@@ -92,6 +100,39 @@ impl EventKind {
         Self::DeviceLeft,
     ];
 
+    /// The quiet kinds (session-control spec 3.1). They are raised for
+    /// every prompt and command of a pane whose shell reports them, so
+    /// they are in no rule's reach: a rule cannot name one, `*` in a rule
+    /// does not match one, and none is written to the outbox or the event
+    /// log. They go to live listeners that asked for them by name.
+    ///
+    /// What they carry comes from marks the pane's output held. Any
+    /// program can print those marks, so a receiver treats the exit code,
+    /// the command text and the event itself as a claim.
+    pub const QUIET: [Self; 3] = [
+        Self::ShellPrompt,
+        Self::ShellCommandStarted,
+        Self::ShellCommandEnded,
+    ];
+
+    /// The prefix every quiet type string starts with.
+    pub const QUIET_PREFIX: &'static str = "shell.";
+
+    /// Whether this kind is quiet.
+    #[must_use]
+    pub fn is_quiet(&self) -> bool {
+        matches!(
+            self,
+            Self::ShellPrompt | Self::ShellCommandStarted | Self::ShellCommandEnded
+        )
+    }
+
+    /// Whether `ty` is the type string of a quiet kind.
+    #[must_use]
+    pub fn is_quiet_type(ty: &str) -> bool {
+        Self::QUIET.iter().any(|k| k.as_type() == ty)
+    }
+
     /// The `type` string.
     #[must_use]
     pub fn as_type(&self) -> String {
@@ -118,6 +159,9 @@ impl EventKind {
             Self::ServiceEnding => "service.ending",
             Self::SyncConflict => "sync.conflict",
             Self::DeviceLeft => "device.left",
+            Self::ShellPrompt => "shell.prompt",
+            Self::ShellCommandStarted => "shell.command_started",
+            Self::ShellCommandEnded => "shell.command_ended",
             Self::Plugin { id, name } => return format!("plugin:{id}/{name}"),
         };
         s.to_string()
@@ -138,7 +182,10 @@ impl EventKind {
                 name: name.into(),
             });
         }
-        Self::BUILTIN.into_iter().find(|k| k.as_type() == s)
+        Self::BUILTIN
+            .into_iter()
+            .chain(Self::QUIET)
+            .find(|k| k.as_type() == s)
     }
 }
 
@@ -413,6 +460,24 @@ fn data_schema(k: &EventKind) -> &'static [(&'static str, Ty)] {
         EventKind::SyncConflict => &[("file", Str), ("copy", Str)],
         // Mobile spec 18.3.
         EventKind::DeviceLeft => &[("key_id", Str), ("name", Str)],
+        // Session-control spec 3.2. `dropped`: events of this pane that
+        // were over the rate since the last one delivered (3.3).
+        EventKind::ShellPrompt => &[("after", IntOrNull), ("dropped", Uint)],
+        EventKind::ShellCommandStarted => &[
+            ("record", Uint),
+            ("command", Str),
+            ("started_ms", Uint),
+            ("dropped", Uint),
+        ],
+        EventKind::ShellCommandEnded => &[
+            ("record", Uint),
+            ("end", Str),
+            ("exit_code", IntOrNull),
+            ("duration_ms", Uint),
+            ("alt_screen", Bool),
+            ("command", Str),
+            ("dropped", Uint),
+        ],
         EventKind::Bell | EventKind::Plugin { .. } => &[],
     }
 }
@@ -422,7 +487,9 @@ fn untrusted_data(k: &EventKind) -> &'static [&'static str] {
     match k {
         EventKind::OutputMatched => &["excerpt"],
         EventKind::OscNotify => &["title", "body"],
-        EventKind::CommandFinished => &["command"],
+        EventKind::CommandFinished
+        | EventKind::ShellCommandStarted
+        | EventKind::ShellCommandEnded => &["command"],
         // Supporter-services 15: the device name and a service's reason.
         EventKind::DevicePaired | EventKind::DeviceRevoked | EventKind::DeviceLeft => &["name"],
         EventKind::ServiceGrantFailed => &["reason"],
@@ -869,7 +936,7 @@ mod tests {
 
     #[test]
     fn kinds_round_trip_through_their_type_strings() {
-        for k in EventKind::BUILTIN {
+        for k in EventKind::BUILTIN.into_iter().chain(EventKind::QUIET) {
             assert_eq!(EventKind::parse(&k.as_type()), Some(k));
         }
         let p = EventKind::Plugin {
