@@ -73,6 +73,9 @@ fn main() -> ExitCode {
     // `session-client`. Installing it connects to nothing; its
     // configuration loads on first use, off the UI thread.
     crabitty_gui::install(&options);
+    // A plain window becomes a session through the same connector
+    // (window-handover spec 5): installing it connects to nothing.
+    crabitty_gui::handover::install(&options);
     // The Phase 6 pages (supporter-services spec 15): installing the
     // opener connects to nothing; a page connects when it opens.
     crabitty_gui::pages::install(&options);

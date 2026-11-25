@@ -172,6 +172,11 @@ pub struct TestOptions {
     /// (Unix ms) instead of the system's, so a test can let the daemon key
     /// rotation window (7.7, 30 days) run out.
     pub device_clock: Option<crate::devices::WallClock>,
+    /// Linux, with real panes (not [`scripted`](Self::scripted)): serve
+    /// the window hand-over endpoint beside the private socket
+    /// (`upgrade::adopt_path`) and start panes that can take over a
+    /// window's programs, as `run_daemon` does. Ignored elsewhere.
+    pub handover: bool,
 }
 
 impl Default for TestOptions {
@@ -205,6 +210,7 @@ impl Default for TestOptions {
             service_exchanges: None,
             plugin_factory: None,
             device_clock: None,
+            handover: false,
         }
     }
 }
@@ -271,6 +277,9 @@ pub struct TestDaemon {
     /// Phase 6: the loopback TLS listener and the key it presents (with
     /// [`TestOptions::tls_listen`]).
     tls: Option<TlsEndpoint>,
+    /// The window hand-over endpoint (with [`TestOptions::handover`]).
+    #[cfg(target_os = "linux")]
+    adopt: Option<crate::upgrade::adopt::Server>,
 }
 
 /// The loopback TLS listener of a test daemon and the key it presents.
@@ -475,6 +484,11 @@ impl TestDaemon {
             (o.ports, None)
         };
         let kept = ports.clone();
+        // The window hand-over endpoint (Linux, real panes): the factory
+        // `run_daemon` uses, whose table the endpoint fills.
+        #[cfg(target_os = "linux")]
+        let handover = (o.handover && !o.scripted)
+            .then(|| (startup.clone(), crate::upgrade::pane::Adoptions::default()));
         let factory: Box<dyn PaneFactory> = if o.scripted {
             Box::new(ScriptFactory {
                 image_budget: limits.image_budget,
@@ -486,7 +500,18 @@ impl TestDaemon {
                     .collect(),
             })
         } else {
-            Box::new(crate::panes::ConfigFactory::new(startup))
+            #[cfg(target_os = "linux")]
+            let real: Box<dyn PaneFactory> = match &handover {
+                Some((startup, adopted)) => Box::new(crate::upgrade::pane::UpgradeFactory::new(
+                    startup.clone(),
+                    Arc::new(crate::upgrade::pane::Registry::default()),
+                    Arc::clone(adopted),
+                )),
+                None => Box::new(crate::panes::ConfigFactory::new(startup)),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let real: Box<dyn PaneFactory> = Box::new(crate::panes::ConfigFactory::new(startup));
+            real
         };
         let server: Arc<dyn crate::actor::ConnServer> = Arc::new({
             let mut s = crate::actor::conn_server(&cfg, &startup_config, ports.plugins.clone());
@@ -514,6 +539,22 @@ impl TestDaemon {
             .map_err(|e| DaemonError::Failed(e.to_string()))?;
         let handle = running.handle.clone();
         let _ = late.set(handle.clone());
+        #[cfg(target_os = "linux")]
+        let adopt = match handover {
+            Some((startup, adopted)) => Some(
+                crate::upgrade::adopt::Server::start(
+                    crate::upgrade::adopt_path(&endpoint),
+                    crate::upgrade::adopt::Deps {
+                        handle: handle.clone(),
+                        adopted,
+                        startup,
+                        gate: Arc::new(Mutex::new(())),
+                    },
+                )
+                .map_err(|e| DaemonError::Failed(e.to_string()))?,
+            ),
+            None => None,
+        };
         // Phase 6 (23.3): a loopback TLS endpoint, built directly (the
         // configuration cannot name port 0), with the daemon's registry and
         // its one identity loader.
@@ -557,6 +598,8 @@ impl TestDaemon {
             keep_root,
             watcher,
             tls,
+            #[cfg(target_os = "linux")]
+            adopt,
         })
     }
 
@@ -741,6 +784,8 @@ impl TestDaemon {
     /// services.
     pub fn stop(mut self) -> ShutdownReason {
         drop(self.watcher.take());
+        #[cfg(target_os = "linux")]
+        drop(self.adopt.take());
         if let Some(TlsEndpoint(l, _)) = self.tls.take() {
             l.stop();
         }
@@ -773,6 +818,8 @@ impl TestDaemon {
 impl Drop for TestDaemon {
     fn drop(&mut self) {
         drop(self.watcher.take());
+        #[cfg(target_os = "linux")]
+        drop(self.adopt.take());
         if let Some(TlsEndpoint(l, _)) = self.tls.take() {
             l.stop();
         }

@@ -37,6 +37,9 @@ mod plugin_glue;
 #[cfg(test)]
 mod plugin_tests;
 mod plugins;
+mod promote;
+#[cfg(all(test, target_os = "linux"))]
+mod promote_tests;
 mod services;
 mod session;
 pub mod session_picker;
@@ -304,6 +307,9 @@ pub(crate) struct PaneState {
     /// The shell sent an OSC 133 mark: its command lines name the
     /// foreground program, so the system is not asked.
     marks_seen: bool,
+    /// Input kept while a hand-over holds the window's input
+    /// (`promote`); `None` when input goes straight to the pane.
+    hold: std::sync::Mutex<Option<promote::Wiped>>,
 }
 
 impl PaneState {
@@ -335,6 +341,7 @@ impl PaneState {
             foreground: None,
             foreground_due: None,
             marks_seen: false,
+            hold: std::sync::Mutex::new(None),
         }
     }
 
@@ -459,6 +466,17 @@ struct LinkState {
 ///   [`close_requested`](Self::close_requested) when the user closes the
 ///   native window.
 pub struct TerminalWindow {
+    /// A hand-over to the session daemon in progress (`promote`). The
+    /// first field, so it is dropped before the panes: its drop decides
+    /// whether theirs may signal the programs.
+    #[cfg(target_os = "linux")]
+    promote: Option<Box<promote::Promote>>,
+    /// This window's own way to the daemon for a hand-over, instead of
+    /// the process's.
+    #[cfg(target_os = "linux")]
+    handover: Option<Arc<dyn crate::session::handover::HandoverConnector>>,
+    /// The window's name (`promote`): the session it becomes has it.
+    name: promote::WindowName,
     id: WindowId,
     /// Tabs, split trees, focus, zoom, markers and parked panes: the
     /// layout model shared with session windows (`model`).
@@ -597,6 +615,7 @@ impl TerminalWindow {
             None => self.config.clone(),
         };
         let title = self.profile_title_of(launch.profile.as_deref());
+        self.name_after_profile(launch.profile.as_deref());
         if let Some(st) = self.panes.get_mut(&id) {
             st.profile_title = title;
             st.wsl = crate::profile::is_wsl(launch.profile.as_deref(), &config);
@@ -657,6 +676,11 @@ impl TerminalWindow {
             Keymap::build_with_plugins(&config.keybinds, &registry, &[], false);
         renderer.set_highlight_colors(apply::highlight_colors(&config));
         let mut w = Self {
+            #[cfg(target_os = "linux")]
+            promote: None,
+            #[cfg(target_os = "linux")]
+            handover: None,
+            name: promote::WindowName::new(None),
             id: WindowId::next(),
             model,
             panes,
@@ -1521,6 +1545,13 @@ impl TerminalWindow {
             self.session_sync();
             return;
         }
+        if self.handover_busy() {
+            // The panes are on their way to the daemon with the sizes they
+            // have: a change here would leave the daemon's copy of a
+            // screen and its terminal at two sizes. The next frame after
+            // the outcome brings the panes that stay up to date.
+            return;
+        }
         if self.single_view() {
             let id = self.focused_pane();
             let g = self.renderer.geometry();
@@ -1537,6 +1568,9 @@ impl TerminalWindow {
     /// Applies the PTY sizes held back by [`PTY_RESIZE_DEBOUNCE`] that
     /// have stayed the same long enough; returns when to look again.
     fn flush_pty_sizes(&mut self, now: Instant) -> Option<Instant> {
+        if self.handover_busy() {
+            return None;
+        }
         let debounce = self.pty_debounce;
         let mut next: Option<Instant> = None;
         for st in self.panes.values_mut() {
@@ -1664,6 +1698,12 @@ impl TerminalWindow {
             // (`session`); nothing changes here until then.
             self.session_intent(i.clone(), now);
             return Ok(Vec::new());
+        }
+        if self.handover_busy() {
+            // The layout was sent to the session daemon as it is.
+            return Err(crate::session_layout::IntentError::Refused(
+                "this window is being moved to a session".into(),
+            ));
         }
         let after_current = self.config.tabs.new_tab_position
             == crabitty_config::model::NewTabPosition::AfterCurrent;

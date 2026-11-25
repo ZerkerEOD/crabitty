@@ -1044,7 +1044,7 @@ impl TerminalWindow {
         if paste {
             self.paste(host, pane, text);
         } else if let Some(st) = self.panes.get(&pane) {
-            st.pane.write(text.as_bytes().to_vec());
+            st.write(text.as_bytes().to_vec());
         } else {
             return;
         }

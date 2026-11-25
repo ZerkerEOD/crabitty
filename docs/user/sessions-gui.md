@@ -31,12 +31,20 @@ the shells to outlive the window.
 - From the SSH manager plugin: "SSH: Attach sessions on…" on a host opens a tab that runs
   `crabitty attach -H <alias> --window`.
 
-Session-window actions: "Detach This Window from Its Session" (`session_detach`, `Ctrl+Shift+X`,
-also "Detach Session" in the pane's right-click menu), "Kill This Session…" (`session_kill`,
-asks first) and "Follow or Unfollow the Session's View" (`session_follow`: with an independent
-view you look around without moving the others). In a session window, "Sessions: Attach…" also
-offers these, and "Size policy: smallest", "active" and "largest" for the session. Detaching
-closes the window and leaves the session running; attach again to get it back.
+Session-window actions: "Detach This Window (Its Programs Keep Running)" (`session_detach`,
+`Ctrl+Shift+X`, also "Detach Session" in the pane's right-click menu), "Kill This Session…"
+(`session_kill`, asks first) and "Follow or Unfollow the Session's View" (`session_follow`: with
+an independent view you look around without moving the others). In a session window, "Sessions:
+Attach…" also offers these, and "Size policy: smallest", "active" and "largest" for the session.
+Detaching closes the window and leaves the session running; attach again to get it back.
+
+On Linux an ordinary window can become a session without restarting anything in it. "Make This
+Window a Session" (`session_promote`, also in the new-tab menu) gives the window's running
+programs to the background session service and keeps the window open as a window of that session.
+"Detach This Window" in an ordinary window does the same and then closes the window. The
+programs are not interrupted, and keys typed meanwhile arrive afterwards. Run the command again
+to stop while the banner still says so. If it cannot be done, the window stays as it was and a
+banner says why.
 
 ## What the window tells you
 

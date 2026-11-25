@@ -94,6 +94,7 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "job_background",
     // Session windows (docs/specs/remote-sessions.md 10.1).
     "session_detach",
+    "session_promote",
     "session_kill",
     "session_follow",
 ];

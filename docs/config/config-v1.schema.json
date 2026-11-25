@@ -76,6 +76,7 @@
         "job_foreground",
         "job_background",
         "session_detach",
+        "session_promote",
         "session_kill",
         "session_follow"
       ]
@@ -298,6 +299,7 @@
         "job_foreground",
         "job_background",
         "session_detach",
+        "session_promote",
         "session_kill",
         "session_follow"
       ],

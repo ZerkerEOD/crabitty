@@ -1290,7 +1290,7 @@ impl TerminalWindow {
         };
         match st.jobs.check_typing(number, background, facts) {
             Ok(n) => {
-                st.pane.write(crate::jobs::command_bytes(n, background));
+                st.write(crate::jobs::command_bytes(n, background));
                 if let Some(st) = self.panes.get_mut(&id) {
                     st.jobs.used();
                 }

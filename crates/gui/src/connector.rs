@@ -268,7 +268,9 @@ impl Connector {
         self
     }
 
-    fn local_endpoint(&self) -> Result<Endpoint, String> {
+    /// The local daemon's endpoint (the hand-over endpoint lies next to
+    /// it).
+    pub(crate) fn local_endpoint(&self) -> Result<Endpoint, String> {
         if let Some(e) = &self.endpoint {
             return Ok(e.clone());
         }

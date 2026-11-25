@@ -438,7 +438,7 @@ impl TerminalWindow {
 
     /// The available area in cells: the content area less the padding
     /// (spec 5.3: the tab strip and the tray band are outside it).
-    fn available_cells(&self) -> (u16, u16) {
+    pub(super) fn available_cells(&self) -> (u16, u16) {
         let b = self.content_bounds();
         let scale = self.renderer.geometry().surface.scale.0;
         let pad = crate::chrome::px(self.config.window.padding, scale);
@@ -798,6 +798,10 @@ impl TerminalWindow {
     ) {
         let before = self.focused_pane();
         let before_tab = self.active_tab();
+        // A window that has just become this session keeps its panes'
+        // last frames under the session's ids (`promote`).
+        #[cfg(target_os = "linux")]
+        let rekeyed = self.handover_layout(&view.facts);
         let Some(s) = self.session.as_mut() else {
             return;
         };
@@ -858,6 +862,14 @@ impl TerminalWindow {
         self.sync_tray(now);
         let after = self.focused_pane();
         let after_tab = self.active_tab();
+        // The same panes and tabs under the session's ids: nothing was
+        // hidden and the focus did not move.
+        #[cfg(target_os = "linux")]
+        let (before, before_tab) = if rekeyed {
+            (after, after_tab)
+        } else {
+            (before, before_tab)
+        };
         if after_tab != before_tab {
             self.model.set_hidden(before_tab, Some(now));
             self.model.set_hidden(after_tab, None);
@@ -882,6 +894,8 @@ impl TerminalWindow {
                 self.panes.insert(pane, PaneState::new(handle));
             }
         }
+        #[cfg(target_os = "linux")]
+        self.handover_mirror(pane);
         if let Some(s) = self.session.as_mut() {
             s.history_asked.remove(&pane);
         }

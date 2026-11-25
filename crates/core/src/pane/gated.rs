@@ -480,6 +480,97 @@ impl Pane {
     }
 }
 
+/// A local pane's hand-over controls for a thread that does not own the
+/// pane (a `Pane` belongs to the UI thread; quiescing waits and a snapshot
+/// of a long history takes time). It keeps the pane's engine and state
+/// alive but not its source: dropping the pane still hangs the program up
+/// unless the pane was released.
+#[derive(Clone)]
+pub struct HandoverHandle {
+    live: Arc<Live>,
+    terminal: Arc<Mutex<Terminal>>,
+    stream: Option<Arc<StreamTap>>,
+    launch: super::PaneLaunch,
+}
+
+impl std::fmt::Debug for HandoverHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandoverHandle")
+            .field("live", &self.live)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HandoverHandle {
+    /// The program's process id.
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.live.pid()
+    }
+
+    /// The PTY size last applied.
+    #[must_use]
+    pub fn size(&self) -> WinSize {
+        self.live.size()
+    }
+
+    /// How the pane was started.
+    #[must_use]
+    pub fn launch(&self) -> &super::PaneLaunch {
+        &self.launch
+    }
+
+    /// [`Pane::handover_quiesce`].
+    pub fn quiesce(&self) -> Result<Quiet, String> {
+        self.live.quiesce()
+    }
+
+    /// [`Pane::handover_resume`].
+    pub fn resume(&self) {
+        self.live.resume();
+    }
+
+    /// [`Pane::handover_release`].
+    pub fn release(&self) -> Result<(), String> {
+        self.live.release()
+    }
+
+    /// [`Live::handed`]: the pane never signals its program again,
+    /// quiesced or not.
+    pub fn handed(&self) {
+        self.live.handed();
+    }
+
+    /// [`Pane::snapshot`], for a quiesced pane.
+    #[must_use]
+    pub fn snapshot(
+        &self,
+        options: &crabitty_vt_core::snapshot::SaveOptions,
+    ) -> (
+        crabitty_vt_core::snapshot::SavedState,
+        crabitty_vt_core::EngineParams,
+        u64,
+    ) {
+        let t = lock(&self.terminal);
+        let seq = self.stream.as_ref().map_or(0, |s| s.head());
+        (t.save_state(options), t.engine_params(), seq)
+    }
+}
+
+impl Pane {
+    /// The pane's hand-over controls for another thread
+    /// ([`HandoverHandle`]). [`UNSUPPORTED`] for a pane that is not a
+    /// local PTY.
+    pub fn handover_handle(&self) -> Result<HandoverHandle, String> {
+        Ok(HandoverHandle {
+            live: self.gated()?.clone(),
+            terminal: self.terminal.clone(),
+            stream: self.stream.clone(),
+            launch: self.launch.clone(),
+        })
+    }
+}
+
 /// Starts the threads of a pane over `pty` and returns the pane with its
 /// shared state. `ring`: the record ring of a streamed pane. `size` is the
 /// PTY's size now; `prelude` is parsed before the program's first output
