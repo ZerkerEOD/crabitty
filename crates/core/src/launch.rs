@@ -254,6 +254,7 @@ pub fn session_usage() -> String {
          \x20      {0} kill -t NAME [-H HOST] [-y]  [kill-session]\n\
          \x20      {0} kill-server [-H HOST] [-y]\n\
          \x20      {0} rename -t NAME NEW  [rename-session]\n\
+         \x20      {0} promote [-t WINDOW] [--name NEW] [--close]\n\
          \x20      {0} detach [-s NAME]  [detach-client]\n\
          \x20      {0} resurrect -t NAME\n\
          \x20      {0} resize-policy -t NAME smallest|active|largest|fixed:COLSxROWS [-H HOST]\n\
@@ -700,6 +701,20 @@ pub enum SessionCommand {
         /// Its new name (spec 8.2's rule).
         name: String,
     },
+    /// `promote [-t WINDOW] [--name NEW] [--close]`: an open window that
+    /// is not a session yet becomes one.
+    Promote {
+        /// `-t WINDOW`: the window's name or a prefix of it; `None`: the
+        /// window this command runs in.
+        target: Option<String>,
+        /// `--name NEW`: another name for the window, and so for its
+        /// session.
+        name: Option<String>,
+        /// `--close`: the window closes once the session has its
+        /// programs; without it the window stays open and shows the
+        /// session.
+        close: bool,
+    },
     /// `detach`.
     Detach(DetachScope),
     /// `resurrect -t NAME`.
@@ -798,6 +813,7 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("kill", &["kill-session"]),
     ("kill-server", &[]),
     ("rename", &["rename-session"]),
+    ("promote", &[]),
     ("detach", &["detach-client"]),
     ("resurrect", &[]),
     ("resize-policy", &[]),
@@ -989,6 +1005,33 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                 (Some(target), Some(name)) => Ok(SessionCommand::Rename { target, name }),
                 _ => Err(ArgsError("rename needs -t NAME and the new name".into())),
             }
+        }
+        "promote" => {
+            // A window's name follows the session name rule without the
+            // `tmux:` form.
+            let plain = |flag: &str, v: String| {
+                if is_session_name(&v) && !v.starts_with("tmux:") {
+                    Ok(v)
+                } else {
+                    Err(ArgsError(format!(
+                        "promote {flag} {v:?}: a name is 1 to 64 characters of letters, digits, `.`, `_` and `-`"
+                    )))
+                }
+            };
+            let (mut target, mut name, mut close) = (None, None, false);
+            while let Some(a) = w.next() {
+                match a?.as_str() {
+                    "-t" => target = Some(plain("-t", w.value("-t")?)?),
+                    "--name" => name = Some(plain("--name", w.value("--name")?)?),
+                    "--close" => close = true,
+                    o => return Err(w.unknown(o)),
+                }
+            }
+            Ok(SessionCommand::Promote {
+                target,
+                name,
+                close,
+            })
         }
         "detach" => {
             let mut scope = DetachScope::Current;
@@ -1379,6 +1422,7 @@ impl SessionCommand {
             Self::Kill { .. } => "kill",
             Self::KillServer { .. } => "kill-server",
             Self::Rename { .. } => "rename",
+            Self::Promote { .. } => "promote",
             Self::Detach(_) => "detach",
             Self::Resurrect { .. } => "resurrect",
             Self::ResizePolicy { .. } => "resize-policy",
@@ -1821,6 +1865,7 @@ mod session_tests {
         }
         for c in [
             "kill-server",
+            "promote",
             "resurrect",
             "resize-policy",
             "sessiond",
@@ -1833,8 +1878,8 @@ mod session_tests {
         ] {
             assert_eq!(session_command_word(c), Some(c));
         }
-        // 16 commands and 8 aliases.
-        assert_eq!(session_command_words().count(), 16 + 8);
+        // 17 commands and 8 aliases.
+        assert_eq!(session_command_words().count(), 17 + 8);
         for a in ["a", "at", "attach-session", "attach"] {
             assert_eq!(ok(&[a, "-t", "w"]), ok(&["attach", "-t", "w"]));
         }
@@ -1850,6 +1895,33 @@ mod session_tests {
             ok(&["detach", "-s", "x"])
         );
         assert_eq!(ok(&["ls", "-a"]), ok(&["ls", "--all"]));
+    }
+
+    #[test]
+    fn promote_names_a_window_a_new_name_and_whether_it_closes() {
+        assert_eq!(
+            ok(&["promote"]),
+            SessionCommand::Promote {
+                target: None,
+                name: None,
+                close: false,
+            }
+        );
+        assert_eq!(
+            ok(&["promote", "--close", "-t", "work-1", "--name", "work"]),
+            SessionCommand::Promote {
+                target: Some("work-1".into()),
+                name: Some("work".into()),
+                close: true,
+            }
+        );
+        let c = ok(&["promote", "-t", "w"]);
+        assert_eq!(c.name(), "promote");
+        assert_eq!(c.exec(), Some(SessionExec::Ctl));
+        assert!(!c.needs_terminal() && c.host().is_none() && c.window().is_none());
+        let u = session_command_help(&words(&["promote", "--help"])).unwrap();
+        assert_eq!(u.lines().count(), 1, "{u}");
+        assert!(u.contains("--name") && u.contains("--close"), "{u}");
     }
 
     #[test]
@@ -2198,6 +2270,13 @@ mod session_tests {
             &["rename", "-t", "w", "bad name"],
             &["rename", "-t", "w", "tmux:x"],
             &["rename", "-t", "w", "a", "b"],
+            &["promote", "-t"],
+            &["promote", "-t", "bad name"],
+            &["promote", "-t", "tmux:x"],
+            &["promote", "--name", "tmux:x"],
+            &["promote", "--name", ""],
+            &["promote", "extra"],
+            &["promote", "-H", "box"],
             &["detach", "-s", "a", "-a"],
             &["detach", "-a"],
             &["detach", "-s", "a", "-s", "b"],
@@ -2284,6 +2363,10 @@ mod session_tests {
         );
         assert_eq!(argv(&["new", "-d"]).unwrap(), ["ctl", "new", "-d"]);
         assert_eq!(argv(&["list-sessions"]).unwrap(), ["ctl", "ls"]);
+        assert_eq!(
+            argv(&["promote", "-t", "w", "--close"]).unwrap(),
+            ["ctl", "promote", "-t", "w", "--close"]
+        );
         assert_eq!(argv(&["sessiond", "--stdio"]).unwrap(), ["stdio"]);
         assert_eq!(
             argv(&["sessiond", "--status"]).unwrap(),
