@@ -159,6 +159,11 @@ fn control_commands_exec_the_session_executable_with_canonical_words() {
             &["ctl", "kill", "-t", "w", "-y"],
         ),
         (&["new", "-d", "-s", "x"], &["ctl", "new", "-d", "-s", "x"]),
+        (
+            &["promote", "-t", "w", "--name", "n", "--close"],
+            &["ctl", "promote", "-t", "w", "--name", "n", "--close"],
+        ),
+        (&["promote"], &["ctl", "promote"]),
         (&["sessiond", "--stdio"], &["stdio"]),
         (&["sessiond", "--status"], &["ctl", "sessiond", "--status"]),
         (
