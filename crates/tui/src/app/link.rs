@@ -407,6 +407,12 @@ pub enum Update {
     /// The answer to [`ClientLink::list_sessions`]: the daemon's live
     /// sessions' names (untrusted, sanitised by the link).
     Sessions(Vec<String>),
+    /// The answer to [`ClientLink::window_offer`]: whether a window with
+    /// this session would appear in front of the user.
+    WindowOffer(bool),
+    /// The answer to [`ClientLink::open_window`]: the window was asked
+    /// for and the request accepted, or why not (untrusted text).
+    WindowOpened(Result<(), String>),
 }
 
 impl std::fmt::Debug for Update {
@@ -427,6 +433,8 @@ impl std::fmt::Debug for Update {
             Self::Ended(c) => write!(f, "Ended({c:?})"),
             Self::Detached { by_other } => write!(f, "Detached(by_other: {by_other})"),
             Self::Sessions(s) => write!(f, "Sessions({})", s.len()),
+            Self::WindowOffer(yes) => write!(f, "WindowOffer({yes})"),
+            Self::WindowOpened(r) => write!(f, "WindowOpened(ok: {})", r.is_ok()),
         }
     }
 }
@@ -459,6 +467,13 @@ pub trait ClientLink: Send {
     /// Asks for the daemon's sessions ([`Update::Sessions`]; the session
     /// picker, spec 9.4).
     fn list_sessions(&self) {}
+    /// Asks whether this session could be opened as a window in front of
+    /// the user ([`Update::WindowOffer`]). A link that cannot open one
+    /// never answers.
+    fn window_offer(&self) {}
+    /// Asks for this session to be opened as a window
+    /// ([`Update::WindowOpened`]).
+    fn open_window(&self) {}
     /// Independent view only: this client's own active tab and focus, so
     /// the daemon routes its input and visibility by them (spec 5.5); the
     /// session's own focus does not change.

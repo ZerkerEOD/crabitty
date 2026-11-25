@@ -306,6 +306,11 @@ pub struct App {
     mouse_select: Option<MouseSelect>,
     extra: Vec<u8>,
     detached: bool,
+    /// The link said a window with this session would appear in front of
+    /// the user: the key for it is shown and works.
+    window_offered: bool,
+    /// A window was asked for and the answer is not in yet.
+    window_opening: bool,
     redraw_requested: bool,
     last_render: Instant,
 }
@@ -325,6 +330,15 @@ impl App {
         comp.set_theme(cfg.theme);
         let prefix = PrefixMachine::new(cfg.bindings.clone());
         let info = link.info();
+        // Only a terminal that says it is this product can show the
+        // session in a window of its own; the link checks the rest.
+        if caps
+            .version
+            .as_deref()
+            .is_some_and(crate::caps::names_this_product)
+        {
+            link.window_offer();
+        }
         Self {
             cfg,
             link,
@@ -361,6 +375,8 @@ impl App {
             mouse_select: None,
             extra: Vec::new(),
             detached: false,
+            window_offered: false,
+            window_opening: false,
             redraw_requested: false,
             last_render: now,
         }
@@ -725,6 +741,26 @@ impl App {
                         edit: LineEdit::new("", false),
                         purpose: PromptFor::Session(names),
                     });
+                }
+            }
+            Update::WindowOffer(yes) => self.window_offered = yes,
+            Update::WindowOpened(result) => {
+                if !std::mem::take(&mut self.window_opening) {
+                    // Nothing was asked for: not an answer to act on.
+                    return;
+                }
+                match result {
+                    // The window shows the session now: this client
+                    // leaves it, as `detach` does.
+                    Ok(()) => {
+                        self.detached = true;
+                        self.link.detach();
+                        self.exit = Some(Exit::Detached);
+                    }
+                    Err(why) => self.say(
+                        format!("the window was not opened: {}", status::clip(&why, 160)),
+                        now,
+                    ),
                 }
             }
         }
@@ -1297,6 +1333,17 @@ impl App {
                 self.link.list_sessions();
                 self.say("listing sessions…", now);
             }
+            Action::OpenAsWindow => {
+                if self.window_offered {
+                    if !self.window_opening {
+                        self.window_opening = true;
+                        self.link.open_window();
+                    }
+                    self.say("opening this session in a window…", now);
+                } else {
+                    self.say("this session cannot be opened as a window from here", now);
+                }
+            }
             Action::Palette => self.push_overlay(Overlay::Prompt {
                 label: "action:".into(),
                 edit: LineEdit::new("", false),
@@ -1835,6 +1882,10 @@ impl App {
         )];
         let mut row = String::new();
         for (k, a) in &self.cfg.help {
+            // Shown only where the window would appear.
+            if !self.window_offered && actions::parse(a) == Some(Action::OpenAsWindow) {
+                continue;
+            }
             let item = format!("{k} {a}");
             if row.len() + item.len() + 3 > usize::from(self.size.0).max(20) {
                 v.push(std::mem::take(&mut row));

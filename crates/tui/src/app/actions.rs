@@ -10,6 +10,8 @@ use crabitty_core::layout::Direction;
 pub enum Action {
     /// `detach`.
     Detach,
+    /// `open_as_window`: the session in a real window, then detach.
+    OpenAsWindow,
     /// `new_tab`.
     NewTab,
     /// `close_tab` (with confirmation).
@@ -156,6 +158,7 @@ pub fn parse(action: &str) -> Option<Action> {
         "scroll_to_top" => Action::Scroll(ScrollTo::Top),
         "scroll_to_bottom" => Action::Scroll(ScrollTo::Bottom),
         "session_picker" => Action::SessionPicker,
+        "open_as_window" => Action::OpenAsWindow,
         "open_palette" => Action::Palette,
         "redraw" => Action::Redraw,
         "key_help" => Action::KeyHelp,

@@ -99,6 +99,17 @@ pub fn on_allow_list(version: &str) -> bool {
     v.starts_with(&product) || ALLOW_LIST.iter().any(|t| v.starts_with(t))
 }
 
+/// The XTVERSION reply is the one this product's own engine gives: its
+/// program name, then the version in parentheses. This only decides
+/// whether the running instance is asked at all; any program in the
+/// terminal can give this reply, so nothing is trusted because of it.
+#[must_use]
+pub fn names_this_product(version: &str) -> bool {
+    version
+        .strip_prefix(crabitty_brand::BINARY_NAME)
+        .is_some_and(|rest| rest.starts_with('('))
+}
+
 /// The notification protocol a terminal is known for, from its XTVERSION
 /// reply (Unverified beyond kitty's own documentation of `OSC 99`; see the
 /// package report).

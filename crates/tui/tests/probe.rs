@@ -6,7 +6,9 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use crabitty_tui::caps::{CapsOverrides, ColorDepth, NotifyProtocol, OuterCaps};
+use crabitty_tui::caps::{
+    CapsOverrides, ColorDepth, NotifyProtocol, OuterCaps, names_this_product,
+};
 use crabitty_tui::probe::{MAX_UNCONSUMED_BYTES, ProbeContext};
 use crabitty_tui::{InputDecoder, OuterInput, Probe, ProbeState};
 use crabitty_vt_core::{Config, Terminal};
@@ -25,6 +27,41 @@ fn request_golden() {
     support::golden("probe_request", &p.request_bytes());
     // DA1 is the last query.
     assert!(p.request_bytes().ends_with(b"\x1b[c"));
+}
+
+#[test]
+fn the_version_reply_of_this_product_is_recognised() {
+    let name = crabitty_brand::BINARY_NAME;
+    // What the window sets as its engine's identity: the program name,
+    // then the version in parentheses.
+    let t0 = Instant::now();
+    let mut probe = Probe::new(t0);
+    let mut cfg = Config::default();
+    cfg.identity.xtversion = format!("{name}(1.2.3)");
+    let mut term = Terminal::new(cfg);
+    term.advance(&probe.request_bytes());
+    let mut replies = Vec::new();
+    term.take_replies(&mut replies);
+    let caps = done(probe.feed(&replies, t0));
+    assert!(
+        caps.version.as_deref().is_some_and(names_this_product),
+        "{caps:?}"
+    );
+    assert!(names_this_product(&format!("{name}()")));
+    // Other terminals, and names that only begin or end like it.
+    for other in [
+        String::new(),
+        name.to_owned(),
+        format!("{name} 1.2.3"),
+        format!("{name}-like(1.2.3)"),
+        format!("x{name}(1.2.3)"),
+        format!(" {name}(1.2.3)"),
+        format!("{}(1.2.3)", name.to_ascii_uppercase()),
+        "kitty(0.40.1)".to_owned(),
+        "tmux 3.5a".to_owned(),
+    ] {
+        assert!(!names_this_product(&other), "{other:?}");
+    }
 }
 
 #[test]

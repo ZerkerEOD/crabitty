@@ -463,7 +463,7 @@ desktop_notifications = false
 # x close_pane, & close_tab, , rename_tab, $ rename_session, b park_pane,
 # j toggle_tray, J restore_parked, M monitor_activity, S monitor_silence,
 # g job_foreground, [ copy_mode, / search, s session_picker,
-# : open_palette, r redraw, ? key_help.
+# w open_as_window, : open_palette, r redraw, ? key_help.
 # prefix_keys = { "y" = "detach" }
 
 [client.caps]
