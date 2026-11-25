@@ -2320,6 +2320,33 @@ pub fn client_view(
     }
 }
 
+/// The session cell that a client showing less than the session keeps in
+/// view, for [`client_view`]: the focused pane's cursor. `panes` are the
+/// visible panes in session cells ([`SessionLayout::cell_layout`]: a zoomed
+/// pane alone, at the whole area), `focused` the pane this client's input
+/// goes to, and `cursor` the cursor's column and row in that pane's own
+/// cells, `None` when the pane shows no cursor (its program hid it, or the
+/// pane shows its history).
+///
+/// Without a cursor there is nothing to follow and the view stays where it
+/// is, except right after the focus moved to another pane (`focus_moved`):
+/// then that pane's top-left cell is followed, once. `None` also when the
+/// focused pane is not among `panes`.
+#[must_use]
+pub fn followed_cell(
+    panes: &[(PaneId, CellRect)],
+    focused: Option<PaneId>,
+    cursor: Option<(u16, u16)>,
+    focus_moved: bool,
+) -> Option<(u16, u16)> {
+    let (_, r) = panes.iter().find(|(p, _)| Some(*p) == focused)?;
+    match cursor {
+        Some((col, row)) => Some((r.x.saturating_add(col), r.y.saturating_add(row))),
+        None if focus_moved => Some((r.x, r.y)),
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3657,6 +3684,67 @@ mod tests {
                 cell_px: (0, 0)
             }
         );
+    }
+
+    /// The followed cell is the focused pane's cursor in session cells;
+    /// with no cursor shown nothing is followed, except the pane's first
+    /// cell right after the focus moved there; a zoomed pane counts with
+    /// the whole area as its rectangle.
+    #[test]
+    fn followed_cell_is_the_focused_panes_cursor() {
+        let (mut l, p1) = session(200, 50);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        let panes = l.cell_layout(200, 50);
+        let rect = |p: PaneId| panes.iter().find(|(q, _)| *q == p).unwrap().1;
+        let (r1, r2) = (rect(p1), rect(p2));
+        assert_eq!((r1.x, r1.y), (0, 0));
+        assert!(r2.x > 80, "{r2:?}");
+
+        // A cursor: the pane's first cell plus the cursor's place in it.
+        assert_eq!(
+            followed_cell(&panes, Some(p2), Some((7, 30)), false),
+            Some((r2.x + 7, 30))
+        );
+        assert_eq!(
+            followed_cell(&panes, Some(p1), Some((7, 30)), true),
+            Some((7, 30))
+        );
+        // No cursor shown (hidden by the program, or the pane shows its
+        // history): nothing to follow, the view stays.
+        assert_eq!(followed_cell(&panes, Some(p2), None, false), None);
+        let held = client_view((200, 50), (80, 24), None, (33, 9));
+        assert_eq!(held.origin, (33, 9));
+        // The focus moved to a pane outside the view: its first cell, and
+        // the view moves the least that shows it.
+        let k = followed_cell(&panes, Some(p2), None, true);
+        assert_eq!(k, Some((r2.x, 0)));
+        let v = client_view((200, 50), (80, 24), k, (0, 9));
+        assert_eq!(v.origin, (r2.x + 1 - 80, 0));
+        // And back to the pane on the left, from the far right.
+        let k = followed_cell(&panes, Some(p1), None, true);
+        let v = client_view((200, 50), (80, 24), k, (120, 26));
+        assert_eq!(v.origin, (0, 0));
+        // No focused pane, or one that is not shown.
+        assert_eq!(followed_cell(&panes, None, Some((1, 1)), true), None);
+        assert_eq!(followed_cell(&[], Some(p1), Some((1, 1)), true), None);
+
+        // Zoomed: the pane alone at the whole area, so its cursor counts
+        // from the session's first cell; the other pane is not followed.
+        let tab = l.active_tab().unwrap();
+        l.apply(&Intent::ToggleZoom { tab: wt(tab) }, &ctx(200, 50))
+            .unwrap();
+        let zoomed = l.cell_layout(200, 50);
+        assert_eq!(zoomed.len(), 1);
+        let focused = l.focused_pane();
+        assert_eq!(focused, Some(zoomed[0].0));
+        assert_eq!(
+            followed_cell(&zoomed, focused, Some((150, 40)), false),
+            Some((150, 40))
+        );
+        let other = if focused == Some(p1) { p2 } else { p1 };
+        assert_eq!(followed_cell(&zoomed, Some(other), Some((1, 1)), true), None);
+        let v = client_view((200, 50), (80, 24), Some((150, 40)), (0, 0));
+        assert_eq!(v.origin, (71, 17));
     }
 
     #[test]
