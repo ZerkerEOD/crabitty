@@ -324,6 +324,12 @@ impl DaemonPlugins {
         self.options.commands.push(record);
     }
 
+    /// The daemon's command log.
+    #[cfg(test)]
+    pub(crate) fn command_log(&self) -> Arc<crabitty_core::events::CommandLog> {
+        Arc::clone(&self.options.commands)
+    }
+
     /// A command started in a daemon pane (OSC 133 C): `command-started`.
     /// Only forwarded when the host runs (it never starts for this).
     pub fn command_started(&self, start: CommandStart) {

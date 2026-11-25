@@ -51,6 +51,7 @@ use crate::panes::{PaneFactory, PaneHandle, PaneTable, WakeQueue};
 use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
+mod commands;
 mod folders;
 mod phase6;
 mod relay_glue;
@@ -405,6 +406,8 @@ struct PaneState {
     title: String,
     /// The row where the command line began (OSC 133 `B`).
     cmd_start: Option<crabitty_vt_core::grid::RowId>,
+    /// The pane's command records (session-control spec 2).
+    records: commands::PaneRecords,
 }
 
 struct ClipRead {
@@ -1230,18 +1233,13 @@ impl Actor {
             ControlMsg::TmuxPane { pane } => self.tmux_pane(conn, pane),
             // Which pane the asking process runs in (window hand-over).
             ControlMsg::WhereAmI => self.where_am_i(conn),
-            // Command records (session-control spec 2.10). The ring comes
-            // with the next step; until then the call is refused by name.
-            ControlMsg::CommandsRequest { call, .. } => {
-                self.send(
-                    conn,
-                    ControlMsg::CallError {
-                        call,
-                        name: crabitty_session_proto::command::Refusal::Unsupported,
-                        message: "this daemon keeps no command records".into(),
-                    },
-                );
-            }
+            // Command records (session-control spec 2.10).
+            ControlMsg::CommandsRequest {
+                call,
+                pane,
+                after,
+                max,
+            } => self.commands_request(conn, call, pane, after, max),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
@@ -2713,6 +2711,11 @@ impl Actor {
         if !handed_exit {
             self.pane_event_to_services(p, &ev);
         }
+        if matches!(ev, PaneEvent::Exited(_) | PaneEvent::Failed(_)) {
+            // A command that ran when the program ended has its record
+            // closed (session-control spec 2.3).
+            self.record_exit(p);
+        }
         match ev {
             PaneEvent::Engine(e) => self.engine_event(sid, p, e),
             PaneEvent::Exited(status) => self.pane_exited(sid, p, exit_doc(status)),
@@ -2884,6 +2887,7 @@ impl Actor {
                 }
             }
             Event::WorkingDirectoryChanged => {
+                self.record_folder_host(p);
                 let cwd = self.h.panes().get(p).and_then(|h| {
                     let pane = h.pane();
                     let t = pane.lock();
@@ -2940,6 +2944,7 @@ impl Actor {
             Event::ClipboardReadRequest { id, targets } => {
                 self.clipboard_read(sid, p, id, targets);
             }
+            Event::ScreenChanged => self.record_screen(p),
             _ => {}
         }
     }
@@ -3004,6 +3009,7 @@ impl Actor {
         if changed {
             self.publish(sid);
         }
+        self.record_mark(sid, p, kind, row, exit_code);
     }
 
     /// The connected client of a session that most recently sent input or

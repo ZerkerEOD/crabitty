@@ -1684,3 +1684,69 @@ fn a_silent_peer_is_dropped_after_the_hello_wait() {
         QueryAnswer::Unknown
     );
 }
+
+/// A shell handed over at its prompt sends no mark before its next
+/// command, so the daemon reads the newest mark the window's screen had
+/// (session-control 2.8). No record and no event come from an old mark.
+#[test]
+fn an_adopted_pane_is_seeded_from_the_marks_on_its_screen() {
+    use crabitty_session_proto::command::MarkLevel;
+    let mut d = Daemon::start();
+    let quiet = d.conn();
+    quiet.subscribe(&["shell.*"]);
+    let mut w = Window::sleeping(&d, "desk", &[2, 1], 0);
+    // The first pane sits at a prompt after one command, the second is in
+    // the middle of one, the third never had a mark.
+    w.panes[0].term.advance(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C\x07done\r\n\x1b]133;D;0\x07\
+          \x1b]133;A\x07$ \x1b]133;B\x07",
+    );
+    w.panes[1]
+        .term
+        .advance(b"\x1b]133;A\x07$ \x1b]133;B\x07sleep 600\r\n\x1b]133;C\x07");
+    let (r, b) = w.hand_over(&d).expect("the window is bound");
+    assert!(b.not_started.is_empty(), "{b:?}");
+
+    let c = d.conn();
+    c.send(ControlMsg::Attach {
+        target: SessionTarget::Name("desk".into()),
+        params: attach_params(SIZE.0, SIZE.1),
+    });
+    c.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    let want = [
+        (MarkLevel::Prompt, true),
+        (MarkLevel::Full, false),
+        (MarkLevel::None, false),
+    ];
+    for (i, (id, (level, prompt))) in r.pane_ids.iter().zip(want).enumerate() {
+        c.send(ControlMsg::CommandsRequest {
+            call: 40 + i as u32,
+            pane: PaneId(*id),
+            after: 0,
+            max: 128,
+        });
+        let ControlMsg::CommandsReply {
+            marks,
+            at_prompt,
+            running,
+            oldest,
+            newest,
+            records,
+            ..
+        } = c.expect("CommandsReply", |m| {
+            matches!(m, ControlMsg::CommandsReply { .. })
+        })
+        else {
+            unreachable!()
+        };
+        assert_eq!((marks, at_prompt), (level, prompt), "pane {i}");
+        assert!(records.is_empty(), "pane {i}: {records:?}");
+        assert_eq!((running, oldest, newest), (None, 0, 0), "pane {i}");
+    }
+    assert!(quiet.none_within(
+        Duration::from_millis(300),
+        |m| matches!(m, ControlMsg::EventNotice { json } if json.contains("\"shell."))
+    ));
+    assert!(w.all_alive());
+    d.stop();
+}
