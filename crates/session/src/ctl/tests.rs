@@ -18,7 +18,7 @@ use crabitty_session_proto::msg::{
 };
 use crabitty_session_transport::{SshFailure, TransportError};
 
-use crabitty_ipc::{PromoteWindow, WindowInfo};
+use crabitty_ipc::{OpenSessionRequest, PromoteWindow, WindowInfo};
 
 use super::gui::Gui;
 use super::port::{Connector, Port};
@@ -45,6 +45,12 @@ struct Script {
     windows: Option<Vec<WindowInfo>>,
     handover: Option<Result<String, String>>,
     promoted: Vec<PromoteWindow>,
+    /// Whether the instance finds the asking process in one of its open
+    /// windows, how often it was asked, and the sessions it was asked to
+    /// show in a window.
+    inside: bool,
+    inside_asked: usize,
+    opened: Vec<OpenSessionRequest>,
 }
 
 #[derive(Clone, Default)]
@@ -130,6 +136,21 @@ impl Gui for Fake {
             s.sessions.push(info(id, name));
         }
         answer
+    }
+
+    fn inside(&self) -> bool {
+        let mut s = self.0.lock().unwrap();
+        s.inside_asked += 1;
+        s.windows.is_some() && s.inside
+    }
+
+    fn open_session(&self, ask: &OpenSessionRequest) -> Result<(), String> {
+        let mut s = self.0.lock().unwrap();
+        if s.windows.is_none() {
+            return Err("no instance".into());
+        }
+        s.opened.push(ask.clone());
+        Ok(())
     }
 }
 
@@ -1532,4 +1553,45 @@ fn every_command_answers_help() {
     ] {
         assert_eq!(super::help(&w(args)), None, "{args:?}");
     }
+}
+
+#[test]
+fn a_session_is_shown_in_a_window_only_from_inside_one() {
+    use super::gui::{not_inside, open_as_window};
+    // No instance, or one that does not find the asker in a window:
+    // refused before anything is asked for.
+    let f = Fake::default();
+    assert_eq!(open_as_window(&f, "work", false, false), Err(not_inside()));
+    f.gui(&["a"]);
+    assert_eq!(open_as_window(&f, "work", false, false), Err(not_inside()));
+    assert!(f.0.lock().unwrap().opened.is_empty());
+
+    // Inside a window: the session by its name, on this machine, with the
+    // client's role and view, never a new session.
+    f.0.lock().unwrap().inside = true;
+    assert_eq!(open_as_window(&f, "work", true, true), Ok(()));
+    assert_eq!(open_as_window(&f, "work", false, false), Ok(()));
+    {
+        let s = f.0.lock().unwrap();
+        assert_eq!(s.inside_asked, 4, "asked again at every request");
+        assert_eq!(s.opened.len(), 2);
+        let first = &s.opened[0];
+        assert_eq!(first.session.as_deref(), Some("work"));
+        assert!(first.read_only && first.independent);
+        assert!(first.host.is_none() && !first.new && !first.tmux);
+        assert!(first.command.is_empty() && first.activation_token.is_none());
+        assert!(!s.opened[1].read_only && !s.opened[1].independent);
+    }
+
+    // A session whose name has not arrived is not asked for at all.
+    assert!(open_as_window(&f, "", false, false).is_err());
+    assert_eq!(f.0.lock().unwrap().opened.len(), 2);
+
+    // The seam's own answers without an instance.
+    assert!(!super::gui::NoGui.inside());
+    assert!(
+        super::gui::NoGui
+            .open_session(&OpenSessionRequest::default())
+            .is_err()
+    );
 }
