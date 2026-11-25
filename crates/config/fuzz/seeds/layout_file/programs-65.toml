@@ -1,0 +1,201 @@
+version = 1
+[[window]]
+[[window.tab]]
+[[window.tab.pane]]
+run = ["a"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window]]
+[[window.tab]]
+[[window.tab.pane]]
+run = ["a"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window]]
+[[window.tab]]
+[[window.tab.pane]]
+run = ["a"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window]]
+[[window.tab]]
+[[window.tab.pane]]
+run = ["a"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window]]
+[[window.tab]]
+[[window.tab.pane]]
+run = ["a"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]
+[[window.tab.pane]]
+split = "down"
+run = ["a", "b"]

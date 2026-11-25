@@ -1,0 +1,43 @@
+# Two windows for working on one project.
+version = 1
+
+[[window]]
+session = "api"          # the window belongs to this session
+if_exists = "attach"     # "attach", "fail" or "new"
+profile = "default"      # for every pane of this window
+cwd = "~/src/api"        # for every pane of this window
+workspace = 2            # a number or a name
+monitor = "DP-1"
+size = [120, 40]         # columns, rows
+state = "normal"         # "normal", "maximized" or "fullscreen"
+focus = true
+
+[[window.tab]]
+name = "edit"
+focus = true
+
+[[window.tab.pane]]
+name = "left"
+run = ["just", "watch"]  # the program and its arguments, one string each
+focus = true
+
+[[window.tab.pane]]
+split = "right"          # "right", "down", "left" or "up"
+of = "left"              # the pane to split; without it, the pane before
+ratio = 0.4              # the new pane's share, from 0.1 to 0.9
+cwd = "~/src/api/docs"
+
+[[window.tab.pane]]
+split = "down"
+of = "left"
+
+[[window.tab]]
+name = "logs"
+
+[[window.tab.pane]]
+run = ["journalctl", "--user", "--follow"]
+
+[[window]]
+workspace = "notes"
+state = "maximized"
+cwd = "notes"

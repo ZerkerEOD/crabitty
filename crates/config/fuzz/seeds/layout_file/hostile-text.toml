@@ -1,0 +1,8 @@
+version = 1
+[[window]]
+cwd = "/srv/a\u202eb\nc"
+profile = "p\u200bq"
+[[window.tab]]
+name = "t\u00adx"
+[[window.tab.pane]]
+run = ["sh", "-c", "echo \u001b[2J\"\\", "a\u2028b", "\ufeff", "\U000e0001", "café ‮x"]

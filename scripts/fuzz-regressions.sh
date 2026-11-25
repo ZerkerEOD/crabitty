@@ -8,6 +8,7 @@ cargo test -p crabitty-plugin-package --test archive_hostile -- fuzz_corpus_repl
 cargo test -p crabitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
 cargo test -p crabitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_regressions_replay
 cargo test -p crabitty-config --test config_fuzz_replay -- fuzz_seeds_and_regressions_replay
+cargo test -p crabitty-config --test layout_fuzz_replay -- layout_fuzz_seeds_and_regressions_replay
 cargo test -p crabitty-plugin-tool --test plain_http_fuzz_replay
 cargo test -p crabitty-ipc --test hostile_bytes -- committed_seeds_and_regressions_replay
 cargo test -p crabitty-plugin-audit-log --test record_mutation -- --exact fuzz_seeds_and_regressions_replay

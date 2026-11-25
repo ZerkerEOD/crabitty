@@ -1238,6 +1238,7 @@ pub fn validate(config: &Config) -> Result<(), String> {
     int("splits.divider_width", i64::from(c.splits.divider_width))?;
     int("search.max_matches", i64::from(c.search.max_matches))?;
     int("parking.preview_rows", i64::from(c.parking.preview_rows))?;
+    int("restore.max_windows", i64::from(c.restore.max_windows))?;
     int(
         "notifications.command_finished_seconds",
         i64::from(c.notifications.command_finished_seconds),

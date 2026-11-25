@@ -34,6 +34,8 @@ pub const HOST_ONLY: &[&str] = &[
     "sync",
     "broker",
     "session.host",
+    // Window restore: the three keys describe this machine's desktop.
+    "restore",
 ];
 
 /// The keys a managed document may set (spec 12: `[notify]`'s rule,
@@ -200,6 +202,10 @@ mod tests {
             "broker.enabled",
             "session.host",
             "session.host.prod1.read_only",
+            "restore",
+            "restore.windows",
+            "restore.placement",
+            "restore.max_windows",
         ] {
             assert!(is_host_only(p), "{p}");
         }
@@ -212,6 +218,8 @@ mod tests {
             "relays",
             "brokers.x",
             "synced",
+            "restored",
+            "restores.windows",
         ] {
             assert!(is_synced(p), "{p}");
         }
