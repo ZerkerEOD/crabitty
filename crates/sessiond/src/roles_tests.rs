@@ -606,6 +606,56 @@ fn a_guest_may_not_manage_or_ask_for_what_is_the_owners() {
 }
 
 #[test]
+fn a_guest_reaches_no_pane_of_a_session_outside_its_list() {
+    let td = with_services("");
+    let owner = td.connect();
+    let (_, private) = attach_new(&owner, "private");
+    let other = td.connect();
+    let (_, work) = attach_new(&other, "work");
+    let g = guest(&td, Role::ReadWrite, &["work"]);
+    attach(&g, "work");
+    // It types into its own session only.
+    assert!(g.input(private, b"x").is_err());
+    g.input(work, b"y").unwrap();
+    eventually("the guest's input", || {
+        td.scripts().written(work).ends_with(b"y")
+    });
+    assert!(!td.scripts().written(private).contains(&b'x'));
+    // The command records of a pane outside its session: the answer for
+    // a pane that does not exist, and no record.
+    let ask = |call: u32, pane: PaneId| {
+        g.send(ControlMsg::CommandsRequest {
+            call,
+            pane,
+            after: 0,
+            max: 8,
+        });
+        g.expect("the answer to the call", |m| {
+            matches!(
+                m,
+                ControlMsg::CommandsReply { call: n, .. } | ControlMsg::CallError { call: n, .. }
+                    if *n == call
+            )
+        })
+    };
+    let refusal = |m: ControlMsg| match m {
+        ControlMsg::CallError { name, message, .. } => (name, message),
+        other => panic!("{other:?}"),
+    };
+    let outside = refusal(ask(1, private));
+    assert_eq!(outside, refusal(ask(2, PaneId(u64::MAX - 7))));
+    assert_eq!(
+        outside.0,
+        crabitty_session_proto::command::Refusal::NotFound
+    );
+    // Those of its own session are answered.
+    assert!(matches!(
+        ask(3, work),
+        ControlMsg::CommandsReply { pane, .. } if pane == work
+    ));
+}
+
+#[test]
 fn a_read_only_guest_only_watches() {
     let td = scripted();
     let owner = td.connect();
