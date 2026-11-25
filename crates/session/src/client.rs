@@ -486,6 +486,23 @@ fn attach(
         },
         _ => AttachKind::Existing(target.map_or(SessionTarget::MostRecent, SessionTarget::Id)),
     };
+    // A window could show this session only when it is one of this
+    // user's usual session service on this machine, reached directly: the
+    // window instance attaches through that service, not through the one
+    // an environment variable named for this command.
+    let door = endpoint
+        .as_ref()
+        .is_some_and(|used| {
+            crabitty_config::dirs::AppDirs::from_env()
+                .and_then(|d| tr::Endpoint::for_user(&d).ok())
+                .is_some_and(|usual| &usual.path == used)
+        })
+        .then(|| Door {
+            gui: Arc::new(crate::ctl::gui::Live),
+            read_only,
+            independent,
+            waker: waker.clone(),
+        });
     let session = conn
         .attach(
             AttachRequest {
@@ -496,7 +513,8 @@ fn attach(
             waker,
         )
         .map_err(|e| fail(&e))?;
-    let bridge = Bridge::new(Box::new(session));
+    let mut bridge = Bridge::new(Box::new(session));
+    bridge.door = door;
     if !said.is_empty() {
         // The nesting warning (spec 8.3), shown in the status line.
         bridge.early(Update::Notify {
@@ -577,17 +595,33 @@ fn attach_tmux(
 struct Bridge {
     link: Box<dyn SessionLink>,
     /// Updates of this process to show before the link's first ones.
-    early: Mutex<Vec<Update>>,
+    early: Arc<Mutex<Vec<Update>>>,
     /// Kept alive with the link (a tmux link's askpass endpoint).
     keep: Option<Box<dyn std::any::Any + Send>>,
+    /// The way to show this session in a window instead; `None` where
+    /// such a window could not appear in front of the user.
+    door: Option<Door>,
+}
+
+/// How the client asks the running window instance to show its session
+/// in a window: only for a session of this machine's own session service
+/// that was attached directly (not over SSH, not on a paired device, not
+/// a tmux server). The instance decides whether the client runs in one of
+/// its windows.
+struct Door {
+    gui: Arc<dyn crate::ctl::gui::Gui + Send + Sync>,
+    read_only: bool,
+    independent: bool,
+    waker: Arc<dyn Waker>,
 }
 
 impl Bridge {
     fn new(link: Box<dyn SessionLink>) -> Self {
         Self {
             link,
-            early: Mutex::new(Vec::new()),
+            early: Arc::new(Mutex::new(Vec::new())),
             keep: None,
+            door: None,
         }
     }
 
@@ -596,6 +630,32 @@ impl Bridge {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(u);
+    }
+
+    /// Asks the instance off this thread (it may take its whole answer
+    /// time) and hands the update to the client's loop. `false`: nothing
+    /// was asked.
+    fn ask_door(&self, what: &str, ask: impl FnOnce(&Door) -> Update + Send + 'static) -> bool {
+        let Some(door) = &self.door else {
+            return false;
+        };
+        let door = Door {
+            gui: door.gui.clone(),
+            read_only: door.read_only,
+            independent: door.independent,
+            waker: door.waker.clone(),
+        };
+        let out = self.early.clone();
+        let spawned = std::thread::Builder::new()
+            .name(what.to_owned())
+            .spawn(move || {
+                let update = ask(&door);
+                out.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(update);
+                door.waker.wake();
+            });
+        spawned.is_ok()
     }
 }
 
@@ -848,6 +908,33 @@ impl ClientLink for Bridge {
 
     fn list_sessions(&self) {
         self.link.list_sessions();
+    }
+
+    fn window_offer(&self) {
+        // Without an answer the client does not offer the key.
+        self.ask_door("window-offer", |door| {
+            Update::WindowOffer(door.gui.inside())
+        });
+    }
+
+    fn open_window(&self) {
+        // The name the session has now: it may have been renamed since
+        // the attach.
+        let name = self.link.info().name;
+        let asked = self.ask_door("window-open", move |door| {
+            Update::WindowOpened(crate::ctl::gui::open_as_window(
+                &*door.gui,
+                &name,
+                door.read_only,
+                door.independent,
+            ))
+        });
+        if !asked {
+            // The client waits for an answer: it stays attached.
+            self.early(Update::WindowOpened(Err(
+                "this session cannot be opened as a window from here".into(),
+            )));
+        }
     }
 
     fn independent_focus(&self, tab: crabitty_core::layout::TabId, pane: PaneId) {
@@ -1180,6 +1267,113 @@ mod tests {
         fn detach(&self) {
             self.0.lock().unwrap().detached = true;
         }
+    }
+
+    /// A window instance that finds the client in one of its windows, or
+    /// does not, and records what it was asked to show.
+    struct Desk {
+        inside: bool,
+        opened: Mutex<Vec<crabitty_ipc::OpenSessionRequest>>,
+    }
+
+    impl crate::ctl::gui::Gui for Desk {
+        fn windows(&self) -> Option<Vec<crabitty_ipc::WindowInfo>> {
+            Some(Vec::new())
+        }
+
+        fn promote(&self, _: &crabitty_ipc::PromoteWindow) -> Result<String, String> {
+            Err("not asked in this test".into())
+        }
+
+        fn inside(&self) -> bool {
+            self.inside
+        }
+
+        fn open_session(&self, ask: &crabitty_ipc::OpenSessionRequest) -> Result<(), String> {
+            self.opened.lock().unwrap().push(ask.clone());
+            Ok(())
+        }
+    }
+
+    /// Tells the test when the bridge woke the client's loop.
+    struct Bell(std::sync::mpsc::Sender<()>);
+
+    impl Waker for Bell {
+        fn wake(&self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    fn bridge_with(desk: &Arc<Desk>) -> (Bridge, std::sync::mpsc::Receiver<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut b = Bridge::new(Box::new(FakeSession(Arc::default())));
+        b.door = Some(Door {
+            gui: desk.clone(),
+            read_only: true,
+            independent: false,
+            waker: Arc::new(Bell(tx)),
+        });
+        (b, rx)
+    }
+
+    fn woken(rx: &std::sync::mpsc::Receiver<()>) {
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the bridge wakes the client's loop");
+    }
+
+    #[test]
+    fn the_bridge_asks_the_window_instance_off_the_clients_thread() {
+        let desk = Arc::new(Desk {
+            inside: true,
+            opened: Mutex::default(),
+        });
+        let (b, rx) = bridge_with(&desk);
+        b.window_offer();
+        woken(&rx);
+        assert!(matches!(b.take_updates()[..], [Update::WindowOffer(true)]));
+        b.open_window();
+        woken(&rx);
+        assert!(matches!(
+            b.take_updates()[..],
+            [Update::WindowOpened(Ok(()))]
+        ));
+        let opened = desk.opened.lock().unwrap();
+        assert_eq!(opened.len(), 1);
+        // The session by the name it has now, with the attach's role.
+        assert_eq!(opened[0].session.as_deref(), Some("s"));
+        assert!(opened[0].read_only && !opened[0].independent);
+        assert!(opened[0].host.is_none() && !opened[0].new);
+    }
+
+    #[test]
+    fn the_bridge_does_not_ask_for_a_window_the_instance_would_not_show() {
+        let desk = Arc::new(Desk {
+            inside: false,
+            opened: Mutex::default(),
+        });
+        let (b, rx) = bridge_with(&desk);
+        b.window_offer();
+        woken(&rx);
+        assert!(matches!(b.take_updates()[..], [Update::WindowOffer(false)]));
+        b.open_window();
+        woken(&rx);
+        let u = b.take_updates();
+        assert!(
+            matches!(&u[..], [Update::WindowOpened(Err(why))] if *why == crate::ctl::gui::not_inside())
+        );
+        assert!(desk.opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_bridge_without_a_window_instance_offers_nothing() {
+        // Over SSH, on a paired device and for a tmux server no instance
+        // is asked: no offer arrives, and a request is answered at once.
+        let b = Bridge::new(Box::new(FakeSession(Arc::default())));
+        b.window_offer();
+        assert!(b.take_updates().is_empty());
+        b.open_window();
+        let u = b.take_updates();
+        assert!(matches!(&u[..], [Update::WindowOpened(Err(_))]), "{u:?}");
     }
 
     #[test]

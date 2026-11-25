@@ -173,6 +173,10 @@ fn committed_seeds_and_regressions_replay() {
             nested: true,
         }
     );
+    let (versions, request) = seed("hello_inside.bin");
+    assert_eq!(versions, [3]);
+    assert_eq!(request.unwrap(), Request::Inside);
+    assert_eq!(seed("hello_v2_inside.bin").0, [1, 2]);
     // A version-2 hello before a version-3 request, a name over the cap
     // and names that are not names: all decode as frames and are for the
     // server to refuse.

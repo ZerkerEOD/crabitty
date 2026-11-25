@@ -1,6 +1,7 @@
 //! A plain window reached from outside it: what it tells of itself, the
 //! choice of the window a request means, a hand-over that reports its
-//! outcome to whoever asked, and what the windows of one process show of
+//! outcome to whoever asked, a request for a session's window that means
+//! an open window instead, and what the windows of one process show of
 //! each other. The programs are real ones on real terminals; the daemon is
 //! the scripted one of the hand-over tests.
 
@@ -9,13 +10,16 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use super::super::reach::{
-    ANSWER_WITHIN, HandoverReport, PARENT_STEPS, Pending, STILL_CHECKED, WindowFacts, parent_of,
-    pick, window_of,
+    ANSWER_WITHIN, HandoverReport, PARENT_STEPS, Pending, STILL_CHECKED, WindowFacts, inside,
+    names_a_session, parent_of, pick, window_named_by, window_of,
 };
 use super::super::sessions_ui::Daemon as Listed;
 use super::{ECHO, End, Plan, Rig, TICK};
+use crate::instance::WindowRequest;
+use crate::launch::SessionWindow;
 use crate::layout::WindowId;
 use crate::palette::TextPrompt;
+use crate::session::SessionInfo;
 use crate::session::handover::Query;
 
 fn facts(id: u64, name: &str, session: bool, pids: &[u32]) -> WindowFacts {
@@ -34,6 +38,30 @@ fn facts(id: u64, name: &str, session: bool, pids: &[u32]) -> WindowFacts {
 fn chain(pairs: &[(u32, u32)]) -> impl Fn(u32) -> Option<u32> {
     let map: HashMap<u32, u32> = pairs.iter().copied().collect();
     move |p| map.get(&p).copied()
+}
+
+#[test]
+fn inside_is_true_only_for_a_process_under_a_plain_window() {
+    use crabitty_ipc::Response;
+    let windows = [
+        facts(1, "work-1", false, &[100]),
+        facts(2, "build", true, &[]),
+    ];
+    let up = chain(&[(300, 200), (200, 100), (900, 800)]);
+    // A pane's own program, and a program started two steps under it.
+    assert_eq!(inside(&windows, Some(100), &up), Response::Inside(true));
+    assert_eq!(inside(&windows, Some(300), &up), Response::Inside(true));
+    // A process elsewhere, one whose parents are not known, and a peer
+    // the socket could not name.
+    assert_eq!(inside(&windows, Some(900), &up), Response::Inside(false));
+    assert_eq!(inside(&windows, Some(555), &up), Response::Inside(false));
+    assert_eq!(inside(&windows, None, &up), Response::Inside(false));
+    // A session window lists no programs: nothing is found in it.
+    assert_eq!(
+        inside(&[facts(2, "build", true, &[])], Some(100), &up),
+        Response::Inside(false)
+    );
+    assert_eq!(inside(&[], Some(100), &up), Response::Inside(false));
 }
 
 #[test]
@@ -605,4 +633,225 @@ fn a_plain_window_shows_its_name_where_a_session_window_shows_its_sessions() {
     r.until("the session", |r| r.w.is_session());
     assert_eq!(r.daemon.seen(|s| s.reserves[0].name.clone()), "notes");
     assert_eq!(r.w.chrome_model().status.len(), 1, "the session's chip");
+}
+
+/// What `attach -t NAME --window` asks the instance for.
+fn asks(name: &str) -> WindowRequest {
+    WindowRequest {
+        session: Some(SessionWindow {
+            session: Some(name.into()),
+            ..SessionWindow::default()
+        }),
+        ..WindowRequest::default()
+    }
+}
+
+fn session(id: u64, name: &str, dormant: bool) -> SessionInfo {
+    SessionInfo {
+        id: crabitty_session_proto::ids::SessionId(id),
+        name: name.into(),
+        tabs: 1,
+        panes: 1,
+        cols: 80,
+        rows: 24,
+        policy: crabitty_session_proto::intent::SizePolicy::Smallest,
+        clients: 0,
+        created_ms: id,
+        last_attached_ms: None,
+        dormant,
+        tmux: false,
+    }
+}
+
+#[test]
+fn a_request_for_a_sessions_window_may_mean_an_open_window_of_that_name() {
+    let w = [
+        facts(1, "work", false, &[10]),
+        facts(2, "worker", false, &[20]),
+        facts(3, "notes", true, &[]),
+        facts(4, "mail", false, &[40]),
+    ];
+    let means = |r: &WindowRequest| window_named_by(&w, r);
+    // The window of that name, else the only one whose name starts so.
+    assert_eq!(means(&asks("work")), Some(WindowId(1)));
+    assert_eq!(means(&asks("worker")), Some(WindowId(2)));
+    assert_eq!(means(&asks("ma")), Some(WindowId(4)));
+    // Several start so: none of them is meant.
+    assert_eq!(means(&asks("wor")), None);
+    // A window that shows a session already is not handed over.
+    assert_eq!(means(&asks("notes")), None);
+    assert_eq!(means(&asks("no")), None);
+    assert_eq!(means(&asks("absent")), None);
+
+    // Only a session of this machine that exists already can be an open
+    // window: not another host's, not a paired device's, not a tmux
+    // server's, not a new one, not "the most recent one", and never an
+    // ordinary new window.
+    let with = |change: fn(&mut SessionWindow)| {
+        let mut r = asks("work");
+        change(r.session.as_mut().unwrap());
+        r
+    };
+    assert_eq!(means(&with(|s| s.host = Some("build".into()))), None);
+    assert_eq!(means(&with(|s| s.paired = Some("phone".into()))), None);
+    assert_eq!(means(&with(|s| s.tmux = true)), None);
+    assert_eq!(means(&with(|s| s.new = true)), None);
+    assert_eq!(means(&with(|s| s.session = None)), None);
+    assert_eq!(means(&with(|s| s.session = Some("tmux:work".into()))), None);
+    assert_eq!(means(&WindowRequest::default()), None);
+    // The role and the view do not matter.
+    assert_eq!(
+        means(&with(|s| {
+            s.read_only = true;
+            s.independent = true;
+        })),
+        Some(WindowId(1))
+    );
+}
+
+#[test]
+fn a_session_of_that_name_always_wins_over_a_window() {
+    let list = |names: &[&str]| -> Result<Vec<SessionInfo>, String> {
+        Ok(names
+            .iter()
+            .zip(1..)
+            .map(|(n, id)| session(id, n, false))
+            .collect())
+    };
+    assert!(names_a_session("work", &list(&["work"])));
+    assert!(names_a_session("wo", &list(&["mail", "work"])));
+    // Several sessions start so: the attach says which, the window is
+    // not taken instead.
+    assert!(names_a_session("wo", &list(&["work", "world"])));
+    assert!(!names_a_session("work", &list(&["mail"])));
+    assert!(!names_a_session("work", &list(&[])));
+    // A saved session that does not run is not attached by its name.
+    assert!(!names_a_session(
+        "work",
+        &Ok(vec![session(1, "work", true)])
+    ));
+    // No list (the session service does not run): no session.
+    assert!(!names_a_session("work", &Err("not running".into())));
+}
+
+/// A window, the listing its request waits for, and the request.
+fn claimed(
+    plan: Plan,
+    token: Option<&str>,
+) -> (
+    Rig,
+    std::sync::mpsc::Sender<Result<Vec<SessionInfo>, String>>,
+    WindowRequest,
+) {
+    let mut r = Rig::new(plan, &[ECHO]);
+    let pane = r.w.focused_pane();
+    r.ready(pane, "ready");
+    let mut request = asks(r.w.window_name());
+    request.activation_token = token.map(str::to_owned);
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.w.reach_claim(rx, request.clone());
+    (r, tx, request)
+}
+
+#[test]
+fn a_request_named_like_the_window_hands_it_over_and_shows_it() {
+    let (mut r, tx, _) = claimed(Plan::default(), Some("token-1"));
+    // Nothing happens before the sessions are known.
+    r.wake();
+    assert!(!r.w.handover_active() && r.host.presented.is_empty());
+    tx.send(Ok(vec![session(1, "another", false)])).unwrap();
+    r.until("the session", |r| r.w.is_session());
+    assert!(!r.host.closed, "the window stays open");
+    assert!(r.host.windows.is_empty(), "no second window opens");
+    assert_eq!(
+        r.host.presented,
+        [Some("token-1".to_owned())],
+        "the window is brought to the front with the launch's token"
+    );
+    assert!(!r.hung_up(), "the program was not signalled");
+}
+
+#[test]
+fn a_request_from_inside_the_window_is_not_refused_as_recursion() {
+    // The window is the session's window afterwards, not a view of the
+    // session inside itself: where the request came from does not matter.
+    let (mut r, tx, _) = claimed(Plan::default(), None);
+    tx.send(Err("The background session service is not running.".into()))
+        .unwrap();
+    r.until("the session", |r| r.w.is_session());
+    assert_eq!(r.host.presented, [None]);
+    assert!(r.host.windows.is_empty());
+}
+
+#[test]
+fn a_session_of_that_name_opens_in_its_own_window_as_before() {
+    let (mut r, tx, request) = claimed(Plan::default(), Some("token-2"));
+    let name = r.w.window_name().to_owned();
+    tx.send(Ok(vec![session(7, &name, false)])).unwrap();
+    r.wake();
+    assert_eq!(r.host.windows, [request]);
+    assert!(r.host.presented.is_empty());
+    assert!(!r.w.handover_active() && !r.w.is_session());
+    assert_eq!(r.w.banner(), None);
+    // The request is answered once.
+    r.wake();
+    assert_eq!(r.host.windows.len(), 1);
+}
+
+#[test]
+fn a_window_that_cannot_become_a_session_says_why_and_is_shown() {
+    let (mut r, tx, _) = claimed(
+        Plan {
+            connect: Some("The background session service is not running."),
+            ..Plan::default()
+        },
+        None,
+    );
+    tx.send(Ok(Vec::new())).unwrap();
+    r.until("the reason", |r| {
+        r.w.banner()
+            .is_some_and(|t| t.contains("The background session service is not running."))
+    });
+    assert!(!r.w.is_session());
+    assert!(r.host.windows.is_empty());
+    assert_eq!(r.host.presented, [None]);
+}
+
+#[test]
+fn requests_that_arrive_together_hand_the_window_over_once() {
+    let (mut r, tx, mut request) = claimed(Plan::default(), Some("first"));
+    request.activation_token = Some("second".into());
+    let (_unused, rx) = std::sync::mpsc::channel();
+    r.w.reach_claim(rx, request);
+    tx.send(Ok(Vec::new())).unwrap();
+    r.until("the session", |r| r.w.is_session());
+    assert_eq!(
+        r.host.presented,
+        [Some("first".to_owned()), Some("second".to_owned())]
+    );
+    assert_eq!(r.daemon.seen(|s| s.reserves.len()), 1, "one hand-over");
+    assert!(r.host.windows.is_empty());
+}
+
+#[test]
+fn a_window_that_became_a_session_meanwhile_lets_the_request_through() {
+    let (mut r, tx, request) = claimed(Plan::default(), None);
+    r.run("session_promote").expect("starts");
+    r.until("the session", |r| r.w.is_session());
+    // The list was made before the session existed.
+    tx.send(Ok(Vec::new())).unwrap();
+    r.wake();
+    assert_eq!(r.host.windows, [request]);
+    assert!(r.host.presented.is_empty());
+}
+
+#[test]
+fn a_request_without_a_way_to_list_sessions_opens_a_window_as_before() {
+    // No session connector is installed in these tests.
+    let mut r = Rig::new(Plan::default(), &[ECHO]);
+    let request = asks(r.w.window_name());
+    r.w.open_session_or_hand_over(&mut r.host, request.clone());
+    assert_eq!(r.host.windows, [request]);
+    r.wake();
+    assert!(!r.w.handover_active() && r.host.presented.is_empty());
 }

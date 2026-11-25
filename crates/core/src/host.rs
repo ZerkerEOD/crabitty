@@ -431,6 +431,15 @@ pub trait Host {
         let _ = (token, purpose);
     }
 
+    /// Bring this window to the front for a request from another launch
+    /// that turned out to mean this window (a plain window named where a
+    /// session was asked for). `activation_token` is the launching
+    /// program's, so the desktop lets the window take focus. The default
+    /// does nothing.
+    fn present_window(&mut self, activation_token: Option<&str>) {
+        let _ = activation_token;
+    }
+
     /// The core wants another window in this process (`new_window`, a
     /// tab dragged out, a single-instance request).
     fn request_window(&mut self, request: crate::instance::WindowRequest) {

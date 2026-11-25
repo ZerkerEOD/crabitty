@@ -49,6 +49,15 @@
 //! waits up to [`PROMOTE_REPLY_TIMEOUT`] for it and the client
 //! [`PROMOTE_RESPONSE_TIMEOUT`].
 //!
+//! Version 3 has a third request kind, appended after those two:
+//! [`Request::Inside`] asks whether the requesting process runs in one of
+//! the instance's plain windows. The request carries nothing; the server
+//! answers [`Response::Inside`] from the process id the operating system
+//! reports for the connection. The in-terminal client asks it before it
+//! offers to open its session as a window: a yes means that this instance
+//! shows the terminal the client runs in, so a window it opens appears in
+//! front of the user.
+//!
 //! **Roles.**
 //! - Client: [`connect`] (the launcher; on Windows also the single
 //!   executable before any window exists).
@@ -223,6 +232,10 @@ pub enum Request {
         /// its own panes would show the session inside itself.
         nested: bool,
     },
+    /// Version 3: does the requesting process run in one of the instance's
+    /// plain windows? The server finds out from the peer's process id; the
+    /// message carries nothing. Answered [`Response::Inside`].
+    Inside,
 }
 
 /// One plain window of the instance (version 3).
@@ -341,6 +354,9 @@ pub enum Response {
     /// Version 3, to [`Request::Promote`]: the window was handed over;
     /// this is the session's name.
     Promoted(String),
+    /// Version 3, to [`Request::Inside`]: whether the requesting process
+    /// runs in one of the instance's plain windows.
+    Inside(bool),
 }
 
 /// Why IPC failed. Every failure except `Incompatible` from a reachable
@@ -541,7 +557,7 @@ impl Request {
         match self {
             Self::Open(o) => o.check(),
             Self::OpenSession(o) => o.check(),
-            Self::Activate { .. } | Self::Windows => Ok(()),
+            Self::Activate { .. } | Self::Windows | Self::Inside => Ok(()),
             Self::Promote { window, name, .. } => {
                 let over = |s: &Option<String>| {
                     s.as_ref().is_some_and(|s| s.len() > MAX_WINDOW_NAME_BYTES)
@@ -569,7 +585,7 @@ impl Request {
         match self {
             Self::Open(_) | Self::Activate { .. } => 1,
             Self::OpenSession(_) => 2,
-            Self::Windows | Self::Promote { .. } => 3,
+            Self::Windows | Self::Promote { .. } | Self::Inside => 3,
         }
     }
 }
@@ -578,7 +594,7 @@ impl Response {
     /// Checks the caps of an answer (the client, before it believes one).
     pub fn check(&self) -> Result<(), IpcError> {
         let ok = match self {
-            Self::Done => true,
+            Self::Done | Self::Inside(_) => true,
             Self::Failed(m) => m.len() <= MAX_ARG_BYTES,
             Self::Windows(list) => {
                 list.len() <= MAX_WINDOWS
@@ -994,8 +1010,8 @@ mod tests {
             assert_eq!(read_request(&mut buf.as_slice(), 2).unwrap(), new);
             assert_eq!(read_request(&mut buf.as_slice(), 3).unwrap(), new);
         }
-        // The two new kinds exist only in version 3.
-        for r in [Request::Windows, promote()] {
+        // The new kinds exist only in version 3.
+        for r in [Request::Windows, promote(), Request::Inside] {
             let mut buf = Vec::new();
             write_frame(&mut buf, &r).unwrap();
             assert!(read_request(&mut buf.as_slice(), 1).is_err(), "{r:?}");
@@ -1022,11 +1038,26 @@ mod tests {
                 name: None,
                 nested: true,
             },
+            Request::Inside,
         ] {
             let mut buf = Vec::new();
             write_frame(&mut buf, &r).unwrap();
             assert_eq!(read_frame::<Request>(&mut buf.as_slice()).unwrap(), r);
         }
+        // Appended after the hand-over: the kinds before it keep their
+        // encodings.
+        assert_eq!(
+            postcard::to_stdvec(&Request::Inside).unwrap(),
+            [5],
+            "the sixth kind"
+        );
+        assert_eq!(
+            postcard::to_stdvec(&Response::Inside(true)).unwrap(),
+            [4, 1],
+            "the fifth answer"
+        );
+        assert!(Request::Inside.check().is_ok());
+        assert_eq!(Request::Inside.response_timeout(), RESPONSE_TIMEOUT);
         assert_eq!(
             postcard::to_stdvec(&Request::Windows).unwrap(),
             [3],
@@ -1053,6 +1084,8 @@ mod tests {
                 },
             ]),
             Response::Promoted("default-1".into()),
+            Response::Inside(true),
+            Response::Inside(false),
         ] {
             let mut buf = Vec::new();
             write_frame(&mut buf, &a).unwrap();

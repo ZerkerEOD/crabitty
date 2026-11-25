@@ -140,7 +140,9 @@ pub(super) struct TestHost {
     pub(super) quits: u32,
     clipboard: Vec<(ClipboardKind, String)>,
     reads: Vec<(ClipboardKind, ClipboardToken)>,
-    windows: Vec<crate::instance::WindowRequest>,
+    pub(super) windows: Vec<crate::instance::WindowRequest>,
+    /// The activation tokens the window was brought to the front with.
+    pub(super) presented: Vec<Option<String>>,
 }
 
 impl TestHost {
@@ -178,6 +180,9 @@ impl Host for TestHost {
     }
     fn request_window(&mut self, r: crate::instance::WindowRequest) {
         self.windows.push(r);
+    }
+    fn present_window(&mut self, token: Option<&str>) {
+        self.presented.push(token.map(str::to_owned));
     }
     fn ask_close(&mut self, id: PromptId, p: &crate::ClosePrompt) -> bool {
         if self.close_dialog {

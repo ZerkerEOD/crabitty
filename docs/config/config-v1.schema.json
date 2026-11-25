@@ -315,7 +315,8 @@
         "redraw",
         "key_help",
         "monitor_activity",
-        "monitor_silence"
+        "monitor_silence",
+        "open_as_window"
       ]
     },
     "ClientCaps": {

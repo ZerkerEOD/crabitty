@@ -87,7 +87,12 @@ impl H {
     /// A session of 80 × 23 with tab 1 split into panes 1 | 2 (2 focused)
     /// and tab 2 holding pane 3.
     fn session() -> Self {
-        let mut h = Self::new();
+        Self::session_in(caps())
+    }
+
+    /// [`H::session`] in an outer terminal of these capabilities.
+    fn session_in(caps: OuterCaps) -> Self {
+        let mut h = Self::with(AppConfig::default(), caps, 80, 24);
         h.push(Update::Size { cols: 80, rows: 23 });
         let t1 = fake::split_tab(1, 1, 2, 80, 23);
         let l = t1.tree.layout([0, 0, 80, 23], &CELL_PARAMS);
@@ -475,6 +480,162 @@ fn help_and_redraw() {
     h.type_bytes(b"\x02r");
     assert!(h.app.take_redraw_request());
     assert!(!h.frame().is_empty(), "full repaint");
+}
+
+/// The outer terminal answered the version query as this product does.
+fn own_terminal() -> OuterCaps {
+    OuterCaps {
+        version: Some(format!("{}(1.2.3)", crabitty_brand::BINARY_NAME)),
+        ..caps()
+    }
+}
+
+#[test]
+fn the_window_key_is_asked_for_only_in_this_products_terminal() {
+    // No answer to the version query, another terminal, and a name that
+    // only starts like this product's: the link is not even asked.
+    for version in [
+        None,
+        Some("kitty(0.40.1)".to_owned()),
+        Some(format!("{}-like(1.2.3)", crabitty_brand::BINARY_NAME)),
+        Some(crabitty_brand::BINARY_NAME.to_owned()),
+    ] {
+        let mut h = H::session_in(OuterCaps {
+            version: version.clone(),
+            ..caps()
+        });
+        assert_eq!(h.s().offers, 0, "{version:?}");
+        h.type_bytes(b"\x02w");
+        h.frame();
+        assert_eq!(h.s().opens, 0, "{version:?}");
+        assert!(
+            h.row(23)
+                .contains("this session cannot be opened as a window from here"),
+            "{version:?}: {:?}",
+            h.row(23)
+        );
+        assert!(h.app.exit().is_none());
+        h.type_bytes(b"\x02?");
+        h.frame();
+        assert!(h.screen().contains("d detach"), "{}", h.screen());
+        assert!(!h.screen().contains("open_as_window"), "{}", h.screen());
+    }
+}
+
+#[test]
+fn the_window_key_waits_for_the_links_offer() {
+    let mut h = H::session_in(own_terminal());
+    assert_eq!(h.s().offers, 1, "asked once at the start");
+    // Not answered yet, and then answered no: the key does nothing and is
+    // not listed.
+    for answer in [None, Some(false)] {
+        if let Some(a) = answer {
+            h.push(Update::WindowOffer(a));
+            h.poll();
+        }
+        h.type_bytes(b"\x02w");
+        h.frame();
+        assert_eq!(h.s().opens, 0, "{answer:?}");
+        assert!(
+            h.row(23).contains("cannot be opened as a window"),
+            "{answer:?}: {:?}",
+            h.row(23)
+        );
+        h.type_bytes(b"\x02?");
+        h.frame();
+        assert!(!h.screen().contains("open_as_window"), "{}", h.screen());
+        h.type_bytes(b"x");
+    }
+    assert!(h.app.exit().is_none());
+    assert!(!h.s().detached);
+    assert_eq!(h.s().offers, 1);
+}
+
+#[test]
+fn the_window_key_opens_the_window_and_detaches() {
+    let mut h = H::session_in(own_terminal());
+    h.push(Update::WindowOffer(true));
+    h.poll();
+    h.type_bytes(b"\x02?");
+    h.frame();
+    assert!(h.screen().contains("w open_as_window"), "{}", h.screen());
+    h.type_bytes(b"x");
+    h.type_bytes(b"\x02w");
+    h.frame();
+    assert_eq!(h.s().opens, 1);
+    assert!(
+        h.row(23).contains("opening this session in a window"),
+        "{:?}",
+        h.row(23)
+    );
+    // Still attached until the request is accepted; a second press does
+    // not ask twice.
+    assert!(h.app.exit().is_none());
+    assert!(!h.s().detached);
+    h.type_bytes(b"\x02w");
+    assert_eq!(h.s().opens, 1);
+    h.push(Update::WindowOpened(Ok(())));
+    h.poll();
+    assert_eq!(h.app.exit(), Some(&Exit::Detached));
+    assert!(h.s().detached);
+}
+
+#[test]
+fn a_window_that_was_not_opened_keeps_the_client_attached() {
+    let mut h = H::session_in(own_terminal());
+    h.push(Update::WindowOffer(true));
+    h.poll();
+    h.type_bytes(b"\x02w");
+    h.push(Update::WindowOpened(Err("nothing answered".into())));
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23)
+            .contains("the window was not opened: nothing answered"),
+        "{:?}",
+        h.row(23)
+    );
+    assert!(h.app.exit().is_none());
+    assert!(!h.s().detached);
+    // The key works again afterwards.
+    h.type_bytes(b"\x02w");
+    assert_eq!(h.s().opens, 2);
+    h.push(Update::WindowOpened(Ok(())));
+    h.poll();
+    assert_eq!(h.app.exit(), Some(&Exit::Detached));
+}
+
+#[test]
+fn an_answer_nobody_asked_for_does_not_detach() {
+    let mut h = H::session_in(own_terminal());
+    h.push(Update::WindowOffer(true));
+    h.push(Update::WindowOpened(Ok(())));
+    h.poll();
+    assert!(h.app.exit().is_none());
+    assert!(!h.s().detached);
+    assert_eq!(h.s().opens, 0);
+}
+
+#[test]
+fn the_window_key_can_be_bound_to_another_key() {
+    let mut cfg = crabitty_config::Config::default();
+    cfg.client.prefix_keys.insert(
+        "W".into(),
+        crabitty_config::remote::ClientAction::parse("open_as_window").unwrap(),
+    );
+    cfg.client.prefix_keys.insert(
+        "w".into(),
+        crabitty_config::remote::ClientAction::parse("none").unwrap(),
+    );
+    let (cfg, warnings) = AppConfig::from_config(&cfg, &own_terminal());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let mut h = H::with(cfg, own_terminal(), 80, 24);
+    h.push(Update::WindowOffer(true));
+    h.poll();
+    h.type_bytes(b"\x02w");
+    assert_eq!(h.s().opens, 0);
+    h.type_bytes(b"\x02W");
+    assert_eq!(h.s().opens, 1);
 }
 
 #[test]

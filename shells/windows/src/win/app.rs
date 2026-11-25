@@ -615,6 +615,9 @@ impl App {
                 .collect();
             let answer = match &inc.request {
                 WindowsRequest::List => reach::listing(&facts),
+                // The in-terminal client that asks is not built for this
+                // system, and the parents of a process are not read here.
+                WindowsRequest::Inside => Response::Inside(false),
                 WindowsRequest::Promote(p) => Response::Failed(
                     match reach::pick(
                         &facts,

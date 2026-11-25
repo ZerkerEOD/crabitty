@@ -68,6 +68,13 @@ window closes. On Linux such a window can become a session without restarting an
   or a unique prefix), makes that window a session, keeps the window open, and attaches as
   usual. Run from inside that same window it is refused, because the session would show
   itself; `--nested` does it anyway.
+- `crabitty attach -t NAME --window`, when no session matches `NAME` and an open window does,
+  makes that window a session where it is and brings it to the front. No second window opens:
+  the window is the session's window from then on. This also works from inside that window. A
+  session of that name always comes first and opens in a window of its own, as usual. If the
+  window cannot become a session, a banner in the window says why (the command has returned by
+  then). `-r` and `--independent` do not change that window: it stays the window you type in.
+  With `-H HOST`, and for a paired device, only sessions are looked for.
 - `crabitty promote -t NAME` makes the window a session without attaching and prints the
   session's name. The window stays open as a window of that session; with `--close` it closes
   once the session has its programs. `--name NEW` gives the session another name than the
@@ -148,6 +155,7 @@ default. Press the prefix, then a key:
 | `[` | copy mode |
 | `/` | search (copy mode with its search prompt) |
 | `s` | session picker |
+| `w` | open the session as a window (see below) |
 | `:` | command palette |
 | `r` | redraw |
 | `?` | key help |
@@ -162,6 +170,23 @@ prefix = "ctrl+a"            # or "none" for no prefix
 "v" = "split_right"
 "x" = "none"                 # remove a default binding
 ```
+
+### Opening the session as a window
+
+When the client runs in a Crabitty window on this machine, the prefix and then `w`
+(`open_as_window`) opens the session in a session window, as `crabitty attach -t NAME --window`
+would, and detaches the client. A read-only attach (`-r`) and `--independent` carry over to the
+window. If the window cannot be asked for, the client stays attached and its status line says
+why.
+
+The key is offered, and listed in the key help, only where the window would appear in front of
+you: the session belongs to this machine's own session service, and the running Crabitty finds
+the client in one of its ordinary windows. It does not take the client's word for that: it reads
+the asking process from its own local socket, the same way `promote` finds its window. So the
+key is not offered over SSH (`-H HOST`, or a client that itself runs on another machine), for a
+session on a paired device, for a tmux server, inside a session window's pane, inside another
+terminal program or a terminal multiplexer, or when no Crabitty window is running. Where it is
+not offered, pressing it says that the session cannot be opened as a window from there.
 
 ## Copy mode
 

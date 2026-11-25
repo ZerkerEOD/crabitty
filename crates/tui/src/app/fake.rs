@@ -32,6 +32,10 @@ pub struct Script {
     pub lists: usize,
     /// `independent_focus` calls.
     pub independent: Vec<(TabId, PaneId)>,
+    /// `window_offer` calls.
+    pub offers: usize,
+    /// `open_window` calls.
+    pub opens: usize,
     next: u64,
 }
 
@@ -93,6 +97,12 @@ impl ClientLink for FakeLink {
     }
     fn independent_focus(&self, tab: TabId, pane: PaneId) {
         guard(&self.0).independent.push((tab, pane));
+    }
+    fn window_offer(&self) {
+        guard(&self.0).offers += 1;
+    }
+    fn open_window(&self) {
+        guard(&self.0).opens += 1;
     }
 }
 
