@@ -1313,7 +1313,10 @@ fn apply_hands_the_file_and_the_hash_of_what_was_read_to_the_running_instance() 
     // By name: one of the user's own layouts, which needs no trust.
     s.answers(Ok(Response::LayoutApplied(both_opened())));
     let ran = s.run(&["apply", "dev"]);
-    assert_eq!((ran.code, ran.out.as_str(), ran.err.as_str()), (0, lines, ""));
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err.as_str()),
+        (0, lines, "")
+    );
     assert_eq!(s.asked(), [apply_of(&own, DEV, true)]);
     assert!(s.started().is_empty());
 
@@ -1458,7 +1461,10 @@ fn a_file_that_cannot_be_used_is_not_handed_to_anyone() {
         let ran = s.answer(&["apply", text_of(&project)], answer);
         assert_eq!(ran.code, EXIT_REFUSED, "{answer:?}");
         assert!(ran.err.contains(TRUST_QUESTION), "{:?}", ran.err);
-        assert!(ran.err.contains("was not trusted, because the answer was not yes."));
+        assert!(
+            ran.err
+                .contains("was not trusted, because the answer was not yes.")
+        );
         assert!(s.kept_to_itself(), "{answer:?}");
     }
     assert!(!s.store().exists());
@@ -1561,10 +1567,7 @@ fn apply_with_json_prints_one_object_whatever_happens() {
     let object = json(&ran.out);
     assert_eq!(object["ok"], true);
     assert_eq!(object["windows"][0]["name"], "api");
-    assert_eq!(
-        object["windows"][0]["note"],
-        "\"}\n{\"ok\":false\r\x1b[2K"
-    );
+    assert_eq!(object["windows"][0]["note"], "\"}\n{\"ok\":false\r\x1b[2K");
     // A name that no window can have is an answer that is not believed.
     let mut named = both_opened();
     named.windows[0].name = Some("\"}\n{\"ok\":false".to_owned());
@@ -1590,7 +1593,10 @@ fn apply_with_no_instance_running_starts_one_with_the_path_and_the_hash() {
 
     // The exit status is the one of the start.
     let ran = s.run(&["apply", "dev"]);
-    assert_eq!((ran.code, ran.out.as_str(), ran.err.as_str()), (STARTED, "", ""));
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err.as_str()),
+        (STARTED, "", "")
+    );
     assert_eq!(s.asked(), [apply_of(&own, DEV, true)]);
     assert_eq!(
         s.started(),
@@ -1718,7 +1724,14 @@ fn save_writes_the_open_windows_as_a_private_layout_file() {
 
     // `--force` replaces it, with the programs when they were asked for,
     // and with the window that was asked for.
-    let ran = s.run(&["save", "work", "--force", "--with-commands", "--window", "api"]);
+    let ran = s.run(&[
+        "save",
+        "work",
+        "--force",
+        "--with-commands",
+        "--window",
+        "api",
+    ]);
     assert_eq!(ran.code, 0, "{}", ran.err);
     assert_eq!(
         ran.out,
@@ -1882,7 +1895,9 @@ fn a_text_that_is_not_a_harmless_layout_is_never_written_or_printed() {
         (
             huge.as_str(),
             false,
-            format!("{BIN}: the running {product} gave an answer that does not fit the question.\n"),
+            format!(
+                "{BIN}: the running {product} gave an answer that does not fit the question.\n"
+            ),
         ),
         // A program nobody asked for.
         (
@@ -1929,7 +1944,10 @@ fn a_layout_is_written_whole_or_not_at_all_and_never_over_another() {
     // file is ready: the file that took it stays.
     std::fs::write(layouts.join("a.toml"), "theirs").unwrap();
     assert!(!write_layout_file(&layouts, "a.toml", b"ours", false).unwrap());
-    assert_eq!(std::fs::read_to_string(layouts.join("a.toml")).unwrap(), "theirs");
+    assert_eq!(
+        std::fs::read_to_string(layouts.join("a.toml")).unwrap(),
+        "theirs"
+    );
     assert_eq!(dir.layouts(), ["a.toml"]);
     // Asked to replace, it replaces the name, not what a link points at.
     std::fs::remove_file(layouts.join("a.toml")).unwrap();

@@ -41,8 +41,8 @@ use crabitty_config::layout::{
 use crabitty_config::layout_trust::{self, TrustKey, TrustStore};
 use crabitty_ipc::{
     ApplyLayout, LayoutOutcome, LayoutReport, LayoutSaved, LayoutWindowReport,
-    MAX_LAYOUT_LINE_BYTES, MAX_LAYOUT_LINES, MAX_LAYOUT_PATH_BYTES, MAX_LAYOUT_WINDOWS,
-    SaveLayout, SavedLayout,
+    MAX_LAYOUT_LINE_BYTES, MAX_LAYOUT_LINES, MAX_LAYOUT_PATH_BYTES, MAX_LAYOUT_WINDOWS, SaveLayout,
+    SavedLayout,
 };
 use crabitty_session_proto::ids as wire;
 use crabitty_session_proto::intent::{Axis, SizePolicy};
@@ -1509,11 +1509,17 @@ pub fn report_json(report: &LayoutReport) -> String {
         let _ = write!(
             json,
             "{{\"name\":{},\"kind\":\"{}\",\"placed\":{},\"not_placed\":{},\"note\":{}}}",
-            window.name.as_deref().map_or_else(|| "null".to_owned(), json_string),
+            window
+                .name
+                .as_deref()
+                .map_or_else(|| "null".to_owned(), json_string),
             if window.session { "session" } else { "plain" },
             list(&window.placed),
             list(&window.not_placed),
-            window.note.as_deref().map_or_else(|| "null".to_owned(), json_string),
+            window
+                .note
+                .as_deref()
+                .map_or_else(|| "null".to_owned(), json_string),
         );
     }
     let _ = write!(json, "],\"programs\":{}", report.programs);

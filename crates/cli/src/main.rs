@@ -109,6 +109,12 @@ fn main() -> ExitCode {
     };
     #[cfg(windows)]
     {
+        if options.layout.is_some() {
+            // No instance opens a layout file here yet: a plain window in
+            // its place would be an answer the command did not ask for.
+            attach_console();
+            return crabitty_launch::layout_start_refused();
+        }
         run_windows(options, start)
     }
     #[cfg(not(windows))]

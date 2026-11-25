@@ -118,6 +118,15 @@ fn start_instance(_args: &[OsString]) -> u8 {
     exit_code::FAILURE
 }
 
+/// A start that was given a layout file to open, on a system where no
+/// instance opens one yet: says so and opens no window. The exit status
+/// of that.
+#[cfg(not(unix))]
+#[must_use]
+pub fn layout_start_refused() -> ExitCode {
+    ExitCode::from(start_instance(&[]))
+}
+
 /// A start that opens a layout file found an instance running after all
 /// (it started between the command's question and this process): the
 /// file is handed to it, its answer is printed, and this is the exit
@@ -1136,10 +1145,9 @@ fn not_answered(answer: Result<Response, IpcError>) -> Failure {
                  this command again."
             ),
         ),
-        Err(IpcError::NoInstance | IpcError::Unsupported) => Failure::new(
-            exit_code::NOT_RUNNING,
-            format!("{product} is not running."),
-        ),
+        Err(IpcError::NoInstance | IpcError::Unsupported) => {
+            Failure::new(exit_code::NOT_RUNNING, format!("{product} is not running."))
+        }
         Err(e) => Failure::new(
             exit_code::FAILURE,
             format!(

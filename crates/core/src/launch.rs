@@ -1969,7 +1969,13 @@ mod tests {
         let args = start.gui_args();
         assert_eq!(
             args,
-            ["--layout-file", "/w/dev layout.toml", "--layout-hash", &hex, "--layout-own"]
+            [
+                "--layout-file",
+                "/w/dev layout.toml",
+                "--layout-hash",
+                &hex,
+                "--layout-own"
+            ]
         );
         let Ok(Invocation::Run(o)) = parse_args(args) else {
             panic!("the options of a layout start parse");
@@ -1994,11 +2000,42 @@ mod tests {
             &["--layout-file", "dev.toml", "--layout-hash", &hex],
             &["--layout-file", &long, "--layout-hash", &hex],
             &["--layout-file", "/w/dev.toml", "--layout-hash", "0f"],
-            &["--layout-file", "/w/dev.toml", "--layout-hash", &"0g".repeat(32)],
-            &["--layout-file", "/w/dev.toml", "--layout-hash", &hex, "--tab"],
-            &["--layout-file", "/w/dev.toml", "--layout-hash", &hex, "--session"],
-            &["--layout-file", "/w/dev.toml", "--layout-hash", &hex, "--profile", "p"],
-            &["--layout-file", "/w/dev.toml", "--layout-hash", &hex, "-e", "sh"],
+            &[
+                "--layout-file",
+                "/w/dev.toml",
+                "--layout-hash",
+                &"0g".repeat(32),
+            ],
+            &[
+                "--layout-file",
+                "/w/dev.toml",
+                "--layout-hash",
+                &hex,
+                "--tab",
+            ],
+            &[
+                "--layout-file",
+                "/w/dev.toml",
+                "--layout-hash",
+                &hex,
+                "--session",
+            ],
+            &[
+                "--layout-file",
+                "/w/dev.toml",
+                "--layout-hash",
+                &hex,
+                "--profile",
+                "p",
+            ],
+            &[
+                "--layout-file",
+                "/w/dev.toml",
+                "--layout-hash",
+                &hex,
+                "-e",
+                "sh",
+            ],
         ] {
             assert!(parse(wrong).is_err(), "{wrong:?}");
         }
