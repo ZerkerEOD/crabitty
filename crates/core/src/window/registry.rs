@@ -1,0 +1,179 @@
+//! What a window tells the process's window registry
+//! ([`crate::window_registry`]): what it shows, each time that changes, so
+//! the next start can open it again.
+//!
+//! Every hook in the window code is one call into this file, and every one
+//! returns at once while recording is off. A report holds the window's name,
+//! its tabs and splits, its size in cells and its state, and for each pane
+//! the profile, whether it was started with a command of its own, and where
+//! to read its folder. It holds no title, no command line and no program
+//! name; what the layout document carries of those is removed by the
+//! recorder before a write.
+
+use crabitty_session_proto::ids as wire;
+use crabitty_session_proto::layout::PaneFacts;
+use crabitty_session_proto::msg::{Role, ViewMode};
+
+use super::TerminalWindow;
+use super::actions::local_host_name;
+use crate::input::InputEvent;
+use crate::layout::PaneId;
+use crate::session_layout::IdentityIds;
+use crate::window_registry::{
+    Mark, PaneSnapshot, Recorder, SnapshotKind, WindowSnapshot, WindowState,
+};
+
+/// What the layout document is given for a pane: its id only.
+fn blank_facts(pane: PaneId) -> PaneFacts {
+    PaneFacts {
+        pane: wire::PaneId(pane.0),
+        instance: wire::Instance(1),
+        profile: None,
+        program: String::new(),
+        integrated: false,
+        exited: None,
+        command_since_ms: None,
+        program_running: None,
+        monitor_activity: false,
+        monitor_silence_s: 0,
+    }
+}
+
+impl TerminalWindow {
+    /// The process's recorder while recording is on.
+    fn recorder(&self) -> Option<&Recorder> {
+        let registry = self.process.window_registry();
+        registry.is_on().then_some(registry)
+    }
+
+    /// Reports this window to the process's window registry: a write is
+    /// due. [`Instance::attach`](crate::instance::Instance::attach) calls
+    /// it when the window opens; a shell calls it for every open window
+    /// after it turned recording on. Nothing happens while recording is
+    /// off.
+    pub fn record_window(&self) {
+        self.record(Mark::Dirty);
+    }
+
+    /// The window's tabs, splits, state or kind may have changed: a write
+    /// is due if they did.
+    pub(super) fn record_sync(&self) {
+        self.record(Mark::IfChanged);
+    }
+
+    /// A frame is drawn; `settled`: no pane waits for a size. A write is
+    /// due once the window's size in cells differs from the recorded one
+    /// and has stopped changing.
+    pub(super) fn record_resized(&self, settled: bool) {
+        let Some(registry) = self.recorder() else {
+            return;
+        };
+        let (cols, rows) = self.available_cells();
+        if settled && registry.cells_differ(self.id, cols, rows) {
+            self.record(Mark::IfChanged);
+        }
+    }
+
+    /// A program of this window reported its folder.
+    pub(super) fn record_folder_reported(&self) {
+        if self.session.is_none() {
+            self.record(Mark::Dirty);
+        }
+    }
+
+    /// The user typed: the folders of this process's panes are looked at
+    /// again within a minute.
+    pub(super) fn record_input(&self, event: &InputEvent) {
+        if matches!(event, InputEvent::Key(_) | InputEvent::Ime(_)) && self.session.is_none() {
+            self.process.window_registry().note_input();
+        }
+    }
+
+    /// The window closes.
+    pub(super) fn record_closed(&self) {
+        self.process
+            .window_registry()
+            .window_closed_by_user(self.id);
+    }
+
+    /// Every pane of this window now runs in the local session `name`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn record_handed_over(&self, name: &str) {
+        self.process.window_registry().handed_over(self.id, name);
+    }
+
+    fn record(&self, mark: Mark) {
+        if let Some(registry) = self.recorder() {
+            registry.window_changed(self.id, self.registry_snapshot(), mark);
+        }
+    }
+
+    fn registry_snapshot(&self) -> WindowSnapshot {
+        let (cols, rows) = self.available_cells();
+        let kind = match self.session.as_ref().map(|s| &s.info) {
+            Some(info) => {
+                let name = info.name.clone();
+                if info.tmux {
+                    SnapshotKind::Tmux {
+                        name: name.strip_prefix("tmux:").unwrap_or(&name).to_owned(),
+                    }
+                } else if let Some(host) = &info.alias {
+                    SnapshotKind::Remote {
+                        host: host.clone(),
+                        name,
+                    }
+                } else {
+                    SnapshotKind::Session {
+                        name,
+                        read_only: info.role == Role::ReadOnly,
+                        independent: info.view == ViewMode::Independent,
+                    }
+                }
+            }
+            None => self.plain_snapshot(),
+        };
+        let mut snap = WindowSnapshot::new(kind, cols, rows);
+        snap.state = if self.fullscreen {
+            WindowState::Fullscreen
+        } else if self.maximized {
+            WindowState::Maximized
+        } else {
+            WindowState::Normal
+        };
+        snap
+    }
+
+    fn plain_snapshot(&self) -> SnapshotKind {
+        let layout = self.model.layout();
+        let ours = local_host_name().unwrap_or_default();
+        let panes = layout
+            .pane_ids()
+            .into_iter()
+            .filter_map(|id| {
+                let st = self.panes.get(&id)?;
+                // What the program reported is taken only for this machine
+                // and as an absolute path; the recorder checks its length
+                // and its characters, and whoever restores checks that it
+                // exists.
+                let reported = st
+                    .cwd
+                    .as_ref()
+                    .and_then(|wd| {
+                        crate::integration::validated_cwd_with(wd, &ours, false, &|_| true)
+                    })
+                    .and_then(|p| p.into_os_string().into_string().ok());
+                Some(PaneSnapshot {
+                    pane: id.0,
+                    custom_program: st.pane.custom_program(),
+                    probe: st.pane.folder_probe(),
+                    reported,
+                })
+            })
+            .collect();
+        SnapshotKind::Plain {
+            name: self.window_name().to_owned(),
+            layout: layout.to_doc(&IdentityIds, &blank_facts),
+            panes,
+        }
+    }
+}

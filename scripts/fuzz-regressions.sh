@@ -20,4 +20,5 @@ cargo test -p crabitty-session-proto -p crabitty-tui -p crabitty-tmux-cc -p crab
     -p crabitty-mobile-push \
     -p crabitty-crypto -p crabitty-ws -p crabitty-qr -p crabitty-pairing -p crabitty-grant \
     -p crabitty-session-client -p crabitty-broker-client -p crabitty-sync \
+    -p crabitty-core \
     --test fuzz_replay

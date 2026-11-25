@@ -49,12 +49,20 @@ serde.workspace = true
 # 128 bits from the operating system's random source. Already in the
 # graph through the plugin host; MIT OR Apache-2.0 (ADR 0128).
 getrandom = "0.2.17"
+# The check sum of a window record file (window-restore spec 2.5): SHA-256
+# of the body, as the session daemon's layout files have. Pure Rust, a
+# workspace dependency already (session-proto's codec, session-client);
+# MIT OR Apache-2.0.
+sha2.workspace = true
 
 # The startup trace reads CLOCK_MONOTONIC, CLOCK_BOOTTIME and the clock tick
 # rate through rustix's safe wrappers (already in the graph through the pty
 # crate; ADR 0117 clock).
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true, features = ["std", "time", "param"] }
+# `fs` and `process`: a window record file is opened without following a
+# link and without blocking, and its owner is compared with this user
+# (window-restore spec 2.5).
+rustix = { workspace = true, features = ["std", "time", "param", "fs", "process"] }
 
 [dev-dependencies]
 # The generated test fonts for window and end-to-end tests (spec 13.2).

@@ -1,0 +1,43 @@
+# cargo-fuzz project for crabitty-core.
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
+# never see libFuzzer. Each target's body is in the crate itself
+# (`crabitty_core::window_registry::fuzz::<target>`), and the crate's stable
+# replay test also runs it over `seeds/` and `regressions/`. The crate is
+# built without its desktop feature: the bodies need none of the window code.
+#
+#   cargo +nightly fuzz run registry_decode --fuzz-dir crates/core/fuzz -- \
+#       -max_total_time=600 crates/core/fuzz/corpus/registry_decode \
+#       crates/core/fuzz/seeds/registry_decode
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "crabitty-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+crabitty-core = { path = "..", default-features = false }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "registry_decode"
+path = "fuzz_targets/registry_decode.rs"
+test = false
+doc = false
+bench = false

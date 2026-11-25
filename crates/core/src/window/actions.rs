@@ -811,6 +811,7 @@ impl TerminalWindow {
         }
         self.panes.insert(id, st);
         self.model.set_profile(id, req.profile.clone());
+        self.record_window();
     }
 
     /// Starts a pane: the spawner when one is set, else a local PTY with

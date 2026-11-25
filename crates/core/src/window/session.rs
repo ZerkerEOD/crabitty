@@ -339,6 +339,7 @@ impl TerminalWindow {
         let waker = self.pane().waker().clone();
         self.session = Some(Box::new(SessionView::new(link, waker)));
         self.sync_plugin_session();
+        self.record_window();
         self.chrome_update(host);
         self.pane().waker().wake();
     }
@@ -626,6 +627,9 @@ impl TerminalWindow {
         let info = s.link.info();
         let mut redraw = info != s.info;
         s.info = info;
+        if redraw {
+            self.record_sync();
+        }
         // Plugin channel traffic first, on every wake (the requests filed
         // for this window go out through its link; the link's channel
         // updates go to the plugin host); the rest is the window's.

@@ -98,6 +98,7 @@ pub mod trace;
 pub mod tray;
 #[cfg(feature = "desktop")]
 mod window;
+pub mod window_registry;
 
 pub use error::CoreError;
 pub use host::{

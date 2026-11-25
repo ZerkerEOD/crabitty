@@ -271,7 +271,9 @@ impl TerminalWindow {
     /// the session name rule ([`valid_name`]) or that another window of
     /// this process has.
     pub fn set_window_name(&mut self, name: &str) -> bool {
-        self.name.set(name)
+        let renamed = self.name.set(name);
+        self.record_sync();
+        renamed
     }
 
     /// Names the window after its first pane's profile.
@@ -1204,6 +1206,7 @@ mod linux {
                         );
                         return;
                     }
+                    self.record_handed_over(&name);
                     let held = self.panes.values().any(super::PaneState::holds_input);
                     if then == Then::Close && !held {
                         self.promote = None;
