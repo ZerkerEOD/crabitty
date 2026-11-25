@@ -1146,6 +1146,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
         injected: Vec::new(),
         waker,
         listener,
+        restore: super::restore::Start::none(),
     });
     say(
         &lines,

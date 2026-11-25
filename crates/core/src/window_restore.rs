@@ -836,6 +836,13 @@ mod files {
         pub fn into_orphans(self) -> Vec<Orphan> {
             self.orphans
         }
+
+        /// The plan, for a [`Run`](super::Run), and the held records, for
+        /// [`finish`].
+        #[must_use]
+        pub fn into_parts(self) -> (Plan, Vec<Orphan>) {
+            (self.plan, self.orphans)
+        }
     }
 
     /// Ends a restore whose windows are open: each record is first named

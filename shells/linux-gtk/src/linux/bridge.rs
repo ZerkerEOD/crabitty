@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! before gtk::init:  Startup::load ─► Startup::spawn_pane (or failed_pane)
-//! after gtk::init:   Startup::load_fonts(scale) ─► Startup::surface_size_for
+//! after gtk::init:   Startup::load_fonts(scale) ─► Startup::surface_size_of
 //!                    (sizes the window) ─► TerminalWindow::create_with_fonts
 //! ```
 //!
@@ -98,29 +98,44 @@ pub(crate) fn initial_scale(display: &gdk::Display) -> f64 {
     }
 }
 
+/// A window that starts no program by itself: its one pane is an empty
+/// placeholder until the window is filled from a record of an earlier
+/// run (`TerminalWindow::restore_plain`).
+pub(crate) fn prepare_blank(startup: Startup, waker: Arc<dyn Waker>) -> Prepared {
+    let pane = TerminalWindow::session_placeholder(&startup.config, "", waker);
+    Prepared {
+        startup,
+        pane,
+        spawn_error: None,
+        session: None,
+    }
+}
+
 /// Loads the primary font at the display's initial scale and builds the
 /// terminal window. Returns it with the window's default size in logical
 /// pixels: the configured grid plus the strip when it shows from the
 /// start (a drawn caption on this display, `tabs.show = "always"`).
-pub(crate) fn build(
+///
+/// A window that comes back has `tabs` tabs and, when `grid` is given,
+/// that many columns and rows instead of the configured size. A recorded
+/// size never makes a window larger than the largest monitor.
+pub(crate) fn build_sized(
     prepared: Prepared,
     display: &gdk::Display,
+    grid: Option<(u16, u16)>,
+    tabs: usize,
 ) -> Result<(TerminalWindow, (i32, i32)), CoreError> {
     let Prepared { startup, pane, .. } = prepared;
-    build_from(startup, pane, display)
-}
-
-/// [`build`] from its parts.
-fn build_from(
-    startup: Startup,
-    pane: Pane,
-    display: &gdk::Display,
-) -> Result<(TerminalWindow, (i32, i32)), CoreError> {
     let scale = Scale(initial_scale(display) as f32);
     let fonts = startup.load_fonts(scale)?;
     let decorated = startup.config.window.decorations == crabitty_config::model::Decorations::Auto;
     let caption = super::chrome::display_caption_mode(display, decorated);
-    let (w, h) = startup.surface_size_for(&fonts, scale, caption);
+    let (mut w, mut h) = startup.surface_size_of(&fonts, scale, caption, grid, tabs);
+    if grid.is_some() {
+        let (max_w, max_h) = largest_monitor(display, f64::from(scale.0));
+        w = w.min(max_w);
+        h = h.min(max_h);
+    }
     let logical = logical_size((w, h), f64::from(scale.0));
     let surface = SurfaceSize {
         width: w,
@@ -131,6 +146,47 @@ fn build_from(
         TerminalWindow::create_with_fonts(startup, pane, fonts, surface),
         logical,
     ))
+}
+
+/// The bound when no monitor is known.
+const LARGEST_SURFACE: (u32, u32) = (7680, 4320);
+
+/// The size of the largest monitor in physical pixels at `scale`.
+fn largest_monitor(display: &gdk::Display, scale: f64) -> (u32, u32) {
+    let monitors = display.monitors();
+    let mut best: Option<(u32, u32)> = None;
+    for i in 0..monitors.n_items() {
+        let Some(monitor) = monitors.item(i).and_downcast::<gdk::Monitor>() else {
+            continue;
+        };
+        let g = monitor.geometry();
+        let size = bounded_surface((g.width(), g.height()), scale);
+        if best
+            .is_none_or(|b| u64::from(size.0) * u64::from(size.1) > u64::from(b.0) * u64::from(b.1))
+        {
+            best = Some(size);
+        }
+    }
+    best.unwrap_or(LARGEST_SURFACE)
+}
+
+/// Logical to physical pixels for a bound: never zero, never beyond
+/// [`LARGEST_SURFACE`] times two.
+fn bounded_surface((w, h): (i32, i32), scale: f64) -> (u32, u32) {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let f = |v: i32, most: u32| {
+        let px = (f64::from(v.max(1)) * s).floor();
+        if px >= f64::from(most) {
+            most
+        } else {
+            (px as u32).max(1)
+        }
+    };
+    (f(w, LARGEST_SURFACE.0 * 2), f(h, LARGEST_SURFACE.1 * 2))
 }
 
 /// Physical to logical pixels, rounded up so the grid fits.
@@ -155,5 +211,17 @@ mod tests {
         assert_eq!(logical_size((906, 545), 1.25), (725, 436));
         assert_eq!(logical_size((10, 10), f64::NAN), (10, 10));
         assert_eq!(logical_size((0, 0), 2.0), (1, 1));
+    }
+
+    #[test]
+    fn a_monitor_bound_is_never_zero_and_never_huge() {
+        assert_eq!(bounded_surface((1920, 1080), 1.0), (1920, 1080));
+        assert_eq!(bounded_surface((1920, 1080), 1.5), (2880, 1620));
+        assert_eq!(bounded_surface((0, -5), 2.0), (2, 2));
+        assert_eq!(bounded_surface((10, 10), f64::NAN), (10, 10));
+        assert_eq!(
+            bounded_surface((i32::MAX, i32::MAX), 4.0),
+            (LARGEST_SURFACE.0 * 2, LARGEST_SURFACE.1 * 2)
+        );
     }
 }
