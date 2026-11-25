@@ -213,6 +213,27 @@ pub(crate) mod proc_info {
         None
     }
 
+    /// [`foreground_argv`] when the foreground process group is not the
+    /// one of the pane's own program `pid`: what a shell runs, and `None`
+    /// for a shell at its prompt. Program-controlled: untrusted.
+    #[cfg(target_os = "linux")]
+    pub fn foreground_command(pid: u32) -> Option<Vec<String>> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = &stat[stat.rfind(')')? + 1..];
+        let mut fields = rest.split_whitespace();
+        let own: i64 = fields.nth(2)?.parse().ok()?;
+        let tpgid: i64 = fields.nth(2)?.parse().ok()?;
+        if tpgid <= 0 || tpgid == own || tpgid == i64::from(pid) {
+            return None;
+        }
+        foreground_argv(pid)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn foreground_command(_pid: u32) -> Option<Vec<String>> {
+        None
+    }
+
     #[cfg(target_os = "linux")]
     pub fn cwd(pid: u32) -> Option<PathBuf> {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
@@ -558,6 +579,9 @@ pub struct Pane {
     /// The pane was started with a command line of its own in place of its
     /// profile's program ([`Pane::custom_program`]).
     custom_program: bool,
+    /// The command line the pane was started with in place of its
+    /// profile's program ([`Pane::started_with`]); empty without one.
+    started_with: Vec<std::ffi::OsString>,
     /// The record ring of a streamed pane.
     stream: Option<Arc<crate::stream::StreamTap>>,
     /// The state of a local PTY pane ([`gated::start`]).
@@ -968,6 +992,7 @@ impl Pane {
                 relay,
                 launch: PaneLaunch::default(),
                 custom_program: false,
+                started_with: Vec::new(),
                 stream,
                 #[cfg(target_os = "linux")]
                 gated: None,
@@ -1198,6 +1223,27 @@ impl Pane {
     /// spawn paths set it; custom spawners may).
     pub fn set_custom_program(&mut self, custom: bool) {
         self.custom_program = custom;
+    }
+
+    /// The command line the pane was started with in place of its
+    /// profile's program; `None` for a pane of its profile's program.
+    /// Only a saved layout that was asked to hold the commands reads it.
+    pub fn started_with(&self) -> Option<&[std::ffi::OsString]> {
+        (!self.started_with.is_empty()).then_some(self.started_with.as_slice())
+    }
+
+    /// Records the command line the pane was started with; an empty one
+    /// says it runs its profile's program. Sets
+    /// [`custom_program`](Self::custom_program) to match.
+    pub fn set_started_with(&mut self, command: &[std::ffi::OsString]) {
+        self.started_with = command.to_vec();
+        self.custom_program = !command.is_empty();
+    }
+
+    /// What the pane's shell runs in its foreground, if it runs
+    /// something: the program's own account of itself, untrusted.
+    pub fn foreground_command(&self) -> Option<Vec<String>> {
+        proc_info::foreground_command(self.process_id()?)
     }
 
     /// How the pane was started.

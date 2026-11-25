@@ -20,6 +20,7 @@
 //! themes, targeted font fallback, moving tabs between windows).
 
 mod actions;
+mod applied;
 mod close;
 mod events;
 #[cfg(test)]

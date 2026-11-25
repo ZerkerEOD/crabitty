@@ -223,7 +223,7 @@ pub fn spawn_request_with(
         program,
         jobs_token: pc.jobs_token,
     });
-    pane.set_custom_program(!req.command.is_empty());
+    pane.set_started_with(&req.command);
     Ok(pane)
 }
 

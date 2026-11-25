@@ -25,6 +25,7 @@ use crate::window_registry::{
 };
 use crate::{Pane, PaneOptions};
 
+mod applied;
 mod restored;
 
 /// What the program says about itself in every way it can.
