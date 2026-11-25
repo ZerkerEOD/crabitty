@@ -1685,3 +1685,53 @@ fn a_line_from_a_message_is_printed_without_raw_characters() {
         "a\\u{1b}[2J\\u{a}b\\u{202e}c"
     );
 }
+
+/// The example the user guide prints for a project's layout file: the
+/// whole text of a check, and of the question before a file is trusted.
+#[test]
+fn the_check_of_a_project_file_reads_as_the_user_guide_shows() {
+    let s = Sandbox::new("guide");
+    let tool = s.tool();
+    let text = "version = 1\n\n[[window]]\nsession = \"api\"\ncwd = \".\"\n\n[[window.tab]]\n\n\
+                [[window.tab.pane]]\nname = \"left\"\nrun = [\"tool\", \"watch\"]\n\n\
+                [[window.tab.pane]]\nsplit = \"right\"\ncwd = \"docs\"\n";
+    let file = s.put("work/api/layout.toml", text);
+    let folder = s.path("work/api");
+    let expected = format!(
+        "Layout file  {file}\n\
+         SHA-256      {digest}\n\
+         This file is not one of your own layouts. If you trust it, applying it will:\n\
+         \n\
+         \x20 open 1 window with 2 panes\n\
+         \x20 create session \"api\"\n\
+         \x20 start 1 program:\n\
+         \x20   1. \"tool\" \"watch\"  (found: {tool})\n\
+         \x20      in {folder}  the default profile\n\
+         \x20 open shells in:\n\
+         \x20   {docs}  (1 pane)\n\
+         \n\
+         Nothing else is run. If the file changes you are asked again.\n",
+        file = shown_path(&file),
+        digest = hex(&sha256(text.as_bytes())),
+        tool = shown_path(&tool),
+        folder = shown_path(&folder),
+        docs = shown_path(&folder.join("docs")),
+    );
+    let ran = s.run(&["apply", text_of(&file), "--check"]);
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert_eq!(ran.out, expected);
+
+    // The question shows the same text, on standard error, and then asks.
+    let asked = s.answer(&["trust", text_of(&file)], b"no\n");
+    assert_eq!(asked.code, EXIT_REFUSED);
+    assert!(
+        asked
+            .err
+            .starts_with(&format!("{expected}{TRUST_QUESTION}")),
+        "{}",
+        asked.err
+    );
+    assert_eq!(asked.out, "");
+    assert!(!s.path("state").exists());
+    assert!(s.nothing_ran());
+}

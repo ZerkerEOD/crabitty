@@ -3,8 +3,9 @@
 A layout file describes windows, their tabs and the panes in each tab: where the windows go,
 which folder each pane starts in and which program it runs.
 
-This page describes the format of the file. Nothing opens a layout file yet: the commands that
-list, apply and save layouts are not built.
+This page describes the format of the file and the commands that work on layout files without
+opening a window: listing your layouts, checking what a layout would do, and trusting a file.
+Applying and saving a layout are not built yet; see [Commands](#commands).
 
 ## An example
 
@@ -168,3 +169,155 @@ A `..` in the path is kept as it is written.
 
 A file that breaks a rule is refused as a whole. Each error names the file, the line and the
 column, the window, tab and pane, and the rule. At most twenty errors are reported for a file.
+
+## Commands
+
+```sh
+crabitty layout list
+crabitty layout apply work --check
+crabitty layout apply ./layout.toml --check
+crabitty layout trust ./layout.toml
+```
+
+| Command | What it does |
+|---|---|
+| `layout list [--json]` | Lists your own layouts, each with its number of windows, panes and programs. A file with an error is listed with its first error. |
+| `layout apply NAME\|PATH --check [--json]` | Reads the layout and prints what applying it would do. It opens nothing and starts nothing. |
+| `layout trust PATH [--hash HEX]` | Shows what the file would do and asks whether you trust it. With `--hash` it records the trust without asking, if the file has exactly that SHA-256. |
+| `layout trust --list [--json]` | Lists the files you trust: when each was trusted, its SHA-256 and its path. |
+| `layout forget PATH` | Takes one file out of that list. |
+| `layout forget --all` | Removes the whole list. |
+
+`NAME` is one of your own layouts. A word with a `/` in it, or one that ends in `.toml`, is a
+path: `work` is your layout `work`, and `./work` and `work.toml` are files in the current
+folder.
+
+`crabitty layout --help` prints the usage and does nothing else.
+
+Not built yet: `layout apply` without `--check`, and `layout save`. Both answer with one
+sentence and exit with code 5; they read no file and change nothing.
+
+### What a check prints
+
+For the file `/home/u/src/api/layout.toml` with this content:
+
+```toml
+version = 1
+
+[[window]]
+session = "api"
+cwd = "."
+
+[[window.tab]]
+
+[[window.tab.pane]]
+name = "left"
+run = ["just", "watch"]
+
+[[window.tab.pane]]
+split = "right"
+cwd = "docs"
+```
+
+`crabitty layout apply /home/u/src/api/layout.toml --check` prints:
+
+```text
+Layout file  /home/u/src/api/layout.toml
+SHA-256      8cbfc6cf7bbb59c95abc65f9bd2178d890b0b005add21c7b6d2a0688e6858921
+This file is not one of your own layouts. If you trust it, applying it will:
+
+  open 1 window with 2 panes
+  create session "api"
+  start 1 program:
+    1. "just" "watch"  (found: /usr/bin/just)
+       in /home/u/src/api  the default profile
+  open shells in:
+    /home/u/src/api/docs  (1 pane)
+
+Nothing else is run. If the file changes you are asked again.
+```
+
+Every program is listed with each of its arguments in quotes, the folder it would start in and
+its profile. `found:` is the file that the program's name leads to on the `PATH` of the shell
+you run the check in; a name that leads nowhere is marked `not found on PATH`. Lines for
+profiles, workspaces, monitors and maximized or full-screen windows follow when the file names
+any.
+
+A check reads the file and looks program names up, and that is all. It does not test whether
+the folders, profiles, workspaces or monitors exist.
+
+Text that comes from the file or from its path is never printed raw. A control character, an
+invisible character or one that changes the direction of text is printed as `\u{…}`, and a
+path that holds one, or a space, a quote, a backslash or a parenthesis, is printed in quotes.
+
+### Trusting a file
+
+Your own layouts need no trust. Any other layout file can start programs, so it must be trusted
+first, and `layout trust` is where you say so. Nothing applies a layout in this version; the
+trust is recorded for the time when it does.
+
+`crabitty layout trust PATH` prints the same text as the check and then asks:
+
+```text
+Type yes to trust this file: 
+```
+
+Only `yes` and Enter is a yes. Any other answer, and no answer, leaves the file untrusted, and
+the command exits with code 7. The text and the question go to standard error.
+
+Trust belongs to one file with one content:
+
+- It is recorded for the real location of the file. A link to the file counts as the file it
+  leads to; a copy somewhere else is another file.
+- It is recorded for the SHA-256 of the content. When the file changes in any way, it is no
+  longer trusted and you are asked again.
+
+When the command does not run in a terminal it does not ask: it refuses and exits with code 7.
+A script can record trust with `--hash`:
+
+```sh
+crabitty layout trust ./layout.toml --hash 8cbfc6cf7bbb59c95abc65f9bd2178d890b0b005add21c7b6d2a0688e6858921
+```
+
+`HEX` is the SHA-256 of the file as 64 hexadecimal digits, as a check prints it. If the file
+has another SHA-256, nothing is recorded and the command exits with code 7. Read what the file
+does before you use `--hash`: it answers the question for you.
+
+The list of trusted files is `layout-trust` in the state folder, for example
+`~/.local/state/crabitty/layout-trust`. It holds 256 files; when one more is trusted, the one
+trusted longest ago is dropped. The list must belong to you and be readable by nobody else. A
+list that does not pass, or that is damaged, is not used and not repaired: the commands fail
+and name the reason, and `crabitty layout forget --all` removes it, after which every file must
+be trusted again.
+
+`crabitty layout trust --list` prints one line for each file, with the time in UTC:
+
+```text
+2026-11-25 17:54 UTC  8cbfc6cf7bbb59c95abc65f9bd2178d890b0b005add21c7b6d2a0688e6858921  /home/u/src/api/layout.toml
+```
+
+### JSON output
+
+With `--json` a command prints one object on one line to standard output. It always has `ok`
+and `error`. When the command fails the object is `{"ok":false,"error":"…"}` with the first
+error; the message still goes to standard error, and the exit code is the same as without
+`--json`.
+
+| Command | More fields when `ok` is `true` |
+|---|---|
+| `layout list --json` | `layouts`: a list of objects with `name`, `path`, `windows`, `panes`, `programs` and `error`. For a file with an error, `error` is its first error and the three numbers are `null`. |
+| `layout apply NAME\|PATH --check --json` | `file`: the path of the file. `sha256`: 64 hexadecimal digits. `own`: whether it is one of your own layouts. `trusted`: whether it could be applied without a question (`null` when the list of trusted files cannot be read). `windows`: one object for each window, with `name` (the session's name, or `null`), `kind` (`"session"` or `"plain"`), `placed`, `not_placed` and `note`. `programs`: the number of programs. |
+| `layout trust --list --json` | `trusted`: a list of objects with `path`, `sha256` and `time` (seconds since 1970-01-01 UTC). |
+
+A check places no window, so `placed` and `not_placed` are empty lists and `note` is `null`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success |
+| 1 | failure: the file or the list of trusted files could not be read, or no home folder is set |
+| 2 | usage error, or the layout file has errors or is not a regular file |
+| 3 | there is no such layout or file |
+| 5 | this version cannot do it yet (`layout apply` without `--check`, `layout save`) |
+| 7 | the file was not trusted: the answer was not yes, there was no terminal to ask on, or the SHA-256 given with `--hash` is not the file's |
