@@ -119,7 +119,10 @@ fn forgetting_one_file_or_all() {
     let b = Path::new("/work/b.toml");
     assert_eq!(store.forget(a), Ok(false), "no store yet");
     assert_eq!(store.forget_all(), Ok(false));
-    assert!(names_in(dir.path()).is_empty(), "nothing to forget makes nothing");
+    assert!(
+        names_in(dir.path()).is_empty(),
+        "nothing to forget makes nothing"
+    );
     store.trust(&TrustKey::new(a, FILE), 1).unwrap();
     store.trust(&TrustKey::new(b, FILE), 2).unwrap();
 
@@ -235,7 +238,10 @@ fn a_held_lock_refuses_a_change_and_nothing_else() {
     let before = std::time::Instant::now();
     assert_eq!(store.trust(&b, 2), Err(TrustError::Busy));
     assert!(before.elapsed() >= LOCK_WAIT);
-    assert_eq!(store.forget(Path::new("/work/a.toml")), Err(TrustError::Busy));
+    assert_eq!(
+        store.forget(Path::new("/work/a.toml")),
+        Err(TrustError::Busy)
+    );
     assert_eq!(std::fs::read(store.path()).unwrap(), bytes);
     assert_eq!(store.is_trusted(&a), Ok(true));
     assert_eq!(store.list().unwrap().len(), 1);
