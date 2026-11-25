@@ -29,6 +29,10 @@ use crabitty_core::LaunchOptions;
 use crabitty_core::launch::{ImportTheme, SessionCommand};
 use crabitty_ipc::{IpcError, OpenRequest, OsBytes, Request, Response};
 
+mod layout;
+
+pub use layout::{EXIT_REFUSED, LAYOUT_WORD, layout_words, run_layout_command};
+
 /// This build's version, as the IPC hello carries it.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 

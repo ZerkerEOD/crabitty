@@ -42,6 +42,13 @@ fn main() -> ExitCode {
         print!("{u}");
         return ExitCode::SUCCESS;
     }
+    // Layout files (window-restore spec 7): the commands that need no
+    // window run here; nothing of them reaches the session executable.
+    if let Some(words) = crabitty_launch::layout_words(&args) {
+        #[cfg(windows)]
+        attach_console();
+        return crabitty_launch::run_layout_command(words);
+    }
     // Session commands (remote-sessions spec 8): bare words first.
     if let Some(parsed) = launch::parse_session_command(&args) {
         #[cfg(windows)]

@@ -539,6 +539,7 @@ dependencies = [
  "crabitty-shell-windows",
  "crabitty-theme",
  "embed-resource",
+ "serde_json",
 ]
 
 [[package]]
