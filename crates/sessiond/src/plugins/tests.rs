@@ -674,6 +674,80 @@ fn bus_events_start_the_host_and_session_creation_activates() {
 }
 
 #[test]
+fn quiet_events_never_start_the_host_and_reach_one_that_runs() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    let quiet = |kind| {
+        crabitty_notify::Event::new(
+            kind,
+            crabitty_notify::Origin::Daemon,
+            crabitty_notify::HostRef::default(),
+            1,
+        )
+    };
+    let all: Vec<_> = crabitty_notify::EventKind::QUIET
+        .into_iter()
+        .map(quiet)
+        .collect();
+    p.bus_events(&all);
+    p.bus_events(&all[..1]);
+    assert!(!p.is_started(), "a prompt is no reason to start plugins");
+    assert_eq!(fake.seen.lock().unwrap().starts, 0);
+    assert!(fake.seen.lock().unwrap().bus.is_empty());
+
+    // Something else started it: from now on it hears them.
+    p.bus_events(&[quiet(crabitty_notify::EventKind::Bell)]);
+    assert!(p.is_started());
+    p.bus_events(&all);
+    let s = fake.seen.lock().unwrap();
+    let types: Vec<&str> = s.bus.iter().map(|e| e.event_type.as_str()).collect();
+    assert_eq!(
+        types,
+        [
+            "bell",
+            "shell.prompt",
+            "shell.command_started",
+            "shell.command_ended"
+        ]
+    );
+    assert!(s.sessions.is_empty());
+}
+
+#[test]
+fn a_finished_command_goes_to_the_command_log_and_starts_nothing() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    let now = std::time::Instant::now();
+    let record = crabitty_core::events::CommandRecord {
+        window: crabitty_core::layout::WindowId(7),
+        tab: crabitty_core::layout::TabId(8),
+        pane: crabitty_core::layout::PaneId(9),
+        input_started: None,
+        output_started: Some(now),
+        finished: now,
+        duration: Some(std::time::Duration::from_millis(5)),
+        finished_at: std::time::SystemTime::UNIX_EPOCH,
+        exit_code: Some(3),
+        cwd: Some("/srv/app".into()),
+        command: Some("make".into()),
+    };
+    // Nobody reads the log: the record is counted, not kept.
+    p.command_finished(record.clone());
+    assert!(!p.is_started());
+    let log = p.options.commands.clone();
+    log.attach();
+    p.command_finished(record.clone());
+    assert!(!p.is_started());
+    assert_eq!(
+        log.drain(),
+        [
+            crabitty_core::events::CommandEvent::Gap { missed: 1 },
+            crabitty_core::events::CommandEvent::Finished(record)
+        ]
+    );
+}
+
+#[test]
 fn the_fuzz_body_survives_its_seeds() {
     for seed in [
         &b""[..],

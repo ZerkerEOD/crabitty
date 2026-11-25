@@ -21,7 +21,9 @@ use crabitty_session_transport::PeerKind;
 use crabitty_vt_core::grid::PromptKind;
 
 use super::*;
+use crate::commands::{Quiet, QuietEvent};
 use crate::msg::{Bus, EventsMsg, FactsUpdate};
+use crabitty_session_proto::command::CommandState;
 
 // ------------------------------------------------------------- fixtures
 
@@ -95,6 +97,8 @@ struct Rig {
     work: Arc<Work>,
     sent: Sent,
     app_running: Arc<AtomicBool>,
+    /// The engine's plugin port: `None` until a test puts one there.
+    plugins: Arc<RwLock<Option<Arc<dyn crate::msg::PluginsPort>>>>,
     /// Whether the actor finds a GUI client for a desktop delivery.
     // Read only by a Unix-only test (the helper fallback).
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -130,6 +134,8 @@ fn rig_with(toml: &str, helper: Option<Box<dyn HelperRunner>>, policy: Notificat
     });
     let facts = FactStore::new();
     let app_running = facts.app_running_flag();
+    let plugins: Arc<RwLock<Option<Arc<dyn crate::msg::PluginsPort>>>> =
+        Arc::new(RwLock::new(None));
     let engine = Engine::new(
         host(),
         rules,
@@ -139,7 +145,7 @@ fn rig_with(toml: &str, helper: Option<Box<dyn HelperRunner>>, policy: Notificat
         work.clone(),
         Outputs {
             to_actor: to_actor.clone(),
-            plugins: Arc::new(RwLock::new(None)),
+            plugins: plugins.clone(),
         },
         facts,
     );
@@ -167,6 +173,7 @@ fn rig_with(toml: &str, helper: Option<Box<dyn HelperRunner>>, policy: Notificat
         work,
         sent,
         app_running,
+        plugins,
         client_takes,
     }
 }
@@ -1708,6 +1715,308 @@ fn event_rate_into_the_bus_is_bounded() {
         2,
         "one note per run of drops"
     );
+}
+
+// ---------------------------------------------------------- quiet events
+
+/// A plugin port that keeps the type of every event it is handed.
+#[derive(Default)]
+struct Heard(Mutex<Vec<String>>);
+
+impl crate::msg::PluginsPort for Heard {
+    fn hook(&self, _: crate::msg::HookCall, _: crate::msg::HookReplyTx) {}
+    fn channel(&self, _: crate::msg::ChannelMsg) {}
+    fn bus_events(&self, e: &[Event]) {
+        self.0
+            .lock()
+            .unwrap()
+            .extend(e.iter().map(|x| x.kind.as_type()));
+    }
+}
+
+fn quiet_prompt(after: Option<u64>) -> QuietEvent {
+    QuietEvent {
+        what: Quiet::Prompt { after },
+        dropped: 0,
+    }
+}
+
+fn quiet_started(record: u64, command: Option<&str>) -> QuietEvent {
+    QuietEvent {
+        what: Quiet::Started {
+            record,
+            command: command.map(str::to_string),
+            started_ms: T0,
+        },
+        dropped: 0,
+    }
+}
+
+fn quiet_ended(record: u64, exit_code: Option<i32>, command: Option<&str>) -> QuietEvent {
+    QuietEvent {
+        what: Quiet::Ended {
+            record,
+            end: CommandState::Finished,
+            exit_code,
+            duration_ms: 1500,
+            alt_screen: false,
+            command: command.map(str::to_string),
+        },
+        dropped: 0,
+    }
+}
+
+const QUIET_TYPES: [&str; 3] = [
+    "shell.command_started",
+    "shell.command_ended",
+    "shell.prompt",
+];
+
+/// The three quiet events of one command, in the order a pane raises
+/// them.
+fn one_command(r: &mut Rig, pane: u64, at: u64) {
+    r.engine.quiet(
+        PaneId(pane),
+        &quiet_started(41, Some("make release")),
+        t(at),
+    );
+    r.engine.quiet(
+        PaneId(pane),
+        &quiet_ended(41, Some(0), Some("make release")),
+        t(at + 1500),
+    );
+    r.engine
+        .quiet(PaneId(pane), &quiet_prompt(Some(41)), t(at + 1501));
+}
+
+#[test]
+fn a_quiet_event_reaches_the_tail_and_the_plugins_and_nothing_else() {
+    // The rule names every type and sends it to a channel; the log is on.
+    let mut r = rig(ALL_TO_TEST);
+    let heard = Arc::new(Heard::default());
+    *r.plugins.write().unwrap() = Some(heard.clone());
+    r.pane(1, |_| {});
+    one_command(&mut r, 1, T0);
+
+    assert_eq!(r.notices(), QUIET_TYPES);
+    assert_eq!(*heard.0.lock().unwrap(), QUIET_TYPES);
+    // No rule saw them: nothing is queued, nothing was delivered.
+    assert!(
+        r.work
+            .lock()
+            .take_due(t(T0 + 60_000), usize::MAX)
+            .is_empty()
+    );
+    assert!(r.deliver(T0 + 60_000).is_empty());
+    assert!(r.received("t").is_empty());
+    // Not in the event log either.
+    assert!(!r.log_text().contains("shell."), "{}", r.log_text());
+
+    // The same rule set does take an ordinary event: the rig works.
+    r.engine.signal(PaneId(1), PaneSignal::Bell, t(T0 + 70_000));
+    r.deliver(T0 + 70_001);
+    assert_eq!(r.types("t"), ["bell"]);
+}
+
+#[test]
+fn a_quiet_event_of_an_unknown_pane_raises_nothing() {
+    let mut r = rig(ALL_TO_TEST);
+    let heard = Arc::new(Heard::default());
+    *r.plugins.write().unwrap() = Some(heard.clone());
+    one_command(&mut r, 99, T0);
+    assert!(r.notices().is_empty());
+    assert!(heard.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_quiet_event_is_not_held_by_the_rate_of_the_bus() {
+    // The bus admits a burst and then drops; a pane's records have their
+    // own rate, so every quiet event handed over is sent.
+    let mut r = rig(ALL_TO_TEST);
+    r.pane(1, |_| {});
+    for i in 0..5000 {
+        r.engine.quiet(PaneId(1), &quiet_prompt(Some(i)), t(T0));
+    }
+    assert_eq!(r.notices().len(), 5000);
+}
+
+fn quiet_json(r: &Rig) -> Vec<Event> {
+    r.sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            EventsMsg::Notice { json, .. } => {
+                Some(Event::from_json(json, &EventLimits::default()).expect("valid event JSON"))
+            }
+            EventsMsg::Desktop { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_data_of_the_three_quiet_events() {
+    let mut r = rig(ALL_TO_TEST);
+    r.pane(1, |_| {});
+    let long = "x".repeat(4096);
+    r.engine.quiet(PaneId(1), &quiet_prompt(None), t(T0));
+    r.engine.quiet(PaneId(1), &quiet_prompt(Some(40)), t(T0));
+    r.engine
+        .quiet(PaneId(1), &quiet_started(41, Some(&long)), t(T0));
+    r.engine.quiet(PaneId(1), &quiet_started(42, None), t(T0));
+    r.engine.quiet(
+        PaneId(1),
+        &quiet_ended(42, Some(-7), Some("make \u{1b}[2Jrelease")),
+        t(T0),
+    );
+    let mut gone = quiet_ended(43, None, None);
+    if let Quiet::Ended {
+        end, alt_screen, ..
+    } = &mut gone.what
+    {
+        *end = CommandState::PaneExited;
+        *alt_screen = true;
+    }
+    gone.dropped = 12;
+    r.engine.quiet(PaneId(1), &gone, t(T0 + 9));
+    let mut over = quiet_ended(44, None, None);
+    if let Quiet::Ended { end, .. } = &mut over.what {
+        *end = CommandState::Superseded;
+    }
+    r.engine.quiet(PaneId(1), &over, t(T0 + 9));
+
+    let ev = quiet_json(&r);
+    assert_eq!(ev.len(), 7);
+
+    // shell.prompt: the record before it, or null.
+    assert_eq!(ev[0].kind, EventKind::ShellPrompt);
+    assert!(ev[0].data["after"].is_null());
+    assert!(!ev[0].data.contains_key("dropped"));
+    assert_eq!(ev[1].data["after"], 40);
+    // The envelope names the pane as every pane event does.
+    assert_eq!(ev[1].session.as_ref().unwrap().name, "deploy");
+    assert_eq!(ev[1].pane.as_ref().unwrap().id, 1);
+    assert_eq!(ev[1].time_ms, T0);
+
+    // shell.command_started: the command cut to 1024 bytes, or absent.
+    assert_eq!(ev[2].kind, EventKind::ShellCommandStarted);
+    assert_eq!(ev[2].data["record"], 41);
+    assert_eq!(ev[2].data["started_ms"], T0);
+    // The engine cuts the command to `COMMAND_MAX` (1024) bytes; the JSON
+    // form of every event then cuts a text a program controls to 256
+    // bytes, as it does for `command.finished`.
+    let (_, data) = super::raise::quiet(&quiet_started(41, Some(&long)));
+    assert_eq!(data["command"].as_str().unwrap().len(), 1024);
+    assert_eq!(ev[2].data["command"].as_str().unwrap().len(), 256);
+    assert!(ev[2].untrusted.contains(&"data.command".to_string()));
+    assert_eq!(ev[3].data["record"], 42);
+    assert!(!ev[3].data.contains_key("command"));
+
+    // shell.command_ended.
+    assert_eq!(ev[4].kind, EventKind::ShellCommandEnded);
+    assert_eq!(ev[4].data["record"], 42);
+    assert_eq!(ev[4].data["end"], "finished");
+    assert_eq!(ev[4].data["exit_code"], -7);
+    assert_eq!(ev[4].data["duration_ms"], 1500);
+    assert_eq!(ev[4].data["alt_screen"], false);
+    assert!(
+        !ev[4].data["command"].as_str().unwrap().contains('\u{1b}'),
+        "{:?}",
+        ev[4].data["command"]
+    );
+    assert!(ev[4].untrusted.contains(&"data.command".to_string()));
+    assert_eq!(ev[5].data["end"], "pane_exited");
+    assert!(ev[5].data["exit_code"].is_null());
+    assert_eq!(ev[5].data["alt_screen"], true);
+    assert_eq!(ev[5].data["dropped"], 12);
+    assert!(!ev[5].data.contains_key("command"));
+    assert_eq!(ev[6].data["end"], "superseded");
+}
+
+#[test]
+fn command_finished_is_what_it_was_with_quiet_events_around_it() {
+    // One long command with its marks, once alone and once with the quiet
+    // events of the same command: the same single `command.finished`.
+    let run = |with_quiet: bool| {
+        let mut r = rig(ALL_TO_TEST);
+        r.pane(1, |_| {});
+        if with_quiet {
+            r.engine
+                .quiet(PaneId(1), &quiet_started(41, Some("make release")), t(T0));
+        }
+        r.engine
+            .signal(PaneId(1), mark(PromptKind::OutputStart, None), t(T0));
+        r.engine.signal(
+            PaneId(1),
+            mark(PromptKind::CommandEnd, Some(2)),
+            t(T0 + 20_000),
+        );
+        if with_quiet {
+            r.engine.quiet(
+                PaneId(1),
+                &quiet_ended(41, Some(2), Some("make release")),
+                t(T0 + 20_000),
+            );
+            r.engine
+                .quiet(PaneId(1), &quiet_prompt(Some(41)), t(T0 + 20_001));
+        }
+        r.deliver(T0 + 20_002);
+        let got = r.received("t");
+        assert_eq!(got.len(), 1, "{:?}", r.types("t"));
+        assert_eq!(got[0].kind, EventKind::CommandFinished);
+        let finished = r
+            .notices()
+            .iter()
+            .filter(|k| *k == "command.finished")
+            .count();
+        assert_eq!(finished, 1);
+        (got[0].data.clone(), got[0].untrusted.clone())
+    };
+    assert_eq!(run(false), run(true));
+}
+
+#[test]
+fn a_tail_gets_a_quiet_type_only_when_it_names_it() {
+    let star = TailFilter::new(&["*".into()]).unwrap();
+    let none = TailFilter::new(&[]).unwrap();
+    let shell = TailFilter::new(&["shell.*".into()]).unwrap();
+    let one = TailFilter::new(&["shell.command_ended".into()]).unwrap();
+    let other = TailFilter::new(&["command.*".into(), "bell".into()]).unwrap();
+    let both = TailFilter::new(&["*".into(), "shell.prompt".into()]).unwrap();
+    for ty in QUIET_TYPES {
+        assert!(!star.matches(ty), "{ty}");
+        assert!(!none.matches(ty), "{ty}");
+        assert!(shell.matches(ty), "{ty}");
+        assert!(!other.matches(ty), "{ty}");
+        assert_eq!(one.matches(ty), ty == "shell.command_ended", "{ty}");
+        assert_eq!(both.matches(ty), ty == "shell.prompt", "{ty}");
+    }
+    // What `*` took before, it takes now.
+    for ty in [
+        "command.finished",
+        "bell",
+        "plugin:io.example.agents/waiting",
+    ] {
+        assert!(star.matches(ty), "{ty}");
+        assert!(both.matches(ty), "{ty}");
+        assert!(!shell.matches(ty), "{ty}");
+    }
+}
+
+#[test]
+fn the_plugin_bus_and_the_event_types_agree_on_what_is_quiet() {
+    use crabitty_plugin_api::bus;
+    assert_eq!(bus::QUIET_PREFIX, EventKind::QUIET_PREFIX);
+    for k in EventKind::QUIET {
+        let ty = k.as_type();
+        assert!(k.is_quiet());
+        assert!(EventKind::is_quiet_type(&ty), "{ty}");
+        assert!(bus::quiet(&ty), "{ty}");
+    }
+    for ty in ["command.finished", "bell", "pane.exited", "shellfish"] {
+        assert!(!EventKind::is_quiet_type(ty), "{ty}");
+        assert!(!bus::quiet(ty), "{ty}");
+    }
 }
 
 // ---------------------------------------------------------- events tail

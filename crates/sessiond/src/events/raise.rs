@@ -16,11 +16,14 @@ use std::time::Duration;
 use crabitty_notify::{
     Cooldowns, Event, EventKind, HostRef, Origin, PaneRef, SessionRef, TabRef, TriggerSet, sanitize,
 };
+use crabitty_session_proto::command::CommandState;
 use crabitty_session_proto::ids::{PaneId, SessionId, TabId};
 use crabitty_session_proto::msg::{ClientKind, Role};
 use crabitty_session_transport::PeerKind;
 use crabitty_vt_core::grid::PromptKind;
 use serde_json::{Map, Value};
+
+use crate::commands::{Quiet, QuietEvent};
 
 /// At most one `bell` per pane in this period (12.2).
 pub const BELL_INTERVAL: Duration = Duration::from_secs(5);
@@ -423,6 +426,70 @@ pub(crate) fn ms(t: std::time::SystemTime) -> u64 {
 /// Clips untrusted text: sanitised (12.1) and cut to `max` bytes.
 fn clip(s: &str, max: usize) -> String {
     sanitize(s, max)
+}
+
+/// The kind and the `data` of a quiet event (session-control spec 3.2).
+/// `command` is cut to [`COMMAND_MAX`] bytes and left out when the record
+/// has none; `dropped` is there only when events of this pane were over
+/// their rate since the last one that passed. Every value comes from marks
+/// a program printed: nothing here was checked against anything.
+#[must_use]
+pub fn quiet(q: &QuietEvent) -> (EventKind, Map<String, Value>) {
+    let mut d = Map::new();
+    let kind = match &q.what {
+        Quiet::Prompt { after } => {
+            d.insert("after".into(), after.map_or(Value::Null, Value::from));
+            EventKind::ShellPrompt
+        }
+        Quiet::Started {
+            record,
+            command,
+            started_ms,
+        } => {
+            d.insert("record".into(), (*record).into());
+            if let Some(c) = command {
+                d.insert("command".into(), clip(c, COMMAND_MAX).into());
+            }
+            d.insert("started_ms".into(), (*started_ms).into());
+            EventKind::ShellCommandStarted
+        }
+        Quiet::Ended {
+            record,
+            end,
+            exit_code,
+            duration_ms,
+            alt_screen,
+            command,
+        } => {
+            d.insert("record".into(), (*record).into());
+            d.insert("end".into(), end_name(*end).into());
+            d.insert(
+                "exit_code".into(),
+                exit_code.map_or(Value::Null, Value::from),
+            );
+            d.insert("duration_ms".into(), (*duration_ms).into());
+            d.insert("alt_screen".into(), (*alt_screen).into());
+            if let Some(c) = command {
+                d.insert("command".into(), clip(c, COMMAND_MAX).into());
+            }
+            EventKind::ShellCommandEnded
+        }
+    };
+    if q.dropped > 0 {
+        d.insert("dropped".into(), q.dropped.into());
+    }
+    (kind, d)
+}
+
+/// `data.end` of `shell.command_ended`: how a record was closed.
+fn end_name(s: CommandState) -> &'static str {
+    match s {
+        // Never sent: an ended record is not running.
+        CommandState::Running => "running",
+        CommandState::Finished => "finished",
+        CommandState::Superseded => "superseded",
+        CommandState::PaneExited => "pane_exited",
+    }
 }
 
 /// An event about a pane, with its session, tab and pane references.

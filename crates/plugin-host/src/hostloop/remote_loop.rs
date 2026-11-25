@@ -601,9 +601,17 @@ impl HostLoop {
 
     /// Bus events: `onEvent:<pattern>` activation, then fan-out to
     /// `events2` subscriptions.
+    ///
+    /// A quiet event (`shell.*`, one for every prompt and command of a
+    /// pane) starts no plugin, and reaches only a plugin that holds
+    /// `terminal.commands` and subscribed with a pattern that names the
+    /// type: `*` does not.
     pub(super) fn bus(&mut self, events: Vec<BusEvent>) {
         use crabitty_plugin_api::bus;
         for e in &events {
+            if bus::quiet(&e.event_type) {
+                continue;
+            }
             let ids: Vec<(String, String)> = self
                 .slots
                 .iter()
@@ -632,11 +640,17 @@ impl HostLoop {
             if patterns.is_empty() {
                 continue;
             }
+            let commands = s
+                .grants
+                .holds(|c| matches!(c, crabitty_plugin_api::Capability::TerminalCommands));
             let mut any = false;
             for e in &events {
-                if e.envelope_json.len() > MAX_ENVELOPE
-                    || !patterns.iter().any(|p| bus::matches(p, &e.event_type))
-                {
+                let wanted = if bus::quiet(&e.event_type) {
+                    commands && patterns.iter().any(|p| bus::names_quiet(p, &e.event_type))
+                } else {
+                    patterns.iter().any(|p| bus::matches(p, &e.event_type))
+                };
+                if e.envelope_json.len() > MAX_ENVELOPE || !wanted {
                     continue;
                 }
                 let size = 96 + e.envelope_json.len();
@@ -1293,6 +1307,86 @@ mod tests {
         assert_eq!(batch.events.len(), 1);
         assert_eq!(batch.events[0].event_type, "command.finished");
         assert!(lock(&b.ext.bus).take_batch().is_none());
+    }
+
+    #[test]
+    fn a_quiet_event_starts_no_plugin_and_needs_the_capability_and_a_pattern_that_names_it() {
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        // Holds the capability and names the type.
+        h.add_entry(entry(manifest(
+            "dev.example.named",
+            "\"daemon\"",
+            &["events.read:*", "terminal.commands"],
+            "",
+        )));
+        // Holds the capability, subscribed to everything.
+        h.add_entry(entry(manifest(
+            "dev.example.star",
+            "\"daemon\"",
+            &["events.read:*", "terminal.commands"],
+            "",
+        )));
+        // Names the type without the capability.
+        h.add_entry(entry(manifest(
+            "dev.example.nocap",
+            "\"daemon\"",
+            &["events.read:*"],
+            "",
+        )));
+        // Asks to be started by the quiet types (the activation list is a
+        // top-level key, so it rides in after the hosts).
+        h.add_entry(entry(manifest(
+            "dev.example.idle",
+            "\"daemon\"]\nactivation = [\"onEvent:shell.*\", \"onEvent:shell.prompt\"",
+            &["events.read:*", "terminal.commands"],
+            "",
+        )));
+        h.check_availability();
+        let named = instance(&mut h, "dev.example.named");
+        let star = instance(&mut h, "dev.example.star");
+        let nocap = instance(&mut h, "dev.example.nocap");
+        *lock(&named.ext.bus_patterns) = vec!["shell.*".into()];
+        *lock(&star.ext.bus_patterns) = vec!["*".into()];
+        *lock(&nocap.ext.bus_patterns) = vec!["shell.*".into(), "shell.prompt".into()];
+        let ev = |t: &str| BusEvent {
+            id: "01J00000000000000000000000".into(),
+            event_type: t.into(),
+            time_ms: 1,
+            origin: "daemon".into(),
+            envelope_json: "{}".into(),
+        };
+        h.bus(vec![
+            ev("shell.prompt"),
+            ev("shell.command_started"),
+            ev("shell.command_ended"),
+        ]);
+        let got = lock(&named.ext.bus).take_batch().unwrap();
+        let types: Vec<&str> = got.events.iter().map(|e| e.event_type.as_str()).collect();
+        assert_eq!(
+            types,
+            [
+                "shell.prompt",
+                "shell.command_started",
+                "shell.command_ended"
+            ]
+        );
+        assert!(lock(&star.ext.bus).take_batch().is_none());
+        assert!(lock(&nocap.ext.bus).take_batch().is_none());
+        let idle = h
+            .slots
+            .iter()
+            .find(|s| s.id() == "dev.example.idle")
+            .unwrap();
+        assert_eq!(idle.manifest.activation.len(), 2);
+        assert_eq!(
+            idle.state,
+            SlotState::Idle,
+            "no quiet event starts a plugin"
+        );
+        // Another event still reaches the one subscribed to everything.
+        h.bus(vec![ev("bell")]);
+        assert_eq!(lock(&star.ext.bus).take_batch().unwrap().events.len(), 1);
+        assert!(lock(&named.ext.bus).take_batch().is_none());
     }
 
     #[test]

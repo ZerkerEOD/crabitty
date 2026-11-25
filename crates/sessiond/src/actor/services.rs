@@ -639,11 +639,24 @@ impl Actor {
                 taken.answer(ok);
             }
             EventsMsg::Notice { kind, json, .. } => {
+                // A quiet type goes only to a connection that negotiated
+                // the command records and named the type.
+                let quiet = crabitty_notify::EventKind::is_quiet_type(&kind);
                 let to: Vec<ConnId> = self
                     .event_subs
                     .iter()
-                    // No pattern: every event (`events tail` without a filter).
-                    .filter(|(_, f)| f.is_empty() || f.matches(&kind))
+                    .filter(|(c, f)| {
+                        if quiet {
+                            f.matches(&kind)
+                                && self.h.port(**c).is_some_and(|i| {
+                                    i.features & crabitty_session_proto::features::COMMANDS != 0
+                                })
+                        } else {
+                            // No pattern: every event (`events tail`
+                            // without a filter).
+                            f.is_empty() || f.matches(&kind)
+                        }
+                    })
                     .map(|(c, _)| *c)
                     .collect();
                 for c in to {

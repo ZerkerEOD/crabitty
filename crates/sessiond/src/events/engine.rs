@@ -18,6 +18,7 @@ use super::facts::FactStore;
 use super::log::EventLog;
 use super::raise::{LongCommand, OutputClock, PaneInfo, PaneSignal, PaneTracker, ms};
 use super::workers::Work;
+use crate::commands::QuietEvent;
 use crate::msg::{EventsMsg, FactsUpdate, PluginsPort};
 
 /// Where the bus's results go besides the outbox.
@@ -353,6 +354,27 @@ impl Engine {
         if !queued.is_empty() {
             self.work.wake();
         }
+        self.notice(&e);
+        queued
+    }
+
+    /// A quiet event of a pane (session-control spec 3): one for every
+    /// prompt and command, so it takes none of [`raise`](Self::raise)'s
+    /// steps but the last. No rate gate of the bus (the pane's records
+    /// have their own), no rule, no outbox, no `events.log`: tail
+    /// subscribers and plugins only. A pane the bus does not know raises
+    /// nothing.
+    pub fn quiet(&mut self, pane: PaneId, q: &QuietEvent, now: SystemTime) {
+        let Some(info) = self.panes.info(pane) else {
+            return;
+        };
+        let (kind, data) = super::raise::quiet(q);
+        let e = super::raise::pane_event(&self.host, info, kind, data, ms(now));
+        self.notice(&e);
+    }
+
+    /// Hands an event to the actor (for `events tail`) and to the plugins.
+    fn notice(&self, e: &Event) {
         (self.out.to_actor)(EventsMsg::Notice {
             session: e.session.as_ref().map(|s| SessionId(s.id)),
             kind: e.kind.as_type(),
@@ -365,9 +387,8 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if let Some(p) = plugins {
-            p.bus_events(std::slice::from_ref(&e));
+            p.bus_events(std::slice::from_ref(e));
         }
-        queued
     }
 
     /// Events dropped by the rate gate so far.

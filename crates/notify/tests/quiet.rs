@@ -87,7 +87,11 @@ fn the_three_types_are_quiet_and_not_built_in() {
     let types: Vec<String> = EventKind::QUIET.iter().map(EventKind::as_type).collect();
     assert_eq!(
         types,
-        ["shell.prompt", "shell.command_started", "shell.command_ended"]
+        [
+            "shell.prompt",
+            "shell.command_started",
+            "shell.command_ended"
+        ]
     );
     assert_eq!(EventKind::BUILTIN.len(), 22);
     for k in EventKind::QUIET {
@@ -129,7 +133,11 @@ fn rules_written_before_load_as_before_and_do_not_fire_on_a_quiet_event() {
     let (rs, d) = load("[notify]\n");
     assert!(d.is_empty(), "{d:?}");
     for e in quiet_events() {
-        assert!(!fires(&rs, &e), "a default rule fired on {}", e.kind.as_type());
+        assert!(
+            !fires(&rs, &e),
+            "a default rule fired on {}",
+            e.kind.as_type()
+        );
     }
 }
 
