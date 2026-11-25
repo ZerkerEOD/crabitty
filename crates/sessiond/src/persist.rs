@@ -484,7 +484,9 @@ impl SavedLaunch {
     }
 }
 
-fn clean_cwd(c: &str) -> bool {
+/// Whether a layout file takes `c` as a pane's folder: absolute, within
+/// the length bound, and free of control characters.
+pub(crate) fn clean_cwd(c: &str) -> bool {
     is_clean(c, PATH_MAX) && Path::new(c).is_absolute()
 }
 

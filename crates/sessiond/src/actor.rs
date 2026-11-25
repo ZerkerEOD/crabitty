@@ -51,6 +51,7 @@ use crate::panes::{PaneFactory, PaneHandle, PaneTable, WakeQueue};
 use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
+mod folders;
 mod phase6;
 mod relay_glue;
 // Only the relay daemon tests (Unix) read it.
@@ -2528,7 +2529,7 @@ impl Actor {
                     pane,
                     profile: st.launch.profile.clone(),
                     argv: st.launch.argv.clone().unwrap_or_default(),
-                    cwd: st.cwd.clone(),
+                    cwd: self.pane_folder(pane),
                     title: st.title.clone(),
                 }
             })
