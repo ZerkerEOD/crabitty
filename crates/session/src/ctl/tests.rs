@@ -1275,8 +1275,14 @@ fn events_tail_subscribes_and_prints_each_event() {
 #[test]
 fn events_tail_can_name_the_prompt_and_command_events() {
     use crabitty_session_proto::features;
-    assert_ne!(super::port::Live::new(true).features & features::COMMANDS, 0);
-    assert_eq!(super::port::Live::new(false).features & features::COMMANDS, 0);
+    assert_ne!(
+        super::port::Live::new(true).features & features::COMMANDS,
+        0
+    );
+    assert_eq!(
+        super::port::Live::new(false).features & features::COMMANDS,
+        0
+    );
     let ev = r#"{"v":1,"id":"01J","type":"shell.command_ended","time":"2026-11-25T09:00:00.000Z","origin":"daemon","session":{"id":7,"name":"deploy"}}"#;
     let f = Fake::default();
     f.0.lock().unwrap().events = [ev.to_owned()].into();
