@@ -16,6 +16,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Lane;
+use crate::command::{CommandRec, MarkLevel, Refusal};
 use crate::features;
 use crate::ids::{
     ChanId, ClientId, DaemonEpoch, Instance, IntentId, PaneId, ResumeToken, SessionId, TabId,
@@ -1767,6 +1768,59 @@ pub enum ControlMsg {
     /// know (the peer is not local, or the platform has no way to ask),
     /// or does not tell (feature `PROMOTE`).
     Nowhere,
+    // -------------------------------------------------- Command records
+    /// Client → daemon: the command records of a pane with an id above
+    /// `after`, oldest first (feature `COMMANDS`). Any attachment of the
+    /// pane's session may ask, a read-only one too. Answered
+    /// `CommandsReply` or `CallError`.
+    CommandsRequest {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// Only records with a larger id (0: from the oldest kept).
+        after: u64,
+        /// At most this many records, 1 to 128.
+        max: u16,
+    },
+    /// The answer to `CommandsRequest` (feature `COMMANDS`). Everything in
+    /// it is what the pane's output claimed.
+    CommandsReply {
+        /// The request's `call`.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// The pane's instance now.
+        instance: Instance,
+        /// How much the pane's shell reports.
+        marks: MarkLevel,
+        /// The last mark was a prompt and no command started since.
+        at_prompt: bool,
+        /// The id of the running record, if one runs.
+        running: Option<u64>,
+        /// The oldest record id kept (0: none).
+        oldest: u64,
+        /// The newest record id kept (0: none).
+        newest: u64,
+        /// At most 128 records, oldest first.
+        records: Vec<CommandRec>,
+    },
+    /// Daemon → client: a call was refused (features `COMMANDS` and
+    /// `CONTROL`; this build sends it under `COMMANDS`).
+    CallError {
+        /// The refused call's `call`.
+        call: u32,
+        /// Why, for programs.
+        name: Refusal,
+        /// Why, for a person: plain text of at most 256 bytes.
+        message: String,
+    },
+    /// Client → daemon: end a pending call (feature `CONTROL`, which this
+    /// build does not offer).
+    CallCancel {
+        /// The call to end.
+        call: u32,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -1993,6 +2047,10 @@ impl Message {
                 ControlMsg::WhereAmI | ControlMsg::Here { .. } | ControlMsg::Nowhere => {
                     features::PROMOTE
                 }
+                ControlMsg::CommandsRequest { .. }
+                | ControlMsg::CommandsReply { .. }
+                | ControlMsg::CallError { .. } => features::COMMANDS,
+                ControlMsg::CallCancel { .. } => features::CONTROL,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,
@@ -2056,6 +2114,7 @@ impl ControlMsg {
                 | Self::HookReply { .. }
                 | Self::ManagedApply { .. }
                 | Self::KnownDaemonsReply { .. }
+                | Self::CommandsReply { .. }
         )
     }
 

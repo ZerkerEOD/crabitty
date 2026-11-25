@@ -12,6 +12,10 @@ mod support;
 
 use std::path::Path;
 
+use crabitty_session_proto::command::{
+    CommandRec, CommandRows, CommandState, MarkLevel, Refusal, RowsLost,
+};
+use crabitty_session_proto::ids::{Instance, PaneId};
 use crabitty_session_proto::msg::{
     BrokerRoute, BrokerState, ControlMsg, DaemonCounters, DeviceInfo, DeviceRole, DialTarget,
     IdentityWhich, InviteVia, KnownDaemonInfo, NamedLimit, OwnKeyOutcome, OwnKeyResult, PairTarget,
@@ -28,8 +32,9 @@ use support::samples;
 
 /// What the receiving side of these tests negotiated: every bit a build
 /// may offer. `PROMOTE` is named because `OFFERED` holds it on Linux only,
-/// and its kinds are tested on every platform.
-const EVERY_BIT: u64 = features::OFFERED | features::PROMOTE;
+/// and its kinds are tested on every platform. `CONTROL` is named because
+/// no build offers it yet, and its one kind (`CallCancel`) is tested.
+const EVERY_BIT: u64 = features::OFFERED | features::PROMOTE | features::CONTROL;
 
 /// The Phase 6 samples of the golden fixtures (control kinds from 0x70).
 fn phase6_samples() -> Vec<ControlMsg> {
@@ -598,7 +603,51 @@ fn capped() -> Vec<Capped> {
             secret: vec![1; 32],
             wrap: vec![2; n],
         }),
+        c("CommandsReply.records", 128, false, |n| {
+            commands_reply((0..n).map(|_| command_rec(None, None)).collect())
+        }),
+        c("CommandsReply.records[].command", 4096, false, |n| {
+            commands_reply(vec![command_rec(Some(n), None)])
+        }),
+        c("CommandsReply.records[].cwd", 4096, false, |n| {
+            commands_reply(vec![command_rec(None, Some(n))])
+        }),
+        c("CallError.message", 256, false, |n| C::CallError {
+            call: 1,
+            name: Refusal::Invalid,
+            message: "m".repeat(n),
+        }),
     ]
+}
+
+fn command_rec(command: Option<usize>, cwd: Option<usize>) -> CommandRec {
+    CommandRec {
+        id: 9,
+        instance: Instance(1),
+        state: CommandState::Finished,
+        command: command.map(|n| "c".repeat(n)),
+        cwd: cwd.map(|n| "d".repeat(n)),
+        exit_code: Some(0),
+        started_ms: 1,
+        ended_ms: Some(2),
+        duration_ms: Some(1),
+        alt_screen: false,
+        rows: CommandRows::Lost(RowsLost::Untracked),
+    }
+}
+
+fn commands_reply(records: Vec<CommandRec>) -> ControlMsg {
+    ControlMsg::CommandsReply {
+        call: 1,
+        pane: PaneId(2),
+        instance: Instance(1),
+        marks: MarkLevel::Full,
+        at_prompt: true,
+        running: None,
+        oldest: 9,
+        newest: 9,
+        records,
+    }
 }
 
 fn known() -> KnownDaemonInfo {
@@ -697,6 +746,8 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "WhereAmI",
         "Here",
         "Nowhere",
+        "CommandsRequest",
+        "CallCancel",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -901,7 +952,8 @@ fn every_unassigned_kind_on_every_lane_closes() {
         .chain(0x99..=0x9F)
         .chain(0xB7..=0xBF)
         .chain(0xC2..=0xCF)
-        .chain(0xD3..=0xFF)
+        .chain(0xD3..=0xDF)
+        .chain(0xE4..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
     }
@@ -959,8 +1011,13 @@ fn feature_of(name: &str) -> u64 {
         "JoinMinted",
     ];
     const PROMOTE: &[&str] = &["WhereAmI", "Here", "Nowhere"];
+    const COMMANDS: &[&str] = &["CommandsRequest", "CommandsReply", "CallError"];
     if PROMOTE.contains(&name) {
         features::PROMOTE
+    } else if COMMANDS.contains(&name) {
+        features::COMMANDS
+    } else if name == "CallCancel" {
+        features::CONTROL
     } else if SERVICES.contains(&name) {
         features::SERVICES
     } else if SYNC.contains(&name) {
@@ -992,6 +1049,11 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             0
         }
     );
+    // Command records: bit 16, offered everywhere, with `CommandsRequest`
+    // and its two answers. The control calls: bit 17, with `CallCancel`;
+    // defined and offered by no build yet.
+    assert_eq!(features::COMMANDS, 1 << 16);
+    assert_eq!(features::CONTROL, 1 << 17);
     assert_eq!(
         features::OFFERED,
         features::ALL_V1
@@ -999,13 +1061,15 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::CHANNELS_UNATTACHED
             | features::EPOCH_ACK
             | features::HANDOVER
+            | features::COMMANDS
     );
+    assert_eq!(features::OFFERED & features::CONTROL, 0);
 }
 
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 69);
+    assert_eq!(samples.len(), 73);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

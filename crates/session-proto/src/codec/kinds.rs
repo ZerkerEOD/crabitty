@@ -234,6 +234,12 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xD0, "WhereAmI", Cap::Control),
     (0xD1, "Here", Cap::Control),
     (0xD2, "Nowhere", Cap::Control),
+    // Command records (feature COMMANDS) and the cancel of a call (feature
+    // CONTROL). 0xD3 to 0xDF stay free for the sharing stream.
+    (0xE0, "CommandsRequest", Cap::Control),
+    (0xE1, "CommandsReply", Cap::LargeControl),
+    (0xE2, "CallError", Cap::Control),
+    (0xE3, "CallCancel", Cap::Control),
 ];
 
 /// Lane 1.
@@ -572,6 +578,7 @@ mod tests {
                 "ClipboardAnswer",
                 "ManagedApply",
                 "KnownDaemonsReply",
+                "CommandsReply",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

@@ -138,6 +138,7 @@ enum Input {
     SetPane(Box<PaneInfo>),
     PaneGone(PaneId),
     Signal(PaneId, PaneSignal),
+    Quiet(PaneId, Box<crate::commands::QuietEvent>),
     Lines,
     Reload(
         Box<(RuleSet, Vec<crabitty_notify::Diagnostic>)>,
@@ -360,6 +361,13 @@ impl Events {
         let _ = self.tx.send(Input::Signal(pane, s));
     }
 
+    /// A quiet event of a pane's command records (session-control spec
+    /// 3): to tail subscribers and plugins only, never to a rule, the
+    /// outbox or the event log.
+    pub fn quiet(&self, pane: PaneId, q: crate::commands::QuietEvent) {
+        let _ = self.tx.send(Input::Quiet(pane, Box::new(q)));
+    }
+
     /// The pane's output clock; the daemon touches it on output.
     #[must_use]
     pub fn output_clock(&self, pane: PaneId) -> Arc<OutputClock> {
@@ -569,6 +577,7 @@ fn bus_loop(engine: &mut Engine, rx: &Receiver<Input>, lines: &LineQueues, tick:
             Some(Input::SetPane(p)) => engine.set_pane(*p, now),
             Some(Input::PaneGone(p)) => engine.pane_gone(p),
             Some(Input::Signal(p, s)) => engine.signal(p, s, now),
+            Some(Input::Quiet(p, q)) => engine.quiet(p, &q, now),
             Some(Input::Lines) => {
                 for (p, l) in lines.drain() {
                     engine.lines(PaneId(p), &l, now);

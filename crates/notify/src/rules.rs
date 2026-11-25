@@ -249,12 +249,18 @@ impl Pattern {
                     .any(|k| k.as_type().starts_with(p));
             return known.then(|| Self::Prefix(p.into()));
         }
+        // A quiet type is no pattern: rules never see those events.
         EventKind::parse(s)
-            .filter(kind_is_valid)
+            .filter(|k| kind_is_valid(k) && !k.is_quiet())
             .map(|k| Self::Exact(k.as_type()))
     }
 
+    /// Whether the pattern matches the event type `ty`. No pattern matches
+    /// a quiet type, `*` included.
     fn matches(&self, ty: &str) -> bool {
+        if EventKind::is_quiet_type(ty) {
+            return false;
+        }
         match self {
             Self::Exact(s) => s == ty,
             Self::Prefix(p) => ty.starts_with(p.as_str()),
@@ -969,6 +975,11 @@ fn parse_rule(t: &TomlTable, name: String) -> Result<Rule, String> {
     let events = ev
         .iter()
         .map(|p| {
+            if let Some(ty) = p.as_str().filter(|s| EventKind::is_quiet_type(s)) {
+                return Err(format!(
+                    "`{ty}` cannot be used in a rule: it is raised for every command and prompt, and rules never see it"
+                ));
+            }
             p.as_str().and_then(Pattern::parse).ok_or_else(|| {
                 format!(
                     "unknown event pattern `{}`",
@@ -1311,6 +1322,10 @@ impl RuleSet {
         now: SystemTime,
         cd: &mut Cooldowns,
     ) -> Vec<Delivery> {
+        // No rule sees a quiet event, whatever its patterns say.
+        if e.kind.is_quiet() {
+            return Vec::new();
+        }
         let ty = e.kind.as_type();
         let now_ms = ms(now);
         let utc_s = (now_ms / 1000) as i64;
@@ -1386,6 +1401,10 @@ impl RuleSet {
         now: SystemTime,
         cd: &mut Cooldowns,
     ) -> Vec<Delivery> {
+        // No rule sees a quiet event, whatever its patterns say.
+        if e.kind.is_quiet() {
+            return Vec::new();
+        }
         let ty = e.kind.as_type();
         let now_ms = ms(now);
         let utc_s = (now_ms / 1000) as i64;

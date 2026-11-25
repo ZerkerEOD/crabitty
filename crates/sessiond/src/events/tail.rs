@@ -64,11 +64,14 @@ impl TailFilter {
         self.pats.is_empty()
     }
 
-    /// Whether an event of type `ty` passes.
+    /// Whether an event of type `ty` passes. A quiet type (`shell.*`, one
+    /// event for every prompt and command) passes only a pattern that
+    /// names it, its exact type or `shell.*`: `*` asks for what it asked
+    /// for before those types existed.
     #[must_use]
     pub fn matches(&self, ty: &str) -> bool {
         self.pats.iter().any(|p| match p {
-            Pat::All => true,
+            Pat::All => !EventKind::is_quiet_type(ty),
             Pat::Prefix(pre) => ty.starts_with(pre.as_str()),
             Pat::Exact(t) => t == ty,
         })

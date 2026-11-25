@@ -1,0 +1,761 @@
+//! Command records through the daemon: scripted panes print marks, a
+//! connection asks for the records and a tail hears the quiet events.
+//! In-process connections; a private root per test.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use crabitty_notify::{Event, EventKind, EventLimits};
+use crabitty_session_proto::command::{CommandRec, CommandRows, CommandState, MarkLevel, Refusal};
+use crabitty_session_proto::features;
+use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Role, SessionTarget};
+use crabitty_vt_core::grid::{PromptKind, RowId};
+
+use crate::testing::{TestConn, TestDaemon, TestOptions, attach_params, eventually, private_root};
+
+const A: &str = "\x1b]133;A\x07";
+const B: &str = "\x1b]133;B\x07";
+const C: &str = "\x1b]133;C\x07";
+const D0: &str = "\x1b]133;D;0\x07";
+const D1: &str = "\x1b]133;D;1\x07";
+
+fn daemon() -> TestDaemon {
+    TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        ..TestOptions::default()
+    })
+    .unwrap()
+}
+
+/// A new attached session: its id and first pane.
+fn session(c: &TestConn, name: &str) -> (SessionId, PaneId) {
+    c.send(ControlMsg::NewSession {
+        name: Some(name.into()),
+        launch: Launch::default(),
+        size: None,
+        attach: Some(attach_params(80, 24)),
+    });
+    let ControlMsg::Attached { session, panes, .. } =
+        c.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }))
+    else {
+        unreachable!()
+    };
+    (session, panes[0].pane)
+}
+
+/// A connection that hears the events matching `filter`.
+fn tail(td: &TestDaemon, filter: &[&str]) -> TestConn {
+    let t = td.connect();
+    t.send(ControlMsg::EventsSubscribe {
+        filter: filter.iter().map(|s| (*s).to_owned()).collect(),
+    });
+    t.expect("Done", |m| matches!(m, ControlMsg::Done));
+    t
+}
+
+/// The next quiet event a tail hears.
+fn heard(t: &TestConn) -> Event {
+    let ControlMsg::EventNotice { json } = t.expect(
+        "a quiet event",
+        |m| matches!(m, ControlMsg::EventNotice { json } if json.contains("\"shell.")),
+    ) else {
+        unreachable!()
+    };
+    Event::from_json(&json, &EventLimits::default()).expect("valid event JSON")
+}
+
+/// Every event a tail got until nothing came for a while.
+fn all_heard(t: &TestConn) -> Vec<String> {
+    t.drain(Duration::from_millis(300))
+        .into_iter()
+        .filter_map(|e| match e {
+            crate::testing::TestEvent::Msg(crabitty_session_proto::Message::Control(
+                ControlMsg::EventNotice { json },
+            )) => Some(json),
+            _ => None,
+        })
+        .collect()
+}
+
+#[derive(Debug)]
+struct Reply {
+    instance: Instance,
+    marks: MarkLevel,
+    at_prompt: bool,
+    running: Option<u64>,
+    oldest: u64,
+    newest: u64,
+    records: Vec<CommandRec>,
+}
+
+/// One `CommandsRequest` and its answer.
+fn ask_with(c: &TestConn, pane: PaneId, after: u64, max: u16) -> Result<Reply, (Refusal, String)> {
+    static CALL: AtomicU32 = AtomicU32::new(1);
+    let call = CALL.fetch_add(1, Ordering::Relaxed);
+    c.send(ControlMsg::CommandsRequest {
+        call,
+        pane,
+        after,
+        max,
+    });
+    let m = c.expect("the answer to the call", |m| {
+        matches!(m, ControlMsg::CommandsReply { call: n, .. } | ControlMsg::CallError { call: n, .. } if *n == call)
+    });
+    match m {
+        ControlMsg::CommandsReply {
+            pane: of,
+            instance,
+            marks,
+            at_prompt,
+            running,
+            oldest,
+            newest,
+            records,
+            ..
+        } => {
+            assert_eq!(of, pane);
+            Ok(Reply {
+                instance,
+                marks,
+                at_prompt,
+                running,
+                oldest,
+                newest,
+                records,
+            })
+        }
+        ControlMsg::CallError { name, message, .. } => Err((name, message)),
+        _ => unreachable!(),
+    }
+}
+
+fn ask(c: &TestConn, pane: PaneId) -> Reply {
+    ask_with(c, pane, 0, 128).expect("a reply")
+}
+
+/// Asks until `f` holds, well under the rate of the call.
+fn ask_until(c: &TestConn, pane: PaneId, what: &str, f: impl Fn(&Reply) -> bool) -> Reply {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let r = ask(c, pane);
+        if f(&r) {
+            return r;
+        }
+        assert!(Instant::now() < until, "not in time: {what}; last {r:?}");
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
+/// The text of the rows `first..end` of the pane's primary screen.
+fn rows_text(td: &TestDaemon, p: PaneId, first: u64, end: u64) -> Vec<String> {
+    let h = td.handle().panes().get(p).unwrap();
+    let pane = h.pane();
+    let t = pane.lock();
+    (first..end)
+        .map(|r| {
+            t.primary_grid()
+                .row_by_id(RowId(r))
+                .map(|row| row.text().trim_end().to_owned())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// Waits until the pane's screen shows `needle`.
+fn shown(td: &TestDaemon, p: PaneId, needle: &str) {
+    eventually("the output on the screen", || {
+        td.handle().panes().get(p).is_some_and(|h| {
+            let pane = h.pane();
+            let t = pane.lock();
+            (0..t.size().rows).any(|r| {
+                t.grid()
+                    .active_row(r)
+                    .is_some_and(|row| row.text().contains(needle))
+            })
+        })
+    });
+}
+
+fn out(td: &TestDaemon, p: PaneId, text: &str) {
+    td.scripts().output(p, text.as_bytes());
+}
+
+#[test]
+fn true_and_false_have_records_and_the_three_events() {
+    let td = daemon();
+    let t = tail(&td, &["shell.*"]);
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+
+    out(&td, p, &format!("{A}$ {B}true\r\n{C}"));
+    let e = heard(&t);
+    assert_eq!(e.kind, EventKind::ShellPrompt);
+    assert!(e.data["after"].is_null());
+    assert_eq!(e.pane.as_ref().unwrap().id, p.0);
+    let e = heard(&t);
+    assert_eq!(e.kind, EventKind::ShellCommandStarted);
+    let first = e.data["record"].as_u64().unwrap();
+    assert_eq!(e.data["command"], "true");
+    // While it runs: one record, and it is the running one.
+    let r = ask(&c, p);
+    assert_eq!(r.running, Some(first));
+    assert_eq!((r.oldest, r.newest), (first, first));
+    assert_eq!(r.marks, MarkLevel::Full);
+    assert!(!r.at_prompt);
+    assert_eq!(r.records[0].state, CommandState::Running);
+    assert_eq!(r.records[0].ended_ms, None);
+
+    out(&td, p, D0);
+    let e = heard(&t);
+    assert_eq!(e.kind, EventKind::ShellCommandEnded);
+    assert_eq!(e.data["record"], first);
+    assert_eq!(e.data["end"], "finished");
+    assert_eq!(e.data["exit_code"], 0);
+    assert_eq!(e.data["alt_screen"], false);
+    assert_eq!(e.data["command"], "true");
+
+    out(&td, p, &format!("{A}$ {B}false\r\n{C}{D1}"));
+    let e = heard(&t);
+    assert_eq!(e.kind, EventKind::ShellPrompt);
+    assert_eq!(e.data["after"], first);
+    let e = heard(&t);
+    assert_eq!(e.kind, EventKind::ShellCommandStarted);
+    let second = e.data["record"].as_u64().unwrap();
+    assert!(second > first, "a later record has a larger id");
+    let e = heard(&t);
+    assert_eq!(e.kind, EventKind::ShellCommandEnded);
+    assert_eq!(e.data["record"], second);
+    assert_eq!(e.data["exit_code"], 1);
+
+    let r = ask(&c, p);
+    assert_eq!(r.running, None);
+    assert_eq!((r.oldest, r.newest), (first, second));
+    assert_eq!(r.records.len(), 2);
+    let (a, b) = (&r.records[0], &r.records[1]);
+    assert_eq!((a.id, b.id), (first, second));
+    assert_eq!((a.instance, b.instance), (r.instance, r.instance));
+    assert_eq!(a.state, CommandState::Finished);
+    assert_eq!(b.state, CommandState::Finished);
+    assert_eq!((a.exit_code, b.exit_code), (Some(0), Some(1)));
+    assert_eq!(a.command.as_deref(), Some("true"));
+    assert_eq!(b.command.as_deref(), Some("false"));
+    assert!(a.ended_ms.is_some_and(|e| e >= a.started_ms));
+    assert!(a.duration_ms.is_some() && b.duration_ms.is_some());
+    assert!(!a.alt_screen && !b.alt_screen);
+    assert!(matches!(a.rows, CommandRows::Known { clipped: false, .. }));
+    // Only the records after an id, and at most as many as asked.
+    let after = ask_with(&c, p, first, 128).unwrap();
+    assert_eq!(after.records.len(), 1);
+    assert_eq!(after.records[0].id, second);
+    let one = ask_with(&c, p, 0, 1).unwrap();
+    assert_eq!(one.records.len(), 1);
+    assert_eq!(one.records[0].id, first);
+    assert_eq!((one.oldest, one.newest), (first, second));
+}
+
+#[test]
+fn a_command_with_output_knows_its_rows() {
+    let td = daemon();
+    let t = tail(&td, &["shell.command_ended"]);
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    out(
+        &td,
+        p,
+        &format!("{A}$ {B}seq 3\r\n{C}one\r\ntwo\r\nthree\r\n{D0}{A}$ {B}"),
+    );
+    let e = heard(&t);
+    assert_eq!(e.kind, EventKind::ShellCommandEnded);
+    let r = ask(&c, p);
+    assert_eq!(r.records.len(), 1);
+    assert!(r.at_prompt, "a prompt came after the end");
+    let CommandRows::Known {
+        first,
+        end,
+        clipped,
+        ..
+    } = r.records[0].rows
+    else {
+        panic!("{:?}", r.records[0].rows)
+    };
+    assert!(!clipped);
+    assert_eq!(rows_text(&td, p, first, end), ["one", "two", "three"]);
+    assert_eq!(r.records[0].command.as_deref(), Some("seq 3"));
+}
+
+#[test]
+fn an_interrupted_command_is_closed_by_the_next_prompt() {
+    let td = daemon();
+    let t = tail(&td, &["shell.*"]);
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    out(&td, p, &format!("{A}$ {B}sleep 99\r\n{C}"));
+    assert_eq!(heard(&t).kind, EventKind::ShellPrompt);
+    let id = heard(&t).data["record"].as_u64().unwrap();
+    // The shell lost its end mark: the next prompt closes the record.
+    out(&td, p, &format!("^C\r\n{A}$ {B}"));
+    let e = heard(&t);
+    assert_eq!(e.kind, EventKind::ShellCommandEnded);
+    assert_eq!(e.data["record"], id);
+    assert_eq!(e.data["end"], "superseded");
+    assert!(e.data["exit_code"].is_null());
+    let e = heard(&t);
+    assert_eq!(e.kind, EventKind::ShellPrompt);
+    assert_eq!(e.data["after"], id);
+    let r = ask(&c, p);
+    assert_eq!(r.records.len(), 1);
+    assert_eq!(r.records[0].state, CommandState::Superseded);
+    assert_eq!(r.records[0].exit_code, None);
+    assert!(r.records[0].ended_ms.is_some());
+    assert_eq!(r.running, None);
+    assert!(r.at_prompt);
+    // A prompt drawn again raises nothing, and an end with no start is
+    // ignored.
+    out(&td, p, &format!("\r{A}$ {B}{D0}\r\n{A}$ {B}again"));
+    shown(&td, p, "again");
+    assert!(all_heard(&t).is_empty());
+    let r = ask(&c, p);
+    assert_eq!(r.records.len(), 1);
+    assert!(r.at_prompt);
+}
+
+#[test]
+fn a_pane_with_no_marks_has_no_level_and_no_records() {
+    let td = daemon();
+    let t = tail(&td, &["shell.*"]);
+    let c = td.connect();
+    let (_, p) = session(&c, "plain");
+    out(&td, p, "$ make\r\nall done\r\n$ ");
+    shown(&td, p, "all done");
+    let r = ask(&c, p);
+    assert_eq!(r.marks, MarkLevel::None);
+    assert!(r.records.is_empty());
+    assert_eq!((r.oldest, r.newest, r.running), (0, 0, None));
+    assert!(!r.at_prompt);
+    assert!(all_heard(&t).is_empty());
+    // Prompt marks alone (a shell that never reports a start): a level,
+    // the prompt event, and still no record.
+    out(&td, p, &format!("\r{A}$ {B}"));
+    assert_eq!(heard(&t).kind, EventKind::ShellPrompt);
+    let r = ask(&c, p);
+    assert_eq!(r.marks, MarkLevel::Prompt);
+    assert!(r.at_prompt);
+    assert!(r.records.is_empty());
+}
+
+/// Records are what the pane's output claimed. A program that prints the
+/// marks (here `cat` of a file that holds them) gets the same records as
+/// the shell, and nothing in a record tells the two apart. Nobody may take
+/// a record for a fact.
+#[test]
+fn marks_printed_by_a_program_make_records_like_any_other() {
+    let td = daemon();
+    let t = tail(&td, &["shell.command_ended"]);
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    // The shell runs `cat notes`.
+    out(&td, p, &format!("{A}$ {B}cat notes\r\n{C}"));
+    // The file: an end for the command that prints it, then a whole
+    // command of its own with a made-up line and exit code.
+    out(
+        &td,
+        p,
+        &format!("{D0}{A}$ {B}deploy --production\r\n{C}released\r\n\x1b]133;D;7\x07"),
+    );
+    // The shell's own end for `cat`: no command runs by now.
+    out(&td, p, &format!("{D0}{A}$ {B}"));
+    assert_eq!(heard(&t).data["exit_code"], 0);
+    assert_eq!(heard(&t).data["exit_code"], 7);
+    let r = ask_until(&c, p, "the prompt after the file", |r| r.at_prompt);
+    assert_eq!(r.records.len(), 2);
+    let (real, forged) = (&r.records[0], &r.records[1]);
+    assert_eq!(real.command.as_deref(), Some("cat notes"));
+    assert_eq!(forged.command.as_deref(), Some("deploy --production"));
+    assert_eq!(forged.exit_code, Some(7));
+    // The same shape in every field that could tell them apart.
+    assert_eq!(forged.state, real.state);
+    assert_eq!(forged.instance, real.instance);
+    assert_eq!(forged.cwd, real.cwd);
+    assert_eq!(forged.alt_screen, real.alt_screen);
+    assert!(matches!(forged.rows, CommandRows::Known { .. }));
+    assert!(matches!(real.rows, CommandRows::Known { .. }));
+    assert!(forged.id > real.id);
+}
+
+#[test]
+fn a_folder_reported_for_another_machine_leaves_a_record_without_one() {
+    let td = daemon();
+    let t = tail(&td, &["shell.command_ended"]);
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    let run = |name: &str| {
+        out(&td, p, &format!("{A}$ {B}{name}\r\n{C}{D0}"));
+        let _ = heard(&t);
+    };
+    out(&td, p, "\x1b]7;file:///srv/app\x07");
+    run("here");
+    // Under `ssh`: the folder is one of the other machine.
+    out(&td, p, "\x1b]7;file://far.example/home/guest\x07");
+    run("there");
+    // Back: a report with no host.
+    out(&td, p, "\x1b]7;file:///srv/app/src\x07");
+    run("back");
+    let r = ask(&c, p);
+    let cwd: Vec<Option<&str>> = r.records.iter().map(|x| x.cwd.as_deref()).collect();
+    assert_eq!(cwd, [Some("/srv/app"), None, Some("/srv/app/src")]);
+}
+
+#[test]
+fn a_pane_that_ends_closes_its_running_record() {
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        config_toml: "shell.on_exit = \"hold\"\n".into(),
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let t = tail(&td, &["shell.*"]);
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    out(&td, p, &format!("{A}$ {B}exec vim\r\n{C}\x1b[?1049h"));
+    assert_eq!(heard(&t).kind, EventKind::ShellPrompt);
+    let id = heard(&t).data["record"].as_u64().unwrap();
+    td.scripts().exit(p, 3);
+    let e = heard(&t);
+    assert_eq!(e.kind, EventKind::ShellCommandEnded);
+    assert_eq!(e.data["record"], id);
+    assert_eq!(e.data["end"], "pane_exited");
+    assert!(e.data["exit_code"].is_null());
+    assert_eq!(e.data["alt_screen"], true);
+    let r = ask(&c, p);
+    assert_eq!(r.records.len(), 1);
+    assert_eq!(r.records[0].state, CommandState::PaneExited);
+    assert!(r.records[0].alt_screen);
+    assert_eq!(r.running, None);
+    assert!(!r.at_prompt);
+}
+
+#[test]
+fn a_respawned_pane_starts_with_no_records() {
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        services: true,
+        config_toml: "shell.on_exit = \"hold\"\n".into(),
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let t = tail(&td, &["shell.command_ended"]);
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    out(
+        &td,
+        p,
+        &format!("{A}$ {B}true\r\n{C}{D0}{A}$ {B}exit\r\n{C}"),
+    );
+    let _ = heard(&t);
+    td.scripts().exit(p, 0);
+    // The record of `exit` is closed by the end of the program.
+    assert_eq!(heard(&t).data["end"], "pane_exited");
+    let before = ask(&c, p);
+    assert_eq!(before.records.len(), 2);
+    assert_eq!(before.marks, MarkLevel::Full);
+    c.send(ControlMsg::Intent {
+        id: 1,
+        rev: 0,
+        intent: crabitty_session_proto::intent::Intent::RespawnPane { pane: p },
+    });
+    let after = ask_until(&c, p, "the new instance", |r| r.instance != before.instance);
+    assert!(after.records.is_empty());
+    assert_eq!(after.marks, MarkLevel::None);
+    assert_eq!((after.oldest, after.newest), (0, 0));
+}
+
+#[test]
+fn the_call_is_refused_by_name() {
+    let td = daemon();
+    let c = td.connect();
+    let (_, p) = session(&c, "mine");
+    // `max` is 1 to 128.
+    for max in [0, 129, u16::MAX] {
+        let (name, message) = ask_with(&c, p, 0, max).unwrap_err();
+        assert_eq!(name, Refusal::Invalid);
+        assert_eq!(message, "max is 1 to 128");
+    }
+    // A pane that does not exist.
+    let (name, message) = ask_with(&c, PaneId(u64::MAX - 7), 0, 1).unwrap_err();
+    assert_eq!(name, Refusal::NotFound);
+    assert_eq!(message, "no such pane in this session");
+    // A pane of another session answers the same: the call does not say
+    // which panes exist elsewhere.
+    let other = td.connect();
+    let (_, q) = session(&other, "theirs");
+    assert_eq!(ask_with(&c, q, 0, 1).unwrap_err().0, Refusal::NotFound);
+    // A connection attached to nothing.
+    let nobody = td.connect();
+    assert_eq!(ask_with(&nobody, p, 0, 1).unwrap_err().0, Refusal::NotFound);
+    // Its own pane still answers.
+    assert!(ask_with(&c, p, 0, 1).is_ok());
+}
+
+#[test]
+fn a_read_only_attachment_may_ask() {
+    let td = daemon();
+    let t = tail(&td, &["shell.command_ended"]);
+    let c = td.connect();
+    let (sid, p) = session(&c, "shared");
+    out(&td, p, &format!("{A}$ {B}make\r\n{C}{D0}"));
+    let _ = heard(&t);
+    let ro = td.connect_as(ClientKind::Tui, features::OFFERED, Role::ReadOnly);
+    ro.send(ControlMsg::Attach {
+        target: SessionTarget::Id(sid),
+        params: attach_params(80, 24),
+    });
+    ro.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    let r = ask(&ro, p);
+    assert_eq!(r.records.len(), 1);
+    assert_eq!(r.records[0].command.as_deref(), Some("make"));
+}
+
+#[test]
+fn a_peer_without_the_feature_sees_no_new_kind_and_no_new_event() {
+    let td = daemon();
+    let c = td.connect();
+    let (sid, p) = session(&c, "work");
+    let old = td.connect_as(
+        ClientKind::Tui,
+        features::OFFERED & !features::COMMANDS,
+        Role::ReadWrite,
+    );
+    old.send(ControlMsg::Attach {
+        target: SessionTarget::Id(sid),
+        params: attach_params(80, 24),
+    });
+    old.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    // It names the quiet types in a tail and still hears none of them.
+    old.send(ControlMsg::EventsSubscribe {
+        filter: vec!["shell.*".into(), "shell.prompt".into()],
+    });
+    old.expect("Done", |m| matches!(m, ControlMsg::Done));
+    let new = tail(&td, &["shell.command_ended"]);
+    out(&td, p, &format!("{A}$ {B}make\r\n{C}{D0}"));
+    let _ = heard(&new);
+    // The call is not part of what it negotiated: refused as any kind it
+    // did not negotiate, and never answered with a kind it does not know.
+    old.send(ControlMsg::CommandsRequest {
+        call: 9,
+        pane: p,
+        after: 0,
+        max: 1,
+    });
+    let got = old.drain(Duration::from_millis(400));
+    for e in &got {
+        if let crate::testing::TestEvent::Msg(crabitty_session_proto::Message::Control(m)) = e {
+            assert!(
+                !matches!(
+                    m,
+                    ControlMsg::CommandsReply { .. } | ControlMsg::CallError { .. }
+                ),
+                "{m:?}"
+            );
+            assert!(
+                !matches!(m, ControlMsg::EventNotice { json } if json.contains("\"shell.")),
+                "{m:?}"
+            );
+        }
+    }
+    assert!(
+        got.iter().any(|e| matches!(
+            e,
+            crate::testing::TestEvent::Msg(crabitty_session_proto::Message::Control(
+                ControlMsg::Error {
+                    code: ErrorCode::Unsupported,
+                    ..
+                }
+            ))
+        )),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_tail_hears_quiet_events_only_when_it_names_them() {
+    let td = daemon();
+    let every = tail(&td, &[]);
+    let star = tail(&td, &["*"]);
+    let command = tail(&td, &["command.*"]);
+    let named = tail(&td, &["shell.*"]);
+    let c = td.connect();
+    let (_, p) = session(&c, "work");
+    out(&td, p, &format!("{A}$ {B}make\r\n{C}{D0}"));
+    assert_eq!(heard(&named).kind, EventKind::ShellPrompt);
+    assert_eq!(heard(&named).kind, EventKind::ShellCommandStarted);
+    assert_eq!(heard(&named).kind, EventKind::ShellCommandEnded);
+    for (name, t) in [("no filter", &every), ("*", &star), ("command.*", &command)] {
+        let got = all_heard(t);
+        assert!(
+            got.iter().all(|j| !j.contains("\"shell.")),
+            "{name}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn a_finished_command_reaches_the_command_log_as_a_window_fills_it() {
+    use crabitty_core::events::CommandEvent;
+    let td = daemon();
+    let log = td
+        .ports()
+        .host
+        .as_ref()
+        .expect("the plugin host")
+        .command_log();
+    // What the plugin host does for a plugin that holds
+    // `terminal.commands`.
+    log.attach();
+    let t = tail(&td, &["shell.command_ended"]);
+    let c = td.connect();
+    let (sid, p) = session(&c, "work");
+    out(&td, p, "\x1b]7;file:///srv/app\x07");
+    out(&td, p, &format!("{A}$ {B}make test\r\n{C}ok\r\n{D1}"));
+    let _ = heard(&t);
+    // Closed by the next prompt, not by an end mark: no entry.
+    out(&td, p, &format!("{A}$ {B}sleep 9\r\n{C}"));
+    out(&td, p, &format!("^C\r\n{A}$ {B}"));
+    let _ = heard(&t);
+    // An end mark with no start: no record, so no entry.
+    out(&td, p, &format!("{D0}{A}$ {B}"));
+    let r = ask_until(&c, p, "two records", |r| r.records.len() == 2);
+    assert_eq!(r.records[1].state, CommandState::Superseded);
+    let got = log.drain();
+    assert_eq!(got.len(), 1, "{got:?}");
+    let CommandEvent::Finished(rec) = &got[0] else {
+        panic!("{got:?}")
+    };
+    assert_eq!(rec.window, crabitty_core::layout::WindowId(sid.0));
+    assert_eq!(rec.pane, crabitty_core::layout::PaneId(p.0));
+    assert_eq!(rec.exit_code, Some(1));
+    assert_eq!(rec.command.as_deref(), Some("make test"));
+    assert_eq!(rec.cwd.as_deref(), Some("/srv/app"));
+    let (input, output) = (rec.input_started.unwrap(), rec.output_started.unwrap());
+    assert!(input <= output && output <= rec.finished);
+    assert_eq!(rec.duration, Some(rec.finished - output));
+}
+
+#[test]
+fn a_restart_leaves_no_records_and_the_marks_in_the_scrollback() {
+    let root = private_root().unwrap();
+    let opts = TestOptions {
+        scripted: true,
+        services: true,
+        config_toml: "sessiond.persist_scrollback = true\nsessiond.resurrect = \"ask\"\n".into(),
+        root: Some(root.clone()),
+        ..TestOptions::default()
+    };
+    let (sid, p) = {
+        let td = TestDaemon::start_with(opts.clone()).unwrap();
+        let t = tail(&td, &["shell.command_ended"]);
+        let c = td.connect();
+        let (sid, p) = session(&c, "keep");
+        out(
+            &td,
+            p,
+            &format!("{A}$ {B}make\r\n{C}built it\r\n{D0}{A}$ {B}"),
+        );
+        let _ = heard(&t);
+        let r = ask_until(&c, p, "the prompt", |r| r.at_prompt);
+        assert_eq!(r.records.len(), 1);
+        td.stop();
+        (sid, p)
+    };
+    // The marks are in what was saved.
+    let marks: Vec<PromptKind> = {
+        let store = crate::persist::Store::open(&root.join("state")).unwrap();
+        let saved = store
+            .load_scrollback(sid, p)
+            .unwrap()
+            .expect("a saved pane");
+        let t =
+            crabitty_vt_core::Terminal::restore_state(&saved.snapshot.state, Default::default())
+                .unwrap();
+        let g = t.primary_grid();
+        (g.oldest_row_id().0..=g.active_row_id(t.size().rows - 1).0)
+            .filter_map(|r| g.row_by_id(RowId(r)))
+            .flat_map(|row| {
+                row.row()
+                    .prompt_marks()
+                    .iter()
+                    .map(|m| m.kind)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    for kind in [
+        PromptKind::PromptStart,
+        PromptKind::CommandStart,
+        PromptKind::OutputStart,
+        PromptKind::CommandEnd,
+    ] {
+        assert!(marks.contains(&kind), "{kind:?} in {marks:?}");
+    }
+    let td = TestDaemon::start_with(opts).unwrap();
+    let t = tail(&td, &["shell.*"]);
+    let c = td.connect();
+    c.send(ControlMsg::Resurrect {
+        target: SessionTarget::Name("keep".into()),
+    });
+    c.expect("Created", |m| matches!(m, ControlMsg::Created { .. }));
+    c.send(ControlMsg::Attach {
+        target: SessionTarget::Id(sid),
+        params: attach_params(80, 24),
+    });
+    c.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    // The saved rows are shown again above the new shell.
+    shown(&td, p, "built it");
+    // And made no record, no level and no event: a new shell runs there.
+    let r = ask(&c, p);
+    assert!(r.records.is_empty(), "{r:?}");
+    assert_eq!(r.marks, MarkLevel::None);
+    assert!(!r.at_prompt);
+    assert_eq!((r.oldest, r.newest), (0, 0));
+    assert!(all_heard(&t).is_empty());
+    // The new shell's commands get records, with ids above every id of
+    // the session that was saved.
+    out(&td, p, &format!("{A}$ {B}true\r\n{C}{D0}"));
+    let r = ask_until(&c, p, "a record", |r| r.records.len() == 1);
+    assert!(r.records[0].id > p.0 && r.records[0].id > sid.0);
+    drop(td);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_old_mark_seeds_the_jobs_state() {
+    use crabitty_core::jobs::PaneJobs;
+    let seed = |kind| crate::commands::rows::Seed {
+        kind,
+        row: RowId(41),
+        col: 2,
+    };
+    let mut j = PaneJobs::default();
+    super::seed_jobs(&mut j, seed(PromptKind::PromptStart));
+    assert!(j.at_prompt);
+    assert_eq!(j.input_at, None);
+    let mut j = PaneJobs::default();
+    super::seed_jobs(&mut j, seed(PromptKind::CommandStart));
+    assert!(j.at_prompt);
+    assert_eq!(j.input_at, Some((41, 2)));
+    for kind in [PromptKind::OutputStart, PromptKind::CommandEnd] {
+        let mut j = PaneJobs {
+            at_prompt: true,
+            input_at: Some((1, 1)),
+            ..PaneJobs::default()
+        };
+        super::seed_jobs(&mut j, seed(kind));
+        assert!(!j.at_prompt);
+        assert_eq!(j.input_at, None);
+        // No command is made up from an old mark.
+        assert!(!j.command_ran);
+    }
+}

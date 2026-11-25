@@ -47,8 +47,9 @@ fn frame(m: &Message) -> Vec<u8> {
 fn decoder() -> Decoder {
     let mut d = Decoder::new(Limits::default());
     // `PROMOTE` by name: `OFFERED` holds it on Linux only, and its kinds
-    // have fixtures on every platform.
-    d.set_features(features::OFFERED | features::PROMOTE);
+    // have fixtures on every platform. `CONTROL` by name: no build offers
+    // it yet, and its one kind has a fixture.
+    d.set_features(features::OFFERED | features::PROMOTE | features::CONTROL);
     d
 }
 

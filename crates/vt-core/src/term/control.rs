@@ -84,7 +84,7 @@ impl TermState {
     /// released.
     pub(super) fn full_reset(&mut self) {
         let size = self.config.size;
-        self.primary.reset();
+        self.reset_primary_and_pins();
         self.alternate = None;
         self.active = Screen::Primary;
         self.cursor = super::state::Cursor::default();

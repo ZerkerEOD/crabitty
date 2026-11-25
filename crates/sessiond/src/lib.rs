@@ -65,6 +65,8 @@ pub mod services;
 // WP-SYNCD (wave 3).
 pub mod managed;
 pub mod sync;
+// Command records (session control, C1).
+pub mod commands;
 
 #[cfg(all(test, unix))]
 mod socket_tests;

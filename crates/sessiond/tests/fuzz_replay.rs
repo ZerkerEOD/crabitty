@@ -19,6 +19,7 @@ const TARGETS: &[(&str, Body)] = &[
     ("managed_doc", crabitty_sessiond::fuzz::managed_doc),
     ("splice_frames", crabitty_sessiond::fuzz::splice_frames),
     ("services_json", crabitty_sessiond::fuzz::services_json),
+    ("command_marks", crabitty_sessiond::fuzz::command_marks),
 ];
 
 #[test]

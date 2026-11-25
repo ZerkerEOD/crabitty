@@ -487,7 +487,9 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::TmuxPane { .. }
             | ControlMsg::WhereAmI
             | ControlMsg::VerifyLog
-            | ControlMsg::SetSizePolicy { .. } => true,
+            | ControlMsg::SetSizePolicy { .. }
+            // Command records (session-control spec 2.10).
+            | ControlMsg::CommandsRequest { .. } => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
             ControlMsg::PairRequest { .. }
@@ -542,6 +544,11 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::OwnKeyRotation { .. }
             | ControlMsg::BrokerLinkStatusReply { .. }
             | ControlMsg::JoinMinted { .. } => false,
+            // The answers to a call, and the cancelling of one, which no
+            // build offers yet.
+            ControlMsg::CommandsReply { .. }
+            | ControlMsg::CallError { .. }
+            | ControlMsg::CallCancel { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }
@@ -1681,6 +1688,22 @@ impl Reader {
                         } else {
                             self.limited(ErrorAbout::Request, "blob requests");
                         }
+                    }
+                    // A command-records call counts against the history
+                    // rate (session-control spec 5.9) and is answered by
+                    // name, with its call number.
+                    ControlMsg::CommandsRequest { call, .. }
+                        if !self.rates.history.try_take(now, 1) =>
+                    {
+                        self.shared
+                            .counters
+                            .rate_limited
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.send(ControlMsg::CallError {
+                            call,
+                            name: crabitty_session_proto::command::Refusal::Limited,
+                            message: "command record requests over their rate".into(),
+                        });
                     }
                     ControlMsg::Intent { id: intent, .. }
                         if !self.rates.intents.try_take(now, 1) =>
@@ -3631,6 +3654,78 @@ mod tests {
             r.c.control(ControlMsg::ResyncRequest { pane: PaneId(1) });
         }
         assert_eq!(count_errors(&mut r.c, ErrorCode::Limited, 2), 2);
+    }
+
+    #[test]
+    fn command_record_calls_share_the_history_rate_and_are_refused_by_name() {
+        use crabitty_session_proto::command::Refusal;
+        let t0 = Instant::now();
+        let mut r = rig_with(features::OFFERED, |c| c.rate_clock = Arc::new(move || t0));
+        for call in 0..25 {
+            r.c.control(ControlMsg::CommandsRequest {
+                call,
+                pane: PaneId(1),
+                after: 0,
+                max: 128,
+            });
+        }
+        // The first 20 go on to the actor; the last five are answered here,
+        // each with its own call number.
+        for call in 20..25 {
+            match r.c.recv(T).unwrap() {
+                Message::Control(ControlMsg::CallError {
+                    call: got,
+                    name,
+                    message,
+                }) => {
+                    assert_eq!((got, name), (call, Refusal::Limited));
+                    assert!(message.len() <= crabitty_session_proto::command::CALL_MESSAGE_MAX);
+                }
+                m => panic!("{m:?}"),
+            }
+        }
+        // The same bucket: a history request is over the rate too.
+        r.c.control(ControlMsg::HistoryRequest {
+            pane: PaneId(1),
+            epoch: 0,
+            before_row: 0,
+            max_rows: 10,
+        });
+        assert_eq!(count_errors(&mut r.c, ErrorCode::Limited, 1), 1);
+    }
+
+    #[test]
+    fn a_client_may_ask_for_command_records_and_may_not_send_the_answers() {
+        use crabitty_session_proto::command::{MarkLevel, Refusal};
+        assert!(client_may_send(&Message::Control(
+            ControlMsg::CommandsRequest {
+                call: 1,
+                pane: PaneId(1),
+                after: 0,
+                max: 1
+            }
+        )));
+        for m in [
+            ControlMsg::CommandsReply {
+                call: 1,
+                pane: PaneId(1),
+                instance: Instance(1),
+                marks: MarkLevel::None,
+                at_prompt: false,
+                running: None,
+                oldest: 0,
+                newest: 0,
+                records: vec![],
+            },
+            ControlMsg::CallError {
+                call: 1,
+                name: Refusal::Invalid,
+                message: String::new(),
+            },
+            ControlMsg::CallCancel { call: 1 },
+        ] {
+            assert!(!client_may_send(&Message::Control(m)));
+        }
     }
 
     // ------------------------------------------------------------ outbound caps

@@ -316,6 +316,20 @@ impl DaemonPlugins {
         }
     }
 
+    /// A command of a daemon pane ended with its end mark (OSC 133 D): one
+    /// record for the command log the host reads (`commands` events for
+    /// plugins that hold `terminal.commands`). The log counts it as missed
+    /// while no host reads it; this starts none.
+    pub fn command_finished(&self, record: crabitty_core::events::CommandRecord) {
+        self.options.commands.push(record);
+    }
+
+    /// The daemon's command log.
+    #[cfg(test)]
+    pub(crate) fn command_log(&self) -> Arc<crabitty_core::events::CommandLog> {
+        Arc::clone(&self.options.commands)
+    }
+
     /// A command started in a daemon pane (OSC 133 C): `command-started`.
     /// Only forwarded when the host runs (it never starts for this).
     pub fn command_started(&self, start: CommandStart) {
@@ -770,8 +784,17 @@ impl PluginsPort for DaemonPlugins {
 
     /// Bus events for `events2` subscriptions and `onEvent`/`onSession`
     /// activation (they start the host: an activation event, spec 16.1).
+    /// Quiet events alone never start it: they activate no plugin, so a
+    /// host that does not run has nobody to hear them.
     fn bus_events(&self, e: &[crabitty_notify::Event]) {
         if e.is_empty() {
+            return;
+        }
+        if e.iter().all(|x| x.kind.is_quiet()) {
+            let list: Vec<BusEvent> = e.iter().map(bus_event).collect();
+            if let Some(h) = lock(&self.bridge).as_mut() {
+                h.bus_events(&list);
+            }
             return;
         }
         let list: Vec<BusEvent> = e.iter().map(bus_event).collect();

@@ -89,3 +89,10 @@ path = "fuzz_targets/services_json.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "command_marks"
+path = "fuzz_targets/command_marks.rs"
+test = false
+doc = false
+bench = false

@@ -50,3 +50,9 @@ pub fn splice_frames(data: &[u8]) {
 pub fn services_json(data: &[u8]) {
     crate::services::store::fuzz_services_json(data);
 }
+
+/// Command records (session-control 17.1): marks in any order, output,
+/// resizes and clears against a pane's ring.
+pub fn command_marks(data: &[u8]) {
+    crate::commands::fuzz_command_marks(data);
+}

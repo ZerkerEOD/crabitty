@@ -639,11 +639,24 @@ impl Actor {
                 taken.answer(ok);
             }
             EventsMsg::Notice { kind, json, .. } => {
+                // A quiet type goes only to a connection that negotiated
+                // the command records and named the type.
+                let quiet = crabitty_notify::EventKind::is_quiet_type(&kind);
                 let to: Vec<ConnId> = self
                     .event_subs
                     .iter()
-                    // No pattern: every event (`events tail` without a filter).
-                    .filter(|(_, f)| f.is_empty() || f.matches(&kind))
+                    .filter(|(c, f)| {
+                        if quiet {
+                            f.matches(&kind)
+                                && self.h.port(**c).is_some_and(|i| {
+                                    i.features & crabitty_session_proto::features::COMMANDS != 0
+                                })
+                        } else {
+                            // No pattern: every event (`events tail`
+                            // without a filter).
+                            f.is_empty() || f.matches(&kind)
+                        }
+                    })
                     .map(|(c, _)| *c)
                     .collect();
                 for c in to {
@@ -1076,6 +1089,11 @@ impl Actor {
             let prefix = restored_prefix(saved.flatten().as_ref(), rp.banner.as_deref(), now_ms());
             // A pane that cannot start shows why (held), as at any spawn.
             let _ = self.spawn_with(id, cp, &launch, None, at, true, prefix);
+            if !announce {
+                // Taken over from the daemon before this one, with its
+                // screen (session-control spec 2.8).
+                self.record_seed(id, rp.pane);
+            }
         }
         if let Some(f) = &self.ports.files {
             f.set_created(id, d.saved.created_ms);
@@ -1243,6 +1261,10 @@ impl Actor {
                     if let Some(l) = fact {
                         st.title.clone_from(&l.title);
                     }
+                    // Its shell sends no mark before its next command:
+                    // the screen says where it is (session-control spec
+                    // 2.8).
+                    self.record_seed(id, f.pane);
                 }
                 _ => {
                     not_started.push(f.pane);

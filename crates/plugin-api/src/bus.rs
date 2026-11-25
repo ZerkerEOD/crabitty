@@ -45,6 +45,24 @@ pub fn matches(p: &str, t: &str) -> bool {
     }
 }
 
+/// The prefix of the quiet event types: `shell.prompt`,
+/// `shell.command_started` and `shell.command_ended`, raised for every
+/// prompt and command of a pane whose shell reports them. A pattern that
+/// does not name them does not match them ([`names_quiet`]).
+pub const QUIET_PREFIX: &str = "shell.";
+
+/// Whether `t` is a quiet event type.
+pub fn quiet(t: &str) -> bool {
+    t.starts_with(QUIET_PREFIX)
+}
+
+/// Whether pattern `p` names the quiet type `t`: the type itself, or a
+/// prefix that begins with [`QUIET_PREFIX`] (`shell.*`). `*` matches every
+/// other type and no quiet one.
+pub fn names_quiet(p: &str, t: &str) -> bool {
+    p.starts_with(QUIET_PREFIX) && matches(p, t)
+}
+
 /// Whether a grant `granted` admits a subscription to `wanted`: every type
 /// `wanted` can match, `granted` matches too.
 pub fn covers(granted: &str, wanted: &str) -> bool {
@@ -111,6 +129,31 @@ mod tests {
         }
         assert!(valid_type("command.finished"));
         assert!(!valid_type("command.*"));
+    }
+
+    #[test]
+    fn a_quiet_type_is_matched_only_by_a_pattern_that_names_it() {
+        for t in [
+            "shell.prompt",
+            "shell.command_started",
+            "shell.command_ended",
+        ] {
+            assert!(quiet(t), "{t}");
+            assert!(names_quiet(t, t), "{t}");
+            assert!(names_quiet("shell.*", t), "{t}");
+            for p in ["*", "s*", "shell*", "command.*", "shell.other"] {
+                assert!(!names_quiet(p, t), "{p} {t}");
+            }
+        }
+        assert!(names_quiet("shell.command_*", "shell.command_ended"));
+        assert!(!names_quiet("shell.command_*", "shell.prompt"));
+        for t in [
+            "command.finished",
+            "bell",
+            "plugin:dev.example.x/shell.prompt",
+        ] {
+            assert!(!quiet(t), "{t}");
+        }
     }
 
     #[test]

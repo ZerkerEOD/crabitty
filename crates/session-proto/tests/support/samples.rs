@@ -2,6 +2,9 @@
 //! is not its default where the type allows it, for the golden fixtures.
 
 use crabitty_session_proto::Message;
+use crabitty_session_proto::command::{
+    CommandRec, CommandRows, CommandState, MarkLevel, Refusal, RowsLost,
+};
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
 use crabitty_session_proto::intent::{
@@ -842,6 +845,62 @@ fn phase6() -> Vec<ControlMsg> {
             pane: PaneId(9),
         },
         C::Nowhere,
+        // Command records.
+        C::CommandsRequest {
+            call: 7,
+            pane: PaneId(9),
+            after: 40,
+            max: 128,
+        },
+        C::CommandsReply {
+            call: 7,
+            pane: PaneId(9),
+            instance: Instance(2),
+            marks: MarkLevel::Full,
+            at_prompt: false,
+            running: Some(42),
+            oldest: 41,
+            newest: 42,
+            records: vec![
+                CommandRec {
+                    id: 41,
+                    instance: Instance(2),
+                    state: CommandState::Finished,
+                    command: Some("make test".into()),
+                    cwd: Some("/home/user/project".into()),
+                    exit_code: Some(-2),
+                    started_ms: 1_700_000_000_000,
+                    ended_ms: Some(1_700_000_004_500),
+                    duration_ms: Some(4_500),
+                    alt_screen: true,
+                    rows: CommandRows::Known {
+                        epoch: 3,
+                        first: 120,
+                        end: 180,
+                        clipped: true,
+                    },
+                },
+                CommandRec {
+                    id: 42,
+                    instance: Instance(2),
+                    state: CommandState::Running,
+                    command: None,
+                    cwd: None,
+                    exit_code: None,
+                    started_ms: 1_700_000_005_000,
+                    ended_ms: None,
+                    duration_ms: None,
+                    alt_screen: false,
+                    rows: CommandRows::Lost(RowsLost::Evicted),
+                },
+            ],
+        },
+        C::CallError {
+            call: 7,
+            name: Refusal::Limited,
+            message: "too many requests; try again in a moment".into(),
+        },
+        C::CallCancel { call: 7 },
     ]
 }
 

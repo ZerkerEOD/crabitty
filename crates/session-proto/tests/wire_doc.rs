@@ -94,6 +94,8 @@ fn the_kind_tables_match_the_codec() {
                 features::SERVICES => "(`SERVICES`)",
                 features::SYNC => "(`SYNC`)",
                 features::PROMOTE => "(`PROMOTE`)",
+                features::COMMANDS => "(`COMMANDS`)",
+                features::CONTROL => "(`CONTROL`)",
                 x => panic!("{name}: feature {x:#x}"),
             };
             assert!(fields.ends_with(bit), "{name}: {fields}");

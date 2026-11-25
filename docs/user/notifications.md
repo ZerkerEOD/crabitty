@@ -62,6 +62,29 @@ Triggers on local panes in the GUI work whether plugins are on or off.
 
 Watch events live with `crabitty events tail` (`--json`, `--type PATTERN`, `-H HOST`).
 
+### Prompts and commands of a shell
+
+Three event types say where the shell of a pane in a session is: `shell.prompt` (the shell
+shows its prompt), `shell.command_started` (the output of a command starts) and
+`shell.command_ended` (a command ends; `data.end` is `finished`, `superseded` when the next
+prompt or command came with no end, or `pane_exited`, and `data.exit_code` is a number only for
+`finished`). They are raised for every prompt and command of a shell with shell integration.
+`data.command` is the command line as the screen showed it, cut to 256 bytes like every text a
+program controls in an event.
+The session daemon also keeps the last 128 commands of each pane in memory: the command line,
+the folder, the exit code, the times and where the output is in the scrollback. They are gone
+when the daemon restarts or is upgraded.
+
+These events and records are what the pane printed. A program that prints the same marks as a
+shell gets the same events and records, and nothing in them says which of the two it was. Do
+not take an exit code or a command line from them as proof of anything.
+
+They are for watching and for tools, not for notifications: a rule cannot name them, `*` in a
+rule does not match them, and they are not written to the event log or sent to a channel.
+`crabitty events tail` prints them only when a `--type` names them (`--type 'shell.*'` or the
+exact type). At most 20 a second are sent for one pane (40 in a burst); after that they are
+dropped, and the next one that is sent carries the count in `data.dropped`.
+
 ## Channels
 
 ```toml
