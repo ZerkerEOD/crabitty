@@ -3,9 +3,9 @@
 A layout file describes windows, their tabs and the panes in each tab: where the windows go,
 which folder each pane starts in and which program it runs.
 
-This page describes the format of the file and the commands that work on layout files without
-opening a window: listing your layouts, checking what a layout would do, and trusting a file.
-Applying and saving a layout are not built yet; see [Commands](#commands).
+This page describes the format of the file and the `layout` commands: applying a layout, which
+opens its windows; saving the open windows as a layout; listing your layouts; checking what a
+layout would do; and trusting a file. See [Commands](#commands).
 
 ## An example
 
@@ -54,6 +54,69 @@ workspace = "notes"
 state = "maximized"
 cwd = "notes"
 ```
+
+## Three windows with two shells each
+
+This layout opens three windows. Each window has two panes side by side, each pane is a shell,
+and each shell runs one command first:
+
+```toml
+# Three windows for one project. Each has two shells side by side, and
+# each shell runs one command first.
+version = 1
+
+[[window]]
+cwd = "~/src/shop"
+size = [160, 45]
+focus = true
+
+[[window.tab]]
+name = "code"
+
+[[window.tab.pane]]
+run = ["bash", "-c", "git status; exec bash"]
+
+[[window.tab.pane]]
+split = "right"
+run = ["bash", "-c", "ls; exec bash"]
+
+[[window]]
+cwd = "~/src/shop/server"
+
+[[window.tab]]
+name = "server"
+
+[[window.tab.pane]]
+run = ["bash", "-c", "make run; exec bash"]
+
+[[window.tab.pane]]
+split = "right"
+run = ["bash", "-c", "tail -f log/server.log; exec bash"]
+
+[[window]]
+cwd = "~/src/shop/web"
+
+[[window.tab]]
+name = "web"
+
+[[window.tab.pane]]
+run = ["bash", "-c", "npm run dev; exec bash"]
+
+[[window.tab.pane]]
+split = "right"
+run = ["bash", "-c", "npm test; exec bash"]
+```
+
+Save it as `shop.toml` in your layouts folder (see the next section) and open its windows with:
+
+```sh
+crabitty layout apply shop
+```
+
+A pane with `run = ["make", "run"]` runs that program and nothing else. Here each pane names a
+shell instead, gives it a command line, and ends that line with `exec bash`, so that a shell is
+left in the pane when the command is over. The `cwd` of a window is the folder of both its
+panes.
 
 ## Where layout files live
 
@@ -174,15 +237,18 @@ column, the window, tab and pane, and the rule. At most twenty errors are report
 
 ```sh
 crabitty layout list
-crabitty layout apply work --check
+crabitty layout apply work
 crabitty layout apply ./layout.toml --check
 crabitty layout trust ./layout.toml
+crabitty layout save work
 ```
 
 | Command | What it does |
 |---|---|
 | `layout list [--json]` | Lists your own layouts, each with its number of windows, panes and programs. A file with an error is listed with its first error. |
+| `layout apply NAME\|PATH [--json]` | Opens the windows of the layout and starts the programs it names. See [Applying a layout](#applying-a-layout). |
 | `layout apply NAME\|PATH --check [--json]` | Reads the layout and prints what applying it would do. It opens nothing and starts nothing. |
+| `layout save NAME [--force] [--with-commands] [--window WINDOW] [--stdout]` | Writes the open windows as your layout `NAME`. See [Saving the open windows](#saving-the-open-windows). |
 | `layout trust PATH [--hash HEX]` | Shows what the file would do and asks whether you trust it. With `--hash` it records the trust without asking, if the file has exactly that SHA-256. |
 | `layout trust --list [--json]` | Lists the files you trust: when each was trusted, its SHA-256 and its path. |
 | `layout forget PATH` | Takes one file out of that list. |
@@ -194,8 +260,119 @@ folder.
 
 `crabitty layout --help` prints the usage and does nothing else.
 
-Not built yet: `layout apply` without `--check`, and `layout save`. Both answer with one
-sentence and exit with code 5; they read no file and change nothing.
+### Applying a layout
+
+```sh
+crabitty layout apply shop
+crabitty layout apply ./layout.toml
+```
+
+`layout apply` opens the windows of the layout, one after the other in the order of the file.
+Each pane starts in its folder, with its profile, and runs its program if the file gives it
+one. When crabitty is running, the windows open in it and the command ends when they are open.
+When it is not running, the command starts it: the windows open, the answer is printed, and
+the command stays until the last window is closed, as `crabitty` itself does.
+
+Before anything opens, the file is checked as a whole:
+
+- A file with an error opens nothing. The errors are printed, and the exit code is 2.
+- Every folder a pane names must exist, and so must every profile. If one does not, nothing
+  opens, each missing one is named, and the exit code is 2.
+- A file that is not one of your own layouts must be trusted. If it is not, the command shows
+  what the file would do and asks, exactly as [`layout trust`](#trusting-a-file) does. Only
+  `yes` goes on. Any other answer, and no terminal to ask on, opens nothing and exits with
+  code 7.
+- The file is read again by the crabitty that opens the windows. If it changed since the
+  command read it, nothing opens and the exit code is 7; apply it again.
+
+A file that does not pass starts no program.
+
+When all windows are open the command prints one sentence, and one line for each window that
+has something to report:
+
+```text
+Opened 3 windows from /home/u/.config/crabitty/layouts/shop.toml.
+Window 1: Applied from the layout: size.
+```
+
+A window that could not be opened does not stop the windows after it. The answer then says how
+many opened, names the window that did not, goes to standard error, and the exit code is 1.
+
+What is applied to a window:
+
+- `size` is applied to a window that is not maximized or full screen. `state` is applied.
+- `workspace` and `monitor` are read and reported. A window line says
+  `Not applied: workspace, monitor.` when the window was not put there.
+- `focus = true` on a window brings that window to the front at the end, as far as the desktop
+  lets a program do that.
+
+A window with `session`:
+
+- If no session has that name, the session is created and its window opens. The session starts
+  with the folder, the profile and the program of the window's first pane. The other tabs and
+  panes of that window are not opened from a layout yet, and the window's line says so.
+- If the session exists, `if_exists` decides. With `"attach"` the session's window opens and
+  nothing else of that window is applied. With `"new"` a session is created under the next free
+  name: `api-2`, then `api-3`, and so on. With `"fail"` nothing of the whole layout opens, and
+  the exit code is 7.
+- If the sessions that exist cannot be listed, nothing of the layout opens, and the exit code
+  is 1.
+
+The folders and profiles are looked at once more when each window is built. A pane whose folder
+or profile has gone in the meantime starts the default shell in your home folder, says so in
+the pane, and does not start its program.
+
+Only a few layouts are applied at a time. If you apply several at once, one of them can answer
+that other layouts are still being applied; apply it again a moment later.
+
+### Saving the open windows
+
+```sh
+crabitty layout save work
+crabitty layout save work --force
+crabitty layout save work --with-commands
+crabitty layout save work --window default-2
+crabitty layout save work --stdout
+```
+
+`layout save NAME` asks the running crabitty for its open windows and writes them as your
+layout `NAME`: the file `NAME.toml` in your layouts folder, readable by you only. It prints
+one sentence:
+
+```text
+Saved 3 windows as your layout work, in the file /home/u/.config/crabitty/layouts/work.toml.
+```
+
+What is written for each window: its size or its state, whether it has the focus, its tabs
+with their names, the splits of each tab with their shares, and for each pane its folder and
+its profile. A window of a session is written with `session`.
+
+| Option | Meaning |
+|---|---|
+| `--force` | Replaces a layout that has this name. Without it, a name that is taken is left as it is and the exit code is 7. |
+| `--with-commands` | Also writes `run` for each pane that was started with a program: by a layout, or by `crabitty -e`. Without this option a saved layout starts no program. |
+| `--window WINDOW` | Writes only the window with this name. `crabitty ls` lists the names of the open windows. |
+| `--stdout` | Prints the layout to standard output and writes no file. The sentence goes to standard error. |
+
+With `--with-commands`, a pane whose shell is running a program when you save gets a comment,
+for example `# was running: "vim" "notes.md"`. A comment starts nothing: the program was typed
+into a shell, and the layout cannot know how to start it again. Change the comment into a `run`
+line yourself if you want that.
+
+Read a layout that you saved with `--with-commands` before you apply it. It is one of your own
+layouts, so applying it asks no question, and it starts every program in it.
+
+A layout cannot describe a window of a session on another machine or a window of a tmux
+session, and it holds at most 16 windows. Windows that are left out are counted in the
+sentence. If crabitty is not running there are no windows to save, and the exit code is 4.
+
+### On Windows
+
+Layout files are read, listed, checked and trusted on Windows as everywhere else. Applying and
+saving are not built there yet: `layout apply` opens nothing and says that a layout cannot be
+applied on this system yet, and `layout save` says that the running crabitty cannot apply or
+save layouts. Both exit with code 1; `layout save` exits with code 4 when crabitty is not
+running.
 
 ### What a check prints
 
@@ -253,8 +430,8 @@ path that holds one, or a space, a quote, a backslash or a parenthesis, is print
 ### Trusting a file
 
 Your own layouts need no trust. Any other layout file can start programs, so it must be trusted
-first, and `layout trust` is where you say so. Nothing applies a layout in this version; the
-trust is recorded for the time when it does.
+before it is applied. `layout trust` is where you say so ahead of time; `layout apply` asks the
+same question when it meets a file that is not trusted.
 
 `crabitty layout trust PATH` prints the same text as the check and then asks:
 
@@ -306,18 +483,26 @@ error; the message still goes to standard error, and the exit code is the same a
 | Command | More fields when `ok` is `true` |
 |---|---|
 | `layout list --json` | `layouts`: a list of objects with `name`, `path`, `windows`, `panes`, `programs` and `error`. For a file with an error, `error` is its first error and the three numbers are `null`. |
+| `layout apply NAME\|PATH --json` | `windows`: one object for each window of the file, with `name` (the session's name, or `null`), `kind` (`"session"` or `"plain"`), `placed` (what of `workspace`, `monitor`, `state` and `size` the file gave and was applied), `not_placed` (what it gave and was not applied) and `note` (a sentence about this window, or `null`). `programs`: the number of programs in the windows that opened. |
 | `layout apply NAME\|PATH --check --json` | `file`: the path of the file. `sha256`: 64 hexadecimal digits. `own`: whether it is one of your own layouts. `trusted`: whether it could be applied without a question (`null` when the list of trusted files cannot be read). `windows`: one object for each window, with `name` (the session's name, or `null`), `kind` (`"session"` or `"plain"`), `placed`, `not_placed` and `note`. `programs`: the number of programs. |
 | `layout trust --list --json` | `trusted`: a list of objects with `path`, `sha256` and `time` (seconds since 1970-01-01 UTC). |
 
 A check places no window, so `placed` and `not_placed` are empty lists and `note` is `null`.
+
+When `layout apply --json` fails after the file was read, the object still has `windows` and
+`programs`, so that a script sees which windows opened. `layout save` has no `--json`.
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | success |
-| 1 | failure: the file or the list of trusted files could not be read, or no home folder is set |
-| 2 | usage error, or the layout file has errors or is not a regular file |
-| 3 | there is no such layout or file |
-| 5 | this version cannot do it yet (`layout apply` without `--check`, `layout save`) |
-| 7 | the file was not trusted: the answer was not yes, there was no terminal to ask on, or the SHA-256 given with `--hash` is not the file's |
+| 1 | failure: the file or the list of trusted files could not be read, no home folder is set, a window of the layout could not be opened, the sessions could not be listed, or the running crabitty could not be asked |
+| 2 | usage error, the layout file has errors or is not a regular file, or it names a folder or a profile that does not exist |
+| 3 | there is no such layout or file; for `layout save`, there is no open window, or none with the name given |
+| 4 | `layout save`: crabitty is not running |
+| 5 | the crabitty that is running is another version than the command; close its windows and start it again |
+| 7 | refused: the file was not trusted (the answer was not yes, there was no terminal to ask on, or the SHA-256 given with `--hash` is not the file's), the file changed after it was read, a session exists and the layout says `if_exists = "fail"`, or `layout save` would replace a layout and `--force` was not given |
+
+When `layout apply` starts crabitty itself and at least one window opened, the command becomes
+that crabitty: it ends when the last window is closed, with crabitty's own exit code.
