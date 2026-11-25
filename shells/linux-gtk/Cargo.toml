@@ -32,6 +32,9 @@ crabitty-plugin-ui = { version = "0.0.0", path = "../../crates/plugin-ui" }
 glow.workspace = true
 gtk4.workspace = true
 crabitty-render-gl = { version = "0.0.0", path = "../../crates/render-gl" }
+# Where a window goes on the desktop (window-restore spec 4): a workspace
+# crate without a toolkit; its Hyprland adapter is built for Linux only.
+crabitty-placement = { version = "0.0.0", path = "../../crates/placement" }
 libloading.workspace = true
 # The plugin end-to-end smoke scenario installs the GUI's host factory
 # (the GUI binary links the host anyway; ADR 0127, `just plugin-guards`

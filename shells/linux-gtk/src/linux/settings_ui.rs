@@ -427,6 +427,21 @@ impl Inner {
             help.add_css_class("dim-label");
             text.append(&help);
         }
+        // What this desktop can and cannot do with a window's place.
+        if r.path == "restore.placement"
+            && let Some(note) = self
+                .app
+                .upgrade()
+                .and_then(|app| super::placement::note(&app))
+        {
+            let note = gtk4::Label::new(Some(&note));
+            note.set_widget_name("note");
+            note.set_xalign(0.0);
+            note.set_wrap(true);
+            note.set_max_width_chars(48);
+            note.add_css_class("dim-label");
+            text.append(&note);
+        }
         let mut meta = format!("{} \u{b7} {}", r.path, source_label(r.source));
         if let Some(h) = r.scope_hint() {
             meta.push_str(" \u{b7} ");

@@ -10,6 +10,7 @@
 //! | `chrome.rs` | drawn caption decision (daily-driver spec 4.6), edge and state mappings |
 //! | `menu.rs` | `GtkPopoverMenu` models from the core's `MenuItem`s |
 //! | `notify.rs` | desktop notifications over D-Bus (GIO), portal under Flatpak |
+//! | `placement.rs` | where a window is on the desktop: its monitor, and the desktop's adapter on a thread of its own |
 //! | `portal.rs` | the settings portal's colour scheme (light/dark) |
 //! | `appearance.rs` | `window.style`, `window.opacity` and `window.blur` |
 //! | `settings_ui.rs` | the settings window, generated from the core's settings model |
@@ -48,6 +49,7 @@ mod input;
 mod keys;
 mod menu;
 mod notify;
+mod placement;
 mod plugin_dialogs;
 mod plugin_panel;
 mod plugins_page;

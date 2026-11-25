@@ -1106,6 +1106,7 @@ impl Shell {
                 s.area.grab_focus();
             }
         });
+        super::placement::watch(self);
     }
 
     /// Maximised or full screen changed: the core redraws the caption.
