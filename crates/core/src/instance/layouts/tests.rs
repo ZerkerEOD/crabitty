@@ -567,6 +567,171 @@ fn the_report_says_what_was_placed_and_what_was_not() {
     assert!(report.fits());
 }
 
+const PLACES: &str = "version = 1\n\
+    [[window]]\nworkspace = 3\nmonitor = \"DP-1\"\nstate = \"fullscreen\"\n\
+    [[window]]\nworkspace = \"notes\"\n\
+    [[window]]\nmonitor = \"HDMI-A-1\"\n\
+    [[window]]\nsession = \"api\"\nworkspace = 4\nmonitor = \"DP-1\"\nsize = [90, 30]\n\
+    [[window]]\nsession = \"web\"\nworkspace = \"02\"\nmonitor = \"DP-1\"\n";
+
+/// The plan of [`PLACES`] when the session `api` exists and `web` does
+/// not.
+fn places(s: &Scratch) -> Planned {
+    let path = s.own("places", PLACES);
+    s.admit(&Scratch::request(&path, true))
+        .unwrap()
+        .planned(&|name| name == "api")
+        .unwrap()
+}
+
+fn workspace(name: &str, number: Option<i32>) -> Option<WorkspaceRecord> {
+    Some(WorkspaceRecord {
+        name: name.to_owned(),
+        number,
+    })
+}
+
+#[test]
+fn a_window_asks_for_the_place_its_file_names() {
+    let s = Scratch::new("places");
+    let planned = places(&s);
+    let w = planned.windows();
+    let here = ["DP-1".to_owned(), "eDP-1".to_owned()];
+
+    // A number is a workspace's number, a name its name.
+    let first = w[0].place(&here);
+    assert_eq!(first.workspace, workspace("3", Some(3)));
+    assert_eq!(first.monitor.as_deref(), Some("DP-1"));
+    assert_eq!(w[1].place(&here).workspace, workspace("notes", None));
+    assert_eq!(w[1].place(&here).monitor, None);
+    // Digits that are not a number as a file writes one stay a name.
+    assert_eq!(w[4].opening(), Opening::Create("web"));
+    assert_eq!(w[4].place(&here).workspace, workspace("02", None));
+    assert_eq!(w[4].place(&here).monitor.as_deref(), Some("DP-1"));
+
+    // Nothing but the workspace and the monitor is asked of the desktop.
+    for window in w {
+        let place = window.place(&here);
+        assert!(!place.floating);
+        assert_eq!((place.position, place.pixel_size), (None, None));
+    }
+}
+
+#[test]
+fn a_monitor_that_is_not_there_is_not_asked_for() {
+    let s = Scratch::new("no-monitor");
+    let planned = places(&s);
+    let w = planned.windows();
+    let here = ["eDP-1".to_owned()];
+    // The workspace is still asked for, and the window stays full screen.
+    let first = w[0].place(&here);
+    assert_eq!(first.monitor, None);
+    assert_eq!(first.workspace, workspace("3", Some(3)));
+    assert_eq!(w[0].shape().state, WindowState::Fullscreen);
+    // A window that names only that monitor asks for nothing.
+    assert_eq!(w[2].place(&here), Place::default());
+    assert_eq!(w[2].place(&[]), Place::default());
+    assert_eq!(
+        w[2].place(&["HDMI-A-1".to_owned()]).monitor.as_deref(),
+        Some("HDMI-A-1")
+    );
+    // The connector is compared as it is written.
+    assert_eq!(w[2].place(&["hdmi-a-1".to_owned()]), Place::default());
+}
+
+#[test]
+fn the_window_of_a_session_that_exists_asks_for_no_place() {
+    let s = Scratch::new("attach-place");
+    let planned = places(&s);
+    let w = planned.windows();
+    assert_eq!(w[3].opening(), Opening::Attach("api"));
+    assert_eq!(w[3].place(&["DP-1".to_owned()]), Place::default());
+}
+
+#[test]
+fn only_a_whole_number_from_one_is_the_number_of_a_workspace() {
+    assert_eq!(workspace_number("1"), Some(1));
+    assert_eq!(workspace_number("2147483647"), Some(i32::MAX));
+    for name in [
+        "0",
+        "-1",
+        "+2",
+        "02",
+        "2147483648",
+        "2a",
+        "",
+        "special:2",
+        "notes",
+    ] {
+        assert_eq!(workspace_number(name), None, "{name}");
+    }
+}
+
+#[test]
+fn a_place_is_reported_as_applied_only_when_the_desktop_said_so() {
+    let s = Scratch::new("report-places");
+    let planned = places(&s);
+    let nothing = Placed::default();
+    let both = Placed {
+        workspace: true,
+        monitor: true,
+    };
+
+    // Nobody said anything: every place a file names is not applied.
+    let report = planned.report(&[Opened::Yes(nothing); 5]);
+    assert_eq!(report.outcome, LayoutOutcome::Done);
+    assert_eq!(report.windows[0].placed, ["state"]);
+    assert_eq!(report.windows[0].not_placed, ["workspace", "monitor"]);
+    assert!(report.windows[1].placed.is_empty());
+    assert_eq!(report.windows[1].not_placed, ["workspace"]);
+    assert_eq!(report.windows[2].not_placed, ["monitor"]);
+    assert_eq!(report.windows[4].not_placed, ["workspace", "monitor"]);
+
+    // The desktop said so, part by part.
+    let report = planned.report(&[
+        Opened::Yes(both),
+        Opened::Yes(Placed {
+            workspace: true,
+            monitor: false,
+        }),
+        Opened::Yes(Placed {
+            workspace: false,
+            monitor: true,
+        }),
+        Opened::Yes(both),
+        Opened::Yes(Placed {
+            workspace: true,
+            monitor: false,
+        }),
+    ]);
+    assert_eq!(report.windows[0].placed, ["workspace", "monitor", "state"]);
+    assert!(report.windows[0].not_placed.is_empty());
+    assert_eq!(report.windows[1].placed, ["workspace"]);
+    assert_eq!(report.windows[2].placed, ["monitor"]);
+    // A part the file does not name is never listed, whatever is said.
+    assert!(report.windows[1].not_placed.is_empty());
+    assert!(report.windows[2].not_placed.is_empty());
+    // The window of a session that exists: nothing of the file is
+    // applied, whatever anybody says about its window.
+    assert_eq!(report.windows[3].name.as_deref(), Some("api"));
+    assert!(report.windows[3].placed.is_empty());
+    assert_eq!(
+        report.windows[3].not_placed,
+        ["workspace", "monitor", "size"]
+    );
+    // A monitor that is not there was not asked for and is not applied.
+    assert_eq!(report.windows[4].placed, ["workspace"]);
+    assert_eq!(report.windows[4].not_placed, ["monitor"]);
+    assert!(report.fits());
+
+    // A window that did not open has no place.
+    let report = planned.report(&[Opened::No]);
+    assert_eq!(
+        report.windows[0].not_placed,
+        ["workspace", "monitor", "state"]
+    );
+}
+
 /// The first share of the split at the root of tab `t`.
 fn root_split(doc: &LayoutDoc, t: usize) -> (Axis, f32, &Node, &Node) {
     match &doc.tabs[t].root {
@@ -794,6 +959,47 @@ fn the_open_windows_are_written_without_any_command() {
         tree.windows[1].state,
         Some(crabitty_config::layout::WindowState::Maximized)
     );
+}
+
+#[test]
+fn a_window_is_written_with_the_place_the_desktop_told() {
+    // Nobody told where the windows are: a file says nothing about it.
+    let plain = text_of(saved(&the_windows(), &SaveLayout::default()));
+    assert!(!plain.text.contains("workspace"), "{}", plain.text);
+    assert!(!plain.text.contains("monitor"), "{}", plain.text);
+    let tree = read_back(&plain.text);
+    assert!(
+        tree.windows
+            .iter()
+            .all(|w| w.workspace.is_none() && w.monitor.is_none())
+    );
+
+    let mut windows = the_windows();
+    windows[0].workspace = Some("3".to_owned());
+    windows[0].monitor = Some("DP-1".to_owned());
+    windows[1].workspace = Some("notes".to_owned());
+    let placed = text_of(saved(&windows, &SaveLayout::default()));
+    let tree = read_back(&placed.text);
+    assert_eq!(tree.windows[0].workspace.as_deref(), Some("3"));
+    assert_eq!(tree.windows[0].monitor.as_deref(), Some("DP-1"));
+    assert_eq!(tree.windows[1].workspace.as_deref(), Some("notes"));
+    assert_eq!(tree.windows[1].monitor, None);
+}
+
+#[test]
+fn a_place_name_a_file_cannot_hold_is_not_written() {
+    let mut windows = the_windows();
+    windows[0].workspace = Some("two words".to_owned());
+    windows[0].monitor = Some("DP-1\"\nrun = [\"x\"]".to_owned());
+    windows[1].workspace = Some(String::new());
+    windows[1].monitor = Some("m".repeat(129));
+    let saved = text_of(saved(&windows, &SaveLayout::default()));
+    assert!(!saved.text.contains("workspace"), "{}", saved.text);
+    assert!(!saved.text.contains("monitor"), "{}", saved.text);
+    assert!(!saved.text.contains("run"), "{}", saved.text);
+    let tree = read_back(&saved.text);
+    assert_eq!(tree.summary().programs, 0);
+    assert_eq!((saved.windows, saved.left_out), (2, 1));
 }
 
 #[test]
