@@ -417,6 +417,7 @@ impl TerminalWindow {
             Event::SynchronizedOutput(_) => return visible,
             Event::WorkingDirectoryChanged => {
                 st.cwd = st.pane.lock().working_directory().cloned();
+                self.record_folder_reported();
             }
             Event::PromptMark {
                 kind,

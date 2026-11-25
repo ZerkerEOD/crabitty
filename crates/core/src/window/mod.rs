@@ -40,6 +40,9 @@ mod plugins;
 mod promote;
 #[cfg(all(test, target_os = "linux"))]
 mod promote_tests;
+mod registry;
+#[cfg(all(test, target_os = "linux"))]
+mod registry_tests;
 mod services;
 mod session;
 pub mod session_picker;
@@ -1372,6 +1375,7 @@ impl TerminalWindow {
     /// the resize band).
     pub fn set_maximized(&mut self, host: &mut dyn Host, maximized: bool) {
         self.maximized = maximized;
+        self.record_sync();
         self.chrome_update(host);
     }
 
@@ -1379,6 +1383,7 @@ impl TerminalWindow {
     /// in full screen).
     pub fn set_fullscreen(&mut self, host: &mut dyn Host, fullscreen: bool) {
         self.fullscreen = fullscreen;
+        self.record_sync();
         self.chrome_update(host);
     }
 
@@ -1717,6 +1722,7 @@ impl TerminalWindow {
         };
         if r.is_ok() {
             self.sync_tray(now);
+            self.record_sync();
         }
         r
     }
@@ -1750,6 +1756,7 @@ impl TerminalWindow {
     ) -> Result<RenderReport, BackendError> {
         self.sync_grid();
         let pty_wake = self.flush_pty_sizes(now);
+        self.record_resized(pty_wake.is_none());
         let toast_wake = self.toast_frame(now);
         let overlay = self.overlay_items();
         let (had_output, outcome, result) = if self.single_view() {
@@ -2121,6 +2128,7 @@ impl TerminalWindow {
     pub fn shutdown(&mut self) {
         // A session window detaches; its session lives on (spec 10.1).
         self.detach_session();
+        self.record_closed();
         self.plugins_shutdown();
         if !self.background.managed {
             self.process.config().stop();

@@ -43,6 +43,7 @@ impl TerminalWindow {
     /// spec section 9).
     pub fn handle_input(&mut self, host: &mut dyn Host, event: InputEvent) {
         self.plugin_ui_busy();
+        self.record_input(&event);
         match event {
             InputEvent::Key(k) => self.key(host, k),
             InputEvent::Ime(e) => self.ime(host, e),

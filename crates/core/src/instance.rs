@@ -212,6 +212,7 @@ pub fn spawn_request_with(
         program,
         jobs_token: pc.jobs_token,
     });
+    pane.set_custom_program(!req.command.is_empty());
     Ok(pane)
 }
 
@@ -246,6 +247,7 @@ impl Instance {
         let id = self.add_window();
         window.attach_to_instance(id, self.command_log());
         window.share_process_state(self.process.clone());
+        window.record_window();
         id
     }
 
@@ -278,6 +280,7 @@ impl Instance {
             let w = self.windows.remove(i);
             self.windows.push(w);
         }
+        self.process.window_registry().note_focus(id);
     }
 
     /// A window got keyboard focus: it becomes the most recent (the target
@@ -533,6 +536,7 @@ impl Instance {
     pub fn shutdown(&mut self) {
         self.process.config().stop();
         self.process.clear_plugin_bridge();
+        self.process.window_registry().shutdown();
     }
 }
 
@@ -581,6 +585,9 @@ struct ProcessInner {
     /// registry plugin threads read, request routing, start-up state
     /// (`crate::plugin_runtime`).
     pub(crate) plugin_rt: crate::plugin_runtime::PluginRuntime,
+    /// The record of this process's windows for the next start; off until
+    /// the shell turns it on.
+    registry: crate::window_registry::Recorder,
 }
 
 /// The mutable part of [`ProcessState`], used on the UI thread.
@@ -657,9 +664,28 @@ impl ProcessState {
         Self::default()
     }
 
+    /// A fresh state whose window registry writes only when a test tells
+    /// it to.
+    #[cfg(test)]
+    pub(crate) fn with_manual_registry() -> Self {
+        Self {
+            inner: Arc::new(ProcessInner {
+                registry: crate::window_registry::Recorder::manual(),
+                ..ProcessInner::default()
+            }),
+        }
+    }
+
     /// The process's config service.
     pub fn config(&self) -> &ConfigService {
         &self.inner.config
+    }
+
+    /// The recorder of this process's windows
+    /// ([`crate::window_registry`]). Off until the shell turns it on with
+    /// [`Recorder::set_recording`](crate::window_registry::Recorder::set_recording).
+    pub fn window_registry(&self) -> &crate::window_registry::Recorder {
+        &self.inner.registry
     }
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&mut ProcessUi) -> R) -> R {

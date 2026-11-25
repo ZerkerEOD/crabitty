@@ -572,6 +572,50 @@ fn detaching_gives_every_pane_to_the_daemon_and_closes_the_window() {
     }
 }
 
+/// What the window registry holds of a window that is handed over: a
+/// window on its session from the moment the daemon has it, and nothing
+/// once the window has closed.
+#[test]
+fn a_detached_window_is_recorded_as_its_session_until_it_closes() {
+    use crate::window_registry::{WindowKind, decode, now_ms};
+    let mut r = Rig::new(Plan::default(), &[ECHO]);
+    let process = crate::instance::ProcessState::with_manual_registry();
+    let rec = process.window_registry();
+    rec.enable(&r.home.0.join("state"))
+        .expect("recording starts");
+    r.w.share_process_state(process.clone());
+    r.w.record_window();
+    let echo = r.w.focused_pane();
+    r.ready(echo, "ready");
+    let file = r.home.0.join("state/windows").join(format!(
+        "{}.reg",
+        rec.instance_id().expect("recording is on").to_hex()
+    ));
+    let written = || {
+        rec.run_due_at(Instant::now() + Duration::from_secs(600), now_ms())
+            .expect("the write");
+        decode(&std::fs::read(&file).expect("a record")).expect("a valid record")
+    };
+    let before = written();
+    assert!(matches!(before.windows[0].kind, WindowKind::Plain { .. }));
+    let name = r.w.window_name().to_owned();
+    r.run("session_detach").expect("starts");
+    r.until("the window to close", |r| r.host.closed);
+    let handed = written();
+    assert_eq!(handed.windows.len(), 1);
+    assert_eq!(
+        handed.windows[0].kind,
+        WindowKind::Session {
+            name,
+            read_only: false,
+            independent: false,
+        }
+    );
+    // The shell closes the window it was asked to close.
+    r.w.shutdown();
+    assert!(written().windows.is_empty());
+}
+
 /// Every step before the end fails once: the window is as it was, says
 /// why, and the keys typed meanwhile reach the program once, in order.
 #[test]
