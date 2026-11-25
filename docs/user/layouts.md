@@ -150,8 +150,8 @@ another file or set environment variables.
 | `if_exists` | `"attach"`, `"fail"` or `"new"` | What happens when the session exists already: attach to it, stop, or create a session under another name. Without the key it is `"attach"`. Allowed only next to `session`. |
 | `profile` | a profile's name | The profile of every pane of the window that names none. |
 | `cwd` | a folder | The folder of every pane of the window that names none. |
-| `workspace` | a whole number from 1, or a name | The workspace the window opens on. |
-| `monitor` | a name such as `"DP-1"` | The monitor the window opens on. |
+| `workspace` | a whole number from 1, or a name | The workspace the window is put on, where the desktop lets an application do that. See [Workspaces and monitors](#workspaces-and-monitors). |
+| `monitor` | a name such as `"DP-1"` | The monitor the window is put on, where the desktop lets an application do that. See [Workspaces and monitors](#workspaces-and-monitors). |
 | `size` | `[columns, rows]` | The window's size in character cells: 2 to 4096 columns and 1 to 4096 rows. |
 | `state` | `"normal"`, `"maximized"` or `"fullscreen"` | How the window is shown. |
 | `focus` | `true` or `false` | The window that has the focus at the end. At most one window can say `true`. |
@@ -301,8 +301,9 @@ many opened, names the window that did not, goes to standard error, and the exit
 What is applied to a window:
 
 - `size` is applied to a window that is not maximized or full screen. `state` is applied.
-- `workspace` and `monitor` are read and reported. A window line says
-  `Not applied: workspace, monitor.` when the window was not put there.
+- `workspace` and `monitor` are applied where the desktop lets an application place its
+  windows. A window line says `Not applied: workspace, monitor.` when the desktop did not
+  confirm that the window was put there. See [Workspaces and monitors](#workspaces-and-monitors).
 - `focus = true` on a window brings that window to the front at the end, as far as the desktop
   lets a program do that.
 
@@ -325,6 +326,45 @@ the pane, and does not start its program.
 Only a few layouts are applied at a time. If you apply several at once, one of them can answer
 that other layouts are still being applied; apply it again a moment later.
 
+### Workspaces and monitors
+
+A plain window, and the window of a session that the layout creates, are put on the workspace
+and the monitor the file names, where the desktop lets an application place its windows. A
+layout uses the same way to place a window as a start that brings windows back.
+[Restoring windows](restore.md#workspaces-and-monitors) describes what each desktop allows.
+
+- On Hyprland, a window with a `workspace` is moved to that workspace, and its `monitor` is
+  then not applied. A window with a `monitor` and no `workspace` is moved to that monitor.
+- The window is moved after it has appeared. You can therefore see it on the workspace you are
+  on for a moment before it goes to its own. The workspace you are looking at is not switched.
+- A full screen window is asked to go full screen on the monitor the file names. This is asked
+  on every desktop.
+- A monitor that is not connected is not asked for. The window opens where the desktop puts it,
+  a full screen window goes full screen there, and `monitor` is listed as not applied.
+- On GNOME under Wayland an application cannot choose the workspace of its windows, and for
+  sway, i3, KDE and desktops that use X11 placing a window is not built yet. On these desktops
+  a window opens where the desktop puts it, and its line lists `workspace` and `monitor` as not
+  applied.
+- The window of a session that exists already is left where it is.
+
+Hyprland is asked only with `restore.placement = "full"`, which is the default. With `"state"`
+or `"off"` the application does not talk to the desktop, and `workspace` and `monitor` are not
+applied. The same holds for a crabitty that was started with `--config`, with a setting on the
+command line (`-o`), with a start-up trace or with a time to exit. Whether windows are
+recorded (`restore.windows`) makes no difference to a layout.
+
+The answer says that `workspace` or `monitor` was applied only when the desktop confirmed it:
+
+```text
+Window 2: Applied from the layout: workspace. Not applied: monitor.
+```
+
+When a window is on screen, the next window waits up to 2.5 seconds for the desktop to say
+what it did with it. One `layout apply` waits at most 10 seconds for the desktop in all;
+after that its windows open without waiting. A window the desktop has said nothing about when
+the answer is written is listed with `workspace` and `monitor` as not applied, even if the
+desktop moves it a moment later.
+
 ### Saving the open windows
 
 ```sh
@@ -346,6 +386,13 @@ Saved 3 windows as your layout work, in the file /home/u/.config/crabitty/layout
 What is written for each window: its size, its state when it is maximized or full screen,
 whether it has the focus, its tabs with their names, the splits of each tab with their shares,
 and for each pane its folder and its profile. A window of a session is written with `session`.
+
+A window is also written with the `monitor` it is on, and on Hyprland with its `workspace`: by
+its number when the workspace has one, else by its name. Each is written only when the desktop
+has told crabitty where the window is. The workspace is known only while crabitty follows its
+windows on Hyprland, as described under [Restoring windows](restore.md#hyprland). A crabitty
+that was started with `--config`, with a setting on the command line (`-o`), with a start-up
+trace or with a time to exit writes neither. A name that a layout file cannot hold is left out.
 
 | Option | Meaning |
 |---|---|

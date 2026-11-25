@@ -88,7 +88,9 @@ position from the last change of workspace or floating state is the one that is 
 
 To do this, the application talks to Hyprland through Hyprland's own two sockets in your
 runtime folder. It asks which windows are its own, and it moves only those. It does this only
-with `restore.placement = "full"` and only while windows are recorded.
+with `restore.placement = "full"`, and then only while windows are recorded or while a
+[layout](layouts.md#workspaces-and-monitors) that names a workspace or a monitor is being
+applied.
 
 If Hyprland is older than 0.56, or does not answer, or answers with something the application
 does not understand, the windows come back without their workspace and the application leaves

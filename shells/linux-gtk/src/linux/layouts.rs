@@ -14,15 +14,20 @@
 //! here only as the plan of an admitted file gives it, as a list of
 //! arguments.
 //!
-//! Where a window goes (workspace, monitor) is not decided here: the plan
-//! carries both and the answer says they were not applied.
+//! Where a window goes (workspace, monitor) is asked of the desktop the
+//! way a window brought back at start asks (`placement`), for a plain
+//! window and for the window of a new session; the window of a session
+//! that exists is left where it is. The answer says a window is on its
+//! workspace or its monitor only when the desktop's adapter said so in
+//! time ([`PLACE_WAIT`], [`PLACE_PATIENCE`]); everything else the file
+//! names is reported as not applied.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, OnceLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crabitty_config::Config;
 use crabitty_core::Waker;
@@ -32,8 +37,7 @@ use crabitty_core::instance::layouts::{
 };
 use crabitty_core::instance::{StartupInfo, WindowRequest};
 use crabitty_core::session::SessionInfo;
-use crabitty_core::window_registry::WindowState;
-use crabitty_core::window_restore::NEXT_WINDOW_WAIT;
+use crabitty_core::window_restore::{NEXT_WINDOW_WAIT, Place};
 use crabitty_ipc::{
     ApplyLayout, IncomingLayout, LayoutOutcome, LayoutReport, LayoutRequest, MAX_LAYOUT_WINDOWS,
     Replier, Response, SaveLayout,
@@ -43,11 +47,24 @@ use gtk4::{gdk, glib};
 
 use super::app::App;
 use super::bridge;
+use super::placement;
+use super::restore::set_state;
 use super::timing::Stages;
 use super::window::{ExitWhen, Hooks, Shell};
 
 /// How long the list of sessions may take before the layout is given up.
 const SESSIONS_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the answer waits for the desktop's word about one window,
+/// from when that window is on screen. The next window opens when the
+/// word is there or this time is over.
+const PLACE_WAIT: Duration = placement::LAYOUT_WAIT;
+
+/// How long one apply waits for the desktop in all. With the wait for
+/// each window to come on screen (at most 16 windows) and the wait for
+/// the list of sessions, an apply stays inside the time the launch that
+/// asked waits for its answer.
+const PLACE_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Layouts that may wait behind the one being applied. The server lets
 /// no more than this through at a time; the start's own comes on top.
@@ -88,6 +105,68 @@ enum Stage {
     },
 }
 
+/// The desktop's words an apply waits for: which of its windows the
+/// desktop was asked to place and has not said anything about, and the
+/// one the next window waits behind.
+struct Asked<W> {
+    /// The windows without a word yet: the number in the file's order,
+    /// and the window.
+    open: Vec<(usize, W)>,
+    /// The window the apply waits for now, and since when.
+    held: Option<(usize, Instant)>,
+    /// How much longer this apply waits for the desktop in all.
+    patience: Duration,
+}
+
+impl<W> Asked<W> {
+    fn new() -> Self {
+        Self {
+            open: Vec::new(),
+            held: None,
+            patience: PLACE_PATIENCE,
+        }
+    }
+
+    /// The desktop was asked to place window `index`.
+    fn ask(&mut self, index: usize, window: W) {
+        self.open.push((index, window));
+    }
+
+    /// Window `index` is on screen. How long the next window waits for
+    /// the desktop's word about it: `None` when the word is there, when
+    /// the desktop was not asked, and when the apply has waited long
+    /// enough already.
+    fn hold(&mut self, index: usize, now: Instant) -> Option<Duration> {
+        if self.patience.is_zero() || !self.open.iter().any(|(i, _)| *i == index) {
+            return None;
+        }
+        self.held = Some((index, now));
+        Some(self.patience.min(PLACE_WAIT))
+    }
+
+    /// The wait is over. What it took is not waited again.
+    fn release(&mut self, now: Instant) {
+        if let Some((_, since)) = self.held.take() {
+            self.patience = self
+                .patience
+                .saturating_sub(now.saturating_duration_since(since));
+        }
+    }
+
+    /// The desktop's word about the window `is` knows: its number, and
+    /// whether the apply waited for it (the wait is then over). `None`
+    /// for a window the desktop was not asked about, or has spoken of.
+    fn told(&mut self, is: impl Fn(&W) -> bool, now: Instant) -> Option<(usize, bool)> {
+        let at = self.open.iter().position(|(_, w)| is(w))?;
+        let (index, _) = self.open.swap_remove(at);
+        let waited = self.held.is_some_and(|(held, _)| held == index);
+        if waited {
+            self.release(now);
+        }
+        Some((index, waited))
+    }
+}
+
 /// An apply under way.
 struct Running {
     answer: Answer,
@@ -96,6 +175,10 @@ struct Running {
     opened: Vec<Opened>,
     /// The window the file gives the focus, shown once more at the end.
     focus: Option<Weak<Shell>>,
+    /// What the desktop was asked and has not answered.
+    asked: Asked<Weak<Shell>>,
+    /// The desktop's adapter runs for this apply ([`placement::lend`]).
+    lent: bool,
 }
 
 /// What [`advance`] does next.
@@ -126,15 +209,6 @@ pub(crate) struct State {
 /// One line on standard error.
 fn complain(what: &str, why: &dyn std::fmt::Display) {
     eprintln!("{}: {what}: {why}", crabitty_brand::BINARY_NAME);
-}
-
-/// Maximised or full screen, before the window is shown.
-fn set_state(shell: &Shell, state: WindowState) {
-    match state {
-        WindowState::Normal => {}
-        WindowState::Maximized => shell.window.maximize(),
-        WindowState::Fullscreen => shell.window.fullscreen(),
-    }
 }
 
 /// The window a layout start keeps and never shows, while it lives.
@@ -299,6 +373,8 @@ fn begin(app: &Rc<App>, apply: &ApplyLayout, answer: Answer) {
         },
         opened: Vec::new(),
         focus: None,
+        asked: Asked::new(),
+        lent: false,
     });
     let token = next_token(app);
     let weak = Rc::downgrade(app);
@@ -365,12 +441,24 @@ fn open_all(app: &Rc<App>, admitted: Admitted, answer: Answer, exists: &dyn Fn(&
     match admitted.planned(exists) {
         Err(report) => end(app, answer, report),
         Ok(planned) => {
+            // The desktop's adapter runs while a layout whose windows
+            // ask for a place is applied, where the settings allow one.
+            let (_, monitors) = placement::here();
+            let lent = planned
+                .windows()
+                .iter()
+                .any(|w| w.place(&monitors) != Place::default());
             *app.layouts.run.borrow_mut() = Some(Running {
                 answer,
                 stage: Stage::Opening { planned, next: 0 },
                 opened: Vec::new(),
                 focus: None,
+                asked: Asked::new(),
+                lent,
             });
+            if lent {
+                placement::lend(app, true);
+            }
             advance(app);
         }
     }
@@ -403,8 +491,12 @@ fn advance(app: &Rc<App>) {
         None => open_plain(app, &window),
     };
     match opened {
-        Ok(shell) => {
+        Ok((shell, asked)) => {
             with_run(app, |r| {
+                if asked {
+                    r.asked.ask(r.opened.len(), Rc::downgrade(&shell));
+                }
+                // Nothing is said of its place until the desktop says it.
                 r.opened.push(Opened::Yes(Placed::default()));
                 if window.focus() {
                     r.focus = Some(Rc::downgrade(&shell));
@@ -415,10 +507,12 @@ fn advance(app: &Rc<App>) {
             let weak = Rc::downgrade(app);
             shell.window.connect_map(move |_| {
                 let weak = weak.clone();
-                glib::idle_add_local_once(move || next_after(&weak, token));
+                glib::idle_add_local_once(move || next_after(&weak, token, true));
             });
             let weak = Rc::downgrade(app);
-            glib::timeout_add_local_once(NEXT_WINDOW_WAIT, move || next_after(&weak, token));
+            glib::timeout_add_local_once(NEXT_WINDOW_WAIT, move || {
+                next_after(&weak, token, false);
+            });
             shell.present_with(None);
         }
         Err(e) => {
@@ -434,19 +528,84 @@ fn advance(app: &Rc<App>) {
     }
 }
 
-/// Goes on after window `token`, once.
-fn next_after(app: &Weak<App>, token: u64) {
+/// Window `token` is on screen (`shown`), or its wait ran out. The next
+/// window follows, once: at once, or, when the desktop was asked to place
+/// this one and has not said what it did, after its word or a wait.
+fn next_after(app: &Weak<App>, token: u64, shown: bool) {
+    let Some(app) = app.upgrade() else { return };
+    if app.layouts.step.get() != token {
+        return;
+    }
+    // A window that did not come on screen is not waited for again.
+    let wait = with_run(&app, |r| {
+        let last = r.opened.len().checked_sub(1)?;
+        if shown {
+            r.asked.hold(last, Instant::now())
+        } else {
+            None
+        }
+    })
+    .flatten();
+    let token = next_token(&app);
+    match wait {
+        None => go_on(&Rc::downgrade(&app), token),
+        Some(wait) => {
+            let weak = Rc::downgrade(&app);
+            glib::timeout_add_local_once(wait, move || go_on(&weak, token));
+        }
+    }
+}
+
+/// Goes on with the next window after the wait `token`, once.
+fn go_on(app: &Weak<App>, token: u64) {
     if let Some(app) = app.upgrade()
         && app.layouts.step.get() == token
     {
         app.layouts.step.set(token + 1);
+        with_run(&app, |r| r.asked.release(Instant::now()));
         advance(&app);
     }
 }
 
+/// What the desktop's adapter said about a window it was asked to place:
+/// which of the places its file names the window has. Nothing (`said` is
+/// the default) when the adapter said nothing. It is written into the
+/// answer of the apply under way; after the answer is given, nobody hears
+/// it.
+pub(crate) fn placed(app: &Rc<App>, shell: &Rc<Shell>, said: Placed) {
+    let waited = with_run(app, |r| {
+        let ours = |w: &Weak<Shell>| std::ptr::eq(Rc::as_ptr(shell), w.as_ptr());
+        let (index, waited) = r.asked.told(ours, Instant::now())?;
+        if let Some(Opened::Yes(now)) = r.opened.get_mut(index) {
+            *now = said;
+        }
+        Some(waited)
+    })
+    .flatten();
+    if waited == Some(true) {
+        // From a fresh turn of the main loop: this is called from inside
+        // the adapter's own bookkeeping.
+        let token = next_token(app);
+        let weak = Rc::downgrade(app);
+        glib::idle_add_local_once(move || go_on(&weak, token));
+    }
+}
+
+/// Gives a window that is not yet shown its state, and asks the desktop
+/// for the workspace and the monitor its file names. A monitor that is
+/// not there is not asked for, and a full screen window then goes full
+/// screen where the desktop puts it. `true`: the desktop's adapter will
+/// say what it did ([`placed`]).
+fn shape_and_place(app: &Rc<App>, shell: &Rc<Shell>, window: &WindowPlan) -> bool {
+    let (_, monitors) = placement::here();
+    let place = window.place(&monitors);
+    set_state(shell, window.shape().state, place.monitor.as_deref());
+    placement::want_of_layout(app, shell, place)
+}
+
 /// A window with the tabs, splits, folders and programs of `window`, not
-/// yet shown.
-fn open_plain(app: &Rc<App>, window: &WindowPlan) -> Result<Rc<Shell>, String> {
+/// yet shown, and whether the desktop will say where it put it.
+fn open_plain(app: &Rc<App>, window: &WindowPlan) -> Result<(Rc<Shell>, bool), String> {
     let startup = app
         .instance
         .borrow()
@@ -469,24 +628,25 @@ fn open_plain(app: &Rc<App>, window: &WindowPlan) -> Result<Rc<Shell>, String> {
         shell.discard();
         return Err("its tabs and panes cannot be built".to_owned());
     }
-    set_state(&shell, shape.state);
+    let asked = shape_and_place(app, &shell, window);
     shell.mark_mapped_on_map();
-    Ok(shell)
+    Ok((shell, asked))
 }
 
 /// A window of a session of the local daemon, not yet shown: the session
 /// is attached, or made with what `request` carries of the file's first
-/// pane. What only the attach can find out shows in that window.
+/// pane. What only the attach can find out shows in that window. With it,
+/// whether the desktop will say where it put the window; it is never
+/// asked about the window of a session that exists.
 fn open_session(
     app: &Rc<App>,
     request: &WindowRequest,
     window: &WindowPlan,
-) -> Result<Rc<Shell>, String> {
-    let shape = window.shape();
-    let shell = app.build_window(request, shape.grid())?;
-    set_state(&shell, shape.state);
+) -> Result<(Rc<Shell>, bool), String> {
+    let shell = app.build_window(request, window.shape().grid())?;
+    let asked = shape_and_place(app, &shell, window);
     shell.mark_mapped_on_map();
-    Ok(shell)
+    Ok((shell, asked))
 }
 
 /// Every window was handled: the answer says what opened.
@@ -500,10 +660,16 @@ fn finish(app: &Rc<App>) {
         stage,
         opened,
         focus,
+        lent,
+        ..
     }) = taken
     else {
         return;
     };
+    if lent {
+        // The answer is made of what the desktop said until now.
+        placement::lend(app, false);
+    }
     let report = match &stage {
         Stage::Opening { planned, .. } => planned.report(&opened),
         Stage::Listing { .. } => plan::sessions_unknown("The list of sessions could not be read."),
@@ -549,5 +715,99 @@ fn give(app: &Rc<App>, answer: Answer, report: LayoutReport) {
             let _ = std::io::stderr().lock().write_all(err.as_bytes());
             retire_spare(app, report.outcome);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn the_waits_of_an_apply_fit_the_time_its_answer_may_take() {
+        // The numbers are in the user's documentation.
+        assert_eq!(PLACE_WAIT, ms(2_500));
+        assert_eq!(PLACE_PATIENCE, Duration::from_secs(10));
+        let windows = u32::try_from(MAX_LAYOUT_WINDOWS).expect("a small number");
+        let longest = SESSIONS_WAIT + NEXT_WINDOW_WAIT * windows + PLACE_PATIENCE;
+        assert!(longest < crabitty_ipc::LAYOUT_REPLY_TIMEOUT, "{longest:?}");
+    }
+
+    #[test]
+    fn a_window_the_desktop_was_not_asked_about_is_not_waited_for() {
+        let start = Instant::now();
+        let mut asked = Asked::<u32>::new();
+        assert_eq!(asked.hold(0, start), None);
+        asked.ask(1, 11);
+        assert_eq!(asked.hold(0, start), None);
+        assert_eq!(asked.hold(1, start), Some(PLACE_WAIT));
+    }
+
+    #[test]
+    fn the_word_of_the_desktop_ends_the_wait_for_its_window() {
+        let start = Instant::now();
+        let mut asked = Asked::<u32>::new();
+        asked.ask(0, 10);
+        asked.ask(1, 11);
+        assert_eq!(asked.hold(0, start), Some(PLACE_WAIT));
+        // A word about another window: taken, and the wait goes on.
+        assert_eq!(asked.told(|w| *w == 11, start + ms(100)), Some((1, false)));
+        assert!(asked.held.is_some());
+        // The word about the window that is waited for.
+        assert_eq!(asked.told(|w| *w == 10, start + ms(300)), Some((0, true)));
+        assert!(asked.held.is_none());
+        assert_eq!(asked.patience, PLACE_PATIENCE - ms(300));
+        // Each window is spoken of once, and a stranger never.
+        assert_eq!(asked.told(|w| *w == 10, start + ms(400)), None);
+        assert_eq!(asked.told(|w| *w == 99, start + ms(400)), None);
+        // Its word was there before it came on screen: no wait.
+        assert_eq!(asked.hold(1, start + ms(500)), None);
+    }
+
+    #[test]
+    fn a_word_that_comes_after_the_wait_is_still_taken() {
+        let start = Instant::now();
+        let mut asked = Asked::<u32>::new();
+        asked.ask(0, 10);
+        assert_eq!(asked.hold(0, start), Some(PLACE_WAIT));
+        asked.release(start + PLACE_WAIT);
+        assert_eq!(asked.patience, PLACE_PATIENCE - PLACE_WAIT);
+        // Releasing twice costs nothing more.
+        asked.release(start + PLACE_WAIT * 2);
+        assert_eq!(asked.patience, PLACE_PATIENCE - PLACE_WAIT);
+        assert_eq!(
+            asked.told(|w| *w == 10, start + PLACE_WAIT * 2),
+            Some((0, false))
+        );
+    }
+
+    #[test]
+    fn an_apply_waits_for_the_desktop_ten_seconds_in_all() {
+        let mut now = Instant::now();
+        let mut asked = Asked::<u32>::new();
+        let mut waited = Duration::ZERO;
+        let mut index = 0;
+        loop {
+            asked.ask(index, 0);
+            let Some(wait) = asked.hold(index, now) else {
+                break;
+            };
+            assert!(wait <= PLACE_WAIT);
+            now += wait;
+            waited += wait;
+            asked.release(now);
+            index += 1;
+        }
+        assert_eq!(waited, PLACE_PATIENCE);
+        assert_eq!(index, 4);
+        // A clock that went back takes nothing, and gives nothing back.
+        let mut asked = Asked::<u32>::new();
+        asked.ask(0, 0);
+        assert_eq!(asked.hold(0, now), Some(PLACE_WAIT));
+        asked.release(now.checked_sub(ms(1)).unwrap_or(now));
+        assert_eq!(asked.patience, PLACE_PATIENCE);
     }
 }

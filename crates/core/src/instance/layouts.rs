@@ -48,8 +48,8 @@ use crabitty_session_proto::ids as wire;
 use crabitty_session_proto::intent::{Axis, SizePolicy};
 use crabitty_session_proto::layout::{LayoutDoc, Node, PaneFacts, Progress, TabDoc};
 
-use crate::window_registry::WindowState;
-use crate::window_restore::Shape;
+use crate::window_registry::{WindowState, WorkspaceRecord};
+use crate::window_restore::{Place, Shape};
 
 #[cfg(test)]
 mod tests;
@@ -266,6 +266,30 @@ impl WindowPlan {
     #[must_use]
     pub fn monitor(&self) -> Option<&str> {
         self.monitor.as_deref()
+    }
+
+    /// Where the desktop is asked to put this window, in the form a
+    /// window brought back at start is placed. `monitors` are the
+    /// connectors of the monitors that are there now.
+    ///
+    /// The window of a session that exists stays as it is: nothing is
+    /// asked for it. A monitor that is not there is not asked for. Both
+    /// names are checked once more with the rule of a layout file, and a
+    /// name that does not pass is not handed on.
+    #[must_use]
+    pub fn place(&self, monitors: &[String]) -> Place {
+        if matches!(self.opening(), Opening::Attach(_)) {
+            return Place::default();
+        }
+        let checked = |name: &Option<String>| name.clone().filter(|n| layout::valid_place_name(n));
+        Place {
+            workspace: checked(&self.workspace).map(|name| WorkspaceRecord {
+                number: workspace_number(&name),
+                name,
+            }),
+            monitor: checked(&self.monitor).filter(|m| monitors.contains(m)),
+            ..Place::default()
+        }
     }
 
     /// Whether this window is to have the focus.
@@ -501,6 +525,14 @@ impl WindowPlan {
     }
 }
 
+/// The number of the workspace a layout names `name`: a whole number
+/// from 1, written the one way the reader of a layout file writes a
+/// number. Any other name is a workspace's name.
+fn workspace_number(name: &str) -> Option<i32> {
+    let number: i32 = name.parse().ok()?;
+    (number >= 1 && number.to_string() == name).then_some(number)
+}
+
 /// The note of a window that did not open.
 const NOT_OPENED: &str = "This window could not be opened.";
 
@@ -584,7 +616,9 @@ pub struct Planned {
     windows: Vec<WindowPlan>,
 }
 
-/// What the desktop did for a window that opened.
+/// What the desktop did for a window that opened. A part is `true` only
+/// when the desktop said so: a window that was asked to go somewhere and
+/// got no answer has neither.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Placed {
     /// The window is on the workspace the file names.
