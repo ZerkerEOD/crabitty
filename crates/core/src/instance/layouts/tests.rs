@@ -400,6 +400,48 @@ fn a_new_session_is_created_under_its_name() {
 }
 
 #[test]
+fn a_running_instance_admits_with_its_own_settings_or_says_it_has_none() {
+    let s = Scratch::new("instance");
+    let path = s.own(
+        "here",
+        "version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\nrun = [\"tool\"]\n",
+    );
+    let nobody = s.own(
+        "nobody",
+        "version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\nprofile = \"nobody\"\n",
+    );
+    let instance = crate::instance::Instance::new();
+    // Before any window said which settings are in force.
+    let early = instance
+        .admit_layout_in(&Scratch::request(&path, true), &s.folders)
+        .unwrap_err();
+    assert_eq!(early.outcome, LayoutOutcome::Failed);
+    assert_eq!(early.message, no_settings().message);
+
+    instance
+        .process_state()
+        .config()
+        .know_config(&crabitty_config::Config::default());
+    let admitted = instance
+        .admit_layout_in(&Scratch::request(&path, true), &s.folders)
+        .unwrap();
+    assert!(!admitted.names_sessions());
+    let unknown = instance
+        .admit_layout_in(&Scratch::request(&nobody, true), &s.folders)
+        .unwrap_err();
+    assert_eq!(unknown.outcome, LayoutOutcome::Errors);
+    assert!(unknown.details[0].contains("there is no profile named \"nobody\""));
+    // A file outside the user's layouts that nobody trusted starts nothing.
+    let foreign = s.project(
+        "version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\nrun = [\"tool\"]\n",
+    );
+    let refused = instance
+        .admit_layout_in(&Scratch::request(&foreign, false), &s.folders)
+        .unwrap_err();
+    assert_eq!(refused.outcome, LayoutOutcome::Refused);
+}
+
+#[test]
 fn a_window_of_a_session_is_asked_for_with_its_program_as_an_argument_list() {
     let s = Scratch::new("request");
     let text = format!(

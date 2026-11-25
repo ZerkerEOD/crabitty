@@ -897,29 +897,70 @@ pub fn admit(request: &ApplyLayout, checks: &Checks<'_>) -> Result<Admitted, Lay
     Ok(Admitted { shown, windows })
 }
 
-/// [`admit`] with the checks of a running instance: its folders from the
-/// environment, the profiles `config` offers with the detected ones, and
-/// the rule for a folder a new window may start in.
-///
-/// # Errors
-///
-/// As [`admit`], and when the folders cannot be found.
-pub fn admit_here(
-    request: &ApplyLayout,
-    config: &crabitty_config::Config,
-    detected: &[crate::profile::Detected],
-) -> Result<Admitted, LayoutReport> {
-    let Some(folders) = Folders::from_env() else {
-        return Err(no_folders());
-    };
-    admit(
-        request,
-        &Checks {
-            folders: &folders,
-            profile_exists: &|name| crate::profile::exists(config, name, detected),
-            folder_usable: &super::working_directory_is_acceptable,
-        },
-    )
+impl super::Instance {
+    /// [`admit`] with what this process knows now: the settings in force,
+    /// the profiles they offer with the detected ones, and the rule for a
+    /// folder a new window may start in.
+    ///
+    /// Detection runs after the first frame. A file that is admitted
+    /// before that and names a detected profile makes the process read
+    /// the list the last run left, as a first window with such a profile
+    /// does; the windows of the file are then built with the same list.
+    ///
+    /// # Errors
+    ///
+    /// As [`admit`], and when the settings or their folders are not
+    /// known.
+    pub fn admit_layout(&self, request: &ApplyLayout) -> Result<Admitted, LayoutReport> {
+        let Some(folders) = Folders::from_env() else {
+            return Err(no_folders());
+        };
+        self.admit_layout_in(request, &folders)
+    }
+
+    /// [`admit_layout`](Self::admit_layout) with the folders given.
+    fn admit_layout_in(
+        &self,
+        request: &ApplyLayout,
+        folders: &Folders,
+    ) -> Result<Admitted, LayoutReport> {
+        let service = self.process.config();
+        let Some(config) = service.current() else {
+            return Err(no_settings());
+        };
+        let asked = std::cell::Cell::new(false);
+        let profile_exists = |name: &str| {
+            if crate::profile::needs_detected(&config, name)
+                && !asked.replace(true)
+                && self.process.with(|u| u.detected.is_none())
+            {
+                let list = service
+                    .cache_path()
+                    .or_else(crate::cache::default_path)
+                    .map(|c| c.with_file_name(crate::profile::CACHE_FILE_NAME))
+                    .and_then(|c| {
+                        crate::profile::load_cache(&c, crate::profile::inputs_fingerprint())
+                    });
+                if let Some(list) = list {
+                    self.process.with(|u| {
+                        if u.detected.is_none() {
+                            u.detected = Some(std::sync::Arc::new(list));
+                            u.detected_generation += 1;
+                        }
+                    });
+                }
+            }
+            crate::profile::exists(&config, name, &self.process.detected())
+        };
+        admit(
+            request,
+            &Checks {
+                folders,
+                profile_exists: &profile_exists,
+                folder_usable: &super::working_directory_is_acceptable,
+            },
+        )
+    }
 }
 
 /// Whether a session's window of a layout may start in `folder` now, for
@@ -1074,6 +1115,25 @@ pub fn no_folders() -> LayoutReport {
     report(
         LayoutOutcome::Failed,
         "The folders of the settings could not be found, so nothing was opened.".to_owned(),
+    )
+}
+
+/// The answer when the settings in force are not known to this instance.
+#[must_use]
+pub fn no_settings() -> LayoutReport {
+    report(
+        LayoutOutcome::Failed,
+        "The settings in force are not known yet, so nothing was opened.".to_owned(),
+    )
+}
+
+/// The answer when too many layouts wait to be applied.
+#[must_use]
+pub fn busy() -> LayoutReport {
+    report(
+        LayoutOutcome::Failed,
+        "Other layouts are still being applied, so nothing was opened. Apply it again in a moment."
+            .to_owned(),
     )
 }
 
