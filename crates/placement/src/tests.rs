@@ -690,7 +690,7 @@ fn a_refused_request_fails_its_part_and_nothing_else() {
         text("error: no such workspace")
     }));
     let mut adapter = fake.connect();
-    for _ in 0..4 {
+    for _ in 0..2 {
         let want = want_workspace(3);
         let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
         fake.emit(&opened(ADDR, APP));
@@ -700,8 +700,42 @@ fn a_refused_request_fails_its_part_and_nothing_else() {
         assert_eq!(done.facts.workspace, Some(ws("1", Some(1))));
         adapter.forget(done.window);
     }
-    // The compositor answered every time: the adapter stays on.
     assert_eq!(adapter.caps(), Caps::hyprland());
+}
+
+#[test]
+fn three_refused_calls_in_a_row_turn_the_adapter_off() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |_, request| {
+        if request.contains("workspace = \"7\"") {
+            ok()
+        } else {
+            text("error: not understood")
+        }
+    }));
+    let mut adapter = fake.connect();
+    let place = |adapter: &mut Hyprland, n: i32| {
+        let want = want_workspace(n);
+        let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+        fake.emit(&opened(ADDR, APP));
+        let done = adapter.after_show(ticket, &want).unwrap();
+        adapter.forget(done.window);
+        done.workspace
+    };
+    // Two refused, one taken, two refused: still on.
+    for n in [3, 4, 7, 5, 6] {
+        let part = place(&mut adapter, n);
+        assert_eq!(part == Part::Applied, n == 7, "{n}");
+    }
+    assert_eq!(adapter.caps(), Caps::hyprland());
+    // The third in a row.
+    assert_eq!(place(&mut adapter, 8), Part::Failed);
+    assert_eq!(adapter.caps(), Caps::NONE);
+    assert_eq!(
+        adapter
+            .before_show(&Expect::now(), &want_workspace(3))
+            .err(),
+        Some(PlaceError::Off)
+    );
 }
 
 #[test]

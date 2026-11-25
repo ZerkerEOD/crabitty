@@ -70,6 +70,8 @@ pub(crate) struct Hyprland {
     pub(crate) deadline: Duration,
     pub(crate) bind_wait: Duration,
     failures: u8,
+    /// How many dispatcher calls in a row the desktop refused.
+    refused: u8,
     /// How many windows in a row did not announce themselves in time.
     missed: u8,
     off: bool,
@@ -179,6 +181,7 @@ impl Hyprland {
             deadline,
             bind_wait: BIND_WAIT,
             failures: 0,
+            refused: 0,
             missed: 0,
             off: false,
             candidates: VecDeque::new(),
@@ -229,8 +232,23 @@ impl Hyprland {
         self.exchange(CLIENTS_REQUEST, |bytes| reply::clients(bytes, pid))
     }
 
+    /// One dispatcher call. The desktop's answer is `ok` or a reason; a
+    /// reason fails the part it was for. [`MAX_FAILURES`] calls refused
+    /// in a row turn the adapter off: a desktop that takes none of our
+    /// calls is not asked again for every window.
     fn dispatch(&mut self, call: &str) -> Result<(), PlaceError> {
-        self.exchange(&format!("/dispatch {call}"), ok_reply)
+        let result = self.exchange(&format!("/dispatch {call}"), ok_reply);
+        match result {
+            Ok(()) => self.refused = 0,
+            Err(PlaceError::Refused) => {
+                self.refused = self.refused.saturating_add(1);
+                if self.refused >= MAX_FAILURES {
+                    self.turn_off();
+                }
+            }
+            Err(_) => {}
+        }
+        result
     }
 
     /// Where the window at `address` is now.
