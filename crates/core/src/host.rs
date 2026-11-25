@@ -312,6 +312,27 @@ pub trait Host {
         false
     }
 
+    /// Asks what closing the window should do with its programs: detach
+    /// (the default button), close or cancel, with a tick box that keeps
+    /// the answer. Non-modal, like [`confirm`](Self::confirm); the shell
+    /// answers later with `TerminalWindow::answer_close(id, answer)`.
+    /// Returns `false` when the shell has no such dialog: the core then
+    /// closes the window the way it did before this question existed.
+    fn ask_close(&mut self, id: PromptId, prompt: &ClosePrompt) -> bool {
+        let _ = (id, prompt);
+        false
+    }
+
+    /// Closes every window of the application (`quit`). The shell asks at
+    /// most one question for all of them: it collects each window's
+    /// `TerminalWindow::close_state`, shows what `quit_plan` says and
+    /// gives every window the answer through `TerminalWindow::quit_close`.
+    /// Returns `false` when the shell cannot do that: the core then
+    /// closes the window the action ran in.
+    fn quit(&mut self) -> bool {
+        false
+    }
+
     /// Opens a URI the core's link policy approved (GTK `UriLauncher`;
     /// Win32 `ShellExecuteExW` with the "open" verb for http, https and
     /// mailto only).
@@ -499,6 +520,46 @@ pub struct ConfirmRequest {
     /// The affirmative choice is destructive (styled as such where the
     /// toolkit can).
     pub destructive: bool,
+}
+
+/// The question a window asks before it closes ([`Host::ask_close`]):
+/// three buttons and a tick box. The cancel button is the shell's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosePrompt {
+    /// Short question (dialog heading).
+    pub title: String,
+    /// What each choice does and how to come back (plain text; the shell
+    /// escapes it).
+    pub detail: String,
+    /// Label of the button that keeps the programs running. It is the
+    /// default button.
+    pub detach: String,
+    /// Label of the button that ends the programs (destructive).
+    pub close: String,
+    /// Label of the tick box that stores the answer.
+    pub remember: String,
+}
+
+/// One answer to a [`ClosePrompt`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CloseChoice {
+    /// Keep the programs running in a session and close the window.
+    Detach,
+    /// End the programs (a session window: end its session) and close
+    /// the window.
+    Close,
+    /// Do nothing (also a dialog that was dismissed).
+    Cancel,
+}
+
+/// The user's answer to a [`ClosePrompt`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CloseAnswer {
+    /// The button.
+    pub choice: CloseChoice,
+    /// The tick box was set: the choice is stored and not asked again.
+    /// Ignored with [`CloseChoice::Cancel`].
+    pub remember: bool,
 }
 
 /// One entry of a native menu for [`Host::show_menu`].

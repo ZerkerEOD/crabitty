@@ -403,6 +403,10 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         &[],
     ),
     a("show_about", "About", C::App, K::None, &[]),
+    // Closes every window, with one question at most for all of them
+    // (`window::close`). No default chord: a key that ends every program
+    // is the user's to choose.
+    a("quit", "Quit", C::App, K::None, &[]),
     // Phase 6 pages (docs/specs/supporter-services.md 15; WP-GUI6): in a
     // session window they act on its host, elsewhere on the local daemon.
     a("pair_device", "Pair a Device\u{2026}", C::App, K::None, &[]),

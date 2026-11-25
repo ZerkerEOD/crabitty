@@ -54,6 +54,8 @@ impl TerminalWindow {
         {
             session_redraw |= self.handover_wake(host, now);
         }
+        // A window that told its session to end closes once it has.
+        self.close_wake(host);
         self.take_session_reads(host);
         session_redraw |= self.sessions_ui_wake(host);
         session_redraw |= self.askpass_wake(host);

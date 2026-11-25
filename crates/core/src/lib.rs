@@ -101,8 +101,8 @@ mod window;
 
 pub use error::CoreError;
 pub use host::{
-    ClipboardKind, ClipboardToken, ConfirmRequest, FilePurpose, Host, MenuItem, PointerShape,
-    ProgramPointer, PromptId, Waker, Win32Cursor,
+    ClipboardKind, ClipboardToken, CloseAnswer, CloseChoice, ClosePrompt, ConfirmRequest,
+    FilePurpose, Host, MenuItem, PointerShape, ProgramPointer, PromptId, Waker, Win32Cursor,
 };
 pub use input::{
     ImeEvent, InputEvent, KeyInput, MouseInput, MouseInputKind, PhysicalKey, ScrollInput,
@@ -126,7 +126,7 @@ pub use crabitty_text::Scale;
 #[cfg(feature = "desktop")]
 pub use window::session_picker;
 #[cfg(feature = "desktop")]
-pub use window::{DetachedTab, RenderReport, TerminalWindow};
+pub use window::{CloseState, DetachedTab, QuitPlan, RenderReport, TerminalWindow, quit_plan};
 
 /// The in-process event list of finished commands (daily-driver spec
 /// section 20: the audit seam Phase 4 subscribes to).
