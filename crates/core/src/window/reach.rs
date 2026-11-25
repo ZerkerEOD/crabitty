@@ -119,6 +119,22 @@ pub fn window_of(
     None
 }
 
+/// Why a build for another system hands no window over.
+pub const ONLY_ON_LINUX: &str = "a window can be turned into a session only on Linux";
+
+/// The answer to a request for the plain windows: session windows are
+/// left out.
+#[must_use]
+pub fn listing(windows: &[WindowFacts]) -> crabitty_ipc::Response {
+    crabitty_ipc::Response::Windows(
+        windows
+            .iter()
+            .filter_map(WindowFacts::listed)
+            .take(crabitty_ipc::MAX_WINDOWS)
+            .collect(),
+    )
+}
+
 /// The plain window a hand-over request means, or why none: `window` is
 /// its name (`None`: the window the requesting process runs in), `peer`
 /// the requesting process as the socket reports it (never as the message

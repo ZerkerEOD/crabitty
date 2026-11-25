@@ -294,7 +294,7 @@ impl TerminalWindow {
             if self.session.is_some() {
                 "this window already shows a session"
             } else {
-                "a window can be turned into a session only on Linux"
+                super::reach::ONLY_ON_LINUX
             },
         ))
     }
