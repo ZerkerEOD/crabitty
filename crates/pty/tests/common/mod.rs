@@ -33,6 +33,17 @@ pub fn command(program: &str, args: &[&str]) -> Command {
     }
 }
 
+/// An interactive `sh` that keeps no history file. Bash as `sh` would
+/// otherwise add the lines a test types to the history file in the home
+/// folder of whoever runs the tests.
+pub fn shell(args: &[&str]) -> Command {
+    let mut shell = command("sh", args);
+    shell
+        .env
+        .push(("HISTFILE".into(), Some("/dev/null".into())));
+    shell
+}
+
 pub fn options(command: Command) -> SpawnOptions {
     SpawnOptions {
         command,

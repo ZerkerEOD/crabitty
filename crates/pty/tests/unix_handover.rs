@@ -19,7 +19,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use common::{Collector, command, options};
+use common::{Collector, command, options, shell};
 use crabitty_pty::handover::{self, Gate, Gated, PtyHandover};
 
 const HELPER: &str = "PTY_HANDOVER_TEST_OLD_DAEMON";
@@ -33,7 +33,7 @@ fn old_daemon_helper() {
         return;
     }
     let chan = handover::claim_channel().expect("channel");
-    let pty = crabitty_pty::spawn(&options(command("sh", &[]))).expect("spawn");
+    let pty = crabitty_pty::spawn(&options(shell(&[]))).expect("spawn");
     let h = pty.control.handover().expect("handover");
     let pid = h.pid.to_le_bytes();
     handover::send_fds(&chan, &pid, &[h.master.as_fd(), h.pidfd.as_fd()]).expect("send");
@@ -82,7 +82,11 @@ fn receive(chan: &UnixStream) -> PtyHandover {
 }
 
 fn wait_gone(pid: u32) -> bool {
-    let until = Instant::now() + Duration::from_secs(10);
+    wait_gone_within(pid, Duration::from_secs(10))
+}
+
+fn wait_gone_within(pid: u32, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
     while Instant::now() < until {
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
             return true;
@@ -160,6 +164,17 @@ fn terminating_an_adopted_pty_hangs_up_its_process_group() {
     writer.write_all(b"echo re\"\"ady-$((6*7))\n").unwrap();
     out.wait_contains("ready-42");
     pty.control.terminate();
+    // The shell catches the hang-up. A shell that is between two commands
+    // when the signal arrives may only note it and act on it at its next
+    // step, and with nothing to read it never takes that step (bash 5.3 as
+    // `sh`: about one run in eight on a machine that is kept busy, none on
+    // an idle one). The terminal stays open in this test, so that nothing
+    // but the signal can end the shell; an empty line gives a shell that
+    // noted the signal its next step. A shell that was never signalled
+    // answers the line with a new prompt and stays, and the test fails.
+    if !wait_gone_within(pid, Duration::from_millis(500)) {
+        let _ = writer.write_all(b"\n");
+    }
     assert!(wait_gone(pid), "the shell did not end after the hang-up");
     let mut child = pty.child;
     let s = child.wait().unwrap();
@@ -199,7 +214,7 @@ fn wait_gone_quick(pid: u32) -> bool {
 
 #[test]
 fn a_gated_read_pauses_without_consuming_and_resumes() {
-    let pty = crabitty_pty::spawn(&options(command("sh", &[]))).unwrap();
+    let pty = crabitty_pty::spawn(&options(shell(&[]))).unwrap();
     let gate = std::sync::Arc::new(Gate::new().unwrap());
     let mut reader = pty.reader;
     reader.set_nonblocking().unwrap();

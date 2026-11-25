@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-use common::{Collector, command, options, send, with_timeout};
+use common::{Collector, command, options, send, shell, with_timeout};
 use crabitty_pty::{ExitStatus, PtyBackend, PtyError, WinSize, spawn};
 
 const SIGHUP: i32 = 1;
@@ -232,7 +232,7 @@ fn terminate_ends_the_foreground_job() {
     // foreground job; terminate must end it as well as the shell.
     let pidfile = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pty-job.pid");
     let _ = std::fs::remove_file(&pidfile);
-    let mut pty = spawn(&options(command("sh", &["-i"]))).unwrap();
+    let mut pty = spawn(&options(shell(&["-i"]))).unwrap();
     let out = Collector::start(pty.reader);
     let line = format!(
         "sh -c 'echo $$ > \"$0\"; echo st''arted; exec sleep 1000' '{}'\n",
