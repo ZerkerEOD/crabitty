@@ -73,7 +73,8 @@ window closes. On Linux such a window can become a session without restarting an
   the window is the session's window from then on. This also works from inside that window. A
   session of that name always comes first and opens in a window of its own, as usual. If the
   window cannot become a session, a banner in the window says why (the command has returned by
-  then). With `-H HOST`, and for a paired device, only sessions are looked for.
+  then). `-r` and `--independent` do not change that window: it stays the window you type in.
+  With `-H HOST`, and for a paired device, only sessions are looked for.
 - `crabitty promote -t NAME` makes the window a session without attaching and prints the
   session's name. The window stays open as a window of that session; with `--close` it closes
   once the session has its programs. `--name NEW` gives the session another name than the
