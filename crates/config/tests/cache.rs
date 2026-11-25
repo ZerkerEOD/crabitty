@@ -145,7 +145,7 @@ fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
 
 #[test]
 fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
-    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 13);
+    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 14);
     let want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
         .unwrap()
         .config;
@@ -163,6 +163,8 @@ fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
     // `[window]` likewise gains `style` and `toasts`.
     assert_eq!(migrated.window.style, WindowStyle::Solid);
     assert!(migrated.window.toasts);
+    // `[sessions]` is new and asks.
+    assert_eq!(migrated.sessions, Default::default());
     // `[colors]` keeps its colours and gains `minimum_contrast`.
     assert_eq!(migrated.colors.minimum_contrast, 4.5);
     // Another fingerprint, or a damaged body, is still "no snapshot".
@@ -218,6 +220,8 @@ fn a_version_6_snapshot_loads_with_the_phase6_keys_at_their_defaults() {
     assert_eq!(migrated.tabs.title, "auto");
     assert_eq!(migrated.window.style, WindowStyle::Solid);
     assert!(migrated.window.toasts);
+    // `[sessions]` is new and asks.
+    assert_eq!(migrated.sessions, Default::default());
     assert_eq!(migrated.colors.minimum_contrast, 4.5);
     assert_eq!(decode_snapshot(&version6_snapshot(21), 22), None);
     let good = version6_snapshot(3);

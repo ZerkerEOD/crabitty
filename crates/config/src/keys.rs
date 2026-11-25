@@ -384,6 +384,10 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("session.reattach_banner", Bool),
     ("session.host", Kind::Hosts),
     (
+        "sessions.on_close",
+        Kind::Enum(&["ask", "detach", "close"]),
+    ),
+    (
         "sessiond.size_policy",
         Kind::Enum(&["smallest", "active", "largest"]),
     ),

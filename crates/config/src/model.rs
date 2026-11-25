@@ -109,6 +109,8 @@ pub struct Config {
     pub keybinds: BTreeMap<String, ActionRef>,
     /// Attaching to sessions: session windows and the in-terminal client.
     pub session: Session,
+    /// What closing a window does with its programs.
+    pub sessions: Sessions,
     /// The session daemon on this host.
     pub sessiond: Sessiond,
     /// The in-terminal client.
@@ -157,6 +159,7 @@ impl Default for Config {
             plugin: BTreeMap::new(),
             keybinds: BTreeMap::new(),
             session: Session::default(),
+            sessions: Sessions::default(),
             sessiond: Sessiond::default(),
             client: Client::default(),
             notify: Notify::default(),
@@ -967,6 +970,32 @@ impl Default for Tabs {
             title: DEFAULT_TAB_TITLE.to_owned(),
         }
     }
+}
+
+/// `sessions.on_close`: what closing a window does with its programs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OnClose {
+    /// Ask each time: detach, close or cancel.
+    #[default]
+    Ask,
+    /// Keep the programs running in a session, without asking.
+    Detach,
+    /// End the programs, without asking.
+    Close,
+}
+
+/// `[sessions]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Sessions {
+    /// What happens to a window's programs when you close the window.
+    /// "ask" lets you choose each time. "detach" keeps them running in a
+    /// session that you can attach to again. "close" ends them, and
+    /// closing a session window ends its session. Where a window cannot be
+    /// detached, as on Windows, closing it ends its programs. Closing a
+    /// tab or a pane is not affected.
+    pub on_close: OnClose,
 }
 
 /// The default `tabs.title`.
