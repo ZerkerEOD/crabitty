@@ -349,7 +349,16 @@ impl App {
             // Reply first (100 ms budget); the connector attaches on its
             // own thread and the window shows the outcome.
             inc.reply(Response::Done);
-            if let Err(e) = self.open_window(&request) {
+            // The name may be an open plain window's and no session's:
+            // that window finds out and becomes the session, in place.
+            let id = reach::window_named_by(&self.window_facts().1, &request);
+            let taken = id.and_then(|id| self.shell_of(id)).and_then(|shell| {
+                let request = request.clone();
+                shell.with_term(|t, host| t.open_session_or_hand_over(host, request))
+            });
+            if taken.is_none()
+                && let Err(e) = self.open_window(&request)
+            {
                 eprintln!("{}: cannot open a window: {e}", crabitty_brand::BINARY_NAME);
             }
         }
@@ -374,10 +383,9 @@ impl App {
         }
     }
 
-    /// A request about the plain windows: the list at once; a hand-over
-    /// is started and answered when its outcome is known
-    /// (`answer_promotes`), never by waiting here.
-    fn serve_windows(self: &Rc<Self>, inc: IncomingWindows) {
+    /// The windows that can be asked now, and what a request needs to
+    /// know of each.
+    fn window_facts(self: &Rc<Self>) -> (Vec<(Rc<Shell>, WindowFacts)>, Vec<WindowFacts>) {
         let shells: Vec<(Rc<Shell>, WindowFacts)> = self
             .shells()
             .into_iter()
@@ -386,7 +394,15 @@ impl App {
                 Some((s, facts))
             })
             .collect();
-        let facts: Vec<WindowFacts> = shells.iter().map(|(_, f)| f.clone()).collect();
+        let facts = shells.iter().map(|(_, f)| f.clone()).collect();
+        (shells, facts)
+    }
+
+    /// A request about the plain windows: the list at once; a hand-over
+    /// is started and answered when its outcome is known
+    /// (`answer_promotes`), never by waiting here.
+    fn serve_windows(self: &Rc<Self>, inc: IncomingWindows) {
+        let (shells, facts) = self.window_facts();
         let ask = match inc.request.clone() {
             WindowsRequest::List => {
                 inc.reply(reach::listing(&facts));

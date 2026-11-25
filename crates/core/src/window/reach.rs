@@ -8,6 +8,14 @@
 //! [`TerminalWindow::promote_for_request`] and keeps the answer in a
 //! [`Pending`] until the outcome is known or the wait is over. Nothing
 //! here blocks the UI thread.
+//!
+//! A request to show a session in a window may name an open plain window
+//! instead of a session ([`window_named_by`]). The shell gives it to that
+//! window ([`TerminalWindow::open_session_or_hand_over`]), which lists
+//! the sessions off the UI thread: a session of that name always wins and
+//! opens in its own window as it did; without one the window becomes the
+//! session, stays open and is brought to the front. No second window
+//! opens: the window is the session's window already.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -15,8 +23,15 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use super::{BannerKind, TerminalWindow};
+use crate::instance::WindowRequest;
+use crate::launch::{TargetError, resolve_target};
 use crate::layout::WindowId;
+use crate::session::SessionInfo;
 use crate::{Host, Waker};
+
+/// The sessions of this machine's session service, or why they could not
+/// be listed.
+pub type Listed = Result<Vec<SessionInfo>, String>;
 
 /// How a hand-over asked for from outside the window ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,6 +205,56 @@ pub fn pick(
     Ok(found.id)
 }
 
+/// The open plain window a request for a session's window may mean
+/// instead of a session: the window of that name, else the only one whose
+/// name starts with it, as a session's target resolves. `None`: the
+/// request is not for an existing session of this machine by its name (a
+/// new one, another host's, a paired device's, a tmux server's, the most
+/// recent one, or no session at all), no plain window matches, or several
+/// start so.
+///
+/// Whether a session has that name is not known here: the window finds
+/// out ([`TerminalWindow::open_session_or_hand_over`]), and a session
+/// always wins.
+#[must_use]
+pub fn window_named_by(windows: &[WindowFacts], request: &WindowRequest) -> Option<WindowId> {
+    let target = local_session_target(request)?;
+    let plain = || windows.iter().filter(|w| !w.session);
+    if let Some(w) = plain().find(|w| w.name == target) {
+        return Some(w.id);
+    }
+    let mut starts = plain().filter(|w| w.name.starts_with(target));
+    let only = starts.next()?;
+    starts.next().is_none().then_some(only.id)
+}
+
+/// The name a request gives for an existing session of this machine.
+fn local_session_target(request: &WindowRequest) -> Option<&str> {
+    let s = request.session.as_ref()?;
+    if s.host.is_some() || s.paired.is_some() || s.new || s.tmux {
+        return None;
+    }
+    s.session
+        .as_deref()
+        .filter(|t| crabitty_ipc::window_name_is_valid(t))
+}
+
+/// Whether `target` means a session of the list: one has that name or
+/// starts with it (several that start so are the attach's to report, not
+/// a reason to take a window instead). Without a list no session is
+/// known: the session service is not started for a list, and without it
+/// no session runs.
+#[must_use]
+pub fn names_a_session(target: &str, listed: &Listed) -> bool {
+    match listed {
+        Ok(list) => !matches!(
+            resolve_target(Some(target), list, false),
+            Err(TargetError::NotFound(_))
+        ),
+        Err(_) => false,
+    }
+}
+
 /// Answers that wait for a hand-over's outcome. `R` is what answers (the
 /// IPC connection's replier).
 pub struct Pending<R> {
@@ -269,9 +334,21 @@ impl<R> Pending<R> {
     }
 }
 
-/// A window's place on its process's [`Board`].
+/// A window's place on its process's [`Board`], and what was asked of
+/// the window from outside it.
 #[derive(Debug, Default)]
-pub(super) struct Place(Arc<Asked>);
+pub(super) struct Place {
+    asked: Arc<Asked>,
+    /// Requests for a session's window that named this window, waiting
+    /// for the list of sessions that decides.
+    claim: Option<Claim>,
+}
+
+#[derive(Debug)]
+struct Claim {
+    listed: Receiver<Listed>,
+    requests: Vec<WindowRequest>,
+}
 
 /// Another window asked this one to become a session.
 #[derive(Debug, Default)]
@@ -302,7 +379,7 @@ pub(super) struct Line {
 
 impl Board {
     fn put(&mut self, place: &Place, waker: &Arc<dyn Waker>, line: Line) {
-        let at = Arc::as_ptr(&place.0);
+        let at = Arc::as_ptr(&place.asked);
         if let Some(s) = self.seats.iter_mut().find(|s| s.place.as_ptr() == at) {
             if s.line != line {
                 s.line = line;
@@ -312,7 +389,7 @@ impl Board {
         // A window that went away leaves its seat behind: cleared here.
         self.seats.retain(|s| s.place.strong_count() > 0);
         self.seats.push(Seat {
-            place: Arc::downgrade(&place.0),
+            place: Arc::downgrade(&place.asked),
             waker: waker.clone(),
             line,
         });
@@ -493,14 +570,97 @@ impl TerminalWindow {
     }
 
     /// Once per wake: another window's Sessions list asked this one to
-    /// become a session. Returns whether to redraw.
+    /// become a session, or the sessions a request waits for are listed.
+    /// Returns whether to redraw.
     pub(super) fn reach_wake(&mut self, host: &mut dyn Host) -> bool {
-        let asked = self.reach.0.0.swap(false, Ordering::AcqRel);
+        let asked = self.reach.asked.0.swap(false, Ordering::AcqRel);
         if asked {
             self.reach_become_session(host);
         }
+        let claimed = self.reach_claim_wake(host);
         self.reach_sync();
-        asked
+        asked || claimed
+    }
+
+    /// A request to show a session in a window named this plain window
+    /// ([`window_named_by`]). A session of that name wins: the request
+    /// then opens its window as it would have. Without one this window
+    /// becomes the session, stays open and is brought to the front
+    /// ([`Host::present_window`]); it is never refused as a session shown
+    /// inside itself, because no view of the session is added. The
+    /// sessions are listed on a thread whose answer wakes the window, and
+    /// what could not be done is said in the window: the asking program
+    /// was answered before.
+    pub fn open_session_or_hand_over(&mut self, host: &mut dyn Host, request: WindowRequest) {
+        if self.session.is_some() {
+            host.request_window(request);
+            return;
+        }
+        if let Some(claim) = self.reach.claim.as_mut() {
+            // The list that is on its way decides for this one too.
+            claim.requests.push(request);
+            return;
+        }
+        let Some(connector) = crate::instance::session_connector() else {
+            host.request_window(request);
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self.pane().waker().clone();
+        let spawned = std::thread::Builder::new()
+            .name("session-list".into())
+            .spawn(move || {
+                let _ = tx.send(connector.list(None));
+                waker.wake();
+            });
+        if spawned.is_ok() {
+            self.reach_claim(rx, request);
+        } else {
+            host.request_window(request);
+        }
+    }
+
+    /// Keeps `request` until `listed` answers (the next wake after it
+    /// looks).
+    pub(super) fn reach_claim(&mut self, listed: Receiver<Listed>, request: WindowRequest) {
+        match self.reach.claim.as_mut() {
+            Some(claim) => claim.requests.push(request),
+            None => {
+                self.reach.claim = Some(Claim {
+                    listed,
+                    requests: vec![request],
+                });
+            }
+        }
+    }
+
+    /// Answers the waiting requests once the sessions are listed.
+    fn reach_claim_wake(&mut self, host: &mut dyn Host) -> bool {
+        let Some(claim) = self.reach.claim.take() else {
+            return false;
+        };
+        let listed = match claim.listed.try_recv() {
+            Ok(l) => l,
+            Err(TryRecvError::Empty) => {
+                self.reach.claim = Some(claim);
+                return false;
+            }
+            Err(TryRecvError::Disconnected) => Err("the listing failed".into()),
+        };
+        for request in claim.requests {
+            // A window that became a session meanwhile is that session:
+            // the request opens it as any other.
+            let session = self.session.is_some()
+                || local_session_target(&request).is_none_or(|t| names_a_session(t, &listed));
+            if session {
+                host.request_window(request);
+            } else {
+                // Not started again while one runs: that would stop it.
+                self.reach_become_session(host);
+                host.present_window(request.activation_token.as_deref());
+            }
+        }
+        true
     }
 
     fn reach_become_session(&mut self, host: &mut dyn Host) {

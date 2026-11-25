@@ -1766,6 +1766,14 @@ impl Host for HostRef<'_> {
         });
     }
 
+    /// From a fresh main-loop turn: the window may get focus at once,
+    /// which the core hears of.
+    fn present_window(&mut self, activation_token: Option<&str>) {
+        self.shell.record(|| "present_window".into());
+        let (s, token) = (self.shell.clone(), activation_token.map(str::to_owned));
+        glib::idle_add_local_once(move || s.present_with(token.as_deref()));
+    }
+
     fn request_window(&mut self, request: WindowRequest) {
         self.shell.record(|| "request_window".into());
         let s = self.shell.clone();
