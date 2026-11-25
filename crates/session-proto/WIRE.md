@@ -203,7 +203,7 @@ are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
 reused by accident: 0x63 to 0x6F, 0x99 to 0x9F, 0xB7 to 0xBF, 0xC2 to 0xCF,
-0xD3 to 0xFF.
+0xD3 to 0xDF, 0xE4 to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
 the daemon key rotation trigger); their numbers are as final as the rest.
@@ -218,6 +218,12 @@ The kinds 0xD0 to 0xD2 (`WhereAmI` and its answers `Here` and `Nowhere`)
 came with window hand-over and need `PROMOTE` (bit 15). They are not Phase 6
 kinds; they are listed here because they follow the same rules: additive,
 behind a feature bit, refused by the decoder without it.
+The kinds 0xE0 to 0xE2 (`CommandsRequest` and its answers `CommandsReply`
+and `CallError`) came with command records and need `COMMANDS` (bit 16).
+Kind 0xE3 (`CallCancel`) needs `CONTROL` (bit 17), which no build offers
+yet, so the decoder refuses it on every connection. They follow the same
+rules too. Every call carries a number chosen by the caller (`call`) and its
+answer repeats it.
 
 | Kind | Message | Cap | Body fields (in order) |
 |---|---|---|---|
@@ -290,6 +296,10 @@ behind a feature bit, refused by the decoder without it.
 | 0xD0 | `WhereAmI` | C | — (the daemon reads the asking process from the local connection, never from the message) (`PROMOTE`) |
 | 0xD1 | `Here` | C | `session: SessionId`, `pane: PaneId` (`PROMOTE`) |
 | 0xD2 | `Nowhere` | C | — (`PROMOTE`) |
+| 0xE0 | `CommandsRequest` | C | `call: u32`, `pane: PaneId`, `after: u64` (only records with a larger id; 0 for all), `max: u16` (1 to 128; another value is answered `CallError`, it does not close) (`COMMANDS`) |
+| 0xE1 | `CommandsReply` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `marks: MarkLevel`, `at_prompt: bool`, `running: Option<u64>`, `oldest: u64`, `newest: u64` (both 0 when the pane keeps no record), `records: Vec<CommandRec>` (≤ 128, oldest first; `command` and `cwd` ≤ 4096 bytes each and ≤ 65 536 bytes over the whole reply) (`COMMANDS`) |
+| 0xE2 | `CallError` | C | `call: u32`, `name: Refusal`, `message: String` (≤ 256) (`COMMANDS`) |
+| 0xE3 | `CallCancel` | C | `call: u32` (`CONTROL`) |
 
 `ManagedApply` is a large control kind: its whole body, the document's
 length varint included, is at most 1 MiB, so the longest document that
@@ -367,6 +377,10 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `WhereAmI` | any client; only a peer on the daemon's local socket gets a real answer | `Here` when the asking process is the program of a pane or a descendant of it, else `Nowhere`; a peer that is not local, and a platform where the daemon cannot ask, always get `Nowhere` (a hint against attaching a session inside itself, not a permission) |
 | `Here` | daemon | — |
 | `Nowhere` | daemon | — |
+| `CommandsRequest` | any client attached to the pane's session, a read-only one too; at most 20 a second for each connection | `CommandsReply`, or `CallError` with `not_found` (no such pane in the session the connection is attached to, or no attachment), `invalid` (`max` outside 1 to 128), `limited` (over the rate) or `forbidden` |
+| `CommandsReply` | daemon | — |
+| `CallError` | daemon | — |
+| `CallCancel` | nobody yet: no build offers `CONTROL` | — |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3).
 A kind received from the wrong side is a protocol error for its receiver.
@@ -530,6 +544,18 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `SyncStatusInfo`: `enabled: bool`, `epoch: Option<u32>`, `blobs: u32`, `last_sync_ms: Option<u64>`, `conflicts: u32`, `error: Option<String>` (≤ 1024)
 - `PairTarget` (J2): 0 `Uri(uri: String (≤ 1024))`, 1 `ShortCode(endpoint: String (≤ 255), short_code: String (≤ 64))`
 - `RotationStep` (J2): 0 `Status`, 1 `Begin`, 2 `Switch(force: bool)`
+
+**Command records** (feature `COMMANDS`). A record is what the pane's
+output claimed with its shell-integration marks (OSC 133). A program that
+prints the same marks produces the same records as the shell, so a receiver
+shows a record and decides nothing from it: no right, nothing to run, no
+folder to open.
+- `CommandRec`: `id: u64` (a larger id is a later record; never reused), `instance: Instance`, `state: CommandState`, `command: Option<String>` (≤ 4096), `cwd: Option<String>` (≤ 4096; `None` when unknown or reported for another machine), `exit_code: Option<i32>`, `started_ms: u64`, `ended_ms: Option<u64>`, `duration_ms: Option<u64>`, `alt_screen: bool`, `rows: CommandRows`
+- `CommandState`: 0 `Running`, 1 `Finished`, 2 `Superseded`, 3 `PaneExited`
+- `CommandRows`: 0 `Known(epoch: u64, first: u64, end: u64, clipped: bool)` (row ids of that geometry epoch, `end` not included; `clipped` when the start left the scrollback and `first` is the oldest row kept), 1 `Lost(RowsLost)`
+- `RowsLost`: 0 `Evicted`, 1 `Erased`, 2 `Untracked`
+- `MarkLevel`: 0 `None`, 1 `Prompt`, 2 `Full`
+- `Refusal`: 0 `Forbidden`, 1 `NotFound`, 2 `Invalid`, 3 `TooLarge`, 4 `Limit`, 5 `Limited`, 6 `Unsupported`, 7 `PaneExited`, 8 `AltScreen`, 9 `NoIntegration`, 10 `NotAtPrompt`, 11 `LineNotEmpty`, 12 `Busy`, 13 `NotStarted`, 14 `Gap`, 15 `Denied`, 16 `NoApprover`, 17 `ApprovalTimeout`, 18 `Held`, 19 `Cancelled`, 20 `Failed`
 
 **Secrets and `Debug`** (J2): the Rust types' `Debug` never prints
 `secret`, `uri`, `proof`, `wrap`, `ticket`, `grant`, `token`, `k_notify`,
@@ -713,9 +739,11 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 13 | `CHANNELS_UNATTACHED` (Phase 7: `ChannelOpen` before or without an attachment; mobile spec 18.1) |
 | 14 | `EPOCH_ACK` (Phase 7: the client answers `NotifyEpoch` with `NotifyEpochAck`; the daemon repeats an unacknowledged epoch's announcement on such connections; supporter-services 10.2) |
 | 15 | `PROMOTE` (window hand-over: the daemon has the local endpoint through which a window of the same user hands its running panes over; allows `WhereAmI`, `Here` and `Nowhere`) |
+| 16 | `COMMANDS` (command records: allows `CommandsRequest`, `CommandsReply` and `CallError`; a client granted it also receives the events `shell.prompt`, `shell.command_started` and `shell.command_ended` when its event filter names them or `shell.*`) |
+| 17 | `CONTROL` (the control calls; defined, offered by no build yet; allows `CallCancel`) |
 
-`features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14 on
-every platform and bit 15 on Linux only, where the hand-over endpoint exists
-(`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
+`features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14 and
+bit 16 on every platform and bit 15 on Linux only, where the hand-over
+endpoint exists (`features::OFFERED`). It does not offer bit 17. Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a
 channel-only client slot (mobile spec 18.1).

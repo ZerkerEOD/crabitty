@@ -7,6 +7,7 @@
 //! Layout documents are not validated here: a receiver refuses an invalid
 //! document whole without closing (spec 6.4), with `LayoutDoc::validate`.
 
+use crate::command::{CALL_MESSAGE_MAX, COMMAND_TEXT_MAX, COMMAND_TEXT_TOTAL_MAX, RECORDS_MAX};
 use crate::intent::{Intent, IntentOutcome, Launch};
 use crate::msg::{
     AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message, OwnKeyOutcome,
@@ -718,5 +719,21 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         | C::JoinWrap { .. }
         | C::ManagedApply { .. }
         | C::ManagedApplied { .. } => phase6(c),
+        // Command records (session-control 2.5, 5.9). `max` and `after`
+        // are plain numbers: a value out of range is the daemon's to
+        // refuse with `CallError`, not a reason to close.
+        C::CommandsRequest { .. } | C::CallCancel { .. } => Ok(()),
+        C::CommandsReply { records, .. } => {
+            n("command records", records.len(), RECORDS_MAX)?;
+            let mut total = 0usize;
+            for r in records {
+                opt("command text", r.command.as_ref(), COMMAND_TEXT_MAX)?;
+                opt("command folder", r.cwd.as_ref(), COMMAND_TEXT_MAX)?;
+                total += r.command.as_ref().map_or(0, String::len);
+                total += r.cwd.as_ref().map_or(0, String::len);
+            }
+            n("command record text", total, COMMAND_TEXT_TOTAL_MAX)
+        }
+        C::CallError { message, .. } => s("call error message", message, CALL_MESSAGE_MAX),
     }
 }

@@ -1230,6 +1230,18 @@ impl Actor {
             ControlMsg::TmuxPane { pane } => self.tmux_pane(conn, pane),
             // Which pane the asking process runs in (window hand-over).
             ControlMsg::WhereAmI => self.where_am_i(conn),
+            // Command records (session-control spec 2.10). The ring comes
+            // with the next step; until then the call is refused by name.
+            ControlMsg::CommandsRequest { call, .. } => {
+                self.send(
+                    conn,
+                    ControlMsg::CallError {
+                        call,
+                        name: crabitty_session_proto::command::Refusal::Unsupported,
+                        message: "this daemon keeps no command records".into(),
+                    },
+                );
+            }
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
