@@ -996,6 +996,7 @@ pub struct ScriptSource {
     terminated: AtomicBool,
     running: Mutex<Option<bool>>,
     sizes: Mutex<Vec<WinSize>>,
+    folder: Mutex<Option<PathBuf>>,
 }
 
 impl PaneSource for ScriptSource {
@@ -1013,6 +1014,9 @@ impl PaneSource for ScriptSource {
     }
     fn program_running(&self) -> Option<bool> {
         *lock(&self.running)
+    }
+    fn process_cwd(&self) -> Option<PathBuf> {
+        lock(&self.folder).clone()
     }
 }
 
@@ -1105,6 +1109,12 @@ impl ScriptPanes {
     /// What `program_running` answers for `p` (`None`: unknown).
     pub fn set_program_running(&self, p: PaneId, v: Option<bool>) {
         *lock(&self.get(p).source.running) = v;
+    }
+
+    /// The folder the operating system tells for `p`'s program (`None`:
+    /// it cannot be read, as on a platform that does not tell).
+    pub fn set_process_cwd(&self, p: PaneId, v: Option<PathBuf>) {
+        *lock(&self.get(p).source.folder) = v;
     }
 
     /// The next spawn fails with this message.
