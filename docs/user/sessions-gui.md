@@ -46,6 +46,16 @@ programs are not interrupted, and keys typed meanwhile arrive afterwards. Run th
 to stop while the banner still says so. If it cannot be done, the window stays as it was and a
 banner says why.
 
+Every ordinary window has a name from the moment it opens (`<profile>-<number>`, for example
+`default-1`). The window shows it where a session window shows its session's name, and
+"Sessions…" lists the open windows that are not sessions yet under their names, with their
+tabs and panes (this one as "this window, not a session yet", the others as "open window, not
+a session yet"); picking one makes it a session where it is. The name becomes the session's
+name. "Rename This Window or Its Session…" (`rename_window`) changes it beforehand; in a session
+window the same action renames the session. From a terminal, `crabitty ls` lists these windows,
+`crabitty promote -t NAME` makes one a session and `crabitty attach -t NAME` makes it a session
+and attaches to it (see [Sessions from a terminal](sessions-terminal.md)).
+
 ## Closing a window
 
 Closing a whole window (its close button, "Close Window", or "Quit") asks one question, "Close

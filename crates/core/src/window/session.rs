@@ -526,10 +526,20 @@ impl TerminalWindow {
         items
     }
 
-    /// The chip (spec 10.1), first in the strip's status area.
+    /// The chip (spec 10.1), first in the strip's status area. A plain
+    /// window shows its name there: the name of the session it becomes.
+    /// That name is the first to give way when the strip is short; a
+    /// session's chip is the last.
     pub(super) fn session_status(&self) -> Vec<StatusChrome> {
         let Some(s) = &self.session else {
-            return Vec::new();
+            return vec![StatusChrome {
+                text: self.window_name().to_owned(),
+                tone: Tone::Normal,
+                icon: None,
+                right: false,
+                priority: i16::MIN,
+                clickable: false,
+            }];
         };
         let (text, tone) = s.chip();
         vec![StatusChrome {

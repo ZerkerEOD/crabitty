@@ -113,6 +113,8 @@ fn background(h: &Harness) -> [u8; 3] {
 #[test]
 fn two_tabs_draw_the_strip() {
     let (mut h, spawned) = spawning(40, 8, config());
+    // The strip shows the window's name: a fixed one for the picture.
+    assert!(h.window.set_window_name("tabs-1"));
     h.output(b"first");
     act(&mut h, "new_tab");
     feed(&spawned, 0, b"second\x1b]2;two\x07");

@@ -384,6 +384,8 @@ fn glass_strip_and_tray_goldens() {
         ("coral-reef", "glass_light"),
     ] {
         let (mut h, _s, now) = scene(&Look::golden(theme, true));
+        // The strip shows the window's name: a fixed one for the picture.
+        assert!(h.window.set_window_name("strip-1"));
         let img = render_at(&mut h, now);
         support::check_golden(&format!("{name}_strip_tray"), &img);
         act(&mut h, "toggle_tray");
@@ -400,6 +402,7 @@ fn glass_palette_goldens() {
         ("coral-reef", "glass_light_palette"),
     ] {
         let (mut h, _s, now) = scene(&Look::golden(theme, true));
+        assert!(h.window.set_window_name("palette-1"));
         act(&mut h, "open_palette");
         let img = render_at(&mut h, now);
         support::check_golden(name, &img);
@@ -426,6 +429,7 @@ fn render_with_toast(h: &mut Harness, s: &Spawns, now: Instant) -> Image {
 fn toast_goldens() {
     for (glass, name) in [(false, "toast_dark_solid"), (true, "toast_dark_glass")] {
         let (mut h, s, now) = scene(&Look::golden("crab-crimson", glass));
+        assert!(h.window.set_window_name("toast-1"));
         let plain = render_at(&mut h, now);
         let img = render_with_toast(&mut h, &s, now);
         let [x, y, w, height] = h.window.toast_rect().expect("the toast is drawn");

@@ -6,7 +6,8 @@
 //! ```json
 //! {"v":1,"sessions":[{"id":7,"name":"work","tabs":2,"panes":3,"cols":120,"rows":40,
 //!   "policy":"smallest","clients":1,"created_ms":1763300000000,
-//!   "last_attached_ms":1763300500000,"dormant":false,"tmux":false}]}
+//!   "last_attached_ms":1763300500000,"dormant":false,"tmux":false,"kind":"session"}],
+//!  "windows":[{"kind":"window","name":"default-1","tabs":1,"panes":2,"title":"vim"}]}
 //! ```
 //!
 //! - `v`: the schema version. Fields are only added within version 1;
@@ -20,14 +21,25 @@
 //! - `created_ms` (number) and `last_attached_ms` (number or `null`): wall
 //!   clock milliseconds since the Unix epoch, as the daemon reports them.
 //! - `dormant` (boolean): saved but not running (listed with `--all`);
-//!   `tmux` (boolean): an adopted tmux session.
+//!   `tmux` (boolean): an adopted tmux session. `kind` (string):
+//!   `session`.
+//! - `windows`: the open windows of this desktop that are not sessions
+//!   yet, as the running window instance answers them; empty when none
+//!   runs and for `-H HOST`. `kind` (string): `window`. `name` (string):
+//!   the window's name, which `attach -t` and `promote -t` take. `tabs`,
+//!   `panes` (numbers). `title` (string): the window's title, sanitised.
+//!   A window has no id, size, clients or times: it is not a session.
 //!
 //! The JSON Schema is [`SCHEMA`] (`ls-schema.json` next to this file).
 
 use std::fmt::Write as _;
 
+use crabitty_ipc::WindowInfo;
 use crabitty_session_proto::msg::SessionInfo;
 use crabitty_session_proto::text::{NAME_MAX, sanitize};
+
+/// What marks an open window that is not a session yet in the table.
+pub(crate) const WINDOW_MARK: &str = "open window, not a session yet";
 
 /// The JSON Schema of the `--json` object (version 1). Shipped as the
 /// documentation of the format; the tests hold the output to it.
@@ -51,8 +63,9 @@ fn json_string(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// The `--json` text for `sessions`, with its final newline.
-pub(crate) fn json(sessions: &[SessionInfo]) -> String {
+/// The `--json` text for `sessions` and the open windows that are not
+/// sessions yet, with its final newline.
+pub(crate) fn json(sessions: &[SessionInfo], windows: &[WindowInfo]) -> String {
     let mut o = String::from("{\"v\":1,\"sessions\":[");
     for (i, s) in sessions.iter().enumerate() {
         if i > 0 {
@@ -77,7 +90,23 @@ pub(crate) fn json(sessions: &[SessionInfo]) -> String {
             }
             None => o.push_str("null"),
         }
-        let _ = write!(o, ",\"dormant\":{},\"tmux\":{}}}", s.dormant, s.tmux);
+        let _ = write!(
+            o,
+            ",\"dormant\":{},\"tmux\":{},\"kind\":\"session\"}}",
+            s.dormant, s.tmux
+        );
+    }
+    o.push_str("],\"windows\":[");
+    for (i, w) in windows.iter().enumerate() {
+        if i > 0 {
+            o.push(',');
+        }
+        o.push_str("{\"kind\":\"window\",\"name\":");
+        json_string(&mut o, &sanitize(&w.name, NAME_MAX));
+        let _ = write!(o, ",\"tabs\":{},\"panes\":{},\"title\":", w.tabs, w.panes);
+        // A title is what a program in the window wrote.
+        json_string(&mut o, &sanitize(&w.title, crabitty_ipc::MAX_TITLE_BYTES));
+        o.push('}');
     }
     o.push_str("]}\n");
     o
@@ -101,14 +130,17 @@ pub(crate) fn age(now_ms: u64, then_ms: u64) -> String {
 
 /// The table: name, windows (tabs), panes, size, clients, created, last
 /// attached (spec 8.1), plus a flag column for dormant and tmux sessions.
-/// Names are sanitised; "no sessions" for an empty list.
-pub(crate) fn table(sessions: &[SessionInfo], now_ms: u64) -> String {
-    if sessions.is_empty() {
+/// The open windows that are not sessions yet follow the sessions, marked
+/// in the flag column ([`WINDOW_MARK`]); what only a session has is "-".
+/// Names are sanitised; "no sessions" when there is neither.
+pub(crate) fn table(sessions: &[SessionInfo], windows: &[WindowInfo], now_ms: u64) -> String {
+    if sessions.is_empty() && windows.is_empty() {
         return "no sessions\n".into();
     }
     let header = [
         "NAME", "WINDOWS", "PANES", "SIZE", "CLIENTS", "CREATED", "ATTACHED", "",
     ];
+    let dash = || String::from("-");
     let rows: Vec<[String; 8]> = sessions
         .iter()
         .map(|s| {
@@ -131,6 +163,18 @@ pub(crate) fn table(sessions: &[SessionInfo], now_ms: u64) -> String {
                 flags.join(","),
             ]
         })
+        .chain(windows.iter().map(|w| {
+            [
+                sanitize(&w.name, NAME_MAX),
+                w.tabs.to_string(),
+                w.panes.to_string(),
+                dash(),
+                dash(),
+                dash(),
+                dash(),
+                WINDOW_MARK.to_owned(),
+            ]
+        }))
         .collect();
     let mut width = header.map(str::len);
     for r in &rows {
@@ -188,25 +232,89 @@ mod tests {
         b.dormant = true;
         b.tmux = true;
         assert_eq!(
-            json(&[info(7, "work"), b]),
+            json(&[info(7, "work"), b], &[]),
             concat!(
                 r#"{"v":1,"sessions":["#,
-                r#"{"id":7,"name":"work","tabs":2,"panes":3,"cols":120,"rows":40,"policy":"smallest","clients":1,"created_ms":1763300000000,"last_attached_ms":1763300500000,"dormant":false,"tmux":false},"#,
-                r#"{"id":9,"name":"tmux:main","tabs":2,"panes":3,"cols":120,"rows":40,"policy":"fixed:80x24","clients":1,"created_ms":1763300000000,"last_attached_ms":null,"dormant":true,"tmux":true}"#,
+                r#"{"id":7,"name":"work","tabs":2,"panes":3,"cols":120,"rows":40,"policy":"smallest","clients":1,"created_ms":1763300000000,"last_attached_ms":1763300500000,"dormant":false,"tmux":false,"kind":"session"},"#,
+                r#"{"id":9,"name":"tmux:main","tabs":2,"panes":3,"cols":120,"rows":40,"policy":"fixed:80x24","clients":1,"created_ms":1763300000000,"last_attached_ms":null,"dormant":true,"tmux":true,"kind":"session"}"#,
+                r#"],"windows":[]}"#,
+                "\n"
+            )
+        );
+        assert_eq!(json(&[], &[]), "{\"v\":1,\"sessions\":[],\"windows\":[]}\n");
+    }
+
+    fn window(name: &str, tabs: u32, panes: u32, title: &str) -> WindowInfo {
+        WindowInfo {
+            name: name.into(),
+            tabs,
+            panes,
+            title: title.into(),
+        }
+    }
+
+    /// The open windows are a list of their own, so what reads `sessions`
+    /// reads what it read before.
+    #[test]
+    fn json_lists_the_open_windows_apart_from_the_sessions() {
+        let w = [window("default-1", 1, 2, "vim"), window("logs-3", 2, 2, "")];
+        assert_eq!(
+            json(&[], &w),
+            concat!(
+                r#"{"v":1,"sessions":[],"windows":["#,
+                r#"{"kind":"window","name":"default-1","tabs":1,"panes":2,"title":"vim"},"#,
+                r#"{"kind":"window","name":"logs-3","tabs":2,"panes":2,"title":""}"#,
                 "]}\n"
             )
         );
-        assert_eq!(json(&[]), "{\"v\":1,\"sessions\":[]}\n");
+        let j = json(&[info(7, "work")], &w[..1]);
+        assert!(j.contains(r#""tmux":false,"kind":"session"}],"windows":[{"kind":"window","#));
+    }
+
+    #[test]
+    fn a_hostile_window_title_cannot_break_the_json_or_the_terminal() {
+        let w = [window("w-1", 1, 1, "a\"b\\c\u{1b}]0;x\u{7}\u{202e}d\ne")];
+        let j = json(&[], &w);
+        assert!(j.contains(r#""title":"a\"b\\c]0;xde""#), "{j}");
+        assert!(!j.chars().any(|c| c.is_control() && c != '\n'));
+        assert_eq!(j.matches('\n').count(), 1, "one line");
+        // The table shows no title at all.
+        let t = table(&[], &w, 0);
+        assert!(!t.contains('\u{1b}') && !t.contains("0;x"), "{t:?}");
+    }
+
+    #[test]
+    fn the_table_marks_the_open_windows_after_the_sessions() {
+        let now = 1_763_300_000_000 + 3 * 86_400_000;
+        let w = [window("default-1", 1, 2, "vim")];
+        let t = table(&[info(1, "work")], &w, now);
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!(
+            lines[0],
+            "NAME       WINDOWS  PANES  SIZE    CLIENTS  CREATED  ATTACHED"
+        );
+        assert_eq!(
+            lines[1],
+            "work       2        3      120x40  1        3d ago   2d ago"
+        );
+        assert_eq!(
+            lines[2],
+            "default-1  1        2      -       -        -        -         open window, not a session yet"
+        );
+        // Windows alone are a table too, not "no sessions".
+        let t = table(&[], &w, now);
+        assert_eq!(t.lines().count(), 2, "{t}");
+        assert!(t.lines().nth(1).unwrap().ends_with(WINDOW_MARK), "{t}");
     }
 
     #[test]
     fn hostile_names_cannot_break_the_json_or_the_terminal() {
         let s = info(1, "a\"b\\c\u{1b}[2J\u{202e}d\ne");
-        let j = json(std::slice::from_ref(&s));
+        let j = json(std::slice::from_ref(&s), &[]);
         assert!(j.contains(r#""name":"a\"b\\c[2Jde""#), "{j}");
         assert!(!j.chars().any(|c| c.is_control() && c != '\n'));
         assert_eq!(j.matches('\n').count(), 1, "one line");
-        let t = table(&[s], 1_763_300_600_000);
+        let t = table(&[s], &[], 1_763_300_600_000);
         assert!(!t.contains('\u{1b}') && !t.contains('\u{202e}'), "{t:?}");
         let mut out = String::new();
         json_string(&mut out, "\u{1}");
@@ -217,8 +325,11 @@ mod tests {
     /// output has, and the output has every key the schema requires.
     #[test]
     fn schema_matches_the_output() {
-        let j = json(&[info(1, "x")]);
+        let j = json(&[info(1, "x")], &[window("w-1", 1, 1, "t")]);
         for key in [
+            "kind",
+            "windows",
+            "title",
             "v",
             "sessions",
             "id",
@@ -247,7 +358,7 @@ mod tests {
         let mut d = info(2, "old");
         d.dormant = true;
         d.last_attached_ms = None;
-        let t = table(&[info(1, "work"), d], now);
+        let t = table(&[info(1, "work"), d], &[], now);
         let lines: Vec<&str> = t.lines().collect();
         assert_eq!(
             lines[0],
@@ -261,7 +372,7 @@ mod tests {
             lines[2],
             "old   2        3      120x40  1        3d ago   never     dormant"
         );
-        assert_eq!(table(&[], now), "no sessions\n");
+        assert_eq!(table(&[], &[], now), "no sessions\n");
         assert_eq!(age(10_000, 5_000), "5s ago");
         assert_eq!(age(3_600_000, 0), "1h ago");
         assert_eq!(age(120_000, 0), "2m ago");

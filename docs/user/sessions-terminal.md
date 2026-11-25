@@ -26,6 +26,7 @@ crabitty ls                   # list sessions
 crabitty attach -t work       # attach (an exact name or a unique prefix)
 crabitty attach               # attach the session attached most recently
 crabitty kill -t work         # end it (asks first; -y skips the question)
+crabitty promote -t default-1 # make an open window a session (Linux)
 ```
 
 | Command | Options |
@@ -36,14 +37,17 @@ crabitty kill -t work         # end it (asks first; -y skips the question)
 | `kill` (`kill-session`) | `-t NAME`, `-H HOST`, `-y` |
 | `kill-server` | `-H HOST`, `-y`: ends every session and stops the daemon |
 | `rename` (`rename-session`) | `-t NAME NEW` |
+| `promote` | `-t WINDOW` an open window that is not a session yet (without it: the window this command runs in), `--name NEW` the session's name, `--close` close the window afterwards |
 | `detach` (`detach-client`) | inside a session pane: detaches the client showing it; `-s NAME` detaches every client of a session |
 | `resurrect` | `-t NAME`: brings a dormant session back (see [the daemon](daemon.md)) |
 | `resize-policy` | `-t NAME smallest|active|largest|fixed:COLSxROWS`, `-H HOST` |
 
 Session names are 1 to 64 characters of letters, digits, `.`, `_` and `-`.
 
-`crabitty ls --json` prints `{"v":1,"sessions":[…]}`; the fields are described by
-`crates/session/src/ctl/ls-schema.json`.
+`crabitty ls --json` prints `{"v":1,"sessions":[…],"windows":[…]}`; the fields are described by
+`crates/session/src/ctl/ls-schema.json`. Every session has `"kind":"session"`. `windows` holds
+the open windows that are not sessions yet (see below), each with `"kind":"window"`, its
+`name`, `tabs`, `panes` and `title`; it is empty when there are none and for `-H HOST`.
 
 `detach -a` is not built: it is refused. Use the detach key in the client, or `detach -s NAME`.
 
@@ -51,6 +55,33 @@ Every command prints its usage with `--help` or `-h` (`crabitty ls --help`,
 `crabitty devices -h`) and exits 0 without doing anything else. Words after `--` belong to the
 program you start, so `crabitty new -s x -- grep --help` runs `grep --help` in the session.
 `hook` passes its words to a plugin, so only `crabitty hook --help` on its own shows the usage.
+
+### Open windows that are not sessions yet
+
+An ordinary window of the running Crabitty has a name from the moment it opens
+(`<profile>-<number>`, for example `default-1`); the window shows it where a session window
+shows its session's name. `crabitty ls` lists these windows after the sessions and marks each
+"open window, not a session yet". Their programs are not in a session, so they end when the
+window closes. On Linux such a window can become a session without restarting anything in it:
+
+- `crabitty attach -t NAME`, when no session matches `NAME` and an open window does (its name
+  or a unique prefix), makes that window a session, keeps the window open, and attaches as
+  usual. Run from inside that same window it is refused, because the session would show
+  itself; `--nested` does it anyway.
+- `crabitty promote -t NAME` makes the window a session without attaching and prints the
+  session's name. The window stays open as a window of that session; with `--close` it closes
+  once the session has its programs. `--name NEW` gives the session another name than the
+  window's; if that name is taken the session gets the next free one, and the name printed is
+  the one it has.
+- `crabitty promote` without `-t` means the window the command runs in. The running Crabitty
+  learns which one from the process that asks: it reads that process's id from its own local
+  socket and follows the process's parents up to a shell that one of its windows started. In a
+  pane that already belongs to a session, name a window with `-t` instead.
+
+If the window cannot become a session, the command exits 1 and says why, and the window stays
+as it was. On other systems the windows are listed, and these commands answer that a window
+can be turned into a session only on Linux. The windows of another desktop session, and of a
+host named with `-H`, are not listed.
 
 ### Exit codes
 
@@ -157,8 +188,13 @@ mouse reports, the mouse goes to it unless you hold `Shift`. The wheel scrolls b
 
 ## Inside a session pane
 
-A pane knows it runs in a session through `CRABITTY_SESSION` and `CRABITTY_PANE`. Attaching to
-the same session from inside one of its own panes is refused (use `--nested` to force it);
-attaching another session from inside a pane works, shown nested.
+A pane that a session started has `CRABITTY_SESSION` and `CRABITTY_PANE` in its environment. A
+shell that was already running when its window became a session does not have them: it
+started before the session existed, and a running program's environment cannot be changed. The
+commands do not depend on the variables: they ask the daemon, which finds the pane from the
+process that asks. So `detach`, and the check below, work in both kinds of pane.
+
+Attaching to the same session from inside one of its own panes is refused (use `--nested` to
+force it); attaching another session from inside a pane works, shown nested.
 
 The in-terminal client is not available on Windows yet; use `--window` there.

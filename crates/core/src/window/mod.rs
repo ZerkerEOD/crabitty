@@ -41,6 +41,7 @@ mod plugins;
 mod promote;
 #[cfg(all(test, target_os = "linux"))]
 mod promote_tests;
+pub mod reach;
 mod services;
 mod session;
 pub mod session_picker;
@@ -482,6 +483,8 @@ pub struct TerminalWindow {
     handover: Option<Arc<dyn crate::session::handover::HandoverConnector>>,
     /// The window's name (`promote`): the session it becomes has it.
     name: promote::WindowName,
+    /// The window's place among its process's windows (`reach`).
+    reach: reach::Place,
     id: WindowId,
     /// Tabs, split trees, focus, zoom, markers and parked panes: the
     /// layout model shared with session windows (`model`).
@@ -688,6 +691,7 @@ impl TerminalWindow {
             #[cfg(target_os = "linux")]
             handover: None,
             name: promote::WindowName::new(None),
+            reach: reach::Place::default(),
             id: WindowId::next(),
             model,
             panes,

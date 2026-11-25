@@ -18,6 +18,9 @@ use crabitty_session_proto::msg::{
 };
 use crabitty_session_transport::{SshFailure, TransportError};
 
+use crabitty_ipc::{PromoteWindow, WindowInfo};
+
+use super::gui::Gui;
 use super::port::{Connector, Port};
 use super::run::{self, Console, LogindFacts, MAX_SECRET_BYTES};
 
@@ -35,6 +38,13 @@ struct Script {
     connects: Vec<(Option<String>, Option<PathBuf>, bool)>,
     lists: Vec<bool>,
     sent: Vec<ControlMsg>,
+    /// The window instance: its open windows that are not sessions yet
+    /// (`None`: no instance runs), its answer to a hand-over (`None`: the
+    /// session's name is the window's, or the new name asked for), and
+    /// the hand-overs asked of it.
+    windows: Option<Vec<WindowInfo>>,
+    handover: Option<Result<String, String>>,
+    promoted: Vec<PromoteWindow>,
 }
 
 #[derive(Clone, Default)]
@@ -66,6 +76,60 @@ impl Fake {
 
     fn connects(&self) -> Vec<(Option<String>, Option<PathBuf>, bool)> {
         self.0.lock().unwrap().connects.clone()
+    }
+
+    /// A window instance runs and has these open windows.
+    fn gui(&self, windows: &[&str]) -> &Self {
+        self.0.lock().unwrap().windows = Some(windows.iter().map(|n| window(n)).collect());
+        self
+    }
+
+    fn handover(&self, answer: Result<&str, &str>) -> &Self {
+        self.0.lock().unwrap().handover = Some(answer.map(str::to_owned).map_err(str::to_owned));
+        self
+    }
+
+    fn promoted(&self) -> Vec<PromoteWindow> {
+        self.0.lock().unwrap().promoted.clone()
+    }
+}
+
+fn window(name: &str) -> WindowInfo {
+    WindowInfo {
+        name: name.into(),
+        tabs: 1,
+        panes: 2,
+        title: format!("title of {name}"),
+    }
+}
+
+impl Gui for Fake {
+    fn windows(&self) -> Option<Vec<WindowInfo>> {
+        self.0.lock().unwrap().windows.clone()
+    }
+
+    /// As the instance does: the window leaves the open windows and its
+    /// session is in the daemon's list.
+    fn promote(&self, ask: &PromoteWindow) -> Result<String, String> {
+        let mut s = self.0.lock().unwrap();
+        s.promoted.push(ask.clone());
+        if s.windows.is_none() {
+            return Err("no instance".into());
+        }
+        let answer = s.handover.clone().unwrap_or_else(|| {
+            ask.name
+                .clone()
+                .or_else(|| ask.window.clone())
+                .ok_or_else(|| "no window was named".to_owned())
+        });
+        if let Ok(name) = &answer {
+            if let (Some(open), Some(w)) = (s.windows.as_mut(), &ask.window) {
+                open.retain(|x| &x.name != w);
+            }
+            let id = 100 + s.sessions.len() as u64;
+            s.sessions.push(info(id, name));
+        }
+        answer
     }
 }
 
@@ -121,6 +185,10 @@ impl Connector for Fake {
 
     fn local_endpoint(&self) -> Option<PathBuf> {
         Some(PathBuf::from("/run/user/1000/app/sessiond.sock"))
+    }
+
+    fn gui(&self) -> &dyn Gui {
+        self
     }
 }
 
@@ -249,8 +317,356 @@ fn ls_json_is_the_versioned_object() {
     let empty = Fake::default();
     assert_eq!(
         run(&["ls", "--json"], &empty).out,
-        "{\"v\":1,\"sessions\":[]}\n"
+        "{\"v\":1,\"sessions\":[],\"windows\":[]}\n"
     );
+}
+
+// ------------------------------------------------- the open windows in ls
+
+#[test]
+fn ls_marks_the_open_windows_that_are_not_sessions_yet() {
+    let f = Fake::with(vec![info(7, "work")]);
+    f.gui(&["logs-2", "default-1"]);
+    let r = run(&["ls"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert_eq!(lines.len(), 4, "{}", r.out);
+    assert!(lines[1].starts_with("work "), "{}", r.out);
+    // After the sessions, by name, marked.
+    for (line, name) in [(lines[2], "default-1"), (lines[3], "logs-2")] {
+        assert!(line.starts_with(name), "{}", r.out);
+        assert!(
+            line.ends_with("open window, not a session yet"),
+            "{}",
+            r.out
+        );
+    }
+    assert!(!lines[1].contains("open window"), "{}", r.out);
+    // The sessions are asked of the daemon as before, which is not started.
+    assert_eq!(f.connects(), [(None, None, false)]);
+}
+
+#[test]
+fn ls_json_keeps_the_sessions_and_adds_the_windows() {
+    let f = Fake::with(vec![info(7, "work")]);
+    f.gui(&["default-1"]);
+    let r = run(&["ls", "--json"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let v: serde_json::Value = serde_json::from_str(&r.out).expect("JSON");
+    assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(v["sessions"][0]["name"], "work");
+    assert_eq!(v["sessions"][0]["kind"], "session");
+    assert_eq!(v["sessions"][0]["id"], 7);
+    let w = v["windows"].as_array().unwrap();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0]["kind"], "window");
+    assert_eq!(w[0]["name"], "default-1");
+    assert_eq!(w[0]["tabs"], 1);
+    assert_eq!(w[0]["panes"], 2);
+    assert_eq!(w[0]["title"], "title of default-1");
+}
+
+#[test]
+fn ls_without_a_window_instance_or_with_no_window_is_as_before() {
+    // No instance.
+    let f = Fake::with(vec![info(7, "work")]);
+    let plain = run(&["ls"], &f);
+    assert_eq!(plain.out.lines().count(), 2, "{}", plain.out);
+    assert!(!plain.out.contains("open window"));
+    // An instance without a plain window.
+    f.gui(&[]);
+    assert_eq!(run(&["ls"], &f).out, plain.out);
+    let j = run(&["ls", "--json"], &f).out;
+    assert!(j.ends_with("\"windows\":[]}\n"), "{j}");
+    // Neither sessions nor windows.
+    let none = Fake::default();
+    none.gui(&[]);
+    assert_eq!(run(&["ls"], &none).out, "no sessions\n");
+}
+
+/// Another host's list is that host's: this desktop's windows are not in
+/// it.
+#[test]
+fn ls_of_another_host_lists_no_window_of_this_desktop() {
+    let f = Fake::with(vec![info(7, "work")]);
+    f.gui(&["default-1"]);
+    let r = run(&["ls", "-H", "box"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(!r.out.contains("default-1"), "{}", r.out);
+    let j = run(&["ls", "-H", "box", "--json"], &f).out;
+    assert!(j.ends_with("\"windows\":[]}\n"), "{j}");
+}
+
+/// Without the session service the windows are listed all the same, and
+/// the exit status still says that it is not running.
+#[test]
+fn ls_lists_the_windows_when_the_session_service_is_not_running() {
+    let f = Fake::default();
+    f.gui(&["default-1"]);
+    f.fail_connect(|| ClientError::Transport(TransportError::NotRunning));
+    let r = run(&["ls"], &f);
+    assert_eq!(r.code, exit_code::NOT_RUNNING);
+    assert!(r.out.contains("default-1"), "{}", r.out);
+    assert!(r.err.contains("is not running"), "{}", r.err);
+    let r = run(&["ls", "--json"], &f);
+    assert_eq!(r.code, exit_code::NOT_RUNNING);
+    let v: serde_json::Value = serde_json::from_str(&r.out).expect("JSON");
+    assert_eq!(v["sessions"].as_array().unwrap().len(), 0);
+    assert_eq!(v["windows"][0]["name"], "default-1");
+    // Another failure prints no list.
+    f.fail_connect(|| ClientError::Timeout);
+    let r = run(&["ls"], &f);
+    assert_eq!(r.code, exit_code::TRANSPORT);
+    assert_eq!(r.out, "");
+}
+
+// -------------------------------------------------------------- promote
+
+#[test]
+fn promote_hands_the_named_window_over_and_prints_the_session() {
+    let f = Fake::default();
+    f.gui(&["default-1", "logs-2"]);
+    let r = run(&["promote", "-t", "default-1"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out, "default-1\n");
+    assert_eq!(
+        f.promoted(),
+        [PromoteWindow {
+            window: Some("default-1".into()),
+            keep_open: true,
+            name: None,
+            nested: true,
+        }]
+    );
+    // The daemon is not asked anything: the window instance does the work.
+    assert!(f.connects().is_empty());
+}
+
+#[test]
+fn promote_takes_a_new_name_and_closes_the_window_when_asked() {
+    let f = Fake::default();
+    f.gui(&["default-1"]);
+    let r = run(
+        &["promote", "-t", "default-1", "--name", "work", "--close"],
+        &f,
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out, "work\n");
+    assert_eq!(
+        f.promoted(),
+        [PromoteWindow {
+            window: Some("default-1".into()),
+            keep_open: false,
+            name: Some("work".into()),
+            nested: true,
+        }]
+    );
+    // The name the session really got is the one printed.
+    let f = Fake::default();
+    f.gui(&["default-1"]).handover(Ok("work-2"));
+    let r = run(&["promote", "-t", "default-1", "--name", "work"], &f);
+    assert_eq!(r.out, "work-2\n");
+}
+
+#[test]
+fn promote_resolves_a_prefix_as_a_session_target_does() {
+    let f = Fake::default();
+    f.gui(&["default-1", "default-12", "logs-2"]);
+    // The exact name wins over a longer one.
+    assert_eq!(run(&["promote", "-t", "default-1"], &f).code, 0);
+    assert_eq!(f.promoted()[0].window.as_deref(), Some("default-1"));
+    // The only window with the prefix.
+    assert_eq!(run(&["promote", "-t", "lo"], &f).code, 0);
+    assert_eq!(f.promoted()[1].window.as_deref(), Some("logs-2"));
+    // Several: nothing is handed over.
+    let f = Fake::default();
+    f.gui(&["default-1", "default-12"]);
+    let r = run(&["promote", "-t", "def"], &f);
+    assert_eq!(r.code, exit_code::FAILURE);
+    assert!(
+        r.err
+            .contains("ambiguous window prefix; candidates: default-1, default-12"),
+        "{}",
+        r.err
+    );
+    assert!(f.promoted().is_empty());
+}
+
+#[test]
+fn promote_prints_the_reason_when_the_window_is_not_handed_over() {
+    // No window of that name among the plain ones: the instance says why
+    // (it may be a session already).
+    let f = Fake::default();
+    f.gui(&["default-1"])
+        .handover(Err("no open window is named nope"));
+    let r = run(&["promote", "-t", "nope"], &f);
+    assert_eq!(r.code, exit_code::FAILURE);
+    assert_eq!(r.out, "");
+    assert!(r.err.contains("no open window is named nope"), "{}", r.err);
+    assert_eq!(f.promoted()[0].window.as_deref(), Some("nope"));
+    // No instance at all.
+    let f = Fake::default();
+    let r = run(&["promote", "-t", "default-1"], &f);
+    assert_eq!(r.code, exit_code::FAILURE);
+    assert!(!r.err.trim().is_empty());
+}
+
+#[test]
+fn promote_without_a_target_means_the_window_it_runs_in() {
+    let f = Fake::default();
+    f.gui(&["default-1"]).handover(Ok("default-1"));
+    // The daemon places this process in no session.
+    f.reply(ControlMsg::Nowhere);
+    let r = run(&["promote"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out, "default-1\n");
+    assert_eq!(
+        f.promoted(),
+        [PromoteWindow {
+            window: None,
+            keep_open: true,
+            name: None,
+            nested: true,
+        }]
+    );
+    assert_eq!(f.sent(), [ControlMsg::WhereAmI]);
+    // Never started for the question.
+    assert_eq!(f.connects(), [(None, None, false)]);
+}
+
+#[test]
+fn promote_without_a_target_in_a_session_pane_is_refused() {
+    // With the session variable.
+    let f = Fake::default();
+    f.gui(&["default-1"]);
+    let inside = SessionEnv {
+        socket: PathBuf::from("/run/user/1000/app/sessiond.sock"),
+        session: 7,
+        epoch: 1,
+    };
+    let r = run_with(
+        &["promote"],
+        &f,
+        Term {
+            inside: Some(inside),
+            ..Term::default()
+        },
+    );
+    assert_eq!(r.code, exit_code::FAILURE);
+    assert!(r.err.contains("already belongs to a session"), "{}", r.err);
+    assert!(f.promoted().is_empty());
+    // Without it: a shell a window handed over, as the daemon answers.
+    let f = Fake::default();
+    f.gui(&["default-1"]);
+    f.reply(ControlMsg::Here {
+        session: SessionId(7),
+        pane: PaneId(3),
+    });
+    let r = run(&["promote"], &f);
+    assert_eq!(r.code, exit_code::FAILURE);
+    assert!(r.err.contains("already belongs to a session"), "{}", r.err);
+    assert!(f.promoted().is_empty());
+    // A named window is handed over from there all the same.
+    let r = run(&["promote", "-t", "default-1"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+}
+
+// ------------------------------------- attach -t on an open plain window
+
+fn attach_window(args: &[&str], f: &Fake) -> Result<Option<String>, (u8, String)> {
+    let words: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let cmd = parse_session_command(&words).unwrap().unwrap();
+    let mut port = f.connect(None, None, false).unwrap();
+    run::attach_window(&cmd, port.as_mut(), f)
+}
+
+#[test]
+fn attach_hands_an_open_window_over_and_keeps_it_open() {
+    let f = Fake::with(vec![info(1, "work")]);
+    f.gui(&["default-1", "logs-2"]);
+    assert_eq!(
+        attach_window(&["attach", "-t", "default-1"], &f),
+        Ok(Some("default-1".into()))
+    );
+    assert_eq!(
+        f.promoted(),
+        [PromoteWindow {
+            window: Some("default-1".into()),
+            keep_open: true,
+            name: None,
+            nested: false,
+        }]
+    );
+    // The attach then finds the session, as for any other.
+    let words: Vec<OsString> = ["attach", "-t", "default-1"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    let cmd = parse_session_command(&words).unwrap().unwrap();
+    let mut port = f.connect(None, None, false).unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut ask = |_: &str| false;
+    let mut stdin = std::io::empty();
+    let mut con = Console {
+        out: &mut out,
+        err: &mut err,
+        interactive: false,
+        ask: &mut ask,
+        stdin: &mut stdin,
+        now_ms: NOW,
+        inside: None,
+        cwd: None,
+    };
+    let found = run::attach_nesting(&cmd, port.as_mut(), None, &mut con);
+    assert!(matches!(found, Ok(Some(_))), "{found:?}");
+    // A prefix, and `--nested` as the request's own flag.
+    assert_eq!(
+        attach_window(&["attach", "-t", "lo", "--nested"], &f),
+        Ok(Some("logs-2".into()))
+    );
+    let last = f.promoted().pop().unwrap();
+    assert_eq!(last.window.as_deref(), Some("logs-2"));
+    assert!(last.nested && last.keep_open);
+}
+
+#[test]
+fn attach_asks_for_no_window_when_a_session_matches_or_nothing_does() {
+    let f = Fake::with(vec![info(1, "work"), info(2, "worker")]);
+    f.gui(&["work-1", "default-1"]);
+    for args in [
+        // A session of that name; a session prefix, even an ambiguous one;
+        // no target; another host; no window of that name.
+        &["attach", "-t", "worker"][..],
+        &["attach", "-t", "wor"],
+        &["attach"],
+        &["attach", "-t", "default-1", "-H", "box"],
+        &["attach", "-t", "nope"],
+        &["attach", "-t", "tmux:main"],
+    ] {
+        assert_eq!(attach_window(args, &f), Ok(None), "{args:?}");
+    }
+    assert!(f.promoted().is_empty());
+    // No window instance.
+    let f = Fake::with(vec![info(1, "work")]);
+    assert_eq!(attach_window(&["attach", "-t", "default-1"], &f), Ok(None));
+}
+
+#[test]
+fn attach_reports_why_a_window_was_not_handed_over() {
+    let f = Fake::default();
+    f.gui(&["default-1", "default-12"])
+        .handover(Err("refusing to attach the window default-1 from inside"));
+    let r = attach_window(&["attach", "-t", "default-1"], &f);
+    assert_eq!(
+        r,
+        Err((
+            exit_code::FAILURE,
+            "refusing to attach the window default-1 from inside".into()
+        ))
+    );
+    let r = attach_window(&["attach", "-t", "defa"], &f).unwrap_err();
+    assert_eq!(r.0, exit_code::NO_SESSION);
+    assert!(r.1.contains("default-1, default-12"), "{}", r.1);
 }
 
 #[test]

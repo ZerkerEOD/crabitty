@@ -229,21 +229,29 @@ fn status_segment_shows_and_its_click_runs_the_action() {
         vec![segment("failed: 3", Some("dev.example.audit.reset"))];
     fake.contributions.lock().unwrap().plugins = vec![summary(false)];
     w.refresh_plugin_status(&mut host, Instant::now());
+    // The window's name comes first in the status area, the segment
+    // after it.
     let model = w.chrome_model();
-    assert_eq!(model.status.len(), 1);
-    assert_eq!(model.status[0].text, "failed: 3");
+    assert_eq!(model.status.len(), 2);
+    assert_eq!(model.status[0].text, w.window_name());
+    assert_eq!(model.status[1].text, "failed: 3");
     assert!(model.indicator.is_none());
     let strip = w.strip_layout();
-    let (_, r) = strip.status[0];
+    let (_, r) = *strip.status.iter().find(|(i, _)| *i == 1).unwrap();
     let (x, y) = mid(r);
-    assert_eq!(w.chrome_hit(x, y), ChromeHit::Status(0));
+    assert_eq!(w.chrome_hit(x, y), ChromeHit::Status(1));
     click(&mut w, &mut host, x, y);
     assert_eq!(fake.log(), ["run dev.example.audit.reset window=true"]);
     // A segment naming another plugin's action does not run it.
     fake.contributions.lock().unwrap().status = vec![segment("x", Some("dev.other.thing.run"))];
     let later = Instant::now() + crate::plugin_ui::STATUS_INTERVAL;
     w.refresh_plugin_status(&mut host, later);
-    let (_, r) = w.strip_layout().status[0];
+    let (_, r) = *w
+        .strip_layout()
+        .status
+        .iter()
+        .find(|(i, _)| *i == 1)
+        .unwrap();
     let (x, y) = mid(r);
     click(&mut w, &mut host, x, y);
     assert_eq!(fake.log().len(), 1, "{:?}", fake.log());

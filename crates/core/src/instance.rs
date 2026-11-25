@@ -72,6 +72,11 @@ use crate::pane::lock;
 use crate::profile::Detected;
 use crate::{CoreError, Host, LaunchOptions, Pane, PaneLaunch, PaneOptions, Waker, cache, trace};
 
+/// What a shell answers when another process asks for the open windows
+/// or asks for one of them to become a session.
+#[cfg(feature = "desktop")]
+pub use crate::window::reach;
+
 /// A window or tab to open (from a key binding, the palette, a tab dragged
 /// out, or another launch through IPC).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -581,6 +586,9 @@ struct ProcessInner {
     /// registry plugin threads read, request routing, start-up state
     /// (`crate::plugin_runtime`).
     pub(crate) plugin_rt: crate::plugin_runtime::PluginRuntime,
+    /// What the windows know of each other (`crate::window::reach`).
+    #[cfg(feature = "desktop")]
+    windows: Mutex<crate::window::reach::Board>,
 }
 
 /// The mutable part of [`ProcessState`], used on the UI thread.
@@ -664,6 +672,14 @@ impl ProcessState {
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&mut ProcessUi) -> R) -> R {
         f(&mut lock(&self.inner.ui))
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn with_windows<R>(
+        &self,
+        f: impl FnOnce(&mut crate::window::reach::Board) -> R,
+    ) -> R {
+        f(&mut lock(&self.inner.windows))
     }
 
     /// Installs the plugin host (the shell, after the first frame). The

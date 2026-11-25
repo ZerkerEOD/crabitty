@@ -1,0 +1,560 @@
+//! Reaching a plain window from outside it: what the shell answers when
+//! another process asks for the open windows or asks for one of them to
+//! become a session, and what the windows of one process know of each
+//! other for the Sessions list.
+//!
+//! The shell collects [`WindowFacts`] from its windows, chooses the one a
+//! request means with [`pick`], starts the hand-over with
+//! [`TerminalWindow::promote_for_request`] and keeps the answer in a
+//! [`Pending`] until the outcome is known or the wait is over. Nothing
+//! here blocks the UI thread.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use super::{BannerKind, TerminalWindow};
+use crate::layout::WindowId;
+use crate::{Host, Waker};
+
+/// How a hand-over asked for from outside the window ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandoverReport {
+    /// The daemon runs the session of this name.
+    Session(String),
+    /// The window is as it was; why.
+    Failed(String),
+}
+
+/// How long a request waits for a hand-over's outcome before it is
+/// answered with [`STILL_CHECKED`]. Shorter than the wait of the IPC
+/// connection ([`crabitty_ipc::PROMOTE_REPLY_TIMEOUT`]).
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(15);
+
+/// The answer to a request whose hand-over has no outcome yet.
+pub const STILL_CHECKED: &str =
+    "the window is still being handed over; its outcome is still being checked";
+
+/// Most steps up the parent chain when looking for the window a process
+/// runs in.
+pub const PARENT_STEPS: usize = 64;
+
+const NAME_RULE: &str = "a window name is 1 to 64 letters, digits, '.', '_' or '-'";
+
+/// What a request needs to know of one window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowFacts {
+    /// The window.
+    pub id: WindowId,
+    /// The window's name; a session window's is its session's.
+    pub name: String,
+    /// The window shows a session: it is not a plain window.
+    pub session: bool,
+    /// Tabs.
+    pub tabs: u32,
+    /// Panes, parked ones included.
+    pub panes: u32,
+    /// The window's title, without control characters.
+    pub title: String,
+    /// The process ids of the panes' own programs (none for a session
+    /// window: its programs are the daemon's).
+    pub pids: Vec<u32>,
+}
+
+impl WindowFacts {
+    /// The window as the IPC lists it; `None` for a session window.
+    #[must_use]
+    pub fn listed(&self) -> Option<crabitty_ipc::WindowInfo> {
+        (!self.session).then(|| crabitty_ipc::WindowInfo {
+            name: self.name.clone(),
+            tabs: self.tabs,
+            panes: self.panes,
+            title: self.title.clone(),
+        })
+    }
+}
+
+/// The parent of process `pid`, from `/proc`.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The program's name is in brackets and may itself hold brackets and
+    // spaces: the fields count from the last closing one.
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_ascii_whitespace();
+    let _state = fields.next()?;
+    fields.next()?.parse().ok().filter(|p| *p != 0)
+}
+
+/// The parent of process `pid`: not known on this system.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn parent_of(_pid: u32) -> Option<u32> {
+    None
+}
+
+/// The window whose pane `pid` runs in: `pid` or one of its ancestors (at
+/// most [`PARENT_STEPS`] steps up, each from `parent`) is a pane's own
+/// program.
+#[must_use]
+pub fn window_of(
+    windows: &[WindowFacts],
+    pid: u32,
+    parent: &dyn Fn(u32) -> Option<u32>,
+) -> Option<WindowId> {
+    let mut at = pid;
+    for step in 0..=PARENT_STEPS {
+        if at <= 1 {
+            return None;
+        }
+        if let Some(w) = windows.iter().find(|w| w.pids.contains(&at)) {
+            return Some(w.id);
+        }
+        if step < PARENT_STEPS {
+            at = parent(at)?;
+        }
+    }
+    None
+}
+
+/// Why a build for another system hands no window over.
+pub const ONLY_ON_LINUX: &str = "a window can be turned into a session only on Linux";
+
+/// The answer to a request for the plain windows: session windows are
+/// left out.
+#[must_use]
+pub fn listing(windows: &[WindowFacts]) -> crabitty_ipc::Response {
+    crabitty_ipc::Response::Windows(
+        windows
+            .iter()
+            .filter_map(WindowFacts::listed)
+            .take(crabitty_ipc::MAX_WINDOWS)
+            .collect(),
+    )
+}
+
+/// The plain window a hand-over request means, or why none: `window` is
+/// its name (`None`: the window the requesting process runs in), `peer`
+/// the requesting process as the socket reports it (never as the message
+/// says) and `parent` the parent of a process ([`parent_of`]).
+///
+/// A request from inside the window it means is refused as recursion
+/// unless `nested`: attaching that session there would show it inside
+/// itself. The window's shells are children of this process, so the
+/// parent chain of the peer tells. This is a guard against confusion, not
+/// a security boundary: every process of the same user may ask anyway,
+/// and may say `nested`.
+pub fn pick(
+    windows: &[WindowFacts],
+    window: Option<&str>,
+    nested: bool,
+    peer: Option<u32>,
+    parent: &dyn Fn(u32) -> Option<u32>,
+) -> Result<WindowId, String> {
+    let home = peer.and_then(|p| window_of(windows, p, parent));
+    let found = match window {
+        Some(name) => windows
+            .iter()
+            .find(|w| w.name == name)
+            .ok_or_else(|| format!("no open window is named {name}"))?,
+        None => windows
+            .iter()
+            .find(|w| Some(w.id) == home)
+            .ok_or("no window was named, and the command does not run inside an open window")?,
+    };
+    if found.session {
+        return Err(format!("{} is already a session", found.name));
+    }
+    if home == Some(found.id) && !nested {
+        return Err(format!(
+            "refusing to attach the window {} from inside one of its own panes (recursion); \
+             use --nested to do it anyway",
+            found.name
+        ));
+    }
+    Ok(found.id)
+}
+
+/// Answers that wait for a hand-over's outcome. `R` is what answers (the
+/// IPC connection's replier).
+pub struct Pending<R> {
+    waiting: Vec<Waiting<R>>,
+}
+
+struct Waiting<R> {
+    rx: Receiver<HandoverReport>,
+    deadline: Instant,
+    reply: R,
+}
+
+impl<R> Default for Pending<R> {
+    fn default() -> Self {
+        Self {
+            waiting: Vec::new(),
+        }
+    }
+}
+
+impl<R> std::fmt::Debug for Pending<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending")
+            .field("waiting", &self.waiting.len())
+            .finish()
+    }
+}
+
+impl<R> Pending<R> {
+    /// `reply` answers once `rx` reports, at the latest at `now` plus
+    /// [`ANSWER_WITHIN`]. Returns that moment: wake then.
+    pub fn push(&mut self, rx: Receiver<HandoverReport>, reply: R, now: Instant) -> Instant {
+        let deadline = now + ANSWER_WITHIN;
+        self.waiting.push(Waiting {
+            rx,
+            deadline,
+            reply,
+        });
+        deadline
+    }
+
+    /// Whether nothing waits.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
+    /// The earliest moment an answer is due without an outcome.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.waiting.iter().map(|w| w.deadline).min()
+    }
+
+    /// The answers that are due: the session's name, or the reason. Call
+    /// after the windows took their wakes and when a deadline passed.
+    pub fn ready(&mut self, now: Instant) -> Vec<(R, Result<String, String>)> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.waiting.len() {
+            let answer = match self.waiting[i].rx.try_recv() {
+                Ok(HandoverReport::Session(name)) => Some(Ok(name)),
+                Ok(HandoverReport::Failed(why)) => Some(Err(why)),
+                Err(TryRecvError::Disconnected) => Some(Err(
+                    "the window closed before the hand-over ended".to_owned(),
+                )),
+                Err(TryRecvError::Empty) if now >= self.waiting[i].deadline => {
+                    Some(Err(STILL_CHECKED.to_owned()))
+                }
+                Err(TryRecvError::Empty) => None,
+            };
+            match answer {
+                Some(a) => out.push((self.waiting.remove(i).reply, a)),
+                None => i += 1,
+            }
+        }
+        out
+    }
+}
+
+/// A window's place on its process's [`Board`].
+#[derive(Debug, Default)]
+pub(super) struct Place(Arc<Asked>);
+
+/// Another window asked this one to become a session.
+#[derive(Debug, Default)]
+struct Asked(AtomicBool);
+
+/// What the windows of one process know of each other: the Sessions list
+/// of any of them shows the plain ones.
+#[derive(Default)]
+pub(crate) struct Board {
+    seats: Vec<Seat>,
+}
+
+struct Seat {
+    place: Weak<Asked>,
+    waker: Arc<dyn Waker>,
+    line: Line,
+}
+
+/// One window as the Sessions list shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Line {
+    pub(super) id: WindowId,
+    pub(super) name: String,
+    pub(super) session: bool,
+    pub(super) tabs: u32,
+    pub(super) panes: u32,
+}
+
+impl Board {
+    fn put(&mut self, place: &Place, waker: &Arc<dyn Waker>, line: Line) {
+        let at = Arc::as_ptr(&place.0);
+        if let Some(s) = self.seats.iter_mut().find(|s| s.place.as_ptr() == at) {
+            if s.line != line {
+                s.line = line;
+            }
+            return;
+        }
+        // A window that went away leaves its seat behind: cleared here.
+        self.seats.retain(|s| s.place.strong_count() > 0);
+        self.seats.push(Seat {
+            place: Arc::downgrade(&place.0),
+            waker: waker.clone(),
+            line,
+        });
+    }
+
+    /// The plain windows that live, in the order they opened.
+    fn plain(&self) -> Vec<Line> {
+        self.seats
+            .iter()
+            .filter(|s| s.place.strong_count() > 0 && !s.line.session)
+            .map(|s| s.line.clone())
+            .collect()
+    }
+
+    /// Asks window `id` to become a session on its next wake. `false`
+    /// when it is gone.
+    fn ask(&self, id: WindowId) -> bool {
+        let Some((asked, waker)) = self
+            .seats
+            .iter()
+            .find(|s| s.line.id == id)
+            .and_then(|s| Some((s.place.upgrade()?, s.waker.clone())))
+        else {
+            return false;
+        };
+        asked.0.store(true, Ordering::Release);
+        waker.wake();
+        true
+    }
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+impl TerminalWindow {
+    /// What a request from outside needs to know of this window.
+    #[must_use]
+    pub fn reach_facts(&self) -> WindowFacts {
+        let mut ids = self.pane_ids();
+        ids.extend(self.tray.panes());
+        let session = self.session.is_some();
+        let pids = if session {
+            Vec::new()
+        } else {
+            ids.iter()
+                .filter_map(|id| self.panes.get(id)?.pane.process_id())
+                .collect()
+        };
+        let title: String = crate::notify::sanitize(&self.title, crabitty_ipc::MAX_TITLE_BYTES / 4);
+        WindowFacts {
+            id: self.id,
+            name: self.reach_name(),
+            session,
+            tabs: count(self.model.len()),
+            panes: count(ids.len()),
+            title,
+            pids,
+        }
+    }
+
+    /// The window's name; a session window's is its session's.
+    fn reach_name(&self) -> String {
+        match &self.session {
+            Some(s) if !s.info.name.is_empty() => crate::notify::sanitize(&s.info.name, 64),
+            _ => self.window_name().to_owned(),
+        }
+    }
+
+    /// A hand-over runs or waits for its outcome.
+    fn reach_handing_over(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.handover_active()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    /// Hands this plain window over for a request from outside: the
+    /// window stays open as a window of the session (`keep_open`) or
+    /// closes once the daemon runs it; `name` renames it first. The
+    /// receiver reports the outcome once (nothing while it is unknown;
+    /// it disconnects if the window goes away first). `Err` says why
+    /// nothing was started: the window is as it was, its name too.
+    pub fn promote_for_request(
+        &mut self,
+        host: &mut dyn Host,
+        keep_open: bool,
+        name: Option<&str>,
+    ) -> Result<Receiver<HandoverReport>, String> {
+        if self.session.is_some() {
+            return Err(format!("{} is already a session", self.reach_name()));
+        }
+        if self.reach_handing_over() {
+            // Starting again would stop the hand-over that runs.
+            return Err("the window is already being handed over".into());
+        }
+        let then = if keep_open {
+            super::promote::Then::Keep
+        } else {
+            super::promote::Then::Close
+        };
+        // The name it has stays taken until the outcome: a hand-over that
+        // fails gives it back, whatever opened meanwhile.
+        let mut before = None;
+        if let Some(n) = name {
+            if !super::promote::valid_name(n) {
+                return Err(NAME_RULE.into());
+            }
+            before = self
+                .name
+                .set_keeping(n)
+                .map_err(|()| format!("another open window is named {n}"))?;
+        }
+        if let Err(e) = self.handover_start(host, then) {
+            if let Some(b) = before {
+                self.name.take_back(b);
+            }
+            return Err(match e {
+                crate::action::ActionError::Unavailable(why) => why.to_owned(),
+                e => e.to_string(),
+            });
+        }
+        Ok(self.reach_report(before))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reach_report(
+        &mut self,
+        name_before: Option<super::promote::KeptName>,
+    ) -> Receiver<HandoverReport> {
+        self.handover_report(name_before)
+    }
+
+    /// No hand-over starts on this system, so nothing reports.
+    #[cfg(not(target_os = "linux"))]
+    fn reach_report(
+        &mut self,
+        _name_before: Option<super::promote::KeptName>,
+    ) -> Receiver<HandoverReport> {
+        std::sync::mpsc::channel().1
+    }
+
+    /// Writes this window's line on the process's board.
+    pub(super) fn reach_sync(&mut self) {
+        let line = Line {
+            id: self.id,
+            name: self.reach_name(),
+            session: self.session.is_some(),
+            tabs: count(self.model.len()),
+            panes: count(self.pane_ids().len() + self.tray.panes().len()),
+        };
+        let waker = self.pane().waker().clone();
+        self.process
+            .with_windows(|b| b.put(&self.reach, &waker, line));
+    }
+
+    /// The process's plain windows for the Sessions list, this one's line
+    /// fresh.
+    pub(super) fn reach_plain_windows(&mut self) -> Vec<Line> {
+        self.reach_sync();
+        self.process.with_windows(|b| b.plain())
+    }
+
+    /// A row of the Sessions list was chosen: the plain window `id`
+    /// becomes a session and stays open. Another window does it itself on
+    /// its next wake.
+    pub(super) fn reach_pick(&mut self, host: &mut dyn Host, id: WindowId) {
+        if id == self.id {
+            self.reach_become_session(host);
+        } else if !self.process.with_windows(|b| b.ask(id)) {
+            self.show_banner("That window has closed.".into(), BannerKind::Warning);
+            host.request_redraw();
+        }
+    }
+
+    /// Once per wake: another window's Sessions list asked this one to
+    /// become a session. Returns whether to redraw.
+    pub(super) fn reach_wake(&mut self, host: &mut dyn Host) -> bool {
+        let asked = self.reach.0.0.swap(false, Ordering::AcqRel);
+        if asked {
+            self.reach_become_session(host);
+        }
+        self.reach_sync();
+        asked
+    }
+
+    fn reach_become_session(&mut self, host: &mut dyn Host) {
+        if self.session.is_some() || self.reach_handing_over() {
+            return;
+        }
+        if let Err(e) = self.handover_start(host, super::promote::Then::Keep) {
+            let why = match e {
+                crate::action::ActionError::Unavailable(why) => why.to_owned(),
+                e => e.to_string(),
+            };
+            self.show_banner(
+                format!("This window cannot become a session: {why}"),
+                BannerKind::Warning,
+            );
+        }
+        host.request_redraw();
+    }
+
+    /// `rename_window`: a one-line prompt with the window's name (a
+    /// session window's: its session's).
+    pub(super) fn open_window_name_prompt(&mut self, host: &mut dyn Host) {
+        self.close_palette(host, false);
+        let prompt = crate::palette::TextPrompt::WindowName {
+            session: self.session.is_some(),
+        };
+        self.palette = Some(super::PaletteState {
+            palette: crate::palette::Palette::text_prompt(prompt, &self.reach_name()),
+            previewing: false,
+        });
+        self.preedit = None;
+        host.request_redraw();
+    }
+
+    /// The name prompt was confirmed. A plain window takes the name (the
+    /// session it becomes will have it); a session window asks its daemon
+    /// to rename the session.
+    pub(super) fn window_name_answered(&mut self, host: &mut dyn Host, text: &str) {
+        let name = text.trim();
+        if name.is_empty() || name == self.reach_name() {
+            return;
+        }
+        if !super::promote::valid_name(name) {
+            let mut rule = NAME_RULE.to_owned();
+            if let Some(first) = rule.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            self.show_banner(rule, BannerKind::Warning);
+        } else if self.session.is_some() {
+            let rename = crabitty_session_proto::intent::Intent::RenameSession {
+                name: name.to_owned(),
+            };
+            let _ = self.session_intent(rename, Instant::now());
+        } else if self.reach_handing_over() {
+            self.show_banner(
+                "This window is being moved to a session and cannot be renamed now.".into(),
+                BannerKind::Warning,
+            );
+        } else if self.set_window_name(name) {
+            self.reach_sync();
+            host.chrome_changed();
+        } else {
+            self.show_banner(
+                format!("Another open window is named {name}."),
+                BannerKind::Warning,
+            );
+        }
+        host.request_redraw();
+    }
+}

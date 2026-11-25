@@ -241,6 +241,10 @@ impl TerminalWindow {
                 let name = (!text.trim().is_empty()).then_some(text);
                 self.rename_tab(host, tab, name);
             }
+            PaletteOutcome::Text(TextPrompt::WindowName { .. }, text) => {
+                self.close_palette(host, false);
+                self.window_name_answered(host, &text);
+            }
             PaletteOutcome::Text(TextPrompt::Plugin { plugin, prompt, .. }, text) => {
                 // Answered: taken without the cancellation close sends.
                 self.palette = None;

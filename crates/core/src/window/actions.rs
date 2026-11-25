@@ -115,6 +115,10 @@ impl TerminalWindow {
                 self.quit(host);
                 return Ok(());
             }
+            "rename_window" if !self.handover_busy() => {
+                self.open_window_name_prompt(host);
+                return Ok(());
+            }
             _ => {}
         }
         if self.handover_busy() && action.id() != "close_window" {

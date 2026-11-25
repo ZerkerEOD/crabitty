@@ -1233,7 +1233,11 @@ fn the_tray_band_leaves_status_segments_and_the_indicator_in_place() {
     );
     h.render();
     let before = h.window.strip_layout();
-    assert_eq!(before.status.len(), 2, "both segments shown: {before:?}");
+    assert_eq!(
+        before.status.len(),
+        3,
+        "the window's name and both segments shown: {before:?}"
+    );
     let indicator = before.indicator.expect("the indicator shows");
     assert!(h.window.plugin_indicator().is_some());
     let rows_before = size_of(&h, h.window.focused_pane()).1;

@@ -118,6 +118,42 @@ impl WindowName {
         name.clone_into(&mut self.0);
         true
     }
+
+    /// Like [`WindowName::set`], but the name the window had stays taken
+    /// (`Ok(Some)`), so that no other window gets it before
+    /// [`WindowName::take_back`] or before the kept name is dropped.
+    /// `Err`, and no change, where `set` says `false`.
+    pub(super) fn set_keeping(&mut self, name: &str) -> Result<Option<KeptName>, ()> {
+        if name == self.0 {
+            return Ok(None);
+        }
+        if !valid_name(name) || !lock(&NAMES).insert(name.to_owned()) {
+            return Err(());
+        }
+        Ok(Some(KeptName(std::mem::replace(
+            &mut self.0,
+            name.to_owned(),
+        ))))
+    }
+
+    /// The window has the kept name again; the one it had meanwhile is
+    /// free.
+    pub(super) fn take_back(&mut self, mut kept: KeptName) {
+        lock(&NAMES).remove(&self.0);
+        self.0 = std::mem::take(&mut kept.0);
+    }
+}
+
+/// A name a window gave up for the time of a hand-over under another
+/// name: taken until this is dropped.
+pub(super) struct KeptName(String);
+
+impl Drop for KeptName {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            lock(&NAMES).remove(&self.0);
+        }
+    }
 }
 
 impl Drop for WindowName {
@@ -258,7 +294,7 @@ impl TerminalWindow {
             if self.session.is_some() {
                 "this window already shows a session"
             } else {
-                "a window can be turned into a session only on Linux"
+                super::reach::ONLY_ON_LINUX
             },
         ))
     }
@@ -323,6 +359,7 @@ mod linux {
         Refusal, Reserve, Reserved,
     };
     use crate::session_layout::{SessionLayout, WireIds};
+    use crate::window::reach::HandoverReport;
     use crate::window::{Banner, BannerKind, TerminalWindow};
     use crate::{Host, Waker};
 
@@ -416,6 +453,17 @@ mod linux {
         rx: Receiver<Event>,
         connector: Arc<dyn HandoverConnector>,
         phase: Phase,
+        /// Who asked from outside the window (`reach`) and waits for the
+        /// outcome.
+        report: Option<Report>,
+    }
+
+    /// Where a hand-over asked for from outside the window reports.
+    struct Report {
+        tx: Sender<HandoverReport>,
+        /// The window's name before the request renamed it: a hand-over
+        /// that fails gives it back.
+        name_before: Option<super::KeptName>,
     }
 
     impl Drop for Promote {
@@ -1002,6 +1050,7 @@ mod linux {
                 rx,
                 connector,
                 phase: Phase::Transfer,
+                report: None,
             }));
             self.banner = Some(Banner {
                 text: match then {
@@ -1013,6 +1062,22 @@ mod linux {
             });
             host.request_redraw();
             Ok(())
+        }
+
+        /// The hand-over that has just started reports its outcome once:
+        /// the session's name, or why the window is as it was. Nothing is
+        /// sent while the outcome is unknown; a window that goes away
+        /// first drops the sender. `name_before` is the name the window
+        /// takes back if the hand-over fails.
+        pub(in crate::window) fn handover_report(
+            &mut self,
+            name_before: Option<super::KeptName>,
+        ) -> Receiver<HandoverReport> {
+            let (tx, rx) = mpsc::channel();
+            if let Some(p) = self.promote.as_mut() {
+                p.report = Some(Report { tx, name_before });
+            }
+            rx
         }
 
         /// Brings every shown pane to its place's size and applies the
@@ -1091,17 +1156,24 @@ mod linux {
         }
 
         fn handover_done(&mut self, host: &mut dyn Host, outcome: Outcome, now: Instant) {
-            let Some(p) = self.promote.as_ref() else {
+            let Some(p) = self.promote.as_mut() else {
                 return;
             };
             let then = p.then;
             let connector = p.connector.clone();
+            let report = p.report.take();
             self.banner = None;
             match outcome {
                 Outcome::Local { why } => {
                     self.promote = None;
                     for st in self.panes.values() {
                         st.release_input();
+                    }
+                    if let Some(r) = report {
+                        if let Some(before) = r.name_before {
+                            self.name.take_back(before);
+                        }
+                        let _ = r.tx.send(HandoverReport::Failed(why.clone()));
                     }
                     self.show_banner(why, BannerKind::Warning);
                 }
@@ -1110,7 +1182,12 @@ mod linux {
                     ids,
                     not_started,
                 } => {
+                    // The name it had before the request is free again.
+                    let report = report.map(|r| r.tx);
                     let _ = self.name.set(&name);
+                    if let Some(tx) = report {
+                        let _ = tx.send(HandoverReport::Session(name.clone()));
+                    }
                     if !not_started.is_empty() {
                         // The window stays plain with what the daemon
                         // could not take.

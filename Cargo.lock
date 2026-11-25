@@ -1121,6 +1121,7 @@ dependencies = [
  "crabitty-core",
  "crabitty-crypto",
  "crabitty-grant",
+ "crabitty-ipc",
  "crabitty-pairing",
  "crabitty-plugin-agents",
  "crabitty-plugin-api",

@@ -58,6 +58,12 @@ pub(crate) trait Connector {
     /// The local endpoint this connector uses (for messages and the
     /// nesting check), if it can be resolved.
     fn local_endpoint(&self) -> Option<PathBuf>;
+
+    /// The running window instance of this desktop session (`ls`,
+    /// `promote`). The default has none.
+    fn gui(&self) -> &dyn super::gui::Gui {
+        &super::gui::NoGui
+    }
 }
 
 /// The exit status for a failure (spec 8.4).
@@ -225,6 +231,10 @@ impl Connector for Live {
 
     fn local_endpoint(&self) -> Option<PathBuf> {
         local_endpoint().ok().map(|e| e.path)
+    }
+
+    fn gui(&self) -> &dyn super::gui::Gui {
+        &super::gui::Live
     }
 }
 

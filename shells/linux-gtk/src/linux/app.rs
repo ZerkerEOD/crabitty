@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use crabitty_config::Config;
 use crabitty_config::model::InstanceMode;
+use crabitty_core::instance::reach::{self, WindowFacts};
 use crabitty_core::instance::{Instance, OpenTarget, WindowRequest};
 use crabitty_core::notify::{DesktopNotification, NotificationId};
 use crabitty_core::render::{Renderer, SurfaceSize};
@@ -28,7 +29,7 @@ use crabitty_core::{
     CloseAnswer, CloseChoice, DetachedTab, LaunchOptions, QuitPlan, Scale, TerminalWindow, apply,
     quit_plan, trace,
 };
-use crabitty_ipc::{InstanceRequest, Response};
+use crabitty_ipc::{IncomingWindows, InstanceRequest, Response, WindowsRequest};
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 
@@ -76,6 +77,8 @@ pub(crate) struct App {
     base: LaunchOptions,
     listener: RefCell<Option<crabitty_ipc::Listener>>,
     server: RefCell<Option<crabitty_ipc::Server>>,
+    /// Requests to hand a window over whose outcome is not known yet.
+    promotes: RefCell<reach::Pending<crabitty_ipc::Replier>>,
     notifier: RefCell<Option<Notifier>>,
     pub(crate) settings: RefCell<Option<settings_ui::Settings>>,
     pub(crate) about: RefCell<Option<gtk4::Window>>,
@@ -118,6 +121,7 @@ impl App {
             base,
             listener: RefCell::new(listener),
             server: RefCell::new(None),
+            promotes: RefCell::new(reach::Pending::default()),
             notifier: RefCell::new(None),
             settings: RefCell::new(None),
             about: RefCell::new(None),
@@ -276,8 +280,13 @@ impl App {
         }
         let waker = self.waker.clone();
         // `OpenSession` (IPC version 2: `attach --window`, remote-sessions
-        // 8.3) is queued for `serve_requests`.
-        let options = crabitty_ipc::ServeOptions { sessions: true };
+        // 8.3) and the requests about the plain windows (version 3) are
+        // queued for `serve_requests`.
+        let options = crabitty_ipc::ServeOptions {
+            sessions: true,
+            windows: true,
+            ..crabitty_ipc::ServeOptions::default()
+        };
         match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
             crabitty_core::Waker::wake(&*waker)
         }) {
@@ -317,6 +326,7 @@ impl App {
     fn serve_requests(self: &Rc<Self>) {
         let mut incoming = Vec::new();
         let mut sessions = Vec::new();
+        let mut windows = Vec::new();
         if let Some(server) = self.server.borrow().as_ref() {
             while let Some(inc) = server.try_next() {
                 incoming.push(inc);
@@ -324,7 +334,15 @@ impl App {
             while let Some(inc) = server.try_next_session() {
                 sessions.push(inc);
             }
+            while let Some(inc) = server.try_next_windows() {
+                windows.push(inc);
+            }
         }
+        for inc in windows {
+            trace::mark_instant("ipc_request_received", inc.received, &[]);
+            self.serve_windows(inc);
+        }
+        self.answer_promotes();
         for inc in sessions {
             trace::mark_instant("ipc_request_received", inc.received, &[]);
             let request = crabitty_core::instance::session_request(&inc.request);
@@ -353,6 +371,79 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// A request about the plain windows: the list at once; a hand-over
+    /// is started and answered when its outcome is known
+    /// (`answer_promotes`), never by waiting here.
+    fn serve_windows(self: &Rc<Self>, inc: IncomingWindows) {
+        let shells: Vec<(Rc<Shell>, WindowFacts)> = self
+            .shells()
+            .into_iter()
+            .filter_map(|s| {
+                let facts = s.with_term(|t, _| t.reach_facts())?;
+                Some((s, facts))
+            })
+            .collect();
+        let facts: Vec<WindowFacts> = shells.iter().map(|(_, f)| f.clone()).collect();
+        let ask = match inc.request.clone() {
+            WindowsRequest::List => {
+                inc.reply(reach::listing(&facts));
+                return;
+            }
+            WindowsRequest::Promote(p) => p,
+        };
+        // Which window the requester runs in is read from the socket's
+        // peer and its parents, never from the message.
+        let started = reach::pick(
+            &facts,
+            ask.window.as_deref(),
+            ask.nested,
+            inc.peer_pid,
+            &reach::parent_of,
+        )
+        .and_then(|id| {
+            shells
+                .iter()
+                .find(|(_, f)| f.id == id)
+                .and_then(|(s, _)| {
+                    s.with_term(|t, host| {
+                        t.promote_for_request(host, ask.keep_open, ask.name.as_deref())
+                    })
+                })
+                .unwrap_or_else(|| Err("the window is busy; try again".to_owned()))
+        });
+        match started {
+            Err(why) => inc.reply(Response::Failed(why)),
+            Ok(outcome) => {
+                let now = std::time::Instant::now();
+                let due = self.promotes.borrow_mut().push(outcome, inc.replier(), now);
+                // An outcome that stays unknown is answered as such.
+                let weak = Rc::downgrade(self);
+                let wait =
+                    due.saturating_duration_since(now) + std::time::Duration::from_millis(20);
+                glib::timeout_add_local_once(wait, move || {
+                    if let Some(a) = weak.upgrade() {
+                        a.answer_promotes();
+                    }
+                });
+            }
+        }
+    }
+
+    /// Answers the hand-over requests whose outcome is known by now, or
+    /// has been unknown for too long.
+    fn answer_promotes(&self) {
+        if self.promotes.borrow().is_empty() {
+            return;
+        }
+        let ready = self.promotes.borrow_mut().ready(std::time::Instant::now());
+        for (replier, outcome) in ready {
+            replier.reply(match outcome {
+                Ok(name) => Response::Promoted(name),
+                Err(why) => Response::Failed(why),
+            });
         }
     }
 

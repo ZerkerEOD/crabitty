@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use crabitty_ipc::{
     ClientHello, HELLO_TIMEOUT, InstanceRequest, IpcError, Listener, MAX_FRAME_BYTES, OpenRequest,
-    OsBytes, Request, Response, ServerHello, connect_at, endpoint_from, read_frame, write_frame,
+    OsBytes, PROTOCOL_VERSION, Request, Response, ServerHello, connect_at, endpoint_from,
+    read_frame, write_frame,
 };
 
 const APP: &str = "9.9.9-test";
@@ -439,7 +440,7 @@ fn other_versions_are_incompatible() {
     let mut s = UnixStream::connect(&rt.endpoint).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let hello = ClientHello {
-        versions: vec![3, 4],
+        versions: vec![PROTOCOL_VERSION + 1, PROTOCOL_VERSION + 2],
         ..ClientHello::current(APP)
     };
     write_frame(&mut s, &hello).unwrap();

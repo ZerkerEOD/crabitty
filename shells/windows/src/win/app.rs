@@ -30,12 +30,13 @@ use std::sync::{Arc, Mutex};
 
 use crabitty_config::Config;
 use crabitty_config::model::InstanceMode;
+use crabitty_core::instance::reach;
 use crabitty_core::instance::{Instance, OpenTarget, WindowRequest};
 use crabitty_core::layout::WindowId;
 use crabitty_core::notify::{DesktopNotification, NotificationId};
 use crabitty_core::render::Renderer;
 use crabitty_core::{DetachedTab, TerminalWindow, Waker, trace};
-use crabitty_ipc::{InstanceRequest, Listener, Response, Server};
+use crabitty_ipc::{InstanceRequest, Listener, Response, Server, WindowsRequest};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_TIMER};
 
@@ -393,9 +394,14 @@ impl App {
             return;
         }
         let target = sys::hwnd_raw(self.hwnd);
-        // `OpenSession` (IPC version 2, remote-sessions 8.3) is queued for
+        // `OpenSession` (IPC version 2, remote-sessions 8.3) and the
+        // requests about the plain windows (version 3) are queued for
         // `ipc`.
-        let options = crabitty_ipc::ServeOptions { sessions: true };
+        let options = crabitty_ipc::ServeOptions {
+            sessions: true,
+            windows: true,
+            ..crabitty_ipc::ServeOptions::default()
+        };
         match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
             sys::post_message(target, WM_APP_IPC);
         }) {
@@ -594,6 +600,35 @@ impl App {
             if let Some(id) = self.new_window(Some(request), None) {
                 self.mapping.push(id);
             }
+        }
+        // The plain windows: the list; none is handed over on this
+        // system, and the answer says so.
+        while let Some(inc) = self.server.as_ref().and_then(Server::try_next_windows) {
+            trace::mark_instant("ipc_request_received", inc.received, &[]);
+            let facts: Vec<reach::WindowFacts> = self
+                .windows
+                .iter()
+                .filter_map(|(_, w)| {
+                    w.with(|s, _| s.terminal().map(|t| t.reach_facts()))
+                        .flatten()
+                })
+                .collect();
+            let answer = match &inc.request {
+                WindowsRequest::List => reach::listing(&facts),
+                WindowsRequest::Promote(p) => Response::Failed(
+                    match reach::pick(
+                        &facts,
+                        p.window.as_deref(),
+                        p.nested,
+                        inc.peer_pid,
+                        &reach::parent_of,
+                    ) {
+                        Ok(_) => reach::ONLY_ON_LINUX.to_owned(),
+                        Err(why) => why,
+                    },
+                ),
+            };
+            inc.reply(answer);
         }
         loop {
             let Some(inc) = self.server.as_ref().and_then(Server::try_next) else {
