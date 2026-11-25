@@ -305,6 +305,8 @@ impl Expect {
 }
 
 /// A window an adapter was told about and has not found yet.
+// Read by the adapters that look for a window; none is built off Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug)]
 pub struct Ticket {
     pub(crate) since: Instant,

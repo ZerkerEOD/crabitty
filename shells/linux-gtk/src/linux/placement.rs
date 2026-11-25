@@ -580,3 +580,62 @@ pub(crate) fn on_wake(app: &Rc<App>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_names_every_desktop_an_adapter_can_know() {
+        for (kind, named) in [
+            (DesktopKind::Hyprland, Some(RecordDesktop::Hyprland)),
+            (DesktopKind::Sway, Some(RecordDesktop::Sway)),
+            (DesktopKind::I3, Some(RecordDesktop::I3)),
+            (DesktopKind::X11, Some(RecordDesktop::X11)),
+            (DesktopKind::Kde, Some(RecordDesktop::Kde)),
+            (DesktopKind::Gnome, Some(RecordDesktop::Gnome)),
+            (DesktopKind::Other, None),
+        ] {
+            assert_eq!(record_desktop(kind), named, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_adapter_is_asked_for_what_the_place_holds() {
+        let place = Place {
+            monitor: Some("DP-1".to_owned()),
+            workspace: Some(WorkspaceRecord {
+                name: "five".to_owned(),
+                number: Some(5),
+            }),
+            floating: true,
+            position: Some((10, -20)),
+            pixel_size: Some((640, 480)),
+        };
+        let want = Placement {
+            workspace: Some(Workspace {
+                name: "five".to_owned(),
+                number: Some(5),
+            }),
+            monitor: Some("DP-1".to_owned()),
+            floating: Some(true),
+            position: Some((10, -20)),
+            size: Some((640, 480)),
+        };
+        assert_eq!(placement_of(place), want);
+    }
+
+    #[test]
+    fn a_tiled_window_is_never_asked_to_tile() {
+        // Nothing is asked: the floating state is left alone, not set off.
+        assert_eq!(placement_of(Place::default()), Placement::default());
+        let tiled = Place {
+            workspace: Some(WorkspaceRecord {
+                name: "3".to_owned(),
+                number: Some(3),
+            }),
+            ..Place::default()
+        };
+        assert_eq!(placement_of(tiled).floating, None);
+    }
+}
