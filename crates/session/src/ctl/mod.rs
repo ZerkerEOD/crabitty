@@ -1,5 +1,5 @@
 //! `ctl …`: the control commands (spec 8.1): `ls`, `kill`, `kill-server`,
-//! `rename`, `new -d`, `detach`, `resurrect`, `resize-policy`,
+//! `rename`, `promote`, `new -d`, `detach`, `resurrect`, `resize-policy`,
 //! `sessiond --status|--stop|--verify-log|--upgrade`, `tmux adopt`,
 //! `events tail`, `notify test|secret`, `hook-env`, `relay` (WP-RELAYD's
 //! `relay.rs`) and `hook` (WP-PHOST's `hook.rs`). Owner: WP-CLI.
@@ -16,6 +16,9 @@ use std::process::ExitCode;
 use crabitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 
 mod devices;
+// Crate-visible for the in-terminal client: `attach -t` on an open window
+// that is not a session yet (`run::attach_window`).
+pub(crate) mod gui;
 mod hidden;
 mod hook;
 mod ls;

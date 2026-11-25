@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ls --json, version 1",
-  "description": "The session list printed by `ls --json` (remote-sessions spec 8.2). Fields are only added within version 1; consumers ignore fields they do not know.",
+  "description": "The session list printed by `ls --json` (remote-sessions spec 8.2), and the open windows of this desktop that are not sessions yet. Fields are only added within version 1; consumers ignore fields they do not know.",
   "type": "object",
-  "required": ["v", "sessions"],
+  "required": ["v", "sessions", "windows"],
   "properties": {
     "v": { "const": 1 },
     "sessions": {
@@ -12,7 +12,7 @@
         "type": "object",
         "required": [
           "id", "name", "tabs", "panes", "cols", "rows", "policy", "clients",
-          "created_ms", "last_attached_ms", "dormant", "tmux"
+          "created_ms", "last_attached_ms", "dormant", "tmux", "kind"
         ],
         "properties": {
           "id": { "type": "integer", "minimum": 0, "description": "The daemon's session id." },
@@ -26,7 +26,23 @@
           "created_ms": { "type": "integer", "minimum": 0, "description": "Milliseconds since the Unix epoch." },
           "last_attached_ms": { "type": ["integer", "null"], "minimum": 0, "description": "Milliseconds since the Unix epoch; null if never attached." },
           "dormant": { "type": "boolean", "description": "Saved but not running (listed with --all)." },
-          "tmux": { "type": "boolean", "description": "An adopted tmux session." }
+          "tmux": { "type": "boolean", "description": "An adopted tmux session." },
+          "kind": { "const": "session" }
+        }
+      }
+    },
+    "windows": {
+      "type": "array",
+      "description": "The open windows that are not sessions yet, as the running window instance answers them. Empty when none runs and for -H HOST.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "name", "tabs", "panes", "title"],
+        "properties": {
+          "kind": { "const": "window" },
+          "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$", "description": "The window's name, which attach -t and promote -t take." },
+          "tabs": { "type": "integer", "minimum": 0 },
+          "panes": { "type": "integer", "minimum": 0 },
+          "title": { "type": "string", "description": "The window's title, sanitised." }
         }
       }
     }

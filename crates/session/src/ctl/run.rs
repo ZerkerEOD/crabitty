@@ -14,6 +14,7 @@ use crabitty_session_proto::intent::Launch;
 use crabitty_session_proto::msg::{ControlMsg, ErrorCode, SessionInfo, SessionTarget};
 use crabitty_session_proto::text::{MESSAGE_MAX, sanitize};
 
+use super::gui::{Gui, named_window};
 use super::ls;
 use super::port::{Connector, Port, exit_for, message_for};
 
@@ -152,16 +153,38 @@ fn shown(name: &str) -> String {
 fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> Result<u8, Fail> {
     match cmd {
         SessionCommand::Ls { host, json, all } => {
-            let mut p = c.connect(host.as_deref(), None, false)?;
-            let mut list = p.list(*all)?;
+            // The open windows of this desktop that are not sessions yet,
+            // for the local list only. No instance, or one that does not
+            // answer the question, is no window.
+            let mut windows = match host {
+                None => c.gui().windows().unwrap_or_default(),
+                Some(_) => Vec::new(),
+            };
+            windows.sort_by(|a, b| a.name.cmp(&b.name));
+            let listed = c
+                .connect(host.as_deref(), None, false)
+                .and_then(|mut p| p.list(*all));
+            // Without the session service the windows are listed all the
+            // same; the message and the exit status still say that it is
+            // not running.
+            let (mut list, down) = match listed {
+                Ok(list) => (list, None),
+                Err(e) if !windows.is_empty() && exit_for(&e) == exit_code::NOT_RUNNING => {
+                    (Vec::new(), Some(e))
+                }
+                Err(e) => return Err(e.into()),
+            };
             list.sort_by(|a, b| a.name.cmp(&b.name));
             let text = if *json {
-                ls::json(&list)
+                ls::json(&list, &windows)
             } else {
-                ls::table(&list, con.now_ms)
+                ls::table(&list, &windows, con.now_ms)
             };
             let _ = con.out.write_all(text.as_bytes());
-            Ok(exit_code::SUCCESS)
+            match down {
+                Some(e) => Err(e.into()),
+                None => Ok(exit_code::SUCCESS),
+            }
         }
         SessionCommand::Kill { target, host, yes } => {
             let mut p = c.connect(host.as_deref(), None, false)?;
@@ -189,6 +212,11 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             })?)?;
             Ok(exit_code::SUCCESS)
         }
+        SessionCommand::Promote {
+            target,
+            name,
+            close,
+        } => promote(c, target.as_deref(), name.as_deref(), *close, con),
         SessionCommand::Detach(scope) => detach(c, scope, con),
         SessionCommand::Resurrect { target } => {
             // Dormant sessions outlive the daemon (spec 5.10): start it.
@@ -426,6 +454,106 @@ fn asked_session(c: &dyn Connector) -> Option<(Box<dyn Port>, u64)> {
     let mut p = c.connect(None, None, false).ok()?;
     let inside = ask_inside(p.as_mut(), &daemon)?;
     Some((p, inside.session))
+}
+
+/// `promote`: an open window that is not a session yet becomes one; the
+/// session's name on standard output. Without `-t` the window instance
+/// finds the window this command runs in (`gui.rs`).
+fn promote(
+    c: &dyn Connector,
+    target: Option<&str>,
+    name: Option<&str>,
+    close: bool,
+    con: &mut Console<'_>,
+) -> Result<u8, Fail> {
+    let gui = c.gui();
+    let window = match target {
+        Some(t) => {
+            let open = gui.windows().unwrap_or_default();
+            match named_window(&open, t) {
+                Ok(Some(w)) => Some(w),
+                // The instance says why: the window is a session already,
+                // or there is none of that name.
+                Ok(None) => Some(t.to_owned()),
+                Err(many) => return Err(Fail::Code(con.fail(exit_code::FAILURE, &many))),
+            }
+        }
+        None => {
+            // A pane of a session is in no window's own programs: the
+            // variable says so, or the session service does for a shell
+            // that a window handed over.
+            if con.inside.is_some() || asked_session(c).is_some() {
+                return Err(Fail::Code(con.fail(
+                    exit_code::FAILURE,
+                    "this pane already belongs to a session; name an open window with -t",
+                )));
+            }
+            None
+        }
+    };
+    let ask = crabitty_ipc::PromoteWindow {
+        window,
+        keep_open: !close,
+        name: name.map(str::to_owned),
+        // Nothing is attached here, so nothing can show itself.
+        nested: true,
+    };
+    match gui.promote(&ask) {
+        Ok(session) => {
+            let _ = writeln!(con.out, "{}", shown(&session));
+            Ok(exit_code::SUCCESS)
+        }
+        Err(why) => Err(Fail::Code(con.fail(exit_code::FAILURE, &why))),
+    }
+}
+
+/// `attach -t NAME` on this host where no session matches `NAME` and an
+/// open window that is not a session yet does: the window is handed over
+/// and stays open, and the attach goes on with the session's name
+/// (`Ok(Some)`). `Ok(None)`: nothing to hand over, the attach goes on as
+/// it would have. `Err` carries the exit status and the message. From
+/// inside the window itself the instance refuses unless `--nested`.
+pub(crate) fn attach_window(
+    cmd: &SessionCommand,
+    port: &mut dyn Port,
+    gui: &dyn Gui,
+) -> Result<Option<String>, (u8, String)> {
+    let SessionCommand::Attach(a) = cmd else {
+        return Ok(None);
+    };
+    let Some(t) = a.target.as_deref() else {
+        return Ok(None);
+    };
+    if a.host.is_some() || a.paired.is_some() || !crabitty_ipc::window_name_is_valid(t) {
+        return Ok(None);
+    }
+    // A list that cannot be had fails the attach itself, with its reason.
+    let Ok(list) = port.list(false) else {
+        return Ok(None);
+    };
+    if !matches!(
+        resolve_target(Some(t), &list, false),
+        Err(TargetError::NotFound(_))
+    ) {
+        return Ok(None);
+    }
+    let Some(open) = gui.windows() else {
+        return Ok(None);
+    };
+    let window = match named_window(&open, t) {
+        Ok(Some(w)) => w,
+        Ok(None) => return Ok(None),
+        Err(many) => return Err((exit_code::NO_SESSION, many)),
+    };
+    let ask = crabitty_ipc::PromoteWindow {
+        window: Some(window),
+        keep_open: true,
+        name: None,
+        nested: a.nested,
+    };
+    gui.promote(&ask)
+        .map(Some)
+        .map_err(|why| (exit_code::FAILURE, why))
 }
 
 fn detach(c: &dyn Connector, scope: &DetachScope, con: &mut Console<'_>) -> Result<u8, Fail> {

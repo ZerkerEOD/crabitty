@@ -23,6 +23,10 @@ crabitty-core = { version = "0.0.0", path = "../core" }
 # executable's graph through the daemon; the GUI rule of `session-guards`
 # is unaffected.
 crabitty-grant = { version = "0.0.0", path = "../grant" }
+# The running window instance's local socket: its open windows that are
+# not sessions yet for `ls`, and the hand-over of one for `promote` and
+# `attach -t`. Already in this executable's graph through the core.
+crabitty-ipc = { version = "0.0.0", path = "../ipc" }
 # The daemon key of `remote add` for the known-daemons entry (J3).
 crabitty-crypto = { version = "0.0.0", path = "../crypto" }
 crabitty-pairing = { version = "0.0.0", path = "../pairing" }

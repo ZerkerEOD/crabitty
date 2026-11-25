@@ -386,6 +386,23 @@ fn attach(
             (conn, None)
         }
     };
+    // `attach -t NAME` where NAME is an open window that is not a session
+    // yet: the window becomes a session and stays open, and that session
+    // is attached.
+    let handed = match endpoint {
+        Some(_) => {
+            crate::ctl::run::attach_window(cmd, &mut ConnPort(&mut conn), &crate::ctl::gui::Live)?
+                .map(|session| match cmd {
+                    SessionCommand::Attach(a) => SessionCommand::Attach(AttachSession {
+                        target: Some(session),
+                        ..a.clone()
+                    }),
+                    other => other.clone(),
+                })
+        }
+        None => None,
+    };
+    let cmd = handed.as_ref().unwrap_or(cmd);
     // Spec 8.2 and 8.3: the target resolves (exit 3 when it does not), and
     // inside a session pane attaching to the same session is refused and
     // to another one warned about.
