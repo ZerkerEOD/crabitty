@@ -350,3 +350,36 @@ fn the_windows_of_a_process_that_ended_come_back_in_the_next_one() {
     assert_eq!(doc.windows.len(), 1);
     assert_eq!(panes(&doc.windows[0]).len(), 3);
 }
+
+/// The palette offers the windows from last time only while the shell says
+/// there are some, and the action is refused otherwise.
+#[test]
+fn the_action_exists_only_while_there_is_something_to_restore() {
+    let (mut r, _) = blank();
+    let action = ActionRef::parse("restore_windows").unwrap();
+    let listed = |r: &mut Rig| {
+        r.run("open_palette");
+        let palette = r.w.palette().expect("the palette is open");
+        let listed = palette
+            .rows()
+            .iter()
+            .any(|row| row.action.as_str() == "restore_windows");
+        r.w.close_palette(&mut r.host, false);
+        listed
+    };
+
+    assert!(!listed(&mut r), "nothing to restore, no entry");
+    assert!(r.w.perform(&mut r.host, &action).is_err());
+    assert_eq!(r.host.restores, 0);
+
+    r.w.process.set_restore_available(true);
+    assert!(listed(&mut r));
+    r.w.perform(&mut r.host, &action)
+        .expect("the shell is asked");
+    assert_eq!(r.host.restores, 1);
+
+    r.w.process.set_restore_available(false);
+    assert!(!listed(&mut r));
+    assert!(r.w.perform(&mut r.host, &action).is_err());
+    assert_eq!(r.host.restores, 1);
+}

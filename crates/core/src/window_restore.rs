@@ -62,6 +62,10 @@ pub const OFFER_RESTORE: &str = "Restore";
 pub const OFFER_LATER: &str = "Not now";
 /// The offer's third button.
 pub const OFFER_NEVER: &str = "Don't ask again";
+/// The palette entry that restores the windows of an earlier run.
+pub const ACTION_TITLE: &str = "Restore windows from last time";
+/// Why that entry does nothing when no such window is left.
+pub const NOTHING_TO_RESTORE: &str = "there is no window from last time";
 /// The line in a pane that had been started with a command.
 pub const NOTE_COMMAND: &str = "A command ran here before. It was not started again.";
 
@@ -306,6 +310,17 @@ pub struct Shape {
     pub cells: Option<(u16, u16)>,
     /// Normal, maximised or full screen.
     pub state: WindowState,
+}
+
+impl Shape {
+    /// The grid the window is sized for before it is shown: the recorded
+    /// one for a normal window. A maximised or full screen window opens
+    /// at the configured size under its state, so leaving the state gives
+    /// a window of a usual size.
+    #[must_use]
+    pub fn grid(&self) -> Option<(u16, u16)> {
+        self.cells.filter(|_| self.state == WindowState::Normal)
+    }
 }
 
 /// How much of a window's place is put back. `full` is `state` until the

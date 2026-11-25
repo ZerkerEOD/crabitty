@@ -314,6 +314,14 @@ impl TerminalWindow {
             }
             ("install_terminfo", _) => self.install_terminfo(host),
             ("show_about", _) => host.show_about(),
+            ("restore_windows", _) => {
+                if !self.process.restore_available() {
+                    return Err(ActionError::Unavailable(
+                        crate::window_restore::NOTHING_TO_RESTORE,
+                    ));
+                }
+                host.restore_windows();
+            }
             (
                 name @ ("pair_device" | "pair_host" | "manage_devices" | "manage_services"
                 | "manage_sync"),

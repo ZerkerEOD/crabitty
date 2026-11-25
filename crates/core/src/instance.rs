@@ -600,6 +600,8 @@ struct ProcessInner {
     /// The record of this process's windows for the next start; off until
     /// the shell turns it on.
     registry: crate::window_registry::Recorder,
+    /// The shell found windows of an earlier run that can come back.
+    restore_available: std::sync::atomic::AtomicBool,
 }
 
 /// The mutable part of [`ProcessState`], used on the UI thread.
@@ -698,6 +700,24 @@ impl ProcessState {
     /// [`Recorder::set_recording`](crate::window_registry::Recorder::set_recording).
     pub fn window_registry(&self) -> &crate::window_registry::Recorder {
         &self.inner.registry
+    }
+
+    /// Windows of an earlier run can be brought back: the palette lists
+    /// `restore_windows` and the action is allowed. Set by the shell from
+    /// what it found in the state folder; `false` until then.
+    #[must_use]
+    pub fn restore_available(&self) -> bool {
+        self.inner
+            .restore_available
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Says whether windows of an earlier run can be brought back
+    /// ([`restore_available`](Self::restore_available)).
+    pub fn set_restore_available(&self, yes: bool) {
+        self.inner
+            .restore_available
+            .store(yes, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&mut ProcessUi) -> R) -> R {

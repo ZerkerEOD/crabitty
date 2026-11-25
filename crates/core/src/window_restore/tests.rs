@@ -570,6 +570,25 @@ fn the_shape_follows_the_placement_setting() {
     assert_eq!(off.state, WindowState::Normal);
 }
 
+/// A maximised or full screen window opens at the configured size under
+/// its state: leaving the state then gives a window of a usual size, not
+/// one as large as the screen.
+#[test]
+fn only_a_normal_window_gets_its_recorded_size() {
+    let mut w = plain("a", &[&[1]]);
+    w.cols = 120;
+    w.rows = 40;
+    assert_eq!(shape(&w, RestorePlacement::State).grid(), Some((120, 40)));
+    for state in [WindowState::Maximized, WindowState::Fullscreen] {
+        w.state = state;
+        let s = shape(&w, RestorePlacement::State);
+        assert_eq!(s.grid(), None, "{state:?}");
+        assert_eq!(s.state, state);
+    }
+    w.state = WindowState::Normal;
+    assert_eq!(shape(&w, RestorePlacement::Off).grid(), None);
+}
+
 #[test]
 fn a_recorded_size_is_bounded_again() {
     let mut w = plain("a", &[&[1]]);

@@ -138,6 +138,75 @@ fn transparent_strip_frame_clears_only_the_strip() {
     w.shutdown();
 }
 
+/// A window that comes back is sized for the grid its record gives and
+/// for the strip its tabs need.
+#[test]
+fn a_restored_window_is_sized_for_its_grid_and_its_tabs() {
+    use crabitty_config::model::TabBarMode;
+    let mut startup = crate::Startup::load_from(crabitty_config::Sources::default(), None);
+    startup.config.tabs.show = TabBarMode::Auto;
+    let fc = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let scale = Scale(1.0);
+    let fonts = FontSystem::new(&fc, scale, Some(&crabitty_text::test_fonts::mono_record()))
+        .expect("test font loads");
+    let caption = CaptionMode::System;
+    // No recorded grid and one tab: the size of any first window.
+    assert_eq!(
+        startup.surface_size_of(&fonts, scale, caption, None, 1),
+        startup.surface_size_for(&fonts, scale, caption)
+    );
+    let grid = crabitty_render::GridGeometry::surface_for(
+        crabitty_vt_core::Size::new(100, 30),
+        &fonts.metrics(),
+        startup.config.window.padding,
+        scale,
+    );
+    assert_eq!(
+        startup.surface_size_of(&fonts, scale, caption, Some((100, 30)), 1),
+        grid
+    );
+    // Two tabs show the strip, and the panes keep their rows below it.
+    let (w, h) = startup.surface_size_of(&fonts, scale, caption, Some((100, 30)), 2);
+    assert_eq!((w, h), (grid.0, grid.1 + crate::chrome::px(30, 1.0)));
+    let surface = SurfaceSize {
+        width: w,
+        height: h,
+        scale,
+    };
+    let size = crabitty_vt_core::Size::new(100, 30);
+    let pane = Pane::message(
+        "",
+        "test",
+        crate::apply::engine_config(&startup.config, size),
+        Arc::new(NoWake),
+    );
+    let renderer = Renderer::new(
+        fonts,
+        crate::apply::render_options(&startup.config),
+        surface,
+    );
+    let mut win = TerminalWindow::new(startup.config.clone(), pane, renderer);
+    win.disable_discovery();
+    win.set_caption_mode(&mut Redraws::default(), caption);
+    // The second tab runs nothing: no program is started for this test.
+    let engine = crate::apply::engine_config(&startup.config, size);
+    win.set_pane_spawner(Box::new(move |_| {
+        Ok(Pane::message("", "test", engine.clone(), Arc::new(NoWake)))
+    }));
+    win.perform(
+        &mut Redraws::default(),
+        &crabitty_config::ActionRef::parse("new_tab").unwrap(),
+    )
+    .expect("a second tab");
+    assert_eq!(win.available_cells(), (100, 30));
+    win.shutdown();
+}
+
 /// The first window holds the configured grid below its strip: the
 /// initial surface includes a drawn caption or an always-shown strip
 /// (a drawn caption used to leave the panes one or two rows short).
