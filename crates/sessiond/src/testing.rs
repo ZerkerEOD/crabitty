@@ -2554,4 +2554,50 @@ mod tests {
             format!("{}|{}", want_session.value().to_string_lossy(), p.0)
         );
     }
+
+    /// Killing a session takes the terminal of its programs away: a shell
+    /// that ignores the hang-up signal finds the end of its input and
+    /// ends, as it does when a terminal window closes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn killing_a_session_ends_a_shell_that_ignores_the_hang_up() {
+        let td = TestDaemon::start_with(TestOptions {
+            listen: false,
+            // No history file: the line typed below stays out of it.
+            config_toml: "shell.env.HISTFILE = \"/dev/null\"\n".into(),
+            ..TestOptions::default()
+        })
+        .unwrap();
+        let c = td.connect();
+        let a = new_attached(&c, "deaf", 80, 24);
+        let p = first_pane(&a.doc);
+        // Written by the command after the trap is set, so the shell is
+        // deaf to the signal once its process id can be read.
+        let out = td.root.join("deaf.pid");
+        let cmd = format!("trap '' HUP; echo $$ > {}\n", out.display());
+        c.input(p, cmd.as_bytes()).unwrap();
+        let pid = || -> Option<u32> { std::fs::read_to_string(&out).ok()?.trim().parse().ok() };
+        eventually("the shell to ignore the hang-up", || pid().is_some());
+        let pid = pid().expect("the shell's process id");
+        // Neither gone nor waiting to be reaped.
+        let runs = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
+                !state.is_empty() && !state.starts_with(['Z', 'X'])
+            })
+        };
+        assert!(runs());
+        c.send(ControlMsg::KillSession {
+            target: SessionTarget::Id(a.session),
+        });
+        c.expect("Done", |m| matches!(m, ControlMsg::Done));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while runs() {
+            assert!(
+                Instant::now() < deadline,
+                "the shell of a killed session still runs"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
