@@ -343,9 +343,9 @@ one sentence:
 Saved 3 windows as your layout work, in the file /home/u/.config/crabitty/layouts/work.toml.
 ```
 
-What is written for each window: its size or its state, whether it has the focus, its tabs
-with their names, the splits of each tab with their shares, and for each pane its folder and
-its profile. A window of a session is written with `session`.
+What is written for each window: its size, its state when it is maximized or full screen,
+whether it has the focus, its tabs with their names, the splits of each tab with their shares,
+and for each pane its folder and its profile. A window of a session is written with `session`.
 
 | Option | Meaning |
 |---|---|
