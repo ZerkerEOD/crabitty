@@ -555,6 +555,9 @@ pub struct Pane {
     waker: Arc<dyn Waker>,
     relay: Arc<RelayWaker>,
     launch: PaneLaunch,
+    /// The pane was started with a command line of its own in place of its
+    /// profile's program ([`Pane::custom_program`]).
+    custom_program: bool,
     /// The record ring of a streamed pane.
     stream: Option<Arc<crate::stream::StreamTap>>,
     /// The state of a local PTY pane ([`gated::start`]).
@@ -954,6 +957,7 @@ impl Pane {
                 waker,
                 relay,
                 launch: PaneLaunch::default(),
+                custom_program: false,
                 stream,
                 #[cfg(target_os = "linux")]
                 gated: None,
@@ -1164,6 +1168,26 @@ impl Pane {
     /// The program's working directory ([`PaneSource::process_cwd`]).
     pub fn process_cwd(&self) -> Option<std::path::PathBuf> {
         self.source.process_cwd()
+    }
+
+    /// A reader of the program's working directory that does not keep the
+    /// pane alive: the window registry asks it at each write, off the UI
+    /// thread, and gets `None` once the pane is gone.
+    pub fn folder_probe(&self) -> crate::window_registry::FolderProbe {
+        let source = Arc::downgrade(&self.source);
+        crate::window_registry::FolderProbe::new(move || source.upgrade()?.process_cwd())
+    }
+
+    /// The pane was started with a command line of its own (`-e`) in place
+    /// of its profile's program. The command itself is not kept.
+    pub fn custom_program(&self) -> bool {
+        self.custom_program
+    }
+
+    /// Records that the pane runs a command line of its own (the core's
+    /// spawn paths set it; custom spawners may).
+    pub fn set_custom_program(&mut self, custom: bool) {
+        self.custom_program = custom;
     }
 
     /// How the pane was started.

@@ -246,6 +246,7 @@ impl Startup {
             program,
             jobs_token: pc.jobs_token,
         });
+        pane.set_custom_program(!launch.command.is_empty());
         Ok(pane)
     }
 }

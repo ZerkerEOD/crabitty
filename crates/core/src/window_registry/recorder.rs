@@ -103,8 +103,6 @@ impl fmt::Debug for FolderProbe {
 pub struct PaneSnapshot {
     /// The pane's id in the window's layout document.
     pub pane: u64,
-    /// The profile it was started with.
-    pub profile: Option<String>,
     /// It was started with an explicit command.
     pub custom_program: bool,
     /// Reads the folder of its program.
@@ -220,11 +218,10 @@ fn kind_shape_eq(a: &SnapshotKind, b: &SnapshotKind) -> bool {
         ) => {
             an == bn
                 && ap.len() == bp.len()
-                && ap.iter().zip(bp).all(|(x, y)| {
-                    x.pane == y.pane
-                        && x.profile == y.profile
-                        && x.custom_program == y.custom_program
-                })
+                && ap
+                    .iter()
+                    .zip(bp)
+                    .all(|(x, y)| x.pane == y.pane && x.custom_program == y.custom_program)
                 && layout_shape_eq(al, bl)
         }
         (

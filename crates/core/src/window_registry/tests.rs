@@ -1097,7 +1097,6 @@ mod recording {
     fn pane(pane: u64, probe: FolderProbe) -> PaneSnapshot {
         PaneSnapshot {
             pane,
-            profile: None,
             custom_program: false,
             probe,
             reported: None,
