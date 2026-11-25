@@ -912,7 +912,9 @@ impl ClientLink for Bridge {
 
     fn window_offer(&self) {
         // Without an answer the client does not offer the key.
-        self.ask_door("window-offer", |door| Update::WindowOffer(door.gui.inside()));
+        self.ask_door("window-offer", |door| {
+            Update::WindowOffer(door.gui.inside())
+        });
     }
 
     fn open_window(&self) {
@@ -1352,10 +1354,7 @@ mod tests {
         let (b, rx) = bridge_with(&desk);
         b.window_offer();
         woken(&rx);
-        assert!(matches!(
-            b.take_updates()[..],
-            [Update::WindowOffer(false)]
-        ));
+        assert!(matches!(b.take_updates()[..], [Update::WindowOffer(false)]));
         b.open_window();
         woken(&rx);
         let u = b.take_updates();

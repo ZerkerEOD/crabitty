@@ -158,9 +158,7 @@ impl Gui for Live {
         match crabitty_ipc::connect(&request, env!("CARGO_PKG_VERSION")) {
             Ok(Response::Done) => Ok(()),
             Ok(Response::Failed(why)) => Err(sanitize(&why, MESSAGE_MAX)),
-            Ok(Response::Windows(_) | Response::Promoted(_) | Response::Inside(_)) => {
-                Err(misfit())
-            }
+            Ok(Response::Windows(_) | Response::Promoted(_) | Response::Inside(_)) => Err(misfit()),
             Err(IpcError::Unresponsive) => Err(format!(
                 "the running {} did not answer in time",
                 crabitty_brand::PRODUCT_NAME

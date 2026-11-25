@@ -270,10 +270,9 @@ pub(crate) fn validate(req: Request) -> Result<Validated, String> {
 
 fn validate_v1(req: Request) -> Result<InstanceRequest, String> {
     match req {
-        Request::OpenSession(_)
-        | Request::Windows
-        | Request::Promote { .. }
-        | Request::Inside => Err("not a version-1 request".into()),
+        Request::OpenSession(_) | Request::Windows | Request::Promote { .. } | Request::Inside => {
+            Err("not a version-1 request".into())
+        }
         Request::Activate { activation_token } => Ok(InstanceRequest::Activate {
             activation_token: check_token(activation_token)?,
         }),

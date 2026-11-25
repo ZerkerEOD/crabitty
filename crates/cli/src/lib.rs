@@ -334,9 +334,12 @@ impl Forwarded {
             Ok(Response::Done) => Self::Done,
             Ok(Response::Failed(m)) => Self::Failed(m),
             // An answer to another kind of request than the one sent.
-            Ok(Response::Windows(_) | Response::Promoted(_) | Response::Inside(_)) => Self::Separate(
-                IpcError::Protocol("an answer that does not fit the request".into()).to_string(),
-            ),
+            Ok(Response::Windows(_) | Response::Promoted(_) | Response::Inside(_)) => {
+                Self::Separate(
+                    IpcError::Protocol("an answer that does not fit the request".into())
+                        .to_string(),
+                )
+            }
             Err(IpcError::NoInstance | IpcError::Unsupported) => Self::NoInstance,
             Err(e) => Self::Separate(e.to_string()),
         }
