@@ -1,6 +1,4 @@
-//! The `layout` commands that need no window and no running instance
-//! (window-restore spec 7.1, 7.3, 7.4): `list`, `trust`, `forget` and
-//! `apply --check`.
+//! The `layout` commands (window-restore spec 7).
 //!
 //! ```text
 //! layout list ............ the user's own layouts ─┐
@@ -8,17 +6,23 @@
 //! layout trust --list .... the trust list ──────────┘
 //! layout trust PATH ...... read once ─ hash ─ parse ─ ask on the terminal ─► trust list
 //! layout forget .......... ─────────────────────────────────────────────► trust list
-//! layout apply X, save ... one sentence: this version cannot do that yet
+//! layout apply X ......... read once ─ hash ─ parse ─ trust ─► the running instance,
+//!                          which reads the file itself     └─► or a new one
+//! layout save NAME ....... the running instance ─► text ─ parse ─► NAME.toml, mode 0600
 //! ```
 //!
-//! These commands read layout files and the list of trusted files, print
-//! text and change that list. Nothing here starts a program, opens a
-//! window or talks to another process.
+//! `list`, `trust`, `forget` and `apply --check` read layout files and the
+//! list of trusted files, print text and change that list; they talk to no
+//! other process. `apply` and `save` ask the running instance. No command
+//! here starts a program of a layout: `apply` sends a path and a hash, and
+//! the instance that opens the windows reads the file, compares the hash
+//! and asks the trust list again before anything starts.
 //!
-//! A layout file, a path and the trust list are hostile text. Whatever
-//! comes from them is printed through the config crate's escaping (or
-//! JSON-escaped), is bounded by that crate's limits, and is never
-//! interpreted.
+//! A layout file, a path, the trust list and the answer of the running
+//! instance are hostile text. Whatever comes from them is printed through
+//! the config crate's escaping (or JSON-escaped), is bounded, and is never
+//! interpreted. The text `save` gets is parsed as a layout before it is
+//! written, and it is refused when it starts a program nobody asked for.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -28,7 +32,11 @@ use std::process::ExitCode;
 
 use crabitty_config::layout::{self, Layout, LayoutKind, LayoutSource, shown_path};
 use crabitty_config::layout_trust::{self, TrustError, TrustKey, TrustStore};
-use crabitty_core::launch::{self, exit_code};
+use crabitty_core::instance::layouts::{self as answers, Folders, json_string, own_layout};
+use crabitty_core::launch::{self, LayoutStart, exit_code};
+use crabitty_ipc::{
+    IpcError, LayoutReport, LayoutSaved, MAX_LAYOUT_PATH_BYTES, OsBytes, Request, Response,
+};
 
 // The tests work on file modes, links and devices.
 #[cfg(all(test, unix))]
@@ -38,9 +46,11 @@ mod tests;
 pub const LAYOUT_WORD: &str = "layout";
 
 /// Exit status "refused" (spec 7.4): the file is not trusted and there is
-/// no terminal to ask on, the answer was not `yes`, or the hash given is
-/// not the file's. The session-control commands give 7 the same meaning.
-pub const EXIT_REFUSED: u8 = 7;
+/// no terminal to ask on, the answer was not `yes`, the hash given is not
+/// the file's, a limit, a session that exists when the layout says to
+/// stop then, or a layout of that name that `save` would replace. The
+/// session-control commands give 7 the same meaning.
+pub const EXIT_REFUSED: u8 = answers::EXIT_REFUSED;
 
 /// At most this many `PATH` entries are looked at for a program name.
 const MAX_SEARCH_DIRS: usize = 256;
@@ -70,6 +80,8 @@ pub fn run_layout_command(words: &[OsString]) -> ExitCode {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
+    let mut gui = |request: &Request| crabitty_ipc::connect(request, crate::APP_VERSION);
+    let mut start = start_instance;
     let mut host = Host {
         config: dirs.as_ref().map(|d| d.config.clone()),
         state: dirs.as_ref().map(|d| d.state.clone()),
@@ -80,8 +92,69 @@ pub fn run_layout_command(words: &[OsString]) -> ExitCode {
         answer: &mut stdin.lock(),
         out: &mut std::io::stdout().lock(),
         err: &mut std::io::stderr().lock(),
+        gui: &mut gui,
+        start: &mut start,
     };
     ExitCode::from(run(words, &mut host))
+}
+
+/// Becomes an instance that opens a layout file: `args` are the options
+/// of [`LayoutStart::gui_args`]. Comes back only when that failed, with
+/// the exit status.
+#[cfg(unix)]
+fn start_instance(args: &[OsString]) -> u8 {
+    // It said why.
+    let _ = crate::exec_gui(args, false);
+    exit_code::FAILURE
+}
+
+/// Here an instance cannot open a layout file yet.
+#[cfg(not(unix))]
+fn start_instance(_args: &[OsString]) -> u8 {
+    eprintln!(
+        "{}: a layout cannot be applied on this system yet.",
+        crabitty_brand::BINARY_NAME
+    );
+    exit_code::FAILURE
+}
+
+/// A start that opens a layout file found an instance running after all
+/// (it started between the command's question and this process): the
+/// file is handed to it, its answer is printed, and this is the exit
+/// status.
+pub(crate) fn join_with_layout(endpoint: &Path, start: &LayoutStart) -> ExitCode {
+    let request = apply_request(&start.path, start.file_hash, start.user);
+    let began = std::time::Instant::now();
+    let answer = loop {
+        let answer = crabitty_ipc::connect_at(endpoint, &request, crate::APP_VERSION);
+        // The winner holds the lock and may not listen yet.
+        if matches!(answer, Err(IpcError::NoInstance))
+            && began.elapsed() < crabitty_ipc::HELLO_TIMEOUT
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
+        }
+        break answer;
+    };
+    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    let code = match answer {
+        Ok(Response::LayoutApplied(report)) if report.fits() => {
+            say(&mut out, &mut err, &report, start.json)
+        }
+        other => {
+            let failure = not_answered(other);
+            let _ = writeln!(err, "{}: {}", crabitty_brand::BINARY_NAME, failure.message);
+            if start.json {
+                let _ = writeln!(
+                    out,
+                    "{{\"ok\":false,\"error\":{}}}",
+                    json_string(&failure.message)
+                );
+            }
+            failure.code
+        }
+    };
+    ExitCode::from(code)
 }
 
 /// What a layout command takes from the world around it: the folders, the
@@ -107,6 +180,11 @@ struct Host<'a> {
     out: &'a mut dyn Write,
     /// Standard error.
     err: &'a mut dyn Write,
+    /// Asks the running instance and gives its answer.
+    gui: &'a mut dyn FnMut(&Request) -> Result<Response, IpcError>,
+    /// Becomes an instance started with these options. It comes back only
+    /// when that failed, with the exit status.
+    start: &'a mut dyn FnMut(&[OsString]) -> u8,
 }
 
 /// Runs a layout command against `host` and gives its exit status.
@@ -129,18 +207,21 @@ fn run(words: &[OsString], host: &mut Host<'_>) -> u8 {
             check: true,
             ..
         } => check(host, target),
-        Command::Apply { check: false, .. } => Err(Failure::new(
-            exit_code::VERSION,
-            format!(
-                "this version cannot apply a layout yet. Add --check to see what the layout \
-                 would do: {} layout apply NAME --check",
-                crabitty_brand::BINARY_NAME
-            ),
-        )),
-        Command::Save => Err(Failure::new(
-            exit_code::VERSION,
-            "this version cannot save a layout yet.".to_owned(),
-        )),
+        Command::Apply {
+            target,
+            check: false,
+            ..
+        } => match apply(host, target) {
+            Ok(Applied::Answer(report)) => {
+                return say(host.out, host.err, &report, json);
+            }
+            Ok(Applied::Start(start)) => {
+                let start = LayoutStart { json, ..start };
+                return (host.start)(&start.gui_args());
+            }
+            Err(failure) => Err(failure),
+        },
+        Command::Save(save) => self::save(host, save),
         Command::TrustList { .. } => trust_list(host),
         Command::Trust { path, hash } => trust(host, path, hash.as_ref()),
         Command::Forget(path) => forget(host, path),
@@ -170,9 +251,7 @@ enum Command {
         check: bool,
         json: bool,
     },
-    /// `save`, with its words checked and nothing kept: this build cannot
-    /// save.
-    Save,
+    Save(Save),
     TrustList {
         json: bool,
     },
@@ -184,11 +263,26 @@ enum Command {
     ForgetAll,
 }
 
+/// `save NAME [--force] [--with-commands] [--window NAME] [--stdout]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Save {
+    /// The name of the layout to write.
+    name: String,
+    /// `--force`: a layout of that name is replaced.
+    force: bool,
+    /// `--with-commands`: the programs of the panes are written too.
+    with_commands: bool,
+    /// `--window NAME`: only that window.
+    window: Option<String>,
+    /// `--stdout`: the text is printed and no file is written.
+    stdout: bool,
+}
+
 impl Command {
     fn json(&self) -> bool {
         match self {
             Self::List { json } | Self::Apply { json, .. } | Self::TrustList { json } => *json,
-            Self::Save | Self::Trust { .. } | Self::Forget(_) | Self::ForgetAll => false,
+            Self::Save(_) | Self::Trust { .. } | Self::Forget(_) | Self::ForgetAll => false,
         }
     }
 }
@@ -351,29 +445,48 @@ fn parse_apply(mut words: Words<'_>) -> Result<Command, String> {
 }
 
 fn parse_save(mut words: Words<'_>) -> Result<Command, String> {
-    let mut named = false;
+    let (mut force, mut with_commands, mut stdout) = (false, false, false);
+    let (mut window, mut name) = (None, None);
     while let Some(word) = words.next() {
         match word {
-            Word::Option("--force" | "--with-commands" | "--stdout") => {}
+            Word::Option("--force") => force = true,
+            Word::Option("--with-commands") => with_commands = true,
+            Word::Option("--stdout") => stdout = true,
             Word::Option("--window") => {
-                if words.value().is_none() {
+                let Some(value) = words.value() else {
                     return Err("--window needs the name of a window.".to_owned());
+                };
+                match value.to_str() {
+                    Some(value) if crabitty_ipc::window_name_is_valid(value) => {
+                        window = Some(value.to_owned());
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{} is not the name of a window: a name is 1 to 64 letters, digits, \
+                             dots, underscores and hyphens.",
+                            shown_word(value)
+                        ));
+                    }
                 }
             }
             Word::Option(option) => return Err(words.unknown_option(option)),
-            Word::Plain(word) if named => return Err(words.one_too_many(word)),
-            Word::Plain(word) => {
-                if !word.to_str().is_some_and(layout::valid_layout_name) {
-                    return Err(not_a_name(word));
-                }
-                named = true;
-            }
+            Word::Plain(word) if name.is_some() => return Err(words.one_too_many(word)),
+            Word::Plain(word) => match word.to_str() {
+                Some(word) if layout::valid_layout_name(word) => name = Some(word.to_owned()),
+                _ => return Err(not_a_name(word)),
+            },
         }
     }
-    if !named {
+    let Some(name) = name else {
         return Err("layout save needs a name for the layout.".to_owned());
-    }
-    Ok(Command::Save)
+    };
+    Ok(Command::Save(Save {
+        name,
+        force,
+        with_commands,
+        window,
+        stdout,
+    }))
 }
 
 /// 64 hexadecimal digits, capitals or not, as the 32 bytes they spell.
@@ -539,30 +652,6 @@ fn finish(host: &mut Host<'_>, json: bool, result: Result<Answer, Failure>) -> u
     }
 }
 
-/// `text` as a JSON string. A quote, a backslash, every control and every
-/// character the config crate never shows raw (text direction, invisible,
-/// line separators) is written as an escape, so the output is one line of
-/// harmless characters and still reads back as exactly `text`.
-fn json_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if c.is_control() || layout::is_never_raw(c) => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    let _ = write!(out, "\\u{unit:04x}");
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 /// A path as a JSON string; bytes that are not text read as U+FFFD.
 fn json_path(path: &Path) -> String {
     json_string(&path.to_string_lossy())
@@ -623,13 +712,6 @@ fn shown_time(seconds: u64) -> String {
 
 // ---- folders and files ----
 
-/// The folders every command needs.
-struct Folders {
-    config: PathBuf,
-    state: PathBuf,
-    home: PathBuf,
-}
-
 fn folders(host: &Host<'_>) -> Result<Folders, Failure> {
     match (&host.config, &host.state, &host.home) {
         (Some(config), Some(state), Some(home)) => Ok(Folders {
@@ -680,29 +762,6 @@ fn find_on_path(search: Option<&OsStr>, name: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// The path under which `path` is one of the user's own layouts, when it
-/// is one: a `NAME.toml` directly inside the layouts folder, whether the
-/// path names it there (as the name of a layout does, through a link too)
-/// or `canonical`, the file it leads to, is there.
-fn own_layout(path: &Path, canonical: &Path, config: &Path) -> Option<PathBuf> {
-    let own = std::fs::canonicalize(layout::user_layouts_dir(config)).ok()?;
-    let named = std::path::absolute(path).ok().and_then(|absolute| {
-        let folder = std::fs::canonicalize(absolute.parent()?).ok()?;
-        Some(folder.join(absolute.file_name()?))
-    });
-    [Some(canonical.to_path_buf()), named]
-        .into_iter()
-        .flatten()
-        .find(|file| {
-            file.parent() == Some(own.as_path())
-                && file
-                    .file_name()
-                    .and_then(OsStr::to_str)
-                    .and_then(|name| name.strip_suffix(".toml"))
-                    .is_some_and(layout::valid_layout_name)
-        })
 }
 
 /// A layout file that was read and is good.
@@ -961,6 +1020,44 @@ fn answered_yes(answer: &mut dyn Read) -> (bool, bool) {
     )
 }
 
+/// Asks on the terminal whether the file is to be trusted, with all it
+/// would start. Anything but `yes`, and no terminal to ask on, is a
+/// refusal.
+fn question(host: &mut Host<'_>, loaded: &Loaded, shown: &str) -> Result<(), Failure> {
+    if !host.terminal {
+        return Err(Failure::new(
+            EXIT_REFUSED,
+            format!(
+                "{shown} is not trusted, and there is no terminal to ask you on. Run this in \
+                 a terminal: {} layout trust {shown}",
+                crabitty_brand::BINARY_NAME
+            ),
+        ));
+    }
+    let search = host.search.as_deref();
+    let prompt = layout::trust_prompt(&loaded.file, &loaded.hash, &loaded.layout, &|name| {
+        find_on_path(search, name)
+    });
+    let asked = host
+        .err
+        .write_all(prompt.as_bytes())
+        .and_then(|()| host.err.flush());
+    let (yes, line_ended) = match asked {
+        Ok(()) => answered_yes(host.answer),
+        Err(_) => (false, true),
+    };
+    if !yes {
+        if !line_ended {
+            let _ = host.err.write_all(b"\n");
+        }
+        return Err(Failure::new(
+            EXIT_REFUSED,
+            format!("{shown} was not trusted, because the answer was not yes."),
+        ));
+    }
+    Ok(())
+}
+
 fn trust(host: &mut Host<'_>, path: &Path, hash: Option<&[u8; 32]>) -> Result<Answer, Failure> {
     let folders = folders(host)?;
     let loaded = load(&folders, &Target::Path(path.to_path_buf()))?;
@@ -987,41 +1084,331 @@ fn trust(host: &mut Host<'_>, path: &Path, hash: Option<&[u8; 32]>) -> Result<An
         )));
     }
     if hash.is_none() {
-        if !host.terminal {
-            return Err(Failure::new(
-                EXIT_REFUSED,
-                format!(
-                    "{shown} is not trusted, and there is no terminal to ask you on. Run this in \
-                     a terminal: {} layout trust {shown}",
-                    crabitty_brand::BINARY_NAME
-                ),
-            ));
-        }
-        let search = host.search.as_deref();
-        let prompt = layout::trust_prompt(&loaded.file, &loaded.hash, &loaded.layout, &|name| {
-            find_on_path(search, name)
-        });
-        let asked = host
-            .err
-            .write_all(prompt.as_bytes())
-            .and_then(|()| host.err.flush());
-        let (yes, line_ended) = match asked {
-            Ok(()) => answered_yes(host.answer),
-            Err(_) => (false, true),
-        };
-        if !yes {
-            if !line_ended {
-                let _ = host.err.write_all(b"\n");
-            }
-            return Err(Failure::new(
-                EXIT_REFUSED,
-                format!("{shown} was not trusted, because the answer was not yes."),
-            ));
-        }
+        question(host, &loaded, &shown)?;
     }
     store.trust(key, host.now).map_err(|e| store_failure(&e))?;
     Ok(Answer::plain(format!(
         "{shown} is now trusted. If the file changes, it must be trusted again.\n"
+    )))
+}
+
+// ---- apply and save: the running instance ----
+
+/// The request that hands a layout file to an instance.
+fn apply_request(file: &Path, file_hash: [u8; 32], user: bool) -> Request {
+    Request::LayoutApply {
+        path: OsBytes::from_os_str(file.as_os_str()),
+        file_hash,
+        user,
+    }
+}
+
+/// A sentence of another process as the end of one of ours: one line, and
+/// a full stop when it has none.
+fn their_sentence(text: &str) -> String {
+    let mut line = plain_line(text.trim());
+    if !line.ends_with(['.', '!', '?']) {
+        line.push('.');
+    }
+    line
+}
+
+/// Why the running instance gave no answer that can be used.
+fn not_answered(answer: Result<Response, IpcError>) -> Failure {
+    let product = crabitty_brand::PRODUCT_NAME;
+    match answer {
+        Ok(Response::Failed(sentence)) => Failure::new(
+            exit_code::FAILURE,
+            format!(
+                "the running {product} answered: {}",
+                their_sentence(&sentence)
+            ),
+        ),
+        Ok(_) => Failure::new(
+            exit_code::FAILURE,
+            format!("the running {product} gave an answer that does not fit the question."),
+        ),
+        Err(IpcError::Incompatible) => Failure::new(
+            exit_code::VERSION,
+            format!(
+                "the {product} that is running is another version than this command and cannot \
+                 apply or save layouts for it. Close all its windows, start it again, and run \
+                 this command again."
+            ),
+        ),
+        Err(IpcError::NoInstance | IpcError::Unsupported) => Failure::new(
+            exit_code::NOT_RUNNING,
+            format!("{product} is not running."),
+        ),
+        Err(e) => Failure::new(
+            exit_code::FAILURE,
+            format!(
+                "the running {product} could not be asked: {}",
+                their_sentence(&e.to_string())
+            ),
+        ),
+    }
+}
+
+/// Prints the answer of an apply and gives the exit status.
+fn say(out: &mut dyn Write, err: &mut dyn Write, report: &LayoutReport, json: bool) -> u8 {
+    let code = answers::exit_status(report.outcome);
+    let (printed, said) = answers::report_output(report, json);
+    let _ = err.write_all(said.as_bytes());
+    let _ = err.flush();
+    let written = out.write_all(printed.as_bytes()).and_then(|()| out.flush());
+    match written {
+        Err(_) if code == exit_code::SUCCESS => exit_code::FAILURE,
+        _ => code,
+    }
+}
+
+/// How `apply` goes on once the file was read and may be used.
+enum Applied {
+    /// The running instance answered.
+    Answer(LayoutReport),
+    /// No instance runs: one is started with this.
+    Start(LayoutStart),
+}
+
+/// `apply`: reads the file as `--check` does, asks about trust when the
+/// file needs it and has none, and hands the path and the hash of the
+/// bytes that were read to the instance. That one reads the file itself:
+/// what this process parsed only decides whether to ask at all.
+fn apply(host: &mut Host<'_>, target: &Target) -> Result<Applied, Failure> {
+    let folders = folders(host)?;
+    let loaded = load(&folders, target)?;
+    let shown = shown_path(&loaded.file);
+    let bytes = loaded.file.as_os_str().as_encoded_bytes();
+    if !loaded.file.is_absolute() || bytes.len() > MAX_LAYOUT_PATH_BYTES || bytes.contains(&0) {
+        return Err(Failure::new(
+            exit_code::USAGE,
+            "the path of the layout file is too long to apply.".to_owned(),
+        ));
+    }
+    if let Some(key) = &loaded.key {
+        let store = TrustStore::new(&folders.state);
+        if !store.is_trusted(key).map_err(|e| store_failure(&e))? {
+            question(host, &loaded, &shown)?;
+            store.trust(key, host.now).map_err(|e| store_failure(&e))?;
+        }
+    }
+    let user = loaded.kind == LayoutKind::User;
+    match (host.gui)(&apply_request(&loaded.file, loaded.hash, user)) {
+        Ok(Response::LayoutApplied(report)) if report.fits() => Ok(Applied::Answer(report)),
+        Err(IpcError::NoInstance | IpcError::Unsupported) => Ok(Applied::Start(LayoutStart {
+            path: loaded.file,
+            file_hash: loaded.hash,
+            user,
+            json: false,
+        })),
+        other => Err(not_answered(other)),
+    }
+}
+
+/// A number no other writer is likely to pick. The temporary file is
+/// created with "must not exist", so a guessed name makes the write fail,
+/// not follow.
+fn random() -> u64 {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.finish()
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+#[cfg(unix)]
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+/// Writes `text` as the file `name` in `dir`, readable by its owner only:
+/// whole in a file beside it first, which then takes the name. Without
+/// `replace`, a file that has the name stays as it is, and the answer is
+/// `false`.
+fn write_layout_file(dir: &Path, name: &str, text: &[u8], replace: bool) -> std::io::Result<bool> {
+    create_private_dir(dir)?;
+    let file = dir.join(name);
+    let temp = dir.join(format!(".{name}.{:016x}.tmp", random()));
+    let written = (|| {
+        let mut new = create_private(&temp)?;
+        new.write_all(text)?;
+        new.sync_all()?;
+        drop(new);
+        if replace {
+            return std::fs::rename(&temp, &file).map(|()| true);
+        }
+        // A second name for the new file fails when the name is taken,
+        // which a rename would not.
+        match std::fs::hard_link(&temp, &file) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            // No second names in this folder: the name was free a moment
+            // ago, when the command looked.
+            Err(_) if std::fs::symlink_metadata(&file).is_err() => {
+                std::fs::rename(&temp, &file).map(|()| true)
+            }
+            Err(e) => Err(e),
+        }
+    })();
+    // Gone already when it took the name by a rename.
+    let _ = std::fs::remove_file(&temp);
+    written
+}
+
+/// `save`: asks the running instance for its windows as a layout, reads
+/// that text as a layout file, and writes it as one of the user's own
+/// layouts or prints it.
+fn save(host: &mut Host<'_>, save: &Save) -> Result<Answer, Failure> {
+    let product = crabitty_brand::PRODUCT_NAME;
+    let folders = folders(host)?;
+    let dir = layout::user_layouts_dir(&folders.config);
+    let file_name = format!("{}.toml", save.name);
+    let file = dir.join(&file_name);
+    let exists = || {
+        Failure::new(
+            EXIT_REFUSED,
+            format!(
+                "you already have a layout named {}. To replace it, add --force.",
+                save.name
+            ),
+        )
+    };
+    if !save.stdout && !save.force && std::fs::symlink_metadata(&file).is_ok() {
+        return Err(exists());
+    }
+    let request = Request::LayoutSave {
+        window: save.window.clone(),
+        with_commands: save.with_commands,
+    };
+    let saved = match (host.gui)(&request) {
+        Ok(Response::LayoutSaved(saved)) if saved.fits() => saved,
+        Err(IpcError::NoInstance | IpcError::Unsupported) => {
+            return Err(Failure::new(
+                exit_code::NOT_RUNNING,
+                format!("{product} is not running, so there are no windows to save."),
+            ));
+        }
+        other => return Err(not_answered(other)),
+    };
+    let saved = match saved {
+        LayoutSaved::Text(saved) => saved,
+        LayoutSaved::NoWindow => {
+            return Err(Failure::new(
+                exit_code::NO_SESSION,
+                match &save.window {
+                    Some(window) => format!("no open window is named {window}."),
+                    None => "there is no open window to save.".to_owned(),
+                },
+            ));
+        }
+    };
+    // The text is another process's. It is written or printed only when
+    // it is a layout file with nothing in it that hides text, and when it
+    // starts no program nobody asked for.
+    let source = LayoutSource {
+        kind: LayoutKind::User,
+        file: &file,
+        folder: &dir,
+        home: &folders.home,
+    };
+    let harmless = saved
+        .text
+        .chars()
+        .all(|c| c == '\n' || !layout::is_never_raw(c));
+    let parsed = harmless
+        .then(|| layout::parse_layout(saved.text.as_bytes(), &source).ok())
+        .flatten();
+    let Some(parsed) = parsed else {
+        return Err(Failure::new(
+            exit_code::FAILURE,
+            format!(
+                "the running {product} gave a text that is not a layout, so nothing was written."
+            ),
+        ));
+    };
+    let summary = parsed.layout.summary();
+    if summary.programs > 0 && !save.with_commands {
+        return Err(Failure::new(
+            exit_code::FAILURE,
+            format!(
+                "the running {product} gave a layout that starts programs, which was not asked \
+                 for, so nothing was written."
+            ),
+        ));
+    }
+    let mut notes = String::new();
+    if saved.left_out > 0 {
+        let _ = write!(
+            notes,
+            " {} left out: a layout holds at most {}, and none of a session on another machine \
+             or of a tmux session.",
+            if saved.left_out == 1 {
+                "1 window was".to_owned()
+            } else {
+                format!("{} windows were", saved.left_out)
+            },
+            count(layout::MAX_WINDOWS, "window", "windows"),
+        );
+    }
+    if summary.programs > 0 {
+        let _ = write!(
+            notes,
+            " Applying it starts {}.",
+            count(summary.programs, "program", "programs")
+        );
+    }
+    let windows = count(summary.windows, "window", "windows");
+    if save.stdout {
+        let _ = writeln!(host.err, "This is a layout of {windows}.{notes}");
+        return Ok(Answer::plain(saved.text));
+    }
+    match write_layout_file(&dir, &file_name, saved.text.as_bytes(), save.force) {
+        Ok(true) => {}
+        Ok(false) => return Err(exists()),
+        Err(e) => {
+            return Err(Failure::new(
+                exit_code::FAILURE,
+                format!(
+                    "cannot write the layout file {}: {}.",
+                    shown_path(&file),
+                    e.kind()
+                ),
+            ));
+        }
+    }
+    Ok(Answer::plain(format!(
+        "Saved {windows} as your layout {}, in the file {}.{notes}\n",
+        save.name,
+        shown_path(&file)
     )))
 }
 

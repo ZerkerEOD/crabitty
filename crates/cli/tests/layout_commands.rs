@@ -267,6 +267,7 @@ fn each_failure_has_its_exit_status() {
     let s = Sandbox::new("status");
     s.put(&s.layouts().join("dev.toml"), LAYOUT);
     s.put(&s.root.join("work/bad.toml"), "version = 2\n[[window]]\n");
+    s.put(&s.root.join("work/good.toml"), LAYOUT);
     for (args, status) in [
         (&["layout"][..], 2),
         (&["layout", "frobnicate"], 2),
@@ -276,9 +277,15 @@ fn each_failure_has_its_exit_status() {
         (&["layout", "apply", "./nosuch.toml", "--check"], 3),
         (&["layout", "trust", "nosuch.toml"], 3),
         (&["layout", "trust", "bad.toml"], 2),
-        (&["layout", "apply", "dev"], 5),
-        (&["layout", "apply", "bad.toml"], 5),
-        (&["layout", "save", "dev"], 5),
+        (&["layout", "apply", "bad.toml"], 2),
+        (&["layout", "apply", "nosuch"], 3),
+        // A file that is not one of the user's own, and no terminal.
+        (&["layout", "apply", "good.toml"], 7),
+        // Nothing runs whose windows could be saved, and nothing is
+        // started for it.
+        (&["layout", "save", "dev"], 7),
+        (&["layout", "save", "other"], 4),
+        (&["layout", "save", "other", "--stdout"], 4),
     ] {
         let out = s.run(args);
         assert_eq!(code(&out), status, "{args:?}: {}", text(&out.stderr));
@@ -295,5 +302,52 @@ fn each_failure_has_its_exit_status() {
         std::fs::read_to_string(s.layouts().join("dev.toml")).unwrap(),
         LAYOUT
     );
+    assert_eq!(std::fs::read_dir(s.layouts()).unwrap().count(), 1);
     s.untouched();
+}
+
+#[test]
+fn apply_with_nothing_running_becomes_the_window_program_with_the_file_and_its_hash() {
+    let s = Sandbox::new("start");
+    let file = s.layouts().join("dev.toml");
+    s.put(&file, LAYOUT);
+    // The window program of this sandbox says what it was started with.
+    let args = s.root.join("args");
+    {
+        let _files = exec_files();
+        let gui = s.root.join("bin").join(crabitty_brand::GUI_BINARY_NAME);
+        std::fs::write(
+            &gui,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\nexit 42\n",
+                args.display()
+            ),
+        )
+        .unwrap();
+    }
+    let hash = crabitty_config::layout_trust::hex(&crabitty_config::layout_trust::sha256(
+        LAYOUT.as_bytes(),
+    ));
+    for (words, last) in [
+        (&["layout", "apply", "dev"][..], "--layout-own"),
+        (&["layout", "apply", "dev", "--json"], "--layout-json"),
+    ] {
+        let out = s.run(words);
+        // Its exit status is the command's.
+        assert_eq!(code(&out), 42, "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "");
+        assert_eq!(text(&out.stderr), "");
+        let started = std::fs::read_to_string(&args).unwrap();
+        let mut expected = vec!["--layout-file", file.to_str().unwrap()];
+        expected.extend(["--layout-hash", hash.as_str(), "--layout-own"]);
+        if last != "--layout-own" {
+            expected.push(last);
+        }
+        assert_eq!(started.lines().collect::<Vec<_>>(), expected, "{words:?}");
+        std::fs::remove_file(&args).unwrap();
+    }
+    // Nothing of the layout was started by the command itself, and no
+    // file of a session or of a trust list was written.
+    assert!(!s.root.join("started").exists());
+    assert!(!s.state().exists());
 }

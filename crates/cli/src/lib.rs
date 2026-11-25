@@ -61,6 +61,13 @@ pub fn uses_instance(options: &LaunchOptions) -> bool {
 /// directory, so the new window starts where a separate process would),
 /// `--profile`, `--tab`, and the activation token. Never the environment.
 pub fn open_request(options: &LaunchOptions) -> Request {
+    if let Some(start) = &options.layout {
+        return Request::LayoutApply {
+            path: OsBytes::from_os_str(start.path.as_os_str()),
+            file_hash: start.file_hash,
+            user: start.user,
+        };
+    }
     if let Some(w) = &options.session {
         return Request::OpenSession(open_session_request(w, options));
     }
@@ -337,12 +344,19 @@ impl Forwarded {
         match result {
             Ok(Response::Done) => Self::Done,
             Ok(Response::Failed(m)) => Self::Failed(m),
+            // The windows of a layout file (a start with `--layout-file`).
+            Ok(Response::LayoutApplied(report)) => {
+                if report.outcome == crabitty_ipc::LayoutOutcome::Done {
+                    Self::Done
+                } else {
+                    Self::Failed(report.message)
+                }
+            }
             // An answer to another kind of request than the one sent.
             Ok(
                 Response::Windows(_)
                 | Response::Promoted(_)
                 | Response::Inside(_)
-                | Response::LayoutApplied(_)
                 | Response::LayoutSaved(_),
             ) => Self::Separate(
                 IpcError::Protocol("an answer that does not fit the request".into()).to_string(),
@@ -429,6 +443,11 @@ pub fn bind_instance_at(endpoint: &Path, options: &LaunchOptions) -> ServerRole 
     match crabitty_ipc::Listener::bind_at(endpoint) {
         Ok(l) => ServerRole::Listening(l),
         Err(IpcError::InstanceRunning) => {
+            // A layout file's answer has lines and an exit status of its
+            // own, and no window is opened here when it cannot be had.
+            if let Some(start) = &options.layout {
+                return ServerRole::Joined(layout::join_with_layout(endpoint, start));
+            }
             match report(forward_patiently(
                 endpoint,
                 options,
