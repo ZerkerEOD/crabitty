@@ -46,6 +46,7 @@ mod close_dialog;
 mod ime;
 mod input;
 mod keys;
+mod layouts;
 mod menu;
 mod notify;
 mod plugin_dialogs;
@@ -105,9 +106,9 @@ pub(crate) fn run(options: LaunchOptions, listener: Option<crabitty_ipc::Listene
     // question reads their records here, before any program is started;
     // every other start leaves them alone until its first frame.
     let restore = restore::Start::decide(&options, &startup.config);
-    let prepared = if restore.first.is_some() {
-        // The first window is one of those windows: it starts nothing
-        // by itself.
+    let prepared = if restore.first.is_some() || options.layout.is_some() {
+        // The first window is one of those windows, or the start opens
+        // a layout file and keeps it hidden: it starts nothing by itself.
         bridge::prepare_blank(startup, waker.clone())
     } else {
         bridge::prepare_from(startup, &options, &injected, waker.clone())
@@ -132,6 +133,10 @@ pub(crate) fn run(options: LaunchOptions, listener: Option<crabitty_ipc::Listene
         listener,
         restore,
     });
+    if let Some(status) = layouts::start_exit() {
+        // The start was to open a layout and no window of it opened.
+        return ExitCode::from(status);
+    }
     if outcome.failure.is_some()
         || spawn_failed
         || (exit_when != ExitWhen::Closed && !outcome.reached)
@@ -208,7 +213,10 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
     // Its tabs, and maximised or full screen, before it is shown.
     let shown = restore::started(&app, restore, &shell, first.as_ref());
     shell.outcome.borrow_mut().stages.window_built = Some(Instant::now());
-    shown.as_ref().unwrap_or(&shell).window.present();
+    // A start that opens a layout file shows that file's windows.
+    if layouts::started(&app, &shell) {
+        shown.as_ref().unwrap_or(&shell).window.present();
+    }
     shell.outcome.borrow_mut().stages.window_presented = Some(Instant::now());
     main_loop.run();
     restore::stop(&app);

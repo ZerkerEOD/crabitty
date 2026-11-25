@@ -1349,6 +1349,183 @@ kill -CONT $first; kill $first; wait $first 2>/dev/null
     assert!(warnings.is_empty(), "toolkit warnings: {warnings:#?}");
 }
 
+/// Layout files against a real instance: `layout apply` opens the two
+/// windows of one of the user's own layouts in the running process and
+/// each pane runs the program the file gives it; `layout save` writes the
+/// open windows as a layout; a start with nothing running opens a layout
+/// itself; and a start whose file is not the one that was read opens
+/// nothing and ends with the status of a refusal.
+#[test]
+fn a_layout_is_applied_and_saved_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "sh", "kill", "timeout"]) {
+        return;
+    }
+    let Some(launcher) = launcher() else { return };
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("layout");
+    let run_dir = dir.join("run");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&run_dir)
+        .expect("runtime dir");
+    let out_dir = dir.join("out");
+    std::fs::create_dir_all(&out_dir).expect("out dir");
+    let layouts = dir
+        .join("config")
+        .join(crabitty_brand::DIR_NAME)
+        .join("layouts");
+    std::fs::create_dir_all(&layouts).expect("layouts dir");
+    // What a pane's program leaves behind, for the test to see.
+    let marks = |name: &str| {
+        format!(
+            "run = [\"sh\", \"-c\", \"echo {name} > {}/{name}; sleep 60\"]\n",
+            out_dir.display()
+        )
+    };
+    std::fs::write(
+        layouts.join("two.toml"),
+        format!(
+            "version = 1\n[[window]]\nsize = [90, 30]\n[[window.tab]]\n[[window.tab.pane]]\n{}\
+             [[window.tab.pane]]\nsplit = \"right\"\n\
+             [[window]]\nfocus = true\n[[window.tab]]\n[[window.tab.pane]]\n{}",
+            marks("one"),
+            marks("two")
+        ),
+    )
+    .expect("layout");
+    std::fs::write(
+        layouts.join("solo.toml"),
+        format!(
+            "version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\n{}",
+            marks("three")
+        ),
+    )
+    .expect("layout");
+    let script = r#"set -u
+sock() { ls "$XDG_RUNTIME_DIR"/*/instance-*.sock 2>/dev/null; }
+mark() { i=0; while [ ! -s "$OUT/$1" ] && [ $i -lt 300 ]; do sleep 0.05; i=$((i+1)); done; cat "$OUT/$1" 2>/dev/null; }
+"$BIN" -e sh -c 'sleep 60' & first=$!
+i=0; while [ -z "$(sock)" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+sleep 1
+timeout 90 "$BIN" layout apply two --json > "$OUT/apply.json" 2> "$OUT/apply.err"; echo "apply=$?"
+echo "one=$(mark one) two=$(mark two)"
+timeout 30 "$BIN" layout save kept --stdout > "$OUT/kept.toml" 2> "$OUT/kept.err"; echo "save=$?"
+timeout 30 "$BIN" layout save cmds --with-commands > "$OUT/cmds.out" 2> "$OUT/cmds.err"; echo "save_commands=$?"
+kill $first; wait $first 2>/dev/null
+rm -f "$XDG_RUNTIME_DIR"/*/instance-*.sock
+timeout 60 "$BIN" --layout-file "$LAYOUTS/two.toml" --layout-hash "$ZEROS" --layout-own > "$OUT/changed.out" 2> "$OUT/changed.err"; echo "changed=$?"
+"$BIN" layout apply solo > "$OUT/start.out" 2> "$OUT/start.err" & second=$!
+echo "three=$(mark three)"
+i=0; while [ ! -s "$OUT/start.out" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+kill $second; wait $second 2>/dev/null
+"#;
+    let mut cmd = Command::new(XVFB_PRIVATE);
+    for k in [
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "HYPRLAND_INSTANCE_SIGNATURE",
+        "GSK_RENDERER",
+    ] {
+        cmd.env_remove(k);
+    }
+    for (k, sub) in [
+        ("HOME", "home"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ] {
+        let d = dir.join(sub);
+        let _ = std::fs::create_dir_all(&d);
+        cmd.env(k, d);
+    }
+    let out = cmd
+        .env("XDG_RUNTIME_DIR", &run_dir)
+        .env("DBUS_SESSION_BUS_ADDRESS", NO_SESSION_BUS)
+        .env("GTK_A11Y", "test")
+        .env("GDK_BACKEND", "x11")
+        .env("BIN", &launcher)
+        .env("OUT", &out_dir)
+        .env("LAYOUTS", &layouts)
+        .env("ZEROS", "0".repeat(64))
+        .args(["-s", "-screen 0 1280x800x24", "sh", "-c", script])
+        .stdin(Stdio::null())
+        .output()
+        .expect("xvfb-private");
+    let mut text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let read = |name: &str| std::fs::read_to_string(out_dir.join(name)).unwrap_or_default();
+    let files = [
+        "apply.json",
+        "apply.err",
+        "kept.toml",
+        "kept.err",
+        "cmds.out",
+        "cmds.err",
+        "changed.out",
+        "changed.err",
+        "start.out",
+        "start.err",
+    ]
+    .map(|name| (name, read(name)));
+    let file = |name: &str| {
+        files
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or("", |(_, t)| t.as_str())
+    };
+    for (name, content) in &files {
+        text.push_str(&format!("--- {name}\n{content}\n"));
+    }
+    let cmds = std::fs::read_to_string(layouts.join("cmds.toml")).unwrap_or_default();
+    text.push_str(&format!("--- cmds.toml\n{cmds}\n"));
+    eprintln!("{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // The running instance opened both windows and started both programs.
+    assert!(text.contains("apply=0"), "{text}");
+    let answer = file("apply.json");
+    assert!(answer.starts_with("{\"ok\":true,\"error\":null"), "{text}");
+    assert_eq!(answer.matches("\"kind\":\"plain\"").count(), 2, "{text}");
+    assert!(answer.contains("\"programs\":2"), "{text}");
+    assert_eq!(file("apply.err"), "", "{text}");
+    assert!(text.contains("one=one two=two"), "{text}");
+
+    // The three open windows as a layout: without the programs unless
+    // they are asked for.
+    assert!(text.contains("save=0"), "{text}");
+    let kept = file("kept.toml");
+    assert!(kept.starts_with("version = 1\n"), "{text}");
+    assert_eq!(kept.matches("[[window]]").count(), 3, "{text}");
+    assert_eq!(kept.matches("split = \"right\"").count(), 1, "{text}");
+    assert!(!kept.contains("run ="), "{text}");
+    assert!(file("kept.err").contains("3 windows"), "{text}");
+    assert!(text.contains("save_commands=0"), "{text}");
+    assert_eq!(cmds.matches("[[window]]").count(), 3, "{text}");
+    assert!(cmds.contains("echo one >"), "{text}");
+    assert!(cmds.contains("echo two >"), "{text}");
+
+    // A start with a file that is not the one that was read opens nothing
+    // and ends as a refusal.
+    assert!(text.contains("changed=7"), "{text}");
+    assert_eq!(file("changed.out"), "", "{text}");
+    assert!(
+        file("changed.err").contains("changed after it was read, so nothing was opened."),
+        "{text}"
+    );
+
+    // With nothing running, the start opens the layout itself and says so.
+    assert!(text.contains("three=three"), "{text}");
+    assert!(
+        file("start.out").starts_with("Opened 1 window from "),
+        "{text}"
+    );
+
+    let warnings = toolkit_warnings(&text, false);
+    assert!(warnings.is_empty(), "toolkit warnings: {warnings:#?}");
+}
+
 // ------------------------------------------------------- Phase 4 (WP-UI)
 
 /// The plugin UI scenario's checks (`docs/specs/plugins.md` 6.6, 7.2, 9.5)
