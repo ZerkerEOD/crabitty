@@ -1270,6 +1270,30 @@ fn events_tail_subscribes_and_prints_each_event() {
     );
 }
 
+/// The prompt and command events of a shell go to a tail that names
+/// them: the tail offers the feature they need and passes the pattern on.
+#[test]
+fn events_tail_can_name_the_prompt_and_command_events() {
+    use crabitty_session_proto::features;
+    assert_ne!(super::port::Live::new(true).features & features::COMMANDS, 0);
+    assert_eq!(super::port::Live::new(false).features & features::COMMANDS, 0);
+    let ev = r#"{"v":1,"id":"01J","type":"shell.command_ended","time":"2026-11-25T09:00:00.000Z","origin":"daemon","session":{"id":7,"name":"deploy"}}"#;
+    let f = Fake::default();
+    f.0.lock().unwrap().events = [ev.to_owned()].into();
+    let r = run(&["events", "tail", "--type", "shell.*"], &f);
+    assert_eq!(r.code, 0);
+    assert_eq!(
+        f.sent(),
+        [ControlMsg::EventsSubscribe {
+            filter: vec!["shell.*".into()]
+        }]
+    );
+    assert_eq!(
+        r.out,
+        "2026-11-25T09:00:00.000Z shell.command_ended session=deploy\n"
+    );
+}
+
 #[test]
 fn client_commands_are_not_control_commands() {
     for args in [&["attach"][..], &["new"], &["tmux", "attach"]] {
