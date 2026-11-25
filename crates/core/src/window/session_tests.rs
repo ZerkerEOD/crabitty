@@ -61,6 +61,7 @@ impl FakeLink {
     fn last_id(&self) -> IntentId {
         self.with(|s| s.intents.last().unwrap().0)
     }
+    #[cfg(target_os = "linux")]
     pub(super) fn detached(&self) -> bool {
         self.with(|s| s.detached)
     }

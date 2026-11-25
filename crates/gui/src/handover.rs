@@ -699,10 +699,10 @@ impl HandoverChannel for Channel {
     }
 
     fn abandon(&mut self, why: &str) {
-        if let Some(line) = self.line.take() {
-            if let Ok(frame) = wire::encode(&Msg::Failed(clip(why))) {
-                let _ = (&line.sock).write_all(&frame);
-            }
+        if let Some(line) = self.line.take()
+            && let Ok(frame) = wire::encode(&Msg::Failed(clip(why)))
+        {
+            let _ = (&line.sock).write_all(&frame);
         }
     }
 

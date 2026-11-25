@@ -27,6 +27,7 @@ use super::{PaneState, TerminalWindow};
 use crate::pane::lock;
 
 /// Most names tried when the daemon answers that a name is taken.
+#[cfg(target_os = "linux")]
 pub const NAME_TRIES: u32 = 64;
 
 /// The longest session name.
@@ -69,6 +70,7 @@ fn stem(profile: Option<&str>) -> String {
 
 /// The name after `name`: its counter plus one (`work-3` after `work-2`,
 /// `work-2` after `work`).
+#[cfg(target_os = "linux")]
 fn name_after(name: &str) -> String {
     let (stem, n) = match name.rsplit_once('-') {
         Some((s, n)) if !s.is_empty() => match n.parse::<u32>() {
@@ -145,6 +147,7 @@ impl Wiped {
         wipe(&mut bytes);
     }
 
+    #[cfg(target_os = "linux")]
     fn take(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.0)
     }

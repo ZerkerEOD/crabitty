@@ -545,7 +545,9 @@ fn detaching_gives_every_pane_to_the_daemon_and_closes_the_window() {
 /// why, and the keys typed meanwhile reach the program once, in order.
 #[test]
 fn a_failure_before_the_end_leaves_the_window_as_it_was() {
-    let cases: [(&str, fn(&mut Plan), &str); 6] = [
+    /// A step's name, what makes it fail, and what the window then says.
+    type Case = (&'static str, fn(&mut Plan), &'static str);
+    let cases: [Case; 6] = [
         (
             "connecting",
             |p| p.connect = Some("The background session service is not running."),
