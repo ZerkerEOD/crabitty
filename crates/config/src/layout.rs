@@ -1934,7 +1934,14 @@ pub fn list_user_layouts(config_dir: &Path, home: &Path) -> std::io::Result<Vec<
             let summary =
                 read_layout_file(&path).and_then(|bytes| match parse_layout(&bytes, &source) {
                     Ok(parsed) => Ok(parsed.layout.summary()),
-                    Err(mut errors) => Err(errors.swap_remove(0)),
+                    Err(errors) => Err(errors.into_iter().next().unwrap_or_else(|| {
+                        LayoutError::new(
+                            &path,
+                            Pos { line: 1, column: 1 },
+                            LayoutNode::FILE,
+                            "the file is not a layout".to_owned(),
+                        )
+                    })),
                 });
             ListedLayout {
                 name,
