@@ -1,14 +1,16 @@
 # cargo-fuzz project for crabitty-config: the config file, `local.toml`,
-# managed documents, the lossless editor and layout files are untrusted
-# input (renderer spec 11.3; supporter-services spec 23.4: every new
-# parser has a fuzz target; window restore spec 11.6).
+# managed documents, the lossless editor, layout files and the list of
+# trusted layout files are untrusted input (renderer spec 11.3;
+# supporter-services spec 23.4: every new parser has a fuzz target; window
+# restore spec 11.6).
 #
 # Kept out of the repository workspace like crates/plugin-api/fuzz: it
 # declares its own workspace below, so the root `cargo` commands, `cargo
 # deny` and `just ci` never see libFuzzer. The target bodies are
-# `tests/fuzz_body/mod.rs` and `tests/layout_fuzz_body/mod.rs`, which the
-# stable tests `crates/config/tests/config_fuzz_replay.rs` and
-# `layout_fuzz_replay.rs` also run over seeds/ and regressions/ in every
+# `tests/fuzz_body/mod.rs`, `tests/layout_fuzz_body/mod.rs` and
+# `tests/trust_fuzz_body/mod.rs`, which the stable tests
+# `crates/config/tests/config_fuzz_replay.rs`, `layout_fuzz_replay.rs` and
+# `trust_fuzz_replay.rs` also run over seeds/ and regressions/ in every
 # CI run; see README.md.
 
 [package]
@@ -43,6 +45,13 @@ bench = false
 [[bin]]
 name = "layout_file"
 path = "fuzz_targets/layout_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layout_trust"
+path = "fuzz_targets/layout_trust.rs"
 test = false
 doc = false
 bench = false
