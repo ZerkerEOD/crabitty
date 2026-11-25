@@ -321,8 +321,11 @@ impl TerminalWindow {
         }
         if !(self.has_live_program() && self.handover_ready()) {
             // Nothing to keep, or no way to keep it: what closing a
-            // window always did.
-            return if policy != OnClose::Close && self.needs_confirmation(CloseTarget::Window) {
+            // window always did, whatever the key says. `close` answers
+            // the question between Detach and Close, and that question
+            // does not exist here; it must not also switch off
+            // `tabs.confirm_close` on a platform that never detaches.
+            return if self.needs_confirmation(CloseTarget::Window) {
                 Step::Confirm
             } else {
                 Step::End

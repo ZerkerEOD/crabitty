@@ -376,7 +376,9 @@ fn a_shell_without_the_question_closes_as_before() {
 #[test]
 fn a_window_that_cannot_be_handed_over_keeps_its_confirmation() {
     // Its pane is not a local program: nothing could be handed over.
-    for policy in [OnClose::Ask, OnClose::Detach] {
+    // `close` too: that key answers a question this window never has,
+    // and `tabs.confirm_close` stays the user's guard.
+    for policy in [OnClose::Ask, OnClose::Detach, OnClose::Close] {
         let mut c = config(policy);
         c.tabs.confirm_close = ConfirmClose::Always;
         let mut w = local_window(c);
@@ -404,13 +406,6 @@ fn a_window_that_cannot_be_handed_over_keeps_its_confirmation() {
         assert!(w.close_requested(&mut host));
         assert!(host.asked.is_empty() && host.confirms.is_empty());
     }
-    // `close` never asks.
-    let mut c = config(OnClose::Close);
-    c.tabs.confirm_close = ConfirmClose::Always;
-    let mut w = local_window(c);
-    let mut host = TestHost::asking();
-    assert!(w.close_requested(&mut host));
-    assert!(host.asked.is_empty() && host.confirms.is_empty());
 }
 
 // ------------------------------------------------------------- the texts
