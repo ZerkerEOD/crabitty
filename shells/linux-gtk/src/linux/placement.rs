@@ -63,6 +63,9 @@ enum Owes {
     /// The layout that is being applied, whose answer names what each
     /// window got.
     Layout,
+    /// The plugin that opened the window, whose answer names the parts
+    /// the window got.
+    Plugin,
 }
 
 impl Owes {
@@ -365,6 +368,11 @@ fn refuse(app: &Rc<App>, owes: Owes, shell: &Weak<Shell>) {
                 super::layouts::placed(app, &shell, Confirmed::default());
             }
         }
+        Owes::Plugin => {
+            if let Some(shell) = shell.upgrade() {
+                super::plugin_windows::placed(app, &shell, None);
+            }
+        }
     }
 }
 
@@ -487,6 +495,32 @@ pub(crate) fn want_of_layout(app: &Rc<App>, shell: &Rc<Shell>, place: Place) -> 
         .borrow_mut()
         .push((Rc::downgrade(shell), place, Owes::Layout));
     true
+}
+
+/// A window a plugin opens, not yet shown, should go to `place`.
+///
+/// `true`: the adapter is asked when the window is shown, and
+/// [`plugin_windows::placed`](super::plugin_windows::placed) is called
+/// once with what it says. `false`: nobody will say, as for
+/// [`want_of_layout`]. The adapter is not started for a plugin: it is
+/// asked only while it runs for the user's own windows.
+pub(crate) fn want_of_plugin(app: &Rc<App>, shell: &Rc<Shell>, place: Place) -> bool {
+    let st = state(app);
+    if place == Place::default() || !app.restore.on() {
+        return false;
+    }
+    if st.worker.borrow().is_none() {
+        return false;
+    }
+    st.wants
+        .borrow_mut()
+        .push((Rc::downgrade(shell), place, Owes::Plugin));
+    true
+}
+
+/// The desktop and what its adapter can do, while the adapter runs.
+pub(crate) fn told(app: &App) -> Option<(Desktop, Caps)> {
+    state(app).told.borrow().clone()
 }
 
 /// The window is being shown: the adapter looks for it.
@@ -660,6 +694,7 @@ pub(crate) fn on_wake(app: &Rc<App>) {
                         let said = confirmed(done.workspace, done.monitor);
                         super::layouts::placed(app, &shell, said);
                     }
+                    Owes::Plugin => super::plugin_windows::placed(app, &shell, Some(&done)),
                     Owes::Restore | Owes::Nobody => {}
                 }
                 st.bound
