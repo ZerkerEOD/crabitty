@@ -278,8 +278,10 @@ fn shell(f: &Fx, yes: bool, text: &str) -> Shell {
                         }
                     }
                     PluginRequest::OpenPane {
-                        token, placement, ..
-                    } if placement == 3 => {
+                        token,
+                        placement: 3,
+                        ..
+                    } => {
                         let _ = deliver_answer(
                             &env,
                             token,
