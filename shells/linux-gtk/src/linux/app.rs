@@ -395,7 +395,8 @@ impl App {
             // Read from the socket's peer and its parents: the request
             // carries nothing.
             WindowsRequest::Inside => {
-                inc.reply(reach::inside(&facts, inc.peer_pid, &reach::parent_of));
+                let peer = inc.peer_pid;
+                inc.reply(reach::inside(&facts, peer, &reach::parent_of));
                 return;
             }
             WindowsRequest::Promote(p) => p,

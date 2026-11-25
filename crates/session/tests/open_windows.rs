@@ -157,7 +157,8 @@ impl Desk {
                             continue;
                         }
                         WindowsRequest::Inside => {
-                            inc.reply(reach::inside(&s.windows, inc.peer_pid, &reach::parent_of));
+                            let peer = inc.peer_pid;
+                            inc.reply(reach::inside(&s.windows, peer, &reach::parent_of));
                             continue;
                         }
                         WindowsRequest::Promote(ask) => ask.clone(),
