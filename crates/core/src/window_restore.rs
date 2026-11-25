@@ -627,7 +627,7 @@ pub enum Step {
     Done,
 }
 
-/// One restore, window by window. The shell opens what [`next`](Self::next)
+/// One restore, window by window. The shell opens what [`step`](Self::step)
 /// says and waits for the window to be on screen (or
 /// [`NEXT_WINDOW_WAIT`]) before it asks again.
 #[derive(Clone, Debug)]
@@ -671,7 +671,7 @@ impl Run {
 
     /// The next step. A session window whose session is gone or dormant
     /// is noted and passed over here.
-    pub fn next(&mut self) -> Step {
+    pub fn step(&mut self) -> Step {
         loop {
             let Some(w) = self.queue.front() else {
                 return Step::Done;

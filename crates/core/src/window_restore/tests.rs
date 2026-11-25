@@ -974,19 +974,19 @@ fn a_run_hands_out_one_window_at_a_time() {
     );
     let mut run = Run::new(plan(&[&d], 16), Resurrect::Ask);
     assert_eq!(run.left(), 5);
-    assert_eq!(step_name(&run.next()), "plain a");
+    assert_eq!(step_name(&run.step()), "plain a");
     run.opened();
     // The list is asked for once, when the first session window is due.
-    assert_eq!(step_name(&run.next()), "list");
-    assert_eq!(step_name(&run.next()), "list");
+    assert_eq!(step_name(&run.step()), "list");
+    assert_eq!(step_name(&run.step()), "list");
     run.sessions_listed(Ok(vec![info("api", false), info("old", true)]));
-    assert_eq!(step_name(&run.next()), "session api true false");
+    assert_eq!(step_name(&run.step()), "session api true false");
     run.opened();
     // The session that is gone and the dormant one are passed over.
-    assert_eq!(step_name(&run.next()), "plain b");
+    assert_eq!(step_name(&run.step()), "plain b");
     run.failed(Note::NotOpened);
-    assert_eq!(step_name(&run.next()), "done");
-    assert_eq!(step_name(&run.next()), "done");
+    assert_eq!(step_name(&run.step()), "done");
+    assert_eq!(step_name(&run.step()), "done");
     let s = run.summary();
     assert_eq!((s.found, s.restored), (6, 2));
     assert_eq!(
@@ -1006,11 +1006,11 @@ fn a_run_hands_out_one_window_at_a_time() {
 fn a_run_without_a_daemon_skips_its_session_windows_with_the_reason() {
     let d = doc(1, NOW, vec![session("api"), plain("a", &[&[1]])]);
     let mut run = Run::new(plan(&[&d], 16), Resurrect::Shells);
-    assert_eq!(step_name(&run.next()), "list");
+    assert_eq!(step_name(&run.step()), "list");
     run.sessions_listed(Err("the daemon did not start".into()));
-    assert_eq!(step_name(&run.next()), "plain a");
+    assert_eq!(step_name(&run.step()), "plain a");
     run.opened();
-    assert_eq!(step_name(&run.next()), "done");
+    assert_eq!(step_name(&run.step()), "done");
     assert_eq!(
         run.summary().notes,
         [Note::SessionRefused {
@@ -1036,7 +1036,7 @@ fn a_report_counts_once_and_only_for_a_step() {
     run.failed(Note::NotOpened);
     assert_eq!(run.summary().restored, 0);
     assert!(run.summary().notes.is_empty());
-    assert_eq!(step_name(&run.next()), "plain a");
+    assert_eq!(step_name(&run.step()), "plain a");
     run.opened();
     run.opened();
     run.failed(Note::NotOpened);
@@ -1048,7 +1048,7 @@ fn a_report_counts_once_and_only_for_a_step() {
     let _first = p.take_first_plain();
     let mut run = Run::new(p, Resurrect::Shells);
     run.opened_in_place();
-    assert_eq!(step_name(&run.next()), "done");
+    assert_eq!(step_name(&run.step()), "done");
     assert_eq!(run.summary().text("term"), None);
 }
 

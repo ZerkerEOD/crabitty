@@ -658,7 +658,7 @@ fn with_run<R>(app: &App, f: impl FnOnce(&mut Running) -> R) -> Option<R> {
 
 /// The next window of the restore, or its end.
 fn advance(app: &Rc<App>) {
-    let Some(step) = with_run(app, |r| r.sessions.is_none().then(|| r.run.next())).flatten() else {
+    let Some(step) = with_run(app, |r| r.sessions.is_none().then(|| r.run.step())).flatten() else {
         return;
     };
     let opened = match step {
