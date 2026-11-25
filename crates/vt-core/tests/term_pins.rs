@@ -429,11 +429,8 @@ fn random_output_resizes_and_pins() {
 }
 
 /// A resize of a 10 000 row grid with no pin and with a full table. Not a
-/// pass or fail: it prints both times. Run in release:
-///
-/// ```text
-/// cargo test --release -p crabitty-vt-core --test term_pins -- --ignored --nocapture
-/// ```
+/// pass or fail: it prints both times. Run this test file of this crate in
+/// release, with `--ignored --nocapture`.
 #[test]
 #[ignore = "timing measurement; run in release with --ignored --nocapture"]
 fn resize_time_with_and_without_pins() {
