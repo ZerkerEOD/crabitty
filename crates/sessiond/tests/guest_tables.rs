@@ -1,0 +1,458 @@
+//! What a peer from another account may send and is sent, decided kind
+//! by kind. Each message kind of the protocol stands in exactly one of the
+//! two lists of its direction; a new kind is in neither, and the test
+//! fails until somebody decides it. The lists are checked against the
+//! daemon's own (`conn::guest_may_send`, `conn::guest_may_receive`,
+//! `intents::guest_intent_allowed`) with one sample of every kind: the
+//! samples of the wire fixtures.
+
+use std::collections::BTreeSet;
+
+use crabitty_session_proto::{Message, kind_of, kind_table};
+use crabitty_sessiond::conn::{guest_may_receive, guest_may_send};
+use crabitty_sessiond::intents::guest_intent_allowed;
+
+#[path = "../../session-proto/tests/support/samples.rs"]
+#[allow(dead_code)]
+mod samples;
+
+/// What a guest may send: the requests of a client that watches and types
+/// in the session it was given, and nothing that manages the daemon.
+const MAY_SEND: &[&str] = &[
+    "Ping",
+    "Pong",
+    "Bye",
+    "Error",
+    "ListSessions",
+    "Attach",
+    "Detach",
+    "Intent",
+    "ClientArea",
+    "Presence",
+    "ViewMode",
+    "IndependentFocus",
+    "Subscribe",
+    "Unsubscribe",
+    "Ack",
+    "HistoryRequest",
+    "ResyncRequest",
+    "BlobRequest",
+    "CommandsRequest",
+    "Input",
+];
+
+/// What a guest may not send.
+const MAY_NOT_SEND: &[&str] = &[
+    "ClientHello",
+    "ServerHello",
+    "Refused",
+    "Done",
+    "SessionList",
+    "NewSession",
+    "Created",
+    "Attached",
+    "DetachClients",
+    "KillSession",
+    "RenameSession",
+    "KillServer",
+    "Resurrect",
+    "IntentResult",
+    "LayoutUpdate",
+    "SessionSize",
+    "PaneMeta",
+    "TrayPreview",
+    "ClipboardWrite",
+    "ClipboardRead",
+    "ClipboardAnswer",
+    "Notify",
+    "ConfirmRequest",
+    "ConfirmAnswer",
+    "ListProfiles",
+    "Profiles",
+    "EventsSubscribe",
+    "EventNotice",
+    "WatchRequest",
+    "WatchGranted",
+    "HookCall",
+    "HookReply",
+    "IdentityRequest",
+    "IdentityKey",
+    "WatchInstall",
+    "Unwatch",
+    "UnwatchHost",
+    "RelayEnroll",
+    "RelayStatus",
+    "RelayStatusReply",
+    "NotifyTest",
+    "SecretSet",
+    "SecretDelete",
+    "TmuxAdopt",
+    "VerifyLog",
+    "LogVerdict",
+    "SetSizePolicy",
+    "TmuxPane",
+    "TmuxPaneIs",
+    "PairRequest",
+    "Paired",
+    "InviteCreate",
+    "Invitation",
+    "InviteCancel",
+    "DeviceAdd",
+    "DeviceProof",
+    "Proof",
+    "DevicesList",
+    "Devices",
+    "DeviceSet",
+    "DeviceRevoke",
+    "EnrollNonce",
+    "Nonce",
+    "EnrollOverSsh",
+    "RotateDeviceKey",
+    "DaemonRotation",
+    "RotationAck",
+    "WatchPaired",
+    "WatchPairedGranted",
+    "PushTarget",
+    "NotifyEpoch",
+    "TicketRenew",
+    "TicketIssued",
+    "IdentityRequest2",
+    "Dial",
+    "Dialed",
+    "DaemonInfo",
+    "DaemonInfoReply",
+    "PairVia",
+    "PairedVia",
+    "PairViaCheck",
+    "ServiceSet",
+    "ServiceClear",
+    "ServiceStatus",
+    "ServiceStatusReply",
+    "GrantDeposit",
+    "GrantNeeds",
+    "GrantNeedsReply",
+    "BrokerLinkStatus",
+    "BrokerLinkStatusReply",
+    "JoinDeposit",
+    "SyncStatus",
+    "SyncStatusReply",
+    "JoinFetch",
+    "JoinWrap",
+    "ManagedApply",
+    "ManagedApplied",
+    "SyncNow",
+    "SyncRotate",
+    "SyncRecovery",
+    "RecoveryCode",
+    "SyncInvite",
+    "SyncInviteUri",
+    "SyncJoin",
+    "JoinMint",
+    "JoinMinted",
+    "RotateDaemonKey",
+    "DaemonKeyRotation",
+    "RotateRoute",
+    "KnownDaemons",
+    "KnownDaemonsReply",
+    "DeviceLeave",
+    "NotifyEpochAck",
+    "RotateOwnKey",
+    "OwnKeyRotation",
+    "WhereAmI",
+    "Here",
+    "Nowhere",
+    "CommandsReply",
+    "CallError",
+    "CallCancel",
+    "Snapshot",
+    "Output",
+    "PaneGone",
+    "HistoryPage",
+    "BlobChunk",
+    "ChannelOpen",
+    "ChannelOpened",
+    "ChannelRefused",
+    "ChannelData",
+    "ChannelClose",
+];
+
+/// What a guest is sent: the hello's answer, its own session's layout,
+/// screens and history, and the answers to what it may ask.
+const IS_SENT: &[&str] = &[
+    "ServerHello",
+    "Refused",
+    "Ping",
+    "Pong",
+    "Bye",
+    "Error",
+    "SessionList",
+    "Attached",
+    "LayoutUpdate",
+    "SessionSize",
+    "PaneMeta",
+    "TrayPreview",
+    "IntentResult",
+    "CommandsReply",
+    "CallError",
+    "Snapshot",
+    "Output",
+    "PaneGone",
+    "HistoryPage",
+    "BlobChunk",
+];
+
+/// What a guest is never sent: the owner's clipboard, notifications,
+/// prompts and events, and every answer to a request it may not make.
+const IS_NEVER_SENT: &[&str] = &[
+    "ClientHello",
+    "Done",
+    "ListSessions",
+    "NewSession",
+    "Created",
+    "Attach",
+    "Detach",
+    "DetachClients",
+    "KillSession",
+    "RenameSession",
+    "KillServer",
+    "Resurrect",
+    "Intent",
+    "ClientArea",
+    "Presence",
+    "ViewMode",
+    "IndependentFocus",
+    "Subscribe",
+    "Unsubscribe",
+    "Ack",
+    "HistoryRequest",
+    "ResyncRequest",
+    "BlobRequest",
+    "ClipboardWrite",
+    "ClipboardRead",
+    "ClipboardAnswer",
+    "Notify",
+    "ConfirmRequest",
+    "ConfirmAnswer",
+    "ListProfiles",
+    "Profiles",
+    "EventsSubscribe",
+    "EventNotice",
+    "WatchRequest",
+    "WatchGranted",
+    "HookCall",
+    "HookReply",
+    "IdentityRequest",
+    "IdentityKey",
+    "WatchInstall",
+    "Unwatch",
+    "UnwatchHost",
+    "RelayEnroll",
+    "RelayStatus",
+    "RelayStatusReply",
+    "NotifyTest",
+    "SecretSet",
+    "SecretDelete",
+    "TmuxAdopt",
+    "VerifyLog",
+    "LogVerdict",
+    "SetSizePolicy",
+    "TmuxPane",
+    "TmuxPaneIs",
+    "PairRequest",
+    "Paired",
+    "InviteCreate",
+    "Invitation",
+    "InviteCancel",
+    "DeviceAdd",
+    "DeviceProof",
+    "Proof",
+    "DevicesList",
+    "Devices",
+    "DeviceSet",
+    "DeviceRevoke",
+    "EnrollNonce",
+    "Nonce",
+    "EnrollOverSsh",
+    "RotateDeviceKey",
+    "DaemonRotation",
+    "RotationAck",
+    "WatchPaired",
+    "WatchPairedGranted",
+    "PushTarget",
+    "NotifyEpoch",
+    "TicketRenew",
+    "TicketIssued",
+    "IdentityRequest2",
+    "Dial",
+    "Dialed",
+    "DaemonInfo",
+    "DaemonInfoReply",
+    "PairVia",
+    "PairedVia",
+    "PairViaCheck",
+    "ServiceSet",
+    "ServiceClear",
+    "ServiceStatus",
+    "ServiceStatusReply",
+    "GrantDeposit",
+    "GrantNeeds",
+    "GrantNeedsReply",
+    "BrokerLinkStatus",
+    "BrokerLinkStatusReply",
+    "JoinDeposit",
+    "SyncStatus",
+    "SyncStatusReply",
+    "JoinFetch",
+    "JoinWrap",
+    "ManagedApply",
+    "ManagedApplied",
+    "SyncNow",
+    "SyncRotate",
+    "SyncRecovery",
+    "RecoveryCode",
+    "SyncInvite",
+    "SyncInviteUri",
+    "SyncJoin",
+    "JoinMint",
+    "JoinMinted",
+    "RotateDaemonKey",
+    "DaemonKeyRotation",
+    "RotateRoute",
+    "KnownDaemons",
+    "KnownDaemonsReply",
+    "DeviceLeave",
+    "NotifyEpochAck",
+    "RotateOwnKey",
+    "OwnKeyRotation",
+    "WhereAmI",
+    "Here",
+    "Nowhere",
+    "CommandsRequest",
+    "CallCancel",
+    "Input",
+    "ChannelOpen",
+    "ChannelOpened",
+    "ChannelRefused",
+    "ChannelData",
+    "ChannelClose",
+];
+
+/// The intents a guest that may write may send: the layout of the session
+/// it shares.
+const INTENTS: &[&str] = &[
+    "NewTab",
+    "CloseTab",
+    "GotoTab",
+    "MoveTab",
+    "RenameTab",
+    "DuplicateTab",
+    "Split",
+    "ClosePane",
+    "FocusPane",
+    "FocusDirection",
+    "CyclePane",
+    "ResizePane",
+    "DragDivider",
+    "Equalize",
+    "ToggleZoom",
+    "Park",
+    "RestoreParked",
+    "DismissParked",
+    "UndoPark",
+    "ToggleTraySeen",
+    "Job",
+    "RespawnPane",
+    "SetMonitor",
+];
+
+/// The intents that manage the session itself: never from a guest.
+const INTENTS_REFUSED: &[&str] = &["RenameSession", "SetSizePolicy"];
+
+fn check(direction: &str, yes: &[&str], no: &[&str], decided: fn(&Message) -> bool) {
+    let mut seen = BTreeSet::new();
+    for m in samples::all() {
+        let (_, _, name) = kind_of(&m);
+        assert!(seen.insert(name), "{name}: two kinds share the name");
+        assert!(
+            yes.contains(&name) != no.contains(&name),
+            "{name} ({direction}): name it in exactly one of the two lists, \
+             after deciding whether a peer from another account may have it"
+        );
+        assert_eq!(decided(&m), yes.contains(&name), "{name} ({direction})");
+    }
+    // Every kind of the protocol was looked at, and no name is left over
+    // from a kind that is gone.
+    for (_, _, name) in kind_table() {
+        assert!(seen.contains(name), "{name} has no sample");
+    }
+    for name in yes.iter().chain(no) {
+        assert!(seen.contains(name), "{name} is not a message kind");
+    }
+    assert_eq!(yes.len() + no.len(), seen.len(), "a name is listed twice");
+}
+
+#[test]
+fn every_kind_is_decided_for_what_a_guest_may_send() {
+    check("to the daemon", MAY_SEND, MAY_NOT_SEND, guest_may_send);
+}
+
+#[test]
+fn every_kind_is_decided_for_what_a_guest_is_sent() {
+    check("to the guest", IS_SENT, IS_NEVER_SENT, guest_may_receive);
+}
+
+/// A guest asks for nothing whose answer it would not be sent, and is
+/// sent no request of the daemon that it may not answer.
+#[test]
+fn the_two_directions_fit_together() {
+    for (request, answer) in [
+        ("ListSessions", "SessionList"),
+        ("Attach", "Attached"),
+        ("Intent", "IntentResult"),
+        ("HistoryRequest", "HistoryPage"),
+        ("BlobRequest", "BlobChunk"),
+        ("CommandsRequest", "CommandsReply"),
+        ("Ping", "Pong"),
+    ] {
+        assert!(MAY_SEND.contains(&request), "{request}");
+        assert!(IS_SENT.contains(&answer), "{answer}");
+    }
+    for (request, answer) in [
+        ("ClipboardRead", "ClipboardAnswer"),
+        ("ConfirmRequest", "ConfirmAnswer"),
+        ("EventNotice", "EventsSubscribe"),
+        ("Created", "NewSession"),
+        ("Profiles", "ListProfiles"),
+    ] {
+        assert!(IS_NEVER_SENT.contains(&request), "{request}");
+        assert!(MAY_NOT_SEND.contains(&answer), "{answer}");
+    }
+}
+
+#[test]
+fn every_intent_is_decided_for_a_guest() {
+    let mut seen = BTreeSet::new();
+    for i in samples::intents() {
+        let text = format!("{i:?}");
+        let name = text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            INTENTS.contains(&name.as_str()) != INTENTS_REFUSED.contains(&name.as_str()),
+            "{name}: name it in exactly one of the two lists"
+        );
+        assert_eq!(
+            guest_intent_allowed(&i),
+            INTENTS.contains(&name.as_str()),
+            "{name}"
+        );
+        seen.insert(name);
+    }
+    assert_eq!(
+        seen.len(),
+        INTENTS.len() + INTENTS_REFUSED.len(),
+        "{seen:?}"
+    );
+}
