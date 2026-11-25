@@ -51,6 +51,10 @@ use std::time::{Duration, Instant};
 /// the loser's command ran on the winner's server and died with it.
 const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
 
+/// Windows that come back at the next start (`smoke/restore.rs`).
+#[path = "smoke/restore.rs"]
+mod restore;
+
 /// The child: opens the window and runs the plan from the environment.
 #[test]
 fn smoke_child() {
