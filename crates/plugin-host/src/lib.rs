@@ -65,6 +65,9 @@ pub mod service_windows;
 pub mod service_worker;
 pub mod storage;
 pub mod wasi;
+pub mod window_calls;
+#[cfg(test)]
+mod window_tests;
 pub mod worker;
 
 pub use bridge::{HostMode, HostOptions, PluginHost};

@@ -348,6 +348,9 @@ pub struct ExtState {
     pub no_bus_export: AtomicBool,
     /// The plugin does not export `terminal2-guest`.
     pub no_t2_export: AtomicBool,
+    /// Windows (API 1.2): rate limits, the windows the plugin opened, and
+    /// its window events.
+    pub windows: crate::window_calls::PluginWindows,
 }
 
 impl Default for ExtState {
@@ -364,6 +367,7 @@ impl Default for ExtState {
             net_call: Arc::default(),
             no_bus_export: AtomicBool::new(false),
             no_t2_export: AtomicBool::new(false),
+            windows: crate::window_calls::PluginWindows::default(),
         }
     }
 }

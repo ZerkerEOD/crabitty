@@ -1245,7 +1245,7 @@ impl settings::Host for PluginCtx {
 /// shim. Built once per engine.
 pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<PluginCtx>> {
     let mut linker = Linker::new(engine);
-    crate::bindings::plugin::PluginExt::add_to_linker::<
+    crate::bindings::plugin::PluginExt2::add_to_linker::<
         PluginCtx,
         wasmtime::component::HasSelf<PluginCtx>,
     >(&mut linker, |c| c)?;
