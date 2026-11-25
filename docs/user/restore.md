@@ -18,6 +18,9 @@ been checked by hand on every desktop, and the page says where that matters.
 - The profile of each pane. If the profile no longer exists, the pane uses the default profile
   and says so.
 - The size of the window in columns and rows, and whether it was maximised or full screen.
+- A full screen window comes back on the monitor it was on, if that monitor is connected.
+- On Hyprland, the workspace of each window, and for a floating window its position and its
+  size. See "Workspaces and monitors" below for what other desktops can and cannot do.
 - The name of a window, if you gave it one and no open window has that name.
 - A session window is attached to its session again. The programs in a session never stopped,
   because the session daemon kept them running.
@@ -29,8 +32,8 @@ been checked by hand on every desktop, and the page says where that matters.
   profile's program instead: "A command ran here before. It was not started again."
 - The text that was on screen and the scrollback of plain windows.
 - Panes that were parked in the tray of a plain window.
-- The workspace, the monitor and the position of a window. The setting `restore.placement`
-  already accepts `"full"`, but for now it does the same as `"state"`.
+- The workspace and the position of a window on any desktop other than Hyprland. On GNOME
+  under Wayland this is not possible at all; see "Workspaces and monitors" below.
 - Windows that were attached to a session on another host, and windows that showed a tmux
   session. They are counted in the note described below, and you open them again yourself.
 - A session that no longer exists. The note names it.
@@ -59,6 +62,74 @@ The bar never takes the keyboard. You can go on typing and answer it later, or n
 If windows could not all be brought back, the last restored window shows one note that says
 how many came back and why the others did not. The note stays until you dismiss it.
 
+## Workspaces and monitors
+
+With `restore.placement = "full"`, which is the default, a window can also come back in its
+place on the desktop. How much of that is possible depends on the desktop: every desktop has
+its own way to move a window, and some give an application no way at all.
+
+### Hyprland
+
+This needs Hyprland 0.55 or newer.
+
+- A window is put back on the workspace it was on. That can be a numbered workspace, a named
+  one or a special one.
+- A floating window floats again, at the position and with the size in pixels it had.
+- A tiled window gets its workspace only. Where it sits there is decided by Hyprland's layout.
+- A maximised or full screen window gets its workspace and is maximised or full screen again.
+
+The window is moved after it has appeared. You can therefore see it on the workspace you are
+on for a moment before it goes to its own. The workspace you are looking at is not switched.
+
+While the application runs, it follows its windows: when you move a window to another
+workspace, or make it float or tile again, that is what the next start brings back. One thing
+is not followed: if you drag a floating window to another spot on the same workspace, the
+position from the last change of workspace or floating state is the one that is kept.
+
+To do this, the application talks to Hyprland through Hyprland's own two sockets in your
+runtime folder. It asks which windows are its own, and it moves only those. It does this only
+with `restore.placement = "full"` and only while windows are recorded.
+
+If Hyprland is older than 0.55, or does not answer, or answers with something the application
+does not understand, the windows come back without their workspace and the application leaves
+Hyprland alone until its next start. The settings window says which of these is the case.
+
+This part has automated tests that run against a stand-in for Hyprland. It has not yet been
+checked by hand on a running Hyprland.
+
+### GNOME on Wayland
+
+On GNOME under Wayland an application cannot choose the workspace or the position of its
+windows. The desktop decides both, and it offers applications no way to ask. So on GNOME the
+windows come back with their size, and maximised or full screen, on the workspace you are on.
+No setting changes this.
+
+### Other desktops
+
+For sway, i3, KDE and desktops that use X11, putting a window back on its workspace is not
+built yet. The windows come back with their size, and maximised or full screen, on the
+workspace you are on.
+
+### Monitors
+
+The monitor a window is on is recorded on every desktop, by the name of its connector, for
+example `DP-1`.
+
+- A full screen window comes back full screen on that monitor.
+- If the monitor is no longer connected, the window opens where the desktop puts it. A window
+  that was full screen is then maximised, and a floating window on Hyprland keeps its size but
+  not its position.
+- On Hyprland, a window whose workspace is not known goes to the monitor it was on.
+
+### When a window cannot be put back
+
+- Windows that were recorded under another desktop keep their size and state. Their workspace
+  and position are ignored, because they mean nothing on this desktop.
+- If the desktop did not put a window back where it was, the note at the end of the restore
+  says so, for example: "One window could not be put back where it was."
+
+The settings window shows, under `restore.placement`, what the desktop you are on can do.
+
 ## Settings
 
 ```toml
@@ -79,9 +150,15 @@ max_windows = 16
 With `"always"`, a start that asks for something of its own, such as a command, a folder, a
 profile or a session, opens that window and shows the question instead of restoring.
 
-`restore.placement` sets how much of a window's place is put back: `"full"` and `"state"` put
-back the size and whether the window was maximised or full screen, `"off"` opens every window
-at the configured size.
+`restore.placement` sets how much of a window's place is put back:
+
+| Value | What comes back |
+|---|---|
+| `"full"` | The size, whether the window was maximised or full screen, the monitor of a full screen window, and where the desktop allows it the workspace and the position. This is the default. |
+| `"state"` | The size and whether the window was maximised or full screen. The application does not talk to the desktop about workspaces. |
+| `"off"` | Nothing. Every window opens at the configured size. |
+
+A change to `restore.placement` in the configuration file takes effect at once.
 
 `restore.max_windows` is the largest number of windows one start brings back, from 1 to 64.
 Windows beyond it are counted in the note and are not kept.
@@ -115,8 +192,10 @@ to restore these windows failed." You can still choose Restore.
 While the application runs, it keeps one small file that lists its windows, in the folder
 `windows` inside the application's state folder (`$XDG_STATE_HOME/crabitty`, usually
 `~/.local/state/crabitty`). The file holds the layout of each window, the folder and the
-profile of each pane, and the names of sessions. It holds no screen text, no command and no
-environment. Only your user can read it.
+profile of each pane, and the names of sessions. It also holds the monitor each window is on
+and, on Hyprland, its workspace and whether it floats, with the position and the size of a
+floating window. It holds no screen text, no command and no environment. Only your user can
+read it.
 
 A process started with `--config`, with a setting on the command line (`-o`), with a start-up
 trace or with a time to exit keeps no such file and restores nothing.
