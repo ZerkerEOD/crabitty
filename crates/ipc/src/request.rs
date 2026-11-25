@@ -678,6 +678,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn apply(path: &[u8]) -> Result<Validated, String> {
         validate(Request::LayoutApply {
             path: OsBytes(path.to_vec()),
@@ -710,6 +711,10 @@ mod tests {
         let mut longest = vec![b'/'];
         longest.resize(crate::MAX_LAYOUT_PATH_BYTES, b'a');
         assert!(apply(&longest).is_ok());
+    }
+
+    #[test]
+    fn the_request_to_save_a_layout_validates() {
         assert_eq!(
             save(Some("default-1")).unwrap(),
             Validated::Layout(LayoutRequest::Save(SaveLayout {
@@ -735,6 +740,10 @@ mod tests {
         ] {
             assert!(apply(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
         }
+    }
+
+    #[test]
+    fn a_hostile_window_name_to_save_is_refused() {
         let long = "n".repeat(crate::MAX_WINDOW_NAME_BYTES + 1);
         for bad in [
             "",
