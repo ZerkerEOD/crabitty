@@ -624,6 +624,54 @@ fn a_detached_window_is_recorded_as_its_session_until_it_closes() {
     assert!(written().windows.is_empty());
 }
 
+/// A quit keeps its windows in the record. A window that cannot hand its
+/// programs over stays open: the quit is over, and the window is recorded
+/// again as any open window is, so that closing it later removes it.
+#[test]
+fn a_quit_the_window_cannot_follow_is_over_and_recording_goes_on() {
+    use crate::window_registry::{WindowKind, decode, now_ms};
+    let plan = Plan {
+        end: End::Failed,
+        ..Plan::default()
+    };
+    let mut r = Rig::new(plan, &[ECHO]);
+    let process = crate::instance::ProcessState::with_manual_registry();
+    let rec = process.window_registry();
+    rec.enable(&r.home.0.join("state"))
+        .expect("recording starts");
+    r.w.share_process_state(process.clone());
+    r.w.record_window();
+    let echo = r.w.focused_pane();
+    r.ready(echo, "ready");
+    let file = r.home.0.join("state/windows").join(format!(
+        "{}.reg",
+        rec.instance_id().expect("recording is on").to_hex()
+    ));
+    let read = || decode(&std::fs::read(&file).expect("a record")).expect("a valid record");
+    let written = || {
+        rec.run_due_at(Instant::now() + Duration::from_secs(600), now_ms())
+            .expect("the write");
+        read()
+    };
+    assert_eq!(written().windows.len(), 1);
+
+    // The answer to the quit question is Detach; the daemon refuses.
+    r.w.quit_close(&mut r.host, Some(crate::CloseChoice::Detach));
+    assert_eq!(rec.next_deadline(), None, "a quit arms no write");
+    r.settled();
+    assert_eq!(r.w.banner(), Some("The session could not be started."));
+    assert!(!r.host.closed);
+    assert!(!r.w.is_session());
+    // The window stayed: a write is due again and the window is in it.
+    assert!(rec.next_deadline().is_some());
+    let after = written();
+    assert_eq!(after.windows.len(), 1);
+    assert!(matches!(after.windows[0].kind, WindowKind::Plain { .. }));
+    // Closed on its own later, it leaves the record.
+    r.w.shutdown();
+    assert!(written().windows.is_empty());
+}
+
 /// Every step before the end fails once: the window is as it was, says
 /// why, and the keys typed meanwhile reach the program once, in order.
 #[test]

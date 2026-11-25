@@ -1178,6 +1178,7 @@ mod linux {
                         let _ = r.tx.send(HandoverReport::Failed(why.clone()));
                     }
                     self.show_banner(why, BannerKind::Warning);
+                    self.record_stayed();
                 }
                 Outcome::Bound {
                     name,
@@ -1204,6 +1205,7 @@ mod linux {
                             ),
                             BannerKind::Warning,
                         );
+                        self.record_stayed();
                         return;
                     }
                     self.record_handed_over(&name);

@@ -1640,6 +1640,52 @@ mod recording {
     }
 
     #[test]
+    fn a_quit_that_does_not_finish_goes_on_recording() {
+        let (dir, rec) = started("quit-stopped");
+        let folder = Folder::new("/srv");
+        for n in 1..=3 {
+            rec.window_changed(
+                WindowId(n),
+                window(&format!("w{n}"), &[n], &folder),
+                Mark::Dirty,
+            );
+        }
+        rec.note_focus(WindowId(1));
+        assert!(pass(&rec, NOW));
+
+        // Without a quit before it, nothing happens.
+        rec.quit_stopped();
+        assert_eq!(rec.next_deadline(), None);
+
+        // The application quits; one window closes, the others cannot.
+        rec.quitting();
+        rec.window_closed_by_user(WindowId(1));
+        rec.window_closed_by_user(WindowId(1));
+        assert_eq!(rec.next_deadline(), None);
+        assert_eq!(record(&dir, &rec).windows.len(), 3);
+
+        // The quit is over: the window that closed leaves the record.
+        rec.quit_stopped();
+        assert!(rec.next_deadline().is_some());
+        assert!(pass(&rec, NOW + 1));
+        let doc = record(&dir, &rec);
+        assert_eq!(doc.windows.len(), 2);
+        assert!(doc.windows.iter().all(|w| !w.focused));
+
+        // Recording goes on as before, and a later quit keeps again.
+        rec.window_closed_by_user(WindowId(2));
+        assert!(pass(&rec, NOW + 2));
+        assert_eq!(record(&dir, &rec).windows.len(), 1);
+        rec.quitting();
+        rec.window_closed_by_user(WindowId(3));
+        rec.shutdown();
+        let path = dir
+            .join("windows")
+            .join(format!("{}.reg", doc.instance.to_hex()));
+        assert_eq!(decode(&fs::read(path).unwrap()).unwrap().windows.len(), 1);
+    }
+
+    #[test]
     fn a_window_detached_on_its_own_leaves_and_one_kept_open_changes_kind() {
         let (dir, rec) = started("detach");
         let folder = Folder::new("/srv");

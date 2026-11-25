@@ -96,6 +96,20 @@ impl TerminalWindow {
             .window_closed_by_user(self.id);
     }
 
+    /// The application quits and this window is about to close or to
+    /// hand its programs over: the windows open now stay in the record.
+    pub(super) fn record_quitting(&self) {
+        self.process.window_registry().quitting();
+    }
+
+    /// This window stays open although it was asked to close. If that was
+    /// part of the application quitting, the quit is over and recording
+    /// goes on; either way the window reports itself again.
+    pub(super) fn record_stayed(&self) {
+        self.process.window_registry().quit_stopped();
+        self.record(Mark::Dirty);
+    }
+
     /// Every pane of this window now runs in the local session `name`.
     #[cfg(target_os = "linux")]
     pub(super) fn record_handed_over(&self, name: &str) {

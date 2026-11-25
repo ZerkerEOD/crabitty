@@ -449,6 +449,9 @@ struct Core {
     input_at: Option<Instant>,
     /// The application is quitting: the record is kept as it is.
     frozen: bool,
+    /// The windows that closed since the application began to quit. They
+    /// leave the record if the quit does not finish.
+    closed: Vec<WindowId>,
     generation: u64,
     thread: bool,
     stop: bool,
@@ -690,6 +693,7 @@ impl Recorder {
         }
         let mut core = lock(&self.inner.core);
         core.frozen = false;
+        core.closed.clear();
         core.stop = false;
         self.inner.on.store(true, Ordering::Relaxed);
         Ok(())
@@ -709,6 +713,7 @@ impl Recorder {
         {
             let mut core = lock(&self.inner.core);
             core.entries.clear();
+            core.closed.clear();
             core.adopted.clear();
             core.focused = None;
             core.dirty_at = None;
@@ -838,14 +843,18 @@ impl Recorder {
     }
 
     /// The user closed this window on its own, or detached it on its
-    /// own: it leaves the record. Ignored once the application is
-    /// quitting.
+    /// own: it leaves the record. Once the application is quitting the
+    /// window stays in the record, unless the quit does not finish
+    /// ([`quit_stopped`](Self::quit_stopped)).
     pub fn window_closed_by_user(&self, id: WindowId) {
         if !self.is_on() {
             return;
         }
         let mut core = lock(&self.inner.core);
         if core.frozen {
+            if !core.closed.contains(&id) {
+                core.closed.push(id);
+            }
             return;
         }
         let before = core.entries.len();
@@ -902,6 +911,29 @@ impl Recorder {
             core.draft()
         };
         let _ = self.inner.write(draft, now_ms(), false);
+    }
+
+    /// A window stayed open although the application was quitting (its
+    /// programs could not be moved, or its question was not answered):
+    /// the quit is over and recording goes on. The windows that closed in
+    /// between leave the record, as windows closed on their own do; the
+    /// window that stayed reports itself afterwards. Nothing happens
+    /// unless [`quitting`](Self::quitting) was called before.
+    pub fn quit_stopped(&self) {
+        if !self.is_on() {
+            return;
+        }
+        let mut core = lock(&self.inner.core);
+        if !core.frozen {
+            return;
+        }
+        core.frozen = false;
+        let closed = std::mem::take(&mut core.closed);
+        core.entries.retain(|e| !closed.contains(&e.id));
+        if core.focused.is_some_and(|id| closed.contains(&id)) {
+            core.focused = None;
+        }
+        self.mark_dirty(&mut core);
     }
 
     /// The process is ending in order: what is due is written, the thread

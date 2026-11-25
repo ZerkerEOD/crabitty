@@ -518,6 +518,11 @@ impl TerminalWindow {
     /// With Detach a window that cannot be detached closes and its
     /// programs end, as the question said.
     pub fn quit_close(&mut self, host: &mut dyn Host, choice: Option<CloseChoice>) {
+        if choice != Some(CloseChoice::Cancel) {
+            // Before anything closes: the windows open now are what the
+            // next start brings back.
+            self.record_quitting();
+        }
         match choice {
             Some(CloseChoice::Cancel) => {}
             Some(CloseChoice::Detach) => {
@@ -549,7 +554,7 @@ impl TerminalWindow {
                 }
                 // Its question was not asked (the setting changed in
                 // between): the window stays.
-                Step::Ask => {}
+                Step::Ask => self.record_stayed(),
             },
         }
     }
@@ -590,6 +595,7 @@ impl TerminalWindow {
                 format!("This window cannot be detached: {why}."),
                 BannerKind::Warning,
             );
+            self.record_stayed();
             host.request_redraw();
         }
     }
