@@ -24,6 +24,8 @@ use crate::action::{ActionError, Entry};
 use crate::host::ConfirmRequest;
 use crate::layout::{PaneId, TabId, WindowId};
 
+pub mod windows;
+
 /// What the core hands the host when it starts.
 pub struct BridgeStart {
     /// Wakes the UI thread when requests are queued.
@@ -114,6 +116,31 @@ pub trait PluginBridge: Send {
     /// why none did. Default: ignored.
     fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
         let _ = (plugin, token, result);
+    }
+
+    /// The calls about windows plugins made since the last drain (plugin
+    /// API 1.2), each checked by the host: the plugin, the reply token and
+    /// the call. They are no [`PluginRequest`]s: only a shell with windows
+    /// can carry them out. Default: none.
+    fn take_window_calls(&mut self) -> Vec<(String, u64, windows::WindowCall)> {
+        Vec::new()
+    }
+
+    /// The answer to a call of [`PluginBridge::take_window_calls`], and to
+    /// a [`PluginRequest::OpenPane`] that asked for a new window. Default:
+    /// ignored.
+    fn window_reply(
+        &mut self,
+        plugin: &str,
+        token: u64,
+        result: Result<windows::WindowAnswer, windows::WindowError>,
+    ) {
+        let _ = (plugin, token, result);
+    }
+
+    /// Something happened to a window. Never blocks. Default: ignored.
+    fn window_event(&mut self, event: windows::WindowEvent) {
+        let _ = event;
     }
 
     /// The grants file changed in this process (the plugins page revoked
@@ -1160,6 +1187,12 @@ pub trait PaneAccess: Send + Sync {
     /// sessions it is attached to), for `sessions.list-sessions` and
     /// `pane-info2`. Default: none (a GUI without sessions).
     fn sessions(&self) -> Vec<SessionSnapshot> {
+        Vec::new()
+    }
+
+    /// The windows of this process (plugin API 1.2). Default: none (the
+    /// session daemon has no windows).
+    fn windows(&self) -> Vec<windows::WindowSnapshot> {
         Vec::new()
     }
 
