@@ -350,7 +350,10 @@ impl App {
         let target = sys::hwnd_raw(self.hwnd);
         // `OpenSession` (IPC version 2, remote-sessions 8.3) is queued for
         // `ipc`.
-        let options = crabitty_ipc::ServeOptions { sessions: true };
+        let options = crabitty_ipc::ServeOptions {
+            sessions: true,
+            ..crabitty_ipc::ServeOptions::default()
+        };
         match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
             sys::post_message(target, WM_APP_IPC);
         }) {

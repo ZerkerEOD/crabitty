@@ -75,6 +75,31 @@ pub struct OpenSessionWindow {
     pub activation_token: Option<String>,
 }
 
+/// A validated version-3 request about the instance's plain windows, for
+/// the UI thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowsRequest {
+    /// [`Request::Windows`]: answer [`Response::Windows`](crate::Response::Windows).
+    List,
+    /// [`Request::Promote`].
+    Promote(PromoteWindow),
+}
+
+/// A validated [`Request::Promote`]: both names follow the name rule
+/// ([`window_name_is_valid`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PromoteWindow {
+    /// The window's exact name; `None`: the window the requesting process
+    /// runs in.
+    pub window: Option<String>,
+    /// Keep the window open as a window of the new session.
+    pub keep_open: bool,
+    /// Another name, set before the hand-over.
+    pub name: Option<String>,
+    /// The requester may run inside the window it names.
+    pub nested: bool,
+}
+
 /// What [`validate`] accepted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Validated {
@@ -82,6 +107,18 @@ pub(crate) enum Validated {
     Instance(InstanceRequest),
     /// `OpenSession` (version 2).
     Session(OpenSessionWindow),
+    /// `Windows` or `Promote` (version 3).
+    Windows(WindowsRequest),
+}
+
+/// The name rule of a window and of a session: `[A-Za-z0-9._-]`, 1 to
+/// [`MAX_WINDOW_NAME_BYTES`](crate::MAX_WINDOW_NAME_BYTES) bytes.
+#[must_use]
+pub fn window_name_is_valid(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= crate::MAX_WINDOW_NAME_BYTES
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// The SSH alias rule of remote-sessions spec 7.2.
@@ -101,15 +138,9 @@ fn host_is_valid(h: &str) -> bool {
 
 /// A session name or prefix (remote-sessions spec 8.2, 11.1).
 fn session_is_valid(s: &str) -> bool {
-    let plain = |n: &str| {
-        !n.is_empty()
-            && n.len() <= 64
-            && n.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    };
     match s.strip_prefix("tmux:") {
-        Some(rest) => plain(rest),
-        None => plain(s),
+        Some(rest) => window_name_is_valid(rest),
+        None => window_name_is_valid(s),
     }
 }
 
@@ -207,13 +238,36 @@ fn check_token(t: Option<String>) -> Result<Option<String>, String> {
 pub(crate) fn validate(req: Request) -> Result<Validated, String> {
     match req {
         Request::OpenSession(o) => validate_session(o).map(Validated::Session),
+        Request::Windows => Ok(Validated::Windows(WindowsRequest::List)),
+        Request::Promote {
+            window,
+            keep_open,
+            name,
+            nested,
+        } => {
+            let bad = |n: &Option<String>| n.as_deref().is_some_and(|n| !window_name_is_valid(n));
+            if bad(&window) {
+                return Err("invalid window name".into());
+            }
+            if bad(&name) {
+                return Err("invalid session name".into());
+            }
+            Ok(Validated::Windows(WindowsRequest::Promote(PromoteWindow {
+                window,
+                keep_open,
+                name,
+                nested,
+            })))
+        }
         other => validate_v1(other).map(Validated::Instance),
     }
 }
 
 fn validate_v1(req: Request) -> Result<InstanceRequest, String> {
     match req {
-        Request::OpenSession(_) => Err("not a version-1 request".into()),
+        Request::OpenSession(_) | Request::Windows | Request::Promote { .. } => {
+            Err("not a version-1 request".into())
+        }
         Request::Activate { activation_token } => Ok(InstanceRequest::Activate {
             activation_token: check_token(activation_token)?,
         }),
@@ -263,14 +317,80 @@ mod tests {
     fn open(o: OpenRequest) -> Result<InstanceRequest, String> {
         match validate(Request::Open(o))? {
             Validated::Instance(i) => Ok(i),
-            Validated::Session(_) => panic!("an Open became a session"),
+            other => panic!("an Open became {other:?}"),
         }
     }
 
     fn session(o: crate::OpenSessionRequest) -> Result<OpenSessionWindow, String> {
         match validate(Request::OpenSession(o))? {
             Validated::Session(s) => Ok(s),
-            Validated::Instance(_) => panic!("an OpenSession became a window"),
+            other => panic!("an OpenSession became {other:?}"),
+        }
+    }
+
+    fn promote(window: Option<&str>, name: Option<&str>) -> Result<Validated, String> {
+        validate(Request::Promote {
+            window: window.map(str::to_owned),
+            keep_open: true,
+            name: name.map(str::to_owned),
+            nested: false,
+        })
+    }
+
+    #[test]
+    fn the_window_requests_validate() {
+        assert_eq!(
+            validate(Request::Windows).unwrap(),
+            Validated::Windows(WindowsRequest::List)
+        );
+        assert_eq!(
+            validate(Request::Promote {
+                window: Some("default-1".into()),
+                keep_open: false,
+                name: Some("work.2_a".into()),
+                nested: true,
+            })
+            .unwrap(),
+            Validated::Windows(WindowsRequest::Promote(PromoteWindow {
+                window: Some("default-1".into()),
+                keep_open: false,
+                name: Some("work.2_a".into()),
+                nested: true,
+            }))
+        );
+        // No name at all: the requester's own window, its name kept.
+        assert!(promote(None, None).is_ok());
+        // The longest name is a name.
+        let longest = "n".repeat(crate::MAX_WINDOW_NAME_BYTES);
+        assert!(promote(Some(&longest), Some(&longest)).is_ok());
+    }
+
+    #[test]
+    fn bad_window_names_are_refused() {
+        let long = "n".repeat(crate::MAX_WINDOW_NAME_BYTES + 1);
+        for bad in [
+            "",
+            "a b",
+            "a/b",
+            "../x",
+            "tmux:work",
+            "caf\u{e9}",
+            "a\nb",
+            "a\u{1b}[2J",
+            "-\0",
+            long.as_str(),
+        ] {
+            assert_eq!(
+                promote(Some(bad), None).unwrap_err(),
+                "invalid window name",
+                "{bad:?}"
+            );
+            assert_eq!(
+                promote(None, Some(bad)).unwrap_err(),
+                "invalid session name",
+                "{bad:?}"
+            );
+            assert!(!window_name_is_valid(bad));
         }
     }
 

@@ -138,4 +138,51 @@ fn committed_seeds_and_regressions_replay() {
         read_frame::<Request>(&mut r).unwrap(),
         Request::Open(_)
     ));
+    // So are the version-3 ones: a hello offering version 3, then the
+    // request.
+    let seed = |name: &str| {
+        let bytes = std::fs::read(root.join("seeds/read_frame").join(name)).unwrap();
+        let mut r = bytes.as_slice();
+        let hello: ClientHello = read_frame(&mut r).unwrap();
+        hello.check().unwrap();
+        let request = read_frame::<Request>(&mut r);
+        assert!(r.is_empty(), "{name}");
+        (hello.versions, request)
+    };
+    let (versions, request) = seed("hello_windows.bin");
+    assert_eq!(versions, [3]);
+    assert_eq!(request.unwrap(), Request::Windows);
+    let (_, request) = seed("hello_promote.bin");
+    assert_eq!(
+        request.unwrap(),
+        Request::Promote {
+            window: Some("default-1".into()),
+            keep_open: true,
+            name: Some("work".into()),
+            nested: false,
+        }
+    );
+    let (versions, request) = seed("hello_promote_own.bin");
+    assert_eq!(versions, [1, 2, 3]);
+    assert_eq!(
+        request.unwrap(),
+        Request::Promote {
+            window: None,
+            keep_open: false,
+            name: None,
+            nested: true,
+        }
+    );
+    // A version-2 hello before a version-3 request, a name over the cap
+    // and names that are not names: all decode as frames and are for the
+    // server to refuse.
+    assert_eq!(seed("hello_v2_windows.bin").0, [1, 2]);
+    for name in ["promote_long_name.bin", "promote_bad_name.bin"] {
+        let (_, request) = seed(name);
+        assert!(
+            matches!(&request, Ok(Request::Promote { .. })),
+            "{name}: {request:?}"
+        );
+    }
+    assert!(seed("promote_long_name.bin").1.unwrap().check().is_err());
 }

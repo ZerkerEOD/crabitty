@@ -424,7 +424,10 @@ fn a_window_command_goes_to_the_running_instance_as_open_session() {
     sb.fake(crabitty_brand::GUI_BINARY_NAME, 0);
     let (server, seen) = serve(
         &sb.endpoint(),
-        ServeOptions { sessions: true },
+        ServeOptions {
+            sessions: true,
+            ..ServeOptions::default()
+        },
         Response::Done,
     );
     let out = sb.run(&[

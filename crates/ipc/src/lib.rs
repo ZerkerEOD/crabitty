@@ -34,6 +34,21 @@
 //! equal application versions, so in practice both sides of a successful
 //! hello speak version 2; version 1 stays for the frozen-format rule.)
 //!
+//! **Version 3** (window hand-over) is version 2 plus two request kinds,
+//! appended in the same way: [`Request::Windows`] asks for the instance's
+//! plain windows (the ones that are not session windows) and
+//! [`Request::Promote`] asks it to hand one of them over to the session
+//! daemon. Two answers come with them, [`Response::Windows`] and
+//! [`Response::Promoted`]; they are only ever sent to a version-3 request.
+//! The client offers `[1, 2, 3]`. A version-2 client is still answered:
+//! under version 2 the server decodes the frozen version-2 request enum,
+//! in which the two new kinds do not exist. A client that needs one of
+//! them and gets an older version treats the server as
+//! [`IpcError::Incompatible`]. A `Promote` is answered when the hand-over's
+//! outcome is known, which takes longer than a window opening: the server
+//! waits up to [`PROMOTE_REPLY_TIMEOUT`] for it and the client
+//! [`PROMOTE_RESPONSE_TIMEOUT`].
+//!
 //! **Roles.**
 //! - Client: [`connect`] (the launcher; on Windows also the single
 //!   executable before any window exists).
@@ -63,14 +78,17 @@ mod request;
 mod server;
 mod sys;
 
-pub use request::{InstanceRequest, OpenSessionWindow, OpenWindow};
-pub use server::{Incoming, IncomingSession, ServeOptions, Server};
+pub use request::{
+    InstanceRequest, OpenSessionWindow, OpenWindow, PromoteWindow, WindowsRequest,
+    window_name_is_valid,
+};
+pub use server::{Incoming, IncomingSession, IncomingWindows, Replier, ServeOptions, Server};
 
 /// First field of every hello: `CRBTIPC` and a NUL.
 pub const MAGIC: [u8; 8] = *b"CRBTIPC\0";
 
 /// The newest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// The oldest protocol version this build still answers (frozen format).
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
@@ -82,6 +100,17 @@ pub const MAX_HOST_BYTES: usize = 255;
 /// Largest session name in [`OpenSessionRequest`], in bytes (64 bytes of
 /// a name, or `tmux:` and a name; a tmux session name is at most 64).
 pub const MAX_SESSION_NAME_BYTES: usize = 69;
+
+/// Largest window name in [`Request::Promote`] and [`WindowInfo`], in
+/// bytes (the session name rule: `[A-Za-z0-9._-]`, 1 to 64).
+pub const MAX_WINDOW_NAME_BYTES: usize = 64;
+
+/// Most windows in a [`Response::Windows`]; a longer list is cut.
+pub const MAX_WINDOWS: usize = 256;
+
+/// Largest window title in a [`WindowInfo`], in bytes; a longer title is
+/// cut (with [`MAX_WINDOWS`] of them a list still fits one frame).
+pub const MAX_TITLE_BYTES: usize = 512;
 
 /// Largest frame body, in bytes.
 pub const MAX_FRAME_BYTES: u32 = 256 * 1024;
@@ -116,6 +145,16 @@ pub const REPLY_TIMEOUT: Duration = Duration::from_millis(100);
 /// How long the client waits for the [`Response`] after sending its
 /// request (the server's [`REPLY_TIMEOUT`] plus scheduling slack).
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How long the server waits for the UI thread's answer to a
+/// [`Request::Promote`]: the answer comes when the hand-over's outcome is
+/// known. The shell itself answers earlier, with a plain reason, when the
+/// outcome stays open; this is the limit behind that.
+pub const PROMOTE_REPLY_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long the client waits for the [`Response`] to a
+/// [`Request::Promote`] ([`PROMOTE_REPLY_TIMEOUT`] plus slack).
+pub const PROMOTE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// The client's first frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +201,63 @@ pub enum Request {
     },
     /// Version 2: open a session window (remote-sessions spec 8.3).
     OpenSession(OpenSessionRequest),
+    /// Version 3: which plain windows does the instance show? Answered
+    /// [`Response::Windows`].
+    Windows,
+    /// Version 3: hand a plain window over to the session daemon. Answered
+    /// [`Response::Promoted`] with the session's name once the outcome is
+    /// known, else [`Response::Failed`] with the reason.
+    Promote {
+        /// The window's name, exactly; `None`: the window the requesting
+        /// process runs in (the server finds it from the peer's process
+        /// id, never from the message).
+        window: Option<String>,
+        /// Keep the window open as a window of the new session; otherwise
+        /// it closes once the session has its programs.
+        keep_open: bool,
+        /// Another name for the window, and so for the session, set before
+        /// the hand-over.
+        name: Option<String>,
+        /// The requester may run inside the window it names. Without it
+        /// such a request is refused: attaching to the session from one of
+        /// its own panes would show the session inside itself.
+        nested: bool,
+    },
+}
+
+/// One plain window of the instance (version 3).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowInfo {
+    /// The window's name (the session name rule), which a hand-over
+    /// proposes as the session's name.
+    pub name: String,
+    /// Its tabs.
+    pub tabs: u32,
+    /// Its panes, over all tabs.
+    pub panes: u32,
+    /// Its title, as programs set it: untrusted text, at most
+    /// [`MAX_TITLE_BYTES`].
+    pub title: String,
+}
+
+/// The version-2 request enum, frozen: what a server decodes when version
+/// 2 was negotiated (the same encoding as the first three kinds of
+/// [`Request`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum RequestV2 {
+    Open(OpenRequest),
+    Activate { activation_token: Option<String> },
+    OpenSession(OpenSessionRequest),
+}
+
+impl From<RequestV2> for Request {
+    fn from(r: RequestV2) -> Self {
+        match r {
+            RequestV2::Open(o) => Self::Open(o),
+            RequestV2::Activate { activation_token } => Self::Activate { activation_token },
+            RequestV2::OpenSession(o) => Self::OpenSession(o),
+        }
+    }
 }
 
 /// The version-1 request enum, frozen: what a server decodes when version
@@ -240,6 +336,11 @@ pub enum Response {
     Done,
     /// Refused or failed, with a message the client prints.
     Failed(String),
+    /// Version 3, to [`Request::Windows`]: the instance's plain windows.
+    Windows(Vec<WindowInfo>),
+    /// Version 3, to [`Request::Promote`]: the window was handed over;
+    /// this is the session's name.
+    Promoted(String),
 }
 
 /// Why IPC failed. Every failure except `Incompatible` from a reachable
@@ -359,10 +460,10 @@ pub fn negotiate(offered: &[u16]) -> Option<u16> {
 
 /// Reads the request frame as the negotiated `version` defines it.
 pub(crate) fn read_request(r: &mut impl Read, version: u16) -> Result<Request, IpcError> {
-    if version == 1 {
-        read_frame::<RequestV1>(r).map(Request::from)
-    } else {
-        read_frame::<Request>(r)
+    match version {
+        1 => read_frame::<RequestV1>(r).map(Request::from),
+        2 => read_frame::<RequestV2>(r).map(Request::from),
+        _ => read_frame::<Request>(r),
     }
 }
 
@@ -440,7 +541,25 @@ impl Request {
         match self {
             Self::Open(o) => o.check(),
             Self::OpenSession(o) => o.check(),
-            Self::Activate { .. } => Ok(()),
+            Self::Activate { .. } | Self::Windows => Ok(()),
+            Self::Promote { window, name, .. } => {
+                let over = |s: &Option<String>| {
+                    s.as_ref().is_some_and(|s| s.len() > MAX_WINDOW_NAME_BYTES)
+                };
+                if over(window) || over(name) {
+                    return Err(IpcError::Protocol("request over a size cap".into()));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// How long the client waits for the answer to this request.
+    #[must_use]
+    pub fn response_timeout(&self) -> Duration {
+        match self {
+            Self::Promote { .. } => PROMOTE_RESPONSE_TIMEOUT,
+            _ => RESPONSE_TIMEOUT,
         }
     }
 
@@ -450,6 +569,55 @@ impl Request {
         match self {
             Self::Open(_) | Self::Activate { .. } => 1,
             Self::OpenSession(_) => 2,
+            Self::Windows | Self::Promote { .. } => 3,
+        }
+    }
+}
+
+impl Response {
+    /// Checks the caps of an answer (the client, before it believes one).
+    pub fn check(&self) -> Result<(), IpcError> {
+        let ok = match self {
+            Self::Done => true,
+            Self::Failed(m) => m.len() <= MAX_ARG_BYTES,
+            Self::Windows(list) => {
+                list.len() <= MAX_WINDOWS
+                    && list
+                        .iter()
+                        .all(|w| window_name_is_valid(&w.name) && w.title.len() <= MAX_TITLE_BYTES)
+            }
+            Self::Promoted(name) => window_name_is_valid(name),
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(IpcError::Protocol("answer over a size cap".into()))
+        }
+    }
+
+    /// The answer the server sends: a window list cut to [`MAX_WINDOWS`]
+    /// entries and each title to [`MAX_TITLE_BYTES`] (at a character
+    /// boundary), so that it always fits a frame and passes
+    /// [`Response::check`]. Entries whose name breaks the name rule are
+    /// left out.
+    #[must_use]
+    pub fn bounded(self) -> Self {
+        match self {
+            Self::Windows(mut list) => {
+                list.retain(|w| window_name_is_valid(&w.name));
+                list.truncate(MAX_WINDOWS);
+                for w in &mut list {
+                    if w.title.len() > MAX_TITLE_BYTES {
+                        let mut end = MAX_TITLE_BYTES;
+                        while !w.title.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        w.title.truncate(end);
+                    }
+                }
+                Self::Windows(list)
+            }
+            other => other,
         }
     }
 }
@@ -668,14 +836,10 @@ pub fn connect_at(
                 return Err(IpcError::Incompatible);
             }
         }
-        conn.set_deadline(Instant::now() + RESPONSE_TIMEOUT);
+        conn.set_deadline(Instant::now() + request.response_timeout());
         write_frame(&mut conn, request)?;
         let response: Response = read_frame(&mut conn)?;
-        if let Response::Failed(m) = &response
-            && m.len() > MAX_ARG_BYTES
-        {
-            return Err(IpcError::Protocol("failure message over the cap".into()));
-        }
+        response.check()?;
         Ok(response)
     })();
     exchange.map_err(IpcError::for_client)
@@ -683,7 +847,7 @@ pub fn connect_at(
 
 /// Fuzz entry (spec 10.5 and 21): decodes `data` as the server reads it,
 /// a [`ClientHello`] frame then a [`Request`] frame (at the version the
-/// hello negotiates, else version 2), and validates both. Never panics.
+/// hello negotiates, else the newest), and validates both. Never panics.
 /// Not part of the API.
 #[doc(hidden)]
 pub fn fuzz_server_input(data: &[u8]) {
@@ -785,13 +949,185 @@ mod tests {
         assert_eq!(s.min_version(), 2);
     }
 
+    fn promote() -> Request {
+        Request::Promote {
+            window: Some("default-1".into()),
+            keep_open: true,
+            name: Some("work".into()),
+            nested: false,
+        }
+    }
+
+    #[test]
+    fn version_3_keeps_the_older_encodings() {
+        let open = Request::Open(OpenRequest {
+            command: vec![OsBytes(b"htop".to_vec())],
+            ..OpenRequest::default()
+        });
+        let act = Request::Activate {
+            activation_token: Some("t".into()),
+        };
+        let session = Request::OpenSession(OpenSessionRequest {
+            session: Some("work".into()),
+            ..OpenSessionRequest::default()
+        });
+        let v2 = [
+            RequestV2::Open(OpenRequest {
+                command: vec![OsBytes(b"htop".to_vec())],
+                ..OpenRequest::default()
+            }),
+            RequestV2::Activate {
+                activation_token: Some("t".into()),
+            },
+            RequestV2::OpenSession(OpenSessionRequest {
+                session: Some("work".into()),
+                ..OpenSessionRequest::default()
+            }),
+        ];
+        for (new, old) in [open, act, session].into_iter().zip(v2) {
+            assert_eq!(
+                postcard::to_stdvec(&new).unwrap(),
+                postcard::to_stdvec(&old).unwrap()
+            );
+            let mut buf = Vec::new();
+            write_frame(&mut buf, &new).unwrap();
+            assert_eq!(read_request(&mut buf.as_slice(), 2).unwrap(), new);
+            assert_eq!(read_request(&mut buf.as_slice(), 3).unwrap(), new);
+        }
+        // The two new kinds exist only in version 3.
+        for r in [Request::Windows, promote()] {
+            let mut buf = Vec::new();
+            write_frame(&mut buf, &r).unwrap();
+            assert!(read_request(&mut buf.as_slice(), 1).is_err(), "{r:?}");
+            assert!(read_request(&mut buf.as_slice(), 2).is_err(), "{r:?}");
+            assert_eq!(read_request(&mut buf.as_slice(), 3).unwrap(), r);
+            assert_eq!(r.min_version(), 3);
+        }
+        // The answers of versions 1 and 2 keep their encodings.
+        assert_eq!(postcard::to_stdvec(&Response::Done).unwrap(), [0]);
+        assert_eq!(
+            postcard::to_stdvec(&Response::Failed("x".into())).unwrap(),
+            [1, 1, b'x']
+        );
+    }
+
+    #[test]
+    fn the_new_requests_and_answers_round_trip() {
+        for r in [
+            Request::Windows,
+            promote(),
+            Request::Promote {
+                window: None,
+                keep_open: false,
+                name: None,
+                nested: true,
+            },
+        ] {
+            let mut buf = Vec::new();
+            write_frame(&mut buf, &r).unwrap();
+            assert_eq!(read_frame::<Request>(&mut buf.as_slice()).unwrap(), r);
+        }
+        assert_eq!(
+            postcard::to_stdvec(&Request::Windows).unwrap(),
+            [3],
+            "the fourth kind"
+        );
+        assert_eq!(
+            postcard::to_stdvec(&promote()).unwrap(),
+            [&[4, 1, 9][..], b"default-1", &[1, 1, 4], b"work", &[0]].concat()
+        );
+        for a in [
+            Response::Windows(Vec::new()),
+            Response::Windows(vec![
+                WindowInfo {
+                    name: "default-1".into(),
+                    tabs: 2,
+                    panes: 3,
+                    title: "vim".into(),
+                },
+                WindowInfo {
+                    name: "fish-2".into(),
+                    tabs: 1,
+                    panes: 1,
+                    title: String::new(),
+                },
+            ]),
+            Response::Promoted("default-1".into()),
+        ] {
+            let mut buf = Vec::new();
+            write_frame(&mut buf, &a).unwrap();
+            assert_eq!(read_frame::<Response>(&mut buf.as_slice()).unwrap(), a);
+            assert!(a.check().is_ok(), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn promote_and_answer_caps() {
+        assert!(promote().check().is_ok());
+        let long = "n".repeat(MAX_WINDOW_NAME_BYTES + 1);
+        for bad in [
+            Request::Promote {
+                window: Some(long.clone()),
+                keep_open: true,
+                name: None,
+                nested: false,
+            },
+            Request::Promote {
+                window: None,
+                keep_open: true,
+                name: Some(long.clone()),
+                nested: false,
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        assert_eq!(promote().response_timeout(), PROMOTE_RESPONSE_TIMEOUT);
+        assert_eq!(Request::Windows.response_timeout(), RESPONSE_TIMEOUT);
+        assert!(PROMOTE_REPLY_TIMEOUT < PROMOTE_RESPONSE_TIMEOUT);
+
+        let window = |name: &str, title: String| WindowInfo {
+            name: name.into(),
+            tabs: 1,
+            panes: 1,
+            title,
+        };
+        // Answers a client refuses.
+        for bad in [
+            Response::Failed("m".repeat(MAX_ARG_BYTES + 1)),
+            Response::Promoted(long.clone()),
+            Response::Promoted("a b".into()),
+            Response::Promoted(String::new()),
+            Response::Windows(vec![window("a/b", String::new())]),
+            Response::Windows(vec![window("a", "t".repeat(MAX_TITLE_BYTES + 1))]),
+            Response::Windows(vec![window("a", String::new()); MAX_WINDOWS + 1]),
+        ] {
+            assert!(bad.check().is_err());
+        }
+        // What the server sends is cut to the caps and fits a frame.
+        let mut many = vec![window("a", "\u{e9}".repeat(MAX_TITLE_BYTES)); MAX_WINDOWS + 7];
+        many.push(window("not a name", String::new()));
+        let cut = Response::Windows(many).bounded();
+        assert!(cut.check().is_ok());
+        let Response::Windows(list) = &cut else {
+            panic!("{cut:?}")
+        };
+        assert_eq!(list.len(), MAX_WINDOWS);
+        assert_eq!(list[0].title.len(), MAX_TITLE_BYTES);
+        assert!(list[0].title.chars().all(|c| c == '\u{e9}'));
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &cut).unwrap();
+        assert_eq!(read_frame::<Response>(&mut buf.as_slice()).unwrap(), cut);
+    }
+
     #[test]
     fn negotiation_picks_the_highest_common_version() {
-        assert_eq!(ClientHello::current("x").versions, [1, 2]);
+        assert_eq!(ClientHello::current("x").versions, [1, 2, 3]);
         assert_eq!(negotiate(&[1]), Some(1));
         assert_eq!(negotiate(&[1, 2]), Some(2));
         assert_eq!(negotiate(&[2, 1, 7]), Some(2));
-        assert_eq!(negotiate(&[3, 4]), None);
+        assert_eq!(negotiate(&[1, 2, 3]), Some(3));
+        assert_eq!(negotiate(&[3, 4]), Some(3));
+        assert_eq!(negotiate(&[4, 5]), None);
         assert_eq!(negotiate(&[0]), None);
         assert_eq!(negotiate(&[]), None);
     }

@@ -271,7 +271,10 @@ impl App {
         let waker = self.waker.clone();
         // `OpenSession` (IPC version 2: `attach --window`, remote-sessions
         // 8.3) is queued for `serve_requests`.
-        let options = crabitty_ipc::ServeOptions { sessions: true };
+        let options = crabitty_ipc::ServeOptions {
+            sessions: true,
+            ..crabitty_ipc::ServeOptions::default()
+        };
         match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
             crabitty_core::Waker::wake(&*waker)
         }) {
