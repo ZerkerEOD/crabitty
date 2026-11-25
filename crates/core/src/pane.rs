@@ -655,6 +655,16 @@ impl Pane {
         Self::spawn_pty(options, waker, None, &[])
     }
 
+    /// [`Pane::spawn_local`] whose engine first parses `prelude`, so the
+    /// program's first output lands below it.
+    pub fn spawn_local_with_prelude(
+        options: PaneOptions,
+        waker: Arc<dyn Waker>,
+        prelude: &[u8],
+    ) -> Result<Self, CoreError> {
+        Self::spawn_pty(options, waker, None, prelude)
+    }
+
     fn spawn_pty(
         options: PaneOptions,
         waker: Arc<dyn Waker>,

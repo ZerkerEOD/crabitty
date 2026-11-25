@@ -157,6 +157,9 @@ pub struct PaneRequest {
     pub working_directory: Option<PathBuf>,
     /// Initial size.
     pub size: crabitty_pty::WinSize,
+    /// Lines shown in the pane before its program writes, one dim line
+    /// each (a restored pane says what did not come back). Usually empty.
+    pub notes: Vec<String>,
 }
 
 /// Starts a pane for a [`PaneRequest`] (`TerminalWindow::set_pane_spawner`).
@@ -208,7 +211,8 @@ pub fn spawn_request_with(
         size: req.size,
         engine: crate::apply::engine_config(&req.config, size),
     };
-    let mut pane = Pane::spawn_local(options, waker)?;
+    let prelude = crate::window_restore::notes_prelude(&req.notes);
+    let mut pane = Pane::spawn_local_with_prelude(options, waker, &prelude)?;
     pane.set_launch(PaneLaunch {
         profile: req.profile.clone(),
         integrated: pc.integrated,
@@ -561,7 +565,7 @@ pub fn apply_edits_to(path: &Path, edits: &[Edit]) -> Result<(), EditError> {
 
 /// A working directory from another launch, checked again on the UI
 /// thread: absolute, no control characters, an existing directory now.
-fn working_directory_is_acceptable(d: &Path) -> bool {
+pub(crate) fn working_directory_is_acceptable(d: &Path) -> bool {
     d.is_absolute()
         && !d.to_string_lossy().chars().any(char::is_control)
         && std::fs::metadata(d).is_ok_and(|m| m.is_dir())

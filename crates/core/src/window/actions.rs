@@ -600,6 +600,7 @@ impl TerminalWindow {
             command: request.command.clone(),
             working_directory: request.working_directory.clone(),
             size,
+            notes: Vec::new(),
         };
         self.open_tab(host, req)
     }
@@ -745,6 +746,7 @@ impl TerminalWindow {
             config,
             command: Vec::new(),
             size: self.new_tab_size(),
+            notes: Vec::new(),
         };
         self.open_tab(host, req).map(|_| ())
     }
@@ -857,6 +859,7 @@ impl TerminalWindow {
                 config,
                 command,
                 size: self.new_tab_size(),
+                notes: Vec::new(),
             };
             let split = Intent::Split {
                 pane: wp(self.focused_pane()),
@@ -897,6 +900,7 @@ impl TerminalWindow {
                 pixel_width: g.grid.cols.saturating_mul(g.cell_width),
                 pixel_height: g.grid.rows.saturating_mul(g.cell_height),
             },
+            notes: Vec::new(),
         };
         let pane = match self.spawn(&req) {
             Ok(p) => p,
