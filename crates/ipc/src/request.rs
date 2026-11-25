@@ -104,6 +104,40 @@ pub struct PromoteWindow {
     pub nested: bool,
 }
 
+/// A validated version-4 request about layout files, for the UI thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LayoutRequest {
+    /// [`Request::LayoutApply`]: answer
+    /// [`Response::LayoutApplied`](crate::Response::LayoutApplied).
+    Apply(ApplyLayout),
+    /// [`Request::LayoutSave`]: answer
+    /// [`Response::LayoutSaved`](crate::Response::LayoutSaved).
+    Save(SaveLayout),
+}
+
+/// A validated [`Request::LayoutApply`]. Nothing about the file itself has
+/// been checked: the path was not opened here. The UI thread reads the
+/// file, compares its hash and decides about trust.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplyLayout {
+    /// An absolute path of at most
+    /// [`MAX_LAYOUT_PATH_BYTES`](crate::MAX_LAYOUT_PATH_BYTES) without NUL.
+    pub path: PathBuf,
+    /// The SHA-256 of the bytes the client read.
+    pub file_hash: [u8; 32],
+    /// The client's claim that the file is one of the user's own layouts.
+    pub user: bool,
+}
+
+/// A validated [`Request::LayoutSave`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SaveLayout {
+    /// Only this window (the name rule, [`window_name_is_valid`]).
+    pub window: Option<String>,
+    /// Write the programs that were started with an argument list.
+    pub with_commands: bool,
+}
+
 /// What [`validate`] accepted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Validated {
@@ -113,6 +147,8 @@ pub(crate) enum Validated {
     Session(OpenSessionWindow),
     /// `Windows`, `Promote` or `Inside` (version 3).
     Windows(WindowsRequest),
+    /// `LayoutApply` or `LayoutSave` (version 4).
+    Layout(LayoutRequest),
 }
 
 /// The name rule of a window and of a session: `[A-Za-z0-9._-]`, 1 to
@@ -264,15 +300,48 @@ pub(crate) fn validate(req: Request) -> Result<Validated, String> {
                 nested,
             })))
         }
+        Request::LayoutApply {
+            path,
+            file_hash,
+            user,
+        } => {
+            if path.0.is_empty() || path.0.len() > crate::MAX_LAYOUT_PATH_BYTES {
+                return Err("invalid layout file path".into());
+            }
+            let path = PathBuf::from(os_string(&path, "the layout file's path")?);
+            if !path.is_absolute() {
+                return Err("the layout file's path is not an absolute path".into());
+            }
+            Ok(Validated::Layout(LayoutRequest::Apply(ApplyLayout {
+                path,
+                file_hash,
+                user,
+            })))
+        }
+        Request::LayoutSave {
+            window,
+            with_commands,
+        } => {
+            if window.as_deref().is_some_and(|w| !window_name_is_valid(w)) {
+                return Err("invalid window name".into());
+            }
+            Ok(Validated::Layout(LayoutRequest::Save(SaveLayout {
+                window,
+                with_commands,
+            })))
+        }
         other => validate_v1(other).map(Validated::Instance),
     }
 }
 
 fn validate_v1(req: Request) -> Result<InstanceRequest, String> {
     match req {
-        Request::OpenSession(_) | Request::Windows | Request::Promote { .. } | Request::Inside => {
-            Err("not a version-1 request".into())
-        }
+        Request::OpenSession(_)
+        | Request::Windows
+        | Request::Promote { .. }
+        | Request::Inside
+        | Request::LayoutApply { .. }
+        | Request::LayoutSave { .. } => Err("not a version-1 request".into()),
         Request::Activate { activation_token } => Ok(InstanceRequest::Activate {
             activation_token: check_token(activation_token)?,
         }),
@@ -607,6 +676,81 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    fn apply(path: &[u8]) -> Result<Validated, String> {
+        validate(Request::LayoutApply {
+            path: OsBytes(path.to_vec()),
+            file_hash: [9; 32],
+            user: false,
+        })
+    }
+
+    fn save(window: Option<&str>) -> Result<Validated, String> {
+        validate(Request::LayoutSave {
+            window: window.map(str::to_owned),
+            with_commands: true,
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_layout_requests_validate() {
+        assert_eq!(
+            apply(b"/home/u/work/dev.toml").unwrap(),
+            Validated::Layout(LayoutRequest::Apply(ApplyLayout {
+                path: PathBuf::from("/home/u/work/dev.toml"),
+                file_hash: [9; 32],
+                user: false,
+            }))
+        );
+        // The path is not opened here: a file that does not exist is the
+        // UI thread's to report.
+        assert!(apply(b"/nonexistent/x.toml").is_ok());
+        let mut longest = vec![b'/'];
+        longest.resize(crate::MAX_LAYOUT_PATH_BYTES, b'a');
+        assert!(apply(&longest).is_ok());
+        assert_eq!(
+            save(Some("default-1")).unwrap(),
+            Validated::Layout(LayoutRequest::Save(SaveLayout {
+                window: Some("default-1".into()),
+                with_commands: true,
+            }))
+        );
+        assert!(save(None).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hostile_layout_requests_are_refused() {
+        let mut long = vec![b'/'];
+        long.resize(crate::MAX_LAYOUT_PATH_BYTES + 1, b'a');
+        for bad in [
+            &b""[..],
+            b"dev.toml",
+            b"./dev.toml",
+            b"~/dev.toml",
+            b"/home/u/a\0b.toml",
+            &long,
+        ] {
+            assert!(apply(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
+        }
+        let long = "n".repeat(crate::MAX_WINDOW_NAME_BYTES + 1);
+        for bad in [
+            "",
+            "a b",
+            "a/b",
+            "../x",
+            "a\nb",
+            "a\u{1b}[2J",
+            long.as_str(),
+        ] {
+            assert_eq!(
+                save(Some(bad)).unwrap_err(),
+                "invalid window name",
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

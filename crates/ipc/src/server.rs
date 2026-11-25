@@ -29,6 +29,14 @@
 //! never waits, it replies when it knows. At most [`MAX_PROMOTES`] such
 //! waits run at once, so they cannot use up the connections that open
 //! windows.
+//!
+//! Version 4: `LayoutApply` and `LayoutSave` go to a fourth queue
+//! ([`Server::try_next_layout`], [`IncomingLayout`]) when the shell serves
+//! them ([`ServeOptions::layouts`]); otherwise they are answered at once
+//! with [`Response::Failed`]. A `LayoutApply` is answered when the last
+//! window of the layout has opened, so its connection waits up to
+//! [`LAYOUT_REPLY_TIMEOUT`]; at most [`MAX_LAYOUT_APPLIES`] such waits run
+//! at once. The request names a file; nothing here opens it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,11 +45,14 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use crate::request::{InstanceRequest, OpenSessionWindow, Validated, WindowsRequest, validate};
+use crate::request::{
+    InstanceRequest, LayoutRequest, OpenSessionWindow, Validated, WindowsRequest, validate,
+};
 use crate::sys::{SysConn, SysListener, SysStopper};
 use crate::{
-    ClientHello, HELLO_TIMEOUT, IpcError, PROMOTE_REPLY_TIMEOUT, REPLY_TIMEOUT, Response,
-    ServerHello, negotiate, read_frame, read_request, write_frame,
+    ClientHello, HELLO_TIMEOUT, IpcError, LAYOUT_REPLY_TIMEOUT, LAYOUT_SAVE_REPLY_TIMEOUT,
+    PROMOTE_REPLY_TIMEOUT, REPLY_TIMEOUT, Response, ServerHello, negotiate, read_frame,
+    read_request, write_frame,
 };
 
 /// How a [`Server`] serves (see [`crate::Listener::serve_with`]).
@@ -58,6 +69,13 @@ pub struct ServeOptions {
     /// How long a `Promote` waits for its answer; `None`:
     /// [`PROMOTE_REPLY_TIMEOUT`] (tests set a short time).
     pub promote_reply: Option<std::time::Duration>,
+    /// Queue `LayoutApply` and `LayoutSave` requests (version 4) for
+    /// [`Server::try_next_layout`]; without it they are answered
+    /// [`Response::Failed`] at once.
+    pub layouts: bool,
+    /// How long a `LayoutApply` waits for its answer; `None`:
+    /// [`LAYOUT_REPLY_TIMEOUT`] (tests set a short time).
+    pub layout_reply: Option<std::time::Duration>,
 }
 
 /// The message for an `OpenSession` a shell does not serve.
@@ -77,6 +95,58 @@ pub(crate) const PROMOTE_BUSY: &str = "too many hand-overs are waiting for their
 /// `Promote` requests waiting for their outcome at the same time; more are
 /// answered [`Response::Failed`] at once.
 pub(crate) const MAX_PROMOTES: usize = 4;
+
+/// The message for a `LayoutApply` or `LayoutSave` a shell does not serve.
+pub(crate) const NO_LAYOUTS: &str = "this instance cannot apply or save layouts";
+
+/// The message when a layout's windows are not all open in time.
+pub(crate) const LAYOUT_PENDING: &str =
+    "the layout is still being applied; its other windows may still open";
+
+/// The message when too many layouts are being applied.
+pub(crate) const LAYOUT_BUSY: &str = "another layout is still being applied";
+
+/// The message when the open windows cannot be listed in time.
+pub(crate) const LAYOUT_SAVE_LATE: &str =
+    "the running instance did not describe its windows in time";
+
+/// The message for a saved layout that is longer than an answer may be.
+pub(crate) const LAYOUT_TOO_LONG: &str = "the layout is too long to save";
+
+/// `LayoutApply` requests waiting for their windows at the same time; more
+/// are answered [`Response::Failed`] at once.
+pub(crate) const MAX_LAYOUT_APPLIES: usize = 2;
+
+/// A `LayoutApply` or `LayoutSave` request waiting for the UI thread
+/// (version 4).
+#[derive(Debug)]
+pub struct IncomingLayout {
+    /// What the client asked for, validated. The file a `LayoutApply`
+    /// names has not been opened.
+    pub request: LayoutRequest,
+    /// As [`Incoming::peer_pid`].
+    pub peer_pid: Option<u32>,
+    /// As [`Incoming::received`].
+    pub received: Instant,
+    reply: SyncSender<Response>,
+}
+
+impl IncomingLayout {
+    /// Answers the client. A `LayoutSave`: at once (within
+    /// [`LAYOUT_SAVE_REPLY_TIMEOUT`]). A `LayoutApply`: when its last
+    /// window has opened, within [`LAYOUT_REPLY_TIMEOUT`]; the UI thread
+    /// keeps the [`IncomingLayout::replier`] and must not wait.
+    pub fn reply(self, response: Response) {
+        let _ = self.reply.send(response);
+    }
+
+    /// Only the means to answer, to keep until the layout is applied.
+    /// Dropping it unanswered answers `Failed`.
+    #[must_use]
+    pub fn replier(self) -> Replier {
+        Replier(self.reply)
+    }
+}
 
 /// A `Windows`, `Promote` or `Inside` request waiting for the UI thread
 /// (version 3).
@@ -110,7 +180,8 @@ impl IncomingWindows {
     }
 }
 
-/// The means to answer one request later ([`IncomingWindows::replier`]).
+/// The means to answer one request later ([`IncomingWindows::replier`],
+/// [`IncomingLayout::replier`]).
 #[derive(Debug)]
 pub struct Replier(SyncSender<Response>);
 
@@ -173,6 +244,7 @@ pub struct Server {
     rx: Receiver<Incoming>,
     sessions: Receiver<IncomingSession>,
     windows: Receiver<IncomingWindows>,
+    layouts: Receiver<IncomingLayout>,
     stopper: SysStopper,
     thread: Option<JoinHandle<()>>,
     endpoint: PathBuf,
@@ -194,12 +266,16 @@ impl Server {
         let (tx, rx) = mpsc::channel();
         let (stx, sessions) = mpsc::channel();
         let (wtx, windows) = mpsc::channel();
+        let (ltx, layouts) = mpsc::channel();
         let queues = Queues {
             open: tx,
             sessions: options.sessions.then_some(stx),
             windows: options.windows.then_some(wtx),
             promote_reply: options.promote_reply.unwrap_or(PROMOTE_REPLY_TIMEOUT),
             promotes: Arc::new(AtomicUsize::new(0)),
+            layouts: options.layouts.then_some(ltx),
+            layout_reply: options.layout_reply.unwrap_or(LAYOUT_REPLY_TIMEOUT),
+            applies: Arc::new(AtomicUsize::new(0)),
         };
         let stopper = sys.stopper();
         let app_version = app_version.to_owned();
@@ -210,6 +286,7 @@ impl Server {
             rx,
             sessions,
             windows,
+            layouts,
             stopper,
             thread: Some(thread),
             endpoint,
@@ -231,6 +308,12 @@ impl Server {
     /// after a wake; only with [`ServeOptions::windows`]).
     pub fn try_next_windows(&self) -> Option<IncomingWindows> {
         self.windows.try_recv().ok()
+    }
+
+    /// The next queued `LayoutApply` or `LayoutSave` request, if any (UI
+    /// thread, after a wake; only with [`ServeOptions::layouts`]).
+    pub fn try_next_layout(&self) -> Option<IncomingLayout> {
+        self.layouts.try_recv().ok()
     }
 
     /// The endpoint served.
@@ -271,14 +354,21 @@ struct Queues {
     promote_reply: std::time::Duration,
     /// `Promote` requests waiting for their outcome.
     promotes: Arc<AtomicUsize>,
+    /// `None`: the layout requests are not served.
+    layouts: Option<Sender<IncomingLayout>>,
+    /// How long a `LayoutApply` waits for its answer.
+    layout_reply: std::time::Duration,
+    /// `LayoutApply` requests waiting for their windows.
+    applies: Arc<AtomicUsize>,
 }
 
-/// One of the [`MAX_PROMOTES`] places, given back when dropped.
-struct PromoteSlot(Arc<AtomicUsize>);
+/// One of a few places for a request that waits long ([`MAX_PROMOTES`],
+/// [`MAX_LAYOUT_APPLIES`]), given back when dropped.
+struct WaitSlot(Arc<AtomicUsize>);
 
-impl PromoteSlot {
-    fn take(count: &Arc<AtomicUsize>) -> Option<Self> {
-        if count.fetch_add(1, Ordering::SeqCst) >= MAX_PROMOTES {
+impl WaitSlot {
+    fn take(count: &Arc<AtomicUsize>, most: usize) -> Option<Self> {
+        if count.fetch_add(1, Ordering::SeqCst) >= most {
             count.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
@@ -286,7 +376,7 @@ impl PromoteSlot {
     }
 }
 
-impl Drop for PromoteSlot {
+impl Drop for WaitSlot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }
@@ -388,12 +478,37 @@ fn handle(
                 if promote {
                     wait = tx.promote_reply;
                     late = PROMOTE_PENDING;
-                    slot = PromoteSlot::take(&tx.promotes);
+                    slot = WaitSlot::take(&tx.promotes, MAX_PROMOTES);
                 }
                 if promote && slot.is_none() {
                     Err(PROMOTE_BUSY.to_owned())
                 } else {
                     w.send(IncomingWindows {
+                        request,
+                        peer_pid,
+                        received,
+                        reply,
+                    })
+                    .map_err(|_| "the instance is shutting down".to_owned())
+                }
+            }
+        },
+        Ok(Validated::Layout(request)) => match &tx.layouts {
+            None => Err(NO_LAYOUTS.to_owned()),
+            Some(l) => {
+                let apply = matches!(request, LayoutRequest::Apply(_));
+                if apply {
+                    wait = tx.layout_reply;
+                    late = LAYOUT_PENDING;
+                    slot = WaitSlot::take(&tx.applies, MAX_LAYOUT_APPLIES);
+                } else {
+                    wait = LAYOUT_SAVE_REPLY_TIMEOUT;
+                    late = LAYOUT_SAVE_LATE;
+                }
+                if apply && slot.is_none() {
+                    Err(LAYOUT_BUSY.to_owned())
+                } else {
+                    l.send(IncomingLayout {
                         request,
                         peer_pid,
                         received,
@@ -455,8 +570,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        Listener, MIN_PROTOCOL_VERSION, OpenRequest, OpenSessionRequest, OsBytes, PROTOCOL_VERSION,
-        PromoteWindow, Request, WindowInfo, connect_at,
+        LayoutOutcome, LayoutReport, LayoutSaved, LayoutWindowReport, Listener,
+        MIN_PROTOCOL_VERSION, OpenRequest, OpenSessionRequest, OsBytes, PROTOCOL_VERSION,
+        PromoteWindow, Request, SavedLayout, WindowInfo, connect_at,
     };
 
     const APP: &str = "9.9.9-v2";
@@ -474,6 +590,16 @@ mod tests {
             sessions: true,
             windows: true,
             promote_reply: Some(Duration::from_millis(600)),
+            ..ServeOptions::default()
+        }
+    }
+
+    /// Everything, with a short wait for a layout's windows.
+    fn layouts() -> ServeOptions {
+        ServeOptions {
+            layouts: true,
+            layout_reply: Some(Duration::from_millis(600)),
+            ..windows()
         }
     }
 
@@ -529,6 +655,7 @@ mod tests {
                 (Arc::clone(&server), Arc::clone(&seen), Arc::clone(&listed));
             let thread = std::thread::spawn(move || {
                 let mut kept = Vec::new();
+                let mut kept_layouts = Vec::new();
                 while wake_rx.recv().is_ok() {
                     let guard = s2.lock().unwrap();
                     let Some(server) = guard.as_ref() else { break };
@@ -576,6 +703,63 @@ mod tests {
                             "drop" => drop(i),
                             "taken" => i.reply(Response::Failed("the name is taken".into())),
                             _ => i.reply(Response::Promoted(session)),
+                        }
+                    }
+                    // A layout is answered by its file's name: `late*`
+                    // after 300 ms from another thread, `never*` not at
+                    // all, `drop*` by dropping the request, `big*` with a
+                    // report over every cap, any other with a report of
+                    // one window. A save is answered with a text, `gone`
+                    // with no such window, `huge` with a text too long.
+                    while let Some(i) = server.try_next_layout() {
+                        seen2
+                            .lock()
+                            .unwrap()
+                            .push(format!("layout {:?}", i.request));
+                        let done = || {
+                            Response::LayoutApplied(LayoutReport {
+                                windows: vec![LayoutWindowReport::default()],
+                                programs: 2,
+                                ..LayoutReport::default()
+                            })
+                        };
+                        let a = match &i.request {
+                            LayoutRequest::Save(s) => {
+                                let text = match s.window.as_deref() {
+                                    Some("gone") => {
+                                        i.reply(Response::LayoutSaved(LayoutSaved::NoWindow));
+                                        continue;
+                                    }
+                                    Some("huge") => "t".repeat(crate::MAX_LAYOUT_TEXT_BYTES + 1),
+                                    _ => "version = 1\n".to_owned(),
+                                };
+                                i.reply(Response::LayoutSaved(LayoutSaved::Text(SavedLayout {
+                                    text,
+                                    windows: 1,
+                                    left_out: 0,
+                                })));
+                                continue;
+                            }
+                            LayoutRequest::Apply(a) => a.clone(),
+                        };
+                        let name = a.path.file_name().unwrap().to_string_lossy().into_owned();
+                        if name.starts_with("late") {
+                            let r = i.replier();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(300));
+                                r.reply(done());
+                            });
+                        } else if name.starts_with("never") {
+                            kept_layouts.push(i);
+                        } else if name.starts_with("drop") {
+                            drop(i);
+                        } else if name.starts_with("big") {
+                            i.reply(Response::LayoutApplied(LayoutReport {
+                                details: vec!["d".repeat(100_000); 40],
+                                ..LayoutReport::default()
+                            }));
+                        } else {
+                            i.reply(done());
                         }
                     }
                 }
@@ -1022,7 +1206,7 @@ mod tests {
                 let (mut c, _) = listener.accept().unwrap();
                 c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 let hello: ClientHello = read_frame(&mut c).unwrap();
-                assert_eq!(hello.versions, [1, 2, 3]);
+                assert_eq!(hello.versions, [1, 2, 3, 4]);
                 write_frame(
                     &mut c,
                     &ServerHello::Accept {
@@ -1058,6 +1242,290 @@ mod tests {
         );
         let read = server.join().unwrap();
         assert_eq!(read, [None, None, None, Some(session_request())]);
+    }
+
+    fn apply(file: &str) -> Request {
+        Request::LayoutApply {
+            path: OsBytes(format!("/layouts/{file}").into_bytes()),
+            file_hash: [3; 32],
+            user: true,
+        }
+    }
+
+    fn save(window: Option<&str>) -> Request {
+        Request::LayoutSave {
+            window: window.map(str::to_owned),
+            with_commands: false,
+        }
+    }
+
+    #[test]
+    fn a_layout_is_answered_when_its_windows_are_open() {
+        let (_d, ep) = runtime("layout");
+        let ui = Ui::start(&ep, layouts());
+        let done = |r: Response| match r {
+            Response::LayoutApplied(report) => {
+                assert_eq!(report.outcome, LayoutOutcome::Done);
+                assert_eq!((report.windows.len(), report.programs), (1, 2));
+            }
+            other => panic!("{other:?}"),
+        };
+        done(connect_at(&ep, &apply("dev.toml"), APP).unwrap());
+        // Later than a window opening takes, from another thread.
+        done(connect_at(&ep, &apply("late.toml"), APP).unwrap());
+        // The request reached the UI thread as a path and a hash, unopened.
+        assert!(
+            ui.seen()[0].contains(r#"path: "/layouts/dev.toml""#)
+                && ui.seen()[0].contains("user: true"),
+            "{:?}",
+            ui.seen()
+        );
+        // Dropped unanswered: a plain failure, not a hang.
+        let t = Instant::now();
+        let r = connect_at(&ep, &apply("drop.toml"), APP).unwrap();
+        assert!(matches!(&r, Response::Failed(_)), "{r:?}");
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
+        // A report over every cap is cut by the server and believed by the
+        // client.
+        let Response::LayoutApplied(big) = connect_at(&ep, &apply("big.toml"), APP).unwrap() else {
+            panic!("not a report")
+        };
+        assert_eq!(big.details.len(), crate::MAX_LAYOUT_LINES);
+        assert!(
+            big.details
+                .iter()
+                .all(|d| d.len() == crate::MAX_LAYOUT_LINE_BYTES)
+        );
+    }
+
+    #[test]
+    fn a_layout_that_stays_open_is_answered_with_a_reason() {
+        let (_d, ep) = runtime("layoutlate");
+        let _ui = Ui::start(&ep, layouts());
+        let t = Instant::now();
+        let r = connect_at(&ep, &apply("never.toml"), APP).unwrap();
+        assert_eq!(r, Response::Failed(LAYOUT_PENDING.into()));
+        let took = t.elapsed();
+        assert!(
+            took >= Duration::from_millis(500) && took < Duration::from_secs(3),
+            "{took:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_few_layouts_are_applied_at_once() {
+        let (_d, ep) = runtime("layoutbusy");
+        let options = ServeOptions {
+            layout_reply: Some(Duration::from_secs(2)),
+            ..layouts()
+        };
+        let _ui = Ui::start(&ep, options);
+        let waiting: Vec<_> = (0..MAX_LAYOUT_APPLIES)
+            .map(|n| {
+                let ep = ep.clone();
+                std::thread::spawn(move || {
+                    connect_at(&ep, &apply(&format!("never{n}.toml")), APP).unwrap()
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        // One more is refused at once; a save and a window still pass.
+        let t = Instant::now();
+        assert_eq!(
+            connect_at(&ep, &apply("dev.toml"), APP).unwrap(),
+            Response::Failed(LAYOUT_BUSY.into())
+        );
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(matches!(
+            connect_at(&ep, &save(None), APP).unwrap(),
+            Response::LayoutSaved(LayoutSaved::Text(_))
+        ));
+        let open = Request::Open(OpenRequest::default());
+        assert_eq!(connect_at(&ep, &open, APP).unwrap(), Response::Done);
+        for w in waiting {
+            assert_eq!(w.join().unwrap(), Response::Failed(LAYOUT_PENDING.into()));
+        }
+        // The places are free again.
+        assert!(matches!(
+            connect_at(&ep, &apply("dev.toml"), APP).unwrap(),
+            Response::LayoutApplied(_)
+        ));
+    }
+
+    #[test]
+    fn the_open_windows_are_saved_as_text() {
+        let (_d, ep) = runtime("layoutsave");
+        let ui = Ui::start(&ep, layouts());
+        assert_eq!(
+            connect_at(&ep, &save(Some("default-1")), APP).unwrap(),
+            Response::LayoutSaved(LayoutSaved::Text(SavedLayout {
+                text: "version = 1\n".into(),
+                windows: 1,
+                left_out: 0,
+            }))
+        );
+        assert_eq!(
+            connect_at(&ep, &save(Some("gone")), APP).unwrap(),
+            Response::LayoutSaved(LayoutSaved::NoWindow)
+        );
+        // A text too long for an answer: a plain failure.
+        assert_eq!(
+            connect_at(&ep, &save(Some("huge")), APP).unwrap(),
+            Response::Failed(LAYOUT_TOO_LONG.into())
+        );
+        assert_eq!(ui.seen().len(), 3, "{:?}", ui.seen());
+    }
+
+    #[test]
+    fn a_shell_without_layouts_answers_failed_at_once() {
+        let (_d, ep) = runtime("nolayout");
+        let ui = Ui::start(&ep, windows());
+        for r in [apply("dev.toml"), save(None)] {
+            let t = Instant::now();
+            assert_eq!(
+                connect_at(&ep, &r, APP).unwrap(),
+                Response::Failed(NO_LAYOUTS.into())
+            );
+            assert!(t.elapsed() < REPLY_TIMEOUT, "{:?}", t.elapsed());
+        }
+        assert!(ui.seen().is_empty());
+    }
+
+    #[test]
+    fn a_bad_layout_request_never_reaches_the_ui() {
+        let (_d, ep) = runtime("badlayout");
+        let ui = Ui::start(&ep, layouts());
+        let relative = Request::LayoutApply {
+            path: OsBytes(b"dev.toml".to_vec()),
+            file_hash: [0; 32],
+            user: true,
+        };
+        let long = Request::LayoutApply {
+            path: OsBytes(vec![b'/'; crate::MAX_LAYOUT_PATH_BYTES + 1]),
+            file_hash: [0; 32],
+            user: false,
+        };
+        // The client refuses to send a path over the cap.
+        assert!(matches!(
+            connect_at(&ep, &long, APP),
+            Err(IpcError::Protocol(_))
+        ));
+        // Sent all the same, the server refuses it.
+        for r in [relative, long, save(Some("a b")), save(Some("../x"))] {
+            let (_, response) = raw(&ep, vec![4], &frame(&r));
+            assert!(matches!(response, Some(Response::Failed(_))), "{r:?}");
+        }
+        // A hash of 31 bytes, and a ninth request kind: closed unanswered.
+        let mut short = frame(&apply("dev.toml"));
+        short.truncate(short.len() - 2);
+        short[0] -= 2;
+        for bytes in [short, vec![1, 0, 0, 0, 8]] {
+            let (_, response) = raw(&ep, vec![4], &bytes);
+            assert_eq!(response, None, "{bytes:?}");
+        }
+        assert!(ui.seen().is_empty(), "{:?}", ui.seen());
+    }
+
+    /// A version-3 client (hand-written: it offers versions 1 to 3) is
+    /// still served, and a layout request it sends all the same does not
+    /// decode under version 3: the connection closes, nothing hangs and
+    /// nothing reaches the UI thread.
+    #[test]
+    fn version_3_clients_are_still_answered() {
+        let (_d, ep) = runtime("v3client");
+        let ui = Ui::start(&ep, layouts());
+        let (hello, response) = raw(&ep, vec![1, 2, 3], &frame(&Request::Windows));
+        assert!(
+            matches!(hello, ServerHello::Accept { version: 3, .. }),
+            "{hello:?}"
+        );
+        assert_eq!(response, Some(Response::Windows(Vec::new())));
+        let t = Instant::now();
+        for r in [apply("dev.toml"), save(None)] {
+            let (hello, response) = raw(&ep, vec![1, 2, 3], &frame(&r));
+            assert!(matches!(hello, ServerHello::Accept { version: 3, .. }));
+            assert_eq!(response, None, "{r:?}");
+        }
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        assert_eq!(ui.seen().len(), 1, "{:?}", ui.seen());
+    }
+
+    /// A version-3 server (hand-written: it accepts version 3): this
+    /// build's client refuses to send it a layout request it could not
+    /// understand, and says so at once.
+    #[test]
+    fn a_version_3_server_is_not_asked_for_layouts() {
+        let (_d, ep) = runtime("v3srv");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(ep.parent().unwrap())
+            .unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&ep).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut read = Vec::new();
+            for _ in 0..3 {
+                let (mut c, _) = listener.accept().unwrap();
+                c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let hello: ClientHello = read_frame(&mut c).unwrap();
+                assert_eq!(hello.versions, [1, 2, 3, 4]);
+                write_frame(
+                    &mut c,
+                    &ServerHello::Accept {
+                        version: 3,
+                        app_version: APP.into(),
+                        pid: std::process::id(),
+                    },
+                )
+                .unwrap();
+                let r = read_request(&mut c, 3).ok();
+                if r.is_some() {
+                    write_frame(&mut c, &Response::Inside(false)).unwrap();
+                }
+                read.push(r);
+            }
+            read
+        });
+        let t = Instant::now();
+        assert!(matches!(
+            connect_at(&ep, &apply("dev.toml"), APP),
+            Err(IpcError::Incompatible)
+        ));
+        assert!(matches!(
+            connect_at(&ep, &save(None), APP),
+            Err(IpcError::Incompatible)
+        ));
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        assert_eq!(
+            connect_at(&ep, &Request::Inside, APP).unwrap(),
+            Response::Inside(false)
+        );
+        let read = server.join().unwrap();
+        assert_eq!(read, [None, None, Some(Request::Inside)]);
+    }
+
+    /// A build of another application version, whatever protocol it
+    /// speaks: the hello is refused in both directions.
+    #[test]
+    fn another_application_version_is_refused_at_the_hello() {
+        let (_d, ep) = runtime("otherapp");
+        let ui = Ui::start(&ep, layouts());
+        assert!(matches!(
+            connect_at(&ep, &apply("dev.toml"), "0.0.1-other"),
+            Err(IpcError::Incompatible)
+        ));
+        assert!(matches!(
+            connect_at(&ep, &save(None), "0.0.1-other"),
+            Err(IpcError::Incompatible)
+        ));
+        assert!(ui.seen().is_empty());
     }
 
     /// A version-1 server (hand-written: it accepts version 1 and reads the
