@@ -1553,3 +1553,66 @@ fn a_tree_that_breaks_the_format_is_not_written() {
         Err(WriteError::Invalid(_))
     ));
 }
+
+// ---- the user guide ----
+
+/// The page of the user guide shows the example that the tests parse, and
+/// its table of limits is the limits of the parser.
+#[test]
+fn the_user_guide_shows_the_example_and_the_limits() {
+    let page = include_str!("../../../docs/user/layouts.md");
+    let example = include_str!("fixtures/layout-example.toml");
+    assert!(
+        page.contains(&format!("```toml\n{example}```\n")),
+        "docs/user/layouts.md does not show tests/fixtures/layout-example.toml"
+    );
+    assert_eq!(layout::MAX_FILE_BYTES, 256 * 1024);
+    for row in [
+        "| Size of the file | 256 KiB |".to_owned(),
+        format!("| Windows in a file | {} |", layout::MAX_WINDOWS),
+        format!("| Tabs in a window | {} |", layout::MAX_TABS),
+        format!("| Panes in a tab | {} |", layout::MAX_PANES_PER_TAB),
+        format!("| Panes in a file | {} |", layout::MAX_PANES),
+        format!("| Panes with `run` in a file | {} |", layout::MAX_PROGRAMS),
+        format!("| Arguments in one `run` | {} |", layout::MAX_ARGS),
+        format!(
+            "| Length of one argument | {} bytes |",
+            layout::MAX_ARG_BYTES
+        ),
+        format!(
+            "| Length of a folder | {} bytes |",
+            layout::MAX_FOLDER_BYTES
+        ),
+        format!(
+            "| Length of a session, tab, pane or profile name | {} bytes |",
+            layout::MAX_NAME_BYTES
+        ),
+        format!(
+            "| Length of a workspace or monitor name | {} bytes |",
+            layout::MAX_PLACE_BYTES
+        ),
+    ] {
+        assert!(page.contains(&row), "docs/user/layouts.md lacks: {row}");
+    }
+    assert!(page.contains(&format!(
+        "a number from {} to {}",
+        layout::MIN_RATIO,
+        layout::MAX_RATIO
+    )));
+    // The two `run` examples of the page are what they say they are.
+    let run = |line: &str| {
+        let text =
+            format!("version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\n{line}\n");
+        assert!(page.contains(line), "{line}");
+        parse(&text).map(|parsed| parsed.layout.windows[0].tabs[0].panes[0].run.clone())
+    };
+    assert_eq!(
+        run("run = [\"make\", \"watch\"]").unwrap(),
+        Some(strings(&["make", "watch"]))
+    );
+    assert_eq!(
+        run("run = [\"sh\", \"-c\", \"make && ./serve\"]").unwrap(),
+        Some(strings(&["sh", "-c", "make && ./serve"]))
+    );
+    assert!(run("run = \"make watch\"").is_err());
+}
