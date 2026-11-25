@@ -1,0 +1,1322 @@
+//! The Hyprland adapter against a compositor that is not there: a pair
+//! of sockets in a private folder, owned by the test, that answers with
+//! what the test tells it to. No test reads the process environment or
+//! touches a socket outside its own folder.
+
+use std::io::{Read as _, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::hyprland::Hyprland;
+use crate::socket::Guard;
+use crate::{
+    Caps, Change, Desktop, DesktopKind, Env, Expect, Facts, Limit, MAX_REPLY_BYTES, Part,
+    PlaceError, Placement, Placer, Report, Version, What, Worker, Workspace,
+};
+
+const APP: &str = "test.app.Terminal";
+const PID: u32 = 4242;
+const INSTANCE: &str = "0f1e2d3c_1764000000_123456789";
+
+/// Long enough for a loaded machine; a test that wants a reply to be
+/// late sets its own.
+const PATIENT: Duration = Duration::from_secs(20);
+
+/// What the compositor does with one request.
+enum Answer {
+    /// It answers and closes.
+    Bytes(Vec<u8>),
+    /// It answers with so many bytes.
+    Huge(usize),
+    /// It reads the request and never answers.
+    Silence,
+}
+
+fn ok() -> Answer {
+    Answer::Bytes(b"ok".to_vec())
+}
+
+fn text(s: &str) -> Answer {
+    Answer::Bytes(s.as_bytes().to_vec())
+}
+
+type Script = Box<dyn FnMut(&str) -> Answer + Send>;
+
+struct Shared {
+    stop: AtomicBool,
+    requests: Mutex<Vec<String>>,
+    events: Mutex<Option<UnixStream>>,
+    connected: Condvar,
+    /// Connections that are held open without an answer.
+    silent: Mutex<Vec<UnixStream>>,
+}
+
+struct Fake {
+    root: PathBuf,
+    env: Env,
+    shared: Arc<Shared>,
+}
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// A private runtime folder with the instance folder in it.
+fn runtime_dir() -> (PathBuf, PathBuf) {
+    let root = std::env::temp_dir().join(format!(
+        "pl-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("hypr").join(INSTANCE);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    (root, dir)
+}
+
+fn env_for(root: &Path) -> Env {
+    Env {
+        runtime_dir: Some(root.to_owned()),
+        hyprland: Some(INSTANCE.to_owned()),
+        sway: false,
+        i3: false,
+        current_desktop: Some("Hyprland".to_owned()),
+        x11: false,
+        wayland: true,
+    }
+}
+
+impl Fake {
+    fn start(mut script: Script) -> Self {
+        let (root, dir) = runtime_dir();
+        let requests = UnixListener::bind(dir.join(".socket.sock")).unwrap();
+        let events = UnixListener::bind(dir.join(".socket2.sock")).unwrap();
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            requests: Mutex::new(Vec::new()),
+            events: Mutex::new(None),
+            connected: Condvar::new(),
+            silent: Mutex::new(Vec::new()),
+        });
+
+        let s = shared.clone();
+        std::thread::spawn(move || {
+            for stream in requests.incoming() {
+                if s.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                s.requests.lock().unwrap().push(request.clone());
+                match script(&request) {
+                    Answer::Bytes(bytes) => {
+                        let _ = stream.write_all(&bytes);
+                    }
+                    Answer::Huge(n) => {
+                        let chunk = vec![b' '; 64 * 1024];
+                        let mut left = n;
+                        while left > 0 {
+                            let take = left.min(chunk.len());
+                            if stream.write_all(&chunk[..take]).is_err() {
+                                break;
+                            }
+                            left -= take;
+                        }
+                    }
+                    Answer::Silence => s.silent.lock().unwrap().push(stream),
+                }
+            }
+        });
+
+        let s = shared.clone();
+        std::thread::spawn(move || {
+            for stream in events.incoming() {
+                if s.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Ok(stream) = stream {
+                    *s.events.lock().unwrap() = Some(stream);
+                    s.connected.notify_all();
+                }
+            }
+        });
+
+        Self {
+            env: env_for(&root),
+            root,
+            shared,
+        }
+    }
+
+    /// A compositor of version 0.57.2 whose window list is `clients` and
+    /// that says `ok` to everything else.
+    fn with_clients(clients: &str) -> Self {
+        let clients = clients.to_owned();
+        Self::start(Box::new(move |request| match request {
+            "j/version" => text(VERSION_057),
+            "j/clients" => text(&clients),
+            _ => ok(),
+        }))
+    }
+
+    fn connect(&self) -> Hyprland {
+        Hyprland::connect_within(&self.env, Guard::current(), PID, APP, PATIENT)
+            .expect("the adapter connects to the test's own sockets")
+    }
+
+    /// Sends one event line to the adapter.
+    fn emit(&self, line: &str) {
+        let mut events = self.shared.events.lock().unwrap();
+        let until = Instant::now() + PATIENT;
+        while events.is_none() {
+            let left = until.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the adapter never connected to the events");
+            events = self.shared.connected.wait_timeout(events, left).unwrap().0;
+        }
+        let stream = events.as_mut().unwrap();
+        stream.write_all(line.as_bytes()).unwrap();
+        stream.write_all(b"\n").unwrap();
+    }
+
+    /// The compositor closes the event stream.
+    fn hang_up(&self) {
+        let _ = self.shared.events.lock().unwrap().take();
+    }
+
+    fn event_connections(&self) -> bool {
+        self.shared.events.lock().unwrap().is_some()
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.shared.requests.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        let dir = self.root.join("hypr").join(INSTANCE);
+        let _ = UnixStream::connect(dir.join(".socket.sock"));
+        let _ = UnixStream::connect(dir.join(".socket2.sock"));
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+const VERSION_057: &str = r#"{"branch":"","commit":"0123456789abcdef0123456789abcdef01234567","version":"0.57.2","dirty":false,"commit_message":"version: bump","commit_date":"Thu Nov 5 12:00:00 2026","tag":"v0.57.2","commits":"7000","flags":[]}"#;
+
+const VERSION_056: &str =
+    r#"{"branch":"","commit":"0123","version":"0.56.1","dirty":false,"tag":"v0.56.1","flags":[]}"#;
+
+const VERSION_054: &str =
+    r#"{"branch":"","commit":"0123","version":"0.54.2","dirty":false,"tag":"v0.54.2","flags":[]}"#;
+
+const ADDR: u64 = 0x55d0_c0a1_b2c0;
+const OTHER: u64 = 0x55d0_c0ff_ee00;
+
+struct Win {
+    address: u64,
+    pid: u32,
+    workspace: (i32, &'static str),
+    floating: bool,
+    at: (i32, i32),
+    size: (u32, u32),
+}
+
+impl Win {
+    fn ours(address: u64) -> Self {
+        Self {
+            address,
+            pid: PID,
+            workspace: (1, "1"),
+            floating: false,
+            at: (20, 60),
+            size: (1200, 800),
+        }
+    }
+
+    fn on(mut self, id: i32, name: &'static str) -> Self {
+        self.workspace = (id, name);
+        self
+    }
+
+    fn floating(mut self, at: (i32, i32), size: (u32, u32)) -> Self {
+        self.floating = true;
+        self.at = at;
+        self.size = size;
+        self
+    }
+
+    fn of(mut self, pid: u32) -> Self {
+        self.pid = pid;
+        self
+    }
+}
+
+/// A window list in the documented shape, with the fields the adapter
+/// reads and some it does not.
+fn clients(wins: &[Win]) -> String {
+    let items: Vec<String> = wins
+        .iter()
+        .map(|w| {
+            format!(
+                r#"{{"address":"0x{:x}","mapped":true,"hidden":false,"at":[{},{}],"size":[{},{}],"workspace":{{"id":{},"name":"{}"}},"floating":{},"monitor":0,"class":"{APP}","title":"sh","initialClass":"{APP}","initialTitle":"sh","pid":{},"xwayland":false,"pinned":false,"fullscreen":0,"grouped":[],"tags":[],"swallowing":"0x0","focusHistoryID":0}}"#,
+                w.address,
+                w.at.0,
+                w.at.1,
+                w.size.0,
+                w.size.1,
+                w.workspace.0,
+                w.workspace.1,
+                w.floating,
+                w.pid
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+fn opened(address: u64, class: &str) -> String {
+    format!("openwindow>>{address:x},1,{class},sh")
+}
+
+fn ws(name: &str, number: Option<i32>) -> Workspace {
+    Workspace {
+        name: name.to_owned(),
+        number,
+    }
+}
+
+fn want_workspace(number: i32) -> Placement {
+    Placement {
+        workspace: Some(ws(&number.to_string(), Some(number))),
+        ..Placement::default()
+    }
+}
+
+fn move_to(address: u64, target: &str) -> String {
+    format!(
+        "/dispatch hl.dsp.window.move({{ window = \"address:0x{address:x}\", workspace = \"{target}\", follow = false }})"
+    )
+}
+
+/// Calls `poll` until it reports something.
+fn changes(adapter: &mut Hyprland) -> Vec<Change> {
+    let until = Instant::now() + PATIENT;
+    loop {
+        let got = adapter.poll();
+        if !got.is_empty() {
+            return got;
+        }
+        assert!(Instant::now() < until, "no change was reported");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A script over a window list that the dispatchers change.
+fn world(
+    wins: Vec<Win>,
+    mut on_dispatch: impl FnMut(&mut Vec<Win>, &str) -> Answer + Send + 'static,
+) -> Script {
+    let mut wins = wins;
+    Box::new(move |request| match request {
+        "j/version" => text(VERSION_057),
+        "j/clients" => text(&clients(&wins)),
+        other => on_dispatch(&mut wins, other),
+    })
+}
+
+#[test]
+fn a_window_is_found_and_moved_to_its_workspace() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
+        if request.contains("workspace = \"3\"") {
+            wins[0].workspace = (3, "3");
+        }
+        ok()
+    }));
+    let mut adapter = fake.connect();
+    assert_eq!(
+        adapter.desktop(),
+        Desktop {
+            kind: DesktopKind::Hyprland,
+            version: Some(Version {
+                major: 0,
+                minor: 57,
+                patch: 2
+            }),
+            name: None,
+            wayland: true,
+            limit: None,
+        }
+    );
+    assert_eq!(adapter.caps(), Caps::hyprland());
+
+    let want = want_workspace(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    // Nothing is asked of the compositor before the window shows.
+    assert_eq!(fake.requests(), ["j/version"]);
+
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert_eq!(done.monitor, Part::NotAsked);
+    assert_eq!(done.floating, Part::NotAsked);
+    assert!(done.complete());
+    assert_eq!(
+        done.facts,
+        Facts {
+            workspace: Some(ws("3", Some(3))),
+            floating: Some(false),
+            position: None,
+            size: None,
+        }
+    );
+    assert_eq!(
+        fake.requests(),
+        [
+            "j/version".to_owned(),
+            "j/clients".to_owned(),
+            move_to(ADDR, "3"),
+            "j/clients".to_owned(),
+        ]
+    );
+}
+
+/// A desktop that takes every call and puts the window a call names on
+/// the numbered workspace the call asks for.
+fn obeys(wins: Vec<Win>) -> Script {
+    const NAMES: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    world(wins, |wins, request| {
+        let number = request
+            .split_once("workspace = \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .and_then(|(n, _)| n.parse::<usize>().ok())
+            .filter(|n| *n < NAMES.len());
+        if let Some(n) = number {
+            for w in wins.iter_mut() {
+                if request.contains(&format!("address:0x{:x}\"", w.address)) {
+                    w.workspace = (i32::try_from(n).unwrap(), NAMES[n]);
+                }
+            }
+        }
+        ok()
+    })
+}
+
+#[test]
+fn a_call_that_is_taken_and_moves_nothing_is_not_counted_as_done() {
+    // The desktop says ok, and its window list still has the window on
+    // the workspace it was on.
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Failed);
+    assert!(!done.complete());
+    assert_eq!(done.facts.workspace, Some(ws("1", Some(1))));
+    assert_eq!(
+        fake.requests(),
+        [
+            "j/version".to_owned(),
+            "j/clients".to_owned(),
+            move_to(ADDR, "3"),
+            "j/clients".to_owned()
+        ]
+    );
+    // Taken calls are not refusals: the adapter stays on.
+    assert_eq!(adapter.caps(), Caps::hyprland());
+}
+
+#[test]
+fn before_0_57_a_named_workspace_follows_its_prefix() {
+    let fake = Fake::start(Box::new({
+        let mut wins = vec![Win::ours(ADDR)];
+        move |request| match request {
+            "j/version" => text(VERSION_056),
+            "j/clients" => text(&clients(&wins)),
+            other => {
+                if other.contains("workspace = \"name:mail\"") {
+                    wins[0].workspace = (-1337, "mail");
+                }
+                ok()
+            }
+        }
+    }));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        workspace: Some(ws("mail", None)),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert_eq!(fake.requests()[2], move_to(ADDR, "name:mail"));
+    // A name Hyprland 0.57 would read as something else is sent to none.
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        workspace: Some(ws("previous", None)),
+        ..Placement::default()
+    };
+    assert_eq!(
+        adapter.before_show(&Expect::now(), &want).err(),
+        Some(PlaceError::BadName)
+    );
+    assert_eq!(fake.requests(), ["j/version"]);
+}
+
+#[test]
+fn a_window_that_is_where_it_should_be_is_not_moved() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3")]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert_eq!(fake.requests(), ["j/version", "j/clients"]);
+}
+
+#[test]
+fn a_named_workspace_and_a_monitor_are_asked_for_by_name() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
+        if request.contains("workspace = \"mail\"") {
+            wins[0].workspace = (-1337, "mail");
+        }
+        ok()
+    }));
+    let mut adapter = fake.connect();
+
+    let want = Placement {
+        workspace: Some(ws("mail", None)),
+        // The workspace decides the monitor.
+        monitor: Some("DP-1".to_owned()),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert_eq!(done.monitor, Part::NotAsked);
+    adapter.forget(done.window);
+
+    let want = Placement {
+        monitor: Some("HDMI-A-1".to_owned()),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.monitor, Part::Applied);
+
+    let requests = fake.requests();
+    assert_eq!(requests[2], move_to(ADDR, "mail"));
+    assert_eq!(
+        requests[5],
+        format!(
+            "/dispatch hl.dsp.window.move({{ window = \"address:0x{ADDR:x}\", monitor = \"HDMI-A-1\", follow = false }})"
+        )
+    );
+    // No request ever asks the view to follow or the focus to change.
+    for request in &requests {
+        assert!(!request.contains("follow = true"), "{request}");
+        assert!(!request.contains("focus"), "{request}");
+    }
+}
+
+#[test]
+fn a_reply_over_the_cap_is_refused() {
+    let fake = Fake::start(Box::new(|request| match request {
+        "j/version" => text(VERSION_057),
+        "j/clients" => Answer::Huge(MAX_REPLY_BYTES + 1),
+        _ => ok(),
+    }));
+    let mut adapter = fake.connect();
+    let want = want_workspace(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::TooLarge));
+    assert_eq!(fake.requests(), ["j/version", "j/clients"]);
+}
+
+#[test]
+fn a_reply_that_never_comes_costs_one_deadline() {
+    let fake = Fake::start(Box::new(|request| match request {
+        "j/version" => text(VERSION_057),
+        _ => Answer::Silence,
+    }));
+    let mut adapter = fake.connect();
+    adapter.deadline = Duration::from_millis(150);
+    let want = want_workspace(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let begun = Instant::now();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::Timeout));
+    let took = begun.elapsed();
+    assert!(took >= Duration::from_millis(150), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert_eq!(fake.requests(), ["j/version", "j/clients"]);
+}
+
+#[test]
+fn a_window_of_another_application_that_opens_first_is_passed_over() {
+    let fake = Fake::start(obeys(vec![Win::ours(OTHER).of(PID + 1), Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(OTHER, "another.app"));
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    let requests = fake.requests();
+    assert_eq!(requests[2], move_to(ADDR, "3"));
+    assert!(requests.iter().all(|r| !r.contains(&format!("{OTHER:x}"))));
+}
+
+#[test]
+fn a_window_of_another_process_is_not_touched() {
+    // The class is ours, the process is not.
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).of(PID + 1)]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotOurs));
+    assert_eq!(fake.requests(), ["j/version", "j/clients"]);
+    // One such window does not turn the adapter off.
+    assert_eq!(adapter.caps(), Caps::hyprland());
+}
+
+#[test]
+fn a_name_outside_the_allowed_characters_sends_nothing() {
+    let fake = Fake::with_clients("[]");
+    let mut adapter = fake.connect();
+    let bad = [
+        Placement {
+            workspace: Some(ws("a\"})) os.execute(\"x", None)),
+            ..Placement::default()
+        },
+        Placement {
+            workspace: Some(ws("two words", None)),
+            ..Placement::default()
+        },
+        Placement {
+            workspace: Some(ws("0", Some(0))),
+            ..Placement::default()
+        },
+        Placement {
+            workspace: Some(ws(&"w".repeat(129), None)),
+            ..Placement::default()
+        },
+        Placement {
+            monitor: Some("DP-1\", follow = true, x = \"".to_owned()),
+            ..Placement::default()
+        },
+        Placement {
+            monitor: Some(String::new()),
+            ..Placement::default()
+        },
+    ];
+    for want in &bad {
+        assert_eq!(
+            adapter.before_show(&Expect::now(), want).err(),
+            Some(PlaceError::BadName),
+            "{want:?}"
+        );
+    }
+    assert_eq!(fake.requests(), ["j/version"]);
+}
+
+#[test]
+fn a_socket_of_another_user_is_not_used() {
+    let fake = Fake::with_clients("[]");
+    let stranger = Guard {
+        uid: Guard::current().uid.wrapping_add(1),
+    };
+    let refused = Hyprland::connect_within(&fake.env, stranger, PID, APP, PATIENT);
+    assert_eq!(refused.err(), Some((Limit::NoAnswer, None)));
+    assert!(fake.requests().is_empty());
+    assert!(!fake.event_connections());
+}
+
+#[test]
+fn a_runtime_folder_that_fails_a_check_is_not_used() {
+    let refused = |env: &Env| {
+        Hyprland::connect_within(env, Guard::current(), PID, APP, PATIENT).err()
+            == Some((Limit::NoAnswer, None))
+    };
+
+    // Others can enter the runtime folder.
+    let fake = Fake::with_clients("[]");
+    std::fs::set_permissions(&fake.root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(refused(&fake.env));
+    std::fs::set_permissions(&fake.root, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // The instance part leaves the folder, or is not a plain name.
+    for instance in ["..", ".", "", "a/b", "../x", "a b", &"a".repeat(129)] {
+        let env = Env {
+            hyprland: Some(instance.to_owned()),
+            ..fake.env.clone()
+        };
+        assert!(refused(&env), "{instance:?}");
+    }
+
+    // The runtime folder is not given, or not from the root.
+    assert!(refused(&Env {
+        runtime_dir: None,
+        ..fake.env.clone()
+    }));
+    assert!(refused(&Env {
+        runtime_dir: Some(PathBuf::from("relative")),
+        ..fake.env.clone()
+    }));
+
+    // The instance folder is a link to a folder.
+    let linked = fake.root.join("hypr").join("linked");
+    std::os::unix::fs::symlink(fake.root.join("hypr").join(INSTANCE), &linked).unwrap();
+    assert!(refused(&Env {
+        hyprland: Some("linked".to_owned()),
+        ..fake.env.clone()
+    }));
+
+    // The runtime folder itself is a link.
+    let link = fake.root.with_extension("link");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&fake.root, &link).unwrap();
+    assert!(refused(&Env {
+        runtime_dir: Some(link.clone()),
+        ..fake.env.clone()
+    }));
+    std::fs::remove_file(&link).unwrap();
+
+    assert!(fake.requests().is_empty());
+    // And the same folder passes when nothing is wrong with it.
+    drop(fake.connect());
+}
+
+#[test]
+fn a_socket_that_is_a_link_or_a_file_is_not_used() {
+    // The request socket is a link to a socket.
+    let fake = Fake::with_clients("[]");
+    let (root, dir) = runtime_dir();
+    let real = fake.root.join("hypr").join(INSTANCE);
+    std::os::unix::fs::symlink(real.join(".socket.sock"), dir.join(".socket.sock")).unwrap();
+    std::os::unix::fs::symlink(real.join(".socket2.sock"), dir.join(".socket2.sock")).unwrap();
+    let refused = Hyprland::connect_within(&env_for(&root), Guard::current(), PID, APP, PATIENT);
+    assert_eq!(refused.err(), Some((Limit::NoAnswer, None)));
+    assert!(fake.requests().is_empty());
+    std::fs::remove_dir_all(&root).unwrap();
+
+    // The request socket is a file, or is not there.
+    let (root, dir) = runtime_dir();
+    let env = env_for(&root);
+    let refused = Hyprland::connect_within(&env, Guard::current(), PID, APP, PATIENT);
+    assert_eq!(refused.err(), Some((Limit::NoAnswer, None)));
+    std::fs::write(dir.join(".socket.sock"), b"").unwrap();
+    let refused = Hyprland::connect_within(&env, Guard::current(), PID, APP, PATIENT);
+    assert_eq!(refused.err(), Some((Limit::NoAnswer, None)));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn three_failures_in_a_row_turn_the_adapter_off() {
+    let fake = Fake::start(Box::new(|request| match request {
+        "j/version" => text(VERSION_057),
+        _ => text("this is not a window list"),
+    }));
+    let mut adapter = fake.connect();
+    let nothing = Placement::default();
+    for _ in 0..3 {
+        assert_eq!(adapter.caps(), Caps::hyprland());
+        assert!(adapter.events().is_some());
+        let ticket = adapter.before_show(&Expect::mapped(), &nothing).unwrap();
+        assert_eq!(
+            adapter.after_show(ticket, &nothing),
+            Err(PlaceError::Malformed)
+        );
+    }
+    assert_eq!(adapter.caps(), Caps::NONE);
+    assert!(adapter.events().is_none());
+    assert_eq!(
+        adapter.before_show(&Expect::mapped(), &nothing).err(),
+        Some(PlaceError::Off)
+    );
+    assert!(adapter.poll().is_empty());
+    // Off means that nothing more is sent.
+    assert_eq!(fake.requests().len(), 4);
+}
+
+#[test]
+fn a_request_that_works_forgets_the_failures_before_it() {
+    let mut n = 0;
+    let fake = Fake::start(Box::new(move |request| match request {
+        "j/version" => text(VERSION_057),
+        _ => {
+            n += 1;
+            // Two bad replies, a good one, two bad ones, a good one.
+            if n % 3 == 0 { text("[]") } else { text("{") }
+        }
+    }));
+    let mut adapter = fake.connect();
+    let nothing = Placement::default();
+    for round in 1..=6 {
+        let ticket = adapter.before_show(&Expect::mapped(), &nothing).unwrap();
+        let expected = if round % 3 == 0 {
+            PlaceError::NotFound
+        } else {
+            PlaceError::Malformed
+        };
+        assert_eq!(adapter.after_show(ticket, &nothing), Err(expected));
+    }
+    assert_eq!(adapter.caps(), Caps::hyprland());
+}
+
+#[test]
+fn a_refused_request_fails_its_part_and_nothing_else() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |_, _| {
+        text("error: no such workspace")
+    }));
+    let mut adapter = fake.connect();
+    for _ in 0..2 {
+        let want = want_workspace(3);
+        let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+        fake.emit(&opened(ADDR, APP));
+        let done = adapter.after_show(ticket, &want).unwrap();
+        assert_eq!(done.workspace, Part::Failed);
+        assert!(!done.complete());
+        assert_eq!(done.facts.workspace, Some(ws("1", Some(1))));
+        adapter.forget(done.window);
+    }
+    assert_eq!(adapter.caps(), Caps::hyprland());
+}
+
+#[test]
+fn three_refused_calls_in_a_row_turn_the_adapter_off() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
+        if request.contains("workspace = \"7\"") {
+            wins[0].workspace = (7, "7");
+            ok()
+        } else {
+            text("error: not understood")
+        }
+    }));
+    let mut adapter = fake.connect();
+    let place = |adapter: &mut Hyprland, n: i32| {
+        let want = want_workspace(n);
+        let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+        fake.emit(&opened(ADDR, APP));
+        let done = adapter.after_show(ticket, &want).unwrap();
+        adapter.forget(done.window);
+        done.workspace
+    };
+    // Two refused, one taken, two refused: still on.
+    for n in [3, 4, 7, 5, 6] {
+        let part = place(&mut adapter, n);
+        assert_eq!(part == Part::Applied, n == 7, "{n}");
+    }
+    assert_eq!(adapter.caps(), Caps::hyprland());
+    // The third in a row.
+    assert_eq!(place(&mut adapter, 8), Part::Failed);
+    assert_eq!(adapter.caps(), Caps::NONE);
+    assert_eq!(
+        adapter
+            .before_show(&Expect::now(), &want_workspace(3))
+            .err(),
+        Some(PlaceError::Off)
+    );
+}
+
+#[test]
+fn the_rule_before_the_window_shows_stays_switched_off() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
+        if request.contains("workspace = \"3\"") {
+            wins[0].workspace = (3, "3");
+        }
+        ok()
+    }));
+    let mut adapter = fake.connect();
+    assert!(!adapter.rule_before_show);
+    assert!(!adapter.caps().sets_before_show());
+    assert!(!Caps::hyprland().sets_before_show());
+
+    // Even a window that comes with a title for a rule gets none.
+    let want = want_workspace(3);
+    let expect = Expect {
+        title: Some("t-1a2b3c".to_owned()),
+        ..Expect::now()
+    };
+    let ticket = adapter.before_show(&expect, &want).unwrap();
+    assert!(ticket.rule.is_none());
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    for request in fake.requests() {
+        assert!(!request.contains("eval"), "{request}");
+        assert!(!request.contains("window_rule"), "{request}");
+    }
+}
+
+/// The switched-off code does what it is written for when a test turns
+/// it on, so the test above does not pass by accident.
+#[test]
+fn the_rule_is_sent_only_when_a_test_switches_it_on() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3")]));
+    let mut adapter = fake.connect();
+    adapter.rule_before_show = true;
+    assert!(adapter.caps().sets_before_show());
+    let want = want_workspace(3);
+    let expect = Expect {
+        title: Some("t-1a2b3c".to_owned()),
+        ..Expect::now()
+    };
+    let ticket = adapter.before_show(&expect, &want).unwrap();
+    assert_eq!(ticket.rule, Some(0));
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    assert!(requests[1].starts_with("/eval ") && requests[1].contains("\"3 silent\""));
+    assert_eq!(requests[2], "j/clients");
+    assert!(requests[3].starts_with("/eval ") && requests[3].contains("set_enabled(false)"));
+}
+
+#[test]
+fn an_older_version_gets_the_adapter_without_a_socket() {
+    let fake = Fake::start(Box::new(|request| match request {
+        "j/version" => text(VERSION_054),
+        _ => ok(),
+    }));
+    let old = Version {
+        major: 0,
+        minor: 54,
+        patch: 2,
+    };
+    let refused = Hyprland::connect_within(&fake.env, Guard::current(), PID, APP, PATIENT);
+    assert_eq!(refused.err(), Some((Limit::TooOld, Some(old))));
+    // The events were never connected to.
+    assert!(!fake.event_connections());
+
+    // The public way in gives the adapter that uses the toolkit alone.
+    let adapter = crate::open(&fake.env, PID, APP);
+    let desktop = adapter.desktop();
+    assert_eq!(desktop.kind, DesktopKind::Hyprland);
+    assert_eq!(desktop.limit, Some(Limit::TooOld));
+    assert_eq!(desktop.version, Some(old));
+    assert_eq!(adapter.caps(), Caps::toolkit());
+    assert!(adapter.events().is_none());
+    assert!(
+        crate::describe(&desktop, &adapter.caps())
+            .starts_with("This version of Hyprland is older than 0.56")
+    );
+    assert!(fake.requests().iter().all(|r| r == "j/version"));
+}
+
+#[test]
+fn a_version_that_cannot_be_read_gets_the_adapter_without_a_socket() {
+    for reply in ["", "ok", "{}", r#"{"version":"new"}"#, r#"["0.57.2"]"#] {
+        let reply = reply.to_owned();
+        let fake = Fake::start(Box::new(move |_| text(&reply)));
+        let refused = Hyprland::connect_within(&fake.env, Guard::current(), PID, APP, PATIENT);
+        assert_eq!(refused.err(), Some((Limit::NoAnswer, None)));
+        assert!(!fake.event_connections());
+    }
+}
+
+#[test]
+fn a_floating_window_gets_its_position_and_size() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
+        let w = &mut wins[0];
+        if request.contains("workspace = \"4\"") {
+            w.workspace = (4, "4");
+        } else if request.contains(".float(") {
+            w.floating = true;
+        } else if request.contains(".resize(") {
+            w.size = (900, 500);
+        } else if request.contains("x = 310") {
+            w.at = (310, -40);
+        }
+        ok()
+    }));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        workspace: Some(ws("4", Some(4))),
+        monitor: None,
+        floating: Some(true),
+        position: Some((310, -40)),
+        size: Some((900, 500)),
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(
+        (done.workspace, done.floating, done.position, done.size),
+        (Part::Applied, Part::Applied, Part::Applied, Part::Applied)
+    );
+    assert_eq!(
+        done.facts,
+        Facts {
+            workspace: Some(ws("4", Some(4))),
+            floating: Some(true),
+            position: Some((310, -40)),
+            size: Some((900, 500)),
+        }
+    );
+    let window = format!("\"address:0x{ADDR:x}\"");
+    assert_eq!(
+        fake.requests(),
+        [
+            "j/version".to_owned(),
+            "j/clients".to_owned(),
+            move_to(ADDR, "4"),
+            format!("/dispatch hl.dsp.window.float({{ window = {window}, action = \"enable\" }})"),
+            "j/clients".to_owned(),
+            format!(
+                "/dispatch hl.dsp.window.move({{ window = {window}, x = 310, y = -40, relative = false }})"
+            ),
+            format!(
+                "/dispatch hl.dsp.window.resize({{ window = {window}, x = 900, y = 500, relative = false }})"
+            ),
+            "j/clients".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_window_that_does_not_float_is_not_moved_about() {
+    // The compositor says ok and leaves the window tiled.
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        floating: Some(true),
+        position: Some((10, 10)),
+        size: Some((400, 300)),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(
+        (done.floating, done.position, done.size),
+        (Part::Failed, Part::Failed, Part::Failed)
+    );
+    for request in fake.requests() {
+        assert!(!request.contains("x ="), "{request}");
+    }
+}
+
+#[test]
+fn a_tiled_record_leaves_a_window_alone() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).floating((5, 5), (300, 200))]));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        floating: Some(false),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.floating, Part::NotAsked);
+    assert_eq!(done.facts.position, Some((5, 5)));
+    assert_eq!(fake.requests(), ["j/version", "j/clients"]);
+}
+
+#[test]
+fn events_tell_where_a_window_went() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |_, _| ok()));
+    let mut adapter = fake.connect();
+    let nothing = Placement::default();
+    let ticket = adapter.before_show(&Expect::now(), &nothing).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &nothing).unwrap();
+    assert!(done.complete());
+    assert_eq!(done.facts.workspace, Some(ws("1", Some(1))));
+    let asked = fake.requests().len();
+
+    // Events about other windows and events nobody knows change nothing.
+    fake.emit(&format!("movewindowv2>>{OTHER:x},7,7"));
+    fake.emit("workspacev2>>7,7");
+    fake.emit("monitoraddedv2>>1,DP-2,A monitor");
+    fake.emit(&format!("movewindowv2>>{ADDR:x},5,five"));
+    let got = changes(&mut adapter);
+    assert_eq!(
+        got,
+        [Change {
+            window: done.window,
+            what: What::Moved(Facts {
+                workspace: Some(ws("five", Some(5))),
+                floating: Some(false),
+                position: None,
+                size: None,
+            }),
+        }]
+    );
+    // A tiled window that changed its workspace needs no request.
+    assert_eq!(fake.requests().len(), asked);
+
+    fake.emit(&format!("closewindow>>{ADDR:x}"));
+    assert_eq!(
+        changes(&mut adapter),
+        [Change {
+            window: done.window,
+            what: What::Closed,
+        }]
+    );
+    fake.emit(&format!("movewindowv2>>{ADDR:x},6,6"));
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(adapter.poll().is_empty());
+}
+
+#[test]
+fn a_window_that_starts_to_float_is_read_again() {
+    let floats = Arc::new(AtomicBool::new(false));
+    let seen = floats.clone();
+    let fake = Fake::start(Box::new(move |request| match request {
+        "j/version" => text(VERSION_057),
+        "j/clients" if seen.load(Ordering::SeqCst) => {
+            text(&clients(&[Win::ours(ADDR).floating((40, 50), (640, 480))]))
+        }
+        "j/clients" => text(&clients(&[Win::ours(ADDR)])),
+        _ => ok(),
+    }));
+    let mut adapter = fake.connect();
+    let nothing = Placement::default();
+    let ticket = adapter.before_show(&Expect::now(), &nothing).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &nothing).unwrap();
+
+    floats.store(true, Ordering::SeqCst);
+    fake.emit(&format!("changefloatingmode>>{ADDR:x},1"));
+    assert_eq!(
+        changes(&mut adapter),
+        [Change {
+            window: done.window,
+            what: What::Moved(Facts {
+                workspace: Some(ws("1", Some(1))),
+                floating: Some(true),
+                position: Some((40, 50)),
+                size: Some((640, 480)),
+            }),
+        }]
+    );
+
+    fake.emit(&format!("changefloatingmode>>{ADDR:x},0"));
+    let got = changes(&mut adapter);
+    let What::Moved(facts) = &got[0].what else {
+        panic!("{got:?}");
+    };
+    assert_eq!(facts.floating, Some(false));
+    assert_eq!(facts.position, None);
+    assert_eq!(facts.size, None);
+}
+
+#[test]
+fn the_adapter_is_off_when_the_events_end() {
+    let fake = Fake::with_clients("[]");
+    let mut adapter = fake.connect();
+    // Wait until the compositor has the connection, then close it.
+    fake.emit("configreloaded>>");
+    fake.hang_up();
+    let until = Instant::now() + PATIENT;
+    while adapter.caps() != Caps::NONE {
+        assert!(Instant::now() < until);
+        assert!(adapter.poll().is_empty());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(adapter.events().is_none());
+    assert_eq!(
+        adapter
+            .before_show(&Expect::now(), &Placement::default())
+            .err(),
+        Some(PlaceError::Off)
+    );
+    assert_eq!(fake.requests(), ["j/version"]);
+}
+
+#[test]
+fn a_window_that_is_on_screen_already_is_found_in_the_list() {
+    // One window of ours and one of another process.
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(OTHER).of(PID + 1),
+        Win::ours(ADDR).on(2, "2"),
+    ]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(2);
+    let ticket = adapter.before_show(&Expect::mapped(), &want).unwrap();
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+
+    // The same window is not found twice.
+    let ticket = adapter.before_show(&Expect::mapped(), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+}
+
+#[test]
+fn two_unknown_windows_are_not_told_apart_by_guessing() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR), Win::ours(OTHER)]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(3);
+    let ticket = adapter.before_show(&Expect::mapped(), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    assert_eq!(fake.requests(), ["j/version", "j/clients"]);
+}
+
+#[test]
+fn a_window_that_never_announces_itself_is_not_placed() {
+    let fake = Fake::with_clients("[]");
+    let mut adapter = fake.connect();
+    adapter.bind_wait = Duration::from_millis(120);
+    let want = want_workspace(3);
+    for round in 0..3 {
+        assert_eq!(adapter.caps(), Caps::hyprland(), "round {round}");
+        let expect = Expect::now();
+        let ticket = adapter.before_show(&expect, &want).unwrap();
+        // A window of another application does not count.
+        fake.emit(&opened(OTHER, "another.app"));
+        assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+        assert!(expect.since.elapsed() >= Duration::from_millis(120));
+    }
+    // Three windows in a row: the adapter stops waiting for more.
+    assert_eq!(adapter.caps(), Caps::NONE);
+    assert!(fake.requests().iter().all(|r| !r.contains("dispatch")));
+}
+
+#[test]
+fn an_announcement_from_before_the_ticket_is_not_used() {
+    let fake = Fake::start(obeys(vec![Win::ours(ADDR), Win::ours(OTHER)]));
+    let mut adapter = fake.connect();
+    adapter.bind_wait = Duration::from_millis(120);
+    // A window of ours that nobody asked about opens and is seen.
+    fake.emit(&opened(OTHER, APP));
+    fake.emit("configreloaded>>");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(adapter.poll().is_empty());
+    std::thread::sleep(Duration::from_millis(5));
+
+    let want = want_workspace(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert_eq!(fake.requests()[2], move_to(ADDR, "3"));
+}
+
+#[test]
+fn the_worker_reports_what_the_adapter_does() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
+        if request.contains("workspace = \"3\"") {
+            wins[0].workspace = (3, "3");
+        }
+        ok()
+    }));
+    let env = fake.env.clone();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    let worker = Worker::start(
+        move || {
+            let adapter: Box<dyn Placer + Send> = Box::new(
+                Hyprland::connect_within(&env, Guard::current(), PID, APP, PATIENT).unwrap(),
+            );
+            adapter
+        },
+        move || {
+            let _ = woke.send(());
+        },
+    )
+    .unwrap();
+    let next = |worker: &Worker| -> Vec<Report> {
+        loop {
+            wakes
+                .recv_timeout(PATIENT)
+                .expect("the worker wakes the shell");
+            let got = worker.reports();
+            if !got.is_empty() {
+                return got;
+            }
+        }
+    };
+
+    let first = next(&worker);
+    let [Report::State { desktop, caps }] = &first[..] else {
+        panic!("{first:?}");
+    };
+    assert_eq!(desktop.kind, DesktopKind::Hyprland);
+    assert_eq!(*caps, Caps::hyprland());
+
+    worker.place(7, Expect::now(), want_workspace(3));
+    fake.emit(&opened(ADDR, APP));
+    let placed = next(&worker);
+    let [Report::Placed { key: 7, done }] = &placed[..] else {
+        panic!("{placed:?}");
+    };
+    assert_eq!(done.workspace, Part::Applied);
+    assert_eq!(done.facts.workspace, Some(ws("3", Some(3))));
+
+    // A name that may not be sent comes back as not placed.
+    worker.place(
+        8,
+        Expect::now(),
+        Placement {
+            workspace: Some(ws("two words", None)),
+            ..Placement::default()
+        },
+    );
+    assert_eq!(
+        next(&worker),
+        [Report::Unplaced {
+            key: 8,
+            error: PlaceError::BadName
+        }]
+    );
+
+    fake.emit(&format!("movewindowv2>>{ADDR:x},9,9"));
+    let moved = next(&worker);
+    let [Report::Changed(change)] = &moved[..] else {
+        panic!("{moved:?}");
+    };
+    assert_eq!(change.window, done.window);
+
+    // When the events end the shell learns that the adapter is off.
+    worker.forget(done.window);
+    fake.hang_up();
+    let off = next(&worker);
+    let [Report::State { caps, .. }] = &off[..] else {
+        panic!("{off:?}");
+    };
+    assert_eq!(*caps, Caps::NONE);
+    drop(worker);
+}
+
+#[test]
+fn the_worker_serves_a_desktop_without_a_socket_too() {
+    let (woke, wakes) = std::sync::mpsc::channel();
+    let worker = Worker::start(
+        || crate::open(&Env::default(), PID, APP),
+        move || {
+            let _ = woke.send(());
+        },
+    )
+    .unwrap();
+    wakes.recv_timeout(PATIENT).unwrap();
+    let first = worker.reports();
+    let [Report::State { desktop, caps }] = &first[..] else {
+        panic!("{first:?}");
+    };
+    assert_eq!(desktop.kind, DesktopKind::Other);
+    assert_eq!(*caps, Caps::toolkit());
+    worker.place(1, Expect::mapped(), want_workspace(3));
+    wakes.recv_timeout(PATIENT).unwrap();
+    let got = worker.reports();
+    let [Report::Placed { key: 1, done }] = &got[..] else {
+        panic!("{got:?}");
+    };
+    assert_eq!(done.workspace, Part::Failed);
+}

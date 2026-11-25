@@ -12,6 +12,7 @@ cargo test -p crabitty-config --test layout_fuzz_replay -- layout_fuzz_seeds_and
 cargo test -p crabitty-config --test trust_fuzz_replay -- trust_fuzz_seeds_and_regressions_replay
 cargo test -p crabitty-plugin-tool --test plain_http_fuzz_replay
 cargo test -p crabitty-ipc --test hostile_bytes -- committed_seeds_and_regressions_replay
+cargo test -p crabitty-placement --test fuzz_replay
 cargo test -p crabitty-plugin-audit-log --test record_mutation -- --exact fuzz_seeds_and_regressions_replay
 cargo test -p crabitty-plugin-ssh-manager --test hostile -- --exact fuzz_seeds_and_regressions_replay
 # The bodies are behind the phone core's `testing` feature.

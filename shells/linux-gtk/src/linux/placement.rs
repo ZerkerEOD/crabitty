@@ -1,0 +1,641 @@
+//! Where a window is on the desktop: the monitor the toolkit tells, and
+//! the workspace, the floating state, the position and the size a
+//! desktop's own adapter tells and sets (the placement crate).
+//!
+//! The adapter speaks to the desktop's sockets on a thread of its own;
+//! nothing here waits for it. It is started after the first frame, and
+//! only while the windows are recorded and `restore.placement` is
+//! `full`; under `state` and `off` no socket of a desktop is opened.
+//!
+//! One window at a time is with the adapter. A window that is shown
+//! while another is being found waits its turn, and a restore opens its
+//! next window when the one before has its answer. A desktop that does
+//! not answer costs the place and nothing else: the adapter is dropped
+//! and every window opens where the desktop puts it.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+use crabitty_config::model::RestorePlacement;
+use crabitty_core::window_registry::{Desktop as RecordDesktop, MonitorRecord, WorkspaceRecord};
+use crabitty_core::window_restore::Place;
+use crabitty_core::{DesktopPlace, TerminalWindow, Waker};
+use crabitty_placement::{
+    self as engine, BIND_WAIT, Caps, Desktop, DesktopKind, Env, Expect, Facts, Handle, Limit,
+    Placement, Report, SetWhen, What, Worker, Workspace,
+};
+use gtk4::prelude::*;
+use gtk4::{gdk, glib};
+
+use super::app::App;
+use super::chrome::Backend;
+use super::window::Shell;
+
+/// How long the answer for one window may take before the adapter is
+/// given up: the time a window may take to appear and the requests that
+/// follow, each with its own deadline, fit well inside it.
+const ANSWER_WAIT: Duration = BIND_WAIT.saturating_add(Duration::from_secs(3));
+
+/// The window that is with the adapter.
+struct Flight {
+    key: u64,
+    shell: Weak<Shell>,
+    /// Its record asked the desktop for a place.
+    asks: bool,
+}
+
+/// The process's part of placement (one per [`App`]).
+#[derive(Default)]
+pub(crate) struct State {
+    /// The first frame is on screen and the setting was looked at.
+    begun: Cell<bool>,
+    /// The adapter was given up: none until the next start.
+    gave_up: Cell<bool>,
+    worker: RefCell<Option<Worker>>,
+    /// The desktop and what its adapter can do, as last told.
+    told: RefCell<Option<(Desktop, Caps)>>,
+    next_key: Cell<u64>,
+    flight: RefCell<Option<Flight>>,
+    /// Windows that are on screen and wait for their turn.
+    waiting: RefCell<VecDeque<Weak<Shell>>>,
+    /// The windows the adapter has found.
+    bound: RefCell<Vec<(Handle, Weak<Shell>)>>,
+    /// Where windows that are not found yet should go.
+    wants: RefCell<Vec<(Weak<Shell>, Place)>>,
+}
+
+impl State {
+    fn is(shell: &Rc<Shell>, other: &Weak<Shell>) -> bool {
+        std::ptr::eq(Rc::as_ptr(shell), other.as_ptr())
+    }
+
+    /// Whether `shell` is found already, or is waiting to be.
+    fn knows(&self, shell: &Rc<Shell>) -> bool {
+        self.bound.borrow().iter().any(|(_, s)| Self::is(shell, s))
+            || self.waiting.borrow().iter().any(|s| Self::is(shell, s))
+            || self
+                .flight
+                .borrow()
+                .as_ref()
+                .is_some_and(|f| Self::is(shell, &f.shell))
+    }
+
+    fn take_want(&self, shell: &Rc<Shell>) -> Option<Place> {
+        let mut wants = self.wants.borrow_mut();
+        let at = wants.iter().position(|(s, _)| Self::is(shell, s))?;
+        Some(wants.swap_remove(at).1)
+    }
+
+    fn take_flight(&self, key: u64) -> Option<Flight> {
+        let mut flight = self.flight.borrow_mut();
+        if flight.as_ref().is_some_and(|f| f.key == key) {
+            flight.take()
+        } else {
+            None
+        }
+    }
+
+    fn shell_of(&self, window: Handle) -> Option<Rc<Shell>> {
+        self.bound
+            .borrow()
+            .iter()
+            .find(|(h, _)| *h == window)
+            .and_then(|(_, s)| s.upgrade())
+    }
+
+    fn forget(&self, window: Handle) {
+        if let Some(worker) = self.worker.borrow().as_ref() {
+            worker.forget(window);
+        }
+    }
+}
+
+fn state(app: &App) -> &State {
+    app.restore.place()
+}
+
+// ------------------------------------------------------------ the desktop
+
+/// What the environment and the toolkit say about the desktop. Nothing
+/// is opened.
+fn env(display: &gdk::Display) -> Env {
+    let backend = Backend::of(display);
+    Env::from_process(backend == Backend::X11, backend == Backend::Wayland)
+}
+
+/// The desktop as a record names it.
+const fn record_desktop(kind: DesktopKind) -> Option<RecordDesktop> {
+    match kind {
+        DesktopKind::Hyprland => Some(RecordDesktop::Hyprland),
+        DesktopKind::Sway => Some(RecordDesktop::Sway),
+        DesktopKind::I3 => Some(RecordDesktop::I3),
+        DesktopKind::X11 => Some(RecordDesktop::X11),
+        DesktopKind::Kde => Some(RecordDesktop::Kde),
+        DesktopKind::Gnome => Some(RecordDesktop::Gnome),
+        DesktopKind::Other => None,
+    }
+}
+
+/// The desktop a restore runs on and the connectors of its monitors. The
+/// desktop is the one the environment names, whether or not its adapter
+/// works: a window that asks for a place and gets none is counted.
+pub(crate) fn here() -> (Option<RecordDesktop>, Vec<String>) {
+    let Some(display) = gdk::Display::default() else {
+        return (None, Vec::new());
+    };
+    let desktop = record_desktop(engine::expected(&env(&display)).kind);
+    let monitors = display.monitors();
+    let connectors = (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
+        .filter_map(|m| m.connector())
+        .map(|c| c.to_string())
+        .collect();
+    (desktop, connectors)
+}
+
+/// The monitor with this connector.
+pub(crate) fn monitor_named(connector: &str) -> Option<gdk::Monitor> {
+    let monitors = gdk::Display::default()?.monitors();
+    (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
+        .find(|m| m.connector().is_some_and(|c| c == connector))
+}
+
+/// What the settings page says about this desktop: what reopened windows
+/// get here, and why not more.
+pub(crate) fn note(app: &App) -> Option<String> {
+    if let Some((desktop, caps)) = state(app).told.borrow().as_ref() {
+        return Some(engine::describe(desktop, caps));
+    }
+    // The adapter is not running: what the desktop offers when it is.
+    let desktop = engine::expected(&env(&gdk::Display::default()?));
+    let caps = if desktop.kind == DesktopKind::Hyprland && desktop.limit.is_none() {
+        Caps::hyprland()
+    } else {
+        Caps::toolkit()
+    };
+    Some(engine::describe(&desktop, &caps))
+}
+
+// ----------------------------------------------------------- the adapter
+
+/// The first frame is on screen: the adapter may start.
+pub(crate) fn begin(app: &Rc<App>, setting: RestorePlacement) {
+    state(app).begun.set(true);
+    follow(app, setting);
+}
+
+/// `restore.placement` or `restore.windows` may have changed.
+pub(crate) fn setting_changed(app: &Rc<App>, setting: RestorePlacement) {
+    if state(app).begun.get() {
+        follow(app, setting);
+    }
+}
+
+fn follow(app: &Rc<App>, setting: RestorePlacement) {
+    let st = state(app);
+    let wanted = app.restore.records() && setting == RestorePlacement::Full;
+    let running = st.worker.borrow().is_some();
+    if wanted && !running && !st.gave_up.get() {
+        start(app);
+    } else if !wanted && running {
+        drop_adapter(app);
+        st.told.borrow_mut().take();
+    }
+    if st.worker.borrow().is_none() {
+        settle(app);
+    }
+}
+
+fn start(app: &Rc<App>) {
+    let st = state(app);
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let env = env(&display);
+    let desktop = engine::expected(&env);
+    if desktop.kind != DesktopKind::Hyprland || desktop.limit.is_some() {
+        // No adapter for this desktop: no thread and no socket.
+        *st.told.borrow_mut() = Some((desktop, Caps::toolkit()));
+        return;
+    }
+    let waker = app.waker.clone();
+    let pid = std::process::id();
+    let made = Worker::start(
+        move || engine::open(&env, pid, crabitty_brand::APP_ID),
+        move || Waker::wake(&*waker),
+    );
+    match made {
+        Ok(worker) => {
+            *st.worker.borrow_mut() = Some(worker);
+            // The windows that are on screen already, one after another.
+            let mapped = app.shells().into_iter().filter(|s| s.window.is_mapped());
+            st.waiting
+                .borrow_mut()
+                .extend(mapped.map(|s| Rc::downgrade(&s)));
+            pump(app);
+        }
+        Err(_) => give_up(app, desktop),
+    }
+}
+
+/// The adapter is of no use any more: none until the next start.
+fn give_up(app: &Rc<App>, desktop: Desktop) {
+    let st = state(app);
+    st.gave_up.set(true);
+    let limit = desktop.limit.or(Some(Limit::NoAnswer));
+    *st.told.borrow_mut() = Some((Desktop { limit, ..desktop }, Caps::NONE));
+    drop_adapter(app);
+    refresh_settings(app);
+}
+
+/// Ends the adapter's thread. No window keeps a place that nobody tells
+/// any more, and what waited for the adapter goes on without it.
+fn drop_adapter(app: &Rc<App>) {
+    let st = state(app);
+    if st.worker.borrow_mut().take().is_none() {
+        return;
+    }
+    st.waiting.borrow_mut().clear();
+    st.bound.borrow_mut().clear();
+    let flight = st.flight.borrow_mut().take();
+    if flight.is_some_and(|f| f.asks) {
+        super::restore::not_placed(app);
+    }
+    for shell in app.shells() {
+        tell(&shell, |t| t.set_desktop_place(None));
+    }
+    settle(app);
+    super::restore::go_on(app);
+}
+
+/// The main loop ended.
+pub(crate) fn stop(app: &App) {
+    let st = state(app);
+    st.worker.borrow_mut().take();
+    st.flight.borrow_mut().take();
+    st.waiting.borrow_mut().clear();
+    st.bound.borrow_mut().clear();
+    st.wants.borrow_mut().clear();
+}
+
+/// Without an adapter no window is waited for: the windows whose records
+/// asked for a place are counted now.
+fn settle(app: &Rc<App>) {
+    let wants = std::mem::take(&mut *state(app).wants.borrow_mut());
+    for (_, place) in wants {
+        if place.asks() {
+            super::restore::not_placed(app);
+        }
+    }
+}
+
+fn refresh_settings(app: &App) {
+    if let Some(settings) = app.settings.borrow().as_ref() {
+        settings.refresh_later();
+    }
+}
+
+// ------------------------------------------------------------ the windows
+
+/// A window was built: its monitor is followed, and the adapter is told
+/// when it is shown.
+pub(crate) fn watch(shell: &Rc<Shell>) {
+    let weak = Rc::downgrade(shell);
+    shell.window.connect_realize(move |window| {
+        let Some(surface) = window.surface() else {
+            return;
+        };
+        let entered = weak.clone();
+        surface.connect_enter_monitor(move |surface, monitor| {
+            if let Some(shell) = entered.upgrade() {
+                monitor_changed(&shell, surface, Some(monitor));
+            }
+        });
+        let left = weak.clone();
+        surface.connect_leave_monitor(move |surface, _| {
+            if let Some(shell) = left.upgrade() {
+                monitor_changed(&shell, surface, None);
+            }
+        });
+    });
+    let weak = Rc::downgrade(shell);
+    shell.window.connect_map(move |window| {
+        let Some(shell) = weak.upgrade() else { return };
+        if let Some(surface) = window.surface() {
+            monitor_changed(&shell, &surface, None);
+        }
+        shown(&shell);
+    });
+}
+
+/// Tells the window's record which monitor the window is on. A window
+/// that is on no monitor (it is being closed) keeps the last one.
+fn monitor_changed(shell: &Rc<Shell>, surface: &gdk::Surface, entered: Option<&gdk::Monitor>) {
+    if !shell.app().is_some_and(|app| app.restore.on()) {
+        return;
+    }
+    let monitor = surface
+        .display()
+        .monitor_at_surface(surface)
+        .or_else(|| entered.cloned());
+    let Some(record) = monitor.and_then(|m| {
+        Some(MonitorRecord {
+            connector: m.connector()?.to_string(),
+            description: m.description().map(|d| d.to_string()).unwrap_or_default(),
+        })
+    }) else {
+        return;
+    };
+    tell(shell, move |t| t.set_monitor(Some(record)));
+}
+
+/// Runs `f` on the window's terminal; from a fresh turn of the main loop
+/// when the window is in a call of its own.
+fn tell(shell: &Rc<Shell>, f: impl FnOnce(&mut TerminalWindow) + 'static) {
+    let mut f = Some(f);
+    let done = shell
+        .with_term(|t, _| {
+            if let Some(f) = f.take() {
+                f(t);
+            }
+        })
+        .is_some();
+    if done {
+        return;
+    }
+    let weak = Rc::downgrade(shell);
+    glib::idle_add_local_once(move || {
+        if let (Some(shell), Some(f)) = (weak.upgrade(), f.take()) {
+            shell.with_term(|t, _| f(t));
+        }
+    });
+}
+
+/// A restored window, not yet shown, should go to `place`.
+pub(crate) fn want(app: &Rc<App>, shell: &Rc<Shell>, place: Place) {
+    let st = state(app);
+    if st.begun.get() && st.worker.borrow().is_none() {
+        if place.asks() {
+            super::restore::not_placed(app);
+        }
+        return;
+    }
+    if place != Place::default() {
+        st.wants.borrow_mut().push((Rc::downgrade(shell), place));
+    }
+}
+
+/// The window is being shown: the adapter looks for it.
+fn shown(shell: &Rc<Shell>) {
+    let Some(app) = shell.app() else { return };
+    let st = state(&app);
+    if !app.restore.on() || st.worker.borrow().is_none() || st.knows(shell) {
+        return;
+    }
+    if st.flight.borrow().is_some() {
+        st.waiting.borrow_mut().push_back(Rc::downgrade(shell));
+    } else {
+        send(&app, shell, Expect::now());
+    }
+}
+
+/// Whether a window is with the adapter: the next window of a restore
+/// waits for its answer.
+pub(crate) fn busy(app: &App) -> bool {
+    state(app).flight.borrow().is_some()
+}
+
+fn placement_of(place: Place) -> Placement {
+    Placement {
+        workspace: place.workspace.map(|w| Workspace {
+            name: w.name,
+            number: w.number,
+        }),
+        monitor: place.monitor,
+        floating: place.floating.then_some(true),
+        position: place.position,
+        size: place.pixel_size,
+    }
+}
+
+fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect) {
+    let st = state(app);
+    let place = st.take_want(shell);
+    let asks = place.as_ref().is_some_and(Place::asks);
+    let want = place.map(placement_of).unwrap_or_default();
+    let key = st.next_key.get() + 1;
+    st.next_key.set(key);
+    match st.worker.borrow().as_ref() {
+        Some(worker) => worker.place(key, expect, want),
+        None => return,
+    }
+    *st.flight.borrow_mut() = Some(Flight {
+        key,
+        shell: Rc::downgrade(shell),
+        asks,
+    });
+    let weak = Rc::downgrade(app);
+    glib::timeout_add_local_once(ANSWER_WAIT, move || {
+        if let Some(app) = weak.upgrade() {
+            overdue(&app, key);
+        }
+    });
+}
+
+/// No answer for window `key` in time: the adapter is given up.
+fn overdue(app: &Rc<App>, key: u64) {
+    let st = state(app);
+    if !st.flight.borrow().as_ref().is_some_and(|f| f.key == key) {
+        return;
+    }
+    let desktop = st.told.borrow().as_ref().map(|(d, _)| d.clone());
+    let desktop =
+        desktop.or_else(|| gdk::Display::default().map(|display| engine::expected(&env(&display))));
+    match desktop {
+        Some(desktop) => give_up(app, desktop),
+        None => {
+            st.gave_up.set(true);
+            drop_adapter(app);
+        }
+    }
+}
+
+/// The next window that waits, when the adapter is free.
+fn pump(app: &Rc<App>) {
+    let st = state(app);
+    while st.flight.borrow().is_none() && st.worker.borrow().is_some() {
+        let Some(next) = st.waiting.borrow_mut().pop_front() else {
+            return;
+        };
+        if let Some(shell) = next.upgrade()
+            && shell.window.is_mapped()
+            && !st.knows(&shell)
+        {
+            send(app, &shell, Expect::mapped());
+        }
+    }
+}
+
+/// A window closed.
+pub(crate) fn closed(app: &App, shell: &Rc<Shell>) {
+    let st = state(app);
+    st.wants.borrow_mut().retain(|(s, _)| !State::is(shell, s));
+    st.waiting.borrow_mut().retain(|s| !State::is(shell, s));
+    let mut gone = Vec::new();
+    st.bound.borrow_mut().retain(|(handle, s)| {
+        let ours = State::is(shell, s);
+        if ours {
+            gone.push(*handle);
+        }
+        !ours
+    });
+    for handle in gone {
+        st.forget(handle);
+    }
+}
+
+/// Tells the window's record where the desktop has the window.
+fn feed(shell: &Rc<Shell>, desktop: RecordDesktop, facts: Facts) {
+    let place = DesktopPlace {
+        desktop,
+        workspace: facts.workspace.map(|w| WorkspaceRecord {
+            name: w.name,
+            number: w.number.filter(|n| *n >= 1),
+        }),
+        floating: facts.floating,
+        position: facts.position,
+        pixel_size: facts.size,
+    };
+    tell(shell, move |t| t.set_desktop_place(Some(place)));
+}
+
+/// A wake: the adapter may have reported.
+pub(crate) fn on_wake(app: &Rc<App>) {
+    let st = state(app);
+    let reports = match st.worker.borrow().as_ref() {
+        Some(worker) => worker.reports(),
+        None => return,
+    };
+    let mut answered = false;
+    for report in reports {
+        // The desktop as the windows' records name it.
+        let named = st
+            .told
+            .borrow()
+            .as_ref()
+            .and_then(|(d, _)| record_desktop(d.kind));
+        match report {
+            Report::State { desktop, caps } => {
+                if caps.workspace.set == SetWhen::No {
+                    // It cannot put a window on a workspace: of no use.
+                    give_up(app, desktop);
+                    return;
+                }
+                *st.told.borrow_mut() = Some((desktop, caps));
+                refresh_settings(app);
+            }
+            Report::Placed { key, done } => {
+                let Some(flight) = st.take_flight(key) else {
+                    st.forget(done.window);
+                    continue;
+                };
+                answered = true;
+                let (Some(shell), Some(desktop)) = (flight.shell.upgrade(), named) else {
+                    st.forget(done.window);
+                    continue;
+                };
+                if flight.asks && !done.complete() {
+                    super::restore::not_placed(app);
+                }
+                st.bound
+                    .borrow_mut()
+                    .push((done.window, Rc::downgrade(&shell)));
+                feed(&shell, desktop, done.facts);
+            }
+            Report::Unplaced { key, .. } => {
+                if let Some(flight) = st.take_flight(key) {
+                    answered = true;
+                    if flight.asks {
+                        super::restore::not_placed(app);
+                    }
+                }
+            }
+            Report::Changed(change) => match change.what {
+                What::Moved(facts) => {
+                    if let (Some(shell), Some(desktop)) = (st.shell_of(change.window), named) {
+                        feed(&shell, desktop, facts);
+                    }
+                }
+                What::Closed => st.bound.borrow_mut().retain(|(h, _)| *h != change.window),
+            },
+        }
+    }
+    if answered {
+        pump(app);
+        if !busy(app) {
+            super::restore::go_on(app);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_names_every_desktop_an_adapter_can_know() {
+        for (kind, named) in [
+            (DesktopKind::Hyprland, Some(RecordDesktop::Hyprland)),
+            (DesktopKind::Sway, Some(RecordDesktop::Sway)),
+            (DesktopKind::I3, Some(RecordDesktop::I3)),
+            (DesktopKind::X11, Some(RecordDesktop::X11)),
+            (DesktopKind::Kde, Some(RecordDesktop::Kde)),
+            (DesktopKind::Gnome, Some(RecordDesktop::Gnome)),
+            (DesktopKind::Other, None),
+        ] {
+            assert_eq!(record_desktop(kind), named, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_adapter_is_asked_for_what_the_place_holds() {
+        let place = Place {
+            monitor: Some("DP-1".to_owned()),
+            workspace: Some(WorkspaceRecord {
+                name: "five".to_owned(),
+                number: Some(5),
+            }),
+            floating: true,
+            position: Some((10, -20)),
+            pixel_size: Some((640, 480)),
+        };
+        let want = Placement {
+            workspace: Some(Workspace {
+                name: "five".to_owned(),
+                number: Some(5),
+            }),
+            monitor: Some("DP-1".to_owned()),
+            floating: Some(true),
+            position: Some((10, -20)),
+            size: Some((640, 480)),
+        };
+        assert_eq!(placement_of(place), want);
+    }
+
+    #[test]
+    fn a_tiled_window_is_never_asked_to_tile() {
+        // Nothing is asked: the floating state is left alone, not set off.
+        assert_eq!(placement_of(Place::default()), Placement::default());
+        let tiled = Place {
+            workspace: Some(WorkspaceRecord {
+                name: "3".to_owned(),
+                number: Some(3),
+            }),
+            ..Place::default()
+        };
+        assert_eq!(placement_of(tiled).floating, None);
+    }
+}

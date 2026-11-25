@@ -58,6 +58,7 @@ mod title;
 mod toast;
 
 pub use close::{CloseState, QuitPlan, quit_plan};
+pub use registry::DesktopPlace;
 pub use services::DetachedTab;
 
 use std::collections::{HashMap, HashSet};
@@ -539,6 +540,8 @@ pub struct TerminalWindow {
     caption: CaptionMode,
     maximized: bool,
     fullscreen: bool,
+    /// The monitor and what the desktop told of the window's place.
+    place: registry::KnownPlace,
     /// A key or composed text has gone to this window (`restored`).
     touched: bool,
     chrome_state: ChromeState,
@@ -734,6 +737,7 @@ impl TerminalWindow {
             caption: CaptionMode::System,
             maximized: false,
             fullscreen: false,
+            place: registry::KnownPlace::default(),
             touched: false,
             chrome_state: ChromeState::default(),
             transparent_strip: false,

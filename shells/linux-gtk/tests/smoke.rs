@@ -231,6 +231,7 @@ fn run_child_prepared(
         "DISPLAY",
         "HYPRLAND_INSTANCE_SIGNATURE",
         "SWAYSOCK",
+        "I3SOCK",
         "XAUTHORITY",
         // Never the user's agent (the bundled SSH manager's programs
         // would be handed it).

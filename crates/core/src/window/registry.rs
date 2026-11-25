@@ -20,8 +20,31 @@ use crate::input::InputEvent;
 use crate::layout::PaneId;
 use crate::session_layout::IdentityIds;
 use crate::window_registry::{
-    Mark, PaneSnapshot, Recorder, SnapshotKind, WindowSnapshot, WindowState,
+    Desktop, MAX_PIXELS, MAX_PLACE_BYTES, Mark, MonitorRecord, PaneSnapshot, Recorder,
+    SnapshotKind, WindowSnapshot, WindowState, WorkspaceRecord, place_name_ok,
 };
+
+/// Where a desktop has a window, as the desktop itself told the shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopPlace {
+    /// The desktop that told.
+    pub desktop: Desktop,
+    /// The workspace.
+    pub workspace: Option<WorkspaceRecord>,
+    /// Floating (not tiled).
+    pub floating: Option<bool>,
+    /// Position in the desktop's own coordinates.
+    pub position: Option<(i32, i32)>,
+    /// Size in pixels.
+    pub pixel_size: Option<(u32, u32)>,
+}
+
+/// What a window knows of its place on the desktop.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct KnownPlace {
+    monitor: Option<MonitorRecord>,
+    desktop: Option<DesktopPlace>,
+}
 
 /// What the layout document is given for a pane: its id only.
 fn blank_facts(pane: PaneId) -> PaneFacts {
@@ -53,6 +76,46 @@ impl TerminalWindow {
     /// off.
     pub fn record_window(&self) {
         self.record(Mark::Dirty);
+    }
+
+    /// The monitor the window is on, as the toolkit names it; `None`
+    /// when it is not known. A connector that is not a plain name is not
+    /// recorded, and a description that is not plain text is left empty:
+    /// a record never holds a name that could not be sent to a desktop.
+    pub fn set_monitor(&mut self, monitor: Option<MonitorRecord>) {
+        let monitor = monitor
+            .filter(|m| place_name_ok(&m.connector))
+            .map(|mut m| {
+                if !crabitty_session_proto::text::is_clean(&m.description, MAX_PLACE_BYTES) {
+                    m.description.clear();
+                }
+                m
+            });
+        if self.place.monitor != monitor {
+            self.place.monitor = monitor;
+            self.record_sync();
+        }
+    }
+
+    /// Where the desktop has the window, as its adapter read it; `None`
+    /// when no adapter tells. What breaks the rules of a record (a
+    /// workspace name that is not plain, a number below 1, a size outside
+    /// 1 to 65535 pixels) is left out and the rest is kept.
+    pub fn set_desktop_place(&mut self, place: Option<DesktopPlace>) {
+        let pixels = 1..=MAX_PIXELS;
+        let place = place.map(|mut p| {
+            p.workspace = p
+                .workspace
+                .filter(|w| place_name_ok(&w.name) && w.number.is_none_or(|n| n >= 1));
+            p.pixel_size = p
+                .pixel_size
+                .filter(|(w, h)| pixels.contains(w) && pixels.contains(h));
+            p
+        });
+        if self.place.desktop != place {
+            self.place.desktop = place;
+            self.record_sync();
+        }
     }
 
     /// The window's tabs, splits, state or kind may have changed: a write
@@ -154,6 +217,14 @@ impl TerminalWindow {
         } else {
             WindowState::Normal
         };
+        snap.monitor = self.place.monitor.clone();
+        if let Some(place) = &self.place.desktop {
+            snap.workspace = place.workspace.clone();
+            snap.floating = place.floating;
+            snap.position = place.position;
+            snap.pixel_size = place.pixel_size;
+            snap.desktop = Some(place.desktop);
+        }
         snap
     }
 

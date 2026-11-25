@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use crabitty_config::Config;
 use crabitty_config::edit::Edit;
-use crabitty_config::model::RestoreWindows;
+use crabitty_config::model::{RestorePlacement, RestoreWindows};
 use crabitty_core::instance::WindowRequest;
 use crabitty_core::launch::SessionWindow;
 use crabitty_core::session::SessionInfo;
@@ -196,6 +196,28 @@ pub(crate) struct State {
     /// Counts the windows a restore has opened: a window that is mapped
     /// after its wait ran out does not start the next one twice.
     step: Cell<u64>,
+    /// The restore waits for the desktop's answer about the window it
+    /// opened last.
+    held: Cell<bool>,
+    /// Where the windows are on the desktop.
+    place: super::placement::State,
+}
+
+impl State {
+    /// Whether restore and the record play a part in this process.
+    pub(crate) fn on(&self) -> bool {
+        self.on.get()
+    }
+
+    /// Whether the open windows are recorded under the setting.
+    pub(crate) fn records(&self) -> bool {
+        self.on.get() && self.key.get() != RestoreWindows::Off
+    }
+
+    /// The part that knows where the windows are on the desktop.
+    pub(crate) fn place(&self) -> &super::placement::State {
+        &self.place
+    }
 }
 
 impl std::fmt::Debug for State {
@@ -234,22 +256,38 @@ pub(crate) fn first_size(record: &WindowRecord, config: &Config) -> (Option<(u16
     )
 }
 
-/// Maximised or full screen, before the window is shown.
-fn set_state(shell: &Shell, state: WindowState) {
+/// The shape and the place `record` gets on this desktop, with the
+/// monitors that are there now.
+fn placed(record: &WindowRecord, setting: RestorePlacement) -> (plan::Shape, plan::Place) {
+    let (desktop, monitors) = super::placement::here();
+    let here = plan::Here {
+        desktop,
+        monitors: &monitors,
+    };
+    plan::placed(record, setting, here)
+}
+
+/// Maximised or full screen, before the window is shown; full screen on
+/// the monitor the record names when that monitor is there.
+fn set_state(shell: &Shell, state: WindowState, monitor: Option<&str>) {
     match state {
         WindowState::Normal => {}
         WindowState::Maximized => shell.window.maximize(),
-        WindowState::Fullscreen => shell.window.fullscreen(),
+        WindowState::Fullscreen => match monitor.and_then(super::placement::monitor_named) {
+            Some(monitor) => shell.window.fullscreen_on_monitor(&monitor),
+            None => shell.window.fullscreen(),
+        },
     }
 }
 
-/// Makes `shell` the window `record` describes; its state when it did.
-fn fill(shell: &Rc<Shell>, record: &WindowRecord) -> Option<WindowState> {
+/// Makes `shell` the window `record` describes; its shape and its place
+/// when it did.
+fn fill(shell: &Rc<Shell>, record: &WindowRecord) -> Option<(plan::Shape, plan::Place)> {
     shell
         .with_term(|t, host| {
             let placement = t.config().restore.placement;
             t.restore_plain(host, record)
-                .then(|| plan::shape(record, placement).state)
+                .then(|| placed(record, placement))
         })
         .flatten()
 }
@@ -283,8 +321,9 @@ pub(crate) fn started(
         // closed at the end if nothing was done in it.
         None => running.spare = Some(Rc::downgrade(shell)),
         Some(record) => match fill(shell, record) {
-            Some(state) => {
-                set_state(shell, state);
+            Some((shape, place)) => {
+                set_state(shell, shape.state, place.monitor.as_deref());
+                super::placement::want(app, shell, place);
                 run.opened_in_place();
                 running.last = Some(Rc::downgrade(shell));
             }
@@ -315,6 +354,10 @@ pub(crate) fn after_first_frame(app: &Rc<App>) {
         if !st.on.get() {
             return;
         }
+        // The desktop's adapter, when the setting asks for one: the first
+        // window is found before a restore opens the next.
+        let setting = config(&app).map(|c| c.restore.placement);
+        super::placement::begin(&app, setting.unwrap_or_default());
         match st.after.get() {
             After::Record => record_on(&app),
             After::Forget => forget(&app, false),
@@ -416,14 +459,14 @@ pub(crate) fn config_reloaded(app: &Rc<App>, config: &Config) {
     let new = config.restore.windows;
     let old = st.key.replace(new);
     let off = |k| k == RestoreWindows::Off;
-    if off(old) == off(new) {
-        return;
+    if off(old) != off(new) {
+        if off(new) {
+            turned_off(app);
+        } else {
+            record_on(app);
+        }
     }
-    if off(new) {
-        turned_off(app);
-    } else {
-        record_on(app);
-    }
+    super::placement::setting_changed(app, config.restore.placement);
 }
 
 // ---------------------------------------------------------- the question
@@ -566,6 +609,7 @@ pub(crate) fn stop(app: &App) {
     app.restore.on.set(false);
     dismiss_offer(app);
     app.restore.run.borrow_mut().take();
+    super::placement::stop(app);
 }
 
 /// A window closed: the question goes with its window.
@@ -579,6 +623,7 @@ pub(crate) fn window_closed(app: &App, shell: &Rc<Shell>) {
     if here {
         dismiss_offer(app);
     }
+    super::placement::closed(app, shell);
 }
 
 /// "Don't ask again": the setting is written, and what follows is what
@@ -656,8 +701,27 @@ fn with_run<R>(app: &App, f: impl FnOnce(&mut Running) -> R) -> Option<R> {
     app.restore.run.try_borrow_mut().ok()?.as_mut().map(f)
 }
 
-/// The next window of the restore, or its end.
+/// A window of the restore was not put back where it was.
+pub(crate) fn not_placed(app: &App) {
+    with_run(app, |r| r.run.unplaced());
+}
+
+/// The desktop answered about the window opened last: a restore that
+/// waited for it goes on.
+pub(crate) fn go_on(app: &Rc<App>) {
+    if app.restore.held.replace(false) {
+        advance(app);
+    }
+}
+
+/// The next window of the restore, or its end. One window at a time is
+/// looked for on the desktop, so the next one waits for the answer about
+/// the one before.
 fn advance(app: &Rc<App>) {
+    if super::placement::busy(app) {
+        app.restore.held.set(true);
+        return;
+    }
     let Some(step) = with_run(app, |r| r.sessions.is_none().then(|| r.run.step())).flatten() else {
         return;
     };
@@ -720,7 +784,7 @@ fn open_plain(app: &Rc<App>, record: &WindowRecord) -> Result<Rc<Shell>, String>
         .borrow()
         .startup_for(&WindowRequest::default())?;
     let display = gdk::Display::default().ok_or("no display")?;
-    let shape = plan::shape(record, startup.config.restore.placement);
+    let (shape, place) = placed(record, startup.config.restore.placement);
     let waker: Arc<dyn Waker> = app.waker.clone();
     // The window starts nothing by itself: its panes come from the record.
     let prepared = bridge::prepare_blank(startup, waker);
@@ -737,7 +801,8 @@ fn open_plain(app: &Rc<App>, record: &WindowRecord) -> Result<Rc<Shell>, String>
         shell.discard();
         return Err("its record cannot be used".to_owned());
     }
-    set_state(&shell, shape.state);
+    set_state(&shell, shape.state, place.monitor.as_deref());
+    super::placement::want(app, &shell, place);
     shell.mark_mapped_on_map();
     Ok(shell)
 }
@@ -752,7 +817,7 @@ fn open_session(
     record: &WindowRecord,
 ) -> Result<Rc<Shell>, String> {
     let placement = config(app).map(|c| c.restore.placement).unwrap_or_default();
-    let shape = plan::shape(record, placement);
+    let (shape, place) = placed(record, placement);
     let request = WindowRequest {
         session: Some(SessionWindow {
             session: Some(name),
@@ -763,7 +828,8 @@ fn open_session(
         ..WindowRequest::default()
     };
     let shell = app.build_window(&request, shape.grid())?;
-    set_state(&shell, shape.state);
+    set_state(&shell, shape.state, place.monitor.as_deref());
+    super::placement::want(app, &shell, place);
     shell.mark_mapped_on_map();
     Ok(shell)
 }
@@ -798,6 +864,7 @@ fn list_sessions(app: &Rc<App>) {
 
 /// A wake: the list of sessions may be there.
 pub(crate) fn on_wake(app: &Rc<App>) {
+    super::placement::on_wake(app);
     let got = with_run(app, |r| {
         let got = match r.sessions.as_ref()?.try_recv() {
             Ok(list) => list,

@@ -128,7 +128,9 @@ pub use crabitty_text::Scale;
 #[cfg(feature = "desktop")]
 pub use window::session_picker;
 #[cfg(feature = "desktop")]
-pub use window::{CloseState, DetachedTab, QuitPlan, RenderReport, TerminalWindow, quit_plan};
+pub use window::{
+    CloseState, DesktopPlace, DetachedTab, QuitPlan, RenderReport, TerminalWindow, quit_plan,
+};
 
 /// The in-process event list of finished commands (daily-driver spec
 /// section 20: the audit seam Phase 4 subscribes to).

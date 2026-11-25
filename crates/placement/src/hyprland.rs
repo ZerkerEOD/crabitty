@@ -1,0 +1,665 @@
+//! The Hyprland adapter.
+//!
+//! Hyprland has a request socket and an event socket in
+//! `hypr/<instance>/` under the runtime folder. A request is one
+//! connection: connect, write, read the reply, close. The event socket
+//! stays connected and sends one line per event.
+//!
+//! A window is found by the `openwindow` event that follows its showing:
+//! the first one that carries this application's class. The window list
+//! then has to show that the window at that address belongs to this
+//! process, else nothing is done with it. The window is moved once it is
+//! on screen, with `follow = false`, so the visible workspace does not
+//! change and the focus is not asked for.
+//!
+//! Setting the workspace before a window shows (a rule that waits for the
+//! window's first title) is written here and switched off: nothing in
+//! this crate turns it on.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crate::names::{address_selector, literal, name_ok, quote, workspace_target};
+use crate::reply::{self, Client, Event};
+use crate::socket::{self, Events, Guard};
+use crate::{
+    BIND_WAIT, Cap, Caps, Change, Desktop, DesktopKind, Done, Env, Expect, Facts, HYPRLAND_MINIMUM,
+    Handle, Limit, MAX_FAILURES, Part, PlaceError, Placement, Placer, REQUEST_DEADLINE, SetWhen,
+    Ticket, Version, What, Workspace,
+};
+
+/// The request for the version, with JSON output.
+const VERSION_REQUEST: &str = "j/version";
+
+/// The request for the window list, with JSON output.
+const CLIENTS_REQUEST: &str = "j/clients";
+
+/// What Hyprland answers to a request that worked.
+const OK_REPLY: &[u8] = b"ok";
+
+/// The most windows that are waited for at once.
+const MAX_CANDIDATES: usize = 16;
+
+/// How long an `openwindow` event that nobody asked about is kept.
+const CANDIDATE_AGE: Duration = Duration::from_secs(10);
+
+/// The number of rule names the switched-off first step takes turns with.
+const RULES: usize = 8;
+
+#[derive(Debug)]
+struct Bound {
+    window: Handle,
+    address: u64,
+    facts: Facts,
+    /// An event changed the facts; the shell has not been told.
+    changed: bool,
+    /// The window list is read again before the shell is told.
+    reread: bool,
+}
+
+/// The adapter. See the module text.
+#[derive(Debug)]
+pub(crate) struct Hyprland {
+    guard: Guard,
+    request: PathBuf,
+    events: Option<Events>,
+    version: Version,
+    pid: u32,
+    app_id: String,
+    pub(crate) deadline: Duration,
+    pub(crate) bind_wait: Duration,
+    failures: u8,
+    /// How many dispatcher calls in a row the desktop refused.
+    refused: u8,
+    /// How many windows in a row did not announce themselves in time.
+    missed: u8,
+    off: bool,
+    candidates: VecDeque<(u64, Instant)>,
+    bound: Vec<Bound>,
+    changes: Vec<Change>,
+    next: u64,
+    /// The switch of the first step. Nothing sets it outside this
+    /// crate's tests.
+    pub(crate) rule_before_show: bool,
+    next_rule: usize,
+}
+
+fn ok_reply(bytes: &[u8]) -> Result<(), PlaceError> {
+    if bytes.trim_ascii() == OK_REPLY {
+        Ok(())
+    } else {
+        Err(PlaceError::Refused)
+    }
+}
+
+fn applied(result: Result<(), PlaceError>) -> Part {
+    if result.is_ok() {
+        Part::Applied
+    } else {
+        Part::Failed
+    }
+}
+
+/// Whether a window on `now` is on the workspace `want` names.
+fn same_workspace(now: Option<&Workspace>, want: &Workspace) -> bool {
+    now.is_some_and(|now| match (now.number, want.number) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => now.name == want.name,
+        _ => false,
+    })
+}
+
+fn rule_name(app_id: &str, slot: usize) -> String {
+    format!("{app_id}-restore-{}", slot + 1)
+}
+
+/// The request that sets a rule for the window whose first title is
+/// `title`: it opens on `workspace` without the view following.
+fn rule_request(
+    app_id: &str,
+    slot: usize,
+    title: &str,
+    workspace: &Workspace,
+    version: Version,
+) -> Option<String> {
+    let name = literal(&rule_name(app_id, slot))?;
+    let title = literal(title)?;
+    let target = workspace_target(workspace, version)?;
+    let effect = quote(format!("{target} silent").as_bytes());
+    Some(format!(
+        "/eval _G[{name}] = hl.window_rule({{ name = {name}, match = {{ initial_title = {title} }}, workspace = {effect} }})"
+    ))
+}
+
+/// The request that disables the rule in `slot` again.
+fn rule_off_request(app_id: &str, slot: usize) -> Option<String> {
+    let name = literal(&rule_name(app_id, slot))?;
+    Some(format!(
+        "/eval local rule = _G[{name}]; if rule then rule:set_enabled(false) end"
+    ))
+}
+
+impl Hyprland {
+    /// Checks the sockets, asks for the version and connects to the
+    /// events.
+    ///
+    /// # Errors
+    ///
+    /// Why the adapter cannot be used, with the version when it was
+    /// read.
+    pub(crate) fn connect(
+        env: &Env,
+        guard: Guard,
+        pid: u32,
+        app_id: &str,
+    ) -> Result<Self, (Limit, Option<Version>)> {
+        Self::connect_within(env, guard, pid, app_id, REQUEST_DEADLINE)
+    }
+
+    pub(crate) fn connect_within(
+        env: &Env,
+        guard: Guard,
+        pid: u32,
+        app_id: &str,
+        deadline: Duration,
+    ) -> Result<Self, (Limit, Option<Version>)> {
+        let none = |_| (Limit::NoAnswer, None);
+        if !name_ok(app_id) {
+            return Err((Limit::NoAnswer, None));
+        }
+        let paths = socket::hyprland_paths(env, guard).map_err(none)?;
+        let bytes = socket::request(&paths.request, guard, VERSION_REQUEST.as_bytes(), deadline)
+            .map_err(none)?;
+        let version = reply::version(&bytes).map_err(none)?;
+        if version < HYPRLAND_MINIMUM {
+            return Err((Limit::TooOld, Some(version)));
+        }
+        let events =
+            Events::open(&paths.events, guard).map_err(|_| (Limit::NoAnswer, Some(version)))?;
+        Ok(Self {
+            guard,
+            request: paths.request,
+            events: Some(events),
+            version,
+            pid,
+            app_id: app_id.to_owned(),
+            deadline,
+            bind_wait: BIND_WAIT,
+            failures: 0,
+            refused: 0,
+            missed: 0,
+            off: false,
+            candidates: VecDeque::new(),
+            bound: Vec::new(),
+            changes: Vec::new(),
+            next: 1,
+            rule_before_show: false,
+            next_rule: 0,
+        })
+    }
+
+    fn turn_off(&mut self) {
+        self.off = true;
+        self.events = None;
+        self.candidates.clear();
+        self.bound.clear();
+    }
+
+    /// One request, and its reply read by `read`. A request that the
+    /// desktop answered and refused is not a failure of the adapter;
+    /// every other error is, and [`MAX_FAILURES`] of them in a row turn
+    /// the adapter off.
+    fn exchange<T>(
+        &mut self,
+        request: &str,
+        read: impl FnOnce(&[u8]) -> Result<T, PlaceError>,
+    ) -> Result<T, PlaceError> {
+        if self.off {
+            return Err(PlaceError::Off);
+        }
+        let result = socket::request(&self.request, self.guard, request.as_bytes(), self.deadline)
+            .and_then(|bytes| read(&bytes));
+        match result {
+            Ok(_) | Err(PlaceError::Refused) => self.failures = 0,
+            Err(_) => {
+                self.failures = self.failures.saturating_add(1);
+                if self.failures >= MAX_FAILURES {
+                    self.turn_off();
+                }
+            }
+        }
+        result
+    }
+
+    /// This process's windows.
+    fn clients(&mut self) -> Result<Vec<Client>, PlaceError> {
+        let pid = self.pid;
+        self.exchange(CLIENTS_REQUEST, |bytes| reply::clients(bytes, pid))
+    }
+
+    /// One dispatcher call. The desktop's answer is `ok` or a reason; a
+    /// reason fails the part it was for. [`MAX_FAILURES`] calls refused
+    /// in a row turn the adapter off: a desktop that takes none of our
+    /// calls is not asked again for every window.
+    fn dispatch(&mut self, call: &str) -> Result<(), PlaceError> {
+        let result = self.exchange(&format!("/dispatch {call}"), ok_reply);
+        match result {
+            Ok(()) => self.refused = 0,
+            Err(PlaceError::Refused) => {
+                self.refused = self.refused.saturating_add(1);
+                if self.refused >= MAX_FAILURES {
+                    self.turn_off();
+                }
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    /// Where the window at `address` is now.
+    fn reread(&mut self, address: u64) -> Option<Facts> {
+        let list = self.clients().ok()?;
+        list.into_iter()
+            .find(|c| c.address == address)
+            .map(|c| c.facts)
+    }
+
+    fn bound_mut(&mut self, address: u64) -> Option<&mut Bound> {
+        self.bound.iter_mut().find(|b| b.address == address)
+    }
+
+    /// Reads the events that have arrived. A broken event stream turns
+    /// the adapter off: without it no window can be found.
+    fn pump(&mut self) {
+        let Some(events) = self.events.as_mut() else {
+            return;
+        };
+        let Ok(lines) = events.read() else {
+            self.turn_off();
+            return;
+        };
+        let now = Instant::now();
+        for line in &lines {
+            self.on_event(line, now);
+        }
+        self.candidates
+            .retain(|(_, seen)| now.duration_since(*seen) < CANDIDATE_AGE);
+    }
+
+    fn on_event(&mut self, line: &str, now: Instant) {
+        match reply::event(line) {
+            Some(Event::Opened { address, class }) if class == self.app_id => {
+                if self.candidates.len() >= MAX_CANDIDATES {
+                    self.candidates.pop_front();
+                }
+                self.candidates.push_back((address, now));
+            }
+            Some(Event::Closed { address }) => {
+                self.candidates.retain(|(a, _)| *a != address);
+                if let Some(i) = self.bound.iter().position(|b| b.address == address) {
+                    let gone = self.bound.swap_remove(i);
+                    self.changes.push(Change {
+                        window: gone.window,
+                        what: What::Closed,
+                    });
+                }
+            }
+            Some(Event::Moved { address, workspace }) => {
+                if let Some(b) = self.bound_mut(address) {
+                    b.facts.workspace = workspace;
+                    b.changed = true;
+                    // A floating window may sit elsewhere now.
+                    b.reread |= b.facts.floating == Some(true);
+                }
+            }
+            Some(Event::Floating { address, floating }) => {
+                if let Some(b) = self.bound_mut(address) {
+                    b.facts.floating = Some(floating);
+                    if !floating {
+                        b.facts.position = None;
+                        b.facts.size = None;
+                    }
+                    b.changed = true;
+                    b.reread |= floating;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Tells the shell about the windows that events changed, after one
+    /// reading of the window list where a position is wanted.
+    fn report_changes(&mut self) {
+        if !self.bound.iter().any(|b| b.changed) {
+            return;
+        }
+        let list = if self.bound.iter().any(|b| b.reread) {
+            self.clients().ok()
+        } else {
+            None
+        };
+        for b in &mut self.bound {
+            if !b.changed {
+                continue;
+            }
+            if b.reread
+                && let Some(c) = list.iter().flatten().find(|c| c.address == b.address)
+            {
+                b.facts = c.facts.clone();
+            }
+            b.changed = false;
+            b.reread = false;
+            self.changes.push(Change {
+                window: b.window,
+                what: What::Moved(b.facts.clone()),
+            });
+        }
+    }
+
+    /// The window a ticket is for: the first window of this application
+    /// that opened since the ticket was taken, confirmed as this
+    /// process's by the window list. When no such event came in time, or
+    /// the window was on screen already, the window list alone decides:
+    /// exactly one window of this process that is not known yet.
+    fn find(&mut self, t: &Ticket) -> Result<Client, PlaceError> {
+        if self.off {
+            return Err(PlaceError::Off);
+        }
+        let mut address = None;
+        if !t.mapped {
+            let until = t.since + self.bind_wait;
+            loop {
+                self.pump();
+                if let Some(i) = self
+                    .candidates
+                    .iter()
+                    .position(|(_, seen)| *seen >= t.since)
+                {
+                    address = self.candidates.remove(i).map(|c| c.0);
+                    break;
+                }
+                let Some(events) = &self.events else {
+                    return Err(PlaceError::Off);
+                };
+                if !events.wait(until) {
+                    break;
+                }
+            }
+            if address.is_some() {
+                self.missed = 0;
+            } else {
+                // The desktop does not announce this application's
+                // windows; waiting for every further one helps nobody.
+                self.missed = self.missed.saturating_add(1);
+                if self.missed >= MAX_FAILURES {
+                    self.turn_off();
+                    return Err(PlaceError::NotFound);
+                }
+            }
+        }
+        let mut list = self.clients()?;
+        match address {
+            Some(address) => list
+                .into_iter()
+                .find(|c| c.address == address)
+                .ok_or(PlaceError::NotOurs),
+            None => {
+                list.retain(|c| self.bound.iter().all(|b| b.address != c.address));
+                if list.len() == 1 {
+                    Ok(list.remove(0))
+                } else {
+                    Err(PlaceError::NotFound)
+                }
+            }
+        }
+    }
+
+    /// Gives the window at `address` what `want` asks for.
+    fn apply(&mut self, address: u64, want: &Placement, done: &mut Done) {
+        let window = quote(address_selector(address).as_bytes());
+        // The facts in `done` are older than a request that was sent.
+        let mut old = false;
+        // A call for the workspace was sent and taken.
+        let mut moved = false;
+        let version = self.version;
+
+        if let Some(workspace) = &want.workspace {
+            done.workspace = if same_workspace(done.facts.workspace.as_ref(), workspace) {
+                Part::Applied
+            } else if let Some(target) =
+                workspace_target(workspace, version).and_then(|t| literal(&t))
+            {
+                old = true;
+                moved = self
+                    .dispatch(&format!(
+                        "hl.dsp.window.move({{ window = {window}, workspace = {target}, follow = false }})"
+                    ))
+                    .is_ok();
+                if moved { Part::Applied } else { Part::Failed }
+            } else {
+                Part::Failed
+            };
+        } else if let Some(monitor) = &want.monitor {
+            // A workspace belongs to a monitor, so the monitor is asked
+            // for only when no workspace is.
+            done.monitor = if let Some(monitor) = literal(monitor) {
+                old = true;
+                applied(self.dispatch(&format!(
+                    "hl.dsp.window.move({{ window = {window}, monitor = {monitor}, follow = false }})"
+                )))
+            } else {
+                Part::Failed
+            };
+        }
+
+        if want.floating == Some(true) {
+            let mut floats = done.facts.floating == Some(true);
+            if !floats
+                && self
+                    .dispatch(&format!(
+                        "hl.dsp.window.float({{ window = {window}, action = \"enable\" }})"
+                    ))
+                    .is_ok()
+                && let Some(facts) = self.reread(address)
+            {
+                // The window list says whether the window floats now.
+                floats = facts.floating == Some(true);
+                done.facts = facts;
+                old = false;
+            }
+            done.floating = if floats { Part::Applied } else { Part::Failed };
+            if let Some((x, y)) = want.position {
+                done.position = if floats {
+                    old = true;
+                    applied(self.dispatch(&format!(
+                        "hl.dsp.window.move({{ window = {window}, x = {x}, y = {y}, relative = false }})"
+                    )))
+                } else {
+                    Part::Failed
+                };
+            }
+            if let Some((w, h)) = want.size {
+                done.size = if floats {
+                    old = true;
+                    applied(self.dispatch(&format!(
+                        "hl.dsp.window.resize({{ window = {window}, x = {w}, y = {h}, relative = false }})"
+                    )))
+                } else {
+                    Part::Failed
+                };
+            }
+        }
+
+        if old && let Some(facts) = self.reread(address) {
+            done.facts = facts;
+            old = false;
+        }
+        // `ok` says the call was taken, not where the window went. When
+        // the window list was read after the call and has the window on
+        // another workspace, the workspace was not set.
+        if moved
+            && !old
+            && let (Some(now), Some(wanted)) = (&done.facts.workspace, &want.workspace)
+            && !same_workspace(Some(now), wanted)
+        {
+            done.workspace = Part::Failed;
+        }
+    }
+}
+
+impl Placer for Hyprland {
+    fn desktop(&self) -> Desktop {
+        Desktop {
+            kind: DesktopKind::Hyprland,
+            version: Some(self.version),
+            name: None,
+            wayland: true,
+            limit: None,
+        }
+    }
+
+    fn caps(&self) -> Caps {
+        if self.off {
+            return Caps::NONE;
+        }
+        let mut caps = Caps::hyprland();
+        if self.rule_before_show {
+            caps.workspace = Cap {
+                read: true,
+                set: SetWhen::BeforeShow,
+            };
+        }
+        caps
+    }
+
+    fn before_show(&mut self, w: &Expect, want: &Placement) -> Result<Ticket, PlaceError> {
+        if self.off {
+            return Err(PlaceError::Off);
+        }
+        // A name that may not be sent: nothing is sent at all.
+        if want
+            .workspace
+            .as_ref()
+            .is_some_and(|ws| workspace_target(ws, self.version).is_none())
+            || want.monitor.as_deref().is_some_and(|m| !name_ok(m))
+        {
+            return Err(PlaceError::BadName);
+        }
+        let mut rule = None;
+        if self.rule_before_show
+            && let (Some(title), Some(workspace)) = (&w.title, &want.workspace)
+            && let Some(request) =
+                rule_request(&self.app_id, self.next_rule, title, workspace, self.version)
+        {
+            let slot = self.next_rule;
+            self.next_rule = (slot + 1) % RULES;
+            if self.exchange(&request, ok_reply).is_ok() {
+                rule = Some(slot);
+            }
+        }
+        Ok(Ticket {
+            since: w.since,
+            mapped: w.mapped,
+            rule,
+        })
+    }
+
+    fn after_show(&mut self, t: Ticket, want: &Placement) -> Result<Done, PlaceError> {
+        let found = self.find(&t);
+        if let Some(request) = t.rule.and_then(|slot| rule_off_request(&self.app_id, slot)) {
+            let _ = self.exchange(&request, ok_reply);
+        }
+        let client = found?;
+        let window = Handle(self.next);
+        self.next += 1;
+        let mut done = Done {
+            window,
+            workspace: Part::NotAsked,
+            monitor: Part::NotAsked,
+            floating: Part::NotAsked,
+            position: Part::NotAsked,
+            size: Part::NotAsked,
+            facts: client.facts,
+        };
+        self.bound.push(Bound {
+            window,
+            address: client.address,
+            facts: done.facts.clone(),
+            changed: false,
+            reread: false,
+        });
+        self.apply(client.address, want, &mut done);
+        if let Some(b) = self.bound_mut(client.address) {
+            b.facts = done.facts.clone();
+        }
+        Ok(done)
+    }
+
+    fn poll(&mut self) -> Vec<Change> {
+        if !self.off {
+            self.pump();
+            self.report_changes();
+        }
+        std::mem::take(&mut self.changes)
+    }
+
+    fn forget(&mut self, w: Handle) {
+        self.bound.retain(|b| b.window != w);
+    }
+
+    fn events(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.events.as_ref().map(Events::fd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ws(name: &str, number: Option<i32>) -> Workspace {
+        Workspace {
+            name: name.to_owned(),
+            number,
+        }
+    }
+
+    #[test]
+    fn a_window_is_on_a_workspace_by_number_or_by_name() {
+        assert!(same_workspace(
+            Some(&ws("3", Some(3))),
+            &ws("three", Some(3))
+        ));
+        assert!(!same_workspace(Some(&ws("3", Some(3))), &ws("3", Some(4))));
+        assert!(same_workspace(Some(&ws("mail", None)), &ws("mail", None)));
+        assert!(!same_workspace(Some(&ws("mail", None)), &ws("chat", None)));
+        assert!(!same_workspace(Some(&ws("3", None)), &ws("3", Some(3))));
+        assert!(!same_workspace(None, &ws("3", Some(3))));
+    }
+
+    #[test]
+    fn the_rule_requests_hold_only_checked_names() {
+        let app = "test.app.Terminal";
+        let v = Version {
+            major: 0,
+            minor: 57,
+            patch: 2,
+        };
+        assert_eq!(
+            rule_request(app, 0, "t-1a2b3c", &ws("3", Some(3)), v).as_deref(),
+            Some(
+                "/eval _G[\"test.app.Terminal-restore-1\"] = hl.window_rule({ name = \"test.app.Terminal-restore-1\", match = { initial_title = \"t-1a2b3c\" }, workspace = \"3 silent\" })"
+            )
+        );
+        assert_eq!(
+            rule_off_request(app, 7).as_deref(),
+            Some(
+                "/eval local rule = _G[\"test.app.Terminal-restore-8\"]; if rule then rule:set_enabled(false) end"
+            )
+        );
+        assert_eq!(rule_request(app, 0, "a title", &ws("3", Some(3)), v), None);
+        assert_eq!(rule_request(app, 0, "t\"x", &ws("3", Some(3)), v), None);
+        assert_eq!(rule_request(app, 0, "t", &ws("my mail", None), v), None);
+        assert_eq!(rule_request("an app", 0, "t", &ws("3", Some(3)), v), None);
+    }
+}
