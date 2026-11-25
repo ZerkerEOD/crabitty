@@ -490,6 +490,15 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         K::None,
         &[],
     ),
+    // A plain window's name is the name of the session it becomes; a
+    // session window renames its session.
+    a(
+        "rename_window",
+        "Rename This Window or Its Session…",
+        C::Window,
+        K::None,
+        &[],
+    ),
     a(
         "session_kill",
         "Kill This Session…",

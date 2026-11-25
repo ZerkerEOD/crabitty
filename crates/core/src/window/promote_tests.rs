@@ -31,6 +31,9 @@ use crate::session::{LayoutView, SessionLink, SessionUpdate};
 use crate::session_layout::{SessionLayout, WireIds};
 use crate::{Pane, PaneOptions, Waker};
 
+#[path = "reach_tests.rs"]
+mod reach;
+
 /// A private home for the programs: nothing of the real one is read or
 /// written, and none of the session's own folders either.
 struct Home(PathBuf);

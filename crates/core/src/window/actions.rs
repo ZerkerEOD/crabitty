@@ -110,6 +110,10 @@ impl TerminalWindow {
                 return self.handover_start(host, super::promote::Then::Close);
             }
             "session_promote" => return self.handover_start(host, super::promote::Then::Keep),
+            "rename_window" if !self.handover_busy() => {
+                self.open_window_name_prompt(host);
+                return Ok(());
+            }
             _ => {}
         }
         if self.handover_busy() && action.id() != "close_window" {

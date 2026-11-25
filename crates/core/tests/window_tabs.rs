@@ -385,8 +385,15 @@ fn tabs_open_select_move_and_show_the_strip() {
     assert_eq!(h.host.menus.len(), 2);
     // Dragging the strip's empty area moves the window; a double click
     // maximises.
-    click(&mut h, MouseButton::Left, 700.0, 10.0, 1);
-    click(&mut h, MouseButton::Left, 700.0, 10.0, 2);
+    let layout = h.window.strip_layout();
+    let [mx, _, mw, _] = layout.profile_menu;
+    let free = f64::from(mx + mw + 20);
+    assert!(
+        layout.status.iter().all(|(_, r)| f64::from(r[0]) > free),
+        "{layout:?}"
+    );
+    click(&mut h, MouseButton::Left, free, 10.0, 1);
+    click(&mut h, MouseButton::Left, free, 10.0, 2);
     assert_eq!(h.host.window_ops, ["begin_move", "toggle_maximize"]);
 }
 

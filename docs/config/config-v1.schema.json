@@ -77,6 +77,7 @@
         "job_background",
         "session_detach",
         "session_promote",
+        "rename_window",
         "session_kill",
         "session_follow"
       ]
@@ -300,6 +301,7 @@
         "job_background",
         "session_detach",
         "session_promote",
+        "rename_window",
         "session_kill",
         "session_follow"
       ],

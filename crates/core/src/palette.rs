@@ -94,6 +94,11 @@ impl PaletteMode {
 pub enum TextPrompt {
     /// Rename the current tab.
     RenameTab,
+    /// Rename the window, or the session a session window shows.
+    WindowName {
+        /// The window shows a session.
+        session: bool,
+    },
     /// An SSH alias whose sessions to list (remote-sessions spec 10.1).
     SessionHost,
     /// The name of a new session (empty: the daemon picks one), on `host`
@@ -134,6 +139,8 @@ impl TextPrompt {
     pub fn label(&self) -> &str {
         match self {
             Self::RenameTab => "Rename tab:",
+            Self::WindowName { session: false } => "Rename window:",
+            Self::WindowName { session: true } => "Rename session:",
             Self::SessionHost => "Sessions on host (SSH alias):",
             Self::SessionName { .. } => "New session name (empty: automatic):",
             Self::Askpass { label, .. } => label,

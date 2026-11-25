@@ -90,6 +90,9 @@ enum Row {
     New {
         daemon: Daemon,
     },
+    /// An open window of this process that is not a session yet: picking
+    /// it makes it one, in place (`reach`).
+    Window(crate::layout::WindowId),
     /// A paired daemon's sessions (a further listing).
     Paired(Daemon),
     /// A paired daemon whose key changed: the failure and "pair again".
@@ -153,6 +156,19 @@ fn row_title(s: &SessionInfo) -> (String, String) {
         detail.push_str(", dormant");
     }
     (format!("{name}  \u{b7}  {detail}"), name)
+}
+
+/// The row of an open window that is not a session yet.
+fn window_title(w: &super::reach::Line, this: bool) -> String {
+    format!(
+        "{}  \u{b7}  {}, not a session yet, {} tab{}, {} pane{}",
+        w.name,
+        if this { "this window" } else { "open window" },
+        w.tabs,
+        if w.tabs == 1 { "" } else { "s" },
+        w.panes,
+        if w.panes == 1 { "" } else { "s" },
+    )
 }
 
 impl TerminalWindow {
@@ -293,6 +309,15 @@ impl TerminalWindow {
                 name,
             });
         }
+        // The open windows that are not sessions yet, after the sessions:
+        // their names are the names the sessions would have.
+        if daemon == Daemon::Local {
+            let me = self.id();
+            for w in self.reach_plain_windows() {
+                titles.push((window_title(&w, w.id == me), format!("{} window", w.name)));
+                rows.push(Row::Window(w.id));
+            }
+        }
         titles.push(("New session\u{2026}".into(), "new create".into()));
         rows.push(Row::New {
             daemon: daemon.clone(),
@@ -412,6 +437,7 @@ impl TerminalWindow {
                     },
                 );
             }
+            Row::Window(id) => self.reach_pick(host, id),
             Row::Paired(d) => {
                 self.start_listing(Purpose::Picker(d));
                 host.request_redraw();

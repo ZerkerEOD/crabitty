@@ -95,6 +95,7 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     // Session windows (docs/specs/remote-sessions.md 10.1).
     "session_detach",
     "session_promote",
+    "rename_window",
     "session_kill",
     "session_follow",
 ];

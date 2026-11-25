@@ -49,6 +49,7 @@ fn ipc_client_process() {
     match crabitty_ipc::connect_at(&endpoint, &request, VERSION) {
         Ok(Response::Done) => println!("ROLE:done"),
         Ok(Response::Failed(m)) => println!("ROLE:failed:{m}"),
+        Ok(other) => println!("ROLE:error:{other:?}"),
         Err(e) => println!("ROLE:error:{e}"),
     }
 }
