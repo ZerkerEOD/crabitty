@@ -267,8 +267,7 @@ pub fn plan(docs: &[&Document], max_windows: u32) -> Plan {
         panes -= pane_count(w);
         dropped += 1;
     }
-    out.notes
-        .resize(out.notes.len() + dropped, Note::OverLimit);
+    out.notes.resize(out.notes.len() + dropped, Note::OverLimit);
     // The window that had the focus opens last, so it ends on top.
     if let Some(at) = kept.iter().rposition(|(focused, _)| *focused) {
         let w = kept.remove(at);
@@ -549,18 +548,14 @@ impl Summary {
             ));
         }
         if failed > 0 {
-            parts.push(counted(
-                failed,
-                "One window could not be opened.",
-                |n| format!("{n} windows could not be opened."),
-            ));
+            parts.push(counted(failed, "One window could not be opened.", |n| {
+                format!("{n} windows could not be opened.")
+            }));
         }
         if unnamed > 0 {
-            parts.push(counted(
-                unnamed,
-                "One more window was not reopened.",
-                |n| format!("{n} more windows were not reopened."),
-            ));
+            parts.push(counted(unnamed, "One more window was not reopened.", |n| {
+                format!("{n} more windows were not reopened.")
+            }));
         }
         Some(parts.join(" "))
     }

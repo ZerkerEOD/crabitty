@@ -386,7 +386,11 @@ fn the_plan_follows_the_stacking_order_not_the_order_in_the_file() {
     let mut d = doc(
         1,
         NOW,
-        vec![plain("a", &[&[1]]), plain("b", &[&[1]]), plain("c", &[&[1]])],
+        vec![
+            plain("a", &[&[1]]),
+            plain("b", &[&[1]]),
+            plain("c", &[&[1]]),
+        ],
     );
     d.windows[0].order = 9;
     let p = plan(&[&d], 16);
@@ -395,7 +399,11 @@ fn the_plan_follows_the_stacking_order_not_the_order_in_the_file() {
 
 #[test]
 fn several_records_are_merged_oldest_record_first() {
-    let mut old = doc(1, NOW - 5000, vec![plain("o1", &[&[1]]), plain("o2", &[&[1]])]);
+    let mut old = doc(
+        1,
+        NOW - 5000,
+        vec![plain("o1", &[&[1]]), plain("o2", &[&[1]])],
+    );
     // The focus of an older record does not decide the last window.
     old.windows[0].focused = true;
     let mut new = doc(2, NOW, vec![plain("n1", &[&[1]]), plain("n2", &[&[1]])]);
@@ -410,7 +418,11 @@ fn several_records_are_merged_oldest_record_first() {
 
 #[test]
 fn windows_over_the_limit_are_dropped_oldest_first() {
-    let old = doc(1, NOW - 5000, vec![plain("o1", &[&[1]]), plain("o2", &[&[1]])]);
+    let old = doc(
+        1,
+        NOW - 5000,
+        vec![plain("o1", &[&[1]]), plain("o2", &[&[1]])],
+    );
     let new = doc(
         2,
         NOW,
@@ -452,7 +464,12 @@ fn windows_on_other_hosts_and_tmux_windows_are_never_opened() {
     let d = doc(
         1,
         NOW,
-        vec![remote("build"), plain("a", &[&[1]]), tmux(), remote("build")],
+        vec![
+            remote("build"),
+            plain("a", &[&[1]]),
+            tmux(),
+            remote("build"),
+        ],
     );
     let p = plan(&[&d], 16);
     assert_eq!(names(&p), ["a"]);
@@ -495,10 +512,7 @@ fn a_window_whose_names_fail_the_checks_is_not_opened() {
     let d = doc(1, NOW, vec![bad, odd, short, plain("ok", &[&[1]])]);
     let p = plan(&[&d], 16);
     assert_eq!(names(&p), ["ok"]);
-    assert_eq!(
-        p.notes,
-        [Note::NotOpened, Note::NotOpened, Note::NotOpened]
-    );
+    assert_eq!(p.notes, [Note::NotOpened, Note::NotOpened, Note::NotOpened]);
 }
 
 #[test]
@@ -592,7 +606,12 @@ fn a_pane_starts_in_its_folder_with_its_profile() {
     assert_eq!(s.folder, Some(PathBuf::from("/srv/app")));
     assert!(s.notes.is_empty());
     // Nothing recorded: the default profile in its own folder.
-    let s = pane_start(&pane(None, None, false), &|_| false, &|_| false, Some(&home));
+    let s = pane_start(
+        &pane(None, None, false),
+        &|_| false,
+        &|_| false,
+        Some(&home),
+    );
     assert_eq!(s, PaneStart::default());
 }
 
@@ -849,7 +868,10 @@ fn a_long_list_of_names_ends_in_a_count() {
     assert_eq!(text.matches("no longer exists").count(), 6);
     assert!(!text.contains("host"), "{text}");
     // Three sessions and four windows on hosts are counted.
-    assert!(text.ends_with("7 more windows were not reopened."), "{text}");
+    assert!(
+        text.ends_with("7 more windows were not reopened."),
+        "{text}"
+    );
 }
 
 #[test]

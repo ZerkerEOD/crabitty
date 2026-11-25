@@ -269,19 +269,17 @@ impl Startup {
             .into_owned();
         let text = failure_text(&program, &error.to_string());
         let engine = apply::engine_config(&config, self.initial_size());
-        Pane::message(
-            &text,
-            "The program could not start. Press a key to close.",
-            engine,
-            waker,
-        )
+        Pane::message(&text, FAILED_STATUS, engine, waker)
     }
 }
+
+/// What the banner of a pane says whose program could not start.
+pub(crate) const FAILED_STATUS: &str = "The program could not start. Press a key to close.";
 
 /// The grid text of a failed spawn: a blank row for the banner, then the
 /// program and the error in red. Control characters from the error or the
 /// program name are dropped (they are not trusted).
-fn failure_text(program: &str, error: &str) -> String {
+pub(crate) fn failure_text(program: &str, error: &str) -> String {
     let clean = |s: &str| -> String {
         s.chars()
             .map(|c| if c == '\n' { ' ' } else { c })

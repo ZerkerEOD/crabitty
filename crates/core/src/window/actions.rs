@@ -78,7 +78,7 @@ fn session_launch_of(req: &PaneRequest) -> pi::Launch {
     }
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(super) fn home_dir() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var)
         .filter(|v| !v.is_empty())
@@ -795,6 +795,13 @@ impl TerminalWindow {
     }
 
     pub(super) fn insert_pane(&mut self, id: PaneId, pane: Pane, req: &PaneRequest) {
+        self.place_pane(id, pane, req);
+        self.record_window();
+    }
+
+    /// [`insert_pane`](Self::insert_pane) without the report to the
+    /// window registry (several panes are placed, then one report).
+    pub(super) fn place_pane(&mut self, id: PaneId, pane: Pane, req: &PaneRequest) {
         let launch = pane.launch().clone();
         self.report_launch(&launch);
         let mut st = PaneState::new(pane);
@@ -813,7 +820,6 @@ impl TerminalWindow {
         }
         self.panes.insert(id, st);
         self.model.set_profile(id, req.profile.clone());
-        self.record_window();
     }
 
     /// Starts a pane: the spawner when one is set, else a local PTY with

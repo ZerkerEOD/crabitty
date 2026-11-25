@@ -44,6 +44,12 @@ impl TerminalWindow {
     pub fn handle_input(&mut self, host: &mut dyn Host, event: InputEvent) {
         self.plugin_ui_busy();
         self.record_input(&event);
+        // A key that was held down when the window opened comes up here.
+        self.touched |= match &event {
+            InputEvent::Key(k) => k.event.kind != KeyEventKind::Release,
+            InputEvent::Ime(_) => true,
+            _ => false,
+        };
         match event {
             InputEvent::Key(k) => self.key(host, k),
             InputEvent::Ime(e) => self.ime(host, e),
