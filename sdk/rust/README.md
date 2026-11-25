@@ -5,12 +5,14 @@ Component plugins in Rust: `wit-bindgen` 0.63 bindings generated at build time f
 `Plugin` trait with a default for every export, `export!`, one module per host interface with the
 SDK's `Error` type and builders for UI elements.
 
-The bindings are for the WIT world `plugin-ext`: the 1.0 world `plugin` plus the API 1.1 interfaces
+The bindings are for the WIT world `plugin-ext2`: the 1.0 world `plugin`, the API 1.1 interfaces
 of remote sessions (modules `bus`, `hooks`, `channels`, `notify`, `sessions`, `terminal2`; `Plugin`
 methods `on_bus_events`, `on_hook`, `on_channel`, `validate_channel`, `deliver`,
-`on_terminal_events` with defaults). A component imports only what it calls and the 1.1 exports
-carry their own types, so a plugin that uses no 1.1 interface also runs on hosts that serve only
-`plugin` (checked by `crates/plugin-api/tests/component_compat.rs`).
+`on_terminal_events` with defaults) and the API 1.2 interfaces of windows (module `windows`,
+`sessions::create`; `Plugin` method `on_window_event` with a default). A component imports only
+what it calls and the 1.1 and 1.2 exports carry their own types, so a plugin that uses no newer
+interface also runs on hosts that serve only `plugin` (checked by
+`crates/plugin-api/tests/component_compat.rs`).
 
 - Install the target: `rustup target add wasm32-wasip2`.
 - Start from `template/` (manifest plus 25 lines). `just plugin-template` builds and checks it.
@@ -24,6 +26,7 @@ carry their own types, so a plugin that uses no 1.1 interface also runs on hosts
 | `src/` | the SDK |
 | `template/` | hello-world plugin (one action, one notification) |
 | `examples/notes/` | storage, status item, list and form panels, clipboard, timers, settings, palette entries |
+| `examples/windows/` | API 1.2: the number of open windows in a status item, window events, opening a window and reading what it got |
 | `conformance/` | the Rust half of the WIT conformance plugins (`crates/plugin-testkit/fixtures/build-sdk.sh` rebuilds it) |
 
 Author documentation: `docs/plugins/getting-started-rust.md` and the rest of `docs/plugins/`.

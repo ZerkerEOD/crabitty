@@ -1,0 +1,23 @@
+manifest = 1
+id = "dev.example.windows"
+name = "Windows"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+description = "The number of open windows in the status bar, and an action that opens a wide window and tells what it got."
+publisher = "Example"
+license = "Apache-2.0"
+priority = "idle"
+activation = ["onStartupFinished"]
+capabilities = ["ui.status", "windows.read", "windows.manage"]
+
+[entry]
+component = "windows_plugin.wasm"
+
+[[actions]]
+name = "open"
+title = "Windows: Open a Wide Window"
+
+[[status]]
+id = "count"
+title = "Windows"

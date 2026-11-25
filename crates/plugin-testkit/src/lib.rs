@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 use crabitty_config::ActionRef;
 use crabitty_core::events::CommandLog;
 use crabitty_core::layout::{PaneId, TabId, WindowId};
+use crabitty_core::plugins::windows::WindowSnapshot;
 use crabitty_core::plugins::{
     BridgeStart, Contributions, CoreEvent, Invocation, OutputSink, PaneAccess, PaneAccessError,
     PaneSnapshot, PluginBridge, PluginRequest, PluginState, UiEvent,
@@ -135,6 +136,8 @@ pub struct FakePanes {
     pub rows: Mutex<HashMap<u64, Vec<String>>>,
     /// Output sinks the host subscribed.
     pub sinks: Mutex<HashMap<u64, Arc<dyn OutputSink>>>,
+    /// The windows a plugin with `windows.read` sees (plugin API 1.2).
+    pub windows: Mutex<Vec<WindowSnapshot>>,
 }
 
 impl std::fmt::Debug for FakePanes {
@@ -179,6 +182,9 @@ impl FakePanes {
 impl PaneAccess for FakePanes {
     fn panes(&self) -> Vec<PaneSnapshot> {
         self.panes.lock().unwrap().clone()
+    }
+    fn windows(&self) -> Vec<WindowSnapshot> {
+        self.windows.lock().unwrap().clone()
     }
     fn read_rows(
         &self,
