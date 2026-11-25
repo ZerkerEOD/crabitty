@@ -638,9 +638,11 @@ impl<'a> Lines<'a> {
 
 /// Reads a layout file's bytes, at most one byte more than
 /// [`MAX_FILE_BYTES`] (so [`parse_layout`] reports a file that is too
-/// large). The file must be a regular file; on Unix it is opened without
-/// waiting, so a pipe placed under the name cannot stall the caller. These
-/// are the bytes to hash, to parse and to apply: read the file once.
+/// large). The file must be a regular file: a pipe, a device or a folder
+/// under the name is refused without being opened, and on Unix the open
+/// never waits, so a pipe put there in between cannot stall the caller.
+/// These are the bytes to hash, to parse and to apply: read the file
+/// once.
 pub fn read_layout_file(path: &Path) -> Result<Vec<u8>, LayoutError> {
     use std::io::Read as _;
     let fail = |what: &str, e: &std::io::Error| {
@@ -651,6 +653,23 @@ pub fn read_layout_file(path: &Path) -> Result<Vec<u8>, LayoutError> {
             format!("{what}: {}", e.kind()),
         )
     };
+    let not_regular = || {
+        LayoutError::new(
+            path,
+            Pos { line: 1, column: 1 },
+            LayoutNode::FILE,
+            "this is not a regular file",
+        )
+    };
+    // Looked at before it is opened: opening a device or a pipe can have
+    // an effect of its own, so only a regular file is opened at all. The
+    // open file is looked at again, as the name can change in between.
+    let regular = std::fs::metadata(path)
+        .map_err(|e| fail("cannot open the file", &e))?
+        .is_file();
+    if !regular {
+        return Err(not_regular());
+    }
     let file = crate::layout_trust::open_for_reading(path, false)
         .map_err(|e| fail("cannot open the file", &e))?;
     let regular = file
@@ -658,12 +677,7 @@ pub fn read_layout_file(path: &Path) -> Result<Vec<u8>, LayoutError> {
         .map_err(|e| fail("cannot open the file", &e))?
         .is_file();
     if !regular {
-        return Err(LayoutError::new(
-            path,
-            Pos { line: 1, column: 1 },
-            LayoutNode::FILE,
-            "this is not a regular file",
-        ));
+        return Err(not_regular());
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES as u64 + 1)
@@ -1733,6 +1747,31 @@ pub fn trust_summary(
     layout: &Layout,
     find_on_path: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> String {
+    summary_text(LayoutKind::Project, file, sha256, layout, find_on_path)
+}
+
+/// What a layout would do, for a check that applies nothing. For a file
+/// that needs trust ([`LayoutKind::Project`]) this is [`trust_summary`],
+/// byte for byte. One of the user's own layouts is never asked about, so
+/// its text has the same list between a first sentence and a last one
+/// that do not speak of trust.
+pub fn check_summary(
+    kind: LayoutKind,
+    file: &Path,
+    sha256: &[u8; 32],
+    layout: &Layout,
+    find_on_path: &dyn Fn(&str) -> Option<PathBuf>,
+) -> String {
+    summary_text(kind, file, sha256, layout, find_on_path)
+}
+
+fn summary_text(
+    kind: LayoutKind,
+    file: &Path,
+    sha256: &[u8; 32],
+    layout: &Layout,
+    find_on_path: &dyn Fn(&str) -> Option<PathBuf>,
+) -> String {
     let count = |n: usize, one: &str, many: &str| {
         if n == 1 {
             format!("1 {one}")
@@ -1751,9 +1790,12 @@ pub fn trust_summary(
         "SHA-256      {}\n",
         crate::layout_trust::hex(sha256)
     ));
-    out.push_str(
-        "This file is not one of your own layouts. If you trust it, applying it will:\n\n",
-    );
+    out.push_str(match kind {
+        LayoutKind::Project => {
+            "This file is not one of your own layouts. If you trust it, applying it will:\n\n"
+        }
+        LayoutKind::User => "This file is one of your own layouts. Applying it will:\n\n",
+    });
     out.push_str(&format!(
         "  open {} with {}\n",
         count(summary.windows, "window", "windows"),
@@ -1860,7 +1902,10 @@ pub fn trust_summary(
             Some(WindowState::Normal) | None => None,
         }),
     );
-    out.push_str("\nNothing else is run. If the file changes you are asked again.\n");
+    out.push_str(match kind {
+        LayoutKind::Project => "\nNothing else is run. If the file changes you are asked again.\n",
+        LayoutKind::User => "\nNothing else is run.\n",
+    });
     out
 }
 
