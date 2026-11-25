@@ -32,7 +32,7 @@ use crabitty_core::plugins::{
     PanelContent, PanelModel, PanelRow, PluginBridge, PluginRequest, PluginState, PluginSummary,
     StatusSegment, Tone, UiEvent,
 };
-use crabitty_core::{InputEvent, MouseInput, MouseInputKind};
+use crabitty_core::{InputEvent, MouseInput, MouseInputKind, TerminalWindow};
 use crabitty_plugin_api::{Capability, Manifest, PluginId, TrustLevel};
 use crabitty_plugin_package::grants::{Grant, GrantHow};
 use crabitty_plugin_ui::{InstallConsent, MemoryAdmin};
@@ -549,7 +549,7 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
     refresh(&shell);
     // The window's own name is in the status area too (first, and the
     // first to give way): the plugins' segments are the rest.
-    let segments = |t: &crabitty_core::window::TerminalWindow| {
+    let segments = |t: &TerminalWindow| {
         let name = t.window_name().to_owned();
         t.chrome_model()
             .status
