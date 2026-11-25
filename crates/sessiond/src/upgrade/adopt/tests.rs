@@ -110,6 +110,7 @@ impl Daemon {
             policy: SizePolicy::Smallest,
             exit_when_idle: None,
             tick: Duration::from_secs(5),
+            folder_check: crate::actor::FOLDER_CHECK,
             rules: crabitty_core::session_layout::LayoutRules::default(),
             on_exit: startup.config.shell.on_exit,
             resurrect: startup.config.sessiond.resurrect,

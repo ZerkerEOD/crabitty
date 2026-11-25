@@ -102,6 +102,9 @@ pub struct TestOptions {
     pub exit_when_idle: Option<Duration>,
     /// Timer granularity.
     pub tick: Duration,
+    /// How long after input the panes' folders are read again (`None`:
+    /// the daemon's interval, a minute).
+    pub folder_check: Option<Duration>,
     /// The other packages' services.
     pub ports: Ports,
     /// Run the daemon's own services instead of `ports` (the event bus
@@ -191,6 +194,7 @@ impl Default for TestOptions {
             // Long, so a timer that needs the tick (not an event or its
             // deadline) shows up as a slow test (spec 22 idle budget).
             tick: Duration::from_secs(5),
+            folder_check: None,
             ports: Ports::default(),
             services: false,
             root: None,
@@ -413,6 +417,7 @@ impl TestDaemon {
             policy: o.policy.unwrap_or(SizePolicy::Smallest),
             exit_when_idle: o.exit_when_idle,
             tick: o.tick,
+            folder_check: o.folder_check.unwrap_or(crate::actor::FOLDER_CHECK),
             rules: crabitty_core::session_layout::LayoutRules::default(),
             on_exit: startup.config.shell.on_exit,
             resurrect: startup.config.sessiond.resurrect,
@@ -996,6 +1001,7 @@ pub struct ScriptSource {
     terminated: AtomicBool,
     running: Mutex<Option<bool>>,
     sizes: Mutex<Vec<WinSize>>,
+    folder: Mutex<Option<PathBuf>>,
 }
 
 impl PaneSource for ScriptSource {
@@ -1013,6 +1019,9 @@ impl PaneSource for ScriptSource {
     }
     fn program_running(&self) -> Option<bool> {
         *lock(&self.running)
+    }
+    fn process_cwd(&self) -> Option<PathBuf> {
+        lock(&self.folder).clone()
     }
 }
 
@@ -1105,6 +1114,12 @@ impl ScriptPanes {
     /// What `program_running` answers for `p` (`None`: unknown).
     pub fn set_program_running(&self, p: PaneId, v: Option<bool>) {
         *lock(&self.get(p).source.running) = v;
+    }
+
+    /// The folder the operating system tells for `p`'s program (`None`:
+    /// it cannot be read, as on a platform that does not tell).
+    pub fn set_process_cwd(&self, p: PaneId, v: Option<PathBuf>) {
+        *lock(&self.get(p).source.folder) = v;
     }
 
     /// The next spawn fails with this message.

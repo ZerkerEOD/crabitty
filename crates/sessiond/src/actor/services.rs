@@ -315,6 +315,7 @@ impl crate::plugins::DaemonClients for Clients<'_> {
             bytes.extend_from_slice(text.as_bytes());
         }
         h.write(bytes);
+        a.pane_typed();
     }
 
     fn raise(&self, e: Event) {

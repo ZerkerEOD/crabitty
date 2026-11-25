@@ -51,6 +51,7 @@ use crate::panes::{PaneFactory, PaneHandle, PaneTable, WakeQueue};
 use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
+mod folders;
 mod phase6;
 mod relay_glue;
 // Only the relay daemon tests (Unix) read it.
@@ -59,6 +60,7 @@ pub(crate) use relay_glue::RELAY_WORKERS;
 pub(crate) mod services;
 mod whereami;
 
+pub use folders::FOLDER_CHECK;
 pub use services::{DaemonPanes, channel_secret_service};
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -155,6 +157,9 @@ pub struct ActorConfig {
     pub exit_when_idle: Option<Duration>,
     /// Longest wait between timer checks.
     pub tick: Duration,
+    /// How long after input to a pane the panes' folders are read again
+    /// ([`FOLDER_CHECK`]; tests shorten it).
+    pub folder_check: Duration,
     /// Layout rules (tab position, restore rule); the limits are applied
     /// on top.
     pub rules: LayoutRules,
@@ -203,6 +208,7 @@ impl crate::stream::InputSink for StampedInput {
         let stamp = self.stamps.fetch_add(1, Ordering::Relaxed) + 1;
         let mine = self.last.swap(stamp, Ordering::Relaxed);
         self.inner.write(bytes);
+        self.nudge.input_seen();
         // Another connection typed since this one did (or this is its
         // first input): the `active` size policy may pick another client.
         if mine + 1 != stamp {
@@ -243,6 +249,9 @@ struct Shared {
     stopping: AtomicBool,
     /// A [`ActorHandle::nudge`] is queued or its work not done yet.
     nudged: Arc<AtomicBool>,
+    /// A pane got input since the actor last read the panes' folders
+    /// ([`ActorHandle::input_seen`]).
+    typed: AtomicBool,
     /// Phase 6: the TLS exporters of network connections served by
     /// `crate::conn`, set by the listener (or the broker link) before
     /// `ConnServer::serve`; `accepted` copies one into `ConnInfo.exporter`.
@@ -312,6 +321,16 @@ impl ActorHandle {
         nudge(&self.0.nudged, &self.0.tx);
     }
 
+    /// A pane got input: what was typed may have changed a folder without
+    /// the program saying so, so the actor reads the panes' folders again
+    /// [`ActorConfig::folder_check`] later. Only the first input since the
+    /// last such read tells the actor; every other call is one load.
+    pub(crate) fn input_seen(&self) {
+        if !self.0.typed.load(Ordering::Relaxed) && !self.0.typed.swap(true, Ordering::AcqRel) {
+            let _ = self.0.tx.send(ActorMsg::Timer(folders::INPUT_SEEN));
+        }
+    }
+
     /// The pane table (rings, snapshots, input).
     #[must_use]
     pub fn panes(&self) -> &Arc<PaneTable> {
@@ -359,6 +378,7 @@ impl ActorHandle {
         {
             r.last_input.store(stamp, Ordering::Relaxed);
         }
+        self.input_seen();
     }
 
     fn stamp(&self) -> u64 {
@@ -437,6 +457,8 @@ pub(crate) struct Actor {
     /// What is held for a window that is handing over (window-handover 4):
     /// its name and ids count as taken until it is bound or released.
     adopt_hold: Option<AdoptHeld>,
+    /// The folders saved for the panes, and when they are read again.
+    folders: folders::Folders,
 }
 
 /// See `Actor::adopt_hold`.
@@ -523,6 +545,7 @@ impl Actor {
             tmux_intents: HashMap::new(),
             next_tmux_intent: 1,
             adopt_hold: None,
+            folders: folders::Folders::default(),
         }
     }
 
@@ -563,7 +586,8 @@ impl Actor {
     /// The nearest deadline of [`Actor::timers`]: debounced resizes,
     /// resume graces, clipboard-read timeouts, the output work (activity
     /// markers, tray previews) when output arrived or a preview is owed,
-    /// the scrollback save when it is on, and the idle exit.
+    /// the scrollback save when it is on, a folder save that is owed, and
+    /// the idle exit.
     fn next_deadline(&self, _now: Instant) -> Option<Instant> {
         let mut d: Vec<Instant> = self.resize_due.values().copied().collect();
         d.extend(
@@ -587,6 +611,7 @@ impl Actor {
         {
             d.push(self.last_scrollback + crate::persist::SCROLLBACK_INTERVAL);
         }
+        d.extend(self.folders.deadline());
         if let (Some(after), Some(since)) = (self.cfg.exit_when_idle, self.idle_since) {
             d.push(since + after);
         }
@@ -619,8 +644,12 @@ impl Actor {
             ActorMsg::Pane(p, ev) => self.pane_event(p, ev),
             ActorMsg::Events(m) => self.events_msg(m),
             ActorMsg::Relay(m) => self.relay_msg(m),
-            ActorMsg::Timer(_) => {
-                // The actor's own timers are deadlines it keeps itself.
+            ActorMsg::Timer(id) => {
+                // The actor's own timers are deadlines it keeps itself;
+                // this one is set by input, which never passes here.
+                if id == folders::INPUT_SEEN {
+                    self.input_seen(Instant::now());
+                }
             }
             ActorMsg::Plugin(m) => self.plugin_msg(m),
             ActorMsg::ConfigReloaded => self.config_reloaded(),
@@ -1469,6 +1498,7 @@ impl Actor {
         }
         self.focus.remove(&sid);
         self.resize_due.remove(&sid);
+        self.folders.forget(sid);
         self.publish_view();
     }
 
@@ -2512,28 +2542,32 @@ impl Actor {
         self.publish_view();
     }
 
-    fn persist_layout(&self, sid: SessionId) {
-        // An adopted tmux session lives in tmux: never resurrected here.
-        if self.tmux.contains_key(&sid) {
-            return;
+    fn persist_layout(&mut self, sid: SessionId) {
+        if let Some(folders) = self.session_folders(sid) {
+            self.persist_with(sid, folders);
         }
+    }
+
+    /// Hands a session's document and launch facts to persistence, with
+    /// these folders ([`Actor::session_folders`]), and remembers them.
+    fn persist_with(&mut self, sid: SessionId, folders: Vec<(PaneId, Option<PathBuf>)>) {
         let Some(p) = &self.ports.persist else { return };
         let Some(doc) = self.doc(sid) else { return };
-        let launch: Vec<LaunchFacts> = self
-            .session_panes(sid)
-            .into_iter()
-            .map(|pane| {
-                let st = self.panes.get(&pane).cloned().unwrap_or_default();
+        let launch: Vec<LaunchFacts> = folders
+            .iter()
+            .map(|(pane, cwd)| {
+                let st = self.panes.get(pane).cloned().unwrap_or_default();
                 LaunchFacts {
-                    pane,
+                    pane: *pane,
                     profile: st.launch.profile.clone(),
                     argv: st.launch.argv.clone().unwrap_or_default(),
-                    cwd: st.cwd.clone(),
+                    cwd: cwd.clone(),
                     title: st.title.clone(),
                 }
             })
             .collect();
         p.layout_changed(sid, &doc, &launch);
+        self.folders.saved(sid, folders);
     }
 
     // ---------------------------------------------------------- panes
@@ -2848,8 +2882,13 @@ impl Actor {
                         .filter(|p| p.is_absolute())
                 });
                 if let (Some(st), Some(c)) = (self.panes.get_mut(&p), cwd) {
+                    // Only a report of another folder owes a save.
+                    let moved = st.cwd.as_ref() != Some(&c);
                     st.cwd = Some(c);
                     self.bus_pane(p);
+                    if moved {
+                        self.folder_reported(sid, Instant::now());
+                    }
                 }
             }
             Event::PromptMark {
@@ -3143,6 +3182,7 @@ impl Actor {
             self.last_scrollback = now;
             self.save_scrollback();
         }
+        self.folder_timers(now);
         self.idle(now);
     }
 
@@ -3179,6 +3219,7 @@ impl Actor {
         if *reason != ShutdownReason::KillServer {
             // Their last state, for the dormant sessions of the next start.
             self.save_scrollback();
+            self.save_moved_folders();
         }
         let conns: Vec<ConnId> = self.accepted.iter().copied().collect();
         for c in conns {
@@ -3337,6 +3378,7 @@ pub fn start(
         stamps: Arc::new(AtomicU64::new(0)),
         stopping: AtomicBool::new(false),
         nudged: Arc::new(AtomicBool::new(false)),
+        typed: AtomicBool::new(false),
         exporters: Mutex::new(HashMap::new()),
     });
     let handle = ActorHandle(shared);
@@ -4531,6 +4573,7 @@ pub fn actor_config(
         exit_when_idle: (!c.sessiond.exit_when_idle.is_zero())
             .then(|| c.sessiond.exit_when_idle.as_std()),
         tick: o.tick,
+        folder_check: FOLDER_CHECK,
         rules: LayoutRules::default(),
         on_exit: c.shell.on_exit,
         resurrect: c.sessiond.resurrect,
@@ -4791,6 +4834,7 @@ mod tests {
         };
         let a = actor_config(&c, &o, 42);
         assert_eq!(a.exit_when_idle, None);
+        assert_eq!(a.folder_check, Duration::from_secs(60));
         assert_eq!(a.policy, SizePolicy::Largest);
         assert_eq!(a.info.host_label, "box");
         assert_eq!(a.info.epoch, 42);
