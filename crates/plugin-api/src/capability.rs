@@ -113,6 +113,16 @@ pub enum Capability {
     /// `capability-use`), for audit logs. Never for signed or unsigned
     /// plugins (our choice: it shows what other plugins do).
     PluginsCapabilityLog,
+    /// `windows.read` (API 1.2): the windows of this process (name, size,
+    /// tabs, panes, monitor, workspace), the saved layouts by name and
+    /// counts, and window events. Never a title or a folder.
+    WindowsRead,
+    /// `windows.manage` (API 1.2): open windows, place them, bring back the
+    /// windows of the last run, apply and save the user's layouts.
+    WindowsManage,
+    /// `sessions.create` (API 1.2): start a detached session on the local
+    /// session daemon with a profile's program.
+    SessionsCreate,
 }
 
 /// How dangerous a capability is (shown at install; drives prompts).
@@ -249,6 +259,9 @@ impl Capability {
             "events.emit" => none(Self::EventsEmit),
             "terminal.processes" => none(Self::TerminalProcesses),
             "plugins.capability-log" => none(Self::PluginsCapabilityLog),
+            "windows.read" => none(Self::WindowsRead),
+            "windows.manage" => none(Self::WindowsManage),
+            "sessions.create" => none(Self::SessionsCreate),
             "net.connect" => {
                 let targets = list(scope)?;
                 if let Some(t) = targets.iter().find(|t| parse_target(t).is_none()) {
@@ -292,11 +305,14 @@ impl Capability {
             Self::TerminalProcesses => "terminal.processes",
             Self::NetConnect { .. } => "net.connect",
             Self::PluginsCapabilityLog => "plugins.capability-log",
+            Self::WindowsRead => "windows.read",
+            Self::WindowsManage => "windows.manage",
+            Self::SessionsCreate => "sessions.create",
         }
     }
 
     /// Its risk class (spec 7.1 table; remote-sessions spec 16.2 for the
-    /// API 1.1 capabilities).
+    /// API 1.1 capabilities; window-restore spec 5.3 for API 1.2).
     pub fn risk(&self) -> Risk {
         match self {
             Self::UiNotify
@@ -305,8 +321,11 @@ impl Capability {
             | Self::UiPanel
             | Self::UiFileDialog
             | Self::ClipboardWrite
-            | Self::EventsEmit => Risk::Low,
+            | Self::EventsEmit
+            | Self::WindowsRead => Risk::Low,
             Self::TerminalInfo
+            | Self::WindowsManage
+            | Self::SessionsCreate
             | Self::PaneOpen { .. }
             | Self::Profiles
             | Self::Secrets
@@ -678,6 +697,58 @@ mod tests {
                 .zip(modes)
             {
                 assert_eq!(c.grant(trust, *kind), *want, "{c} {kind:?} {trust:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn api_1_2_round_trip_and_rejects() {
+        for s in ["windows.read", "windows.manage", "sessions.create"] {
+            assert_eq!(Capability::parse(s).unwrap().to_string(), s);
+        }
+        for s in [
+            "windows.read:any",
+            "windows.manage:x",
+            "sessions.create:work",
+            "windows",
+            "windows.write",
+            "sessions",
+            "Windows.read",
+        ] {
+            assert!(Capability::parse(s).is_err(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn api_1_2_risk_and_grants() {
+        use GrantMode::*;
+        use TrustLevel as T;
+        let cap = |s: &str| Capability::parse(s).unwrap();
+        assert_eq!(cap("windows.read").risk(), Risk::Low);
+        assert_eq!(cap("windows.manage").risk(), Risk::Medium);
+        assert_eq!(cap("sessions.create").risk(), Risk::Medium);
+        let rows: &[(&str, [GrantMode; 4])] = &[
+            ("windows.read", [Declared, Install, Install, Install]),
+            (
+                "windows.manage",
+                [Declared, Install, Individual, Individual],
+            ),
+            (
+                "sessions.create",
+                [Declared, Install, Individual, Individual],
+            ),
+        ];
+        for (name, modes) in rows {
+            let c = cap(name);
+            assert!(!c.service_only(), "{name}");
+            assert!(!c.has_indicator(), "{name}");
+            for kind in [PluginKind::Component, PluginKind::Service] {
+                for (trust, want) in [T::Bundled, T::Trusted, T::Signed, T::Unsigned]
+                    .into_iter()
+                    .zip(modes)
+                {
+                    assert_eq!(c.grant(trust, kind), *want, "{name} {kind:?} {trust:?}");
+                }
             }
         }
     }
