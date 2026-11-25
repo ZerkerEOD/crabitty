@@ -16,6 +16,15 @@
 //!   signals the program again, closes its copies of the PTY, its reader,
 //!   parser and writer end and no exit is reported. Its waiter stays until
 //!   the program ends, only to reap it when this process is its parent.
+//! - a pane that is **ended** ([`PaneSource::terminate`], or the pane and
+//!   its input handles dropped) hangs its program up and closes every copy
+//!   of the PTY it holds: the control's at once, the reader's and the
+//!   writer's as those threads end, which they do at the gate, without
+//!   reading the rest of the output. The signal alone does not end a
+//!   program that ignores it; with no copy of the terminal left open here
+//!   the kernel hangs the terminal up as well, so such a program finds the
+//!   end of its input, as it does when any terminal window closes. The exit
+//!   is reported as for any program that ends.
 //!
 //! An idle pane makes no wake-ups: the reader waits in `poll` on the PTY
 //! and the gate's `eventfd`, the writer and a parked reader on condition
@@ -65,7 +74,7 @@ struct Input {
     queue: VecDeque<Vec<u8>>,
     /// The writer holds a buffer outside the lock.
     busy: bool,
-    /// Stop for good (the program stopped reading, the pane was dropped or
+    /// Stop for good (the program stopped reading, the pane was ended or
     /// released).
     done: bool,
 }
@@ -90,6 +99,11 @@ pub struct Live {
     quiet: Mutex<bool>,
     quiet_cv: Condvar,
     handed: AtomicBool,
+    /// Ended ([`Live::end`]), for good. Its lock orders the ending, which
+    /// does not wait for the `quiet` lock, with every opening of a gate:
+    /// the gates of an ended pane never open again. The reader looks at
+    /// it only where it has stopped at the gate.
+    ended: Mutex<bool>,
     /// The program's exit and when the waiter learned of it.
     exit: Mutex<Option<(ExitStatus, Instant)>>,
     size: Mutex<WinSize>,
@@ -190,7 +204,9 @@ impl Live {
         *quiet = true;
         let pending: Vec<u8> = lock(&self.input).queue.iter().flatten().copied().collect();
         // Nothing is left to read at the end of the output: no PTY to give.
-        let fds = fds.filter(|_| !self.at_end());
+        // Nor of a pane that was ended meanwhile: a copy given away would
+        // keep open the terminal that the ending closes.
+        let fds = fds.filter(|_| !self.at_end() && !self.is_ended());
         // With descriptors the next owner learns of an exit from them, as
         // it does of one that comes later.
         let exit = if fds.is_some() { None } else { self.exit() };
@@ -213,7 +229,7 @@ impl Live {
         }
         // Ended with output still unread: read on to its end, then stop
         // again. Input stays where it is.
-        self.read_gate.resume();
+        self.open_gates(false);
         self.wake_reader();
         {
             let eof = lock(&self.shared.eof);
@@ -293,13 +309,29 @@ impl Live {
         Ok(())
     }
 
-    /// Opens both gates and wakes whoever waits at them.
+    /// Opens both gates and wakes whoever waits at them. The gates of a
+    /// pane that was ended stay closed.
     fn open(&self) {
         lock(&self.barrier).take();
-        self.read_gate.resume();
-        self.write_gate.resume();
+        self.open_gates(true);
         self.wake_reader();
         self.wake_writer();
+    }
+
+    /// Opens the read gate, and the write gate too if `write`, unless the
+    /// pane was ended. Under the `ended` lock: an ending that fell between
+    /// the steps of an opening could have its wake taken away by them, and
+    /// the reader or the writer would then wait in `poll` for good, with
+    /// its copy of the PTY open.
+    fn open_gates(&self, write: bool) {
+        let ended = lock(&self.ended);
+        if *ended {
+            return;
+        }
+        self.read_gate.resume();
+        if write {
+            self.write_gate.resume();
+        }
     }
 
     // Both wakes notify under the waiter's lock: it may be between its
@@ -372,6 +404,39 @@ impl Live {
         self.handed.load(Ordering::Acquire)
     }
 
+    /// Ends the pane for good, unless it was released: hangs the program
+    /// up and makes the reader and the writer end, so that every copy of
+    /// the PTY this process holds for the pane closes. A program that
+    /// ignores the signal then loses its terminal all the same and reads
+    /// the end of its input. Output not read by now is dropped, input not
+    /// written is dropped; chunks already read are still parsed, and the
+    /// exit is reported when the program ends.
+    ///
+    /// Takes no lock that is held for long: a quiesce in progress on
+    /// another thread does not hold it up. Idempotent.
+    fn end(&self) {
+        if self.is_handed() {
+            return;
+        }
+        // The signal, and the control's copy of the PTY.
+        self.control.terminate();
+        {
+            // A reader or writer waiting in `poll` returns; the gates
+            // never open again ([`Live::open_gates`]).
+            let mut ended = lock(&self.ended);
+            *ended = true;
+            self.read_gate.pause();
+            self.write_gate.pause();
+        }
+        lock(&self.input).done = true;
+        self.input_cv.notify_all();
+        self.wake_reader();
+    }
+
+    fn is_ended(&self) -> bool {
+        *lock(&self.ended)
+    }
+
     /// Queues bytes for the writer.
     fn push(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
@@ -409,7 +474,7 @@ impl PaneSource for HandoverSource {
     }
 
     fn terminate(&self) {
-        self.0.control.terminate();
+        self.0.end();
     }
 
     fn engine_role(&self) -> EngineRole {
@@ -423,20 +488,19 @@ impl PaneSource for HandoverSource {
 
 impl Drop for HandoverSource {
     /// The pane and every input handle are gone: unless it was released,
-    /// the program is hung up, as when the last copy of its terminal
-    /// closes, and a quiesced pane reads on to the end of its output so
-    /// its threads end.
+    /// the pane is ended as `terminate` ends it, quiesced or not, so the
+    /// program is hung up and the last copy of its terminal held here
+    /// closes.
     fn drop(&mut self) {
         let l = &self.0;
         let mut quiet = lock(&l.quiet);
         if l.is_handed() {
             return;
         }
-        l.control.terminate();
-        lock(&l.input).done = true;
-        l.input_cv.notify_all();
+        l.end();
         if *quiet {
-            l.open();
+            // Nobody is left to resume it: the waiter must not hold the
+            // exit back for good.
             *quiet = false;
             l.quiet_cv.notify_all();
         }
@@ -607,6 +671,7 @@ pub fn start(
         quiet: Mutex::new(false),
         quiet_cv: Condvar::new(),
         handed: AtomicBool::new(false),
+        ended: Mutex::new(false),
         exit: Mutex::new(None),
         size: Mutex::new(size),
         #[cfg(test)]
@@ -721,12 +786,13 @@ fn reader_loop(
 }
 
 /// The reader at a closed gate: passes a waiting barrier on to the parser,
-/// then waits for the gate to open. `false`: the pane was released (or its
-/// parser is gone), the reader ends.
+/// then waits for the gate to open. `false`: the pane was released or ended
+/// (or its parser is gone), the reader ends and its copy of the PTY closes.
+/// A quiesce that waits for its barrier then gets the parser's end instead.
 fn park(live: &Live, tx: &SyncSender<ToParser>) -> bool {
     let mut parked = lock(&live.park);
     loop {
-        if live.is_handed() {
+        if live.is_handed() || live.is_ended() {
             return false;
         }
         let barrier = lock(&live.barrier).take();
@@ -935,16 +1001,23 @@ mod tests {
 
         /// `/bin/sh -c script` with nothing of our environment.
         fn options(&self, script: &str) -> PaneOptions {
+            self.sh(vec!["-c".into(), script.into()])
+        }
+
+        /// `/bin/sh` with nothing of our environment and no history file:
+        /// a line a test types must never reach anyone's history.
+        fn sh(&self, args: Vec<OsString>) -> PaneOptions {
             let var = |k: &str, v: PathBuf| (OsString::from(k), Some(v.into_os_string()));
             PaneOptions {
                 command: crabitty_pty::Command {
                     program: "/bin/sh".into(),
-                    args: vec!["-c".into(), script.into()],
+                    args,
                     cwd: Some(self.0.clone()),
                     inherit_env: false,
                     env: vec![
                         var("PATH", "/usr/local/bin:/usr/bin:/bin".into()),
                         var("HOME", self.0.clone()),
+                        var("HISTFILE", "/dev/null".into()),
                         var("XDG_CONFIG_HOME", self.0.join("config")),
                         var("XDG_DATA_HOME", self.0.join("data")),
                         var("XDG_STATE_HOME", self.0.join("state")),
@@ -965,6 +1038,24 @@ mod tests {
 
         fn spawn(&self, script: &str) -> Pane {
             Pane::spawn_local(self.options(script), Arc::new(Quietly)).expect("spawn")
+        }
+
+        /// An interactive shell that ignores the hang-up signal and waits
+        /// at its prompt, with its process id: only its terminal going
+        /// away ends it.
+        fn deaf_shell(&self) -> (Pane, u32) {
+            let pane = Pane::spawn_local(self.sh(Vec::new()), Arc::new(Quietly)).expect("spawn");
+            let tape = Tape::on(&pane);
+            let pid = pane.process_id().expect("pid");
+            pane.write(b"trap '' HUP\n".to_vec());
+            // The marker is in the command's output only: the echo of the
+            // typed line has the quotes and the sum as they were typed.
+            pane.write(b"echo re\"\"ady-$((6*7))\n".to_vec());
+            until("the shell to be ready", || {
+                lock(&tape.bytes).windows(8).any(|w| w == b"ready-42")
+            });
+            assert!(runs(pid));
+            (pane, pid)
         }
     }
 
@@ -1036,6 +1127,27 @@ mod tests {
         };
         let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
         !state.is_empty() && !state.starts_with(['Z', 'X'])
+    }
+
+    /// How long a program may take to end once its pane was ended.
+    const ENDS_WITHIN: Duration = Duration::from_secs(10);
+
+    /// Waits until the process is gone or only waits to be reaped.
+    #[track_caller]
+    fn ends_soon(pid: u32) {
+        let deadline = Instant::now() + ENDS_WITHIN;
+        while runs(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "the program still runs {ENDS_WITHIN:?} after its pane was ended"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The pane's threads that still run.
+    fn threads_left(live: &Live) -> usize {
+        lock(&live.threads).iter().filter(|t| t.exists()).count()
     }
 
     #[test]
@@ -1280,6 +1392,95 @@ mod tests {
         drop(pane.handover_quiesce().expect("quiesce"));
         drop(pane);
         until("the program to end", || !exists(pid));
+    }
+
+    #[test]
+    fn an_ended_pane_closes_the_terminal_of_a_program_that_ignores_the_hang_up() {
+        let home = Home::new();
+        let (pane, pid) = home.deaf_shell();
+        pane.terminate();
+        ends_soon(pid);
+        // The exit is reported as for any program that ends.
+        until("the exit", || saw_exit(&pane));
+        // Nothing is queued for a program that is gone.
+        pane.write(b"late".to_vec());
+        assert_eq!(pane.queued_input_bytes(), 0);
+        // Ended, it has no terminal left to give away.
+        let quiet = pane.handover_quiesce().expect("quiesce");
+        assert!(quiet.fds.is_none());
+    }
+
+    #[test]
+    fn a_dropped_pane_closes_the_terminal_of_a_program_that_ignores_the_hang_up() {
+        let home = Home::new();
+        let (pane, pid) = home.deaf_shell();
+        drop(pane);
+        ends_soon(pid);
+    }
+
+    #[test]
+    fn a_quiesced_pane_that_is_ended_closes_the_terminal_too() {
+        let home = Home::new();
+        let (pane, pid) = home.deaf_shell();
+        drop(pane.handover_quiesce().expect("quiesce"));
+        pane.terminate();
+        ends_soon(pid);
+        // Reaped, and still quiesced: the exit waits for the resume.
+        until("the program to be reaped", || !exists(pid));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!saw_exit(&pane), "an exit was reported for a quiesced pane");
+        pane.handover_resume().expect("resume");
+        until("the exit", || saw_exit(&pane));
+
+        // Quiesced and dropped.
+        let (pane, pid) = home.deaf_shell();
+        drop(pane.handover_quiesce().expect("quiesce"));
+        drop(pane);
+        ends_soon(pid);
+    }
+
+    #[test]
+    fn an_ended_pane_stays_closed_whatever_pauses_and_resumes_it() {
+        let home = Home::new();
+        for round in 0..12u64 {
+            // Deaf to the hang-up and never at its terminal: this program
+            // outlives its pane, so only the pane's own threads show that
+            // the terminal was closed here.
+            let pane = home.spawn("read go; trap '' HUP; printf deaf; exec sleep 20");
+            let tape = Tape::on(&pane);
+            let live = pane.gated.clone().expect("a local pane");
+            until("the pane's threads", || lock(&live.threads).len() == 4);
+            pane.write(b"go\n".to_vec());
+            until("the program to be deaf", || {
+                lock(&tape.bytes).ends_with(b"deaf")
+            });
+            let handle = pane.handover_handle().expect("handle");
+            let stop = Arc::new(AtomicBool::new(false));
+            let pauses = {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Acquire) {
+                        drop(handle.quiesce());
+                        handle.resume();
+                    }
+                })
+            };
+            std::thread::sleep(Duration::from_micros(300 * round));
+            pane.terminate();
+            std::thread::sleep(Duration::from_millis(2));
+            stop.store(true, Ordering::Release);
+            pauses.join().expect("the pausing thread");
+            // Long before the program ends by itself. The waiter stays,
+            // to reap it.
+            let deadline = Instant::now() + ENDS_WITHIN;
+            while threads_left(&live) > 1 {
+                assert!(
+                    Instant::now() < deadline,
+                    "the reader, the parser or the writer of an ended pane still runs"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     #[test]
