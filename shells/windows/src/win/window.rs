@@ -20,9 +20,9 @@ use crabitty_core::layout::{TabId, WindowId};
 use crabitty_core::notify::DesktopNotification;
 use crabitty_core::render::BackendError;
 use crabitty_core::{
-    ClipboardKind, ClipboardToken, ConfirmRequest, DetachedTab, ExitAfter, FilePurpose, Host,
-    ImeEvent, InputEvent, MenuItem, MouseInput, MouseInputKind, PointerShape, PromptId,
-    ScrollInput, TerminalWindow, Waker, trace,
+    ClipboardKind, ClipboardToken, CloseChoice, ClosePrompt, CloseState, ConfirmRequest,
+    DetachedTab, ExitAfter, FilePurpose, Host, ImeEvent, InputEvent, MenuItem, MouseInput,
+    MouseInputKind, PointerShape, PromptId, QuitPlan, ScrollInput, TerminalWindow, Waker, trace,
 };
 use crabitty_render_wgpu::{GpuContext, GpuOptions, SurfaceTarget, WgpuBackend, WgpuTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -54,6 +54,9 @@ use crate::{appearance, clipboard, geometry, ime, shellexec};
 
 /// The private wake message (`WM_APP` range is ours).
 pub(crate) const WM_APP_WAKE: u32 = WM_APP + 1;
+/// The process handed this window the question of an application that
+/// quits (`Shell::ask_quit`); 2 to 4 are the process window's.
+const WM_APP_QUIT: u32 = WM_APP + 5;
 /// `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` (Microsoft Learn), as numbers.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
@@ -129,6 +132,11 @@ pub(crate) enum Deferred {
     Close,
     /// Ask a yes/no question (`Host::confirm`).
     Confirm(PromptId, ConfirmRequest),
+    /// Ask what closing the window does with its programs
+    /// (`Host::ask_close`).
+    AskClose(PromptId, ClosePrompt),
+    /// Ask the one question of an application that quits.
+    AskQuit(QuitPlan),
     /// A popup menu at a client point (`Host::show_menu`).
     Menu(PopupMenu, f64, f64),
     /// The system window menu at a client point.
@@ -264,6 +272,17 @@ impl Host for WinHost<'_> {
 
     fn confirm(&mut self, id: PromptId, request: &ConfirmRequest) -> bool {
         self.deferred.push(Deferred::Confirm(id, request.clone()));
+        true
+    }
+
+    fn ask_close(&mut self, id: PromptId, prompt: &ClosePrompt) -> bool {
+        self.deferred.push(Deferred::AskClose(id, prompt.clone()));
+        true
+    }
+
+    fn quit(&mut self) -> bool {
+        // The process knows every window.
+        self.link.send(AppEvent::Quit(sys::hwnd_raw(self.hwnd)));
         true
     }
 
@@ -538,6 +557,8 @@ pub(crate) struct Shell {
     /// A frame was drawn after the core asked to close.
     drew_after_close_request: bool,
     closing: bool,
+    /// The question of an application that quits, until `WM_APP_QUIT`.
+    quit_plan: Option<QuitPlan>,
     in_size_move: bool,
     device_resets: u32,
     reported_error: bool,
@@ -595,6 +616,7 @@ impl Shell {
             first_content: false,
             drew_after_close_request: false,
             closing: false,
+            quit_plan: None,
             in_size_move: false,
             device_resets: 0,
             reported_error: false,
@@ -696,6 +718,32 @@ impl Shell {
             link: &self.link,
         };
         Some(f(t, &mut host))
+    }
+
+    /// What closing this window involves (`quit_plan`). `None` before the
+    /// terminal is attached.
+    pub(crate) fn close_state(&self) -> Option<CloseState> {
+        self.terminal.as_ref().map(TerminalWindow::close_state)
+    }
+
+    /// The application quits and this window asks its one question. The
+    /// dialog is modal, so it runs from a message of this window's own,
+    /// outside the process's state.
+    pub(crate) fn ask_quit(&mut self, hwnd: HWND, plan: QuitPlan) {
+        self.quit_plan = Some(plan);
+        sys::post_message(sys::hwnd_raw(hwnd), WM_APP_QUIT);
+    }
+
+    /// This window's part of an application that quits.
+    pub(crate) fn quit_close(
+        &mut self,
+        hwnd: HWND,
+        deferred: &mut Vec<Deferred>,
+        choice: Option<CloseChoice>,
+    ) {
+        self.with_terminal(hwnd, deferred, |t, h| t.quit_close(h, choice));
+        self.check_close(hwnd, deferred);
+        sys::invalidate(hwnd);
     }
 
     /// A configuration reload of the process reaches this window.
@@ -1231,6 +1279,12 @@ impl Shell {
                 self.wake(hwnd, deferred);
                 zero
             }
+            WM_APP_QUIT => {
+                if let Some(plan) = self.quit_plan.take() {
+                    deferred.push(Deferred::AskQuit(plan));
+                }
+                zero
+            }
             WM_TIMER if wparam.0 == WAKE_TIMER => {
                 sys::kill_timer(hwnd, WAKE_TIMER);
                 self.host.wake_at = None;
@@ -1626,6 +1680,47 @@ impl Shell {
                     &req.accept,
                 );
                 Self::with_state(state, hwnd, &mut more, |t, h| t.answer_prompt(h, id, yes));
+            }
+            Deferred::AskClose(id, prompt) => {
+                let answer = sys::dialogs::ask_close(hwnd, crabitty_brand::PRODUCT_NAME, &prompt);
+                Self::with_state(state, hwnd, &mut more, |t, h| {
+                    t.answer_close(h, id, answer);
+                });
+            }
+            Deferred::AskQuit(plan) => {
+                // `Some(choice)`: every window closes with it.
+                let choice = match plan {
+                    QuitPlan::Close => Some(None),
+                    QuitPlan::Ask(prompt) => {
+                        let answer =
+                            sys::dialogs::ask_close(hwnd, crabitty_brand::PRODUCT_NAME, &prompt);
+                        // A ticked box stores the answer first; when that
+                        // fails nothing closes and this window says why.
+                        let stored = answer.choice == CloseChoice::Cancel
+                            || !answer.remember
+                            || state.try_borrow_mut().ok().and_then(|mut s| {
+                                s.with_terminal(hwnd, &mut more, |t, h| {
+                                    t.remember_close(h, answer.choice)
+                                })
+                            }) == Some(true);
+                        (answer.choice != CloseChoice::Cancel && stored)
+                            .then_some(Some(answer.choice))
+                    }
+                    QuitPlan::Confirm(req) => sys::dialogs::confirm(
+                        hwnd,
+                        crabitty_brand::PRODUCT_NAME,
+                        &req.title,
+                        &req.detail,
+                        &req.accept,
+                    )
+                    .then_some(None),
+                };
+                if let Some(choice) = choice
+                    && let Ok(s) = state.try_borrow()
+                {
+                    s.link.send(AppEvent::QuitAll(choice));
+                }
+                sys::invalidate(hwnd);
             }
             Deferred::Menu(menu, x, y) => {
                 let (sx, sy) = sys::nc::client_to_screen(hwnd, x as i32, y as i32);

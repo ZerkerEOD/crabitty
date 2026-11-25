@@ -77,6 +77,11 @@ pub(crate) enum AppEvent {
     ShowPanel(crabitty_core::plugins::PanelModel),
     /// `Host::close_plugin_panel`: (plugin, panel).
     ClosePanel(String, String),
+    /// `Host::quit`, from the window (raw handle).
+    Quit(isize),
+    /// The question of an application that quits was answered: every
+    /// window closes with this choice.
+    QuitAll(Option<crabitty_core::CloseChoice>),
 }
 
 /// The windows' handle on the process.
@@ -247,6 +252,46 @@ impl App {
             AppEvent::SettingChange => self.appearance(),
             AppEvent::ShowPanel(model) => self.show_panel(&model),
             AppEvent::ClosePanel(plugin, panel) => self.close_panel(&plugin, &panel),
+            AppEvent::Quit(from) => self.quit(from),
+            AppEvent::QuitAll(choice) => self.quit_all(choice),
+        }
+    }
+
+    // --------------------------------------------------------------- quit
+
+    /// `quit`: every window closes, with one question at most for all of
+    /// them. What is asked and what each window then does is the core's
+    /// (`quit_plan`, `TerminalWindow::quit_close`); the window the action
+    /// ran in shows the question.
+    fn quit(&mut self, from: isize) {
+        let states: Vec<_> = self
+            .windows
+            .iter()
+            .filter_map(|(_, w)| w.with(|s, _| s.close_state()).flatten())
+            .collect();
+        match crabitty_core::quit_plan(&states) {
+            crabitty_core::QuitPlan::Close => self.quit_all(None),
+            plan => {
+                let asker = self
+                    .windows
+                    .iter()
+                    .find(|(_, w)| sys::hwnd_raw(w.hwnd) == from)
+                    .map(|(_, w)| w.clone())
+                    .or_else(|| self.most_recent());
+                if let Some(w) = asker {
+                    let hwnd = w.hwnd;
+                    w.with(|s, _| s.ask_quit(hwnd, plan));
+                }
+            }
+        }
+    }
+
+    /// Gives every window its part of the quit.
+    fn quit_all(&mut self, choice: Option<crabitty_core::CloseChoice>) {
+        let windows: Vec<_> = self.windows.iter().map(|(_, w)| w.clone()).collect();
+        for w in windows {
+            let hwnd = w.hwnd;
+            w.with(|s, d| s.quit_close(hwnd, d, choice));
         }
     }
 

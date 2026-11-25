@@ -25,11 +25,13 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenuEx,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, IDNO, IDYES, MB_DEFBUTTON2, MB_ICONWARNING,
+    MB_YESNO, MB_YESNOCANCEL, MF_GRAYED, MF_SEPARATOR, MF_STRING, MessageBoxW, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx,
 };
 use windows::core::{BOOL, HRESULT, PCWSTR, s};
+
+use crabitty_core::{CloseAnswer, CloseChoice, ClosePrompt};
 
 use super::wide;
 use crate::menu::{Entry, PopupMenu};
@@ -162,6 +164,99 @@ pub(crate) fn confirm(hwnd: HWND, title: &str, heading: &str, detail: &str, acce
         )
     };
     hr.is_ok() && pressed == ACCEPT_ID
+}
+
+/// Command id of the button that keeps the programs running.
+const DETACH_ID: i32 = 1001;
+/// Command id of the button that ends the programs.
+const CLOSE_ID: i32 = 1002;
+
+/// The question before a window closes: keep its programs running
+/// (the default button), end them, or cancel (Escape and the close button
+/// cancel), with a tick box that keeps the answer. What it says is the
+/// core's. The `MessageBoxW` fallback has no tick box: Yes keeps the
+/// programs, No ends them.
+pub(crate) fn ask_close(hwnd: HWND, title: &str, prompt: &ClosePrompt) -> CloseAnswer {
+    let cancelled = CloseAnswer {
+        choice: CloseChoice::Cancel,
+        remember: false,
+    };
+    let Some(f) = task_dialog_entry() else {
+        let text = format!(
+            "{}\n\n{}\n\nYes: {}. No: {}.",
+            prompt.title, prompt.detail, prompt.detach, prompt.close
+        );
+        let (t, x) = (wide(title), wide(&text));
+        // SAFETY: NUL-terminated buffers alive for the call; modal loop.
+        let r = unsafe {
+            MessageBoxW(
+                Some(hwnd),
+                PCWSTR(x.as_ptr()),
+                PCWSTR(t.as_ptr()),
+                MB_YESNOCANCEL | MB_ICONWARNING,
+            )
+        };
+        let choice = if r == IDYES {
+            CloseChoice::Detach
+        } else if r == IDNO {
+            CloseChoice::Close
+        } else {
+            CloseChoice::Cancel
+        };
+        return CloseAnswer {
+            choice,
+            remember: false,
+        };
+    };
+    let (t, h, d) = (wide(title), wide(&prompt.title), wide(&prompt.detail));
+    let (detach, close, tick) = (
+        wide(&prompt.detach),
+        wide(&prompt.close),
+        wide(&prompt.remember),
+    );
+    let buttons = [
+        TASKDIALOG_BUTTON {
+            nButtonID: DETACH_ID,
+            pszButtonText: PCWSTR(detach.as_ptr()),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: CLOSE_ID,
+            pszButtonText: PCWSTR(close.as_ptr()),
+        },
+    ];
+    let config = TASKDIALOGCONFIG {
+        cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: hwnd,
+        dwFlags: TASKDIALOG_FLAGS(
+            TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_POSITION_RELATIVE_TO_WINDOW.0,
+        ),
+        dwCommonButtons: TDCBF_CANCEL_BUTTON,
+        pszWindowTitle: PCWSTR(t.as_ptr()),
+        pszMainInstruction: PCWSTR(h.as_ptr()),
+        pszContent: PCWSTR(d.as_ptr()),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        // Keeping the programs is the choice that loses nothing.
+        nDefaultButton: DETACH_ID,
+        pszVerificationText: PCWSTR(tick.as_ptr()),
+        ..Default::default()
+    };
+    let (mut pressed, mut ticked) = (0i32, BOOL(0));
+    // SAFETY: `config` and every string and button it points to outlive
+    // the call; out-pointers are valid or null as documented. Modal loop.
+    let hr = unsafe { f(&config, &mut pressed, std::ptr::null_mut(), &mut ticked) };
+    if !hr.is_ok() {
+        return cancelled;
+    }
+    let choice = match pressed {
+        DETACH_ID => CloseChoice::Detach,
+        CLOSE_ID => CloseChoice::Close,
+        _ => return cancelled,
+    };
+    CloseAnswer {
+        choice,
+        remember: ticked.as_bool(),
+    }
 }
 
 /// The file picker (`IFileOpenDialog`) for a colour scheme (spec 9.4).
