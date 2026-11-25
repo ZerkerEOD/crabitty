@@ -503,9 +503,13 @@ fn timer(inner: &Arc<Inner>) {
     }
 }
 
-/// Whether a peer reached this daemon over a network path.
+/// Whether a peer reached this daemon over a network path, or is another
+/// account on the shared socket: the sync key goes to neither.
 fn network(peer: &PeerInfo) -> bool {
-    matches!(peer.kind, PeerKind::Tls | PeerKind::Broker)
+    match peer.kind {
+        PeerKind::Tls | PeerKind::Broker | PeerKind::Shared => true,
+        PeerKind::Local | PeerKind::Ssh => false,
+    }
 }
 
 impl SyncPort for SyncService {

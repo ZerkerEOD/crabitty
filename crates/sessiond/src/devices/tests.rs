@@ -230,6 +230,8 @@ fn local() -> PeerInfo {
         bridge_addr: None,
         device: None,
         role_ceiling: Role::ReadWrite,
+        scope: crabitty_session_transport::Scope::All,
+        account: None,
     }
 }
 
@@ -250,6 +252,8 @@ fn unpaired() -> PeerInfo {
         bridge_addr: Some("100.64.0.9:50000".into()),
         device: None,
         role_ceiling: Role::ReadOnly,
+        scope: crabitty_session_transport::Scope::All,
+        account: None,
     }
 }
 

@@ -182,6 +182,8 @@ fn device_leave_answers_done_closes_denies_and_raises_device_left() {
         bridge_addr: None,
         device: None,
         role_ceiling: Role::ReadWrite,
+        scope: crabitty_session_transport::Scope::All,
+        account: None,
     };
     let ControlMsg::Nonce { nonce } =
         svc.answer(&ssh, ConnId(u64::MAX), ControlMsg::EnrollNonce, None)
@@ -356,6 +358,8 @@ fn known_daemons_is_refused_on_network_and_ssh_peers() {
                     bridge_addr: None,
                     device: device.map(|key_id| crabitty_session_transport::DeviceRef { key_id }),
                     role_ceiling: Role::ReadWrite,
+                    scope: crabitty_session_transport::Scope::All,
+                    account: None,
                 },
                 exporter: None,
             },

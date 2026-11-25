@@ -382,7 +382,8 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `CallError` | daemon | — |
 | `CallCancel` | nobody yet: no build offers `CONTROL` | — |
 
-"Admin" is a local or SSH peer or an admin device (supporter-services 4.3).
+"Admin" is a local or SSH peer or an admin device (supporter-services 4.3);
+a peer from another account (section 4.3) never is.
 A kind received from the wrong side is a protocol error for its receiver.
 
 ### 4.2 Lanes 1 to 4
@@ -402,6 +403,68 @@ A kind received from the wrong side is a protocol error for its receiver.
 | 4 | 0x05 | `ChannelClose` | `chan: u32`, `reason: ChannelCloseReason` |
 
 Every lane 4 message needs `PLUGIN_CHANNELS`.
+
+### 4.3 Who may manage a session, and peers from another account
+
+The codec knows nothing of roles; the daemon applies what follows from the
+peer of each connection. `ServerHello` tells a client where it stands:
+`role_ceiling` (read-only or read-write) and `admin`.
+
+Three levels result. A client that is read-only, by its ceiling or by how
+it attached, watches. A client that may write types, sends the layout
+intents and creates sessions. Managing a session or the daemon takes more:
+a client that may write on a connection whose `admin` is true.
+
+| Request | Needs | Refused with |
+|---|---|---|
+| `DetachClients`, `KillSession`, `RenameSession`, `SetSizePolicy`, `KillServer` | write and `admin` | `Error{Forbidden}`, about the request |
+| `Intent` carrying `RenameSession` or `SetSizePolicy` | write and `admin` | `IntentResult` with `Forbidden` |
+| every other intent | write | `IntentResult` with `Forbidden` |
+
+So `IntentOutcome::Forbidden` can also mean that the intent is one of the
+two above and the client is no admin, besides what it meant before (a
+read-only client; a navigation intent from a client in the independent
+view). The message of the `Error` tells a read-only client apart from a
+client that is no admin; a client should not parse it, and should use
+`ServerHello.admin` to leave these actions out of its menus. A device paired to read and write
+that is no admin device is the usual case of a client that may write and
+may not manage.
+
+A session rename that an intent made is written to the access log like one
+made by `RenameSession`.
+
+A peer from another account (a guest; the transport reports it as its own
+kind of peer) is held to an allow list in both directions. The lists name
+kinds, never fields, and a kind that is added to the protocol is on neither
+until somebody places it.
+
+- Its `ServerHello` has `admin = false`, and of the features it asked for
+  it is granted at most `ZSTD`, `IMAGES`, `SCREEN_MODE`, `INPUT_ACKS`,
+  `TRAY_PREVIEW`, `INDEPENDENT_VIEW` and `COMMANDS`. A message of any
+  other feature is, as for every client, a message of a feature that was
+  not negotiated: a protocol error.
+- It may send `Ping`, `Pong`, `Bye`, `Error`, `ListSessions`, `Attach`,
+  `Detach`, `Intent`, `ClientArea`, `Presence`, `ViewMode`,
+  `IndependentFocus`, `Subscribe`, `Unsubscribe`, `Ack`, `HistoryRequest`,
+  `ResyncRequest`, `BlobRequest`, `CommandsRequest` and, on lane 1,
+  `Input`. Any other client kind is answered `Error{Forbidden}` and the
+  connection stays open; more than ten such answers within one second
+  close it as a protocol error.
+- Of the intents it may send every one except `RenameSession` and
+  `SetSizePolicy`, when it may write.
+- It is sent `ServerHello`, `Refused`, `Ping`, `Pong`, `Bye`, `Error`,
+  `SessionList`, `Attached`, `LayoutUpdate`, `SessionSize`, `PaneMeta`,
+  `TrayPreview`, `IntentResult`, `CommandsReply`, `CallError`, and
+  everything of lanes 2 and 3. It is never sent a clipboard request, a
+  notification, a confirmation, an event or anything of lane 4.
+- It sees the sessions the owner named for it and no others. `SessionList`
+  holds only those; a name, an id or a prefix that leads anywhere else is
+  answered `Error{NotFound}` with the same message as a session that does
+  not exist. A dormant session and a session that mirrors a tmux server
+  are never among them. When a rename takes a session out of what a
+  connected guest may see, the guest gets `Bye` with reason `Kicked`.
+
+None of this adds a kind or a feature bit.
 
 ## 5. Receiver caps and actions (spec 6.13)
 

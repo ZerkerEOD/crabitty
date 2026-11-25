@@ -24,7 +24,7 @@ use crabitty_config::model::OnClose;
 
 use super::{Banner, BannerKind, CloseTarget, Pending, TerminalWindow};
 use crate::action::ActionError;
-use crate::session::{ConnectionState, Role};
+use crate::session::ConnectionState;
 use crate::{CloseAnswer, CloseChoice, ClosePrompt, ConfirmRequest, Host, PromptId};
 
 /// Whether a plain window in which nothing runs also asks. `false`: such
@@ -290,11 +290,11 @@ impl TerminalWindow {
     }
 
     /// Whether this window's session can be ended from here: attached
-    /// read-write and connected.
+    /// read-write as the owner or an admin device, and connected.
     fn session_can_end(&self) -> bool {
         self.session.as_ref().is_some_and(|s| {
             s.end.is_none()
-                && s.info.role != Role::ReadOnly
+                && s.may_manage()
                 && matches!(s.info.state, ConnectionState::Connected { .. })
         })
     }

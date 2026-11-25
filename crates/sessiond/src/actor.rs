@@ -36,7 +36,7 @@ use crabitty_session_proto::msg::{
     PaneHeader, Role, SessionTarget, Subscription, ViewMode,
 };
 use crabitty_session_proto::{features, text};
-use crabitty_session_transport::PeerInfo;
+use crabitty_session_transport::{PeerInfo, PeerKind, Scope};
 use crabitty_vt_core::Event;
 
 use crate::clients::{
@@ -78,6 +78,11 @@ pub fn now_ms() -> u64 {
 
 /// How long a clipboard read waits for the client (spec 5.8).
 pub const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The answer to a client that may write but is not an admin, for an
+/// operation that takes one (kill, rename, detach others, size policy,
+/// stopping the daemon).
+pub const FORBIDDEN_ADMIN: &str = "only the owner or an admin device can do this";
 
 /// The other wave-2 packages' services, as the actor calls them. Each is
 /// optional: a daemon without one behaves as if the service had nothing
@@ -786,7 +791,7 @@ impl Actor {
         self.sessions.len() + usize::from(self.adopt_hold.is_some())
     }
 
-    fn access(
+    pub(crate) fn access(
         &self,
         conn: Option<ConnId>,
         action: AccessAction,
@@ -832,7 +837,7 @@ impl Actor {
                     features: hello.features,
                     conformance_rev: hello.conformance_rev,
                     saved_state_version: hello.saved_state_version,
-                    peer: peer.clone(),
+                    peer: peer.clone().normalized(),
                     // Phase 6: set by the listener or the broker link.
                     exporter: lock(&self.h.0.exporters).get(&conn).cloned(),
                 },
@@ -1022,32 +1027,100 @@ impl Actor {
             .map(|s| s.role)
     }
 
-    /// Whether `conn` may change sessions (rename, kill, detach others,
-    /// policy, kill-server): not a read-only attachment, and the peer's
-    /// ceiling is read-write (spec 7.3).
-    fn may_manage(&self, conn: ConnId) -> bool {
+    /// Whether `conn` may write: start a session, bring a dormant one
+    /// back, subscribe to events, call hooks. Not a read-only attachment,
+    /// and the peer's ceiling is read-write (spec 7.3).
+    pub(crate) fn may_write(&self, conn: ConnId) -> bool {
         let ceiling_rw = self
             .conn_info(conn)
             .is_some_and(|i| i.peer.role_ceiling == Role::ReadWrite);
         ceiling_rw && self.attachment_role(conn) != Some(Role::ReadOnly)
     }
 
-    fn resolve(&self, target: &SessionTarget) -> Result<SessionId, sessions::TargetError> {
-        let all: Vec<sessions::Candidate<'_>> =
-            self.sessions.values().map(Session::candidate).collect();
+    /// Whether `conn` may manage sessions and the daemon: kill and rename
+    /// a session, detach its other clients, set its size policy, stop the
+    /// daemon. That takes an admin peer (the owner's own account, or a
+    /// device paired as admin) that may also write. A device paired to
+    /// read and write, and a peer from another account, may not.
+    pub(crate) fn may_manage(&self, conn: ConnId) -> bool {
+        self.peer_is_admin(conn) && self.may_write(conn)
+    }
+
+    /// [`Self::may_manage`], answering the refusal: a read-only client is
+    /// told so first, then a client that is not an admin.
+    fn manage_or_refuse(&self, conn: ConnId) -> bool {
+        if !self.may_write(conn) {
+            self.forbidden(conn);
+            return false;
+        }
+        if !self.may_manage(conn) {
+            self.forbidden_admin(conn);
+            return false;
+        }
+        true
+    }
+
+    /// The connection is a peer from another account.
+    pub(crate) fn is_guest(&self, conn: ConnId) -> bool {
+        self.conn_info(conn)
+            .is_some_and(|i| i.peer.kind == PeerKind::Shared)
+    }
+
+    /// The sessions a peer from another account may see and attach to;
+    /// `None` for every other peer, which sees all of them. A guest whose
+    /// peer carries no list of names sees nothing: only the owner's list
+    /// opens a session to another account.
+    fn guest_scope(&self, conn: ConnId) -> Option<Scope> {
+        let peer = self.conn_info(conn)?.peer;
+        (peer.kind == PeerKind::Shared).then(|| match peer.scope {
+            Scope::All => Scope::Sessions(Vec::new()),
+            listed @ Scope::Sessions(_) => listed,
+        })
+    }
+
+    /// Whether a live session is inside a guest's scope. A session that
+    /// mirrors a tmux server never is.
+    fn in_guest_scope(&self, scope: &Scope, s: &Session) -> bool {
+        sessions::in_scope(scope, &s.name, false, self.tmux.contains_key(&s.id))
+    }
+
+    /// Resolves a target among the sessions `conn` may see: all of them,
+    /// or for a peer from another account the ones in its scope. The
+    /// sessions outside the scope take no part, so a guest's prefix is
+    /// matched against, and an ambiguity names, only what it may see.
+    fn resolve(
+        &self,
+        conn: ConnId,
+        target: &SessionTarget,
+    ) -> Result<SessionId, sessions::TargetError> {
+        let scope = self.guest_scope(conn);
+        let all: Vec<sessions::Candidate<'_>> = self
+            .sessions
+            .values()
+            .filter(|s| {
+                scope
+                    .as_ref()
+                    .is_none_or(|scope| self.in_guest_scope(scope, s))
+            })
+            .map(Session::candidate)
+            .collect();
         sessions::resolve(&all, target)
     }
 
     fn resolve_or_error(&self, conn: ConnId, target: &SessionTarget) -> Option<SessionId> {
-        match self.resolve(target) {
+        match self.resolve(conn, target) {
             Ok(s) => Some(s),
             Err(e) => {
-                self.error(
-                    conn,
-                    ErrorCode::NotFound,
-                    &e.message(target),
-                    ErrorAbout::Request,
-                );
+                // A guest gets one answer for a session that does not
+                // exist and for one outside its scope, whatever the form
+                // of the target: the text must not tell the two apart.
+                let message = match &e {
+                    sessions::TargetError::NotFound if self.is_guest(conn) => {
+                        sessions::NO_SUCH_SESSION.to_owned()
+                    }
+                    _ => e.message(target),
+                };
+                self.error(conn, ErrorCode::NotFound, &message, ErrorAbout::Request);
                 None
             }
         }
@@ -1055,6 +1128,19 @@ impl Actor {
 
     fn control(&mut self, conn: ConnId, c: ControlMsg) {
         if !self.accepted.contains(&conn) {
+            return;
+        }
+        // The connection's reader already refused these for a peer from
+        // another account; asked again here, so that no path to the actor
+        // goes around the list.
+        let guest = self.is_guest(conn);
+        if guest && !crate::conn::guest_may_send_control(&c) {
+            self.error(
+                conn,
+                ErrorCode::Forbidden,
+                crate::conn::GUEST_REFUSED,
+                ErrorAbout::Request,
+            );
             return;
         }
         match c {
@@ -1067,16 +1153,24 @@ impl Actor {
                 self.conn_closed(conn, &CloseReason::Bye(reason));
             }
             ControlMsg::ListSessions { dormant } => {
+                // A guest's list holds the sessions in its scope and
+                // nothing about the others, dormant ones included.
+                let scope = self.guest_scope(conn);
                 let mut sessions: Vec<_> = self
                     .sessions
                     .values()
+                    .filter(|s| {
+                        scope
+                            .as_ref()
+                            .is_none_or(|scope| self.in_guest_scope(scope, s))
+                    })
                     .map(|s| {
                         let mut i = s.info(self.connected_clients(s.id));
                         i.tmux = self.tmux.contains_key(&s.id);
                         i
                     })
                     .collect();
-                if dormant {
+                if dormant && scope.is_none() {
                     sessions.extend(self.dormant_infos());
                 }
                 self.send(conn, ControlMsg::SessionList { sessions });
@@ -1088,10 +1182,11 @@ impl Actor {
                 attach,
             } => self.new_session(conn, name, launch, size, attach),
             ControlMsg::Attach { target, params } => {
-                let sid = match self.resolve(&target) {
+                let sid = match self.resolve(conn, &target) {
                     Ok(sid) => Some(sid),
-                    // A dormant session is resurrected first (spec 5.10).
-                    Err(_) if self.dormant_target(&target).is_some() => {
+                    // A dormant session is resurrected first (spec 5.10);
+                    // never for a guest, which is not told that one exists.
+                    Err(_) if !guest && self.dormant_target(&target).is_some() => {
                         self.attach_dormant(conn, &target)
                     }
                     Err(_) => self.resolve_or_error(conn, &target),
@@ -1117,8 +1212,7 @@ impl Actor {
                 self.bye(conn, ByeReason::Detach);
             }
             ControlMsg::DetachClients { target, all_but_me } => {
-                if !self.may_manage(conn) {
-                    self.forbidden(conn);
+                if !self.manage_or_refuse(conn) {
                     return;
                 }
                 let Some(sid) = self.resolve_or_error(conn, &target) else {
@@ -1128,8 +1222,7 @@ impl Actor {
                 self.send(conn, ControlMsg::Done);
             }
             ControlMsg::KillSession { target } => {
-                if !self.may_manage(conn) {
-                    self.forbidden(conn);
+                if !self.manage_or_refuse(conn) {
                     return;
                 }
                 let Some(sid) = self.resolve_or_error(conn, &target) else {
@@ -1142,8 +1235,7 @@ impl Actor {
                 self.killing = false;
             }
             ControlMsg::RenameSession { target, name } => {
-                if !self.may_manage(conn) {
-                    self.forbidden(conn);
+                if !self.manage_or_refuse(conn) {
                     return;
                 }
                 let Some(sid) = self.resolve_or_error(conn, &target) else {
@@ -1158,8 +1250,7 @@ impl Actor {
                 }
             }
             ControlMsg::KillServer { confirm } => {
-                if !self.may_manage(conn) {
-                    self.forbidden(conn);
+                if !self.manage_or_refuse(conn) {
                     return;
                 }
                 if !confirm {
@@ -1177,8 +1268,7 @@ impl Actor {
             }
             ControlMsg::Resurrect { target } => self.resurrect_request(conn, &target),
             ControlMsg::SetSizePolicy { target, policy } => {
-                if !self.may_manage(conn) {
-                    self.forbidden(conn);
+                if !self.manage_or_refuse(conn) {
                     return;
                 }
                 let Some(sid) = self.resolve_or_error(conn, &target) else {
@@ -1271,6 +1361,17 @@ impl Actor {
         );
     }
 
+    /// The answer to a client that may write but is not an admin, for an
+    /// operation that takes one.
+    fn forbidden_admin(&self, conn: ConnId) {
+        self.error(
+            conn,
+            ErrorCode::Forbidden,
+            FORBIDDEN_ADMIN,
+            ErrorAbout::Request,
+        );
+    }
+
     fn connected_clients(&self, sid: SessionId) -> usize {
         self.sessions.get(&sid).map_or(0, |s| {
             s.clients
@@ -1290,7 +1391,7 @@ impl Actor {
         size: Option<crabitty_session_proto::msg::Area>,
         attach: Option<AttachParams>,
     ) {
-        if !self.may_manage(conn) {
+        if !self.may_write(conn) {
             self.forbidden(conn);
             return;
         }
@@ -1421,10 +1522,60 @@ impl Actor {
             && s.name != name
         {
             s.name = name.to_owned();
+            // Before the new name is published: a guest that may not see
+            // it is gone first.
+            self.drop_guests_out_of_scope(sid);
             self.publish(sid);
             self.session_services_changed(sid);
         }
         Ok(())
+    }
+
+    /// After a rename: a guest attached to the session whose scope does
+    /// not hold the new name is detached at once. The owner's list names
+    /// sessions, and it is not rewritten to follow a rename. A guest's
+    /// slot that waits for its client to come back goes too, so the old
+    /// name's token cannot be used to return.
+    pub(crate) fn drop_guests_out_of_scope(&mut self, sid: SessionId) {
+        let Some(s) = self.sessions.get(&sid) else {
+            return;
+        };
+        let out: Vec<(ClientId, Option<ConnId>)> = s
+            .clients
+            .iter()
+            .filter_map(|id| self.clients.get(id))
+            .filter(|slot| slot.guest)
+            .filter(|slot| match slot.conn.and_then(|c| self.guest_scope(c)) {
+                Some(scope) => !self.in_guest_scope(&scope, s),
+                // No connection to ask: the scope is not known, so the
+                // slot does not stay.
+                None => true,
+            })
+            .map(|slot| (slot.id, slot.conn))
+            .collect();
+        if out.is_empty() {
+            return;
+        }
+        for (id, conn) in out {
+            if let Some(slot) = self.clients.get(&id) {
+                self.raise_detached(sid, slot, crate::events::DetachReason::Kicked);
+            }
+            if let Some(c) = conn {
+                self.access(
+                    Some(c),
+                    AccessAction::Detach,
+                    Some(sid),
+                    Some("out of scope after rename".into()),
+                );
+            }
+            self.remove_client(id);
+            if let Some(c) = conn {
+                self.bye(c, ByeReason::Kicked);
+            }
+        }
+        self.schedule_resize(sid);
+        self.update_focus(sid);
+        self.facts(sid);
     }
 
     pub(crate) fn set_policy(&mut self, sid: SessionId, policy: SizePolicy) -> Result<(), String> {
@@ -1902,8 +2053,11 @@ impl Actor {
         let mut taken_from = None;
         let resumed_slot = params.resume.as_ref().and_then(|r| {
             let slot = self.clients.get(&r.client)?;
+            // A slot is resumed only by the kind of peer that made it: a
+            // guest never takes the owner's slot, nor the owner a guest's.
             let ok = r.daemon_epoch == self.cfg.info.epoch
                 && slot.session == sid
+                && slot.guest == (info.peer.kind == PeerKind::Shared)
                 && crate::clients::token_eq(&slot.resume_token, &params.resume_token);
             if ok {
                 taken_from = slot.conn;
@@ -1985,6 +2139,7 @@ impl Actor {
                         intents: RateLimiter::new(INTENTS_PER_SEC),
                         dropped_at: None,
                         kind: info.kind,
+                        guest: info.peer.kind == PeerKind::Shared,
                     },
                 );
                 id
@@ -3014,14 +3169,16 @@ impl Actor {
 
     /// The connected client of a session that most recently sent input or
     /// gained focus (spec 5.8's "active" client); read-write only when
-    /// `rw`.
+    /// `rw`. Never a guest: this chooses whose clipboard a program in the
+    /// session writes and reads, and that is the owner's, not the
+    /// clipboard of another account.
     fn active_client(&mut self, sid: SessionId, rw: bool) -> Option<ConnId> {
         self.refresh_input_stamps(sid);
         let s = self.sessions.get(&sid)?;
         s.clients
             .iter()
             .filter_map(|c| self.clients.get(c))
-            .filter(|c| c.connected() && (!rw || c.read_write()))
+            .filter(|c| c.connected() && !c.guest && (!rw || c.read_write()))
             .max_by_key(|c| c.last_active)
             .and_then(|c| c.conn)
     }

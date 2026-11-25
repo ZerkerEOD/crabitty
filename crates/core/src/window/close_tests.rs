@@ -248,6 +248,15 @@ fn a_session_this_window_cannot_end_is_let_go_without_a_question() {
     let (mut w, mut host) = session_window_on(&link, config(OnClose::Close));
     assert!(w.close_requested(&mut host));
     assert!(link.detached() && !told_to_end(&link));
+    // Attached read-write on a connection that is no admin's: ending the
+    // session is not this window's to do, with either setting.
+    for policy in [OnClose::Ask, OnClose::Close] {
+        let link = FakeLink::default();
+        link.with(|s| s.no_admin = true);
+        let (mut w, mut host) = session_window_on(&link, config(policy));
+        assert!(w.close_requested(&mut host));
+        assert!(host.asked.is_empty() && link.detached() && !told_to_end(&link));
+    }
     // A session that already ended.
     let (mut w, mut host, link) = session_window(OnClose::Ask);
     ended(&mut w, &mut host, &link);

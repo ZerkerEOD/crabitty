@@ -42,6 +42,9 @@ pub const MESSAGE_TIME: Duration = Duration::from_secs(3);
 /// Wheel steps per notch, as rows or arrow keys.
 pub const WHEEL_ROWS: i64 = 3;
 
+/// Shown instead of the rename prompt on a connection that is no admin's.
+pub const NOT_ADMIN_RENAME: &str = "only the owner or an admin device can rename this session";
+
 /// The client's settings (`[client]` and the keys it borrows).
 #[derive(Clone, Debug)]
 pub struct AppConfig {
@@ -1244,6 +1247,9 @@ impl App {
                 if let Some(tab) = tab {
                     self.send(Cmd::Equalize { tab });
                 }
+            }
+            Action::RenameSession if !self.link.admin() => {
+                self.say(NOT_ADMIN_RENAME, now);
             }
             Action::RenameSession => {
                 let cur = self.session_name();

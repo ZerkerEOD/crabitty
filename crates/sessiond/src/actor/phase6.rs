@@ -207,8 +207,13 @@ fn device_only(c: &ControlMsg) -> bool {
     )
 }
 
+/// A peer the transport rules of 6.6 hold back: a network peer, or
+/// another account on the shared socket.
 fn network(p: &PeerInfo) -> bool {
-    matches!(p.kind, PeerKind::Tls | PeerKind::Broker)
+    match p.kind {
+        PeerKind::Tls | PeerKind::Broker | PeerKind::Shared => true,
+        PeerKind::Local | PeerKind::Ssh => false,
+    }
 }
 
 /// The refusal of 6.6 and 6.4's transport rules, if any.
@@ -831,6 +836,8 @@ mod tests {
             bridge_addr: None,
             device: device.map(|k| DeviceRef { key_id: k.into() }),
             role_ceiling: Role::ReadWrite,
+            scope: crabitty_session_transport::Scope::All,
+            account: None,
         }
     }
 

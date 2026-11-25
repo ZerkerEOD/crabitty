@@ -879,6 +879,10 @@ impl ClientLink for Bridge {
         self.link.info()
     }
 
+    fn admin(&self) -> bool {
+        self.link.admin()
+    }
+
     fn send(&self, c: Cmd) -> IntentId {
         self.link.send_intent(intent(c))
     }

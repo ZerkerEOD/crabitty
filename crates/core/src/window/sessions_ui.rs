@@ -345,6 +345,9 @@ impl TerminalWindow {
         }
         if let Some(s) = &self.session {
             let follow = s.info.view == ViewMode::Independent;
+            // Ending the session and its size policy are for the owner
+            // and admin devices; the rows are left out for anybody else.
+            let manage = s.may_manage();
             for (title, row) in [
                 ("Detach this window".to_owned(), Row::Detach),
                 ("Kill this session\u{2026}".to_owned(), Row::Kill),
@@ -373,6 +376,9 @@ impl TerminalWindow {
                     Row::Policy(SizePolicy::Largest),
                 ),
             ] {
+                if !manage && matches!(row, Row::Kill | Row::Policy(_)) {
+                    continue;
+                }
                 titles.push((title, String::new()));
                 rows.push(row);
             }

@@ -1174,6 +1174,8 @@ impl Inner {
                 key_id: key.key_id().hex(),
             }),
             role_ceiling: role,
+            scope: crabitty_session_transport::Scope::All,
+            account: None,
         }
     }
 

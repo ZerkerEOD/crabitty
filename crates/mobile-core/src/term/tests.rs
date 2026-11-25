@@ -240,6 +240,8 @@ fn null_connector(shut: Arc<AtomicU32>) -> Arc<FnConnector> {
                     bridge_addr: None,
                     device: None,
                     role_ceiling: crabitty_session_proto::msg::Role::ReadWrite,
+                    scope: crabitty_session_transport::Scope::All,
+                    account: None,
                 },
             )) as Box<dyn Transport>)
         }),

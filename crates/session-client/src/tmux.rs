@@ -708,6 +708,8 @@ mod tests {
                 bridge_addr: None,
                 device: None,
                 role_ceiling: Role::ReadWrite,
+                scope: crabitty_session_transport::Scope::All,
+                account: None,
             },
         };
         let l = TmuxLink::over(
@@ -1139,6 +1141,8 @@ mod tests {
                 bridge_addr: None,
                 device: None,
                 role_ceiling: Role::ReadWrite,
+                scope: crabitty_session_transport::Scope::All,
+                account: None,
             },
         };
         let l = TmuxLink::over(Box::new(tr), target, None, TmuxLinkOptions::default()).unwrap();

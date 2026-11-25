@@ -125,6 +125,7 @@ impl Actor {
                     i.peer.kind,
                     crabitty_session_transport::PeerKind::Tls
                         | crabitty_session_transport::PeerKind::Broker
+                        | crabitty_session_transport::PeerKind::Shared
                 ) && !i.peer.admin
             });
             if network_non_admin {
