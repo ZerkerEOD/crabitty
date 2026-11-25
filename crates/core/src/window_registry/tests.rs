@@ -623,6 +623,7 @@ fn the_reader_refuses_what_is_not_a_record() {
 
 // ------------------------------------------------------------------- files
 
+#[cfg(target_os = "linux")]
 fn scratch(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
         "window-registry-test-{}-{name}",

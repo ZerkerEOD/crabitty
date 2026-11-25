@@ -666,7 +666,7 @@ impl ProcessState {
 
     /// A fresh state whose window registry writes only when a test tells
     /// it to.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn with_manual_registry() -> Self {
         Self {
             inner: Arc::new(ProcessInner {

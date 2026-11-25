@@ -642,7 +642,7 @@ impl Recorder {
 
     /// A recorder with no thread of its own: the test runs each pass
     /// with [`run_due_at`](Self::run_due_at).
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn manual() -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -974,25 +974,25 @@ impl Recorder {
 
     /// Runs what is due at `now` on the caller's thread. `Ok(true)`: a
     /// file was written.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn run_due_at(&self, now: Instant, wall_ms: u64) -> io::Result<bool> {
         self.inner.run_due(now, wall_ms)
     }
 
     /// When the next pass is due, if one is.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         lock(&self.inner.core).next_deadline()
     }
 
     /// Files written so far.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn writes(&self) -> u64 {
         lock(&self.inner.writer).writes
     }
 
     /// Whether the thread was ever started.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn has_thread(&self) -> bool {
         lock(&self.inner.core).thread
     }

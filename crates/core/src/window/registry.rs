@@ -97,6 +97,7 @@ impl TerminalWindow {
     }
 
     /// Every pane of this window now runs in the local session `name`.
+    #[cfg(target_os = "linux")]
     pub(super) fn record_handed_over(&self, name: &str) {
         self.process.window_registry().handed_over(self.id, name);
     }
