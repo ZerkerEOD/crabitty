@@ -153,7 +153,7 @@ fn help_for_layout_shows_its_usage_and_exits_zero() {
         let out = s.run(args);
         assert_eq!(code(&out), 0, "{args:?}: {}", text(&out.stderr));
         let shown = text(&out.stdout);
-        assert_eq!(shown.lines().count(), 2, "{shown}");
+        assert_eq!(shown.lines().count(), 3, "{shown}");
         assert!(
             shown.contains(&format!("{BIN} layout list [--json]")),
             "{shown}"

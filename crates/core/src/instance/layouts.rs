@@ -41,7 +41,8 @@ use crabitty_config::layout::{
 use crabitty_config::layout_trust::{self, TrustKey, TrustStore};
 use crabitty_ipc::{
     ApplyLayout, LayoutOutcome, LayoutReport, LayoutSaved, LayoutWindowReport,
-    MAX_LAYOUT_LINE_BYTES, MAX_LAYOUT_LINES, MAX_LAYOUT_PATH_BYTES, SaveLayout, SavedLayout,
+    MAX_LAYOUT_LINE_BYTES, MAX_LAYOUT_LINES, MAX_LAYOUT_PATH_BYTES, MAX_LAYOUT_WINDOWS,
+    SaveLayout, SavedLayout,
 };
 use crabitty_session_proto::ids as wire;
 use crabitty_session_proto::intent::{Axis, SizePolicy};
@@ -1280,4 +1281,145 @@ pub fn saved(windows: &[OpenWindow], request: &SaveLayout) -> Result<LayoutSaved
         windows: u32::try_from(tree.windows.len()).unwrap_or(u32::MAX),
         left_out,
     }))
+}
+
+// ---- the answer, as text ----
+
+/// Exit status "refused" of the layout commands: the file is not trusted,
+/// a limit, or a session that exists when the layout says to stop then.
+pub const EXIT_REFUSED: u8 = 7;
+
+/// The exit status that goes with an answer.
+#[must_use]
+pub fn exit_status(outcome: LayoutOutcome) -> u8 {
+    use crate::launch::exit_code;
+    match outcome {
+        LayoutOutcome::Done => exit_code::SUCCESS,
+        LayoutOutcome::Failed => exit_code::FAILURE,
+        LayoutOutcome::Errors => exit_code::USAGE,
+        LayoutOutcome::Refused => EXIT_REFUSED,
+    }
+}
+
+/// `text` as a JSON string. A quote, a backslash, every control and every
+/// character that is never shown raw (text direction, invisible, line
+/// separators) is written as an escape, so the output is one line of
+/// harmless characters and still reads back as exactly `text`.
+#[must_use]
+pub fn json_string(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() || layout::is_never_raw(c) => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// What an answer says about its windows, one line for each window there
+/// is something to say about: what of its placement was applied and what
+/// was not, and its note. The answer came from another process; nothing
+/// of it is shown raw.
+#[must_use]
+pub fn report_lines(report: &LayoutReport) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (i, window) in report.windows.iter().take(MAX_LAYOUT_WINDOWS).enumerate() {
+        let mut said = Vec::new();
+        for (lead, parts) in [
+            ("Applied from the layout", &window.placed),
+            ("Not applied", &window.not_placed),
+        ] {
+            if !parts.is_empty() {
+                said.push(format!("{lead}: {}.", parts.join(", ")));
+            }
+        }
+        if let Some(note) = &window.note {
+            said.push(note.clone());
+        }
+        if said.is_empty() {
+            continue;
+        }
+        let which = match &window.name {
+            Some(name) => format!("Window {}, session {name}", i + 1),
+            None => format!("Window {}", i + 1),
+        };
+        lines.push(plain_line(&format!("{which}: {}", said.join(" "))));
+    }
+    lines
+}
+
+/// The members `"windows"` and `"programs"` of the JSON object of an
+/// answer, each with its comma in front.
+#[must_use]
+pub fn report_json(report: &LayoutReport) -> String {
+    use std::fmt::Write as _;
+    let list = |parts: &[String]| {
+        let parts: Vec<String> = parts.iter().map(|p| json_string(p)).collect();
+        format!("[{}]", parts.join(","))
+    };
+    let mut json = String::from(",\"windows\":[");
+    for (i, window) in report.windows.iter().take(MAX_LAYOUT_WINDOWS).enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        let _ = write!(
+            json,
+            "{{\"name\":{},\"kind\":\"{}\",\"placed\":{},\"not_placed\":{},\"note\":{}}}",
+            window.name.as_deref().map_or_else(|| "null".to_owned(), json_string),
+            if window.session { "session" } else { "plain" },
+            list(&window.placed),
+            list(&window.not_placed),
+            window.note.as_deref().map_or_else(|| "null".to_owned(), json_string),
+        );
+    }
+    let _ = write!(json, "],\"programs\":{}", report.programs);
+    json
+}
+
+/// The whole answer as the command line prints it: what goes to standard
+/// output and what to standard error. With `json`, standard output gets
+/// exactly one object, whatever the outcome; without, an answer that is
+/// not "done" goes to standard error.
+#[must_use]
+pub fn report_output(report: &LayoutReport, json: bool) -> (String, String) {
+    let done = report.outcome == LayoutOutcome::Done;
+    let mut said = String::new();
+    for line in report.details.iter().take(MAX_LAYOUT_LINES) {
+        said.push_str(&plain_line(line));
+        said.push('\n');
+    }
+    said.push_str(&plain_line(&report.message));
+    said.push('\n');
+    for line in report_lines(report) {
+        said.push_str(&line);
+        said.push('\n');
+    }
+    if !json {
+        return if done {
+            (said, String::new())
+        } else {
+            (String::new(), said)
+        };
+    }
+    let error = if done {
+        "null".to_owned()
+    } else {
+        json_string(report.details.first().unwrap_or(&report.message))
+    };
+    let object = format!(
+        "{{\"ok\":{done},\"error\":{error}{}}}\n",
+        report_json(report)
+    );
+    (object, if done { String::new() } else { said })
 }

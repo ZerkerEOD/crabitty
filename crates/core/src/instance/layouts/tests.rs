@@ -874,3 +874,132 @@ fn the_rule_for_an_own_layout_is_a_file_directly_in_the_layouts_folder() {
     let odd = s.own("not a name", TWO_PROGRAMS);
     assert_eq!(own_layout(&odd, &odd, &s.folders.config), None);
 }
+
+fn answer(outcome: LayoutOutcome) -> LayoutReport {
+    LayoutReport {
+        outcome,
+        message: "Opened 1 of the 2 windows of /w/dev.toml; the others could not be opened."
+            .to_owned(),
+        details: Vec::new(),
+        windows: vec![
+            LayoutWindowReport {
+                name: None,
+                session: false,
+                placed: vec!["state".to_owned(), "size".to_owned()],
+                not_placed: vec!["workspace".to_owned()],
+                note: None,
+            },
+            LayoutWindowReport {
+                name: Some("dev".to_owned()),
+                session: true,
+                placed: Vec::new(),
+                not_placed: Vec::new(),
+                note: Some("This window could not be opened.".to_owned()),
+            },
+            LayoutWindowReport::default(),
+        ],
+        programs: 3,
+    }
+}
+
+#[test]
+fn each_outcome_has_its_exit_status() {
+    assert_eq!(exit_status(LayoutOutcome::Done), 0);
+    assert_eq!(exit_status(LayoutOutcome::Failed), 1);
+    assert_eq!(exit_status(LayoutOutcome::Errors), 2);
+    assert_eq!(exit_status(LayoutOutcome::Refused), 7);
+}
+
+#[test]
+fn an_answer_is_printed_as_lines_or_as_one_object() {
+    let failed = answer(LayoutOutcome::Failed);
+    let lines = "Opened 1 of the 2 windows of /w/dev.toml; the others could not be opened.\n\
+                 Window 1: Applied from the layout: state, size. Not applied: workspace.\n\
+                 Window 2, session dev: This window could not be opened.\n";
+    // An answer that is not "done" is said on standard error.
+    assert_eq!(
+        report_output(&failed, false),
+        (String::new(), lines.to_owned())
+    );
+    let done = answer(LayoutOutcome::Done);
+    assert_eq!(
+        report_output(&done, false),
+        (lines.to_owned(), String::new())
+    );
+    let windows = "\"windows\":[\
+        {\"name\":null,\"kind\":\"plain\",\"placed\":[\"state\",\"size\"],\
+        \"not_placed\":[\"workspace\"],\"note\":null},\
+        {\"name\":\"dev\",\"kind\":\"session\",\"placed\":[],\"not_placed\":[],\
+        \"note\":\"This window could not be opened.\"},\
+        {\"name\":null,\"kind\":\"plain\",\"placed\":[],\"not_placed\":[],\"note\":null}],\
+        \"programs\":3";
+    assert_eq!(
+        report_output(&done, true),
+        (
+            format!("{{\"ok\":true,\"error\":null,{windows}}}\n"),
+            String::new()
+        )
+    );
+    let (object, said) = report_output(&failed, true);
+    assert_eq!(
+        object,
+        format!(
+            "{{\"ok\":false,\"error\":\"Opened 1 of the 2 windows of /w/dev.toml; the others \
+             could not be opened.\",{windows}}}\n"
+        )
+    );
+    assert_eq!(said, lines);
+
+    // The lines of a file with errors come first, and the first of them
+    // is the error of the object.
+    let errors = LayoutReport {
+        details: vec!["/w/dev.toml:1:1: unknown key".to_owned()],
+        ..LayoutReport::refused(LayoutOutcome::Errors, "The layout file has errors.")
+    };
+    let (object, said) = report_output(&errors, true);
+    assert_eq!(
+        said,
+        "/w/dev.toml:1:1: unknown key\nThe layout file has errors.\n"
+    );
+    assert_eq!(
+        object,
+        "{\"ok\":false,\"error\":\"/w/dev.toml:1:1: unknown key\",\"windows\":[],\"programs\":0}\n"
+    );
+}
+
+#[test]
+fn nothing_of_an_answer_is_printed_raw() {
+    // The answer comes from another process: an escape sequence, a line
+    // break and a character that turns the text around stay harmless.
+    let hostile = "a\u{1b}[2Jb\nc\u{202e}d\"e\\f";
+    let report = LayoutReport {
+        outcome: LayoutOutcome::Failed,
+        message: hostile.to_owned(),
+        details: vec![hostile.to_owned()],
+        windows: vec![LayoutWindowReport {
+            name: Some(hostile.to_owned()),
+            session: true,
+            placed: vec![hostile.to_owned()],
+            not_placed: Vec::new(),
+            note: Some(hostile.to_owned()),
+        }],
+        programs: 0,
+    };
+    for json in [false, true] {
+        let (out, err) = report_output(&report, json);
+        for text in [&out, &err] {
+            assert!(
+                text.chars()
+                    .all(|c| c == '\n' || !(c.is_control() || layout::is_never_raw(c))),
+                "{text:?}"
+            );
+        }
+        // One line for each thing said, and one object on one line.
+        assert_eq!(err.lines().count(), 3, "{err}");
+        assert_eq!(out.lines().count(), usize::from(json), "{out}");
+    }
+    assert_eq!(
+        json_string(hostile),
+        "\"a\\u001b[2Jb\\u000ac\\u202ed\\\"e\\\\f\""
+    );
+}
