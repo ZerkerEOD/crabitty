@@ -10,9 +10,12 @@
 //! "running" until its program ends.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crabitty_config::ActionRef;
 use crabitty_core::input::{Key, Modifiers};
+use crabitty_core::session::SessionLink;
+use crabitty_core::session::handover::{HandoverChannel, HandoverConnector, HandoverError};
 use gtk4::prelude::*;
 
 use super::super::window::Shell;
@@ -26,6 +29,24 @@ use super::{
 
 /// The config of the scenario: the default dark theme first.
 const PARK_CONFIG: &str = "[cursor]\nblink = false\n\n[parking]\npreview_rows = 3\n";
+
+/// A way to the session daemon that leads nowhere: enough for a window
+/// to offer Detach. Nothing here connects to anything.
+struct NoDaemon;
+
+impl HandoverConnector for NoDaemon {
+    fn connect(&self) -> Result<Box<dyn HandoverChannel>, HandoverError> {
+        Err(HandoverError::Unsupported("no daemon in this test".into()))
+    }
+
+    fn attach(
+        &self,
+        _name: &str,
+        _waker: Arc<dyn crabitty_core::Waker>,
+    ) -> Result<Box<dyn SessionLink>, String> {
+        Err("no daemon in this test".into())
+    }
+}
 
 fn parked(shell: &Rc<Shell>) -> usize {
     shell.with_term(|t, _| t.parked_panes().len()).unwrap_or(0)
@@ -251,6 +272,36 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         &lines,
         "close_confirmation",
         format!("asked={asked} named={named} cancel={cancelled} texts={texts:?}"),
+    );
+
+    // ---- with a way to keep the programs running, closing asks the
+    // three-way question instead
+    crabitty_core::instance::set_handover_connector(Some(Arc::new(NoDaemon)));
+    clear_events(&shell);
+    shell.window.close();
+    let asked = wait(patient(3), || has_event(&shell, "ask_close")).await;
+    wait(patient(3), || !dialogs(&shell).is_empty()).await;
+    let mut texts = Vec::new();
+    for d in dialogs(&shell) {
+        labels(d.upcast_ref(), &mut texts);
+    }
+    let has = |want: &str| texts.iter().any(|t| t == want);
+    let buttons = has("Detach") && has("Close") && has("Cancel");
+    let tick = has("Do not ask again");
+    let how = texts
+        .iter()
+        .any(|t| t.contains("attach -t") && t.contains("parked task"));
+    let cancelled = answer_dialog(&shell, "Cancel").await;
+    let kept = wait(patient(3), || has_event(&shell, "answer_close Cancel")).await
+        && shell.window.is_visible()
+        && dialogs(&shell).is_empty();
+    crabitty_core::instance::set_handover_connector(None);
+    say(
+        &lines,
+        "close_question",
+        format!(
+            "asked={asked} buttons={buttons} tick={tick} how={how} cancel={cancelled} kept={kept} texts={texts:?}"
+        ),
     );
 
     // ---- done: close the window, confirming
