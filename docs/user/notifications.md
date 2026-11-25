@@ -69,6 +69,8 @@ shows its prompt), `shell.command_started` (the output of a command starts) and
 `shell.command_ended` (a command ends; `data.end` is `finished`, `superseded` when the next
 prompt or command came with no end, or `pane_exited`, and `data.exit_code` is a number only for
 `finished`). They are raised for every prompt and command of a shell with shell integration.
+`data.command` is the command line as the screen showed it, cut to 256 bytes like every text a
+program controls in an event.
 The session daemon also keeps the last 128 commands of each pane in memory: the command line,
 the folder, the exit code, the times and where the output is in the scrollback. They are gone
 when the daemon restarts or is upgraded.
