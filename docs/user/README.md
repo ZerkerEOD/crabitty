@@ -38,7 +38,8 @@ Phase 7 adds the phone:
 | [The phone app](mobile.md) | Pairing a phone, sessions and typing on it, notifications, agents, what it stores, its status |
 
 [Layout files](layouts.md) describes the format of a file that lists windows, tabs, panes and
-the programs in them. Nothing opens such a file yet.
+the programs in them, and the `layout` commands that list your layouts, check what a file would
+do and record that you trust it. Applying and saving a layout are not built yet.
 
 The pages above the Phase 6 table describe Phase 5 features. Where something is not built yet,
 or has never been checked against the real thing, the page says so.

@@ -13,9 +13,12 @@
 //!
 //! The store holds at most [`MAX_RECORDS`] records, one per path; the
 //! oldest go first. Writes replace the file in one step (temporary file,
-//! mode 0600, sync, rename, sync of the folder). Two processes that trust
-//! a file at the same moment can lose one of the two records; the file
-//! itself stays whole.
+//! mode 0600, sync, rename, sync of the folder). A change reads the store,
+//! changes the list and writes it back; it holds a lock on the private
+//! file [`LOCK_FILE`] beside the store for that long, so two processes
+//! that change the store at the same moment both leave their change. The
+//! lock is waited for for [`LOCK_WAIT`] at most; after that the change is
+//! refused ([`TrustError::Busy`]) and nothing is written.
 
 use std::fs::File;
 use std::io::{Read as _, Write as _};
@@ -26,6 +29,11 @@ use sha2::{Digest as _, Sha256};
 
 /// The store's file name inside the state folder.
 pub const STORE_FILE: &str = "layout-trust";
+/// The file a change to the store holds a lock on, beside the store. It
+/// is empty and stays where it is.
+pub const LOCK_FILE: &str = ".layout-trust.lock";
+/// How long a change waits for another process's change to end.
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// Records kept; trusting one more drops the oldest.
 pub const MAX_RECORDS: usize = 256;
 /// Bytes of a record's path text; a longer path is cut for display (its
@@ -139,12 +147,20 @@ pub enum TrustError {
         /// What went wrong.
         kind: std::io::ErrorKind,
     },
+    /// Another process was changing the store for longer than
+    /// [`LOCK_WAIT`]; nothing was changed.
+    Busy,
 }
 
 impl std::fmt::Display for TrustError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let why = match self {
             Self::Io { what, kind } => return write!(f, "cannot {what}: {kind}"),
+            Self::Busy => {
+                return f.write_str(
+                    "another program is changing the list of trusted layout files; nothing was changed",
+                );
+            }
             Self::Refused(Refusal::NotAFile) => "it is a link or not a regular file",
             Self::Refused(Refusal::Owner) => "it belongs to another user",
             Self::Refused(Refusal::Mode) => "other users can read or write it",
@@ -171,7 +187,9 @@ fn io(what: &'static str) -> impl Fn(std::io::Error) -> TrustError {
 #[cfg(unix)]
 pub(crate) fn open_for_reading(path: &Path, no_follow: bool) -> std::io::Result<File> {
     use rustix::fs::{Mode, OFlags};
-    let mut flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    // NOCTTY: a terminal device under the name never becomes this
+    // process's controlling terminal.
+    let mut flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
     if no_follow {
         flags |= OFlags::NOFOLLOW;
     }
@@ -275,6 +293,7 @@ impl TrustStore {
     /// [`MAX_RECORDS`], the oldest records are dropped. A store that fails
     /// its checks is not written over: the error comes back instead.
     pub fn trust(&self, key: &TrustKey, now: u64) -> Result<(), TrustError> {
+        let _lock = self.lock()?;
         let mut records = self.list()?;
         records.retain(|r| r.path_hash != key.path_hash);
         records.push(TrustRecord {
@@ -292,6 +311,10 @@ impl TrustStore {
     /// whether there was a record.
     pub fn forget(&self, canonical: &Path) -> Result<bool, TrustError> {
         let hash = path_hash(canonical);
+        if !self.exists() {
+            return Ok(false);
+        }
+        let _lock = self.lock()?;
         let mut records = self.list()?;
         let before = records.len();
         records.retain(|r| r.path_hash != hash);
@@ -304,12 +327,48 @@ impl TrustStore {
 
     /// Forgets every file by removing the store, without reading it. Says
     /// whether there was a store. A link under the store's name is
-    /// removed, never what it points at.
+    /// removed, never what it points at. The lock is taken when it can be
+    /// (so a change another process is in the middle of cannot bring the
+    /// records back), but the store is removed without it too: this is
+    /// the way out when nothing else works.
     pub fn forget_all(&self) -> Result<bool, TrustError> {
+        let _lock = if self.exists() {
+            self.lock().ok()
+        } else {
+            None
+        };
         match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(io("remove the list of trusted layout files")(e)),
+        }
+    }
+
+    /// Whether anything is under the store's name (a link counts).
+    fn exists(&self) -> bool {
+        std::fs::symlink_metadata(&self.path).is_ok()
+    }
+
+    /// Takes the lock a change holds from its read to its write; it is
+    /// let go when the returned file is dropped (or the process ends).
+    /// The state folder is made if it is missing.
+    fn lock(&self) -> Result<File, TrustError> {
+        let what = "lock the list of trusted layout files";
+        let dir = self.path.parent().unwrap_or(Path::new("."));
+        create_private_dir(dir).map_err(io(what))?;
+        let file = open_lock_file(&dir.join(LOCK_FILE)).map_err(io(what))?;
+        let give_up = std::time::Instant::now() + LOCK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= give_up {
+                        return Err(TrustError::Busy);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(io(what)(e)),
+            }
         }
     }
 
@@ -381,6 +440,30 @@ fn create_private(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
+/// Opens the lock file, making it (mode 0600) when it is missing. A link
+/// under its name is refused, and nothing is ever written to it.
+#[cfg(unix)]
+fn open_lock_file(path: &Path) -> std::io::Result<File> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::WRONLY
+        | OFlags::CREATE
+        | OFlags::NOFOLLOW
+        | OFlags::NONBLOCK
+        | OFlags::NOCTTY
+        | OFlags::CLOEXEC;
+    let fd = rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)?;
+    Ok(File::from(fd))
+}
+
+#[cfg(not(unix))]
+fn open_lock_file(path: &Path) -> std::io::Result<File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
 #[cfg(unix)]
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     File::open(dir)?.sync_all()
@@ -389,6 +472,20 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn sync_dir(_dir: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+/// The bytes of a store that holds `records`; `None` when they cannot be
+/// written down. The store writes these; tests and the fuzz target build
+/// stores with it.
+pub fn encode_store(records: &[TrustRecord]) -> Option<Vec<u8>> {
+    encode(records)
+}
+
+/// The records in the bytes of a store, or why the bytes are not one.
+/// This is the decoding step of [`TrustStore::list`] alone, without the
+/// checks on the file; tests and the fuzz target feed it arbitrary bytes.
+pub fn decode_store(bytes: &[u8]) -> Result<Vec<TrustRecord>, Refusal> {
+    decode(bytes)
 }
 
 fn encode(records: &[TrustRecord]) -> Option<Vec<u8>> {

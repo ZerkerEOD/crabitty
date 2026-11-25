@@ -42,6 +42,10 @@ crabitty-theme = { version = "0.0.0", path = "../theme" }
 embed-resource = "3.0.12"
 crabitty-brand = { version = "0.0.0", path = "../brand" }
 
+# Tests only: the `--json` output of the layout commands is read back.
+[dev-dependencies]
+serde_json.workspace = true
+
 # Windows keeps one executable (spec 10.1): the shell is linked here.
 [target.'cfg(windows)'.dependencies]
 crabitty-shell-windows = { version = "0.0.0", path = "../../shells/windows" }

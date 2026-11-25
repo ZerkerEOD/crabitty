@@ -264,6 +264,8 @@ pub fn session_usage() -> String {
          \x20      {0} notify test CHANNEL [-H HOST] | notify secret set|delete NAME [-H HOST]\n\
          \x20      {0} relay enroll URL | status | watch -H HOST | unwatch -H HOST\n\
          \x20      {0} hook PLUGIN-ID [ARGS...] | hook-env\n\
+         \x20      {0} layout list [--json] | layout apply NAME|PATH --check [--json]\n\
+         \x20      {0} layout trust PATH [--hash HEX] | layout trust --list [--json] | layout forget PATH | layout forget --all\n\
          \x20      {0} pair [-H HOST] [--role ro|rw|admin] [--broker] [--join] [--ttl S] [--no-wait] | pair accept\n\
          \x20      {0} remote add ALIAS\n\
          \x20      {0} devices [ls|rename|role|revoke|rotate-key|rotate-daemon-key|rotate-route] [-H HOST]\n\
@@ -824,6 +826,9 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("relay", &[]),
     ("hook", &[]),
     ("hook-env", &[]),
+    // Layout files (window-restore spec 7.1). The launcher runs this word
+    // itself, before `parse_session_command` sees it.
+    ("layout", &[]),
 ];
 
 /// The canonical command for a first word (a canonical word or an alias),
@@ -1875,11 +1880,12 @@ mod session_tests {
             "relay",
             "hook",
             "hook-env",
+            "layout",
         ] {
             assert_eq!(session_command_word(c), Some(c));
         }
-        // 17 commands and 8 aliases.
-        assert_eq!(session_command_words().count(), 17 + 8);
+        // 18 commands and 8 aliases.
+        assert_eq!(session_command_words().count(), 18 + 8);
         for a in ["a", "at", "attach-session", "attach"] {
             assert_eq!(ok(&[a, "-t", "w"]), ok(&["attach", "-t", "w"]));
         }
@@ -2663,6 +2669,15 @@ mod session_tests {
         assert!(!u.contains("hook-env"));
         let u = session_command_help(&words(&["hook-env", "--help"])).unwrap();
         assert!(u.contains("hook-env"), "{u}");
+        // `layout` is in the table for its usage; the launcher runs it, and
+        // this parser has no command for it.
+        let u = session_command_help(&words(&["layout", "trust", "--help"])).unwrap();
+        assert_eq!(u.lines().count(), 2, "{u}");
+        assert!(u.contains("--check") && u.contains("forget --all"), "{u}");
+        assert!(matches!(
+            parse_session_command(&words(&["layout", "list"])),
+            Some(Err(_))
+        ));
         // Not a help request: no option, words after `--`, a hook's words,
         // not a session command.
         for not in [

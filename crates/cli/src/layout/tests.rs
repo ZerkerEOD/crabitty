@@ -1,0 +1,1737 @@
+//! The layout commands, run in this process against private folders: a
+//! fresh root (mode 0700) under the temporary folder holds the config,
+//! state and home folders, the search path and the layout files. Nothing
+//! here reads the home, configuration or state folder of whoever runs the
+//! tests, the environment or a terminal, and nothing starts a program.
+
+use std::cell::Cell;
+use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+use super::*;
+use crabitty_config::layout::{TRUST_QUESTION, is_never_raw};
+use crabitty_config::layout_trust::{MAX_RECORDS, hex, sha256};
+
+const BIN: &str = crabitty_brand::BINARY_NAME;
+
+/// The smallest layout: one window with one pane.
+const SMALL: &str = "version = 1\n[[window]]\n";
+
+/// Two windows, three panes, one session and one program.
+const DEV: &str = "version = 1\n[[window]]\nsession = \"api\"\n[[window.tab]]\n\
+                   [[window.tab.pane]]\nrun = [\"tool\", \"watch\"]\n\
+                   [[window.tab.pane]]\nsplit = \"down\"\n[[window]]\n";
+
+/// A file that parses as TOML and is not a layout this build reads.
+const BROKEN: &str = "version = 2\n[[window]]\n";
+
+/// The time every command of a sandbox runs at, unless a test sets one.
+const NOW: u64 = 1_700_000_000;
+const NOW_SHOWN: &str = "2023-11-14 22:13 UTC";
+
+struct Sandbox {
+    root: PathBuf,
+    now: Cell<u64>,
+    home: Cell<bool>,
+}
+
+struct Ran {
+    code: u8,
+    out: String,
+    err: String,
+}
+
+fn os(words: &[&str]) -> Vec<OsString> {
+    words.iter().map(OsString::from).collect()
+}
+
+fn text_of(path: &Path) -> &str {
+    path.to_str().expect("a path of the sandbox is text")
+}
+
+/// Whether no character of `text` could move the cursor, hide text or
+/// turn its direction: all that is left of a line break is `\n`.
+fn harmless(text: &str) -> bool {
+    text.chars()
+        .all(|c| c == '\n' || !(c.is_control() || is_never_raw(c)))
+}
+
+fn json(text: &str) -> serde_json::Value {
+    assert!(text.ends_with('\n'), "{text:?}");
+    assert_eq!(text.lines().count(), 1, "one object on one line: {text:?}");
+    assert!(harmless(text), "{text:?}");
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text:?}"))
+}
+
+fn keys(value: &serde_json::Value) -> Vec<String> {
+    let mut keys: Vec<String> = value
+        .as_object()
+        .expect("an object")
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+fn mode_of(path: &Path) -> u32 {
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777
+}
+
+impl Sandbox {
+    fn new(tag: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("launch-layout-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        for dir in ["config/layouts", "home", "work", "bin"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        Self {
+            root,
+            now: Cell::new(NOW),
+            home: Cell::new(true),
+        }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    /// Writes a file, with the folders above it.
+    fn put(&self, rel: &str, text: &str) -> PathBuf {
+        let path = self.path(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// A program on the search path that would leave a mark if anything
+    /// ever started it.
+    fn tool(&self) -> PathBuf {
+        let path = self.put(
+            "bin/tool",
+            &format!("#!/bin/sh\necho ran > '{}'\n", self.path("ran").display()),
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    fn nothing_ran(&self) -> bool {
+        !self.path("ran").exists()
+    }
+
+    fn store(&self) -> PathBuf {
+        TrustStore::new(&self.path("state")).path().to_path_buf()
+    }
+
+    fn run_os(&self, words: &[OsString], terminal: bool, answer: &[u8]) -> Ran {
+        let mut answer = answer;
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut host = Host {
+            config: Some(self.path("config")),
+            state: Some(self.path("state")),
+            home: self.home.get().then(|| self.path("home")),
+            search: Some(self.path("bin").into_os_string()),
+            terminal,
+            now: self.now.get(),
+            answer: &mut answer,
+            out: &mut out,
+            err: &mut err,
+        };
+        let code = run(words, &mut host);
+        Ran {
+            code,
+            out: String::from_utf8(out).expect("standard output is text"),
+            err: String::from_utf8(err).expect("standard error is text"),
+        }
+    }
+
+    /// Runs the words after `layout` with no terminal.
+    fn run(&self, words: &[&str]) -> Ran {
+        self.run_os(&os(words), false, b"")
+    }
+
+    /// Runs the words on a terminal where `answer` is typed.
+    fn answer(&self, words: &[&str], answer: &[u8]) -> Ran {
+        self.run_os(&os(words), true, answer)
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+// ---- the command line ----
+
+#[test]
+fn only_the_layout_word_starts_a_layout_command() {
+    let args = os(&["layout", "trust", "--list"]);
+    assert_eq!(layout_words(&args), Some(&args[1..]));
+    assert_eq!(layout_words(&os(&["layout"])), Some(&[][..]));
+    assert_eq!(layout_words(&[]), None);
+    assert_eq!(layout_words(&os(&["ls"])), None);
+    assert_eq!(layout_words(&os(&["layouts", "list"])), None);
+    assert_eq!(layout_words(&os(&["--new-window", "layout"])), None);
+    assert_eq!(layout_words(&[OsString::from_vec(vec![b'l', 0xff])]), None);
+}
+
+#[test]
+fn the_command_line_is_read_as_the_grammar_says() {
+    let lower = "ab".repeat(32);
+    let upper = "AB".repeat(32);
+    let hash = Some([0xab_u8; 32]);
+    let name = |name: &str| Target::Name(name.to_owned());
+    let path = |path: &str| Target::Path(PathBuf::from(path));
+    let apply = |target: Target, check: bool, json: bool| Command::Apply {
+        target,
+        check,
+        json,
+    };
+    let trust = |path: &str, hash: Option<[u8; 32]>| Command::Trust {
+        path: PathBuf::from(path),
+        hash,
+    };
+    let cases: Vec<(Vec<&str>, Command)> = vec![
+        (vec!["list"], Command::List { json: false }),
+        (vec!["list", "--json"], Command::List { json: true }),
+        (vec!["apply", "dev"], apply(name("dev"), false, false)),
+        (
+            vec!["apply", "--check", "dev", "--json"],
+            apply(name("dev"), true, true),
+        ),
+        (
+            vec!["apply", "v1.2_x-y"],
+            apply(name("v1.2_x-y"), false, false),
+        ),
+        // A slash or `.toml` makes a path.
+        (
+            vec!["apply", "dev.toml", "--check"],
+            apply(path("dev.toml"), true, false),
+        ),
+        (vec!["apply", "./dev"], apply(path("./dev"), false, false)),
+        (
+            vec!["apply", "/w/my layout", "--json"],
+            apply(path("/w/my layout"), false, true),
+        ),
+        // After `--` a word is never an option.
+        (
+            vec!["apply", "--check", "--", "-odd.toml"],
+            apply(path("-odd.toml"), true, false),
+        ),
+        (vec!["save", "work"], Command::Save),
+        (
+            vec![
+                "save",
+                "--force",
+                "work",
+                "--with-commands",
+                "--window",
+                "main",
+                "--stdout",
+            ],
+            Command::Save,
+        ),
+        // `trust` and `forget` take a path, whatever it looks like.
+        (vec!["trust", "dev.toml"], trust("dev.toml", None)),
+        (vec!["trust", "plain"], trust("plain", None)),
+        (
+            vec!["trust", "--hash", &lower, "/w/dev.toml"],
+            trust("/w/dev.toml", hash),
+        ),
+        (
+            vec!["trust", "/w/dev.toml", "--hash", &upper],
+            trust("/w/dev.toml", hash),
+        ),
+        (vec!["trust", "--list"], Command::TrustList { json: false }),
+        (
+            vec!["trust", "--json", "--list"],
+            Command::TrustList { json: true },
+        ),
+        (
+            vec!["forget", "dev.toml"],
+            Command::Forget(PathBuf::from("dev.toml")),
+        ),
+        (vec!["forget", "--all"], Command::ForgetAll),
+        (
+            vec!["forget", "--", "--all"],
+            Command::Forget(PathBuf::from("--all")),
+        ),
+    ];
+    for (words, expected) in cases {
+        assert_eq!(parse(&os(&words)), Ok(expected), "{words:?}");
+    }
+}
+
+#[test]
+fn a_wrong_command_line_is_a_usage_error_and_touches_nothing() {
+    let s = Sandbox::new("usage");
+    let hash = "0".repeat(64);
+    let short = "0".repeat(63);
+    let not_hex = format!("{short}g");
+    let cases: Vec<Vec<&str>> = vec![
+        vec![],
+        vec!["frobnicate"],
+        vec!["--json"],
+        vec!["list", "x"],
+        vec!["list", "--jsn"],
+        vec!["list", "--json=1"],
+        vec!["apply"],
+        vec!["apply", "--check"],
+        vec!["apply", "a", "b", "--check"],
+        vec!["apply", "bad name", "--check"],
+        vec!["apply", "", "--check"],
+        vec!["apply", "dev", "--yes"],
+        vec!["apply", "dev", "--check=1"],
+        vec!["save"],
+        vec!["save", "a/b"],
+        vec!["save", "a.toml/"],
+        vec!["save", "x", "y"],
+        vec!["save", "x", "--window"],
+        vec!["save", "x", "--json"],
+        vec!["trust"],
+        vec!["trust", ""],
+        vec!["trust", "a.toml", "--yes"],
+        vec!["trust", "--hash"],
+        vec!["trust", "a.toml", "--hash"],
+        vec!["trust", "a.toml", "--hash", "abc"],
+        vec!["trust", "a.toml", "--hash", &short],
+        vec!["trust", "a.toml", "--hash", &not_hex],
+        vec!["trust", "a.toml", "b.toml"],
+        vec!["trust", "a.toml", "--json"],
+        vec!["trust", "--list", "a.toml"],
+        vec!["trust", "--list", "--hash", &hash],
+        vec!["forget"],
+        vec!["forget", ""],
+        vec!["forget", "a.toml", "--all"],
+        vec!["forget", "a.toml", "b.toml"],
+        vec!["forget", "--everything"],
+        vec!["forget", "--all", "--json"],
+    ];
+    for words in cases {
+        // On a terminal with a yes waiting: a wrong line still asks nothing.
+        let ran = s.answer(&words, b"yes\n");
+        assert_eq!(ran.code, 2, "{words:?}: {}", ran.err);
+        let mut lines = ran.err.lines();
+        let first = lines.next().unwrap();
+        assert!(first.starts_with(&format!("{BIN}: ")), "{words:?}: {first}");
+        assert!(first.ends_with('.'), "{words:?}: {first}");
+        // The usage of the layout commands follows.
+        let usage: Vec<&str> = lines.collect();
+        assert_eq!(usage.len(), 2, "{words:?}: {}", ran.err);
+        assert!(usage[0].contains("layout list [--json]"), "{}", ran.err);
+        assert!(usage[1].contains("layout forget --all"), "{}", ran.err);
+        if words.contains(&"--json") {
+            let object = json(&ran.out);
+            assert_eq!(keys(&object), ["error", "ok"]);
+            assert_eq!(object["ok"], false);
+            assert_eq!(
+                object["error"].as_str().unwrap(),
+                first.strip_prefix(&format!("{BIN}: ")).unwrap()
+            );
+        } else {
+            assert_eq!(ran.out, "", "{words:?}");
+        }
+    }
+    assert!(!s.path("state").exists());
+    assert_eq!(
+        std::fs::read_dir(s.path("config/layouts")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn a_word_echoed_in_a_usage_error_is_escaped_and_short() {
+    let s = Sandbox::new("usage-words");
+    let ran = s.run(&["apply", "a\u{1b}[31m\u{202e}b\nc", "--check"]);
+    assert_eq!(ran.code, 2);
+    assert!(harmless(&ran.err), "{:?}", ran.err);
+    assert!(
+        ran.err
+            .contains("\"a\\u{1b}[31m\\u{202e}b\\u{a}c\" is not the name of a layout"),
+        "{}",
+        ran.err
+    );
+    assert_eq!(ran.err.lines().count(), 3);
+
+    let long = "x".repeat(100_000);
+    for words in [
+        vec![long.as_str()],
+        vec!["apply", &long],
+        vec!["list", &long],
+        vec!["trust", "a.toml", "--hash", &long],
+        vec!["forget", &format!("--{long}")],
+    ] {
+        let ran = s.run(&words);
+        assert_eq!(ran.code, 2);
+        assert!(ran.err.len() < 2_000, "{}", ran.err.len());
+    }
+
+    // A word that is not text.
+    let ran = s.run_os(&[OsString::from_vec(vec![b'l', 0xff, 0x1b])], false, b"");
+    assert_eq!(ran.code, 2);
+    assert!(harmless(&ran.err), "{:?}", ran.err);
+    assert!(ran.err.contains("\"l\u{fffd}\\u{1b}\""), "{}", ran.err);
+}
+
+// ---- exit status 0: list, check ----
+
+#[test]
+fn list_names_each_own_layout_with_what_it_holds() {
+    let s = Sandbox::new("list");
+    let dir = s.path("config/layouts");
+    let empty = format!(
+        "You have no layouts. A layout is a file NAME.toml in the folder {}.\n",
+        shown_path(&dir)
+    );
+    let ran = s.run(&["list"]);
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err.as_str()),
+        (0, empty.as_str(), "")
+    );
+    let object = json(&s.run(&["list", "--json"]).out);
+    assert_eq!(keys(&object), ["error", "layouts", "ok"]);
+    assert_eq!(object["layouts"], serde_json::json!([]));
+
+    s.put("config/layouts/dev.toml", DEV);
+    s.put("config/layouts/a.toml", SMALL);
+    let broken = s.put("config/layouts/broken.toml", BROKEN);
+    // Not layouts: another ending, a name that is not a layout name, a
+    // file in a folder below.
+    s.put("config/layouts/notes.txt", SMALL);
+    s.put("config/layouts/bad name.toml", SMALL);
+    s.put("config/layouts/sub/inner.toml", SMALL);
+
+    let ran = s.run(&["list"]);
+    assert_eq!(ran.code, 0);
+    assert_eq!(ran.err, "");
+    let lines: Vec<&str> = ran.out.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", ran.out);
+    assert_eq!(lines[0], "a       1 window, 1 pane, 0 programs");
+    let error = format!("broken  has an error: {}:1:", shown_path(&broken));
+    assert!(lines[1].starts_with(&error), "{}", lines[1]);
+    assert_eq!(lines[2], "dev     2 windows, 3 panes, 1 program");
+
+    let ran = s.run(&["list", "--json"]);
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let object = json(&ran.out);
+    assert_eq!(object["ok"], true);
+    assert!(object["error"].is_null());
+    let layouts = object["layouts"].as_array().unwrap();
+    assert_eq!(layouts.len(), 3);
+    for listed in layouts {
+        assert_eq!(
+            keys(listed),
+            ["error", "name", "panes", "path", "programs", "windows"]
+        );
+    }
+    assert_eq!(
+        layouts[0],
+        serde_json::json!({
+            "name": "a", "path": text_of(&dir.join("a.toml")),
+            "windows": 1, "panes": 1, "programs": 0, "error": null,
+        })
+    );
+    assert_eq!(layouts[1]["name"], "broken");
+    assert!(layouts[1]["windows"].is_null());
+    assert!(layouts[1]["panes"].is_null());
+    assert!(layouts[1]["programs"].is_null());
+    assert_eq!(
+        format!(
+            "broken  has an error: {}",
+            layouts[1]["error"].as_str().unwrap()
+        ),
+        lines[1]
+    );
+    assert_eq!(
+        layouts[2],
+        serde_json::json!({
+            "name": "dev", "path": text_of(&dir.join("dev.toml")),
+            "windows": 2, "panes": 3, "programs": 1, "error": null,
+        })
+    );
+    assert!(!s.path("state").exists());
+}
+
+#[test]
+fn list_without_a_layouts_folder_is_empty_and_a_file_in_its_place_fails() {
+    let s = Sandbox::new("list-folder");
+    std::fs::remove_dir(s.path("config/layouts")).unwrap();
+    let ran = s.run(&["list"]);
+    assert_eq!(ran.code, 0);
+    assert!(ran.out.starts_with("You have no layouts. "), "{}", ran.out);
+    assert!(!s.path("config/layouts").exists());
+
+    let file = s.put("config/layouts", "not a folder");
+    let ran = s.run(&["list"]);
+    assert_eq!(ran.code, 1);
+    assert_eq!(ran.out, "");
+    let start = format!(
+        "{BIN}: cannot read the folder of your layouts, {}: ",
+        shown_path(&file)
+    );
+    assert!(ran.err.starts_with(&start), "{}", ran.err);
+    assert_eq!(ran.err.lines().count(), 1);
+    let ran = s.run(&["list", "--json"]);
+    assert_eq!(ran.code, 1);
+    assert_eq!(json(&ran.out)["ok"], false);
+}
+
+#[test]
+fn check_of_an_own_layout_prints_what_it_would_do_and_does_nothing() {
+    let s = Sandbox::new("check-own");
+    let tool = s.tool();
+    let file = s.put("config/layouts/dev.toml", DEV);
+    let digest = hex(&sha256(DEV.as_bytes()));
+    let ran = s.run(&["apply", "dev", "--check"]);
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let lines: Vec<&str> = ran.out.lines().collect();
+    assert_eq!(lines[0], format!("Layout file  {}", shown_path(&file)));
+    assert_eq!(lines[1], format!("SHA-256      {digest}"));
+    assert_eq!(
+        lines[2],
+        "This file is one of your own layouts. Applying it will:"
+    );
+    assert_eq!(lines[3], "");
+    assert_eq!(lines[4], "  open 2 windows with 3 panes");
+    assert_eq!(lines[5], "  create session \"api\"");
+    assert_eq!(lines[6], "  start 1 program:");
+    assert_eq!(
+        lines[7],
+        format!("    1. \"tool\" \"watch\"  (found: {})", shown_path(&tool))
+    );
+    assert_eq!(lines[lines.len() - 2], "");
+    assert_eq!(lines[lines.len() - 1], "Nothing else is run.");
+    assert!(ran.out.ends_with("\n\nNothing else is run.\n"));
+    assert!(!ran.out.contains("trust"));
+
+    // The same file named by its path, and through a link from elsewhere.
+    let by_path = s.run(&["apply", text_of(&file), "--check"]);
+    assert_eq!((by_path.code, by_path.out.as_str()), (0, ran.out.as_str()));
+    let link = s.path("work/link.toml");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let by_link = s.run(&["apply", text_of(&link), "--check"]);
+    assert_eq!((by_link.code, by_link.out.as_str()), (0, ran.out.as_str()));
+
+    // An own layout needs no trust, and asking for it records nothing.
+    for path in [&file, &link] {
+        let ran = s.answer(&["trust", text_of(path)], b"yes\n");
+        assert_eq!(ran.code, 0);
+        assert_eq!(ran.err, "");
+        assert_eq!(
+            ran.out,
+            format!(
+                "{} is one of your own layouts and needs no trust.\n",
+                shown_path(&file)
+            )
+        );
+    }
+
+    let object = json(&s.run(&["apply", "dev", "--check", "--json"]).out);
+    assert_eq!(
+        keys(&object),
+        [
+            "error", "file", "ok", "own", "programs", "sha256", "trusted", "windows"
+        ]
+    );
+    assert_eq!(object["ok"], true);
+    assert!(object["error"].is_null());
+    assert_eq!(object["file"], text_of(&file));
+    assert_eq!(object["sha256"], digest.as_str());
+    assert_eq!(object["own"], true);
+    assert_eq!(object["trusted"], true);
+    assert_eq!(object["programs"], 1);
+    assert_eq!(
+        object["windows"],
+        serde_json::json!([
+            {"name": "api", "kind": "session", "placed": [], "not_placed": [], "note": null},
+            {"name": null, "kind": "plain", "placed": [], "not_placed": [], "note": null},
+        ])
+    );
+
+    assert!(!s.path("state").exists());
+    assert!(s.nothing_ran());
+}
+
+#[test]
+fn what_makes_a_file_one_of_your_own_layouts() {
+    let s = Sandbox::new("own");
+    let own = |path: &Path| {
+        let ran = s.run(&["apply", text_of(path), "--check", "--json"]);
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        let object = json(&ran.out);
+        (
+            object["own"].as_bool().unwrap(),
+            object["trusted"].as_bool().unwrap(),
+            PathBuf::from(object["file"].as_str().unwrap()),
+        )
+    };
+    // Directly in the layouts folder, with a layout name.
+    let direct = s.put("config/layouts/dev.toml", SMALL);
+    assert_eq!(own(&direct), (true, true, direct.clone()));
+    // In a folder below it, or with a name that is not a layout name.
+    let below = s.put("config/layouts/sub/dev.toml", SMALL);
+    assert_eq!(own(&below), (false, false, below.clone()));
+    let spaced = s.put("config/layouts/my layout.toml", SMALL);
+    assert_eq!(own(&spaced), (false, false, spaced.clone()));
+    // Anywhere else.
+    let project = s.put("work/proj/dev.toml", SMALL);
+    assert_eq!(own(&project), (false, false, project.clone()));
+    // A link in the layouts folder is the layout of that name, as it is
+    // when it is named: the person put it there.
+    let linked = s.path("config/layouts/linked.toml");
+    std::os::unix::fs::symlink(&project, &linked).unwrap();
+    assert_eq!(own(&linked), (true, true, linked.clone()));
+    let named = s.run(&["apply", "linked", "--check", "--json"]);
+    assert_eq!(json(&named.out)["own"], true);
+    // A link elsewhere to a project file is that project file.
+    let away = s.path("work/away.toml");
+    std::os::unix::fs::symlink(&project, &away).unwrap();
+    assert_eq!(own(&away), (false, false, project.clone()));
+    // The layouts folder reached through a link is still that folder.
+    let door = s.path("work/door");
+    std::os::unix::fs::symlink(s.path("config/layouts"), &door).unwrap();
+    assert_eq!(own(&door.join("dev.toml")), (true, true, direct));
+}
+
+// ---- trust ----
+
+#[test]
+fn a_file_is_trusted_after_yes_and_only_at_its_path_with_its_bytes() {
+    let s = Sandbox::new("trust");
+    let tool = s.tool();
+    let file = s.put("work/proj/dev-layout.toml", DEV);
+    let f = text_of(&file);
+    let digest = hex(&sha256(DEV.as_bytes()));
+
+    // The check: the list of what the file would do.
+    let check = s.run(&["apply", f, "--check"]);
+    assert_eq!((check.code, check.err.as_str()), (0, ""));
+    let lines: Vec<&str> = check.out.lines().collect();
+    assert_eq!(lines[0], format!("Layout file  {f}"));
+    assert_eq!(lines[1], format!("SHA-256      {digest}"));
+    assert_eq!(
+        lines[2],
+        "This file is not one of your own layouts. If you trust it, applying it will:"
+    );
+    assert_eq!(
+        lines[7],
+        format!("    1. \"tool\" \"watch\"  (found: {})", shown_path(&tool))
+    );
+    assert_eq!(
+        lines[lines.len() - 1],
+        "Nothing else is run. If the file changes you are asked again."
+    );
+    let untrusted = json(&s.run(&["apply", f, "--check", "--json"]).out);
+    assert_eq!(untrusted["own"], false);
+    assert_eq!(untrusted["trusted"], false);
+    assert_eq!(untrusted["sha256"], digest.as_str());
+    assert!(!s.path("state").exists());
+
+    // No terminal: refused, with the line that says what to run.
+    let refused = s.run(&["trust", f]);
+    assert_eq!(refused.code, 7);
+    assert_eq!(refused.out, "");
+    assert_eq!(
+        refused.err,
+        format!(
+            "{BIN}: {f} is not trusted, and there is no terminal to ask you on. Run this in a \
+             terminal: {BIN} layout trust {f}\n"
+        )
+    );
+    assert!(!s.path("state").exists());
+
+    // On a terminal the question is the check text, byte for byte, and
+    // then the question. Only `yes` and Enter is a yes.
+    let prompt = format!("{}{TRUST_QUESTION}", check.out);
+    let no = format!("{BIN}: {f} was not trusted, because the answer was not yes.\n");
+    let answers: [&[u8]; 16] = [
+        b"no\n",
+        b"n\n",
+        b"y\n",
+        b"YES\n",
+        b"Yes\n",
+        b"yes",
+        b" yes\n",
+        b"yes \n",
+        b"yes\0\n",
+        b"yes\r",
+        b"ja\n",
+        b"yess\n",
+        b"yesyesyes\n",
+        b"",
+        b"\n",
+        b"\xff\xfe\n",
+    ];
+    for answer in answers {
+        let ran = s.answer(&["trust", f], answer);
+        assert_eq!(ran.code, 7, "{answer:?}");
+        assert_eq!(ran.out, "", "{answer:?}");
+        let said = ran
+            .err
+            .strip_prefix(&prompt)
+            .expect("the prompt comes first");
+        // After an answer without Enter the message starts a new line.
+        let ended = answer.ends_with(b"\n") && answer.len() <= MAX_ANSWER_BYTES;
+        let expected = if ended { no.clone() } else { format!("\n{no}") };
+        assert_eq!(said, expected, "{answer:?}");
+        assert!(!s.path("state").exists(), "{answer:?}");
+    }
+
+    for yes in [&b"yes\n"[..], b"yes\r\n", b"yes\nno\n"] {
+        let ran = s.answer(&["trust", f], yes);
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        assert_eq!(ran.err, prompt);
+        assert_eq!(
+            ran.out,
+            format!("{f} is now trusted. If the file changes, it must be trusted again.\n")
+        );
+        assert_eq!(mode_of(&s.store()), 0o600);
+        assert_eq!(mode_of(&s.path("state")), 0o700);
+
+        // Trusted: no question again, with or without a terminal.
+        for terminal in [false, true] {
+            let again = s.run_os(&os(&["trust", f]), terminal, b"no\n");
+            assert_eq!(again.code, 0);
+            assert_eq!(again.err, "");
+            assert_eq!(
+                again.out,
+                format!("{f} is already trusted with this content.\n")
+            );
+        }
+        let trusted = json(&s.run(&["apply", f, "--check", "--json"]).out);
+        assert_eq!(trusted["trusted"], true);
+        // The check text does not change with trust.
+        assert_eq!(s.run(&["apply", f, "--check"]).out, check.out);
+
+        let listed = s.run(&["trust", "--list"]);
+        assert_eq!((listed.code, listed.err.as_str()), (0, ""));
+        assert_eq!(listed.out, format!("{NOW_SHOWN}  {digest}  {f}\n"));
+        let object = json(&s.run(&["trust", "--list", "--json"]).out);
+        assert_eq!(keys(&object), ["error", "ok", "trusted"]);
+        assert_eq!(
+            object["trusted"],
+            serde_json::json!([{"path": f, "sha256": digest, "time": NOW}])
+        );
+
+        let forgotten = s.run(&["forget", f]);
+        assert_eq!((forgotten.code, forgotten.err.as_str()), (0, ""));
+        assert_eq!(forgotten.out, format!("{f} is no longer trusted.\n"));
+        let nothing = s.run(&["forget", f]);
+        assert_eq!((nothing.code, nothing.err.as_str()), (0, ""));
+        assert_eq!(
+            nothing.out,
+            format!("{f} was not trusted; nothing was changed.\n")
+        );
+        assert_eq!(s.run(&["trust", f]).code, 7);
+    }
+    assert_eq!(
+        s.run(&["trust", "--list"]).out,
+        "No layout file is trusted.\n"
+    );
+
+    // The same bytes at another path, and one byte changed at this path.
+    assert_eq!(s.answer(&["trust", f], b"yes\n").code, 0);
+    let copy = s.put("work/other/dev-layout.toml", DEV);
+    let c = text_of(&copy);
+    assert_eq!(
+        json(&s.run(&["apply", c, "--check", "--json"]).out)["trusted"],
+        false
+    );
+    assert_eq!(s.run(&["trust", c]).code, 7);
+    let changed = DEV.replace("watch", "catch");
+    std::fs::write(&file, &changed).unwrap();
+    let after = json(&s.run(&["apply", f, "--check", "--json"]).out);
+    assert_eq!(after["trusted"], false);
+    assert_eq!(after["sha256"], hex(&sha256(changed.as_bytes())).as_str());
+    let asked = s.answer(&["trust", f], b"no\n");
+    assert_eq!(asked.code, 7);
+    assert!(asked.err.contains("\"tool\" \"catch\""), "{}", asked.err);
+    // Trusting the new content replaces the record of that path.
+    assert_eq!(s.answer(&["trust", f], b"yes\n").code, 0);
+    assert_eq!(s.answer(&["trust", c], b"yes\n").code, 0);
+    let both = json(&s.run(&["trust", "--list", "--json"]).out);
+    assert_eq!(
+        both["trusted"],
+        serde_json::json!([
+            {"path": f, "sha256": hex(&sha256(changed.as_bytes())), "time": NOW},
+            {"path": c, "sha256": digest, "time": NOW},
+        ])
+    );
+
+    // A file that is gone can still be forgotten, by the path it had.
+    std::fs::remove_file(&copy).unwrap();
+    assert_eq!(s.run(&["trust", c]).code, 3);
+    let gone = s.run(&["forget", c]);
+    assert_eq!(gone.code, 0);
+    assert_eq!(gone.out, format!("{c} is no longer trusted.\n"));
+
+    // Everything at once.
+    let all = s.run(&["forget", "--all"]);
+    assert_eq!((all.code, all.err.as_str()), (0, ""));
+    assert_eq!(all.out, "No layout file is trusted any more.\n");
+    assert!(!s.store().exists());
+    let none = s.run(&["forget", "--all"]);
+    assert_eq!(none.code, 0);
+    assert_eq!(
+        none.out,
+        "No layout file was trusted; nothing was changed.\n"
+    );
+    assert_eq!(
+        json(&s.run(&["apply", f, "--check", "--json"]).out)["trusted"],
+        false
+    );
+
+    assert!(s.nothing_ran());
+}
+
+#[test]
+fn a_link_to_a_file_is_trusted_as_the_file_it_leads_to() {
+    let s = Sandbox::new("trust-link");
+    let file = s.put("work/proj/dev.toml", SMALL);
+    let link = s.path("work/link.toml");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let ran = s.answer(&["trust", text_of(&link)], b"yes\n");
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        ran.err
+            .starts_with(&format!("Layout file  {}\n", text_of(&file))),
+        "{}",
+        ran.err
+    );
+    let listed = json(&s.run(&["trust", "--list", "--json"]).out);
+    assert_eq!(listed["trusted"][0]["path"], text_of(&file));
+    // Trusted by either way to it; forgotten by either way too.
+    for path in [&file, &link] {
+        let ran = s.run(&["apply", text_of(path), "--check", "--json"]);
+        assert_eq!(json(&ran.out)["trusted"], true);
+    }
+    let ran = s.run(&["forget", text_of(&link)]);
+    assert_eq!(
+        ran.out,
+        format!("{} is no longer trusted.\n", text_of(&file))
+    );
+    // The link now leads to other content at another path: not trusted.
+    assert_eq!(
+        s.run(&[
+            "trust",
+            text_of(&file),
+            "--hash",
+            &hex(&sha256(SMALL.as_bytes()))
+        ])
+        .code,
+        0
+    );
+    let other = s.put("work/proj/other.toml", SMALL);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let ran = s.run(&["apply", text_of(&link), "--check", "--json"]);
+    assert_eq!(json(&ran.out)["trusted"], false);
+}
+
+#[test]
+fn a_hash_records_trust_for_exactly_that_content_without_a_question() {
+    let s = Sandbox::new("trust-hash");
+    let file = s.put("work/dev.toml", DEV);
+    let f = text_of(&file);
+    let digest = hex(&sha256(DEV.as_bytes()));
+    let other = hex(&sha256(SMALL.as_bytes()));
+
+    // Another hash: refused, on a terminal too, and nothing is asked.
+    for terminal in [false, true] {
+        let ran = s.run_os(&os(&["trust", f, "--hash", &other]), terminal, b"yes\n");
+        assert_eq!(ran.code, 7);
+        assert_eq!(ran.out, "");
+        assert_eq!(
+            ran.err,
+            format!(
+                "{BIN}: the SHA-256 of {f} is {digest}, which is not the one given with --hash; \
+                 nothing was recorded.\n"
+            )
+        );
+        assert!(!s.path("state").exists());
+    }
+
+    let ran = s.run(&["trust", "--hash", &digest.to_uppercase(), f]);
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert_eq!(
+        ran.out,
+        format!("{f} is now trusted. If the file changes, it must be trusted again.\n")
+    );
+    assert_eq!(
+        s.run(&["trust", "--list"]).out,
+        format!("{NOW_SHOWN}  {digest}  {f}\n")
+    );
+    // A wrong hash for a file that is trusted is still refused.
+    assert_eq!(s.run(&["trust", f, "--hash", &other]).code, 7);
+    assert_eq!(s.run(&["trust", f, "--hash", &digest]).code, 0);
+}
+
+#[test]
+fn the_oldest_record_goes_when_there_are_more_than_the_list_holds() {
+    let s = Sandbox::new("trust-many");
+    for n in 0..=MAX_RECORDS {
+        let text = format!("{SMALL}# {n}\n");
+        let file = s.put(&format!("work/many/l{n}.toml"), &text);
+        s.now.set(1_000 + n as u64);
+        let ran = s.run(&[
+            "trust",
+            text_of(&file),
+            "--hash",
+            &hex(&sha256(text.as_bytes())),
+        ]);
+        assert_eq!(ran.code, 0, "{n}: {}", ran.err);
+    }
+    let object = json(&s.run(&["trust", "--list", "--json"]).out);
+    let records = object["trusted"].as_array().unwrap();
+    assert_eq!(records.len(), MAX_RECORDS);
+    assert_eq!(records[0]["path"], text_of(&s.path("work/many/l1.toml")));
+    assert_eq!(records[0]["time"], 1_001);
+    let last = &records[MAX_RECORDS - 1];
+    assert_eq!(
+        last["path"],
+        text_of(&s.path(&format!("work/many/l{MAX_RECORDS}.toml")))
+    );
+    assert_eq!(s.run(&["trust", "--list"]).out.lines().count(), MAX_RECORDS);
+    let first = s.run(&[
+        "apply",
+        text_of(&s.path("work/many/l0.toml")),
+        "--check",
+        "--json",
+    ]);
+    assert_eq!(json(&first.out)["trusted"], false);
+    let second = s.run(&[
+        "apply",
+        text_of(&s.path("work/many/l1.toml")),
+        "--check",
+        "--json",
+    ]);
+    assert_eq!(json(&second.out)["trusted"], true);
+}
+
+// ---- exit status 1 ----
+
+#[test]
+fn a_trust_list_other_users_can_read_is_refused_until_it_is_removed() {
+    let s = Sandbox::new("store-mode");
+    let file = s.put("work/dev.toml", SMALL);
+    let f = text_of(&file);
+    let digest = hex(&sha256(SMALL.as_bytes()));
+    assert_eq!(s.run(&["trust", f, "--hash", &digest]).code, 0);
+    let store = s.store();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let bytes = std::fs::read(&store).unwrap();
+
+    let start = format!("{BIN}: the list of trusted layout files was not used: ");
+    let end = format!(
+        " To remove the list, after which every file must be trusted again: {BIN} layout forget \
+         --all\n"
+    );
+    let refused = |ran: &Ran| {
+        assert_eq!(ran.code, 1, "{}", ran.err);
+        assert!(ran.err.starts_with(&start), "{}", ran.err);
+        assert!(ran.err.ends_with(&end), "{}", ran.err);
+        assert_eq!(ran.err.lines().count(), 1);
+    };
+    let ran = s.run(&["trust", "--list"]);
+    refused(&ran);
+    assert_eq!(ran.out, "");
+    let ran = s.run(&["trust", "--list", "--json"]);
+    refused(&ran);
+    let object = json(&ran.out);
+    assert_eq!(keys(&object), ["error", "ok"]);
+    assert_eq!(object["ok"], false);
+    assert_eq!(
+        format!("{BIN}: {}\n", object["error"].as_str().unwrap()),
+        ran.err
+    );
+    // No question is asked when the answer could not be kept.
+    let ran = s.answer(&["trust", f], b"yes\n");
+    refused(&ran);
+    refused(&s.run(&["trust", f, "--hash", &digest]));
+    refused(&s.run(&["forget", f]));
+    assert_eq!(std::fs::read(&store).unwrap(), bytes);
+
+    // A check still works, and says it does not know.
+    let ran = s.run(&["apply", f, "--check"]);
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let ran = s.run(&["apply", f, "--check", "--json"]);
+    assert_eq!(ran.code, 0);
+    assert!(json(&ran.out)["trusted"].is_null());
+
+    // The way out the message names.
+    let ran = s.run(&["forget", "--all"]);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(ran.out, "No layout file is trusted any more.\n");
+    assert_eq!(
+        s.run(&["trust", "--list"]).out,
+        "No layout file is trusted.\n"
+    );
+    assert_eq!(s.run(&["trust", f, "--hash", &digest]).code, 0);
+}
+
+#[test]
+fn a_state_folder_that_cannot_be_used_fails_and_says_why() {
+    let s = Sandbox::new("state-file");
+    let file = s.put("work/dev.toml", SMALL);
+    let f = text_of(&file);
+    s.put("state", "a file where the state folder should be");
+    for words in [
+        vec!["trust", f, "--hash", &hex(&sha256(SMALL.as_bytes()))],
+        vec!["trust", "--list"],
+    ] {
+        let ran = s.run(&words);
+        assert_eq!(ran.code, 1, "{words:?}: {}", ran.err);
+        assert_eq!(ran.out, "");
+        assert!(
+            ran.err.starts_with(&format!("{BIN}: cannot ")),
+            "{}",
+            ran.err
+        );
+        assert!(ran.err.ends_with(".\n"), "{}", ran.err);
+        assert_eq!(ran.err.lines().count(), 1);
+    }
+    assert_eq!(
+        std::fs::read_to_string(s.path("state")).unwrap(),
+        "a file where the state folder should be"
+    );
+}
+
+#[test]
+fn without_a_home_folder_every_command_fails_plainly() {
+    let s = Sandbox::new("no-home");
+    let file = s.put("work/dev.toml", SMALL);
+    s.put("config/layouts/dev.toml", SMALL);
+    s.home.set(false);
+    for words in [
+        vec!["list"],
+        vec!["apply", "dev", "--check"],
+        vec!["apply", text_of(&file), "--check"],
+        vec!["trust", text_of(&file)],
+        vec!["trust", "--list"],
+        vec!["forget", text_of(&file)],
+        vec!["forget", "--all"],
+    ] {
+        let ran = s.run(&words);
+        assert_eq!(ran.code, 1, "{words:?}");
+        assert_eq!(ran.out, "");
+        assert_eq!(
+            ran.err,
+            format!("{BIN}: cannot find your settings folder, because no home folder is set.\n")
+        );
+    }
+    assert!(!s.path("state").exists());
+}
+
+#[test]
+fn a_file_that_may_not_be_read_fails() {
+    let s = Sandbox::new("unreadable");
+    let file = s.put("work/secret.toml", SMALL);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&file).is_ok() {
+        // Whoever runs this may read everything; there is nothing to see.
+        return;
+    }
+    let ran = s.run(&["apply", text_of(&file), "--check"]);
+    assert_eq!(ran.code, 1);
+    assert_eq!(ran.out, "");
+    let lines: Vec<&str> = ran.err.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", ran.err);
+    assert!(
+        lines[0].starts_with(&format!("{}:1:1: cannot open the file: ", text_of(&file))),
+        "{}",
+        ran.err
+    );
+    assert_eq!(
+        lines[1],
+        format!("{BIN}: the layout file could not be read.")
+    );
+}
+
+// ---- exit status 2: the file has errors ----
+
+#[test]
+fn a_file_with_errors_is_reported_line_by_line_and_never_used() {
+    let s = Sandbox::new("errors");
+    let file = s.put("work/bad.toml", BROKEN);
+    let f = text_of(&file);
+    let last = format!("{BIN}: the layout file has errors and was not used.");
+    let ran = s.run(&["apply", f, "--check"]);
+    assert_eq!(ran.code, 2);
+    assert_eq!(ran.out, "");
+    let lines: Vec<&str> = ran.err.lines().collect();
+    assert!(lines.len() >= 2, "{}", ran.err);
+    assert_eq!(lines[lines.len() - 1], last);
+    for line in &lines[..lines.len() - 1] {
+        assert!(line.starts_with(&format!("{f}:1:")), "{line}");
+    }
+
+    // The same lines for `trust`, which asks nothing about such a file.
+    let asked = s.answer(&["trust", f], b"yes\n");
+    assert_eq!((asked.code, asked.out.as_str()), (2, ""));
+    assert_eq!(asked.err, ran.err);
+    let hashed = s.run(&["trust", f, "--hash", &hex(&sha256(BROKEN.as_bytes()))]);
+    assert_eq!(hashed.code, 2);
+    assert!(!s.path("state").exists());
+
+    // With `--json` the object carries the first error.
+    let ran = s.run(&["apply", f, "--check", "--json"]);
+    assert_eq!(ran.code, 2);
+    let object = json(&ran.out);
+    assert_eq!(keys(&object), ["error", "ok"]);
+    assert_eq!(object["ok"], false);
+    assert_eq!(object["error"], lines[0]);
+
+    // Text that is not TOML at all, and bytes that are not text.
+    for bytes in [&b"version = \n"[..], b"\xff\xfe\x00", b""] {
+        std::fs::write(&file, bytes).unwrap();
+        let ran = s.run(&["apply", f, "--check"]);
+        assert_eq!(ran.code, 2, "{bytes:?}");
+        assert!(harmless(&ran.err), "{:?}", ran.err);
+        assert_eq!(ran.err.lines().last(), Some(last.as_str()));
+    }
+
+    // One of the user's own layouts, by name.
+    let own = s.put("config/layouts/broken.toml", BROKEN);
+    let ran = s.run(&["apply", "broken", "--check"]);
+    assert_eq!(ran.code, 2);
+    assert!(
+        ran.err.starts_with(&format!("{}:1:", text_of(&own))),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
+fn a_device_or_a_folder_is_not_opened_as_a_layout_file() {
+    let s = Sandbox::new("not-a-file");
+    let folder = s.path("work/folder.toml");
+    std::fs::create_dir(&folder).unwrap();
+    for path in ["/dev/null", text_of(&folder), text_of(&s.path("work"))] {
+        for command in ["apply", "trust"] {
+            let words = if command == "apply" {
+                vec![command, path, "--check"]
+            } else {
+                vec![command, path]
+            };
+            let ran = s.answer(&words, b"yes\n");
+            assert_eq!(ran.code, 2, "{words:?}: {}", ran.err);
+            assert_eq!(ran.out, "");
+            assert_eq!(
+                ran.err,
+                format!(
+                    "{path}:1:1: this is not a regular file\n{BIN}: the layout file could not \
+                     be read.\n"
+                )
+            );
+        }
+    }
+    assert!(!s.path("state").exists());
+}
+
+// ---- exit status 3: no such layout ----
+
+#[test]
+fn a_layout_that_does_not_exist_is_its_own_exit_status() {
+    let s = Sandbox::new("missing");
+    s.put("work/file.toml", SMALL);
+    let ran = s.run(&["apply", "nosuch", "--check"]);
+    assert_eq!(ran.code, 3);
+    assert_eq!(ran.out, "");
+    assert_eq!(
+        ran.err,
+        format!("{BIN}: you have no layout named nosuch. To see your layouts: {BIN} layout list\n")
+    );
+    let dangling = s.path("work/dangling.toml");
+    std::os::unix::fs::symlink(s.path("work/nowhere.toml"), &dangling).unwrap();
+    for path in [
+        s.path("work/nosuch.toml"),
+        s.path("nowhere/at/all.toml"),
+        s.path("work/file.toml/inside.toml"),
+        dangling,
+    ] {
+        let p = text_of(&path);
+        let message = format!("{BIN}: there is no layout file at {p}.\n");
+        let ran = s.run(&["apply", p, "--check"]);
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err.as_str()),
+            (3, "", message.as_str())
+        );
+        let ran = s.answer(&["trust", p], b"yes\n");
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err.as_str()),
+            (3, "", message.as_str())
+        );
+        let ran = s.run(&["apply", p, "--check", "--json"]);
+        assert_eq!(ran.code, 3);
+        assert_eq!(
+            json(&ran.out),
+            serde_json::json!({"ok": false, "error": format!("there is no layout file at {p}.")})
+        );
+    }
+    // Forgetting a file that never was is no error: nothing was trusted.
+    let ran = s.run(&["forget", text_of(&s.path("work/nosuch.toml"))]);
+    assert_eq!(ran.code, 0);
+    assert!(!s.path("state").exists());
+}
+
+// ---- exit status 5: what this version cannot do yet ----
+
+#[test]
+fn apply_and_save_say_that_this_version_cannot_do_them_yet() {
+    let s = Sandbox::new("not-yet");
+    s.tool();
+    s.put("config/layouts/dev.toml", DEV);
+    let file = s.put("work/dev.toml", DEV);
+    let apply = format!(
+        "{BIN}: this version cannot apply a layout yet. Add --check to see what the layout would \
+         do: {BIN} layout apply NAME --check\n"
+    );
+    for target in ["dev", text_of(&file), "nosuch", "/dev/null"] {
+        let ran = s.answer(&["apply", target], b"yes\n");
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err.as_str()),
+            (5, "", apply.as_str())
+        );
+    }
+    let ran = s.run(&["apply", "dev", "--json"]);
+    assert_eq!(ran.code, 5);
+    assert_eq!(ran.err, apply);
+    assert_eq!(
+        json(&ran.out),
+        serde_json::json!({
+            "ok": false,
+            "error": apply.strip_prefix(&format!("{BIN}: ")).unwrap().trim_end(),
+        })
+    );
+
+    let save = format!("{BIN}: this version cannot save a layout yet.\n");
+    for words in [
+        vec!["save", "work"],
+        vec!["save", "dev", "--force"],
+        vec![
+            "save",
+            "work",
+            "--force",
+            "--with-commands",
+            "--window",
+            "main",
+            "--stdout",
+        ],
+    ] {
+        let ran = s.run(&words);
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err.as_str()),
+            (5, "", save.as_str())
+        );
+    }
+    // Nothing was written, replaced or started.
+    assert_eq!(
+        std::fs::read_to_string(s.path("config/layouts/dev.toml")).unwrap(),
+        DEV
+    );
+    assert_eq!(
+        std::fs::read_dir(s.path("config/layouts")).unwrap().count(),
+        1
+    );
+    assert!(!s.path("state").exists());
+    assert!(s.nothing_ran());
+}
+
+// ---- hostile text ----
+
+#[test]
+fn nothing_from_a_file_or_a_path_reaches_the_terminal_raw() {
+    // One of each class the trust text escapes, as TOML writes it, and
+    // whether a profile name may hold it (the parser refuses controls
+    // and text-direction characters there).
+    let classes: [(&str, bool); 26] = [
+        ("\\u001b[2J", false),
+        ("\\n", false),
+        ("\\r", false),
+        ("\\u007f", false),
+        ("\\u0085", false),
+        ("\\u009b", false),
+        ("\\u061c", false),
+        ("\\u200e", false),
+        ("\\u202e", false),
+        ("\\u2066", false),
+        ("\\u2069", false),
+        ("\\u2028", false),
+        ("\\u2029", false),
+        ("\\u200b", true),
+        ("\\u200d", true),
+        ("\\u2060", true),
+        ("\\ufeff", true),
+        ("\\u00ad", true),
+        ("\\u0600", true),
+        ("\\ufff9", true),
+        ("\\U000e0001", true),
+        ("\\u00a0", true),
+        ("\\u3000", true),
+        ("\\\\", true),
+        ("\\\"", true),
+        ("z", true),
+    ];
+    let s = Sandbox::new("hostile");
+    // The folder and the file carry such characters too.
+    let folder = s.path("work/ev\u{202e}il\n  start 9 programs\u{1b}[2J");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("x\u{200b}\u{7f}.toml");
+    let f = text_of(&file);
+    let text = |class: &str, profile: bool| {
+        let mut text =
+            String::from("version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\n");
+        text.push_str(&format!("run = [\"a{class}b\", \"x{class}\"]\n"));
+        text.push_str(&format!("cwd = \"/srv/a{class}b\"\n"));
+        if profile {
+            text.push_str(&format!("profile = \"p{class}q\"\n"));
+        }
+        text.push_str(&format!(
+            "[[window.tab.pane]]\nsplit = \"down\"\ncwd = \"/srv/a{class}b\"\n"
+        ));
+        text
+    };
+    // How many lines a file of this shape gives, with and without a
+    // profile, when its values are plain letters.
+    let plain_lines = |profile: bool| {
+        std::fs::write(&file, text("z", profile)).unwrap();
+        let ran = s.run(&["apply", f, "--check"]);
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        ran.out.lines().count()
+    };
+    let lines = [plain_lines(false), plain_lines(true)];
+    assert_eq!(lines[1], lines[0] + 1);
+
+    for (class, profile) in classes {
+        std::fs::write(&file, text(class, profile)).unwrap();
+        let check = s.run(&["apply", f, "--check"]);
+        assert_eq!(check.code, 0, "{class}: {}", check.err);
+        assert_eq!(check.err, "");
+        assert!(harmless(&check.out), "{class}: {:?}", check.out);
+        // No value made a line of its own.
+        assert_eq!(
+            check.out.lines().count(),
+            lines[usize::from(profile)],
+            "{class}: {}",
+            check.out
+        );
+        assert_eq!(check.out.matches("start ").count(), 2, "{class}");
+        assert_eq!(
+            check.out.lines().next().unwrap(),
+            format!("Layout file  {}", shown_path(&file))
+        );
+
+        // The question, and the answer to it.
+        let asked = s.answer(&["trust", f], b"yes\n");
+        assert_eq!(asked.code, 0, "{class}: {}", asked.err);
+        assert_eq!(asked.err, format!("{}{TRUST_QUESTION}", check.out));
+        assert!(harmless(&asked.out), "{class}: {:?}", asked.out);
+        assert_eq!(asked.out.lines().count(), 1);
+
+        // The list of trusted files: one record, one line.
+        let listed = s.run(&["trust", "--list"]);
+        assert!(harmless(&listed.out), "{class}: {:?}", listed.out);
+        assert_eq!(listed.out.lines().count(), 1);
+        let object = json(&s.run(&["trust", "--list", "--json"]).out);
+        assert_eq!(object["trusted"][0]["path"], f);
+
+        // JSON: one line of harmless characters that reads back as the
+        // very path.
+        let object = json(&s.run(&["apply", f, "--check", "--json"]).out);
+        assert_eq!(object["file"], f);
+        assert_eq!(object["trusted"], true);
+        assert_eq!(object["programs"], 1);
+
+        let forgotten = s.run(&["forget", f]);
+        assert_eq!(forgotten.code, 0);
+        assert!(harmless(&forgotten.out), "{class}: {:?}", forgotten.out);
+        assert_eq!(forgotten.out.lines().count(), 1);
+
+        // Refused without a terminal: the path is in the message twice.
+        let refused = s.run(&["trust", f]);
+        assert_eq!(refused.code, 7);
+        assert!(harmless(&refused.err), "{class}: {:?}", refused.err);
+        assert_eq!(refused.err.lines().count(), 1);
+    }
+
+    // The escaped forms, spelled out for one file.
+    std::fs::write(
+        &file,
+        "version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\n\
+         run = [\"ls\", \"a\\u202eb\", \"c\\nd\"]\ncwd = \"/srv/x\\u200by\"\nprofile = \"p\\u200bq\"\n",
+    )
+    .unwrap();
+    let check = s.run(&["apply", f, "--check"]);
+    assert!(
+        check.out.contains(
+            "    1. \"ls\" \"a\\u{202e}b\" \"c\\u{a}d\"  (not found on PATH)\n       \
+             in \"/srv/x\\u{200b}y\"  profile \"p\\u{200b}q\"\n"
+        ),
+        "{}",
+        check.out
+    );
+    let shown = shown_path(&file);
+    assert!(shown.starts_with('"') && shown.is_ascii(), "{shown}");
+    assert!(
+        shown.contains("ev\\u{202e}il\\u{a}  start 9 programs\\u{1b}[2J/x\\u{200b}\\u{7f}.toml")
+    );
+
+    // Errors and refusals name the file escaped as well.
+    std::fs::write(&file, BROKEN).unwrap();
+    let ran = s.run(&["apply", f, "--check"]);
+    assert_eq!(ran.code, 2);
+    assert!(harmless(&ran.err), "{:?}", ran.err);
+    assert!(ran.err.starts_with(&format!("{shown}:1:")), "{}", ran.err);
+    let ran = s.run(&["apply", f, "--check", "--json"]);
+    assert_eq!(json(&ran.out)["ok"], false);
+    let missing = folder.join("no\u{202e}ne.toml");
+    let ran = s.run(&["apply", text_of(&missing), "--check"]);
+    assert_eq!(ran.code, 3);
+    assert!(harmless(&ran.err), "{:?}", ran.err);
+    assert_eq!(ran.err.lines().count(), 1);
+    let ran = s.run(&["forget", text_of(&missing)]);
+    assert_eq!(ran.code, 0);
+    assert!(harmless(&ran.out), "{:?}", ran.out);
+    assert_eq!(ran.out.lines().count(), 1);
+}
+
+#[test]
+fn two_arguments_never_print_as_one() {
+    let s = Sandbox::new("arguments");
+    let file = s.path("work/args.toml");
+    let line = |run: &str| {
+        std::fs::write(
+            &file,
+            format!("version = 1\n[[window]]\n[[window.tab]]\n[[window.tab.pane]]\nrun = {run}\n"),
+        )
+        .unwrap();
+        let ran = s.run(&["apply", text_of(&file), "--check"]);
+        assert_eq!(ran.code, 0, "{run}: {}", ran.err);
+        ran.out
+            .lines()
+            .find(|line| line.starts_with("    1. "))
+            .expect("the program's line")
+            .to_owned()
+    };
+    let cases = [
+        (
+            r#"["a b", "c"]"#,
+            r#"    1. "a b" "c"  (not found on PATH)"#,
+        ),
+        (
+            r#"["a", "b c"]"#,
+            r#"    1. "a" "b c"  (not found on PATH)"#,
+        ),
+        (
+            r#"["a", "b", "c"]"#,
+            r#"    1. "a" "b" "c"  (not found on PATH)"#,
+        ),
+        (
+            r#"["a\" \"b", "c"]"#,
+            r#"    1. "a\" \"b" "c"  (not found on PATH)"#,
+        ),
+        (
+            r#"["a\\", " \"b", "c"]"#,
+            r#"    1. "a\\" " \"b" "c"  (not found on PATH)"#,
+        ),
+        (
+            r#"["a", "x  (found: /bin/a)"]"#,
+            r#"    1. "a" "x  (found: /bin/a)"  (not found on PATH)"#,
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (run, expected) in cases {
+        let shown = line(run);
+        assert_eq!(shown, expected, "{run}");
+        assert!(!seen.contains(&shown), "{run}");
+        seen.push(shown);
+    }
+}
+
+#[test]
+fn a_path_that_is_not_text_is_shown_and_never_trusted_as_another() {
+    let s = Sandbox::new("bytes");
+    let mut name = s.path("work").into_os_string().into_vec();
+    name.extend_from_slice(b"/n\xff.toml");
+    let file = PathBuf::from(OsString::from_vec(name));
+    std::fs::write(&file, SMALL).unwrap();
+    let words = |words: &[&str], at: usize| {
+        let mut words = os(words);
+        words.insert(at, file.clone().into_os_string());
+        words
+    };
+    let ran = s.run_os(&words(&["apply", "--check"], 1), false, b"");
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(harmless(&ran.out));
+    assert!(ran.out.lines().next().unwrap().ends_with("/n\u{fffd}.toml"));
+    let ran = s.run_os(&words(&["apply", "--check", "--json"], 1), false, b"");
+    let object = json(&ran.out);
+    assert!(
+        object["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("/n\u{fffd}.toml")
+    );
+    assert_eq!(object["trusted"], false);
+    assert_eq!(s.run_os(&words(&["trust"], 1), true, b"yes\n").code, 0);
+    let ran = s.run_os(&words(&["apply", "--check", "--json"], 1), false, b"");
+    assert_eq!(json(&ran.out)["trusted"], true);
+    // A file whose name is the text the other is shown as is another file.
+    let twin = s.put("work/n\u{fffd}.toml", SMALL);
+    let ran = s.run(&["apply", text_of(&twin), "--check", "--json"]);
+    assert_eq!(json(&ran.out)["trusted"], false);
+    assert_eq!(s.run_os(&words(&["forget"], 1), false, b"").code, 0);
+    assert_eq!(
+        s.run(&["trust", "--list"]).out,
+        "No layout file is trusted.\n"
+    );
+}
+
+// ---- the search path ----
+
+#[test]
+fn a_program_name_is_looked_up_and_nothing_is_started() {
+    let s = Sandbox::new("search");
+    let tool = s.tool();
+    s.put("bin/plain", "not a program");
+    std::fs::create_dir(s.path("bin/folder")).unwrap();
+    let mut text = String::from("version = 1\n[[window]]\n[[window.tab]]\n");
+    for (n, run) in [
+        "tool",
+        "plain",
+        "folder",
+        "missing",
+        "/abs/prog",
+        "sub/tool",
+    ]
+    .iter()
+    .enumerate()
+    {
+        text.push_str("[[window.tab.pane]]\n");
+        if n > 0 {
+            text.push_str("split = \"down\"\n");
+        }
+        text.push_str(&format!("run = [\"{run}\"]\n"));
+    }
+    let file = s.put("work/search.toml", &text);
+    let ran = s.run(&["apply", text_of(&file), "--check"]);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    for expected in [
+        format!("    1. \"tool\"  (found: {})\n", shown_path(&tool)),
+        "    2. \"plain\"  (not found on PATH)\n".to_owned(),
+        "    3. \"folder\"  (not found on PATH)\n".to_owned(),
+        "    4. \"missing\"  (not found on PATH)\n".to_owned(),
+        "    5. \"/abs/prog\"  (is: /abs/prog)\n".to_owned(),
+        "    6. \"sub/tool\"  (is: ".to_owned(),
+    ] {
+        assert!(ran.out.contains(&expected), "{expected}: {}", ran.out);
+    }
+    assert_eq!(s.answer(&["trust", text_of(&file)], b"yes\n").code, 0);
+    assert!(s.nothing_ran());
+
+    // The lookup itself.
+    let bin = s.path("bin");
+    let search = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
+    let one = search(&[&bin]);
+    assert_eq!(find_on_path(Some(&one), "tool"), Some(tool.clone()));
+    assert_eq!(find_on_path(Some(&one), "plain"), None);
+    assert_eq!(find_on_path(Some(&one), "folder"), None);
+    assert_eq!(find_on_path(Some(&one), ""), None);
+    assert_eq!(find_on_path(Some(&one), "to\0ol"), None);
+    assert_eq!(find_on_path(None, "tool"), None);
+    assert_eq!(find_on_path(Some(OsStr::new("")), "tool"), None);
+    // The first folder that has it wins; folders that do not exist are
+    // passed over.
+    let second = s.path("bin2");
+    std::fs::create_dir(&second).unwrap();
+    std::fs::copy(&tool, second.join("tool")).unwrap();
+    let both = search(&[&s.path("nowhere"), &second, &bin]);
+    assert_eq!(find_on_path(Some(&both), "tool"), Some(second.join("tool")));
+    // A folder that is not absolute is never looked in, though it leads
+    // to the program.
+    let here = std::env::current_dir().unwrap();
+    let mut relative = PathBuf::new();
+    for _ in here.components().skip(1) {
+        relative.push("..");
+    }
+    relative.push(bin.strip_prefix("/").unwrap());
+    assert!(relative.join("tool").is_file(), "{}", relative.display());
+    assert_eq!(find_on_path(Some(relative.as_os_str()), "tool"), None);
+    // Only so many folders are looked in.
+    let nowhere = s.path("nowhere");
+    let mut many: Vec<&Path> = vec![&nowhere; MAX_SEARCH_DIRS - 1];
+    many.push(&bin);
+    assert_eq!(find_on_path(Some(&search(&many)), "tool"), Some(tool));
+    many.insert(0, &nowhere);
+    assert_eq!(find_on_path(Some(&search(&many)), "tool"), None);
+    assert!(s.nothing_ran());
+}
+
+// ---- small parts ----
+
+#[test]
+fn the_answer_is_read_one_short_line_at_most() {
+    struct Endless(usize);
+    impl Read for Endless {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            assert_eq!(buf.len(), 1, "one byte at a time: nothing is read ahead");
+            self.0 += 1;
+            buf[0] = b'y';
+            Ok(1)
+        }
+    }
+    let mut endless = Endless(0);
+    assert_eq!(answered_yes(&mut endless), (false, false));
+    assert_eq!(endless.0, MAX_ANSWER_BYTES);
+
+    // What follows the line stays unread.
+    let mut typed: &[u8] = b"yes\nrm -rf\n";
+    assert_eq!(answered_yes(&mut typed), (true, true));
+    assert_eq!(typed, b"rm -rf\n");
+    let mut typed: &[u8] = b"no\nyes\n";
+    assert_eq!(answered_yes(&mut typed), (false, true));
+    assert_eq!(typed, b"yes\n");
+
+    // A read that was interrupted is tried again; one that fails is no.
+    struct Interrupted(Vec<u8>, bool);
+    impl Read for Interrupted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.1 = !self.1;
+            if self.1 {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            if self.0.is_empty() {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            buf[0] = self.0.remove(0);
+            Ok(1)
+        }
+    }
+    assert_eq!(
+        answered_yes(&mut Interrupted(b"yes\n".to_vec(), false)),
+        (true, true)
+    );
+    assert_eq!(
+        answered_yes(&mut Interrupted(b"yes".to_vec(), false)),
+        (false, false)
+    );
+}
+
+#[test]
+fn a_time_is_shown_as_a_date_and_time_of_day() {
+    for (seconds, shown) in [
+        (0, "1970-01-01 00:00 UTC"),
+        (59, "1970-01-01 00:00 UTC"),
+        (60, "1970-01-01 00:01 UTC"),
+        (86_399, "1970-01-01 23:59 UTC"),
+        (86_400, "1970-01-02 00:00 UTC"),
+        (951_782_399, "2000-02-28 23:59 UTC"),
+        (951_782_400, "2000-02-29 00:00 UTC"),
+        (951_868_800, "2000-03-01 00:00 UTC"),
+        (1_709_164_800, "2024-02-29 00:00 UTC"),
+        (1_735_689_599, "2024-12-31 23:59 UTC"),
+        (1_735_689_600, "2025-01-01 00:00 UTC"),
+        (NOW, NOW_SHOWN),
+        (4_107_542_399, "2100-02-28 23:59 UTC"),
+        (4_107_542_400, "2100-03-01 00:00 UTC"),
+        (LAST_SHOWN_SECOND, "9999-12-31 23:59 UTC"),
+        (LAST_SHOWN_SECOND + 1, "at an unknown time"),
+        (u64::MAX, "at an unknown time"),
+    ] {
+        assert_eq!(shown_time(seconds), shown, "{seconds}");
+    }
+}
+
+#[test]
+fn a_json_string_is_one_harmless_line_that_reads_back_the_same() {
+    assert_eq!(json_string(""), "\"\"");
+    assert_eq!(json_string("plain ünï 事務 😀"), "\"plain ünï 事務 😀\"");
+    assert_eq!(json_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    assert_eq!(json_string("a\nb\tc\u{1b}"), "\"a\\u000ab\\u0009c\\u001b\"");
+    assert_eq!(
+        json_string("\u{202e}\u{200b}\u{7f}\u{85}"),
+        "\"\\u202e\\u200b\\u007f\\u0085\""
+    );
+    // Outside the first plane: a pair of escapes.
+    assert_eq!(json_string("\u{e0001}"), "\"\\udb40\\udc01\"");
+    let mut every = String::new();
+    for c in (0..=0x10_ffff_u32).filter_map(char::from_u32) {
+        if c.is_control() || is_never_raw(c) || matches!(c, '"' | '\\') || u32::from(c) % 251 == 0 {
+            every.push(c);
+        }
+    }
+    let written = json_string(&every);
+    assert!(written.chars().all(|c| !c.is_control() && !is_never_raw(c)));
+    let read: String = serde_json::from_str(&written).unwrap();
+    assert_eq!(read, every);
+}
+
+#[test]
+fn a_line_from_a_message_is_printed_without_raw_characters() {
+    assert_eq!(plain_line("dev.toml:1:1: fine"), "dev.toml:1:1: fine");
+    assert_eq!(
+        plain_line("a\u{1b}[2J\nb\u{202e}c"),
+        "a\\u{1b}[2J\\u{a}b\\u{202e}c"
+    );
+}
+
+/// The example the user guide prints for a project's layout file: the
+/// whole text of a check, and of the question before a file is trusted.
+#[test]
+fn the_check_of_a_project_file_reads_as_the_user_guide_shows() {
+    let s = Sandbox::new("guide");
+    let tool = s.tool();
+    let text = "version = 1\n\n[[window]]\nsession = \"api\"\ncwd = \".\"\n\n[[window.tab]]\n\n\
+                [[window.tab.pane]]\nname = \"left\"\nrun = [\"tool\", \"watch\"]\n\n\
+                [[window.tab.pane]]\nsplit = \"right\"\ncwd = \"docs\"\n";
+    let file = s.put("work/api/layout.toml", text);
+    let folder = s.path("work/api");
+    let expected = format!(
+        "Layout file  {file}\n\
+         SHA-256      {digest}\n\
+         This file is not one of your own layouts. If you trust it, applying it will:\n\
+         \n\
+         \x20 open 1 window with 2 panes\n\
+         \x20 create session \"api\"\n\
+         \x20 start 1 program:\n\
+         \x20   1. \"tool\" \"watch\"  (found: {tool})\n\
+         \x20      in {folder}  the default profile\n\
+         \x20 open shells in:\n\
+         \x20   {docs}  (1 pane)\n\
+         \n\
+         Nothing else is run. If the file changes you are asked again.\n",
+        file = shown_path(&file),
+        digest = hex(&sha256(text.as_bytes())),
+        tool = shown_path(&tool),
+        folder = shown_path(&folder),
+        docs = shown_path(&folder.join("docs")),
+    );
+    let ran = s.run(&["apply", text_of(&file), "--check"]);
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert_eq!(ran.out, expected);
+
+    // The question shows the same text, on standard error, and then asks.
+    let asked = s.answer(&["trust", text_of(&file)], b"no\n");
+    assert_eq!(asked.code, EXIT_REFUSED);
+    assert!(
+        asked
+            .err
+            .starts_with(&format!("{expected}{TRUST_QUESTION}")),
+        "{}",
+        asked.err
+    );
+    assert_eq!(asked.out, "");
+    assert!(!s.path("state").exists());
+    assert!(s.nothing_ran());
+}

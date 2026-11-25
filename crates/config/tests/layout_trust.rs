@@ -14,11 +14,12 @@ use std::path::{Path, PathBuf};
 
 use common::TempDir;
 use crabitty_config::layout::{
-    self, LayoutKind, LayoutSource, LayoutSummary, TRUST_QUESTION, is_never_raw, list_user_layouts,
-    parse_layout, read_layout_file, trust_prompt, trust_summary, user_layout_path,
+    self, LayoutKind, LayoutSource, LayoutSummary, TRUST_QUESTION, check_summary, is_never_raw,
+    list_user_layouts, parse_layout, read_layout_file, trust_prompt, trust_summary,
+    user_layout_path,
 };
 use crabitty_config::layout_trust::{
-    MAX_RECORDS, Refusal, TrustError, TrustKey, TrustStore, hex, sha256,
+    LOCK_FILE, LOCK_WAIT, MAX_RECORDS, Refusal, TrustError, TrustKey, TrustStore, hex, sha256,
 };
 
 const FILE: &[u8] = b"version = 1\n[[window]]\n";
@@ -88,9 +89,12 @@ fn a_file_is_trusted_at_its_path_with_its_bytes_and_nothing_else() {
     assert_eq!(records[0].file_hash, sha256(FILE));
     assert_eq!(records[0].path_hash, sha256(b"/work/proj/dev.toml"));
 
-    // The store is private, and no temporary file is left beside it.
+    // The store is private, and no temporary file is left beside it:
+    // only the empty private file a change holds its lock on.
     assert_eq!(mode_of(store.path()), 0o600);
-    assert_eq!(names_in(dir.path()), ["layout-trust"]);
+    assert_eq!(names_in(dir.path()), [LOCK_FILE, "layout-trust"]);
+    assert_eq!(mode_of(&dir.join(LOCK_FILE)), 0o600);
+    assert_eq!(std::fs::read(dir.join(LOCK_FILE)).unwrap(), b"");
 }
 
 #[test]
@@ -115,6 +119,10 @@ fn forgetting_one_file_or_all() {
     let b = Path::new("/work/b.toml");
     assert_eq!(store.forget(a), Ok(false), "no store yet");
     assert_eq!(store.forget_all(), Ok(false));
+    assert!(
+        names_in(dir.path()).is_empty(),
+        "nothing to forget makes nothing"
+    );
     store.trust(&TrustKey::new(a, FILE), 1).unwrap();
     store.trust(&TrustKey::new(b, FILE), 2).unwrap();
 
@@ -126,7 +134,7 @@ fn forgetting_one_file_or_all() {
 
     assert_eq!(store.forget_all(), Ok(true));
     assert_eq!(store.is_trusted(&TrustKey::new(b, FILE)), Ok(false));
-    assert!(names_in(dir.path()).is_empty());
+    assert_eq!(names_in(dir.path()), [LOCK_FILE]);
 }
 
 #[test]
@@ -157,6 +165,119 @@ fn the_257th_record_drops_the_oldest() {
     assert_eq!(store.list().unwrap().len(), 256);
 }
 
+/// Several changes at the same moment: each reads the store, adds its
+/// record and writes the store back, so without the lock a change would
+/// write over another's. Every handle has its own open lock file, as
+/// separate processes have.
+#[test]
+fn changes_at_the_same_moment_all_leave_their_record() {
+    let dir = TempDir::new("trust-race");
+    let (threads, each) = (8, 16);
+    let handles: Vec<_> = (0..threads)
+        .map(|t| {
+            let state = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                let store = TrustStore::new(&state);
+                for n in 0..each {
+                    let path = format!("/work/{t}/{n}.toml");
+                    store
+                        .trust(&TrustKey::new(Path::new(&path), FILE), 1)
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let store = TrustStore::new(dir.path());
+    let records = store.list().unwrap();
+    assert_eq!(records.len(), threads * each);
+    for t in 0..threads {
+        for n in 0..each {
+            let path = format!("/work/{t}/{n}.toml");
+            assert!(records.iter().any(|r| r.path == path), "{path} was lost");
+        }
+    }
+    // Forgetting at the same moment loses nothing either.
+    let handles: Vec<_> = (0..threads)
+        .map(|t| {
+            let state = dir.path().to_path_buf();
+            std::thread::spawn(move || {
+                let store = TrustStore::new(&state);
+                for n in 0..each {
+                    let path = format!("/work/{t}/{n}.toml");
+                    assert_eq!(store.forget(Path::new(&path)), Ok(true));
+                }
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert_eq!(store.list(), Ok(Vec::new()));
+}
+
+/// While another process holds the lock, a change waits, then gives up
+/// and changes nothing; reading never waits; forgetting everything still
+/// removes the store.
+#[test]
+fn a_held_lock_refuses_a_change_and_nothing_else() {
+    let dir = TempDir::new("trust-busy");
+    let store = TrustStore::new(dir.path());
+    let a = TrustKey::new(Path::new("/work/a.toml"), FILE);
+    let b = TrustKey::new(Path::new("/work/b.toml"), FILE);
+    store.trust(&a, 1).unwrap();
+    let bytes = std::fs::read(store.path()).unwrap();
+
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join(LOCK_FILE))
+        .unwrap();
+    held.lock().unwrap();
+    let before = std::time::Instant::now();
+    assert_eq!(store.trust(&b, 2), Err(TrustError::Busy));
+    assert!(before.elapsed() >= LOCK_WAIT);
+    assert_eq!(
+        store.forget(Path::new("/work/a.toml")),
+        Err(TrustError::Busy)
+    );
+    assert_eq!(std::fs::read(store.path()).unwrap(), bytes);
+    assert_eq!(store.is_trusted(&a), Ok(true));
+    assert_eq!(store.list().unwrap().len(), 1);
+    assert_eq!(
+        TrustError::Busy.to_string(),
+        "another program is changing the list of trusted layout files; nothing was changed"
+    );
+    assert_eq!(store.forget_all(), Ok(true));
+    assert_eq!(store.is_trusted(&a), Ok(false));
+
+    // Let go, a change goes through again.
+    drop(held);
+    store.trust(&b, 3).unwrap();
+    assert_eq!(store.is_trusted(&b), Ok(true));
+}
+
+/// A link under the lock's name is not followed, and the change is
+/// refused without writing anything.
+#[test]
+fn a_linked_lock_file_is_refused() {
+    let dir = TempDir::new("trust-lock-link");
+    let state = dir.join("state");
+    std::fs::create_dir(&state).unwrap();
+    let target = dir.join("target");
+    std::fs::write(&target, b"keep").unwrap();
+    std::os::unix::fs::symlink(&target, state.join(LOCK_FILE)).unwrap();
+    let store = TrustStore::new(&state);
+    let key = TrustKey::new(Path::new("/work/a.toml"), FILE);
+    assert!(matches!(
+        store.trust(&key, 1),
+        Err(TrustError::Io { what, .. }) if what == "lock the list of trusted layout files"
+    ));
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    assert_eq!(names_in(&state), [LOCK_FILE]);
+}
+
 #[test]
 fn a_store_others_can_read_is_refused_and_left_alone() {
     let dir = TempDir::new("trust-mode");
@@ -177,7 +298,7 @@ fn a_store_others_can_read_is_refused_and_left_alone() {
         // Refused, never repaired: the same bytes under the same mode.
         assert_eq!(mode_of(store.path()), mode);
         assert_eq!(std::fs::read(store.path()).unwrap(), bytes);
-        assert_eq!(names_in(dir.path()), ["layout-trust"]);
+        assert_eq!(names_in(dir.path()), [LOCK_FILE, "layout-trust"]);
     }
     assert_eq!(
         TrustError::Refused(Refusal::Mode).to_string(),
@@ -402,6 +523,38 @@ fn the_trust_text_says_everything_the_file_would_do() {
     );
     assert_eq!(text, expected);
     assert_eq!(hex(&hash).len(), 64);
+}
+
+/// A check of a file that needs trust is the trust text, byte for byte;
+/// one of the user's own layouts has the same list between sentences
+/// that do not speak of trust.
+#[test]
+fn the_check_text_is_the_trust_text_or_says_the_layout_is_your_own() {
+    let hash = sha256(PROJECT.as_bytes());
+    let file = Path::new("/work/proj/dev-layout.toml");
+    let layout = project(PROJECT);
+    let trust = trust_summary(file, &hash, &layout, &find);
+    assert_eq!(
+        check_summary(LayoutKind::Project, file, &hash, &layout, &find),
+        trust
+    );
+    let own = check_summary(LayoutKind::User, file, &hash, &layout, &find);
+    let theirs: Vec<&str> = trust.lines().collect();
+    let mine: Vec<&str> = own.lines().collect();
+    assert_eq!(mine.len(), theirs.len());
+    let last = theirs.len() - 1;
+    for (n, (own_line, trust_line)) in mine.iter().zip(&theirs).enumerate() {
+        match n {
+            2 => assert_eq!(
+                *own_line,
+                "This file is one of your own layouts. Applying it will:"
+            ),
+            n if n == last => assert_eq!(*own_line, "Nothing else is run."),
+            _ => assert_eq!(own_line, trust_line, "line {n}"),
+        }
+    }
+    assert!(own.ends_with("\n\nNothing else is run.\n"));
+    assert!(!own.contains("trust") && !own.contains("asked"));
 }
 
 #[test]
@@ -682,6 +835,41 @@ fn a_layout_file_is_read_whole_or_not_at_all() {
     assert_eq!(
         read_layout_file(dir.path()).unwrap_err().message,
         "this is not a regular file"
+    );
+    // Neither is a pipe or a device, also behind a link. With nobody
+    // writing to the pipe, an open that waited would hang this test.
+    let pipe = dir.join("pipe.toml");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &pipe,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    let pipe_link = dir.join("pipe-link.toml");
+    std::os::unix::fs::symlink(&pipe, &pipe_link).unwrap();
+    let device_link = dir.join("device-link.toml");
+    std::os::unix::fs::symlink("/dev/null", &device_link).unwrap();
+    for odd in [
+        pipe.as_path(),
+        &pipe_link,
+        Path::new("/dev/null"),
+        &device_link,
+    ] {
+        assert_eq!(
+            read_layout_file(odd).unwrap_err().message,
+            "this is not a regular file",
+            "{}",
+            odd.display()
+        );
+    }
+    // A link to nothing.
+    let dangling = dir.join("dangling.toml");
+    std::os::unix::fs::symlink(dir.join("nowhere"), &dangling).unwrap();
+    assert_eq!(
+        read_layout_file(&dangling).unwrap_err().message,
+        "cannot open the file: entity not found"
     );
     // One byte past the limit is still handed over, so the parser can
     // say that the file is too large; no more than that is read.

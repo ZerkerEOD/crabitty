@@ -8,6 +8,7 @@ fuzz/
   Cargo.toml                  libFuzzer binary, own [workspace]
   fuzz_targets/config_file.rs entry point; includes ../tests/fuzz_body/mod.rs
   fuzz_targets/layout_file.rs entry point; includes ../tests/layout_fuzz_body/mod.rs
+  fuzz_targets/layout_trust.rs entry point; includes ../tests/trust_fuzz_body/mod.rs
   seeds/<target>/             committed seeds
   regressions/<target>/       committed minimised crashers
   corpus/ artifacts/          working files, not committed
@@ -19,11 +20,14 @@ fuzz/
 |---|---|---|
 | `config_file` | arbitrary bytes as a config file (`config.toml`, `local.toml`), as a managed document (supporter-services spec 12) and as the lossless editor's input | nothing panics; an accepted file validates, survives the startup snapshot unchanged and holds no service address with a credential; an accepted managed document sets only the managed `[notify]` keys; an edit the editor accepts produces a file that loads |
 | `layout_file` | arbitrary bytes as a layout file, read as one of the user's own layouts and as a project's file | nothing panics; a refusal is one to twenty errors whose sentences hold no raw control or format character; an accepted layout is within every limit of the format; the text shown before a file is trusted holds no raw control or format character; the writer's text reads back as the same layout, with and without "was running" comments |
+| `layout_trust` | arbitrary bytes as the list of trusted layout files, as they are and as the records behind a header that fits them (the header holds a hash of the records, which a fuzzer cannot guess) | nothing panics; a refusal is "too large", "newer version" or "damaged", with a sentence that holds no raw control or format character; an accepted list is within its bounds (256 records, 4096 bytes a path); every path in it is shown on one line without a raw control or format character; written back, the list reads as the same records |
 
 The body of `config_file` lives in `tests/fuzz_body/mod.rs`, so the stable test
 `tests/config_fuzz_replay.rs` replays its `seeds/` and `regressions/` in every CI run, next to the
 deterministic generators of `src/fuzz.rs` and `tests/edit_fuzz.rs`. The body of `layout_file` lives
-in `tests/layout_fuzz_body/mod.rs` and is replayed by `tests/layout_fuzz_replay.rs` in the same way.
+in `tests/layout_fuzz_body/mod.rs` and is replayed by `tests/layout_fuzz_replay.rs` in the same way,
+and the body of `layout_trust` lives in `tests/trust_fuzz_body/mod.rs` and is replayed by
+`tests/trust_fuzz_replay.rs`.
 
 ## Commands
 
@@ -35,9 +39,12 @@ RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none config_file \
     fuzz/corpus/config_file fuzz/seeds/config_file -- -max_total_time=600 -rss_limit_mb=2048
 RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none layout_file \
     fuzz/corpus/layout_file fuzz/seeds/layout_file -- -max_total_time=600 -rss_limit_mb=2048
+RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none layout_trust \
+    fuzz/corpus/layout_trust fuzz/seeds/layout_trust -- -max_total_time=600 -rss_limit_mb=2048
 # Regenerate the hand-written seeds
 cargo test -p crabitty-config --test config_fuzz_replay -- --ignored write_fuzz_seeds
 cargo test -p crabitty-config --test layout_fuzz_replay -- --ignored write_layout_fuzz_seeds
+cargo test -p crabitty-config --test trust_fuzz_replay -- --ignored write_trust_fuzz_seeds
 ```
 
 A crash lands in `fuzz/artifacts/<target>/`; minimise it (`cargo fuzz tmin <target> <file>`)
