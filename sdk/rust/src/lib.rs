@@ -39,6 +39,10 @@
 //! events), with defaults in [`Plugin`] for their exports. A plugin that
 //! calls none of them builds a component that runs on 1.0 hosts too.
 //!
+//! API 1.2 (windows, WIT world `plugin-ext2`): [`windows`] and
+//! [`sessions::create`], with a default in [`Plugin`] for window events.
+//! Again a plugin that calls none of them runs on older hosts.
+//!
 //! Tests: build the component, then drive it from `cargo test` with the
 //! test kit in `crates/plugin-testkit` (the real host with fake panes and
 //! UI; `docs/plugins/testing.md`).
@@ -63,11 +67,12 @@
 mod generated {
     wit_bindgen::generate!({
         path: "../../crates/plugin-api/wit",
-        // API 1.1 (`plugin` plus the remote-sessions interfaces). A
-        // component imports only the interfaces it calls, and the 1.1
-        // exports carry their own types, so a plugin that uses only 1.0
-        // interfaces still runs on a host serving the 1.0 `plugin` world.
-        world: "plugin-ext",
+        // API 1.2 (`plugin` plus the remote-sessions interfaces of 1.1
+        // and the windows interfaces of 1.2). A component imports only
+        // the interfaces it calls, and the 1.1 and 1.2 exports carry
+        // their own types, so a plugin that uses only 1.0 interfaces
+        // still runs on a host serving the 1.0 `plugin` world.
+        world: "plugin-ext2",
         pub_export_macro: true,
         default_bindings_module: "crabitty_plugin_sdk::bindings",
     });
@@ -99,6 +104,7 @@ pub mod bindings {
             pub mod plugin {
                 pub use crate::generated::exports::crabitty::plugin::{
                     channels_guest, events2_guest, guest, hooks_guest, links, terminal2_guest,
+                    windows_guest,
                 };
 
                 /// The `notify-channel` export functions; its `Delivery`
@@ -125,6 +131,7 @@ mod small;
 pub mod storage;
 pub mod terminal;
 pub mod ui;
+pub mod windows;
 
 pub use error::{Error, Result};
 pub use remote::{bus, channels, hooks, notify, sessions, terminal2};
@@ -137,6 +144,7 @@ use generated::exports::crabitty::plugin::hooks_guest as hg;
 use generated::exports::crabitty::plugin::links as l;
 use generated::exports::crabitty::plugin::notify_channel as nc;
 use generated::exports::crabitty::plugin::terminal2_guest as tg;
+use generated::exports::crabitty::plugin::windows_guest as wg;
 
 /// The generated host interfaces as wit-bindgen produced them (each
 /// function's doc comment names the capability it needs). The modules at
@@ -144,7 +152,7 @@ use generated::exports::crabitty::plugin::terminal2_guest as tg;
 pub mod host {
     pub use crate::generated::crabitty::plugin::{
         channels, clipboard, events, events2, files, hooks, log, net, palette, profiles, secrets,
-        sessions, settings, storage, terminal, terminal2, timers, ui,
+        sessions, sessions2, settings, storage, terminal, terminal2, timers, ui, windows,
     };
 }
 
@@ -231,6 +239,17 @@ pub trait Plugin {
     /// first.
     fn on_terminal_events(batch: Vec<terminal2::TerminalEvent>) {
         let _ = batch;
+    }
+    /// API 1.2: something happened to a window of this process. Arrives
+    /// only with the capability `windows.read`.
+    fn on_window_event(event: windows::WindowEvent) {
+        let _ = event;
+    }
+}
+
+impl<T: Plugin> wg::Guest for T {
+    fn on_window_event(event: windows::WindowEvent) {
+        T::on_window_event(event);
     }
 }
 
