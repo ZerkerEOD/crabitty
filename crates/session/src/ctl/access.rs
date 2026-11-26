@@ -785,6 +785,14 @@ fn same_account(env: &Env<'_>, own_uid: u32, list: &[SharedAccount], uid: u32) -
         .map(|r| r.user)
 }
 
+/// The `user` of the entry of `list` that admits the account `uid`.
+fn still_admitted(env: &Env<'_>, own_uid: u32, list: &[SharedAccount], uid: u32) -> Option<String> {
+    sharing::resolve_list(list, own_uid, &mut |u| env.lookup.resolve(u))
+        .into_iter()
+        .find(|r| r.uid == Some(uid) && r.state.is_active())
+        .map(|r| r.user)
+}
+
 // ============================================================ deny
 
 fn deny(
@@ -905,16 +913,45 @@ fn deny(
             ),
         );
     }
+    // The entry is gone. A second entry for the same account (written by
+    // hand; `allow` refuses to add one) did not count while this one was
+    // there and counts from now on, so the account is not said to have
+    // lost its access.
+    let also = if kept.is_none() {
+        env.lookup
+            .resolve(user)
+            .ok()
+            .flatten()
+            .and_then(|uid| still_admitted(env, own_uid, &list, uid))
+    } else {
+        None
+    };
     if json {
         let a = kept.as_ref().map_or(serde_json::Value::Null, |a| {
             let uid = env.lookup.resolve(&a.user).ok().flatten();
             account_json(&a.user, uid, a)
         });
-        print_json(
+        let mut v = serde_json::json!({"v": 1, "changed": true, "account": a});
+        if let Some(other) = &also {
+            v["also_listed_as"] = serde_json::Value::String(other.clone());
+        }
+        print_json(con, &v);
+        return if also.is_some() {
+            exit_code::FAILURE
+        } else {
+            exit_code::SUCCESS
+        };
+    }
+    if let Some(other) = also {
+        return fail(
             con,
-            &serde_json::json!({"v": 1, "changed": true, "account": a}),
+            exit_code::FAILURE,
+            &format!(
+                "The entry {user} was removed, but the same account is also listed as {other} \
+                 and still has access. Remove it with `{} access deny {other}`.",
+                crabitty_brand::BINARY_NAME
+            ),
         );
-        return exit_code::SUCCESS;
     }
     let out = &mut *con.out;
     match &kept {
@@ -1510,6 +1547,44 @@ toor:x:0:0::/root:/bin/sh
             "{err}"
         );
         assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+    }
+
+    #[test]
+    fn deny_says_so_when_a_second_entry_still_admits_the_account() {
+        // Two entries for one account can only be written by hand. The
+        // second does not count until the first is removed.
+        let two = "[sharing]\naccounts = [\n  { user = \"dana\", sessions = [\"build\"] },\n  { user = \"#1001\", role = \"read-write\" },\n]\n";
+        let f = Fixture::new();
+        std::fs::write(f.local(), two).unwrap();
+        let (code, out, err) = f.run(&["deny", "dana"]);
+        assert_eq!(code, 1);
+        assert!(out.is_empty(), "{out}");
+        assert!(
+            err.contains(&format!(
+                "The entry dana was removed, but the same account is also listed as #1001 and \
+                 still has access. Remove it with `{} access deny #1001`.",
+                crabitty_brand::BINARY_NAME
+            )),
+            "{err}"
+        );
+        assert_eq!(Fixture::users(f.local()), ["#1001:read-write"]);
+        // The second entry is the last one for that account.
+        let (code, out, _) = f.run(&["deny", "#1001"]);
+        assert_eq!(code, 0);
+        assert_eq!(out, "#1001 no longer has access.\n");
+
+        // The same when the last session name of the first entry goes,
+        // and in the JSON form.
+        std::fs::write(f.local(), two).unwrap();
+        let (code, out, _) = f.run(&["deny", "dana", "-t", "build", "--json"]);
+        assert_eq!(code, 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+            serde_json::json!({
+                "v": 1, "changed": true, "account": null, "also_listed_as": "#1001"
+            })
+        );
+        assert_eq!(Fixture::users(f.local()), ["#1001:read-write"]);
     }
 
     #[test]
