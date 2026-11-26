@@ -4,7 +4,10 @@
 //!
 //! What is shown: who asks (its label, marked as its own claim, its
 //! process and how it connected), which pane, how many bytes, whether the
-//! text ends by pressing Enter, and the bytes themselves. The bytes go
+//! text ends by pressing Enter, and the bytes themselves. When the daemon
+//! held the write because it repeats text the terminal just showed the
+//! program (the replay guard), one more sentence says so; it is part of
+//! what has to fit for anything to be allowed. The bytes go
 //! through `shown_bytes` only: every control character, escape sequence,
 //! invisible or direction-changing character and every byte that is not
 //! UTF-8 is drawn escaped, never as itself, and never through a terminal
@@ -289,7 +292,10 @@ impl Prompt {
             if v.bytes.len() == 1 { "byte" } else { "bytes" }
         );
         let mut head: Vec<String> = Vec::new();
-        for l in [who, what, size] {
+        for l in [Some(who), Some(what), v.replay_of.map(replayed), Some(size)]
+            .into_iter()
+            .flatten()
+        {
             head.extend(wrap(&l, cols));
         }
         let body = wrap(&self.shown, cols.saturating_sub(2));
@@ -319,6 +325,15 @@ impl Prompt {
             to_end: first + shown_rows >= body.len(),
         })
     }
+}
+
+/// The sentence of a write the replay guard held: the text came from the
+/// screen of pane `from` and goes back in as typing.
+fn replayed(from: u64) -> String {
+    format!(
+        " The terminal showed this text to the program a moment ago, in pane {from}, \
+         and now it comes back as typing; text on a screen can steer a program."
+    )
 }
 
 /// What the band says when it has no room for the text.
