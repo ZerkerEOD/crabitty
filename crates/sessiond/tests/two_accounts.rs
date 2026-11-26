@@ -468,7 +468,7 @@ fn sharing_between_real_accounts() {
     assert!(log.contains(&format!("{}: role lowered", g1.name)));
 }
 
-/// 7. A paired read-write device cannot do what takes an admin. No second
+/// Item 7: a paired read-write device cannot do what takes an admin. No second
 /// account is needed: the test kit's device peer stands for it (the same
 /// check as the daemon's own tests, here so the run lists every item).
 #[test]
