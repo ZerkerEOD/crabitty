@@ -12,7 +12,7 @@ use crabitty_vt_core::grid::RowId;
 
 use super::*;
 
-fn reply(c: &TestConn, call: u32) -> ControlMsg {
+pub(super) fn reply(c: &TestConn, call: u32) -> ControlMsg {
     c.expect("the answer to the call", |m| {
         matches!(m,
             ControlMsg::PaneRows { call: n, .. }
@@ -22,7 +22,7 @@ fn reply(c: &TestConn, call: u32) -> ControlMsg {
     })
 }
 
-fn refused(m: ControlMsg) -> Refusal {
+pub(super) fn refused(m: ControlMsg) -> Refusal {
     match m {
         ControlMsg::CallError { name, .. } => name,
         other => panic!("not a refusal: {other:?}"),
@@ -30,7 +30,12 @@ fn refused(m: ControlMsg) -> Refusal {
 }
 
 /// Sends a `PaneRead`; returns its number.
-fn read_call(c: &TestConn, pane: PaneId, cursor: Option<ReadCursor>, wait_ms: u32) -> u32 {
+pub(super) fn read_call(
+    c: &TestConn,
+    pane: PaneId,
+    cursor: Option<ReadCursor>,
+    wait_ms: u32,
+) -> u32 {
     let call = next_call();
     c.send(ControlMsg::PaneRead {
         call,
@@ -111,7 +116,13 @@ fn waited(m: ControlMsg) -> (Option<u8>, WaitResult) {
 }
 
 /// Sends a `PaneRun`; returns its number.
-fn run_call(c: &TestConn, pane: PaneId, command: &str, timeout_ms: u32, max_output: u32) -> u32 {
+pub(super) fn run_call(
+    c: &TestConn,
+    pane: PaneId,
+    command: &str,
+    timeout_ms: u32,
+    max_output: u32,
+) -> u32 {
     let call = next_call();
     c.send(ControlMsg::PaneRun {
         call,
@@ -130,7 +141,7 @@ fn prompt(td: &TestDaemon, p: PaneId) {
 
 /// A shell that already ran one command: start and end marks seen, at a
 /// fresh prompt. Waits until the daemon has taken the marks.
-fn shell(td: &TestDaemon, c: &TestConn, p: PaneId) {
+pub(super) fn shell(td: &TestDaemon, c: &TestConn, p: PaneId) {
     out(td, p, &format!("{A}$ {B}\r\n{C}{D0}"));
     prompt(td, p);
     at_prompt(c, p);
@@ -241,7 +252,7 @@ fn ran(m: ControlMsg) -> Ran {
 
 /// The shell takes the typed line `echo`, prints `output` and ends with
 /// `code`, then shows the next prompt.
-fn shell_runs(td: &TestDaemon, p: PaneId, line: &str, output: &str, code: i32) {
+pub(super) fn shell_runs(td: &TestDaemon, p: PaneId, line: &str, output: &str, code: i32) {
     out(
         td,
         p,

@@ -19,6 +19,12 @@
 //! did not get theirs, and a layout that is being applied, whose answer
 //! names what each window got ([`want_of_layout`]). Each hears only
 //! about the windows it asked for.
+//!
+//! On an X11 display the window's X11 id goes with it to the adapter (i3
+//! finds its window by it), and the adapter for other X11 window managers
+//! reaches GDK's X11 part through [`gdk_x11::Calls`], which runs each call
+//! on the thread that runs GDK. Built without the `x11` feature, i3 and
+//! other X11 desktops are served as not built.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -32,7 +38,7 @@ use crabitty_core::window_restore::Place;
 use crabitty_core::{DesktopPlace, TerminalWindow, Waker};
 use crabitty_placement::{
     self as engine, BIND_WAIT, Caps, Desktop, DesktopKind, Env, Expect, Facts, Handle, Limit, Part,
-    Placement, Report, SetWhen, What, Worker, Workspace,
+    Placement, Report, SetWhen, What, Worker, Workspace, X11Calls,
 };
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
@@ -179,6 +185,20 @@ fn env(display: &gdk::Display) -> Env {
     Env::from_process(backend == Backend::X11, backend == Backend::Wayland)
 }
 
+/// The desktop the environment names, as [`engine::expected`] has it,
+/// with i3 and other X11 desktops not built when this shell is built
+/// without GDK's X11 part.
+fn expected(env: &Env) -> Desktop {
+    let mut desktop = engine::expected(env);
+    if !cfg!(feature = "x11")
+        && desktop.limit.is_none()
+        && matches!(desktop.kind, DesktopKind::I3 | DesktopKind::X11)
+    {
+        desktop.limit = Some(Limit::NotBuilt);
+    }
+    desktop
+}
+
 /// The desktop as a record names it.
 const fn record_desktop(kind: DesktopKind) -> Option<RecordDesktop> {
     match kind {
@@ -199,7 +219,7 @@ pub(crate) fn here() -> (Option<RecordDesktop>, Vec<String>) {
     let Some(display) = gdk::Display::default() else {
         return (None, Vec::new());
     };
-    let desktop = record_desktop(engine::expected(&env(&display)).kind);
+    let desktop = record_desktop(expected(&env(&display)).kind);
     let monitors = display.monitors();
     let connectors = (0..monitors.n_items())
         .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
@@ -224,7 +244,7 @@ pub(crate) fn note(app: &App) -> Option<String> {
         return Some(engine::describe(desktop, caps));
     }
     // The adapter is not running: what the desktop offers when it is.
-    let desktop = engine::expected(&env(&gdk::Display::default()?));
+    let desktop = expected(&env(&gdk::Display::default()?));
     Some(engine::describe(&desktop, &engine::promised(&desktop)))
 }
 
@@ -277,7 +297,7 @@ fn start(app: &Rc<App>) {
         return;
     };
     let env = env(&display);
-    let desktop = engine::expected(&env);
+    let desktop = expected(&env);
     if !engine::has_adapter(&desktop) {
         // No adapter for this desktop: no thread and no socket.
         *st.told.borrow_mut() = Some((desktop, Caps::toolkit()));
@@ -285,8 +305,9 @@ fn start(app: &Rc<App>) {
     }
     let waker = app.waker.clone();
     let pid = std::process::id();
+    let calls = x11_calls(desktop.kind);
     let made = Worker::start(
-        move || engine::open(&env, pid, crabitty_brand::APP_ID),
+        move || engine::open(&env, pid, crabitty_brand::APP_ID, calls),
         move || Waker::wake(&*waker),
     );
     match made {
@@ -408,6 +429,30 @@ pub(crate) fn watch(shell: &Rc<Shell>) {
         }
         shown(&shell);
     });
+    // X11 tells this process nothing when a window goes to another
+    // desktop: the adapter reads it again when the window is active.
+    let weak = Rc::downgrade(shell);
+    shell.window.connect_is_active_notify(move |window| {
+        if !window.is_active() {
+            return;
+        }
+        if let Some(app) = weak.upgrade().and_then(|shell| shell.app()) {
+            refresh(&app);
+        }
+    });
+}
+
+/// The adapter for other X11 window managers reads its windows again.
+fn refresh(app: &App) {
+    let st = state(app);
+    let x11 = st
+        .told
+        .borrow()
+        .as_ref()
+        .is_some_and(|(d, _)| d.kind == DesktopKind::X11);
+    if x11 && let Some(worker) = st.worker.borrow().as_ref() {
+        worker.refresh();
+    }
 }
 
 /// Tells the window's record which monitor the window is on. A window
@@ -528,7 +573,15 @@ fn shown(shell: &Rc<Shell>) {
     if st.flight.borrow().is_some() {
         st.waiting.borrow_mut().push_back(Rc::downgrade(shell));
     } else {
-        send(&app, shell, Expect::now());
+        let xid = x11_id(&shell.window);
+        send(
+            &app,
+            shell,
+            Expect {
+                xid,
+                ..Expect::now()
+            },
+        );
     }
 }
 
@@ -584,7 +637,7 @@ fn overdue(app: &Rc<App>, key: u64) {
     }
     let desktop = st.told.borrow().as_ref().map(|(d, _)| d.clone());
     let desktop =
-        desktop.or_else(|| gdk::Display::default().map(|display| engine::expected(&env(&display))));
+        desktop.or_else(|| gdk::Display::default().map(|display| expected(&env(&display))));
     match desktop {
         Some(desktop) => give_up(app, desktop),
         None => {
@@ -605,7 +658,15 @@ fn pump(app: &Rc<App>) {
             && shell.window.is_mapped()
             && !st.knows(&shell)
         {
-            send(app, &shell, Expect::mapped());
+            let xid = x11_id(&shell.window);
+            send(
+                app,
+                &shell,
+                Expect {
+                    xid,
+                    ..Expect::mapped()
+                },
+            );
         }
     }
 }
@@ -717,6 +778,120 @@ pub(crate) fn on_wake(app: &Rc<App>) {
         pump(app);
         if !busy(app) {
             super::restore::go_on(app);
+        }
+    }
+}
+
+// ---------------------------------------------------------- GDK's X11 part
+
+/// The X11 id of a realized window, on an X11 display only.
+fn x11_id(window: &gtk4::Window) -> Option<u32> {
+    #[cfg(feature = "x11")]
+    {
+        window.surface().as_ref().and_then(gdk_x11::id_of)
+    }
+    #[cfg(not(feature = "x11"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// The calls into GDK's X11 part, for the adapter that needs them.
+fn x11_calls(kind: DesktopKind) -> Option<Box<dyn X11Calls>> {
+    #[cfg(feature = "x11")]
+    if kind == DesktopKind::X11 {
+        return Some(Box::new(gdk_x11::Calls::new()));
+    }
+    let _ = kind;
+    None
+}
+
+/// GDK's X11 part, as thin as it can be: the calls the adapter for other
+/// X11 window managers makes, each run on the thread that runs GDK.
+///
+/// GDK's documents (<https://docs.gtk.org/gdk4-x11/>, read 2026-11-26):
+/// `gdk_x11_surface_get_xid`, `gdk_x11_surface_lookup_for_display`,
+/// `gdk_x11_surface_get_desktop`, `gdk_x11_surface_move_to_desktop`,
+/// `gdk_x11_display_get_screen`, `gdk_x11_screen_supports_net_wm_hint` and
+/// `gdk_x11_screen_get_number_of_desktops`. The desktop and screen calls
+/// are marked "Deprecated since: 4.18" there; they are what GTK 4 offers
+/// for workspaces, and GTK up to 4.24 still has them. The bindings mark
+/// them deprecated only with their `v4_18` feature, which is not on.
+#[cfg(feature = "x11")]
+mod gdk_x11 {
+    use std::sync::mpsc;
+
+    use crabitty_placement::{Desktops, PlaceError, REQUEST_DEADLINE, X11Calls};
+    use gdk4_x11::{X11Display, X11Surface};
+    use gtk4::prelude::*;
+    use gtk4::{gdk, glib};
+
+    /// The X11 id of `surface`, when it is an X11 surface.
+    pub(super) fn id_of(surface: &gdk::Surface) -> Option<u32> {
+        let surface = surface.downcast_ref::<X11Surface>()?;
+        u32::try_from(surface.xid()).ok().filter(|id| *id != 0)
+    }
+
+    /// Runs each call on the main context GDK runs on, and waits for it
+    /// at most [`REQUEST_DEADLINE`] on the adapter's thread. The thread
+    /// that draws never waits for the adapter.
+    pub(super) struct Calls {
+        context: glib::MainContext,
+    }
+
+    impl Calls {
+        pub(super) fn new() -> Self {
+            Self {
+                context: glib::MainContext::default(),
+            }
+        }
+
+        fn on_gdk<T: Send + 'static>(
+            &self,
+            f: impl FnOnce() -> Result<T, PlaceError> + Send + 'static,
+        ) -> Result<T, PlaceError> {
+            let (tx, rx) = mpsc::sync_channel(1);
+            self.context.invoke(move || {
+                let _ = tx.send(f());
+            });
+            rx.recv_timeout(REQUEST_DEADLINE)
+                .unwrap_or(Err(PlaceError::Timeout))
+        }
+    }
+
+    fn display() -> Result<X11Display, PlaceError> {
+        gdk::Display::default()
+            .and_then(|d| d.downcast::<X11Display>().ok())
+            .ok_or(PlaceError::Io)
+    }
+
+    /// The surface of this process with this id; GDK looks only among
+    /// its own.
+    fn surface(xid: u32) -> Result<X11Surface, PlaceError> {
+        X11Surface::lookup_for_display(&display()?, xid.into()).ok_or(PlaceError::NotOurs)
+    }
+
+    impl X11Calls for Calls {
+        fn desktops(&mut self) -> Result<Desktops, PlaceError> {
+            self.on_gdk(|| {
+                let screen = display()?.screen();
+                Ok(Desktops {
+                    supported: screen.supports_net_wm_hint("_NET_WM_DESKTOP"),
+                    count: screen.number_of_desktops(),
+                })
+            })
+        }
+
+        fn desktop_of(&mut self, xid: u32) -> Result<u32, PlaceError> {
+            self.on_gdk(move || Ok(surface(xid)?.desktop()))
+        }
+
+        fn move_to_desktop(&mut self, xid: u32, desktop: u32) -> Result<(), PlaceError> {
+            self.on_gdk(move || {
+                surface(xid)?.move_to_desktop(desktop);
+                Ok(())
+            })
         }
     }
 }

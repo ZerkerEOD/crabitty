@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use crabitty_core::layout::WindowId;
 use crabitty_session_proto::command::{CommandRows, Refusal};
 use crabitty_session_proto::control::{
-    CONTROLS_MAX, CaptureWhat, ControlInfo, ControlTransport, ReadCursor, Rights, SEND_ASK_MAX,
-    SEND_MAX, SendMode,
+    CONTROLS_MAX, CaptureWhat, ControlInfo, ControlTransport, ReadCursor, Rights, RowText,
+    SEND_ASK_MAX, SEND_MAX, SendMode,
 };
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
@@ -287,6 +287,10 @@ pub(super) struct Controls {
     /// `ConfirmRequest`), and since when: no write is shown there before
     /// it is answered.
     plugin_prompts: HashMap<ConnId, (u64, Instant)>,
+    /// The lines of terminal text served to outside readers, per session
+    /// (the replay guard). A session has a table once it had such a
+    /// reader; the table goes when the session ends.
+    served: HashMap<SessionId, control::replay::Served>,
 }
 
 impl Actor {
@@ -601,6 +605,7 @@ impl Actor {
         }
         self.ctl.noticed.remove(&sid);
         self.ctl.owed.remove(&sid);
+        self.ctl.served.remove(&sid);
     }
 
     /// A pane is gone: the calls that wait on it are answered, and the
@@ -951,6 +956,7 @@ impl Actor {
         let rows = u32::try_from(c.rows.len()).unwrap_or(u32::MAX);
         let bytes = c.bytes as u64;
         self.control_read(id, pane, rows, bytes, || control::rows_sha256(&c.rows));
+        self.served_rows(session, pane, &c.rows, None);
         self.send(
             conn,
             ControlMsg::PaneCaptured {
@@ -1033,6 +1039,69 @@ impl Actor {
         self.control_read(id, pane, 0, bytes, || {
             control::sha256_hex(text.join("\n").as_bytes())
         });
+        self.served_text_to(id, pane, text);
+    }
+
+    // ----------------------------------------------------- replay guard
+
+    /// Rows of `pane` (and the unfinished row `tail`) went to an outside
+    /// reader of `session`: their lines are noted for the replay guard.
+    /// One pass over the text, after it was read and outside the pane's
+    /// lock.
+    pub(in crate::actor) fn served_rows(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+        rows: &[RowText],
+        tail: Option<&str>,
+    ) {
+        if rows.is_empty() && tail.is_none_or(str::is_empty) {
+            return;
+        }
+        let now = Instant::now();
+        let t = self.ctl.served.entry(session).or_default();
+        t.note_rows(pane, rows.iter().map(|r| (r.text.as_str(), r.wrapped)), now);
+        if let Some(tail) = tail {
+            t.note_text(pane, tail, now);
+        }
+    }
+
+    /// Text of `pane` (lines split at line feeds) went to an outside
+    /// reader of `session`: its lines are noted for the replay guard.
+    pub(in crate::actor) fn served_text(
+        &mut self,
+        session: SessionId,
+        pane: PaneId,
+        text: &[&str],
+    ) {
+        if text.iter().all(|t| t.is_empty()) {
+            return;
+        }
+        let now = Instant::now();
+        let t = self.ctl.served.entry(session).or_default();
+        for s in text {
+            t.note_text(pane, s, now);
+        }
+    }
+
+    /// The same for the session of control attachment `id`.
+    pub(super) fn served_text_to(&mut self, id: u64, pane: PaneId, text: &[&str]) {
+        if let Some(session) = self.ctl.open.get(&id).map(|a| a.session) {
+            self.served_text(session, pane, text);
+        }
+    }
+
+    /// The replay guard's check of a write from outside to a pane of
+    /// `session`, as the pane would get it: the pane a line it holds was
+    /// served from, or `None`. It can only add a person to a write; it
+    /// never takes one away and never allows anything.
+    pub(in crate::actor) fn replay_check(
+        &mut self,
+        session: SessionId,
+        bytes: &[u8],
+    ) -> Option<PaneId> {
+        let t = self.ctl.served.get_mut(&session)?;
+        t.check(bytes, Instant::now()).verdict.held()
     }
 
     // ----------------------------------------------------------- events

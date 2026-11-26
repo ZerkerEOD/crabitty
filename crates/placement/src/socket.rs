@@ -124,6 +124,42 @@ pub(crate) fn sway_path(env: &Env, guard: Guard) -> Result<PathBuf, PlaceError> 
     Ok(runtime.join(name))
 }
 
+/// i3's socket: `I3SOCK`, which must name a socket by a plain name
+/// directly in the runtime folder or in its folder `i3`, where i3 puts it
+/// by default ("$XDG_RUNTIME_DIR/i3/ipc-socket.%p if the directory is
+/// available", <https://i3wm.org/docs/ipc.html>, read 2026-11-26). i3's
+/// other place, a folder in `/tmp`, is not used, and neither is the path
+/// on the X11 root window.
+pub(crate) fn i3_path(env: &Env, guard: Guard) -> Result<PathBuf, PlaceError> {
+    let runtime = env
+        .runtime_dir
+        .as_deref()
+        .filter(|p| p.is_absolute())
+        .ok_or(PlaceError::Untrusted)?;
+    let path = env
+        .i3
+        .as_deref()
+        .filter(|p| p.is_absolute())
+        .ok_or(PlaceError::Untrusted)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| instance_ok(n))
+        .ok_or(PlaceError::Untrusted)?;
+    let i3_dir = runtime.join("i3");
+    let parent = path.parent().ok_or(PlaceError::Untrusted)?;
+    if parent == runtime {
+        check_dir(runtime, guard, true)?;
+        Ok(runtime.join(name))
+    } else if parent == i3_dir.as_path() {
+        check_dir(runtime, guard, true)?;
+        check_dir(&i3_dir, guard, false)?;
+        Ok(i3_dir.join(name))
+    } else {
+        Err(PlaceError::Untrusted)
+    }
+}
+
 /// Connects without waiting; the stream stays non-blocking.
 fn connect(path: &Path, guard: Guard) -> Result<UnixStream, PlaceError> {
     check_socket(path, guard)?;

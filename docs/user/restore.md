@@ -144,11 +144,61 @@ windows. The desktop decides both, and it offers applications no way to ask. So 
 windows come back with their size, and maximised or full screen, on the workspace you are on.
 No setting changes this.
 
+### i3
+
+- A window is put back on the workspace it was on, by the workspace's name.
+- A floating window floats again, with the size in pixels it had. Its position is not put
+  back: i3's manual does not say from which corner its position command counts, so the
+  application does not ask. i3 decides where the window sits.
+- A tiled window gets its workspace only. Where it sits there is decided by i3's layout.
+- A maximised or full screen window gets its workspace and is maximised or full screen again.
+
+The window is moved after it has appeared, so you can see it on the workspace you are on for
+a moment before it goes to its own. The application asks i3 for no change of the workspace you
+are looking at and of the focus.
+
+The application finds its own window in i3 by the window's X11 id, which only the application
+itself knows, and it moves only that window. It talks to i3 through the socket named by
+`I3SOCK`, and only when that socket is directly in your runtime folder or in its folder `i3`,
+and belongs to you. Without `I3SOCK`, i3 is treated as any other X11 desktop (below). The same
+names as on sway are not asked for, and the window is then counted as not put back. While the
+application runs, it follows its windows as it does on sway.
+
+If i3 does not answer, or answers with something the application does not understand, the
+windows come back without their workspace and the application leaves i3 alone until its next
+start. The settings window says so.
+
+This part has automated tests that run against a stand-in for i3. It has not yet been checked
+by hand on a running i3.
+
+### Other desktops that use X11
+
+On an X11 desktop whose window manager follows the Extended Window Manager Hints (most do), a
+window is put back on the desktop (workspace) it was on. Nothing else is put back by the
+window manager: not the position, and not whether the window floats. The size, and maximised
+or full screen, come back as on every desktop.
+
+- The desktops are counted from 1, as most pagers show them. A record or a layout that names
+  workspace `3` means the third desktop.
+- A workspace that is not a plain number from 1 to the number of desktops the window manager
+  has now is not asked for, and the window is counted as not put back.
+- A window that is on all desktops is left there.
+- The window is moved after it has appeared, so you can see it on the desktop you are on for a
+  moment. If the window manager has not put it on its desktop a quarter of a second later, it
+  is counted as not put back.
+
+If the window manager does not offer desktops to applications, the windows come back on the
+desktop you are on, and the settings window says so. While the application runs, it reads
+again which desktop a window is on when you switch to that window.
+
+The application asks only through the toolkit, about its own windows. This part has automated
+tests that run without an X server. It has not yet been checked by hand on a running X11
+desktop.
+
 ### Other desktops
 
-For i3, KDE and desktops that use X11, putting a window back on its workspace is not built
-yet. The windows come back with their size, and maximised or full screen, on the
-workspace you are on.
+For KDE, putting a window back on its workspace is not built yet. The windows come back with
+their size, and maximised or full screen, on the workspace you are on.
 
 ### Monitors
 
@@ -157,9 +207,10 @@ example `DP-1`.
 
 - A full screen window comes back full screen on that monitor.
 - If the monitor is no longer connected, the window opens where the desktop puts it. A window
-  that was full screen is then maximised, and a floating window on Hyprland or sway keeps its
-  size but not its position.
-- On Hyprland and sway, a window whose workspace is not known goes to the monitor it was on.
+  that was full screen is then maximised, and a floating window on Hyprland, sway or i3 keeps
+  its size but not its position.
+- On Hyprland, sway and i3, a window whose workspace is not known goes to the monitor it was
+  on.
 
 ### When a window cannot be put back
 

@@ -905,7 +905,7 @@ fn an_older_version_gets_the_adapter_without_a_socket() {
     assert!(!fake.event_connections());
 
     // The public way in gives the adapter that uses the toolkit alone.
-    let adapter = crate::open(&fake.env, PID, APP);
+    let adapter = crate::open(&fake.env, PID, APP, None);
     let desktop = adapter.desktop();
     assert_eq!(desktop.kind, DesktopKind::Hyprland);
     assert_eq!(desktop.limit, Some(Limit::TooOld));
@@ -1299,7 +1299,7 @@ fn the_worker_reports_what_the_adapter_does() {
 fn the_worker_serves_a_desktop_without_a_socket_too() {
     let (woke, wakes) = std::sync::mpsc::channel();
     let worker = Worker::start(
-        || crate::open(&Env::default(), PID, APP),
+        || crate::open(&Env::default(), PID, APP, None),
         move || {
             let _ = woke.send(());
         },

@@ -14,6 +14,10 @@
 //! 3. **Asking**: when the attachment holds `write_ask` and not `write`,
 //!    and no grant of a person covers the pane, the request waits in the
 //!    line of its session (`control::approve`) and is shown to one person.
+//!    A write the replay guard holds (`control::replay`: it repeats text
+//!    the daemon just served to an outside reader) is asked for whatever
+//!    the rights and grants, never offers a grant, and answers `held`
+//!    where another would answer `no_approver`.
 //!    After an allow the pane is looked at again (for a run, the whole
 //!    prompt); a change of the paste mode refuses the write rather than
 //!    write other bytes.
@@ -94,6 +98,8 @@ pub(in crate::actor) struct Write {
     pane: PaneId,
     what: What,
     stage: Stage,
+    /// The replay guard held it: the pane its text was served from.
+    held: Option<PaneId>,
 }
 
 impl Write {
@@ -133,14 +139,30 @@ impl Write {
             Stage::Asking { built } | Stage::Logging { built, .. } => Some(built),
         }
     }
+
+    /// The refusal when nobody can be asked: a held write says that it
+    /// was held.
+    const fn nobody(&self, message: &'static str) -> (Refusal, &'static str) {
+        if self.held.is_some() {
+            (Refusal::Held, HELD_NOBODY)
+        } else {
+            (Refusal::NoApprover, message)
+        }
+    }
 }
 
+/// The answer to a held write that nobody can allow. It does not say
+/// which text was found: only that the write repeats some.
+const HELD_NOBODY: &str = "this write repeats text the terminal showed a moment ago, \
+     and nobody is there to allow it; nothing was written";
+
 /// What the access log says of a write's bytes.
-fn about(pane: PaneId, out: &[u8]) -> ControlAccess {
+fn about(w: &Write, out: &[u8]) -> ControlAccess {
     ControlAccess {
-        pane: Some(pane.0),
+        pane: Some(w.pane.0),
         bytes: Some(out.len() as u64),
         sha256: Some(control::sha256_hex(out)),
+        replay_of: w.held.map(|p| p.0),
         ..ControlAccess::default()
     }
 }
@@ -163,6 +185,7 @@ impl Actor {
             pane,
             what,
             stage: Stage::Behind,
+            held: None,
         };
         if att
             .calls
@@ -254,19 +277,30 @@ impl Actor {
             return None;
         }
         let built = self.write_build(id, conn, call, session, &h, &w)?;
-        // 6. A person, unless the attachment may write without asking or a
-        // person allowed this pane for the session.
-        if rights.has(Rights::WRITE) {
-            return self.write_log(id, call, w, built, Approval::NotNeeded, None);
-        }
-        let granted = self
-            .ctl
-            .open
-            .get(&id)
-            .and_then(|a| a.grants.get(&pane))
-            .is_some_and(|i| *i == built.instance);
-        if granted {
-            return self.write_log(id, call, w, built, Approval::SessionGrant, None);
+        // 5. The replay guard. A narrow check and an aid, not a boundary:
+        // a write that holds a line the daemon just served to an outside
+        // reader goes to a person below, whatever the writer's rights or
+        // grants. It only ever adds a person; everything after an allow
+        // (the second look at the pane, the log first, the shown bytes
+        // once) stays as for any write.
+        w.held = self.replay_check(session, &built.out);
+        if w.held.is_some() {
+            self.control_held(id, &w, &built.out);
+        } else {
+            // 6. A person, unless the attachment may write without asking
+            // or a person allowed this pane for the session.
+            if rights.has(Rights::WRITE) {
+                return self.write_log(id, call, w, built, Approval::NotNeeded, None);
+            }
+            let granted = self
+                .ctl
+                .open
+                .get(&id)
+                .and_then(|a| a.grants.get(&pane))
+                .is_some_and(|i| *i == built.instance);
+            if granted {
+                return self.write_log(id, call, w, built, Approval::SessionGrant, None);
+            }
         }
         let refuse = |a: &Self, name: Refusal, approval: Option<&'static str>, m: &str| {
             a.control_refused(
@@ -274,7 +308,7 @@ impl Actor {
                 name,
                 ControlAccess {
                     approval,
-                    ..about(pane, &built.out)
+                    ..about(&w, &built.out)
                 },
             );
             a.call_error(conn, call, name, m);
@@ -297,28 +331,30 @@ impl Actor {
         // prompt cannot hold is not asked for (the limits of a write that
         // asks keep it below; this holds should they change).
         if built.out.len() > APPROVAL_BYTES_MAX {
-            refuse(
-                self,
-                Refusal::TooLarge,
-                None,
-                "this write is too large to show to a person",
-            );
+            let (name, m) = if w.held.is_some() {
+                (
+                    Refusal::Held,
+                    "this write repeats text the terminal showed a moment ago, \
+                     and it is too large to show to a person; nothing was written",
+                )
+            } else {
+                (
+                    Refusal::TooLarge,
+                    "this write is too large to show to a person",
+                )
+            };
+            refuse(self, name, None, m);
             return None;
         }
         if self.approver(session).is_none() {
-            refuse(
-                self,
-                Refusal::NoApprover,
-                Some(Refusal::NoApprover.name()),
-                "nobody is there to allow this write",
-            );
+            let (name, m) = w.nobody("nobody is there to allow this write");
+            refuse(self, name, Some(Refusal::NoApprover.name()), m);
             return None;
         }
         let until = now + self.cfg.control.approval_wait();
-        let pushed =
-            self.ctl
-                .asks
-                .push(session.0, (id, call), until, self.cfg.control.session_grant);
+        // A held write never offers "Allow for this session".
+        let may_grant = self.cfg.control.session_grant && w.held.is_none();
+        let pushed = self.ctl.asks.push(session.0, (id, call), until, may_grant);
         if pushed.is_err() {
             refuse(
                 self,
@@ -478,7 +514,7 @@ impl Actor {
                     approver,
                     text,
                     text_cut,
-                    ..about(w.pane, &built.out)
+                    ..about(&w, &built.out)
                 },
             )
         });
@@ -572,7 +608,7 @@ impl Actor {
                     name,
                     ControlAccess {
                         approval: Some(approval_name(*approval)),
-                        ..about(w.pane, &b.out)
+                        ..about(&w, &b.out)
                     },
                 );
             }
@@ -646,6 +682,30 @@ impl Actor {
         self.control_notice_soon(session);
     }
 
+    /// The replay guard held write `w` of attachment `id`, whose bytes
+    /// are `out`: the log says so before anything else happens to it. The
+    /// text only with the owner's setting, cut as the text of any write;
+    /// the line that was found is never named.
+    fn control_held(&self, id: u64, w: &Write, out: &[u8]) {
+        let (text, text_cut) = if self.cfg.control.log_text {
+            let (text, cut) = control::log_text(out);
+            (Some(text), cut.then_some(true))
+        } else {
+            (None, None)
+        };
+        if let Some(att) = self.ctl.open.get(&id) {
+            self.control_log(att.record(
+                AccessAction::ControlHeld,
+                None,
+                ControlAccess {
+                    text,
+                    text_cut,
+                    ..about(w, out)
+                },
+            ));
+        }
+    }
+
     // ------------------------------------------------------------ people
 
     /// The person a write of session `sid` is shown to: the most recently
@@ -693,12 +753,13 @@ impl Actor {
                 let Some((conn, client)) = self.approver(SessionId(s)) else {
                     let _ = self.ctl.asks.remove_key((id, call));
                     if let Some(w) = self.write_take(id, call) {
+                        let (name, m) = w.nobody("nobody is there to allow this write");
                         self.write_drop(
                             id,
                             call,
                             w,
-                            Refusal::NoApprover,
-                            Some("nobody is there to allow this write"),
+                            name,
+                            Some(m),
                             Some(Refusal::NoApprover.name()),
                             None,
                             ApprovalEnd::Ended,
@@ -750,7 +811,7 @@ impl Actor {
             kind,
             bytes: built.out.clone(),
             sha256: crabitty_crypto::sha256(&built.out),
-            replay_of: None,
+            replay_of: w.held,
             may_grant: self.ctl.asks.may_grant(ask),
             expires_ms: now_ms().saturating_add(u64::try_from(left).unwrap_or(u64::MAX)),
         })
@@ -937,7 +998,7 @@ impl Actor {
                 ControlAccess {
                     approval,
                     approver,
-                    ..about(w.pane, &b.out)
+                    ..about(&w, &b.out)
                 },
             );
         }
@@ -1017,12 +1078,14 @@ impl Actor {
             self.ask_closed(g, ApprovalEnd::Ended);
             let (id, call) = g.key;
             if let Some(w) = self.write_take(id, call) {
+                let (name, m) =
+                    w.nobody("the person who was asked is no longer there; nothing was written");
                 self.write_drop(
                     id,
                     call,
                     w,
-                    Refusal::NoApprover,
-                    Some("the person who was asked is no longer there; nothing was written"),
+                    name,
+                    Some(m),
                     Some(Refusal::NoApprover.name()),
                     None,
                     ApprovalEnd::Ended,

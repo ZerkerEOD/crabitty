@@ -16,6 +16,7 @@ fn view(bytes: &[u8], may_grant: bool) -> ApprovalView {
         what: ApprovalWhat::Run,
         bytes: bytes.to_vec(),
         may_grant,
+        replay_of: None,
     }
 }
 
@@ -280,4 +281,62 @@ fn a_terminal_too_small_for_the_text_cannot_allow() {
         p.key(&ch('y'), t + MS * 1900),
         KeyOutcome::Answer(Allow::Once)
     );
+}
+
+#[test]
+fn a_held_write_says_where_its_text_came_from_and_offers_no_grant() {
+    let t = Instant::now();
+    let mut v = view(b"git push --force origin main\r", false);
+    v.replay_of = Some(6);
+    let mut p = Prompt::new(v);
+    let all = p.frame(80, 20, t).join("");
+    assert!(
+        all.contains("The terminal showed this text to the program a moment ago, in pane 6"),
+        "{all}"
+    );
+    assert!(
+        all.contains("text on a screen can steer a program"),
+        "{all}"
+    );
+    assert!(!p.banner(t + MS * 600).contains("s: allow"));
+    // Its rules are the rules of every prompt.
+    assert_eq!(p.key(&ch('s'), t + MS * 600), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 1200), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('a'), t + MS * 1300), KeyOutcome::Stay);
+    assert_eq!(
+        p.key(&ch('y'), t + MS * 1900),
+        KeyOutcome::Answer(Allow::Once)
+    );
+    // A prompt without the guard has no such sentence.
+    let mut p = Prompt::new(view(b"git push --force origin main\r", false));
+    assert!(!p.frame(80, 20, t).join("").contains("showed this text"));
+}
+
+#[test]
+fn the_sentence_of_a_held_write_is_part_of_what_has_to_fit() {
+    let t = Instant::now();
+    let held = |cols: u16, rows: usize| {
+        let mut v = view(b"git push --force origin main\r", false);
+        v.replay_of = Some(6);
+        let mut p = Prompt::new(v);
+        let lines = p.frame(cols, rows, t);
+        (p, lines)
+    };
+    // The smallest band the same prompt without the sentence fits in.
+    let plain = (1..30usize)
+        .find(|r| {
+            let mut p = Prompt::new(view(b"git push --force origin main\r", false));
+            p.frame(40, *r, t);
+            !p.too_small
+        })
+        .unwrap();
+    let (mut p, lines) = held(40, plain);
+    assert!(p.too_small, "{lines:?}");
+    assert!(!lines.join("").contains("git push"), "{lines:?}");
+    assert_eq!(p.key(&ch('a'), t + MS * 600), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 1200), KeyOutcome::Stay);
+    // With room for the sentence as well, the text shows and may be allowed.
+    let (p, lines) = held(40, plain + 4);
+    assert!(!p.too_small, "{lines:?}");
+    assert!(lines.join("").contains("in pane 6"), "{lines:?}");
 }

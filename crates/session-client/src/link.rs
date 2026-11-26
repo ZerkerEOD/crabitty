@@ -973,6 +973,7 @@ impl Link {
                     replay_of,
                     may_grant,
                     expires_ms,
+                    replay_of,
                     ..
                 } => {
                     if self.params.role == Role::ReadOnly || !self.guard.approval_begin(id) {
@@ -992,6 +993,7 @@ impl Link {
                             bytes,
                             may_grant,
                             expires_ms,
+                            replay_of: replay_of.map(|p| p.0),
                         }));
                     }
                 }

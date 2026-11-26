@@ -358,6 +358,10 @@ pub struct ApprovalPrompt {
     pub may_grant: bool,
     /// Wall clock when the request ends unanswered (ms since the epoch).
     pub expires_ms: u64,
+    /// The text repeats what the terminal showed a program a moment ago
+    /// (the replay guard): the number on the wire of the pane it was shown
+    /// from.
+    pub replay_of: Option<u64>,
 }
 
 impl std::fmt::Debug for ApprovalPrompt {
@@ -371,6 +375,7 @@ impl std::fmt::Debug for ApprovalPrompt {
             .field("kind", &self.kind)
             .field("bytes", &self.bytes.len())
             .field("may_grant", &self.may_grant)
+            .field("replay_of", &self.replay_of)
             .finish_non_exhaustive()
     }
 }

