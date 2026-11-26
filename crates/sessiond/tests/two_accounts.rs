@@ -52,6 +52,18 @@ fn var(suffix: &str) -> String {
     format!("{}_TEST_ACCOUNTS{suffix}", crabitty_brand::ENV_PREFIX)
 }
 
+/// Whether this process runs in a container: one of the marks a container
+/// runtime leaves (the job script looks for the same ones).
+fn in_container() -> bool {
+    Path::new("/.dockerenv").is_file()
+        || Path::new("/run/.containerenv").is_file()
+        || std::fs::read_to_string("/proc/1/cgroup").is_ok_and(|c| {
+            ["docker", "podman", "containerd", "lxc", "libpod"]
+                .iter()
+                .any(|w| c.contains(w))
+        })
+}
+
 /// One account of the run.
 #[derive(Clone, Debug)]
 struct Account {
@@ -138,6 +150,12 @@ impl Run {
         };
         if crabitty_sessiond::hardening::current_euid() != Some(0) {
             skip(test, "runs as root in a container only (it changes uid)");
+            return None;
+        }
+        // It writes under the real /tmp and /run and into the accounts' home
+        // folders: never on a host, whoever asks.
+        if !in_container() {
+            skip(test, "this does not look like a container");
             return None;
         }
         if !Path::new("/usr/bin/setpriv").is_file() && !Path::new("/bin/setpriv").is_file() {
