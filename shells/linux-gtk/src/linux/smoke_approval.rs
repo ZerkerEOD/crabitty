@@ -115,7 +115,7 @@ pub(crate) async fn scenario(shell: Rc<Shell>, _plan: Plan, lines: Lines) {
     // What the labels hold is exactly the core's text: markup in the
     // label and the token is only text, the bytes are escaped.
     let texts: Vec<String> = labels.iter().map(|l| l.text().to_string()).collect();
-    let exact = texts.iter().any(|t| *t == model.text)
+    let exact = texts.contains(&model.text)
         && texts.iter().any(|t| t.contains("<i>helper</i> &amp; _x"))
         && texts.iter().any(|t| t.contains("<b>ci</b>"))
         && model.text.contains("<b>bold</b>")
@@ -130,7 +130,7 @@ pub(crate) async fn scenario(shell: Rc<Shell>, _plan: Plan, lines: Lines) {
         .collect();
     let unfocusable = buttons
         .iter()
-        .all(|b| !b.is_focusable() && !b.focus_on_click());
+        .all(|b| !b.is_focusable() && !b.property::<bool>("focus-on-click"));
     let focus_outside = gtk4::prelude::GtkWindowExt::focus(&shell.window)
         .is_none_or(|f| !f.is_ancestor(&r) && f != r.clone().upcast::<gtk4::Widget>());
     say(
