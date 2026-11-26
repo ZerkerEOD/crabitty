@@ -44,7 +44,7 @@ fn i3ipc_replies(rest: &[u8], pid: u32) {
     for part in rest.chunks(7) {
         frames.feed(part);
         loop {
-            match frames.next() {
+            match frames.pop() {
                 Ok(Some(frame)) => {
                     assert!(frame.payload.len() <= crate::MAX_REPLY_BYTES, "a frame");
                 }

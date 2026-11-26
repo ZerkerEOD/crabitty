@@ -40,7 +40,7 @@ fn frames_are_cut_however_the_bytes_arrive() {
         let mut got = Vec::new();
         for part in [&bytes[..cut], &bytes[cut..]] {
             frames.feed(part);
-            while let Some(f) = frames.next().unwrap() {
+            while let Some(f) = frames.pop().unwrap() {
                 got.push(f);
             }
         }
@@ -63,10 +63,10 @@ fn frames_are_cut_however_the_bytes_arrive() {
 fn a_short_header_waits_and_a_wrong_one_ends_the_stream() {
     let mut frames = Frames::default();
     frames.feed(b"i3-ip");
-    assert_eq!(frames.next(), Ok(None));
+    assert_eq!(frames.pop(), Ok(None));
     assert!(frames.partial());
     frames.feed(b"c\x00\x00");
-    assert_eq!(frames.next(), Ok(None));
+    assert_eq!(frames.pop(), Ok(None));
 
     for bad in [
         &b"i3-ipX"[..],
@@ -76,7 +76,7 @@ fn a_short_header_waits_and_a_wrong_one_ends_the_stream() {
     ] {
         let mut frames = Frames::default();
         frames.feed(bad);
-        assert_eq!(frames.next(), Err(PlaceError::Malformed), "{bad:?}");
+        assert_eq!(frames.pop(), Err(PlaceError::Malformed), "{bad:?}");
     }
 }
 
@@ -85,14 +85,14 @@ fn a_length_over_the_cap_is_refused_before_it_is_read() {
     let cap = u32::try_from(MAX_REPLY_BYTES).unwrap();
     let mut frames = Frames::default();
     frames.feed(&header(cap + 1, 4));
-    assert_eq!(frames.next(), Err(PlaceError::TooLarge));
+    assert_eq!(frames.pop(), Err(PlaceError::TooLarge));
     let mut frames = Frames::default();
     frames.feed(&header(u32::MAX, 4));
-    assert_eq!(frames.next(), Err(PlaceError::TooLarge));
+    assert_eq!(frames.pop(), Err(PlaceError::TooLarge));
     // At the cap the frame is awaited.
     let mut frames = Frames::default();
     frames.feed(&header(cap, 4));
-    assert_eq!(frames.next(), Ok(None));
+    assert_eq!(frames.pop(), Ok(None));
 }
 
 // --------------------------------------------------------------- tree

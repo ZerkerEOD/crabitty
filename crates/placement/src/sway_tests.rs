@@ -979,7 +979,7 @@ fn the_worker_reports_what_the_sway_adapter_does() {
     )
     .unwrap();
     let mut reports = Vec::new();
-    let mut next = |reports: &mut Vec<Report>| {
+    let next = |reports: &mut Vec<Report>| {
         while reports.is_empty() {
             rx.recv_timeout(PATIENT).expect("the worker reports");
             reports.extend(worker.reports());

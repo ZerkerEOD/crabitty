@@ -260,7 +260,7 @@ fn read_reply(
 ) -> Result<Frame, PlaceError> {
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
-        while let Some(frame) = frames.next()? {
+        while let Some(frame) = frames.pop()? {
             if !frame.is_event() {
                 return Ok(frame);
             }
@@ -370,7 +370,7 @@ impl FrameEvents {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(_) => return Err(PlaceError::Io),
             }
-            while let Some(frame) = self.frames.next()? {
+            while let Some(frame) = self.frames.pop()? {
                 if !frame.is_event() {
                     return Err(PlaceError::Malformed);
                 }

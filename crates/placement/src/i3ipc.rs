@@ -19,7 +19,7 @@
 //!   `GET_VERSION` 7; the window event is `0x80000003`.
 //!
 //! What is read is bounded as every reply is (see [`crate::reply`]): at
-//! most [`MAX_REPLY_BYTES`] per frame and [`MAX_DEPTH`] levels of
+//! most [`MAX_REPLY_BYTES`] per frame and [`MAX_DEPTH`](crate::MAX_DEPTH) levels of
 //! nesting. Of the tree, only the windows of one process (sway: the
 //! node's `pid`; i3: the node's X11 `window`) are kept; a text value is
 //! kept only while it is a name [`name_ok`] accepts, so a title with a
@@ -34,7 +34,7 @@ use serde::de::{
 
 use crate::names::name_ok;
 use crate::reply::{MAX_OURS, MAX_PIXELS, MAX_TEXT_BYTES, within_bounds};
-use crate::{Facts, MAX_DEPTH, MAX_REPLY_BYTES, PlaceError, Version, Workspace};
+use crate::{Facts, MAX_REPLY_BYTES, PlaceError, Version, Workspace};
 
 /// The bytes every frame starts with.
 pub const MAGIC: &[u8; 6] = b"i3-ipc";
@@ -121,7 +121,7 @@ pub struct Frames {
 }
 
 impl Frames {
-    /// Adds bytes that were read. Call [`Frames::next`] until it gives
+    /// Adds bytes that were read. Call [`Frames::pop`] until it gives
     /// `None` before feeding more, so at most one frame is held.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
@@ -133,7 +133,7 @@ impl Frames {
     ///
     /// [`PlaceError::Malformed`] for a wrong magic,
     /// [`PlaceError::TooLarge`] for a length over the cap.
-    pub fn next(&mut self) -> Result<Option<Frame>, PlaceError> {
+    pub fn pop(&mut self) -> Result<Option<Frame>, PlaceError> {
         let have = self.buf.len().min(MAGIC.len());
         if self.buf[..have] != MAGIC[..have] {
             return Err(PlaceError::Malformed);
