@@ -117,7 +117,7 @@ changes:
 | Disconnected: … | the window gave up; the reason follows |
 | The session ended (exit code N). Close the window. | the last pane exited |
 | Detached by another client. The session lives on. | someone ran `attach -d` or `detach -s` |
-| NAME ended your access to this session. | in a window on another account's session: that account detached you or took you off its list |
+| NAME ended your access to this session. | in a window on another account's session: that account disconnected you, took you off its list, or lowered what you may do; the window does not reconnect |
 
 While another account of this machine is attached to the session ([Sharing](sharing.md)), a
 pill after the chip reads `shared`, or `shared · can type` when that account may type. Click it
@@ -248,14 +248,15 @@ of those sessions in a window of your own.
   "Sessions of another account…". Type the account's name, or `#` and its number (for example
   `#1001`). The list shows the sessions that account shares with yours; pick one to open it in a
   new window. Nothing can be created there.
-- From any terminal: `crabitty attach --of NAME -t SESSION --window`. Add `-r` to watch only, or
-  `--independent` to look around without moving the others. `-H`, `-D` and `-d` cannot be used
+- From any terminal: `crabitty attach --of ACCOUNT -t SESSION --window`. Add `-r` to watch only,
+  or `--independent` to look around without moving the others. `-H`, `-D` and `-d` cannot be used
   with `--of`.
 
-Every way of not getting through says the same: "cannot reach NAME's sessions: NAME is not sharing
-with this account, or has no sessions running". It does not tell whether the account shares at all
-or runs a session service. A name that cannot be an account's is refused before anything is looked
-up. When the account shares nothing that is running, the window says so.
+Once the account is found on this machine, every way of not getting through says the same:
+"cannot reach NAME's sessions: NAME is not sharing with this account, or has no sessions running".
+It does not tell whether the account shares at all or runs a session service. A name that cannot
+be an account's is refused before anything is looked up, and a name that no account has gets "no
+account named NAME". When the account shares nothing that is running, the window says so.
 
 A window on another account's session:
 
