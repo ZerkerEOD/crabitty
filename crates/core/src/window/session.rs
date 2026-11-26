@@ -1243,6 +1243,9 @@ impl TerminalWindow {
                 self.banner = None;
                 true
             }
+            // A list from another account's daemon would be shown as this
+            // account's own sessions: the window never asks for one there.
+            SessionUpdate::Sessions(_) if self.is_guest() => false,
             SessionUpdate::Sessions(list) => {
                 self.sessions_listed(host, None, Ok(list));
                 true
