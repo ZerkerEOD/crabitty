@@ -3,6 +3,9 @@
 //! when a component has them. The components are the committed ones: the
 //! test kit's 1.0 fixtures (built by the Phase 4 SDKs) and the Rust SDK's
 //! 1.1 template (`crates/plugin-api/tests/fixtures/sdk-1.1-template.wasm`).
+//! The host now binds `plugin-ext2` (API 1.2), which includes `plugin-ext`:
+//! the same components load unchanged, and so does the template built by
+//! the 1.2 SDK (`sdk-1.2-template.wasm`), which exports `windows-guest`.
 //! Each instance runs on a real plugin worker, so a hook call
 //! goes through the same path as in the session daemon.
 
@@ -247,6 +250,17 @@ fn the_1_1_template_loads_and_its_default_hook_answer_is_none() {
         r.shared.ext.hooks.lock().unwrap().is_empty(),
         "answered calls leave nothing pending"
     );
+    let _ = r.tx.send(WorkerMsg::Stop {
+        save_state: false,
+        quitting: false,
+    });
+}
+
+#[test]
+fn the_1_2_template_loads_and_runs_as_the_older_ones_do() {
+    let path = root().join("plugin-api/tests/fixtures/sdk-1.2-template.wasm");
+    let r = start(&path, "template12", HostMode::Gui).unwrap_or_else(|f| panic!("{}", f.message()));
+    assert_eq!(hook(&r, 3), None);
     let _ = r.tx.send(WorkerMsg::Stop {
         save_state: false,
         quitting: false,

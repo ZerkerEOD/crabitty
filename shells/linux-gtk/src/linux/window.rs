@@ -1777,6 +1777,16 @@ impl Host for HostRef<'_> {
         true
     }
 
+    fn plugin_window_call(
+        &mut self,
+        plugin: &str,
+        token: u64,
+        call: crabitty_core::plugins::windows::WindowCall,
+    ) -> bool {
+        self.shell.record(|| "plugin_window_call".into());
+        super::plugin_windows::call(self.shell, plugin, token, call)
+    }
+
     fn restore_windows(&mut self) {
         self.shell.record(|| "restore_windows".into());
         let s = self.shell.clone();

@@ -53,6 +53,7 @@ mod notify;
 mod placement;
 mod plugin_dialogs;
 mod plugin_panel;
+mod plugin_windows;
 mod plugins_page;
 mod portal;
 mod restore;

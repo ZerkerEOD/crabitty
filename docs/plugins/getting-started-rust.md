@@ -191,3 +191,5 @@ host with fake panes and a recording UI from `cargo test` ([testing](testing.md)
   user before install.
 - The second example in `sdk/rust/examples/notes` uses storage, status, list and form panels, the
   clipboard, timers, settings and palette entries.
+- The third example in `sdk/rust/examples/windows` counts the open windows, follows window events
+  and opens a window where the desktop allows it.

@@ -447,6 +447,21 @@ pub trait Host {
         let _ = activation_token;
     }
 
+    /// A plugin's call about windows that only the shell can carry out
+    /// (plugin API 1.2). A shell that takes it answers later through
+    /// `PluginBridge::window_reply` with the same token, and returns
+    /// `true`. The default takes nothing: the core then answers that this
+    /// build cannot do it.
+    fn plugin_window_call(
+        &mut self,
+        plugin: &str,
+        token: u64,
+        call: crate::plugins::windows::WindowCall,
+    ) -> bool {
+        let _ = (plugin, token, call);
+        false
+    }
+
     /// The core wants another window in this process (`new_window`, a
     /// tab dragged out, a single-instance request).
     fn request_window(&mut self, request: crate::instance::WindowRequest) {

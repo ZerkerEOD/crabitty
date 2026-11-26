@@ -132,3 +132,24 @@ world service-ext {
     include plugin-ext;
     import net-connect;
 }
+
+/// API 1.2: `plugin-ext` plus windows (`windows`, with its events) and
+/// starting sessions (`sessions2`). Each new import is gated by a
+/// capability; the new export has an SDK default and its own types, so a
+/// component built for this world still links on a host that serves only
+/// `plugin` or `plugin-ext`: it imports only what it calls. The SDKs build
+/// for this world; the older worlds stay exactly as they were.
+world plugin-ext2 {
+    include plugin-ext;
+    import windows;
+    import sessions2;
+
+    export windows-guest;
+}
+
+/// API 1.2 for service-tier plugins: `service-ext` plus everything
+/// `plugin-ext2` adds.
+world service-ext2 {
+    include service-ext;
+    include plugin-ext2;
+}

@@ -221,6 +221,21 @@ pub mod sessions {
             cwd,
         ))
     }
+
+    /// API 1.2 (WIT interface `sessions2`): starts a session on this
+    /// computer's session daemon without opening a window; it runs the
+    /// program of `profile`, never one the plugin names. The answer is
+    /// the session's name. A host that cannot start a session without a
+    /// window returns [`crate::Error::Unsupported`]. Capability:
+    /// `sessions.create`.
+    pub fn create(name: &str, profile: &str, cwd: Option<&str>) -> Result<String> {
+        use crate::generated::crabitty::plugin::sessions2;
+        r(sessions2::create_session(&sessions2::CreateRequest {
+            name: name.to_owned(),
+            profile: profile.to_owned(),
+            cwd: cwd.map(str::to_owned),
+        }))
+    }
 }
 
 /// Terminal additions of API 1.1 (WIT interfaces `terminal2` and

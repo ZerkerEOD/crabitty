@@ -169,6 +169,13 @@ impl TerminalWindow {
         for r in self.process.plugin_requests(self.id) {
             redraw |= self.plugin_request(host, r, now);
         }
+        let calls = self
+            .process
+            .with_plugin_bridge(|b| b.take_window_calls())
+            .unwrap_or_default();
+        for (plugin, token, call) in calls {
+            self.plugin_window_call(host, &plugin, token, call);
+        }
         // Channel traffic for session windows: filed under the window
         // whose link carries it; a session window carries out its own in
         // `plugin_session_wake`, where it has its link.
@@ -237,6 +244,10 @@ impl TerminalWindow {
         if self.plugin.registered {
             self.plugin.registered = false;
             self.process.plugin_window_closed(self.id);
+            let id = self.id;
+            self.process.with_plugin_bridge(|b| {
+                b.window_event(crate::plugins::windows::WindowEvent::Closed(id));
+            });
         }
     }
 
@@ -373,6 +384,88 @@ impl TerminalWindow {
 
     // --------------------------------------------------------- pane access
 
+    /// What plugins see of this window itself (plugin API 1.2): its name,
+    /// counts, size, state and place. Never a title or a folder.
+    fn window_info(&self) -> crate::plugins::windows::WindowSnapshot {
+        use crate::plugins::windows::{WindowShown, WindowSnapshot};
+        let session = self.session.as_ref().map(|s| &s.info);
+        let name = match session {
+            Some(info) if !info.tmux && info.alias.is_none() => info.name.clone(),
+            _ => self.window_name().to_owned(),
+        };
+        let (columns, rows) = self.available_cells();
+        let (monitor, workspace) = self.place_names();
+        let mut panes = Vec::with_capacity(self.panes.len());
+        let mut tabs = 0u32;
+        for tab in self.model.tabs() {
+            tabs = tabs.saturating_add(1);
+            panes.extend(tab.tree().panes());
+        }
+        WindowSnapshot {
+            id: self.id,
+            session: session.is_some(),
+            name,
+            tabs,
+            panes,
+            columns: u32::from(columns),
+            rows: u32::from(rows),
+            state: if self.fullscreen {
+                WindowShown::Fullscreen
+            } else if self.maximized {
+                WindowShown::Maximized
+            } else {
+                WindowShown::Normal
+            },
+            monitor,
+            workspace,
+            focused: self.focused,
+        }
+    }
+
+    /// Publishes [`Self::window_info`] and tells the host what changed.
+    fn publish_window_info(&mut self) {
+        use crate::pane_access::WindowChange as C;
+        use crate::plugins::windows::WindowEvent as E;
+        let id = self.id;
+        let change = self
+            .process
+            .plugin_panes()
+            .publish_window(self.window_info());
+        let events = match change {
+            C::Same => return,
+            C::New if self.focused => vec![E::Opened(id), E::Focused(id)],
+            C::New => vec![E::Opened(id)],
+            C::Changed => vec![E::Changed(id)],
+            C::Focused => vec![E::Focused(id)],
+            C::ChangedAndFocused => vec![E::Changed(id), E::Focused(id)],
+        };
+        self.process.with_plugin_bridge(|b| {
+            for e in events {
+                b.window_event(e);
+            }
+        });
+    }
+
+    /// Hands a plugin's call about windows to the shell. A shell that
+    /// does not take it leaves the answer to the core: this build cannot
+    /// do it.
+    fn plugin_window_call(
+        &mut self,
+        host: &mut dyn Host,
+        plugin: &str,
+        token: u64,
+        call: crate::plugins::windows::WindowCall,
+    ) {
+        use crate::plugins::windows::WindowError;
+        if !host.plugin_window_call(plugin, token, call) {
+            let why = WindowError::Unsupported(
+                "windows cannot be opened or placed for plugins here".into(),
+            );
+            self.process
+                .with_plugin_bridge(|b| b.window_reply(plugin, token, Err(why)));
+        }
+    }
+
     /// Publishes this window's panes for plugin threads when anything they
     /// see changed, and tells the host what changed (spec 9.2, 6.5).
     fn publish_panes(&mut self) {
@@ -404,6 +497,7 @@ impl TerminalWindow {
             }
         }
         self.publish_session();
+        self.publish_window_info();
         if self.plugin.published.as_ref() == Some(&snaps) && !self.plugin.handles_stale {
             return;
         }
@@ -830,6 +924,23 @@ impl TerminalWindow {
                 placement,
                 ..
             } => {
+                // A new window: the shell that can tell which pane opened
+                // answers itself, later, with the same token.
+                if placement == 3 {
+                    let call = crate::plugins::windows::WindowCall::Open {
+                        profile: profile.clone(),
+                        argv: argv.clone().unwrap_or_default(),
+                        session: None,
+                        cwd: cwd
+                            .as_deref()
+                            .map(std::path::PathBuf::from)
+                            .filter(|p| p.is_absolute() && p.is_dir()),
+                        want: crate::plugins::windows::WindowWant::default(),
+                    };
+                    if host.plugin_window_call(&plugin, token, call) {
+                        return false;
+                    }
+                }
                 let result = self.plugin_open_pane(host, profile, argv, cwd, placement);
                 self.process
                     .with_plugin_bridge(|b| b.pane_opened(&plugin, token, result));

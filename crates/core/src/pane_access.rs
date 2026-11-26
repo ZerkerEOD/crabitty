@@ -45,6 +45,7 @@ use crabitty_vt_core::grid::RowId;
 
 use crate::Waker;
 use crate::layout::{PaneId, WindowId};
+use crate::plugins::windows::WindowSnapshot;
 use crate::plugins::{
     OutputSink, PaneAccess, PaneAccessError, PaneSnapshot, RecordSink, RemoteRequest,
     SessionSnapshot, clip_to,
@@ -86,6 +87,8 @@ struct Inner {
     /// wrapper), so a recording follows the pane when its engine is
     /// replaced.
     records: HashMap<PaneId, Arc<dyn RecordSink>>,
+    /// What plugins see of each window (plugin API 1.2).
+    shown: HashMap<WindowId, WindowSnapshot>,
     /// Windows' wakers (a window is woken for remote requests filed for it).
     wakers: HashMap<WindowId, Arc<dyn Waker>>,
     remote: Remote,
@@ -231,9 +234,32 @@ impl PaneRegistry {
         let mut i = self.lock();
         i.windows.remove(&window);
         i.sessions.remove(&window);
+        i.shown.remove(&window);
         i.wakers.remove(&window);
         i.remote.inbox.remove(&window);
         i.remote.chans.retain(|_, r| r.window != window);
+    }
+
+    /// A window publishes what plugins see of it. Answers what changed
+    /// since it last did.
+    pub(crate) fn publish_window(&self, snapshot: WindowSnapshot) -> WindowChange {
+        let mut i = self.lock();
+        let change = match i.shown.get(&snapshot.id) {
+            None => WindowChange::New,
+            Some(old) if *old == snapshot => return WindowChange::Same,
+            Some(old) => {
+                let focus = snapshot.focused && !old.focused;
+                let mut rest = old.clone();
+                rest.focused = snapshot.focused;
+                match (rest == snapshot, focus) {
+                    (true, true) => WindowChange::Focused,
+                    (false, true) => WindowChange::ChangedAndFocused,
+                    _ => WindowChange::Changed,
+                }
+            }
+        };
+        i.shown.insert(snapshot.id, snapshot);
+        change
     }
 
     /// The window's waker, so requests filed for it by another window's
@@ -446,7 +472,28 @@ impl PaneRegistry {
     }
 }
 
+/// What [`PaneRegistry::publish_window`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowChange {
+    /// Nothing changed.
+    Same,
+    /// The window was not known.
+    New,
+    /// Something changed.
+    Changed,
+    /// Only the focus came.
+    Focused,
+    /// Something changed and the focus came.
+    ChangedAndFocused,
+}
+
 impl PaneAccess for PaneRegistry {
+    fn windows(&self) -> Vec<WindowSnapshot> {
+        let mut out: Vec<WindowSnapshot> = self.lock().shown.values().cloned().collect();
+        out.sort_by_key(|w| w.id);
+        out
+    }
+
     fn panes(&self) -> Vec<PaneSnapshot> {
         let (lists, pids) = {
             let i = self.lock();

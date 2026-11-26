@@ -39,8 +39,8 @@ use crabitty_core::instance::{StartupInfo, WindowRequest};
 use crabitty_core::session::SessionInfo;
 use crabitty_core::window_restore::{NEXT_WINDOW_WAIT, Place};
 use crabitty_ipc::{
-    ApplyLayout, IncomingLayout, LayoutOutcome, LayoutReport, LayoutRequest, MAX_LAYOUT_WINDOWS,
-    Replier, Response, SaveLayout,
+    ApplyLayout, IncomingLayout, LayoutOutcome, LayoutReport, LayoutRequest, LayoutSaved,
+    MAX_LAYOUT_WINDOWS, Replier, Response, SaveLayout,
 };
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
@@ -86,6 +86,13 @@ enum Answer {
     Print {
         /// As one JSON object.
         json: bool,
+    },
+    /// To a plugin that asked for one of the user's layouts.
+    Plugin {
+        /// The plugin.
+        plugin: String,
+        /// Its call.
+        token: u64,
     },
 }
 
@@ -305,6 +312,26 @@ pub(crate) fn serve(app: &Rc<App>, incoming: IncomingLayout) {
             incoming.reply(answer);
         }
         LayoutRequest::Apply(apply) => request(app, apply, Answer::Peer(incoming.replier())),
+    }
+}
+
+/// A plugin asks for one of the user's layouts; the plugin host made the
+/// path from a checked name. The file is admitted and opened as for
+/// another launch, and the answer goes to the plugin.
+pub(crate) fn request_of_plugin(app: &Rc<App>, plugin: String, token: u64, apply: ApplyLayout) {
+    request(app, apply, Answer::Plugin { plugin, token });
+}
+
+/// The open windows as the text of a layout file that starts no program,
+/// for a plugin that saves them. `None`: they cannot be written.
+pub(crate) fn text_for_plugin(app: &Rc<App>) -> Option<String> {
+    let request = SaveLayout {
+        window: None,
+        with_commands: false,
+    };
+    match saved(app, &request) {
+        Response::LayoutSaved(LayoutSaved::Text(saved)) => Some(saved.text),
+        _ => None,
     }
 }
 
@@ -706,6 +733,9 @@ fn give(app: &Rc<App>, answer: Answer, report: LayoutReport) {
     let report = report.bounded();
     match answer {
         Answer::Peer(replier) => replier.reply(Response::LayoutApplied(report)),
+        Answer::Plugin { plugin, token } => {
+            super::plugin_windows::layout_applied(app, &plugin, token, &report);
+        }
         Answer::Print { json } => {
             let (out, err) = plan::report_output(&report, json);
             // Nobody may be reading: that is no reason to stop.

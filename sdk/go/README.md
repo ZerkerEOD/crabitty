@@ -12,6 +12,10 @@ Components are built for the WIT world `plugin-ext` (the 1.0 world `plugin` plus
 interfaces). Every 1.1 export has a default, and a plugin imports only the interfaces it calls, so a
 plugin that uses no 1.1 interface also runs on hosts that serve only `plugin`.
 
+The API 1.2 interfaces (`windows`, `windows-guest`, `sessions2`) are not in this SDK yet: `wit/`
+carries them, the bindings and the `host` packages do not. A Go plugin runs unchanged on a host that
+serves API 1.2.
+
 Templates: `templates/component`, `templates/service`. Examples: `examples/conformance` (the Go half
 of the WIT conformance plugins), `examples/testservice` (the service the host's tests start in the
 sandbox).

@@ -47,6 +47,7 @@ use crate::runtime::{Limits, Runtime};
 use crate::worker::{self, Call, PreCache, WorkerEvent, WorkerMsg};
 
 pub mod remote_loop;
+mod window_loop;
 
 /// Calls queued while a plugin activates (spec 4.2).
 pub const MAX_PENDING: usize = 64;
@@ -205,6 +206,20 @@ pub enum HostMsg {
         /// The pane.
         pane: Option<u64>,
     },
+    /// The UI thread answered a call about windows (plugin API 1.2).
+    WindowReply {
+        /// The plugin that made the call.
+        plugin: String,
+        /// Token.
+        token: u64,
+        /// The answer.
+        result: Result<
+            crabitty_core::plugins::windows::WindowAnswer,
+            crabitty_core::plugins::windows::WindowError,
+        >,
+    },
+    /// Something happened to a window (plugin API 1.2).
+    Window(crabitty_core::plugins::windows::WindowEvent),
     /// Developer mode: reload a plugin now.
     Reload {
         /// Plugin.
@@ -1450,6 +1465,7 @@ impl HostLoop {
                     }
                 }
                 self.dirty = true;
+                self.window_started(id);
             }
             WorkerEvent::Failed(f) => {
                 let stopping = self.slots[i].state == SlotState::Stopping;
@@ -2118,6 +2134,12 @@ impl HostLoop {
                     let _ = tx.send(pane);
                 }
             }
+            HostMsg::WindowReply {
+                plugin,
+                token,
+                result,
+            } => self.window_reply(&plugin, token, result),
+            HostMsg::Window(event) => self.window_event(event),
             HostMsg::Compiling {
                 plugin,
                 generation,

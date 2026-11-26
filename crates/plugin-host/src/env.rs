@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crabitty_core::plugins::windows::{WindowAnswer, WindowCall, WindowError};
 use crabitty_core::plugins::{PaneAccess, PluginRequest};
 use crabitty_plugin_api::{Manifest, TrustLevel};
 use crabitty_plugin_package::store::Layout;
@@ -121,6 +122,9 @@ impl Default for HostServices {
 /// Requests for the UI thread, with the waker that tells it to drain them.
 pub struct RequestQueue {
     queue: Mutex<Vec<PluginRequest>>,
+    /// Calls about windows (plugin API 1.2), with the plugin and the token
+    /// the answer comes back with (`PluginBridge::take_window_calls`).
+    windows: Mutex<Vec<(String, u64, WindowCall)>>,
     waker: Mutex<Option<Arc<dyn crabitty_core::Waker>>>,
 }
 
@@ -136,10 +140,14 @@ impl std::fmt::Debug for RequestQueue {
 /// non-essential ones are dropped (a plugin flooding the UI).
 pub const MAX_REQUESTS: usize = 4096;
 
+/// Most calls about windows waiting for the UI thread.
+pub const MAX_WINDOW_CALLS: usize = 256;
+
 impl Default for RequestQueue {
     fn default() -> Self {
         Self {
             queue: Mutex::new(Vec::new()),
+            windows: Mutex::new(Vec::new()),
             waker: Mutex::new(None),
         }
     }
@@ -189,6 +197,25 @@ impl RequestQueue {
     pub fn take(&self) -> Vec<PluginRequest> {
         std::mem::take(&mut *lock(&self.queue))
     }
+
+    /// Queues a call about windows and wakes the UI thread. `false`: too
+    /// many are waiting, nothing was queued.
+    pub fn push_window(&self, plugin: &str, token: u64, call: WindowCall) -> bool {
+        {
+            let mut q = lock(&self.windows);
+            if q.len() >= MAX_WINDOW_CALLS {
+                return false;
+            }
+            q.push((plugin.to_owned(), token, call));
+        }
+        self.wake();
+        true
+    }
+
+    /// The calls about windows that wait, oldest first.
+    pub fn take_windows(&self) -> Vec<(String, u64, WindowCall)> {
+        std::mem::take(&mut *lock(&self.windows))
+    }
 }
 
 /// Process-wide host state reachable from every thread.
@@ -205,6 +232,14 @@ pub struct HostEnv {
     next_id: AtomicU64,
     /// Replies to `OpenPane` requests, by token.
     pub open_replies: Mutex<HashMap<u64, Sender<Option<u64>>>>,
+    /// Answers to calls about windows (plugin API 1.2), by token.
+    pub window_replies: Mutex<HashMap<u64, Sender<Result<WindowAnswer, WindowError>>>>,
+    /// The settings folder and the home folder the layouts are found
+    /// with, when not those of the process's environment (tests).
+    pub layout_folders: Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>,
+    /// Questions the host itself asked about the windows of the last run,
+    /// by token: the plugin that is told the answer.
+    pub restore_asks: Mutex<HashMap<u64, String>>,
     /// Directories.
     pub layout: Layout,
     /// GUI or session daemon.
@@ -248,6 +283,9 @@ impl HostEnv {
             tx,
             next_id: AtomicU64::new(1),
             open_replies: Mutex::new(HashMap::new()),
+            window_replies: Mutex::new(HashMap::new()),
+            layout_folders: Mutex::new(None),
+            restore_asks: Mutex::new(HashMap::new()),
             layout,
             mode,
         }

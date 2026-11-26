@@ -96,6 +96,26 @@ impl TerminalWindow {
         self.record(Mark::Dirty);
     }
 
+    /// The monitor's connector and the workspace's name, as plugins may
+    /// see them: only names that pass the place-name check (a workspace
+    /// with another name is told by its number, when it has one).
+    pub(super) fn place_names(&self) -> (Option<String>, Option<String>) {
+        let monitor = self.place.monitor.as_ref().map(|m| m.connector.clone());
+        let workspace = self
+            .place
+            .desktop
+            .as_ref()
+            .and_then(|d| d.workspace.as_ref())
+            .and_then(|w| {
+                if place_name_ok(&w.name) {
+                    Some(w.name.clone())
+                } else {
+                    w.number.map(|n| n.to_string())
+                }
+            });
+        (monitor.filter(|m| place_name_ok(m)), workspace)
+    }
+
     /// The monitor the window is on, as the toolkit names it; `None`
     /// when it is not known. A connector that is not a plain name is not
     /// recorded, and a description that is not plain text is left empty:

@@ -649,6 +649,34 @@ pub(crate) fn requested(app: &Rc<App>) {
     begin(app, None);
 }
 
+/// How many windows of the last run a restore would bring back now: none
+/// while one is under way, and none where the open windows are not
+/// recorded.
+pub(crate) fn pending(app: &Rc<App>) -> u32 {
+    let st = &app.restore;
+    if !st.records() || st.run.try_borrow().map_or(true, |r| r.is_some()) {
+        return 0;
+    }
+    let (Some(dir), Some(config)) = (state_dir(), config(app)) else {
+        return 0;
+    };
+    match plan::look(&dir, config.restore.max_windows) {
+        Ok(Some(found)) => u32::try_from(found.plan.windows.len()).unwrap_or(u32::MAX),
+        _ => 0,
+    }
+}
+
+/// A plugin asks for the windows of the last run, as [`requested`] does
+/// for the user: how many windows the restore starts to open.
+pub(crate) fn requested_by_plugin(app: &Rc<App>) -> u32 {
+    let count = pending(app);
+    if count > 0 && begin(app, None) {
+        count
+    } else {
+        0
+    }
+}
+
 /// Reads the records again and starts opening their windows. `spare`:
 /// the window that showed the question, closed at the end if nothing was
 /// done in it. `false`: there is nothing to bring back, or a restore is

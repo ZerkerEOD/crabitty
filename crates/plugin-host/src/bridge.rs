@@ -330,6 +330,32 @@ impl PluginBridge for PluginHost {
         self.send(HostMsg::Configure(config.plugins.clone()));
     }
 
+    fn take_window_calls(
+        &mut self,
+    ) -> Vec<(String, u64, crabitty_core::plugins::windows::WindowCall)> {
+        self.requests.take_windows()
+    }
+
+    fn window_reply(
+        &mut self,
+        plugin: &str,
+        token: u64,
+        result: Result<
+            crabitty_core::plugins::windows::WindowAnswer,
+            crabitty_core::plugins::windows::WindowError,
+        >,
+    ) {
+        self.send(HostMsg::WindowReply {
+            plugin: plugin.to_owned(),
+            token,
+            result,
+        });
+    }
+
+    fn window_event(&mut self, event: crabitty_core::plugins::windows::WindowEvent) {
+        self.send(HostMsg::Window(event));
+    }
+
     fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
         let _ = plugin;
         self.send(HostMsg::PaneOpened {

@@ -53,12 +53,14 @@ pub const WIT_FILES: &[(&str, &str)] = &[
     ("service.wit", include_str!("../wit/service.wit")),
     ("remote.wit", include_str!("../wit/remote.wit")),
     ("terminal2.wit", include_str!("../wit/terminal2.wit")),
+    ("windows.wit", include_str!("../wit/windows.wit")),
     ("worlds.wit", include_str!("../wit/worlds.wit")),
 ];
 
 /// The worlds of the package. `plugin` and `service` are the 1.0 worlds;
 /// `plugin-ext` and `service-ext` add the API 1.1 interfaces (remote-sessions
-/// spec 16.2) and are what the SDKs build for.
+/// spec 16.2); `plugin-ext2` and `service-ext2` add the API 1.2 interfaces
+/// (windows and starting sessions) and are what the SDKs build for.
 pub mod worlds {
     /// Components, API 1.0.
     pub const PLUGIN: &str = "plugin";
@@ -68,6 +70,12 @@ pub mod worlds {
     pub const PLUGIN_EXT: &str = "plugin-ext";
     /// Services, API 1.1.
     pub const SERVICE_EXT: &str = "service-ext";
+    /// Components, API 1.2.
+    pub const PLUGIN_EXT2: &str = "plugin-ext2";
+    /// Services, API 1.2.
+    pub const SERVICE_EXT2: &str = "service-ext2";
+    /// The newest world for components: what the host serves.
+    pub const NEWEST_PLUGIN: &str = PLUGIN_EXT2;
 }
 
 #[cfg(test)]

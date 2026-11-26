@@ -360,5 +360,13 @@ pub(crate) fn deliver_ext(shared: &PluginShared, inst: &mut dyn Guest) -> Result
             }
         }
     }
-    Ok(!lock(&ext.bus).is_empty() || !lock(&ext.t2_events).is_empty())
+    // Window events (API 1.2): one call each, as many as the rate allows
+    // now; the rest waits for the next round.
+    while let Some(event) = ext.windows.next_event(std::time::Instant::now()) {
+        if !inst.on_window_event(event)? {
+            ext.windows.no_export();
+            break;
+        }
+    }
+    Ok(!lock(&ext.bus).is_empty() || !lock(&ext.t2_events).is_empty() || ext.windows.waiting())
 }

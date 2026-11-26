@@ -68,6 +68,17 @@ pub fn describe(cap: &Capability) -> String {
         Capability::PluginsCapabilityLog => {
             "See which plugins used risky permissions, and when".into()
         }
+        Capability::WindowsRead => {
+            "See your windows: their names, size, tabs, and the monitor and workspace they are on"
+                .into()
+        }
+        Capability::WindowsManage => {
+            "Open windows, move them between monitors and workspaces, and bring back saved layouts"
+                .into()
+        }
+        Capability::SessionsCreate => {
+            "Start background sessions that keep running after their window is closed".into()
+        }
     }
 }
 
@@ -197,6 +208,9 @@ mod tests {
             "terminal.processes",
             "net.connect:example.com:22",
             "plugins.capability-log",
+            "windows.read",
+            "windows.manage",
+            "sessions.create",
         ];
         let mut seen = std::collections::BTreeSet::new();
         for s in all {
@@ -208,7 +222,12 @@ mod tests {
                 assert!(!phrase.unwrap().contains('.'), "{s}");
             }
         }
-        assert_eq!(seen.len(), 25, "every capability kind is in the list");
+        assert_eq!(seen.len(), 28, "every capability kind is in the list");
+        for s in ["windows.read", "windows.manage", "sessions.create"] {
+            let c = Capability::parse(s).unwrap();
+            assert!(!describe(&c).is_empty(), "{s}");
+            assert!(warning(&c).is_none(), "{s}");
+        }
     }
 
     /// One number per capability kind; exhaustive on purpose.
@@ -239,6 +258,9 @@ mod tests {
             Capability::TerminalProcesses => 22,
             Capability::NetConnect { .. } => 23,
             Capability::PluginsCapabilityLog => 24,
+            Capability::WindowsRead => 25,
+            Capability::WindowsManage => 26,
+            Capability::SessionsCreate => 27,
         }
     }
 }

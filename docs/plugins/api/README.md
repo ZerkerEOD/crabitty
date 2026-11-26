@@ -48,6 +48,26 @@ adds, and brokered TCP (`net-connect`).
 - Imports (the host provides): [`types`](types.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md)
 - Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md)
 
+## World `plugin-ext2`
+
+API 1.2: `plugin-ext` plus windows (`windows`, with its events) and
+starting sessions (`sessions2`). Each new import is gated by a
+capability; the new export has an SDK default and its own types, so a
+component built for this world still links on a host that serves only
+`plugin` or `plugin-ext`: it imports only what it calls. The SDKs build
+for this world; the older worlds stay exactly as they were.
+
+- Imports (the host provides): [`types`](types.md), [`windows`](windows.md), [`sessions2`](sessions2.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`terminal`](terminal.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`log`](log.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
+- Exports (the plugin provides): [`windows-guest`](windows-guest.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`guest`](guest.md), [`links`](links.md)
+
+## World `service-ext2`
+
+API 1.2 for service-tier plugins: `service-ext` plus everything
+`plugin-ext2` adds.
+
+- Imports (the host provides): [`types`](types.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`windows`](windows.md), [`sessions2`](sessions2.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`windows-guest`](windows-guest.md)
+
 ## Interfaces
 
 | Interface | Summary |
@@ -80,5 +100,8 @@ adds, and brokered TCP (`net-connect`).
 | [`log`](log.md) | The plugin's own log, shown in the plugin details page and written to the plugin's log file (capped, rotated). |
 | [`ui`](ui.md) | What a plugin can show without native UI code (spec 6.6): notifications, status items, prompts, panels (text, list, form) and file dialogs. |
 | [`palette`](palette.md) | Dynamic palette entries (for example one per SSH host). |
+| [`windows`](windows.md) | Windows of API 1.2: what windows this process has, where the desktop lets a window be put, opening and placing windows, bringing back the windows of the last run, and the user's saved layouts.  Every function works on the windows of this process only. |
+| [`windows-guest`](windows-guest.md) | The plugin's handler for window events. |
+| [`sessions2`](sessions2.md) | Sessions of API 1.2: starting one. |
 | [`guest`](guest.md) | What every plugin exports. |
 | [`links`](links.md) | Links with a scheme the plugin registered. |

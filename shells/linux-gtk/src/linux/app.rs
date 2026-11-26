@@ -98,6 +98,8 @@ pub(crate) struct App {
     pub(crate) restore: super::restore::State,
     /// The layout files this process was asked to open.
     pub(crate) layouts: super::layouts::State,
+    /// Windows opened for plugins whose answer is not given yet.
+    pub(crate) plugin_windows: super::plugin_windows::State,
 }
 
 impl std::fmt::Debug for App {
@@ -138,6 +140,7 @@ impl App {
             hooks: RefCell::new(AppHooks::default()),
             restore: super::restore::State::default(),
             layouts: super::layouts::State::default(),
+            plugin_windows: super::plugin_windows::State::default(),
         });
         let weak = Rc::downgrade(&app);
         waker::set_handler(Some(Box::new(move || {

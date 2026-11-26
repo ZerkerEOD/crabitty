@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 
 use super::*;
-use crabitty_config::layout::{TRUST_QUESTION, is_never_raw};
+use crabitty_config::layout::{TRUST_QUESTION, is_never_raw, write_layout_file};
 use crabitty_config::layout_trust::{MAX_RECORDS, hex, sha256};
 use crabitty_ipc::{LayoutOutcome, LayoutWindowReport, SavedLayout};
 
