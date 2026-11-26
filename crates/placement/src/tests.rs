@@ -81,8 +81,8 @@ fn env_for(root: &Path) -> Env {
     Env {
         runtime_dir: Some(root.to_owned()),
         hyprland: Some(INSTANCE.to_owned()),
-        sway: false,
-        i3: false,
+        sway: None,
+        i3: None,
         current_desktop: Some("Hyprland".to_owned()),
         x11: false,
         wayland: true,

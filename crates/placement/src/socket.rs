@@ -20,6 +20,7 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
+use crate::i3ipc::{self, Frame, Frames, Message};
 use crate::names::instance_ok;
 use crate::{Env, MAX_REPLY_BYTES, PlaceError};
 
@@ -95,6 +96,32 @@ pub(crate) fn hyprland_paths(env: &Env, guard: Guard) -> Result<Paths, PlaceErro
         request: dir.join(".socket.sock"),
         events: dir.join(".socket2.sock"),
     })
+}
+
+/// sway's socket: `SWAYSOCK`, which must name a socket directly in the
+/// runtime folder by a plain name. sway-ipc(7) gives no path; a socket
+/// anywhere else is not used.
+pub(crate) fn sway_path(env: &Env, guard: Guard) -> Result<PathBuf, PlaceError> {
+    let runtime = env
+        .runtime_dir
+        .as_deref()
+        .filter(|p| p.is_absolute())
+        .ok_or(PlaceError::Untrusted)?;
+    let path = env
+        .sway
+        .as_deref()
+        .filter(|p| p.is_absolute())
+        .ok_or(PlaceError::Untrusted)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| instance_ok(n))
+        .ok_or(PlaceError::Untrusted)?;
+    if path.parent() != Some(runtime) {
+        return Err(PlaceError::Untrusted);
+    }
+    check_dir(runtime, guard, true)?;
+    Ok(runtime.join(name))
 }
 
 /// Connects without waiting; the stream stays non-blocking.
@@ -193,6 +220,177 @@ pub(crate) fn request(
         return Err(PlaceError::Malformed);
     }
     Ok(out)
+}
+
+/// The most reads of the event stream per call (of 64 KiB each).
+const MAX_EVENT_READS: usize = 16;
+
+/// The most events that may come on a request's connection before its
+/// reply; nothing was subscribed there, so any is unexpected.
+const MAX_STRAY_EVENTS: usize = 8;
+
+/// Writes all of `bytes`, waiting at most until `until`.
+fn write_all(stream: &mut UnixStream, bytes: &[u8], until: Instant) -> Result<(), PlaceError> {
+    let mut sent = 0;
+    while sent < bytes.len() {
+        match stream.write(&bytes[sent..]) {
+            Ok(0) => return Err(PlaceError::Io),
+            Ok(n) => sent += n,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if !ready(stream.as_fd(), PollFlags::OUT, until) {
+                    return Err(PlaceError::Timeout);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return Err(PlaceError::Io),
+        }
+    }
+    Ok(())
+}
+
+/// Reads until `frames` holds a frame that is not an event, waiting at
+/// most until `until`. Events that come first go to `events`: at most
+/// `max_events` of them, and at most [`MAX_REPLY_BYTES`] of payload in
+/// all, else the reply counts as malformed.
+fn read_reply(
+    stream: &mut UnixStream,
+    frames: &mut Frames,
+    events: &mut Vec<Frame>,
+    max_events: usize,
+    until: Instant,
+) -> Result<Frame, PlaceError> {
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut held: usize = events.iter().map(|e| e.payload.len()).sum();
+    loop {
+        while let Some(frame) = frames.pop()? {
+            if !frame.is_event() {
+                return Ok(frame);
+            }
+            held = held.saturating_add(frame.payload.len());
+            if events.len() >= max_events || held > MAX_REPLY_BYTES {
+                return Err(PlaceError::Malformed);
+            }
+            events.push(frame);
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) if frames.partial() => return Err(PlaceError::Malformed),
+            Ok(0) => return Err(PlaceError::Io),
+            Ok(n) => frames.feed(&chunk[..n]),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if !ready(stream.as_fd(), PollFlags::IN, until) {
+                    return Err(PlaceError::Timeout);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return Err(PlaceError::Io),
+        }
+    }
+}
+
+/// One i3-ipc request and its reply on a connection of its own: connect,
+/// write one frame, read one reply frame, close. `limit` covers all of
+/// it. The reply must have the request's type; an event before it is
+/// skipped unread.
+pub(crate) fn request_frame(
+    path: &Path,
+    guard: Guard,
+    message: Message,
+    payload: &[u8],
+    limit: Duration,
+) -> Result<Vec<u8>, PlaceError> {
+    let until = Instant::now() + limit;
+    let bytes = i3ipc::frame(message, payload).ok_or(PlaceError::Io)?;
+    let mut stream = connect(path, guard)?;
+    write_all(&mut stream, &bytes, until)?;
+    let mut frames = Frames::default();
+    let mut stray = Vec::new();
+    let reply = read_reply(
+        &mut stream,
+        &mut frames,
+        &mut stray,
+        MAX_STRAY_EVENTS,
+        until,
+    )?;
+    if reply.kind != message.code() {
+        return Err(PlaceError::Malformed);
+    }
+    Ok(reply.payload)
+}
+
+/// An i3-ipc event stream: a connection of its own that subscribed once
+/// and is then read without waiting.
+#[derive(Debug)]
+pub(crate) struct FrameEvents {
+    stream: UnixStream,
+    frames: Frames,
+    /// Events that came before the subscription's reply.
+    early: Vec<Frame>,
+}
+
+impl FrameEvents {
+    /// Connects and subscribes to `payload` (a JSON list of event names)
+    /// within `limit`.
+    pub(crate) fn subscribe(
+        path: &Path,
+        guard: Guard,
+        payload: &[u8],
+        limit: Duration,
+    ) -> Result<Self, PlaceError> {
+        let until = Instant::now() + limit;
+        let bytes = i3ipc::frame(Message::Subscribe, payload).ok_or(PlaceError::Io)?;
+        let mut stream = connect(path, guard)?;
+        write_all(&mut stream, &bytes, until)?;
+        let mut frames = Frames::default();
+        let mut early = Vec::new();
+        let reply = read_reply(&mut stream, &mut frames, &mut early, MAX_LINES, until)?;
+        if reply.kind != Message::Subscribe.code() {
+            return Err(PlaceError::Malformed);
+        }
+        i3ipc::subscribe_reply(&reply.payload)?;
+        Ok(Self {
+            stream,
+            frames,
+            early,
+        })
+    }
+
+    /// The events that have arrived. At most [`MAX_EVENT_READS`] reads
+    /// are made per call; what is left stays in the socket, which then
+    /// stays readable. Every whole frame that was read is handed out.
+    ///
+    /// # Errors
+    ///
+    /// The desktop closed the stream, it broke, or it sent a frame that
+    /// is not one (a reply on this connection is one too).
+    pub(crate) fn read(&mut self) -> Result<Vec<Frame>, PlaceError> {
+        let mut out = std::mem::take(&mut self.early);
+        let mut chunk = vec![0u8; 64 * 1024];
+        for _ in 0..MAX_EVENT_READS {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return Err(PlaceError::Io),
+                Ok(n) => self.frames.feed(&chunk[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return Err(PlaceError::Io),
+            }
+            while let Some(frame) = self.frames.pop()? {
+                if !frame.is_event() {
+                    return Err(PlaceError::Malformed);
+                }
+                out.push(frame);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Waits until something can be read or `until` has passed.
+    pub(crate) fn wait(&self, until: Instant) -> bool {
+        !self.early.is_empty() || ready(self.stream.as_fd(), PollFlags::IN, until)
+    }
+
+    pub(crate) fn fd(&self) -> BorrowedFd<'_> {
+        self.stream.as_fd()
+    }
 }
 
 /// Cuts a stream of bytes into lines. A line longer than

@@ -3,13 +3,13 @@
 //! The choice is made from the environment, in this order: Hyprland's
 //! instance variable, sway's socket variable, i3's socket variable, an X11
 //! display, KDE named as the current desktop of a Wayland session, and
-//! else the adapter that uses the toolkit alone. Only the Hyprland adapter
-//! is built; the other desktops are named so the settings page can say
-//! what is missing.
+//! else the adapter that uses the toolkit alone. The Hyprland and the
+//! sway adapters are built; the other desktops are named so the settings
+//! page can say what is missing.
 
 use std::path::PathBuf;
 
-use crate::{Desktop, DesktopKind, Limit, Placer, Toolkit};
+use crate::{Caps, Desktop, DesktopKind, Limit, Placer, Toolkit};
 
 /// The longest desktop name that is shown.
 const MAX_DESKTOP_NAME: usize = 32;
@@ -23,10 +23,10 @@ pub struct Env {
     pub runtime_dir: Option<PathBuf>,
     /// `HYPRLAND_INSTANCE_SIGNATURE`.
     pub hyprland: Option<String>,
-    /// Whether `SWAYSOCK` is set.
-    pub sway: bool,
-    /// Whether `I3SOCK` is set.
-    pub i3: bool,
+    /// `SWAYSOCK`: the path of sway's socket.
+    pub sway: Option<PathBuf>,
+    /// `I3SOCK`: the path of i3's socket.
+    pub i3: Option<PathBuf>,
     /// `XDG_CURRENT_DESKTOP`.
     pub current_desktop: Option<String>,
     /// Whether the toolkit's display is an X11 display.
@@ -44,8 +44,8 @@ impl Env {
         Self {
             runtime_dir: var("XDG_RUNTIME_DIR").map(PathBuf::from),
             hyprland: var("HYPRLAND_INSTANCE_SIGNATURE").map(|v| v.to_string_lossy().into_owned()),
-            sway: var("SWAYSOCK").is_some(),
-            i3: var("I3SOCK").is_some(),
+            sway: var("SWAYSOCK").map(PathBuf::from),
+            i3: var("I3SOCK").map(PathBuf::from),
             current_desktop: var("XDG_CURRENT_DESKTOP").map(|v| v.to_string_lossy().into_owned()),
             x11,
             wayland,
@@ -82,13 +82,15 @@ pub fn expected(env: &Env) -> Desktop {
         wayland: env.wayland,
         limit,
     };
+    // The adapters that speak to a socket are built for Linux only.
+    let built = (!cfg!(target_os = "linux")).then_some(Limit::NotBuilt);
     if env.hyprland.is_some() {
-        // The adapter is built for Linux only.
-        let limit = (!cfg!(target_os = "linux")).then_some(Limit::NotBuilt);
-        desktop(DesktopKind::Hyprland, limit)
-    } else if env.sway {
-        desktop(DesktopKind::Sway, Some(Limit::NotBuilt))
-    } else if env.i3 {
+        desktop(DesktopKind::Hyprland, built)
+    } else if env.sway.is_some() {
+        desktop(DesktopKind::Sway, built)
+    } else if env.i3.is_some() {
+        // i3 finds a window by its X11 id, which the shell cannot give
+        // yet.
         desktop(DesktopKind::I3, Some(Limit::NotBuilt))
     } else if env.x11 {
         desktop(DesktopKind::X11, Some(Limit::NotBuilt))
@@ -104,11 +106,31 @@ pub fn expected(env: &Env) -> Desktop {
     }
 }
 
+/// Whether the desktop [`expected`] names has an adapter that speaks to
+/// it here. No socket is opened.
+#[must_use]
+pub fn has_adapter(desktop: &Desktop) -> bool {
+    desktop.limit.is_none() && matches!(desktop.kind, DesktopKind::Hyprland | DesktopKind::Sway)
+}
+
+/// What the adapter for `desktop` can do while it works; without an
+/// adapter, what the toolkit alone does.
+#[must_use]
+pub fn promised(desktop: &Desktop) -> Caps {
+    if !has_adapter(desktop) {
+        return Caps::toolkit();
+    }
+    match desktop.kind {
+        DesktopKind::Sway => Caps::sway(),
+        _ => Caps::hyprland(),
+    }
+}
+
 /// The adapter for this desktop. `pid` is this process and `app_id` the
 /// application id its windows carry.
 ///
-/// For Hyprland this opens the desktop's sockets and asks for its
-/// version, which can take as long as two request deadlines: call it off
+/// For Hyprland and sway this opens the desktop's sockets and asks for
+/// its version, which can take as long as two request deadlines: call it off
 /// the thread that draws. A socket that fails a check, a desktop that
 /// does not answer and a version that is too old all give the adapter
 /// that uses the toolkit alone, with the reason in its
@@ -120,6 +142,18 @@ pub fn open(env: &Env, pid: u32, app_id: &str) -> Box<dyn Placer + Send> {
     if desktop.kind == DesktopKind::Hyprland {
         let guard = crate::socket::Guard::current();
         return match crate::hyprland::Hyprland::connect(env, guard, pid, app_id) {
+            Ok(adapter) => Box::new(adapter),
+            Err((limit, version)) => Box::new(Toolkit::new(Desktop {
+                version,
+                limit: Some(limit),
+                ..desktop
+            })),
+        };
+    }
+    #[cfg(target_os = "linux")]
+    if desktop.kind == DesktopKind::Sway {
+        let guard = crate::socket::Guard::current();
+        return match crate::sway::Sway::connect(env, guard, pid, app_id) {
             Ok(adapter) => Box::new(adapter),
             Err((limit, version)) => Box::new(Toolkit::new(Desktop {
                 version,
@@ -146,22 +180,22 @@ mod tests {
         let all = Env {
             runtime_dir: None,
             hyprland: Some("abc_1_2".to_owned()),
-            sway: true,
-            i3: true,
+            sway: Some(PathBuf::from("/run/user/1000/sway-ipc.sock")),
+            i3: Some(PathBuf::from("/run/user/1000/i3/ipc-socket.1")),
             current_desktop: Some("KDE".to_owned()),
             x11: true,
             wayland: true,
         };
-        let hyprland = (!cfg!(target_os = "linux")).then_some(Limit::NotBuilt);
-        assert_eq!(kind(&all), (DesktopKind::Hyprland, hyprland));
+        let built = (!cfg!(target_os = "linux")).then_some(Limit::NotBuilt);
+        assert_eq!(kind(&all), (DesktopKind::Hyprland, built));
         let mut env = Env {
             hyprland: None,
             ..all
         };
-        assert_eq!(kind(&env), (DesktopKind::Sway, Some(Limit::NotBuilt)));
-        env.sway = false;
+        assert_eq!(kind(&env), (DesktopKind::Sway, built));
+        env.sway = None;
         assert_eq!(kind(&env), (DesktopKind::I3, Some(Limit::NotBuilt)));
-        env.i3 = false;
+        env.i3 = None;
         assert_eq!(kind(&env), (DesktopKind::X11, Some(Limit::NotBuilt)));
         env.x11 = false;
         assert_eq!(kind(&env), (DesktopKind::Kde, Some(Limit::NotBuilt)));
@@ -197,16 +231,40 @@ mod tests {
         assert_eq!(name(":"), None);
     }
 
-    /// Every desktop but Hyprland gets the adapter that opens no socket.
+    /// i3 and the desktops after it get the adapter that opens no
+    /// socket.
     #[test]
     fn a_desktop_without_an_adapter_gets_the_toolkit_one() {
         let env = Env {
-            sway: true,
-            wayland: true,
+            i3: Some(PathBuf::from("/nonexistent/i3/ipc-socket.1")),
+            x11: true,
             ..Env::default()
         };
         let adapter = open(&env, 1, "test.app.Terminal");
+        assert_eq!(adapter.desktop().kind, DesktopKind::I3);
+        assert_eq!(adapter.desktop().limit, Some(Limit::NotBuilt));
+        assert_eq!(adapter.caps(), Caps::toolkit());
+        assert!(!has_adapter(&adapter.desktop()));
+        assert_eq!(promised(&adapter.desktop()), Caps::toolkit());
+    }
+
+    /// A sway socket that fails its checks gives the adapter that opens
+    /// no socket, with the reason.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sway_socket_that_fails_its_checks_is_not_used() {
+        let env = Env {
+            runtime_dir: Some(PathBuf::from("/nonexistent")),
+            sway: Some(PathBuf::from("/nonexistent/sway-ipc.sock")),
+            wayland: true,
+            ..Env::default()
+        };
+        let expected = expected(&env);
+        assert!(has_adapter(&expected));
+        assert_eq!(promised(&expected), Caps::sway());
+        let adapter = open(&env, 1, "test.app.Terminal");
         assert_eq!(adapter.desktop().kind, DesktopKind::Sway);
-        assert_eq!(adapter.caps(), crate::Caps::toolkit());
+        assert_eq!(adapter.desktop().limit, Some(Limit::NoAnswer));
+        assert_eq!(adapter.caps(), Caps::toolkit());
     }
 }
