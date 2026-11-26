@@ -1158,6 +1158,11 @@ impl SessionLink for PendingLink {
             }
         });
     }
+
+    fn control_kick(&self, control: u64) -> bool {
+        // Nothing to ask before the connection is made.
+        self.with(|s| s.link.as_ref().is_some_and(|l| l.control_kick(control)))
+    }
 }
 
 #[cfg(test)]

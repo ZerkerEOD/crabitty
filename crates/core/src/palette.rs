@@ -69,6 +69,9 @@ pub enum PaletteMode {
     SessionHosts,
     /// "Sessions: new…": a name for a new session of the local daemon.
     SessionNew,
+    /// The programs that control this window's session (session-control
+    /// 4.4), with "Disconnect" where the window may manage the session.
+    SessionPrograms,
 }
 
 impl PaletteMode {
@@ -84,6 +87,7 @@ impl PaletteMode {
             "sessions" => Self::Sessions,
             "session_hosts" => Self::SessionHosts,
             "session_new" => Self::SessionNew,
+            "session_programs" => Self::SessionPrograms,
             _ => return None,
         })
     }

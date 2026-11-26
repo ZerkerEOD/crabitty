@@ -146,6 +146,10 @@ impl TerminalWindow {
     /// `open_palette[:mode]`.
     pub(super) fn open_palette(&mut self, host: &mut dyn Host, mode: PaletteMode) {
         self.close_palette(host, false);
+        if mode == PaletteMode::SessionPrograms {
+            self.open_programs(host);
+            return;
+        }
         if matches!(
             mode,
             PaletteMode::Sessions | PaletteMode::SessionHosts | PaletteMode::SessionNew

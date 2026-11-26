@@ -25,6 +25,9 @@ mod approval;
 #[cfg(test)]
 mod approval_tests;
 mod close;
+mod controls;
+#[cfg(test)]
+mod controls_tests;
 mod events;
 #[cfg(test)]
 mod fallback_tests;
@@ -445,6 +448,9 @@ enum Pending {
     /// "Pair again" for a paired daemon whose key changed
     /// (supporter-services 7.7): opens the pairing dialog.
     PairAgain,
+    /// Disconnect the program with this control id from the session
+    /// (session-control 4.4).
+    DisconnectProgram(u64),
 }
 
 /// The palette while it is open.
@@ -596,6 +602,9 @@ pub struct TerminalWindow {
     pending_session_reads: Vec<(u64, ClipboardKind)>,
     /// The session picker and host listing (`sessions_ui`).
     sessions_ui: sessions_ui::SessionsUi,
+    /// The list of programs that control the session, while open
+    /// (`controls`).
+    programs_ui: controls::ProgramsUi,
     /// Local panes' events for the GUI's rule engine
     /// (`local_events`; remote-sessions spec 12.3).
     local: local_events::LocalState,
@@ -771,6 +780,7 @@ impl TerminalWindow {
             session_state_banner_shown: false,
             pending_session_reads: Vec::new(),
             sessions_ui: sessions_ui::SessionsUi::default(),
+            programs_ui: controls::ProgramsUi::default(),
             local: local_events::LocalState::new(crate::notify::local_events()),
             config,
         };
