@@ -435,11 +435,12 @@ fn an_open_that_cannot_be_granted_is_refused_and_the_connection_never_becomes_a_
         open_with(&c, "nowhere", ALL, "").unwrap_err().0,
         ErrorCode::NotFound
     );
-    // A token: this build knows none, and an unknown one never falls back
-    // to the default grant.
+    // An unknown token never falls back to the default grant.
     c.send(ControlMsg::ControlOpen {
         session: SessionTarget::Name("work".into()),
-        token: Some([7; 32]),
+        token: Some(crabitty_session_proto::token::TokenValue::from_bytes(
+            [7; 32],
+        )),
         want: Rights(ALL),
         label: String::new(),
     });
