@@ -106,6 +106,36 @@ pub(crate) fn record_line(r: &CommandRec) -> String {
     )
 }
 
+/// The `--json` answer of a `CommandsReply`; `None` for another message.
+pub(crate) fn commands_json(m: &ControlMsg) -> Option<serde_json::Value> {
+    let ControlMsg::CommandsReply {
+        pane,
+        instance,
+        marks,
+        at_prompt,
+        running,
+        oldest,
+        newest,
+        records,
+        ..
+    } = m
+    else {
+        return None;
+    };
+    Some(serde_json::json!({
+        "v": 1,
+        "pane": pane.0,
+        "instance": instance.0,
+        "marks": marks_name(*marks),
+        "at_prompt": at_prompt,
+        "running": running,
+        "oldest": oldest,
+        "newest": newest,
+        "records": records.iter().map(record_json).collect::<Vec<_>>(),
+        "untrusted": ["records"],
+    }))
+}
+
 fn go(
     a: &CommandsArgs,
     c: &dyn Connector,
@@ -137,36 +167,14 @@ fn go(
         },
         &mut hooks,
     )?;
-    let ControlMsg::CommandsReply {
-        pane,
-        instance,
-        marks,
-        at_prompt,
-        running,
-        oldest,
-        newest,
-        records,
-        ..
-    } = answer
-    else {
+    let Some(json) = commands_json(&answer) else {
+        return Err(super::capture::unexpected());
+    };
+    let ControlMsg::CommandsReply { records, .. } = answer else {
         return Err(super::capture::unexpected());
     };
     if a.json {
-        control::print_json(
-            con.out,
-            &serde_json::json!({
-                "v": 1,
-                "pane": pane.0,
-                "instance": instance.0,
-                "marks": marks_name(marks),
-                "at_prompt": at_prompt,
-                "running": running,
-                "oldest": oldest,
-                "newest": newest,
-                "records": records.iter().map(record_json).collect::<Vec<_>>(),
-                "untrusted": ["records"],
-            }),
-        );
+        control::print_json(con.out, &json);
     } else {
         for r in &records {
             let _ = writeln!(con.out, "{}", record_line(r));

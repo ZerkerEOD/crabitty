@@ -37,7 +37,11 @@ use crabitty_session_proto::control::{
 };
 use crabitty_session_proto::msg::ControlMsg;
 
-use super::control::{self, CtlEnv, CtlError, Hooks};
+use std::sync::atomic::AtomicBool;
+
+use crabitty_session_proto::ids::PaneId;
+
+use super::control::{self, Caller, CtlEnv, CtlError, Hooks};
 use super::port::Connector;
 use super::run::Console;
 
@@ -53,19 +57,19 @@ pub(crate) fn run(a: &RunArgs, c: &dyn Connector, con: &mut Console<'_>, env: &C
 }
 
 /// What `PaneRan` said, after a long wait completed it.
-struct Ran {
-    record: u64,
-    finished: bool,
-    still_running: bool,
-    end: Option<CommandState>,
-    exit_code: Option<i32>,
-    duration_ms: Option<u64>,
-    confirmed: bool,
-    matched: bool,
-    output: String,
-    output_truncated: bool,
-    output_partial: Option<OutputPartial>,
-    approval: Approval,
+pub(crate) struct Ran {
+    pub(crate) record: u64,
+    pub(crate) finished: bool,
+    pub(crate) still_running: bool,
+    pub(crate) end: Option<CommandState>,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) duration_ms: Option<u64>,
+    pub(crate) confirmed: bool,
+    pub(crate) matched: bool,
+    pub(crate) output: String,
+    pub(crate) output_truncated: bool,
+    pub(crate) output_partial: Option<OutputPartial>,
+    pub(crate) approval: Approval,
 }
 
 fn partial_name(p: OutputPartial) -> &'static str {
@@ -107,6 +111,87 @@ fn joined(rows: &[RowText], cap: usize) -> (String, bool) {
     (s[cut..].to_owned(), true)
 }
 
+/// One `PaneRun` on `att`: types `command` at `pane`'s prompt and waits up
+/// to `timeout_ms` (at most the daemon's 10 minutes) for its end;
+/// `interrupt` withdraws it while it still waits for a person.
+pub(crate) fn run_once(
+    att: &mut impl Caller,
+    pane: PaneId,
+    command: String,
+    timeout_ms: u32,
+    max_output: u32,
+    interrupt: Option<&AtomicBool>,
+) -> Result<Ran, CtlError> {
+    let mut hooks = Hooks {
+        interrupt,
+        slow: None,
+        other: None,
+    };
+    let answer = att.call(
+        |call| ControlMsg::PaneRun {
+            call,
+            pane,
+            command,
+            timeout_ms,
+            max_output,
+        },
+        &mut hooks,
+    )?;
+    let ControlMsg::PaneRan {
+        record,
+        finished,
+        still_running,
+        end,
+        exit_code,
+        duration_ms,
+        confirmed,
+        matched,
+        output,
+        output_truncated,
+        output_partial,
+        approval,
+        ..
+    } = answer
+    else {
+        return Err(super::capture::unexpected());
+    };
+    Ok(Ran {
+        record,
+        finished,
+        still_running,
+        end,
+        exit_code,
+        duration_ms,
+        confirmed,
+        matched,
+        output,
+        output_truncated,
+        output_partial,
+        approval,
+    })
+}
+
+/// The `--json` answer of a run in `pane`.
+pub(crate) fn ran_json(pane: PaneId, ran: &Ran) -> serde_json::Value {
+    serde_json::json!({
+        "v": 1,
+        "pane": pane.0,
+        "record": ran.record,
+        "finished": ran.finished,
+        "still_running": ran.still_running,
+        "end": ran.end.map(super::commands::state_name),
+        "exit_code": ran.exit_code,
+        "duration_ms": ran.duration_ms,
+        "confirmed": ran.confirmed,
+        "matched": ran.matched,
+        "output": ran.output,
+        "output_truncated": ran.output_truncated,
+        "output_partial": ran.output_partial.map(partial_name),
+        "approval": ran.approval.name(),
+        "untrusted": ["output", "exit_code", "end"],
+    })
+}
+
 fn go(
     a: &RunArgs,
     c: &dyn Connector,
@@ -145,55 +230,14 @@ fn go(
             super::send::WAITING
         );
     }
-    let answer = {
-        let mut hooks = Hooks {
-            interrupt: Some(env.interrupt),
-            slow: None,
-            other: None,
-        };
-        att.call(
-            |call| ControlMsg::PaneRun {
-                call,
-                pane,
-                command,
-                timeout_ms: step,
-                max_output,
-            },
-            &mut hooks,
-        )?
-    };
-    let ControlMsg::PaneRan {
-        record,
-        finished,
-        still_running,
-        end,
-        exit_code: code,
-        duration_ms,
-        confirmed,
-        matched,
-        output,
-        output_truncated,
-        output_partial,
-        approval,
-        ..
-    } = answer
-    else {
-        return Err(super::capture::unexpected());
-    };
-    let mut ran = Ran {
-        record,
-        finished,
-        still_running,
-        end,
-        exit_code: code,
-        duration_ms,
-        confirmed,
-        matched,
-        output,
-        output_truncated,
-        output_partial,
-        approval,
-    };
+    let mut ran = run_once(
+        &mut att,
+        pane,
+        command,
+        step,
+        max_output,
+        Some(env.interrupt),
+    )?;
     if ran.still_running && long {
         // The daemon's 10 minutes are up: wait for the end with what is
         // left, then read the output.
@@ -201,7 +245,8 @@ fn go(
         let until = [WaitFor::CommandEnded {
             after: Some(ran.record.saturating_sub(1)),
         }];
-        let (met, result, _) = super::wait::wait_for(&mut att, &until, left, env)?;
+        let (met, result, _) =
+            super::wait::wait_for(&mut att, pane, &until, left, Some(env.interrupt))?;
         if let (Some(_), WaitResult::CommandEnded(rec)) = (met, result)
             && rec.id == ran.record
         {
@@ -260,26 +305,7 @@ fn go(
         exit_code::FAILURE
     };
     if a.json {
-        control::print_json(
-            con.out,
-            &serde_json::json!({
-                "v": 1,
-                "pane": pane.0,
-                "record": ran.record,
-                "finished": ran.finished,
-                "still_running": ran.still_running,
-                "end": ran.end.map(super::commands::state_name),
-                "exit_code": ran.exit_code,
-                "duration_ms": ran.duration_ms,
-                "confirmed": ran.confirmed,
-                "matched": ran.matched,
-                "output": ran.output,
-                "output_truncated": ran.output_truncated,
-                "output_partial": ran.output_partial.map(partial_name),
-                "approval": ran.approval.name(),
-                "untrusted": ["output", "exit_code", "end"],
-            }),
-        );
+        control::print_json(con.out, &ran_json(pane, &ran));
         return Ok(status);
     }
     if !ran.output.is_empty() {

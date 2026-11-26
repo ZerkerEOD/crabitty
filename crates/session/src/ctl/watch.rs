@@ -18,7 +18,7 @@ use crabitty_core::launch::control::{WatchArgs, WatchFrom};
 use crabitty_core::launch::exit_code;
 use crabitty_session_proto::command::Refusal;
 use crabitty_session_proto::control::{
-    Gap, READ_WAIT_MAX_MS, ReadCursor, ReadStart, Rights, WaitFor,
+    Gap, READ_WAIT_MAX_MS, ReadCursor, ReadStart, Rights, RowText, WaitFor,
 };
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::PaneId;
@@ -65,14 +65,41 @@ fn end_line(pane: PaneId, why: &str) -> serde_json::Value {
     serde_json::json!({ "v": 1, "kind": "end", "pane": pane.0, "why": why })
 }
 
-fn gap_line(pane: PaneId, g: Gap) -> serde_json::Value {
-    let (name, skipped) = match g {
+/// A gap's JSON name, and how many rows it skipped when that is known.
+pub(crate) fn gap_name(g: Gap) -> (&'static str, Option<u64>) {
+    match g {
         Gap::Evicted { skipped } => ("evicted", Some(skipped)),
         Gap::Resized => ("resized", None),
         Gap::Respawned => ("respawned", None),
         Gap::Reset => ("reset", None),
-    };
+    }
+}
+
+fn gap_line(pane: PaneId, g: Gap) -> serde_json::Value {
+    let (name, skipped) = gap_name(g);
     serde_json::json!({ "v": 1, "kind": "gap", "pane": pane.0, "gap": name, "skipped": skipped })
+}
+
+/// The `rows` line of a `PaneRows` answer about `pane`.
+pub(crate) fn rows_line(
+    pane: PaneId,
+    rows: &[RowText],
+    tail: Option<&str>,
+    next: &ReadCursor,
+    alt_screen: bool,
+    exited: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "v": 1,
+        "kind": "rows",
+        "pane": pane.0,
+        "rows": super::capture::rows_json(rows),
+        "tail": tail,
+        "next": control::cursor_json(next),
+        "alt_screen": alt_screen,
+        "exited": exited,
+        "untrusted": ["rows", "tail"],
+    })
 }
 
 fn go(
@@ -186,17 +213,14 @@ fn go(
                     print(&gap_line(pane, g));
                 }
                 if !rows.is_empty() || tail != last_tail {
-                    print(&serde_json::json!({
-                            "v": 1,
-                            "kind": "rows",
-                            "pane": pane.0,
-                            "rows": super::capture::rows_json(&rows),
-                            "tail": tail,
-                            "next": control::cursor_json(&next),
-                            "alt_screen": alt_screen,
-                            "exited": exited,
-                            "untrusted": ["rows", "tail"],
-                    }));
+                    print(&rows_line(
+                        pane,
+                        &rows,
+                        tail.as_deref(),
+                        &next,
+                        alt_screen,
+                        exited,
+                    ));
                 }
                 last_tail = tail;
                 cursor = Some(next);

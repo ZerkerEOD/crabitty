@@ -418,8 +418,35 @@ fn ls_panes(
     list: &[SessionInfo],
 ) -> Result<std::collections::HashMap<u64, Vec<super::control::PanePos>>, super::control::CtlError>
 {
-    use crabitty_core::launch::control::Target;
     use crabitty_session_proto::control::Rights;
+    Ok(ls_layouts(
+        c,
+        list,
+        None,
+        Rights(Rights::READ_SCREEN),
+        &super::control::label("ls"),
+    )?
+    .into_iter()
+    .map(|(id, layout)| (id, super::control::walk(&layout)))
+    .collect())
+}
+
+/// The layout of every live session of `list`, each read through a
+/// control attachment of its own that opens with `token` and `want` and is
+/// closed at once. A session that does not open (it ended, the token does
+/// not cover it) is left out; a daemon that cannot be reached or lacks the
+/// control calls fails the whole list.
+pub(crate) fn ls_layouts(
+    c: &dyn Connector,
+    list: &[SessionInfo],
+    token: Option<&crabitty_session_proto::token::TokenValue>,
+    want: crabitty_session_proto::control::Rights,
+    label: &str,
+) -> Result<
+    std::collections::HashMap<u64, crabitty_session_proto::layout::LayoutDoc>,
+    super::control::CtlError,
+> {
+    use crabitty_core::launch::control::Target;
     let mut out = std::collections::HashMap::new();
     let place = super::control::Place {
         inside: None,
@@ -431,17 +458,9 @@ fn ls_panes(
             tab: None,
             pane: None,
         };
-        match super::control::open(
-            c,
-            &place,
-            Some(&t),
-            None,
-            Rights(Rights::READ_SCREEN),
-            &super::control::label("ls"),
-            0,
-        ) {
+        match super::control::open(c, &place, Some(&t), token.cloned(), want, label, 0) {
             Ok(att) if att.session == s.id => {
-                out.insert(s.id.0, super::control::walk(&att.layout));
+                out.insert(s.id.0, att.layout);
             }
             Ok(_) => {}
             Err(e @ (super::control::CtlError::Version | super::control::CtlError::Client(_))) => {

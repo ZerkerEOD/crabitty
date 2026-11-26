@@ -128,40 +128,17 @@ fn go(
         },
         &mut hooks,
     )?;
+    let Some(json) = captured_json(&answer) else {
+        return Err(unexpected());
+    };
     let ControlMsg::PaneCaptured {
-        pane,
-        instance,
-        epoch,
-        first,
-        rows,
-        cursor,
-        size,
-        alt_screen,
-        truncated,
-        next,
-        ..
+        rows, truncated, ..
     } = answer
     else {
         return Err(unexpected());
     };
     if a.json {
-        control::print_json(
-            con.out,
-            &serde_json::json!({
-                "v": 1,
-                "pane": pane.0,
-                "instance": instance.0,
-                "epoch": epoch,
-                "first_row": first,
-                "size": { "cols": size.0, "rows": size.1 },
-                "cursor": { "row": cursor.0, "col": cursor.1 },
-                "alt_screen": alt_screen,
-                "truncated": truncated,
-                "next": control::cursor_json(&next),
-                "rows": rows_json(&rows),
-                "untrusted": ["rows"],
-            }),
-        );
+        control::print_json(con.out, &json);
     } else {
         let _ = con.out.write_all(lines(&rows, a.join).as_bytes());
         let _ = con.out.flush();
@@ -174,6 +151,40 @@ fn go(
         }
     }
     Ok(exit_code::SUCCESS)
+}
+
+/// The `--json` answer of a `PaneCaptured`; `None` for another message.
+pub(crate) fn captured_json(m: &ControlMsg) -> Option<serde_json::Value> {
+    let ControlMsg::PaneCaptured {
+        pane,
+        instance,
+        epoch,
+        first,
+        rows,
+        cursor,
+        size,
+        alt_screen,
+        truncated,
+        next,
+        ..
+    } = m
+    else {
+        return None;
+    };
+    Some(serde_json::json!({
+        "v": 1,
+        "pane": pane.0,
+        "instance": instance.0,
+        "epoch": epoch,
+        "first_row": first,
+        "size": { "cols": size.0, "rows": size.1 },
+        "cursor": { "row": cursor.0, "col": cursor.1 },
+        "alt_screen": alt_screen,
+        "truncated": truncated,
+        "next": control::cursor_json(next),
+        "rows": rows_json(rows),
+        "untrusted": ["rows"],
+    }))
 }
 
 pub(crate) fn unexpected() -> CtlError {
