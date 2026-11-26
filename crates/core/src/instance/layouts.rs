@@ -1137,8 +1137,8 @@ pub fn sessions_unknown(reason: &str) -> LayoutReport {
     report(
         LayoutOutcome::Failed,
         format!(
-            "The sessions that exist could not be listed, so nothing was opened: {}",
-            plain_line(reason)
+            "The sessions that exist could not be listed, so nothing was opened: {}.",
+            plain_line(reason).trim_end_matches('.')
         ),
     )
 }

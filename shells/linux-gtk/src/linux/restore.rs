@@ -885,7 +885,10 @@ fn list_sessions(app: &Rc<App>) {
     glib::timeout_add_local_once(SESSIONS_WAIT, move || {
         let Some(app) = weak.upgrade() else { return };
         if with_run(&app, |r| r.sessions.take().is_some()) == Some(true) {
-            listed(&app, Err("the session service did not answer".to_owned()));
+            listed(
+                &app,
+                Err("the background session service did not answer".to_owned()),
+            );
         }
     });
 }

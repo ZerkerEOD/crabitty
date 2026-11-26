@@ -378,7 +378,7 @@ fn begin(app: &Rc<App>, apply: &ApplyLayout, answer: Answer) {
     // local daemon is asked on a thread of its own, and the answer
     // arrives with a wake ([`on_wake`]) or is given up.
     let Some(connector) = crabitty_core::instance::session_connector() else {
-        let report = plan::sessions_unknown("Sessions are not available here.");
+        let report = plan::sessions_unknown("sessions are not available here");
         return end(app, answer, report);
     };
     let (tx, rx) = mpsc::channel();
@@ -409,7 +409,7 @@ fn begin(app: &Rc<App>, apply: &ApplyLayout, answer: Answer) {
         if let Some(app) = weak.upgrade()
             && app.layouts.step.get() == token
         {
-            listed(&app, Err("The session service did not answer.".to_owned()));
+            listed(&app, Err("the session daemon did not answer".to_owned()));
         }
     });
 }
@@ -424,7 +424,7 @@ pub(crate) fn on_wake(app: &Rc<App>) {
             Ok(list) => Some(list),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Some(Err("The list of sessions could not be read.".to_owned()))
+                Some(Err("the list of sessions could not be read".to_owned()))
             }
         }
     })
@@ -699,7 +699,7 @@ fn finish(app: &Rc<App>) {
     }
     let report = match &stage {
         Stage::Opening { planned, .. } => planned.report(&opened),
-        Stage::Listing { .. } => plan::sessions_unknown("The list of sessions could not be read."),
+        Stage::Listing { .. } => plan::sessions_unknown("the list of sessions could not be read"),
     };
     if let Some(shell) = focus.and_then(|w| w.upgrade()) {
         shell.present_with(None);
