@@ -165,10 +165,13 @@ session window or an in-terminal client attached read-write, as yourself or from
 with the admin role (for the in-terminal client, see [Sessions from a
 terminal](sessions-terminal.md#driving-a-pane-from-a-script)). A read-only window, a window on
 another account's session and a window on Windows are never asked; when nobody can be asked, the
-program is refused. In a session window the question appears over the terminal. It says that it comes from Crabitty itself, who asks (the name is the program's own claim),
-which pane (marked with a frame in the warning colour when it is on the screen), the exact text
-with characters that do not print shown escaped, and whether it ends by pressing Enter. While it
-is open, keys, clicks, the wheel and paste reach no pane.
+program is refused.
+
+In a session window the question appears over the terminal. It says that it comes from Crabitty
+itself, who asks (the name is the program's own claim), which pane (marked with a frame in the
+warning colour when it is on the screen), the exact text with characters that do not print shown
+escaped, and whether it ends by pressing Enter. While it is open, keys, clicks, the wheel and
+paste reach no pane.
 
 - Deny is the default: the Deny button, Escape, Enter, `d` or `n`. Closing or detaching the
   window denies too.
@@ -284,7 +287,7 @@ of those sessions in a window of your own.
 
 Once the account is found on this machine, every way of not getting through says the same:
 "cannot reach NAME's sessions: NAME is not sharing with this account, or has no sessions running".
-It does not tell whether the account shares at all or runs a session service. A name that cannot
+It does not tell whether the account shares at all or runs a daemon. A name that cannot
 be an account's is refused before anything is looked up, and a name that no account has gets "no
 account named NAME". When the account shares nothing that is running, the window says so.
 

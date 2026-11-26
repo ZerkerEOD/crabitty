@@ -1,6 +1,6 @@
 # Restoring windows
 
-When Crabitty ends, because you quit it, it crashed or the computer restarted, the windows that
+When Crabitty ends, because you quit it, it crashed or the machine restarted, the windows that
 were open can come back at the next start: each window with its tabs, its splits and the folder
 every pane was in. This page describes what comes back, what does not, and the settings.
 

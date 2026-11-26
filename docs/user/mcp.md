@@ -5,14 +5,13 @@ AI tool that speaks MCP (an "MCP host") starts it as a child process and can the
 sessions, read a pane, wait for something in it, list the commands its shell ran, and **ask** to
 type into it or run a command line in it.
 
-Every write is shown to a person first. The server asks the session daemon only for the right to
-type after a person allows it, so the window or the in-terminal client attached to the session
-shows the exact text, who asks (`mcp:` and the name the tool gives itself) and which pane, and
-nothing is typed until someone allows it. Only two things let the tool type without that
+Before the tool types anything, a person is asked. The server asks the session daemon only for the
+right to type after a person allows it, so the window or the in-terminal client attached to the
+session shows the exact text, who asks (`mcp:` and the name the tool gives itself) and which pane,
+and nothing is typed until someone allows it. Only two things let the tool type without that
 question, and both are yours to give: "Allow for this session" on the question (see below), and a
-token that may type without asking (`--token-name`). This works the same whatever the host does:
-a host's own "allow this tool" question and the hints in the tool list are not what protects
-you.
+token that may type without asking (`--token-name`). This works the same whatever the host does: a
+host's own "allow this tool" question and the hints in the tool list are not what protects you.
 
 The server runs on this machine only. It opens no network port and no listening socket, writes
 no file, and never starts the session daemon (start it first, or open a session window).
