@@ -1,15 +1,70 @@
 //! Fuzz target bodies. A body must never panic on any input.
 
-use crate::reply;
+use crate::{Facts, i3ipc, reply};
 
-/// Any bytes as a reply and as an event line: the readers refuse them or
-/// accept them, and what they accept is within the bounds. The first byte
-/// chooses the process id.
+/// What every accepted place of a window keeps to.
+fn facts_within_bounds(facts: &Facts) {
+    if let Some(ws) = &facts.workspace {
+        assert!(crate::names::name_ok(&ws.name), "a workspace name");
+        assert!(ws.number.is_none_or(|n| n >= 1), "a workspace number");
+    }
+    if let Some((w, h)) = facts.size {
+        assert!((1..=reply::MAX_PIXELS).contains(&w), "a width");
+        assert!((1..=reply::MAX_PIXELS).contains(&h), "a height");
+    }
+    if facts.floating != Some(true) {
+        assert_eq!(facts.position, None, "a tiled window's position");
+        assert_eq!(facts.size, None, "a tiled window's size");
+    }
+}
+
+/// The same bytes as the readers of sway and i3 see them: a tree, a
+/// window event, the replies to a command, a subscription and a version
+/// request, and a stream of frames.
+fn i3ipc_replies(rest: &[u8], pid: u32) {
+    for owner in [i3ipc::Owner::Pid(pid), i3ipc::Owner::Window(pid)] {
+        if let Ok(views) = i3ipc::tree(rest, owner) {
+            assert!(views.len() <= reply::MAX_OURS, "windows");
+            for v in &views {
+                assert_ne!(v.id, 0, "a container id");
+                facts_within_bounds(&v.facts);
+                if let Some(output) = &v.output {
+                    assert!(crate::names::name_ok(output), "an output name");
+                }
+            }
+        }
+        if let Ok(event) = i3ipc::window_event(rest, owner, Some("test.app.Terminal")) {
+            assert_ne!(event.id, Some(0), "a container id");
+        }
+    }
+    let _ = i3ipc::command_reply(rest);
+    let _ = i3ipc::subscribe_reply(rest);
+    let _ = i3ipc::version_reply(rest);
+    let mut frames = i3ipc::Frames::default();
+    for part in rest.chunks(7) {
+        frames.feed(part);
+        loop {
+            match frames.next() {
+                Ok(Some(frame)) => {
+                    assert!(frame.payload.len() <= crate::MAX_REPLY_BYTES, "a frame");
+                }
+                Ok(None) => break,
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// Any bytes as a reply and as an event line of Hyprland, and as what
+/// sway and i3 send: the readers refuse them or accept them, and what
+/// they accept is within the bounds. The first byte chooses the process
+/// id.
 pub fn placement_reply(data: &[u8]) {
     let Some((&first, rest)) = data.split_first() else {
         return;
     };
     let pid = u32::from(first) + 1;
+    i3ipc_replies(rest, pid);
     if let Ok(list) = reply::clients(rest, pid) {
         assert!(
             rest.len() <= crate::MAX_REPLY_BYTES,
@@ -18,18 +73,7 @@ pub fn placement_reply(data: &[u8]) {
         assert!(list.len() <= reply::MAX_OURS, "windows");
         for client in &list {
             assert_ne!(client.address, 0, "an address");
-            if let Some(ws) = &client.facts.workspace {
-                assert!(crate::names::name_ok(&ws.name), "a workspace name");
-                assert!(ws.number.is_none_or(|n| n >= 1), "a workspace number");
-            }
-            if let Some((w, h)) = client.facts.size {
-                assert!((1..=reply::MAX_PIXELS).contains(&w), "a width");
-                assert!((1..=reply::MAX_PIXELS).contains(&h), "a height");
-            }
-            if client.facts.floating != Some(true) {
-                assert_eq!(client.facts.position, None, "a tiled window's position");
-                assert_eq!(client.facts.size, None, "a tiled window's size");
-            }
+            facts_within_bounds(&client.facts);
         }
     }
     let _ = reply::version(rest);
@@ -69,6 +113,10 @@ mod tests {
             b"\x00openwindow>>,,,\nmovewindowv2>>,,\n>>\n>>>>",
             b"\x00[{\"pid\": 1, \"address\": \"\\ud800\"}]",
             b"\x00\xff\xfe[",
+            b"\x00{\"type\":\"workspace\",\"name\":\"3\",\"nodes\":[{\"id\":5,\"pid\":1,\"type\":\"floating_con\",\"rect\":{\"x\":1,\"y\":2,\"width\":3,\"height\":4}}]}",
+            b"\x00{\"change\":\"new\",\"container\":{\"id\":5,\"pid\":1,\"app_id\":\"test.app.Terminal\"}}",
+            b"\x00[{\"success\":false,\"error\":\"x\"}]",
+            b"\x00i3-ipc\x02\x00\x00\x00\x04\x00\x00\x00{}i3-ipc\x00\x00\x00\x00\x03\x00\x00\x80",
         ];
         for seed in seeds {
             placement_reply(seed);

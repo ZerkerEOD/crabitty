@@ -6,8 +6,8 @@
 //! implementation of [`Placer`] per desktop. This crate holds the trait,
 //! the report of what an adapter can do ([`Caps`]), the choice of the
 //! adapter from the environment ([`Env`], [`expected`], [`open`]), the
-//! adapter for desktops that offer nothing ([`Toolkit`]), and the adapter
-//! for Hyprland. It links no toolkit.
+//! adapter for desktops that offer nothing ([`Toolkit`]), and the adapters
+//! for Hyprland and for sway. It links no toolkit.
 //!
 //! # Rules every adapter obeys
 //!
@@ -32,6 +32,7 @@
 use std::time::{Duration, Instant};
 
 pub mod fuzz;
+pub mod i3ipc;
 pub mod names;
 pub mod reply;
 
@@ -40,15 +41,19 @@ mod hyprland;
 mod select;
 #[cfg(target_os = "linux")]
 mod socket;
+#[cfg(target_os = "linux")]
+mod sway;
 mod text;
 mod toolkit;
 #[cfg(target_os = "linux")]
 mod worker;
 
 #[cfg(all(test, target_os = "linux"))]
+mod sway_tests;
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-pub use select::{Env, expected, open};
+pub use select::{Env, expected, has_adapter, open, promised};
 pub use text::describe;
 pub use toolkit::Toolkit;
 #[cfg(target_os = "linux")]
@@ -220,6 +225,16 @@ impl Caps {
             size: after,
             floating: after,
         }
+    }
+
+    /// What the sway adapter offers: every part is read, and set once the
+    /// window is on screen. Nothing is set before: sway(5) says a
+    /// `for_window` rule runs when a window "appears", not that this is
+    /// before it is drawn, and a rule added at run time stays until the
+    /// configuration is reloaded.
+    #[must_use]
+    pub const fn sway() -> Self {
+        Self::hyprland()
     }
 
     /// Whether the adapter can do nothing.

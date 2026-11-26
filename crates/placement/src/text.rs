@@ -24,6 +24,12 @@ pub fn describe(desktop: &Desktop, caps: &Caps) -> String {
         (DesktopKind::Hyprland, None | Some(Limit::NoAnswer)) => format!(
             "Hyprland did not answer as expected, so a window cannot be put back on its workspace until the next start. {WITHOUT}"
         ),
+        (DesktopKind::Sway, None) if caps.workspace.set == SetWhen::AfterShow => {
+            "On sway a window is put back on its workspace, and a floating window also at its position and size. A window is moved after it appears, so it can show on the current workspace for a moment.".to_owned()
+        }
+        (DesktopKind::Sway, None | Some(Limit::NoAnswer)) => format!(
+            "Sway did not answer as expected, so a window cannot be put back on its workspace until the next start. {WITHOUT}"
+        ),
         (kind, Some(_)) => {
             let name = match kind {
                 DesktopKind::Hyprland => "Hyprland on this system",
@@ -117,6 +123,24 @@ mod tests {
         assert_eq!(
             describe(&old, &Caps::toolkit()),
             "This version of Hyprland is older than 0.56, so a window cannot be put back on its workspace. Windows come back with their size, and maximised or full screen, on the workspace you are on."
+        );
+    }
+
+    #[test]
+    fn sway_is_described_by_what_it_can_do_now() {
+        let working = desktop(DesktopKind::Sway, None);
+        assert_eq!(
+            describe(&working, &Caps::sway()),
+            "On sway a window is put back on its workspace, and a floating window also at its position and size. A window is moved after it appears, so it can show on the current workspace for a moment."
+        );
+        let off = "Sway did not answer as expected, so a window cannot be put back on its workspace until the next start. Windows come back with their size, and maximised or full screen, on the workspace you are on.";
+        assert_eq!(describe(&working, &Caps::NONE), off);
+        assert_eq!(
+            describe(
+                &desktop(DesktopKind::Sway, Some(Limit::NoAnswer)),
+                &Caps::toolkit()
+            ),
+            off
         );
     }
 
