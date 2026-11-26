@@ -560,7 +560,9 @@ impl MintAsk {
     }
 
     /// What `bytes` ask, when they are exactly one encoded [`MintAsk`]
-    /// whose session name is at most 64 bytes.
+    /// whose session name is at most 64 bytes, written the one way
+    /// [`MintAsk::encode`] writes it (an over-long number is refused, so
+    /// that two different byte strings never show the same prompt).
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (m, rest): (Self, &[u8]) = postcard::take_from_bytes(bytes).ok()?;
@@ -568,7 +570,7 @@ impl MintAsk {
             .session
             .as_ref()
             .is_none_or(|s| s.len() <= crate::text::NAME_MAX);
-        (rest.is_empty() && session_ok).then_some(m)
+        (rest.is_empty() && session_ok && m.encode() == bytes).then_some(m)
     }
 }
 
@@ -770,6 +772,11 @@ mod tests {
         longer.push(0);
         assert_eq!(MintAsk::decode(&longer), None);
         assert_eq!(MintAsk::decode(&b[..b.len() - 1]), None);
+        // An over-long number (the fuzz finding) is refused.
+        assert_eq!(
+            MintAsk::decode(&[9, 1, 4, 0, 0, 0, 56, 255, 255, 255, 255, 0]),
+            None
+        );
         let long = MintAsk {
             session: Some("s".repeat(65)),
             ..a
