@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use crabitty_core::session::ApprovalPrompt;
 use crabitty_core::session::approval::{
-    Allow, ApprovalKind, ApprovalModel, ApprovalState, Control, ControlTransport, Fit, SendMode,
+    Allow, ApprovalKind, ApprovalModel, ApprovalState, Control, ControlTransport, Fit, MintAsk,
+    Rights, SendMode,
 };
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
@@ -206,6 +207,49 @@ pub(crate) async fn scenario(shell: Rc<Shell>, _plan: Plan, lines: Lines) {
         _ => false,
     };
     say(&lines, "approval_confirm_apart", apart);
+
+    // A token request: its own text, no session choice, a button that
+    // gives the token.
+    let mut ask = request(
+        &MintAsk {
+            rights: Rights(Rights::WRITE),
+            session: Some("work".into()),
+            until_ms: 1_795_788_300_000,
+        }
+        .encode(),
+    );
+    ask.kind = ApprovalKind::MintToken;
+    ask.label = String::new();
+    ask.replay_of = None;
+    ask.wire_pane = None;
+    ask.may_grant = false;
+    let mut mint = ApprovalState::new(ask, t0, true);
+    mint.view(Fit::Whole);
+    let mut mint_model = mint.model(t0 + Duration::from_millis(600), true);
+    mint_model.id = 4;
+    show(&shell, &mint_model);
+    sleep(200).await;
+    let label_of = |name: &str| {
+        all_named(&shell, name)
+            .and_then(|w| w.downcast::<gtk4::Button>().ok())
+            .filter(|b| b.is_visible())
+            .and_then(|b| b.child().and_downcast::<gtk4::Label>())
+            .map(|l| l.text().to_string())
+    };
+    let text_ok = shell
+        .approval
+        .borrow()
+        .as_ref()
+        .is_some_and(|p| p.text.text() == mint_model.text.as_str());
+    say(
+        &lines,
+        "approval_mint",
+        format!(
+            "{text_ok} {} {:?}",
+            label_of("approval-session").is_none(),
+            label_of("approval-once")
+        ),
+    );
 
     // Closing takes it away.
     shell.with_term(|_, h| h.close_approval());

@@ -153,7 +153,7 @@ fn a_read_only_attachment_never_shows_one() {
 }
 
 #[test]
-fn a_token_request_is_shown_nowhere_and_not_answered() {
+fn a_token_request_that_does_not_decode_is_shown_nowhere_and_not_answered() {
     let (mut w, mut host, link, _, _) = window();
     let mut r = request(4, None);
     r.kind = ApprovalKind::MintToken;
@@ -393,4 +393,84 @@ fn a_write_the_replay_guard_held_says_so_and_offers_no_session() {
         t + Duration::from_millis(600),
     );
     assert!(link.answers().is_empty());
+}
+
+/// A token request as the daemon sends it: no pane, no label, the name.
+fn mint_request(id: u64) -> ApprovalPrompt {
+    let mut r = request(id, None);
+    r.control = 0;
+    r.label = String::new();
+    r.token = Some("ci".into());
+    r.kind = ApprovalKind::MintToken;
+    r.may_grant = false;
+    r.bytes = crate::session::approval::MintAsk {
+        rights: crate::session::approval::Rights(crate::session::approval::Rights::WRITE),
+        session: Some("work".into()),
+        until_ms: 1_795_788_300_000,
+    }
+    .encode();
+    r
+}
+
+#[test]
+fn a_token_request_is_given_once_after_two_steps() {
+    let (mut w, mut host, link, _, typed_) = window();
+    link.push(SessionUpdate::Approval(mint_request(6)));
+    let t0 = Instant::now();
+    w.on_wake(&mut host, t0);
+    let m = host
+        .approvals
+        .last()
+        .expect("the token request is drawn")
+        .clone();
+    assert!(m.text.contains("session \"work\""));
+    assert!(m.session.is_none());
+    assert!(m.pane.contains("no pane is marked"));
+    // Nothing is marked in the window.
+    assert!(w.approval_items().is_empty());
+    w.approval_view(&mut host, 6, Fit::Whole, t0);
+    let t = t0 + Duration::from_millis(600);
+    w.approval_click(&mut host, 6, Control::Choose(Allow::Session), t);
+    assert!(w.approval().unwrap().chosen().is_none());
+    w.approval_click(&mut host, 6, Control::Choose(Allow::Once), t);
+    w.approval_click(
+        &mut host,
+        6,
+        Control::Confirm,
+        t + Duration::from_millis(100),
+    );
+    assert!(link.answers().is_empty());
+    w.approval_click(
+        &mut host,
+        6,
+        Control::Confirm,
+        t + Duration::from_millis(500),
+    );
+    assert_eq!(
+        link.answers(),
+        vec![ClientAnswer::Approval {
+            id: 6,
+            choice: ApprovalChoice::Once
+        }]
+    );
+    assert!(typed(&typed_).is_empty());
+}
+
+#[test]
+fn a_token_request_is_denied_when_the_window_detaches() {
+    let (mut w, mut host, link, _, typed_) = window();
+    link.push(SessionUpdate::Approval(mint_request(7)));
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.approval().is_some());
+    // Keys meant for the pane reach nothing while it is open.
+    key(&mut w, &mut host, Key::Char('q'), "q");
+    assert!(typed(&typed_).is_empty());
+    w.detach_session();
+    assert_eq!(
+        link.answers(),
+        vec![ClientAnswer::Approval {
+            id: 7,
+            choice: ApprovalChoice::Deny
+        }]
+    );
 }

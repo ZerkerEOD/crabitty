@@ -6,8 +6,10 @@
 //!
 //! What the window adds to the pure state:
 //! - who is never asked: a guest window, a read-only attachment, a window
-//!   whose link ended, a shell without the prompt, and any request that is
-//!   not a write (a token request is neither shown nor answered);
+//!   whose link ended, a shell without the prompt, and any request that
+//!   does not say all it asks (a token request without the name the
+//!   program gave, or whose bytes do not decode, is neither shown nor
+//!   answered);
 //! - while it is open, keys, input-method text, clicks, the wheel and paste
 //!   do not reach the panes (a key press that answers it does not reach the
 //!   pane on its release either);

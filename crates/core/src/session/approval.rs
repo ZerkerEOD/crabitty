@@ -1,6 +1,8 @@
 //! The approval prompt of a window (session-control 6.3 step 3): a program
-//! asks to type into a pane of the window's session, and the person at the
-//! window allows it or not.
+//! asks to type into a pane of the window's session, or asks for a token
+//! that lets a program type without asking, and the person at the window
+//! allows it or not. A token request has no pane and no "for this session"
+//! choice; only "Once" gives the token.
 //!
 //! Every rule of the prompt lives here, in a pure state that the window
 //! feeds with the person's keys and clicks, the window's focus, and what
@@ -30,8 +32,9 @@ use std::time::{Duration, Instant};
 
 /// The request's and the answer's types, for the shells.
 pub use crabitty_session_proto::control::{
-    ApprovalChoice, ApprovalEnd, ApprovalKind, ControlTransport, SendMode,
+    ApprovalChoice, ApprovalEnd, ApprovalKind, ControlTransport, MintAsk, Rights, SendMode,
 };
+use crabitty_session_proto::control::{rights_words, utc_text};
 
 use super::{APPROVAL_KEY_DELAY_MS, ApprovalPrompt, shown_bytes};
 
@@ -146,12 +149,35 @@ impl std::fmt::Debug for ApprovalState {
     }
 }
 
-/// Whether a request is one a window can show: a write to a pane. A
-/// request to mint a token asks for nothing a window could allow: it is
-/// never shown and never answered.
+/// Whether a request is one a window can show: a write to a pane, or a
+/// token request that says all it asks (the name the program gave and
+/// bytes that decode as exactly one [`MintAsk`]). Any other is neither
+/// shown nor answered, as in the in-terminal client.
 #[must_use]
-pub const fn is_shown(prompt: &ApprovalPrompt) -> bool {
-    !matches!(prompt.kind, ApprovalKind::MintToken)
+pub fn is_shown(prompt: &ApprovalPrompt) -> bool {
+    match prompt.kind {
+        ApprovalKind::MintToken => {
+            prompt.token.is_some() && MintAsk::decode(&prompt.bytes).is_some()
+        }
+        ApprovalKind::Send { .. } | ApprovalKind::Run => true,
+    }
+}
+
+/// The text of a token request, in the in-terminal client's words: the
+/// name and the session through [`shown_bytes`].
+#[must_use]
+pub fn mint_text(name: &str, ask: &MintAsk) -> String {
+    let name = shown_bytes(name.as_bytes());
+    let place = ask.session.as_ref().map_or_else(
+        || "any session".to_owned(),
+        |s| format!("session \"{}\"", shown_bytes(s.as_bytes())),
+    );
+    format!(
+        "Allow \"{name}\" (the name the program gave) to type into {place} without asking, \
+         until {}. The token could: {}.",
+        utc_text(ask.until_ms),
+        rights_words(ask.rights)
+    )
 }
 
 impl ApprovalState {
@@ -159,7 +185,14 @@ impl ApprovalState {
     /// focus or not.
     #[must_use]
     pub fn new(prompt: ApprovalPrompt, now: Instant, focused: bool) -> Self {
-        let shown = shown_bytes(&prompt.bytes);
+        let mint = match prompt.kind {
+            ApprovalKind::MintToken => MintAsk::decode(&prompt.bytes),
+            ApprovalKind::Send { .. } | ApprovalKind::Run => None,
+        };
+        let shown = match mint {
+            Some(ask) => mint_text(prompt.token.as_deref().unwrap_or(""), &ask),
+            None => shown_bytes(&prompt.bytes),
+        };
         Self {
             prompt,
             shown,
@@ -201,11 +234,18 @@ impl ApprovalState {
         self.armed.map(|(a, _)| a)
     }
 
-    /// "Allow for this session" is offered: the request allows it and is
-    /// not a write the terminal itself showed the program a moment ago.
+    /// "Allow for this session" is offered: the request allows it, is not
+    /// a write the terminal itself showed the program a moment ago, and is
+    /// not a token request.
     #[must_use]
     pub const fn offers_session(&self) -> bool {
-        self.prompt.may_grant && self.prompt.replay_of.is_none()
+        self.prompt.may_grant && self.prompt.replay_of.is_none() && !self.is_mint()
+    }
+
+    /// The request asks for a token rather than a write.
+    #[must_use]
+    pub const fn is_mint(&self) -> bool {
+        matches!(self.prompt.kind, ApprovalKind::MintToken)
     }
 
     /// Whether the allow controls do anything (apart from their pauses):
@@ -347,6 +387,12 @@ impl ApprovalState {
     }
 
     fn answer(&mut self, choice: ApprovalChoice) -> Outcome {
+        // Never "for this session" where it was not offered.
+        let choice = if choice == ApprovalChoice::Session && !self.offers_session() {
+            ApprovalChoice::Deny
+        } else {
+            choice
+        };
         self.answered = true;
         self.armed = None;
         Outcome::Answer(choice)
@@ -361,12 +407,22 @@ impl ApprovalState {
         let pane = p
             .wire_pane
             .map_or_else(|| "a pane".to_owned(), |n| format!("pane {n}"));
-        let mut who = format!(
-            "A program that says it is \u{201c}{}\u{201d}",
-            clip(&p.label, NAME_SHOWN)
-        );
-        if let Some(t) = &p.token {
-            who.push_str(&format!(" (token \u{201c}{}\u{201d})", clip(t, NAME_SHOWN)));
+        let mint = self.is_mint();
+        let mut who = if mint {
+            // A token request carries no label of the program's own: who
+            // asks is the connection.
+            "A program".to_owned()
+        } else {
+            format!(
+                "A program that says it is \u{201c}{}\u{201d}",
+                clip(&shown_bytes(p.label.as_bytes()), NAME_SHOWN)
+            )
+        };
+        if let Some(t) = p.token.as_ref().filter(|_| !mint) {
+            who.push_str(&format!(
+                " (token \u{201c}{}\u{201d})",
+                clip(&shown_bytes(t.as_bytes()), NAME_SHOWN)
+            ));
         }
         if let Some(pid) = p.pid {
             who.push_str(&format!(", process {pid}"));
@@ -379,24 +435,32 @@ impl ApprovalState {
             } => format!("wants to paste into {pane}."),
             ApprovalKind::Send {
                 mode: SendMode::Raw,
+            } => format!("wants to type into {pane}."),
+            ApprovalKind::MintToken => {
+                "asks for a token that lets a program type without asking.".to_owned()
             }
-            | ApprovalKind::MintToken => format!("wants to type into {pane}."),
         };
-        let where_ = if pane_marked {
+        let where_ = if mint {
+            "A token is not for one pane, so no pane is marked.".to_owned()
+        } else if pane_marked {
             "The pane is marked in the window.".to_owned()
         } else {
             "The pane is not on the screen in this window now.".to_owned()
         };
         let n = p.bytes.len();
-        let size = format!(
-            "{n} {}; {}.",
-            if n == 1 { "byte" } else { "bytes" },
-            if ends_with_enter(&p.bytes) {
-                "it ends by pressing Enter"
-            } else {
-                "it does not end by pressing Enter"
-            }
-        );
+        let size = if mint {
+            "A program that holds the token types with no further prompt until that time, or until the token is revoked.".to_owned()
+        } else {
+            format!(
+                "{n} {}; {}.",
+                if n == 1 { "byte" } else { "bytes" },
+                if ends_with_enter(&p.bytes) {
+                    "it ends by pressing Enter"
+                } else {
+                    "it does not end by pressing Enter"
+                }
+            )
+        };
         // The in-terminal prompt's words for the replay guard.
         let replay = p.replay_of.map(|n| {
             format!(
@@ -409,7 +473,15 @@ impl ApprovalState {
             .armed
             .is_some_and(|(_, at)| now.saturating_duration_since(at) < PAUSE);
         let allow_live = awake && self.may_allow() && self.armed.is_none();
-        let status = if self.quiet_until.is_none() {
+        let status = if mint && awake && !self.too_small() && self.may_allow() {
+            match self.armed {
+                Some(_) => format!(
+                    "Give this token? Confirm with the Yes button or y{}; anything else goes back.",
+                    if pausing { " in a moment" } else { "" }
+                ),
+                None => "Escape or Enter denies. To give the token, choose Give the token (a), then confirm (y).".to_owned(),
+            }
+        } else if self.quiet_until.is_none() {
             "Read the request first. The buttons work a moment after this window has the focus."
                 .to_owned()
         } else if !awake {
@@ -434,7 +506,11 @@ impl ApprovalState {
         };
         ApprovalModel {
             id: p.id,
-            title: format!("{product}: a program asks to type into this window"),
+            title: if mint {
+                format!("{product}: a program asks for a token that lets it type without asking")
+            } else {
+                format!("{product}: a program asks to type into this window")
+            },
             origin: format!(
                 "This question comes from {product} itself, not from a program in the window."
             ),
@@ -454,7 +530,7 @@ impl ApprovalState {
                 live: awake,
             },
             once: Button {
-                label: "Allow once".to_owned(),
+                label: if mint { "Give the token" } else { "Allow once" }.to_owned(),
                 live: allow_live,
             },
             session: self.offers_session().then(|| Button {
@@ -463,6 +539,7 @@ impl ApprovalState {
             }),
             confirm: self.armed.map(|(allow, _)| Button {
                 label: match allow {
+                    Allow::Once if mint => "Yes, give the token".to_owned(),
                     Allow::Once => "Yes, allow once".to_owned(),
                     Allow::Session => "Yes, allow for this session".to_owned(),
                 },
@@ -512,7 +589,8 @@ pub struct ApprovalModel {
     pub replay: Option<String>,
     /// How characters that do not print are shown.
     pub escapes: String,
-    /// The bytes, escaped.
+    /// The bytes, escaped; for a token request, what the token could do
+    /// (the name and the session escaped).
     pub text: String,
     /// The terminal's font family for the text (`None`: the system's
     /// monospace font). The window sets it from its configuration.
@@ -587,19 +665,19 @@ pub const fn transport_words(t: ControlTransport) -> &'static str {
 pub const fn closed_line(why: Option<ApprovalEnd>) -> &'static str {
     match why {
         Some(ApprovalEnd::TimedOut) => {
-            "The request to type was not answered in time; nothing was typed."
+            "The program's request was not answered in time; nothing was allowed."
         }
-        Some(ApprovalEnd::Cancelled) => {
-            "The program withdrew its request to type; nothing was typed."
-        }
+        Some(ApprovalEnd::Cancelled) => "The program withdrew its request; nothing was allowed.",
         Some(ApprovalEnd::PaneGone) => {
-            "The pane closed before the request to type was answered; nothing was typed."
+            "The pane closed before the program's request was answered; nothing was allowed."
         }
         Some(ApprovalEnd::Ended) => {
-            "The request to type ended with the session; nothing was typed."
+            "The program's request ended with the session; nothing was allowed."
         }
-        Some(ApprovalEnd::Answered) => "The request to type was answered.",
-        None => "The connection was lost, so the request to type was dropped; nothing was typed.",
+        Some(ApprovalEnd::Answered) => "The program's request was answered.",
+        None => {
+            "The connection was lost, so the program's request was dropped; nothing was allowed."
+        }
     }
 }
 

@@ -1772,6 +1772,10 @@ fn check_approval(run: &Run) {
         run.want("approval_fit_seen")
     );
     assert_eq!(run.want("approval_confirm_apart"), "true");
+    assert_eq!(
+        run.want("approval_mint"),
+        "true true Some(\"Give the token\")"
+    );
     assert_eq!(run.want("approval_closed"), "true");
 }
 

@@ -8,6 +8,7 @@ use crabitty_session_proto::control::{
 
 use super::*;
 use crate::session::ApprovalPrompt;
+use crabitty_session_proto::control::{MintAsk, Rights};
 
 fn prompt(bytes: &[u8], may_grant: bool) -> ApprovalPrompt {
     ApprovalPrompt {
@@ -337,12 +338,109 @@ fn the_model_says_who_asks_and_shows_only_escaped_bytes() {
     assert!(!format!("{s:?}").contains("echo"));
 }
 
-#[test]
-fn a_token_request_is_never_shown() {
-    let mut p = prompt(b"", false);
+/// A token request as the daemon sends it.
+fn mint(name: Option<&str>, session: Option<&str>) -> ApprovalPrompt {
+    let ask = MintAsk {
+        rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
+        session: session.map(str::to_owned),
+        // 2026-11-27 14:05 UTC.
+        until_ms: 1_795_788_300_000,
+    };
+    let mut p = prompt(&ask.encode(), false);
+    p.control = 0;
+    p.label = String::new();
+    p.token = name.map(str::to_owned);
+    p.wire_pane = None;
     p.kind = ApprovalKind::MintToken;
-    assert!(!is_shown(&p));
+    p
+}
+
+#[test]
+fn a_token_request_is_shown_only_when_it_says_all_it_asks() {
+    assert!(is_shown(&mint(Some("ci"), None)));
     assert!(is_shown(&prompt(b"x", false)));
+    // No name, or bytes that are not one request: not shown.
+    assert!(!is_shown(&mint(None, None)));
+    let mut bad = mint(Some("ci"), None);
+    bad.bytes.push(0);
+    assert!(!is_shown(&bad));
+    bad.bytes = b"\xff\xff\xff".to_vec();
+    assert!(!is_shown(&bad));
+}
+
+#[test]
+fn a_token_request_says_what_the_token_could_do_escaped() {
+    let t0 = Instant::now();
+    let s = ApprovalState::new(mint(Some("ci\u{202e}<b>"), Some("work\x1b[2J")), t0, true);
+    assert!(s.is_mint());
+    let m = s.model(t0, true);
+    assert!(m.title.contains("token that lets it type without asking"));
+    assert_eq!(m.who, "A program, process 4242, on this computer,");
+    assert!(m.what.contains("asks for a token"));
+    assert!(m.pane.contains("no pane is marked"));
+    assert!(m.size.contains("no further prompt") && m.size.contains("revoked"));
+    assert_eq!(
+        m.text,
+        format!(
+            "Allow \"ci\\u{{202e}}<b>\" (the name the program gave) to type into session \
+             \"work\\x1b[2J\" without asking, until 2026-11-27 14:05 UTC. The token could: {}.",
+            rights_text()
+        )
+    );
+    assert!(!m.text.chars().any(char::is_control));
+    assert!(m.session.is_none());
+    assert_eq!(m.once.label, "Give the token");
+    // Any session.
+    let s = ApprovalState::new(mint(Some("ci"), None), t0, true);
+    assert!(s.shown().contains("into any session without asking"));
+    // The debug print holds neither the name nor the text.
+    assert!(!format!("{s:?}").contains("any session"));
+    assert!(!format!("{:?}", s.model(t0, true)).contains("ci"));
+}
+
+/// The rights of [`mint`], in the protocol's words.
+fn rights_text() -> String {
+    crabitty_session_proto::control::rights_words(Rights(Rights::READ_SCREEN | Rights::WRITE))
+}
+
+#[test]
+fn a_token_is_given_after_two_steps_and_never_for_the_session() {
+    let t0 = Instant::now();
+    let mut s = ApprovalState::new(mint(Some("ci"), None), t0, true);
+    // Nothing counts in the first pause.
+    assert_eq!(s.key(PromptKey::Char('a'), t0 + ms(100)), Outcome::Ignored);
+    s.view(Fit::Whole);
+    let t = t0 + ms(600);
+    // No session choice, by key or click.
+    assert_eq!(s.key(PromptKey::Char('s'), t), Outcome::Ignored);
+    assert_eq!(
+        s.click(Control::Choose(Allow::Session), t),
+        Outcome::Ignored
+    );
+    assert_eq!(s.click(Control::Choose(Allow::Once), t), Outcome::Changed);
+    assert_eq!(
+        s.model(t, true).confirm.unwrap().label,
+        "Yes, give the token"
+    );
+    assert_eq!(s.click(Control::Confirm, t + ms(100)), Outcome::Ignored);
+    assert_eq!(
+        s.click(Control::Confirm, t + ms(500)),
+        Outcome::Answer(ApprovalChoice::Once)
+    );
+}
+
+#[test]
+fn a_token_request_too_small_to_show_can_only_be_denied() {
+    let t0 = Instant::now();
+    let mut s = ApprovalState::new(mint(Some("ci"), None), t0, true);
+    s.view(Fit::TooSmall);
+    let t = t0 + ms(600);
+    assert_eq!(s.key(PromptKey::Char('a'), t), Outcome::Ignored);
+    assert!(!s.model(t, true).once.live);
+    assert_eq!(
+        s.key(PromptKey::Enter, t),
+        Outcome::Answer(ApprovalChoice::Deny)
+    );
 }
 
 #[test]
@@ -355,7 +453,22 @@ fn every_end_has_one_line() {
         None,
     ] {
         let l = closed_line(why);
-        assert!(l.ends_with("nothing was typed."), "{l}");
+        assert!(l.ends_with("nothing was allowed."), "{l}");
         assert!(!l.contains('\n'));
     }
+}
+
+#[test]
+fn a_write_names_its_token_escaped() {
+    let t0 = Instant::now();
+    let mut p = prompt(b"ls\r", true);
+    p.token = Some("ci\u{202e}\x1b[31m".into());
+    let m = ApprovalState::new(p, t0, true).model(t0, true);
+    assert!(
+        m.who
+            .contains("(token \u{201c}ci\\u{202e}\\x1b[31m\u{201d})"),
+        "{}",
+        m.who
+    );
+    assert!(!m.who.chars().any(char::is_control));
 }
