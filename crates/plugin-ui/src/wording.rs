@@ -69,15 +69,20 @@ pub fn describe(cap: &Capability) -> String {
             "See which plugins used risky permissions, and when".into()
         }
         Capability::WindowsRead => {
-            "See your windows: their names, size, tabs, and the monitor and workspace they are on"
+            "See your windows (their names, size, tabs, monitor and workspace) and the names of \
+             your saved layouts"
                 .into()
         }
         Capability::WindowsManage => {
-            "Open windows, move them between monitors and workspaces, and bring back saved layouts"
+            "Open windows and move them between monitors and workspaces, bring back the windows \
+             from last time, open your saved layouts, and save the open windows as a layout (this \
+             can replace one of yours)"
                 .into()
         }
         Capability::SessionsCreate => {
-            "Start background sessions that keep running after their window is closed".into()
+            "Start sessions that run in the background without a window, with the program of one \
+             of your profiles"
+                .into()
         }
     }
 }

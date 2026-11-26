@@ -1398,7 +1398,7 @@ fn each_way_an_apply_ends_has_its_exit_status() {
         Ok(Response::Done),
         Ok(Response::LayoutSaved(LayoutSaved::NoWindow)),
         Ok(Response::Failed(
-            "this instance cannot apply or save layouts".to_owned(),
+            "layouts cannot be applied or saved on this system yet".to_owned(),
         )),
         Ok(Response::Failed("odd\x1b[2J\nlines".to_owned())),
         Err(IpcError::Unresponsive),
@@ -1419,11 +1419,11 @@ fn each_way_an_apply_ends_has_its_exit_status() {
         assert!(harmless(&ran.err), "{:?}", ran.err);
     }
     let said = format!(
-        "{BIN}: the running {} answered: this instance cannot apply or save layouts.\n",
+        "{BIN}: the running {} answered: layouts cannot be applied or saved on this system yet.\n",
         crabitty_brand::PRODUCT_NAME
     );
     s.answers(Ok(Response::Failed(
-        "this instance cannot apply or save layouts".to_owned(),
+        "layouts cannot be applied or saved on this system yet".to_owned(),
     )));
     assert_eq!(s.run(&["apply", "dev"]).err, said);
 
@@ -1828,16 +1828,13 @@ fn each_way_a_save_fails_has_its_exit_status_and_writes_nothing() {
     // Exit status 1: a sentence in place of the answer, an answer to
     // something else, and no answer.
     s.answers(Ok(Response::Failed(
-        "the running instance did not describe its windows in time".to_owned(),
+        "its open windows could not be listed in time".to_owned(),
     )));
     let ran = s.run(&["save", "work"]);
     failed(
         &ran,
         1,
-        &format!(
-            "the running {product} answered: the running instance did not describe its windows \
-             in time."
-        ),
+        &format!("the running {product} answered: its open windows could not be listed in time."),
     );
     s.answers(Ok(Response::LayoutApplied(LayoutReport::default())));
     let ran = s.run(&["save", "work"]);
