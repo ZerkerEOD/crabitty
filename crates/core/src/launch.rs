@@ -40,6 +40,8 @@ use crabitty_session_proto::text::is_session_name;
 
 use crate::trace::TraceSink;
 
+pub mod control;
+
 /// When to exit on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExitAfter {
@@ -340,7 +342,7 @@ pub fn session_usage() -> String {
         "session commands (aliases in brackets):\n\
          \x20      {0} new [-s NAME] [-d] [-c DIR] [--profile P] [-H HOST] [--window] [-r] [--nested] [-- ARGV...]  [new-session]\n\
          \x20      {0} attach [-t NAME] [-H HOST | -D NAME [--via direct|hosted] | --of ACCOUNT] [-r] [-d] [--independent] [--window] [--nested]  [a, at, attach-session]\n\
-         \x20      {0} ls [-H HOST | --of ACCOUNT] [--json] [-a | --all]  [list-sessions]\n\
+         \x20      {0} ls [-H HOST | --of ACCOUNT] [--json [--panes]] [-a | --all]  [list-sessions]\n\
          \x20      {0} kill -t NAME [-H HOST] [-y]  [kill-session]\n\
          \x20      {0} kill-server [-H HOST] [-y]\n\
          \x20      {0} rename -t NAME NEW  [rename-session]\n\
@@ -364,8 +366,17 @@ pub fn session_usage() -> String {
          \x20      {0} sync status|now|enable|invite|join|rotate|recovery\n\
          \x20      {0} notify push -H HOST [--remove]\n\
          \x20      {0} access allow USER [--rw | --ro] [-t SESSION]... [--yes] [--json] | access deny USER [-t SESSION]... [--json] | access ls [--json]\n\
+         \x20      {0} send [-t TARGET] [--paste | --hex] [--enter] [--json] [TOKEN] [--] TEXT... | -\n\
+         \x20      {0} capture [-t TARGET] [--screen | --tail N | --rows FIRST:COUNT | --command ID] [--join] [--json] [TOKEN]\n\
+         \x20      {0} wait [-t TARGET] [--prompt] [--ended] [--text STR] [--silence DUR] [--exit] [--timeout DUR] [--json] [TOKEN]\n\
+         \x20      {0} run [-t TARGET] [--timeout DUR] [--max-output BYTES | --no-output] [--no-pass] [--json] [TOKEN] [--] COMMAND\n\
+         \x20      {0} watch [-t TARGET] [--rows] [--events] [--from now|screen|oldest] --json [TOKEN]\n\
+         \x20      {0} commands [-t TARGET] [--after ID] [--max N] [--json] [TOKEN]\n\
+         \x20      {0} token mint NAME --rights LIST [--session NAME] [--life DUR] [--print] | token ls [--json] | token revoke NAME\n\
+         \x20      TARGET: SESSION[:TAB[.PANE]] | [SESSION:]%PANE-ID | @TAB-ID[.PANE]; TOKEN: --token-name NAME | --token-stdin;\n\
+         \x20      LIST: read_screen, read_history, read, write_ask, write; DUR: a number and ms, s, m, h or d\n\
          exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 background session service not running,\n\
-         5 version mismatch, 6 transport failure\n",
+         5 version mismatch, 6 transport failure, 7 refused, 8 timed out (run: the command's own status)\n",
         crabitty_brand::BINARY_NAME
     )
 }
@@ -678,6 +689,12 @@ pub mod exit_code {
     pub const VERSION: u8 = 5;
     /// Transport failure (the SSH exit status is kept in the message).
     pub const TRANSPORT: u8 = 6;
+    /// The control API: refused (rights, a person said no or was not
+    /// there, a limit, a rate, or the pane cannot take the call now).
+    pub const REFUSED: u8 = 7;
+    /// The control API: timed out (`wait` met nothing in time, `run`'s
+    /// command did not end in time and keeps running).
+    pub const TIMED_OUT: u8 = 8;
 }
 
 /// `new` (spec 8.1).
@@ -842,6 +859,9 @@ pub enum SessionCommand {
         /// `--of OWNER`: the sessions another account of this machine
         /// shares with this one (an account name, or `#` and a uid).
         of: Option<String>,
+        /// `--panes` (with `--json`): each live session's panes with the
+        /// positions a control target names them by.
+        panes: bool,
     },
     /// `kill -t NAME [-H HOST] [-y]`.
     Kill {
@@ -945,6 +965,9 @@ pub enum SessionCommand {
     Hook(Vec<OsString>),
     /// `hook-env`.
     HookEnv,
+    /// The control API: `send`, `capture`, `wait`, `run`, `watch`,
+    /// `commands` and `token` (session-control commands, [`control`]).
+    Control(control::ControlCommand),
 }
 
 /// Which subcommand of the session executable runs a [`SessionCommand`].
@@ -992,6 +1015,14 @@ const COMMANDS: &[(&str, &[&str])] = &[
     // Layout files (window-restore spec 7.1). The launcher runs this word
     // itself, before `parse_session_command` sees it.
     ("layout", &[]),
+    // The control API ([`control`]).
+    ("send", &[]),
+    ("capture", &[]),
+    ("wait", &[]),
+    ("run", &[]),
+    ("watch", &[]),
+    ("commands", &[]),
+    ("token", &[]),
 ];
 
 /// The canonical command for a first word (a canonical word or an alias),
@@ -1128,14 +1159,21 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
         "attach" => parse_attach(w),
         "ls" => {
             let (mut host, mut json, mut all, mut of) = (None, false, false, None);
+            let mut panes = false;
             while let Some(a) = w.next() {
                 match a?.as_str() {
                     "-H" => host = w.host()?,
                     "--json" => json = true,
                     "--all" | "-a" => all = true,
                     "--of" => of = Some(w.owner()?),
+                    "--panes" => panes = true,
                     o => return Err(w.unknown(o)),
                 }
+            }
+            if panes && (!json || host.is_some() || of.is_some()) {
+                return Err(ArgsError(
+                    "ls: --panes goes with --json, for this machine's own sessions".into(),
+                ));
             }
             if of.is_some() && host.is_some() {
                 return Err(ArgsError("ls: --of and -H exclude each other".into()));
@@ -1148,6 +1186,7 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                 json,
                 all,
                 of,
+                panes,
             })
         }
         "kill" => {
@@ -1350,6 +1389,7 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
             None => Ok(SessionCommand::HookEnv),
             Some(a) => Err(w.unknown(&a?)),
         },
+        c if control::WORDS.contains(&c) => control::parse(c, w).map(SessionCommand::Control),
         _ => Err(ArgsError(format!("unknown session command {cmd:?}"))),
     }
 }
@@ -1634,6 +1674,7 @@ impl SessionCommand {
             Self::Relay(_) => "relay",
             Self::Hook(_) => "hook",
             Self::HookEnv => "hook-env",
+            Self::Control(c) => c.name(),
         }
     }
 
@@ -2190,11 +2231,18 @@ mod session_tests {
             "hook",
             "hook-env",
             "layout",
+            "send",
+            "capture",
+            "wait",
+            "run",
+            "watch",
+            "commands",
+            "token",
         ] {
             assert_eq!(session_command_word(c), Some(c));
         }
-        // 18 commands and 8 aliases.
-        assert_eq!(session_command_words().count(), 18 + 8);
+        // 25 commands and 8 aliases.
+        assert_eq!(session_command_words().count(), 25 + 8);
         for a in ["a", "at", "attach-session", "attach"] {
             assert_eq!(ok(&[a, "-t", "w"]), ok(&["attach", "-t", "w"]));
         }
@@ -2398,6 +2446,7 @@ mod session_tests {
                 json: true,
                 all: false,
                 of: Some("dana".into()),
+                panes: false,
             }
         );
         let SessionCommand::Attach(a) = ok(&[
@@ -2551,6 +2600,7 @@ mod session_tests {
                 json: true,
                 all: true,
                 of: None,
+                panes: false,
             }
         );
         assert_eq!(
@@ -2560,6 +2610,7 @@ mod session_tests {
                 json: false,
                 all: false,
                 of: None,
+                panes: false,
             }
         );
         assert_eq!(
