@@ -249,8 +249,9 @@ fn write_all(stream: &mut UnixStream, bytes: &[u8], until: Instant) -> Result<()
 }
 
 /// Reads until `frames` holds a frame that is not an event, waiting at
-/// most until `until`. Events that come first go to `events` (at most
-/// `max_events`, else the reply counts as malformed).
+/// most until `until`. Events that come first go to `events`: at most
+/// `max_events` of them, and at most [`MAX_REPLY_BYTES`] of payload in
+/// all, else the reply counts as malformed.
 fn read_reply(
     stream: &mut UnixStream,
     frames: &mut Frames,
@@ -259,12 +260,14 @@ fn read_reply(
     until: Instant,
 ) -> Result<Frame, PlaceError> {
     let mut chunk = vec![0u8; 64 * 1024];
+    let mut held: usize = events.iter().map(|e| e.payload.len()).sum();
     loop {
         while let Some(frame) = frames.pop()? {
             if !frame.is_event() {
                 return Ok(frame);
             }
-            if events.len() >= max_events {
+            held = held.saturating_add(frame.payload.len());
+            if events.len() >= max_events || held > MAX_REPLY_BYTES {
                 return Err(PlaceError::Malformed);
             }
             events.push(frame);

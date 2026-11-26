@@ -872,6 +872,24 @@ fn a_frame_that_is_wrong_is_refused() {
     assert_eq!(refused.err().map(|e| e.0), Some(Limit::NoAnswer));
 }
 
+/// Events that come before a reply are held only up to the size of one
+/// reply, however many the count would still allow.
+#[test]
+fn events_before_a_reply_are_held_up_to_one_reply_in_size() {
+    let fake = Fake::start(Box::new(|kind, _| match kind {
+        7 => reply(VERSION),
+        _ => {
+            let big = vec![b' '; crate::MAX_REPLY_BYTES / 4 * 3];
+            let mut out = frame(WINDOW_EVENT, &big);
+            out.extend_from_slice(&frame(WINDOW_EVENT, &big));
+            out.extend_from_slice(&frame(2, br#"{"success":true}"#));
+            Answer::Raw(out)
+        }
+    }));
+    let refused = Sway::connect_within(&fake.env, Guard::current(), PID, APP, PATIENT);
+    assert_eq!(refused.err().map(|e| e.0), Some(Limit::NoAnswer));
+}
+
 #[test]
 fn an_event_before_a_reply_is_skipped() {
     let fake = Fake::start(Box::new(|kind, _| match kind {
