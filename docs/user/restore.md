@@ -19,8 +19,8 @@ been checked by hand on every desktop, and the page says where that matters.
   and says so.
 - The size of the window in columns and rows, and whether it was maximised or full screen.
 - A full screen window comes back on the monitor it was on, if that monitor is connected.
-- On Hyprland, the workspace of each window, and for a floating window its position and its
-  size. See "Workspaces and monitors" below for what other desktops can and cannot do.
+- On Hyprland and on sway, the workspace of each window, and for a floating window its position
+  and its size. See "Workspaces and monitors" below for what other desktops can and cannot do.
 - The name of a window, if you gave it one and no open window has that name.
 - A session window is attached to its session again. The programs in a session never stopped,
   because the session daemon kept them running.
@@ -32,8 +32,8 @@ been checked by hand on every desktop, and the page says where that matters.
   profile's program instead: "A command ran here before. It was not started again."
 - The text that was on screen and the scrollback of plain windows.
 - Panes that were parked in the tray of a plain window.
-- The workspace and the position of a window on any desktop other than Hyprland. On GNOME
-  under Wayland this is not possible at all; see "Workspaces and monitors" below.
+- The workspace and the position of a window on any desktop other than Hyprland and sway. On
+  GNOME under Wayland this is not possible at all; see "Workspaces and monitors" below.
 - Windows that were attached to a session on another host, and windows that showed a tmux
   session. They are counted in the note described below, and you open them again yourself.
 - A session that no longer exists. The note names it.
@@ -104,6 +104,39 @@ Hyprland alone until its next start. The settings window says which of these is 
 This part has automated tests that run against a stand-in for Hyprland. It has not yet been
 checked by hand on a running Hyprland.
 
+### sway
+
+- A window is put back on the workspace it was on, by the workspace's name.
+- A floating window floats again, at the position and with the size in pixels it had.
+- A tiled window gets its workspace only. Where it sits there is decided by sway's layout.
+- A maximised or full screen window gets its workspace and is maximised or full screen again.
+
+The window is moved after it has appeared. You can therefore see it on the workspace you are
+on for a moment before it goes to its own. The application asks sway for no change of the
+workspace you are looking at and of the focus; sway's manual does not say outright that moving
+a window leaves both alone.
+
+A workspace whose name sway reads as a word of its own (`next`, `prev`, `next_on_output`,
+`prev_on_output`, `back_and_forth`, `current`, `number`), or whose name starts with `-` or
+`__`, is not asked for: such a window opens where sway puts it, and is counted as not put back.
+
+While the application runs, it follows its windows: when you move a window to another
+workspace, or make it float or tile again, that is what the next start brings back.
+
+To do this, the application talks to sway through the socket named by `SWAYSOCK`, and only
+when that socket is directly in your runtime folder and belongs to you. It asks which windows
+are its own, and it moves only those. It adds no rule to sway's configuration and never asks
+sway to reload it. It does this only with `restore.placement = "full"`, and then only while
+windows are recorded or while a [layout](layouts.md#workspaces-and-monitors) that names a
+workspace or a monitor is being applied.
+
+If sway does not answer, or answers with something the application does not understand, the
+windows come back without their workspace and the application leaves sway alone until its
+next start. The settings window says so.
+
+This part has automated tests that run against a stand-in for sway. It has not yet been
+checked by hand on a running sway.
+
 ### GNOME on Wayland
 
 On GNOME under Wayland an application cannot choose the workspace or the position of its
@@ -113,8 +146,8 @@ No setting changes this.
 
 ### Other desktops
 
-For sway, i3, KDE and desktops that use X11, putting a window back on its workspace is not
-built yet. The windows come back with their size, and maximised or full screen, on the
+For i3, KDE and desktops that use X11, putting a window back on its workspace is not built
+yet. The windows come back with their size, and maximised or full screen, on the
 workspace you are on.
 
 ### Monitors
@@ -124,9 +157,9 @@ example `DP-1`.
 
 - A full screen window comes back full screen on that monitor.
 - If the monitor is no longer connected, the window opens where the desktop puts it. A window
-  that was full screen is then maximised, and a floating window on Hyprland keeps its size but
-  not its position.
-- On Hyprland, a window whose workspace is not known goes to the monitor it was on.
+  that was full screen is then maximised, and a floating window on Hyprland or sway keeps its
+  size but not its position.
+- On Hyprland and sway, a window whose workspace is not known goes to the monitor it was on.
 
 ### When a window cannot be put back
 

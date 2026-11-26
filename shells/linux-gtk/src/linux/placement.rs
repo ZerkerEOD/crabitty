@@ -225,12 +225,7 @@ pub(crate) fn note(app: &App) -> Option<String> {
     }
     // The adapter is not running: what the desktop offers when it is.
     let desktop = engine::expected(&env(&gdk::Display::default()?));
-    let caps = if desktop.kind == DesktopKind::Hyprland && desktop.limit.is_none() {
-        Caps::hyprland()
-    } else {
-        Caps::toolkit()
-    };
-    Some(engine::describe(&desktop, &caps))
+    Some(engine::describe(&desktop, &engine::promised(&desktop)))
 }
 
 // ----------------------------------------------------------- the adapter
@@ -283,7 +278,7 @@ fn start(app: &Rc<App>) {
     };
     let env = env(&display);
     let desktop = engine::expected(&env);
-    if desktop.kind != DesktopKind::Hyprland || desktop.limit.is_some() {
+    if !engine::has_adapter(&desktop) {
         // No adapter for this desktop: no thread and no socket.
         *st.told.borrow_mut() = Some((desktop, Caps::toolkit()));
         return;
