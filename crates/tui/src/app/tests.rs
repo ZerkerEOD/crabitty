@@ -1572,8 +1572,9 @@ fn x_then_y_disconnects_the_selected_program_and_the_answer_is_said() {
     h.poll();
     h.frame();
     assert!(
-        h.row(23)
-            .contains("Only the session's owner can disconnect a program from it."),
+        h.row(23).contains(
+            "The session refused: disconnecting needs read-write access and admin rights."
+        ),
         "{:?}",
         h.row(23)
     );
@@ -1610,7 +1611,7 @@ fn without_the_right_to_manage_the_list_has_no_disconnect_key() {
         h.frame();
         assert!(h.screen().contains("calls itself \"agent\""));
         assert!(
-            h.row(23).contains("only the session's owner"),
+            h.row(23).contains("this client may not disconnect them"),
             "{:?}",
             h.row(23)
         );

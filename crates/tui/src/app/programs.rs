@@ -113,8 +113,7 @@ impl Programs {
         let mut s = if self.manage {
             "programs in control: arrows select, x disconnects, Esc closes".to_owned()
         } else {
-            "programs in control: only the session's owner can disconnect them; Esc closes"
-                .to_owned()
+            "programs in control: this client may not disconnect them; Esc closes".to_owned()
         };
         if self.changed {
             s.push_str(" (the list changed: open it again to see it)");
@@ -219,7 +218,7 @@ mod tests {
         let x = key(Key::Char('x'));
         assert_eq!(p.key(&x, Some('x'), false), ProgramsKey::Stay);
         assert_eq!(p.key(&x, Some('y'), false), ProgramsKey::Stay);
-        assert!(p.banner().contains("only the session's owner"));
+        assert!(p.banner().contains("this client may not disconnect them"));
         assert_eq!(
             p.key(&key(Key::Named(NamedKey::Escape)), None, true),
             ProgramsKey::Close
