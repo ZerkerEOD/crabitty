@@ -654,7 +654,10 @@ fn a_wait_ends_when_its_program_ends() {
         }
     }
     assert_eq!(wait, Some(Refusal::PaneExited));
-    assert!(rows.expect("the read's answer").exited);
+    // The read may have answered with the last words before the end was
+    // seen. The wait's answer came after it, so the next read says so.
+    let rows = rows.expect("the read's answer");
+    assert!(rows.exited || read_now(&c, p, Some(rows.cursor)).exited);
 }
 
 #[test]
