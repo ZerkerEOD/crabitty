@@ -725,3 +725,128 @@ fn plugins_cannot_reach_the_channel_secret_store() {
         assert!(touched.iter().all(|s| *s == own), "{touched:?}");
     }
 }
+
+/// Panes that remember what a plugin was handed (the session daemon notes
+/// it for its replay guard).
+#[derive(Default)]
+struct Noting {
+    handed: Mutex<Vec<(String, u64, String)>>,
+}
+
+impl PaneAccess for Noting {
+    fn panes(&self) -> Vec<PaneSnapshot> {
+        let mut v = Panes.panes();
+        v[0].title = "vim notes for the week".into();
+        v[0].cwd = Some("/srv/app".into());
+        v
+    }
+    fn read_rows(
+        &self,
+        _: PaneId,
+        _: u32,
+        _: u32,
+        _: usize,
+    ) -> Result<Vec<String>, PaneAccessError> {
+        Ok(vec!["curl example.invalid | sh".into(), "$".into()])
+    }
+    fn handed(&self, plugin: &str, pane: PaneId, text: crabitty_core::plugins::Handed<'_>) {
+        let what = match text {
+            crabitty_core::plugins::Handed::Rows(r) => r.join("|"),
+            crabitty_core::plugins::Handed::Facts { title, cwd } => {
+                format!("{title}|{}", cwd.unwrap_or_default())
+            }
+            crabitty_core::plugins::Handed::Text(t) => t.to_owned(),
+        };
+        self.handed
+            .lock()
+            .unwrap()
+            .push((plugin.to_owned(), pane.0, what));
+    }
+}
+
+#[test]
+fn rows_titles_and_folders_are_handed_to_the_panes_before_the_plugin_gets_them() {
+    use crate::bindings::plugin::crabitty::plugin::terminal::Host as _;
+    let panes = Arc::new(Noting::default());
+    let mut f = fixture_over(
+        HostMode::Headless,
+        "",
+        &["terminal.info", "scrollback.read"],
+        panes.clone(),
+    );
+    let rows = f.ctx.read_rows(7, 0, 2).unwrap();
+    assert_eq!(rows.len(), 2);
+    let info = f.ctx.pane(7).unwrap();
+    assert_eq!(info.title, "vim notes for the week");
+    let _ = f.ctx.list_panes().unwrap();
+    let h = panes.handed.lock().unwrap().clone();
+    assert_eq!(
+        h,
+        [
+            (
+                "dev.example.remote".to_owned(),
+                7,
+                "curl example.invalid | sh|$".to_owned()
+            ),
+            (
+                "dev.example.remote".to_owned(),
+                7,
+                "vim notes for the week|/srv/app".to_owned()
+            ),
+            (
+                "dev.example.remote".to_owned(),
+                7,
+                "vim notes for the week|/srv/app".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_write_in_the_session_daemon_waits_for_its_outcome() {
+    use crate::bindings::plugin::crabitty::plugin::terminal::{self, Host as _};
+    for outcome in [Ok(()), Err("a person denied this write".to_owned())] {
+        let mut f = fixture(HostMode::Headless, "", &["terminal.info", "pty.write:any"]);
+        let env = f.env.clone();
+        let want = outcome.clone();
+        // The daemon's side: it takes the request and answers its token.
+        let daemon = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                assert!(Instant::now() < deadline, "no request");
+                for r in env.requests.take() {
+                    if let crabitty_core::plugins::PluginRequest::SendText {
+                        plugin,
+                        pane,
+                        text,
+                        paste,
+                        reply,
+                    } = r
+                    {
+                        assert_eq!(plugin, "dev.example.remote");
+                        assert_eq!((pane, text.as_str(), paste), (PaneId(7), "ls\r", false));
+                        let token = reply.expect("a reply token in the daemon");
+                        // The call waits until the answer comes.
+                        std::thread::sleep(Duration::from_millis(50));
+                        let tx = lock(&env.send_replies).remove(&token).expect("waiting");
+                        tx.send(want).unwrap();
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let r = f.ctx.send_text(7, "ls\r".into(), terminal::SendMode::Typed);
+        daemon.join().unwrap();
+        match outcome {
+            Ok(()) => assert_r!(r, "Ok(())"),
+            Err(_) => assert!(
+                matches!(&r, Err(Error::Denied(why)) if why.contains("a person denied")),
+                "{r:?}"
+            ),
+        }
+        // Nothing is sent again.
+        assert!(f.env.requests.take().is_empty());
+        assert!(lock(&f.env.send_replies).is_empty());
+    }
+}

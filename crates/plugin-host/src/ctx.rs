@@ -10,8 +10,8 @@ use crabitty_config::ActionRef;
 use crabitty_core::ConfirmRequest;
 use crabitty_core::layout::{PaneId, WindowId};
 use crabitty_core::plugins::{
-    FieldKind, FormField, PaneAccessError, PaneSnapshot, PanelContent, PanelModel, PanelRow,
-    PluginRequest, Tone,
+    FieldKind, FormField, Handed, PaneAccessError, PaneSnapshot, PanelContent, PanelModel,
+    PanelRow, PluginRequest, Tone,
 };
 use crabitty_plugin_api::index::{CachedEntry, CachedProfile};
 use crabitty_plugin_api::{Capability, TrustLevel};
@@ -37,6 +37,10 @@ type R<T> = Result<T, Error>;
 pub const UI_WAIT: Duration = Duration::from_secs(60);
 /// Longest wait for the UI thread to open a pane.
 pub const OPEN_WAIT: Duration = Duration::from_secs(5);
+/// Longest wait for the session daemon's outcome of a write: longer than
+/// a person has to answer a held one (60 s) and the access log has to take
+/// its record (2 s), so that the daemon always decides first.
+pub const SEND_WAIT: Duration = Duration::from_secs(75);
 /// Most timers per plugin.
 pub const MAX_TIMERS: usize = 16;
 /// Shortest timer.
@@ -232,8 +236,21 @@ impl PluginCtx {
             .ok_or(Error::Gone)
     }
 
+    /// A pane's facts for the plugin. Its title and folder are terminal
+    /// text the plugin is handed: the panes are told first
+    /// ([`PaneAccess::handed`]).
+    ///
+    /// [`PaneAccess::handed`]: crabitty_core::plugins::PaneAccess::handed
     pub(crate) fn pane_info(&self, p: PaneSnapshot) -> terminal::PaneInfo {
         let own = lock(&self.shared.owned_panes).contains(&p.pane.0);
+        self.shared.env.panes.handed(
+            &self.shared.id,
+            p.pane,
+            Handed::Facts {
+                title: &p.title,
+                cwd: p.cwd.as_deref(),
+            },
+        );
         pane_info(p, own)
     }
 
@@ -324,17 +341,13 @@ impl terminal::Host for PluginCtx {
     fn list_panes(&mut self) -> R<Vec<terminal::PaneInfo>> {
         self.need(Capability::TerminalInfo)?;
         self.used("terminal.info", "");
-        let own = lock(&self.shared.owned_panes).clone();
         Ok(self
             .shared
             .env
             .panes
             .panes()
             .into_iter()
-            .map(|p| {
-                let o = own.contains(&p.pane.0);
-                pane_info(p, o)
-            })
+            .map(|p| self.pane_info(p))
             .collect())
     }
 
@@ -351,7 +364,8 @@ impl terminal::Host for PluginCtx {
             return Err(Error::Invalid(format!("at most {MAX_ROWS} rows per call")));
         }
         self.used_high("scrollback.read", &pane.to_string());
-        self.shared
+        let rows = self
+            .shared
             .env
             .panes
             .read_rows(PaneId(pane), start, count, MAX_ROW_BYTES)
@@ -361,7 +375,14 @@ impl terminal::Host for PluginCtx {
                 PaneAccessError::NotImplemented => {
                     Error::Unsupported("reading panes is not available yet".into())
                 }
-            })
+            })?;
+        // Read, and not yet the plugin's: the panes are told what it is
+        // handed (the session daemon's replay guard and access log).
+        self.shared
+            .env
+            .panes
+            .handed(&self.shared.id, PaneId(pane), Handed::Rows(&rows));
+        Ok(rows)
     }
 
     fn send_text(&mut self, pane: u64, text: String, mode: terminal::SendMode) -> R<()> {
@@ -384,12 +405,42 @@ impl terminal::Host for PluginCtx {
         }
         self.rate()?;
         self.used_high("pty.write", &pane.to_string());
+        let paste = matches!(mode, terminal::SendMode::Paste);
+        if !self.shared.env.mode.is_headless() {
+            self.request(PluginRequest::SendText {
+                plugin: self.shared.id.clone(),
+                pane: PaneId(pane),
+                text,
+                paste,
+                reply: None,
+            });
+            return Ok(());
+        }
+        // The session daemon checks the write against the text it just
+        // served (its replay guard) and may have to ask a person: the call
+        // waits for its outcome, so that a write that was not made is never
+        // reported as made. The host never sends it again.
+        let token = self.shared.env.next_id();
+        let (tx, rx) = std::sync::mpsc::channel();
+        lock(&self.shared.env.send_replies).insert(token, tx);
         self.request(PluginRequest::SendText {
+            plugin: self.shared.id.clone(),
             pane: PaneId(pane),
             text,
-            paste: matches!(mode, terminal::SendMode::Paste),
+            paste,
+            reply: Some(token),
         });
-        Ok(())
+        let start = Instant::now();
+        let reply = rx.recv_timeout(SEND_WAIT);
+        lock(&self.shared.env.send_replies).remove(&token);
+        self.extend(start.elapsed());
+        match reply {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(why)) => Err(Error::Denied(format!("pty.write: {why}"))),
+            Err(_) => Err(Error::Other(
+                "pty.write: the session daemon did not answer".into(),
+            )),
+        }
     }
 
     fn open(&mut self, request: terminal::OpenRequest) -> R<u64> {

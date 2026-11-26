@@ -356,6 +356,10 @@ impl PluginBridge for PluginHost {
         self.send(HostMsg::Window(event));
     }
 
+    fn text_sent(&mut self, token: u64, result: Result<(), String>) {
+        self.send(HostMsg::TextSent { token, result });
+    }
+
     fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
         let _ = plugin;
         self.send(HostMsg::PaneOpened {

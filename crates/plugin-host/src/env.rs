@@ -232,6 +232,9 @@ pub struct HostEnv {
     next_id: AtomicU64,
     /// Replies to `OpenPane` requests, by token.
     pub open_replies: Mutex<HashMap<u64, Sender<Option<u64>>>>,
+    /// The outcomes of `SendText` requests the session daemon answers, by
+    /// token.
+    pub send_replies: Mutex<HashMap<u64, Sender<Result<(), String>>>>,
     /// Answers to calls about windows (plugin API 1.2), by token.
     pub window_replies: Mutex<HashMap<u64, Sender<Result<WindowAnswer, WindowError>>>>,
     /// The settings folder and the home folder the layouts are found
@@ -283,6 +286,7 @@ impl HostEnv {
             tx,
             next_id: AtomicU64::new(1),
             open_replies: Mutex::new(HashMap::new()),
+            send_replies: Mutex::new(HashMap::new()),
             window_replies: Mutex::new(HashMap::new()),
             layout_folders: Mutex::new(None),
             restore_asks: Mutex::new(HashMap::new()),

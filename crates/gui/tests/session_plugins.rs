@@ -385,9 +385,11 @@ fn a_plugin_reads_subscribes_writes_and_records_a_session_pane() {
     // A plugin types into the pane: it reaches the daemon's pane.
     gui.plugins.with(|s| {
         s.requests.push(PluginRequest::SendText {
+            plugin: "dev.example.p".into(),
             pane,
             text: "plugin-typed".into(),
             paste: false,
+            reply: None,
         });
     });
     gui.until("the write went out", |_| {
@@ -449,9 +451,11 @@ fn a_read_only_attachment_refuses_plugin_input() {
     assert!(!gui.panes().writable(pane));
     gui.plugins.with(|s| {
         s.requests.push(PluginRequest::SendText {
+            plugin: "dev.example.p".into(),
             pane,
             text: "must-not-arrive".into(),
             paste: false,
+            reply: None,
         });
     });
     gui.until("the write is refused", |g| {

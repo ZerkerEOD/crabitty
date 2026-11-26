@@ -285,7 +285,9 @@ fn script(lang: &str, granted: bool) -> Vec<String> {
             true,
         ),
         (
-            Box::new(|k| k.fake.commands.push(record())),
+            Box::new(|k| {
+                k.fake.commands.push(record());
+            }),
             "event command 1 make test /tmp 2 5",
             true,
         ),

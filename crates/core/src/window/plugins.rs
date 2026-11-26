@@ -952,7 +952,11 @@ impl TerminalWindow {
                 }
                 true
             }
-            PluginRequest::SendText { pane, text, paste } => {
+            // A window answers no reply token: only the session daemon's
+            // host waits for the outcome of a write.
+            PluginRequest::SendText {
+                pane, text, paste, ..
+            } => {
                 self.plugin_send_text(host, pane, text, paste);
                 true
             }
