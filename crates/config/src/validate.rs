@@ -536,6 +536,9 @@ fn check(
             raw_array(text, path, v, items, max_items, sink)
         }
         (Kind::Monitor, DeValue::Table(t)) => monitor(text, path, t, sink),
+        (Kind::SharedAccounts, DeValue::Array(items)) => {
+            shared_accounts(text, path, v, items, sink)
+        }
         _ => {
             mismatch(text, path, kind, v, sink);
             None
@@ -789,6 +792,179 @@ fn raw_array(
                 ok = false;
             }
         }
+    }
+    ok.then_some(toml::Value::Array(out))
+}
+
+/// `sharing.accounts`: an array of `{ user, role, sessions }` tables. The
+/// list says who may read and type in the owner's sessions, so nothing is
+/// passed over: an unknown key in an entry is an error (a misspelt `role`
+/// or `sessions` must not fall back to a default), and an empty `sessions`
+/// is an error and never "every session".
+fn shared_accounts(
+    text: &str,
+    path: &str,
+    v: &Spanned<DeValue<'_>>,
+    items: &toml::de::DeArray<'_>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    use crate::sharing::{
+        EMPTY_SESSIONS, MAX_SHARED_ACCOUNTS, MAX_SHARED_SESSIONS, ShareRole, account_error,
+        session_name_error,
+    };
+    if items.len() > MAX_SHARED_ACCOUNTS {
+        sink.error(
+            text,
+            at(v),
+            format!(
+                "`{path}` has {} entries; at most {MAX_SHARED_ACCOUNTS} are allowed",
+                items.len()
+            ),
+        );
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut users: Vec<String> = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (i, item) in items.iter().enumerate() {
+        let entry = format!("`{path}` entry {}", i + 1);
+        let DeValue::Table(t) = item.get_ref() else {
+            sink.error(
+                text,
+                at(item),
+                format!(
+                    "{entry} must be a table, found {}",
+                    type_name(item.get_ref())
+                ),
+            );
+            ok = false;
+            continue;
+        };
+        let mut e = toml::Table::new();
+        let mut has_user = false;
+        for (key, x) in t {
+            let k: &str = key.get_ref();
+            match (k, x.get_ref()) {
+                ("user", DeValue::String(s)) => {
+                    let s: &str = s;
+                    has_user = true;
+                    if let Some(problem) = account_error(s) {
+                        sink.error(text, at(x), format!("{entry}: {problem}"));
+                        ok = false;
+                    } else if users.iter().any(|u| u == s) {
+                        sink.error(text, at(x), format!("{entry}: `{s}` is listed twice"));
+                        ok = false;
+                    } else {
+                        users.push(s.to_owned());
+                        e.insert(k.to_owned(), toml::Value::String(s.to_owned()));
+                    }
+                }
+                ("role", DeValue::String(s)) => {
+                    let s: &str = s;
+                    if ShareRole::parse(s).is_some() {
+                        e.insert(k.to_owned(), toml::Value::String(s.to_string()));
+                    } else {
+                        sink.error(
+                            text,
+                            at(x),
+                            format!(
+                                "{entry}: `role` must be one of {}",
+                                keys::quoted_list(ShareRole::WORDS)
+                            ),
+                        );
+                        ok = false;
+                    }
+                }
+                ("sessions", DeValue::Array(names)) => {
+                    if names.is_empty() {
+                        sink.error(text, at(x), format!("{entry}: {EMPTY_SESSIONS}"));
+                        ok = false;
+                        continue;
+                    }
+                    if names.len() > MAX_SHARED_SESSIONS {
+                        sink.error(
+                            text,
+                            at(x),
+                            format!(
+                                "{entry}: `sessions` has {} names; at most {MAX_SHARED_SESSIONS} are allowed",
+                                names.len()
+                            ),
+                        );
+                        ok = false;
+                        continue;
+                    }
+                    let mut list: Vec<toml::Value> = Vec::with_capacity(names.len());
+                    for name in names.iter() {
+                        let DeValue::String(s) = name.get_ref() else {
+                            sink.error(
+                                text,
+                                at(name),
+                                format!(
+                                    "{entry}: `sessions` expects an array of strings, found {}",
+                                    type_name(name.get_ref())
+                                ),
+                            );
+                            ok = false;
+                            continue;
+                        };
+                        let s: &str = s;
+                        if let Some(problem) = session_name_error(s) {
+                            sink.error(text, at(name), format!("{entry}: {problem}"));
+                            ok = false;
+                        } else if list.iter().any(|n| n.as_str() == Some(s)) {
+                            sink.error(
+                                text,
+                                at(name),
+                                format!("{entry}: the session `{s}` is listed twice"),
+                            );
+                            ok = false;
+                        } else {
+                            list.push(toml::Value::String(s.to_string()));
+                        }
+                    }
+                    e.insert(k.to_owned(), toml::Value::Array(list));
+                }
+                ("user" | "role", other) => {
+                    has_user |= k == "user";
+                    sink.error(
+                        text,
+                        at(x),
+                        format!(
+                            "{entry}: `{k}` expects a string, found {}",
+                            type_name(other)
+                        ),
+                    );
+                    ok = false;
+                }
+                ("sessions", other) => {
+                    sink.error(
+                        text,
+                        at(x),
+                        format!(
+                            "{entry}: `sessions` expects an array of strings, found {}",
+                            type_name(other)
+                        ),
+                    );
+                    ok = false;
+                }
+                _ => {
+                    sink.error(
+                        text,
+                        at(key),
+                        format!(
+                            "{entry} has the unknown key `{}`; an entry has `user`, `role` and `sessions`",
+                            clip(k)
+                        ),
+                    );
+                    ok = false;
+                }
+            }
+        }
+        if !has_user {
+            sink.error(text, at(item), format!("{entry} has no `user`"));
+            ok = false;
+        }
+        out.push(toml::Value::Table(e));
     }
     ok.then_some(toml::Value::Array(out))
 }
@@ -1313,7 +1489,8 @@ pub fn validate(config: &Config) -> Result<(), String> {
         t.check()?;
     }
     crate::remote::validate(c)?;
-    crate::services::validate(c)
+    crate::services::validate(c)?;
+    crate::sharing::validate(c)
 }
 
 #[cfg(test)]

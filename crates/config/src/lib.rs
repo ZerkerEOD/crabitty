@@ -17,7 +17,9 @@
 //! [`remote`], their value types in [`units`]. The Phase 6 tables (the
 //! network listener, the broker link, service addresses, settings sync)
 //! are in [`services`]; which keys are synced, host-only, or may come from
-//! a managed document is in [`placement`]. The `Local` layer
+//! a managed document is in [`placement`]. The list of other accounts that
+//! may attach to sessions, and the lookup of an account's uid, are in
+//! [`sharing`]. The `Local` layer
 //! (`local.toml`, never synced) sits between the user file and profiles.
 //!
 //! Layout files are not configuration but live beside it: [`layout`]
@@ -45,6 +47,7 @@ pub mod profile;
 pub mod remote;
 mod scope;
 pub mod services;
+pub mod sharing;
 pub mod units;
 mod validate;
 mod watch;

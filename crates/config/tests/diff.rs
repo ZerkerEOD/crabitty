@@ -175,6 +175,10 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("services.tunnel", "\"https://tunnel.example\""),
     ("sync.enabled", "true"),
     ("sync.interval", "\"1h\""),
+    (
+        "sharing.accounts",
+        "[{ user = \"dana\", role = \"read-only\" }]",
+    ),
 ];
 
 fn section_of(path: &str) -> Section {
@@ -211,6 +215,7 @@ fn section_of(path: &str) -> Section {
         "broker" => Section::Broker,
         "services" => Section::Services,
         "sync" => Section::Sync,
+        "sharing" => Section::Sharing,
         other => panic!("no section for {other}"),
     }
 }

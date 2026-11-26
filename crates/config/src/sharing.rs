@@ -1,0 +1,865 @@
+//! `[sharing]`: the other accounts of this machine that may attach to the
+//! owner's sessions, the checks on that list, and how an account name
+//! becomes a uid.
+//!
+//! The list describes this machine and is never synced
+//! ([`crate::placement::HOST_ONLY`]). Whether a listed account exists is
+//! not validation: a deleted account must not stop a config from loading.
+//! [`resolve_list`] gives each entry its state instead.
+//!
+//! The lookup lives here, below every crate that needs it: the session
+//! daemon, the control commands and the clients all depend on this crate
+//! already, and the list's own checks need the same rule for the form of a
+//! name. The workspace has no user-database call (it would need `unsafe`),
+//! so [`Lookup`] reads the passwd file and, for accounts from other
+//! sources, runs the system's `getent`.
+
+use std::collections::BTreeSet;
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Most entries of `sharing.accounts`.
+pub const MAX_SHARED_ACCOUNTS: usize = 32;
+/// Most session names of one entry.
+pub const MAX_SHARED_SESSIONS: usize = 64;
+/// Longest account name, in bytes.
+pub const MAX_ACCOUNT_NAME_BYTES: usize = 64;
+/// Longest session name, in bytes (the session protocol's limit).
+pub const MAX_SESSION_NAME_BYTES: usize = 64;
+
+/// How long a `getent` lookup may take.
+pub const GETENT_DEADLINE: Duration = Duration::from_secs(2);
+
+/// Most bytes read of a passwd file.
+const MAX_PASSWD_BYTES: u64 = 8 * 1024 * 1024;
+/// Most bytes kept of a `getent` or `loginctl` answer (one line is
+/// expected).
+const MAX_PROGRAM_OUTPUT: u64 = 16 * 1024;
+
+/// What the list says about root.
+pub const ROOT_REFUSED: &str =
+    "root can already read every session on this machine; it cannot be listed";
+/// What the list says about an empty `sessions` array.
+pub const EMPTY_SESSIONS: &str =
+    "list at least one session, or remove `sessions` to share every session";
+
+// ================================================================= model
+
+/// `[sharing]`: other accounts of this machine that may attach to your
+/// sessions. Empty by default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Sharing {
+    /// Other accounts on this computer that can attach to your sessions,
+    /// and whether each can only watch or can also type. Whatever is typed
+    /// in a session runs as you. This list is never synced to your other
+    /// devices.
+    #[schemars(length(max = 32))]
+    pub accounts: Vec<SharedAccount>,
+}
+
+/// One entry of `sharing.accounts`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SharedAccount {
+    /// The account: its name, or `#` and its number (such as `#1001`) for
+    /// an account the system cannot look up by name.
+    pub user: String,
+    /// The most this account may do: watch, or watch and type.
+    #[serde(default)]
+    pub role: ShareRole,
+    /// The sessions this account can attach to. When left out, every
+    /// session. An empty list is an error.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 64))]
+    pub sessions: Option<Vec<String>>,
+}
+
+impl SharedAccount {
+    /// As the inline table the config file holds.
+    pub fn to_value(&self) -> toml::Value {
+        let mut t = toml::Table::new();
+        t.insert("user".into(), toml::Value::String(self.user.clone()));
+        t.insert(
+            "role".into(),
+            toml::Value::String(self.role.as_str().into()),
+        );
+        if let Some(sessions) = &self.sessions {
+            t.insert(
+                "sessions".into(),
+                toml::Value::Array(sessions.iter().cloned().map(toml::Value::String).collect()),
+            );
+        }
+        toml::Value::Table(t)
+    }
+
+    /// Whether this entry covers the session `name`.
+    pub fn covers(&self, name: &str) -> bool {
+        self.sessions
+            .as_ref()
+            .is_none_or(|s| s.iter().any(|n| n == name))
+    }
+}
+
+/// `role` of an entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShareRole {
+    /// The account can watch.
+    #[default]
+    ReadOnly,
+    /// The account can watch and type.
+    ReadWrite,
+}
+
+impl ShareRole {
+    /// The words of the config file, in the order the schema lists them.
+    pub const WORDS: &'static [&'static str] = &["read-only", "read-write"];
+
+    /// The word of the config file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::ReadWrite => "read-write",
+        }
+    }
+
+    /// The role a word of the config file names.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "read-only" => Some(Self::ReadOnly),
+            "read-write" => Some(Self::ReadWrite),
+            _ => None,
+        }
+    }
+}
+
+/// `accounts` as the array the config file holds.
+pub fn accounts_value(accounts: &[SharedAccount]) -> toml::Value {
+    toml::Value::Array(accounts.iter().map(SharedAccount::to_value).collect())
+}
+
+// ================================================================ checks
+
+/// What an entry's `user` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountRef<'a> {
+    /// `#N`: the uid itself.
+    Uid(u32),
+    /// An account name.
+    Name(&'a str),
+}
+
+/// The form of an entry's `user`: a name of 1 to 64 bytes of ASCII
+/// letters, digits, `.`, `_` and `-` that does not start with `-` and is
+/// not digits only, or `#` and a decimal uid. Nothing else ever reaches a
+/// lookup.
+pub fn account_ref(user: &str) -> Result<AccountRef<'_>, String> {
+    if let Some(number) = user.strip_prefix('#') {
+        let canonical = !number.is_empty()
+            && number.len() <= 10
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && (number == "0" || !number.starts_with('0'));
+        return match number.parse::<u32>() {
+            // The highest number is the "no account" value of the system
+            // calls, never an account.
+            Ok(n) if canonical && n != u32::MAX => Ok(AccountRef::Uid(n)),
+            _ => Err("after `#` comes an account number, such as `#1001`".into()),
+        };
+    }
+    if user.is_empty() || user.len() > MAX_ACCOUNT_NAME_BYTES {
+        return Err(format!(
+            "an account name is 1 to {MAX_ACCOUNT_NAME_BYTES} bytes"
+        ));
+    }
+    if user.starts_with('-')
+        || !user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(
+            "an account name has only letters, digits, `.`, `_` and `-`, and does not start with `-`"
+                .into(),
+        );
+    }
+    if user.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "an account name cannot be only digits; for the account with that number write `#{user}`"
+        ));
+    }
+    Ok(AccountRef::Name(user))
+}
+
+/// Why `user` cannot be listed, or `None`: the form of [`account_ref`],
+/// and never root.
+pub fn account_error(user: &str) -> Option<String> {
+    match account_ref(user) {
+        Err(e) => Some(e),
+        Ok(AccountRef::Uid(0) | AccountRef::Name("root")) => Some(ROOT_REFUSED.into()),
+        Ok(_) => None,
+    }
+}
+
+/// Why `name` cannot be listed under `sessions`, or `None`: a session name
+/// is 1 to 64 bytes of ASCII letters, digits, `.`, `_` and `-`. Adopted
+/// tmux sessions (`tmux:` names) cannot be listed.
+pub fn session_name_error(name: &str) -> Option<String> {
+    let ok = !name.is_empty()
+        && name.len() <= MAX_SESSION_NAME_BYTES
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    (!ok).then(|| {
+        format!("a session name is 1 to {MAX_SESSION_NAME_BYTES} letters, digits, `.`, `_` or `-`")
+    })
+}
+
+/// Why `sessions` (present in an entry) is unusable, or `None`. An empty
+/// list is an error and never means every session.
+pub fn sessions_error(sessions: &[String]) -> Option<String> {
+    if sessions.is_empty() {
+        return Some(EMPTY_SESSIONS.into());
+    }
+    if sessions.len() > MAX_SHARED_SESSIONS {
+        return Some(format!(
+            "at most {MAX_SHARED_SESSIONS} sessions can be listed for one account"
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for name in sessions {
+        if let Some(e) = session_name_error(name) {
+            return Some(e);
+        }
+        if !seen.insert(name.as_str()) {
+            return Some(format!("the session `{name}` is listed twice"));
+        }
+    }
+    None
+}
+
+/// Why the list as a whole is unusable, or `None`.
+pub fn accounts_error(accounts: &[SharedAccount]) -> Option<String> {
+    if accounts.len() > MAX_SHARED_ACCOUNTS {
+        return Some(format!(
+            "at most {MAX_SHARED_ACCOUNTS} accounts can be listed"
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for (i, a) in accounts.iter().enumerate() {
+        let n = i + 1;
+        if let Some(e) = account_error(&a.user) {
+            return Some(format!("entry {n}: {e}"));
+        }
+        if !seen.insert(a.user.as_str()) {
+            return Some(format!("entry {n}: `{}` is listed twice", a.user));
+        }
+        if let Some(e) = a.sessions.as_deref().and_then(sessions_error) {
+            return Some(format!("entry {n}: {e}"));
+        }
+    }
+    None
+}
+
+/// The model-level check of `[sharing]` (for configurations that did not
+/// come from TOML, such as a decoded snapshot).
+pub(crate) fn validate(config: &crate::Config) -> Result<(), String> {
+    match accounts_error(&config.sharing.accounts) {
+        Some(e) => Err(format!("`sharing.accounts`: {e}")),
+        None => Ok(()),
+    }
+}
+
+// ================================================================ passwd
+
+/// One line of a passwd file (passwd(5):
+/// `name:password:uid:gid:gecos:home:shell`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PasswdLine<'a> {
+    /// The account name.
+    pub name: &'a str,
+    /// The uid.
+    pub uid: u32,
+    /// The home directory.
+    pub home: &'a str,
+    /// The login shell, as written.
+    pub shell: &'a str,
+}
+
+/// Parses one passwd line; `None` for a line that does not have seven
+/// fields or whose uid is not a number.
+pub fn passwd_line(line: &str) -> Option<PasswdLine<'_>> {
+    let f: Vec<&str> = line.split(':').collect();
+    if f.len() != 7 {
+        return None;
+    }
+    Some(PasswdLine {
+        name: f[0],
+        uid: f[2].parse().ok()?,
+        home: f[5],
+        shell: f[6],
+    })
+}
+
+/// The uid of the first line of a passwd text whose name is `name`.
+pub fn passwd_uid(text: &str, name: &str) -> Option<u32> {
+    text.lines()
+        .filter_map(passwd_line)
+        .find(|l| l.name == name)
+        .map(|l| l.uid)
+}
+
+/// The name of the first line of a passwd text whose uid is `uid`.
+pub fn passwd_name(text: &str, uid: u32) -> Option<&str> {
+    text.lines()
+        .filter_map(passwd_line)
+        .find(|l| l.uid == uid)
+        .map(|l| l.name)
+}
+
+// ================================================================ lookup
+
+/// Where account names are looked up. [`Lookup::system`] is this
+/// machine's; tests point it at their own files and programs.
+#[derive(Clone, Debug)]
+pub struct Lookup {
+    /// The passwd file.
+    pub passwd: PathBuf,
+    /// The `getent` programs to try, in order; the first that is a file
+    /// is run. Absolute paths only: nothing is searched on `PATH`.
+    pub getent: Vec<PathBuf>,
+    /// The `loginctl` programs to try, in the same way (whether an
+    /// account's user manager stays after logout, [`Lookup::lingering`]).
+    pub loginctl: Vec<PathBuf>,
+    /// How long one of these programs may take before it is stopped.
+    pub deadline: Duration,
+}
+
+impl Lookup {
+    /// This machine's passwd file, `getent` and `loginctl`.
+    pub fn system() -> Self {
+        Self {
+            passwd: PathBuf::from("/etc/passwd"),
+            getent: vec![
+                PathBuf::from("/usr/bin/getent"),
+                PathBuf::from("/bin/getent"),
+            ],
+            loginctl: vec![
+                PathBuf::from("/usr/bin/loginctl"),
+                PathBuf::from("/bin/loginctl"),
+            ],
+            deadline: GETENT_DEADLINE,
+        }
+    }
+
+    /// The uid of a local account, or `None` when no source knows the
+    /// name.
+    ///
+    /// 1. `#N` is the number.
+    /// 2. The passwd file.
+    /// 3. `getent passwd -- NAME`, with an empty environment, no shell and
+    ///    a deadline. This finds accounts from directory services.
+    ///
+    /// An error is a `user` of the wrong form (`InvalidInput`; it never
+    /// becomes an argument) or a `getent` that ran and did not answer
+    /// (`TimedOut`, or `Other` for an exit status that is neither "found"
+    /// nor "not found"). A caller should treat an error as "not known
+    /// now", not as "no such account".
+    pub fn resolve(&self, user: &str) -> io::Result<Option<u32>> {
+        let name = match account_ref(user) {
+            Ok(AccountRef::Uid(n)) => return Ok(Some(n)),
+            Ok(AccountRef::Name(name)) => name,
+            Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidInput, e)),
+        };
+        if let Some(uid) = read_capped(&self.passwd)
+            .as_deref()
+            .and_then(|text| passwd_uid(text, name))
+        {
+            return Ok(Some(uid));
+        }
+        self.getent(name)
+    }
+
+    /// The name of the account `uid` in the passwd file, when it has the
+    /// form of [`account_ref`]. Directory services are not asked.
+    pub fn name_of(&self, uid: u32) -> Option<String> {
+        let text = read_capped(&self.passwd)?;
+        let name = passwd_name(&text, uid)?;
+        matches!(account_ref(name), Ok(AccountRef::Name(_))).then(|| name.to_owned())
+    }
+
+    /// `getent passwd -- NAME`. getent(1): exit status 0 with the entry on
+    /// standard output, 2 when the key is not in the database. A key of
+    /// digits only would be looked up as a uid, which is why
+    /// [`account_ref`] refuses such a name before it gets here. Only a
+    /// line for that very name is taken.
+    fn getent(&self, name: &str) -> io::Result<Option<u32>> {
+        let Some(program) = first_program(&self.getent) else {
+            return Ok(None);
+        };
+        let (code, out) = run_bounded(program, &["passwd", "--", name], self.deadline)?;
+        match code {
+            Some(0) => {
+                let text = String::from_utf8_lossy(&out);
+                Ok(text
+                    .lines()
+                    .filter_map(passwd_line)
+                    .find(|l| l.name == name)
+                    .map(|l| l.uid))
+            }
+            Some(2) => Ok(None),
+            _ => Err(io::Error::other("the account lookup failed")),
+        }
+    }
+
+    /// Whether the user manager of `uid` is kept after its last logout
+    /// (`loginctl enable-linger`), so that a session daemon started by it
+    /// keeps running: `loginctl show-user UID --property=Linger --value`
+    /// (loginctl(1)), run as `getent` is. `None` when that cannot be told:
+    /// no such program, no answer in time, a failure, or an answer that is
+    /// neither `yes` nor `no`.
+    pub fn lingering(&self, uid: u32) -> Option<bool> {
+        let program = first_program(&self.loginctl)?;
+        let uid = uid.to_string();
+        let (code, out) = run_bounded(
+            program,
+            &["show-user", &uid, "--property=Linger", "--value"],
+            self.deadline,
+        )
+        .ok()?;
+        if code != Some(0) {
+            return None;
+        }
+        match String::from_utf8_lossy(&out).trim() {
+            "yes" => Some(true),
+            "no" => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// The first of `programs` that is an absolute path to a file.
+fn first_program(programs: &[PathBuf]) -> Option<&Path> {
+    programs
+        .iter()
+        .find(|p| p.is_absolute() && p.is_file())
+        .map(PathBuf::as_path)
+}
+
+/// Runs `program` with `args`: no shell, an empty environment, `/` as its
+/// directory, nothing on standard input, standard error dropped. Stopped
+/// after `deadline`. Returns the exit code (`None` for a signal) and at
+/// most [`MAX_PROGRAM_OUTPUT`] bytes of standard output.
+fn run_bounded(
+    program: &Path,
+    args: &[&str],
+    deadline: Duration,
+) -> io::Result<(Option<i32>, Vec<u8>)> {
+    let mut child = Command::new(program)
+        .args(args)
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(io::Error::other("no output from the lookup"));
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut stdout).take(MAX_PROGRAM_OUTPUT).read_to_end(&mut buf);
+        // Anything more is read and dropped, so the program is never
+        // left waiting on a full pipe.
+        let _ = io::copy(&mut stdout, &mut io::sink());
+        let _ = tx.send(buf);
+    });
+    let end = Instant::now() + deadline;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the lookup took too long",
+                ));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        }
+    };
+    // The output ends when the program has gone, unless something it
+    // started still holds the pipe: that is not waited for past the
+    // deadline.
+    let left = end
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(100));
+    let out = rx
+        .recv_timeout(left)
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the lookup took too long"))?;
+    Ok((status.code(), out))
+}
+
+/// This process's real uid; `None` where there is none to ask (Windows).
+pub fn own_uid() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        Some(rustix::process::getuid().as_raw())
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// [`Lookup::resolve`] on this machine's sources.
+pub fn resolve_account(user: &str) -> io::Result<Option<u32>> {
+    Lookup::system().resolve(user)
+}
+
+/// Reads a text file of at most [`MAX_PASSWD_BYTES`]; `None` when it
+/// cannot be read. A longer file is cut at the limit (its last line may
+/// then be partial and is not parsed as an account: it lacks fields or is
+/// simply not the one asked for).
+fn read_capped(path: &Path) -> Option<String> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.take(MAX_PASSWD_BYTES).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 == MAX_PASSWD_BYTES {
+        // Drop the cut line.
+        let keep = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        buf.truncate(keep);
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+// ======================================================== resolved list
+
+/// What an entry of the list is worth right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountState {
+    /// The account exists and the entry counts.
+    Active,
+    /// No source knows the name. The entry does nothing.
+    NoSuchAccount,
+    /// An earlier entry names the same account. This one does nothing.
+    Duplicate,
+    /// The entry names the owner's own account. It does nothing.
+    OwnAccount,
+    /// The name belongs to uid 0. The entry does nothing.
+    Root,
+    /// The lookup ran and did not answer (it took too long or failed).
+    /// The entry does nothing until a later lookup answers.
+    LookupFailed,
+}
+
+impl AccountState {
+    /// Whether the entry admits its account.
+    pub fn is_active(self) -> bool {
+        self == Self::Active
+    }
+
+    /// The word of the `--json` output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::NoSuchAccount => "no-such-account",
+            Self::Duplicate => "duplicate",
+            Self::OwnAccount => "own-account",
+            Self::Root => "root",
+            Self::LookupFailed => "lookup-failed",
+        }
+    }
+}
+
+/// An entry with its uid and state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAccount {
+    /// `user` as the config file has it.
+    pub user: String,
+    /// The uid, when a source knows the account.
+    pub uid: Option<u32>,
+    /// The entry's role.
+    pub role: ShareRole,
+    /// The entry's sessions; `None` is every session.
+    pub sessions: Option<Vec<String>>,
+    /// Whether the entry counts, and why not.
+    pub state: AccountState,
+}
+
+/// Gives every entry of a validated list its uid and state, in file order.
+/// `resolve` (normally [`Lookup::resolve`]) is asked once per entry. Of two
+/// entries with the same uid the first that counts wins; an entry for uid 0
+/// or for `own_uid` never counts, and neither does one whose lookup failed.
+pub fn resolve_list(
+    accounts: &[SharedAccount],
+    own_uid: u32,
+    resolve: &mut dyn FnMut(&str) -> io::Result<Option<u32>>,
+) -> Vec<ResolvedAccount> {
+    let mut active = BTreeSet::new();
+    accounts
+        .iter()
+        .map(|a| {
+            let (uid, state) = match resolve(&a.user) {
+                Err(_) => (None, AccountState::LookupFailed),
+                Ok(None) => (None, AccountState::NoSuchAccount),
+                Ok(Some(0)) => (Some(0), AccountState::Root),
+                Ok(Some(n)) if n == own_uid => (Some(n), AccountState::OwnAccount),
+                Ok(Some(n)) if !active.insert(n) => (Some(n), AccountState::Duplicate),
+                Ok(Some(n)) => (Some(n), AccountState::Active),
+            };
+            ResolvedAccount {
+                user: a.user.clone(),
+                uid,
+                role: a.role,
+                sessions: a.sessions.clone(),
+                state,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(user: &str) -> SharedAccount {
+        SharedAccount {
+            user: user.into(),
+            role: ShareRole::ReadOnly,
+            sessions: None,
+        }
+    }
+
+    #[test]
+    fn the_form_of_an_account() {
+        for ok in [
+            "dana",
+            "d",
+            "Dana.M_x-1",
+            "a1",
+            "1a",
+            "_svc",
+            &"x".repeat(64),
+        ] {
+            assert_eq!(account_ref(ok), Ok(AccountRef::Name(ok)), "{ok}");
+        }
+        for (text, n) in [("#0", 0), ("#1001", 1001), ("#4294967294", 4_294_967_294)] {
+            assert_eq!(account_ref(text), Ok(AccountRef::Uid(n)), "{text}");
+        }
+        for bad in [
+            "",
+            "-dana",
+            "da na",
+            "dana\n",
+            "dana:x",
+            "da/na",
+            "dané",
+            "da\0na",
+            "$(id)",
+            "1001",
+            "0",
+            "#",
+            "#-1",
+            "#+1",
+            "#1 ",
+            "#01",
+            "#00",
+            "#1x",
+            "#4294967295",
+            "#4294967296",
+            "#99999999999",
+            "##1",
+            &"x".repeat(65),
+        ] {
+            assert!(account_ref(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn root_is_never_listed() {
+        assert_eq!(account_error("root").as_deref(), Some(ROOT_REFUSED));
+        assert_eq!(account_error("#0").as_deref(), Some(ROOT_REFUSED));
+        assert_eq!(account_error("dana"), None);
+        assert_eq!(account_error("#1001"), None);
+        assert_eq!(account_error("Root"), None);
+        assert!(account_error("1001").unwrap().contains("#1001"));
+    }
+
+    #[test]
+    fn session_names_and_lists() {
+        for ok in ["build", "a", "A.b_c-1", &"s".repeat(64)] {
+            assert_eq!(session_name_error(ok), None, "{ok}");
+        }
+        for bad in ["", "tmux:main", "a b", "a/b", "é", &"s".repeat(65)] {
+            assert!(session_name_error(bad).is_some(), "{bad:?}");
+        }
+        let list = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert_eq!(sessions_error(&list(&["build", "deploy"])), None);
+        assert_eq!(sessions_error(&[]).as_deref(), Some(EMPTY_SESSIONS));
+        assert!(
+            sessions_error(&list(&["build", "build"]))
+                .unwrap()
+                .contains("twice")
+        );
+        assert!(sessions_error(&list(&["tmux:main"])).is_some());
+        let many: Vec<String> = (0..65).map(|i| format!("s{i}")).collect();
+        assert!(sessions_error(&many).unwrap().contains("64"));
+        assert_eq!(sessions_error(&many[..64]), None);
+    }
+
+    #[test]
+    fn the_list_as_a_whole() {
+        assert_eq!(accounts_error(&[]), None);
+        assert_eq!(accounts_error(&[entry("dana"), entry("sam")]), None);
+        assert!(
+            accounts_error(&[entry("dana"), entry("dana")])
+                .unwrap()
+                .contains("entry 2")
+        );
+        assert!(
+            accounts_error(&[entry("dana"), entry("root")])
+                .unwrap()
+                .contains(ROOT_REFUSED)
+        );
+        let mut empty = entry("dana");
+        empty.sessions = Some(Vec::new());
+        assert!(accounts_error(&[empty]).unwrap().contains(EMPTY_SESSIONS));
+        let many: Vec<_> = (0..33).map(|i| entry(&format!("u{i}"))).collect();
+        assert!(accounts_error(&many).unwrap().contains("32"));
+        assert_eq!(accounts_error(&many[..32]), None);
+    }
+
+    const PASSWD: &str = "\
+root:x:0:0::/root:/usr/bin/bash
+# a comment
+alex:x:1000:1000:Alex:/home/alex:/usr/bin/fish
+dana:x:1001:1001::/home/dana:/bin/sh
+toor:x:0:0::/root:/bin/sh
+broken:x:notanumber:1:::
+short:x:1002
+dana:x:1009:1009::/home/other:/bin/sh
+";
+
+    #[test]
+    fn passwd_lines() {
+        assert_eq!(passwd_uid(PASSWD, "dana"), Some(1001));
+        assert_eq!(passwd_uid(PASSWD, "alex"), Some(1000));
+        assert_eq!(passwd_uid(PASSWD, "toor"), Some(0));
+        assert_eq!(passwd_uid(PASSWD, "broken"), None);
+        assert_eq!(passwd_uid(PASSWD, "short"), None);
+        assert_eq!(passwd_uid(PASSWD, "kim"), None);
+        assert_eq!(passwd_name(PASSWD, 1000), Some("alex"));
+        assert_eq!(passwd_name(PASSWD, 0), Some("root"));
+        assert_eq!(passwd_name(PASSWD, 4242), None);
+        let l = passwd_line("alex:x:1000:1000:Alex:/home/alex:/usr/bin/fish").unwrap();
+        assert_eq!((l.home, l.shell), ("/home/alex", "/usr/bin/fish"));
+    }
+
+    #[test]
+    fn states_of_a_resolved_list() {
+        let mut build = entry("sam");
+        build.role = ShareRole::ReadWrite;
+        build.sessions = Some(vec!["build".into()]);
+        let list = [
+            entry("dana"),
+            build,
+            entry("kim"),
+            entry("#1001"),
+            entry("alex"),
+            entry("toor"),
+            entry("#1000"),
+        ];
+        let mut asked = Vec::new();
+        let got = resolve_list(&list, 1000, &mut |user| {
+            asked.push(user.to_owned());
+            Ok(match user {
+                "dana" | "#1001" => Some(1001),
+                "sam" => Some(1002),
+                "alex" | "#1000" => Some(1000),
+                "toor" => Some(0),
+                _ => None,
+            })
+        });
+        let states: Vec<_> = got
+            .iter()
+            .map(|a| (a.user.as_str(), a.uid, a.state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("dana", Some(1001), AccountState::Active),
+                ("sam", Some(1002), AccountState::Active),
+                ("kim", None, AccountState::NoSuchAccount),
+                ("#1001", Some(1001), AccountState::Duplicate),
+                ("alex", Some(1000), AccountState::OwnAccount),
+                ("toor", Some(0), AccountState::Root),
+                ("#1000", Some(1000), AccountState::OwnAccount),
+            ]
+        );
+        assert_eq!(asked.len(), list.len(), "one lookup per entry");
+        assert_eq!(got[1].role, ShareRole::ReadWrite);
+        assert_eq!(got[1].sessions.as_deref(), Some(&["build".to_owned()][..]));
+        assert!(got[0].state.is_active() && !got[3].state.is_active());
+        // An entry that does not count does not take the place of a later
+        // one: with `kim` unknown first, a later entry of that uid counts.
+        let got = resolve_list(&[entry("kim"), entry("dana")], 1000, &mut |user| {
+            Ok((user == "dana").then_some(1001))
+        });
+        assert_eq!(got[1].state, AccountState::Active);
+        // A lookup that did not answer is not "no such account", and it
+        // takes no uid's place either.
+        let got = resolve_list(&[entry("sam"), entry("#1002")], 1000, &mut |user| {
+            if user == "sam" {
+                Err(io::Error::new(io::ErrorKind::TimedOut, "slow"))
+            } else {
+                Ok(Some(1002))
+            }
+        });
+        assert_eq!(
+            got.iter().map(|a| (a.uid, a.state)).collect::<Vec<_>>(),
+            [
+                (None, AccountState::LookupFailed),
+                (Some(1002), AccountState::Active)
+            ]
+        );
+        assert_eq!(AccountState::LookupFailed.as_str(), "lookup-failed");
+    }
+
+    #[test]
+    fn words_of_roles_and_states() {
+        for word in ShareRole::WORDS {
+            assert_eq!(ShareRole::parse(word).unwrap().as_str(), *word);
+        }
+        assert_eq!(ShareRole::parse("read_only"), None);
+        assert_eq!(ShareRole::default(), ShareRole::ReadOnly);
+        assert_eq!(AccountState::NoSuchAccount.as_str(), "no-such-account");
+        assert_eq!(AccountState::OwnAccount.as_str(), "own-account");
+        let mut e = entry("dana");
+        assert!(e.covers("anything"));
+        e.sessions = Some(vec!["build".into()]);
+        assert!(e.covers("build") && !e.covers("deploy"));
+        let value = accounts_value(&[e, entry("sam")]);
+        let items = value.as_array().unwrap();
+        assert_eq!(items[0]["user"].as_str(), Some("dana"));
+        assert_eq!(items[0]["role"].as_str(), Some("read-only"));
+        assert_eq!(items[0]["sessions"][0].as_str(), Some("build"));
+        assert_eq!(items[0].as_table().unwrap().len(), 3);
+        assert!(items[1].get("sessions").is_none());
+    }
+}

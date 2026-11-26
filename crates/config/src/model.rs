@@ -22,7 +22,8 @@
 //! `persistent` and `monitor`. Phase 6 (`docs/specs/supporter-services.md`
 //! section 19) adds `[sessiond.listen]`, `[broker]`, `[services]`,
 //! `[sync]` (the types live in [`crate::services`]) and
-//! `notify.accept_managed`. Window restore adds `[restore]`.
+//! `notify.accept_managed`. Window restore adds `[restore]`. Session
+//! sharing adds `[sharing]` (the types live in [`crate::sharing`]).
 
 use std::collections::BTreeMap;
 
@@ -34,6 +35,7 @@ pub use crate::remote::{
     Session, SessionHost, Sessiond, SessiondLimits, SizePolicy, StatusPosition, Subscribe, Tmux,
 };
 pub use crate::services::{Broker, PublicBind, Services, SessiondListen, SettingsSync};
+pub use crate::sharing::{ShareRole, SharedAccount, Sharing};
 pub use crate::units::{ByteSize, Cap, Duration, LineLimit, MemoryLimit};
 use crate::{ActionRef, ColorValue};
 
@@ -129,6 +131,8 @@ pub struct Config {
     pub services: Services,
     /// Encrypted settings sync on this device.
     pub sync: SettingsSync,
+    /// Other accounts of this machine that may attach to your sessions.
+    pub sharing: Sharing,
 }
 
 impl Default for Config {
@@ -171,6 +175,7 @@ impl Default for Config {
             broker: Broker::default(),
             services: Services::default(),
             sync: SettingsSync::default(),
+            sharing: Sharing::default(),
         }
     }
 }

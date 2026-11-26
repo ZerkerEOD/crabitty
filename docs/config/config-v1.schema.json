@@ -1971,6 +1971,68 @@
       },
       "type": "object"
     },
+    "ShareRole": {
+      "description": "`role` of an entry.",
+      "oneOf": [
+        {
+          "const": "read-only",
+          "description": "The account can watch.",
+          "type": "string"
+        },
+        {
+          "const": "read-write",
+          "description": "The account can watch and type.",
+          "type": "string"
+        }
+      ]
+    },
+    "SharedAccount": {
+      "additionalProperties": false,
+      "description": "One entry of `sharing.accounts`.",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/ShareRole",
+          "default": "read-only",
+          "description": "The most this account may do: watch, or watch and type."
+        },
+        "sessions": {
+          "default": null,
+          "description": "The sessions this account can attach to. When left out, every\nsession. An empty list is an error.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "user": {
+          "description": "The account: its name, or `#` and its number (such as `#1001`) for\nan account the system cannot look up by name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "user"
+      ],
+      "type": "object"
+    },
+    "Sharing": {
+      "description": "`[sharing]`: other accounts of this machine that may attach to your\nsessions. Empty by default.",
+      "properties": {
+        "accounts": {
+          "default": [],
+          "description": "Other accounts on this computer that can attach to your sessions,\nand whether each can only watch or can also type. Whatever is typed\nin a session runs as you. This list is never synced to your other\ndevices.",
+          "items": {
+            "$ref": "#/$defs/SharedAccount"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "Shell": {
       "description": "`[shell]`.",
       "properties": {
@@ -2635,6 +2697,13 @@
         "on_close": "ask"
       },
       "description": "What closing a window does with its programs."
+    },
+    "sharing": {
+      "$ref": "#/$defs/Sharing",
+      "default": {
+        "accounts": []
+      },
+      "description": "Other accounts of this machine that may attach to your sessions."
     },
     "shell": {
       "$ref": "#/$defs/Shell",

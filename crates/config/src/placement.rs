@@ -36,6 +36,9 @@ pub const HOST_ONLY: &[&str] = &[
     "session.host",
     // Window restore: the three keys describe this machine's desktop.
     "restore",
+    // The accounts of this machine that may attach to its sessions: synced,
+    // the list would admit the same account names on every other device.
+    "sharing",
 ];
 
 /// The keys a managed document may set (spec 12: `[notify]`'s rule,
@@ -206,6 +209,8 @@ mod tests {
             "restore.windows",
             "restore.placement",
             "restore.max_windows",
+            "sharing",
+            "sharing.accounts",
         ] {
             assert!(is_host_only(p), "{p}");
         }
@@ -220,6 +225,8 @@ mod tests {
             "synced",
             "restored",
             "restores.windows",
+            "sharings",
+            "sharing_accounts",
         ] {
             assert!(is_synced(p), "{p}");
         }
