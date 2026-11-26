@@ -291,7 +291,7 @@ pub fn decode_hex(s: &str) -> Option<Vec<u8>> {
         if g.is_empty() || g.len() % 2 != 0 {
             return None;
         }
-        for pair in g.chunks_exact(2) {
+        for pair in g.as_chunks::<2>().0 {
             out.push((nib(pair[0])? << 4) | nib(pair[1])?);
         }
     }

@@ -70,14 +70,15 @@ pub(crate) fn resolve_pane(
         Some(t) => (t.tab, t.pane),
         None => (None, None),
     };
-    if tab.is_none() && pane.is_none() {
-        if let Some(p) = inside.filter(|_| target.is_none_or(|t| t.session.is_none())) {
-            return if layout.panes.iter().any(|f| f.pane == p) {
-                Ok(p)
-            } else {
-                Err(gone(format!("pane %{}", p.0)))
-            };
-        }
+    if tab.is_none()
+        && pane.is_none()
+        && let Some(p) = inside.filter(|_| target.is_none_or(|t| t.session.is_none()))
+    {
+        return if layout.panes.iter().any(|f| f.pane == p) {
+            Ok(p)
+        } else {
+            Err(gone(format!("pane %{}", p.0)))
+        };
     }
     let tab_doc = match tab {
         None => {
