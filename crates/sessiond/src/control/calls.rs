@@ -451,6 +451,9 @@ pub fn read(
     let alt_screen = t.active_screen() == Screen::Alternate;
     let (_, end) = ends(t);
     let (start, gap) = start_of(t, instance, track, ask, floor);
+    // While the alternate screen is shown no row is finished, not even
+    // the rows of the main screen's history.
+    let end = if alt_screen { start } else { end };
     let row_limit = lower(usize::from(ask.max_rows), CAPTURE_ROWS_MAX);
     let byte_limit = lower(
         usize::try_from(ask.max_bytes).unwrap_or(usize::MAX),
@@ -499,7 +502,7 @@ pub fn read_has_news(
     floor: Option<u64>,
 ) -> bool {
     let (start, gap) = start_of(t, instance, track, ask, floor);
-    gap.is_some() || start < ends(t).1
+    gap.is_some() || (t.active_screen() == Screen::Primary && start < ends(t).1)
 }
 
 // ------------------------------------------------------- text searches
