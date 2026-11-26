@@ -14,15 +14,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crabitty_config::sharing::{ResolvedAccount, SharedAccount};
-use crabitty_session_proto::ids::SessionId;
-use crabitty_session_proto::msg::{ByeReason, ControlMsg, ErrorAbout, ErrorCode, Role};
+use crabitty_session_proto::ids::{ClientId, SessionId};
+use crabitty_session_proto::msg::{ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, Role};
 use crabitty_session_proto::sharing::{ShareAccount, ShareAttachment, ShareSocket};
+use crabitty_session_transport::PeerKind;
 
 use super::{Actor, lock, now_ms};
-use crate::msg::{AccessAction, CloseReason, ConnId};
+use crate::msg::{AccessAction, AccessRecord, CloseReason, ConnId};
 use crate::sharing::{
-    AdmitEntry, AdmitTable, GUEST_PER_ACCOUNT, GUESTS, GUESTS_PER_SESSION, LOOKUP_EVERY,
-    ListUpdate, RETRY_EVERY,
+    AdmitEntry, AdmitTable, GUEST_PER_ACCOUNT, GUESTS, GUESTS_PER_SESSION, LOG_EVERY, LOOKUP_EVERY,
+    ListChange, ListUpdate, RETRY_EVERY, RefusalGate, describe_entry, list_changes,
 };
 
 /// The shared socket as the actor knows it.
@@ -58,13 +59,53 @@ pub(crate) struct Share {
     next_lookup: Option<Instant>,
     /// When a socket that failed is tried again.
     retry_at: Option<Instant>,
+    /// The first list was applied (its entries were logged as the list at
+    /// start).
+    started: bool,
+    /// Each guest attachment's account, kept until the record of its end
+    /// is written (its connection may be gone by then).
+    tags: BTreeMap<ClientId, GuestTag>,
+    /// Refusals of each guest connection not yet written; kept after the
+    /// connection closed until they are.
+    refusals: BTreeMap<ConnId, Refused>,
+    /// When the summaries (unlisted connections, owed refusals) are due.
+    summary_at: Option<Instant>,
 }
 
-/// Why a guest's connection is closed on a change of the list (the access
-/// record's detail; existing `Detach` action).
+/// Who a guest's attachment is, for the access log.
+#[derive(Clone, Debug)]
+struct GuestTag {
+    uid: u32,
+    label: String,
+    pid: Option<u32>,
+    kind: ClientKind,
+    role: Role,
+    /// Why its connection went while the attachment waits for a resume.
+    lost: Option<&'static str>,
+}
+
+/// One guest connection's refusals.
+#[derive(Clone, Debug)]
+struct Refused {
+    uid: Option<u32>,
+    label: String,
+    kind: Option<ClientKind>,
+    gate: RefusalGate,
+}
+
+/// Why a guest's attachment ended (the detail of its `detach` record,
+/// after the account's name).
+pub(super) const LEFT: &str = "left";
 const REMOVED: &str = "removed from the list";
 const LOWERED: &str = "role lowered";
 const NARROWED: &str = "out of scope after a change of the list";
+pub(super) const RENAMED: &str = "out of scope after rename";
+pub(super) const KICKED: &str = "kicked";
+pub(super) const LOST: &str = "connection lost";
+/// What a guest asked for and may not have (the detail of a `refused`
+/// record, after the account's name).
+pub(super) const OUT_OF_SCOPE: &str = "a session outside its scope";
+pub(crate) const INTENT_REFUSED: &str = "a change it may not make";
 
 impl Actor {
     /// The connections of other accounts past their hello.
@@ -74,10 +115,14 @@ impl Actor {
 
     /// The nearest deadline of the sharing timers.
     pub(super) fn share_deadline(&self) -> Option<Instant> {
-        match (self.share.next_lookup, self.share.retry_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [
+            self.share.next_lookup,
+            self.share.retry_at,
+            self.share.summary_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// The names are looked up again every few minutes while the list
@@ -100,6 +145,10 @@ impl Actor {
             self.share.retry_at = None;
             self.share_socket();
         }
+        if self.share.summary_at.is_some_and(|t| t <= now) {
+            self.share.summary_at = None;
+            self.share_summaries(now, false);
+        }
     }
 
     /// Applies a list (4.7): the new table goes to the accept path first,
@@ -120,18 +169,72 @@ impl Actor {
             self.share.configured = u.accounts;
         }
         let table = Arc::new(AdmitTable::from_resolved(&u.resolved));
+        let old = std::mem::replace(&mut self.share.table, Arc::clone(&table));
+        let changes = if self.share.started {
+            list_changes(&old, &table, &u.resolved)
+        } else {
+            // At start: the list in force, entry by entry.
+            table
+                .uids()
+                .into_iter()
+                .filter_map(|uid| {
+                    table.get(uid).map(|e| ListChange::Allow {
+                        uid,
+                        detail: format!("at start: {}", describe_entry(e)),
+                    })
+                })
+                .collect()
+        };
+        self.share.started = true;
         self.share.resolved = u.resolved;
         if let Some(p) = &self.ports.share {
             p.set_table(Arc::clone(&table));
         }
-        self.share.table = table;
+        let before = self.share.guests.clone();
         let guests: Vec<ConnId> = self.share.guests.keys().copied().collect();
         for conn in guests {
             self.share_recheck(conn);
         }
+        for c in changes {
+            match c {
+                ListChange::Allow { uid, detail } => {
+                    self.share_log(AccessAction::ShareAllow, Some(uid), detail);
+                }
+                ListChange::Deny { uid, what } => {
+                    let closed = before
+                        .iter()
+                        .filter(|(c, u)| **u == uid && !self.share.guests.contains_key(c))
+                        .count();
+                    self.share_log(
+                        AccessAction::ShareDeny,
+                        Some(uid),
+                        format!("{what}; closed {closed}"),
+                    );
+                }
+            }
+        }
         self.share.next_lookup =
             (!self.share.configured.is_empty()).then(|| Instant::now() + LOOKUP_EVERY);
         self.share_socket();
+    }
+
+    /// A sharing record that is about no connection: `transport` is
+    /// `shared`, `uid` the account's when one is concerned.
+    fn share_log(&self, action: AccessAction, uid: Option<u32>, detail: String) {
+        let Some(p) = &self.ports.persist else { return };
+        p.access(AccessRecord {
+            time_ms: now_ms(),
+            action,
+            session: None,
+            client_kind: None,
+            role: None,
+            transport: PeerKind::Shared,
+            pid: None,
+            uid,
+            bridge_addr: None,
+            detail: Some(detail),
+            control: None,
+        });
     }
 
     /// Makes the socket when the table admits someone and there is none
@@ -142,8 +245,13 @@ impl Actor {
         };
         if self.share.table.is_empty() {
             if self.share.socket != SocketState::Off {
+                let was = std::mem::take(&mut self.share.socket);
                 port.close();
-                self.share.socket = SocketState::Off;
+                if matches!(was, SocketState::Listening(_)) {
+                    self.share_log(AccessAction::ShareSocket, None, "removed".into());
+                }
+                // What the accept path counted until now is not held over.
+                self.share_summaries(Instant::now(), false);
             }
             self.share.retry_at = None;
             return;
@@ -153,18 +261,192 @@ impl Actor {
         }
         match port.open(&self.h) {
             Ok(path) => {
+                self.share_log(AccessAction::ShareSocket, None, format!("listening {path}"));
                 self.share.socket = SocketState::Listening(path);
                 self.share.retry_at = None;
+                self.share_summary_due();
             }
             Err(reason) => {
                 eprintln!(
                     "{}: sharing is not working: {reason}",
                     crabitty_brand::SESSION_BINARY_NAME
                 );
+                // Tried again every few seconds: written when the reason
+                // changes, not at every try.
+                if self.share.socket != SocketState::Failed(reason.clone()) {
+                    self.share_log(AccessAction::ShareSocket, None, reason.clone());
+                }
                 self.share.socket = SocketState::Failed(reason);
                 self.share.retry_at = Some(Instant::now() + RETRY_EVERY);
             }
         }
+    }
+
+    /// Arms the summary timer a minute from now unless it is armed.
+    fn share_summary_due(&mut self) {
+        if self.share.summary_at.is_none() {
+            self.share.summary_at = Some(Instant::now() + LOG_EVERY);
+        }
+    }
+
+    /// The summaries due at `now` (`all`: everything owed, the daemon
+    /// stops): one `share_refused` record for the unlisted connections the
+    /// accept path counted, and for each guest connection the refusals
+    /// held back since its last record. The timer stays armed while the
+    /// socket listens or a refusal is owed.
+    fn share_summaries(&mut self, now: Instant, all: bool) {
+        if let Some(sum) = self.ports.share.as_ref().and_then(|p| p.take_unlisted()) {
+            self.share_log(AccessAction::ShareRefused, None, sum.detail());
+        }
+        let conns: Vec<ConnId> = self.share.refusals.keys().copied().collect();
+        for conn in conns {
+            let Some(r) = self.share.refusals.get_mut(&conn) else {
+                continue;
+            };
+            // At the end everything owed goes now.
+            let due = r.gate.due(if all { now + LOG_EVERY } else { now });
+            let r = r.clone();
+            if let Some((n, what)) = due {
+                self.share_refused_record(&r, n, what);
+            }
+            let open = self.share.guests.contains_key(&conn);
+            if !open && r.gate.owed() == 0 {
+                self.share.refusals.remove(&conn);
+            }
+        }
+        let listening = matches!(self.share.socket, SocketState::Listening(_));
+        let owed = self.share.refusals.values().any(|r| r.gate.owed() > 0);
+        self.share.summary_at = (!all && (listening || owed)).then(|| now + LOG_EVERY);
+    }
+
+    fn share_refused_record(&self, r: &Refused, n: u64, what: &str) {
+        let Some(p) = &self.ports.persist else { return };
+        let detail = if n == 1 {
+            format!("{}: asked for {what}", r.label)
+        } else {
+            format!(
+                "{}: asked for {what}; {n} refusals since the last record",
+                r.label
+            )
+        };
+        p.access(AccessRecord {
+            time_ms: now_ms(),
+            action: AccessAction::Refused,
+            session: None,
+            client_kind: r.kind,
+            role: None,
+            transport: PeerKind::Shared,
+            pid: None,
+            uid: r.uid,
+            bridge_addr: None,
+            detail: Some(detail),
+            control: None,
+        });
+    }
+
+    /// A guest connection asked for something it may not have (`what`):
+    /// written to the access log at once the first time, then at most once
+    /// a minute with the count since the last record. Nothing it typed is
+    /// written, not even the session name it asked for.
+    pub(crate) fn share_refusal(&mut self, conn: ConnId, what: &'static str) {
+        if !self.is_guest(conn) {
+            return;
+        }
+        let now = Instant::now();
+        if !self.share.refusals.contains_key(&conn) {
+            let info = self.conn_info(conn);
+            let peer = info.as_ref().map(|i| &i.peer);
+            let r = Refused {
+                uid: peer.and_then(|p| p.uid),
+                label: peer.and_then(|p| p.account.clone()).unwrap_or_default(),
+                kind: info.as_ref().map(|i| i.kind),
+                gate: RefusalGate::default(),
+            };
+            self.share.refusals.insert(conn, r);
+        }
+        let Some(entry) = self.share.refusals.get_mut(&conn) else {
+            return;
+        };
+        let due = entry.gate.note(now, what);
+        let r = entry.clone();
+        if let Some((n, what)) = due {
+            self.share_refused_record(&r, n, what);
+        }
+        if r.gate.owed() > 0 {
+            self.share_summary_due();
+        }
+    }
+
+    /// A guest attached (or resumed) as `id` on `conn`: who it is, kept
+    /// for the record of its end.
+    pub(super) fn share_tag(&mut self, conn: ConnId, id: ClientId) {
+        let Some(info) = self.conn_info(conn) else {
+            return;
+        };
+        if info.peer.kind != PeerKind::Shared {
+            return;
+        }
+        let role = self.clients.get(&id).map_or(Role::ReadOnly, |s| s.role);
+        self.share.tags.insert(
+            id,
+            GuestTag {
+                uid: info.peer.uid.unwrap_or(u32::MAX),
+                label: info.peer.account.clone().unwrap_or_default(),
+                pid: info.peer.pid,
+                kind: info.kind,
+                role,
+                lost: None,
+            },
+        );
+    }
+
+    /// The account label of a guest connection (the `detail` of its
+    /// attach records), `None` for every other peer.
+    pub(super) fn guest_label(&self, conn: ConnId) -> Option<String> {
+        let peer = self.conn_info(conn)?.peer;
+        (peer.kind == PeerKind::Shared).then(|| peer.account.unwrap_or_default())
+    }
+
+    /// A guest attachment's connection went without a detach (it may be
+    /// resumed): why, for the record written when the wait ends.
+    pub(super) fn share_tag_lost(&mut self, id: ClientId, why: &CloseReason) {
+        if let Some(t) = self.share.tags.get_mut(&id) {
+            t.lost = Some(match why {
+                CloseReason::Protocol(_) => "connection closed for a protocol error",
+                CloseReason::Timeout => "connection lost (no answer)",
+                _ => LOST,
+            });
+        }
+    }
+
+    /// The attachment `id` of a guest ended (`why`): its `detach` record,
+    /// with the account's uid, `transport: shared` and why. Returns
+    /// whether `id` was a guest's (otherwise nothing is written here).
+    pub(crate) fn guest_gone(&mut self, id: ClientId, sid: SessionId, why: &str) -> bool {
+        let Some(t) = self.share.tags.remove(&id) else {
+            return false;
+        };
+        let why = if why == LOST {
+            t.lost.unwrap_or(LOST)
+        } else {
+            why
+        };
+        if let Some(p) = &self.ports.persist {
+            p.access(AccessRecord {
+                time_ms: now_ms(),
+                action: AccessAction::Detach,
+                session: Some(sid),
+                client_kind: Some(t.kind),
+                role: Some(t.role),
+                transport: PeerKind::Shared,
+                pid: t.pid,
+                uid: Some(t.uid),
+                bridge_addr: None,
+                detail: Some(format!("{}: {why}", t.label)),
+                control: None,
+            });
+        }
+        true
     }
 
     /// Checks one guest connection against the table in force: closed
@@ -226,12 +508,14 @@ impl Actor {
         {
             let sid = slot.session;
             self.raise_detached(sid, slot, crate::events::DetachReason::Kicked);
-            self.access(
-                Some(conn),
-                AccessAction::Detach,
-                Some(sid),
-                Some(why.to_owned()),
-            );
+            if !self.guest_gone(id, sid, why) {
+                self.access(
+                    Some(conn),
+                    AccessAction::Detach,
+                    Some(sid),
+                    Some(why.to_owned()),
+                );
+            }
             self.remove_client(id);
             self.schedule_resize(sid);
             self.update_focus(sid);
@@ -283,6 +567,15 @@ impl Actor {
     pub(super) fn share_conn_closed(&mut self, conn: ConnId) {
         self.share.guests.remove(&conn);
         self.share.since.remove(&conn);
+        // Refusals still owed are written by the next summary.
+        if self
+            .share
+            .refusals
+            .get(&conn)
+            .is_some_and(|r| r.gate.owed() == 0)
+        {
+            self.share.refusals.remove(&conn);
+        }
     }
 
     /// Whether one more client may attach to `sid`: a guest counts every
@@ -389,10 +682,15 @@ impl Actor {
     /// The daemon stops: the guests were told already; the socket and its
     /// folder go.
     pub(super) fn share_shutdown(&mut self) {
+        self.share_summaries(Instant::now(), true);
         if let Some(p) = &self.ports.share {
             p.close();
         }
+        if matches!(self.share.socket, SocketState::Listening(_)) {
+            self.share_log(AccessAction::ShareSocket, None, "removed".into());
+        }
         self.share.socket = SocketState::Off;
+        self.share.summary_at = None;
         self.share.next_lookup = None;
         self.share.retry_at = None;
     }

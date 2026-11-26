@@ -272,6 +272,10 @@ pub enum ActorMsg {
     /// in one turn, closing every connection of another account that the
     /// new list does not cover in full.
     Sharing(crate::sharing::ListUpdate),
+    /// The reader of a connection from another account refused a kind it
+    /// may not send (named here); the actor writes it to the access log at
+    /// most once a minute for that connection.
+    GuestRefused(ConnId, &'static str),
     /// From an adopted tmux session's worker (spec 11.1; WP-TMUXI).
     Tmux(SessionId, crate::tmux::adopt::AdoptEvent),
     /// A live upgrade's new daemon brings the handed sessions back (spec
@@ -582,6 +586,20 @@ pub enum AccessAction {
     ControlRefused,
     /// A client removed a control attachment.
     ControlKick,
+    /// Sharing with another account (session-sharing 9.1): the list in
+    /// force gained an entry, or an entry a role or sessions; at start,
+    /// one for every entry that counts. The entry's uid; the detail names
+    /// the account, the role and the sessions.
+    ShareAllow,
+    /// The list in force lost an entry, or an entry a role or sessions, or
+    /// its name now resolves to another uid or to none: the old uid, what
+    /// changed and how many connections were closed.
+    ShareDeny,
+    /// The shared socket was made, removed, or could not be made.
+    ShareSocket,
+    /// Connections to the shared socket from accounts that are not listed,
+    /// summarised at most once a minute.
+    ShareRefused,
 }
 
 /// What an access-log record about a control attachment says beyond the

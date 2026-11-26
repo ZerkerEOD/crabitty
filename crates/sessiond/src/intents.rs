@@ -121,6 +121,8 @@ impl Actor {
         };
         if !slot.read_write() {
             self.intent_result(conn, id, IntentOutcome::Forbidden);
+            // Noted in the owner's log when the client is another account's.
+            self.share_refusal(conn, crate::actor::INTENT_REFUSED);
             return;
         }
         // After the role: a guest's intents are the listed ones only, and
@@ -130,6 +132,7 @@ impl Actor {
             || (needs_admin(intent) && !self.may_manage(conn))
         {
             self.intent_result(conn, id, IntentOutcome::Forbidden);
+            self.share_refusal(conn, crate::actor::INTENT_REFUSED);
             return;
         }
         let Some(slot) = self.clients.get_mut(&cid) else {

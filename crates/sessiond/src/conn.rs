@@ -2392,6 +2392,12 @@ impl Reader {
         }
         let now = (self.cfg.rate_clock)();
         if self.guest && !guest_may_send(&m) {
+            // The owner's log learns of it (at most a line a minute for
+            // this connection: the actor counts).
+            let (_, _, name) = kind_of(&m);
+            self.cfg
+                .actor
+                .post(ActorMsg::GuestRefused(self.shared.id, name));
             return self.guest_refused(now);
         }
         // A control connection is never also a client (session-control

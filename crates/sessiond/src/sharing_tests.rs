@@ -30,7 +30,7 @@ use crabitty_session_transport::share::PeerCred;
 use crabitty_session_transport::{PeerInfo, PeerKind, Scope};
 
 use crate::actor::InputRefusal;
-use crate::msg::ActorMsg;
+use crate::msg::{AccessAction, ActorMsg};
 use crate::sharing::{
     Accepted, Admit, AdmitTable, GUEST_PENDING, GUEST_PENDING_PER_UID, GUEST_PER_ACCOUNT, GUESTS,
     GUESTS_PER_SESSION, ListUpdate, SharePort, next_seq,
@@ -993,4 +993,441 @@ fn guests_wait_for_their_hello_in_their_own_slots() {
         assert!(c.list(false).is_ok());
     }
     drop(silent);
+}
+
+// ------------------------------------------------------------- the log
+
+/// An access log in memory.
+#[derive(Default)]
+struct Log(Mutex<Vec<crate::msg::AccessRecord>>);
+
+impl crate::msg::Persist for Log {
+    fn layout_changed(
+        &self,
+        _s: SessionId,
+        _doc: &crabitty_session_proto::layout::LayoutDoc,
+        _launch: &[crate::msg::LaunchFacts],
+    ) {
+    }
+    fn access(&self, r: crate::msg::AccessRecord) {
+        self.0.lock().unwrap().push(r);
+    }
+}
+
+impl Log {
+    /// The records of `action`, as `(uid, detail)`; every one of them is
+    /// marked `shared`.
+    fn of(&self, action: AccessAction) -> Vec<(Option<u32>, String)> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.action == action)
+            .inspect(|r| assert_eq!(r.transport, PeerKind::Shared, "{r:?}"))
+            .map(|r| (r.uid, r.detail.clone().unwrap_or_default()))
+            .collect()
+    }
+
+    fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
+fn logged(port: &Arc<FakePort>) -> (TestDaemon, Arc<Log>) {
+    let log = Arc::new(Log::default());
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        ports: crate::actor::Ports {
+            share: Some(Arc::clone(port) as Arc<dyn SharePort>),
+            persist: Some(Arc::clone(&log) as Arc<dyn crate::msg::Persist>),
+            ..crate::actor::Ports::default()
+        },
+        ..TestOptions::default()
+    })
+    .unwrap();
+    (td, log)
+}
+
+#[test]
+fn the_list_in_force_is_logged_at_start_and_on_every_change() {
+    let port = Arc::new(FakePort::default());
+    let (td, log) = logged(&port);
+    let owner = td.connect();
+    new_session(&owner, "work");
+    let ro = ShareRole::ReadOnly;
+    let rw = ShareRole::ReadWrite;
+    // The first list is the list at start; an entry that counts for
+    // nobody is not named.
+    apply(
+        &td,
+        &owner,
+        vec![
+            entry("dana", Some(61_001), ro, None),
+            entry("kim", None, ro, None),
+        ],
+    );
+    assert_eq!(
+        log.of(AccessAction::ShareAllow),
+        [(Some(61_001), "at start: dana read-only all".to_owned())]
+    );
+    assert_eq!(
+        log.of(AccessAction::ShareSocket),
+        [(None, "listening /fake/s".to_owned())]
+    );
+    let g = guest(&td, 61_001, Role::ReadOnly, Scope::All);
+    attach(&g, "work");
+    log.clear();
+
+    // Raised and narrowed: both; the connection stays.
+    apply(
+        &td,
+        &owner,
+        vec![entry("dana", Some(61_001), rw, Some(&["work"]))],
+    );
+    alive(&g);
+    assert_eq!(
+        log.of(AccessAction::ShareAllow),
+        [(Some(61_001), "dana read-write sessions work".to_owned())]
+    );
+    assert_eq!(
+        log.of(AccessAction::ShareDeny),
+        [(
+            Some(61_001),
+            "dana every session to some; closed 0".to_owned()
+        )]
+    );
+    log.clear();
+
+    // Lowered: the connection is closed and counted.
+    apply(
+        &td,
+        &owner,
+        vec![entry("dana", Some(61_001), ro, Some(&["work"]))],
+    );
+    kicked(&g);
+    assert_eq!(
+        log.of(AccessAction::ShareDeny),
+        [(
+            Some(61_001),
+            "dana role read-write to read-only; closed 1".to_owned()
+        )]
+    );
+    assert_eq!(
+        log.of(AccessAction::Detach),
+        [(Some(61_001), "dana: role lowered".to_owned())]
+    );
+    assert!(log.of(AccessAction::ShareAllow).is_empty());
+    log.clear();
+
+    // The name resolves to another uid: the old one is denied, the new
+    // one allowed.
+    apply(
+        &td,
+        &owner,
+        vec![entry("dana", Some(61_002), ro, Some(&["work"]))],
+    );
+    assert_eq!(
+        log.of(AccessAction::ShareDeny),
+        [(
+            Some(61_001),
+            "dana now resolves to uid 61002; closed 0".to_owned()
+        )]
+    );
+    assert_eq!(
+        log.of(AccessAction::ShareAllow),
+        [(Some(61_002), "dana read-only sessions work".to_owned())]
+    );
+    log.clear();
+
+    // The same list again: nothing.
+    apply(
+        &td,
+        &owner,
+        vec![entry("dana", Some(61_002), ro, Some(&["work"]))],
+    );
+    assert!(log.0.lock().unwrap().is_empty());
+
+    // Empty: denied, and the socket goes.
+    apply(&td, &owner, Vec::new());
+    assert_eq!(
+        log.of(AccessAction::ShareDeny),
+        [(
+            Some(61_002),
+            "dana removed from the list; closed 0".to_owned()
+        )]
+    );
+    assert_eq!(
+        log.of(AccessAction::ShareSocket),
+        [(None, "removed".to_owned())]
+    );
+}
+
+#[test]
+fn a_socket_that_cannot_be_made_is_logged_once_per_reason() {
+    let port = Arc::new(FakePort::default());
+    port.fail
+        .lock()
+        .unwrap()
+        .push_back("the folder is not ours".into());
+    let (td, log) = logged(&port);
+    let owner = td.connect();
+    apply(
+        &td,
+        &owner,
+        vec![entry("dana", Some(61_001), ShareRole::ReadOnly, None)],
+    );
+    assert_eq!(
+        log.of(AccessAction::ShareSocket),
+        [(None, "the folder is not ours".to_owned())]
+    );
+}
+
+#[test]
+fn a_guests_attach_and_detach_records_keep_its_account_and_say_why() {
+    let port = Arc::new(FakePort::default());
+    let (td, log) = logged(&port);
+    let owner = td.connect();
+    new_session(&owner, "work");
+    new_session(&owner, "build");
+    apply(
+        &td,
+        &owner,
+        vec![entry(
+            "dana",
+            Some(61_001),
+            ShareRole::ReadWrite,
+            Some(&["work", "build"]),
+        )],
+    );
+    let detaches = || log.of(AccessAction::Detach);
+
+    // Attached, then left.
+    let g = guest(&td, 61_001, Role::ReadWrite, names(&["work", "build"]));
+    let (sid, _) = attach(&g, "work");
+    let attached: Vec<crate::msg::AccessRecord> = log
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.action == AccessAction::Attach)
+        .cloned()
+        .collect();
+    assert_eq!(attached.len(), 1);
+    let a = &attached[0];
+    assert_eq!(
+        (a.transport, a.uid, a.role, a.session, a.detail.as_deref()),
+        (
+            PeerKind::Shared,
+            Some(61_001),
+            Some(Role::ReadWrite),
+            Some(sid),
+            Some("dana")
+        )
+    );
+    g.send(ControlMsg::Detach);
+    g.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. }));
+    sync(&owner);
+    assert_eq!(detaches(), [(Some(61_001), "dana: left".to_owned())]);
+    log.clear();
+
+    // Kicked by the owner.
+    let g = guest(&td, 61_001, Role::ReadWrite, names(&["work", "build"]));
+    attach(&g, "work");
+    owner.send(ControlMsg::DetachClients {
+        target: SessionTarget::Name("work".into()),
+        all_but_me: false,
+    });
+    sync(&owner);
+    assert_eq!(detaches(), [(Some(61_001), "dana: kicked".to_owned())]);
+    log.clear();
+
+    // Renamed out of its scope.
+    let g = guest(&td, 61_001, Role::ReadWrite, names(&["work", "build"]));
+    attach(&g, "build");
+    owner.send(ControlMsg::RenameSession {
+        target: SessionTarget::Name("build".into()),
+        name: "other".into(),
+    });
+    kicked(&g);
+    sync(&owner);
+    assert_eq!(
+        detaches(),
+        [(Some(61_001), "dana: out of scope after rename".to_owned())]
+    );
+    log.clear();
+
+    // Its connection lost: the attachment waits for a resume, and its
+    // record, written when the session ends, still names the account.
+    let g = guest(&td, 61_001, Role::ReadWrite, names(&["work", "build"]));
+    attach(&g, "work");
+    g.drop_transport();
+    sync(&owner);
+    assert!(detaches().is_empty(), "it may still come back");
+    owner.send(ControlMsg::KillSession {
+        target: SessionTarget::Name("work".into()),
+    });
+    sync(&owner);
+    assert_eq!(
+        detaches(),
+        [(Some(61_001), "dana: the session ended".to_owned())]
+    );
+    log.clear();
+
+    // Removed from the list while attached.
+    new_session(&owner, "work");
+    let g = guest(&td, 61_001, Role::ReadWrite, names(&["work", "build"]));
+    attach(&g, "work");
+    apply(&td, &owner, Vec::new());
+    kicked(&g);
+    assert_eq!(
+        detaches(),
+        [(Some(61_001), "dana: removed from the list".to_owned())]
+    );
+    // The owner's own detach is written as before, without an account.
+    log.clear();
+    let o2 = td.connect();
+    attach(&o2, "work");
+    o2.send(ControlMsg::Detach);
+    sync(&owner);
+    let own: Vec<crate::msg::AccessRecord> = log
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.action == AccessAction::Detach)
+        .cloned()
+        .collect();
+    assert_eq!(own.len(), 1);
+    assert_ne!(own[0].transport, PeerKind::Shared);
+    assert_eq!(own[0].detail, None);
+}
+
+#[test]
+fn a_guest_that_probes_is_logged_at_most_once_a_minute() {
+    let port = Arc::new(FakePort::default());
+    let (td, log) = logged(&port);
+    let owner = td.connect();
+    new_session(&owner, "work");
+    new_session(&owner, "secret");
+    apply(
+        &td,
+        &owner,
+        vec![entry(
+            "dana",
+            Some(61_001),
+            ShareRole::ReadOnly,
+            Some(&["work"]),
+        )],
+    );
+    let g = guest(&td, 61_001, Role::ReadOnly, names(&["work"]));
+    // A name that does not exist is no refusal: nothing.
+    assert!(try_attach(&g, "missing").is_err());
+    sync(&owner);
+    assert!(log.of(AccessAction::Refused).is_empty());
+    // A session it may not see: the same answer to it, one record.
+    for _ in 0..50 {
+        assert_eq!(
+            try_attach(&g, "secret").unwrap_err(),
+            (
+                ErrorCode::NotFound,
+                crate::sessions::NO_SUCH_SESSION.to_owned()
+            )
+        );
+    }
+    // A read-only guest's intent, and a kind its reader refused: counted
+    // with the rest.
+    attach(&g, "work");
+    g.send(ControlMsg::Intent {
+        id: 1,
+        rev: 0,
+        intent: crabitty_session_proto::intent::Intent::Equalize {
+            tab: crabitty_session_proto::ids::TabId(0),
+        },
+    });
+    td.handle()
+        .post(ActorMsg::GuestRefused(g.id, "KillSession"));
+    sync(&owner);
+    let r = log.of(AccessAction::Refused);
+    assert_eq!(
+        r,
+        [(
+            Some(61_001),
+            "dana: asked for a session outside its scope".to_owned()
+        )]
+    );
+    // Nothing the guest typed is in it.
+    assert!(
+        log.0.lock().unwrap().iter().all(|r| !r
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("secret"))
+    );
+}
+
+fn real_logged(base: &Base) -> (TestDaemon, Arc<Log>) {
+    let log = Arc::new(Log::default());
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        share_base: Some(base.0.clone()),
+        share_resolver: Some(Arc::new(|a: &[SharedAccount]| {
+            crabitty_config::sharing::resolve_list(a, me(), &mut |u| {
+                Ok(u.strip_prefix('#').and_then(|n| n.parse().ok()))
+            })
+        })),
+        ports: crate::actor::Ports {
+            persist: Some(Arc::clone(&log) as Arc<dyn crate::msg::Persist>),
+            ..crate::actor::Ports::default()
+        },
+        ..TestOptions::default()
+    })
+    .unwrap();
+    (td, log)
+}
+
+#[test]
+fn a_thousand_unlisted_connections_make_one_record() {
+    let base = Base::new();
+    let (td, log) = real_logged(&base);
+    let owner = td.connect();
+    apply(
+        &td,
+        &owner,
+        vec![entry("#61900", Some(61_900), ShareRole::ReadOnly, None)],
+    );
+    let path = crabitty_session_transport::share::socket_for(&base.0, me());
+    assert_eq!(
+        log.of(AccessAction::ShareSocket),
+        [(None, format!("listening {}", path.display()))]
+    );
+    for i in 0..1000u32 {
+        let uid = match i {
+            0..600 => 61_901,
+            600..900 => 61_902,
+            _ => 61_910 + i % 10,
+        };
+        let (got, b) = accept_as(&td, uid);
+        assert_eq!(got, Accepted::Closed(Admit::Unlisted));
+        drop(b);
+    }
+    sync(&owner);
+    // Nothing per connection.
+    assert!(log.of(AccessAction::ShareRefused).is_empty());
+    // The socket goes with the list; what was counted is written once.
+    apply(&td, &owner, Vec::new());
+    let r = log.of(AccessAction::ShareRefused);
+    assert_eq!(
+        r,
+        [(
+            None,
+            "1000 connections; uids 61901 x600, 61902 x300, 61910 x10, 61911 x10, \
+             61912 x10, 61913 x10, 61914 x10, 61915 x10, +4 more"
+                .to_owned()
+        )]
+    );
+    assert!(r[0].1.len() <= crate::access_log::DETAIL_MAX);
+    assert_eq!(
+        log.of(AccessAction::ShareSocket).last().unwrap(),
+        &(None, "removed".to_owned())
+    );
 }
