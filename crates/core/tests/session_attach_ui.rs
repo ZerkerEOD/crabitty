@@ -31,6 +31,16 @@ struct FakeConnector {
     listed: Mutex<Vec<Option<String>>>,
     /// Paired daemons listed: (selector, path).
     paired: Mutex<Vec<(String, Option<crabitty_core::launch::PairedVia>)>>,
+    /// Other accounts listed.
+    accounts: Mutex<Vec<String>>,
+}
+
+/// The one sentence for another account that cannot be reached.
+fn refusal(name: &str) -> String {
+    format!(
+        "cannot reach {name}'s sessions: {name} is not sharing with this account, or has no \
+         sessions running"
+    )
 }
 
 /// The fake's paired daemons: one reachable both ways, one whose key
@@ -90,6 +100,19 @@ impl SessionConnector for FakeConnector {
     ) -> Result<Vec<SessionInfo>, String> {
         self.paired.lock().unwrap().push((daemon.to_owned(), via));
         Ok(vec![info("remote-work", 0)])
+    }
+    fn list_of(&self, owner: &str) -> Result<Vec<SessionInfo>, String> {
+        self.accounts.lock().unwrap().push(owner.to_owned());
+        match owner {
+            // What another account's daemon sends is its own text: a name
+            // that is no session name is not offered.
+            "dana" => Ok(vec![
+                info("pairing", 2),
+                info("x\u{1b}]52;c;cGxhbnRlZA==\u{7}", 1),
+            ]),
+            "#1002" => Ok(Vec::new()),
+            other => Err(refusal(other)),
+        }
     }
     fn attach(
         &self,
@@ -527,4 +550,107 @@ fn a_session_link_with_a_bad_alias_is_refused() {
         "{:?}",
         h.window.banner()
     );
+}
+
+#[cfg(target_os = "linux")]
+fn accounts_listed(owner: &str) -> usize {
+    connector()
+        .accounts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|o| *o == owner)
+        .count()
+}
+
+/// Opens the local picker and picks "Sessions of another account…".
+#[cfg(target_os = "linux")]
+fn ask_for_an_account(h: &mut Harness) {
+    run_palette_entry(h, "Sessions: Attach\u{2026}");
+    until(h, "the picker", |h| {
+        h.window
+            .palette()
+            .is_some_and(|p| p.header.as_deref() == Some("Sessions"))
+    });
+    type_text(h, "Sessions of another account");
+    enter(h);
+    assert_eq!(
+        h.window.palette().expect("the account prompt").prompt,
+        Some(crabitty_core::palette::TextPrompt::SessionAccount)
+    );
+}
+
+/// session-sharing 4.9: the picker's "Sessions of another account…" asks
+/// for the account, checks its form before anything is listed, lists what
+/// that account shares with this one, and a pick opens a window as a
+/// guest. A refusal is the one sentence; an empty list says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn sessions_of_another_account_are_listed_and_attached_as_a_guest() {
+    let mut h = harness();
+    // The form first: nothing is listed for a text that is no account.
+    for bad in ["-oProxy", "a b", "1001", "root"] {
+        ask_for_an_account(&mut h);
+        type_text(&mut h, bad);
+        enter(&mut h);
+        assert_eq!(accounts_listed(bad), 0, "{bad:?}");
+        let b = h.window.banner().expect("a banner").to_owned();
+        if bad != "root" && bad != "1001" {
+            assert!(!b.contains(bad), "{bad:?} is not shown back: {b}");
+        }
+    }
+    // dana's sessions: only real session names are offered.
+    ask_for_an_account(&mut h);
+    type_text(&mut h, "dana");
+    enter(&mut h);
+    until(&mut h, "dana's picker", |h| {
+        h.window
+            .palette()
+            .is_some_and(|p| p.header.as_deref() == Some("Sessions of dana"))
+    });
+    assert_eq!(accounts_listed("dana"), 1);
+    let titles: Vec<String> = h
+        .window
+        .palette()
+        .unwrap()
+        .rows()
+        .iter()
+        .map(|e| e.title.to_string())
+        .collect();
+    assert!(
+        titles.iter().any(|t| t.starts_with("pairing  \u{b7}  ")),
+        "{titles:?}"
+    );
+    assert!(!titles.iter().any(|t| t.contains("52;")), "{titles:?}");
+    assert!(
+        !titles
+            .iter()
+            .any(|t| t.starts_with("New session") || t.starts_with("Sessions of another account")),
+        "nothing to create there: {titles:?}"
+    );
+    type_text(&mut h, "pairing");
+    enter(&mut h);
+    let s = h
+        .host
+        .window_requests
+        .last()
+        .and_then(|r| r.session.clone())
+        .expect("a session window");
+    assert_eq!(s.of.as_deref(), Some("dana"));
+    assert_eq!(s.session.as_deref(), Some("pairing"));
+    assert!(!s.new && s.host.is_none() && s.paired.is_none() && !s.tmux);
+    // An account that cannot be reached: the one sentence.
+    ask_for_an_account(&mut h);
+    type_text(&mut h, "kim");
+    enter(&mut h);
+    until(&mut h, "the refusal", |h| {
+        h.window.banner().is_some_and(|b| b == refusal("kim"))
+    });
+    // One that shares nothing running.
+    ask_for_an_account(&mut h);
+    type_text(&mut h, "#1002");
+    enter(&mut h);
+    until(&mut h, "the empty list", |h| {
+        h.window.banner() == Some("#1002 shares no running session with this account.")
+    });
 }

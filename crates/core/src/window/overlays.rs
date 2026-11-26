@@ -268,7 +268,9 @@ impl TerminalWindow {
                 crate::instance::askpass_answer(id, Some(text));
             }
             PaletteOutcome::Text(
-                p @ (TextPrompt::SessionHost | TextPrompt::SessionName { .. }),
+                p @ (TextPrompt::SessionHost
+                | TextPrompt::SessionAccount
+                | TextPrompt::SessionName { .. }),
                 text,
             ) => {
                 self.palette = None;

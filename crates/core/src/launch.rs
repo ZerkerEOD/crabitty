@@ -180,6 +180,12 @@ pub struct SessionWindow {
     /// `--via`: how the paired daemon is reached (`None`: direct when it
     /// has an endpoint, else hosted).
     pub via: Option<PairedVia>,
+    /// `--of OWNER` (`attach --of OWNER --window`, or the session picker's
+    /// "Sessions of another account…"): a session another account of this
+    /// machine shares with this one, reached through that account's shared
+    /// socket (an account name, or `#` and a uid). Excludes `host`,
+    /// `paired`, `tmux` and `new`.
+    pub of: Option<String>,
 }
 
 impl SessionWindow {
@@ -199,6 +205,9 @@ impl SessionWindow {
         }
         if let Some(v) = self.via {
             a.extend(["--session-via".into(), v.word().into()]);
+        }
+        if let Some(o) = &self.of {
+            a.extend(["--session-of".into(), o.into()]);
         }
         for (on, flag) in [
             (self.new, "--session-new"),
@@ -225,6 +234,9 @@ impl LaunchOptions {
             // `OpenSession` (version 2) has no field for it, so it opens
             // in a process of its own.
             || self.session.as_ref().is_some_and(|w| w.paired.is_some())
+            // Another account's session window: neither has a field for
+            // the account, so it opens in a process of its own too.
+            || self.session.as_ref().is_some_and(|w| w.of.is_some())
             || self.config.is_some()
             || !self.overrides.is_empty()
             || self.startup_trace.is_some()
@@ -247,6 +259,9 @@ pub struct ImportTheme {
 }
 
 /// What `main` should do.
+// Made once per process and matched at once: boxing the options would
+// only move them.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Invocation {
     /// Open a window.
@@ -285,7 +300,7 @@ pub fn usage() -> String {
          \x20      [--restore | --no-restore]\n\
          \x20      [--startup-trace[=PATH]] [--exit-after first-frame|first-content]\n\
          \x20      [--session [--session-host HOST] [--session-name NAME] [--session-new]\n\
-         \x20       [--session-paired NAME [--session-via direct|hosted]]\n\
+         \x20       [--session-paired NAME [--session-via direct|hosted]] [--session-of ACCOUNT]\n\
          \x20       [--session-tmux] [--session-read-only] [--session-independent]]\n\
          \x20      [-e PROGRAM [ARGS...]]\n\
          \x20      {0} +import-theme FILE [--name NAME] [--force]\n\
@@ -504,6 +519,13 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
                         .ok_or_else(|| ArgsError(format!("{s} {v:?}: direct or hosted")))?,
                 );
             }
+            "--session-of" => {
+                let v = utf8(value(s)?, s)?;
+                if let Some(e) = crabitty_config::sharing::account_error(&v) {
+                    return Err(ArgsError(format!("{s} {v:?}: {e}")));
+                }
+                opts.session.get_or_insert_default().of = Some(v);
+            }
             "--session-new" => opts.session.get_or_insert_default().new = true,
             "--session-tmux" => opts.session.get_or_insert_default().tmux = true,
             "--session-read-only" => opts.session.get_or_insert_default().read_only = true,
@@ -592,6 +614,13 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
         }
         if w.via.is_some() && w.paired.is_none() {
             return Err(ArgsError("--session-via needs --session-paired".into()));
+        }
+        if w.of.is_some() && (w.host.is_some() || w.paired.is_some() || w.tmux || w.new) {
+            return Err(ArgsError(
+                "--session-of excludes --session-host, --session-paired, --session-tmux and \
+                 --session-new"
+                    .into(),
+            ));
         }
     }
     Ok(Invocation::Run(opts))
@@ -1428,13 +1457,6 @@ fn parse_attach(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
         if a.detach_others {
             return Err(ArgsError("attach: -d needs your own sessions".into()));
         }
-        // The window would be opened by the GUI, which does not reach
-        // another account's sessions yet.
-        if a.window {
-            return Err(ArgsError(
-                "attach: --of and --window exclude each other".into(),
-            ));
-        }
     }
     if a.paired.is_some() && a.host.is_some() {
         return Err(ArgsError("attach: -D and -H exclude each other".into()));
@@ -1653,6 +1675,7 @@ impl SessionCommand {
                 independent: a.independent,
                 paired: a.paired.clone(),
                 via: a.via,
+                of: a.of.clone(),
                 ..SessionWindow::default()
             }),
             Self::TmuxAttach {
@@ -2415,10 +2438,6 @@ mod session_tests {
                 "attach: -d needs your own sessions",
             ),
             (
-                &["attach", "--of", "dana", "--window"],
-                "attach: --of and --window exclude each other",
-            ),
-            (
                 &["ls", "--of", "dana", "-H", "box"],
                 "ls: --of and -H exclude each other",
             ),
@@ -2439,6 +2458,88 @@ mod session_tests {
         }
         // `attach -d` keeps its meaning without `--of`.
         assert!(parse(&["attach", "-d"]).is_ok());
+    }
+
+    /// `attach --of OWNER --window`: a window of another account's
+    /// session, whose options parse back to the same request and open in a
+    /// process of their own; the exclusions hold with `--window` too.
+    #[test]
+    fn of_with_window_asks_the_gui_for_a_guest_window() {
+        let cmd = ok(&[
+            "attach",
+            "--of",
+            "#1001",
+            "-t",
+            "build",
+            "-r",
+            "--independent",
+            "--window",
+        ]);
+        assert_eq!(cmd.exec(), None, "the GUI runs it");
+        assert!(!cmd.needs_terminal());
+        let w = cmd.window().expect("a window");
+        assert_eq!(
+            w,
+            SessionWindow {
+                session: Some("build".into()),
+                read_only: true,
+                independent: true,
+                of: Some("#1001".into()),
+                ..SessionWindow::default()
+            }
+        );
+        let Ok(Invocation::Run(o)) = parse_args(w.gui_args()) else {
+            panic!("gui args")
+        };
+        assert_eq!(o.session.as_ref(), Some(&w));
+        assert!(o.bypasses_instance(), "no instance field for the account");
+        for (bad, says) in [
+            (
+                &["attach", "--of", "dana", "--window", "-H", "box"][..],
+                "attach: --of and -H exclude each other",
+            ),
+            (
+                &["attach", "--window", "--of", "dana", "-D", "phone"],
+                "attach: --of and -D exclude each other",
+            ),
+            (
+                &[
+                    "attach", "--of", "dana", "--window", "-D", "p", "--via", "hosted",
+                ],
+                "attach: --of and -D exclude each other",
+            ),
+            (
+                &["attach", "--of", "dana", "--window", "-d"],
+                "attach: -d needs your own sessions",
+            ),
+        ] {
+            assert_eq!(parse(bad).unwrap_err().0, says, "{bad:?}");
+        }
+        // The GUI's own options: the account's form, and nothing that
+        // reaches elsewhere or creates a session.
+        let gui = |extra: &[&str]| {
+            parse_args(
+                ["--session", "--session-of", "dana"]
+                    .iter()
+                    .chain(extra)
+                    .map(OsString::from),
+            )
+        };
+        assert!(gui(&[]).is_ok());
+        for extra in [
+            &["--session-host", "box"][..],
+            &["--session-paired", "phone"],
+            &["--session-tmux"],
+            &["--session-new"],
+        ] {
+            assert!(gui(extra).is_err(), "{extra:?}");
+        }
+        for bad in ["1001", "-x", "root", "#0", "a b"] {
+            assert!(
+                parse_args(["--session", "--session-of", bad].map(OsString::from)).is_err(),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]
@@ -2801,6 +2902,7 @@ mod session_tests {
                 independent: true,
                 paired: None,
                 via: None,
+                of: None,
             }
         );
         let n = ok(&["new", "-s", "x", "--window"]).window().unwrap();

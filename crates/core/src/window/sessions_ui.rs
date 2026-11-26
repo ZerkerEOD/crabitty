@@ -5,7 +5,11 @@
 //! desktop paired with (supporter-services 6.5, 15 "Connect"; the local
 //! daemon's `KnownDaemons`) with their paths; picking one lists its
 //! sessions through the local daemon's `Dial`, and a daemon whose key
-//! changed offers only "pair again" (7.7).
+//! changed offers only "pair again" (7.7). On Linux the local picker
+//! also has "Sessions of another account…" (session sharing): it asks for
+//! the account, lists what that account shares with this one through its
+//! shared socket, and a pick opens a window as a guest. Every way that
+//! fails before the other daemon answers is one sentence.
 //!
 //! Listing a daemon's sessions blocks (a socket, or `ssh` with its
 //! prompts), so it runs on a thread through the installed connector
@@ -43,6 +47,9 @@ pub(super) enum Daemon {
         via: PairedVia,
         name: String,
     },
+    /// Another account of this machine, through its shared socket: the
+    /// account as typed (checked for its form before it got here).
+    Account(String),
 }
 
 impl Daemon {
@@ -63,13 +70,22 @@ impl Daemon {
         SessionWindow {
             host: self.alias(),
             session,
-            new,
+            // Another account's sessions are never created from here.
+            new: new && !matches!(self, Self::Account(_)),
             paired,
             via,
+            of: match self {
+                Self::Account(owner) => Some(owner.clone()),
+                _ => None,
+            },
             ..SessionWindow::default()
         }
     }
 }
+
+/// Whether this system has the shared socket (Linux only, session
+/// sharing 10): elsewhere the picker does not offer another account.
+const OTHER_ACCOUNTS: bool = cfg!(target_os = "linux");
 
 /// Why a listing runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +113,8 @@ enum Row {
     Paired(Daemon),
     /// A paired daemon whose key changed: the failure and "pair again".
     KeyChanged(super::session_picker::KnownDaemon),
+    /// "Sessions of another account…": asks for the account.
+    OtherAccount,
     Detach,
     Kill,
     View(ViewMode),
@@ -226,6 +244,7 @@ impl TerminalWindow {
                     Daemon::Local => c.list(None),
                     Daemon::Ssh(a) => c.list(Some(a)),
                     Daemon::Paired { sel, via, .. } => c.list_paired(sel, Some(*via)),
+                    Daemon::Account(owner) => c.list_of(owner),
                 };
                 // The paired daemons come from the local daemon, which is
                 // not started for them; a failure leaves the list empty.
@@ -283,10 +302,19 @@ impl TerminalWindow {
         paired: &[super::session_picker::KnownDaemon],
     ) {
         // A local daemon that does not run still lists its paired daemons
-        // (the list then is empty: it is never started for a listing).
+        // and the way to another account's sessions (the list then is
+        // empty: it is never started for a listing).
         let list = match r {
             Ok(l) => l,
-            Err(_) if daemon == Daemon::Local && !paired.is_empty() => Vec::new(),
+            Err(_) if daemon == Daemon::Local && (!paired.is_empty() || OTHER_ACCOUNTS) => {
+                Vec::new()
+            }
+            // Another account: the one sentence, nothing more precise.
+            Err(e) if matches!(daemon, Daemon::Account(_)) => {
+                self.show_banner(super::strip_controls(&e), BannerKind::Warning);
+                host.request_redraw();
+                return;
+            }
             Err(e) => {
                 self.show_banner(
                     format!("Cannot list sessions: {}", super::strip_controls(&e)),
@@ -301,6 +329,11 @@ impl TerminalWindow {
         for s in &list {
             let (title, name) = row_title(s);
             if !name_ok(name.trim_start_matches("tmux:")) {
+                continue;
+            }
+            // Another account shares its daemon's sessions only: a name
+            // in tmux's form is not one of those.
+            if matches!(daemon, Daemon::Account(_)) && !name_ok(&name) {
                 continue;
             }
             titles.push((title, name.clone()));
@@ -318,10 +351,29 @@ impl TerminalWindow {
                 rows.push(Row::Window(w.id));
             }
         }
-        titles.push(("New session\u{2026}".into(), "new create".into()));
-        rows.push(Row::New {
-            daemon: daemon.clone(),
-        });
+        if let Daemon::Account(owner) = &daemon {
+            // What the other account shares, and nothing to create there.
+            if rows.is_empty() {
+                self.show_banner(
+                    format!("{owner} shares no running session with this account."),
+                    BannerKind::Warning,
+                );
+                host.request_redraw();
+                return;
+            }
+        } else {
+            titles.push(("New session\u{2026}".into(), "new create".into()));
+            rows.push(Row::New {
+                daemon: daemon.clone(),
+            });
+        }
+        if daemon == Daemon::Local && OTHER_ACCOUNTS {
+            titles.push((
+                "Sessions of another account\u{2026}".into(),
+                "other account shared user".into(),
+            ));
+            rows.push(Row::OtherAccount);
+        }
         for e in super::session_picker::entries(paired) {
             let Some(d) = paired.iter().find(|d| d.key_id == e.key_id) else {
                 continue;
@@ -386,6 +438,7 @@ impl TerminalWindow {
         let header = match &daemon {
             Daemon::Ssh(a) => format!("Sessions on {a}"),
             Daemon::Paired { name, .. } => format!("Sessions on {name}"),
+            Daemon::Account(owner) => format!("Sessions of {owner}"),
             Daemon::Local => "Sessions".to_owned(),
         };
         self.sessions_ui.rows = rows;
@@ -449,6 +502,7 @@ impl TerminalWindow {
                 host.request_redraw();
             }
             Row::KeyChanged(d) => self.show_key_changed(host, &d),
+            Row::OtherAccount => self.open_text(host, TextPrompt::SessionAccount),
             Row::Detach => {
                 self.detach_session();
                 host.close(None);
@@ -487,6 +541,21 @@ impl TerminalWindow {
                     return;
                 }
                 self.start_listing(Purpose::Picker(Daemon::Ssh(text.to_owned())));
+            }
+            TextPrompt::SessionAccount => {
+                // The form first: nothing is looked up or connected for a
+                // text that cannot be an account (and none is shown back).
+                if let Some(e) = crabitty_config::sharing::account_error(text) {
+                    let mut said = e.chars();
+                    let e = said
+                        .next()
+                        .map(|c| c.to_uppercase().chain(said).collect::<String>())
+                        .unwrap_or_default();
+                    self.show_banner(super::strip_controls(&e), BannerKind::Warning);
+                    host.request_redraw();
+                    return;
+                }
+                self.start_listing(Purpose::Picker(Daemon::Account(text.to_owned())));
             }
             TextPrompt::SessionName { host: h, paired } => {
                 if !text.is_empty() && !name_ok(text) {

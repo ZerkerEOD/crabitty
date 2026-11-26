@@ -218,6 +218,11 @@ impl TerminalWindow {
     }
 
     fn record(&self, mark: Mark) {
+        // Another account's session is not this account's to bring back:
+        // a record could only name it as one of this account's own.
+        if self.is_guest() {
+            return;
+        }
         if let Some(registry) = self.recorder() {
             registry.window_changed(self.id, self.registry_snapshot(), mark);
         }

@@ -168,8 +168,8 @@ impl TerminalWindow {
     }
 
     /// What this window shows, for a layout file to be written from it.
-    /// A window of a session on another machine or of a tmux session is
-    /// said to be one a file cannot describe.
+    /// A window of a session on another machine, of a tmux session or of
+    /// another account's session is said to be one a file cannot describe.
     ///
     /// With `commands`, each pane also says the command line it was
     /// started with and what its shell runs now; without, neither is
@@ -181,7 +181,11 @@ impl TerminalWindow {
     /// out.
     #[must_use]
     pub fn open_window(&self, commands: bool) -> OpenWindow {
+        let guest = self.is_guest();
         let session = match self.session.as_ref().map(|s| &s.info) {
+            // Another account's session is not one a file of this
+            // account's can open.
+            Some(_) if guest => None,
             Some(info) if info.tmux || info.alias.is_some() => None,
             Some(info) => Some(Some(info.name.clone())),
             None => Some(None),

@@ -183,6 +183,17 @@ pub struct Connector {
     /// The session executable: the local daemon's autostart and `ssh`'s
     /// askpass helper.
     session_binary: Option<PathBuf>,
+    /// Where other accounts' shared sockets are and how account names are
+    /// looked up (`None`: the system's, `share::base()` and `/etc/passwd`;
+    /// tests give their own).
+    share: Option<Arc<Share>>,
+}
+
+/// Other accounts' sockets and names as a test gives them.
+struct Share {
+    base: PathBuf,
+    lookup: crabitty_config::sharing::Lookup,
+    reach: Option<crabitty_session_client::guest::Reach>,
 }
 
 impl std::fmt::Debug for Connector {
@@ -233,6 +244,7 @@ impl Connector {
             blobs: BlobCache::shared(),
             endpoint: None,
             session_binary: session_binary(),
+            share: None,
         }
     }
 
@@ -249,6 +261,7 @@ impl Connector {
             blobs: BlobCache::shared(),
             endpoint: None,
             session_binary: session_binary(),
+            share: None,
         }
     }
 
@@ -266,6 +279,49 @@ impl Connector {
         self.endpoint = Some(endpoint);
         self.session_binary = None;
         self
+    }
+
+    /// Other accounts' shared sockets under `base`, their names looked up
+    /// with `lookup`, reached through `reach` when given (tests).
+    #[must_use]
+    pub fn with_share(
+        mut self,
+        base: PathBuf,
+        lookup: crabitty_config::sharing::Lookup,
+        reach: Option<crabitty_session_client::guest::Reach>,
+    ) -> Self {
+        self.share = Some(Arc::new(Share {
+            base,
+            lookup,
+            reach,
+        }));
+        self
+    }
+
+    /// A connection to the sessions the account `owner` (a name, or `#N`)
+    /// shares with this one: the path every client of another account's
+    /// sessions takes (`session_client::guest`: the name's form, the
+    /// account's uid, the owner's folder, the server's uid; never a
+    /// daemon started). Its attachments reconnect through the same checks.
+    /// Every failure before a hello is one sentence.
+    fn guest_connection(&self, owner: &str) -> Result<Connection, String> {
+        use crabitty_session_client::guest;
+        let dialer = match &self.share {
+            Some(s) => {
+                let d = guest::GuestDialer::new(owner, s.base.clone(), &s.lookup)?;
+                match &s.reach {
+                    Some(r) => d.with_reach(r.clone()),
+                    None => d,
+                }
+            }
+            None => guest::GuestDialer::new(
+                owner,
+                crabitty_session_transport::share::base(),
+                &crabitty_config::sharing::Lookup::system(),
+            )?,
+        };
+        let conn = guest::connect(Arc::new(dialer), self.hello(), Timing::default())?;
+        Ok(self.prepared(conn))
     }
 
     /// The local daemon's endpoint (the hand-over endpoint lies next to
@@ -391,15 +447,21 @@ impl Connector {
     }
 
     fn connection_with(&self, dialer: Arc<dyn Dialer>) -> Result<Connection, String> {
-        let mut conn =
+        let conn =
             Connection::dial(dialer, self.hello(), Timing::default()).map_err(|e| text(&e))?;
+        Ok(self.prepared(conn))
+    }
+
+    /// A new connection with this process's engine policies (a guest's
+    /// keep their clipboard refused), blob cache and transport events.
+    fn prepared(&self, mut conn: Connection) -> Connection {
         let size = crabitty_vt_core::Size::new(80, 24);
         conn.set_engine_config(crabitty_core::apply::engine_config(self.config(), size));
         conn.set_blob_cache(self.blobs.clone());
         if let Some(e) = transport_events() {
             conn.set_transport_events(e);
         }
-        Ok(conn)
+        conn
     }
 
     /// Connects and attaches (on the pending link's thread).
@@ -462,6 +524,10 @@ impl Connector {
             }
             AttachTarget::Tmux { alias, session } => {
                 return self.tmux(alias.as_deref(), session.as_deref());
+            }
+            // Another account's session: an existing one, never new.
+            AttachTarget::Guest { owner, session } => {
+                (self.guest_connection(owner)?, session.clone(), false, None)
             }
         };
         // A new session's name ending in `-` is a stem to number (spec
@@ -741,6 +807,14 @@ impl SessionConnector for Connector {
         conn.list(true).map_err(|e| text(&e))
     }
 
+    /// Never dormant sessions (a guest cannot see or wake one); a failure
+    /// after the hello is the refusal sentence too.
+    fn list_of(&self, owner: &str) -> Result<Vec<SessionInfo>, String> {
+        let mut conn = self.guest_connection(owner)?;
+        conn.list(false)
+            .map_err(|_| crabitty_session_client::guest::refusal(owner))
+    }
+
     fn attach(
         &self,
         target: AttachTarget,
@@ -753,7 +827,8 @@ impl SessionConnector for Connector {
         let alias = match &o.target {
             AttachTarget::Local { .. }
             | AttachTarget::Paired { .. }
-            | AttachTarget::PairedByName { .. } => None,
+            | AttachTarget::PairedByName { .. }
+            | AttachTarget::Guest { .. } => None,
             AttachTarget::Ssh { alias, .. } => Some(alias.as_str()),
             AttachTarget::Tmux { alias, .. } => alias.as_deref(),
         };
@@ -767,12 +842,17 @@ impl SessionConnector for Connector {
             | AttachTarget::Ssh { session, .. }
             | AttachTarget::Paired { session, .. }
             | AttachTarget::PairedByName { session, .. }
-            | AttachTarget::Tmux { session, .. } => session.clone().unwrap_or_default(),
+            | AttachTarget::Tmux { session, .. }
+            | AttachTarget::Guest { session, .. } => session.clone().unwrap_or_default(),
         };
         let host = match &o.target {
             AttachTarget::Paired { name, .. } => name.clone(),
             AttachTarget::PairedByName { daemon, .. } => paired_label(daemon),
             _ => alias.unwrap_or("").to_owned(),
+        };
+        let guest_of = match &o.target {
+            AttachTarget::Guest { owner, .. } => Some(owner.clone()),
+            _ => None,
         };
         let pending = PendingLink::new(SessionInfoView {
             name,
@@ -783,6 +863,7 @@ impl SessionConnector for Connector {
             state: ConnectionState::Connecting,
             tmux: matches!(o.target, AttachTarget::Tmux { .. }),
         });
+        lock(&pending.shared).guest_of = guest_of;
         let shared = pending.shared.clone();
         let me = Connector {
             config: self.config.clone(),
@@ -790,6 +871,7 @@ impl SessionConnector for Connector {
             blobs: self.blobs.clone(),
             endpoint: self.endpoint.clone(),
             session_binary: self.session_binary.clone(),
+            share: self.share.clone(),
         };
         std::thread::Builder::new()
             .name("session-connect".into())
@@ -816,6 +898,10 @@ struct PendingState {
     view: Option<ViewMode>,
     detached: bool,
     next_id: u64,
+    /// Another account's session: its name as asked for, known before the
+    /// connection is (the window shows whose session it is from the
+    /// start).
+    guest_of: Option<String>,
 }
 
 /// A link that connects on a thread (see the module documentation).
@@ -895,8 +981,13 @@ impl SessionLink for PendingLink {
 
     fn admin(&self) -> bool {
         // Not known before the connection is made; nothing can be asked
-        // of the daemon until then either.
-        self.with(|s| s.link.as_ref().is_none_or(|l| l.admin()))
+        // of the daemon until then either. Another account's connection is
+        // never an admin's.
+        self.with(|s| s.guest_of.is_none() && s.link.as_ref().is_none_or(|l| l.admin()))
+    }
+
+    fn guest_of(&self) -> Option<String> {
+        self.with(|s| s.guest_of.clone())
     }
 
     fn send_intent(&self, i: Intent) -> IntentId {
@@ -1009,5 +1100,143 @@ impl SessionLink for PendingLink {
                 l.list_sessions();
             }
         });
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod guest_tests {
+    use std::io::Read as _;
+    use std::os::unix::fs::DirBuilderExt as _;
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+    use crabitty_session_client::guest::refusal;
+    use crabitty_session_transport::share::{PeerCred, SharedSocket, connect_shared_with};
+
+    struct Wake;
+    impl Waker for Wake {
+        fn wake(&self) {}
+    }
+
+    fn private() -> PathBuf {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let p = std::env::temp_dir().join(format!(
+            "gwn-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+        p
+    }
+
+    fn lookup(dir: &std::path::Path) -> crabitty_config::sharing::Lookup {
+        let passwd = dir.join("passwd");
+        std::fs::write(&passwd, "dana:x:1001:1001::/home/dana:/bin/sh\n").unwrap();
+        crabitty_config::sharing::Lookup {
+            passwd,
+            getent: Vec::new(),
+            loginctl: Vec::new(),
+            deadline: Duration::from_secs(2),
+        }
+    }
+
+    fn me() -> u32 {
+        crabitty_config::sharing::own_uid().unwrap()
+    }
+
+    /// The window's link until it closed; the reason.
+    fn closed(link: &dyn SessionLink) -> String {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            for u in link.take_updates() {
+                if let SessionUpdate::Connection(ConnectionState::Closed(why)) = u {
+                    return why;
+                }
+            }
+            assert!(Instant::now() < end, "the link never closed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn guest(owner: &str) -> AttachTarget {
+        AttachTarget::Guest {
+            owner: owner.into(),
+            session: Some("build".into()),
+        }
+    }
+
+    #[test]
+    fn a_window_as_a_guest_says_whose_session_and_refuses_in_one_sentence() {
+        let dir = private();
+        let base = dir.join("base");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&base)
+            .unwrap();
+        let c = Connector::new(&Config::default()).with_share(base.clone(), lookup(&dir), None);
+        // Nothing of dana's there: the one sentence, for the list and the
+        // window alike.
+        assert_eq!(c.list_of("dana"), Err(refusal("dana")));
+        let link = c
+            .attach(
+                guest("dana"),
+                Role::ReadOnly,
+                ViewMode::Follow,
+                Arc::new(Wake),
+            )
+            .unwrap();
+        assert_eq!(link.guest_of().as_deref(), Some("dana"));
+        assert!(!link.admin(), "a guest is never an admin");
+        assert_eq!(closed(&*link), refusal("dana"));
+        assert_eq!(link.guest_of().as_deref(), Some("dana"));
+        // A name that is not an account's is refused for its form, and an
+        // unknown one by name; neither reaches a socket.
+        assert!(c.list_of("1001").is_err_and(|e| e != refusal("1001")));
+        assert_eq!(c.list_of("kim"), Err("no account named kim".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// session-sharing 4.6 step 3 through the window's own path: the
+    /// owner's folder and a server in it, but the server runs as another
+    /// uid (a squatter's daemon). The window shows the one sentence and
+    /// the server never reads a byte: no hello, nothing typed.
+    #[test]
+    fn a_window_refuses_a_server_that_is_not_the_owner() {
+        let dir = private();
+        let base = dir.join("base");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&base)
+            .unwrap();
+        let socket = SharedSocket::create(&base, me()).unwrap();
+        let squatter = me().wrapping_add(1);
+        let reach: crabitty_session_client::guest::Reach = Arc::new(move |base, uid| {
+            connect_shared_with(base, uid, &|_| {
+                Ok(PeerCred {
+                    uid: squatter,
+                    pid: None,
+                })
+            })
+        });
+        let c = Connector::new(&Config::default()).with_share(base, lookup(&dir), Some(reach));
+        let who = format!("#{}", me());
+        let link = c
+            .attach(
+                guest(&who),
+                Role::ReadWrite,
+                ViewMode::Follow,
+                Arc::new(Wake),
+            )
+            .unwrap();
+        assert_eq!(closed(&*link), refusal(&who));
+        assert_eq!(c.list_of(&who), Err(refusal(&who)));
+        for _ in 0..2 {
+            let (mut srv, _) = socket.accept().unwrap().unwrap();
+            let mut got = Vec::new();
+            srv.read_to_end(&mut got).unwrap();
+            assert!(got.is_empty(), "the server read {} bytes", got.len());
+        }
+        drop(socket);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

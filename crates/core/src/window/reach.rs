@@ -231,7 +231,7 @@ pub fn window_named_by(windows: &[WindowFacts], request: &WindowRequest) -> Opti
 /// The name a request gives for an existing session of this machine.
 fn local_session_target(request: &WindowRequest) -> Option<&str> {
     let s = request.session.as_ref()?;
-    if s.host.is_some() || s.paired.is_some() || s.new || s.tmux {
+    if s.host.is_some() || s.paired.is_some() || s.of.is_some() || s.new || s.tmux {
         return None;
     }
     s.session

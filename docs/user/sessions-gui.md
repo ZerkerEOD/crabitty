@@ -117,6 +117,7 @@ changes:
 | Disconnected: … | the window gave up; the reason follows |
 | The session ended (exit code N). Close the window. | the last pane exited |
 | Detached by another client. The session lives on. | someone ran `attach -d` or `detach -s` |
+| NAME ended your access to this session. | in a window on another account's session: that account detached you or took you off its list |
 
 While another account of this machine is attached to the session ([Sharing](sharing.md)), a
 pill after the chip reads `shared`, or `shared · can type` when that account may type. Click it
@@ -205,3 +206,39 @@ writes are refused.
 
 Clipboard writes from programs (OSC 52) go to the client that typed last; reads always ask you
 first.
+
+## Another account's sessions
+
+On Linux, another account of the same machine can share its sessions with yours (it lists your
+account with `crabitty access allow`; see [Sharing sessions](sharing.md)). You can then open one
+of those sessions in a window of your own.
+
+- From the new-tab menu or the command palette: "Sessions…" (or "Sessions: Attach…"), then
+  "Sessions of another account…". Type the account's name, or `#` and its number (for example
+  `#1001`). The list shows the sessions that account shares with yours; pick one to open it in a
+  new window. Nothing can be created there.
+- From any terminal: `crabitty attach --of NAME -t SESSION --window`. Add `-r` to watch only, or
+  `--independent` to look around without moving the others. `-H`, `-D` and `-d` cannot be used
+  with `--of`.
+
+Every way of not getting through says the same: "cannot reach NAME's sessions: NAME is not sharing
+with this account, or has no sessions running". It does not tell whether the account shares at all
+or runs a session service. A name that cannot be an account's is refused before anything is looked
+up. When the account shares nothing that is running, the window says so.
+
+A window on another account's session:
+
+- shows whose session it is after the chip: "NAME's session · watching" or "NAME's session · can
+  type";
+- does not offer to kill or rename the session, to set its size policy or to detach the other
+  clients; those are for the owner;
+- closes without a question and only leaves: the session keeps running;
+- never receives the session's clipboard writes, clipboard reads, notifications or questions,
+  and takes none of your profile names: a new tab or split starts the other account's default
+  shell;
+- is not brought back when the application starts again, and is not written into a layout file;
+- reconnects after a lost connection to the same account's socket only, with the same checks.
+  When the owner ends your access, the window says "NAME ended your access to this session." and
+  does not reconnect.
+
+Another account's sessions are not offered on Windows or macOS.

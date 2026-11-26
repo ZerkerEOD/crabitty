@@ -1171,6 +1171,7 @@ name = "crabitty-session-client"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-config",
  "crabitty-core",
  "crabitty-image",
  "crabitty-pty",

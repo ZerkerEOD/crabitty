@@ -306,6 +306,7 @@ impl TerminalWindow {
         let visible = self.is_visible(id);
         let local = self.local_triggers();
         let strip = self.strip_height_now() > 0;
+        let guest = self.is_guest();
         let Some(st) = self.panes.get_mut(&id) else {
             return false;
         };
@@ -342,6 +343,13 @@ impl TerminalWindow {
                     self.update_title(host);
                     return strip;
                 }
+            }
+            // Another account's session never reaches this account's
+            // clipboard (session-sharing 3.3; the mirrors refuse OSC 52
+            // already, this is the window's own refusal).
+            Event::ClipboardWrite { .. } if guest => {}
+            Event::ClipboardReadRequest { id: req, .. } if guest => {
+                self.answer_read(id, req, None);
             }
             Event::ClipboardWrite { targets, data } => {
                 let text = osc52::write_text(&data);
