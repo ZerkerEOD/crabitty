@@ -198,6 +198,15 @@ impl SessionView {
         self.info.role == Role::ReadOnly
     }
 
+    /// The other account whose session this window shows (session
+    /// sharing: a window as a guest), cleaned for display; `None` for one's
+    /// own sessions.
+    pub(super) fn guest_of(&self) -> Option<String> {
+        self.link
+            .guest_of()
+            .map(|owner| crate::notify::sanitize(&owner, 32))
+    }
+
     /// This attachment's role as the daemon lists it, else as asked.
     fn own_role(&self) -> Role {
         self.roster
@@ -220,8 +229,7 @@ impl SessionView {
     /// the owner). On another account's session, always: whose session it
     /// is and what this window may do. `None` otherwise.
     fn sharing_pill(&self) -> Option<(String, Tone)> {
-        if let Some(owner) = self.link.guest_of() {
-            let owner = crate::notify::sanitize(&owner, 32);
+        if let Some(owner) = self.guest_of() {
             let what = match self.own_role() {
                 Role::ReadOnly => "watching",
                 Role::ReadWrite => "can type",
@@ -282,9 +290,14 @@ impl SessionView {
                     format!("The session ended (exit code {c}). Close the window.")
                 }
                 SessionEnd::Ended(None) => "The session ended. Close the window.".into(),
-                SessionEnd::Detached { by_other: true } => {
-                    "Detached by another client. The session lives on.".into()
-                }
+                // On another account's session, that account (or one of
+                // its admin devices) detached this window, or took this
+                // account off its list: the same sentence the in-terminal
+                // client leaves with.
+                SessionEnd::Detached { by_other: true } => match self.guest_of() {
+                    Some(owner) => format!("{owner} ended your access to this session."),
+                    None => "Detached by another client. The session lives on.".into(),
+                },
                 SessionEnd::Detached { by_other: false } => "Detached.".into(),
                 SessionEnd::Closed(why) => format!("Disconnected: {why}"),
             });
@@ -510,6 +523,14 @@ impl TerminalWindow {
     /// Whether this is a session window.
     pub fn is_session(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// Whether this window shows another account's session (session
+    /// sharing: a window as a guest).
+    pub fn is_guest(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.link.guest_of().is_some())
     }
 
     /// What a session window shows about its link (`None`: a local
@@ -1137,6 +1158,28 @@ impl TerminalWindow {
                 self.session_outcome(host, id, &outcome);
                 true
             }
+            // Another account's session reaches nothing of this account's
+            // desktop: the daemon sends a guest no notification, clipboard
+            // or question (session-sharing 3.3), and a window as a guest
+            // does not act on one that comes all the same.
+            SessionUpdate::Notify(_) | SessionUpdate::ClipboardWrite { .. } if self.is_guest() => {
+                false
+            }
+            SessionUpdate::ClipboardRead { id, .. } if self.is_guest() => {
+                if let Some(s) = &self.session {
+                    s.link.answer(ClientAnswer::Clipboard { id, data: None });
+                }
+                false
+            }
+            SessionUpdate::Confirm(p) if self.is_guest() => {
+                if let Some(s) = &self.session {
+                    s.link.answer(ClientAnswer::Confirm {
+                        id: p.id,
+                        choice: ConfirmChoice::Decline,
+                    });
+                }
+                false
+            }
             SessionUpdate::Notify(n) => {
                 // The daemon's desktop channel (spec 14.4) through this
                 // window's Phase 3 policy and limiter.
@@ -1585,8 +1628,11 @@ impl TerminalWindow {
     ) -> Option<Result<(), ActionError>> {
         self.session.as_ref()?;
         let now = Instant::now();
+        // A profile is this account's setting: another account's daemon
+        // gets none of its names and starts its own default.
+        let guest = self.is_guest();
         let launch = |profile: Option<String>| Launch {
-            profile,
+            profile: profile.filter(|_| !guest),
             cwd: None,
             argv: None,
         };

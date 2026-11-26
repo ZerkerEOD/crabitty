@@ -354,9 +354,10 @@ impl TerminalWindow {
         let (name, attach) = match self.session.as_ref() {
             Some(s) => {
                 let name = s.info.name.clone();
-                let attach = match &s.info.alias {
-                    Some(alias) => format!("{bin} attach -H {alias} -t {name}"),
-                    None => format!("{bin} attach -t {name}"),
+                let attach = match (&s.info.alias, s.guest_of()) {
+                    (_, Some(owner)) => format!("{bin} attach --of {owner} -t {name}"),
+                    (Some(alias), None) => format!("{bin} attach -H {alias} -t {name}"),
+                    (None, None) => format!("{bin} attach -t {name}"),
                 };
                 (name, attach)
             }

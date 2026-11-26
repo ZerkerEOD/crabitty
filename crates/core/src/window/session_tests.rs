@@ -157,6 +157,8 @@ pub(super) struct TestHost {
     pub(super) restores: u32,
     /// The menus the window showed.
     pub(super) menus: Vec<Vec<crate::MenuItem>>,
+    /// Desktop notifications shown.
+    pub(super) notified: u32,
 }
 
 impl TestHost {
@@ -215,6 +217,9 @@ impl Host for TestHost {
     }
     fn show_menu(&mut self, items: &[crate::MenuItem], _: f64, _: f64) {
         self.menus.push(items.to_vec());
+    }
+    fn notify(&mut self, _: &str, _: &str) {
+        self.notified += 1;
     }
 }
 
@@ -1417,4 +1422,155 @@ fn a_window_on_another_accounts_session_says_whose_it_is() {
         vec![owner, mine, member(7, Account, "sam", Role::ReadOnly)],
     );
     assert_eq!(w.toast(), None);
+}
+
+/// A window on another account's session (session sharing): attached as
+/// a guest, never an admin.
+fn guest_window() -> (TerminalWindow, TestHost, FakeLink, PaneId) {
+    let link = FakeLink::default();
+    link.with(|s| {
+        s.guest_of = Some("alex".into());
+        s.no_admin = true;
+    });
+    let (mut w, mut host) = window(&link);
+    let (l, _, b) = split_layout();
+    link.push(layout_update(l, 1));
+    w.on_wake(&mut host, Instant::now());
+    (w, host, link, b)
+}
+
+/// What a guest window offers: the pill, no admin rows or actions, layout
+/// actions as intents but without this account's profile names, closing
+/// only leaves, and the way back named with `--of`.
+#[test]
+fn a_window_as_a_guest_offers_only_what_a_guest_may_do() {
+    let (mut w, mut host, link, _) = guest_window();
+    assert!(w.is_guest());
+    assert_eq!(
+        w.chrome_model().status[1].text,
+        "alex's session \u{b7} can type"
+    );
+    let rows = picker_rows(&mut w, &mut host);
+    assert!(
+        !rows
+            .iter()
+            .any(|t| t.starts_with("Kill this session") || t.starts_with("Size policy")),
+        "{rows:?}"
+    );
+    assert!(rows.iter().any(|t| t == "Detach this window"), "{rows:?}");
+    for a in ["session_kill", "rename_window"] {
+        let r = w.perform(&mut host, &ActionRef::parse(a).unwrap());
+        assert!(
+            matches!(r, Err(crate::action::ActionError::Unavailable(why)) if why.contains("admin")),
+            "{a}: {r:?}"
+        );
+    }
+    // A tab or a split of the guest's own profile: the daemon gets no
+    // name of this account's settings.
+    run(&mut w, &mut host, "new_tab:keep");
+    assert!(
+        matches!(
+            link.intents().last(),
+            Some(Intent::NewTab(Launch {
+                profile: None,
+                cwd: None,
+                argv: None
+            }))
+        ),
+        "{:?}",
+        link.intents()
+    );
+    // Hand-over is a plain window's, never this one's.
+    assert!(
+        w.perform(&mut host, &ActionRef::parse("session_promote").unwrap())
+            .is_err()
+    );
+    // The way back, for the quit question.
+    assert_eq!(
+        w.close_state().attach,
+        format!("{} attach --of alex -t work", crabitty_brand::BINARY_NAME)
+    );
+    // Closing leaves, without a question and without ending anything.
+    let before = link.intents().len();
+    assert!(w.close_requested(&mut host));
+    assert!(link.detached());
+    assert!(host.confirms.is_empty() && host.asked.is_empty());
+    assert_eq!(link.intents().len(), before);
+}
+
+/// Nothing of the session reaches the guest's desktop: no notification, no
+/// clipboard write or read (refused at once, never asked), no daemon
+/// question (declined, never shown), whatever the daemon sends.
+#[test]
+fn a_window_as_a_guest_gives_the_session_nothing_of_this_desktop() {
+    let (mut w, mut host, link, b) = guest_window();
+    link.push(SessionUpdate::Notify(
+        crabitty_session_proto::msg::Notification {
+            event_id: "01HZZZZZZZZZZZZZZZZZZZZZZZ".into(),
+            title: "t".into(),
+            body: "b".into(),
+            urgency: 2,
+            session: None,
+            pane: None,
+            plugin: None,
+        },
+    ));
+    link.push(SessionUpdate::ClipboardWrite {
+        pane: b,
+        kind: crabitty_session_proto::msg::ClipboardKind::Clipboard,
+        data: b"planted".to_vec(),
+    });
+    link.push(SessionUpdate::ClipboardRead {
+        id: 5,
+        pane: b,
+        kind: crabitty_session_proto::msg::ClipboardKind::Clipboard,
+    });
+    link.push(SessionUpdate::Confirm(
+        crabitty_session_proto::msg::ConfirmPrompt {
+            id: 6,
+            plugin: "x".into(),
+            title: "Allow?".into(),
+            detail: String::new(),
+            accept: "Allow".into(),
+            destructive: false,
+            always: false,
+        },
+    ));
+    w.on_wake(&mut host, Instant::now());
+    assert!(host.clipboard.is_empty() && host.reads.is_empty());
+    assert_eq!(host.notified, 0);
+    assert!(host.confirms.is_empty(), "nothing is asked");
+    assert_eq!(w.toast(), None);
+    assert_eq!(
+        link.with(|s| s.answers.clone()),
+        vec![
+            ClientAnswer::Clipboard { id: 5, data: None },
+            ClientAnswer::Confirm {
+                id: 6,
+                choice: crabitty_session_proto::msg::ConfirmChoice::Decline,
+            },
+        ]
+    );
+}
+
+/// When the owner ends the access (`Bye{Kicked}`, the link's
+/// `Detached { by_other }`), the window says so in the in-terminal
+/// client's sentence; the link is not asked for anything again.
+#[test]
+fn a_guest_whose_access_ended_is_told_in_one_sentence() {
+    let (mut w, mut host, link, _) = guest_window();
+    link.push(SessionUpdate::Detached { by_other: true });
+    link.push(SessionUpdate::Connection(ConnectionState::Closed(
+        "detached by another client".into(),
+    )));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.banner(), Some("alex ended your access to this session."));
+    // One's own session keeps its sentence.
+    let (mut w, mut host, link, _, _) = attached();
+    link.push(SessionUpdate::Detached { by_other: true });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(
+        w.banner(),
+        Some("Detached by another client. The session lives on.")
+    );
 }
