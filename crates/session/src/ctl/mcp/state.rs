@@ -20,7 +20,7 @@
 //! An answer can be replayed within its 120 s for the same call: the
 //! daemon's own prompt follows every write all the same.
 //!
-//! Self-contained (`serde_json`, `crabitty-crypto`): the fuzz
+//! Self-contained (`serde_json`, the project's crypto crate): the fuzz
 //! target `mcp_request_state` and its replay test include this file as it
 //! is.
 
