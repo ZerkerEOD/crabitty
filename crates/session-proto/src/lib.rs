@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod command;
+pub mod control;
 pub mod ids;
 pub mod intent;
 pub mod layout;
@@ -207,19 +208,22 @@ pub mod features {
     /// (`shell.prompt`, `shell.command_started`, `shell.command_ended`)
     /// when its tail asks for them; a client without the bit gets none.
     pub const COMMANDS: u64 = 1 << 16;
-    /// The control calls (session-control 5.1). This build defines the bit
-    /// and one kind under it, `CallCancel`; it does not offer the bit, so
-    /// the kind is refused on every connection.
+    /// The control calls (session-control 5.1): `ControlOpen` in place of
+    /// `Attach`, the calls on a pane (`PaneSend`, `PaneCapture`) with
+    /// their answers, `CallCancel`, and for attached clients the list of
+    /// control attachments (`ControlNotice`) and `ControlKick`. `CallError`
+    /// may be sent under this bit or under [`COMMANDS`]. A daemon whose
+    /// owner turned the control calls off does not offer the bit.
     pub const CONTROL: u64 = 1 << 17;
     /// What this build offers in its hello: every version-1 bit, the
-    /// Phase 6 bits, the Phase 7 bits, command records and, on Linux,
-    /// window hand-over.
+    /// Phase 6 bits, the Phase 7 bits, command records, the control calls
+    /// and, on Linux, window hand-over.
     /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
     /// in any case (`codec::decompress_bounded`: the kind's cap and 1:256,
     /// checked before every append).
-    pub const OFFERED: u64 = ALL_V1 | PHASE6 | PHASE7 | HANDOVER | COMMANDS;
+    pub const OFFERED: u64 = ALL_V1 | PHASE6 | PHASE7 | HANDOVER | COMMANDS | CONTROL;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

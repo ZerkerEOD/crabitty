@@ -297,13 +297,15 @@ impl Decoder {
             match kinds::CONTROL.iter().find(|e| e.0 == kind).map(|e| e.1) {
                 Some("LayoutUpdate") => scan::layout_doc(&body[prefix..], l.layout_depth)?,
                 Some("Attached") => scan::attached(&body[prefix..], l.layout_depth)?,
+                Some("ControlOpened") => {
+                    scan::control_opened(&body[prefix..], l.layout_depth)?;
+                }
                 _ => {}
             }
         }
         let m = kinds::decode_body(lane, &body)?;
-        let need = m.required_feature();
-        if need & !self.features != 0 {
-            return Err(ProtoError::Feature(need));
+        if !m.feature_negotiated(self.features) {
+            return Err(ProtoError::Feature(m.required_feature()));
         }
         check::message(&m, l)?;
         Ok(m)

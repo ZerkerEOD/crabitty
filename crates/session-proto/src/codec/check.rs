@@ -8,6 +8,9 @@
 //! document whole without closing (spec 6.4), with `LayoutDoc::validate`.
 
 use crate::command::{CALL_MESSAGE_MAX, COMMAND_TEXT_MAX, COMMAND_TEXT_TOTAL_MAX, RECORDS_MAX};
+use crate::control::{
+    CAPTURE_ROWS_MAX, CAPTURE_TEXT_MAX, CONTROLS_MAX, LABEL_MAX, SEND_MAX, TOKEN_NAME_MAX,
+};
 use crate::intent::{Intent, IntentOutcome, Launch};
 use crate::msg::{
     AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message, OwnKeyOutcome,
@@ -735,5 +738,32 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             n("command record text", total, COMMAND_TEXT_TOTAL_MAX)
         }
         C::CallError { message, .. } => s("call error message", message, CALL_MESSAGE_MAX),
+        // The control calls (session-control 4, 5). Numbers a caller
+        // chooses (`max_rows`, `max_bytes`, a row count, the rights asked
+        // for) are the daemon's to clamp or refuse with an answer, not a
+        // reason to close.
+        C::ControlOpen { session, label, .. } => {
+            target(session)?;
+            s("control label", label, LABEL_MAX)
+        }
+        C::ControlOpened { name, .. } => s("session name", name, NAME_MAX),
+        C::PaneSend { bytes, .. } => n("send", bytes.len(), SEND_MAX),
+        C::PaneSent { .. } | C::PaneCapture { .. } | C::ControlKick { .. } => Ok(()),
+        C::PaneCaptured { rows, .. } => {
+            n("captured rows", rows.len(), CAPTURE_ROWS_MAX)?;
+            let mut total = 0usize;
+            for r in rows {
+                total = total.saturating_add(r.text.len());
+            }
+            n("captured text", total, CAPTURE_TEXT_MAX)
+        }
+        C::ControlNotice { controls, .. } => {
+            n("control attachments", controls.len(), CONTROLS_MAX)?;
+            for c in controls {
+                s("control label", &c.label, LABEL_MAX)?;
+                opt("token name", c.token.as_ref(), TOKEN_NAME_MAX)?;
+            }
+            Ok(())
+        }
     }
 }

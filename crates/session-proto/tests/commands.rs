@@ -126,10 +126,12 @@ fn the_kinds_and_their_bits_are_the_numbers_of_the_wire_document() {
 }
 
 /// A peer that did not negotiate `COMMANDS` cannot send or be sent the
-/// kinds: its decoder refuses them. What every build offers today does not
-/// reach `CallCancel`.
+/// kinds: its decoder refuses them. `CallError` is the one kind two bits
+/// allow: it also answers the calls of `CONTROL`. `CallCancel` needs
+/// `CONTROL`.
 #[test]
 fn a_peer_without_the_bit_refuses_the_kinds() {
+    let neither = features::OFFERED & !features::COMMANDS & !features::CONTROL;
     for c in [request(), reply(vec![rec(1, 3, 3)]), error()] {
         let k = kind_of(&Message::Control(c.clone())).1;
         let wire = raw(k, &body(&c));
@@ -137,23 +139,28 @@ fn a_peer_without_the_bit_refuses_the_kinds() {
             decode(&wire, features::COMMANDS),
             Ok(Some(Message::Control(c.clone())))
         );
-        for have in [
-            0,
-            features::ALL_V1,
-            features::OFFERED & !features::COMMANDS,
-            features::CONTROL,
-        ] {
+        for have in [0, features::ALL_V1, neither] {
             assert_eq!(
                 decode(&wire, have),
                 Err(ProtoError::Feature(features::COMMANDS)),
                 "{c:?} with {have:#x}"
             );
         }
+        let with_control = decode(&wire, features::CONTROL);
+        if matches!(c, ControlMsg::CallError { .. }) {
+            assert_eq!(with_control, Ok(Some(Message::Control(c.clone()))));
+        } else {
+            assert_eq!(
+                with_control,
+                Err(ProtoError::Feature(features::COMMANDS)),
+                "{c:?}"
+            );
+        }
     }
     let cancel = ControlMsg::CallCancel { call: 9 };
     let wire = raw(0xE3, &body(&cancel));
     assert_eq!(
-        decode(&wire, features::OFFERED),
+        decode(&wire, features::OFFERED & !features::CONTROL),
         Err(ProtoError::Feature(features::CONTROL))
     );
     assert_eq!(
