@@ -1137,7 +1137,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     (
         "sessiond.control.session_grant",
         "session",
-        "Offer to allow a program for the whole session",
+        "Offer Allow for this session",
     ),
     ("tmux.path", "session", "Path to tmux"),
     ("tmux.adopt", "session", "Adopted tmux sessions"),
