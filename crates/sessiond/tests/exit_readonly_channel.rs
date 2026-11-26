@@ -62,9 +62,14 @@ impl Raw {
             max_frame: crabitty_session_proto::DEFAULT_MAX_FRAME,
             resume: false,
         }));
-        me.expect("ServerHello", |m| {
+        let hello = me.expect("ServerHello", |m| {
             matches!(m, Message::Control(ControlMsg::ServerHello { .. }))
         });
+        // What was negotiated: the daemon sends kinds of those bits (the
+        // list of control attachments, for one).
+        if let Message::Control(ControlMsg::ServerHello { features: f, .. }) = hello {
+            me.dec.set_features(f);
+        }
         me
     }
 

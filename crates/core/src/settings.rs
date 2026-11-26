@@ -1247,7 +1247,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     (
         "sessiond.limits.control_per_session",
         "advanced",
-        "Maximum controlling programs per session",
+        "Control programs per session",
     ),
     (
         "sessiond.limits.control",

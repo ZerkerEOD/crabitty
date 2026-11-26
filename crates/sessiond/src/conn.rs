@@ -4446,7 +4446,10 @@ mod tests {
                 name: Refusal::Invalid,
                 message: String::new(),
             },
-            ControlMsg::CallCancel { call: 1 },
+            ControlMsg::ControlNotice {
+                session: crabitty_session_proto::ids::SessionId(1),
+                controls: vec![],
+            },
         ] {
             assert!(!client_may_send(&Message::Control(m)));
         }

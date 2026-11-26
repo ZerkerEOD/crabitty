@@ -1314,7 +1314,8 @@ mod tests {
         ]) {
             assert!(line.contains(&format!("\"action\":\"{action}\"")), "{line}");
             assert!(line.contains("\"control\":77"), "{line}");
-            assert!(!line.contains("\"role\""), "{line}");
+            // A control attachment has no role of its own.
+            assert!(line.contains("\"role\":null"), "{line}");
         }
         assert!(
             l[0].contains("\"rights\":\"read_screen,read_history,write_ask\""),
