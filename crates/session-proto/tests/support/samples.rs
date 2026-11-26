@@ -6,7 +6,8 @@ use crabitty_session_proto::command::{
     CommandRec, CommandRows, CommandState, MarkLevel, Refusal, RowsLost,
 };
 use crabitty_session_proto::control::{
-    Approval, CaptureWhat, ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode,
+    Approval, CaptureWhat, ControlInfo, ControlTransport, Gap, OutputPartial, ReadCursor,
+    ReadStart, Rights, RowText, SendMode, TextScope, WaitFor, WaitResult,
 };
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
@@ -970,6 +971,106 @@ fn phase6() -> Vec<ControlMsg> {
                 epoch: 3,
                 row: 123,
             },
+        },
+        C::PaneRead {
+            call: 10,
+            pane: PaneId(9),
+            cursor: Some(ReadCursor {
+                instance: Instance(2),
+                epoch: 3,
+                row: 123,
+            }),
+            start: ReadStart::Screen,
+            max_rows: 0,
+            max_bytes: 4096,
+            wait_ms: 30_000,
+        },
+        C::PaneRows {
+            call: 10,
+            pane: PaneId(9),
+            gap: Some(Gap::Evicted { skipped: 17 }),
+            rows: vec![
+                RowText {
+                    text: "compiling the second crate, which has a long na".into(),
+                    wrapped: true,
+                },
+                RowText {
+                    text: "me".into(),
+                    wrapped: false,
+                },
+            ],
+            tail: Some("[3/7] linking".into()),
+            cursor: ReadCursor {
+                instance: Instance(2),
+                epoch: 3,
+                row: 142,
+            },
+            alt_screen: false,
+            exited: false,
+            timed_out: true,
+        },
+        C::PaneWait {
+            call: 11,
+            pane: PaneId(9),
+            until: vec![
+                WaitFor::Prompt,
+                WaitFor::CommandEnded { after: Some(40) },
+                WaitFor::Text {
+                    text: "error:".into(),
+                    scope: TextScope::New,
+                },
+                WaitFor::Silence { ms: 2000 },
+            ],
+            timeout_ms: 600_000,
+        },
+        C::PaneWaited {
+            call: 11,
+            met: Some(1),
+            result: WaitResult::CommandEnded(CommandRec {
+                id: 41,
+                instance: Instance(2),
+                state: CommandState::Finished,
+                command: Some("make test".into()),
+                cwd: Some("/home/user/src".into()),
+                exit_code: Some(2),
+                started_ms: 1_700_000_000_000,
+                ended_ms: Some(1_700_000_004_000),
+                duration_ms: Some(4000),
+                alt_screen: false,
+                rows: CommandRows::Known {
+                    epoch: 3,
+                    first: 100,
+                    end: 141,
+                    clipped: false,
+                },
+            }),
+            cursor: ReadCursor {
+                instance: Instance(2),
+                epoch: 3,
+                row: 142,
+            },
+        },
+        C::PaneRun {
+            call: 12,
+            pane: PaneId(9),
+            command: "cargo test --\tquiet".into(),
+            timeout_ms: 60_000,
+            max_output: u32::MAX,
+        },
+        C::PaneRan {
+            call: 12,
+            record: 42,
+            finished: true,
+            still_running: false,
+            end: Some(CommandState::Finished),
+            exit_code: Some(101),
+            duration_ms: Some(12_345),
+            confirmed: true,
+            matched: false,
+            output: "test result: FAILED. 3 passed; 1 failed".into(),
+            output_truncated: true,
+            output_partial: Some(OutputPartial::Evicted),
+            approval: Approval::NotNeeded,
         },
         C::ControlNotice {
             session: SessionId(3),

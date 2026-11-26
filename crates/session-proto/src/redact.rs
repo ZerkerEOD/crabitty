@@ -16,8 +16,9 @@
 //! Field names redacted wherever they appear: [`SECRET_FIELDS`]. A field
 //! whose name is `url` or ends in `_url` is printed unless any string in it
 //! contains `@` (a URL with userinfo, the credential of spec 1.5): then it
-//! is redacted whole. `SecretSet.value`, `PaneSend.bytes` and
-//! `PaneCaptured.rows` are redacted by their variant.
+//! is redacted whole. `SecretSet.value`, `PaneSend.bytes`,
+//! `PaneCaptured.rows`, `PaneRows.rows` and `.tail`, `PaneRun.command` and
+//! `PaneRan.output` are redacted by their variant.
 
 use std::fmt;
 
@@ -48,6 +49,10 @@ const SECRET_IN: &[(&str, &str)] = &[
     // can hold a password.
     ("PaneSend", "bytes"),
     ("PaneCaptured", "rows"),
+    ("PaneRows", "rows"),
+    ("PaneRows", "tail"),
+    ("PaneRun", "command"),
+    ("PaneRan", "output"),
 ];
 
 fn is_url_field(name: &str) -> bool {

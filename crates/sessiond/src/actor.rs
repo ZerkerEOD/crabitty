@@ -1425,9 +1425,31 @@ impl Actor {
                 max_rows,
                 max_bytes,
             } => self.pane_capture(conn, call, pane, what, max_rows, max_bytes),
-            // No call of this build goes on after its answer: there is
-            // never one to cancel.
-            ControlMsg::CallCancel { .. } => {}
+            ControlMsg::PaneRead {
+                call,
+                pane,
+                cursor,
+                start,
+                max_rows,
+                max_bytes,
+                wait_ms,
+            } => self.pane_read(
+                conn, call, pane, cursor, start, max_rows, max_bytes, wait_ms,
+            ),
+            ControlMsg::PaneWait {
+                call,
+                pane,
+                until,
+                timeout_ms,
+            } => self.pane_wait(conn, call, pane, until, timeout_ms),
+            ControlMsg::PaneRun {
+                call,
+                pane,
+                command,
+                timeout_ms,
+                max_output,
+            } => self.pane_run(conn, call, pane, &command, timeout_ms, max_output),
+            ControlMsg::CallCancel { call } => self.call_cancel(conn, call),
             ControlMsg::ControlKick { control } => self.control_kick(conn, control),
             // Sharing with other accounts: the owner's status.
             ControlMsg::SharingStatusRequest => self.share_status(conn),
@@ -2976,10 +2998,17 @@ impl Actor {
             // closed (session-control spec 2.3).
             self.record_exit(p);
         }
+        let ended = matches!(ev, PaneEvent::Exited(_) | PaneEvent::Failed(_));
         match ev {
             PaneEvent::Engine(e) => self.engine_event(sid, p, e),
             PaneEvent::Exited(status) => self.pane_exited(sid, p, exit_doc(status)),
             PaneEvent::Failed(msg) => self.pane_failed(sid, p, &msg),
+        }
+        if ended {
+            // The control calls that wait on the pane are answered, with
+            // the exit known (a pane closed on exit had them answered as
+            // it went).
+            self.calls_pane_ended(p, false);
         }
     }
 
@@ -3194,7 +3223,7 @@ impl Actor {
                         pixel_width: cols.saturating_mul(cell.0),
                         pixel_height: rows.saturating_mul(cell.1),
                     };
-                    h.pane().resize_recorded(size);
+                    h.resize_tracked(size);
                     self.h.connections().wake_all();
                 }
             }
@@ -3205,6 +3234,7 @@ impl Actor {
                 self.clipboard_read(sid, p, id, targets);
             }
             Event::ScreenChanged => self.record_screen(p),
+            Event::Reset => self.control_reset(p),
             _ => {}
         }
     }
@@ -3270,6 +3300,7 @@ impl Actor {
             self.publish(sid);
         }
         self.record_mark(sid, p, kind, row, exit_code);
+        self.control_mark(p, kind);
     }
 
     /// The connected client of a session that most recently sent input or
@@ -3495,6 +3526,9 @@ impl Actor {
     /// connection, every pane's program ended.
     pub(crate) fn shutdown(&mut self, reason: &ShutdownReason) {
         self.h.0.stopping.store(true, Ordering::Release);
+        // Control calls that wait are answered before their connections
+        // are told goodbye.
+        self.calls_stopping();
         let bye = match reason {
             ShutdownReason::Upgrade => ByeReason::Upgrade,
             _ => ByeReason::ServerExit,

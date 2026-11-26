@@ -20,6 +20,8 @@ use crabitty_session_proto::text;
 use crabitty_vt_core::grid::{RowId, RowRef};
 use crabitty_vt_core::{Screen, Terminal};
 
+pub mod calls;
+
 /// Writes a control attachment may make each second, on average.
 pub const WRITES_PER_SEC: u64 = 2;
 /// Writes it may make at once after a quiet time.

@@ -520,6 +520,9 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::ControlOpen { .. }
             | ControlMsg::PaneSend { .. }
             | ControlMsg::PaneCapture { .. }
+            | ControlMsg::PaneRead { .. }
+            | ControlMsg::PaneWait { .. }
+            | ControlMsg::PaneRun { .. }
             | ControlMsg::ControlKick { .. }
             // The owner asks for the state of sharing with other accounts.
             | ControlMsg::SharingStatusRequest => true,
@@ -584,6 +587,9 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::ControlOpened { .. }
             | ControlMsg::PaneSent { .. }
             | ControlMsg::PaneCaptured { .. }
+            | ControlMsg::PaneRows { .. }
+            | ControlMsg::PaneWaited { .. }
+            | ControlMsg::PaneRan { .. }
             | ControlMsg::ControlNotice { .. }
             | ControlMsg::SharingStatus { .. } => false,
             ControlMsg::Paired { .. }
@@ -730,6 +736,9 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlOpen { .. }
         | ControlMsg::PaneSend { .. }
         | ControlMsg::PaneCapture { .. }
+        | ControlMsg::PaneRead { .. }
+        | ControlMsg::PaneWait { .. }
+        | ControlMsg::PaneRun { .. }
         | ControlMsg::ControlKick { .. }
         // Who else the owner shares with: the owner's to know.
         | ControlMsg::SharingStatusRequest => false,
@@ -807,6 +816,9 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlOpened { .. }
         | ControlMsg::PaneSent { .. }
         | ControlMsg::PaneCaptured { .. }
+        | ControlMsg::PaneRows { .. }
+        | ControlMsg::PaneWaited { .. }
+        | ControlMsg::PaneRan { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
         | ControlMsg::PairedVia { .. }
@@ -860,6 +872,9 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlOpen { .. }
         | ControlMsg::PaneSend { .. }
         | ControlMsg::PaneCapture { .. }
+        | ControlMsg::PaneRead { .. }
+        | ControlMsg::PaneWait { .. }
+        | ControlMsg::PaneRun { .. }
         | ControlMsg::CallCancel { .. }
         | ControlMsg::CommandsRequest { .. }
         | ControlMsg::EventsSubscribe { .. } => true,
@@ -979,6 +994,9 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlOpened { .. }
         | ControlMsg::PaneSent { .. }
         | ControlMsg::PaneCaptured { .. }
+        | ControlMsg::PaneRows { .. }
+        | ControlMsg::PaneWaited { .. }
+        | ControlMsg::PaneRan { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
         | ControlMsg::PairedVia { .. }
@@ -1110,6 +1128,9 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::ControlOpened { .. }
             | ControlMsg::PaneSent { .. }
             | ControlMsg::PaneCaptured { .. }
+            | ControlMsg::PaneRows { .. }
+            | ControlMsg::PaneWaited { .. }
+            | ControlMsg::PaneRan { .. }
             | ControlMsg::ControlNotice { .. }
             // Who else the owner shares with.
             | ControlMsg::SharingStatus { .. } => false,
@@ -1185,6 +1206,9 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::ControlOpen { .. }
             | ControlMsg::PaneSend { .. }
             | ControlMsg::PaneCapture { .. }
+            | ControlMsg::PaneRead { .. }
+            | ControlMsg::PaneWait { .. }
+            | ControlMsg::PaneRun { .. }
             | ControlMsg::ControlKick { .. }
             | ControlMsg::SharingStatusRequest
             | ControlMsg::PairRequest { .. }

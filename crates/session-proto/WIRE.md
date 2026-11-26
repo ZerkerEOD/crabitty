@@ -203,7 +203,7 @@ are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
 reused by accident: 0x63 to 0x6F, 0x99 to 0x9F, 0xB7 to 0xBF, 0xC2 to 0xCF,
-0xD3, 0xD6 to 0xDF, 0xEA to 0xF2, 0xF5 to 0xFF.
+0xD3, 0xD6 to 0xDF, 0xF0 to 0xF2, 0xF5 to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
 the daemon key rotation trigger); their numbers are as final as the rest.
@@ -220,11 +220,11 @@ kinds; they are listed here because they follow the same rules: additive,
 behind a feature bit, refused by the decoder without it.
 The kinds 0xE0 to 0xE2 (`CommandsRequest` and its answers `CommandsReply`
 and `CallError`) came with command records and need `COMMANDS` (bit 16).
-The kinds 0xE3 to 0xE9, 0xF3 and 0xF4 are the control calls and need
+The kinds 0xE3 to 0xEF, 0xF3 and 0xF4 are the control calls and need
 `CONTROL` (bit 17); `CallError` answers them too, so the decoder takes it
 when either of the two bits was negotiated. They follow the same rules.
 Every call carries a number chosen by the caller (`call`) and its answer
-repeats it. The numbers 0xEA to 0xF2 and 0xF5 to 0xF9 are kept for the
+repeats it. The numbers 0xF0 to 0xF2 and 0xF5 to 0xF9 are kept for the
 control calls that are not built yet; until then they are unknown kinds.
 The kinds 0xD4 and 0xD5 (`SharingStatusRequest` and its answer
 `SharingStatus`) belong to sharing with other accounts of the same machine
@@ -314,6 +314,12 @@ until a kind is given one of them it is unknown.
 | 0xE7 | `PaneSent` | C | `call: u32`, `written: u32` (bytes handed to the pane's program, after the paste filter and with the bracket sequences when they were added), `approval: Approval` (`CONTROL`) |
 | 0xE8 | `PaneCapture` | C | `call: u32`, `pane: PaneId`, `what: CaptureWhat`, `max_rows: u16`, `max_bytes: u32` (each can only lower the daemon's limit; 0 asks for the limit itself) (`CONTROL`) |
 | 0xE9 | `PaneCaptured` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `epoch: u64`, `first: u64` (the row id of the first row returned), `rows: Vec<RowText>` (≤ 2000 rows and ≤ 983 040 bytes of text over all of them), `cursor: (u64, u16)` (row id and column), `size: (u16, u16)` (columns and rows), `alt_screen: bool` (the pane shows its alternate screen now), `truncated: bool` (rows were left out to fit a limit), `next: ReadCursor` (`CONTROL`) |
+| 0xEA | `PaneRead` | C | `call: u32`, `pane: PaneId`, `cursor: Option<ReadCursor>` (where the last answer ended), `start: ReadStart` (used only without a cursor), `max_rows: u16`, `max_bytes: u32` (each can only lower the daemon's limit; 0 asks for the limit itself), `wait_ms: u32` (0 answers at once; more than 30 000 is lowered to 30 000) (`CONTROL`) |
+| 0xEB | `PaneRows` | L | `call: u32`, `pane: PaneId`, `gap: Option<Gap>`, `rows: Vec<RowText>` (finished rows only, oldest first; ≤ 2000 rows and ≤ 983 040 bytes of text), `tail: Option<String>` (≤ 16 384; the row the cursor is on, sent again in every answer until it is finished), `cursor: ReadCursor` (where the next read goes on), `alt_screen: bool`, `exited: bool`, `timed_out: bool` (`CONTROL`) |
+| 0xEC | `PaneWait` | C | `call: u32`, `pane: PaneId`, `until: Vec<WaitFor>` (1 to 4; the first one met ends the wait; another count is answered `CallError`, it does not close), `timeout_ms: u32` (0 looks once; more than 600 000 is lowered to 600 000) (`CONTROL`) |
+| 0xED | `PaneWaited` | C | `call: u32`, `met: Option<u8>` (the index in `until` of what was met; `None` when the time ran out), `result: WaitResult`, `cursor: ReadCursor` (at the end now, to go on reading from) (`CONTROL`) |
+| 0xEE | `PaneRun` | C | `call: u32`, `pane: PaneId`, `command: String` (one line, 1 to 4096 bytes; another length, a line of blanks only or a control character other than a tab is answered `CallError`, it does not close), `timeout_ms: u32` (0 answers once the command started; more than 600 000 is lowered to 600 000), `max_output: u32` (0 for no output, `u32::MAX` for 65 536 bytes, at most 983 040) (`CONTROL`) |
+| 0xEF | `PaneRan` | L | `call: u32`, `record: u64` (the command record the start opened), `finished: bool` (the shell reported the end), `still_running: bool` (the time ran out first; the command was not stopped), `end: Option<CommandState>`, `exit_code: Option<i32>`, `duration_ms: Option<u64>`, `confirmed: bool`, `matched: bool` (the command line the screen showed, blanks at both ends removed, is the one sent), `output: String` (≤ 983 040; when cut, its end is kept), `output_truncated: bool`, `output_partial: Option<OutputPartial>`, `approval: Approval` (`CONTROL`) |
 | 0xF3 | `ControlNotice` | C | `session: SessionId`, `controls: Vec<ControlInfo>` (≤ 32; the whole list each time) (`CONTROL`) |
 | 0xF4 | `ControlKick` | C | `control: u64` (`CONTROL`) |
 
@@ -403,6 +409,12 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `PaneSent` | daemon | — |
 | `PaneCapture` | a control attachment holding `read_screen` (for `Screen`) or `read_history` (for the rest), for a pane of its own session; at most 10 a second for each connection | `PaneCaptured`, or `CallError` with `forbidden`, `limited`, `not_found`, `gap` (the rows asked for belong to an earlier geometry epoch, or the record's rows are lost) or `invalid` |
 | `PaneCaptured` | daemon | — |
+| `PaneRead` | a control attachment holding `read_screen`, for a pane of its own session; rows older than the top of the screen when the connection first read the pane need `read_history` as well. Counts against the 10 reads a second | `PaneRows`, or `CallError` with `forbidden`, `limited`, `not_found`, `invalid` (a call number still pending), `limit` (too many calls pending) or `cancelled` |
+| `PaneRows` | daemon | — |
+| `PaneWait` | a control attachment holding `read_screen`, for a pane of its own session. Counts against the 10 reads a second | `PaneWaited`, or `CallError` with `forbidden`, `limited`, `not_found`, `invalid`, `too_large` (a text over 256 bytes), `limit`, `no_integration` (a prompt or a command's end was asked for in a pane whose shell sends no marks), `pane_exited` (the program ended and the wait did not ask for that) or `cancelled` |
+| `PaneWaited` | daemon | — |
+| `PaneRun` | a control attachment holding `write` or `write_ask`, for a pane of its own session; it counts as a write. A run with `write_ask` alone is answered `no_approver` in this build | `PaneRan`, or `CallError` with `forbidden`, `limited`, `not_found`, `invalid`, `too_large`, `limit`, `pane_exited`, `alt_screen`, `no_integration`, `not_at_prompt`, `line_not_empty`, `busy`, `no_approver`, `not_started` (the line was typed and the shell reported no start within 5 seconds) or `failed` |
+| `PaneRan` | daemon | — |
 | `ControlNotice` | daemon, to every attached client of the session that was granted `CONTROL`; never to a control attachment and never to a peer from another account | — |
 | `ControlKick` | an attached client that may manage the session (not a read-only one, not a peer from another account) | `Done`, then the daemon closes that control attachment's connection; `Error` with `NotFound` (no such control attachment in the client's session) or `Forbidden` |
 | `SharingStatusRequest` | admin; never a peer from another account, which is not granted the bit, and never a control connection | `SharingStatus`, or `Error{Forbidden}` for a peer that is no admin |
@@ -654,7 +666,8 @@ opens: what the connection could have at most (a read-only peer never
 writes), cut down by the owner's setting and then by what the caller asked
 for. Nothing in a later message changes it. A control connection may send
 `Ping`, `Pong`, `Bye`, `Error`, `ControlOpen`, `CallCancel`, `PaneSend`,
-`PaneCapture`, `CommandsRequest` (needs `read_history`) and
+`PaneCapture`, `PaneRead`, `PaneWait`, `PaneRun`, `CommandsRequest` (needs
+`read_history`) and
 `EventsSubscribe` (needs `read_screen`; it gets the events of its own
 session only). Any other kind, on any lane, is answered
 `Error{Forbidden}` about the request and the connection stays open. When
@@ -666,6 +679,12 @@ connection closes.
 - `CaptureWhat`: 0 `Screen` (the screen a client shows now, alternate screen included), 1 `Tail(rows: u32)` (the newest rows of the primary grid, scrollback included), 2 `Rows(epoch: u64, first: u64, count: u32)` (rows of the primary grid by id), 3 `Command(record: u64)` (the output rows of one command record)
 - `RowText`: `text: String` (trailing blanks removed; no colours or styles), `wrapped: bool` (the line goes on in the next row)
 - `ReadCursor`: `instance: Instance`, `epoch: u64`, `row: u64` (the first row not yet returned)
+- `ReadStart`: 0 `Now` (no rows, a cursor at the end), 1 `Screen` (the top of the screen), 2 `Oldest` (the oldest row kept)
+- `Gap`: 0 `Evicted(skipped: u64)` (rows left the scrollback before they were read; the answer starts at the oldest row kept), 1 `Resized` (the cursor could not be carried through a change of size; the answer starts at the top of the screen), 2 `Respawned` (the cursor is of an earlier program of the pane), 3 `Reset` (the terminal was reset since the cursor was given)
+- `WaitFor`: 0 `Prompt`, 1 `CommandEnded(after: Option<u64>)`, 2 `Text(text: String, scope: TextScope)` (a plain substring of 1 to 256 bytes), 3 `Silence(ms: u32)` (250 to 600 000), 4 `Exit`
+- `TextScope`: 0 `New` (what is written after the call arrived, a wrapped line read as one), 1 `Screen` (the screen shown, now and after each change)
+- `WaitResult`: 0 `Prompt`, 1 `CommandEnded(CommandRec)`, 2 `Text(row: u64)` (the row id where the text starts), 3 `Silence(quiet_ms: u64)`, 4 `Exit(code: Option<i32>)`, 5 `TimedOut`
+- `OutputPartial`: 0 `AltScreen`, 1 `Evicted`, 2 `Erased`, 3 `Untracked`
 - `ControlTransport`: 0 `Local`, 1 `Ssh`, 2 `Tls`, 3 `Broker`
 - `ControlInfo`: `control: u64`, `label: String` (≤ 64; the caller's own words about itself, shown as a claim), `pid: Option<u32>`, `uid: Option<u32>` (both read from a local connection by the daemon), `transport: ControlTransport`, `rights: Rights`, `token: Option<String>` (≤ 64; a token's name, never the token), `opened_ms: u64`, `writes: u32`, `last_write_ms: Option<u64>`, `session_grants: u16`
 
@@ -681,10 +700,55 @@ and `Rows` drops the newest, and `truncated` is set. `Screen` returns the
 alternate screen when the pane shows it; the other three always read the
 primary grid and `alt_screen` only tells what the pane shows.
 
+`PaneRead` returns a row once, when the program has moved on from it: only
+rows above the row the cursor is on. The cursor is a value the caller keeps
+and sends back; the daemon keeps nothing for a reader. A row id holds within
+one geometry epoch; the daemon remembers the last four changes of size of
+each pane, so that a cursor that had read everything before one goes on
+after it (the line being written then may come again, wrapped anew). A
+reader that falls behind the scrollback is told how many rows it missed.
+While the pane shows its alternate screen no row is finished. A program that
+rewrites rows above its cursor is not followed; `PaneCapture` is for that.
+A wait ends at the first new finished row, when the unfinished row changed
+and 100 ms passed without output, when the program ends, or when the time is
+up. A row longer than the byte limit is returned cut, so that a reader always
+gets on.
+
+`PaneWait` looks at a pane without returning its text. `Prompt` and
+`CommandEnded` read the pane's marks (OSC 133), which any program can print:
+they are claims. `Text` is a plain substring search, run at most once every
+50 ms of output over what changed since the last search. `Silence` counts
+from the later of the last output and the call's arrival.
+
+`PaneRun` types one line, only when all of these hold: the program runs,
+the main screen is shown, the shell sends start marks (or the pane was
+started with the bundled integration of a shell that does), the last mark
+was a prompt with its command-line mark, the cursor stands where the command
+line starts, the shell's jobs report came after the last command (where the
+pane has a jobs secret), and no other run is in progress on the pane. The
+line goes as a paste when the shell asked for bracketed paste, else as it
+is (a tab is then refused), followed by one carriage return; exactly those
+bytes are hashed in the access log first. The answer waits for the start
+mark (5 s), then for the end, at most `timeout_ms`; a command still running
+then goes on. `confirmed` is true only in a pane with a jobs secret, when
+exactly one end mark and no other start mark came and the jobs report was
+fresh at the next prompt; it is false otherwise, which does not fail the
+call. The output runs from the start mark to the end mark, rows joined with a
+line feed and wrapped rows without one; it is read when the command ends.
+
+Calls wait for their answers in a table of each connection: at most 16, of
+which at most 8 are `PaneWait` or a `PaneRead` with a wait. `CallCancel`
+ends a waiting `PaneRead` or `PaneWait` with `CallError{cancelled}`; a run
+that was typed is not undone and answers normally. Every call still waiting
+is answered when its pane or session ends, when the control calls are turned
+off, and when the daemon stops; when the connection closes nothing is
+answered.
+
 **Secrets and `Debug`** (J2): the Rust types' `Debug` never prints
 `secret`, `uri`, `proof`, `wrap`, `ticket`, `grant`, `token`, `k_notify`,
 `resume_token`, `recovery_code`, `short_code`, `SecretSet.value`,
-`PaneSend.bytes`, `PaneCaptured.rows`, or a `url`
+`PaneSend.bytes`, `PaneCaptured.rows`, `PaneRows.rows`, `PaneRows.tail`,
+`PaneRun.command`, `PaneRan.output`, or a `url`
 field holding userinfo (`crabitty_session_proto::redact`); the wire is not
 affected.
 
@@ -865,7 +929,7 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 14 | `EPOCH_ACK` (Phase 7: the client answers `NotifyEpoch` with `NotifyEpochAck`; the daemon repeats an unacknowledged epoch's announcement on such connections; supporter-services 10.2) |
 | 15 | `PROMOTE` (window hand-over: the daemon has the local endpoint through which a window of the same user hands its running panes over; allows `WhereAmI`, `Here` and `Nowhere`) |
 | 16 | `COMMANDS` (command records: allows `CommandsRequest`, `CommandsReply` and `CallError`; a client granted it also receives the events `shell.prompt`, `shell.command_started` and `shell.command_ended` when its event filter names them or `shell.*`) |
-| 17 | `CONTROL` (the control calls: allows `ControlOpen`, `ControlOpened`, `PaneSend`, `PaneSent`, `PaneCapture`, `PaneCaptured`, `CallCancel`, `ControlNotice` and `ControlKick`, and `CallError` as their answer; a daemon whose owner turned the control calls off does not grant it) |
+| 17 | `CONTROL` (the control calls: allows `ControlOpen`, `ControlOpened`, `PaneSend`, `PaneSent`, `PaneCapture`, `PaneCaptured`, `PaneRead`, `PaneRows`, `PaneWait`, `PaneWaited`, `PaneRun`, `PaneRan`, `CallCancel`, `ControlNotice` and `ControlKick`, and `CallError` as their answer; a daemon whose owner turned the control calls off does not grant it) |
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,

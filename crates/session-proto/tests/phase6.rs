@@ -16,7 +16,7 @@ use crabitty_session_proto::command::{
     CommandRec, CommandRows, CommandState, MarkLevel, Refusal, RowsLost,
 };
 use crabitty_session_proto::control::{
-    ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode,
+    Approval, ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode, WaitResult,
 };
 use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
 use crabitty_session_proto::msg::{
@@ -650,6 +650,36 @@ fn capped() -> Vec<Capped> {
         c("PaneCaptured.rows[].text", 960 << 10, false, |n| {
             captured(vec![row(n / 2), row(n - n / 2)])
         }),
+        c("PaneRows.rows", 2000, false, |n| {
+            rows_answer((0..n).map(|_| row(0)).collect(), None)
+        }),
+        c("PaneRows.rows[].text", 960 << 10, false, |n| {
+            rows_answer(vec![row(n / 2), row(n - n / 2)], None)
+        }),
+        c("PaneRows.tail", 16 << 10, false, |n| {
+            rows_answer(Vec::new(), Some("t".repeat(n)))
+        }),
+        c("PaneWaited.result.command", 4096, false, |n| {
+            waited(command_rec(Some(n), None))
+        }),
+        c("PaneWaited.result.cwd", 4096, false, |n| {
+            waited(command_rec(None, Some(n)))
+        }),
+        c("PaneRan.output", 960 << 10, false, |n| C::PaneRan {
+            call: 1,
+            record: 2,
+            finished: true,
+            still_running: false,
+            end: Some(CommandState::Finished),
+            exit_code: Some(0),
+            duration_ms: Some(3),
+            confirmed: false,
+            matched: true,
+            output: "o".repeat(n),
+            output_truncated: false,
+            output_partial: None,
+            approval: Approval::NotNeeded,
+        }),
         c("ControlNotice.controls", 32, false, |n| {
             notice((0..n).map(|_| control_info(0, None)).collect())
         }),
@@ -682,6 +712,37 @@ fn captured(rows: Vec<RowText>) -> ControlMsg {
         alt_screen: false,
         truncated: false,
         next: ReadCursor {
+            instance: Instance(1),
+            epoch: 0,
+            row: 0,
+        },
+    }
+}
+
+fn rows_answer(rows: Vec<RowText>, tail: Option<String>) -> ControlMsg {
+    ControlMsg::PaneRows {
+        call: 1,
+        pane: PaneId(2),
+        gap: None,
+        rows,
+        tail,
+        cursor: ReadCursor {
+            instance: Instance(1),
+            epoch: 0,
+            row: 0,
+        },
+        alt_screen: false,
+        exited: false,
+        timed_out: false,
+    }
+}
+
+fn waited(rec: CommandRec) -> ControlMsg {
+    ControlMsg::PaneWaited {
+        call: 1,
+        met: Some(0),
+        result: WaitResult::CommandEnded(rec),
+        cursor: ReadCursor {
             instance: Instance(1),
             epoch: 0,
             row: 0,
@@ -846,6 +907,11 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "PaneSent",
         "PaneCapture",
         "ControlKick",
+        // Bounded by the message's cap; the daemon answers a value it does
+        // not allow with `CallError`.
+        "PaneRead",
+        "PaneWait",
+        "PaneRun",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -1052,7 +1118,7 @@ fn every_unassigned_kind_on_every_lane_closes() {
         .chain(0xC2..=0xCF)
         .chain(0xD3..=0xD3)
         .chain(0xD6..=0xDF)
-        .chain(0xEA..=0xF2)
+        .chain(0xF0..=0xF2)
         .chain(0xF5..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
@@ -1121,6 +1187,12 @@ fn feature_of(name: &str) -> u64 {
         "PaneSent",
         "PaneCapture",
         "PaneCaptured",
+        "PaneRead",
+        "PaneRows",
+        "PaneWait",
+        "PaneWaited",
+        "PaneRun",
+        "PaneRan",
         "ControlNotice",
         "ControlKick",
     ];
@@ -1194,7 +1266,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 83);
+    assert_eq!(samples.len(), 89);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

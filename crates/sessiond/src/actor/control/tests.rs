@@ -1323,3 +1323,5 @@ fn the_switch_of_the_tests_cannot_come_from_a_configuration() {
     let (_, r) = open_on(&td, "work", ALL);
     assert!(!r.unwrap().1.has(Rights::WRITE));
 }
+
+mod calls;

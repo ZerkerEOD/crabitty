@@ -244,16 +244,20 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xE1, "CommandsReply", Cap::LargeControl),
     (0xE2, "CallError", Cap::Control),
     (0xE3, "CallCancel", Cap::Control),
-    // The control calls (feature CONTROL). 0xEA to 0xEF are the numbers of
-    // the calls that read rows over time, wait and run a command; 0xF0 to
-    // 0xF2 and 0xF5 to 0xF9 those of approval and tokens. None of them is
-    // a kind yet.
+    // The control calls (feature CONTROL). 0xF0 to 0xF2 and 0xF5 to 0xF9
+    // are the numbers of approval and tokens; none of them is a kind yet.
     (0xE4, "ControlOpen", Cap::Control),
     (0xE5, "ControlOpened", Cap::LargeControl),
     (0xE6, "PaneSend", Cap::Control),
     (0xE7, "PaneSent", Cap::Control),
     (0xE8, "PaneCapture", Cap::Control),
     (0xE9, "PaneCaptured", Cap::LargeControl),
+    (0xEA, "PaneRead", Cap::Control),
+    (0xEB, "PaneRows", Cap::LargeControl),
+    (0xEC, "PaneWait", Cap::Control),
+    (0xED, "PaneWaited", Cap::Control),
+    (0xEE, "PaneRun", Cap::Control),
+    (0xEF, "PaneRan", Cap::LargeControl),
     (0xF3, "ControlNotice", Cap::Control),
     (0xF4, "ControlKick", Cap::Control),
 ];
@@ -597,6 +601,8 @@ mod tests {
                 "CommandsReply",
                 "ControlOpened",
                 "PaneCaptured",
+                "PaneRows",
+                "PaneRan",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

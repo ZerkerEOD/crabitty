@@ -16,8 +16,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Lane;
-use crate::command::{CommandRec, MarkLevel, Refusal};
-use crate::control::{Approval, CaptureWhat, ControlInfo, ReadCursor, Rights, RowText, SendMode};
+use crate::command::{CommandRec, CommandState, MarkLevel, Refusal};
+use crate::control::{
+    Approval, CaptureWhat, ControlInfo, Gap, OutputPartial, ReadCursor, ReadStart, Rights, RowText,
+    SendMode, WaitFor, WaitResult,
+};
 use crate::features;
 use crate::ids::{
     ChanId, ClientId, DaemonEpoch, Instance, IntentId, PaneId, ResumeToken, SessionId, TabId,
@@ -1914,6 +1917,120 @@ pub enum ControlMsg {
         /// Just after the last row returned.
         next: ReadCursor,
     },
+    /// Client → daemon: the finished rows of a pane since a cursor, with
+    /// an optional wait for new ones (feature `CONTROL`). Answered
+    /// `PaneRows` or `CallError`.
+    PaneRead {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// Where the last answer ended; `None` starts at `start`.
+        cursor: Option<ReadCursor>,
+        /// Where to start without a cursor.
+        start: ReadStart,
+        /// At most this many rows (0: the daemon's limit, which a larger
+        /// value does not raise).
+        max_rows: u16,
+        /// At most this many bytes of text (0: the daemon's limit, which a
+        /// larger value does not raise).
+        max_bytes: u32,
+        /// How long to wait for a new row when there is none (0: answer at
+        /// once; at most 30 000).
+        wait_ms: u32,
+    },
+    /// The answer to `PaneRead` (feature `CONTROL`).
+    PaneRows {
+        /// The request's `call`.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// Why the rows do not go on from the cursor, if they do not.
+        gap: Option<Gap>,
+        /// At most 2000 finished rows and 960 KiB of text, oldest first.
+        rows: Vec<RowText>,
+        /// The row the terminal cursor is on, not finished yet; sent again
+        /// in the next answer (at most 16 KiB).
+        tail: Option<String>,
+        /// Where the next read goes on.
+        cursor: ReadCursor,
+        /// The pane shows its alternate screen; no row is finished then.
+        alt_screen: bool,
+        /// The pane's program has ended.
+        exited: bool,
+        /// The wait ran out with nothing new.
+        timed_out: bool,
+    },
+    /// Client → daemon: wait until one of 1 to 4 things happens in a pane
+    /// (feature `CONTROL`). Answered `PaneWaited` or `CallError`.
+    PaneWait {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// What to wait for; the first one met ends the wait.
+        until: Vec<WaitFor>,
+        /// How long to wait at most (0: look once; at most 600 000).
+        timeout_ms: u32,
+    },
+    /// The answer to `PaneWait` (feature `CONTROL`).
+    PaneWaited {
+        /// The request's `call`.
+        call: u32,
+        /// The index in `until` of what was met; `None` on a time-out.
+        met: Option<u8>,
+        /// What was met.
+        result: WaitResult,
+        /// A read cursor at the end now, to go on with `PaneRead`.
+        cursor: ReadCursor,
+    },
+    /// Client → daemon: type one command line at the shell's prompt and
+    /// wait for it to end (feature `CONTROL`). Answered `PaneRan` or
+    /// `CallError`.
+    PaneRun {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// One line of UTF-8, 1 to 4096 bytes.
+        command: String,
+        /// How long to wait for the end (0: answer once it started; at
+        /// most 600 000).
+        timeout_ms: u32,
+        /// At most this many bytes of output (0: none; `u32::MAX`: 64 KiB;
+        /// at most 960 KiB).
+        max_output: u32,
+    },
+    /// The answer to `PaneRun` (feature `CONTROL`). Everything about the
+    /// end is what the pane's output claimed, unless `confirmed`.
+    PaneRan {
+        /// The request's `call`.
+        call: u32,
+        /// The command record the start opened.
+        record: u64,
+        /// The shell reported the end.
+        finished: bool,
+        /// The command still ran when the time was up.
+        still_running: bool,
+        /// How the record was closed, when it was.
+        end: Option<CommandState>,
+        /// The exit code the shell reported.
+        exit_code: Option<i32>,
+        /// How long it ran.
+        duration_ms: Option<u64>,
+        /// The end rests on the pane's jobs report, not on marks alone.
+        confirmed: bool,
+        /// The command line the screen showed is the one that was sent.
+        matched: bool,
+        /// The output, its end kept when it was cut (at most 960 KiB).
+        output: String,
+        /// The output was cut to fit.
+        output_truncated: bool,
+        /// Why the output may be incomplete.
+        output_partial: Option<OutputPartial>,
+        /// How the write came to be allowed.
+        approval: Approval,
+    },
     /// Daemon → client: the control attachments of the session the client
     /// is attached to (feature `CONTROL`). Sent when the list changes, and
     /// on attach when it is not empty. Never sent to a guest.
@@ -2192,6 +2309,12 @@ impl Message {
                 | ControlMsg::PaneSent { .. }
                 | ControlMsg::PaneCapture { .. }
                 | ControlMsg::PaneCaptured { .. }
+                | ControlMsg::PaneRead { .. }
+                | ControlMsg::PaneRows { .. }
+                | ControlMsg::PaneWait { .. }
+                | ControlMsg::PaneWaited { .. }
+                | ControlMsg::PaneRun { .. }
+                | ControlMsg::PaneRan { .. }
                 | ControlMsg::ControlNotice { .. }
                 | ControlMsg::ControlKick { .. } => features::CONTROL,
                 ControlMsg::SharingStatusRequest | ControlMsg::SharingStatus { .. } => {
@@ -2263,6 +2386,8 @@ impl ControlMsg {
                 | Self::CommandsReply { .. }
                 | Self::ControlOpened { .. }
                 | Self::PaneCaptured { .. }
+                | Self::PaneRows { .. }
+                | Self::PaneRan { .. }
         )
     }
 

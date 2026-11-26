@@ -210,8 +210,9 @@ pub mod features {
     /// when its tail asks for them; a client without the bit gets none.
     pub const COMMANDS: u64 = 1 << 16;
     /// The control calls (session-control 5.1): `ControlOpen` in place of
-    /// `Attach`, the calls on a pane (`PaneSend`, `PaneCapture`) with
-    /// their answers, `CallCancel`, and for attached clients the list of
+    /// `Attach`, the calls on a pane (`PaneSend`, `PaneCapture`,
+    /// `PaneRead`, `PaneWait`, `PaneRun`) with their answers,
+    /// `CallCancel`, and for attached clients the list of
     /// control attachments (`ControlNotice`) and `ControlKick`. `CallError`
     /// may be sent under this bit or under [`COMMANDS`]. A daemon whose
     /// owner turned the control calls off does not offer the bit.

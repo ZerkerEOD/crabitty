@@ -9,7 +9,8 @@
 
 use crate::command::{CALL_MESSAGE_MAX, COMMAND_TEXT_MAX, COMMAND_TEXT_TOTAL_MAX, RECORDS_MAX};
 use crate::control::{
-    CAPTURE_ROWS_MAX, CAPTURE_TEXT_MAX, CONTROLS_MAX, LABEL_MAX, SEND_MAX, TOKEN_NAME_MAX,
+    CAPTURE_ROWS_MAX, CAPTURE_TEXT_MAX, CONTROLS_MAX, LABEL_MAX, READ_TAIL_MAX, RUN_OUTPUT_MAX,
+    SEND_MAX, TOKEN_NAME_MAX, WaitResult,
 };
 use crate::intent::{Intent, IntentOutcome, Launch};
 use crate::msg::{
@@ -761,6 +762,27 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             }
             n("captured text", total, CAPTURE_TEXT_MAX)
         }
+        // What a caller asks of a pane (conditions, a text to look for, a
+        // command line) is bounded by the message's cap and answered by the
+        // daemon with `CallError` when it is not allowed.
+        C::PaneRead { .. } | C::PaneWait { .. } | C::PaneRun { .. } => Ok(()),
+        C::PaneRows { rows, tail, .. } => {
+            n("read rows", rows.len(), CAPTURE_ROWS_MAX)?;
+            let mut total = 0usize;
+            for r in rows {
+                total = total.saturating_add(r.text.len());
+            }
+            n("read text", total, CAPTURE_TEXT_MAX)?;
+            opt("read tail", tail.as_ref(), READ_TAIL_MAX)
+        }
+        C::PaneWaited { result, .. } => match result {
+            WaitResult::CommandEnded(r) => {
+                opt("command text", r.command.as_ref(), COMMAND_TEXT_MAX)?;
+                opt("command folder", r.cwd.as_ref(), COMMAND_TEXT_MAX)
+            }
+            _ => Ok(()),
+        },
+        C::PaneRan { output, .. } => s("run output", output, RUN_OUTPUT_MAX),
         C::ControlNotice { controls, .. } => {
             n("control attachments", controls.len(), CONTROLS_MAX)?;
             for c in controls {

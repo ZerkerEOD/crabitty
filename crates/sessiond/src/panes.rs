@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 
@@ -74,6 +74,22 @@ struct Cell {
     unsaved: AtomicBool,
     on_output: OnceLock<Box<dyn Fn() + Send + Sync>>,
     taps: Mutex<Taps>,
+    /// Counts the passes of the pump that found output (control calls
+    /// that wait look again only when it moved).
+    changes: AtomicU64,
+    /// When output last arrived, in milliseconds of [`mono_ms`].
+    last_output: AtomicU64,
+    /// The last changes of size and the last reset, for read cursors.
+    reads: Mutex<crate::control::calls::Track>,
+}
+
+/// Milliseconds since the first call in this process, by a clock that does
+/// not jump.
+#[must_use]
+pub fn mono_ms() -> u64 {
+    static BASE: OnceLock<std::time::Instant> = OnceLock::new();
+    let base = *BASE.get_or_init(std::time::Instant::now);
+    u64::try_from(base.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Who subscribed a pane's completed lines: the event bus (triggers,
@@ -174,6 +190,9 @@ impl PaneHandle {
             unsaved: AtomicBool::new(true),
             on_output: OnceLock::new(),
             taps: Mutex::new(Taps::default()),
+            changes: AtomicU64::new(0),
+            last_output: AtomicU64::new(mono_ms()),
+            reads: Mutex::new(crate::control::calls::Track::default()),
         }))
     }
 
@@ -274,12 +293,76 @@ impl PaneHandle {
             }
             *s = size;
         }
-        self.pane().resize_recorded(size);
+        self.resize_tracked(size);
         let record = lock(&self.0.taps).record.clone();
         if let Some(r) = record {
             r.resized(self.core_id(), size.rows, size.cols);
         }
         true
+    }
+
+    /// `Pane::resize_recorded`, noted for read cursors: the row the
+    /// terminal cursor is on (the top row while the alternate screen is
+    /// shown) is pinned before and read after, so a reader that had read
+    /// up to it goes on where its text went.
+    pub fn resize_tracked(&self, size: WinSize) {
+        let before = {
+            let p = self.pane();
+            let mut t = p.lock();
+            let g = t.primary_grid();
+            let rows = g.size().rows.max(1);
+            let at = if t.active_screen() == crabitty_vt_core::Screen::Primary {
+                t.cursor().row.min(rows - 1)
+            } else {
+                0
+            };
+            let (epoch, row) = (g.geometry_epoch(), g.active_row_id(at));
+            t.pin(row, 0).map(|pin| (epoch, row.0, pin))
+        };
+        self.pane().resize_recorded(size);
+        let Some((old_epoch, old_row, pin)) = before else {
+            return;
+        };
+        let p = self.pane();
+        let mut t = p.lock();
+        let now = t.pin_position(pin);
+        t.unpin(pin);
+        let new_epoch = t.primary_grid().geometry_epoch();
+        drop(t);
+        drop(p);
+        if let Some((row, _)) = now
+            && new_epoch != old_epoch
+        {
+            lock(&self.0.reads).resized(crate::control::calls::Resize {
+                old_epoch,
+                old_row,
+                new_epoch,
+                new_row: row.0,
+            });
+        }
+    }
+
+    /// What the pane remembers for read cursors.
+    #[must_use]
+    pub fn read_track(&self) -> crate::control::calls::Track {
+        lock(&self.0.reads).clone()
+    }
+
+    /// The terminal was reset: rows before `row` of `epoch` are gone.
+    pub fn note_reset(&self, epoch: u64, row: u64) {
+        lock(&self.0.reads).reset(epoch, row);
+    }
+
+    /// How many passes of the pump found output so far.
+    #[must_use]
+    pub fn changes(&self) -> u64 {
+        self.0.changes.load(Ordering::Acquire)
+    }
+
+    /// When output last arrived ([`mono_ms`]).
+    #[must_use]
+    pub fn last_output_ms(&self) -> u64 {
+        self.0.last_output.load(Ordering::Acquire)
     }
 
     fn core_id(&self) -> CorePaneId {
@@ -772,6 +855,8 @@ pub fn spawn_pump(
                     };
                     if output {
                         any_output = true;
+                        h.0.last_output.store(mono_ms(), Ordering::Release);
+                        h.0.changes.fetch_add(1, Ordering::AcqRel);
                         h.0.output.store(true, Ordering::Release);
                         h.0.preview.store(true, Ordering::Release);
                         h.0.unsaved.store(true, Ordering::Release);
