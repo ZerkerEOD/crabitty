@@ -113,6 +113,9 @@ enum ActionJson {
     ControlCapture,
     ControlRefused,
     ControlKick,
+    TokenMint,
+    TokenRevoke,
+    TokenExpired,
     ShareAllow,
     ShareDeny,
     ShareSocket,
@@ -151,6 +154,9 @@ impl From<AccessAction> for ActionJson {
             AccessAction::ControlCapture => Self::ControlCapture,
             AccessAction::ControlRefused => Self::ControlRefused,
             AccessAction::ControlKick => Self::ControlKick,
+            AccessAction::TokenMint => Self::TokenMint,
+            AccessAction::TokenRevoke => Self::TokenRevoke,
+            AccessAction::TokenExpired => Self::TokenExpired,
             AccessAction::ShareAllow => Self::ShareAllow,
             AccessAction::ShareDeny => Self::ShareDeny,
             AccessAction::ShareSocket => Self::ShareSocket,
@@ -297,6 +303,11 @@ fn control_text(t: &str) -> String {
 impl From<&AccessRecord> for AccessJson {
     fn from(r: &AccessRecord) -> Self {
         let c = r.control.as_deref();
+        // A record about a token names no control attachment.
+        let about_token = matches!(
+            r.action,
+            AccessAction::TokenMint | AccessAction::TokenRevoke | AccessAction::TokenExpired
+        );
         Self {
             action: r.action.into(),
             session: r.session.map(|s| s.0),
@@ -310,7 +321,7 @@ impl From<&AccessRecord> for AccessJson {
                 .as_deref()
                 .map(|a| sanitize(a, HOST_LABEL_MAX)),
             detail: r.detail.as_deref().map(|d| sanitize(d, DETAIL_MAX)),
-            control: c.map(|c| c.control),
+            control: c.map(|c| c.control).filter(|_| !about_token),
             pane: c.and_then(|c| c.pane),
             bytes: c.and_then(|c| c.bytes),
             rows: c.and_then(|c| c.rows),
@@ -1347,6 +1358,70 @@ mod tests {
         assert!(l[0].contains("\"control\":78"), "{}", l[0]);
         assert!(l[0].contains("\"bytes\":6"), "{}", l[0]);
         assert!(!l[0].contains("\"text\""), "{}", l[0]);
+    }
+
+    #[test]
+    fn what_happened_to_tokens_is_written_and_verifies() {
+        use crate::msg::ControlAccess;
+        let d = TempDir::new();
+        let mut log = AccessLog::open(&d.0, None, T0).unwrap();
+        let token = |i: u64, action, detail: Option<&str>, approval, approver| {
+            let mut r = rec(i, action);
+            r.session = None;
+            r.role = None;
+            r.detail = detail.map(str::to_owned);
+            r.control = Some(Box::new(ControlAccess {
+                token: Some("build-bot".into()),
+                rights: Some("read_screen,write".into()),
+                approval,
+                approver,
+                ..ControlAccess::default()
+            }));
+            r
+        };
+        let records = [
+            token(0, AccessAction::TokenMint, None, Some("once"), Some(12)),
+            token(
+                1,
+                AccessAction::TokenMint,
+                Some("denied"),
+                Some("denied"),
+                Some(12),
+            ),
+            token(2, AccessAction::TokenRevoke, None, None, None),
+            token(
+                3,
+                AccessAction::TokenExpired,
+                Some("2 control attachments closed"),
+                None,
+                None,
+            ),
+        ];
+        for (i, r) in records.iter().enumerate() {
+            log.append(r, T0 + i as u64).unwrap();
+        }
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!((v.records, v.first_bad), (4, None));
+        let l = lines(&d.0);
+        for (line, action) in
+            l.iter()
+                .zip(["token_mint", "token_mint", "token_revoke", "token_expired"])
+        {
+            assert!(line.contains(&format!("\"action\":\"{action}\"")), "{line}");
+            assert!(line.contains("\"token\":\"build-bot\""), "{line}");
+            assert!(line.contains("\"rights\":\"read_screen,write\""), "{line}");
+            // A record about a token names no control attachment.
+            assert!(!line.contains("\"control\""), "{line}");
+        }
+        assert!(l[0].contains("\"approval\":\"once\""), "{}", l[0]);
+        assert!(l[0].contains("\"approver\":12"), "{}", l[0]);
+        assert!(l[1].contains("\"detail\":\"denied\""), "{}", l[1]);
+        assert!(
+            l[3].contains("\"detail\":\"2 control attachments closed\""),
+            "{}",
+            l[3]
+        );
     }
 
     #[test]

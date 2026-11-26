@@ -92,6 +92,8 @@ struct Attachment {
     /// The panes a person allowed it to write to for the session, with
     /// the program (instance) that was running then.
     grants: HashMap<PaneId, Instance>,
+    /// The name of the token it opened with.
+    token: Option<String>,
 }
 
 impl Attachment {
@@ -103,7 +105,7 @@ impl Attachment {
             uid: self.uid,
             transport: self.transport,
             rights: self.rights,
-            token: None,
+            token: self.token.clone(),
             opened_ms: self.opened_ms,
             writes: self.writes,
             last_write_ms: self.last_write_ms,
@@ -281,12 +283,14 @@ pub(super) struct Controls {
     runs: HashMap<PaneId, (u64, u32)>,
     /// When the waiting reads and waits look at their panes next.
     next_look: Option<Instant>,
-    /// The writes that wait for a person, by session.
-    asks: control::approve::Asks<(u64, u32)>,
+    /// The writes and the mints that wait for a person, by session.
+    asks: control::approve::Asks<write::Asker>,
     /// The plugin questions open at a client (the plugin host's
     /// `ConfirmRequest`), and since when: no write is shown there before
     /// it is answered.
     plugin_prompts: HashMap<ConnId, (u64, Instant)>,
+    /// The tokens, their store and the requests about them.
+    tokens: tokens::Tokens,
 }
 
 impl Actor {
@@ -384,7 +388,7 @@ impl Actor {
         &mut self,
         conn: ConnId,
         target: &SessionTarget,
-        token: bool,
+        token: Option<&[u8; 32]>,
         want: Rights,
         label: &str,
     ) {
@@ -401,7 +405,7 @@ impl Actor {
         &mut self,
         conn: ConnId,
         target: &SessionTarget,
-        token: bool,
+        token: Option<&[u8; 32]>,
         want: Rights,
         label: &str,
     ) -> bool {
@@ -443,25 +447,38 @@ impl Actor {
                 request,
             );
         }
-        // A token that is not known is refused; it never falls back to
-        // what a connection without one would get. This build knows none.
-        if token {
-            return refuse(
-                self,
-                ErrorCode::Forbidden,
-                "this token is not valid",
-                request,
-            );
-        }
+        // A token that is not known, ended or revoked is refused; it never
+        // falls back to what a connection without one would get. It is
+        // looked at before the session, so that a wrong token learns
+        // nothing about the sessions there are.
+        let via = match token {
+            None => None,
+            Some(t) => match self.token_for_open(t) {
+                Ok(found) => Some(found),
+                Err(m) => return refuse(self, ErrorCode::Forbidden, m, request),
+            },
+        };
         let Some(sid) = self.resolve_or_error(conn, target) else {
             return false;
         };
         let about = ErrorAbout::Session(sid);
-        let rights = control::granted(
-            control::ceiling(info.peer.role_ceiling),
-            self.cfg.control.grant(),
-            want,
-        );
+        if let Some((_, _, Some(only))) = &via
+            && self.sessions.get(&sid).is_none_or(|s| s.name != *only)
+        {
+            return refuse(
+                self,
+                ErrorCode::Forbidden,
+                "this token is for another session",
+                about,
+            );
+        }
+        // The one place where what is granted is worked out: the
+        // connection's ceiling, the token's rights or the owner's default,
+        // and the wish, all three.
+        let grant = via
+            .as_ref()
+            .map_or_else(|| self.cfg.control.grant(), |(_, r, _)| *r);
+        let rights = control::granted(control::ceiling(info.peer.role_ceiling), grant, want);
         if rights.is_empty() {
             return refuse(
                 self,
@@ -513,6 +530,7 @@ impl Actor {
             line: VecDeque::new(),
             tired: control::approve::Tired::default(),
             grants: HashMap::new(),
+            token: via.as_ref().map(|(name, _, _)| name.clone()),
         };
         let id = att.id;
         // What the connection subscribed to before it had rights is not
@@ -523,9 +541,13 @@ impl Actor {
             None,
             ControlAccess {
                 rights: Some(rights.names()),
+                token: att.token.clone(),
                 ..ControlAccess::default()
             },
         ));
+        if let Some((name, _, _)) = &via {
+            self.token_used(name);
+        }
         self.ctl.by_conn.insert(conn, id);
         self.ctl.open.insert(id, att);
         self.send(
@@ -576,6 +598,7 @@ impl Actor {
     /// The connection is gone: what it held as a control connection goes
     /// with it.
     pub(super) fn control_conn_closed(&mut self, conn: ConnId) {
+        self.tokens_conn_closed(conn);
         self.ctl.side.remove(&conn);
         self.ctl.waiting.remove(&conn);
         if self.ctl.plugin_prompts.remove(&conn).is_some() {
@@ -1164,6 +1187,7 @@ impl Actor {
             self.control_log(r);
         }
         self.calls_due(now);
+        self.tokens_due();
         // Plugin questions nobody answered free their client after the
         // gate of the connection reopened.
         let expiry = crate::credits::PROMPT_GATE_EXPIRY + PLUGIN_PROMPT_SLACK;
@@ -1193,6 +1217,7 @@ impl Actor {
             .chain(sums)
             .chain(self.calls_deadline())
             .chain(self.ctl.asks.deadline())
+            .chain(self.tokens_deadline())
             .chain(
                 self.ctl
                     .plugin_prompts
@@ -1204,6 +1229,7 @@ impl Actor {
 }
 
 mod calls;
+mod tokens;
 mod write;
 
 #[cfg(test)]

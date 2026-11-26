@@ -46,6 +46,17 @@ use crate::panes::PaneHandle;
 /// How often a record the log's queue gave back is handed again.
 pub(super) const LOG_RETRY: Duration = Duration::from_millis(10);
 
+/// Who waits for a person's answer: a write of a control attachment
+/// (its id and call), or a mint of a token that writes without asking
+/// (its ticket, `tokens.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::actor) enum Asker {
+    /// Write `call` of control attachment `id`.
+    Write(u64, u32),
+    /// The mint with this ticket.
+    Mint(u64),
+}
+
 /// What a write asks for.
 pub(in crate::actor) enum What {
     /// `PaneSend`.
@@ -315,10 +326,12 @@ impl Actor {
             return None;
         }
         let until = now + self.cfg.control.approval_wait();
-        let pushed =
-            self.ctl
-                .asks
-                .push(session.0, (id, call), until, self.cfg.control.session_grant);
+        let pushed = self.ctl.asks.push(
+            session.0,
+            Asker::Write(id, call),
+            until,
+            self.cfg.control.session_grant,
+        );
         if pushed.is_err() {
             refuse(
                 self,
@@ -553,6 +566,22 @@ impl Actor {
     /// Step 9 of a write: the log took the record, and exactly the logged bytes
     /// go to the pane, once.
     fn write_now(&mut self, id: u64, call: u32, w: Write) {
+        // The token the attachment opened with ended while the record
+        // waited: nothing is written, and the attachment closes.
+        if self.token_lapsed(id) {
+            if let Some(b) = w.built() {
+                self.control_refused(id, Refusal::Forbidden, about(w.pane, &b.out));
+            }
+            self.write_unreserve(id, call, &w);
+            self.answer_error(
+                id,
+                call,
+                Refusal::Forbidden,
+                "the token this program opened with has ended; nothing was written",
+            );
+            self.tokens_due();
+            return;
+        }
         // The log can keep a record waiting, and in that time the pane can
         // change: it is looked at once more, as after a person's answer, so
         // that the bytes never reach a program, a paste mode or a prompt
@@ -664,7 +693,7 @@ impl Actor {
             .and_then(|c| c.conn.map(|conn| (conn, c.id)))
     }
 
-    fn may_approve(&self, conn: ConnId) -> bool {
+    pub(super) fn may_approve(&self, conn: ConnId) -> bool {
         self.peer_is_admin(conn)
             && self.control_negotiated(conn)
             && !self.on_control_side(conn)
@@ -673,7 +702,7 @@ impl Actor {
 
     /// Whether connection `conn` may still answer as client `client`: it
     /// is attached as that client, read-write, and may approve.
-    fn approver_still(&self, conn: ConnId, client: ClientId) -> bool {
+    pub(super) fn approver_still(&self, conn: ConnId, client: ClientId) -> bool {
         self.attached.get(&conn) == Some(&client)
             && self.attachment_role(conn) == Some(Role::ReadWrite)
             && self.may_approve(conn)
@@ -681,7 +710,7 @@ impl Actor {
 
     /// Whether a prompt is open at `conn`: a plugin's question or a
     /// program's write.
-    fn prompt_open(&self, conn: ConnId) -> bool {
+    pub(super) fn prompt_open(&self, conn: ConnId) -> bool {
         self.ctl.plugin_prompts.contains_key(&conn) || self.ctl.asks.shows_to(conn.0)
     }
 
@@ -689,9 +718,20 @@ impl Actor {
     /// request whose turn comes when nobody can be asked is refused.
     pub(super) fn asks_pump(&mut self) {
         for s in self.ctl.asks.sessions_waiting() {
-            while let Some((ask, (id, call))) = self.ctl.asks.next_to_show(s) {
+            while let Some((ask, asker)) = self.ctl.asks.next_to_show(s) {
+                let (id, call) = match asker {
+                    Asker::Write(id, call) => (id, call),
+                    // Shown, or its approver is busy: the line waits.
+                    // Refused: the next one's turn.
+                    Asker::Mint(ticket) => {
+                        if self.mint_turn(ask, ticket) {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 let Some((conn, client)) = self.approver(SessionId(s)) else {
-                    let _ = self.ctl.asks.remove_key((id, call));
+                    let _ = self.ctl.asks.remove_key(asker);
                     if let Some(w) = self.write_take(id, call) {
                         self.write_drop(
                             id,
@@ -712,7 +752,7 @@ impl Actor {
                 }
                 let Some(m) = self.approval_request(ask, id, call) else {
                     // Its write is gone: the request goes too.
-                    let _ = self.ctl.asks.remove_key((id, call));
+                    let _ = self.ctl.asks.remove_key(asker);
                     continue;
                 };
                 self.ctl.asks.show(ask, conn.0, client.0);
@@ -758,7 +798,7 @@ impl Actor {
 
     /// Tells the approver of a request that left the line that its prompt
     /// is closed.
-    fn ask_closed(&self, g: &Gone<(u64, u32)>, why: ApprovalEnd) {
+    pub(super) fn ask_closed(&self, g: &Gone<Asker>, why: ApprovalEnd) {
         if let Place::Shown { conn, .. } = g.place {
             self.send(ConnId(conn), ControlMsg::ApprovalClosed { id: g.id, why });
         }
@@ -790,7 +830,14 @@ impl Actor {
                 why: ApprovalEnd::Answered,
             },
         );
-        let (id, call) = d.key;
+        let (id, call) = match d.key {
+            Asker::Write(id, call) => (id, call),
+            Asker::Mint(ticket) => {
+                self.mint_answered(ticket, d.verdict, d.client);
+                self.asks_pump();
+                return;
+            }
+        };
         let now = Instant::now();
         match d.verdict {
             Verdict::Deny => {
@@ -924,7 +971,7 @@ impl Actor {
         approver: Option<u64>,
         why: ApprovalEnd,
     ) {
-        if let Some(g) = self.ctl.asks.remove_key((id, call)) {
+        if let Some(g) = self.ctl.asks.remove_key(Asker::Write(id, call)) {
             self.ask_closed(&g, why);
         }
         if matches!(w.stage, Stage::Logging { .. }) {
@@ -995,7 +1042,13 @@ impl Actor {
         }
         for g in &late {
             self.ask_closed(g, ApprovalEnd::TimedOut);
-            let (id, call) = g.key;
+            let (id, call) = match g.key {
+                Asker::Write(id, call) => (id, call),
+                Asker::Mint(ticket) => {
+                    self.mint_unanswered(ticket, false);
+                    continue;
+                }
+            };
             if let Some(att) = self.ctl.open.get_mut(&id) {
                 att.tired.denied(now);
             }
@@ -1015,7 +1068,13 @@ impl Actor {
         }
         for g in &lost {
             self.ask_closed(g, ApprovalEnd::Ended);
-            let (id, call) = g.key;
+            let (id, call) = match g.key {
+                Asker::Write(id, call) => (id, call),
+                Asker::Mint(ticket) => {
+                    self.mint_unanswered(ticket, true);
+                    continue;
+                }
+            };
             if let Some(w) = self.write_take(id, call) {
                 self.write_drop(
                     id,
