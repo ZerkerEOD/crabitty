@@ -114,6 +114,7 @@ impl Rig {
                 cell_width: CW,
                 cell_height: CH,
                 origin: (0, 0),
+                first: (0, 0),
                 surface: SurfaceSize {
                     width: u32::from(cols * CW),
                     height: u32::from(rows * CH),

@@ -1085,6 +1085,7 @@ impl Inner {
             cell_width: cw,
             cell_height: ch,
             origin: (0, 0),
+            first: (0, 0),
             surface: crabitty_render::SurfaceSize {
                 width: u32::from(size.cols) * u32::from(cw),
                 height: u32::from(size.rows) * u32::from(ch),

@@ -1,7 +1,8 @@
 //! The recorded Phase 3 scenes (daily-driver spec section 21, rendering):
 //! two panes, a 2×2 split at a divider-drag position, a tab strip with
 //! markers and overflow, a drawn caption, the command palette, the search
-//! bar with highlights, and opacity below 1 over a transparent clear.
+//! bar with highlights, opacity below 1 over a transparent clear, and a
+//! pane drawn from a later column and row.
 //!
 //! Each scene is built here with the real text stack (`FontSystem` and the
 //! generated test fonts) and stored as an encoded frame in
@@ -17,13 +18,13 @@
 use std::time::{Duration, Instant};
 
 use crabitty_text::{Discovery, FontConfig, FontSystem, Hinting, Scale, test_fonts};
-use crabitty_vt_core::{Config, Terminal};
+use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::soft::scenes;
 use crate::{
-    BackendCaps, ChromeIcon, ChromeItem, ChromeText, Highlight, HighlightKind, RectKind,
-    RenderOptions, Renderer, Scene, SceneView, Span, SurfaceSize, TextAlign, ViewInput, ViewKey,
-    Viewport,
+    BackendCaps, ChromeIcon, ChromeItem, ChromeText, GridWindow, Highlight, HighlightKind,
+    RectKind, RenderOptions, Renderer, Scene, SceneView, Span, SurfaceSize, TextAlign, ViewInput,
+    ViewKey, Viewport,
 };
 
 const CAPS: BackendCaps = BackendCaps {
@@ -106,13 +107,19 @@ struct Pane {
     term: Terminal,
     focused: bool,
     dim: f32,
+    window: Option<GridWindow>,
 }
 
 impl Pane {
     fn new(r: &Renderer, key: u64, viewport: Viewport, bytes: &[u8]) -> Self {
         let g = crate::GridGeometry::compute_in(r.geometry().surface, viewport, &r.metrics());
+        Self::sized(key, viewport, g.grid, bytes)
+    }
+
+    /// A pane whose terminal has `size`, whatever fits its viewport.
+    fn sized(key: u64, viewport: Viewport, size: Size, bytes: &[u8]) -> Self {
         let mut term = Terminal::new(Config {
-            size: g.grid,
+            size,
             ..Config::default()
         });
         term.advance(bytes);
@@ -122,6 +129,7 @@ impl Pane {
             term,
             focused: false,
             dim: 0.0,
+            window: None,
         }
     }
 
@@ -130,6 +138,7 @@ impl Pane {
             key: self.key,
             viewport: self.viewport,
             dim: self.dim,
+            window: self.window,
         }
     }
 }
@@ -515,12 +524,56 @@ fn indicator_floating() -> Vec<u8> {
     record(&mut r, &mut [pane], &[], &[], &[], &overlay)
 }
 
+/// A window smaller than what it shows: the left pane has 14 columns and 6
+/// rows and is drawn from its column 3 and row 1, 8 columns and 3 rows of
+/// it. The coloured run, the wide character at column 2 and the underlines
+/// are cut at the first column drawn; the pane on the right is drawn
+/// whole. Lines on the left and top edges mark where more lies.
+fn view_part() -> Vec<u8> {
+    let mut r = renderer(RenderOptions::default());
+    let m = r.metrics();
+    let (cw, ch) = (u32::from(m.cell_width), u32::from(m.cell_height));
+    let part = GridWindow {
+        col: 3,
+        row: 1,
+        cols: 8,
+        rows: 3,
+    };
+    let (w, h) = (u32::from(part.cols) * cw, u32::from(part.rows) * ch);
+    let mut left = Pane::sized(
+        1,
+        Viewport {
+            rect: [2, 2, w, h],
+            padding: 0,
+        },
+        Size::new(14, 6),
+        "0123456789abcd\r\n\
+         ab\x1b[44mcdefgh\x1b[0mijklmn\r\n\
+         xy\u{4e2d}\u{4e2d}\x1b[4munder\x1b[0m li\r\n\
+         \x1b[4:3mcurly line\x1b[0m $\r\n\
+         below\r\n\
+         last\x1b[4;10H"
+            .as_bytes(),
+    );
+    left.focused = true;
+    left.window = Some(part);
+    let x = 2 + w + 1;
+    let right = Pane::new(&r, 2, vp(x, 2, W - x, H - 2), b"\x1b[32mwhole\x1b[0m\r\n$ ");
+    let chrome = [
+        solid([2.0 + w as f32, 2.0, 1.0, (H - 2) as f32], DIVIDER),
+        solid([2.0, 2.0 + h as f32, w as f32, 1.0], DIVIDER),
+        solid([0.0, 0.0, 2.0, H as f32], ACCENT),
+        solid([0.0, 0.0, W as f32, 2.0], ACCENT),
+    ];
+    record(&mut r, &mut [left, right], &[], &[], &chrome, &[])
+}
+
 #[test]
 fn recorded_frames_are_current() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/soft/recorded");
     let bless = std::env::var_os("RENDER_BLESS").is_some();
     type Build = fn() -> Vec<u8>;
-    let built: [(&str, Build); 10] = [
+    let built: [(&str, Build); 11] = [
         ("two_panes", two_panes),
         ("split_2x2", split_2x2),
         ("tab_strip", tab_strip),
@@ -531,6 +584,7 @@ fn recorded_frames_are_current() {
         ("transparent_strip", transparent_strip),
         ("status_strip", status_strip),
         ("indicator_floating", indicator_floating),
+        ("view_part", view_part),
     ];
     assert_eq!(built.map(|(n, _)| n), scenes::RECORDED);
     let mut stale = Vec::new();

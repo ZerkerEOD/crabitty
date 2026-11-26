@@ -14,7 +14,9 @@ use crabitty_core::layout::{Axis, PaneId, SplitPath, TabId};
 use crabitty_core::session::{
     ConnectionState, IntentId, Presence, Role, SessionInfoView, ViewMode,
 };
-use crabitty_core::session_layout::{CELL_PARAMS, ClientView, client_view, task_elapsed};
+use crabitty_core::session_layout::{
+    CELL_PARAMS, ClientView, client_view, followed_cell, task_elapsed,
+};
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::input::{
     Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind, MouseTracking,
@@ -1653,9 +1655,8 @@ impl App {
         }
         // The viewport follows the focused pane's cursor (5.3, 9.3).
         let cursor = self.focused_pane().and_then(|p| {
-            let (_, r) = g.panes.iter().find(|(q, _)| *q == p)?;
             let c = lock(self.panes.get(&p)?.terminal()).cursor();
-            Some((r.x + c.col, r.y + c.row))
+            followed_cell(&g.panes, Some(p), Some((c.col, c.row)), false)
         });
         g.view = client_view(session, (area.cols, area.rows), cursor, self.origin);
         g

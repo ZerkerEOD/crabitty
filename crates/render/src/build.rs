@@ -301,7 +301,7 @@ pub(crate) fn shape<F: GlyphSource>(
 /// Clips a 1-D span `[d0, d0 + len)` drawn from texels `[u0, u0 + ulen)` at
 /// `scale` destination pixels per texel to `[lo, hi)`. Cuts are rounded up
 /// to whole texels.
-fn clip(
+pub(crate) fn clip(
     d0: i64,
     len: i64,
     lo: i64,

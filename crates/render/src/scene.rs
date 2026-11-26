@@ -67,6 +67,23 @@ pub struct Viewport {
     pub padding: u16,
 }
 
+/// The part of a view's grid that a [`SceneView`] draws when its viewport
+/// shows less than the whole grid (a window smaller than the session it
+/// shows). The cell at (`col`, `row`) is drawn where the viewport's grid
+/// begins; cells outside the part are not drawn at all, so nothing reaches
+/// past the viewport's whole cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GridWindow {
+    /// First column drawn.
+    pub col: u16,
+    /// First row drawn (a row of the captured screen, 0 at its top).
+    pub row: u16,
+    /// Columns drawn.
+    pub cols: u16,
+    /// Rows drawn.
+    pub rows: u16,
+}
+
 /// One view to draw in a [`Scene`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneView {
@@ -77,6 +94,10 @@ pub struct SceneView {
     /// Inactive-pane dimming: alpha (0..=1) of the default background
     /// colour drawn over the view (`splits.inactive_dim`); 0 draws nothing.
     pub dim: f32,
+    /// `None`: the whole grid from its first cell (every view of a window
+    /// that shows all of its panes). `Some`: only that part of the grid,
+    /// cut on the CPU to whole cells.
+    pub window: Option<GridWindow>,
 }
 
 /// Horizontal alignment of [`ChromeText`] inside its box.
@@ -214,6 +235,7 @@ impl GridGeometry {
             cell_width: cw,
             cell_height: ch,
             origin: (x + pad, y + pad),
+            first: (0, 0),
             surface,
         }
     }
@@ -245,9 +267,10 @@ impl<F: GlyphSource> Renderer<F> {
     ///
     /// The views share the row cache, glyph cache and atlas: a row shown by
     /// two panes is shaped once, a glyph rasterised and uploaded once. Views
-    /// in `scene.views` that were never captured are skipped. Each view's
-    /// grid is clipped to its viewport horizontally (no glyph reaches into a
-    /// neighbouring pane). A view with `dim > 0` gets a rectangle of its
+    /// in `scene.views` that were never captured are skipped. Each row is
+    /// clipped to its pane's columns (no glyph reaches into a neighbouring
+    /// pane); a view with a [`GridWindow`] draws only that part of its grid.
+    /// A view with `dim > 0` gets a rectangle of its
     /// default background at that alpha over its viewport, drawn first in
     /// the chrome layer.
     ///

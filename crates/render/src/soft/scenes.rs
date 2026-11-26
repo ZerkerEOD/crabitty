@@ -806,15 +806,16 @@ pub fn all() -> Vec<Scene> {
             "indicator_floating",
             include_bytes!("recorded/indicator_floating.frame"),
         ),
+        recorded("view_part", include_bytes!("recorded/view_part.frame")),
     ]
 }
 
 /// Names of the recorded Phase 3 scenes (multi-pane, chrome, overlays,
-/// opacity). Their frames were produced by the renderer core from scenes
+/// opacity, a pane drawn from a later column and row). Their frames were produced by the renderer core from scenes
 /// with the generated test fonts (`crates/render/src/scene/record.rs`,
 /// which checks that the committed files are current) and are stored with
 /// [`encode_frame`], so the GPU harnesses compare them without fonts.
-pub const RECORDED: [&str; 10] = [
+pub const RECORDED: [&str; 11] = [
     "two_panes",
     "split_2x2",
     "tab_strip",
@@ -825,6 +826,7 @@ pub const RECORDED: [&str; 10] = [
     "transparent_strip",
     "status_strip",
     "indicator_floating",
+    "view_part",
 ];
 
 fn recorded(name: &'static str, bytes: &[u8]) -> Scene {

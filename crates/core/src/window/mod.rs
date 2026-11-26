@@ -25,6 +25,8 @@ mod close;
 mod events;
 #[cfg(test)]
 mod fallback_tests;
+#[cfg(test)]
+mod follow_tests;
 mod input;
 mod local_events;
 #[cfg(test)]
@@ -71,8 +73,9 @@ use std::time::{Duration, Instant};
 use crabitty_config::Config;
 use crabitty_pty::{ExitStatus, WinSize};
 use crabitty_render::{
-    Backend, BackendError, CaptureOutcome, ChromeItem, GridGeometry, Highlight, HighlightKind,
-    Preedit, RectKind, Renderer, Scene, SceneView, Span, SurfaceSize, ViewInput, ViewKey, Viewport,
+    Backend, BackendError, CaptureOutcome, ChromeItem, GridGeometry, GridWindow, Highlight,
+    HighlightKind, Preedit, RectKind, Renderer, Scene, SceneView, Span, SurfaceSize, ViewInput,
+    ViewKey, Viewport,
 };
 use crabitty_text::{Discovery, FontSystem};
 use crabitty_vt_core::event::ClipboardRequestId;
@@ -1241,7 +1244,15 @@ impl TerminalWindow {
                 .then(|| self.renderer.geometry());
         }
         if let Some(l) = self.session_layout_px() {
-            return l.rect_of(id).map(|r| self.geometry_in(r));
+            return l.rect_of(id).map(|r| {
+                let mut g = self.geometry_in(r);
+                // A pane shown in part: its rectangle is that part's, and
+                // the grid starts at the first cell shown.
+                if let Some(c) = l.cut_of(id) {
+                    g.first = (c.x, c.y);
+                }
+                g
+            });
         }
         let tab = self.model.tabs().iter().find(|t| t.tree().contains(id))?;
         let rect = tab
@@ -1798,6 +1809,7 @@ impl TerminalWindow {
                     key: ViewKey::PRIMARY,
                     viewport: self.viewport([0, 0, g.surface.width, g.surface.height]),
                     dim: 0.0,
+                    window: None,
                 }];
                 let scene = Scene {
                     views: &views,
@@ -2021,6 +2033,12 @@ impl TerminalWindow {
                 key: ViewKey(id.0),
                 viewport,
                 dim: if is_focused { 0.0 } else { dim },
+                window: layout.cut_of(*id).map(|c| GridWindow {
+                    col: c.x,
+                    row: c.y,
+                    cols: c.cols,
+                    rows: c.rows,
+                }),
             });
             if let Some(st) = self.panes.get_mut(id) {
                 st.last_drawn = Some(now);

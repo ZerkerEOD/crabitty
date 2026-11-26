@@ -10,7 +10,7 @@ use crabitty_vt_core::term::CursorShape;
 use crabitty_vt_core::{Size, unicode};
 
 use crate::atlas::Atlas;
-use crate::build::{GlyphCache, Layout, RowCache, RowInstances, build_row, shape};
+use crate::build::{GlyphCache, Layout, RowCache, RowInstances, build_row, clip, shape};
 use crate::capture::{Cluster, RowContent};
 use crate::color::{BG_DEFAULT, Colors, Paint, opaque, premul};
 use crate::view::HighlightColors;
@@ -556,6 +556,7 @@ impl<F: GlyphSource> Renderer<F> {
                 padding: self.options.padding,
             },
             dim: 0.0,
+            window: None,
         };
         self.prepare_views(caps, &[view], &[], &[], false)
     }
@@ -641,7 +642,7 @@ impl<F: GlyphSource> Renderer<F> {
         }
         let mut start = self.pass_start();
         for (i, v) in &order {
-            self.build_view_overlay(*i, self.origin_of(v.viewport));
+            self.build_view_overlay(*i, self.origin_of(v.viewport), v.window);
         }
         self.close_pass(&mut start);
         if !overlay.is_empty() {
@@ -727,11 +728,23 @@ impl<F: GlyphSource> Renderer<F> {
                 continue;
             }
             let (ox, oy) = self.origin_of(sv.viewport);
+            let (first, cols, rows) = match sv.window {
+                None => ((0, 0), slot.size.cols, slot.size.rows),
+                Some(w) => {
+                    let (col, row) = (w.col.min(slot.size.cols), w.row.min(slot.size.rows));
+                    (
+                        (col, row),
+                        w.cols.min(slot.size.cols - col),
+                        w.rows.min(slot.size.rows - row),
+                    )
+                }
+            };
             let grid = crate::images::GridBox {
                 origin: (ox as f32, oy as f32),
                 cell,
-                cols: slot.size.cols,
-                rows: slot.size.rows,
+                cols,
+                rows,
+                first,
             };
             crate::images::layout_view(
                 *key,
@@ -917,6 +930,10 @@ impl<F: GlyphSource> Renderer<F> {
                 self.below.push(solid([x, y, w, h], premul(bg, alpha)));
             }
             let (ox, oy) = (ox as f32, oy as f32);
+            if let Some(w) = sv.window {
+                self.assemble_part(*vi, w, (ox, oy));
+                continue;
+            }
             let cursor = Self::cursor_cell(slot);
             let shape = slot.cursor.map_or(CursorShape::Block, |c| c.shape);
             let focused = slot.view.focused;
@@ -976,6 +993,105 @@ impl<F: GlyphSource> Renderer<F> {
             }
         }
         clear
+    }
+
+    /// One view's rows and cursor for a view that draws only the part
+    /// `part` of its grid (a window smaller than the session it shows):
+    /// the cell at (`part.col`, `part.row`) goes to `origin`, rows outside
+    /// the part are skipped and every instance is cut to the part's columns
+    /// here, because the back ends have no clip per view. Rows are whole,
+    /// so nothing is cut vertically.
+    fn assemble_part(&mut self, vi: usize, part: crate::GridWindow, origin: (f32, f32)) {
+        let m = self.fonts.metrics();
+        let cw = i64::from(m.cell_width.max(1));
+        let ch = f32::from(m.cell_height.max(1));
+        let slot = &self.views[vi].1;
+        // The part, inside the captured grid.
+        let col0 = part.col.min(slot.size.cols);
+        let cols = part.cols.min(slot.size.cols - col0);
+        let row0 = usize::from(part.row).min(slot.rows.len());
+        let row1 = (row0 + usize::from(part.rows)).min(slot.rows.len());
+        if cols == 0 || row0 == row1 {
+            return;
+        }
+        // The part's columns in grid pixels, and grid pixels → surface.
+        let lo = i64::from(col0) * cw;
+        let hi = lo + i64::from(cols) * cw;
+        let (ox, oy) = (origin.0 - lo as f32, origin.1);
+        let (lo_f, hi_f) = (lo as f32, hi as f32);
+        let cursor = Self::cursor_cell(slot);
+        let shape = slot.cursor.map_or(CursorShape::Block, |c| c.shape);
+        let focused = slot.view.focused;
+        let block = cursor.is_some() && focused && shape == CursorShape::Block;
+        let text_color =
+            cursor.map(|(_, _, _, p, _)| opaque(self.options.cursor_text.unwrap_or(p.bg)));
+        for (r, row) in slot.rows.iter().enumerate().take(row1).skip(row0) {
+            let Some((i, _)) = row.slot else { continue };
+            let inst = &self.row_cache.entries[i].inst;
+            let dy = oy + (r - row0) as f32 * ch;
+            let place = |x: &RectInstance| {
+                cut_rect(*x, lo_f, hi_f).map(|mut x| {
+                    x.rect[0] += ox;
+                    x.rect[1] += dy;
+                    x
+                })
+            };
+            self.below.extend(inst.below.iter().filter_map(place));
+            let on_cursor = cursor.filter(|c| block && usize::from(c.0) == r);
+            for (g, &(gc, cells)) in inst.glyphs.iter().zip(&inst.glyph_cols) {
+                let Some(mut g) = cut_glyph(*g, lo, hi) else {
+                    continue;
+                };
+                g.rect[0] += ox;
+                g.rect[1] += dy;
+                if let (Some((_, cc, cw, _, _)), Some(tc)) = (on_cursor, text_color)
+                    && g.format == 0
+                    && gc < cc + cw
+                    && cc < gc + cells
+                {
+                    g.color = tc;
+                }
+                self.glyphs.push(g);
+            }
+            self.above.extend(inst.above.iter().filter_map(place));
+        }
+        if let Some((vrow, col, width, paint, attr)) = cursor
+            && (row0..row1).contains(&usize::from(vrow))
+        {
+            let sx: i64 = if attr == LineAttr::Single { 1 } else { 2 };
+            let x = (i64::from(col) * cw * sx) as f32;
+            let y = oy + (usize::from(vrow) - row0) as f32 * ch;
+            let w = (i64::from(width) * cw * sx) as f32;
+            let t = f32::from(m.underline_thickness.max(1));
+            let color = opaque(slot.colors.cursor.unwrap_or(paint.fg));
+            let (rect, kind, above) = if !focused {
+                ([x, y, w, ch], RectKind::Hollow, true)
+            } else {
+                match shape {
+                    CursorShape::Block => ([x, y, w, ch], RectKind::Solid, false),
+                    CursorShape::Bar => ([x, y, t, ch], RectKind::Solid, true),
+                    CursorShape::Underline => ([x, y + ch - t, w, t], RectKind::Solid, true),
+                }
+            };
+            let whole = RectInstance {
+                rect,
+                color,
+                kind: kind as u32,
+                param: if kind == RectKind::Hollow {
+                    [t, 0.0]
+                } else {
+                    [0.0, 0.0]
+                },
+            };
+            if let Some(mut c) = cut_rect(whole, lo_f, hi_f) {
+                c.rect[0] += ox;
+                if above {
+                    self.above.push(c);
+                } else {
+                    self.below.push(c);
+                }
+            }
+        }
     }
 
     /// The primary view's screen background (default colours before the
@@ -1042,10 +1158,25 @@ impl<F: GlyphSource> Renderer<F> {
     }
 
     /// One view's overlays: the config banner over its top row and the IME
-    /// pre-edit at its cursor.
-    fn build_view_overlay(&mut self, vi: usize, origin: (u32, u32)) {
+    /// pre-edit at its cursor. With `part` (a view that draws a part of its
+    /// grid) the banner lies over the top row drawn, as wide as the part,
+    /// and the pre-edit is drawn only when the cursor is in the part.
+    fn build_view_overlay(
+        &mut self,
+        vi: usize,
+        origin: (u32, u32),
+        part: Option<crate::GridWindow>,
+    ) {
         let slot = &self.views[vi].1;
-        let cols = slot.size.cols;
+        // The first cell drawn and the columns drawn; the whole grid from
+        // its first cell without a part.
+        let (col0, row0, cols) = match part {
+            None => (0, 0, slot.size.cols),
+            Some(w) => {
+                let col0 = w.col.min(slot.size.cols);
+                (col0, w.row, w.cols.min(slot.size.cols - col0))
+            }
+        };
         if cols == 0 {
             return;
         }
@@ -1077,11 +1208,21 @@ impl<F: GlyphSource> Renderer<F> {
         }
         if let (Some(pre), Some(c)) = (pre, cursor)
             && let Some(vrow) = c.vrow
+            && let Some((col, vrow)) = match part {
+                None => Some((c.col, vrow)),
+                // The cursor's cell counted from the first cell drawn, when
+                // it is one of the cells drawn.
+                Some(w) => c
+                    .col
+                    .checked_sub(col0)
+                    .zip(vrow.checked_sub(row0))
+                    .filter(|(col, row)| *col < cols && *row < w.rows),
+            }
         {
             let total: u16 = unicode::graphemes(&pre.text)
                 .map(|g| u16::from(unicode::cluster_width(g, amb).max(1)))
                 .sum();
-            let start = c.col.min(cols.saturating_sub(total));
+            let start = col.min(cols.saturating_sub(total));
             // Composed text is default-coloured text: the same minimum
             // contrast as the cells around it.
             let fg = crate::contrast::ensure_contrast(fg, bg, minimum_contrast, false);
@@ -1334,6 +1475,42 @@ impl<F: GlyphSource> Renderer<F> {
     pub fn metrics(&self) -> CellMetrics {
         self.fonts.metrics()
     }
+}
+
+/// `r` (with `x` in grid pixels) cut to the columns `[lo, hi)`; `None` when
+/// nothing of it is left. A cut rectangle keeps its kind: a hollow one is
+/// then an outline around the part left, and a patterned one starts its
+/// pattern at the cut.
+fn cut_rect(mut r: RectInstance, lo: f32, hi: f32) -> Option<RectInstance> {
+    let x0 = r.rect[0].max(lo);
+    let x1 = (r.rect[0] + r.rect[2]).min(hi);
+    if x1 > x0 {
+        r.rect[0] = x0;
+        r.rect[2] = x1 - x0;
+        Some(r)
+    } else {
+        None
+    }
+}
+
+/// `g` (with `x` in grid pixels) cut to the columns `[lo, hi)`, to whole
+/// texels as [`clip`] does it; `None` when nothing of it is left.
+fn cut_glyph(mut g: GlyphInstance, lo: i64, hi: i64) -> Option<GlyphInstance> {
+    let (x, w) = (g.rect[0] as i64, g.rect[2] as i64);
+    if x >= lo && x + w <= hi {
+        return Some(g);
+    }
+    if g.uv[2] == 0 {
+        return None;
+    }
+    // Destination pixels per texel: 1, or 2 on a double-width line.
+    let scale = (w / i64::from(g.uv[2])).max(1);
+    let (x, w, u, uw) = clip(x, w, lo, hi, scale, g.uv[0], g.uv[2])?;
+    g.rect[0] = x as f32;
+    g.rect[2] = w as f32;
+    g.uv[0] = u;
+    g.uv[2] = uw;
+    Some(g)
 }
 
 /// A solid rectangle.

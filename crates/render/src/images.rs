@@ -364,13 +364,16 @@ impl Layers {
     }
 }
 
-/// Where one view's grid lies, for [`layout_view`].
+/// Where one view's grid lies, for [`layout_view`]: `cols` × `rows` cells
+/// are drawn from `origin`, the first of them the grid's cell `first`
+/// (`(0, 0)` unless the view draws a later part of its grid).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GridBox {
     pub origin: (f32, f32),
     pub cell: (f32, f32),
     pub cols: u16,
     pub rows: u16,
+    pub first: (u16, u16),
 }
 
 /// Turns one view's captured placements into clipped quads (spec 8.2).
@@ -385,20 +388,24 @@ pub(crate) fn layout_view(
     let (ox, oy) = grid.origin;
     let (cw, ch) = grid.cell;
     let gw = f32::from(grid.cols) * cw;
+    // Where the grid's cell (0, 0) would be: `origin` itself unless the
+    // view draws a later part of its grid.
+    let gx = ox - f32::from(grid.first.0) * cw;
+    let gy = oy - f32::from(grid.first.1) * ch;
     let max = max_texture.clamp(1, MAX_IMAGE_TEXTURE);
     for c in &images.list {
         let sx = cw / f32::from(c.cell.0.max(1));
         let sy = ch / f32::from(c.cell.1.max(1));
-        let ax = ox + f32::from(c.col) * cw;
-        let ay = oy + c.vrow as f32 * ch;
+        let ax = gx + f32::from(c.col) * cw;
+        let ay = gy + c.vrow as f32 * ch;
         let [dx, dy, dw, dh] = c.dest.map(|v| v as f32);
         let d = [ax + dx * sx, ay + dy * sy, dw * sx, dh * sy];
         if d[2] <= 0.0 || d[3] <= 0.0 {
             continue;
         }
         // The pane's grid, limited to the placement's visible rows.
-        let clip_y0 = oy + c.vis.0 as f32 * ch;
-        let clip_y1 = (oy + c.vis.1 as f32 * ch).min(oy + f32::from(grid.rows) * ch);
+        let clip_y0 = (gy + c.vis.0 as f32 * ch).max(oy);
+        let clip_y1 = (gy + c.vis.1 as f32 * ch).min(oy + f32::from(grid.rows) * ch);
         let x0 = d[0].max(ox);
         let x1 = (d[0] + d[2]).min(ox + gw);
         let y0 = d[1].max(clip_y0);

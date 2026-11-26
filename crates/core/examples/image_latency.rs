@@ -193,6 +193,7 @@ fn main() {
             key: ViewKey(1),
             viewport: vp,
             dim: 0.0,
+            window: None,
         }];
         let scene = Scene {
             views: &views,
