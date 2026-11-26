@@ -575,6 +575,8 @@ impl TerminalWindow {
     /// Detaches a session window's link (the session lives on). Nothing
     /// for a local window.
     pub fn detach_session(&mut self) {
+        // An open approval prompt is denied before the link goes.
+        self.approval_deny_on_close();
         if let Some(s) = self.session.as_mut() {
             s.link.detach();
             s.end
@@ -1227,12 +1229,16 @@ impl TerminalWindow {
                         s.end = Some(SessionEnd::Closed(why));
                     }
                 }
+                if self.session.as_ref().is_some_and(|s| s.end.is_some()) {
+                    self.approval_link_ended(host, now);
+                }
                 true
             }
             SessionUpdate::Ended { code } => {
                 if let Some(s) = self.session.as_mut() {
                     s.end = Some(SessionEnd::Ended(code));
                 }
+                self.approval_link_ended(host, now);
                 self.banner = None;
                 true
             }
@@ -1240,6 +1246,7 @@ impl TerminalWindow {
                 if let Some(s) = self.session.as_mut() {
                     s.end = Some(SessionEnd::Detached { by_other });
                 }
+                self.approval_link_ended(host, now);
                 self.banner = None;
                 true
             }
@@ -1258,10 +1265,10 @@ impl TerminalWindow {
             | SessionUpdate::ChannelOpened(_)
             | SessionUpdate::ChannelData { .. }
             | SessionUpdate::ChannelClosed { .. } => false,
-            // The window has no approval prompt yet, so its link does not
-            // offer the control calls and is never asked. Should one come,
-            // nothing is allowed: it is left to time out.
-            SessionUpdate::Approval(_) | SessionUpdate::ApprovalClosed { .. } => false,
+            // A program asks to type into a pane (session-control 6.3): the
+            // prompt, where this window may show one (`approval`).
+            SessionUpdate::Approval(p) => self.approval_arrived(host, p, now),
+            SessionUpdate::ApprovalClosed { id, why } => self.approval_closed(host, id, why, now),
         }
     }
 

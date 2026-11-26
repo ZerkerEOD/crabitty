@@ -68,6 +68,9 @@ impl FakeLink {
     pub(super) fn detached(&self) -> bool {
         self.with(|s| s.detached)
     }
+    pub(super) fn answers(&self) -> Vec<ClientAnswer> {
+        self.with(|s| s.answers.clone())
+    }
 }
 
 pub(super) fn info(role: Role, view: ViewMode, state: ConnectionState) -> SessionInfoView {
@@ -149,7 +152,7 @@ pub(super) struct TestHost {
     pub(super) can_quit: bool,
     pub(super) quits: u32,
     clipboard: Vec<(ClipboardKind, String)>,
-    reads: Vec<(ClipboardKind, ClipboardToken)>,
+    pub(super) reads: Vec<(ClipboardKind, ClipboardToken)>,
     pub(super) windows: Vec<crate::instance::WindowRequest>,
     /// The activation tokens the window was brought to the front with.
     pub(super) presented: Vec<Option<String>>,
@@ -159,6 +162,12 @@ pub(super) struct TestHost {
     pub(super) menus: Vec<Vec<crate::MenuItem>>,
     /// Desktop notifications shown.
     pub(super) notified: u32,
+    /// The approval prompts drawn, in order (every redraw too).
+    pub(super) approvals: Vec<crate::session::approval::ApprovalModel>,
+    /// Times the approval prompt was taken away.
+    pub(super) approvals_closed: u32,
+    /// The shell has no approval prompt.
+    pub(super) no_approval_ui: bool,
 }
 
 impl TestHost {
@@ -220,6 +229,16 @@ impl Host for TestHost {
     }
     fn notify(&mut self, _: &str, _: &str) {
         self.notified += 1;
+    }
+    fn show_approval(&mut self, m: &crate::session::approval::ApprovalModel) -> bool {
+        if self.no_approval_ui {
+            return false;
+        }
+        self.approvals.push(m.clone());
+        true
+    }
+    fn close_approval(&mut self) {
+        self.approvals_closed += 1;
     }
 }
 
@@ -323,7 +342,7 @@ fn mirror(text: &str) -> Pane {
 }
 
 /// A window showing the split session at 80 × 24.
-fn attached() -> (TerminalWindow, TestHost, FakeLink, PaneId, PaneId) {
+pub(super) fn attached() -> (TerminalWindow, TestHost, FakeLink, PaneId, PaneId) {
     let link = FakeLink::default();
     let (mut w, mut host) = window(&link);
     let (l, a, b) = split_layout();

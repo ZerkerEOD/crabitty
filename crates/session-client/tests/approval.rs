@@ -107,7 +107,7 @@ fn a_request_is_shown_cleaned_and_answered_once() {
         why: ApprovalEnd::TimedOut,
     });
     wait_for(&link, &mut seen, T, |u| {
-        matches!(u, SessionUpdate::ApprovalClosed { id: 5 })
+        matches!(u, SessionUpdate::ApprovalClosed { id: 5, .. })
     });
 }
 
@@ -131,4 +131,65 @@ fn a_read_only_link_never_shows_one() {
     );
     assert!(!seen.iter().any(|u| matches!(u, SessionUpdate::Approval(_))));
     assert_eq!(link.stats().approval_dropped, 1);
+}
+
+#[test]
+fn a_lost_connection_closes_the_prompt() {
+    let (link, mut d, _w) = attach_with(
+        features::CONTROL,
+        doc(1, 1),
+        Role::ReadWrite,
+        timing(),
+        |_| {},
+    );
+    let mut r = request(7, "x");
+    if let ControlMsg::ApprovalRequest { replay_of, .. } = &mut r {
+        *replay_of = Some(PaneId(1));
+    }
+    d.control(r);
+    let mut seen = Vec::new();
+    wait_for(
+        &link,
+        &mut seen,
+        T,
+        |u| matches!(u, SessionUpdate::Approval(p) if p.id == 7),
+    );
+    let replay = seen.iter().find_map(|u| match u {
+        SessionUpdate::Approval(p) => Some(p.replay_of),
+        _ => None,
+    });
+    // The pane the text was read from is handed on for the sentence.
+    assert_eq!(replay, Some(Some(1)));
+    d.close();
+    // The prompt of a connection that is gone is closed, with no reason
+    // from the daemon.
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::ApprovalClosed { id: 7, why: None })
+    });
+}
+
+#[test]
+fn the_daemon_says_why_a_prompt_closed() {
+    let (link, mut d, _w) = attach_with(
+        features::CONTROL,
+        doc(1, 1),
+        Role::ReadWrite,
+        timing(),
+        |_| {},
+    );
+    d.control(request(8, "x"));
+    d.control(ControlMsg::ApprovalClosed {
+        id: 8,
+        why: ApprovalEnd::PaneGone,
+    });
+    let mut seen = Vec::new();
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(
+            u,
+            SessionUpdate::ApprovalClosed {
+                id: 8,
+                why: Some(ApprovalEnd::PaneGone)
+            }
+        )
+    });
 }

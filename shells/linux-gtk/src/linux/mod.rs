@@ -19,6 +19,7 @@
 //! | `plugins_page.rs` | installed plugins on the settings window's Plugins page |
 //! | `about.rs` | the About window |
 //! | `close_dialog.rs` | the question before a window closes: Detach, Close, Cancel and a tick box |
+//! | `approval_prompt.rs` | a program's request to type into a session pane, over the terminal area |
 //! | `window_style.rs` | one style sheet for the settings window, plugin panels, dialogs, About and menus: theme colours, solid or glass |
 //! | `theme_chooser.rs` | the theme chooser window: the list, the sample, dark and light |
 //! | `input.rs` | GDK key and pointer events to `InputEvent` |
@@ -41,6 +42,7 @@ use gtk4::prelude::*;
 mod about;
 pub(crate) mod app;
 mod appearance;
+mod approval_prompt;
 mod bridge;
 mod chrome;
 mod close_dialog;

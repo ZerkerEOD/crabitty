@@ -1757,6 +1757,50 @@ fn parked_panes_under_headless_cage() {
     check_park(&run);
 }
 
+fn check_approval(run: &Run) {
+    check_common(run);
+    assert_eq!(run.want("approval_shown"), "true true true true");
+    assert_eq!(run.want("approval_plain"), "true true");
+    assert_eq!(run.want("approval_text"), "true true");
+    assert_eq!(run.want("approval_unfocusable"), "true true");
+    let short = run.want("approval_fit_short");
+    assert!(short.starts_with("true "), "{short}");
+    assert_eq!(
+        run.want("approval_fit_long"),
+        "true true true",
+        "{}",
+        run.want("approval_fit_seen")
+    );
+    assert_eq!(run.want("approval_confirm_apart"), "true");
+    assert_eq!(
+        run.want("approval_mint"),
+        "true true Some(\"Give the token\")"
+    );
+    assert_eq!(run.want("approval_closed"), "true");
+}
+
+#[test]
+fn approval_prompt_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "sh"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "approval".into()));
+    let run = run_child("approval-x11", XVFB, &env);
+    check_approval(&run);
+}
+
+#[test]
+fn approval_prompt_under_headless_cage() {
+    if skip_unless(&["cage", "sh"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "approval".into()));
+    let run = run_child("approval-wayland", CAGE, &env);
+    check_approval(&run);
+}
+
 /// The plugin tool next to this test binary's target directory. As
 /// [`launcher`]: called once the display tools were found, so a missing
 /// binary fails the test.

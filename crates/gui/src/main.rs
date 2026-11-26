@@ -73,6 +73,10 @@ fn main() -> ExitCode {
     // `session-client`. Installing it connects to nothing; its
     // configuration loads on first use, off the UI thread.
     crabitty_gui::install(&options);
+    // The GTK shell shows a program's request to type into a session pane
+    // (session-control 6.3), so the windows of the account's own sessions
+    // offer the control calls and may be asked.
+    crabitty_gui::connector::set_approval_prompt(true);
     // A plain window becomes a session through the same connector
     // (window-handover spec 5): installing it connects to nothing.
     crabitty_gui::handover::install(&options);

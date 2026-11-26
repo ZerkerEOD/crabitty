@@ -931,7 +931,7 @@ fn update(u: SessionUpdate) -> Option<Update> {
             may_grant: p.may_grant,
             replay_of: p.replay_of,
         }),
-        SessionUpdate::ApprovalClosed { id } => Update::ApprovalClosed { id },
+        SessionUpdate::ApprovalClosed { id, .. } => Update::ApprovalClosed { id },
         SessionUpdate::Connection(s) => Update::Connection(s),
         SessionUpdate::Ended { code } => Update::Ended(code),
         SessionUpdate::Detached { by_other } => Update::Detached { by_other },
