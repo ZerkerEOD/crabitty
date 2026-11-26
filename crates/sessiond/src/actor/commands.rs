@@ -151,7 +151,7 @@ impl Actor {
     /// filled as a window fills it.
     #[allow(clippy::too_many_arguments)]
     fn record_logged(
-        &self,
+        &mut self,
         sid: SessionId,
         p: PaneId,
         (input, output): (Option<Instant>, Option<Instant>),
@@ -160,7 +160,9 @@ impl Actor {
         cwd: Option<String>,
         command: Option<String>,
     ) {
-        let Some(host) = &self.ports.host else { return };
+        let Some(host) = self.ports.host.clone() else {
+            return;
+        };
         let Some(tab) = self
             .sessions
             .get(&sid)
@@ -168,7 +170,11 @@ impl Actor {
         else {
             return;
         };
-        host.command_finished(crabitty_core::events::CommandRecord {
+        // What a plugin that holds `terminal.commands` will be handed:
+        // noted for the replay guard in this turn, before any write of a
+        // plugin can reach the actor.
+        let text: Vec<String> = command.iter().chain(cwd.iter()).cloned().collect();
+        let kept = host.command_finished(crabitty_core::events::CommandRecord {
             window: WindowId(sid.0),
             tab: CoreTab(tab.0),
             pane: core_pane(p),
@@ -181,6 +187,10 @@ impl Actor {
             cwd,
             command,
         });
+        if kept {
+            let text: Vec<&str> = text.iter().map(String::as_str).collect();
+            self.served_text(sid, p, &text);
+        }
     }
 
     /// The active screen of pane `p` changed.

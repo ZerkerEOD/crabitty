@@ -164,6 +164,7 @@ struct Clients {
     sent: Mutex<Vec<(ConnId, Message)>>,
     raised: Mutex<Vec<crabitty_notify::Event>>,
     notified: Mutex<Vec<String>>,
+    writes: Mutex<Vec<PluginSend>>,
 }
 
 impl DaemonClients for Clients {
@@ -188,7 +189,9 @@ impl DaemonClients for Clients {
     ) -> Result<u64, String> {
         Err("no".into())
     }
-    fn send_text(&self, _: u64, _: &str, _: bool) {}
+    fn send_text(&self, w: PluginSend) {
+        self.writes.lock().unwrap().push(w);
+    }
     fn raise(&self, e: crabitty_notify::Event) {
         self.raised.lock().unwrap().push(e);
     }
@@ -774,4 +777,53 @@ fn the_hook_backstop_outlasts_every_declarable_timeout() {
                 crabitty_plugin_api::manifest::MAX_HOOK_TIMEOUT_S
             ))
     );
+}
+
+#[test]
+fn a_plugins_write_goes_to_the_actor_with_its_id_a_name_to_show_and_its_token() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    p.session_activity(1);
+    assert!(p.is_started());
+    fake.requests.lock().unwrap().push(PluginRequest::SendText {
+        plugin: "dev.example.x\u{1b}[2J".into(),
+        pane: crabitty_core::layout::PaneId(9),
+        text: "make\r".into(),
+        paste: false,
+        reply: Some(41),
+    });
+    let clients = Clients::default();
+    p.serve(&clients);
+    let w = clients.writes.lock().unwrap().clone();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].plugin, "dev.example.x\u{1b}[2J");
+    // The host lists no such plugin: its id, made safe to show.
+    assert!(!w[0].name.contains('\u{1b}'), "{:?}", w[0].name);
+    assert!(w[0].name.starts_with("dev.example.x"), "{:?}", w[0].name);
+    assert_eq!(
+        (w[0].pane, w[0].text.as_str(), w[0].paste),
+        (9, "make\r", false)
+    );
+    assert_eq!(w[0].reply, Some(41));
+    // Its text never goes into a debug print.
+    assert!(!format!("{:?}", w[0]).contains("make"));
+}
+
+#[test]
+fn a_command_is_said_to_be_handed_only_when_a_plugin_will_get_it() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    let start = crabitty_core::plugins::CommandStart {
+        window: crabitty_core::layout::WindowId(1),
+        tab: crabitty_core::layout::TabId(2),
+        pane: crabitty_core::layout::PaneId(3),
+        command_line: Some("make test".into()),
+        cwd: None,
+        started_at: std::time::SystemTime::UNIX_EPOCH,
+    };
+    // No host: nothing is handed, and none is started for it.
+    assert!(!p.command_started(start.clone()));
+    assert!(!p.is_started());
+    p.session_activity(1);
+    assert!(p.command_started(start));
 }

@@ -84,12 +84,45 @@ pub trait DaemonClients {
         argv: Option<Vec<String>>,
         cwd: Option<String>,
     ) -> Result<u64, String>;
-    /// Types or pastes into a pane (`pty.write`, already checked).
-    fn send_text(&self, pane: u64, text: &str, paste: bool);
+    /// Types or pastes into a pane (`pty.write`, already checked by the
+    /// host). The outcome goes back with [`DaemonPlugins::text_sent`].
+    fn send_text(&self, w: PluginSend);
     /// Raises a plugin's event on the bus (`events2.emit`).
     fn raise(&self, e: crabitty_notify::Event);
     /// One line for the daemon's log (a plugin problem; never content).
     fn log(&self, line: &str);
+}
+
+/// A plugin's write to a pane, as the plugin host asked for it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PluginSend {
+    /// The plugin's id (set by the host).
+    pub plugin: String,
+    /// The plugin's name from its manifest (the host's list of plugins;
+    /// the id when the list has no entry), for the approval prompt. Never
+    /// a string the plugin sent with the call.
+    pub name: String,
+    /// The pane.
+    pub pane: u64,
+    /// The text.
+    pub text: String,
+    /// As a paste.
+    pub paste: bool,
+    /// The host waits for the outcome under this token.
+    pub reply: Option<u64>,
+}
+
+impl std::fmt::Debug for PluginSend {
+    // The text can hold a password.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginSend")
+            .field("plugin", &self.plugin)
+            .field("pane", &self.pane)
+            .field("text", &self.text.len())
+            .field("paste", &self.paste)
+            .field("reply", &self.reply)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How the daemon's plugins are built.
@@ -320,8 +353,11 @@ impl DaemonPlugins {
     /// record for the command log the host reads (`commands` events for
     /// plugins that hold `terminal.commands`). The log counts it as missed
     /// while no host reads it; this starts none.
-    pub fn command_finished(&self, record: crabitty_core::events::CommandRecord) {
-        self.options.commands.push(record);
+    ///
+    /// `true` when the log kept it, so that a plugin will be handed its
+    /// command line and folder.
+    pub fn command_finished(&self, record: crabitty_core::events::CommandRecord) -> bool {
+        self.options.commands.push(record)
     }
 
     /// The daemon's command log.
@@ -331,11 +367,46 @@ impl DaemonPlugins {
     }
 
     /// A command started in a daemon pane (OSC 133 C): `command-started`.
-    /// Only forwarded when the host runs (it never starts for this).
-    pub fn command_started(&self, start: CommandStart) {
-        if let Some(h) = lock(&self.bridge).as_mut() {
-            h.command_started(start);
+    /// Only forwarded when the host runs (it never starts for this):
+    /// `true` when it was.
+    pub fn command_started(&self, start: CommandStart) -> bool {
+        match lock(&self.bridge).as_mut() {
+            Some(h) => {
+                h.command_started(start);
+                true
+            }
+            None => false,
         }
+    }
+
+    /// The outcome of a plugin's write that the host waits for (token
+    /// `token` of a [`PluginSend`]).
+    pub fn text_sent(&self, token: u64, result: Result<(), String>) {
+        if let Some(h) = lock(&self.bridge).as_mut() {
+            h.text_sent(token, result);
+        }
+    }
+
+    /// The waker that posts `RequestsReady` to the actor.
+    pub fn waker(&self) -> Arc<dyn Waker> {
+        Arc::clone(&self.options.waker)
+    }
+
+    /// The name of plugin `id` from its manifest, as the host lists it,
+    /// made safe to show; the id when the host does not list it.
+    fn plugin_name(&self, id: &str) -> String {
+        let name = lock(&self.bridge)
+            .as_ref()
+            .map(|h| h.contributions())
+            .and_then(|c| {
+                c.plugins
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.name.clone())
+            })
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| id.to_owned());
+        crabitty_session_proto::text::sanitize(&name, crabitty_session_proto::control::LABEL_MAX)
     }
 
     /// The notification channel kinds plugins provide (starts the host:
@@ -489,8 +560,22 @@ impl DaemonPlugins {
                         .map(crabitty_core::layout::PaneId);
                     opened.push((plugin, token, r));
                 }
-                PluginRequest::SendText { pane, text, paste } => {
-                    clients.send_text(pane.0, &text, paste);
+                PluginRequest::SendText {
+                    plugin,
+                    pane,
+                    text,
+                    paste,
+                    reply,
+                } => {
+                    let name = self.plugin_name(&plugin);
+                    clients.send_text(PluginSend {
+                        plugin,
+                        name,
+                        pane: pane.0,
+                        text,
+                        paste,
+                        reply,
+                    });
                 }
                 PluginRequest::Problem { plugin, message } => {
                     clients.log(&format!(
@@ -597,6 +682,37 @@ impl DaemonPlugins {
             }),
         ));
         self.options.waker.wake();
+    }
+
+    /// The terminal text of bus events that go to a running host (a
+    /// pane's title and folder, an event's untrusted text fields such as
+    /// a command line): noted for the replay guard before the host can
+    /// hand them to a plugin. Nothing while the host does not run.
+    fn note_bus_text(&self, events: &[crabitty_notify::Event]) {
+        if !self.is_started() {
+            return;
+        }
+        use crabitty_core::plugins::Handed;
+        for e in events {
+            let Some(p) = &e.pane else { continue };
+            let pane = PaneId(p.id);
+            self.options.panes.handed(
+                "",
+                pane,
+                Handed::Facts {
+                    title: &p.title,
+                    cwd: p.cwd.as_deref(),
+                },
+            );
+            for path in &e.untrusted {
+                let Some(key) = path.strip_prefix("data.") else {
+                    continue;
+                };
+                if let Some(serde_json::Value::String(t)) = e.data.get(key) {
+                    self.options.panes.handed("", pane, Handed::Text(t));
+                }
+            }
+        }
     }
 
     /// Stops the host (daemon shutdown).
@@ -790,6 +906,7 @@ impl PluginsPort for DaemonPlugins {
         if e.is_empty() {
             return;
         }
+        self.note_bus_text(e);
         if e.iter().all(|x| x.kind.is_quiet()) {
             let list: Vec<BusEvent> = e.iter().map(bus_event).collect();
             if let Some(h) = lock(&self.bridge).as_mut() {

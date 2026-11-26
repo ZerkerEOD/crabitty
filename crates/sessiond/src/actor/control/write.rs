@@ -51,14 +51,17 @@ use crate::panes::PaneHandle;
 pub(super) const LOG_RETRY: Duration = Duration::from_millis(10);
 
 /// Who waits for a person's answer: a write of a control attachment
-/// (its id and call), or a mint of a token that writes without asking
-/// (its ticket, `tokens.rs`).
+/// (its id and call), a mint of a token that writes without asking
+/// (its ticket, `tokens.rs`), or a write of a plugin of the daemon that
+/// the replay guard held (its ticket, `plugin.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::actor) enum Asker {
     /// Write `call` of control attachment `id`.
     Write(u64, u32),
     /// The mint with this ticket.
     Mint(u64),
+    /// The plugin's write with this ticket.
+    Plugin(u64),
 }
 
 /// What a write asks for.
@@ -742,7 +745,7 @@ impl Actor {
     /// active client attached read-write that is an admin peer, offered
     /// the control calls (so it can show the prompt), and is neither a
     /// peer from another account nor a control connection.
-    fn approver(&mut self, sid: SessionId) -> Option<(ConnId, ClientId)> {
+    pub(super) fn approver(&mut self, sid: SessionId) -> Option<(ConnId, ClientId)> {
         self.refresh_input_stamps(sid);
         let s = self.sessions.get(&sid)?;
         s.clients
@@ -786,6 +789,12 @@ impl Actor {
                     // Refused: the next one's turn.
                     Asker::Mint(ticket) => {
                         if self.mint_turn(ask, ticket) {
+                            break;
+                        }
+                        continue;
+                    }
+                    Asker::Plugin(ticket) => {
+                        if self.plugin_turn(s, ask, ticket) {
                             break;
                         }
                         continue;
@@ -898,6 +907,11 @@ impl Actor {
             Asker::Write(id, call) => (id, call),
             Asker::Mint(ticket) => {
                 self.mint_answered(ticket, d.verdict, d.client);
+                self.asks_pump();
+                return;
+            }
+            Asker::Plugin(ticket) => {
+                self.plugin_answered(ticket, d.verdict, d.client);
                 self.asks_pump();
                 return;
             }
@@ -1112,6 +1126,10 @@ impl Actor {
                     self.mint_unanswered(ticket, false);
                     continue;
                 }
+                Asker::Plugin(ticket) => {
+                    self.plugin_unanswered(ticket, false);
+                    continue;
+                }
             };
             if let Some(att) = self.ctl.open.get_mut(&id) {
                 att.tired.denied(now);
@@ -1136,6 +1154,10 @@ impl Actor {
                 Asker::Write(id, call) => (id, call),
                 Asker::Mint(ticket) => {
                     self.mint_unanswered(ticket, true);
+                    continue;
+                }
+                Asker::Plugin(ticket) => {
+                    self.plugin_unanswered(ticket, true);
                     continue;
                 }
             };
