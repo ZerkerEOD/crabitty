@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "commands --json, version 1",
+  "description": "A pane's command records, oldest first. Every field of a record is what the pane's output claimed. Fields are only added within version 1. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "pane", "instance", "marks", "at_prompt", "running", "oldest", "newest", "records", "untrusted"],
+  "properties": {
+    "v": { "const": 1 },
+    "pane": { "type": "integer", "minimum": 0 },
+    "instance": { "type": "integer", "minimum": 0 },
+    "marks": { "enum": ["none", "prompt", "full"], "description": "How much the pane's shell reports." },
+    "at_prompt": { "type": "boolean" },
+    "running": { "type": ["integer", "null"], "minimum": 0 },
+    "oldest": { "type": "integer", "minimum": 0, "description": "0 for none." },
+    "newest": { "type": "integer", "minimum": 0, "description": "0 for none." },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "instance", "state", "command", "cwd", "exit_code", "started_ms", "ended_ms", "duration_ms", "alt_screen", "rows"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 0 },
+          "instance": { "type": "integer", "minimum": 0 },
+          "state": { "enum": ["running", "finished", "superseded", "pane_exited"] },
+          "command": { "type": ["string", "null"] },
+          "cwd": { "type": ["string", "null"] },
+          "exit_code": { "type": ["integer", "null"] },
+          "started_ms": { "type": "integer", "minimum": 0 },
+          "ended_ms": { "type": ["integer", "null"], "minimum": 0 },
+          "duration_ms": { "type": ["integer", "null"], "minimum": 0 },
+          "alt_screen": { "type": "boolean" },
+          "rows": { "type": "object", "description": "{epoch, first, end, clipped}, or {lost: evicted|erased|untracked}." }
+        }
+      }
+    },
+    "untrusted": { "type": "array", "items": { "type": "string" } }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "capture --json, version 1",
+  "description": "Rows of a pane as text. Everything listed in untrusted is terminal output, which a program in the pane controls. Fields are only added within version 1. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "pane", "instance", "epoch", "first_row", "size", "cursor", "alt_screen", "truncated", "next", "rows", "untrusted"],
+  "properties": {
+    "v": { "const": 1 },
+    "pane": { "type": "integer", "minimum": 0 },
+    "instance": { "type": "integer", "minimum": 0, "description": "The pane's program instance; it goes up when the program is started again." },
+    "epoch": { "type": "integer", "minimum": 0, "description": "The geometry epoch the row ids belong to; it changes at every resize." },
+    "first_row": { "type": "integer", "minimum": 0, "description": "The id of the first row returned." },
+    "size": {
+      "type": "object",
+      "required": ["cols", "rows"],
+      "properties": {
+        "cols": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "rows": { "type": "integer", "minimum": 0, "maximum": 65535 }
+      }
+    },
+    "cursor": {
+      "type": "object",
+      "required": ["row", "col"],
+      "properties": {
+        "row": { "type": "integer", "minimum": 0 },
+        "col": { "type": "integer", "minimum": 0, "maximum": 65535 }
+      }
+    },
+    "alt_screen": { "type": "boolean", "description": "The pane shows a full-screen program's screen now." },
+    "truncated": { "type": "boolean", "description": "A limit cut the answer." },
+    "next": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "description": "A read cursor just after the last row: instance.epoch.row." },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["text", "wrapped"],
+        "properties": {
+          "text": { "type": "string", "description": "The row's text, trailing blanks removed." },
+          "wrapped": { "type": "boolean", "description": "The line goes on in the next row." }
+        }
+      }
+    },
+    "untrusted": { "type": "array", "items": { "type": "string" }, "description": "Paths of terminal text." }
+  }
+}

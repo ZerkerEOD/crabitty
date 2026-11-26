@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "run --json, version 1",
+  "description": "A command line typed at a pane's prompt, and how it ended. The end and the exit code rest on shell marks unless confirmed is true. Fields are only added within version 1. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "pane", "record", "finished", "still_running", "end", "exit_code", "duration_ms", "confirmed", "matched", "output", "output_truncated", "output_partial", "approval", "untrusted"],
+  "properties": {
+    "v": { "const": 1 },
+    "pane": { "type": "integer", "minimum": 0 },
+    "record": { "type": "integer", "minimum": 0, "description": "The command record the start opened." },
+    "finished": { "type": "boolean", "description": "The shell reported the end." },
+    "still_running": { "type": "boolean", "description": "The time was up; the command keeps running." },
+    "end": { "enum": ["running", "finished", "superseded", "pane_exited", null] },
+    "exit_code": { "type": ["integer", "null"] },
+    "duration_ms": { "type": ["integer", "null"], "minimum": 0 },
+    "confirmed": { "type": "boolean", "description": "The end rests on the pane's jobs report, not on marks alone." },
+    "matched": { "type": "boolean", "description": "The command line the screen showed is the one sent." },
+    "output": { "type": "string", "description": "The output, its end kept when it was cut." },
+    "output_truncated": { "type": "boolean" },
+    "output_partial": { "enum": ["alt_screen", "evicted", "erased", "untracked", null] },
+    "approval": { "enum": ["not_needed", "once", "session"] },
+    "untrusted": { "type": "array", "items": { "type": "string" } }
+  }
+}

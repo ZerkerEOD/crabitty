@@ -45,6 +45,8 @@ pub(crate) fn wipe_control(c: &mut ControlMsg) -> bool {
         C::Dial {
             target: DialTarget::Broker { ticket, .. },
         } => ticket.zeroize(),
+        // A control token (session-control 6.2).
+        C::ControlOpen { token: Some(t), .. } => t.zeroize(),
         // Answers, for a caller that holds one (the validators move the
         // fields they keep).
         C::Invitation {
@@ -70,6 +72,7 @@ pub(crate) fn wipe_control(c: &mut ControlMsg) -> bool {
             secret.zeroize();
             wrap.zeroize();
         }
+        C::TokenMinted { token, .. } => token.zeroize(),
         _ => return false,
     }
     true
@@ -168,6 +171,19 @@ mod tests {
             C::JoinMinted {
                 secret: vec![9; 32],
                 wrap: vec![9; 61],
+            },
+            C::ControlOpen {
+                session: crabitty_session_proto::msg::SessionTarget::Name("w".into()),
+                token: Some(crabitty_session_proto::token::TokenValue::from_bytes(
+                    [9; 32],
+                )),
+                want: crabitty_session_proto::control::Rights::ALL,
+                label: "l".into(),
+            },
+            C::TokenMinted {
+                name: "n".into(),
+                token: crabitty_session_proto::token::TokenValue::from_bytes([9; 32]),
+                expires_ms: 1,
             },
         ];
         for c in &mut all {

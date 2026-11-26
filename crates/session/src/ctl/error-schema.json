@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "control commands --json: a failure, version 1",
+  "description": "What send, capture, wait, run, watch, commands and token ls print with --json when they fail; the exit status says the same. name is the daemon's refusal name unchanged (forbidden, not_found, invalid, too_large, limit, limited, unsupported, pane_exited, alt_screen, no_integration, not_at_prompt, line_not_empty, busy, not_started, gap, denied, no_approver, approval_timeout, held, cancelled, failed), or one of this command's own (not_running, version, transport, usage, closed, keychain, exists). message is a sentence for a person.",
+  "type": "object",
+  "required": ["v", "error"],
+  "properties": {
+    "v": { "const": 1 },
+    "error": {
+      "type": "object",
+      "required": ["name", "message"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z_]{1,32}$" },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

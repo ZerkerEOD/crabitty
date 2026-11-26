@@ -66,6 +66,17 @@ fn json_string(out: &mut String, s: &str) {
 /// The `--json` text for `sessions` and the open windows that are not
 /// sessions yet, with its final newline.
 pub(crate) fn json(sessions: &[SessionInfo], windows: &[WindowInfo]) -> String {
+    json_with(sessions, windows, None)
+}
+
+/// [`json`], and with `panes` (`ls --panes`) each listed session's panes:
+/// `"positions":[{"tab":1,"tab_id":7,"pane":2,"id":12}]`, the positions a
+/// control target names them by (the walk of `control::walk`).
+pub(crate) fn json_with(
+    sessions: &[SessionInfo],
+    windows: &[WindowInfo],
+    panes: Option<&std::collections::HashMap<u64, Vec<super::control::PanePos>>>,
+) -> String {
     let mut o = String::from("{\"v\":1,\"sessions\":[");
     for (i, s) in sessions.iter().enumerate() {
         if i > 0 {
@@ -92,9 +103,24 @@ pub(crate) fn json(sessions: &[SessionInfo], windows: &[WindowInfo]) -> String {
         }
         let _ = write!(
             o,
-            ",\"dormant\":{},\"tmux\":{},\"kind\":\"session\"}}",
+            ",\"dormant\":{},\"tmux\":{},\"kind\":\"session\"",
             s.dormant, s.tmux
         );
+        if let Some(list) = panes.and_then(|m| m.get(&s.id.0)) {
+            o.push_str(",\"positions\":[");
+            for (i, p) in list.iter().enumerate() {
+                if i > 0 {
+                    o.push(',');
+                }
+                let _ = write!(
+                    o,
+                    "{{\"tab\":{},\"tab_id\":{},\"pane\":{},\"id\":{}}}",
+                    p.tab, p.tab_id, p.pane, p.id.0
+                );
+            }
+            o.push(']');
+        }
+        o.push('}');
     }
     o.push_str("],\"windows\":[");
     for (i, w) in windows.iter().enumerate() {

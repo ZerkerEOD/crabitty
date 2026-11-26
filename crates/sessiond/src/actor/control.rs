@@ -1107,6 +1107,43 @@ impl Actor {
         }
     }
 
+    /// An event notice (`json`, the envelope) about a pane of `session`
+    /// went to an outside reader: the text it carries from the terminal
+    /// (every path its `untrusted` list names, and the pane's title and
+    /// folder and the command line in any case) is noted for the replay
+    /// guard as text of the pane the notice is about. A notice that names
+    /// no pane carries no pane text and notes nothing.
+    pub(in crate::actor) fn served_event(&mut self, session: SessionId, json: &str) {
+        use serde_json::Value;
+        let Ok(v) = serde_json::from_str::<Value>(json) else {
+            return;
+        };
+        let Some(pane) = v.pointer("/pane/id").and_then(Value::as_u64) else {
+            return;
+        };
+        let listed = v
+            .get("untrusted")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|p| format!("/{}", p.replace('.', "/")));
+        let mut paths: Vec<String> = ["/pane/title", "/pane/cwd", "/data/command"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for p in listed {
+            if !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+        let texts: Vec<&str> = paths
+            .iter()
+            .filter_map(|p| v.pointer(p).and_then(Value::as_str))
+            .collect();
+        self.served_text(session, PaneId(pane), &texts);
+    }
+
     /// The same for the session of control attachment `id`.
     pub(super) fn served_text_to(&mut self, id: u64, pane: PaneId, text: &[&str]) {
         if let Some(session) = self.ctl.open.get(&id).map(|a| a.session) {

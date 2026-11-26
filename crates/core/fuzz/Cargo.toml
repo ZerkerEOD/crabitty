@@ -41,3 +41,17 @@ path = "fuzz_targets/registry_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ctl_target"
+path = "fuzz_targets/ctl_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ctl_cursor"
+path = "fuzz_targets/ctl_cursor.rs"
+test = false
+doc = false
+bench = false

@@ -7,10 +7,20 @@ use std::path::Path;
 
 type Body = fn(&[u8]);
 
-const TARGETS: &[(&str, Body)] = &[(
-    "registry_decode",
-    crabitty_core::window_registry::fuzz::registry_decode,
-)];
+const TARGETS: &[(&str, Body)] = &[
+    (
+        "registry_decode",
+        crabitty_core::window_registry::fuzz::registry_decode,
+    ),
+    (
+        "ctl_target",
+        crabitty_core::launch::control::fuzz::ctl_target,
+    ),
+    (
+        "ctl_cursor",
+        crabitty_core::launch::control::fuzz::ctl_cursor,
+    ),
+];
 
 #[test]
 fn fuzz_seeds_and_regressions_replay() {
