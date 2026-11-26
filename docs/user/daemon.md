@@ -55,6 +55,8 @@ From then on the client starts the unit when it needs the daemon. `systemctl --u
 --now crabitty-sessiond.service` also starts it at login. If your system ends user processes at
 logout (logind `KillUserProcesses=yes`), turn lingering on with `loginctl enable-linger`, or the
 daemon and its sessions end with your last login; `crabitty sessiond --status` warns about it.
+Lingering also keeps sharing with another account working while you are logged out
+([Sharing](sharing.md)).
 
 Keep `ExitType=cgroup` and the `CRABITTY_SESSIOND_EXIT_TYPE=cgroup` line: without them a live
 upgrade is refused (see [Upgrades](#upgrades)). Stopping the unit ends the sessions; the daemon
@@ -81,12 +83,25 @@ crabitty sessiond --upgrade    # hand the sessions to a newly installed daemon (
 | Session layouts | `<state>/sessiond/sessions/<id>.layout` |
 | Saved scrollback (opt-in) | `<state>/sessiond/scrollback/` |
 | Access log | `<state>/sessiond/access.log` (and monthly older files) |
+| Shared socket (only while you share with another account) | `/tmp/crabitty-share-<uid>/s` ([Sharing](sharing.md)) |
 | Event log and notification outbox | `<state>/sessiond/events.log`, `<state>/sessiond/outbox/` |
 | Relay state | `<state>/sessiond/relay.json` |
 | Secrets without a keyring | `<state>/secrets/` (files are 0600; see Notifications) |
 
 Every directory is private (0700) and checked at start; the daemon refuses directories or files
-that are links, foreign or open to others.
+that are links, foreign or open to others. The shared socket is the one exception: its folder
+under `/tmp` is reachable by other accounts on purpose, and the daemon makes it only while
+`[sharing]` lists an account it can find, checks that the folder is its own before using it, and
+removes it when the list becomes empty or the daemon stops. Another account's connections are
+let in or closed by the account the system reports for them; see [Sharing](sharing.md).
+
+The access log ([Security notes](security.md#the-access-log)) writes these values for sharing:
+`share_allow` (the list gained an account, a role or sessions; at start, the whole list, marked
+`at start:`), `share_deny` (it lost one; the old user id, what changed and how many connections
+closed), `share_socket` (the shared socket was opened, removed, or could not be made, and why),
+`share_refused` (connections from accounts that are not listed, at most one record a minute),
+and `attach`, `detach` and `refused` with the transport `shared` for another account's
+connections.
 
 ## After a restart: dormant sessions
 

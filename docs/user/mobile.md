@@ -51,8 +51,9 @@ counts the failure), the host cannot be reached, "this host is already paired wi
 forget it first", the host refused the pairing.
 
 The role decides what the phone may do: **view only** watches; **full access** also types,
-pastes and creates sessions; **admin** may also answer agent permission requests and plugin
-prompts. Change it later on the host with `crabitty devices role DEVICE ro|rw|admin`
+pastes and creates sessions, but cannot rename or end a session, disconnect others, change the
+size policy or stop the host's daemon; **admin** may do those too, and also answer agent
+permission requests and plugin prompts. Change it later on the host with `crabitty devices role DEVICE ro|rw|admin`
 ([Devices](devices.md)).
 
 A new role takes effect on the phone's next connection. When you lower it, the host closes the

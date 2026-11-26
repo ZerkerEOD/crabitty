@@ -118,6 +118,12 @@ changes:
 | The session ended (exit code N). Close the window. | the last pane exited |
 | Detached by another client. The session lives on. | someone ran `attach -d` or `detach -s` |
 
+While another account of this machine is attached to the session ([Sharing](sharing.md)), a
+pill after the chip reads `shared`, or `shared · can type` when that account may type. Click it
+to see who is attached: "dana · watching", "sam · can type · typing now". A short message
+appears when another account comes or goes ("dana is now watching build", "dana left build").
+Your paired devices do not count.
+
 When the local daemon has sessions with no client attached, the first window after the
 application starts shows "You have N detached sessions. To reattach, choose Sessions… in the
 new-tab menu." ("1 detached session" for one). Turn it off with `session.reattach_banner = false`.
