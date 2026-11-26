@@ -1394,7 +1394,8 @@ mod tests {
                     pane: Some(5),
                     bytes: Some(9),
                     sha256: Some(hash.clone()),
-                    approval: Some("not_needed"),
+                    approval: Some("once"),
+                    approver: Some(12),
                     text: Some("make\rx\u{9b}2J\u{202e}".into()),
                     text_cut: Some(true),
                     ..ControlAccess::default()
@@ -1455,7 +1456,8 @@ mod tests {
         assert!(!l[1].contains("\"text\""), "{}", l[1]);
         assert!(l[2].contains("\"pane\":5"), "{}", l[2]);
         assert!(l[2].contains("\"bytes\":9"), "{}", l[2]);
-        assert!(l[2].contains("\"approval\":\"not_needed\""), "{}", l[2]);
+        assert!(l[2].contains("\"approval\":\"once\""), "{}", l[2]);
+        assert!(l[2].contains("\"approver\":12"), "{}", l[2]);
         // The Enter is escaped by JSON; what could change the terminal of
         // somebody who prints the log is replaced.
         assert!(

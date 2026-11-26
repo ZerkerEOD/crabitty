@@ -165,10 +165,10 @@ impl Persist for CapturePersist {
             p.access(r);
         }
     }
-    fn access_wait(&self, r: AccessRecord, wait: std::time::Duration) -> bool {
+    fn access_try(&self, r: AccessRecord) -> crate::msg::Handed {
         match &self.inner {
-            Some(p) => p.access_wait(r, wait),
-            None => false,
+            Some(p) => p.access_try(r),
+            None => crate::msg::Handed::Closed,
         }
     }
     fn session_ended(&self, s: SessionId) {
@@ -602,6 +602,7 @@ fn serve(
     ports.share = crate::actor::share_port(&startup.config, &server);
     let share = ports.share.clone().map(crate::sharing::ShareWatch::new);
     let share_accounts = startup.config.sharing.accounts.clone();
+    let control_watch = crate::control::ControlWatch::default();
     let watcher = crate::actor::watch_config(
         sources,
         startup.config.clone(),
@@ -611,6 +612,7 @@ fn serve(
         &late,
         &services.phase6,
         share.clone(),
+        control_watch.clone(),
     );
     let broker_config = startup.config.clone();
     // Phase 6 (supporter-services 6.1): the TLS listener, as
@@ -636,6 +638,7 @@ fn serve(
         .map_err(|e| DaemonError::Failed(e.to_string()))?;
     let handle = running.handle.clone();
     let _ = late.set(handle.clone());
+    control_watch.started(&handle);
     if let Some(f) = after_start {
         f(&handle);
     }

@@ -15,6 +15,7 @@
 
 use std::sync::Arc;
 
+use crabitty_session_proto::control::{ApprovalChoice, ApprovalKind, ControlTransport};
 use crabitty_session_proto::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use crabitty_session_proto::layout::{PaneFacts, PaneMetaDoc};
 use crabitty_session_proto::msg::{
@@ -25,6 +26,9 @@ use crate::layout::{PaneId, TabId, WindowId};
 use crate::session_layout::SessionLayout;
 use crate::{Pane, Waker};
 
+/// How a program's bytes are shown in an approval prompt, and how long the
+/// prompt takes no key: the GUI and the in-terminal client use the same.
+pub use crabitty_session_proto::control::{APPROVAL_KEY_DELAY_MS, shown_bytes};
 pub use crabitty_session_proto::msg::{Role, SessionInfo, ViewMode};
 pub use crabitty_session_proto::sharing::RosterWho;
 
@@ -209,6 +213,15 @@ pub enum SessionUpdate {
     },
     /// A plugin or grant question: answer with [`ClientAnswer::Confirm`].
     Confirm(ConfirmPrompt),
+    /// A program asks to type into a pane and a person has to allow it:
+    /// answer with [`ClientAnswer::Approval`]. Only a link that offered the
+    /// control calls gets one.
+    Approval(ApprovalPrompt),
+    /// The daemon closed the approval prompt `id`: it is no longer shown.
+    ApprovalClosed {
+        /// The request's id.
+        id: u64,
+    },
     /// A displayed event (feature `EVENTS`), its 12.1 JSON.
     Event(String),
     /// The connection state changed.
@@ -296,6 +309,59 @@ pub enum ClientAnswer {
         /// Choice.
         choice: ConfirmChoice,
     },
+    /// The answer to [`SessionUpdate::Approval`].
+    Approval {
+        /// The request's id.
+        id: u64,
+        /// Choice.
+        choice: ApprovalChoice,
+    },
+}
+
+/// A program's write that a person has to allow, as the link hands it on:
+/// the label and the token's name are sanitised; the bytes are exactly
+/// what will be written and must only ever be shown through
+/// `crabitty_session_proto::control::shown_bytes`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApprovalPrompt {
+    /// The request's id.
+    pub id: u64,
+    /// The control attachment that asks.
+    pub control: u64,
+    /// What the program says it is (a claim).
+    pub label: String,
+    /// Its process, on a local connection.
+    pub pid: Option<u32>,
+    /// How it reached the daemon.
+    pub transport: ControlTransport,
+    /// The name of the token it opened with.
+    pub token: Option<String>,
+    /// The pane, in this process's ids (`None`: none, or not known here).
+    pub pane: Option<PaneId>,
+    /// The pane's number on the wire, for showing.
+    pub wire_pane: Option<u64>,
+    /// What is asked.
+    pub kind: ApprovalKind,
+    /// Exactly the bytes that will be written.
+    pub bytes: Vec<u8>,
+    /// "Allow for this session" may be offered.
+    pub may_grant: bool,
+    /// Wall clock when the request ends unanswered (ms since the epoch).
+    pub expires_ms: u64,
+}
+
+impl std::fmt::Debug for ApprovalPrompt {
+    // The bytes can hold a password; they never go into a debug print.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalPrompt")
+            .field("id", &self.id)
+            .field("control", &self.control)
+            .field("pane", &self.wire_pane)
+            .field("kind", &self.kind)
+            .field("bytes", &self.bytes.len())
+            .field("may_grant", &self.may_grant)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One session attachment as a window sees it (spec 10.1). Implemented by

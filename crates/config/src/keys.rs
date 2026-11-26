@@ -450,6 +450,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("sessiond.control.enabled", Bool),
     ("sessiond.control.default_rights", Kind::ControlRights),
     ("sessiond.control.log_text", Bool),
+    ("sessiond.control.session_grant", Bool),
     // Phase 6 (supporter-services spec section 19).
     ("sessiond.listen.enabled", Bool),
     ("sessiond.listen.address", Kind::ListenAddress),

@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::Lane;
 use crate::command::{CommandRec, CommandState, MarkLevel, Refusal};
 use crate::control::{
-    Approval, CaptureWhat, ControlInfo, Gap, OutputPartial, ReadCursor, ReadStart, Rights, RowText,
-    SendMode, WaitFor, WaitResult,
+    Approval, ApprovalChoice, ApprovalEnd, ApprovalKind, CaptureWhat, ControlInfo,
+    ControlTransport, Gap, OutputPartial, ReadCursor, ReadStart, Rights, RowText, SendMode,
+    WaitFor, WaitResult,
 };
 use crate::features;
 use crate::ids::{
@@ -2031,6 +2032,61 @@ pub enum ControlMsg {
         /// How the write came to be allowed.
         approval: Approval,
     },
+    /// Daemon → client: a program wants to write to a pane and a person
+    /// has to allow it (feature `CONTROL`). Sent to one attached client at
+    /// a time, never to a guest or a control connection. Answered
+    /// `ApprovalAnswer`; closed by `ApprovalClosed` in every case.
+    ApprovalRequest {
+        /// The request's id; the answer repeats it.
+        id: u64,
+        /// The control attachment that asks.
+        control: u64,
+        /// What the program calls itself: a claim, not an identity
+        /// (sanitised, at most [`crate::control::LABEL_MAX`] bytes).
+        label: String,
+        /// The process on the other end of a local connection.
+        pid: Option<u32>,
+        /// The user on the other end of a local connection.
+        uid: Option<u32>,
+        /// How the program reached the daemon.
+        transport: ControlTransport,
+        /// The name of the token it opened with, never the token.
+        token: Option<String>,
+        /// The pane the bytes are for (`None` for a token).
+        pane: Option<PaneId>,
+        /// What is asked.
+        kind: ApprovalKind,
+        /// Exactly the bytes that will be written, at most
+        /// [`crate::control::APPROVAL_BYTES_MAX`].
+        bytes: Vec<u8>,
+        /// SHA-256 of `bytes`, as the access log will hold it.
+        sha256: [u8; 32],
+        /// The pane these bytes were read from a moment ago, when the
+        /// daemon noticed (always `None` in this version).
+        replay_of: Option<PaneId>,
+        /// "Allow for this session" may be offered.
+        may_grant: bool,
+        /// Wall clock when the request ends unanswered, in milliseconds
+        /// since the Unix epoch.
+        expires_ms: u64,
+    },
+    /// Client → daemon: a person's answer to an `ApprovalRequest`
+    /// (feature `CONTROL`). It counts only from the connection the request
+    /// was sent to, while it may write; any other is ignored.
+    ApprovalAnswer {
+        /// The request's id.
+        id: u64,
+        /// The answer.
+        choice: ApprovalChoice,
+    },
+    /// Daemon → client: an approval prompt is no longer needed (feature
+    /// `CONTROL`); the client closes it.
+    ApprovalClosed {
+        /// The request's id.
+        id: u64,
+        /// Why.
+        why: ApprovalEnd,
+    },
     /// Daemon → client: the control attachments of the session the client
     /// is attached to (feature `CONTROL`). Sent when the list changes, and
     /// on attach when it is not empty. Never sent to a guest.
@@ -2327,6 +2383,9 @@ impl Message {
                 | ControlMsg::PaneWaited { .. }
                 | ControlMsg::PaneRun { .. }
                 | ControlMsg::PaneRan { .. }
+                | ControlMsg::ApprovalRequest { .. }
+                | ControlMsg::ApprovalAnswer { .. }
+                | ControlMsg::ApprovalClosed { .. }
                 | ControlMsg::ControlNotice { .. }
                 | ControlMsg::ControlKick { .. } => features::CONTROL,
                 ControlMsg::SharingStatusRequest | ControlMsg::SharingStatus { .. } => {

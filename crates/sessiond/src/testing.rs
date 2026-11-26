@@ -184,6 +184,10 @@ pub struct TestOptions {
     /// no configuration can name. Only the tests of this crate have it.
     #[cfg(test)]
     pub(crate) control_write: bool,
+    /// Shorter waits of the control calls for the access log and for a
+    /// person's answer. Only the tests of this crate have it.
+    #[cfg(test)]
+    pub(crate) control_waits: Option<crate::control::TestWaits>,
     /// Linux: serve the shared socket for other accounts under this base
     /// folder (never the real `/tmp`), with `share_resolver` for the names
     /// (`None`: every name is unknown). Without it the daemon has no
@@ -228,6 +232,8 @@ impl Default for TestOptions {
             handover: false,
             #[cfg(test)]
             control_write: false,
+            #[cfg(test)]
+            control_waits: None,
             share_base: None,
             share_resolver: None,
         }
@@ -436,7 +442,10 @@ impl TestDaemon {
         let control =
             crate::control::ControlSettings::from_config(&startup.config.sessiond.control);
         #[cfg(test)]
-        let control = control.with_test_write(o.control_write);
+        let control = crate::control::ControlSettings {
+            test_waits: o.control_waits,
+            ..control.with_test_write(o.control_write)
+        };
         let cfg = ActorConfig {
             limits,
             policy: o.policy.unwrap_or(SizePolicy::Smallest),
@@ -571,6 +580,7 @@ impl TestDaemon {
             ports.share = Some(Arc::clone(s) as Arc<dyn crate::sharing::SharePort>);
         }
         let share_watch = ports.share.clone().map(crate::sharing::ShareWatch::new);
+        let control_watch = crate::control::ControlWatch::default();
         // As `run_daemon`: hot reload of the services' configuration.
         let late_phase6 = services
             .as_ref()
@@ -585,6 +595,7 @@ impl TestDaemon {
                 &late,
                 &late_phase6,
                 share_watch,
+                control_watch.clone(),
             )
         } else {
             None
@@ -593,6 +604,7 @@ impl TestDaemon {
             .map_err(|e| DaemonError::Failed(e.to_string()))?;
         let handle = running.handle.clone();
         let _ = late.set(handle.clone());
+        control_watch.started(&handle);
         #[cfg(target_os = "linux")]
         let adopt = match handover {
             Some((startup, adopted)) => Some(

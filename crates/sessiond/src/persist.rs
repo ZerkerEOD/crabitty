@@ -1513,28 +1513,16 @@ impl Persist for FilePersist {
         }
     }
 
-    /// Waits for room in the access queue instead of dropping the record.
-    /// The queue is emptied by the log's own thread, so the wait ends as
-    /// soon as that thread wrote one line. `false` when there was no room
-    /// in `wait`, or the log is closed.
-    fn access_wait(&self, mut r: AccessRecord, wait: Duration) -> bool {
-        const STEP: Duration = Duration::from_millis(5);
+    /// Gives the record to the access queue if it has room, else back:
+    /// never waits, so the actor is never held by a full log.
+    fn access_try(&self, r: AccessRecord) -> crate::msg::Handed {
         let Some(tx) = lock(&self.access).as_ref().cloned() else {
-            return false;
+            return crate::msg::Handed::Closed;
         };
-        let until = Instant::now() + wait;
-        loop {
-            match tx.try_send(r) {
-                Ok(()) => return true,
-                Err(TrySendError::Disconnected(_)) => return false,
-                Err(TrySendError::Full(back)) => {
-                    if Instant::now() >= until {
-                        return false;
-                    }
-                    r = back;
-                    std::thread::sleep(STEP);
-                }
-            }
+        match tx.try_send(r) {
+            Ok(()) => crate::msg::Handed::Taken,
+            Err(TrySendError::Full(back)) => crate::msg::Handed::Full(back),
+            Err(TrySendError::Disconnected(_)) => crate::msg::Handed::Closed,
         }
     }
 }

@@ -252,7 +252,13 @@ impl crate::plugins::DaemonClients for Clients<'_> {
     }
 
     fn send(&self, conn: ConnId, m: Message) {
-        self.0.borrow().send_msg(conn, m);
+        let mut a = self.0.borrow_mut();
+        // A plugin's question shares the client's one prompt with a
+        // program's write: none is shown there until it is answered.
+        if let Message::Control(ControlMsg::ConfirmRequest(p)) = &m {
+            a.control_plugin_prompt(conn, p.id);
+        }
+        a.send_msg(conn, m);
     }
 
     fn notify(&self, plugin: &str, title: &str, body: &str, urgency: u8) {
@@ -1445,7 +1451,8 @@ impl Actor {
         host.serve(&clients);
     }
 
-    pub(super) fn confirm_answer(&self, conn: ConnId, id: u64, choice: ConfirmChoice) {
+    pub(super) fn confirm_answer(&mut self, conn: ConnId, id: u64, choice: ConfirmChoice) {
+        self.control_plugin_answered(conn, id);
         let Some(host) = &self.ports.host else { return };
         let role = self
             .attachment_role(conn)

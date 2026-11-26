@@ -27,8 +27,8 @@ use crabitty_session_proto::msg::{
 use crabitty_notify::{Event, EventKind, EventLimits};
 
 use crate::actor::Ports;
-use crate::control::ControlSettings;
-use crate::msg::{AccessAction, AccessRecord, ActorMsg, LaunchFacts, Persist};
+use crate::control::{ControlSettings, TestWaits};
+use crate::msg::{AccessAction, AccessRecord, ActorMsg, Handed, LaunchFacts, Persist};
 use crate::testing::{
     ScriptPanes, TestConn, TestDaemon, TestEvent, TestOptions, attach_params, eventually,
 };
@@ -69,9 +69,9 @@ impl Persist for Log {
     fn access(&self, r: AccessRecord) {
         self.records.lock().unwrap().push((r, None));
     }
-    fn access_wait(&self, r: AccessRecord, _wait: Duration) -> bool {
+    fn access_try(&self, r: AccessRecord) -> Handed {
         if self.full.load(Ordering::Acquire) {
-            return false;
+            return Handed::Full(r);
         }
         let given = r
             .control
@@ -80,15 +80,26 @@ impl Persist for Log {
             .zip(self.scripts.get())
             .map(|(p, s)| s.written(PaneId(p)).len());
         self.records.lock().unwrap().push((r, given));
-        true
+        Handed::Taken
     }
 }
 
 // ----------------------------------------------------------- daemons
 
+/// The waits of the daemons here: a write gives up on a full log after
+/// 300 ms, and on a person after 3 s.
+const WAITS: TestWaits = TestWaits {
+    log: Duration::from_millis(300),
+    approval: Duration::from_secs(3),
+};
+
 /// A daemon with scripted panes and the log above. `write`: the switch of
 /// the tests that grants the right to write without asking.
 fn daemon_with(write: bool, toml: &str) -> (TestDaemon, Arc<Log>) {
+    daemon_waits(write, toml, WAITS)
+}
+
+fn daemon_waits(write: bool, toml: &str, waits: TestWaits) -> (TestDaemon, Arc<Log>) {
     let log = Arc::new(Log::default());
     let persist: Arc<dyn Persist> = log.clone();
     let td = TestDaemon::start_with(TestOptions {
@@ -99,6 +110,7 @@ fn daemon_with(write: bool, toml: &str) -> (TestDaemon, Arc<Log>) {
             ..Ports::default()
         },
         control_write: write,
+        control_waits: Some(waits),
         ..TestOptions::default()
     })
     .unwrap();
@@ -623,9 +635,15 @@ fn the_log_keeps_the_text_only_when_the_owner_asked() {
 }
 
 #[test]
-fn a_write_that_needs_a_person_answers_no_approver_until_there_is_a_prompt() {
+fn a_write_that_needs_a_person_answers_no_approver_when_no_client_can_show_the_prompt() {
     let (td, log) = daemon(false);
-    let owner = td.connect();
+    // The only client attached did not offer the control calls: it cannot
+    // show the prompt, so it is never asked.
+    let owner = td.connect_as(
+        ClientKind::Gui,
+        features::OFFERED & !features::CONTROL,
+        Role::ReadWrite,
+    );
     let (_, p) = session(&owner, "work");
     let (c, _) = open(&td, "work", ALL).unwrap();
     assert_eq!(
@@ -1324,4 +1342,33 @@ fn the_switch_of_the_tests_cannot_come_from_a_configuration() {
     assert!(!r.unwrap().1.has(Rights::WRITE));
 }
 
+#[test]
+fn control_settings_reloaded_while_the_daemon_starts_are_not_lost() {
+    let (td, _) = daemon(false);
+    let _ = detached(&td, "work");
+    let watch = crate::control::ControlWatch::default();
+    let actor = OnceLock::new();
+    let off = ControlSettings {
+        enabled: false,
+        ..ControlSettings::default()
+    };
+    // A reload before the actor can be reached: kept, nothing posted.
+    watch.reloaded(&actor, off);
+    assert!(open(&td, "work", ALL).is_ok());
+    // The start posts it.
+    let _ = actor.set(td.handle().clone());
+    watch.started(td.handle());
+    eventually("the calls turned off", || {
+        matches!(open(&td, "work", ALL), Err((ErrorCode::Forbidden, _)))
+    });
+    // With the actor reachable, a reload is posted at once and nothing
+    // waits for a start.
+    watch.reloaded(&actor, ControlSettings::default());
+    eventually("the calls on again", || open(&td, "work", ALL).is_ok());
+    watch.started(td.handle());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(open(&td, "work", ALL).is_ok());
+}
+
+mod approve;
 mod calls;

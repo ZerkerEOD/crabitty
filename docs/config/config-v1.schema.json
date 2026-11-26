@@ -1794,7 +1794,8 @@
               "write_ask"
             ],
             "enabled": true,
-            "log_text": false
+            "log_text": false,
+            "session_grant": true
           },
           "description": "What programs that control a session, such as scripts and\nassistants, may do."
         },
@@ -1906,6 +1907,11 @@
         "log_text": {
           "default": false,
           "description": "Keep the start of the text that programs type into panes in the\naccess log, up to 2048 bytes of each. The log always keeps the\nlength and a fingerprint of the text.",
+          "type": "boolean"
+        },
+        "session_grant": {
+          "default": true,
+          "description": "When a program asks to type into a pane, also offer \"Allow for this\nsession\", which lets it type into that pane again without asking\nuntil it disconnects or the pane's program ends. When off, every\nwrite is asked for.",
           "type": "boolean"
         }
       },
@@ -2748,7 +2754,8 @@
             "write_ask"
           ],
           "enabled": true,
-          "log_text": false
+          "log_text": false,
+          "session_grant": true
         },
         "default_persistent": false,
         "dormant_days": 7,

@@ -87,10 +87,12 @@ fn no_configuration_grants_the_right_to_write_without_asking() {
                     enabled,
                     default_rights: default_rights.clone(),
                     log_text,
+                    session_grant: !log_text,
                 });
                 assert!(!s.grant().any(Rights::WRITE), "{pick}");
                 assert_eq!(s.grant().0, pick, "the three rights are the three low bits");
                 assert_eq!((s.enabled, s.log_text), (enabled, log_text));
+                assert_eq!(s.session_grant, !log_text);
             }
         }
     }

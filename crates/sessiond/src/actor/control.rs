@@ -11,17 +11,17 @@
 //! its rate, then the pane, then the access log, and only then the write.
 //! A pane of another session answers exactly as a pane that does not exist.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crabitty_core::layout::WindowId;
 use crabitty_session_proto::command::{CommandRows, Refusal};
 use crabitty_session_proto::control::{
-    Approval, CONTROLS_MAX, CaptureWhat, ControlInfo, ControlTransport, ReadCursor, Rights,
-    SEND_ASK_MAX, SEND_MAX, SendMode,
+    CONTROLS_MAX, CaptureWhat, ControlInfo, ControlTransport, ReadCursor, Rights, SEND_ASK_MAX,
+    SEND_MAX, SendMode,
 };
 use crabitty_session_proto::features;
-use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
 use crabitty_session_proto::msg::{
     ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, SessionTarget,
 };
@@ -41,6 +41,10 @@ pub(super) const OPEN_WAIT: Duration = Duration::from_secs(5);
 /// attachments at most this often. An open, a close and a kick are told at
 /// once.
 const NOTICE_EVERY: Duration = Duration::from_secs(1);
+/// A plugin question nobody answered keeps a client from being shown a
+/// write a little longer than the connection's gate does, so that the
+/// write is never sent while the gate would still drop it.
+const PLUGIN_PROMPT_SLACK: Duration = Duration::from_secs(1);
 
 const NOT_NEGOTIATED: &str = "the control calls were not negotiated";
 const CONTROL_OFF: &str = "control by other programs is turned off on this host";
@@ -80,6 +84,14 @@ struct Attachment {
     /// Per pane, the first row it may read without the right to read
     /// history.
     floors: HashMap<PaneId, control::calls::Floor>,
+    /// Its writes that are not written yet, in the order they came: the
+    /// first one goes on, the others wait behind it.
+    line: VecDeque<u32>,
+    /// The pause after a person denied its writes.
+    tired: control::approve::Tired,
+    /// The panes a person allowed it to write to for the session, with
+    /// the program (instance) that was running then.
+    grants: HashMap<PaneId, Instance>,
 }
 
 impl Attachment {
@@ -95,7 +107,7 @@ impl Attachment {
             opened_ms: self.opened_ms,
             writes: self.writes,
             last_write_ms: self.last_write_ms,
-            session_grants: 0,
+            session_grants: u16::try_from(self.grants.len()).unwrap_or(u16::MAX),
         }
     }
 
@@ -269,6 +281,12 @@ pub(super) struct Controls {
     runs: HashMap<PaneId, (u64, u32)>,
     /// When the waiting reads and waits look at their panes next.
     next_look: Option<Instant>,
+    /// The writes that wait for a person, by session.
+    asks: control::approve::Asks<(u64, u32)>,
+    /// The plugin questions open at a client (the plugin host's
+    /// `ConfirmRequest`), and since when: no write is shown there before
+    /// it is answered.
+    plugin_prompts: HashMap<ConnId, (u64, Instant)>,
 }
 
 impl Actor {
@@ -492,6 +510,9 @@ impl Actor {
             captures: HashMap::new(),
             calls: control::calls::Table::default(),
             floors: HashMap::new(),
+            line: VecDeque::new(),
+            tired: control::approve::Tired::default(),
+            grants: HashMap::new(),
         };
         let id = att.id;
         // What the connection subscribed to before it had rights is not
@@ -557,6 +578,9 @@ impl Actor {
     pub(super) fn control_conn_closed(&mut self, conn: ConnId) {
         self.ctl.side.remove(&conn);
         self.ctl.waiting.remove(&conn);
+        if self.ctl.plugin_prompts.remove(&conn).is_some() {
+            self.asks_pump();
+        }
         if let Some(id) = self.ctl.by_conn.get(&conn).copied() {
             self.control_close(id, None);
         }
@@ -765,130 +789,34 @@ impl Actor {
             self.call_error(conn, call, name, m);
             return;
         }
+        let room = self
+            .ctl
+            .by_conn
+            .get(&conn)
+            .and_then(|id| self.ctl.open.get(id))
+            .map(|a| a.calls.check(call, false));
+        if let Some(Err(e)) = room {
+            let (name, m) = e.refusal();
+            self.call_error(conn, call, name, m);
+            return;
+        }
         // 2. The rights, and 3. the rate.
         let now = Instant::now();
         let held = self.ctl.by_conn.get(&conn).copied();
         let checked = match held.and_then(|id| self.ctl.open.get_mut(&id)) {
-            Some(att) => att
-                .may_send(bytes.len(), now)
-                .map(|asks| (att.id, att.session, asks)),
+            Some(att) => att.may_send(bytes.len(), now).map(|_| att.id),
             None => Err((Refusal::Forbidden, NO_ATTACHMENT.to_owned())),
         };
-        let (id, session, asks) = match checked {
+        let id = match checked {
             Ok(v) => v,
             Err((name, m)) => {
                 self.call_error(conn, call, name, &m);
                 return;
             }
         };
-        // 4. The pane: one of this session, whose program still runs.
-        let Some(h) = self.control_pane(session, pane) else {
-            self.call_error(conn, call, Refusal::NotFound, NO_PANE);
-            return;
-        };
-        if self.pane_exited_now(pane) {
-            self.call_error(
-                conn,
-                call,
-                Refusal::PaneExited,
-                "the program in this pane has ended",
-            );
-            return;
-        }
-        let asked = bytes.len() as u64;
-        let out = {
-            let p = h.pane();
-            let t = p.lock();
-            control::encode_send(&t, mode, bytes)
-        };
-        let out = match out {
-            Ok(out) => out,
-            Err(e) => {
-                self.control_refused(
-                    id,
-                    Refusal::Invalid,
-                    ControlAccess {
-                        pane: Some(pane.0),
-                        bytes: Some(asked),
-                        ..ControlAccess::default()
-                    },
-                );
-                self.call_error(conn, call, Refusal::Invalid, e.message());
-                return;
-            }
-        };
-        let more = ControlAccess {
-            pane: Some(pane.0),
-            bytes: Some(out.len() as u64),
-            sha256: Some(control::sha256_hex(&out)),
-            ..ControlAccess::default()
-        };
-        // 6. A person has to allow it, and this build has no way to ask.
-        if asks {
-            self.control_refused(
-                id,
-                Refusal::NoApprover,
-                ControlAccess {
-                    approval: Some(Refusal::NoApprover.name()),
-                    ..more
-                },
-            );
-            self.call_error(
-                conn,
-                call,
-                Refusal::NoApprover,
-                "nobody is there to allow this write",
-            );
-            return;
-        }
-        // 8. The access log first. A write it cannot take is not made.
-        let (text, text_cut) = if self.cfg.control.log_text {
-            let (text, cut) = control::log_text(&out);
-            (Some(text), cut.then_some(true))
-        } else {
-            (None, None)
-        };
-        let record = self.ctl.open.get(&id).map(|att| {
-            att.record(
-                AccessAction::ControlSend,
-                None,
-                ControlAccess {
-                    approval: Some(Approval::NotNeeded.name()),
-                    text,
-                    text_cut,
-                    ..more
-                },
-            )
-        });
-        let logged = match (&self.ports.persist, record) {
-            (Some(p), Some(r)) => p.access_wait(r, control::LOG_WAIT),
-            _ => false,
-        };
-        if !logged {
-            self.call_error(
-                conn,
-                call,
-                Refusal::Failed,
-                "the access log cannot take the record; nothing was written",
-            );
-            return;
-        }
-        // 9. The bytes, in one piece.
-        let written = u32::try_from(out.len()).unwrap_or(u32::MAX);
-        h.write(out);
-        self.send(
-            conn,
-            ControlMsg::PaneSent {
-                call,
-                written,
-                approval: Approval::NotNeeded,
-            },
-        );
-        if let Some(att) = self.ctl.open.get_mut(&id) {
-            att.writes = att.writes.saturating_add(1);
-            att.last_write_ms = Some(now_ms());
-        }
-        self.control_notice_soon(session);
+        // The rest in the order of the writes of this attachment: the
+        // pane, a person, the access log, the bytes.
+        self.write_arrived(id, call, pane, write::What::Send { mode, bytes });
     }
 
     /// A write that was refused after its pane was found.
@@ -1165,10 +1093,27 @@ impl Actor {
         #[cfg(test)]
         let s = ControlSettings {
             test_write: self.cfg.control.test_write,
+            test_waits: self.cfg.control.test_waits,
             ..s
         };
         self.cfg.control = s;
         self.h.set_control_offered(s.enabled);
+        if !s.session_grant {
+            // "Allow for this session" was turned off: what was allowed
+            // that way ends now, so that every write is asked for again.
+            let mut changed = Vec::new();
+            for att in self.ctl.open.values_mut() {
+                if !att.grants.is_empty() {
+                    att.grants.clear();
+                    if !changed.contains(&att.session) {
+                        changed.push(att.session);
+                    }
+                }
+            }
+            for sid in changed {
+                self.control_notice(sid);
+            }
+        }
         if s.enabled {
             return;
         }
@@ -1219,6 +1164,17 @@ impl Actor {
             self.control_log(r);
         }
         self.calls_due(now);
+        // Plugin questions nobody answered free their client after the
+        // gate of the connection reopened.
+        let expiry = crate::credits::PROMPT_GATE_EXPIRY + PLUGIN_PROMPT_SLACK;
+        let before = self.ctl.plugin_prompts.len();
+        self.ctl
+            .plugin_prompts
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < expiry);
+        if self.ctl.plugin_prompts.len() != before {
+            self.asks_pump();
+        }
+        self.asks_due(now);
     }
 
     /// When [`Self::control_timers`] next has something to do.
@@ -1236,11 +1192,19 @@ impl Actor {
             .chain(self.ctl.owed.values().copied())
             .chain(sums)
             .chain(self.calls_deadline())
+            .chain(self.ctl.asks.deadline())
+            .chain(
+                self.ctl
+                    .plugin_prompts
+                    .values()
+                    .map(|(_, at)| *at + crate::credits::PROMPT_GATE_EXPIRY + PLUGIN_PROMPT_SLACK),
+            )
             .min()
     }
 }
 
 mod calls;
+mod write;
 
 #[cfg(test)]
 mod tests;

@@ -83,6 +83,8 @@ fn the_hello_is_a_phones_with_frames_by_route() {
         crabitty_session_proto::msg::ClientKind::Mobile
     );
     assert_ne!(h.features & features::CHANNELS_UNATTACHED, 0);
+    // No approval prompt on a phone: it is never the one asked.
+    assert_eq!(h.features & features::CONTROL, 0);
     assert_eq!(h.max_frame, 256 * 1024);
     info.hosted = true;
     assert_eq!(hello(&info).max_frame, 64 * 1024);

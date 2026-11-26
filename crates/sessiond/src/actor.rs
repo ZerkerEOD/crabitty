@@ -767,7 +767,20 @@ impl Actor {
             ActorMsg::Shutdown(r) => {
                 self.stop.get_or_insert(r);
             }
+            #[cfg(test)]
+            ActorMsg::TestRole(conn, role) => {
+                if let Some(slot) = self
+                    .attached
+                    .get(&conn)
+                    .and_then(|c| self.clients.get_mut(c))
+                {
+                    slot.role = role;
+                }
+            }
         }
+        // A person who was asked to allow a write and went away, or may no
+        // longer write, is not waited for.
+        self.asks_check();
     }
 
     fn plugin_msg(&mut self, m: crate::msg::PluginMsg) {
@@ -1497,6 +1510,7 @@ impl Actor {
                 max_output,
             } => self.pane_run(conn, call, pane, &command, timeout_ms, max_output),
             ControlMsg::CallCancel { call } => self.call_cancel(conn, call),
+            ControlMsg::ApprovalAnswer { id, choice } => self.approval_answer(conn, id, choice),
             ControlMsg::ControlKick { control } => self.control_kick(conn, control),
             // Sharing with other accounts: the owner's status.
             ControlMsg::SharingStatusRequest => self.share_status(conn),
@@ -3909,6 +3923,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     });
     ports.share = share_port(&startup.config, &server);
     let share = ports.share.clone().map(crate::sharing::ShareWatch::new);
+    let control_watch = crate::control::ControlWatch::default();
     let watcher = watch_config(
         sources,
         startup.config.clone(),
@@ -3918,6 +3933,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         &late,
         &services.phase6,
         share.clone(),
+        control_watch.clone(),
     );
     let startup_listen = startup.config.sessiond.listen.clone();
     let startup_config = startup.config.clone();
@@ -3931,6 +3947,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     let running = start(cfg, ports, factory, Some(listener), Arc::clone(&server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
     let _ = late.set(running.handle.clone());
+    control_watch.started(&running.handle);
     if let Some(s) = &share {
         s.started(
             &running.handle,
@@ -4156,6 +4173,7 @@ pub fn watch_config(
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
     phase6: &Phase6Wiring,
     share: Option<crate::sharing::ShareWatch>,
+    control: crate::control::ControlWatch,
 ) -> Option<crabitty_config::Watcher> {
     let name = crabitty_brand::SESSION_BINARY_NAME;
     let late = Arc::clone(late);
@@ -4223,10 +4241,12 @@ pub fn watch_config(
             if let Some(s) = &share {
                 s.reloaded(&late, config.sharing.accounts.clone());
             }
+            // The control settings: posted, or kept for the daemon's start.
+            control.reloaded(
+                &late,
+                crate::control::ControlSettings::from_config(&config.sessiond.control),
+            );
             if let Some(h) = late.get() {
-                h.post(ActorMsg::ControlSettings(
-                    crate::control::ControlSettings::from_config(&config.sessiond.control),
-                ));
                 h.post(ActorMsg::ConfigReloaded);
             }
         }

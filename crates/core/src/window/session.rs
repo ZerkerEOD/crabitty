@@ -1258,6 +1258,10 @@ impl TerminalWindow {
             | SessionUpdate::ChannelOpened(_)
             | SessionUpdate::ChannelData { .. }
             | SessionUpdate::ChannelClosed { .. } => false,
+            // The window has no approval prompt yet, so its link does not
+            // offer the control calls and is never asked. Should one come,
+            // nothing is allowed: it is left to time out.
+            SessionUpdate::Approval(_) | SessionUpdate::ApprovalClosed { .. } => false,
         }
     }
 
