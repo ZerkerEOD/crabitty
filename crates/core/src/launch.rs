@@ -259,6 +259,9 @@ pub struct ImportTheme {
 }
 
 /// What `main` should do.
+// Made once per process and matched at once: boxing the options would
+// only move them.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Invocation {
     /// Open a window.
