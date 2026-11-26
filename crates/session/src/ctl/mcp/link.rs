@@ -47,7 +47,7 @@ type Reply = Sender<Result<ControlMsg, CtlError>>;
 enum Cmd {
     Call {
         call: u32,
-        msg: ControlMsg,
+        msg: Box<ControlMsg>,
         reply: Reply,
     },
     Cancel(u32),
