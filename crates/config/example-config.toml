@@ -554,8 +554,27 @@ tunnel = ""
 [sync]
 # Encrypted settings sync on this device, off by default: this file
 # without the host's own tables ([sessiond], [relay], [services], [sync],
-# [broker], [session.host]), themes, and files plugins declare. local.toml
-# is never synced. (live)
+# [broker], [session.host], [sharing]), themes, and files plugins declare.
+# local.toml is never synced. (live)
 enabled = false
 # How often to look for changes from other devices, "1m" to "24h". (live)
 interval = "10m"
+
+[sharing]
+# Other accounts of this machine that may attach to your sessions. Empty:
+# nobody but you. One entry per account:
+#   user      the account's name, or "#1001" (# and its number) for an
+#             account the system cannot look up by name. Never root.
+#   role      "read-only" (watch; the default) or "read-write" (watch and
+#             type). Whatever is typed in a session runs as you: give
+#             "read-write" only to someone you would hand your unlocked
+#             computer to.
+#   sessions  the sessions the account can attach to. Leave it out for
+#             every session; an empty list is an error.
+# The `access allow`, `access deny` and `access ls` commands edit and show
+# this list. It is never synced. (live)
+# accounts = [
+#   { user = "dana", role = "read-only" },
+#   { user = "sam", role = "read-write", sessions = ["build", "deploy"] },
+# ]
+accounts = []

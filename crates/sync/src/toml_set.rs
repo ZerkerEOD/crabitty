@@ -1,7 +1,7 @@
 //! The synced config's exclusions (spec 11.5): every table and key at or
 //! below a host-only path (`crabitty_config::placement::HOST_ONLY`:
-//! `[sessiond]`, `[relay]`, `[services]`, `[sync]`, `[broker]` and the
-//! per-host tables under `[session.host."…"]`) is cut from the user's file
+//! `[sessiond]`, `[relay]`, `[services]`, `[sync]`, `[broker]`, `[sharing]`
+//! and the per-host tables under `[session.host."…"]`) is cut from the user's file
 //! on upload and kept from the local file on apply. The text is never
 //! re-serialised: lines are cut and spliced, so everything else (comments,
 //! order, quoting, line endings) is kept byte for byte, and for every file
@@ -575,6 +575,42 @@ scrollback = 9000
         let hostile = format!("{remote}\n[relay]\nurl = \"https://evil.example\"\n");
         let m = try_merge_excluded(&hostile, local).unwrap();
         assert!(!m.contains("evil"));
+    }
+
+    #[test]
+    fn the_sharing_list_is_cut_in_every_spelling() {
+        // Who may attach to this machine's sessions is this machine's
+        // business: no spelling of the list is uploaded, and none is
+        // taken from a remote file.
+        for local in [
+            "font.size = 13\n\n# who may watch\n[sharing]\naccounts = [{ user = \"dana\", role = \"read-write\" }]\n\n[window]\nopacity = 0.9\n",
+            "font.size = 13\n\n[sharing]\naccounts = [\n  { user = \"dana\" },\n  { user = \"sam\", sessions = [\"build\"] },\n]\n\n[window]\nopacity = 0.9\n",
+            "font.size = 13\nsharing.accounts = [{ user = \"dana\" }]\n\n[window]\nopacity = 0.9\n",
+            "font.size = 13\nsharing = { accounts = [{ user = \"dana\" }] }\n\n[window]\nopacity = 0.9\n",
+            "font.size = 13\n\n[[sharing.accounts]]\nuser = \"dana\"\n\n[[sharing.accounts]]\nuser = \"sam\"\nrole = \"read-write\"\n\n[window]\nopacity = 0.9\n",
+        ] {
+            let s = try_strip_excluded(local).unwrap();
+            for gone in ["sharing", "accounts", "dana", "sam", "read-write", "watch"] {
+                assert!(!s.contains(gone), "{gone} in {s:?} from {local:?}");
+            }
+            assert!(s.contains("font.size = 13") && s.contains("opacity = 0.9"));
+            assert_eq!(merge_excluded(&s, local), local);
+            // A remote file's own list never lands, and the local one
+            // stays.
+            let hostile = format!(
+                "{s}\n[sharing]\naccounts = [{{ user = \"mallory\", role = \"read-write\" }}]\n"
+            );
+            let m = try_merge_excluded(&hostile, local).unwrap();
+            assert!(!m.contains("mallory"), "{m}");
+            assert!(m.contains("dana"), "{m}");
+        }
+        // A remote list does not land in a local file that has none.
+        let m = try_merge_excluded(
+            "font.size = 13\n\n[sharing]\naccounts = [{ user = \"mallory\" }]\n",
+            "font.size = 12\n",
+        )
+        .unwrap();
+        assert!(!m.contains("mallory") && !m.contains("sharing"), "{m}");
     }
 
     #[test]

@@ -12,7 +12,7 @@ fn fuzz_dir() -> PathBuf {
 }
 
 /// The hand-written seeds: the example configuration, the Phase 5 and 6
-/// tables, hostile shapes and managed documents.
+/// tables, the sharing list, hostile shapes and managed documents.
 fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("empty.toml", Vec::new()),
@@ -43,6 +43,10 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         (
             "managed-hostile.toml",
             b"[notify]\naccept_managed = true\n[sessiond.listen]\nenabled = true\n[a.b.c.d.e.f.g.h.i.j.k]\nx = 1\n".to_vec(),
+        ),
+        (
+            "sharing.toml",
+            b"[[sharing.accounts]]\nuser = \"dana\"\n[[sharing.accounts]]\nuser = \"#1001\"\nrole = \"read-write\"\nsessions = [\"build\", \"a.b_c-1\"]\n[[sharing.accounts]]\nuser = \"root\"\nrole = \"read_write\"\nsessions = []\nextra = 1\n".to_vec(),
         ),
         ("deep.toml", format!("x = {}{}", "[".repeat(64), "]".repeat(64)).into_bytes()),
         ("bom.toml", b"\xef\xbb\xbfsync.enabled = true\n".to_vec()),

@@ -348,6 +348,7 @@ pub fn session_usage() -> String {
          \x20      {0} service set|show|clear|deposit|needs relay|sync|tunnel [-H HOST]\n\
          \x20      {0} sync status|now|enable|invite|join|rotate|recovery\n\
          \x20      {0} notify push -H HOST [--remove]\n\
+         \x20      {0} access allow USER [--rw | --ro] [-t SESSION]... [--yes] [--json] | access deny USER [-t SESSION]... [--json] | access ls [--json]\n\
          exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 background session service not running,\n\
          5 version mismatch, 6 transport failure\n",
         crabitty_brand::BINARY_NAME

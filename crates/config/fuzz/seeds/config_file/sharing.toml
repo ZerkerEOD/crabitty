@@ -1,0 +1,11 @@
+[[sharing.accounts]]
+user = "dana"
+[[sharing.accounts]]
+user = "#1001"
+role = "read-write"
+sessions = ["build", "a.b_c-1"]
+[[sharing.accounts]]
+user = "root"
+role = "read_write"
+sessions = []
+extra = 1

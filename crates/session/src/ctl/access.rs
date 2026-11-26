@@ -1,0 +1,1936 @@
+//! `ctl access allow | deny | ls`: the list of other accounts of this
+//! machine that may attach to the owner's sessions (`[sharing]` in the
+//! config, [`crabitty_config::sharing`]).
+//!
+//! - `allow USER [--rw | --ro] [-t SESSION]... [--yes] [--json]`: adds an
+//!   entry or changes one. USER must be an account of this machine. Giving
+//!   an account the right to type prints what that means and asks for the
+//!   word `yes` first.
+//! - `deny USER [-t SESSION]... [--json]`: removes an entry, or session
+//!   names from it. It never widens: removing the last name removes the
+//!   entry.
+//! - `ls [--json]`: the list, where it comes from, and the state of each
+//!   entry.
+//!
+//! The commands edit a config file with the lossless editor, as `sync
+//! enable` does: `local.toml` when it holds the list, else the user file
+//! when it holds the list, else a new list in `local.toml`. A file that
+//! cannot be written fails the command with nothing written; the list is
+//! never moved to another file behind the owner's back.
+//!
+//! What the session daemon does with the list (who is attached, the
+//! shared socket) comes from [`sharing_status`], which a later version of
+//! the daemon answers; until then the commands say so.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use crabitty_config::edit::{self, Edit, EditError, FileStamp};
+use crabitty_config::sharing::{
+    self, AccountState, Lookup, ROOT_REFUSED, ResolvedAccount, ShareRole, SharedAccount,
+};
+use crabitty_config::{LOCAL_FILE_NAME, Layer, Severity};
+use crabitty_core::launch::exit_code;
+use crabitty_session_client::ClientError;
+use crabitty_session_proto::text::sanitize;
+use crabitty_session_transport::TransportError;
+
+use super::pair::common::{self, Args, Connect, Daemon};
+use super::port;
+use super::run::Console;
+
+pub(super) fn usage() -> String {
+    format!(
+        "usage: {0} access allow USER [--rw | --ro] [-t SESSION]... [--yes] [--json]\n       \
+         {0} access deny USER [-t SESSION]... [--json]\n       \
+         {0} access ls [--json]\n       \
+         (USER: an account of this computer, or # and its number, such as '#1001')",
+        crabitty_brand::BINARY_NAME
+    )
+}
+
+/// An `access` command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Op {
+    /// `allow`: `role` is `--rw` or `--ro` when given.
+    Allow {
+        user: String,
+        role: Option<ShareRole>,
+        sessions: Vec<String>,
+        yes: bool,
+    },
+    /// `deny`.
+    Deny { user: String, sessions: Vec<String> },
+    /// `ls`.
+    Ls,
+}
+
+/// Parses the words after `access`: the operation and `--json`.
+pub(crate) fn parse(args: &[OsString]) -> Result<(Op, bool), String> {
+    let mut w = Args::new(args)?;
+    let Some(sub) = w.next() else {
+        return Err("access: allow, deny or ls".into());
+    };
+    if !matches!(sub.as_str(), "allow" | "deny" | "ls" | "list") {
+        return Err(format!("unknown subcommand {sub:?}"));
+    }
+    let (mut json, mut yes) = (false, false);
+    let mut role = None;
+    let mut sessions: Vec<String> = Vec::new();
+    let mut pos: Vec<String> = Vec::new();
+    while let Some(a) = w.next() {
+        match a.as_str() {
+            "--json" => json = true,
+            "-t" if sub != "ls" && sub != "list" => {
+                let name = w.value("-t")?;
+                if let Some(e) = sharing::session_name_error(&name) {
+                    return Err(format!("-t {name:?}: {e}"));
+                }
+                if !sessions.contains(&name) {
+                    sessions.push(name);
+                }
+            }
+            "--rw" | "--ro" if sub == "allow" => {
+                let r = if a == "--rw" {
+                    ShareRole::ReadWrite
+                } else {
+                    ShareRole::ReadOnly
+                };
+                if role.is_some_and(|old| old != r) {
+                    return Err("--rw and --ro exclude each other".into());
+                }
+                role = Some(r);
+            }
+            "--yes" | "-y" if sub == "allow" => yes = true,
+            o if o.starts_with('-') => return Err(common::unexpected(o)),
+            o => pos.push(o.to_owned()),
+        }
+    }
+    let user = |pos: &[String]| -> Result<String, String> {
+        let [user] = pos else {
+            return Err(format!("access {sub}: one account expected"));
+        };
+        match sharing::account_error(user) {
+            Some(e) => Err(format!("{user:?}: {e}")),
+            None => Ok(user.clone()),
+        }
+    };
+    let op = match sub.as_str() {
+        "allow" => Op::Allow {
+            user: user(&pos)?,
+            role,
+            sessions,
+            yes,
+        },
+        "deny" => Op::Deny {
+            user: user(&pos)?,
+            sessions,
+        },
+        _ => {
+            if !pos.is_empty() {
+                return Err(format!("access ls: unexpected {:?}", pos[0]));
+            }
+            Op::Ls
+        }
+    };
+    Ok((op, json))
+}
+
+/// The config files the list can live in.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Files {
+    /// The system file.
+    pub system: Option<PathBuf>,
+    /// The user file.
+    pub user: Option<PathBuf>,
+    /// `local.toml` beside the user file.
+    pub local: Option<PathBuf>,
+}
+
+/// What the commands work with besides the console and the daemon.
+pub(crate) struct Env<'a> {
+    pub files: Files,
+    /// How account names become uids.
+    pub lookup: Lookup,
+    /// This account's uid (`None` where there is none).
+    pub own_uid: Option<u32>,
+    /// `std::env::consts::OS`.
+    pub os: &'a str,
+    /// Whether this account's user manager stays after logout
+    /// ([`Lookup::lingering`]); `None` when that cannot be told.
+    pub lingering: &'a dyn Fn(u32) -> Option<bool>,
+}
+
+pub(crate) fn main(args: &[OsString]) -> ExitCode {
+    let (op, json) = match parse(args) {
+        Ok(v) => v,
+        Err(e) => return common::usage_error(&e, &usage()),
+    };
+    let sources = crabitty_config::Sources::platform_default(None);
+    let lookup = Lookup::system();
+    let linger_lookup = lookup.clone();
+    let lingering = move |uid: u32| linger_lookup.lingering(uid);
+    let env = Env {
+        files: Files {
+            system: sources.system.clone(),
+            user: sources.user.clone(),
+            local: sources.local_file(),
+        },
+        lookup,
+        own_uid: sharing::own_uid(),
+        os: std::env::consts::OS,
+        lingering: &lingering,
+    };
+    common::with_console(|con| run(&op, json, &env, &common::Live, con))
+}
+
+/// Why sharing is not offered on `os` (a `std::env::consts::OS` value), or
+/// `None` on Linux.
+pub(crate) fn platform_refusal(os: &str) -> Option<String> {
+    let name = match os {
+        "linux" => return None,
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "ios" => "iOS",
+        "android" => "Android",
+        "freebsd" => "FreeBSD",
+        "openbsd" => "OpenBSD",
+        "netbsd" => "NetBSD",
+        "dragonfly" => "DragonFly BSD",
+        "illumos" => "illumos",
+        "solaris" => "Solaris",
+        other => other,
+    };
+    Some(format!(
+        "Sharing sessions with other accounts is not available on {name} yet."
+    ))
+}
+
+/// Runs an `access` command; returns the exit status (spec 8.4's
+/// meanings: 0 success, also when nothing had to change; 1 failure; 2
+/// usage).
+pub(crate) fn run(
+    op: &Op,
+    json: bool,
+    env: &Env<'_>,
+    c: &dyn Connect,
+    con: &mut Console<'_>,
+) -> u8 {
+    if let Some(m) = platform_refusal(env.os) {
+        return fail(con, exit_code::FAILURE, &m);
+    }
+    let Some(own_uid) = env.own_uid else {
+        return fail(
+            con,
+            exit_code::FAILURE,
+            "This account's number could not be found.",
+        );
+    };
+    match op {
+        Op::Ls => ls(env, own_uid, json, c, con),
+        Op::Allow {
+            user,
+            role,
+            sessions,
+            yes,
+        } => allow(env, own_uid, json, con, user, *role, sessions, *yes),
+        Op::Deny { user, sessions } => deny(env, own_uid, json, con, user, sessions),
+    }
+}
+
+fn fail(con: &mut Console<'_>, code: u8, msg: &str) -> u8 {
+    common::fail(con, code, msg)
+}
+
+// ============================================================ the files
+
+/// One config file as read: its text's stamp and, when it holds
+/// `sharing.accounts`, the list.
+#[derive(Clone, Debug)]
+struct Read {
+    path: PathBuf,
+    stamp: Option<FileStamp>,
+    /// `Some` when the file holds `sharing.accounts`.
+    list: Option<Vec<SharedAccount>>,
+}
+
+/// A config file that cannot be used.
+#[derive(Clone, Debug)]
+struct Broken {
+    path: PathBuf,
+    /// 1-based line; 0 when the problem is not on a line.
+    line: u32,
+    message: String,
+}
+
+impl Broken {
+    /// "The config file has an error (FILE, line N)." or "FILE cannot be
+    /// read: REASON."
+    fn text(&self) -> String {
+        let file = shown(&self.path);
+        if self.line > 0 {
+            format!("The config file has an error ({file}, line {}).", self.line)
+        } else {
+            format!("{file} cannot be read: {}.", clean(&self.message))
+        }
+    }
+}
+
+/// A path for the terminal.
+fn shown(path: &Path) -> String {
+    sanitize(&path.display().to_string(), 4096)
+}
+
+fn clean(s: &str) -> String {
+    common::clean(s.trim_end_matches('.'))
+}
+
+fn read_file(path: &Path, layer: Layer) -> Result<Read, Broken> {
+    let broken = |line: u32, message: String| Broken {
+        path: path.to_path_buf(),
+        line,
+        message,
+    };
+    let file = edit::read_config_file(path).map_err(|e| match e {
+        EditError::Unparsable(m) => broken(1, m),
+        e => broken(0, e.to_string()),
+    })?;
+    if file.stamp.is_none() {
+        return Ok(Read {
+            path: path.to_path_buf(),
+            stamp: None,
+            list: None,
+        });
+    }
+    let loaded = crabitty_config::parse_str(&file.text, layer).map_err(|r| {
+        let d = r
+            .diagnostics
+            .iter()
+            .find(|d| d.severity == Severity::Error)
+            .or(r.diagnostics.first());
+        match d {
+            Some(d) => broken(d.line.max(1), d.message.clone()),
+            None => broken(1, "the file does not load".into()),
+        }
+    })?;
+    let holds = edit::parse_table(&file.text)
+        .is_some_and(|t| edit::lookup(&t, "sharing.accounts").is_some());
+    Ok(Read {
+        path: path.to_path_buf(),
+        stamp: file.stamp,
+        list: holds.then_some(loaded.config.sharing.accounts),
+    })
+}
+
+/// Where the list is.
+#[derive(Clone, Debug)]
+struct Place {
+    /// The file the commands write (6.7): `local.toml` when it holds the
+    /// list, else the user file when it holds it, else `local.toml`.
+    target: Read,
+    /// The file the list in force comes from; `None` when no file has
+    /// one (the list is empty).
+    source: Option<PathBuf>,
+    /// The list in force.
+    list: Vec<SharedAccount>,
+    /// The user file, when it has a list that `local.toml`'s hides.
+    hidden: Option<PathBuf>,
+}
+
+fn locate(files: &Files) -> Result<Place, Broken> {
+    let read = |p: &Option<PathBuf>, layer: Layer| -> Result<Option<Read>, Broken> {
+        p.as_deref().map(|p| read_file(p, layer)).transpose()
+    };
+    let system = read(&files.system, Layer::System)?;
+    let user = read(&files.user, Layer::User)?;
+    let local = read(&files.local, Layer::Local)?;
+    let Some(local) = local else {
+        return Err(Broken {
+            path: files.user.clone().unwrap_or_default(),
+            line: 0,
+            message: "there is no folder for the config file".into(),
+        });
+    };
+    let holds = |r: &Option<Read>| r.as_ref().is_some_and(|r| r.list.is_some());
+    let hidden = (local.list.is_some() && holds(&user))
+        .then(|| user.as_ref().map(|u| u.path.clone()))
+        .flatten();
+    // The list in force: an array replaces the one of the layer below.
+    let in_force = [Some(&local), user.as_ref(), system.as_ref()]
+        .into_iter()
+        .flatten()
+        .find(|r| r.list.is_some());
+    let (source, list) = match in_force {
+        Some(r) => (Some(r.path.clone()), r.list.clone().unwrap_or_default()),
+        None => (None, Vec::new()),
+    };
+    let target = if local.list.is_none() && holds(&user) {
+        user.clone().unwrap_or(local)
+    } else {
+        local
+    };
+    Ok(Place {
+        target,
+        source,
+        list,
+        hidden,
+    })
+}
+
+/// Writes `list` to the target file. Nothing is written when the write
+/// fails; the error says why.
+fn save(place: &Place, list: &[SharedAccount]) -> Result<(), String> {
+    if let Some(e) = sharing::accounts_error(list) {
+        return Err(e);
+    }
+    // Always the whole list, never a removed key: without the key in
+    // `local.toml`, a list in the user file would count again.
+    let edit = Edit::set("sharing.accounts", sharing::accounts_value(list));
+    edit::write_user_file(&place.target.path, place.target.stamp, &[edit])
+        .map(|_| ())
+        .map_err(|e| match e {
+            // The editor's own words: why the new text would not load, or
+            // that a list written as `[[sharing.accounts]]` is left to the
+            // hand.
+            EditError::Invalid(m) => m,
+            e => e.to_string(),
+        })
+}
+
+// ============================================================ the daemon
+
+/// The shared socket as the daemon reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // built by `sharing_status` once the daemon answers
+pub(crate) enum SocketState {
+    /// Listening at this path.
+    Listening(String),
+    /// No socket: the list is empty.
+    Off,
+    /// The socket could not be made; the reason.
+    Failed(String),
+}
+
+/// One attachment of another account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // built by `sharing_status` once the daemon answers
+pub(crate) struct Attachment {
+    pub session: String,
+    pub role: ShareRole,
+    pub pid: Option<u32>,
+    pub since_ms: u64,
+}
+
+/// What the daemon reports about sharing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // built by `sharing_status` once the daemon answers
+pub(crate) struct SharingStatus {
+    pub socket: SocketState,
+    /// The attachments of each uid; a uid that is not here has none.
+    pub attached: Vec<(u32, Vec<Attachment>)>,
+}
+
+impl SharingStatus {
+    fn of(&self, uid: Option<u32>) -> Vec<Attachment> {
+        uid.and_then(|u| self.attached.iter().find(|(x, _)| *x == u))
+            .map(|(_, a)| a.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The daemon's sharing state over the private socket. The daemon of this
+/// version has no request for it, so the answer is always `None`; the
+/// version that adds the request fills this in, and nothing else here has
+/// to change.
+pub(crate) fn sharing_status(d: &mut dyn Daemon) -> Option<SharingStatus> {
+    let _ = d;
+    None
+}
+
+/// What could be learnt from the local daemon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Live {
+    /// No daemon runs.
+    NotRunning,
+    /// A daemon may run but could not be asked; the reason.
+    Unreachable(String),
+    /// A daemon runs and does not report the sharing state.
+    Silent,
+    /// The daemon's report.
+    Known(SharingStatus),
+}
+
+/// Asks the local daemon, without starting one.
+fn probe(c: &dyn Connect) -> Live {
+    match c.connect(None, false) {
+        Err(ClientError::Transport(TransportError::NotRunning)) => Live::NotRunning,
+        Err(e) => Live::Unreachable(port::message_for(&e)),
+        Ok(mut d) => match sharing_status(&mut *d) {
+            Some(s) => Live::Known(s),
+            None => Live::Silent,
+        },
+    }
+}
+
+// ============================================================ words
+
+fn role_word(r: ShareRole) -> &'static str {
+    r.as_str()
+}
+
+/// "watch" or "watch and type in".
+fn verb(r: ShareRole) -> &'static str {
+    match r {
+        ShareRole::ReadOnly => "watch",
+        ShareRole::ReadWrite => "watch and type in",
+    }
+}
+
+fn names(list: &[String]) -> String {
+    list.join(", ")
+}
+
+/// "dana can now watch every session of yours on this machine." and its
+/// forms.
+fn can(e: &SharedAccount, now: &str) -> String {
+    match &e.sessions {
+        None => format!(
+            "{} can {now}{} every session of yours on this machine.",
+            e.user,
+            verb(e.role)
+        ),
+        Some(s) => format!(
+            "{} can {now}{} these sessions: {}.",
+            e.user,
+            verb(e.role),
+            names(s)
+        ),
+    }
+}
+
+/// The warning before an account may type (R5).
+fn typing_warning(user: &str, sessions: Option<&[String]>) -> String {
+    let first = match sessions {
+        None => format!("{user} will be able to type in your sessions."),
+        Some(s) => format!(
+            "{user} will be able to type in these sessions: {}.",
+            names(s)
+        ),
+    };
+    let mut t = format!(
+        "{first}\n\nWhatever is typed there runs as you. {user} will be able to read, change and \
+         delete your\nfiles, use your saved logins and SSH keys, and start programs that keep \
+         running after you\ntake the access away. Taking the access away later does not undo \
+         anything already done.\n"
+    );
+    if sessions.is_some() {
+        t.push_str(
+            "This is not limited to those sessions: a program started there can do anything \
+             you can.\n",
+        );
+    }
+    t.push_str("\nGive this only to someone you would hand your unlocked computer to.\n\n");
+    t
+}
+
+/// The text of an entry's state in `ls`.
+fn state_text(state: AccountState) -> &'static str {
+    match state {
+        AccountState::Active => "",
+        AccountState::NoSuchAccount => "no such account",
+        AccountState::Duplicate => "listed twice, this entry is not used",
+        AccountState::OwnAccount => "that is this account",
+        AccountState::Root => "root can already read every session; not used",
+        AccountState::LookupFailed => "could not be looked up",
+    }
+}
+
+fn account_json(user: &str, uid: Option<u32>, e: &SharedAccount) -> serde_json::Value {
+    serde_json::json!({
+        "user": user,
+        "uid": uid,
+        "role": role_word(e.role),
+        "sessions": e.sessions,
+    })
+}
+
+fn print_json(con: &mut Console<'_>, v: &serde_json::Value) {
+    let _ = writeln!(con.out, "{v}");
+}
+
+// ============================================================ allow
+
+/// Reads one answer line from standard input (at most 64 bytes kept).
+fn read_answer(con: &mut Console<'_>) -> String {
+    let mut line = Vec::new();
+    let mut b = [0u8; 1];
+    while let Ok(1) = con.stdin.read(&mut b) {
+        if b[0] == b'\n' {
+            break;
+        }
+        if line.len() < 64 {
+            line.push(b[0]);
+        }
+    }
+    String::from_utf8_lossy(&line).trim().to_owned()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn allow(
+    env: &Env<'_>,
+    own_uid: u32,
+    json: bool,
+    con: &mut Console<'_>,
+    user: &str,
+    role: Option<ShareRole>,
+    sessions: &[String],
+    yes: bool,
+) -> u8 {
+    let place = match locate(&env.files) {
+        Ok(p) => p,
+        Err(b) => {
+            return fail(
+                con,
+                exit_code::FAILURE,
+                &format!("{} Nothing was changed.", b.text()),
+            );
+        }
+    };
+    // USER must be an account of this machine (5.2), and not one that
+    // cannot be listed.
+    let uid = match env.lookup.resolve(user) {
+        Ok(Some(uid)) => uid,
+        Ok(None) => {
+            return fail(
+                con,
+                exit_code::FAILURE,
+                &format!(
+                    "no account named {user} on this machine; for an account the system \
+                     cannot look up, give its number: `{} access allow '#1001'`",
+                    crabitty_brand::BINARY_NAME
+                ),
+            );
+        }
+        Err(e) => {
+            return fail(
+                con,
+                exit_code::FAILURE,
+                &format!(
+                    "{user} could not be looked up ({}). Nothing was changed.",
+                    clean(&e.to_string())
+                ),
+            );
+        }
+    };
+    if uid == 0 {
+        return fail(con, exit_code::FAILURE, ROOT_REFUSED);
+    }
+    if uid == own_uid {
+        return fail(
+            con,
+            exit_code::FAILURE,
+            &format!("{user} is this account; you can always attach to your own sessions."),
+        );
+    }
+    let at = place.list.iter().position(|e| e.user == user);
+    if at.is_none()
+        && let Some(other) = same_account(env, own_uid, &place.list, uid)
+    {
+        return fail(
+            con,
+            exit_code::FAILURE,
+            &format!(
+                "That account is already on the list as {other}. Nothing was changed; use \
+                 `{} access allow {other}` to change it.",
+                crabitty_brand::BINARY_NAME
+            ),
+        );
+    }
+    let old = at.map(|i| place.list[i].clone());
+    let mut notes: Vec<String> = Vec::new();
+    let new = match &old {
+        None => SharedAccount {
+            user: user.to_owned(),
+            role: role.unwrap_or_default(),
+            sessions: (!sessions.is_empty()).then(|| sessions.to_vec()),
+        },
+        Some(o) => {
+            let mut n = o.clone();
+            if let Some(r) = role {
+                n.role = r;
+            }
+            match (&o.sessions, sessions.is_empty()) {
+                (None, false) => notes.push(format!(
+                    "{user} already has every session, so no session names were added."
+                )),
+                (Some(had), true) => {
+                    notes.push(format!(
+                        "{user} had only these sessions: {}. Now {user} has every session.",
+                        names(had)
+                    ));
+                    n.sessions = None;
+                }
+                (Some(had), false) => {
+                    let mut list = had.clone();
+                    for s in sessions {
+                        if !list.contains(s) {
+                            list.push(s.clone());
+                        }
+                    }
+                    n.sessions = Some(list);
+                }
+                (None, true) => {}
+            }
+            n
+        }
+    };
+    let changed = old.as_ref() != Some(&new);
+    // Typing is granted anew: a new read-write entry, a role raised to
+    // read-write, or a read-write entry that reaches more sessions.
+    let widens = |o: &SharedAccount| match (&o.sessions, &new.sessions) {
+        (_, None) => o.sessions.is_some(),
+        (None, Some(_)) => false,
+        (Some(a), Some(b)) => b.iter().any(|s| !a.contains(s)),
+    };
+    let grants_typing = new.role == ShareRole::ReadWrite
+        && match &old {
+            None => true,
+            Some(o) => o.role == ShareRole::ReadOnly || widens(o),
+        };
+    if grants_typing && !yes && !con.interactive {
+        let flag = if role == Some(ShareRole::ReadWrite) {
+            " --rw"
+        } else {
+            ""
+        };
+        return fail(
+            con,
+            exit_code::USAGE,
+            &format!("access allow{flag} needs --yes when it cannot ask"),
+        );
+    }
+    if grants_typing {
+        let _ = write!(con.err, "{}", typing_warning(user, new.sessions.as_deref()));
+        if !yes {
+            let _ = write!(con.err, "Type yes to continue: ");
+            let _ = con.err.flush();
+            if read_answer(con) != "yes" {
+                return fail(con, exit_code::FAILURE, "Nothing was changed.");
+            }
+        }
+    }
+    if changed {
+        let mut list = place.list.clone();
+        match at {
+            Some(i) => list[i] = new.clone(),
+            None => list.push(new.clone()),
+        }
+        if let Err(e) = save(&place, &list) {
+            return fail(
+                con,
+                exit_code::FAILURE,
+                &format!(
+                    "{} could not be saved: {}. Nothing was changed.",
+                    shown(&place.target.path),
+                    clean(&e)
+                ),
+            );
+        }
+    }
+    if json {
+        print_json(
+            con,
+            &serde_json::json!({
+                "v": 1,
+                "changed": changed,
+                "account": account_json(user, Some(uid), &new),
+            }),
+        );
+        return exit_code::SUCCESS;
+    }
+    let out = &mut *con.out;
+    if !changed {
+        let _ = writeln!(out, "Nothing changed.");
+    }
+    for n in &notes {
+        let _ = writeln!(out, "{n}");
+    }
+    let _ = writeln!(out, "{}", can(&new, if changed { "now " } else { "" }));
+    let _ = writeln!(out, "That includes earlier output still in the scrollback.");
+    let owner = env
+        .lookup
+        .name_of(own_uid)
+        .unwrap_or_else(|| format!("'#{own_uid}'"));
+    let _ = writeln!(
+        out,
+        "{user} attaches with: {} attach --of {owner}",
+        crabitty_brand::BINARY_NAME
+    );
+    if (env.lingering)(own_uid) == Some(false) {
+        let _ = writeln!(
+            out,
+            "Sharing stops when you log out of this machine. `loginctl enable-linger` keeps \
+             your sessions running."
+        );
+    }
+    exit_code::SUCCESS
+}
+
+/// The `user` of an entry other than by that name that resolves to `uid`.
+fn same_account(env: &Env<'_>, own_uid: u32, list: &[SharedAccount], uid: u32) -> Option<String> {
+    sharing::resolve_list(list, own_uid, &mut |u| env.lookup.resolve(u))
+        .into_iter()
+        .find(|r| r.uid == Some(uid))
+        .map(|r| r.user)
+}
+
+/// The `user` of the entry of `list` that admits the account `uid`.
+fn still_admitted(env: &Env<'_>, own_uid: u32, list: &[SharedAccount], uid: u32) -> Option<String> {
+    sharing::resolve_list(list, own_uid, &mut |u| env.lookup.resolve(u))
+        .into_iter()
+        .find(|r| r.uid == Some(uid) && r.state.is_active())
+        .map(|r| r.user)
+}
+
+// ============================================================ deny
+
+fn deny(
+    env: &Env<'_>,
+    own_uid: u32,
+    json: bool,
+    con: &mut Console<'_>,
+    user: &str,
+    sessions: &[String],
+) -> u8 {
+    let place = match locate(&env.files) {
+        Ok(p) => p,
+        Err(b) => {
+            return fail(
+                con,
+                exit_code::FAILURE,
+                &format!(
+                    "{} Nothing was changed; whatever access {user} had, {user} still has.",
+                    b.text()
+                ),
+            );
+        }
+    };
+    let nothing = |con: &mut Console<'_>, account: Option<&SharedAccount>, text: &str| -> u8 {
+        if json {
+            let a = account.map_or(serde_json::Value::Null, |a| {
+                let uid = env.lookup.resolve(&a.user).ok().flatten();
+                account_json(&a.user, uid, a)
+            });
+            print_json(
+                con,
+                &serde_json::json!({"v": 1, "changed": false, "account": a}),
+            );
+        } else {
+            let _ = writeln!(con.out, "{text}");
+        }
+        exit_code::SUCCESS
+    };
+    let Some(at) = place.list.iter().position(|e| e.user == user) else {
+        // Not under that name; the same account under another name is
+        // not quietly left in place.
+        if let Ok(Some(uid)) = env.lookup.resolve(user)
+            && let Some(other) = same_account(env, own_uid, &place.list, uid)
+        {
+            return fail(
+                con,
+                exit_code::FAILURE,
+                &format!(
+                    "{user} is not on the list under that name, but the same account is listed \
+                     as {other}. Nothing was changed; {other} still has access. Remove it with \
+                     `{} access deny {other}`.",
+                    crabitty_brand::BINARY_NAME
+                ),
+            );
+        }
+        return nothing(con, None, &format!("{user} is not on the list."));
+    };
+    let old = place.list[at].clone();
+    let mut list = place.list.clone();
+    let mut kept: Option<SharedAccount> = None;
+    let mut missing: Vec<String> = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+    if sessions.is_empty() {
+        list.remove(at);
+    } else {
+        let Some(had) = &old.sessions else {
+            let b = crabitty_brand::BINARY_NAME;
+            return fail(
+                con,
+                exit_code::FAILURE,
+                &format!(
+                    "{user} has every session. Remove the account with `{b} access deny \
+                     {user}`, then list sessions with `{b} access allow {user} -t NAME`"
+                ),
+            );
+        };
+        let left: Vec<String> = had
+            .iter()
+            .filter(|s| !sessions.contains(s))
+            .cloned()
+            .collect();
+        for s in sessions {
+            if had.contains(s) {
+                removed.push(s.clone());
+            } else {
+                missing.push(s.clone());
+            }
+        }
+        if removed.is_empty() {
+            return nothing(
+                con,
+                Some(&old),
+                &format!(
+                    "{user} does not have these sessions: {}. Nothing changed.",
+                    names(&missing)
+                ),
+            );
+        }
+        if left.is_empty() {
+            // Never widened: without names the entry would mean every
+            // session.
+            list.remove(at);
+        } else {
+            let mut e = old.clone();
+            e.sessions = Some(left);
+            list[at] = e.clone();
+            kept = Some(e);
+        }
+    }
+    if let Err(e) = save(&place, &list) {
+        return fail(
+            con,
+            exit_code::FAILURE,
+            &format!(
+                "{} could not be saved: {}. Nothing was changed; {user} still has access.",
+                shown(&place.target.path),
+                clean(&e)
+            ),
+        );
+    }
+    // The entry is gone. A second entry for the same account (written by
+    // hand; `allow` refuses to add one) did not count while this one was
+    // there and counts from now on, so the account is not said to have
+    // lost its access.
+    let also = if kept.is_none() {
+        env.lookup
+            .resolve(user)
+            .ok()
+            .flatten()
+            .and_then(|uid| still_admitted(env, own_uid, &list, uid))
+    } else {
+        None
+    };
+    if json {
+        let a = kept.as_ref().map_or(serde_json::Value::Null, |a| {
+            let uid = env.lookup.resolve(&a.user).ok().flatten();
+            account_json(&a.user, uid, a)
+        });
+        let mut v = serde_json::json!({"v": 1, "changed": true, "account": a});
+        if let Some(other) = &also {
+            v["also_listed_as"] = serde_json::Value::String(other.clone());
+        }
+        print_json(con, &v);
+        return if also.is_some() {
+            exit_code::FAILURE
+        } else {
+            exit_code::SUCCESS
+        };
+    }
+    if let Some(other) = also {
+        return fail(
+            con,
+            exit_code::FAILURE,
+            &format!(
+                "The entry {user} was removed, but the same account is also listed as {other} \
+                 and still has access. Remove it with `{} access deny {other}`.",
+                crabitty_brand::BINARY_NAME
+            ),
+        );
+    }
+    let out = &mut *con.out;
+    match &kept {
+        None => {
+            let _ = writeln!(out, "{user} no longer has access.");
+        }
+        Some(e) => {
+            let _ = writeln!(
+                out,
+                "{user} can no longer attach to these sessions: {}.",
+                names(&removed)
+            );
+            let _ = writeln!(out, "{}", can(e, "still "));
+        }
+    }
+    if !missing.is_empty() {
+        let _ = writeln!(
+            out,
+            "{user} did not have these sessions: {}.",
+            names(&missing)
+        );
+    }
+    exit_code::SUCCESS
+}
+
+// ============================================================ ls
+
+fn ls(env: &Env<'_>, own_uid: u32, json: bool, c: &dyn Connect, con: &mut Console<'_>) -> u8 {
+    let place = match locate(&env.files) {
+        Ok(p) => p,
+        Err(b) => {
+            let detail = if b.line > 0 {
+                format!(" {}", clean(&b.message))
+            } else {
+                String::new()
+            };
+            return fail(con, exit_code::FAILURE, &format!("{}{detail}", b.text()));
+        }
+    };
+    let resolved = sharing::resolve_list(&place.list, own_uid, &mut |u| env.lookup.resolve(u));
+    let live = probe(c);
+    let status = match &live {
+        Live::Known(s) => Some(s),
+        _ => None,
+    };
+    if json {
+        let socket = match status.map(|s| &s.socket) {
+            Some(SocketState::Listening(p)) => {
+                serde_json::json!({"state": "listening", "path": p, "reason": null})
+            }
+            Some(SocketState::Off) => {
+                serde_json::json!({"state": "off", "path": null, "reason": null})
+            }
+            Some(SocketState::Failed(r)) => {
+                serde_json::json!({"state": "failed", "path": null, "reason": r})
+            }
+            None => serde_json::json!({"state": "unknown", "path": null, "reason": null}),
+        };
+        let accounts: Vec<serde_json::Value> = resolved
+            .iter()
+            .map(|r| {
+                let attached = status.map(|s| {
+                    s.of(r.uid)
+                        .iter()
+                        .map(|a| {
+                            serde_json::json!({
+                                "session": a.session,
+                                "role": role_word(a.role),
+                                "pid": a.pid,
+                                "since_ms": a.since_ms,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                });
+                serde_json::json!({
+                    "user": r.user,
+                    "uid": r.uid,
+                    "role": role_word(r.role),
+                    "sessions": r.sessions,
+                    "state": r.state.as_str(),
+                    "attached": attached,
+                })
+            })
+            .collect();
+        print_json(
+            con,
+            &serde_json::json!({
+                "v": 1,
+                "file": place.source.as_ref().map(|p| p.display().to_string()),
+                "socket": socket,
+                "accounts": accounts,
+            }),
+        );
+        return exit_code::SUCCESS;
+    }
+    let out = &mut *con.out;
+    match &place.source {
+        Some(file) if !resolved.is_empty() => {
+            let _ = writeln!(
+                out,
+                "Accounts that can attach to your sessions (from {}):\n",
+                shown(file)
+            );
+            table(out, &resolved, status);
+            let _ = writeln!(out);
+        }
+        _ => {
+            let _ = writeln!(out, "No other account can attach to your sessions.");
+        }
+    }
+    if let Some(user_file) = &place.hidden {
+        let _ = writeln!(
+            out,
+            "{} also has a list. It is not used while {LOCAL_FILE_NAME} has one.",
+            shown(user_file)
+        );
+    }
+    match &live {
+        Live::NotRunning => {
+            let _ = writeln!(out, "The session daemon is not running.");
+        }
+        Live::Unreachable(m) => {
+            let _ = writeln!(out, "The session daemon could not be asked: {}.", clean(m));
+        }
+        Live::Silent => {
+            let _ = writeln!(
+                out,
+                "This build of the session daemon does not report who is attached."
+            );
+        }
+        Live::Known(s) => {
+            let line = match &s.socket {
+                SocketState::Listening(p) => format!("listening at {}", common::clean(p)),
+                SocketState::Off => "off".into(),
+                SocketState::Failed(r) => format!("not working: {}", common::clean(r)),
+            };
+            let _ = writeln!(out, "Shared socket: {line}");
+        }
+    }
+    exit_code::SUCCESS
+}
+
+/// The rows of `ls`.
+fn table(out: &mut dyn std::io::Write, rows: &[ResolvedAccount], status: Option<&SharingStatus>) {
+    let scope = |r: &ResolvedAccount| match &r.sessions {
+        None => "every session".to_owned(),
+        Some(s) => names(s),
+    };
+    let wu = rows.iter().map(|r| r.user.len()).max().unwrap_or(0);
+    let ws = rows.iter().map(|r| scope(r).len()).max().unwrap_or(0);
+    for r in rows {
+        let state = match (r.state, status) {
+            (AccountState::Active, Some(s)) => {
+                let a = s.of(r.uid);
+                if a.is_empty() {
+                    "not attached".to_owned()
+                } else {
+                    let list: Vec<String> = a.iter().map(|x| x.session.clone()).collect();
+                    format!("attached: {}", names(&list))
+                }
+            }
+            (st, _) => state_text(st).to_owned(),
+        };
+        let line = format!(
+            "  {:wu$}   {:10}   {:ws$}   {state}",
+            r.user,
+            role_word(r.role),
+            scope(r)
+        );
+        let _ = writeln!(out, "{}", line.trim_end());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::super::pair::common::testing::{Fake, FakeConnect, Io, words};
+    use super::*;
+
+    const PASSWD: &str = "\
+root:x:0:0::/root:/bin/sh
+alex:x:1000:1000:Alex:/home/alex:/bin/sh
+dana:x:1001:1001::/home/dana:/bin/sh
+sam:x:1002:1002::/home/sam:/bin/sh
+kim:x:1003:1003::/home/kim:/bin/sh
+toor:x:0:0::/root:/bin/sh
+";
+
+    /// A private folder with a passwd file and a config folder; the files
+    /// of `Files` point into it. Nothing of the real machine is read: no
+    /// lookup program is named.
+    struct Fixture {
+        dir: PathBuf,
+        files: Files,
+        lookup: Lookup,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = crabitty_sessiond::testing::private_root().expect("dir");
+            let passwd = dir.join("passwd");
+            std::fs::write(&passwd, PASSWD).expect("passwd");
+            let conf = dir.join("config");
+            std::fs::create_dir_all(&conf).expect("config dir");
+            Self {
+                files: Files {
+                    system: Some(dir.join("system.toml")),
+                    user: Some(conf.join("config.toml")),
+                    local: Some(conf.join(LOCAL_FILE_NAME)),
+                },
+                lookup: Lookup {
+                    passwd,
+                    getent: Vec::new(),
+                    loginctl: Vec::new(),
+                    deadline: std::time::Duration::from_secs(2),
+                },
+                dir,
+            }
+        }
+
+        fn user(&self) -> &Path {
+            self.files.user.as_deref().unwrap()
+        }
+
+        fn local(&self) -> &Path {
+            self.files.local.as_deref().unwrap()
+        }
+
+        fn system(&self) -> &Path {
+            self.files.system.as_deref().unwrap()
+        }
+
+        fn read(p: &Path) -> String {
+            std::fs::read_to_string(p).unwrap_or_default()
+        }
+
+        /// The list `local.toml`, then the user file, give.
+        fn users(p: &Path) -> Vec<String> {
+            crabitty_config::parse_str(&Self::read(p), Layer::Local)
+                .expect("loads")
+                .config
+                .sharing
+                .accounts
+                .iter()
+                .map(|a| {
+                    let mut s = format!("{}:{}", a.user, a.role.as_str());
+                    if let Some(n) = &a.sessions {
+                        s.push(':');
+                        s.push_str(&n.join(","));
+                    }
+                    s
+                })
+                .collect()
+        }
+
+        /// Runs `args` (the words after `access`) with `io`.
+        fn run_with(
+            &self,
+            io: &mut Io,
+            args: &[&str],
+            lingering: Option<bool>,
+            c: &dyn Connect,
+        ) -> u8 {
+            let (op, json) = parse(&words(args)).expect("parses");
+            let linger = move |_: u32| lingering;
+            let env = Env {
+                files: self.files.clone(),
+                lookup: self.lookup.clone(),
+                own_uid: Some(1000),
+                os: "linux",
+                lingering: &linger,
+            };
+            io.run(|con| run(&op, json, &env, c, con))
+        }
+
+        fn run(&self, args: &[&str]) -> (u8, String, String) {
+            let mut io = Io::new("");
+            let c = no_daemon();
+            let code = self.run_with(&mut io, args, Some(true), &c);
+            (code, io.out(), io.err())
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn no_daemon() -> FakeConnect {
+        let mut c = FakeConnect::new(Fake::default());
+        c.down = true;
+        c
+    }
+
+    #[test]
+    fn parses() {
+        let p = |w: &[&str]| parse(&words(w));
+        assert_eq!(
+            p(&["allow", "dana"]).unwrap(),
+            (
+                Op::Allow {
+                    user: "dana".into(),
+                    role: None,
+                    sessions: vec![],
+                    yes: false
+                },
+                false
+            )
+        );
+        assert_eq!(
+            p(&[
+                "allow", "#1001", "--rw", "-t", "build", "-t", "deploy", "-t", "build", "--yes",
+                "--json"
+            ])
+            .unwrap(),
+            (
+                Op::Allow {
+                    user: "#1001".into(),
+                    role: Some(ShareRole::ReadWrite),
+                    sessions: vec!["build".into(), "deploy".into()],
+                    yes: true
+                },
+                true
+            )
+        );
+        assert_eq!(
+            p(&["allow", "dana", "--ro"]).unwrap().0,
+            Op::Allow {
+                user: "dana".into(),
+                role: Some(ShareRole::ReadOnly),
+                sessions: vec![],
+                yes: false
+            }
+        );
+        assert_eq!(
+            p(&["deny", "dana", "-t", "build"]).unwrap().0,
+            Op::Deny {
+                user: "dana".into(),
+                sessions: vec!["build".into()]
+            }
+        );
+        assert_eq!(p(&["ls", "--json"]).unwrap(), (Op::Ls, true));
+        assert_eq!(p(&["list"]).unwrap(), (Op::Ls, false));
+        for bad in [
+            &[][..],
+            &["--json"],
+            &["grant", "dana"],
+            &["allow"],
+            &["allow", "dana", "sam"],
+            &["allow", "dana", "--rw", "--ro"],
+            &["allow", "root"],
+            &["allow", "#0"],
+            &["allow", "1001"],
+            &["allow", "-dana"],
+            &["allow", "da na"],
+            &["allow", "dana", "-t"],
+            &["allow", "dana", "-t", "tmux:main"],
+            &["allow", "dana", "-t", "a b"],
+            &["deny", "dana", "--rw"],
+            &["deny", "dana", "--yes"],
+            &["deny"],
+            &["ls", "dana"],
+            &["ls", "-t", "build"],
+            &["allow", "dana", "-H", "box"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+        // No word at all is a usage error, with the usage.
+        assert!(p(&[]).unwrap_err().contains("allow, deny or ls"));
+        assert!(usage().contains("access allow USER"));
+    }
+
+    #[test]
+    fn other_platforms_answer_and_write_nothing() {
+        assert_eq!(platform_refusal("linux"), None);
+        for (os, name) in [
+            ("windows", "Windows"),
+            ("macos", "macOS"),
+            ("freebsd", "FreeBSD"),
+        ] {
+            assert_eq!(
+                platform_refusal(os).unwrap(),
+                format!("Sharing sessions with other accounts is not available on {name} yet.")
+            );
+        }
+        let f = Fixture::new();
+        for args in [&["allow", "dana"][..], &["deny", "dana"], &["ls"]] {
+            let (op, json) = parse(&words(args)).unwrap();
+            let linger = |_: u32| -> Option<bool> { None };
+            let env = Env {
+                files: f.files.clone(),
+                lookup: f.lookup.clone(),
+                own_uid: Some(1000),
+                os: "windows",
+                lingering: &linger,
+            };
+            let mut io = Io::new("");
+            let c = no_daemon();
+            assert_eq!(io.run(|con| run(&op, json, &env, &c, con)), 1);
+            assert!(
+                io.err().contains("not available on Windows yet"),
+                "{}",
+                io.err()
+            );
+            assert!(c.hosts.borrow().is_empty(), "no daemon asked");
+        }
+        assert!(!f.local().exists() && !f.user().exists());
+    }
+
+    #[test]
+    fn a_new_entry_goes_to_local_toml() {
+        let f = Fixture::new();
+        let (code, out, err) = f.run(&["allow", "dana"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+        assert!(!f.user().exists(), "the user file is not created");
+        assert_eq!(
+            out,
+            format!(
+                "dana can now watch every session of yours on this machine.\n\
+                 That includes earlier output still in the scrollback.\n\
+                 dana attaches with: {} attach --of alex\n",
+                crabitty_brand::BINARY_NAME
+            )
+        );
+        // With session names, and an account given by number.
+        let (code, out, _) = f.run(&["allow", "#1002", "-t", "build", "-t", "deploy"]);
+        assert_eq!(code, 0);
+        assert!(
+            out.starts_with("#1002 can now watch these sessions: build, deploy.\n"),
+            "{out}"
+        );
+        assert_eq!(
+            Fixture::users(f.local()),
+            ["dana:read-only", "#1002:read-only:build,deploy"]
+        );
+    }
+
+    #[test]
+    fn an_entry_changes_role_and_scope() {
+        let f = Fixture::new();
+        std::fs::write(
+            f.local(),
+            "# mine\n[sharing]\naccounts = [{ user = \"dana\", role = \"read-only\", sessions = [\"build\"] }]\n",
+        )
+        .unwrap();
+        // `-t` adds names.
+        let (code, out, _) = f.run(&["allow", "dana", "-t", "deploy", "-t", "build"]);
+        assert_eq!(code, 0);
+        assert!(out.starts_with("dana can now watch these sessions: build, deploy."));
+        assert_eq!(Fixture::users(f.local()), ["dana:read-only:build,deploy"]);
+        assert!(Fixture::read(f.local()).starts_with("# mine\n"), "lossless");
+        // No `-t`: widened to every session, and said so.
+        let (code, out, _) = f.run(&["allow", "dana"]);
+        assert_eq!(code, 0);
+        assert!(
+            out.starts_with(
+                "dana had only these sessions: build, deploy. Now dana has every session.\n\
+                 dana can now watch every session"
+            ),
+            "{out}"
+        );
+        assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+        // `-t` on an entry with every session changes nothing, and says so.
+        let before = Fixture::read(f.local());
+        let (code, out, _) = f.run(&["allow", "dana", "-t", "build"]);
+        assert_eq!(code, 0);
+        assert!(
+            out.starts_with(
+                "Nothing changed.\ndana already has every session, so no session names were \
+                 added.\ndana can watch every session"
+            ),
+            "{out}"
+        );
+        assert_eq!(Fixture::read(f.local()), before);
+        // `--ro` on a read-only entry: nothing to change.
+        let (code, out, _) = f.run(&["allow", "dana", "--ro", "--json"]);
+        assert_eq!(code, 0);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"v": 1, "changed": false, "account":
+                {"user": "dana", "uid": 1001, "role": "read-only", "sessions": null}})
+        );
+        // Lowering needs no question.
+        std::fs::write(
+            f.local(),
+            "[sharing]\naccounts = [{ user = \"dana\", role = \"read-write\" }]\n",
+        )
+        .unwrap();
+        let (code, out, err) = f.run(&["allow", "dana", "--ro"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(err.is_empty(), "{err}");
+        assert!(out.starts_with("dana can now watch every session"));
+        assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+    }
+
+    #[test]
+    fn typing_is_granted_only_after_the_word_yes() {
+        let f = Fixture::new();
+        // No terminal and no --yes: usage error, nothing written.
+        let (code, out, err) = f.run(&["allow", "dana", "--rw"]);
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert!(
+            err.contains("access allow --rw needs --yes when it cannot ask"),
+            "{err}"
+        );
+        assert!(!f.local().exists());
+        // A terminal and any answer but `yes`: nothing written.
+        for answer in ["", "y\n", "Yes\n", "no\n", "yes please\n"] {
+            let mut io = Io::new(answer);
+            io.interactive = true;
+            let code = f.run_with(&mut io, &["allow", "dana", "--rw"], None, &no_daemon());
+            assert_eq!(code, 1, "{answer:?}");
+            assert!(io.err().contains("Type yes to continue: "));
+            assert!(io.err().contains("Nothing was changed."));
+            assert!(!f.local().exists(), "{answer:?}");
+        }
+        // `yes`: written.
+        let mut io = Io::new("yes\n");
+        io.interactive = true;
+        let code = f.run_with(&mut io, &["allow", "dana", "--rw"], None, &no_daemon());
+        assert_eq!(code, 0, "{}", io.err());
+        assert_eq!(Fixture::users(f.local()), ["dana:read-write"]);
+        let err = io.err();
+        assert!(err.starts_with("dana will be able to type in your sessions.\n\n"));
+        assert!(err.contains("Whatever is typed there runs as you."));
+        assert!(
+            err.contains("Give this only to someone you would hand your unlocked computer to.")
+        );
+        assert!(!err.contains("not limited to those sessions"));
+        assert!(
+            io.out().starts_with(
+                "dana can now watch and type in every session of yours on this machine."
+            )
+        );
+        // `--yes` skips the question and still prints the text; with
+        // names the text says that they are no limit.
+        let (code, out, err) = f.run(&["allow", "sam", "--rw", "-t", "build", "--yes"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(err.starts_with("sam will be able to type in these sessions: build.\n"));
+        assert!(err.contains(
+            "This is not limited to those sessions: a program started there can do anything you can."
+        ));
+        assert!(!err.contains("Type yes"));
+        assert!(out.starts_with("sam can now watch and type in these sessions: build."));
+        // A read-write entry that reaches more sessions asks too, even
+        // without --rw.
+        let (code, _, err) = f.run(&["allow", "sam", "-t", "deploy"]);
+        assert_eq!(code, 2);
+        assert!(err.contains("access allow needs --yes"), "{err}");
+        assert_eq!(
+            Fixture::users(f.local()),
+            ["dana:read-write", "sam:read-write:build"]
+        );
+        // Already read-write with the same sessions: nothing granted,
+        // nothing asked.
+        let (code, out, err) = f.run(&["allow", "sam", "--rw", "-t", "build"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with("Nothing changed.\n"), "{out}");
+    }
+
+    #[test]
+    fn accounts_that_cannot_be_listed_are_refused() {
+        let f = Fixture::new();
+        for (user, says) in [
+            (
+                "nobody-here",
+                "no account named nobody-here on this machine",
+            ),
+            ("toor", ROOT_REFUSED),
+            ("alex", "alex is this account"),
+            ("#1000", "#1000 is this account"),
+        ] {
+            let (code, out, err) = f.run(&["allow", user]);
+            assert_eq!(code, 1, "{user}");
+            assert!(out.is_empty());
+            assert!(err.contains(says), "{user}: {err}");
+        }
+        assert!(!f.local().exists());
+        // The same account under another name.
+        f.run(&["allow", "dana"]);
+        let (code, _, err) = f.run(&["allow", "#1001", "--json"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("already on the list as dana"), "{err}");
+        let (code, _, err) = f.run(&["deny", "#1001"]);
+        assert_eq!(code, 1);
+        assert!(
+            err.contains("listed as dana. Nothing was changed; dana still has access."),
+            "{err}"
+        );
+        assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+    }
+
+    #[test]
+    fn deny_says_so_when_a_second_entry_still_admits_the_account() {
+        // Two entries for one account can only be written by hand. The
+        // second does not count until the first is removed.
+        let two = "[sharing]\naccounts = [\n  { user = \"dana\", sessions = [\"build\"] },\n  { user = \"#1001\", role = \"read-write\" },\n]\n";
+        let f = Fixture::new();
+        std::fs::write(f.local(), two).unwrap();
+        let (code, out, err) = f.run(&["deny", "dana"]);
+        assert_eq!(code, 1);
+        assert!(out.is_empty(), "{out}");
+        assert!(
+            err.contains(&format!(
+                "The entry dana was removed, but the same account is also listed as #1001 and \
+                 still has access. Remove it with `{} access deny #1001`.",
+                crabitty_brand::BINARY_NAME
+            )),
+            "{err}"
+        );
+        assert_eq!(Fixture::users(f.local()), ["#1001:read-write"]);
+        // The second entry is the last one for that account.
+        let (code, out, _) = f.run(&["deny", "#1001"]);
+        assert_eq!(code, 0);
+        assert_eq!(out, "#1001 no longer has access.\n");
+
+        // The same when the last session name of the first entry goes,
+        // and in the JSON form.
+        std::fs::write(f.local(), two).unwrap();
+        let (code, out, _) = f.run(&["deny", "dana", "-t", "build", "--json"]);
+        assert_eq!(code, 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+            serde_json::json!({
+                "v": 1, "changed": true, "account": null, "also_listed_as": "#1001"
+            })
+        );
+        assert_eq!(Fixture::users(f.local()), ["#1001:read-write"]);
+    }
+
+    #[test]
+    fn deny_removes_and_never_widens() {
+        let f = Fixture::new();
+        std::fs::write(
+            f.local(),
+            "[sharing]\naccounts = [\n  { user = \"dana\" },\n  { user = \"sam\", role = \"read-write\", sessions = [\"build\", \"deploy\"] },\n]\n",
+        )
+        .unwrap();
+        // `-t` on an entry with every session: refused.
+        let (code, _, err) = f.run(&["deny", "dana", "-t", "build"]);
+        assert_eq!(code, 1);
+        assert!(
+            err.contains(&format!(
+                "dana has every session. Remove the account with `{0} access deny dana`, then \
+                 list sessions with `{0} access allow dana -t NAME`",
+                crabitty_brand::BINARY_NAME
+            )),
+            "{err}"
+        );
+        // A name the entry does not have.
+        let (code, out, _) = f.run(&["deny", "sam", "-t", "other"]);
+        assert_eq!(code, 0);
+        assert_eq!(
+            out,
+            "sam does not have these sessions: other. Nothing changed.\n"
+        );
+        // One name of two.
+        let (code, out, _) = f.run(&["deny", "sam", "-t", "build", "-t", "other"]);
+        assert_eq!(code, 0);
+        assert_eq!(
+            out,
+            "sam can no longer attach to these sessions: build.\n\
+             sam can still watch and type in these sessions: deploy.\n\
+             sam did not have these sessions: other.\n"
+        );
+        assert_eq!(
+            Fixture::users(f.local()),
+            ["dana:read-only", "sam:read-write:deploy"]
+        );
+        // The last name removes the entry.
+        let (code, out, _) = f.run(&["deny", "sam", "-t", "deploy", "--json"]);
+        assert_eq!(code, 0);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"v": 1, "changed": true, "account": null})
+        );
+        assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+        // The whole entry; the list stays in the file, empty.
+        let (code, out, _) = f.run(&["deny", "dana"]);
+        assert_eq!(code, 0);
+        assert_eq!(out, "dana no longer has access.\n");
+        assert!(Fixture::users(f.local()).is_empty());
+        let table = edit::parse_table(&Fixture::read(f.local())).unwrap();
+        assert_eq!(
+            edit::lookup(&table, "sharing.accounts").and_then(|v| v.as_array().map(Vec::len)),
+            Some(0),
+            "{}",
+            Fixture::read(f.local())
+        );
+        // Not on the list.
+        let (code, out, _) = f.run(&["deny", "dana"]);
+        assert_eq!(code, 0);
+        assert_eq!(out, "dana is not on the list.\n");
+        let (code, out, _) = f.run(&["deny", "kim", "--json"]);
+        assert_eq!(code, 0);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+            serde_json::json!({"v": 1, "changed": false, "account": null})
+        );
+    }
+
+    #[test]
+    fn the_last_entry_of_local_toml_does_not_bring_back_the_user_files_list() {
+        let f = Fixture::new();
+        std::fs::write(
+            f.user(),
+            "[sharing]\naccounts = [{ user = \"dana\" }, { user = \"sam\" }]\n",
+        )
+        .unwrap();
+        std::fs::write(f.local(), "[sharing]\naccounts = [{ user = \"dana\" }]\n").unwrap();
+        let (code, _, _) = f.run(&["deny", "dana"]);
+        assert_eq!(code, 0);
+        assert!(Fixture::users(f.local()).is_empty());
+        let sources = crabitty_config::Sources {
+            system: None,
+            user: f.files.user.clone(),
+            overrides: Vec::new(),
+            prefers_dark: None,
+        };
+        let loaded = crabitty_config::load(&sources).unwrap();
+        assert!(
+            loaded.config.sharing.accounts.is_empty(),
+            "sam must not appear"
+        );
+    }
+
+    #[test]
+    fn which_file_is_written() {
+        // 1. local.toml holds the list: there, even when the user file
+        //    has one too.
+        let f = Fixture::new();
+        std::fs::write(f.user(), "[sharing]\naccounts = [{ user = \"sam\" }]\n").unwrap();
+        std::fs::write(f.local(), "[sharing]\naccounts = []\n").unwrap();
+        let user_before = Fixture::read(f.user());
+        assert_eq!(f.run(&["allow", "dana"]).0, 0);
+        assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+        assert_eq!(Fixture::read(f.user()), user_before);
+        let (_, out, _) = f.run(&["ls"]);
+        assert!(
+            out.contains(&format!(
+                "{} also has a list. It is not used while local.toml has one.",
+                f.user().display()
+            )),
+            "{out}"
+        );
+        drop(f);
+
+        // 2. Only the user file holds it: there; local.toml is left alone.
+        let f = Fixture::new();
+        std::fs::write(
+            f.user(),
+            "# by hand\n[sharing]\naccounts = [{ user = \"sam\" }]\n",
+        )
+        .unwrap();
+        std::fs::write(f.local(), "font.size = 13\n").unwrap();
+        assert_eq!(f.run(&["allow", "dana"]).0, 0);
+        assert_eq!(
+            Fixture::users(f.user()),
+            ["sam:read-only", "dana:read-only"]
+        );
+        assert!(Fixture::read(f.user()).starts_with("# by hand\n"));
+        assert_eq!(Fixture::read(f.local()), "font.size = 13\n");
+        assert_eq!(f.run(&["deny", "sam"]).0, 0);
+        assert_eq!(Fixture::users(f.user()), ["dana:read-only"]);
+        drop(f);
+
+        // 3. Neither: a new list in local.toml (a list in the system file
+        //    is the one in force, so it is carried over).
+        let f = Fixture::new();
+        std::fs::write(f.user(), "font.size = 12\n").unwrap();
+        std::fs::write(f.system(), "[sharing]\naccounts = [{ user = \"kim\" }]\n").unwrap();
+        assert_eq!(f.run(&["allow", "dana"]).0, 0);
+        assert_eq!(
+            Fixture::users(f.local()),
+            ["kim:read-only", "dana:read-only"]
+        );
+        assert_eq!(Fixture::read(f.user()), "font.size = 12\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_user_file_is_refused_with_nothing_written() {
+        let f = Fixture::new();
+        let real = f.dir.join("dotfiles.toml");
+        let text = "[sharing]\naccounts = [{ user = \"sam\" }]\n";
+        std::fs::write(&real, text).unwrap();
+        std::os::unix::fs::symlink(&real, f.user()).unwrap();
+        for args in [&["allow", "dana"][..], &["deny", "sam"]] {
+            let (code, out, err) = f.run(args);
+            assert_eq!(code, 1, "{args:?}");
+            assert!(out.is_empty());
+            assert!(err.contains("could not be saved"), "{err}");
+            assert!(err.contains("symbolic link"), "{err}");
+            assert!(err.contains("Nothing was changed"), "{err}");
+        }
+        let (_, _, err) = f.run(&["deny", "sam"]);
+        assert!(err.contains("sam still has access"), "{err}");
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), text);
+        assert!(!f.local().exists(), "not quietly written to local.toml");
+    }
+
+    #[test]
+    fn a_broken_file_changes_nothing_and_says_where() {
+        let f = Fixture::new();
+        let text = "[sharing]\naccounts = [{ user = \"dana\" }]\n\n[font]\nsize = \"big\"\n";
+        std::fs::write(f.local(), text).unwrap();
+        let (code, _, err) = f.run(&["deny", "dana"]);
+        assert_eq!(code, 1);
+        assert!(
+            err.contains(&format!(
+                "The config file has an error ({}, line 5). Nothing was changed",
+                f.local().display()
+            )),
+            "{err}"
+        );
+        let (code, _, err) = f.run(&["allow", "sam"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("line 5"), "{err}");
+        let (code, _, err) = f.run(&["ls"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("line 5"), "{err}");
+        assert_eq!(Fixture::read(f.local()), text);
+        // A list written as an array of tables is left to the hand.
+        let text = "[[sharing.accounts]]\nuser = \"dana\"\n";
+        std::fs::write(f.local(), text).unwrap();
+        let (code, _, err) = f.run(&["deny", "dana"]);
+        assert_eq!(code, 1);
+        assert!(err.contains("dana still has access"), "{err}");
+        assert_eq!(Fixture::read(f.local()), text);
+    }
+
+    #[test]
+    fn ls_shows_the_list_and_what_is_known() {
+        let f = Fixture::new();
+        let (code, out, _) = f.run(&["ls"]);
+        assert_eq!(code, 0);
+        assert_eq!(
+            out,
+            "No other account can attach to your sessions.\nThe session daemon is not running.\n"
+        );
+        std::fs::write(
+            f.local(),
+            "[sharing]\naccounts = [\n  { user = \"dana\" },\n  { user = \"sam\", role = \"read-write\", sessions = [\"build\", \"deploy\"] },\n  { user = \"gone\" },\n  { user = \"#1001\" },\n  { user = \"alex\" },\n  { user = \"toor\" },\n]\n",
+        )
+        .unwrap();
+        let (code, out, _) = f.run(&["ls"]);
+        assert_eq!(code, 0);
+        assert_eq!(
+            out,
+            format!(
+                "Accounts that can attach to your sessions (from {}):\n\n\
+                 \x20 dana    read-only    every session\n\
+                 \x20 sam     read-write   build, deploy\n\
+                 \x20 gone    read-only    every session   no such account\n\
+                 \x20 #1001   read-only    every session   listed twice, this entry is not used\n\
+                 \x20 alex    read-only    every session   that is this account\n\
+                 \x20 toor    read-only    every session   root can already read every session; not used\n\
+                 \nThe session daemon is not running.\n",
+                f.local().display()
+            )
+        );
+        // A daemon that runs but does not report sharing.
+        let mut io = Io::new("");
+        let c = FakeConnect::new(Fake::default());
+        assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
+        assert!(
+            io.out()
+                .ends_with("\nThis build of the session daemon does not report who is attached.\n")
+        );
+        assert_eq!(c.hosts.borrow().as_slice(), [None]);
+        // JSON.
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["ls", "--json"], None, &c), 0);
+        let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
+        assert_eq!(v["v"], 1);
+        assert_eq!(v["file"], f.local().display().to_string());
+        assert_eq!(
+            v["socket"],
+            serde_json::json!({"state": "unknown", "path": null, "reason": null})
+        );
+        assert_eq!(
+            v["accounts"][1],
+            serde_json::json!({"user": "sam", "uid": 1002, "role": "read-write",
+                "sessions": ["build", "deploy"], "state": "active", "attached": null})
+        );
+        let states: Vec<&str> = v["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            states,
+            [
+                "active",
+                "active",
+                "no-such-account",
+                "duplicate",
+                "own-account",
+                "root"
+            ]
+        );
+        // Empty, as JSON.
+        let f = Fixture::new();
+        let (_, out, _) = f.run(&["ls", "--json"]);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+            serde_json::json!({"v": 1, "file": null,
+                "socket": {"state": "unknown", "path": null, "reason": null}, "accounts": []})
+        );
+    }
+
+    #[test]
+    fn the_lingering_line_is_shown_only_when_lingering_is_off() {
+        let f = Fixture::new();
+        let line = "Sharing stops when you log out of this machine.";
+        for (lingering, user, shown) in [
+            (Some(false), "dana", true),
+            (Some(true), "sam", false),
+            (None, "kim", false),
+        ] {
+            let mut io = Io::new("");
+            let code = f.run_with(&mut io, &["allow", user], lingering, &no_daemon());
+            assert_eq!(code, 0);
+            assert_eq!(io.out().contains(line), shown, "{lingering:?}");
+        }
+    }
+
+    #[test]
+    fn the_seam_reports_nothing_yet() {
+        // The daemon of this version has no sharing request: a connection
+        // gives nothing, and nothing is sent on it.
+        let f = Fake::default();
+        let mut d: Box<dyn Daemon> = Box::new(f.clone());
+        assert_eq!(sharing_status(&mut *d), None);
+        assert!(f.log.borrow().is_empty());
+        assert_eq!(probe(&no_daemon()), Live::NotRunning);
+        assert_eq!(probe(&FakeConnect::new(Fake::default())), Live::Silent);
+        // A report is shown when there is one.
+        let s = SharingStatus {
+            socket: SocketState::Listening("/tmp/x/s".into()),
+            attached: vec![(
+                1001,
+                vec![Attachment {
+                    session: "build".into(),
+                    role: ShareRole::ReadOnly,
+                    pid: Some(4242),
+                    since_ms: 1,
+                }],
+            )],
+        };
+        let rows = sharing::resolve_list(
+            &[
+                SharedAccount {
+                    user: "dana".into(),
+                    role: ShareRole::ReadOnly,
+                    sessions: None,
+                },
+                SharedAccount {
+                    user: "sam".into(),
+                    role: ShareRole::ReadOnly,
+                    sessions: None,
+                },
+            ],
+            1000,
+            &mut |u| Ok(Some(if u == "dana" { 1001 } else { 1002 })),
+        );
+        let mut out = Vec::new();
+        table(&mut out, &rows, Some(&s));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "  dana   read-only    every session   attached: build\n\
+             \x20 sam    read-only    every session   not attached\n"
+        );
+    }
+}

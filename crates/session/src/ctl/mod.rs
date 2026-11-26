@@ -2,7 +2,8 @@
 //! `rename`, `promote`, `new -d`, `detach`, `resurrect`, `resize-policy`,
 //! `sessiond --status|--stop|--verify-log|--upgrade`, `tmux adopt`,
 //! `events tail`, `notify test|secret`, `hook-env`, `relay` (WP-RELAYD's
-//! `relay.rs`) and `hook` (WP-PHOST's `hook.rs`). Owner: WP-CLI.
+//! `relay.rs`), `hook` (WP-PHOST's `hook.rs`) and `access` (who else on
+//! this machine may attach, `access.rs`). Owner: WP-CLI.
 //!
 //! The launcher `exec`s `<session executable> ctl <command> <words…>`
 //! (`crabitty_core::launch::session_argv`); the words are parsed again here
@@ -15,6 +16,7 @@ use std::process::ExitCode;
 
 use crabitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 
+mod access;
 mod devices;
 // Crate-visible for the in-terminal client: `attach -t` on an open window
 // that is not a session yet (`run::attach_window`).
@@ -44,6 +46,7 @@ pub(crate) fn help(args: &[OsString]) -> Option<String> {
         "pair" => (pair::usage, rest),
         "remote" => (pair::remote_usage, rest),
         "devices" => (devices::usage, rest),
+        "access" => (access::usage, rest),
         "service" => (service::usage, rest),
         "sync" => (sync::usage, rest),
         "notify" if args.get(1).and_then(|a| a.to_str()) == Some("push") => {
@@ -70,6 +73,9 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         Some("pair") => return pair::main(&args[1..]),
         Some("remote") => return pair::remote_main(&args[1..]),
         Some("devices") => return devices::main(&args[1..]),
+        // Session sharing: edits the config file; no request to a daemon
+        // that it does not have.
+        Some("access") => return access::main(&args[1..]),
         Some("service") => return service::main(&args[1..]),
         Some("sync") => return sync::main(&args[1..]),
         Some("notify") if args.get(1).and_then(|a| a.to_str()) == Some("push") => {

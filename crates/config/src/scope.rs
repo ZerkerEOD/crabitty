@@ -210,6 +210,9 @@ pub const SETTINGS: &[Setting] = &[
     s("services.tunnel", Live),
     s("sync.enabled", Live),
     s("sync.interval", Live),
+    // The daemon applies a changed list at once: connections of a removed
+    // account are closed without a restart.
+    s("sharing.accounts", Live),
 ];
 
 /// The scope of a key path, or `None` for an unknown key.

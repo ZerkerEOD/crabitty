@@ -91,6 +91,9 @@ pub(crate) enum Kind {
     /// known and whose braces pair up
     /// ([`tab_title_error`](crate::model::tab_title_error)).
     TabTitle,
+    /// `sharing.accounts`: an array of account tables
+    /// ([`SharedAccount`](crate::sharing::SharedAccount)).
+    SharedAccounts,
 }
 
 impl Kind {
@@ -125,6 +128,9 @@ impl Kind {
             Self::Hosts => "a table of SSH host tables".into(),
             Self::PrefixKeys => "a table of keys to actions".into(),
             Self::RawArray { .. } => "an array of tables".into(),
+            Self::SharedAccounts => {
+                "an array of tables like { user = \"dana\", role = \"read-only\" }".into()
+            }
             Self::Monitor => "a table like { activity = true, silence = 300 }".into(),
         }
     }
@@ -489,6 +495,8 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("services.tunnel", Kind::ServiceUrl),
     ("sync.enabled", Bool),
     ("sync.interval", secs(60, 86_400)),
+    // Session sharing.
+    ("sharing.accounts", Kind::SharedAccounts),
 ];
 
 /// The kind of a leaf key.
@@ -648,6 +656,33 @@ mod tests {
                 }
                 Kind::RawArray { max_items } => {
                     assert_eq!(n["maxItems"].as_u64(), Some(*max_items as u64), "{path}");
+                }
+                Kind::SharedAccounts => {
+                    use crate::sharing::{MAX_SHARED_ACCOUNTS, MAX_SHARED_SESSIONS, ShareRole};
+                    assert_eq!(
+                        n["maxItems"].as_u64(),
+                        Some(MAX_SHARED_ACCOUNTS as u64),
+                        "{path}"
+                    );
+                    let entry = resolve(root, &n["items"]);
+                    assert_eq!(
+                        entry["additionalProperties"].as_bool(),
+                        Some(false),
+                        "{path}"
+                    );
+                    assert_eq!(entry["required"][0].as_str(), Some("user"), "{path}");
+                    assert_eq!(
+                        enum_values(root, &entry["properties"]["role"]),
+                        ShareRole::WORDS,
+                        "{path}.role"
+                    );
+                    let sessions = &entry["properties"]["sessions"];
+                    assert_eq!(sessions["minItems"].as_u64(), Some(1), "{path}.sessions");
+                    assert_eq!(
+                        sessions["maxItems"].as_u64(),
+                        Some(MAX_SHARED_SESSIONS as u64),
+                        "{path}.sessions"
+                    );
                 }
                 Kind::Duration { .. } => {
                     assert_eq!(

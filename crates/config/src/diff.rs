@@ -70,6 +70,8 @@ pub enum Section {
     Services,
     /// `[sync]` (Phase 6).
     Sync,
+    /// `[sharing]` (session sharing).
+    Sharing,
 }
 
 /// One changed key.
@@ -139,6 +141,7 @@ fn section_of(path: &str) -> Option<Section> {
         "broker" => Section::Broker,
         "services" => Section::Services,
         "sync" => Section::Sync,
+        "sharing" => Section::Sharing,
         _ => return None,
     })
 }
@@ -320,6 +323,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "services.tunnel" => field!(services.tunnel),
         "sync.enabled" => field!(sync.enabled),
         "sync.interval" => field!(sync.interval),
+        "sharing.accounts" => field!(sharing.accounts),
         _ => return None,
     })
 }
