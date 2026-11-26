@@ -87,10 +87,9 @@ window closes. On Linux such a window can become a session without restarting an
   once the session has its programs. `--name NEW` gives the session another name than the
   window's; if that name is taken the session gets the next free one, and the name printed is
   the one it has.
-- `crabitty promote` without `-t` means the window the command runs in. The running Crabitty
-  learns which one from the process that asks: it reads that process's id from its own local
-  socket and follows the process's parents up to a shell that one of its windows started. In a
-  pane that already belongs to a session, name a window with `-t` instead.
+- `crabitty promote` without `-t` means the window the command runs in: the running Crabitty
+  finds the window whose shell started the command. In a pane that already belongs to a
+  session, name a window with `-t` instead.
 
 If the window cannot become a session, the command exits 1 and says why, and the window stays
 as it was. On other systems the windows are listed, and these commands answer that a window
@@ -268,13 +267,12 @@ window. If the window cannot be asked for, the client stays attached and its sta
 why.
 
 The key is offered, and listed in the key help, only where the window would appear in front of
-you: the session belongs to this machine's own session service, and the running Crabitty finds
-the client in one of its ordinary windows. It does not take the client's word for that: it reads
-the asking process from its own local socket, the same way `promote` finds its window. So the
-key is not offered over SSH (`-H HOST`, or a client that itself runs on another machine), for a
-session on a paired device, for a tmux server, inside a session window's pane, inside another
-terminal program or a terminal multiplexer, or when no Crabitty window is running. Where it is
-not offered, pressing it says that the session cannot be opened as a window from there.
+you: the session belongs to the daemon on this machine, and the running Crabitty itself finds
+the client in one of its ordinary windows. So the key is not offered over SSH (`-H HOST`, or a
+client that itself runs on another machine), for a session on a paired device, for a tmux
+server, inside a session window's pane, inside another terminal program or a terminal
+multiplexer, or when no Crabitty window is running. Where it is not offered, pressing it says
+that the session cannot be opened as a window from there.
 
 ## Copy mode
 
