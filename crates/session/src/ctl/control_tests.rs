@@ -28,10 +28,10 @@ use super::control::{self, CtlEnv};
 use super::port::Live;
 use super::run::Console;
 
-const A: &str = "\x1b]133;A\x07";
-const B: &str = "\x1b]133;B\x07";
-const C: &str = "\x1b]133;C\x07";
-const D0: &str = "\x1b]133;D;0\x07";
+pub(super) const A: &str = "\x1b]133;A\x07";
+pub(super) const B: &str = "\x1b]133;B\x07";
+pub(super) const C: &str = "\x1b]133;C\x07";
+pub(super) const D0: &str = "\x1b]133;D;0\x07";
 
 // ------------------------------------------------------------ keychain
 
@@ -174,7 +174,7 @@ fn spawn(
     })
 }
 
-fn eventually(what: &str, f: impl Fn() -> bool) {
+pub(super) fn eventually(what: &str, f: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(20);
     while !f() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
@@ -184,7 +184,7 @@ fn eventually(what: &str, f: impl Fn() -> bool) {
 
 /// A daemon with scripted panes, its own services (the access log, the
 /// event bus, a key store in memory) and `toml` in its configuration.
-fn daemon(toml: &str) -> TestDaemon {
+pub(super) fn daemon(toml: &str) -> TestDaemon {
     TestDaemon::start_with(TestOptions {
         scripted: true,
         services: true,
@@ -195,7 +195,7 @@ fn daemon(toml: &str) -> TestDaemon {
 }
 
 /// A session named `name` with the owner attached: its first pane.
-fn session(owner: &TestConn, name: &str) -> PaneId {
+pub(super) fn session(owner: &TestConn, name: &str) -> PaneId {
     owner.send(ControlMsg::NewSession {
         name: Some(name.into()),
         launch: Launch::default(),
@@ -211,7 +211,7 @@ fn session(owner: &TestConn, name: &str) -> PaneId {
 }
 
 /// A session nobody is attached to: its first pane.
-fn detached(td: &TestDaemon, name: &str) -> PaneId {
+pub(super) fn detached(td: &TestDaemon, name: &str) -> PaneId {
     let c = td.connect();
     c.send(ControlMsg::NewSession {
         name: Some(name.into()),
@@ -232,7 +232,7 @@ fn detached(td: &TestDaemon, name: &str) -> PaneId {
 }
 
 /// The session list as a connection of its own sees it.
-fn sessions(td: &TestDaemon) -> Vec<SessionInfo> {
+pub(super) fn sessions(td: &TestDaemon) -> Vec<SessionInfo> {
     let c = td.connect();
     c.send(ControlMsg::ListSessions { dormant: false });
     match c.expect("SessionList", |m| {
@@ -244,7 +244,7 @@ fn sessions(td: &TestDaemon) -> Vec<SessionInfo> {
 }
 
 /// The prompt the owner was shown: its id and kind.
-fn asked(owner: &TestConn) -> (u64, ApprovalKind, Option<PaneId>) {
+pub(super) fn asked(owner: &TestConn) -> (u64, ApprovalKind, Option<PaneId>) {
     match owner.expect("a prompt", |m| {
         matches!(m, ControlMsg::ApprovalRequest { .. })
     }) {
@@ -253,17 +253,17 @@ fn asked(owner: &TestConn) -> (u64, ApprovalKind, Option<PaneId>) {
     }
 }
 
-fn answer(owner: &TestConn, id: u64, choice: ApprovalChoice) {
+pub(super) fn answer(owner: &TestConn, id: u64, choice: ApprovalChoice) {
     owner.send(ControlMsg::ApprovalAnswer { id, choice });
 }
 
-fn out(scripts: &ScriptPanes, p: PaneId, text: &str) {
+pub(super) fn out(scripts: &ScriptPanes, p: PaneId, text: &str) {
     scripts.output(p, text.as_bytes());
 }
 
 /// The shell at `p` ran one command and shows a fresh prompt; waits
 /// until the daemon took the marks (`wait --prompt` answers).
-fn shell(td: &TestDaemon, p: PaneId, name: &str) {
+pub(super) fn shell(td: &TestDaemon, p: PaneId, name: &str) {
     out(td.scripts(), p, &format!("{A}$ {B}\r\n{C}{D0}{A}$ {B}"));
     let keys = Keys::default();
     eventually("the prompt taken", || {
@@ -281,7 +281,7 @@ fn shell(td: &TestDaemon, p: PaneId, name: &str) {
 
 /// Once `line` was typed into `p`, the shell runs it: `output`, the end
 /// mark with `code`, a fresh prompt.
-fn shell_answers(
+pub(super) fn shell_answers(
     scripts: ScriptPanes,
     p: PaneId,
     line: &'static str,

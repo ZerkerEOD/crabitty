@@ -56,7 +56,7 @@ fn read_stdin(con: &mut Console<'_>) -> Result<Vec<u8>, CtlError> {
 /// The bytes of the first write, and whether a carriage return follows as
 /// a write of its own.
 fn bytes(a: &SendArgs, con: &mut Console<'_>) -> Result<(Vec<u8>, bool), CtlError> {
-    let mut b = match &a.text {
+    let b = match &a.text {
         SendText::Bytes(b) => b.clone(),
         SendText::Stdin => {
             let raw = read_stdin(con)?;
@@ -79,13 +79,20 @@ fn bytes(a: &SendArgs, con: &mut Console<'_>) -> Result<(Vec<u8>, bool), CtlErro
             }
         }
     };
-    if a.paste && std::str::from_utf8(&b).is_err() {
+    plan(b, a.paste, a.enter)
+}
+
+/// The bytes of the first write of `b` with `paste` and `enter`, and
+/// whether a carriage return follows as a write of its own (after a
+/// paste, so that it is a key and not part of the pasted text).
+pub(crate) fn plan(mut b: Vec<u8>, paste: bool, enter: bool) -> Result<(Vec<u8>, bool), CtlError> {
+    if paste && std::str::from_utf8(&b).is_err() {
         return Err(CtlError::Usage(
             "send --paste: the text is not UTF-8".into(),
         ));
     }
-    let separate_enter = a.enter && a.paste;
-    if a.enter && !a.paste {
+    let separate_enter = enter && paste;
+    if enter && !paste {
         b.push(b'\r');
     }
     if b.len() > SEND_MAX {
@@ -97,6 +104,47 @@ fn bytes(a: &SendArgs, con: &mut Console<'_>) -> Result<(Vec<u8>, bool), CtlErro
         return Err(CtlError::Usage("send: the text is empty".into()));
     }
     Ok((b, separate_enter))
+}
+
+/// The writes of a plan: `first` (a paste when `paste`), then the
+/// carriage return of `separate_enter`; the bytes written in all and how
+/// the first write was allowed. A refused write ends it.
+pub(crate) fn writes(
+    first: Vec<u8>,
+    separate_enter: bool,
+    paste: bool,
+    mut write: impl FnMut(SendMode, Vec<u8>) -> Result<(u32, Approval), CtlError>,
+) -> Result<(u32, Approval), CtlError> {
+    let mut written = 0u32;
+    let mut approval = Approval::NotNeeded;
+    if !first.is_empty() {
+        let mode = if paste {
+            SendMode::Paste
+        } else {
+            SendMode::Raw
+        };
+        let (n, ap) = write(mode, first)?;
+        written = n;
+        approval = ap;
+    }
+    if separate_enter {
+        let (n, ap) = write(SendMode::Raw, b"\r".to_vec())?;
+        if written == 0 {
+            approval = ap;
+        }
+        written = written.saturating_add(n);
+    }
+    Ok((written, approval))
+}
+
+/// The `--json` answer of a send to `pane`.
+pub(crate) fn sent_json(pane: u64, written: u32, approval: Approval) -> serde_json::Value {
+    serde_json::json!({
+        "v": 1,
+        "pane": pane,
+        "written": written,
+        "approval": approval.name(),
+    })
 }
 
 /// One `PaneSend`, saying on standard error when it waits for a person.
@@ -159,35 +207,11 @@ fn go(
         &control::label("send"),
         0,
     )?;
-    let mut written = 0u32;
-    let mut approval = Approval::NotNeeded;
-    if !first.is_empty() {
-        let mode = if a.paste {
-            SendMode::Paste
-        } else {
-            SendMode::Raw
-        };
-        let (n, ap) = write(&mut att, con, env, mode, first)?;
-        written = n;
-        approval = ap;
-    }
-    if separate_enter {
-        let (n, ap) = write(&mut att, con, env, SendMode::Raw, b"\r".to_vec())?;
-        if written == 0 {
-            approval = ap;
-        }
-        written = written.saturating_add(n);
-    }
+    let (written, approval) = writes(first, separate_enter, a.paste, |mode, b| {
+        write(&mut att, con, env, mode, b)
+    })?;
     if a.json {
-        control::print_json(
-            con.out,
-            &serde_json::json!({
-                "v": 1,
-                "pane": att.pane.0,
-                "written": written,
-                "approval": approval.name(),
-            }),
-        );
+        control::print_json(con.out, &sent_json(att.pane.0, written, approval));
     }
     Ok(exit_code::SUCCESS)
 }

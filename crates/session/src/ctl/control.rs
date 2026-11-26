@@ -1,6 +1,6 @@
 //! The client of the control API: what `send`, `capture`, `wait`, `run`,
-//! `watch`, `commands` and `token` share, and what a program that drives
-//! panes through the daemon (the MCP server of a later package) uses.
+//! `watch`, `commands` and `token` share, and what the MCP server
+//! (`mcp/`) uses to drive panes through the daemon.
 //!
 //! - [`CallPort`]: one connection after the hello, on which calls are sent
 //!   without waiting and messages received as they come. [`LiveCalls`] is
@@ -8,8 +8,9 @@
 //! - [`open`]: resolves the session, opens a control attachment with
 //!   `ControlOpen` asking for exactly the rights given, and returns an
 //!   [`Attachment`] with what `ControlOpened` said.
-//! - [`Attachment::call`]: sends one call with a fresh number and waits for
-//!   the answer that repeats it. Answers of other calls are skipped; event
+//! - [`Attachment::call`] (and [`Caller`], which the MCP server's shared
+//!   attachments implement too): sends one call with a fresh number and
+//!   waits for the answer that repeats it. Answers of other calls are skipped; event
 //!   notices go to the caller's hook; `Bye` ends the attachment. Ctrl+C
 //!   (the interrupt flag) sends `CallCancel` once: a write that waits for a
 //!   person is withdrawn, one already written answers as it would have.
@@ -57,13 +58,13 @@ pub(crate) fn keychain_service() -> String {
 /// right to write waits for a person for up to a minute.
 pub(crate) const TOKEN_WAIT: Duration = Duration::from_secs(75);
 /// How long an in-order request (the session list, the open) waits.
-const REQUEST_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const REQUEST_WAIT: Duration = Duration::from_secs(30);
 /// A keep-alive goes out after this long without sending.
-const PING_AFTER: Duration = Duration::from_secs(5);
+pub(crate) const PING_AFTER: Duration = Duration::from_secs(5);
 /// How often a waiting call looks at the interrupt flag.
-const POLL: Duration = Duration::from_millis(100);
+pub(crate) const POLL: Duration = Duration::from_millis(100);
 /// After `CallCancel`, how long the answer is waited for.
-const CANCEL_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const CANCEL_WAIT: Duration = Duration::from_secs(5);
 
 // ------------------------------------------------------------ the port
 
@@ -359,14 +360,11 @@ pub(crate) struct Attachment {
     next_call: u32,
     last_sent: Instant,
     nonce: u64,
-    /// The attachment's id (for the MCP server of a later package).
-    #[allow(dead_code)]
+    /// The attachment's id.
     pub control: u64,
     /// The session.
     pub session: SessionId,
-    /// The session's name, as the daemon sent it (for the MCP server of a
-    /// later package).
-    #[allow(dead_code)]
+    /// The session's name, as the daemon sent it.
     pub name: String,
     /// The rights granted.
     pub rights: Rights,
@@ -391,7 +389,7 @@ pub(crate) struct Hooks<'a> {
 /// `Bye` end it, and so does Ctrl+C when `interrupt` is given (the caller
 /// then drops the connection, which withdraws what the daemon still
 /// holds for it).
-fn request(
+pub(crate) fn request(
     port: &mut dyn CallPort,
     m: ControlMsg,
     wait: Duration,
@@ -522,16 +520,7 @@ pub(crate) fn open(
     let session = match (inside, target.and_then(|t| t.session.as_deref())) {
         (Some(i), _) => SessionTarget::Id(SessionId(i.session)),
         (None, name) => {
-            let list = match request(
-                port.as_mut(),
-                ControlMsg::ListSessions { dormant: false },
-                REQUEST_WAIT,
-                |m| matches!(m, ControlMsg::SessionList { .. }),
-                None,
-            )? {
-                ControlMsg::SessionList { sessions } => sessions,
-                _ => unreachable!("accepted above"),
-            };
+            let list = list_sessions(port.as_mut())?;
             match crabitty_core::launch::resolve_target(name, &list, false) {
                 Ok(id) => SessionTarget::Id(id),
                 Err(e) => {
@@ -584,8 +573,24 @@ pub(crate) fn open(
     })
 }
 
+/// The live sessions, as `ListSessions` answers them on `port`.
+pub(crate) fn list_sessions(
+    port: &mut dyn CallPort,
+) -> Result<Vec<crabitty_session_proto::msg::SessionInfo>, CtlError> {
+    match request(
+        port,
+        ControlMsg::ListSessions { dormant: false },
+        REQUEST_WAIT,
+        |m| matches!(m, ControlMsg::SessionList { .. }),
+        None,
+    )? {
+        ControlMsg::SessionList { sessions } => Ok(sessions),
+        _ => unreachable!("accepted above"),
+    }
+}
+
 /// The call number an answer repeats, for the answers of calls.
-fn answer_of(m: &ControlMsg) -> Option<u32> {
+pub(crate) fn answer_of(m: &ControlMsg) -> Option<u32> {
     use ControlMsg as C;
     match m {
         C::PaneSent { call, .. }
@@ -682,11 +687,34 @@ impl Attachment {
         self.port.send(m).map_err(CtlError::Client)
     }
 
-    /// Where the target pane sits in the layout it opened with (for the
-    /// MCP server of a later package).
-    #[allow(dead_code)]
-    pub(crate) fn pane_position(&self) -> Option<PanePos> {
-        walk(&self.layout).into_iter().find(|p| p.id == self.pane)
+    /// The connection, for a program that sends calls on it without
+    /// waiting for each answer (the MCP server's shared attachments).
+    pub(crate) fn into_port(self) -> Box<dyn CallPort> {
+        self.port
+    }
+}
+
+/// Something calls can be sent on, one answer per call: an [`Attachment`]
+/// of a command, or one of the MCP server's shared attachments, on which
+/// several calls wait at once.
+pub(crate) trait Caller {
+    /// Sends the call `make` builds with a fresh number, and waits for its
+    /// answer (`CallError` is [`CtlError::Refused`]). `hooks.interrupt`
+    /// withdraws it with `CallCancel` once.
+    fn call(
+        &mut self,
+        make: impl FnOnce(u32) -> ControlMsg,
+        hooks: &mut Hooks<'_>,
+    ) -> Result<ControlMsg, CtlError>;
+}
+
+impl Caller for Attachment {
+    fn call(
+        &mut self,
+        make: impl FnOnce(u32) -> ControlMsg,
+        hooks: &mut Hooks<'_>,
+    ) -> Result<ControlMsg, CtlError> {
+        Attachment::call(self, make, hooks)
     }
 }
 
@@ -789,6 +817,13 @@ pub(crate) fn run(
         C::Watch(a) => super::watch::run(a, c, con, env),
         C::Commands(a) => super::commands::run(a, c, con, env),
         C::Token(op) => super::token::run(op, c, con, env),
+        // The server owns standard input and output itself (`ctl/mod.rs`
+        // starts it before any console exists).
+        C::Mcp(_) => fail(
+            con,
+            false,
+            &CtlError::Usage("mcp runs on its own standard input and output".into()),
+        ),
     }
 }
 

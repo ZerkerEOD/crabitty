@@ -373,6 +373,7 @@ pub fn session_usage() -> String {
          \x20      {0} watch [-t TARGET] [--rows] [--events] [--from now|screen|oldest] --json [TOKEN]\n\
          \x20      {0} commands [-t TARGET] [--after ID] [--max N] [--json] [TOKEN]\n\
          \x20      {0} token mint NAME --rights LIST [--session NAME] [--life DUR] [--print] | token ls [--json] | token revoke NAME\n\
+         \x20      {0} mcp [-t SESSION] [--rights read_history] [--confirm] [--token-name NAME]  (an MCP server on standard input and output, started by an MCP host)\n\
          \x20      TARGET: SESSION[:TAB[.PANE]] | [SESSION:]%PANE-ID | @TAB-ID[.PANE]; TOKEN: --token-name NAME | --token-stdin;\n\
          \x20      LIST: read_screen, read_history, read, write_ask, write; DUR: a number and ms, s, m, h or d\n\
          exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 background session service not running,\n\
@@ -1023,6 +1024,7 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("watch", &[]),
     ("commands", &[]),
     ("token", &[]),
+    ("mcp", &[]),
 ];
 
 /// The canonical command for a first word (a canonical word or an alias),
@@ -2238,11 +2240,12 @@ mod session_tests {
             "watch",
             "commands",
             "token",
+            "mcp",
         ] {
             assert_eq!(session_command_word(c), Some(c));
         }
-        // 25 commands and 8 aliases.
-        assert_eq!(session_command_words().count(), 25 + 8);
+        // 26 commands and 8 aliases.
+        assert_eq!(session_command_words().count(), 26 + 8);
         for a in ["a", "at", "attach-session", "attach"] {
             assert_eq!(ok(&[a, "-t", "w"]), ok(&["attach", "-t", "w"]));
         }
