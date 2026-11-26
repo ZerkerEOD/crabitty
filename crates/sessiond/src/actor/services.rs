@@ -663,10 +663,8 @@ impl Actor {
         (!line.is_empty()).then(|| text::sanitize(&line, crabitty_core::instance::MAX_COMMAND_LINE))
     }
 
-    fn command_started(&mut self, p: PaneId, command: Option<String>) {
-        let Some(host) = self.ports.host.clone() else {
-            return;
-        };
+    fn command_started(&self, p: PaneId, command: Option<String>) {
+        let Some(host) = &self.ports.host else { return };
         let Some(sid) = self.panes.get(&p).and_then(|s| s.session) else {
             return;
         };
@@ -677,30 +675,20 @@ impl Actor {
         else {
             return;
         };
-        let cwd = self
-            .panes
-            .get(&p)
-            .and_then(|s| s.cwd.as_ref())
-            .map(|c| c.to_string_lossy().into_owned());
-        let handed = host.command_started(crabitty_core::plugins::CommandStart {
+        // The host notes the command line and the folder for the replay
+        // guard when it hands them to a plugin (`handed`), not here.
+        host.command_started(crabitty_core::plugins::CommandStart {
             window: WindowId(sid.0),
             tab: CoreTab(tab.0),
             pane: core_pane(p),
-            command_line: command.clone(),
-            cwd: cwd.clone(),
+            command_line: command,
+            cwd: self
+                .panes
+                .get(&p)
+                .and_then(|s| s.cwd.as_ref())
+                .map(|c| c.to_string_lossy().into_owned()),
             started_at: SystemTime::now(),
         });
-        // The command line and the folder went to the plugin host: noted
-        // for the replay guard in this same turn, before any write of a
-        // plugin can reach the actor.
-        if handed {
-            let text: Vec<&str> = command
-                .iter()
-                .chain(cwd.iter())
-                .map(String::as_str)
-                .collect();
-            self.served_text(sid, p, &text);
-        }
     }
 
     // --------------------------------------------------------- bus messages

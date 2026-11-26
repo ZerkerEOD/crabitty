@@ -54,6 +54,8 @@ const HELD_NOBODY: &str = "this write repeats text the terminal showed a moment 
      and nobody is there to allow it; nothing was written";
 const NO_PANE: &str = "no such pane";
 const PANE_ENDED: &str = "the program in this pane has ended";
+/// The answer of a write that could not be carried on.
+const NOT_MADE: &str = "the write could not be made; nothing was written";
 
 /// The one buffer of a write, and what it was built against.
 struct Built {
@@ -321,7 +323,14 @@ impl Actor {
             return true;
         }
         let Some(m) = self.plugin_request(ask, ticket) else {
+            // Not reachable today (a write in the line of prompts is
+            // asking); answered all the same, so that the plugin never
+            // waits for nothing.
             let _ = self.ctl.asks.remove_key(Asker::Plugin(ticket));
+            if let Some(w) = self.plugin_take(ticket) {
+                self.plugin_refused(&w, Refusal::Failed, None, None, NOT_MADE);
+                self.plugin_pump(&w.line());
+            }
             return false;
         };
         self.ctl.asks.show(ask, conn.0, client.0);
@@ -432,6 +441,13 @@ impl Actor {
     fn plugin_allowed(&mut self, ticket: u64, mut w: Write, client: u64) {
         if let Err((name, m)) = self.plugin_recheck(&w) {
             self.plugin_refused(&w, name, Some("once"), Some(client), m);
+            return;
+        }
+        if !matches!(w.stage, Stage::Asking { .. }) {
+            // Not reachable today (only an asking write is answered);
+            // refused all the same, so that the plugin never waits for
+            // nothing.
+            self.plugin_refused(&w, Refusal::Failed, Some("once"), Some(client), NOT_MADE);
             return;
         }
         let Stage::Asking { built } = std::mem::replace(&mut w.stage, Stage::Behind) else {
@@ -546,14 +562,18 @@ impl Actor {
             self.plugin_refused(&w, name, None, None, m);
             return;
         }
+        // Neither branch is reachable after the check above. Both write a
+        // refusal record: the `plugin_write` record is in the log already,
+        // and the log must say that the bytes did not go out.
         let Some(h) = self.pane_handle(w.pane()) else {
-            self.plugin_reply(&w, Err(NO_PANE.to_owned()));
+            self.plugin_refused(&w, Refusal::NotFound, None, None, NO_PANE);
             return;
         };
-        let Stage::Logging { built, .. } = w.stage else {
+        let Stage::Logging { built, .. } = &w.stage else {
+            self.plugin_refused(&w, Refusal::Failed, None, None, NOT_MADE);
             return;
         };
-        h.write(built.out);
+        h.write(built.out.clone());
         self.pane_typed();
         if let (Some(t), Some(host)) = (w.send.reply, &self.ports.host) {
             host.text_sent(t, Ok(()));

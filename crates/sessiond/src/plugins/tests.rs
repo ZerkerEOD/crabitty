@@ -810,20 +810,38 @@ fn a_plugins_write_goes_to_the_actor_with_its_id_a_name_to_show_and_its_token() 
 }
 
 #[test]
-fn a_command_is_said_to_be_handed_only_when_a_plugin_will_get_it() {
-    let fake = Fake::default();
-    let p = plugins(&fake);
-    let start = crabitty_core::plugins::CommandStart {
-        window: crabitty_core::layout::WindowId(1),
-        tab: crabitty_core::layout::TabId(2),
-        pane: crabitty_core::layout::PaneId(3),
-        command_line: Some("make test".into()),
-        cwd: None,
-        started_at: std::time::SystemTime::UNIX_EPOCH,
-    };
-    // No host: nothing is handed, and none is started for it.
-    assert!(!p.command_started(start.clone()));
-    assert!(!p.is_started());
-    p.session_activity(1);
-    assert!(p.command_started(start));
+fn a_bus_event_carries_its_pane_and_terminal_text_for_the_host() {
+    let mut e = crabitty_notify::Event::new(
+        crabitty_notify::EventKind::ShellCommandStarted,
+        crabitty_notify::Origin::Daemon,
+        crabitty_notify::HostRef::default(),
+        1,
+    );
+    e.pane = Some(crabitty_notify::PaneRef {
+        id: 9,
+        title: "vim notes for the week".into(),
+        cwd: Some("/srv/app".into()),
+        parked: false,
+    });
+    e.data.insert(
+        "command".into(),
+        serde_json::Value::String("make release --all-targets".into()),
+    );
+    e.untrusted = e.untrusted_paths();
+    let b = bus_event(&e);
+    assert_eq!(b.pane, Some(crabitty_core::layout::PaneId(9)));
+    assert!(
+        b.texts.contains(&"vim notes for the week".to_owned()),
+        "{:?}",
+        b.texts
+    );
+    assert!(b.texts.contains(&"/srv/app".to_owned()), "{:?}", b.texts);
+    assert!(
+        b.texts.contains(&"make release --all-targets".to_owned()),
+        "{:?}",
+        b.texts
+    );
+    // An event about no pane carries no text.
+    e.pane = None;
+    assert!(bus_event(&e).texts.is_empty());
 }

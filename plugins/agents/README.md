@@ -83,8 +83,9 @@ let it see which command an agent ran in a pane and read what the command printe
 Reading and typing together is the path the session daemon's replay guard exists for: text on a
 screen can ask whoever reads it to type it. So:
 
-- every row the plugin reads, every command line and folder it is given, and a pane's title are
-  noted by the daemon for a minute (at most 512 lines per session, lines of 16 bytes or more with a
+- every row the plugin reads, and every command line, folder, pane title and line of output it
+  is given, is noted by the daemon for a minute at the moment it is handed over (text no plugin
+  receives is not noted) (at most 512 lines per session, lines of 16 bytes or more with a
   space), in the same table as the text served to control programs;
 - a write of the plugin (`pty.write`) that contains one of those lines is not written. The daemon
   logs it as held and asks the most recently active attached person, in the same prompt control

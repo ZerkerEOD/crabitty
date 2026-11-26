@@ -549,3 +549,33 @@ fn the_end_of_the_pane_closes_the_prompt_and_refuses_the_write() {
     let r = f.outcome(t);
     assert!(r.is_err(), "{r:?}");
 }
+
+#[test]
+fn a_command_line_no_plugin_was_given_holds_no_write() {
+    let (f, owner, p) = setup();
+    // The host runs (the session started it); no plugin listens for
+    // commands.
+    assert!(f.plugins.is_started());
+    let command = "make release --all-targets";
+    out(&f.td, p, "\x1b]133;A\x07$ \x1b]133;B\x07");
+    shell_runs(&f.td, p, command, "done\r\n", 0);
+    shown(&f.td, p, "done");
+    // A plugin's write of it is not held: no prompt, written.
+    let before = f.td.scripts().written(p).len();
+    let t = f.write(p, &format!("{command}\r"), false);
+    assert_eq!(f.outcome(t), Ok(()));
+    no_prompt(&owner);
+    written(&f.td, p, before + command.len() + 1);
+    // A program's write of it is asked as any write that needs a person,
+    // not as a held one.
+    let (c, _) = open_on(&f.td, "work", ALL);
+    c.send(ControlMsg::PaneSend {
+        call: next_call(),
+        pane: p,
+        mode: SendMode::Raw,
+        bytes: format!("{command}\r").into_bytes(),
+    });
+    let a = asked(&owner);
+    assert_eq!(a.replay_of, None);
+    assert!(a.may_grant);
+}

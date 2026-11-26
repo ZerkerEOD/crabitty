@@ -367,15 +367,12 @@ impl DaemonPlugins {
     }
 
     /// A command started in a daemon pane (OSC 133 C): `command-started`.
-    /// Only forwarded when the host runs (it never starts for this):
-    /// `true` when it was.
-    pub fn command_started(&self, start: CommandStart) -> bool {
-        match lock(&self.bridge).as_mut() {
-            Some(h) => {
-                h.command_started(start);
-                true
-            }
-            None => false,
+    /// Only forwarded when the host runs (it never starts for this). The
+    /// host notes the command line and folder for the replay guard when,
+    /// and only when, it hands them to a plugin.
+    pub fn command_started(&self, start: CommandStart) {
+        if let Some(h) = lock(&self.bridge).as_mut() {
+            h.command_started(start);
         }
     }
 
@@ -684,37 +681,6 @@ impl DaemonPlugins {
         self.options.waker.wake();
     }
 
-    /// The terminal text of bus events that go to a running host (a
-    /// pane's title and folder, an event's untrusted text fields such as
-    /// a command line): noted for the replay guard before the host can
-    /// hand them to a plugin. Nothing while the host does not run.
-    fn note_bus_text(&self, events: &[crabitty_notify::Event]) {
-        if !self.is_started() {
-            return;
-        }
-        use crabitty_core::plugins::Handed;
-        for e in events {
-            let Some(p) = &e.pane else { continue };
-            let pane = PaneId(p.id);
-            self.options.panes.handed(
-                "",
-                pane,
-                Handed::Facts {
-                    title: &p.title,
-                    cwd: p.cwd.as_deref(),
-                },
-            );
-            for path in &e.untrusted {
-                let Some(key) = path.strip_prefix("data.") else {
-                    continue;
-                };
-                if let Some(serde_json::Value::String(t)) = e.data.get(key) {
-                    self.options.panes.handed("", pane, Handed::Text(t));
-                }
-            }
-        }
-    }
-
     /// Stops the host (daemon shutdown).
     pub fn shutdown(&self) {
         if let Some(mut h) = lock(&self.bridge).take() {
@@ -767,13 +733,32 @@ pub fn plugin_event(
 }
 
 /// A bus event as plugins receive it.
+///
+/// The pane and its terminal text ride along (the title, the folder and
+/// every untrusted text field of `data`, such as a command line), so that
+/// the host can note them for the replay guard at the moment it hands the
+/// event to a plugin, and only then.
 pub fn bus_event(e: &crabitty_notify::Event) -> BusEvent {
+    let mut texts = Vec::new();
+    if let Some(p) = &e.pane {
+        texts.push(p.title.clone());
+        texts.extend(p.cwd.clone());
+        for path in &e.untrusted {
+            if let Some(key) = path.strip_prefix("data.")
+                && let Some(serde_json::Value::String(t)) = e.data.get(key)
+            {
+                texts.push(t.clone());
+            }
+        }
+    }
     BusEvent {
         id: e.id.clone(),
         event_type: e.kind.as_type(),
         time_ms: e.time_ms,
         origin: e.origin.to_string(),
         envelope_json: e.to_json(),
+        pane: e.pane.as_ref().map(|p| PaneId(p.id)),
+        texts,
     }
 }
 
@@ -906,7 +891,6 @@ impl PluginsPort for DaemonPlugins {
         if e.is_empty() {
             return;
         }
-        self.note_bus_text(e);
         if e.iter().all(|x| x.kind.is_quiet()) {
             let list: Vec<BusEvent> = e.iter().map(bus_event).collect();
             if let Some(h) = lock(&self.bridge).as_mut() {

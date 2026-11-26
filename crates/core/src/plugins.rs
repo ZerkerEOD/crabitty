@@ -396,6 +396,13 @@ pub struct BusEvent {
     pub origin: String,
     /// The spec 12.1 envelope (at most 64 KiB).
     pub envelope_json: String,
+    /// The pane the event is about, when it is about one.
+    pub pane: Option<PaneId>,
+    /// The terminal text the envelope carries (the pane's title and
+    /// folder, the untrusted text fields such as a command line), as the
+    /// process that raised it picked it out: the host hands it to
+    /// [`PaneAccess::handed`] before a plugin gets the event.
+    pub texts: Vec<String>,
 }
 
 /// A command started (OSC 133 C) in a pane (`terminal2` kind
