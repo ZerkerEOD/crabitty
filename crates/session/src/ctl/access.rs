@@ -631,7 +631,6 @@ fn read_answer(con: &mut Console<'_>) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn allow(
     env: &Env<'_>,
     own_uid: u32,

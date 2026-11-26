@@ -4048,6 +4048,7 @@ const RELOAD_SYNC: Duration = Duration::from_secs(2);
 /// (`RelayPort::reconfigure`). Runs on the watcher's thread, so the actor
 /// never waits for the bus. Other keys take effect for new daemons only.
 /// `None` (logged) when the files cannot be watched.
+#[allow(clippy::too_many_arguments)] // the services a reload reaches, one each
 pub fn watch_config(
     sources: crabitty_config::Sources,
     current: crabitty_config::Config,

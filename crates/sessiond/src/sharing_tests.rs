@@ -421,8 +421,10 @@ fn an_older_list_or_a_lookup_of_another_list_changes_nothing() {
 #[test]
 fn guests_have_their_own_connection_limits_and_take_none_of_the_owners() {
     let port = Arc::new(FakePort::default());
-    let mut limits = crate::limits::DaemonLimits::default();
-    limits.clients = 2;
+    let limits = crate::limits::DaemonLimits {
+        clients: 2,
+        ..crate::limits::DaemonLimits::default()
+    };
     let td = with_port(&port, Some(limits));
     // The owner's connections, without the control calls (a connection
     // that could open a control attachment may come in past a full
@@ -501,8 +503,10 @@ fn guests_have_their_own_connection_limits_and_take_none_of_the_owners() {
 #[test]
 fn guests_have_their_own_limit_on_a_session() {
     let port = Arc::new(FakePort::default());
-    let mut limits = crate::limits::DaemonLimits::default();
-    limits.clients_per_session = GUESTS_PER_SESSION as u32 + 1;
+    let limits = crate::limits::DaemonLimits {
+        clients_per_session: GUESTS_PER_SESSION as u32 + 1,
+        ..crate::limits::DaemonLimits::default()
+    };
     let td = with_port(&port, Some(limits));
     let owner = td.connect();
     new_session(&owner, "work");
