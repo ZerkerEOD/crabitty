@@ -281,3 +281,117 @@ fn a_terminal_too_small_for_the_text_cannot_allow() {
         KeyOutcome::Answer(Allow::Once)
     );
 }
+
+fn mint_view(name: &str, session: Option<&str>) -> ApprovalView {
+    ApprovalView {
+        id: 9,
+        label: String::new(),
+        pid: Some(4243),
+        transport: "on this computer",
+        token: Some(name.into()),
+        pane: None,
+        wire_pane: None,
+        what: ApprovalWhat::Mint {
+            rights: "read the screen, type without asking".into(),
+            session: session.map(str::to_owned),
+            until: "2026-11-27 14:05 UTC".into(),
+        },
+        bytes: vec![1, 2, 3],
+        // Even a request that said so offers no "for this session".
+        may_grant: true,
+    }
+}
+
+#[test]
+fn a_mint_prompt_says_what_the_token_would_allow_where_and_until_when() {
+    let t = Instant::now();
+    let mut p = Prompt::new(mint_view("build-bot", Some("work")));
+    let all = p.frame(400, 20, t).join(" ");
+    assert!(all.contains("process 4243"), "{all}");
+    assert!(all.contains("on this computer"), "{all}");
+    assert!(all.contains("asks for a token"), "{all}");
+    assert!(
+        all.contains("\"build-bot\" (the name the program gave)"),
+        "{all}"
+    );
+    assert!(all.contains("session \"work\""), "{all}");
+    assert!(all.contains("without asking"), "{all}");
+    assert!(all.contains("until 2026-11-27 14:05 UTC"), "{all}");
+    assert!(
+        all.contains("read the screen, type without asking"),
+        "{all}"
+    );
+    // No bytes, no pane: none of a write's lines.
+    assert!(!all.contains("byte"), "{all}");
+    let all = Prompt::new(mint_view("x", None))
+        .frame(400, 20, t)
+        .join(" ");
+    assert!(all.contains("any session"), "{all}");
+    // A name or session with something a terminal would act on is shown
+    // escaped.
+    let all = Prompt::new(mint_view("a\u{1b}[2Jb", Some("s\u{202e}x")))
+        .frame(400, 20, t)
+        .join(" ");
+    assert!(all.contains("a\\x1b[2Jb"), "{all}");
+    assert!(all.contains("s\\u{202e}x"), "{all}");
+    assert!(
+        !all.contains('\u{1b}') && !all.contains('\u{202e}'),
+        "{all}"
+    );
+}
+
+#[test]
+fn a_mint_prompt_keeps_every_rule_of_the_write_prompt_and_offers_no_session_choice() {
+    let t = Instant::now();
+    let mut p = Prompt::new(mint_view("bot", None));
+    p.frame(80, 20, t);
+    // Nothing in the first 500 ms.
+    assert_eq!(p.key(&ch('a'), t + MS * 100), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 499), KeyOutcome::Stay);
+    // "s" is never a choice here, and does nothing.
+    assert_eq!(p.key(&ch('s'), t + MS * 600), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 1200), KeyOutcome::Stay);
+    assert!(!p.banner(t + MS * 1200).contains("session"));
+    // Enter never allows.
+    assert_eq!(
+        p.key(&key(Key::Named(NamedKey::Enter)), t + MS * 1300),
+        KeyOutcome::Answer(Allow::Deny)
+    );
+    // Two keys, each after its own pause; a key in the pause takes the
+    // choice back.
+    let mut p = Prompt::new(mint_view("bot", None));
+    p.frame(80, 20, t);
+    assert_eq!(p.key(&ch('a'), t + MS * 600), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('x'), t + MS * 700), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 1200), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('a'), t + MS * 1300), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 1400), KeyOutcome::Stay);
+    assert_eq!(
+        p.key(&ch('y'), t + MS * 1900),
+        KeyOutcome::Answer(Allow::Once)
+    );
+    // Too small to show it: it cannot be allowed, only denied.
+    let mut p = Prompt::new(mint_view("bot", Some("work")));
+    let all = p.frame(80, 2, t).join(" ");
+    assert!(!all.contains("bot"), "{all}");
+    assert!(all.contains("too small"), "{all}");
+    assert_eq!(p.key(&ch('a'), t + MS * 600), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 1200), KeyOutcome::Stay);
+    assert_eq!(
+        p.key(&ch('d'), t + MS * 1300),
+        KeyOutcome::Answer(Allow::Deny)
+    );
+    // A text longer than the band is allowed only after its end was shown.
+    let long = "n".repeat(64);
+    let mut p = Prompt::new(mint_view(&long, Some(&"s".repeat(64))));
+    p.frame(40, 8, t);
+    assert_eq!(p.key(&ch('a'), t + MS * 600), KeyOutcome::Stay);
+    assert!(p.banner(t + MS * 600).contains("read to the end"));
+    p.key(&key(Key::Named(NamedKey::End)), t + MS * 650);
+    p.frame(40, 8, t + MS * 660);
+    assert_eq!(p.key(&ch('a'), t + MS * 700), KeyOutcome::Stay);
+    assert_eq!(
+        p.key(&ch('y'), t + MS * 1300),
+        KeyOutcome::Answer(Allow::Once)
+    );
+}

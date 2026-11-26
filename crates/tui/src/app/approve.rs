@@ -23,6 +23,12 @@
 //! do nothing until the end of the text has been shown (a long text has to
 //! be scrolled to its end first), and nothing can be allowed in a terminal
 //! too small to show the text at all. Denying always works.
+//!
+//! A program can also ask for a token that types without asking. Then the
+//! prompt says which name the program gave it (marked as the program's
+//! own), which session it could type into (or any), until when, and every
+//! right it would hold, in plain words; there are no bytes. The same keys
+//! and rules hold, and there is no "for this session".
 
 use std::time::{Duration, Instant};
 
@@ -73,7 +79,19 @@ impl Prompt {
     /// A prompt for `view`, not shown yet.
     #[must_use]
     pub fn new(view: ApprovalView) -> Self {
-        let shown = shown_bytes(&view.bytes);
+        let shown = match &view.what {
+            ApprovalWhat::Mint {
+                rights,
+                session,
+                until,
+            } => mint_text(
+                view.token.as_deref().unwrap_or(""),
+                rights,
+                session.as_deref(),
+                until,
+            ),
+            _ => shown_bytes(&view.bytes),
+        };
         Self {
             view,
             opened: None,
@@ -96,7 +114,7 @@ impl Prompt {
             self.too_small = true;
             // Nothing can be allowed, so a choice made before is gone.
             self.armed = None;
-            let mut out = wrap(TOO_SMALL, usize::from(cols.max(1)));
+            let mut out = wrap(self.too_small_text(), usize::from(cols.max(1)));
             out.truncate(max_rows.max(1));
             return out;
         };
@@ -193,7 +211,7 @@ impl Prompt {
                 self.armed = Some((Allow::Once, now));
                 KeyOutcome::Stay
             }
-            Some('s') if self.view.may_grant && self.may_allow() => {
+            Some('s') if self.offers_session() && self.may_allow() => {
                 self.armed = Some((Allow::Session, now));
                 KeyOutcome::Stay
             }
@@ -208,12 +226,34 @@ impl Prompt {
         self.seen_all && !self.too_small
     }
 
+    /// The prompt asks for a token rather than a write.
+    const fn is_mint(&self) -> bool {
+        matches!(self.view.what, ApprovalWhat::Mint { .. })
+    }
+
+    /// "Allow for this session" is offered: for a write the daemon said
+    /// may be, never for a token.
+    const fn offers_session(&self) -> bool {
+        self.view.may_grant && !self.is_mint()
+    }
+
+    const fn too_small_text(&self) -> &'static str {
+        if self.is_mint() {
+            TOO_SMALL_MINT
+        } else {
+            TOO_SMALL
+        }
+    }
+
     /// The status line while the prompt is open: what the keys do now.
     #[must_use]
     pub fn banner(&self, now: Instant) -> String {
         let waiting = self
             .opened
             .is_none_or(|o| now.saturating_duration_since(o) < KEY_DELAY);
+        if waiting && self.is_mint() {
+            return "Give this program a token? Read it first; keys work in a moment.".into();
+        }
         if waiting {
             return "Allow this program to type? Read it first; keys work in a moment.".into();
         }
@@ -223,12 +263,18 @@ impl Prompt {
         if !self.seen_all {
             return "d or Enter: deny   To allow, read to the end first: Page Down or End".into();
         }
+        if self.is_mint() {
+            return match self.armed {
+                Some(_) => "Give this token? y: yes   any other key: back".into(),
+                None => "d or Enter: deny   a: allow   arrows: scroll".into(),
+            };
+        }
         match self.armed {
             Some((Allow::Once, _)) => "Allow this one write? y: yes   any other key: back".into(),
             Some((Allow::Session, _)) => {
                 "Allow this and later writes to this pane? y: yes   any other key: back".into()
             }
-            _ if self.view.may_grant => {
+            _ if self.offers_session() => {
                 "d or Enter: deny   a: allow once   s: allow for this session   arrows: scroll"
                     .into()
             }
@@ -242,7 +288,7 @@ impl Prompt {
     pub fn lines(&self, cols: u16, max_rows: usize) -> Vec<String> {
         self.page(cols, max_rows).map_or_else(
             || {
-                let mut out = wrap(TOO_SMALL, usize::from(cols.max(1)));
+                let mut out = wrap(self.too_small_text(), usize::from(cols.max(1)));
                 out.truncate(max_rows.max(1));
                 out
             },
@@ -259,38 +305,54 @@ impl Prompt {
         }
         let v = &self.view;
         let cols = usize::from(cols);
-        let mut who = format!(
-            " A program that says it is \"{}\"",
-            status::clip(&v.label, 64)
-        );
-        if let Some(t) = &v.token {
-            who.push_str(&format!(" (token {})", status::clip(t, 64)));
-        }
-        if let Some(pid) = v.pid {
-            who.push_str(&format!(", process {pid}"));
-        }
-        who.push_str(&format!(", {},", v.transport));
-        let pane = v
-            .wire_pane
-            .map_or_else(|| "a pane".to_owned(), |p| format!("pane {p}"));
-        let what = match v.what {
-            ApprovalWhat::Run => format!(" wants to run a command in {pane}:"),
-            ApprovalWhat::Paste => format!(" wants to paste into {pane}:"),
-            ApprovalWhat::Raw => format!(" wants to type into {pane}:"),
-        };
-        let enter = if ends_with_enter(&v.bytes) {
-            "it ends by pressing Enter"
-        } else {
-            "it does not end by pressing Enter"
-        };
-        let size = format!(
-            " {} {}, {enter}. Escaped characters are shown as \\x, \\u or \\r.",
-            v.bytes.len(),
-            if v.bytes.len() == 1 { "byte" } else { "bytes" }
-        );
         let mut head: Vec<String> = Vec::new();
-        for l in [who, what, size] {
-            head.extend(wrap(&l, cols));
+        if self.is_mint() {
+            // Who asks is the connection; a token request carries no
+            // label of the program's own.
+            let mut who = " A program".to_owned();
+            if let Some(pid) = v.pid {
+                who.push_str(&format!(", process {pid}"));
+            }
+            who.push_str(&format!(", {},", v.transport));
+            let what = " asks for a token that lets a program type without asking:".to_owned();
+            for l in [who, what] {
+                head.extend(wrap(&l, cols));
+            }
+        } else {
+            let mut who = format!(
+                " A program that says it is \"{}\"",
+                status::clip(&v.label, 64)
+            );
+            if let Some(t) = &v.token {
+                who.push_str(&format!(" (token {})", status::clip(t, 64)));
+            }
+            if let Some(pid) = v.pid {
+                who.push_str(&format!(", process {pid}"));
+            }
+            who.push_str(&format!(", {},", v.transport));
+            let pane = v
+                .wire_pane
+                .map_or_else(|| "a pane".to_owned(), |p| format!("pane {p}"));
+            let what = match v.what {
+                ApprovalWhat::Run => format!(" wants to run a command in {pane}:"),
+                ApprovalWhat::Paste => format!(" wants to paste into {pane}:"),
+                ApprovalWhat::Raw | ApprovalWhat::Mint { .. } => {
+                    format!(" wants to type into {pane}:")
+                }
+            };
+            let enter = if ends_with_enter(&v.bytes) {
+                "it ends by pressing Enter"
+            } else {
+                "it does not end by pressing Enter"
+            };
+            let size = format!(
+                " {} {}, {enter}. Escaped characters are shown as \\x, \\u or \\r.",
+                v.bytes.len(),
+                if v.bytes.len() == 1 { "byte" } else { "bytes" }
+            );
+            for l in [who, what, size] {
+                head.extend(wrap(&l, cols));
+            }
         }
         let body = wrap(&self.shown, cols.saturating_sub(2));
         let mut room = max_rows.checked_sub(head.len()).filter(|r| *r > 0)?;
@@ -324,6 +386,28 @@ impl Prompt {
 /// What the band says when it has no room for the text.
 const TOO_SMALL: &str = " A program asks to type into a pane. This window is too small to show what it \
      would type, so it cannot be allowed here. Make the window larger, or press d to deny.";
+
+/// What the band says for a token when it has no room for the text.
+const TOO_SMALL_MINT: &str = " A program asks for a token that types without asking. This window is too \
+     small to show what the token would allow, so it cannot be allowed here. Make the window \
+     larger, or press d to deny.";
+
+/// What a person is asked to allow for a token: the name the program gave
+/// it (marked as the program's own, and with every character that is not
+/// plain text escaped), where it could type, until when, and what it would
+/// hold.
+#[must_use]
+pub fn mint_text(name: &str, rights: &str, session: Option<&str>, until: &str) -> String {
+    let name = shown_bytes(name.as_bytes());
+    let place = session.map_or_else(
+        || "any session".to_owned(),
+        |s| format!("session \"{}\"", shown_bytes(s.as_bytes())),
+    );
+    format!(
+        "Allow \"{name}\" (the name the program gave) to type into {place} without asking, \
+         until {until}. The token could: {rights}."
+    )
+}
 
 /// One frame of the band.
 struct Page {
