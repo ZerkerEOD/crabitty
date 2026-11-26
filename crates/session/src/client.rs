@@ -125,7 +125,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
 
 /// The command that attaches `name` after the picker chose it.
 fn switch_to(cmd: &SessionCommand, name: &str) -> SessionCommand {
-    let (host, read_only, independent, nested, paired, via) = match cmd {
+    let (host, read_only, independent, nested, paired, via, of) = match cmd {
         SessionCommand::Attach(a) => (
             a.host.clone(),
             a.read_only,
@@ -133,9 +133,18 @@ fn switch_to(cmd: &SessionCommand, name: &str) -> SessionCommand {
             a.nested,
             a.paired.clone(),
             a.via,
+            a.of.clone(),
         ),
-        SessionCommand::New(n) => (n.host.clone(), n.read_only, false, n.nested, None, None),
-        _ => (None, false, false, false, None, None),
+        SessionCommand::New(n) => (
+            n.host.clone(),
+            n.read_only,
+            false,
+            n.nested,
+            None,
+            None,
+            None,
+        ),
+        _ => (None, false, false, false, None, None, None),
     };
     SessionCommand::Attach(AttachSession {
         target: Some(name.to_owned()),
@@ -147,6 +156,7 @@ fn switch_to(cmd: &SessionCommand, name: &str) -> SessionCommand {
         nested,
         paired,
         via,
+        of,
     })
 }
 
@@ -332,7 +342,23 @@ fn attach(
         SessionCommand::Attach(a) => a.paired.as_deref().map(|n| (n, a.via)),
         _ => None,
     };
+    let of = match cmd {
+        SessionCommand::Attach(a) => a.of.as_deref(),
+        _ => None,
+    };
     let (mut conn, endpoint) = match host {
+        // `attach --of OWNER`: the owner's shared socket, never starting a
+        // daemon; every failure before the hello is one refusal.
+        None if of.is_some() => {
+            let owner = of.unwrap_or_default();
+            let conn = crate::guest::connect(
+                owner,
+                &tr::share::base(),
+                &crabitty_config::sharing::Lookup::system(),
+                hello,
+            )?;
+            (conn, None)
+        }
         // `attach -D NAME` (supporter-services 6.5, 16): through the local
         // daemon's `Dial`, never starting it.
         None if paired.is_some() => {

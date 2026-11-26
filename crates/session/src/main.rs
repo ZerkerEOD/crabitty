@@ -22,6 +22,7 @@ mod askpass;
 mod client;
 mod ctl;
 mod daemon;
+mod guest;
 mod stdio;
 
 /// Usage error (spec 8.4).

@@ -152,7 +152,39 @@ fn shown(name: &str) -> String {
 
 fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> Result<u8, Fail> {
     match cmd {
-        SessionCommand::Ls { host, json, all } => {
+        SessionCommand::Ls {
+            of: Some(owner),
+            json,
+            ..
+        } => {
+            // Another account's sessions, through its shared socket: the
+            // ones it shares with this account, and no windows.
+            let hello = crabitty_session_client::HelloOptions::new(
+                crabitty_session_proto::msg::ClientKind::Ctl,
+                env!("CARGO_PKG_VERSION"),
+            );
+            let mut conn = match crate::guest::connect(
+                owner,
+                &crabitty_session_transport::share::base(),
+                &crabitty_config::sharing::Lookup::system(),
+                hello,
+            ) {
+                Ok(c) => c,
+                Err((code, m)) => return Err(Fail::Code(con.fail(code, &m))),
+            };
+            let mut list = conn.list(false)?;
+            list.sort_by(|a, b| a.name.cmp(&b.name));
+            let text = if *json {
+                ls::json(&list, &[])
+            } else {
+                ls::table(&list, &[], con.now_ms)
+            };
+            let _ = con.out.write_all(text.as_bytes());
+            Ok(exit_code::SUCCESS)
+        }
+        SessionCommand::Ls {
+            host, json, all, ..
+        } => {
             // The open windows of this desktop that are not sessions yet,
             // for the local list only. No instance, or one that does not
             // answer the question, is no window.
