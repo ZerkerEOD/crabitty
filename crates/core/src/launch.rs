@@ -1181,7 +1181,9 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                 return Err(ArgsError("ls: --of and -H exclude each other".into()));
             }
             if of.is_some() && all {
-                return Err(ArgsError("ls: --all needs your own sessions".into()));
+                return Err(ArgsError(
+                    "ls: --all works only for your own sessions".into(),
+                ));
             }
             Ok(SessionCommand::Ls {
                 host,
@@ -1497,7 +1499,9 @@ fn parse_attach(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
             return Err(ArgsError("attach: --of and -D exclude each other".into()));
         }
         if a.detach_others {
-            return Err(ArgsError("attach: -d needs your own sessions".into()));
+            return Err(ArgsError(
+                "attach: -d works only on your own sessions".into(),
+            ));
         }
     }
     if a.paired.is_some() && a.host.is_some() {
@@ -2487,7 +2491,7 @@ mod session_tests {
             ),
             (
                 &["attach", "--of", "dana", "-d"],
-                "attach: -d needs your own sessions",
+                "attach: -d works only on your own sessions",
             ),
             (
                 &["ls", "--of", "dana", "-H", "box"],
@@ -2495,7 +2499,7 @@ mod session_tests {
             ),
             (
                 &["ls", "--of", "dana", "--all"],
-                "ls: --all needs your own sessions",
+                "ls: --all works only for your own sessions",
             ),
         ] {
             assert_eq!(parse(bad).unwrap_err().0, says, "{bad:?}");
@@ -2562,7 +2566,7 @@ mod session_tests {
             ),
             (
                 &["attach", "--of", "dana", "--window", "-d"],
-                "attach: -d needs your own sessions",
+                "attach: -d works only on your own sessions",
             ),
         ] {
             assert_eq!(parse(bad).unwrap_err().0, says, "{bad:?}");

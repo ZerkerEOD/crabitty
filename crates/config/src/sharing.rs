@@ -55,7 +55,7 @@ pub const EMPTY_SESSIONS: &str =
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Sharing {
-    /// Other accounts on this computer that can attach to your sessions,
+    /// Other accounts on this machine that can attach to your sessions,
     /// and whether each can only watch or can also type. Whatever is typed
     /// in a session runs as you. This list is never synced to your other
     /// devices.

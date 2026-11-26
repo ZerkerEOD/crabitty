@@ -267,7 +267,7 @@ impl std::fmt::Display for LimitRefusal {
             ),
             Self::GuestsPerSession(n) => write!(
                 f,
-                "this session already has {n} other accounts attached (their limit)"
+                "this session already has {n} clients of other accounts attached (their limit)"
             ),
         }
     }

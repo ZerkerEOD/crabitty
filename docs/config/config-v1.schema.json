@@ -2109,7 +2109,7 @@
       "properties": {
         "accounts": {
           "default": [],
-          "description": "Other accounts on this computer that can attach to your sessions,\nand whether each can only watch or can also type. Whatever is typed\nin a session runs as you. This list is never synced to your other\ndevices.",
+          "description": "Other accounts on this machine that can attach to your sessions,\nand whether each can only watch or can also type. Whatever is typed\nin a session runs as you. This list is never synced to your other\ndevices.",
           "items": {
             "$ref": "#/$defs/SharedAccount"
           },
