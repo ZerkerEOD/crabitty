@@ -174,7 +174,7 @@ impl Caller for LinkCaller {
         link.tx
             .send(Cmd::Call {
                 call,
-                msg: make(call),
+                msg: Box::new(make(call)),
                 reply,
             })
             .map_err(|_| lost())?;
@@ -225,22 +225,22 @@ fn pump(mut port: Box<dyn CallPort>, rx: &Receiver<Cmd>, alive: &AtomicBool) {
         while let Some(c) = next.take() {
             match c {
                 Cmd::Call { call, msg, reply } => {
-                    if pending.contains_key(&call) {
-                        let _ = reply.send(Err(CtlError::Refused {
-                            name: Refusal::Limit,
-                            message: "too many calls are in progress".into(),
-                        }));
-                    } else {
-                        match port.send(msg) {
+                    if let std::collections::hash_map::Entry::Vacant(slot) = pending.entry(call) {
+                        match port.send(*msg) {
                             Ok(()) => {
                                 last_sent = Instant::now();
-                                pending.insert(call, reply);
+                                slot.insert(reply);
                             }
                             Err(e) => {
                                 let _ = reply.send(Err(CtlError::Client(e)));
                                 failed = Some(lost());
                             }
                         }
+                    } else {
+                        let _ = reply.send(Err(CtlError::Refused {
+                            name: Refusal::Limit,
+                            message: "too many calls are in progress".into(),
+                        }));
                     }
                 }
                 Cmd::Cancel(call) => {

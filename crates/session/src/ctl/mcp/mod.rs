@@ -218,7 +218,9 @@ impl Out {
 enum Ev {
     Line(Vec<u8>),
     TooLong,
-    End,
+    /// The input ended; `true` when a last line without its line end was
+    /// left (it is dropped).
+    End(bool),
     Failed,
     Fatal,
 }
@@ -292,7 +294,7 @@ pub(crate) fn serve(
         server.log("an internal error ended the server");
         exit_code::FAILURE
     });
-    shutdown(&server, &mut workers);
+    shutdown(&server, &workers);
     code
 }
 
@@ -302,7 +304,7 @@ fn read_input(mut input: Box<dyn Read + Send>, tx: &Sender<Ev>) {
     loop {
         match input.read(&mut buf) {
             Ok(0) => {
-                let _ = tx.send(Ev::End);
+                let _ = tx.send(Ev::End(lines.rest().is_some()));
                 return;
             }
             Ok(n) => {
@@ -335,7 +337,14 @@ fn main_loop(s: &Arc<Server>, rx: &Receiver<Ev>, workers: &mut Vec<JoinHandle<()
         workers.retain(|w| !w.is_finished());
         match rx.recv() {
             Ok(Ev::Line(l)) => line(s, &l, workers),
-            Ok(Ev::End) | Err(_) => {
+            Ok(Ev::End(rest)) => {
+                if rest {
+                    s.log("the last input line had no line end and was dropped");
+                }
+                s.log("standard input ended; closing");
+                return exit_code::SUCCESS;
+            }
+            Err(_) => {
                 s.log("standard input ended; closing");
                 return exit_code::SUCCESS;
             }
@@ -359,7 +368,7 @@ fn main_loop(s: &Arc<Server>, rx: &Receiver<Ev>, workers: &mut Vec<JoinHandle<()
 
 /// The end: calls in flight are withdrawn (no response is written for
 /// them), then the attachments are closed.
-fn shutdown(s: &Arc<Server>, workers: &mut Vec<JoinHandle<()>>) {
+fn shutdown(s: &Arc<Server>, workers: &[JoinHandle<()>]) {
     s.closing.store(true, Ordering::Release);
     for f in locked(&s.flights).values_mut() {
         f.suppressed = true;
@@ -679,9 +688,9 @@ fn spawn(
     match w {
         Ok(w) => workers.push(w),
         Err(_) => {
-            locked(&s.flights).remove(&id_key(&id));
+            locked(&s.flights).remove(&id_key(id));
             s.out.line(&tool_response(
-                &id,
+                id,
                 modern,
                 tools::call_result(tools::error(
                     "failed",
@@ -982,6 +991,12 @@ fn pane_tool(
             Want::Use(l) => (l, false),
             Want::Open => {
                 let l = Link::start(open(s, &sess, label)?, label.to_owned());
+                s.log(&format!(
+                    "opened control attachment {} on session {} with the rights {}",
+                    l.control,
+                    sanitize(&l.name, 69),
+                    l.rights.names()
+                ));
                 links.add(Arc::clone(&l));
                 (l, true)
             }

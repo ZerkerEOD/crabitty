@@ -31,8 +31,6 @@ pub(crate) const INVALID_REQUEST: i64 = -32600;
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
 /// JSON-RPC: the parameters are not valid.
 pub(crate) const INVALID_PARAMS: i64 = -32602;
-/// JSON-RPC: the server failed.
-pub(crate) const INTERNAL_ERROR: i64 = -32603;
 /// MCP: the protocol version is not one this server speaks.
 pub(crate) const UNSUPPORTED_VERSION: i64 = -32022;
 
@@ -351,6 +349,8 @@ pub(crate) fn era(
 
 // ------------------------------------------------------------ fuzz
 
+// Used by the fuzz target and the replay test, which include this file.
+#[cfg_attr(not(test), allow(dead_code))]
 /// Fuzz body `mcp_input`: the bytes as an input stream, in chunks whose
 /// sizes the first byte picks, through the line reader, the decoder and
 /// the era rules. Never panics; every line is within its limit; every

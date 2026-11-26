@@ -137,11 +137,12 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
         b'a'..=b'f' => Some(c - b'a' + 10),
         _ => None,
     };
-    let b = s.as_bytes();
-    if b.len() % 2 != 0 {
+    let (pairs, odd) = s.as_bytes().as_chunks::<2>();
+    if !odd.is_empty() {
         return None;
     }
-    b.chunks_exact(2)
+    pairs
+        .iter()
         .map(|p| Some((nib(p[0])? << 4) | nib(p[1])?))
         .collect()
 }
@@ -210,6 +211,8 @@ pub(crate) fn check(
     Ok(())
 }
 
+// Used by the fuzz target and the replay test, which include this file.
+#[cfg_attr(not(test), allow(dead_code))]
 /// Fuzz body `mcp_request_state`: the bytes as a state handed back (never
 /// accepted), and as a tool name and arguments that round-trip, where a
 /// changed character is always refused.
