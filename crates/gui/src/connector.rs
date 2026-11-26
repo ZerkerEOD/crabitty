@@ -22,7 +22,7 @@
 // The pages' executor, a sibling module here and in the Windows shell.
 use super::manage;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -220,6 +220,33 @@ pub fn set_transport_events(e: Option<Arc<dyn crabitty_session_client::Transport
         .unwrap_or_else(std::sync::PoisonError::into_inner) = e;
 }
 
+/// Whether this process's session windows can show a program's request to
+/// type (session-control 6.3): set by an executable whose shell has the
+/// approval prompt, at start ([`set_approval_prompt`]). Off by default, so
+/// a shell or build without the prompt never offers the control calls.
+static APPROVAL_PROMPT: AtomicBool = AtomicBool::new(false);
+
+/// Says whether the windows of this process show the approval prompt.
+/// Session windows of the account's own sessions attached afterwards
+/// offer the control calls (and so may be asked) only while it is on.
+pub fn set_approval_prompt(on: bool) {
+    APPROVAL_PROMPT.store(on, Ordering::SeqCst);
+}
+
+/// What a connection is for, which decides what its hello offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    /// A session window of the account's own sessions (local, over SSH,
+    /// paired): it may be asked to approve a write where the shell can
+    /// show the prompt.
+    Window,
+    /// Another account's session: never asked, never offers the control
+    /// calls (session-sharing; session-control 6.3).
+    Guest,
+    /// Lists, pages, the hand-over's first look: no window to ask.
+    Other,
+}
+
 fn transport_events() -> Option<Arc<dyn crabitty_session_client::TransportEvents>> {
     TRANSPORT_EVENTS
         .lock()
@@ -320,7 +347,11 @@ impl Connector {
                 &crabitty_config::sharing::Lookup::system(),
             )?,
         };
-        let conn = guest::connect(Arc::new(dialer), self.hello(), Timing::default())?;
+        let conn = guest::connect(
+            Arc::new(dialer),
+            self.hello(Purpose::Guest),
+            Timing::default(),
+        )?;
         Ok(self.prepared(conn))
     }
 
@@ -393,15 +424,15 @@ impl Connector {
         Some((Arc::new(server), tool, prompts))
     }
 
-    /// The window's hello. It does not offer the control calls: a client
-    /// that offers them may be asked to show a program's write to a person
-    /// (session-control 6.3), and the window has no such prompt yet. A
-    /// write that would need one is refused with "no approver" rather than
-    /// left waiting at a window that cannot show it.
-    fn hello(&self) -> HelloOptions {
-        let mut h = HelloOptions::new(ClientKind::Gui, env!("CARGO_PKG_VERSION"));
-        h.features &= !crabitty_session_proto::features::CONTROL;
-        h
+    /// The hello of a connection for `purpose`. A client that offers the
+    /// control calls may be asked to show a program's write to a person
+    /// (session-control 6.3), so only a session window of the account's own
+    /// sessions offers them, and only where the shell shows the prompt
+    /// ([`set_approval_prompt`]). Everywhere else a write that would need a
+    /// person is refused with "no approver" rather than left waiting at a
+    /// window that cannot show it.
+    fn hello(&self, purpose: Purpose) -> HelloOptions {
+        hello_for(purpose, APPROVAL_PROMPT.load(Ordering::SeqCst))
     }
 
     /// A control connection to a host's daemon for the Phase 6 pages
@@ -454,8 +485,17 @@ impl Connector {
     }
 
     fn connection_with(&self, dialer: Arc<dyn Dialer>) -> Result<Connection, String> {
-        let conn =
-            Connection::dial(dialer, self.hello(), Timing::default()).map_err(|e| text(&e))?;
+        self.dial(dialer, Purpose::Other)
+    }
+
+    /// A connection for a session window of the account's own sessions.
+    fn window_connection(&self, dialer: Arc<dyn Dialer>) -> Result<Connection, String> {
+        self.dial(dialer, Purpose::Window)
+    }
+
+    fn dial(&self, dialer: Arc<dyn Dialer>, purpose: Purpose) -> Result<Connection, String> {
+        let conn = Connection::dial(dialer, self.hello(purpose), Timing::default())
+            .map_err(|e| text(&e))?;
         Ok(self.prepared(conn))
     }
 
@@ -484,7 +524,7 @@ impl Connector {
                 new,
                 launch,
             } => (
-                self.connection(None, true)?,
+                self.window_connection(self.dialer(None, true)?)?,
                 session.clone(),
                 *new,
                 launch.clone(),
@@ -495,7 +535,7 @@ impl Connector {
                 new,
                 launch,
             } => (
-                self.connection(Some(alias), true)?,
+                self.window_connection(self.dialer(Some(alias), true)?)?,
                 session.clone(),
                 *new,
                 launch.clone(),
@@ -509,7 +549,7 @@ impl Connector {
                 launch,
                 ..
             } => (
-                self.connection_with(self.paired_dialer(target.clone())?)?,
+                self.window_connection(self.paired_dialer(target.clone())?)?,
                 session.clone(),
                 *new,
                 launch.clone(),
@@ -523,7 +563,7 @@ impl Connector {
             } => {
                 let (target, _) = self.paired_target(daemon, *via)?;
                 (
-                    self.connection_with(self.paired_dialer(target)?)?,
+                    self.window_connection(self.paired_dialer(target)?)?,
                     session.clone(),
                     *new,
                     launch.clone(),
@@ -626,6 +666,16 @@ impl Connector {
         };
         crabitty_session_client::tmux::attach_tmux(&target, session)
     }
+}
+
+/// The hello of a connection for `purpose`, `prompt`: the shell shows the
+/// approval prompt.
+fn hello_for(purpose: Purpose, prompt: bool) -> HelloOptions {
+    let mut h = HelloOptions::new(ClientKind::Gui, env!("CARGO_PKG_VERSION"));
+    if !(purpose == Purpose::Window && prompt) {
+        h.features &= !crabitty_session_proto::features::CONTROL;
+    }
+    h
 }
 
 /// Whether `s` is a key id as the picker names a daemon (32 hex digits).
@@ -1110,6 +1160,33 @@ impl SessionLink for PendingLink {
     }
 }
 
+#[cfg(test)]
+mod hello_tests {
+    use super::*;
+    use crabitty_session_proto::features::CONTROL;
+
+    #[test]
+    fn only_an_own_session_window_with_the_prompt_offers_the_control_calls() {
+        assert_ne!(hello_for(Purpose::Window, true).features & CONTROL, 0);
+        for (purpose, prompt) in [
+            (Purpose::Window, false),
+            (Purpose::Guest, true),
+            (Purpose::Guest, false),
+            (Purpose::Other, true),
+            (Purpose::Other, false),
+        ] {
+            assert_eq!(
+                hello_for(purpose, prompt).features & CONTROL,
+                0,
+                "{purpose:?} with the prompt {prompt}"
+            );
+        }
+        // Nothing else is taken away.
+        let all = HelloOptions::new(ClientKind::Gui, "").features;
+        assert_eq!(hello_for(Purpose::Guest, true).features, all & !CONTROL);
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod guest_tests {
     use std::io::Read as _;
@@ -1244,6 +1321,58 @@ mod guest_tests {
             assert!(got.is_empty(), "the server read {} bytes", got.len());
         }
         drop(socket);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The guest path's own hello, as the server reads it: even in a
+    /// process whose windows show the approval prompt, a connection to
+    /// another account's sessions never offers the control calls.
+    #[test]
+    fn a_guest_connection_never_offers_the_control_calls() {
+        use crabitty_session_proto::msg::ControlMsg;
+        use crabitty_session_proto::{Decoder, Limits, Message, features};
+        set_approval_prompt(true);
+        let dir = private();
+        let base = dir.join("base");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&base)
+            .unwrap();
+        let socket = SharedSocket::create(&base, me()).unwrap();
+        let reach: crabitty_session_client::guest::Reach = Arc::new(move |base, uid| {
+            connect_shared_with(base, uid, &|_| {
+                Ok(PeerCred {
+                    uid: me(),
+                    pid: None,
+                })
+            })
+        });
+        let c = Connector::new(&Config::default()).with_share(base, lookup(&dir), Some(reach));
+        let server = std::thread::spawn(move || {
+            let (mut srv, _) = socket.accept().unwrap().unwrap();
+            srv.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut dec = Decoder::new(Limits::default());
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = srv.read(&mut buf).unwrap();
+                assert!(n > 0, "the connection closed before its hello");
+                dec.push(&buf[..n]).unwrap();
+                if let Some(m) = dec.next().unwrap() {
+                    return m;
+                }
+            }
+        });
+        let who = format!("#{}", me());
+        // The server answers nothing: the list fails after the hello.
+        assert!(c.list_of(&who).is_err());
+        let Message::Control(ControlMsg::ClientHello {
+            features: offered, ..
+        }) = server.join().unwrap()
+        else {
+            panic!("the first message was not a hello")
+        };
+        assert_eq!(offered & features::CONTROL, 0);
+        assert_ne!(offered & features::SHARE, 0, "the hello is the guest's");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
