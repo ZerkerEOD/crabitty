@@ -401,6 +401,9 @@ impl Actor {
                 control::rows_sha256(&out.rows)
             });
         }
+        if let Some(session) = self.ctl.open.get(&id).map(|a| a.session) {
+            self.served_rows(session, r.pane, &out.rows, out.tail.as_deref());
+        }
         let timed_out = out.rows.is_empty() && out.gap.is_none() && !exited && now >= r.until;
         self.answer(
             id,
@@ -534,9 +537,17 @@ impl Actor {
         None
     }
 
-    fn wait_answer(&self, id: u64, call: u32, pane: PaneId, met: Met) {
+    fn wait_answer(&mut self, id: u64, call: u32, pane: PaneId, met: Met) {
         match met {
             Ok((met, result)) => {
+                // A command record carries terminal text too.
+                if let WaitResult::CommandEnded(rec) = &result {
+                    let text: Vec<&str> = [rec.command.as_deref(), rec.cwd.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    self.served_text_to(id, pane, &text);
+                }
                 let cursor = self.cursor_of(pane);
                 self.answer(
                     id,
@@ -831,6 +842,7 @@ impl Actor {
                 if !c.output.is_empty() {
                     let sha = control::sha256_hex(c.output.as_bytes());
                     self.control_read(id, run.pane, c.rows, c.output.len() as u64, || sha);
+                    self.served_text_to(id, run.pane, &[&c.output]);
                 }
                 ControlMsg::PaneRan {
                     call,
