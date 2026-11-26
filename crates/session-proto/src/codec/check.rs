@@ -10,7 +10,7 @@
 use crate::command::{CALL_MESSAGE_MAX, COMMAND_TEXT_MAX, COMMAND_TEXT_TOTAL_MAX, RECORDS_MAX};
 use crate::control::{
     APPROVAL_BYTES_MAX, CAPTURE_ROWS_MAX, CAPTURE_TEXT_MAX, CONTROLS_MAX, LABEL_MAX, READ_TAIL_MAX,
-    RUN_OUTPUT_MAX, SEND_MAX, TOKEN_NAME_MAX, WaitResult,
+    RUN_OUTPUT_MAX, SEND_MAX, TOKEN_NAME_MAX, TOKENS_MAX, WaitResult,
 };
 use crate::intent::{Intent, IntentOutcome, Launch};
 use crate::msg::{
@@ -801,6 +801,24 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             for c in controls {
                 s("control label", &c.label, LABEL_MAX)?;
                 opt("token name", c.token.as_ref(), TOKEN_NAME_MAX)?;
+            }
+            Ok(())
+        }
+        // Tokens (session-control 6.2). What a name may hold, the rights
+        // and the life are the daemon's to refuse with an answer.
+        C::TokenMint { name, session, .. } => {
+            s("token name", name, TOKEN_NAME_MAX)?;
+            opt("session name", session.as_ref(), NAME_MAX)
+        }
+        C::TokenMinted { name, .. } | C::TokenRevoke { name } => {
+            s("token name", name, TOKEN_NAME_MAX)
+        }
+        C::TokenList => Ok(()),
+        C::TokenListed { tokens } => {
+            n("tokens", tokens.len(), TOKENS_MAX)?;
+            for t in tokens {
+                s("token name", &t.name, TOKEN_NAME_MAX)?;
+                opt("session name", t.session.as_ref(), NAME_MAX)?;
             }
             Ok(())
         }

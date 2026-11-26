@@ -17,7 +17,7 @@ use crabitty_session_proto::command::{
 };
 use crabitty_session_proto::control::{
     Approval, ApprovalKind, ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode,
-    WaitResult,
+    TokenInfo, WaitResult,
 };
 use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
 use crabitty_session_proto::msg::{
@@ -629,7 +629,9 @@ fn capped() -> Vec<Capped> {
         }),
         c("ControlOpen.session", 64, false, |n| C::ControlOpen {
             session: SessionTarget::Name("s".repeat(n)),
-            token: Some([7; 32]),
+            token: Some(crabitty_session_proto::token::TokenValue::from_bytes(
+                [7; 32],
+            )),
             want: Rights(Rights::READS),
             label: String::new(),
         }),
@@ -700,7 +702,56 @@ fn capped() -> Vec<Capped> {
         c("ApprovalRequest.bytes", 4096 + 64, false, |n| {
             approval_request(String::new(), None, vec![b'b'; n])
         }),
+        c("TokenMint.name", 64, false, |n| ControlMsg::TokenMint {
+            name: "n".repeat(n),
+            rights: Rights(Rights::READS),
+            session: None,
+            life_s: 0,
+        }),
+        c("TokenMint.session", 64, false, |n| ControlMsg::TokenMint {
+            name: "n".into(),
+            rights: Rights(Rights::READS),
+            session: Some("s".repeat(n)),
+            life_s: 0,
+        }),
+        c("TokenMinted.name", 64, false, |n| ControlMsg::TokenMinted {
+            name: "n".repeat(n),
+            token: crabitty_session_proto::token::TokenValue::from_bytes([7; 32]),
+            expires_ms: 1,
+        }),
+        c("TokenRevoke.name", 64, false, |n| ControlMsg::TokenRevoke {
+            name: "n".repeat(n),
+        }),
+        c("TokenListed.tokens", 64, false, |n| {
+            ControlMsg::TokenListed {
+                tokens: (0..n).map(|_| token_info(1, None)).collect(),
+            }
+        }),
+        c("TokenListed.tokens[].name", 64, false, |n| {
+            ControlMsg::TokenListed {
+                tokens: vec![token_info(n, None)],
+            }
+        }),
+        c("TokenListed.tokens[].session", 64, false, |n| {
+            ControlMsg::TokenListed {
+                tokens: vec![token_info(1, Some(n))],
+            }
+        }),
     ]
+}
+
+fn token_info(name: usize, session: Option<usize>) -> TokenInfo {
+    TokenInfo {
+        name: "n".repeat(name),
+        rights: Rights(Rights::READ_SCREEN),
+        session: session.map(|n| "s".repeat(n)),
+        expires_ms: 2,
+        created_ms: 1,
+        created_pid: None,
+        created_uid: None,
+        last_used_ms: None,
+        uses: 0,
+    }
 }
 
 fn approval_request(label: String, token: Option<String>, bytes: Vec<u8>) -> ControlMsg {
@@ -940,6 +991,7 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "ControlKick",
         "ApprovalAnswer",
         "ApprovalClosed",
+        "TokenList",
         // Bounded by the message's cap; the daemon answers a value it does
         // not allow with `CallError`.
         "PaneRead",
@@ -1150,7 +1202,7 @@ fn every_unassigned_kind_on_every_lane_closes() {
         .chain(0xB7..=0xBF)
         .chain(0xC2..=0xCF)
         .chain(0xD6..=0xDF)
-        .chain(0xF5..=0xFF)
+        .chain(0xFA..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
     }
@@ -1230,6 +1282,11 @@ fn feature_of(name: &str) -> u64 {
         "ApprovalClosed",
         "ControlNotice",
         "ControlKick",
+        "TokenMint",
+        "TokenMinted",
+        "TokenList",
+        "TokenListed",
+        "TokenRevoke",
     ];
     if PROMOTE.contains(&name) {
         features::PROMOTE
@@ -1314,7 +1371,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 93);
+    assert_eq!(samples.len(), 98);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

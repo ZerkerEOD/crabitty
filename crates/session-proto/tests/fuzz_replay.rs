@@ -16,6 +16,7 @@ const TARGETS: &[(&str, Body)] = &[
     ("records", crabitty_session_proto::fuzz::records),
     ("snapshot", crabitty_session_proto::fuzz::snapshot),
     ("zstd_bounded", crabitty_session_proto::fuzz::zstd_bounded),
+    ("token_text", crabitty_session_proto::fuzz::token_text),
 ];
 
 #[test]

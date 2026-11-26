@@ -246,8 +246,8 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xE1, "CommandsReply", Cap::LargeControl),
     (0xE2, "CallError", Cap::Control),
     (0xE3, "CallCancel", Cap::Control),
-    // The control calls (feature CONTROL). 0xF5 to 0xF9 are the numbers of
-    // tokens; none of them is a kind yet.
+    // The control calls (feature CONTROL), the approval prompt and the
+    // tokens. 0xFA to 0xFF stay free for the control calls.
     (0xE4, "ControlOpen", Cap::Control),
     (0xE5, "ControlOpened", Cap::LargeControl),
     (0xE6, "PaneSend", Cap::Control),
@@ -265,6 +265,11 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xF2, "ApprovalClosed", Cap::Control),
     (0xF3, "ControlNotice", Cap::Control),
     (0xF4, "ControlKick", Cap::Control),
+    (0xF5, "TokenMint", Cap::Control),
+    (0xF6, "TokenMinted", Cap::Control),
+    (0xF7, "TokenList", Cap::Control),
+    (0xF8, "TokenListed", Cap::LargeControl),
+    (0xF9, "TokenRevoke", Cap::Control),
 ];
 
 /// Lane 1.
@@ -608,6 +613,7 @@ mod tests {
                 "PaneCaptured",
                 "PaneRows",
                 "PaneRan",
+                "TokenListed",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

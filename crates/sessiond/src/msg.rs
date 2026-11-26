@@ -267,6 +267,8 @@ pub enum ActorMsg {
     /// The `sessiond.control` settings as the reloaded configuration has
     /// them (they apply at once, session-control spec 14).
     ControlSettings(crate::control::ControlSettings),
+    /// The worker of the token table finished a job (session-control 6.2).
+    TokenStore(crate::control::tokens::Done),
     /// Tests only: the role of the client attached on a connection
     /// changes in place.
     #[cfg(test)]
@@ -594,6 +596,15 @@ pub enum AccessAction {
     ControlHeld,
     /// A client removed a control attachment.
     ControlKick,
+    /// A token was made, or a request for one refused (session-control
+    /// 6.2): its name and rights, the person who allowed it, or the
+    /// refusal in the detail. Never the token, never its hash.
+    TokenMint,
+    /// A token was revoked: its name and rights.
+    TokenRevoke,
+    /// A token ended: its name and rights, and in the detail how many
+    /// control attachments that were open with it were closed.
+    TokenExpired,
     /// Sharing with another account (session-sharing 9.1): the list in
     /// force gained an entry, or an entry a role or sessions; at start,
     /// one for every entry that counts. The entry's uid; the detail names
