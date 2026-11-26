@@ -26,6 +26,9 @@
 //! never say hello do not keep the owner out; the rosters name each other;
 //! the access log holds what happened and verifies.
 
+// Sharing with other accounts is built on Linux only.
+#![cfg(target_os = "linux")]
+
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
