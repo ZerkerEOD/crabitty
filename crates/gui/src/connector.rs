@@ -337,8 +337,15 @@ impl Connector {
         Some((Arc::new(server), tool, prompts))
     }
 
+    /// The window's hello. It does not offer the control calls: a client
+    /// that offers them may be asked to show a program's write to a person
+    /// (session-control 6.3), and the window has no such prompt yet. A
+    /// write that would need one is refused with "no approver" rather than
+    /// left waiting at a window that cannot show it.
     fn hello(&self) -> HelloOptions {
-        HelloOptions::new(ClientKind::Gui, env!("CARGO_PKG_VERSION"))
+        let mut h = HelloOptions::new(ClientKind::Gui, env!("CARGO_PKG_VERSION"));
+        h.features &= !crabitty_session_proto::features::CONTROL;
+        h
     }
 
     /// A control connection to a host's daemon for the Phase 6 pages

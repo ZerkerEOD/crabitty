@@ -29,6 +29,7 @@ use crabitty_core::session::{
     ClientAnswer, IntentId, Presence, SessionInfoView, SessionLink, SessionUpdate,
 };
 use crabitty_session_client::ClientError;
+use crabitty_session_proto::control::{ApprovalChoice, ApprovalKind, ControlTransport, SendMode};
 use crabitty_session_proto::ids;
 use crabitty_session_proto::intent::{
     Axis as WAxis, Dir, Intent, IntentOutcome, Launch, ParkReason, RestoreHow as WRestoreHow,
@@ -40,8 +41,8 @@ use crabitty_session_proto::msg::{
     SessionTarget, Subscription, ViewMode,
 };
 use crabitty_tui::app::link::{
-    Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewCard, ViewFacts,
-    ViewJob, ViewLayout, ViewTab,
+    Allow, Answer, AppPane, ApprovalView, ApprovalWhat, Choice, ClientLink, Cmd, Outcome,
+    RestoreHow, Update, ViewCard, ViewFacts, ViewJob, ViewLayout, ViewTab,
 };
 use crabitty_tui::app::{Exit, RunOptions, term};
 
@@ -884,6 +885,34 @@ fn update(u: SessionUpdate) -> Option<Update> {
             detail: p.detail,
             always: p.always,
         },
+        SessionUpdate::Approval(p) => Update::Approval(ApprovalView {
+            id: p.id,
+            label: p.label,
+            pid: p.pid,
+            transport: match p.transport {
+                ControlTransport::Local => "on this computer",
+                ControlTransport::Ssh => "over SSH",
+                ControlTransport::Tls => "from a paired device",
+                ControlTransport::Broker => "through the relay",
+            },
+            token: p.token,
+            pane: p.pane,
+            wire_pane: p.wire_pane,
+            what: match p.kind {
+                ApprovalKind::Send {
+                    mode: SendMode::Raw,
+                } => ApprovalWhat::Raw,
+                ApprovalKind::Send {
+                    mode: SendMode::Paste,
+                } => ApprovalWhat::Paste,
+                ApprovalKind::Run => ApprovalWhat::Run,
+                // No write is asked for: nothing a client could allow here.
+                ApprovalKind::MintToken => return None,
+            },
+            bytes: p.bytes,
+            may_grant: p.may_grant,
+        }),
+        SessionUpdate::ApprovalClosed { id } => Update::ApprovalClosed { id },
         SessionUpdate::Connection(s) => Update::Connection(s),
         SessionUpdate::Ended { code } => Update::Ended(code),
         SessionUpdate::Detached { by_other } => Update::Detached { by_other },
@@ -980,6 +1009,14 @@ impl ClientLink for Bridge {
                     Choice::Accept => ConfirmChoice::Accept,
                     Choice::AcceptAlways => ConfirmChoice::AcceptAlways,
                     Choice::Decline => ConfirmChoice::Decline,
+                },
+            },
+            Answer::Approval { id, choice } => ClientAnswer::Approval {
+                id,
+                choice: match choice {
+                    Allow::Once => ApprovalChoice::Once,
+                    Allow::Session => ApprovalChoice::Session,
+                    Allow::Deny => ApprovalChoice::Deny,
                 },
             },
         });

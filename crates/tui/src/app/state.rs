@@ -25,6 +25,7 @@ use crabitty_vt_core::input::{
 
 use super::Exit;
 use super::actions::{self, Action, ScrollTo};
+use super::approve::{self, KeyOutcome};
 use super::copy::{CopyMode, CopyOutcome};
 use super::link::{
     Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewFacts, ViewJob,
@@ -181,6 +182,8 @@ enum Overlay {
     Help,
     /// Picking a tray card.
     TrayPick { action: TrayAction },
+    /// A program asks to type into a pane (its bytes in the band).
+    Approval(Box<approve::Prompt>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -708,6 +711,18 @@ impl App {
                     purpose: ConfirmFor::Plugin { id, always },
                 });
             }
+            Update::Approval(view) => {
+                self.push_overlay(Overlay::Approval(Box::new(approve::Prompt::new(view))));
+            }
+            Update::ApprovalClosed { id } => {
+                let open = matches!(&self.overlay, Some(Overlay::Approval(p)) if p.id() == id);
+                if open {
+                    self.close_overlay();
+                } else {
+                    self.queue
+                        .retain(|o| !matches!(o, Overlay::Approval(p) if p.id() == id));
+                }
+            }
             Update::Connection(state) => {
                 if let ConnectionState::Closed(text) = &state
                     && self.exit.is_none()
@@ -1002,6 +1017,16 @@ impl App {
                 }
             },
             Overlay::Help => self.close_overlay(),
+            Overlay::Approval(mut prompt) => match prompt.key(ev, now) {
+                KeyOutcome::Stay => self.overlay = Some(Overlay::Approval(prompt)),
+                KeyOutcome::Answer(choice) => {
+                    self.close_overlay();
+                    self.link.answer(Answer::Approval {
+                        id: prompt.id(),
+                        choice,
+                    });
+                }
+            },
             Overlay::TrayPick { action } => {
                 let n = self.layout.as_ref().map_or(0, |l| l.tray.len());
                 match (&ev.key, ch) {
@@ -1675,7 +1700,17 @@ impl App {
         let (cols, rows) = self.size;
         // The tray band (or the help) above the status line.
         let help_lines = self.help_lines();
-        let band = if matches!(self.overlay, Some(Overlay::Help)) {
+        if let Some(Overlay::Approval(p)) = &mut self.overlay {
+            p.shown_at(now);
+        }
+        let band = if let Some(Overlay::Approval(p)) = &self.overlay {
+            let lines = p.lines(cols, usize::from(rows.saturating_sub(4)).max(1));
+            Some(tray::Band {
+                cards: vec![0; lines.len()],
+                lines,
+                selected: None,
+            })
+        } else if matches!(self.overlay, Some(Overlay::Help)) {
             Some(tray::Band {
                 cards: vec![0; help_lines.len()],
                 lines: help_lines,
@@ -1943,9 +1978,12 @@ impl App {
         g: &Geometry,
         row: u16,
         cols: u16,
-        _now: Instant,
+        now: Instant,
     ) -> (StatusLine, Vec<(u16, u16, usize)>) {
         match &self.overlay {
+            Some(Overlay::Approval(p)) => {
+                return (status::banner(row, &p.banner(now), true), Vec::new());
+            }
             Some(Overlay::Prompt { label, edit, .. }) => {
                 let mut text = format!("{label} {}", edit.shown());
                 if let Some(PromptFor::Palette) = self.prompt_purpose()

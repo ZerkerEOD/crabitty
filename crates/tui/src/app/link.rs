@@ -189,6 +189,64 @@ pub enum Choice {
     Decline,
 }
 
+/// A person's answer to a program's write (`ApprovalChoice`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allow {
+    /// This one write.
+    Once,
+    /// This write and the later ones of the program to the pane.
+    Session,
+    /// No.
+    Deny,
+}
+
+/// How a program asks to write (`ApprovalKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalWhat {
+    /// Bytes as they are.
+    Raw,
+    /// Text as a paste.
+    Paste,
+    /// A command line typed at the shell's prompt.
+    Run,
+}
+
+/// A program's write that a person has to allow (`ApprovalRequest`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApprovalView {
+    /// The request's id.
+    pub id: u64,
+    /// What the program says it is (sanitised by the link; a claim).
+    pub label: String,
+    /// Its process, on a local connection.
+    pub pid: Option<u32>,
+    /// How it reached the daemon, in words ("local", "ssh", ...).
+    pub transport: &'static str,
+    /// The name of the token it opened with.
+    pub token: Option<String>,
+    /// The pane, when the client knows it.
+    pub pane: Option<PaneId>,
+    /// The pane's number as the daemon names it.
+    pub wire_pane: Option<u64>,
+    /// How it writes.
+    pub what: ApprovalWhat,
+    /// Exactly the bytes that will be written. Never drawn as they are.
+    pub bytes: Vec<u8>,
+    /// "Allow for this session" may be offered.
+    pub may_grant: bool,
+}
+
+impl std::fmt::Debug for ApprovalView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalView")
+            .field("id", &self.id)
+            .field("pane", &self.wire_pane)
+            .field("what", &self.what)
+            .field("bytes", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// The client's answer to a prompt from the link (`ClientAnswer`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -205,6 +263,13 @@ pub enum Answer {
         id: u64,
         /// Choice.
         choice: Choice,
+    },
+    /// To [`Update::Approval`].
+    Approval {
+        /// The request's id.
+        id: u64,
+        /// Choice.
+        choice: Allow,
     },
 }
 
@@ -392,6 +457,14 @@ pub enum Update {
         /// "Always" may be offered.
         always: bool,
     },
+    /// A program asks to type into a pane: answer with
+    /// [`Answer::Approval`].
+    Approval(ApprovalView),
+    /// The daemon closed the approval prompt `id`.
+    ApprovalClosed {
+        /// The request's id.
+        id: u64,
+    },
     /// The connection state changed.
     Connection(ConnectionState),
     /// The session ended with the last pane's exit code (`Bye
@@ -429,6 +502,8 @@ impl std::fmt::Debug for Update {
             Self::ClipboardWrite { pane, .. } => write!(f, "ClipboardWrite({pane:?})"),
             Self::ClipboardRead { id, .. } => write!(f, "ClipboardRead({id})"),
             Self::Confirm { id, .. } => write!(f, "Confirm({id})"),
+            Self::Approval(v) => write!(f, "Approval({})", v.id),
+            Self::ApprovalClosed { id } => write!(f, "ApprovalClosed({id})"),
             Self::Connection(s) => write!(f, "Connection({s:?})"),
             Self::Ended(c) => write!(f, "Ended({c:?})"),
             Self::Detached { by_other } => write!(f, "Detached(by_other: {by_other})"),

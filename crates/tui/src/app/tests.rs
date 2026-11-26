@@ -16,7 +16,10 @@ use crabitty_vt_core::{Config, Event, Screen, Size, Terminal};
 
 use super::Exit;
 use super::fake::{self, PaneHandle, Script};
-use super::link::{Answer, Choice, Cmd, Outcome, RestoreHow, Update, ViewCard, ViewJob};
+use super::link::{
+    Allow, Answer, ApprovalView, ApprovalWhat, Choice, Cmd, Outcome, RestoreHow, Update, ViewCard,
+    ViewJob,
+};
 use super::prompt::{AskKind, AskRequest, prompt_channel};
 use super::state::{App, AppConfig};
 use crate::caps::OuterCaps;
@@ -1129,6 +1132,79 @@ fn clipboard_reads_are_refused_and_confirms_answered() {
         Some(&Answer::Confirm {
             id: 4,
             choice: Choice::AcceptAlways
+        })
+    );
+}
+
+fn approval(id: u64, bytes: &[u8]) -> Update {
+    Update::Approval(ApprovalView {
+        id,
+        label: "an assistant".into(),
+        pid: Some(4242),
+        transport: "on this computer",
+        token: None,
+        pane: Some(PaneId(2)),
+        wire_pane: Some(2),
+        what: ApprovalWhat::Run,
+        bytes: bytes.to_vec(),
+        may_grant: true,
+    })
+}
+
+#[test]
+fn typing_meant_for_the_pane_does_not_answer_an_approval_prompt() {
+    let mut h = H::session();
+    h.push(approval(5, b"rm -rf ~\x1b]0;x\x07\r"));
+    h.poll();
+    h.frame();
+    // The bytes are drawn escaped in the band, never as themselves.
+    let screen = h.screen();
+    assert!(screen.contains("rm -rf ~\\x1b]0;x\\x07\\r"), "{screen}");
+    assert!(screen.contains("says it is \"an assistant\""), "{screen}");
+    assert!(h.outer.title() != "x");
+    // 100 ms after it appeared the user is still typing a command.
+    h.now += Duration::from_millis(80);
+    h.type_bytes(b"ls -s\ray");
+    assert!(h.s().answers.is_empty(), "{:?}", h.s().answers);
+    assert!(h.panes[&2].take_written().is_empty());
+    // Later: a choice, a pause, its confirmation.
+    h.now += Duration::from_millis(600);
+    h.type_bytes(b"a");
+    h.now += Duration::from_millis(600);
+    h.type_bytes(b"y");
+    assert_eq!(
+        h.s().answers.last(),
+        Some(&Answer::Approval {
+            id: 5,
+            choice: Allow::Once
+        })
+    );
+    assert!(h.panes[&2].take_written().is_empty());
+}
+
+#[test]
+fn a_closed_approval_prompt_goes_away_unanswered() {
+    let mut h = H::session();
+    h.push(approval(6, b"make\r"));
+    h.poll();
+    h.frame();
+    assert!(h.screen().contains("make\\r"));
+    h.push(Update::ApprovalClosed { id: 6 });
+    h.poll();
+    h.frame();
+    assert!(!h.screen().contains("make\\r"), "{}", h.screen());
+    assert!(h.s().answers.is_empty());
+    // Enter after the pause denies.
+    h.push(approval(7, b"make\r"));
+    h.poll();
+    h.frame();
+    h.now += Duration::from_millis(600);
+    h.type_bytes(b"\r");
+    assert_eq!(
+        h.s().answers.last(),
+        Some(&Answer::Approval {
+            id: 7,
+            choice: Allow::Deny
         })
     );
 }
