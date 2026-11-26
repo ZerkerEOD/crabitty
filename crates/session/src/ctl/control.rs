@@ -253,9 +253,9 @@ impl CtlError {
                 sanitize(message, MESSAGE_MAX)
             }
             Self::Closed(r) => match r {
-                ByeReason::Kicked => "the session service closed this connection: a client of the \
-                     session removed it, its token ended or was revoked, or the control calls \
-                     were turned off"
+                ByeReason::Kicked => "the background session service closed this connection: \
+                     someone at the session disconnected this program, its token ended or was \
+                     revoked, or programs that control sessions were turned off in the settings"
                     .into(),
                 ByeReason::SessionEnded => "the session ended".into(),
                 ByeReason::ServerExit | ByeReason::Upgrade => {
@@ -263,8 +263,8 @@ impl CtlError {
                 }
                 _ => "the background session service closed the connection".into(),
             },
-            Self::Version => "the background session service does not have the control calls; \
-                 it is older than this command (update it, then restart it)"
+            Self::Version => "the background session service cannot serve this command: it is \
+                 older than this command (update it, then restart it)"
                 .into(),
             Self::NotFound(m) | Self::Usage(m) | Self::Keychain(m) | Self::Failed(m) => m.clone(),
             Self::Cancelled => "cancelled; nothing that was still waiting was written".into(),

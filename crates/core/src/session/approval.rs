@@ -457,7 +457,7 @@ impl ApprovalState {
         };
         let n = p.bytes.len();
         let size = if mint {
-            "A program that holds the token types with no further prompt until that time, or until the token is revoked.".to_owned()
+            "A program that holds the token can type without asking until that time, or until the token is revoked.".to_owned()
         } else {
             format!(
                 "{n} {}; {}.",

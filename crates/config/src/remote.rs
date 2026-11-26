@@ -133,7 +133,7 @@ pub struct Sessiond {
     /// daemon restarts.
     pub limits: SessiondLimits,
     /// What programs that control a session, such as scripts and
-    /// assistants, may do.
+    /// AI tools, may do.
     pub control: SessiondControl,
     /// The network listener for paired devices. Phase 6.
     pub listen: crate::services::SessiondListen,
@@ -222,7 +222,7 @@ pub struct SessiondLimits {
     /// 1000. Events past the limit are combined.
     #[schemars(range(min = 1, max = 1000))]
     pub event_rate: u32,
-    /// The most programs, such as scripts and assistants, that can control
+    /// The most programs, such as scripts and AI tools, that can control
     /// one session at once, from 1 to 32. A new one past the limit is
     /// refused; connected ones are never closed.
     #[schemars(range(min = 1, max = 32))]
@@ -252,12 +252,12 @@ impl Default for SessiondLimits {
 }
 
 /// `[sessiond.control]`: what programs that control a session (scripts,
-/// assistants) may do. They read the panes of a session and type into
+/// AI tools) may do. They read the panes of a session and type into
 /// them through the daemon.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SessiondControl {
-    /// Let other programs, such as scripts and assistants, read the panes
+    /// Let other programs, such as scripts and AI tools, read the panes
     /// of a session and type into them. When off, they are refused and the
     /// ones connected are disconnected.
     pub enabled: bool,

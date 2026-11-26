@@ -565,7 +565,7 @@ impl Actor {
             return refuse(
                 self,
                 ErrorCode::Forbidden,
-                "nobody is there to allow a token that types without asking",
+                "nobody is there to allow a token that lets a program type without asking",
             );
         };
         let until = now + self.cfg.control.approval_wait();
@@ -713,7 +713,7 @@ impl Actor {
             self.mint_refused(
                 ticket,
                 ErrorCode::Forbidden,
-                "nobody is there to allow a token that types without asking; nothing was made",
+                "nobody is there to allow a token that lets a program type without asking; nothing was made",
                 Refusal::NoApprover.name(),
                 Some(Refusal::NoApprover.name()),
                 None,

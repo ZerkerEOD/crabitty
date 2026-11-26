@@ -83,8 +83,8 @@ fn go(
             if rights.has(Rights::WRITE) {
                 let _ = writeln!(
                     con.err,
-                    "{}: a token that types without asking needs a person at a session to allow \
-                     it; waiting up to a minute",
+                    "{}: a token that lets a program type without asking needs a person at a \
+                     session to allow it; waiting up to a minute",
                     crabitty_brand::BINARY_NAME
                 );
             }

@@ -419,7 +419,7 @@ fn a_token_request_says_what_the_token_could_do_escaped() {
     assert_eq!(m.who, "A program, process 4242, on this computer,");
     assert!(m.what.contains("asks for a token"));
     assert!(m.pane.contains("no pane is marked"));
-    assert!(m.size.contains("no further prompt") && m.size.contains("revoked"));
+    assert!(m.size.contains("can type without asking") && m.size.contains("revoked"));
     assert_eq!(
         m.text,
         format!(

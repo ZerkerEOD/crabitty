@@ -168,17 +168,18 @@ pub const fn kick_refusal(outcome: &KickOutcome) -> Option<&'static str> {
         KickOutcome::Done => None,
         KickOutcome::NotFound => Some("That program is no longer connected to this session."),
         KickOutcome::Forbidden => {
-            Some("Only the session's owner can disconnect a program from it.")
+            Some("The session refused: disconnecting needs read-write access and admin rights.")
         }
         KickOutcome::Failed(_) => {
-            Some("The program could not be disconnected: the session did not answer.")
+            Some("The program could not be disconnected: the request did not go through.")
         }
     }
 }
 
 /// What a disconnect does, for the question before it.
 pub const DISCONNECT_DETAIL: &str = "Its connection to the session closes, and what a \
-person allowed it for this session ends. It can connect again, and is then asked again.";
+person allowed it for this session ends. It can connect again; it then has to be allowed again \
+before it types, unless its token lets it type without asking.";
 
 #[cfg(test)]
 mod tests {

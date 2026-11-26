@@ -129,7 +129,7 @@ Your paired devices do not count.
 ### Programs that control the session
 
 A program can read a session and type into it without attaching to it: a script that runs
-`crabitty send` or `crabitty run`, an MCP server for an AI assistant, another tool. While one or
+`crabitty send` or `crabitty run`, the MCP server for an AI tool, another tool. While one or
 more programs do, a mark after the chip (after the `shared` pill, when there is one) reads
 `controlled by a program` or `controlled by 3 programs`. It ends in `· can type` when one of them
 can type without asking each time: it holds the `write` right, or someone chose "Allow for this
@@ -156,6 +156,35 @@ list.
 A short message appears when a program starts to control one of your sessions ("A program now
 controls build"), but only when no program controlled it during the last ten minutes. Later
 changes, such as each time a program types, show nothing.
+
+### When a program asks to type
+
+When a program asks to type into a pane, or asks for a token that would let a program type
+without asking, one person at the session is asked: the one who was active most recently in a
+session window or an in-terminal client attached read-write, as yourself or from a paired device
+with the admin role (for the in-terminal client, see [Sessions from a
+terminal](sessions-terminal.md#driving-a-pane-from-a-script)). A read-only window, a window on
+another account's session and a window on Windows are never asked; when nobody can be asked, the
+program is refused. In a session window the question appears over the terminal. It says that it comes from Crabitty itself, who asks (the name is the program's own claim),
+which pane (marked with a frame in the warning colour when it is on the screen), the exact text
+with characters that do not print shown escaped, and whether it ends by pressing Enter. While it
+is open, keys, clicks, the wheel and paste reach no pane.
+
+- Deny is the default: the Deny button, Escape, Enter, `d` or `n`. Closing or detaching the
+  window denies too.
+- Allowing takes two steps: "Allow once" (`a`) or "Allow for this session" (`s`), then the Yes
+  button or `y`. Any other key or click in between takes the choice back.
+- The buttons work only a moment after the question appears, and again a moment after the window
+  gets the focus. They allow nothing until the whole text has been shown: scroll it to its end
+  first. In a window too small to show the text, only Deny works.
+- "Allow for this session" lets the same program type into the same pane again without asking,
+  until it disconnects or the pane's program ends. It is not offered when
+  `sessiond.control.session_grant` is off, for a token, or for text the terminal showed a program
+  a moment ago that now comes back as typing: text on a screen can steer a program, so such a
+  write is always asked.
+- A question nobody answers within a minute counts as a no. After three denials in a row the
+  program has to wait 30 seconds before it may ask again, longer after each further denial, up
+  to 10 minutes.
 
 When the local daemon has sessions with no client attached, the first window after the
 application starts shows "You have N detached sessions. To reattach, choose Sessions… in the

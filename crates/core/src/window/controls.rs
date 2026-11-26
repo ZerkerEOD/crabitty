@@ -42,8 +42,7 @@ const TOOLTIP_LINES: usize = 8;
 /// The list's header for a window that may disconnect programs.
 const HEADER_MANAGE: &str = "Programs controlling this session (pick one to disconnect it)";
 /// The list's header for any other window.
-const HEADER_VIEW: &str =
-    "Programs controlling this session (only the session's owner can disconnect them)";
+const HEADER_VIEW: &str = "Programs controlling this session (this window may not disconnect them)";
 /// After a disconnect the daemon carried out.
 pub(super) const DISCONNECTED: &str = "The program was disconnected";
 

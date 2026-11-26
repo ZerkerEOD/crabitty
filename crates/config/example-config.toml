@@ -429,7 +429,7 @@ control_per_session = 8      # 1 to 32 programs that control one session
 control = 16                 # 1 to 64, whole daemon
 
 [sessiond.control]
-# Programs that control a session, such as scripts and assistants: they
+# Programs that control a session, such as scripts and AI tools: they
 # read its panes and type into them. Turning this off refuses new ones and
 # disconnects the ones connected. (live)
 enabled = true
