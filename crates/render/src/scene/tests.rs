@@ -12,9 +12,9 @@ use crate::testfont::FakeFonts;
 use crate::tests::{check, dump};
 use crate::view::HighlightColors;
 use crate::{
-    BackendCaps, ChromeIcon, ChromeItem, ChromeText, GlyphSource, GridGeometry, Highlight,
-    HighlightKind, RectKind, RenderOptions, Renderer, Scene, SceneView, Span, SurfaceSize,
-    TextAlign, ViewInput, ViewKey, Viewport,
+    Backend, BackendCaps, ChromeIcon, ChromeItem, ChromeText, GlyphSource, GridGeometry,
+    GridWindow, Highlight, HighlightKind, Image, Preedit, RectKind, RenderOptions, Renderer, Scene,
+    SceneView, SoftBackend, Span, SurfaceSize, TextAlign, ViewInput, ViewKey, Viewport,
 };
 
 const CAPS: BackendCaps = BackendCaps {
@@ -71,6 +71,7 @@ fn sv(key: ViewKey, viewport: Viewport) -> SceneView {
         key,
         viewport,
         dim: 0.0,
+        window: None,
     }
 }
 
@@ -706,4 +707,213 @@ fn italic_overhang_reaches_a_blank_left_cell() {
     // Column 0: clipped at the pane's left edge.
     let (rect, uv) = x_of(b"\x1b[3mf\x1b[?25l");
     assert_eq!((rect[0], rect[2], uv[2]), (40.0, 3.0, 3));
+}
+
+// ------------------------------------------------------ a part of a grid
+
+/// `sv` drawing only `part` of its grid.
+fn part_of(key: ViewKey, viewport: Viewport, part: [u16; 4]) -> SceneView {
+    let [col, row, cols, rows] = part;
+    SceneView {
+        window: Some(GridWindow {
+            col,
+            row,
+            cols,
+            rows,
+        }),
+        ..sv(key, viewport)
+    }
+}
+
+/// One view of `term` on a 160 × 96 surface, drawn with the soft back end.
+fn picture(term: &mut Terminal, input: &ViewInput<'_>, view: SceneView) -> Image {
+    let mut r = renderer(160, 96, RenderOptions::default());
+    r.capture_view(A, term, input, view.viewport, Instant::now());
+    let views = [view];
+    let p = r.prepare_scene(CAPS, &scene(&views, &[], &[]));
+    let mut img = Image::default();
+    SoftBackend::new()
+        .draw(&p.frame(), &mut img)
+        .expect("a valid frame");
+    img
+}
+
+fn pixel(img: &Image, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * img.width + x) * 4) as usize;
+    img.pixels[i..i + 4].try_into().unwrap()
+}
+
+/// The pixels of `[x, y, w, h]`, row by row.
+fn crop(img: &Image, [x, y, w, h]: [u32; 4]) -> Vec<[u8; 4]> {
+    (y..y + h)
+        .flat_map(|py| (x..x + w).map(move |px| pixel(img, px, py)))
+        .collect()
+}
+
+/// Twelve columns and five rows with a coloured run, an underlined row and
+/// wide characters; the cursor at column 5 of row 2.
+const PART_SCREEN: &str = "abcdefghijkl\r\n\
+    m\x1b[41mnopqrs\x1b[0mtuvwx\r\n\
+    \x1b[4mABCDEFGHIJKL\x1b[0m\r\n\
+    yz\u{4e2d}\u{4e2d}\u{4e2d}\u{4e2d}12\r\n\
+    0123456789AB\x1b[3;6H";
+
+/// A view that draws columns 3..9 of rows 1..4 at (40, 16) shows exactly
+/// the pixels those cells have in the picture of the whole grid, and
+/// nothing outside them: the coloured run, the underline and the wide
+/// characters at both edges are cut at the edge.
+#[test]
+fn a_part_of_a_grid_is_that_part_of_the_whole_picture() {
+    for focused in [true, false] {
+        let whole = picture(
+            &mut term(12, 5, PART_SCREEN.as_bytes()),
+            &view(focused),
+            sv(A, vp(0, 0, 160, 96)),
+        );
+        let part = picture(
+            &mut term(12, 5, PART_SCREEN.as_bytes()),
+            &view(focused),
+            part_of(A, vp(40, 16, 48, 48), [3, 1, 6, 3]),
+        );
+        let shown = [40, 16, 48, 48];
+        assert_eq!(
+            crop(&part, shown),
+            crop(&whole, [24, 16, 48, 48]),
+            "focused {focused}"
+        );
+        // The cursor is among them (a cell that differs from an empty one).
+        assert_ne!(pixel(&part, 40 + 2 * 8, 16 + 16), pixel(&part, 0, 0));
+        // Nothing is drawn outside the cells shown.
+        let clear = pixel(&part, 0, 0);
+        for y in 0..part.height {
+            for x in 0..part.width {
+                let inside = (40..88).contains(&x) && (16..64).contains(&y);
+                assert!(inside || pixel(&part, x, y) == clear, "({x}, {y})");
+            }
+        }
+    }
+}
+
+/// A part that is the whole grid gives the frame the view gives without a
+/// part, for every cursor shape, a double-width line, patterned underlines
+/// and a pre-edit: the two ways of assembling a view agree.
+#[test]
+fn the_whole_grid_as_a_part_is_the_same_frame() {
+    let screens: [&[u8]; 5] = [
+        PART_SCREEN.as_bytes(),
+        b"\x1b#6wide\r\n\x1b[4:3mcurly\x1b[0m \x1b[4:4mdots\x1b[0m\x1b[1;3H",
+        b"bar\x1b[5 q\x1b[1;2H",
+        b"under\x1b[3 q\x1b[1;2H",
+        b"\x1b[3mf\x1b[0m hidden\x1b[?25l",
+    ];
+    let pre = Preedit {
+        text: "ka".into(),
+        caret: Some(1),
+        highlight: Some((0, 1)),
+    };
+    for bytes in screens {
+        for focused in [true, false] {
+            for preedit in [None, Some(&pre)] {
+                let input = ViewInput {
+                    preedit,
+                    banner: Some("note"),
+                    ..view(focused)
+                };
+                let v = vp(16, 16, 96, 80);
+                let frame = |view: SceneView| {
+                    let mut r = renderer(160, 96, RenderOptions::default());
+                    let mut t = term(12, 5, bytes);
+                    r.capture_view(A, &mut t, &input, v, Instant::now());
+                    let views = [view];
+                    dump(&r.prepare_scene(CAPS, &scene(&views, &[], &[])).frame())
+                };
+                assert_eq!(frame(part_of(A, v, [0, 0, 12, 5])), frame(sv(A, v)));
+                // A part larger than the grid is cut to the grid.
+                assert_eq!(frame(part_of(A, v, [0, 0, 40, 40])), frame(sv(A, v)));
+            }
+        }
+    }
+}
+
+/// The banner lies over the top row drawn, as wide as the part; the
+/// pre-edit is drawn at the cursor's place in the part, and not at all
+/// when the cursor is outside it.
+#[test]
+fn overlays_of_a_part() {
+    let pre = Preedit {
+        text: "ka".into(),
+        caret: None,
+        highlight: None,
+    };
+    let v = vp(40, 16, 48, 48);
+    let clear = |img: &Image| pixel(img, 0, 0);
+
+    let input = ViewInput {
+        banner: Some("note"),
+        ..view(true)
+    };
+    let mut t = term(12, 5, PART_SCREEN.as_bytes());
+    let img = picture(&mut t, &input, part_of(A, v, [3, 1, 6, 3]));
+    let banner = pixel(&img, 40, 16);
+    assert_ne!(banner, clear(&img));
+    assert_eq!(pixel(&img, 87, 31), banner, "as wide as the part");
+    assert_eq!(pixel(&img, 39, 16), clear(&img));
+    assert_eq!(pixel(&img, 88, 16), clear(&img));
+    assert_eq!(pixel(&img, 40, 15), clear(&img));
+
+    // The pre-edit at the cursor (column 5 of row 2): the same pixels as
+    // in the picture of the whole grid.
+    let input = ViewInput {
+        preedit: Some(&pre),
+        ..view(true)
+    };
+    let whole = picture(
+        &mut term(12, 5, PART_SCREEN.as_bytes()),
+        &input,
+        sv(A, vp(0, 0, 160, 96)),
+    );
+    let part = picture(
+        &mut term(12, 5, PART_SCREEN.as_bytes()),
+        &input,
+        part_of(A, v, [3, 1, 6, 3]),
+    );
+    assert_eq!(
+        crop(&part, [40, 16, 48, 48]),
+        crop(&whole, [24, 16, 48, 48])
+    );
+    let without = picture(
+        &mut term(12, 5, PART_SCREEN.as_bytes()),
+        &view(true),
+        part_of(A, v, [3, 1, 6, 3]),
+    );
+    assert_ne!(part.pixels, without.pixels, "the pre-edit is drawn");
+
+    // The cursor outside the part (rows 3..5 do not hold row 2): the same
+    // picture with and without a pre-edit.
+    let with = picture(
+        &mut term(12, 5, PART_SCREEN.as_bytes()),
+        &input,
+        part_of(A, v, [3, 3, 6, 2]),
+    );
+    let without = picture(
+        &mut term(12, 5, PART_SCREEN.as_bytes()),
+        &view(true),
+        part_of(A, v, [3, 3, 6, 2]),
+    );
+    assert_eq!(with.pixels, without.pixels);
+}
+
+/// A glyph that reaches into a blank cell on its left is cut at the first
+/// column drawn, in whole texels.
+#[test]
+fn a_part_cuts_an_overhang_at_its_first_column() {
+    let mut r = renderer(120, 16, RenderOptions::default());
+    let mut t = term(10, 1, b"  \x1b[3mf\x1b[?25l");
+    let v = vp(40, 0, 64, 16);
+    r.capture_view(A, &mut t, &view(true), v, Instant::now());
+    let views = [part_of(A, v, [2, 0, 8, 1])];
+    let p = r.prepare_scene(CAPS, &scene(&views, &[], &[]));
+    let g = *p.frame().passes[0].glyphs.last().unwrap();
+    // Uncut it would begin 3 px left of the column, at 37.
+    assert_eq!((g.rect[0], g.rect[2], g.uv[2]), (40.0, 3.0, 3));
 }

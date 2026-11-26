@@ -291,6 +291,7 @@ fn setup_quad() -> Quad {
                 padding: 2,
             },
             dim: if i == 0 { 0.0 } else { 0.2 },
+            window: None,
         });
     }
     let divider = |rect| ChromeItem::Rect {

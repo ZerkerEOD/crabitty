@@ -20,14 +20,21 @@ pub struct SurfaceSize {
 /// Where the grid sits on the surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridGeometry {
-    /// Columns and rows that fit (at least 1 by 1).
+    /// Columns and rows that fit (at least 1 by 1). Of a pane shown in
+    /// part, the columns and rows shown.
     pub grid: Size,
     /// Cell width in physical pixels.
     pub cell_width: u16,
     /// Cell height in physical pixels.
     pub cell_height: u16,
-    /// Top-left of cell (0, 0) in physical pixels (the padding).
+    /// Top-left of the first cell shown in physical pixels (the padding).
     pub origin: (u32, u32),
+    /// The cell at `origin`, column and row: `(0, 0)` unless the pane is
+    /// shown in part from a later cell (a window smaller than the session
+    /// it shows). [`cell_at`](Self::cell_at) adds it and
+    /// [`cell_rect`](Self::cell_rect) subtracts it, so both speak in the
+    /// pane's own cells.
+    pub first: (u16, u16),
     /// The surface.
     pub surface: SurfaceSize,
 }
@@ -35,14 +42,15 @@ pub struct GridGeometry {
 /// Result of mapping a surface point to the grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellHit {
-    /// Column, clamped to the grid.
+    /// Column, clamped to the cells shown.
     pub col: u16,
-    /// Viewport row, clamped to the grid.
+    /// Viewport row, clamped to the cells shown.
     pub row: u16,
     /// Whether the point is in the right half of the cell (selection
     /// boundary rule).
     pub right_half: bool,
-    /// Pixel position relative to the grid origin, for mode 1016.
+    /// Pixel position relative to the top-left of the pane's cell (0, 0),
+    /// for mode 1016.
     pub pixel: (u32, u32),
 }
 
@@ -63,6 +71,7 @@ impl GridGeometry {
             cell_width: cw,
             cell_height: ch,
             origin: (pad, pad),
+            first: (0, 0),
             surface,
         }
     }
@@ -82,7 +91,8 @@ impl GridGeometry {
         )
     }
 
-    /// Maps a point in physical pixels to a cell.
+    /// Maps a point in physical pixels to a cell: the cell shown under the
+    /// point, or the nearest cell shown when the point is outside them.
     pub fn cell_at(&self, x: f64, y: f64) -> CellHit {
         let gx = (x - f64::from(self.origin.0)).max(0.0);
         let gy = (y - f64::from(self.origin.1)).max(0.0);
@@ -91,17 +101,24 @@ impl GridGeometry {
         let col = ((gx / cw) as u32).min(u32::from(self.grid.cols) - 1) as u16;
         let row = ((gy / ch) as u32).min(u32::from(self.grid.rows) - 1) as u16;
         let within = gx - f64::from(col) * cw;
+        let (fc, fr) = self.first;
         CellHit {
-            col,
-            row,
+            col: fc.saturating_add(col),
+            row: fr.saturating_add(row),
             right_half: within >= cw / 2.0,
-            pixel: (gx as u32, gy as u32),
+            pixel: (
+                (gx as u32).saturating_add(u32::from(fc) * u32::from(self.cell_width)),
+                (gy as u32).saturating_add(u32::from(fr) * u32::from(self.cell_height)),
+            ),
         }
     }
 
     /// The rectangle of a cell, `x, y, width, height` in physical pixels
-    /// (IME candidate window placement).
+    /// (IME candidate window placement). A cell before the first one shown
+    /// gives that one's rectangle.
     pub fn cell_rect(&self, col: u16, row: u16) -> [u32; 4] {
+        let col = col.saturating_sub(self.first.0);
+        let row = row.saturating_sub(self.first.1);
         [
             self.origin.0 + u32::from(col) * u32::from(self.cell_width),
             self.origin.1 + u32::from(row) * u32::from(self.cell_height),
@@ -139,6 +156,48 @@ mod tests {
         assert_eq!(g.grid, Size::new(80, 24));
         let hit = g.cell_at(f64::from(g.origin.0) + 15.0, f64::from(g.origin.1) + 45.0);
         assert_eq!((hit.col, hit.row, hit.right_half), (1, 2, true));
+    }
+
+    /// A pane shown from its cell (5, 3): points map to the pane's own
+    /// cells and back, pixels are measured from the pane's first cell, and
+    /// a point outside the cells shown clamps to the nearest one shown.
+    #[test]
+    fn a_later_first_cell_shifts_cells_and_pixels() {
+        let m = metrics();
+        let g = GridGeometry {
+            grid: Size::new(4, 2),
+            origin: (30, 40),
+            first: (5, 3),
+            ..GridGeometry::compute(
+                SurfaceSize {
+                    width: 200,
+                    height: 200,
+                    scale: Scale(1.0),
+                },
+                &m,
+                0,
+            )
+        };
+        for (col, row) in [(5, 3), (6, 4), (8, 4)] {
+            let [x, y, w, h] = g.cell_rect(col, row);
+            assert_eq!((w, h), (10, 20));
+            for (dx, dy, right) in [(0, 0, false), (4, 19, false), (5, 0, true), (9, 19, true)] {
+                let hit = g.cell_at(f64::from(x + dx), f64::from(y + dy));
+                assert_eq!((hit.col, hit.row, hit.right_half), (col, row, right));
+                assert_eq!(
+                    hit.pixel,
+                    (u32::from(col) * 10 + dx, u32::from(row) * 20 + dy)
+                );
+            }
+        }
+        assert_eq!(g.cell_rect(5, 3), [30, 40, 10, 20]);
+        // Outside the cells shown: the nearest one shown, never a cell
+        // before the first or after the last.
+        let hit = g.cell_at(0.0, 0.0);
+        assert_eq!((hit.col, hit.row, hit.pixel), (5, 3, (50, 60)));
+        let hit = g.cell_at(199.0, 199.0);
+        assert_eq!((hit.col, hit.row), (8, 4));
+        assert_eq!(g.cell_rect(0, 0), [30, 40, 10, 20]);
     }
 
     #[test]

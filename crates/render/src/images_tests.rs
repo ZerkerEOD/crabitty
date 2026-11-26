@@ -10,8 +10,8 @@ use crabitty_vt_core::{Config, Size, Terminal};
 
 use crate::testfont::FakeFonts;
 use crate::{
-    Backend, BackendCaps, Image, RenderOptions, Renderer, Scene, SceneView, SoftBackend,
-    SurfaceSize, ViewInput, ViewKey, Viewport,
+    Backend, BackendCaps, GridWindow, Image, RenderOptions, Renderer, Scene, SceneView,
+    SoftBackend, SurfaceSize, ViewInput, ViewKey, Viewport,
 };
 
 const CAPS: BackendCaps = BackendCaps {
@@ -150,6 +150,7 @@ fn sv(key: ViewKey, viewport: Viewport) -> SceneView {
         key,
         viewport,
         dim: 0.0,
+        window: None,
     }
 }
 
@@ -403,4 +404,74 @@ fn golden_image_split() {
     }
     let want = std::fs::read(&path).expect("golden present (RENDER_BLESS=1 creates it)");
     assert!(want == png, "image_split differs from its golden");
+}
+
+/// A view that draws a part of its grid from a later column and row: an
+/// image that begins left of and above the part is cut at the part's first
+/// cell, and the cells shown have the pixels they have in the picture of
+/// the whole grid.
+#[test]
+fn image_in_a_part_of_a_grid() {
+    // A 48 x 48 gradient, one texel per pixel: 6 columns by 3 rows from
+    // column 2 of row 1.
+    let gradient: Vec<u8> = (0..48 * 48)
+        .flat_map(|i| [(i % 48 * 5) as u8, (i / 48 * 5) as u8, 200, 255])
+        .collect();
+    let screen = || {
+        let mut t = term(12, 6, (8, 16));
+        t.advance(b"text\x1b[2;3H");
+        let enc = b64(&gradient);
+        let chunks: Vec<&[u8]> = enc.as_bytes().chunks(4096).collect();
+        for (i, c) in chunks.iter().enumerate() {
+            let more = u8::from(i + 1 < chunks.len());
+            let head = if i == 0 {
+                format!("\x1b_Ga=T,f=32,s=48,v=48,q=2,C=1,m={more};")
+            } else {
+                format!("\x1b_Gm={more};")
+            };
+            t.advance(head.as_bytes());
+            t.advance(c);
+            t.advance(b"\x1b\\");
+        }
+        decode(&mut t);
+        t
+    };
+    let picture = |view: SceneView| {
+        let mut r = renderer(160, 96, 1.0);
+        let mut t = screen();
+        r.capture_view(A, &mut t, &self::view(0), view.viewport, Instant::now());
+        draw(&mut r, &mut SoftBackend::new(), &[view])
+    };
+    let crop = |img: &Image, [x, y, w, h]: [u32; 4]| -> Vec<[u8; 4]> {
+        (y..y + h)
+            .flat_map(|py| (x..x + w).map(move |qx| px(img, qx, py)))
+            .collect()
+    };
+    let whole = picture(sv(A, vp(0, 0, 160, 96)));
+    // The image is there: its first and last pixel.
+    assert_eq!(px(&whole, 16, 16), [0, 0, 200, 255]);
+    assert_eq!(px(&whole, 63, 63), [235, 235, 200, 255]);
+    // Columns 4..10 of rows 2..5 at (40, 16).
+    let part = picture(SceneView {
+        window: Some(GridWindow {
+            col: 4,
+            row: 2,
+            cols: 6,
+            rows: 3,
+        }),
+        ..sv(A, vp(40, 16, 48, 48))
+    });
+    assert_eq!(
+        crop(&part, [40, 16, 48, 48]),
+        crop(&whole, [32, 32, 48, 48])
+    );
+    // The image's texel (16, 16) is the first one shown.
+    assert_eq!(px(&part, 40, 16), [80, 80, 200, 255]);
+    let clear = px(&part, 0, 0);
+    for y in 0..part.height {
+        for x in 0..part.width {
+            let inside = (40..88).contains(&x) && (16..64).contains(&y);
+            assert!(inside || px(&part, x, y) == clear, "({x}, {y})");
+        }
+    }
 }

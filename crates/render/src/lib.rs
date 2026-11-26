@@ -54,8 +54,8 @@ pub use frame::{
 pub use geometry::{CellHit, GridGeometry, SurfaceSize};
 pub use renderer::{CaptureOutcome, PreparedFrame, RenderStats, Renderer};
 pub use scene::{
-    ChromeIcon, ChromeItem, ChromeText, OverlayLayer, Scene, SceneView, TextAlign, ViewKey,
-    Viewport,
+    ChromeIcon, ChromeItem, ChromeText, GridWindow, OverlayLayer, Scene, SceneView, TextAlign,
+    ViewKey, Viewport,
 };
 pub use soft::{Image, SoftBackend, image_runs, validate_images};
 pub use source::GlyphSource;

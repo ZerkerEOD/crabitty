@@ -1798,6 +1798,7 @@ impl TerminalWindow {
                     key: ViewKey::PRIMARY,
                     viewport: self.viewport([0, 0, g.surface.width, g.surface.height]),
                     dim: 0.0,
+                    window: None,
                 }];
                 let scene = Scene {
                     views: &views,
@@ -2021,6 +2022,7 @@ impl TerminalWindow {
                 key: ViewKey(id.0),
                 viewport,
                 dim: if is_focused { 0.0 } else { dim },
+                window: None,
             });
             if let Some(st) = self.panes.get_mut(id) {
                 st.last_drawn = Some(now);
