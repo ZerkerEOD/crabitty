@@ -504,7 +504,7 @@ fn promote_that_fails_or_stays_unknown_says_so_and_changes_nothing() {
     let out = root.ctl(&["promote", "-t", "desk-1"]);
     assert_eq!(out.code, FAILURE, "{out}");
     assert_eq!(out.stdout, "");
-    assert!(out.stderr.contains("still being checked"), "{out}");
+    assert!(out.stderr.contains("is not known yet"), "{out}");
     assert_eq!(names(&json_windows(&root)), ["desk-1"]);
 
     // The same window is handed over once the instance can.
