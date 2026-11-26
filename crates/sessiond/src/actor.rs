@@ -59,6 +59,7 @@ mod relay_glue;
 // Only the relay daemon tests (Unix) read it.
 #[cfg(all(test, unix))]
 pub(crate) use relay_glue::RELAY_WORKERS;
+mod roster;
 pub(crate) mod services;
 mod sharing;
 mod whereami;
@@ -186,6 +187,9 @@ pub struct ActorConfig {
     pub tmux: crate::tmux::adopt::TmuxSettings,
     /// `[sessiond.control]`: what programs that control a session may do.
     pub control: crate::control::ControlSettings,
+    /// The daemon's own account name, as the clients of a session see it
+    /// in the list of who is attached (sanitised, at most 64 bytes).
+    pub owner: String,
 }
 
 /// One attached connection's input route (spec 3.3: the reader checks
@@ -499,6 +503,8 @@ pub(crate) struct Actor {
     /// Sharing with other accounts: the list in force, the shared socket,
     /// the guests' connections.
     share: sharing::Share,
+    /// Who is attached to each session, as its clients were last told.
+    roster: roster::Rosters,
 }
 
 /// See `Actor::adopt_hold`.
@@ -588,6 +594,7 @@ impl Actor {
             adopt_hold: None,
             folders: folders::Folders::default(),
             share: sharing::Share::default(),
+            roster: roster::Rosters::default(),
         }
     }
 
@@ -656,6 +663,7 @@ impl Actor {
         d.extend(self.folders.deadline());
         d.extend(self.control_deadline());
         d.extend(self.share_deadline());
+        d.extend(self.roster_deadline());
         if let (Some(after), Some(since)) = (self.cfg.exit_when_idle, self.idle_since) {
             d.push(since + after);
         }
@@ -932,6 +940,7 @@ impl Actor {
     fn conn_closed(&mut self, conn: ConnId, why: &CloseReason) {
         self.accepted.remove(&conn);
         self.share_conn_closed(conn);
+        self.roster_conn_closed(conn);
         self.conn_gone_from_services(conn);
         self.set_route(conn, None);
         self.control_conn_closed(conn);
@@ -963,6 +972,7 @@ impl Actor {
         self.schedule_resize(sid);
         self.update_focus(sid);
         self.facts(sid);
+        self.roster_touch(sid);
     }
 
     /// Unbinds `old` from its slot for a resume on another connection
@@ -973,6 +983,7 @@ impl Actor {
         let Some(id) = self.attached.remove(&old) else {
             return;
         };
+        self.roster_conn_closed(old);
         self.set_route(old, None);
         if let Some(slot) = self.clients.get_mut(&id) {
             slot.conn = None;
@@ -992,6 +1003,7 @@ impl Actor {
                 self.attached.remove(&c);
                 self.set_route(c, None);
             }
+            self.roster_client_gone(id, slot.session);
         }
     }
 
@@ -1759,6 +1771,7 @@ impl Actor {
             }
         }
         self.control_session_ended(sid, reason);
+        self.roster_session_ended(sid, &s.clients);
         self.focus.remove(&sid);
         self.resize_due.remove(&sid);
         self.folders.forget(sid);
@@ -2291,6 +2304,7 @@ impl Actor {
         };
         self.access(Some(conn), action, Some(sid), None);
         self.control_notice_to(conn, sid);
+        self.roster_attached(conn, id, sid);
         let _ = info.kind == ClientKind::Ctl;
     }
 
@@ -3383,6 +3397,7 @@ impl Actor {
     pub(crate) fn timers(&mut self, now: Instant) {
         self.control_timers(now);
         self.share_timers(now);
+        self.roster_timers(now);
         let due: Vec<SessionId> = self
             .resize_due
             .iter()
@@ -4929,6 +4944,7 @@ pub fn actor_config(
             std::env::var_os("PATH").as_deref(),
         ),
         control: crate::control::ControlSettings::from_config(&c.sessiond.control),
+        owner: roster::owner_label(),
         socket: o.endpoint.path.clone(),
         info: DaemonInfo {
             epoch,

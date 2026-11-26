@@ -448,6 +448,7 @@ impl TestDaemon {
             resurrect: startup.config.sessiond.resurrect,
             tmux: o.tmux.clone(),
             control,
+            owner: "alex".into(),
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),

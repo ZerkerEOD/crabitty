@@ -1877,6 +1877,10 @@ impl DevicesPort for DeviceService {
         self.is_registered(id)
     }
 
+    fn device_name(&self, id: &KeyId) -> Option<String> {
+        self.state().registry.lookup(id).map(|e| e.name.clone())
+    }
+
     fn denied_tickets(&self) -> Vec<([u8; 16], u64)> {
         DeviceService::denied_tickets(self)
     }

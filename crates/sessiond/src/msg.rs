@@ -778,6 +778,13 @@ pub trait DevicesPort: Send + Sync {
     fn refused(&self) -> Option<String>;
     /// Whether a device key id is registered and unexpired.
     fn registered(&self, id: &KeyId) -> bool;
+    /// The name a registered device was paired under, for the list of who
+    /// is attached that an admin client sees. `None` when it is not
+    /// registered or not known here.
+    fn device_name(&self, id: &KeyId) -> Option<String> {
+        let _ = id;
+        None
+    }
     /// The denied broker ticket ids and their expiry (8.5), for the deny
     /// list after a reconnection.
     fn denied_tickets(&self) -> Vec<([u8; 16], u64)>;
