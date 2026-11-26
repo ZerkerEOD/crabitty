@@ -60,6 +60,7 @@ mod relay_glue;
 #[cfg(all(test, unix))]
 pub(crate) use relay_glue::RELAY_WORKERS;
 pub(crate) mod services;
+mod sharing;
 mod whereami;
 
 pub use folders::FOLDER_CHECK;
@@ -129,6 +130,8 @@ pub struct Ports {
     pub push: Option<Arc<dyn crate::msg::PushPort>>,
     /// Managed notification rules (WP-SYNCD).
     pub managed: Option<Arc<dyn crate::msg::ManagedPort>>,
+    /// The shared socket for other accounts of this machine (Linux).
+    pub share: Option<Arc<dyn crate::sharing::SharePort>>,
 }
 
 impl std::fmt::Debug for Ports {
@@ -149,6 +152,7 @@ impl std::fmt::Debug for Ports {
             .field("broker", &self.broker.is_some())
             .field("push", &self.push.is_some())
             .field("managed", &self.managed.is_some())
+            .field("share", &self.share.is_some())
             .finish()
     }
 }
@@ -492,6 +496,9 @@ pub(crate) struct Actor {
     adopt_hold: Option<AdoptHeld>,
     /// The folders saved for the panes, and when they are read again.
     folders: folders::Folders,
+    /// Sharing with other accounts: the list in force, the shared socket,
+    /// the guests' connections.
+    share: sharing::Share,
 }
 
 /// See `Actor::adopt_hold`.
@@ -580,6 +587,7 @@ impl Actor {
             next_tmux_intent: 1,
             adopt_hold: None,
             folders: folders::Folders::default(),
+            share: sharing::Share::default(),
         }
     }
 
@@ -647,6 +655,7 @@ impl Actor {
         }
         d.extend(self.folders.deadline());
         d.extend(self.control_deadline());
+        d.extend(self.share_deadline());
         if let (Some(after), Some(since)) = (self.cfg.exit_when_idle, self.idle_since) {
             d.push(since + after);
         }
@@ -689,6 +698,7 @@ impl Actor {
             ActorMsg::Plugin(m) => self.plugin_msg(m),
             ActorMsg::ConfigReloaded => self.config_reloaded(),
             ActorMsg::ControlSettings(s) => self.control_settings(s),
+            ActorMsg::Sharing(u) => self.share_update(u),
             ActorMsg::Tmux(sid, e) => self.tmux_event(sid, e),
             ActorMsg::Hook(call, reply) => {
                 // A hook may decide for a program (spec 16.3): never from a
@@ -887,6 +897,12 @@ impl Actor {
                 },
             );
         }
+        // Another account's connection has limits of its own and takes
+        // none of the owner's places; it does not wake an idle daemon.
+        if self.is_guest(conn) {
+            let _ = self.share_accepted(conn);
+            return;
+        }
         // Clients and control attachments have a pool each. A connection
         // that has not said which it is counts as a client.
         if let Err(e) = self.cfg.limits.check_connection(self.client_places()) {
@@ -915,6 +931,7 @@ impl Actor {
 
     fn conn_closed(&mut self, conn: ConnId, why: &CloseReason) {
         self.accepted.remove(&conn);
+        self.share_conn_closed(conn);
         self.conn_gone_from_services(conn);
         self.set_route(conn, None);
         self.control_conn_closed(conn);
@@ -1120,21 +1137,22 @@ impl Actor {
     }
 
     /// The sessions a peer from another account may see and attach to;
-    /// `None` for every other peer, which sees all of them. A guest whose
-    /// peer carries no list of names sees nothing: only the owner's list
-    /// opens a session to another account.
+    /// `None` for every other peer, which sees all of them. A guest's
+    /// scope is its entry's in the owner's list, which the actor sets on
+    /// the connection's peer when it comes in and on every change of the
+    /// list (`Scope::All` for an entry without session names); a guest is
+    /// never let in without an entry.
     fn guest_scope(&self, conn: ConnId) -> Option<Scope> {
         let peer = self.conn_info(conn)?.peer;
-        (peer.kind == PeerKind::Shared).then(|| match peer.scope {
-            Scope::All => Scope::Sessions(Vec::new()),
-            listed @ Scope::Sessions(_) => listed,
-        })
+        (peer.kind == PeerKind::Shared).then_some(peer.scope)
     }
 
     /// Whether a live session is inside a guest's scope. A session that
-    /// mirrors a tmux server never is.
+    /// mirrors a tmux server never is, whatever the scope (an entry for
+    /// every session included).
     fn in_guest_scope(&self, scope: &Scope, s: &Session) -> bool {
-        sessions::in_scope(scope, &s.name, false, self.tmux.contains_key(&s.id))
+        let tmux = self.tmux.contains_key(&s.id);
+        !tmux && sessions::in_scope(scope, &s.name, false, tmux)
     }
 
     /// Resolves a target among the sessions `conn` may see: all of them,
@@ -1411,6 +1429,8 @@ impl Actor {
             // never one to cancel.
             ControlMsg::CallCancel { .. } => {}
             ControlMsg::ControlKick { control } => self.control_kick(conn, control),
+            // Sharing with other accounts: the owner's status.
+            ControlMsg::SharingStatusRequest => self.share_status(conn),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
@@ -2151,7 +2171,7 @@ impl Actor {
             self.take_over(old);
         }
         if resumed_slot.is_none()
-            && let Err(e) = self.cfg.limits.check_attach(self.connected_clients(sid))
+            && let Err(e) = self.share_attach_check(conn, sid)
         {
             self.error(
                 conn,
@@ -2229,6 +2249,7 @@ impl Actor {
             }
         };
         self.attached.insert(conn, id);
+        self.share_attached(conn);
         self.recent += 1;
         let recent = self.recent;
         let Some(s) = self.sessions.get_mut(&sid) else {
@@ -3361,6 +3382,7 @@ impl Actor {
 
     pub(crate) fn timers(&mut self, now: Instant) {
         self.control_timers(now);
+        self.share_timers(now);
         let due: Vec<SessionId> = self
             .resize_due
             .iter()
@@ -3454,9 +3476,10 @@ impl Actor {
             let s = r.status();
             s.enrollment.is_some() || !s.watching.is_empty()
         });
+        // Another account's connection does not keep the daemon running.
         let idle = self.sessions.is_empty()
-            && self.accepted.is_empty()
-            && self.clients.is_empty()
+            && self.accepted.len() == self.guest_count()
+            && self.clients.values().all(|c| c.guest)
             && !relay_busy;
         if !idle {
             self.idle_since = None;
@@ -3485,6 +3508,8 @@ impl Actor {
         for c in conns {
             self.bye(c, bye);
         }
+        // Every guest was told; the shared socket and its folder go.
+        self.share_shutdown();
         let sids: Vec<SessionId> = self.sessions.keys().copied().collect();
         for sid in sids {
             self.end_session(sid, bye);
@@ -3756,6 +3781,9 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     for d in &startup.diagnostics {
         eprintln!("{}: config: {d}", crabitty_brand::SESSION_BINARY_NAME);
     }
+    // The configuration snapshot the sharing list of the start comes from:
+    // a reload seen later has a later number.
+    let share_seq = crate::sharing::next_seq();
     let key_store: Arc<dyn crabitty_crypto::KeyStore> = Arc::new(open_key_store(&o.dirs.state));
     let mut cfg = actor_config(&startup.config, &o, random_epoch());
     // The identity's key id from the relay state file (the `ServerHello`
@@ -3763,7 +3791,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     // locked keyring would hold the start, 18.3).
     cfg.info.key_id = crate::relay::cached_key_id(&o.dirs.state.join(crate::persist::SESSIOND_DIR));
     let late = Arc::new(std::sync::OnceLock::new());
-    let (ports, services) = daemon_ports(
+    let (mut ports, services) = daemon_ports(
         &o.dirs,
         &startup.config,
         &cfg,
@@ -3779,6 +3807,8 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         s.dial = ports.dial.clone();
         s
     });
+    ports.share = share_port(&startup.config, &server);
+    let share = ports.share.clone();
     let watcher = watch_config(
         sources,
         startup.config.clone(),
@@ -3787,6 +3817,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         ports.services.clone(),
         &late,
         &services.phase6,
+        share.clone(),
     );
     let startup_listen = startup.config.sessiond.listen.clone();
     let startup_config = startup.config.clone();
@@ -3800,6 +3831,15 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     let running = start(cfg, ports, factory, Some(listener), Arc::clone(&server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
     let _ = late.set(running.handle.clone());
+    if let Some(s) = &share {
+        crate::sharing::post_lookup(
+            s,
+            &running.handle,
+            share_seq,
+            false,
+            startup_config.sharing.accounts.clone(),
+        );
+    }
     // Phase 6 (supporter-services 6.1): the TLS listener, off unless
     // `[sessiond.listen]` turns it on; its key is the daemon identity's
     // one loader (13.4), loaded on its own thread when first needed.
@@ -4016,6 +4056,7 @@ pub fn watch_config(
     services: Option<Arc<dyn crate::msg::ServicesPort>>,
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
     phase6: &Phase6Wiring,
+    share: Option<Arc<dyn crate::sharing::SharePort>>,
 ) -> Option<crabitty_config::Watcher> {
     let name = crabitty_brand::SESSION_BINARY_NAME;
     let late = Arc::clone(late);
@@ -4082,6 +4123,19 @@ pub fn watch_config(
                 h.post(ActorMsg::ControlSettings(
                     crate::control::ControlSettings::from_config(&config.sessiond.control),
                 ));
+                // The sharing list, resolved here (a lookup may take
+                // seconds), applied by the actor in one turn.
+                if let Some(s) = &share {
+                    let seq = crate::sharing::next_seq();
+                    let accounts = config.sharing.accounts.clone();
+                    let resolved = s.resolve(&accounts);
+                    h.post(ActorMsg::Sharing(crate::sharing::ListUpdate {
+                        seq,
+                        refresh: false,
+                        accounts,
+                        resolved,
+                    }));
+                }
                 h.post(ActorMsg::ConfigReloaded);
             }
         }
@@ -4097,6 +4151,39 @@ pub fn watch_config(
             eprintln!("{name}: config changes need a restart: {e}");
             None
         }
+    }
+}
+
+/// The shared socket's service for the daemon (Linux): the base is `/tmp`
+/// unless `<ENV_PREFIX>_SHARE_BASE` names another (tests), the owner is this
+/// process's uid, names are looked up on this machine. Elsewhere `None`,
+/// and a list in the configuration is said to be ignored.
+#[must_use]
+pub fn share_port(
+    config: &crabitty_config::Config,
+    server: &Arc<dyn ConnServer>,
+) -> Option<Arc<dyn crate::sharing::SharePort>> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = config;
+        let owner = crate::hardening::current_euid()?;
+        Some(Arc::new(crate::sharing::ShareService::new(
+            crabitty_session_transport::share::base(),
+            owner,
+            Arc::clone(server),
+            crate::sharing::system_resolver(),
+        )))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = server;
+        if !config.sharing.accounts.is_empty() {
+            eprintln!(
+                "{}: [sharing] is ignored: sharing sessions with other accounts is not available on this system",
+                crabitty_brand::SESSION_BINARY_NAME
+            );
+        }
+        None
     }
 }
 
@@ -4710,6 +4797,9 @@ pub fn daemon_ports(
         broker: Some(broker as Arc<dyn crate::msg::BrokerPort>),
         push: push.map(|p| p as Arc<dyn crate::msg::PushPort>),
         managed: Some(managed as Arc<dyn crate::msg::ManagedPort>),
+        // The shared socket needs the connection layer, which is made from
+        // these ports: `run_daemon` adds it after.
+        share: None,
     };
     Ok((
         ports,

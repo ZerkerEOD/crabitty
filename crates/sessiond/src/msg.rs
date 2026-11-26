@@ -267,6 +267,11 @@ pub enum ActorMsg {
     /// The `sessiond.control` settings as the reloaded configuration has
     /// them (they apply at once, session-control spec 14).
     ControlSettings(crate::control::ControlSettings),
+    /// The sharing list as configured and resolved (at start, after an
+    /// applied reload, and again every few minutes): the actor applies it
+    /// in one turn, closing every connection of another account that the
+    /// new list does not cover in full.
+    Sharing(crate::sharing::ListUpdate),
     /// From an adopted tmux session's worker (spec 11.1; WP-TMUXI).
     Tmux(SessionId, crate::tmux::adopt::AdoptEvent),
     /// A live upgrade's new daemon brings the handed sessions back (spec

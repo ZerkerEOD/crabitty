@@ -266,12 +266,13 @@ impl Actor {
     // ------------------------------------------------------- the pools
 
     /// The connections that count as clients: all but the ones that hold
-    /// a control attachment or were let in to open one. A connection that
-    /// has not said yet what it is counts as a client.
+    /// a control attachment or were let in to open one, and those of other
+    /// accounts, which have limits of their own. A connection that has not
+    /// said yet what it is counts as a client.
     pub(super) fn client_places(&self) -> usize {
         self.accepted
             .len()
-            .saturating_sub(self.ctl.by_conn.len() + self.ctl.waiting.len())
+            .saturating_sub(self.ctl.by_conn.len() + self.ctl.waiting.len() + self.guest_count())
     }
 
     /// Whether a connection that finds no client place may come in to
