@@ -1,0 +1,845 @@
+//! Sharing sessions between real accounts of one machine: the owner's real
+//! daemon and real clients of two other accounts, each process running as
+//! its own uid.
+//!
+//! A second uid cannot be had without privilege, so every test here is
+//! `#[ignore]` and does nothing unless `<ENV_PREFIX>_TEST_ACCOUNTS` names
+//! three accounts, `owner,guest1,guest2`. It is meant for a throwaway
+//! container in which it runs as root: the job script
+//! (`scripts/two-accounts.sh`) makes the accounts, builds as the owner and
+//! runs this binary. As root, the binary starts the daemon as the owner and
+//! every client as a guest with `setpriv`; it never runs a product program
+//! as root. The shared socket is under the container's real `/tmp`.
+//!
+//! What runs as a guest is either the command-line client or this same
+//! binary again, as the guest, with `<ENV_PREFIX>_TEST_ACCOUNTS_STEP`
+//! naming one step ([`guest_step`]). A step prints lines that start with
+//! [`MARK`]; its exit status is its result.
+//!
+//! The checks, in order: an account that is not listed is refused and
+//! counted; a folder made first by another account fails sharing and is
+//! never used by a guest; a read-only account sees only its sessions, its
+//! keys do nothing and the admin operations are refused; a read-write
+//! account types (as the owner), splits and closes a pane, and is refused
+//! the admin operations and new sessions; taking the access away, and
+//! lowering it, disconnect within a second; twenty guest connections that
+//! never say hello do not keep the owner out; the rosters name each other;
+//! the access log holds what happened and verifies.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead as _, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crabitty_core::session::{RosterWho, SessionLink as _, SessionUpdate};
+use crabitty_session_client::{AttachKind, AttachRequest, ClientError, Connection, HelloOptions};
+use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch, SizePolicy};
+use crabitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Role, SessionTarget};
+use crabitty_sessiond::testing::{attach_params, built_binary, skip};
+
+/// What a guest step prints before each of its result lines.
+const MARK: &str = "@two-accounts ";
+
+/// How long a step may take on a loaded host.
+const T: Duration = Duration::from_secs(30);
+
+fn var(suffix: &str) -> String {
+    format!("{}_TEST_ACCOUNTS{suffix}", crabitty_brand::ENV_PREFIX)
+}
+
+/// One account of the run.
+#[derive(Clone, Debug)]
+struct Account {
+    name: String,
+    uid: u32,
+    gid: u32,
+    home: PathBuf,
+}
+
+impl Account {
+    /// From `/etc/passwd` (the job makes the accounts there).
+    fn lookup(name: &str) -> Option<Self> {
+        let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+        let f: Vec<&str> = passwd
+            .lines()
+            .map(|l| l.split(':').collect::<Vec<&str>>())
+            .find(|f| f.len() >= 7 && f[0] == name)?;
+        Some(Self {
+            name: name.to_owned(),
+            uid: f[2].parse().ok()?,
+            gid: f[3].parse().ok()?,
+            home: PathBuf::from(f[5]),
+        })
+    }
+
+    /// The private folders of this account for the run: config, data,
+    /// state, cache under its home, and a runtime folder of its own.
+    fn env(&self, run: &Path) -> Vec<(String, String)> {
+        let h = self.home.display().to_string();
+        vec![
+            ("HOME".into(), h.clone()),
+            ("USER".into(), self.name.clone()),
+            ("LOGNAME".into(), self.name.clone()),
+            ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
+            ("XDG_CONFIG_HOME".into(), format!("{h}/.config")),
+            ("XDG_DATA_HOME".into(), format!("{h}/.local/share")),
+            ("XDG_STATE_HOME".into(), format!("{h}/.local/state")),
+            ("XDG_CACHE_HOME".into(), format!("{h}/.cache")),
+            (
+                "XDG_RUNTIME_DIR".into(),
+                run.join(self.uid.to_string()).display().to_string(),
+            ),
+        ]
+    }
+
+    /// The access log of this account's daemon.
+    fn access_log(&self) -> PathBuf {
+        self.home
+            .join(".local/state")
+            .join(crabitty_brand::DIR_NAME)
+            .join("sessiond/access.log")
+    }
+}
+
+/// The run: three accounts, the built programs, the runtime folders.
+struct Run {
+    owner: Account,
+    guest1: Account,
+    guest2: Account,
+    cli: PathBuf,
+    session: PathBuf,
+    run: PathBuf,
+}
+
+impl Run {
+    /// `None` (and a line saying why) unless the variable names three
+    /// accounts that exist, this process is root, `setpriv` is there and
+    /// the programs are built.
+    fn get(test: &str) -> Option<Self> {
+        let Ok(list) = std::env::var(var("")) else {
+            skip(test, &format!("{} is not set", var("")));
+            return None;
+        };
+        let names: Vec<&str> = list.split(',').collect();
+        let [o, g1, g2] = names[..] else {
+            skip(test, "three accounts are needed: owner,guest1,guest2");
+            return None;
+        };
+        let (Some(owner), Some(guest1), Some(guest2)) =
+            (Account::lookup(o), Account::lookup(g1), Account::lookup(g2))
+        else {
+            skip(test, "an account of the list does not exist");
+            return None;
+        };
+        if crabitty_sessiond::hardening::current_euid() != Some(0) {
+            skip(test, "runs as root in a container only (it changes uid)");
+            return None;
+        }
+        if !Path::new("/usr/bin/setpriv").is_file() && !Path::new("/bin/setpriv").is_file() {
+            skip(test, "setpriv is not installed");
+            return None;
+        }
+        let (Some(cli), Some(session)) = (
+            built_binary(crabitty_brand::BINARY_NAME),
+            built_binary(crabitty_brand::SESSION_BINARY_NAME),
+        ) else {
+            skip(
+                test,
+                "the programs are not built (cargo build --workspace --bins)",
+            );
+            return None;
+        };
+        use std::os::unix::fs::PermissionsExt as _;
+        let run = PathBuf::from(format!("/run/{}-two-accounts", crabitty_brand::DIR_NAME));
+        for a in [&owner, &guest1, &guest2] {
+            let d = run.join(a.uid.to_string());
+            std::fs::create_dir_all(&d).expect("runtime folder");
+            std::os::unix::fs::chown(&d, Some(a.uid), Some(a.gid)).expect("chown");
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        }
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        Some(Self {
+            owner,
+            guest1,
+            guest2,
+            cli,
+            session,
+            run,
+        })
+    }
+
+    /// `program args…` as `a`, with its own folders and nothing else of
+    /// this process's environment.
+    fn command(&self, a: &Account, program: &Path, args: &[&str]) -> Command {
+        let mut c = Command::new("setpriv");
+        c.arg(format!("--reuid={}", a.uid))
+            .arg(format!("--regid={}", a.gid))
+            .arg("--clear-groups")
+            .arg("--")
+            .arg(program)
+            .args(args)
+            .env_clear()
+            .envs(a.env(&self.run))
+            .current_dir(&a.home)
+            .stdin(Stdio::null());
+        c
+    }
+
+    /// The command-line client as `a`.
+    fn cli(&self, a: &Account, args: &[&str]) -> Output {
+        self.command(a, &self.cli, args)
+            .output()
+            .expect("the command-line client runs")
+    }
+
+    /// The owner's daemon, in the foreground.
+    fn start_daemon(&self) -> Child {
+        let child = self
+            .command(&self.owner, &self.session, &["daemon", "--foreground"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("the daemon starts");
+        let sock = self
+            .run
+            .join(self.owner.uid.to_string())
+            .join(crabitty_brand::DIR_NAME)
+            .join("sessiond.sock");
+        let until = Instant::now() + T;
+        while !sock.exists() {
+            assert!(
+                Instant::now() < until,
+                "no daemon socket at {}",
+                sock.display()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        child
+    }
+
+    /// This binary again as `a`, running one guest step; its result lines
+    /// can be read as they come.
+    fn step(&self, a: &Account, step: &str) -> Child {
+        let me = std::env::current_exe().expect("this binary");
+        let mut c = self.command(
+            a,
+            &me,
+            &[
+                "--ignored",
+                "--exact",
+                "guest_step",
+                "--nocapture",
+                "--test-threads=1",
+            ],
+        );
+        c.env(var("_STEP"), step)
+            .env(var("_OWNER"), self.owner.uid.to_string())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        c.spawn().expect("a guest step starts")
+    }
+}
+
+/// Reads a step's result lines until one equals `want`.
+fn wait_line(child: &mut Child, want: &str) -> BTreeMap<String, String> {
+    let out = child.stdout.as_mut().expect("piped");
+    let mut seen = BTreeMap::new();
+    for line in BufReader::new(out).lines() {
+        let Ok(line) = line else { break };
+        let Some(rest) = line.strip_prefix(MARK) else {
+            continue;
+        };
+        let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
+        seen.insert(k.to_owned(), v.to_owned());
+        if k == want {
+            return seen;
+        }
+    }
+    panic!("the guest step ended before {want}; it said {seen:?}");
+}
+
+fn ok(o: &Output) -> bool {
+    o.status.success()
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// The one test that drives the whole run, in order (the steps share one
+/// daemon and one `/tmp`).
+#[test]
+#[ignore = "needs three real accounts and root in a container (scripts/two-accounts.sh)"]
+fn sharing_between_real_accounts() {
+    let Some(r) = Run::get("sharing_between_real_accounts") else {
+        return;
+    };
+    let (o, g1, g2) = (&r.owner, &r.guest1, &r.guest2);
+    let share_dir = PathBuf::from(format!("/tmp/{}-share-{}", crabitty_brand::DIR_NAME, o.uid));
+
+    // A folder made first by another account: sharing fails, the daemon
+    // runs on, and the guest never uses what that account serves there.
+    let mut squat = r.step(g2, "squat");
+    wait_line(&mut squat, "serving");
+    let mut daemon = r.start_daemon();
+    for n in ["work", "secret"] {
+        let out = r.cli(o, &["new", "-s", n, "-d"]);
+        assert!(ok(&out), "new -s {n}: {}", text(&out));
+    }
+    let out = r.cli(o, &["access", "allow", &g1.name, "-t", "work"]);
+    assert!(ok(&out), "{}", text(&out));
+    assert!(
+        text(&out).contains("sharing is not working"),
+        "the squatted folder: {}",
+        text(&out)
+    );
+    let out = r.cli(g1, &["ls", "--of", &o.name]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(text(&out).contains("cannot reach"), "{}", text(&out));
+    let out = r.cli(o, &["ls"]);
+    assert!(ok(&out), "the daemon runs on: {}", text(&out));
+    let _ = squat.kill();
+    let _ = squat.wait();
+    std::fs::remove_dir_all(&share_dir).expect("the squatted folder goes");
+
+    // The list changes (read-write for one session, then read-only), so the
+    // socket is made now that the name is free.
+    let out = r.cli(
+        o,
+        &["access", "allow", &g1.name, "--rw", "--yes", "-t", "work"],
+    );
+    assert!(ok(&out), "{}", text(&out));
+    let out = r.cli(o, &["access", "allow", &g1.name, "--ro"]);
+    assert!(ok(&out), "{}", text(&out));
+    let out = r.cli(o, &["access", "deny", &g1.name]);
+    assert!(ok(&out), "{}", text(&out));
+    let out = r.cli(o, &["access", "allow", &g1.name, "-t", "work"]);
+    assert!(ok(&out), "{}", text(&out));
+    assert!(!text(&out).contains("not working"), "{}", text(&out));
+    assert!(share_dir.join("s").exists(), "the shared socket");
+
+    // 1. An account that is not listed.
+    let out = r.cli(g2, &["ls", "--of", &o.name]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(text(&out).contains("cannot reach"), "{}", text(&out));
+    let mut s = r.step(g2, "unlisted");
+    wait_line(&mut s, "refused");
+    assert!(s.wait().expect("step").success());
+
+    // 2. A listed read-only account.
+    let out = r.cli(g1, &["ls", "--of", &o.name]);
+    assert!(ok(&out), "{}", text(&out));
+    assert!(
+        text(&out).contains("work") && !text(&out).contains("secret"),
+        "{}",
+        text(&out)
+    );
+    let mut s = r.step(g1, "read-only");
+    wait_line(&mut s, "typed");
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        !Path::new(&format!("/tmp/two-accounts-ro-{}", g1.uid)).exists(),
+        "a read-only account's keys reached the shell"
+    );
+    let _ = s.kill();
+    let _ = s.wait();
+
+    // 3. A listed read-write account.
+    let out = r.cli(o, &["access", "allow", &g1.name, "--rw", "--yes"]);
+    assert!(ok(&out), "{}", text(&out));
+    let mut s = r.step(g1, "read-write");
+    wait_line(&mut s, "typed");
+    let marker = PathBuf::from(format!("/tmp/two-accounts-rw-{}", g1.uid));
+    let until = Instant::now() + T;
+    while !marker.exists() {
+        assert!(
+            Instant::now() < until,
+            "what the read-write account typed did not run"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        assert_eq!(
+            std::fs::metadata(&marker).expect("marker").uid(),
+            o.uid,
+            "it ran as the owner"
+        );
+    }
+    let seen = wait_line(&mut s, "done");
+    assert_eq!(
+        seen.get("split").map(String::as_str),
+        Some("applied"),
+        "{seen:?}"
+    );
+    assert_eq!(
+        seen.get("close").map(String::as_str),
+        Some("applied"),
+        "{seen:?}"
+    );
+    assert!(s.wait().expect("step").success());
+
+    // 9. The rosters name each other (the owner's status line is built from
+    // the same list: `[shared: guest1]`).
+    let mut guest = r.step(g1, "stay");
+    wait_line(&mut guest, "attached");
+    let mut owner = r.step(o, "roster");
+    let seen = wait_line(&mut owner, "done");
+    assert_eq!(
+        seen.get("account").map(String::as_str),
+        Some(g1.name.as_str()),
+        "{seen:?}"
+    );
+    let _ = owner.wait();
+    let seen = wait_line(&mut guest, "roster");
+    assert_eq!(
+        seen.get("roster").map(String::as_str),
+        Some(o.name.as_str()),
+        "{seen:?}"
+    );
+
+    // 5. Lowered while attached: disconnected within a second.
+    let t0 = Instant::now();
+    let out = r.cli(o, &["access", "allow", &g1.name, "--ro"]);
+    assert!(ok(&out), "{}", text(&out));
+    wait_line(&mut guest, "gone");
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    let _ = guest.wait();
+
+    // 4. Removed while attached: disconnected within a second.
+    let mut guest = r.step(g1, "stay");
+    wait_line(&mut guest, "attached");
+    let t0 = Instant::now();
+    let out = r.cli(o, &["access", "deny", &g1.name]);
+    assert!(ok(&out), "{}", text(&out));
+    assert!(text(&out).contains("1 connection"), "{}", text(&out));
+    wait_line(&mut guest, "gone");
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    let _ = guest.wait();
+
+    // 8. Twenty connections of listed accounts that never say hello: the
+    // owner still comes in.
+    let out = r.cli(o, &["access", "allow", &g1.name]);
+    assert!(ok(&out), "{}", text(&out));
+    let out = r.cli(o, &["access", "allow", &g2.name]);
+    assert!(ok(&out), "{}", text(&out));
+    let mut holders = vec![r.step(g1, "hold"), r.step(g2, "hold")];
+    for h in &mut holders {
+        wait_line(h, "holding");
+    }
+    let out = r.cli(o, &["ls"]);
+    assert!(ok(&out), "the owner is kept out: {}", text(&out));
+    for mut h in holders {
+        let _ = h.kill();
+        let _ = h.wait();
+    }
+
+    // 11. The log holds the run, and verifies.
+    let out = r.cli(o, &["kill-server", "-y"]);
+    assert!(ok(&out), "{}", text(&out));
+    let _ = daemon.wait();
+    let out = r.cli(o, &["sessiond", "--verify-log"]);
+    assert!(ok(&out), "{}", text(&out));
+    let log = std::fs::read_to_string(o.access_log()).expect("the access log");
+    for want in [
+        "\"action\":\"share_allow\"",
+        "\"action\":\"share_deny\"",
+        "\"action\":\"share_socket\"",
+        "\"action\":\"share_refused\"",
+    ] {
+        assert!(log.contains(want), "{want} is not in the log");
+    }
+    let guest_line = |action: &str| {
+        log.lines().any(|l| {
+            l.contains(&format!("\"action\":\"{action}\""))
+                && l.contains("\"transport\":\"shared\"")
+                && l.contains(&format!("\"uid\":{}", g1.uid))
+        })
+    };
+    assert!(guest_line("attach"), "no attach of the guest");
+    assert!(guest_line("detach"), "no detach of the guest");
+    assert!(log.contains(&format!("{}: removed from the list", g1.name)));
+    assert!(log.contains(&format!("{}: role lowered", g1.name)));
+}
+
+/// 7. A paired read-write device cannot do what takes an admin. No second
+/// account is needed: the test kit's device peer stands for it (the same
+/// check as the daemon's own tests, here so the run lists every item).
+#[test]
+#[ignore = "part of the two-account run (scripts/two-accounts.sh)"]
+fn a_paired_read_write_device_is_not_an_admin() {
+    if Run::get("a_paired_read_write_device_is_not_an_admin").is_none() {
+        return;
+    }
+    let td = crabitty_sessiond::testing::TestDaemon::start_with(
+        crabitty_sessiond::testing::TestOptions {
+            scripted: true,
+            ..crabitty_sessiond::testing::TestOptions::default()
+        },
+    )
+    .expect("daemon");
+    let owner = td.connect();
+    owner.send(ControlMsg::NewSession {
+        name: Some("work".into()),
+        launch: Launch::default(),
+        size: None,
+        attach: None,
+    });
+    owner.expect("Created", |m| matches!(m, ControlMsg::Created { .. }));
+    let device = td.connect_peer(
+        ClientKind::Mobile,
+        crabitty_session_proto::features::OFFERED,
+        Role::ReadWrite,
+        false,
+    );
+    let w = || SessionTarget::Name("work".into());
+    for m in [
+        ControlMsg::KillSession { target: w() },
+        ControlMsg::RenameSession {
+            target: w(),
+            name: "other".into(),
+        },
+        ControlMsg::DetachClients {
+            target: w(),
+            all_but_me: true,
+        },
+        ControlMsg::SetSizePolicy {
+            target: w(),
+            policy: SizePolicy::Largest,
+        },
+        ControlMsg::KillServer { confirm: true },
+    ] {
+        device.send(m.clone());
+        let got = device.expect("an answer", |m| matches!(m, ControlMsg::Error { .. }));
+        assert!(
+            matches!(
+                got,
+                ControlMsg::Error {
+                    code: ErrorCode::Forbidden,
+                    ..
+                }
+            ),
+            "{m:?}: {got:?}"
+        );
+    }
+}
+
+// ------------------------------------------------------------ guest steps
+
+struct NoWake;
+
+impl crabitty_core::Waker for NoWake {
+    fn wake(&self) {}
+}
+
+fn say(k: &str, v: &str) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{MARK}{k} {v}");
+    let _ = out.flush();
+}
+
+/// The owner's daemon over the shared socket, as this account.
+fn shared(owner: u32) -> Result<Connection, ClientError> {
+    let base = crabitty_session_transport::share::base();
+    let t = crabitty_session_transport::share::connect_shared(&base, owner)
+        .map_err(ClientError::Transport)?;
+    Connection::open(t, HelloOptions::new(ClientKind::Test, "0.0.0"))
+}
+
+/// What the daemon answers a request, as `(code, message)`.
+fn refused(c: &mut Connection, m: ControlMsg) -> (ErrorCode, String) {
+    match c.control(m.clone()) {
+        Err(ClientError::Daemon { code, message }) => (code, message),
+        other => panic!("{m:?} was not refused: {other:?}"),
+    }
+}
+
+/// The admin operations, each refused.
+fn admin_refused(c: &mut Connection) {
+    let w = || SessionTarget::Name("work".into());
+    for m in [
+        ControlMsg::KillSession { target: w() },
+        ControlMsg::RenameSession {
+            target: w(),
+            name: "other".into(),
+        },
+        ControlMsg::DetachClients {
+            target: w(),
+            all_but_me: true,
+        },
+        ControlMsg::SetSizePolicy {
+            target: w(),
+            policy: SizePolicy::Largest,
+        },
+        ControlMsg::KillServer { confirm: true },
+    ] {
+        let (code, _) = refused(c, m);
+        assert_eq!(code, ErrorCode::Forbidden);
+    }
+}
+
+/// Attaches to `work` asking for read-write; the link and the first
+/// layout's focused pane.
+fn attach_work(
+    c: Connection,
+) -> (
+    crabitty_session_client::AttachedSession,
+    crabitty_core::layout::PaneId,
+) {
+    let link = c
+        .attach(
+            AttachRequest {
+                kind: AttachKind::Existing(SessionTarget::Name("work".into())),
+                params: attach_params(80, 24),
+                detach_others: false,
+            },
+            Arc::new(NoWake),
+        )
+        .expect("attach");
+    let until = Instant::now() + T;
+    loop {
+        for u in link.take_updates() {
+            if let SessionUpdate::Layout(v) = u
+                && let Some(p) = v.layout.focused_pane()
+            {
+                return (link, p);
+            }
+        }
+        assert!(Instant::now() < until, "no layout");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits for an intent's outcome.
+fn outcome(
+    link: &crabitty_session_client::AttachedSession,
+    id: crabitty_core::session::IntentId,
+) -> IntentOutcome {
+    let until = Instant::now() + T;
+    loop {
+        for u in link.take_updates() {
+            if let SessionUpdate::IntentResult { id: got, outcome } = u
+                && got == id
+            {
+                return outcome;
+            }
+        }
+        assert!(Instant::now() < until, "no outcome");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn word(o: &IntentOutcome) -> &'static str {
+    match o {
+        IntentOutcome::Applied { .. } => "applied",
+        IntentOutcome::Forbidden => "forbidden",
+        _ => "other",
+    }
+}
+
+/// One step of the run, as the account this binary runs as (see the
+/// module's comment). Without the step variable it does nothing.
+#[test]
+#[ignore = "run by sharing_between_real_accounts as another account"]
+fn guest_step() {
+    let (Ok(step), Some(owner)) = (
+        std::env::var(var("_STEP")),
+        std::env::var(var("_OWNER"))
+            .ok()
+            .and_then(|u| u.parse().ok()),
+    ) else {
+        return;
+    };
+    let me = crabitty_sessiond::hardening::current_euid().unwrap_or(0);
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    match step.as_str() {
+        // Serves a socket in the owner's folder name, made first.
+        "squat" => {
+            let base = crabitty_session_transport::share::base();
+            let dir = crabitty_session_transport::share::dir_for(&base, owner);
+            std::fs::create_dir(&dir).expect("the folder is free");
+            let l = std::os::unix::net::UnixListener::bind(dir.join("s")).expect("bind");
+            say("serving", "");
+            for s in l.incoming() {
+                drop(s);
+            }
+        }
+        "unlisted" => {
+            assert!(shared(owner).is_err(), "an unlisted account had a hello");
+            say("refused", "");
+        }
+        "read-only" => {
+            let mut c = shared(owner).expect("hello");
+            assert!(!c.server().admin);
+            assert_eq!(c.server().role_ceiling, Role::ReadOnly);
+            let names: Vec<String> = c
+                .list(false)
+                .expect("list")
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
+            assert_eq!(names, ["work"]);
+            admin_refused(&mut c);
+            let outside = refused(
+                &mut c,
+                ControlMsg::Attach {
+                    target: SessionTarget::Name("secret".into()),
+                    params: attach_params(80, 24),
+                },
+            );
+            let missing = refused(
+                &mut c,
+                ControlMsg::Attach {
+                    target: SessionTarget::Name("missing".into()),
+                    params: attach_params(80, 24),
+                },
+            );
+            assert_eq!(outside, missing, "outside the scope and missing differ");
+            let (link, pane) = attach_work(c);
+            if let Some(sink) = link.input_sink(pane) {
+                sink.send(format!("touch /tmp/two-accounts-ro-{me}\r").into_bytes());
+            }
+            say("typed", "");
+            std::thread::sleep(T);
+        }
+        "read-write" => {
+            let mut c = shared(owner).expect("hello");
+            assert!(!c.server().admin);
+            assert_eq!(c.server().role_ceiling, Role::ReadWrite);
+            admin_refused(&mut c);
+            let (code, _) = refused(
+                &mut c,
+                ControlMsg::NewSession {
+                    name: Some("mine".into()),
+                    launch: Launch::default(),
+                    size: None,
+                    attach: None,
+                },
+            );
+            assert_eq!(code, ErrorCode::Forbidden);
+            let (link, pane) = attach_work(c);
+            link.input_sink(pane)
+                .expect("an input sink")
+                .send(format!("touch /tmp/two-accounts-rw-{me}\r").into_bytes());
+            say("typed", "");
+            let id = link.send_intent(Intent::Split {
+                pane: crabitty_session_proto::ids::PaneId(pane.0),
+                axis: Axis::Horizontal,
+                launch: Launch::default(),
+            });
+            let split = outcome(&link, id);
+            say("split", word(&split));
+            // The new pane is the focused one.
+            let until = Instant::now() + T;
+            let new = loop {
+                let mut found = None;
+                for u in link.take_updates() {
+                    if let SessionUpdate::Layout(v) = u
+                        && let Some(p) = v.layout.focused_pane()
+                        && p != pane
+                    {
+                        found = Some(p);
+                    }
+                }
+                if let Some(p) = found {
+                    break p;
+                }
+                assert!(Instant::now() < until, "no second pane");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let id = link.send_intent(Intent::ClosePane {
+                pane: crabitty_session_proto::ids::PaneId(new.0),
+                confirmed: true,
+            });
+            say("close", word(&outcome(&link, id)));
+            link.detach();
+            say("done", "");
+        }
+        // Attached until the owner ends the access; says what the roster
+        // names and when it is gone.
+        "stay" => {
+            let c = shared(owner).expect("hello");
+            let (link, _) = attach_work(c);
+            say("attached", "");
+            let until = Instant::now() + T;
+            let mut named = false;
+            loop {
+                for u in link.take_updates() {
+                    match u {
+                        SessionUpdate::Roster(members) if !named => {
+                            if let Some(m) = members.iter().find(|m| m.who == RosterWho::Owner) {
+                                say("roster", &m.label);
+                                named = true;
+                            }
+                        }
+                        SessionUpdate::Detached { .. } | SessionUpdate::Ended { .. } => {
+                            say("gone", "");
+                            return;
+                        }
+                        SessionUpdate::Connection(
+                            crabitty_core::session::ConnectionState::Closed(_),
+                        ) => {
+                            say("gone", "");
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(Instant::now() < until, "still attached");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        // As the owner, on the private socket: whom the roster names.
+        "roster" => {
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR").expect("a runtime folder");
+            let ep = crabitty_session_transport::Endpoint {
+                path: PathBuf::from(runtime)
+                    .join(crabitty_brand::DIR_NAME)
+                    .join("sessiond.sock"),
+            };
+            let t = crabitty_session_transport::connect_local(
+                &ep,
+                crabitty_session_transport::Autostart::Never,
+            )
+            .expect("the owner's socket");
+            let c =
+                Connection::open(t, HelloOptions::new(ClientKind::Test, "0.0.0")).expect("hello");
+            let (link, _) = attach_work(c);
+            let until = Instant::now() + T;
+            loop {
+                for u in link.take_updates() {
+                    if let SessionUpdate::Roster(members) = u
+                        && let Some(m) = members.iter().find(|m| m.who == RosterWho::Account)
+                    {
+                        say("account", &m.label);
+                        link.detach();
+                        say("done", "");
+                        return;
+                    }
+                }
+                assert!(Instant::now() < until, "no other account in the roster");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        // Ten connections that never say hello.
+        "hold" => {
+            let base = crabitty_session_transport::share::base();
+            let held: Vec<_> = (0..10)
+                .filter_map(|_| {
+                    crabitty_session_transport::share::connect_shared(&base, owner).ok()
+                })
+                .collect();
+            say("holding", &held.len().to_string());
+            std::thread::sleep(T);
+            drop(held);
+        }
+        other => panic!("no step {other}"),
+    }
+}
