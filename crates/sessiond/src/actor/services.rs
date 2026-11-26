@@ -67,6 +67,12 @@ pub struct DaemonPanes {
     table: RwLock<Option<Arc<PaneTable>>>,
     view: RwLock<View>,
     host_label: String,
+    /// The terminal text handed to plugins that the actor has not noted
+    /// for the replay guard yet (session-control 7.1, 11).
+    handed: Arc<crate::control::handed::Handed>,
+    /// Wakes the actor after a read, for its access-log record (set at the
+    /// actor's start: the plugin host's waker).
+    waker: std::sync::OnceLock<Arc<dyn crabitty_core::Waker>>,
 }
 
 impl std::fmt::Debug for DaemonPanes {
@@ -98,6 +104,16 @@ impl DaemonPanes {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             (Arc::new(panes), Arc::new(sessions));
+    }
+
+    /// What plugins were handed and the actor has not taken yet.
+    #[must_use]
+    pub fn handed_text(&self) -> Arc<crate::control::handed::Handed> {
+        Arc::clone(&self.handed)
+    }
+
+    fn set_waker(&self, w: Arc<dyn crabitty_core::Waker>) {
+        let _ = self.waker.set(w);
     }
 
     fn handle(&self, pane: CorePane) -> Option<crate::panes::PaneHandle> {
@@ -213,10 +229,38 @@ impl PaneAccess for DaemonPanes {
     fn subscribe_output(&self, pane: CorePane, sink: Option<Arc<dyn OutputSink>>) -> bool {
         match self.handle(pane) {
             Some(h) => {
+                // Lines of output a plugin is handed are noted for the
+                // replay guard before it gets them.
+                let sink = sink.map(|inner| {
+                    Arc::new(NotedLines {
+                        inner,
+                        handed: Arc::clone(&self.handed),
+                    }) as Arc<dyn OutputSink>
+                });
                 h.set_lines(LineTap::Plugins, sink);
                 true
             }
             None => false,
+        }
+    }
+
+    /// Terminal text a plugin is about to get (`read-rows`, a pane's
+    /// facts), noted for the replay guard; a read also wakes the actor
+    /// for its access-log record. Never waits for the actor.
+    fn handed(&self, plugin: &str, pane: CorePane, text: crabitty_core::plugins::Handed<'_>) {
+        use crabitty_core::plugins::Handed as H;
+        let p = wire_pane(pane);
+        match text {
+            H::Rows(rows) => {
+                self.handed.note_rows(plugin, p, rows);
+                if let Some(w) = self.waker.get() {
+                    w.wake();
+                }
+            }
+            H::Facts { title, cwd } => {
+                self.handed.note_text(p, std::iter::once(title).chain(cwd));
+            }
+            H::Text(t) => self.handed.note_text(p, [t]),
         }
     }
 
@@ -228,6 +272,25 @@ impl PaneAccess for DaemonPanes {
             }
             None => false,
         }
+    }
+}
+
+/// A plugin's sink for the lines of a pane's output: each line is noted
+/// for the replay guard before it is passed on.
+struct NotedLines {
+    inner: Arc<dyn OutputSink>,
+    handed: Arc<crate::control::handed::Handed>,
+}
+
+impl OutputSink for NotedLines {
+    fn lines(&self, pane: CorePane, lines: &[String]) {
+        self.handed
+            .note_text(wire_pane(pane), lines.iter().map(String::as_str));
+        self.inner.lines(pane, lines);
+    }
+
+    fn lost(&self, pane: CorePane, count: u64) {
+        self.inner.lost(pane, count);
     }
 }
 
@@ -308,21 +371,11 @@ impl crate::plugins::DaemonClients for Clients<'_> {
             .ok_or_else(|| "the tab could not be opened".into())
     }
 
-    fn send_text(&self, pane: u64, text: &str, paste: bool) {
-        let a = self.0.borrow();
-        let Some(h) = a.pane_handle(PaneId(pane)) else {
-            return;
-        };
-        let mut bytes = Vec::with_capacity(text.len() + 12);
-        if paste {
-            // The engine's own paste encoding (bracketed when the program
-            // asked for it, control characters made safe).
-            h.pane().lock().encode_paste(text, &mut bytes);
-        } else {
-            bytes.extend_from_slice(text.as_bytes());
-        }
-        h.write(bytes);
-        a.pane_typed();
+    /// A plugin's write goes the way of every outside write: the replay
+    /// guard, a person when it holds the write, the access log, then the
+    /// pane (`actor/control/plugin.rs`).
+    fn send_text(&self, w: crate::plugins::PluginSend) {
+        self.0.borrow_mut().plugin_write_arrived(w);
     }
 
     fn raise(&self, e: Event) {
@@ -343,6 +396,9 @@ impl Actor {
     pub(super) fn start_services(&mut self) {
         if let Some(v) = &self.ports.panes_view {
             v.set_table(Arc::clone(self.h.panes()));
+            if let Some(p) = &self.ports.host {
+                v.set_waker(p.waker());
+            }
         }
         let dormant = std::mem::take(&mut self.ports.dormant);
         let mut max = 0u64;
@@ -619,6 +675,8 @@ impl Actor {
         else {
             return;
         };
+        // The host notes the command line and the folder for the replay
+        // guard when it hands them to a plugin (`handed`), not here.
         host.command_started(crabitty_core::plugins::CommandStart {
             window: WindowId(sid.0),
             tab: CoreTab(tab.0),
@@ -1451,6 +1509,9 @@ impl Actor {
     // --------------------------------------------------------- plugins
 
     pub(super) fn plugin_requests(&mut self) {
+        // What plugins were handed off this thread goes into the replay
+        // guard's table first, and their reads into the access log.
+        self.plugin_handed_take();
         let Some(host) = self.ports.host.clone() else {
             return;
         };

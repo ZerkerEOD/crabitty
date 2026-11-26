@@ -112,6 +112,13 @@ pub trait PluginBridge: Send {
         let _ = config;
     }
 
+    /// The outcome of a [`PluginRequest::SendText`] that carried a reply
+    /// token: `Ok` once the bytes went to the pane, else why nothing was
+    /// written. Default: ignored.
+    fn text_sent(&mut self, token: u64, result: Result<(), String>) {
+        let _ = (token, result);
+    }
+
     /// The answer to [`PluginRequest::OpenPane`]: the pane that opened, or
     /// why none did. Default: ignored.
     fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
@@ -389,6 +396,13 @@ pub struct BusEvent {
     pub origin: String,
     /// The spec 12.1 envelope (at most 64 KiB).
     pub envelope_json: String,
+    /// The pane the event is about, when it is about one.
+    pub pane: Option<PaneId>,
+    /// The terminal text the envelope carries (the pane's title and
+    /// folder, the untrusted text fields such as a command line), as the
+    /// process that raised it picked it out: the host hands it to
+    /// [`PaneAccess::handed`] before a plugin gets the event.
+    pub texts: Vec<String>,
 }
 
 /// A command started (OSC 133 C) in a pane (`terminal2` kind
@@ -994,12 +1008,18 @@ pub enum PluginRequest {
     Focus(PaneId),
     /// Type or paste into a pane (`pty.write`, checked by the host).
     SendText {
+        /// The plugin that writes (set by the host, never by the plugin).
+        plugin: String,
         /// Pane.
         pane: PaneId,
         /// Text (at most 64 KiB).
         text: String,
         /// Paste (bracketed when enabled) rather than typed.
         paste: bool,
+        /// The session daemon's host waits for the outcome under this
+        /// token (answered with [`PluginBridge::text_sent`]); `None`: the
+        /// write is made as it comes and nobody waits.
+        reply: Option<u64>,
     },
     /// Put text on the clipboard.
     SetClipboard(String),
@@ -1216,6 +1236,32 @@ pub trait PaneAccess: Send + Sync {
         let _ = pane;
         true
     }
+
+    /// Terminal text of `pane` that `plugin` is about to be handed: rows it
+    /// read, or a pane's title and folder. Called by the host after the
+    /// text was read and before the plugin gets it. A process that checks
+    /// writes against text it served (the session daemon's replay guard)
+    /// notes it here; it must not block. Default: nothing is noted.
+    fn handed(&self, plugin: &str, pane: PaneId, text: Handed<'_>) {
+        let _ = (plugin, pane, text);
+    }
+}
+
+/// Terminal text a plugin is handed ([`PaneAccess::handed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handed<'a> {
+    /// Rows a `read-rows` call returned, one line each.
+    Rows(&'a [String]),
+    /// A pane's title and folder, as a pane's facts show them.
+    Facts {
+        /// The title.
+        title: &'a str,
+        /// The folder.
+        cwd: Option<&'a str>,
+    },
+    /// Other terminal text of the pane: a command line, a line of output,
+    /// a text field of an event.
+    Text(&'a str),
 }
 
 /// Raw output of a recorded pane (the audit seam). Every method has a

@@ -72,6 +72,34 @@ Still Unverified (each isolated in one place, with hand-written fixtures in `tes
 8. Codex has a hooks engine of its own in 0.163.0 (strings `codex_hooks`); not used: Codex
    permission requests are not brokered, only its turn-complete notification is read.
 
+## Reading panes and their commands
+
+The manifest also holds `terminal.commands` (the `commands` event kind, with each finished
+command's line, folder and exit code, and `command-started`) and `scrollback.read` (`read-rows`).
+As a bundled plugin it gets them with the others, without a new question; the plugins page lists
+them with their risk like every other capability. The plugin's code does not use them yet: they
+let it see which command an agent ran in a pane and read what the command printed.
+
+Reading and typing together is the path the session daemon's replay guard exists for: text on a
+screen can ask whoever reads it to type it. So:
+
+- every row the plugin reads, and every command line, folder, pane title and line of output it
+  is given, is noted by the daemon for a minute at the moment it is handed over (text no plugin
+  receives is not noted) (at most 512 lines per session, lines of 16 bytes or more with a
+  space), in the same table as the text served to control programs;
+- a write of the plugin (`pty.write`) that contains one of those lines is not written. The daemon
+  logs it as held and asks the most recently active attached person, in the same prompt control
+  programs get: the exact bytes, the plugin's name from this manifest, the pane the text came
+  from, no "for this session" choice. Only "Allow once" writes it. With nobody to ask, a denial,
+  no answer within a minute, or after three denials in a row (a pause of 30 s, doubling to 10
+  minutes, counted per plugin), nothing is written and the call returns an error;
+- a write that repeats nothing goes through as before;
+- every read and every write is in the daemon's access log (`plugin_read`, summed per pane and
+  minute; `plugin_write`, written before the bytes reach the pane).
+
+The guard cannot be turned off for this plugin. It catches only text sent back exactly as it was
+read: a reworded, split or older line passes, and then only the `pty.write` grant stands.
+
 ## Corrections to spec 17.8
 
 - The broker's globs have no `**` (`plugin-host/src/service_fs.rs`: `*` within one component), so

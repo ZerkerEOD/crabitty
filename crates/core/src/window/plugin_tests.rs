@@ -925,9 +925,11 @@ mod session {
     fn plugin_text_goes_to_the_link_and_is_refused_on_a_read_only_attachment() {
         let mut f = Fixture::new(Role::ReadWrite);
         f.host.request(PluginRequest::SendText {
+            plugin: "dev.example.p".into(),
             pane: f.pane,
             text: "make\r".into(),
             paste: false,
+            reply: None,
         });
         f.wake();
         assert_eq!(*f.typed.lock().unwrap(), b"make\r");
@@ -937,9 +939,11 @@ mod session {
         let mut f = Fixture::new(Role::ReadOnly);
         for paste in [false, true] {
             f.host.request(PluginRequest::SendText {
+                plugin: "dev.example.p".into(),
                 pane: f.pane,
                 text: "rm -rf ~\r".into(),
                 paste,
+                reply: None,
             });
         }
         f.host.request(PluginRequest::OpenPane {

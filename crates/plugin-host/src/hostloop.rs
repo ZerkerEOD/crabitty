@@ -199,6 +199,13 @@ pub enum HostMsg {
         /// Prompt.
         prompt: u64,
     },
+    /// The session daemon wrote (or refused) the text of a `SendText`.
+    TextSent {
+        /// Token.
+        token: u64,
+        /// `Ok` when the bytes went to the pane.
+        result: Result<(), String>,
+    },
     /// The UI thread opened (or failed to open) a pane for a token.
     PaneOpened {
         /// Token.
@@ -1192,7 +1199,17 @@ impl HostLoop {
                         .iter()
                         .find(|p| p.pane == *pane)
                         .cloned()
-                        .map(|p| crate::ctx::pane_info(p, own))
+                        .map(|p| {
+                            self.env.panes.handed(
+                                &sh.id,
+                                p.pane,
+                                crabitty_core::plugins::Handed::Facts {
+                                    title: &p.title,
+                                    cwd: p.cwd.as_deref(),
+                                },
+                            );
+                            crate::ctx::pane_info(p, own)
+                        })
                         .unwrap_or(
                             crate::bindings::plugin::crabitty::plugin::terminal::PaneInfo {
                                 id: pane.0,
@@ -2132,6 +2149,11 @@ impl HostLoop {
             HostMsg::PaneOpened { token, pane } => {
                 if let Some(tx) = lock(&self.env.open_replies).remove(&token) {
                     let _ = tx.send(pane);
+                }
+            }
+            HostMsg::TextSent { token, result } => {
+                if let Some(tx) = lock(&self.env.send_replies).remove(&token) {
+                    let _ = tx.send(result);
                 }
             }
             HostMsg::WindowReply {

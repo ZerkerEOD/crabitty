@@ -1231,6 +1231,7 @@ fn approval(id: u64, bytes: &[u8]) -> Update {
         bytes: bytes.to_vec(),
         may_grant: true,
         replay_of: None,
+        plugin: false,
     })
 }
 

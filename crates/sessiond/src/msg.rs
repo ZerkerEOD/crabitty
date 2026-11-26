@@ -596,6 +596,13 @@ pub enum AccessAction {
     ControlHeld,
     /// A client removed a control attachment.
     ControlKick,
+    /// A plugin of the daemon wrote to a pane (session-control 11): its
+    /// id, how many bytes and their SHA-256, and how a person decided when
+    /// one was asked. Written before the bytes reach the pane.
+    PluginWrite,
+    /// A plugin of the daemon read rows of a pane: summed as the reads of
+    /// a control attachment are.
+    PluginRead,
     /// A token was made, or a request for one refused (session-control
     /// 6.2): its name and rights, the person who allowed it, or the
     /// refusal in the detail. Never the token, never its hash.
@@ -654,6 +661,9 @@ pub struct ControlAccess {
     /// The replay guard held the write: the pane the text it repeats was
     /// served from.
     pub replay_of: Option<u64>,
+    /// The plugin of the daemon the record is about (its id); the record
+    /// then names no control attachment.
+    pub plugin: Option<String>,
 }
 
 /// One access-log record (spec 16.5); the hash chain is added by
