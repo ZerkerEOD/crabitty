@@ -41,6 +41,9 @@ const CLASS: &str = "approval-prompt";
 /// logical pixels.
 const TEXT_MAX_HEIGHT: i32 = 260;
 
+/// The least of that tallest, logical pixels.
+const TEXT_MIN_HEIGHT: i32 = 48;
+
 /// The prompt's style: opaque, framed in a warning colour, so that it never
 /// reads as part of the terminal behind it.
 const CSS: &str = ".approval-prompt { background-color: @theme_bg_color; color: @theme_fg_color; \
@@ -396,6 +399,16 @@ impl Prompt {
 
     /// Reports what the view shows, from a fresh main-loop turn.
     pub(crate) fn refit(&self, shell: &Rc<Shell>) {
+        // The text's view takes at most a third of the window's height, so
+        // that the whole prompt stays on the screen in a small window and
+        // a long text scrolls instead.
+        let h = shell.overlay.height();
+        if h > 0 {
+            let most = (h / 3).clamp(TEXT_MIN_HEIGHT, TEXT_MAX_HEIGHT);
+            if self.scroller.max_content_height() != most {
+                self.scroller.set_max_content_height(most);
+            }
+        }
         report_fit_later(&Rc::downgrade(shell), &self.fit_pending);
     }
 }

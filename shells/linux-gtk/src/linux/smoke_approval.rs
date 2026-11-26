@@ -172,6 +172,23 @@ pub(crate) async fn scenario(shell: Rc<Shell>, _plan: Plan, lines: Lines) {
         "approval_fit_long",
         format!("{before} {end} {after}"),
     );
+    // What the measure saw, for a failure's message.
+    let seen = shell.approval.borrow().as_ref().map(|p| {
+        let a = p.scroller.vadjustment();
+        format!(
+            "overlay={}x{} root={:?} page={} upper={} value={} fit={:?}",
+            shell.overlay.width(),
+            shell.overlay.height(),
+            p.root
+                .compute_bounds(&shell.overlay)
+                .map(|b| (b.y(), b.height())),
+            a.page_size(),
+            a.upper(),
+            a.value(),
+            p.fit(&shell.overlay)
+        )
+    });
+    say(&lines, "approval_fit_seen", format!("{seen:?}"));
 
     // The confirmation lies apart from the allow button.
     let mut armed = ApprovalState::new(request(b"ls\r"), t0, true);

@@ -1765,7 +1765,12 @@ fn check_approval(run: &Run) {
     assert_eq!(run.want("approval_unfocusable"), "true true");
     let short = run.want("approval_fit_short");
     assert!(short.starts_with("true "), "{short}");
-    assert_eq!(run.want("approval_fit_long"), "true true true");
+    assert_eq!(
+        run.want("approval_fit_long"),
+        "true true true",
+        "{}",
+        run.want("approval_fit_seen")
+    );
     assert_eq!(run.want("approval_confirm_apart"), "true");
     assert_eq!(run.want("approval_closed"), "true");
 }
