@@ -13,9 +13,15 @@ pub const TOKEN_BYTES: usize = 32;
 /// Characters of a token's text form.
 pub const TOKEN_TEXT_LEN: usize = TOKEN_PREFIX.len() + 2 * TOKEN_BYTES;
 
-/// A token's value.
-#[derive(Clone, PartialEq, Eq)]
+/// A token's value. On the wire it is its 32 bytes and nothing else (a
+/// newtype is transparent to postcard). Its `Debug` prints `<redacted>`,
+/// and so does the redacted `Debug` of every message that carries one,
+/// by this type rather than by the name of a field.
+#[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TokenValue([u8; TOKEN_BYTES]);
+
+/// The name the redacted `Debug` of the messages knows a token by.
+pub const TOKEN_TYPE_NAME: &str = "TokenValue";
 
 impl std::fmt::Debug for TokenValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -23,6 +23,7 @@ use crabitty_session_proto::msg::*;
 use crabitty_session_proto::sharing::{
     RosterEntry, RosterWho, ShareAccount, ShareAttachment, ShareSocket,
 };
+use crabitty_session_proto::token::TokenValue;
 
 fn facts(p: u64) -> PaneFacts {
     PaneFacts {
@@ -912,7 +913,7 @@ fn phase6() -> Vec<ControlMsg> {
         // The control calls.
         C::ControlOpen {
             session: SessionTarget::Name("work".into()),
-            token: Some([0x5A; 32]),
+            token: Some(TokenValue::from_bytes([0x5A; 32])),
             want: Rights(Rights::READS | Rights::WRITE_ASK),
             label: "build watcher".into(),
         },
@@ -1143,7 +1144,7 @@ fn phase6() -> Vec<ControlMsg> {
         },
         C::TokenMinted {
             name: "build-bot".into(),
-            token: [0x5A; 32],
+            token: TokenValue::from_bytes([0x5A; 32]),
             expires_ms: 1_700_003_600_000,
         },
         C::TokenList,

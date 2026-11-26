@@ -16,7 +16,9 @@
 //! Field names redacted wherever they appear: [`SECRET_FIELDS`]. A field
 //! whose name is `url` or ends in `_url` is printed unless any string in it
 //! contains `@` (a URL with userinfo, the credential of spec 1.5): then it
-//! is redacted whole. `SecretSet.value`, `PaneSend.bytes`,
+//! is redacted whole. `RelayEnroll.token` is redacted by its variant; a
+//! value of type [`crate::token::TokenValue`] is
+//! redacted wherever it appears. `SecretSet.value`, `PaneSend.bytes`,
 //! `PaneCaptured.rows`, `PaneRows.rows` and `.tail`, `PaneRun.command`,
 //! `PaneRan.output` and `ApprovalRequest.bytes` are redacted by their
 //! variant.
@@ -36,7 +38,6 @@ pub const SECRET_FIELDS: &[&str] = &[
     "wrap",
     "ticket",
     "grant",
-    "token",
     "k_notify",
     "resume_token",
     "recovery_code",
@@ -46,6 +47,10 @@ pub const SECRET_FIELDS: &[&str] = &[
 /// A field (by variant and name) redacted only in that variant.
 const SECRET_IN: &[(&str, &str)] = &[
     ("SecretSet", "value"),
+    // A relay's enrolment token. A control token is redacted by its type
+    // instead, so that a field that holds only a token's name
+    // (`ControlInfo.token`, `ApprovalRequest.token`) stays readable.
+    ("RelayEnroll", "token"),
     // What a program typed into a pane and what it read from one: either
     // can hold a password.
     ("PaneSend", "bytes"),
@@ -230,6 +235,10 @@ impl ser::Serializer for Tree {
         name: &'static str,
         v: &T,
     ) -> Result<Node, Error> {
+        // A control token, whatever field holds it.
+        if name == crate::token::TOKEN_TYPE_NAME {
+            return Ok(Node::Redacted);
+        }
         Ok(Node::Tuple(name, vec![node(v, self.variant)?]))
     }
     fn serialize_newtype_variant<T: Serialize + ?Sized>(

@@ -629,7 +629,9 @@ fn capped() -> Vec<Capped> {
         }),
         c("ControlOpen.session", 64, false, |n| C::ControlOpen {
             session: SessionTarget::Name("s".repeat(n)),
-            token: Some([7; 32]),
+            token: Some(crabitty_session_proto::token::TokenValue::from_bytes(
+                [7; 32],
+            )),
             want: Rights(Rights::READS),
             label: String::new(),
         }),
@@ -714,7 +716,7 @@ fn capped() -> Vec<Capped> {
         }),
         c("TokenMinted.name", 64, false, |n| ControlMsg::TokenMinted {
             name: "n".repeat(n),
-            token: [7; 32],
+            token: crabitty_session_proto::token::TokenValue::from_bytes([7; 32]),
             expires_ms: 1,
         }),
         c("TokenRevoke.name", 64, false, |n| ControlMsg::TokenRevoke {

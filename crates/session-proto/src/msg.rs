@@ -29,6 +29,7 @@ use crate::ids::{
 use crate::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use crate::layout::{LayoutDoc, PaneMetaDoc};
 use crate::sharing::{RosterEntry, ShareAccount, ShareSocket};
+use crate::token::TokenValue;
 
 // ------------------------------------------------------------------ shared
 
@@ -1838,7 +1839,7 @@ pub enum ControlMsg {
         /// the connection and `want` all allow, never more than without
         /// it. A token that is unknown, ended or for another session
         /// refuses the open. Never in a `Debug` print.
-        token: Option<[u8; 32]>,
+        token: Option<TokenValue>,
         /// The rights asked for; the daemon may grant fewer, never more.
         want: Rights,
         /// What the caller calls itself, at most 64 bytes. Shown to the
@@ -2127,7 +2128,7 @@ pub enum ControlMsg {
         /// Its name.
         name: String,
         /// The token. Never in a `Debug` print.
-        token: [u8; 32],
+        token: TokenValue,
         /// Wall clock when it ends, in milliseconds since the Unix epoch.
         expires_ms: u64,
     },
