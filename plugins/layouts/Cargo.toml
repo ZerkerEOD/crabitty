@@ -1,0 +1,33 @@
+[package]
+name = "crabitty-plugin-layouts"
+description = "Bundled layouts plugin: palette and menu entries that save the open windows as a named layout, open a saved layout and bring back the windows of the last run, and an optional layout named `last` kept up to date. A component plugin over the windows interfaces of plugin API 1.2; it holds the policy only, the mechanism is in the core. The rules are plain Rust tested natively; the component is built with `build.sh` (wasm32-wasip2) and committed as layouts.wasm."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# A component is a cdylib (built with `build.sh`: cargo build --release
+# --target wasm32-wasip2); the rlib is what the host-side tests link.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Every dependency below was already in the workspace's lock file (no new
+# crate, no new licence).
+[dependencies]
+# The component's bindings and `export!`.
+crabitty-plugin-sdk = { version = "0.0.0", path = "../../sdk/rust" }
+
+[dev-dependencies]
+# The shipped manifest parses with the host's own parser.
+crabitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+# tests/component_host.rs runs the committed component in the real plugin
+# host (test-only: the component links none of them).
+crabitty-core = { version = "0.0.0", path = "../../crates/core" }
+crabitty-plugin-testkit = { version = "0.0.0", path = "../../crates/plugin-testkit" }
+# The stale-component check hashes the sources as build.sh does.
+sha2 = "0.11.1"
+
+[lints]
+workspace = true
