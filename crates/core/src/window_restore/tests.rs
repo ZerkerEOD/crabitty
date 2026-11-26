@@ -692,7 +692,9 @@ fn a_missing_folder_gives_the_home_folder_and_one_line() {
     assert_eq!(s.folder, Some(home.clone()));
     assert_eq!(
         s.notes,
-        ["The folder \"/gone/dir\" no longer exists. This pane started in the home folder."]
+        [
+            "The folder \"/gone/dir\" no longer exists or cannot be reached. This pane started in your home folder."
+        ]
     );
     // A folder that is not absolute is never asked about.
     let s = pane_start(

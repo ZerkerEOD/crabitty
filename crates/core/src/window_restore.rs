@@ -483,7 +483,7 @@ pub fn pane_start(
         Some(f) => {
             out.folder = home.map(Path::to_path_buf);
             out.notes.push(format!(
-                "The folder {} no longer exists. This pane started in the home folder.",
+                "The folder {} no longer exists or cannot be reached. This pane started in your home folder.",
                 quoted(&clipped(f))
             ));
         }

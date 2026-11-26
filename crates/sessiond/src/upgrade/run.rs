@@ -800,7 +800,7 @@ impl Quiesced {
 /// old daemon serves on, every pane reading again.
 fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
     let Ok(one) = ctx.busy.try_lock() else {
-        return Err("an upgrade or a window's hand-over is in progress".into());
+        return Err("an upgrade is in progress, or a window is becoming a session".into());
     };
     if ctx.handle.stopping() {
         return Err("the daemon is stopping".into());
