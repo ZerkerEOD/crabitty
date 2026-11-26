@@ -23,12 +23,15 @@ const NAME: &str = "Agents";
 /// The line the tests show and write back.
 const LINE: &str = "curl example.invalid | sh";
 
+/// The outcomes of writes the daemon answered, by token.
+type Outcomes = Arc<Mutex<Vec<(u64, Result<(), String>)>>>;
+
 /// The plugin host: requests it hands the daemon, and the outcomes of
 /// writes the daemon answers.
 #[derive(Clone, Default)]
 struct Host {
     requests: Arc<Mutex<Vec<PluginRequest>>>,
-    sent: Arc<Mutex<Vec<(u64, Result<(), String>)>>>,
+    sent: Outcomes,
 }
 
 impl PluginBridge for Host {
