@@ -222,23 +222,6 @@ fn run_passes_the_commands_status_and_json_carries_it() {
     assert_eq!(json(&r)["exit_code"], 1, "{r}");
 }
 
-/// `run --json false` exits 0 and carries the exit code 1 in its answer.
-/// As built, `run` passes the command's status with `--json` too (only
-/// `--no-pass` turns that off), so this fails; kept to show the
-/// difference.
-#[test]
-#[ignore = "fails as built: run --json passes the command's status (exit 1)"]
-fn run_json_false_exits_zero() {
-    needs_tools!();
-    let Some(root) = bash_root("stream_checks::run_json_false_exits_zero") else {
-        return;
-    };
-    let mut c = bash_client(&root);
-    let (r, _) = run_allowed(&root, &mut c, &["run", "-t", "work", "--json", "false"]);
-    assert_eq!(json(&r)["exit_code"], 1, "{r}");
-    assert_eq!(r.code, 0, "{r}");
-}
-
 /// A full-screen program is open in the pane: `run` is refused with
 /// `alt_screen` and exit 7, nobody is asked, and nothing reaches the
 /// program (what a person types next is the only text it shows).
