@@ -45,7 +45,7 @@
 //! pane streams, [`ConnHandle::wake`] reports new pane output, and
 //! [`ConnHandle::close`] ends the connection.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -56,15 +56,15 @@ use std::time::{Duration, Instant};
 use crabitty_session_proto::ids::{ChanId, ClientId, Instance, PaneId};
 use crabitty_session_proto::intent::IntentOutcome;
 use crabitty_session_proto::msg::{
-    ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, GoneReason, InputMsg, LimitSummary,
-    PluginMsg as WirePluginMsg, RefuseReason, Role, StreamMsg,
+    BulkMsg, ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, GoneReason, InputMsg,
+    LimitSummary, PluginMsg as WirePluginMsg, RefuseReason, Role, StreamMsg,
 };
 use crabitty_session_proto::{
     DEFAULT_MAX_FRAME, Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Lane, Limits,
     MAX_MAX_FRAME, MIN_MAX_FRAME, Message, PROTO_VERSION, features, kind_of,
 };
 use crabitty_session_transport::preamble::{self, PREAMBLE_LEN};
-use crabitty_session_transport::{PeerInfo, ShutdownHandle, Transport};
+use crabitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport};
 
 use crate::credits::{ClientRates, ClockAction, ConnClock, Dropped, LogGate, OutboundGate};
 use crate::msg::{ActorMsg, ChannelMsg, CloseReason, ConnId, HookCall, HookReplyTx};
@@ -369,7 +369,16 @@ pub fn negotiate(hello: &ControlMsg, s: &ServerInfo, peer: &PeerInfo) -> HelloOu
             "the client cannot read this daemon's saved states: update the client",
         );
     };
-    let negotiated = client_features & s.features;
+    // A peer from another account is offered the guest features only,
+    // so the codec refuses every kind of another feature in both
+    // directions, whatever the client asked for.
+    let guest = peer.kind == PeerKind::Shared;
+    let offered = if guest {
+        s.features & GUEST_FEATURES
+    } else {
+        s.features
+    };
+    let negotiated = client_features & offered;
     let screens_only = *conformance_rev != s.conformance_rev;
     if screens_only && negotiated & features::SCREEN_MODE == 0 {
         return refuse(
@@ -398,7 +407,7 @@ pub fn negotiate(hello: &ControlMsg, s: &ServerInfo, peer: &PeerInfo) -> HelloOu
         saved_state_version: version,
         features: negotiated,
         max_frame: frame,
-        admin: peer.admin,
+        admin: peer.admin && !guest,
         role_ceiling: peer.role_ceiling,
         limits: s.limits,
     };
@@ -603,6 +612,395 @@ pub fn client_may_send(m: &Message) -> bool {
     }
 }
 
+/// The features a peer from another account (`PeerKind::Shared`) is
+/// offered, whatever it asks for: compression, images, screen mode, input
+/// acknowledgements, tray previews, its own view, and command records of
+/// the session it is attached to. A feature added later is not here until
+/// somebody decides that it is for guests.
+pub const GUEST_FEATURES: u64 = features::ZSTD
+    | features::IMAGES
+    | features::SCREEN_MODE
+    | features::INPUT_ACKS
+    | features::TRAY_PREVIEW
+    | features::INDEPENDENT_VIEW
+    | features::COMMANDS;
+
+/// The answer to a request that a client may make and a peer from another
+/// account may not.
+pub const GUEST_REFUSED: &str = "not available on a shared connection";
+
+/// How many such answers one connection gets in a second; the next one
+/// closes it.
+pub const GUEST_REFUSALS_PER_SEC: usize = 10;
+
+/// Whether a peer from another account may send this control message.
+/// An allow list: every kind is named, and a new kind does not compile
+/// until it is placed. Place it under `false` unless there is a reason
+/// and a test for the other. The actor asks again
+/// ([`crate::actor`]), so a path that skips the reader is covered too.
+#[must_use]
+pub fn guest_may_send_control(c: &ControlMsg) -> bool {
+    match c {
+        // Liveness and leaving.
+        ControlMsg::Ping { .. }
+        | ControlMsg::Pong { .. }
+        | ControlMsg::Bye { .. }
+        | ControlMsg::Error { .. }
+        // Sessions in the peer's scope: list, attach, detach.
+        | ControlMsg::ListSessions { .. }
+        | ControlMsg::Attach { .. }
+        | ControlMsg::Detach
+        // Using the attached session; the role and the guest intent list
+        // apply to an intent.
+        | ControlMsg::Intent { .. }
+        | ControlMsg::ClientArea { .. }
+        | ControlMsg::Presence(_)
+        | ControlMsg::ViewMode(_)
+        | ControlMsg::IndependentFocus { .. }
+        // Panes of the attached session only.
+        | ControlMsg::Subscribe { .. }
+        | ControlMsg::Unsubscribe { .. }
+        | ControlMsg::Ack { .. }
+        | ControlMsg::HistoryRequest { .. }
+        | ControlMsg::ResyncRequest { .. }
+        | ControlMsg::BlobRequest { .. }
+        // Command records of a pane of the attached session.
+        | ControlMsg::CommandsRequest { .. } => true,
+        // Creating, ending and managing sessions and the daemon.
+        ControlMsg::NewSession { .. }
+        | ControlMsg::DetachClients { .. }
+        | ControlMsg::KillSession { .. }
+        | ControlMsg::RenameSession { .. }
+        | ControlMsg::KillServer { .. }
+        | ControlMsg::SetSizePolicy { .. }
+        | ControlMsg::Resurrect { .. }
+        // Answers to questions a guest is never asked.
+        | ControlMsg::ClipboardAnswer { .. }
+        | ControlMsg::ConfirmAnswer { .. }
+        // The owner's settings, events, hooks, notifications, relay,
+        // secrets, audit log, tmux and window hand-over.
+        | ControlMsg::ListProfiles
+        | ControlMsg::EventsSubscribe { .. }
+        | ControlMsg::HookCall { .. }
+        | ControlMsg::NotifyTest { .. }
+        | ControlMsg::WatchRequest(_)
+        | ControlMsg::WatchInstall { .. }
+        | ControlMsg::Unwatch { .. }
+        | ControlMsg::UnwatchHost { .. }
+        | ControlMsg::RelayEnroll { .. }
+        | ControlMsg::RelayStatus
+        | ControlMsg::IdentityRequest
+        | ControlMsg::SecretSet { .. }
+        | ControlMsg::SecretDelete { .. }
+        | ControlMsg::VerifyLog
+        | ControlMsg::TmuxAdopt { .. }
+        | ControlMsg::TmuxPane { .. }
+        | ControlMsg::WhereAmI
+        // Cancelling a control call: no build offers the calls.
+        | ControlMsg::CallCancel { .. } => false,
+        // Devices, services and sync.
+        ControlMsg::PairRequest { .. }
+        | ControlMsg::InviteCreate { .. }
+        | ControlMsg::InviteCancel { .. }
+        | ControlMsg::JoinDeposit { .. }
+        | ControlMsg::DeviceAdd { .. }
+        | ControlMsg::DeviceProof { .. }
+        | ControlMsg::DevicesList
+        | ControlMsg::DeviceSet { .. }
+        | ControlMsg::DeviceRevoke { .. }
+        | ControlMsg::EnrollNonce
+        | ControlMsg::EnrollOverSsh { .. }
+        | ControlMsg::RotateDeviceKey { .. }
+        | ControlMsg::RotationAck { .. }
+        | ControlMsg::WatchPaired { .. }
+        | ControlMsg::PushTarget { .. }
+        | ControlMsg::TicketRenew
+        | ControlMsg::IdentityRequest2 { .. }
+        | ControlMsg::Dial { .. }
+        | ControlMsg::DaemonInfo
+        | ControlMsg::ServiceSet { .. }
+        | ControlMsg::ServiceClear { .. }
+        | ControlMsg::ServiceStatus { .. }
+        | ControlMsg::GrantDeposit { .. }
+        | ControlMsg::GrantNeeds
+        | ControlMsg::SyncStatus
+        | ControlMsg::JoinFetch { .. }
+        | ControlMsg::ManagedApply { .. }
+        | ControlMsg::PairVia { .. }
+        | ControlMsg::RotateDaemonKey { .. }
+        | ControlMsg::SyncNow
+        | ControlMsg::SyncRotate
+        | ControlMsg::SyncRecovery
+        | ControlMsg::SyncInvite
+        | ControlMsg::SyncJoin { .. }
+        | ControlMsg::RotateRoute
+        | ControlMsg::KnownDaemons
+        | ControlMsg::RotateOwnKey { .. }
+        | ControlMsg::BrokerLinkStatus
+        | ControlMsg::JoinMint { .. }
+        | ControlMsg::DeviceLeave
+        | ControlMsg::NotifyEpochAck { .. } => false,
+        // Kinds only a daemon sends: no client may send them.
+        ControlMsg::ClientHello { .. }
+        | ControlMsg::ServerHello { .. }
+        | ControlMsg::Refused { .. }
+        | ControlMsg::Done
+        | ControlMsg::SessionList { .. }
+        | ControlMsg::Created { .. }
+        | ControlMsg::Attached { .. }
+        | ControlMsg::IntentResult { .. }
+        | ControlMsg::LayoutUpdate { .. }
+        | ControlMsg::SessionSize { .. }
+        | ControlMsg::PaneMeta { .. }
+        | ControlMsg::TrayPreview { .. }
+        | ControlMsg::ClipboardWrite { .. }
+        | ControlMsg::ClipboardRead { .. }
+        | ControlMsg::Notify { .. }
+        | ControlMsg::ConfirmRequest(_)
+        | ControlMsg::Profiles { .. }
+        | ControlMsg::EventNotice { .. }
+        | ControlMsg::WatchGranted(_)
+        | ControlMsg::HookReply { .. }
+        | ControlMsg::IdentityKey { .. }
+        | ControlMsg::RelayStatusReply(_)
+        | ControlMsg::TmuxPaneIs { .. }
+        | ControlMsg::Here { .. }
+        | ControlMsg::Nowhere
+        | ControlMsg::LogVerdict(_)
+        | ControlMsg::CommandsReply { .. }
+        | ControlMsg::CallError { .. }
+        | ControlMsg::PairedVia { .. }
+        | ControlMsg::PairViaCheck { .. }
+        | ControlMsg::DaemonKeyRotation { .. }
+        | ControlMsg::RecoveryCode { .. }
+        | ControlMsg::SyncInviteUri { .. }
+        | ControlMsg::KnownDaemonsReply { .. }
+        | ControlMsg::OwnKeyRotation { .. }
+        | ControlMsg::BrokerLinkStatusReply { .. }
+        | ControlMsg::JoinMinted { .. }
+        | ControlMsg::Paired { .. }
+        | ControlMsg::Invitation { .. }
+        | ControlMsg::Proof { .. }
+        | ControlMsg::Devices { .. }
+        | ControlMsg::Nonce { .. }
+        | ControlMsg::DaemonRotation { .. }
+        | ControlMsg::WatchPairedGranted { .. }
+        | ControlMsg::NotifyEpoch { .. }
+        | ControlMsg::TicketIssued { .. }
+        | ControlMsg::Dialed { .. }
+        | ControlMsg::DaemonInfoReply { .. }
+        | ControlMsg::ServiceStatusReply { .. }
+        | ControlMsg::GrantNeedsReply { .. }
+        | ControlMsg::SyncStatusReply(_)
+        | ControlMsg::JoinWrap { .. }
+        | ControlMsg::ManagedApplied { .. } => false,
+    }
+}
+
+/// Whether a peer from another account may send this message, on any
+/// lane. Checked by the reader after [`client_may_send`]: a kind refused
+/// here that a client may send is answered [`GUEST_REFUSED`] and the
+/// connection stays open.
+#[must_use]
+pub fn guest_may_send(m: &Message) -> bool {
+    match m {
+        Message::Control(c) => guest_may_send_control(c),
+        // Typing; a read-only guest's input is dropped like any
+        // read-only client's.
+        Message::Input(InputMsg::Input { .. }) => true,
+        // Not client kinds.
+        Message::Stream(
+            StreamMsg::Snapshot { .. } | StreamMsg::Output { .. } | StreamMsg::PaneGone { .. },
+        )
+        | Message::Bulk(BulkMsg::HistoryPage { .. } | BulkMsg::BlobChunk { .. }) => false,
+        // Plugin channels are not for guests.
+        Message::Plugin(
+            WirePluginMsg::ChannelOpen { .. }
+            | WirePluginMsg::ChannelOpened { .. }
+            | WirePluginMsg::ChannelRefused { .. }
+            | WirePluginMsg::ChannelData { .. }
+            | WirePluginMsg::ChannelClose { .. },
+        ) => false,
+    }
+}
+
+/// Whether the daemon may send this message to a peer from another
+/// account. An allow list like [`guest_may_send`], and a backstop: the
+/// places that choose who gets a message already leave guests out, so a
+/// message refused here is a mistake elsewhere. It is dropped and counted
+/// ([`ConnStats::guest_dropped`]).
+#[must_use]
+pub fn guest_may_receive(m: &Message) -> bool {
+    match m {
+        Message::Control(c) => match c {
+            // The hello's answers, liveness, leaving, refusals.
+            ControlMsg::ServerHello { .. }
+            | ControlMsg::Refused { .. }
+            | ControlMsg::Ping { .. }
+            | ControlMsg::Pong { .. }
+            | ControlMsg::Bye { .. }
+            | ControlMsg::Error { .. }
+            // The list, already cut down to the peer's scope.
+            | ControlMsg::SessionList { .. }
+            // The attached session.
+            | ControlMsg::Attached { .. }
+            | ControlMsg::LayoutUpdate { .. }
+            | ControlMsg::SessionSize { .. }
+            | ControlMsg::PaneMeta { .. }
+            | ControlMsg::TrayPreview { .. }
+            | ControlMsg::IntentResult { .. }
+            // Answers to a command-record request.
+            | ControlMsg::CommandsReply { .. }
+            | ControlMsg::CallError { .. } => true,
+            // The owner's clipboard, notifications, questions and events.
+            ControlMsg::ClipboardWrite { .. }
+            | ControlMsg::ClipboardRead { .. }
+            | ControlMsg::Notify { .. }
+            | ControlMsg::ConfirmRequest(_)
+            | ControlMsg::EventNotice { .. }
+            // Answers to requests a guest may not make.
+            | ControlMsg::Done
+            | ControlMsg::Created { .. }
+            | ControlMsg::Profiles { .. }
+            | ControlMsg::WatchGranted(_)
+            | ControlMsg::HookReply { .. }
+            | ControlMsg::IdentityKey { .. }
+            | ControlMsg::RelayStatusReply(_)
+            | ControlMsg::TmuxPaneIs { .. }
+            | ControlMsg::Here { .. }
+            | ControlMsg::Nowhere
+            | ControlMsg::LogVerdict(_)
+            | ControlMsg::CallCancel { .. } => false,
+            // Devices, services and sync: answers and pushes.
+            ControlMsg::PairedVia { .. }
+            | ControlMsg::PairViaCheck { .. }
+            | ControlMsg::DaemonKeyRotation { .. }
+            | ControlMsg::RecoveryCode { .. }
+            | ControlMsg::SyncInviteUri { .. }
+            | ControlMsg::KnownDaemonsReply { .. }
+            | ControlMsg::OwnKeyRotation { .. }
+            | ControlMsg::BrokerLinkStatusReply { .. }
+            | ControlMsg::JoinMinted { .. }
+            | ControlMsg::Paired { .. }
+            | ControlMsg::Invitation { .. }
+            | ControlMsg::Proof { .. }
+            | ControlMsg::Devices { .. }
+            | ControlMsg::Nonce { .. }
+            | ControlMsg::DaemonRotation { .. }
+            | ControlMsg::WatchPairedGranted { .. }
+            | ControlMsg::NotifyEpoch { .. }
+            | ControlMsg::TicketIssued { .. }
+            | ControlMsg::Dialed { .. }
+            | ControlMsg::DaemonInfoReply { .. }
+            | ControlMsg::ServiceStatusReply { .. }
+            | ControlMsg::GrantNeedsReply { .. }
+            | ControlMsg::SyncStatusReply(_)
+            | ControlMsg::JoinWrap { .. }
+            | ControlMsg::ManagedApplied { .. } => false,
+            // Kinds only a client sends.
+            ControlMsg::ClientHello { .. }
+            | ControlMsg::ListSessions { .. }
+            | ControlMsg::NewSession { .. }
+            | ControlMsg::Attach { .. }
+            | ControlMsg::Detach
+            | ControlMsg::DetachClients { .. }
+            | ControlMsg::KillSession { .. }
+            | ControlMsg::RenameSession { .. }
+            | ControlMsg::KillServer { .. }
+            | ControlMsg::Resurrect { .. }
+            | ControlMsg::Intent { .. }
+            | ControlMsg::ClientArea { .. }
+            | ControlMsg::Presence(_)
+            | ControlMsg::ViewMode(_)
+            | ControlMsg::IndependentFocus { .. }
+            | ControlMsg::Subscribe { .. }
+            | ControlMsg::Unsubscribe { .. }
+            | ControlMsg::Ack { .. }
+            | ControlMsg::HistoryRequest { .. }
+            | ControlMsg::ResyncRequest { .. }
+            | ControlMsg::BlobRequest { .. }
+            | ControlMsg::ClipboardAnswer { .. }
+            | ControlMsg::ConfirmAnswer { .. }
+            | ControlMsg::ListProfiles
+            | ControlMsg::EventsSubscribe { .. }
+            | ControlMsg::WatchRequest(_)
+            | ControlMsg::HookCall { .. }
+            | ControlMsg::IdentityRequest
+            | ControlMsg::WatchInstall { .. }
+            | ControlMsg::Unwatch { .. }
+            | ControlMsg::UnwatchHost { .. }
+            | ControlMsg::RelayEnroll { .. }
+            | ControlMsg::RelayStatus
+            | ControlMsg::NotifyTest { .. }
+            | ControlMsg::SecretSet { .. }
+            | ControlMsg::SecretDelete { .. }
+            | ControlMsg::TmuxAdopt { .. }
+            | ControlMsg::TmuxPane { .. }
+            | ControlMsg::WhereAmI
+            | ControlMsg::VerifyLog
+            | ControlMsg::SetSizePolicy { .. }
+            | ControlMsg::CommandsRequest { .. }
+            | ControlMsg::PairRequest { .. }
+            | ControlMsg::InviteCreate { .. }
+            | ControlMsg::InviteCancel { .. }
+            | ControlMsg::JoinDeposit { .. }
+            | ControlMsg::DeviceAdd { .. }
+            | ControlMsg::DeviceProof { .. }
+            | ControlMsg::DevicesList
+            | ControlMsg::DeviceSet { .. }
+            | ControlMsg::DeviceRevoke { .. }
+            | ControlMsg::EnrollNonce
+            | ControlMsg::EnrollOverSsh { .. }
+            | ControlMsg::RotateDeviceKey { .. }
+            | ControlMsg::RotationAck { .. }
+            | ControlMsg::WatchPaired { .. }
+            | ControlMsg::PushTarget { .. }
+            | ControlMsg::TicketRenew
+            | ControlMsg::IdentityRequest2 { .. }
+            | ControlMsg::Dial { .. }
+            | ControlMsg::DaemonInfo
+            | ControlMsg::ServiceSet { .. }
+            | ControlMsg::ServiceClear { .. }
+            | ControlMsg::ServiceStatus { .. }
+            | ControlMsg::GrantDeposit { .. }
+            | ControlMsg::GrantNeeds
+            | ControlMsg::SyncStatus
+            | ControlMsg::JoinFetch { .. }
+            | ControlMsg::ManagedApply { .. }
+            | ControlMsg::PairVia { .. }
+            | ControlMsg::RotateDaemonKey { .. }
+            | ControlMsg::SyncNow
+            | ControlMsg::SyncRotate
+            | ControlMsg::SyncRecovery
+            | ControlMsg::SyncInvite
+            | ControlMsg::SyncJoin { .. }
+            | ControlMsg::RotateRoute
+            | ControlMsg::KnownDaemons
+            | ControlMsg::RotateOwnKey { .. }
+            | ControlMsg::BrokerLinkStatus
+            | ControlMsg::JoinMint { .. }
+            | ControlMsg::DeviceLeave
+            | ControlMsg::NotifyEpochAck { .. } => false,
+        },
+        // The daemon sends no input.
+        Message::Input(InputMsg::Input { .. }) => false,
+        // Output, history and blobs of panes the client subscribed to,
+        // which are panes of its own session.
+        Message::Stream(
+            StreamMsg::Snapshot { .. } | StreamMsg::Output { .. } | StreamMsg::PaneGone { .. },
+        )
+        | Message::Bulk(BulkMsg::HistoryPage { .. } | BulkMsg::BlobChunk { .. }) => true,
+        // Plugin channels are not for guests.
+        Message::Plugin(
+            WirePluginMsg::ChannelOpen { .. }
+            | WirePluginMsg::ChannelOpened { .. }
+            | WirePluginMsg::ChannelRefused { .. }
+            | WirePluginMsg::ChannelData { .. }
+            | WirePluginMsg::ChannelClose { .. },
+        ) => false,
+    }
+}
+
 /// The start of a connection's bytes (spec 4.2 item 3): a bridge
 /// preamble or the hello's frame header.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -692,6 +1090,10 @@ pub struct ConnStats {
     pub rate_limited: u64,
     /// Daemon-to-client messages dropped by the 6.13 gates.
     pub outbound_dropped: u64,
+    /// Messages not sent because the peer is from another account and
+    /// the kind is not one for guests ([`guest_may_receive`]). Any count
+    /// above zero is a mistake in the daemon.
+    pub guest_dropped: u64,
     /// Stream counters.
     pub stream: StreamStats,
 }
@@ -704,6 +1106,7 @@ struct Counters {
     channel_dropped: AtomicU64,
     rate_limited: AtomicU64,
     outbound_dropped: AtomicU64,
+    guest_dropped: AtomicU64,
 }
 
 /// Commands to the scheduler.
@@ -1035,6 +1438,7 @@ impl ConnHandle {
             channel_dropped: c.channel_dropped.load(Ordering::Relaxed),
             rate_limited: c.rate_limited.load(Ordering::Relaxed),
             outbound_dropped: c.outbound_dropped.load(Ordering::Relaxed),
+            guest_dropped: c.guest_dropped.load(Ordering::Relaxed),
             stream: *lock(&self.0.stream_stats),
         }
     }
@@ -1272,7 +1676,7 @@ pub fn spawn(
     let shared = Arc::new(Shared {
         id,
         started: Instant::now(),
-        peer: Mutex::new(transport.peer().clone()),
+        peer: Mutex::new(transport.peer().clone().normalized()),
         hello: Mutex::new(None),
         routes: RwLock::new(Arc::new(Routes::detached())),
         input_acks: Mutex::new(BTreeMap::new()),
@@ -1388,6 +1792,11 @@ struct Reader {
     hook_busy: Arc<AtomicBool>,
     /// A local client's `Dial`: the transport goes to the dialler.
     handover: Option<crabitty_session_proto::msg::DialTarget>,
+    /// The peer is from another account (set at the hello).
+    guest: bool,
+    /// When this connection was last told [`GUEST_REFUSED`] (at most
+    /// [`GUEST_REFUSALS_PER_SEC`] times, all within the last second).
+    guest_refusals: VecDeque<Instant>,
 }
 
 fn protocol(e: impl std::fmt::Display) -> CloseReason {
@@ -1406,6 +1815,8 @@ impl Reader {
             channels: BTreeSet::new(),
             hook_busy: Arc::new(AtomicBool::new(false)),
             handover: None,
+            guest: false,
+            guest_refusals: VecDeque::new(),
         }
     }
 
@@ -1536,9 +1947,7 @@ impl Reader {
             // SSH bridge's alone. From a network peer (TLS, broker) it would
             // turn the connection into an SSH peer (admin, `EnrollOverSsh`),
             // so it is refused whatever `PeerInfo::via_bridge` would do.
-            Some(Prefix::Bridge(_))
-                if lock(&self.shared.peer).kind != crabitty_session_transport::PeerKind::Local =>
-            {
+            Some(Prefix::Bridge(_)) if lock(&self.shared.peer).kind != PeerKind::Local => {
                 return Err(protocol("a bridge preamble on a network connection"));
             }
             Some(Prefix::Bridge(p)) => {
@@ -1566,6 +1975,7 @@ impl Reader {
             Err(e) => return Err(protocol(e)),
         };
         let peer = lock(&self.shared.peer).clone();
+        self.guest = peer.kind == PeerKind::Shared;
         match negotiate(&hello, &self.cfg.server, &peer) {
             HelloOutcome::Accept(info, reply) => {
                 // Spec 26.2: the receiver MUST set the negotiated bits right
@@ -1626,11 +2036,40 @@ impl Reader {
         });
     }
 
+    /// A request that a client may make and this peer, from another
+    /// account, may not: refused, and the connection stays open, because
+    /// an ordinary client sends some of these on its own. A peer that
+    /// keeps asking is closed.
+    fn guest_refused(&mut self, now: Instant) -> Result<(), CloseReason> {
+        while self
+            .guest_refusals
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= Duration::from_secs(1))
+        {
+            self.guest_refusals.pop_front();
+        }
+        if self.guest_refusals.len() >= GUEST_REFUSALS_PER_SEC {
+            return Err(protocol(
+                "too many requests that a shared connection may not make",
+            ));
+        }
+        self.guest_refusals.push_back(now);
+        self.send(ControlMsg::Error {
+            code: ErrorCode::Forbidden,
+            message: GUEST_REFUSED.into(),
+            about: ErrorAbout::Request,
+        });
+        Ok(())
+    }
+
     fn route(&mut self, m: Message) -> Result<(), CloseReason> {
         if !client_may_send(&m) {
             return Err(protocol("a message a client may not send"));
         }
         let now = (self.cfg.rate_clock)();
+        if self.guest && !guest_may_send(&m) {
+            return self.guest_refused(now);
+        }
         let id = self.shared.id;
         match m {
             Message::Input(InputMsg::Input {
@@ -1961,6 +2400,8 @@ struct Scheduler {
     stalled: bool,
     /// A write failed (its error): the scheduler stops writing and drains.
     write_failed: Option<String>,
+    /// Limits the log line about a message held back from a guest.
+    guest_log: LogGate,
 }
 
 /// After a failed write, how long the scheduler waits for the reader to
@@ -1996,6 +2437,7 @@ impl Scheduler {
             out: Vec::new(),
             stalled: false,
             write_failed: None,
+            guest_log: LogGate::default(),
         }
     }
 
@@ -2128,9 +2570,7 @@ impl Scheduler {
         }
         if self.enc.pending(Lane::Control) == 0 && !self.coalesce.is_empty() {
             for (_, m) in std::mem::take(&mut self.coalesce) {
-                if let Err(e) = self.enc.queue(&m) {
-                    self.log(&format!("dropped a message: {e}"));
-                }
+                self.queue(&m);
             }
         }
     }
@@ -2172,7 +2612,24 @@ impl Scheduler {
         let _ = self.flush(Instant::now());
     }
 
+    /// Queues a control, stream-notice or plugin message. For a peer from
+    /// another account this is the last check: a kind that is not for
+    /// guests is dropped here, counted, and logged at most once a minute.
     fn queue(&mut self, m: &Message) {
+        if !guest_may_receive(m) && lock(&self.shared.peer).kind == PeerKind::Shared {
+            self.shared
+                .counters
+                .guest_dropped
+                .fetch_add(1, Ordering::Relaxed);
+            if let Some(more) = self.guest_log.per_minute(Instant::now()) {
+                let (_, _, name) = kind_of(m);
+                self.log(&format!(
+                    "held back a {name} message that is not for a shared connection \
+                     ({more} more since the last line)"
+                ));
+            }
+            return;
+        }
         if let Err(e) = self.enc.queue(m) {
             self.log(&format!("dropped a message: {e}"));
         }
@@ -2349,6 +2806,8 @@ pub fn fuzz_bridge_preamble(data: &[u8]) {
         bridge_addr: None,
         device: None,
         role_ceiling: Role::ReadWrite,
+        scope: crabitty_session_transport::Scope::All,
+        account: None,
     };
     let mut rest = data;
     let len = match classify_prefix(rest, &l) {
@@ -2459,6 +2918,8 @@ mod tests {
             bridge_addr: None,
             device: None,
             role_ceiling: Role::ReadWrite,
+            scope: crabitty_session_transport::Scope::All,
+            account: None,
         }
     }
 
@@ -3056,11 +3517,12 @@ mod tests {
     }
 
     /// Supporter-services 6.6 (the LISTEN security finding, defended here
-    /// too): a TLS or broker peer that sends the SSH bridge preamble is
-    /// closed before its hello and never becomes an SSH peer.
+    /// too): a TLS or broker peer, or a peer from another account, that
+    /// sends the SSH bridge preamble is closed before its hello and never
+    /// becomes an SSH peer.
     #[test]
     fn a_bridge_preamble_from_a_network_peer_is_refused() {
-        for kind in [PeerKind::Tls, PeerKind::Broker] {
+        for kind in [PeerKind::Tls, PeerKind::Broker, PeerKind::Shared] {
             let peer = PeerInfo {
                 kind,
                 admin: false,
@@ -3069,6 +3531,8 @@ mod tests {
                 bridge_addr: (kind == PeerKind::Tls).then(|| "100.64.0.9:5000".to_owned()),
                 device: None,
                 role_ceiling: Role::ReadOnly,
+                scope: crabitty_session_transport::Scope::All,
+                account: None,
             };
             let mut r = rig_raw(|_| {}, peer.clone());
             let mut bytes = preamble::encode(Some("203.0.113.5 50000 192.0.2.1 22")).to_vec();
@@ -3949,7 +4413,315 @@ mod tests {
                 key_id: "ab".repeat(16),
             }),
             role_ceiling,
+            scope: crabitty_session_transport::Scope::All,
+            account: None,
         }
+    }
+
+    // ------------------------------------------- a peer of another account
+
+    /// A peer from another account. Its transport wrongly calls it an
+    /// admin: the connection must not believe that.
+    fn shared_peer() -> PeerInfo {
+        PeerInfo {
+            kind: PeerKind::Shared,
+            admin: true,
+            pid: None,
+            uid: Some(60_001),
+            bridge_addr: None,
+            device: None,
+            role_ceiling: Role::ReadWrite,
+            scope: crabitty_session_transport::Scope::Sessions(vec!["work".into()]),
+            account: Some("guest".into()),
+        }
+    }
+
+    /// A guest's connection after its hello, which asked for every
+    /// feature; the features and the admin flag the daemon answered.
+    fn rig_guest(f: impl FnOnce(&mut ConnConfig)) -> (Rig, u64, bool) {
+        let mut r = rig_raw(f, shared_peer());
+        r.c.send(&hello_msg(features::OFFERED, MAX_MAX_FRAME));
+        let Some(Message::Control(ControlMsg::ServerHello {
+            features: got,
+            max_frame,
+            admin,
+            ..
+        })) = r.c.recv(T)
+        else {
+            panic!("no ServerHello")
+        };
+        r.c.dec.set_max_frame(max_frame);
+        r.c.enc = Encoder::new(max_frame, got & features::ZSTD != 0);
+        assert!(matches!(
+            r.actor.recv_timeout(T).unwrap(),
+            ActorMsg::Accepted(ConnId(1), _)
+        ));
+        (r, got, admin)
+    }
+
+    fn expect_guest_refusal(r: &mut Rig, what: &str) {
+        match r.c.recv(T) {
+            Some(Message::Control(ControlMsg::Error {
+                code: ErrorCode::Forbidden,
+                message,
+                about: ErrorAbout::Request,
+            })) => assert_eq!(message, GUEST_REFUSED, "{what}"),
+            m => panic!("{what}: {m:?}"),
+        }
+    }
+
+    #[test]
+    fn a_guest_is_offered_the_guest_features_and_is_never_an_admin() {
+        let (r, got, admin) = rig_guest(|_| {});
+        assert_eq!(got, features::OFFERED & GUEST_FEATURES);
+        // None of the features that reach beyond the shared session.
+        let beyond = features::PLUGIN_CHANNELS
+            | features::TMUX_SESSIONS
+            | features::EVENTS
+            | features::RELAY_WATCH
+            | features::PHASE6
+            | features::PHASE7
+            | features::PROMOTE
+            | features::CONTROL;
+        assert_eq!(GUEST_FEATURES & beyond, 0);
+        assert!(!admin);
+        let peer = r.h.peer();
+        assert_eq!(peer.kind, PeerKind::Shared);
+        assert!(!peer.admin);
+        // The owner's own connection is offered everything and is one.
+        let mut owner = rig_raw(|_| {}, local_peer());
+        owner.c.send(&hello_msg(features::OFFERED, MAX_MAX_FRAME));
+        assert!(matches!(
+            owner.c.recv(T),
+            Some(Message::Control(ControlMsg::ServerHello {
+                features: features::OFFERED,
+                admin: true,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn a_message_of_a_feature_a_guest_was_not_offered_closes_its_connection() {
+        for m in [
+            Message::Control(ControlMsg::EventsSubscribe { filter: vec![] }),
+            Message::Control(ControlMsg::DevicesList),
+            open_agents(1),
+        ] {
+            let (mut r, _, _) = rig_guest(|_| {});
+            r.c.send(&m);
+            // The decoder refuses it: nothing but the close reaches the
+            // actor.
+            match r.actor.recv_timeout(T).expect("the close") {
+                ActorMsg::ConnClosed(_, CloseReason::Protocol(_)) => {}
+                other => panic!("{m:?}: {other:?}"),
+            }
+            assert!(lock(&r.channels).is_empty(), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_a_guest_may_not_make_is_refused_and_the_connection_stays() {
+        let (mut r, _, _) = rig_guest(|_| {});
+        let work = || crabitty_session_proto::msg::SessionTarget::Name("work".into());
+        for (what, m) in [
+            ("kill", ControlMsg::KillSession { target: work() }),
+            ("kill-server", ControlMsg::KillServer { confirm: true }),
+            (
+                "rename",
+                ControlMsg::RenameSession {
+                    target: work(),
+                    name: "mine".into(),
+                },
+            ),
+            (
+                "detach others",
+                ControlMsg::DetachClients {
+                    target: work(),
+                    all_but_me: true,
+                },
+            ),
+            (
+                "a new session",
+                ControlMsg::NewSession {
+                    name: None,
+                    launch: crabitty_session_proto::intent::Launch::default(),
+                    size: None,
+                    attach: None,
+                },
+            ),
+            ("a resurrection", ControlMsg::Resurrect { target: work() }),
+            ("the profiles", ControlMsg::ListProfiles),
+            (
+                "a clipboard answer",
+                ControlMsg::ClipboardAnswer { id: 1, data: None },
+            ),
+        ] {
+            r.c.control(m);
+            expect_guest_refusal(&mut r, what);
+        }
+        // Not one of them reached the actor; a request it may make does,
+        // on the same connection.
+        r.c.control(ControlMsg::ListSessions { dormant: false });
+        match r.actor.recv_timeout(T).unwrap() {
+            ActorMsg::Control(ConnId(1), ControlMsg::ListSessions { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+        // A blob it was never sent: not found, as for anybody.
+        r.c.control(ControlMsg::BlobRequest { hash: [3; 32] });
+        let m = r.c.recv(T).unwrap();
+        assert!(
+            matches!(
+                m,
+                Message::Control(ControlMsg::Error {
+                    code: ErrorCode::NotFound,
+                    ..
+                })
+            ),
+            "{m:?}"
+        );
+        // The same requests from the owner's connection go to the actor.
+        let mut owner = rig();
+        owner.c.control(ControlMsg::ListProfiles);
+        match owner.actor.recv_timeout(T).unwrap() {
+            ActorMsg::Control(ConnId(1), ControlMsg::ListProfiles) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_eleventh_refusal_within_a_second_closes_a_guest() {
+        // A held clock: all of them fall into one second.
+        let t0 = Instant::now();
+        let (mut r, _, _) = rig_guest(|c| c.rate_clock = Arc::new(move || t0));
+        for _ in 0..=GUEST_REFUSALS_PER_SEC {
+            r.c.control(ControlMsg::ListProfiles);
+        }
+        let rest = r.c.rest();
+        let refused = rest
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m,
+                    Message::Control(ControlMsg::Error {
+                        code: ErrorCode::Forbidden,
+                        ..
+                    })
+                )
+            })
+            .count();
+        assert_eq!(refused, GUEST_REFUSALS_PER_SEC, "{rest:?}");
+        assert!(matches!(closed_with(&r), CloseReason::Protocol(_)));
+    }
+
+    #[test]
+    fn ten_refusals_a_second_do_not_close_a_guest() {
+        let clock = Arc::new(Mutex::new(Instant::now()));
+        let held = clock.clone();
+        let (mut r, _, _) = rig_guest(move |c| c.rate_clock = Arc::new(move || *lock(&held)));
+        for _ in 0..3 {
+            for _ in 0..GUEST_REFUSALS_PER_SEC {
+                r.c.control(ControlMsg::ListProfiles);
+                expect_guest_refusal(&mut r, "the profiles");
+            }
+            *lock(&clock) += Duration::from_secs(1);
+        }
+        r.c.control(ControlMsg::ListSessions { dormant: false });
+        match r.actor.recv_timeout(T).unwrap() {
+            ActorMsg::Control(ConnId(1), ControlMsg::ListSessions { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_message_that_is_not_for_a_guest_is_held_back_at_the_writer() {
+        let (mut r, _, _) = rig_guest(|_| {});
+        // Whatever the actor hands the connection: these never leave.
+        r.h.send(Message::Control(ControlMsg::Notify {
+            delivery: notification(),
+        }));
+        r.h.send(Message::Control(ControlMsg::ClipboardWrite {
+            pane: PaneId(1),
+            kind: ClipboardKind::Clipboard,
+            data: b"owner's".to_vec(),
+        }));
+        r.h.send(Message::Control(ControlMsg::ClipboardRead {
+            id: 1,
+            pane: PaneId(1),
+            kind: ClipboardKind::Clipboard,
+        }));
+        r.h.send(Message::Control(ControlMsg::EventNotice {
+            json: "{\"type\":\"shell.command_started\"}".into(),
+        }));
+        r.h.send(Message::Control(ControlMsg::Done));
+        // One that is for a guest follows, and arrives first.
+        r.h.send(Message::Control(ControlMsg::SessionList {
+            sessions: vec![],
+        }));
+        let m = r.c.recv(T).unwrap();
+        assert!(
+            matches!(m, Message::Control(ControlMsg::SessionList { .. })),
+            "{m:?}"
+        );
+        assert_eq!(r.h.stats().guest_dropped, 5);
+        // One log line for the five, naming the kind and no content.
+        let logs = lock(&r.logs).clone();
+        let lines: Vec<&String> = logs
+            .iter()
+            .filter(|l| l.contains("not for a shared connection"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{logs:?}");
+        assert!(lines[0].contains("Notify"), "{logs:?}");
+        assert!(!logs.iter().any(|l| l.contains("owner's")), "{logs:?}");
+        // The owner's connection gets every one of them.
+        let mut owner = rig();
+        owner.h.send(Message::Control(ControlMsg::Notify {
+            delivery: notification(),
+        }));
+        let m = owner.c.recv(T).unwrap();
+        assert!(
+            matches!(m, Message::Control(ControlMsg::Notify { .. })),
+            "{m:?}"
+        );
+        assert_eq!(owner.h.stats().guest_dropped, 0);
+    }
+
+    #[test]
+    fn the_guest_lists_agree_with_the_client_list() {
+        // What a guest may send is a part of what a client may send.
+        for m in [
+            ControlMsg::ListSessions { dormant: true },
+            ControlMsg::Detach,
+            ControlMsg::Ping { nonce: 1 },
+            ControlMsg::BlobRequest { hash: [0; 32] },
+        ] {
+            let m = Message::Control(m);
+            assert!(guest_may_send(&m) && client_may_send(&m), "{m:?}");
+        }
+        for m in [
+            ControlMsg::KillServer { confirm: true },
+            ControlMsg::ListProfiles,
+            ControlMsg::VerifyLog,
+            ControlMsg::DevicesList,
+            ControlMsg::CallCancel { call: 1 },
+            ControlMsg::EventsSubscribe { filter: vec![] },
+        ] {
+            assert!(!guest_may_send(&Message::Control(m.clone())), "{m:?}");
+            assert!(!guest_may_send_control(&m), "{m:?}");
+        }
+        assert!(!guest_may_send(&open_agents(1)));
+        assert!(!guest_may_receive(&Message::Control(
+            ControlMsg::EventNotice {
+                json: String::new()
+            }
+        )));
+        assert!(!guest_may_receive(&Message::Plugin(
+            WirePluginMsg::ChannelOpened { chan: 1 }
+        )));
+        assert!(guest_may_receive(&Message::Stream(StreamMsg::PaneGone {
+            pane: PaneId(1),
+            reason: GoneReason::Closed
+        })));
     }
 
     fn open_agents(chan: u32) -> Message {

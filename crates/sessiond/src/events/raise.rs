@@ -600,6 +600,7 @@ fn transport(k: PeerKind) -> &'static str {
         PeerKind::Ssh => "ssh",
         PeerKind::Tls => "tls",
         PeerKind::Broker => "broker",
+        PeerKind::Shared => "shared",
     }
 }
 

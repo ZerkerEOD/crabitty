@@ -116,6 +116,9 @@ pub struct ClientSlot {
     pub dropped_at: Option<Instant>,
     /// The client's kind (from its hello; events name it).
     pub kind: crabitty_session_proto::msg::ClientKind,
+    /// The client came in over the shared socket (another account). Kept
+    /// on the slot so that it is known while the slot has no connection.
+    pub guest: bool,
 }
 
 impl ClientSlot {

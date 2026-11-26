@@ -991,7 +991,10 @@ impl Inner {
     // ------------------------------------------------------------ requests
 
     fn service_set(&self, peer: &PeerInfo, s: Service, url: &str) -> ControlMsg {
-        if matches!(peer.kind, PeerKind::Tls | PeerKind::Broker) {
+        if matches!(
+            peer.kind,
+            PeerKind::Tls | PeerKind::Broker | PeerKind::Shared
+        ) {
             // The actor refuses it first (6.6); kept here as well.
             return err(ErrorCode::Forbidden, "not over a network connection");
         }

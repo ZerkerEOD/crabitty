@@ -160,6 +160,8 @@ pub fn pair() -> (Box<dyn Transport>, FakeDaemon) {
             bridge_addr: None,
             device: None,
             role_ceiling: Role::ReadWrite,
+            scope: crabitty_session_transport::Scope::All,
+            account: None,
         },
     };
     let d = FakeDaemon {

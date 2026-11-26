@@ -161,6 +161,7 @@ mod tests {
             intents: RateLimiter::new(INTENTS_PER_SEC),
             dropped_at: None,
             kind: crabitty_session_proto::msg::ClientKind::Test,
+            guest: false,
         }
     }
 

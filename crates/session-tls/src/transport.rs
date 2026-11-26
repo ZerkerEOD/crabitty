@@ -433,6 +433,8 @@ fn unauthorised(kind: PeerKind, device: Option<&PublicKey>) -> PeerInfo {
             key_id: k.key_id().hex(),
         }),
         role_ceiling: Role::ReadOnly,
+        scope: crabitty_session_transport::Scope::All,
+        account: None,
     }
 }
 

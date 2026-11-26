@@ -188,6 +188,57 @@ fn adopting_is_an_admin_request() {
     c.expect("done", |m| matches!(m, ControlMsg::Done));
 }
 
+/// A session that mirrors tmux is never opened to another account, even
+/// when the owner's list names it: its windows and panes are tmux's, and
+/// what a guest may do there is not decided.
+#[test]
+fn an_adopted_tmux_session_is_not_shown_to_a_guest() {
+    use crabitty_session_proto::msg::{ClientKind, ErrorCode};
+    let (d, _tmux) = daemon();
+    let c = d.connect();
+    c.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    c.expect("done", |m| matches!(m, ControlMsg::Done));
+    let g = d.connect_guest(ClientKind::Gui, Role::ReadWrite, &["tmux:work", "work"]);
+    g.send(ControlMsg::ListSessions { dormant: false });
+    let ControlMsg::SessionList { sessions } =
+        g.expect("the list", |m| matches!(m, ControlMsg::SessionList { .. }))
+    else {
+        unreachable!()
+    };
+    assert!(sessions.is_empty(), "{sessions:?}");
+    for name in ["tmux:work", "tmux", "work"] {
+        g.send(ControlMsg::Attach {
+            target: SessionTarget::Name(name.into()),
+            params: attach_params(80, 24),
+        });
+        let ControlMsg::Error { code, message, .. } =
+            g.expect("the error", |m| matches!(m, ControlMsg::Error { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            (code, message.as_str()),
+            (ErrorCode::NotFound, "no such session"),
+            "{name}"
+        );
+    }
+    // A guest may not adopt one either.
+    g.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    g.expect("forbidden", |m| {
+        matches!(
+            m,
+            ControlMsg::Error {
+                code: ErrorCode::Forbidden,
+                ..
+            }
+        )
+    });
+}
+
 #[test]
 fn adopting_an_unknown_session_fails() {
     let (d, _tmux) = daemon();

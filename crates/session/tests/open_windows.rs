@@ -27,11 +27,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crabitty_core::instance::reach::{self, WindowFacts};
 use crabitty_core::layout::WindowId;
-use crabitty_ipc::{Listener, PromoteWindow, Replier, Response, ServeOptions, WindowsRequest};
+use crabitty_ipc::{
+    IpcError, Listener, PromoteWindow, Replier, Response, ServeOptions, WindowsRequest,
+};
 
 use support::Root;
 
@@ -109,6 +111,24 @@ fn window(id: u64, name: &str, pids: &[u32]) -> WindowFacts {
     }
 }
 
+/// Binds the instance's socket, trying again for a moment while its lock
+/// is held. A stand-in that was just closed can leave the lock held for
+/// an instant: a process another test of this binary is starting carries
+/// a copy of the lock's descriptor from its fork until its exec closes
+/// it.
+fn bind_soon(endpoint: &std::path::Path) -> Listener {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        match Listener::bind_at(endpoint) {
+            Ok(listener) => return listener,
+            Err(IpcError::InstanceRunning) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("bind the instance's socket: {e:?}"),
+        }
+    }
+}
+
 impl Desk {
     /// Serves the instance's socket of `root` with `windows`. `reply_in`
     /// is how long the server waits for a hand-over's outcome.
@@ -120,8 +140,7 @@ impl Desk {
         .expect("the instance's endpoint");
         let (wake_tx, wake) = channel::<()>();
         let wake_tx = Mutex::new(wake_tx);
-        let server = Listener::bind_at(&endpoint)
-            .expect("bind the instance's socket")
+        let server = bind_soon(&endpoint)
             .serve_with(
                 env!("CARGO_PKG_VERSION"),
                 ServeOptions {

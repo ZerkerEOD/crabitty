@@ -480,6 +480,12 @@ pub trait ClientLink: Send {
     fn independent_focus(&self, tab: TabId, pane: PaneId) {
         let _ = (tab, pane);
     }
+    /// Whether this connection may manage the session (rename it); the
+    /// daemon refuses that from anybody else, and the client does not
+    /// offer what would be refused. A link that cannot know says yes.
+    fn admin(&self) -> bool {
+        true
+    }
 }
 
 /// A mirrored pane: its engine and the path of input to its program.

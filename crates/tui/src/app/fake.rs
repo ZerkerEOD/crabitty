@@ -36,6 +36,8 @@ pub struct Script {
     pub offers: usize,
     /// `open_window` calls.
     pub opens: usize,
+    /// The daemon said this connection is no admin.
+    pub no_admin: bool,
     next: u64,
 }
 
@@ -103,6 +105,9 @@ impl ClientLink for FakeLink {
     }
     fn open_window(&self) {
         guard(&self.0).opens += 1;
+    }
+    fn admin(&self) -> bool {
+        !guard(&self.0).no_admin
     }
 }
 

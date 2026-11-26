@@ -51,6 +51,10 @@ use std::time::{Duration, Instant};
 /// the loser's command ran on the winner's server and died with it.
 const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
 
+/// Windows that come back at the next start (`smoke/restore.rs`).
+#[path = "smoke/restore.rs"]
+mod restore;
+
 /// The child: opens the window and runs the plan from the environment.
 #[test]
 fn smoke_child() {
@@ -209,8 +213,23 @@ fn run_child_prepared(
     env: &[(&str, String)],
     prepare: &dyn Fn(&Path) -> Vec<(&'static str, String)>,
 ) -> Run {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = scratch(name);
+    let run = run_child_in(&dir, name, wrapper, env, prepare);
+    let _ = std::fs::remove_dir_all(&dir);
+    run
+}
+
+/// [`run_child_prepared`] in a scratch directory the caller made and
+/// keeps: what one run leaves in its private folders is what the next run
+/// in the same directory finds.
+fn run_child_in(
+    dir: &Path,
+    name: &str,
+    wrapper: &[&str],
+    env: &[(&str, String)],
+    prepare: &dyn Fn(&Path) -> Vec<(&'static str, String)>,
+) -> Run {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let config = dir.join("config.toml");
     std::fs::write(&config, "[cursor]\nblink = false\n").expect("config");
     let exe = std::env::current_exe().expect("test binary path");
@@ -290,7 +309,7 @@ fn run_child_prepared(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    for (k, v) in prepare(&dir) {
+    for (k, v) in prepare(dir) {
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().expect("spawn the display wrapper");
@@ -336,7 +355,6 @@ fn run_child_prepared(
         run.stderr,
         start.elapsed().as_secs_f64()
     );
-    let _ = std::fs::remove_dir_all(&dir);
     run
 }
 

@@ -182,6 +182,7 @@ enum TransportJson {
     Ssh,
     Tls,
     Broker,
+    Shared,
 }
 
 impl From<PeerKind> for TransportJson {
@@ -191,6 +192,7 @@ impl From<PeerKind> for TransportJson {
             PeerKind::Ssh => Self::Ssh,
             PeerKind::Tls => Self::Tls,
             PeerKind::Broker => Self::Broker,
+            PeerKind::Shared => Self::Shared,
         }
     }
 }
@@ -1120,6 +1122,21 @@ mod tests {
         let mut s = lines.join("\n");
         s.push('\n');
         std::fs::write(dir.join(LOG_NAME), s).unwrap();
+    }
+
+    #[test]
+    fn a_peer_of_another_account_and_a_rename_are_written_by_name() {
+        let d = TempDir::new();
+        let mut log = AccessLog::open(&d.0, None, T0).unwrap();
+        let mut attach = rec(0, AccessAction::Attach);
+        attach.transport = PeerKind::Shared;
+        log.append(&attach, T0).unwrap();
+        log.append(&rec(1, AccessAction::Rename), T0 + 1).unwrap();
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        let l = lines(&d.0);
+        assert!(l[0].contains("\"transport\":\"shared\""), "{}", l[0]);
+        assert!(l[1].contains("\"action\":\"rename\""), "{}", l[1]);
     }
 
     #[test]

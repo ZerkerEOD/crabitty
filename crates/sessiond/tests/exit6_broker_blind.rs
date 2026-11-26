@@ -381,6 +381,8 @@ fn peer() -> crabitty_session_transport::PeerInfo {
         bridge_addr: None,
         device: None,
         role_ceiling: crabitty_session_transport::Role::ReadOnly,
+        scope: crabitty_session_transport::Scope::All,
+        account: None,
     }
 }
 
