@@ -11,6 +11,8 @@
 
 #![allow(dead_code)]
 
+pub mod linked;
+
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -306,6 +308,32 @@ impl Root {
         }
     }
 
+    /// `ctl ARGS` started and left running (a command that waits for a
+    /// person, or a program that stays attached); its output is collected
+    /// by [`Running::finish`].
+    pub fn spawn_ctl(&self, args: &[&str]) -> Running {
+        let mut a = vec!["ctl"];
+        a.extend_from_slice(args);
+        let child = self
+            .command(&a)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("ctl {args:?}: {e}"));
+        Running {
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+            child: Some(child),
+        }
+    }
+
+    /// The configuration file of this root.
+    pub fn config_path(&self) -> PathBuf {
+        self.dir
+            .join("config")
+            .join(crabitty_brand::DIR_NAME)
+            .join("config.toml")
+    }
+
     /// `ctl events tail ARGS` running, its lines on a channel.
     pub fn tail(&self, args: &[&str]) -> Tail {
         let mut a = vec!["ctl", "events", "tail"];
@@ -419,6 +447,58 @@ impl std::fmt::Display for Ctl {
             "ctl {:?} exited {}\nstdout: {}\nstderr: {}",
             self.args, self.code, self.stdout, self.stderr
         )
+    }
+}
+
+/// A control command left running ([`Root::spawn_ctl`]); killed on drop
+/// when it was not finished.
+pub struct Running {
+    pub args: Vec<String>,
+    child: Option<Child>,
+}
+
+impl Running {
+    /// Its process id (the session executable itself: no shell between).
+    pub fn pid(&self) -> u32 {
+        self.child.as_ref().map_or(0, Child::id)
+    }
+
+    /// Whether it has ended (without collecting its output).
+    pub fn ended(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_none_or(|c| c.try_wait().ok().flatten().is_some())
+    }
+
+    /// Waits for the end; its status and output.
+    pub fn finish(mut self) -> Ctl {
+        let child = self.child.take().expect("not finished yet");
+        let end = Instant::now() + WAIT;
+        let mut child = child;
+        while child.try_wait().ok().flatten().is_none() {
+            if Instant::now() >= end {
+                let _ = child.kill();
+                let out = child.wait_with_output().expect("output");
+                panic!(
+                    "ctl {:?} did not end: {}",
+                    self.args,
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let out = child.wait_with_output().expect("output");
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        Ctl::from(&args, out)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 
