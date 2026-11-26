@@ -20,6 +20,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::session_layout::CellRect;
+
 /// A pane, unique within the process for its lifetime (never reused).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PaneId(pub u64);
@@ -186,9 +188,19 @@ pub struct Layout {
     /// Divider rectangles, with the path of the split they belong to (for
     /// mouse dragging).
     pub dividers: Vec<(SplitPath, Rect)>,
+    /// The panes shown in part (a session window smaller than its
+    /// session): the first column and row shown and how many columns and
+    /// rows, in the pane's own cells. A pane without an entry is shown
+    /// whole; empty for every other layout.
+    pub cut: Vec<(PaneId, CellRect)>,
 }
 
 impl Layout {
+    /// The part of `pane` that is shown, when it is not shown whole.
+    pub fn cut_of(&self, pane: PaneId) -> Option<CellRect> {
+        self.cut.iter().find(|(p, _)| *p == pane).map(|(_, c)| *c)
+    }
+
     /// The rectangle of `pane`, if it is laid out.
     pub fn rect_of(&self, pane: PaneId) -> Option<Rect> {
         self.panes.iter().find(|(p, _)| *p == pane).map(|(_, r)| *r)
@@ -383,6 +395,22 @@ fn layout_node(
             path.push(true);
             layout_node(second, b, params, path, out);
             path.pop();
+        }
+    }
+}
+
+/// The rectangle [`layout_node`] gives `pane`, without building the layout.
+fn rect_in(node: &Node, rect: Rect, params: &LayoutParams, pane: PaneId) -> Option<Rect> {
+    match node {
+        Node::Leaf(p) => (*p == pane).then_some(rect),
+        Node::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let (a, _, b) = split_rects(rect, *axis, *ratio, first, second, params);
+            rect_in(first, a, params, pane).or_else(|| rect_in(second, b, params, pane))
         }
     }
 }
@@ -955,8 +983,19 @@ impl SplitTree {
             Some(z) => Layout {
                 panes: vec![(z, bounds)],
                 dividers: Vec::new(),
+                cut: Vec::new(),
             },
             None => self.layout_all(bounds, params),
+        }
+    }
+
+    /// The rectangle [`layout`](Self::layout) gives `pane` (`None` for a
+    /// pane of another tree or one hidden by a zoom), without building the
+    /// layout: nothing is allocated.
+    pub fn pane_rect(&self, pane: PaneId, bounds: Rect, params: &LayoutParams) -> Option<Rect> {
+        match self.zoomed {
+            Some(z) => (z == pane).then_some(bounds),
+            None => rect_in(&self.root, bounds, params, pane),
         }
     }
 

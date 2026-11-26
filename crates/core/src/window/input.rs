@@ -377,7 +377,13 @@ impl TerminalWindow {
             )
         };
         let g = self.geometry();
-        let rect = g.cell_rect(col.min(g.grid.cols - 1), row.min(g.grid.rows - 1));
+        // The nearest cell shown (`first` is past (0, 0) only in a window
+        // showing a part of its session).
+        let last = (
+            g.first.0.saturating_add(g.grid.cols - 1),
+            g.first.1.saturating_add(g.grid.rows - 1),
+        );
+        let rect = g.cell_rect(col.clamp(g.first.0, last.0), row.clamp(g.first.1, last.1));
         if force || self.ime_area != Some(rect) {
             self.ime_area = Some(rect);
             host.set_ime_cursor_area(rect);
@@ -479,6 +485,15 @@ impl TerminalWindow {
             && self.mouse.swallow == Some(b)
         {
             self.mouse.swallow = None;
+            return;
+        }
+        // An edge marker of a window smaller than its session: a press
+        // moves the view, and is not a click in a pane.
+        if let MouseInputKind::Press(MouseButton::Left) = m.kind
+            && self.press_edge_marker(m.x, m.y)
+        {
+            self.mouse.swallow = Some(MouseButton::Left);
+            host.request_redraw();
             return;
         }
         let layout = self.layout();
@@ -813,7 +828,7 @@ impl TerminalWindow {
         }
         // A click on the banner dismisses it.
         if let MouseInputKind::Press(_) = m.kind
-            && hit.row == 0
+            && hit.row == g.first.1
             && id == self.focused_pane()
             && self.banner.is_some()
         {

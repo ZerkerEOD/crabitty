@@ -66,6 +66,18 @@ impl TerminalWindow {
             .any(|p| self.panes.get(p).is_some_and(|s| s.pane.is_dirty()))
             || std::mem::take(&mut self.redraw_pending)
             || session_redraw;
+        // A window showing a part of its session: the focused pane can lie
+        // outside the part (the view was moved by hand, or the pane shows
+        // no cursor). Its output still asks for a frame, so that the view
+        // goes to the cursor once it moves.
+        if self.session_part().is_some() {
+            let focused = self.focused_pane();
+            redraw |= !visible.contains(&focused)
+                && self
+                    .panes
+                    .get(&focused)
+                    .is_some_and(|s| s.pane.take_dirty());
+        }
         self.take_pending_read(host);
         let mut ids = self.pane_ids();
         ids.extend(self.tray.panes());

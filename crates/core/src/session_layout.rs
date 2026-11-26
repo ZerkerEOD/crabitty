@@ -993,6 +993,17 @@ impl SessionLayout {
             .collect()
     }
 
+    /// The rectangle [`cell_layout`](Self::cell_layout) gives `pane`
+    /// (`None` for a pane that is not shown), without building the layout.
+    #[must_use]
+    pub fn cell_rect_of(&self, pane: PaneId, cols: u16, rows: u16) -> Option<CellRect> {
+        self.tabs
+            .get(self.active)?
+            .tree
+            .pane_rect(pane, cell_bounds(cols, rows), &CELL_PARAMS)
+            .map(CellRect::from_rect)
+    }
+
     /// The active tab's dividers (one cell wide) with their split paths,
     /// for drawing and for `drag_divider`; none while zoomed.
     #[must_use]
@@ -2258,17 +2269,18 @@ pub struct ClientView {
     pub clipped: bool,
 }
 
-/// The view of a session of `session` cells in a client area of `client`
-/// cells. When the client is smaller, the viewport keeps `prev_origin` as
-/// far as possible and moves just enough to show `cursor` (the focused
-/// pane's cursor, session cells).
+/// The session cell at the top-left corner of a client area of `client`
+/// cells showing a session of `session` cells: `prev_origin` kept as far as
+/// possible, moved just enough to show `cursor`; 0 in a direction the
+/// session fits in. The origin of [`client_view`], for callers that need
+/// nothing else of it (nothing is allocated).
 #[must_use]
-pub fn client_view(
+pub fn view_origin(
     session: (u16, u16),
     client: (u16, u16),
     cursor: Option<(u16, u16)>,
     prev_origin: (u16, u16),
-) -> ClientView {
+) -> (u16, u16) {
     let axis = |s: u16, c: u16, cur: Option<u16>, prev: u16| -> u16 {
         if s <= c {
             return 0;
@@ -2285,10 +2297,24 @@ pub fn client_view(
         }
         o.min(max)
     };
-    let origin = (
+    (
         axis(session.0, client.0, cursor.map(|c| c.0), prev_origin.0),
         axis(session.1, client.1, cursor.map(|c| c.1), prev_origin.1),
-    );
+    )
+}
+
+/// The view of a session of `session` cells in a client area of `client`
+/// cells. When the client is smaller, the viewport keeps `prev_origin` as
+/// far as possible and moves just enough to show `cursor` (the focused
+/// pane's cursor, session cells).
+#[must_use]
+pub fn client_view(
+    session: (u16, u16),
+    client: (u16, u16),
+    cursor: Option<(u16, u16)>,
+    prev_origin: (u16, u16),
+) -> ClientView {
+    let origin = view_origin(session, client, cursor, prev_origin);
     let shown = CellRect {
         x: 0,
         y: 0,
@@ -3587,7 +3613,10 @@ mod tests {
             let sizes = l.pane_sizes(cols, rows);
             for (p, r) in &cells {
                 assert!(sizes.contains(&(*p, (r.cols, r.rows))));
+                // One pane's rectangle, asked for alone, is the same.
+                assert_eq!(l.cell_rect_of(*p, cols, rows), Some(*r));
             }
+            assert_eq!(l.cell_rect_of(PaneId(u64::MAX), cols, rows), None);
         }
     }
 
@@ -3742,7 +3771,10 @@ mod tests {
             Some((150, 40))
         );
         let other = if focused == Some(p1) { p2 } else { p1 };
-        assert_eq!(followed_cell(&zoomed, Some(other), Some((1, 1)), true), None);
+        assert_eq!(
+            followed_cell(&zoomed, Some(other), Some((1, 1)), true),
+            None
+        );
         let v = client_view((200, 50), (80, 24), Some((150, 40)), (0, 0));
         assert_eq!(v.origin, (71, 17));
     }

@@ -49,7 +49,12 @@ use crate::session::{
     ClientAnswer, ConnectionState, IntentId, Presence, Role, SessionInfoView, SessionLink,
     SessionUpdate, ViewMode,
 };
+use crate::session_layout::{CellRect, followed_cell, view_origin};
 use crate::{ClipboardKind, ConfirmRequest, Host, Pane, PaneSource, PromptId, Waker, WinSize};
+
+/// How far from an edge marker a press still counts as on it, in logical
+/// pixels (the grab distance of a divider).
+const EDGE_MARKER_GRAB: f64 = 3.0;
 
 /// History rows above the view at which the window asks the link for older
 /// rows (spec 6.6; the client's prefetch distance).
@@ -94,6 +99,21 @@ enum PendingIntent {
     Confirmable(Intent),
 }
 
+/// Where a window smaller than its session looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Follow {
+    /// The session cell drawn at the top-left corner of the window's area;
+    /// (0, 0) while the session fits.
+    pub(super) origin: (u16, u16),
+    /// The pane that had the focus when the window last looked.
+    focus: Option<PaneId>,
+    /// The cell last followed.
+    cell: Option<(u16, u16)>,
+    /// The user moved the view by hand (an edge marker): it stays until the
+    /// followed cell changes.
+    pub(super) manual: bool,
+}
+
 /// A session window's link and what the window knows about it.
 pub(super) struct SessionView {
     pub(super) link: Box<dyn SessionLink>,
@@ -125,6 +145,8 @@ pub(super) struct SessionView {
     history_asked: HashMap<PaneId, u64>,
     /// Fixed facts of the session's panes.
     facts: HashMap<PaneId, PaneFacts>,
+    /// Where the window looks while it is smaller than the session.
+    pub(super) follow: Follow,
 }
 
 impl std::fmt::Debug for SessionView {
@@ -156,6 +178,7 @@ impl SessionView {
             presence: None,
             history_asked: HashMap::new(),
             facts: HashMap::new(),
+            follow: Follow::default(),
         }
     }
 
@@ -311,6 +334,45 @@ fn letterbox_color(c: &crabitty_config::model::Colors) -> [u8; 4] {
     [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2]), 255]
 }
 
+/// The line drawn for a divider whose one-cell gap is `r`: `line` pixels
+/// wide, centred in the gap (`upright`: the gap is one column wide).
+fn divider_line(r: Rect, upright: bool, line: u32) -> Rect {
+    if upright {
+        let w = line.min(r[2]);
+        [r[0] + (r[2] - w) / 2, r[1], w, r[3]]
+    } else {
+        let h = line.min(r[3]);
+        [r[0], r[1] + (r[3] - h) / 2, r[2], h]
+    }
+}
+
+/// The session cells shown by a client with room for `client` cells: from
+/// `origin`, clamped so the part lies inside the session.
+fn view_cells(session: (u16, u16), client: (u16, u16), origin: (u16, u16)) -> CellRect {
+    let cols = session.0.min(client.0);
+    let rows = session.1.min(client.1);
+    CellRect {
+        x: origin.0.min(session.0 - cols),
+        y: origin.1.min(session.1 - rows),
+        cols,
+        rows,
+    }
+}
+
+/// The cells two rectangles share; `None` when they share none.
+fn intersect(a: CellRect, b: CellRect) -> Option<CellRect> {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.x.saturating_add(a.cols).min(b.x.saturating_add(b.cols));
+    let y1 = a.y.saturating_add(a.rows).min(b.y.saturating_add(b.rows));
+    (x1 > x0 && y1 > y0).then(|| CellRect {
+        x: x0,
+        y: y0,
+        cols: x1 - x0,
+        rows: y1 - y0,
+    })
+}
+
 /// `[x, y, w, h]` cut to `bounds`; `None` when nothing is left.
 fn clip(r: Rect, bounds: Rect) -> Option<Rect> {
     let x0 = r[0].max(bounds[0]);
@@ -430,7 +492,7 @@ impl TerminalWindow {
 
     /// Where the session's cell (0, 0) is drawn: the content area's corner
     /// plus the window padding.
-    fn session_origin(&self) -> (u32, u32) {
+    pub(super) fn session_origin(&self) -> (u32, u32) {
         let b = self.content_bounds();
         let scale = self.renderer.geometry().surface.scale.0;
         let pad = crate::chrome::px(self.config.window.padding, scale);
@@ -455,15 +517,21 @@ impl TerminalWindow {
     /// A session window's layout in surface pixels (spec 5.3): each pane
     /// at its cell rectangle times the cell size, dividers as lines of
     /// `splits.divider_width` centred in their one-cell gaps; everything
-    /// cut to the content area. `None` before the daemon's size arrived
-    /// (the window then lays out its placeholder like a local window).
+    /// cut to the content area. A session larger than the window's area is
+    /// laid out by [`session_part_px`](Self::session_part_px). `None`
+    /// before the daemon's size arrived (the window then lays out its
+    /// placeholder like a local window).
     pub(super) fn session_layout_px(&self) -> Option<Layout> {
         let s = self.session.as_ref()?;
         let (cols, rows) = s.size.filter(|_| s.laid_out)?;
+        let client = self.available_cells();
+        if cols > client.0 || rows > client.1 {
+            return Some(self.session_part_px((cols, rows), client, s.follow.origin));
+        }
         let bounds = self.content_bounds();
         let (ox, oy) = self.session_origin();
         let (cw, ch) = self.cell_px();
-        let px = |c: crate::session_layout::CellRect| -> Rect {
+        let px = |c: CellRect| -> Rect {
             [
                 ox + u32::from(c.x) * cw,
                 oy + u32::from(c.y) * ch,
@@ -482,18 +550,149 @@ impl TerminalWindow {
             .cell_dividers(cols, rows)
             .into_iter()
             .filter_map(|(path, c)| {
-                let r = px(c);
-                let r = if c.cols == 1 {
-                    let w = line.min(r[2]);
-                    [r[0] + (r[2] - w) / 2, r[1], w, r[3]]
-                } else {
-                    let h = line.min(r[3]);
-                    [r[0], r[1] + (r[3] - h) / 2, r[2], h]
-                };
-                clip(r, bounds).map(|r| (path, r))
+                clip(divider_line(px(c), c.cols == 1, line), bounds).map(|r| (path, r))
             })
             .collect();
-        Some(Layout { panes, dividers })
+        Some(Layout {
+            panes,
+            dividers,
+            cut: Vec::new(),
+        })
+    }
+
+    /// The part of a session of `session` cells that a window with room
+    /// for `client` cells shows (spec 8.2): the whole cells from `origin`
+    /// (clamped here, so a size that changed since the last frame cannot
+    /// show cells that do not exist), drawn from the corner where a
+    /// session that fits has its first cell. Panes outside the part are
+    /// not in the layout; a pane partly inside has its part in
+    /// [`Layout::cut`] and the rectangle of that part, so a point in a
+    /// pane's rectangle is always over a cell that is drawn.
+    fn session_part_px(
+        &self,
+        session: (u16, u16),
+        client: (u16, u16),
+        origin: (u16, u16),
+    ) -> Layout {
+        let bounds = self.content_bounds();
+        let (ox, oy) = self.session_origin();
+        let (cw, ch) = self.cell_px();
+        let view = view_cells(session, client, origin);
+        let px = |v: CellRect| -> Rect {
+            [
+                ox + u32::from(v.x - view.x) * cw,
+                oy + u32::from(v.y - view.y) * ch,
+                u32::from(v.cols) * cw,
+                u32::from(v.rows) * ch,
+            ]
+        };
+        let layout = self.model.layout();
+        let mut cells = layout.cell_layout(session.0, session.1);
+        let panes = cells
+            .iter()
+            .filter_map(|(p, c)| {
+                let v = intersect(*c, view)?;
+                clip(px(v), bounds).map(|r| (*p, r))
+            })
+            .collect();
+        // The same list becomes the parts: nothing more is allocated.
+        cells.retain_mut(|(_, c)| match intersect(*c, view) {
+            Some(v) if v != *c => {
+                *c = CellRect {
+                    x: v.x - c.x,
+                    y: v.y - c.y,
+                    cols: v.cols,
+                    rows: v.rows,
+                };
+                true
+            }
+            _ => false,
+        });
+        let line = self.layout_params().divider;
+        let dividers = layout
+            .cell_dividers(session.0, session.1)
+            .into_iter()
+            .filter_map(|(path, c)| {
+                let v = intersect(c, view)?;
+                clip(divider_line(px(v), c.cols == 1, line), bounds).map(|r| (path, r))
+            })
+            .collect();
+        Layout {
+            panes,
+            dividers,
+            cut: cells,
+        }
+    }
+
+    /// The session cells a session window shows, when it shows a part: the
+    /// first cell and how many (`None` when the session fits or is not
+    /// known yet).
+    pub(super) fn session_part(&self) -> Option<CellRect> {
+        let s = self.session.as_ref()?;
+        let session = s.size.filter(|_| s.laid_out)?;
+        let client = self.available_cells();
+        (session.0 > client.0 || session.1 > client.1)
+            .then(|| view_cells(session, client, s.follow.origin))
+    }
+
+    /// The edge markers of a session window showing the cells `view` of
+    /// its session: left, top, right, bottom, each present when the session
+    /// goes on beyond that edge of the content area.
+    pub(super) fn edge_markers(&self, view: CellRect) -> [Option<Rect>; 4] {
+        let Some((cols, rows)) = self.session_size() else {
+            return [None; 4];
+        };
+        let b = self.content_bounds();
+        let line = self.layout_params().divider.max(2).min(b[2]).min(b[3]);
+        let right = (b[0] + b[2]).saturating_sub(line);
+        let bottom = (b[1] + b[3]).saturating_sub(line);
+        [
+            (view.x > 0).then_some([b[0], b[1], line, b[3]]),
+            (view.y > 0).then_some([b[0], b[1], b[2], line]),
+            (view.x.saturating_add(view.cols) < cols).then_some([right, b[1], line, b[3]]),
+            (view.y.saturating_add(view.rows) < rows).then_some([b[0], bottom, b[2], line]),
+        ]
+    }
+
+    /// A press at `(x, y)` on an edge marker moves the view half the
+    /// window's size in cells toward that edge (both ways in a corner),
+    /// and the view then stays until the followed cell changes. Returns
+    /// whether a marker was pressed.
+    pub(super) fn press_edge_marker(&mut self, x: f64, y: f64) -> bool {
+        let Some(view) = self.session_part() else {
+            return false;
+        };
+        let Some((cols, rows)) = self.session_size() else {
+            return false;
+        };
+        let scale = f64::from(self.renderer.geometry().surface.scale.0);
+        let slop = EDGE_MARKER_GRAB * scale;
+        let hit = self.edge_markers(view).map(|m| {
+            m.is_some_and(|r| {
+                let [rx, ry, rw, rh] = r.map(f64::from);
+                x >= rx - slop && x < rx + rw + slop && y >= ry - slop && y < ry + rh + slop
+            })
+        });
+        if !hit.contains(&true) {
+            return false;
+        }
+        let step = ((view.cols / 2).max(1), (view.rows / 2).max(1));
+        let mut o = (view.x, view.y);
+        if hit[0] {
+            o.0 = o.0.saturating_sub(step.0);
+        } else if hit[2] {
+            o.0 = o.0.saturating_add(step.0).min(cols - view.cols);
+        }
+        if hit[1] {
+            o.1 = o.1.saturating_sub(step.1);
+        } else if hit[3] {
+            o.1 = o.1.saturating_add(step.1).min(rows - view.rows);
+        }
+        if let Some(s) = self.session.as_mut() {
+            s.follow.origin = o;
+            s.follow.manual = true;
+        }
+        true
     }
 
     /// Letterbox and edge-marker items of a session window's frame.
@@ -508,20 +707,11 @@ impl TerminalWindow {
             .map(|r| crate::chrome::solid(r, color))
             .collect();
         // A window smaller than the session (spec 10.3): an accent line on
-        // each clipped edge.
-        if let Some((cols, rows)) = self.session_size() {
-            let b = self.content_bounds();
-            let (ox, oy) = self.session_origin();
-            let (cw, ch) = self.cell_px();
+        // each edge beyond which the session goes on.
+        if let Some(view) = self.session_part() {
             let accent = crate::chrome::ChromeColors::from_config(&self.config.colors).accent;
-            let line = self.layout_params().divider.max(2);
-            if ox + u32::from(cols) * cw > b[0] + b[2] {
-                let x = (b[0] + b[2]).saturating_sub(line);
-                items.push(crate::chrome::solid([x, b[1], line, b[3]], accent));
-            }
-            if oy + u32::from(rows) * ch > b[1] + b[3] {
-                let y = (b[1] + b[3]).saturating_sub(line);
-                items.push(crate::chrome::solid([b[0], y, b[2], line], accent));
+            for r in self.edge_markers(view).into_iter().flatten() {
+                items.push(crate::chrome::solid(r, accent));
             }
         }
         items
@@ -565,6 +755,7 @@ impl TerminalWindow {
     /// sends the presence when it changed (spec 12.4).
     pub(super) fn session_sync(&mut self) {
         let (cols, rows) = self.available_cells();
+        self.session_follow((cols, rows));
         let (cw, ch) = self.cell_px();
         let cell = (
             u16::try_from(cw).unwrap_or(u16::MAX),
@@ -613,6 +804,52 @@ impl TerminalWindow {
                 s.link.want_history(p, top);
             }
         }
+    }
+
+    /// Once per frame: where a window with room for `client` cells looks
+    /// when its session is larger (spec 8.2). The view moves the least
+    /// that shows the focused pane's cursor; with no cursor shown (hidden
+    /// by its program, or the pane shows its history) it stays, except
+    /// that a pane that just took the focus has its first cell shown. A
+    /// view moved by hand stays until the followed cell changes. A session
+    /// that fits is drawn from its first cell and nothing else is looked
+    /// at.
+    fn session_follow(&mut self, client: (u16, u16)) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        let Some(session) = s.size.filter(|_| s.laid_out) else {
+            return;
+        };
+        if session.0 <= client.0 && session.1 <= client.1 {
+            s.follow = Follow::default();
+            return;
+        }
+        let focused = self.model.focused();
+        let cursor = self.panes.get(&focused).and_then(|st| {
+            if st.scroll_top.is_some() {
+                return None;
+            }
+            let c = st.pane.lock().cursor();
+            c.visible.then_some((c.col, c.row))
+        });
+        let rect = self
+            .model
+            .layout()
+            .cell_rect_of(focused, session.0, session.1);
+        let f = &mut s.follow;
+        let focus_moved = f.focus != Some(focused);
+        f.focus = Some(focused);
+        let cell =
+            rect.and_then(|r| followed_cell(&[(focused, r)], Some(focused), cursor, focus_moved));
+        if focus_moved || cell.is_some_and(|k| f.cell != Some(k)) {
+            f.manual = false;
+        }
+        if cell.is_some() {
+            f.cell = cell;
+        }
+        let follow = if f.manual { None } else { cell };
+        f.origin = view_origin(session, client, follow, f.origin);
     }
 
     // ------------------------------------------------------------ wakes
@@ -1142,9 +1379,14 @@ impl TerminalWindow {
                     .and_then(|t| t.tree().axis_at(&crate::layout::SplitPath(path.clone())));
                 let (ox, oy) = self.session_origin();
                 let (cw, ch) = self.cell_px();
+                // A window showing a part of the session: the cell under
+                // the pointer counts from the first cell shown.
+                let first = self.session_part().map_or((0, 0), |v| (v.x, v.y));
                 let cells = match axis {
-                    Some(Axis::Vertical) => u32::from(pos).saturating_sub(oy) / ch,
-                    _ => u32::from(pos).saturating_sub(ox) / cw,
+                    Some(Axis::Vertical) => {
+                        u32::from(pos).saturating_sub(oy) / ch + u32::from(first.1)
+                    }
+                    _ => u32::from(pos).saturating_sub(ox) / cw + u32::from(first.0),
                 };
                 Intent::DragDivider {
                     tab,
