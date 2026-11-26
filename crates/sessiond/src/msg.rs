@@ -567,6 +567,9 @@ pub enum AccessAction {
     /// A control attachment wrote to a pane: how many bytes and their
     /// SHA-256, never the bytes unless the owner turned that on.
     ControlSend,
+    /// A control attachment typed a command line at a pane's prompt: as
+    /// [`AccessAction::ControlSend`].
+    ControlRun,
     /// A control attachment read rows of a pane.
     ControlCapture,
     /// A write of a control attachment was refused after the pane was

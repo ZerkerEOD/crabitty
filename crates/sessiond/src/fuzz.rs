@@ -56,3 +56,11 @@ pub fn services_json(data: &[u8]) {
 pub fn command_marks(data: &[u8]) {
     crate::commands::fuzz_command_marks(data);
 }
+
+/// The control calls that wait (session-control 17.2): random calls of a
+/// control connection against a pane's terminal, its changes of size and
+/// resets. The waiting calls stay within their table, reads within their
+/// limits, and nothing is typed without the right to write.
+pub fn control_calls(data: &[u8]) {
+    crate::control::calls::fuzz_control_calls(data);
+}

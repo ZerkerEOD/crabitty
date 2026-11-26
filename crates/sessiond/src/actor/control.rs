@@ -75,6 +75,11 @@ struct Attachment {
     write_rate: Rate,
     capture_rate: Rate,
     captures: HashMap<PaneId, CaptureSum>,
+    /// Its calls that wait for their answer.
+    calls: control::calls::Table<calls::Call>,
+    /// Per pane, the first row it may read without the right to read
+    /// history.
+    floors: HashMap<PaneId, control::calls::Floor>,
 }
 
 impl Attachment {
@@ -260,6 +265,10 @@ pub(super) struct Controls {
     noticed: HashMap<SessionId, Instant>,
     /// Sessions whose clients are owed a notice, and when it is due.
     owed: HashMap<SessionId, Instant>,
+    /// The run in progress on a pane: its control attachment and call.
+    runs: HashMap<PaneId, (u64, u32)>,
+    /// When the waiting reads and waits look at their panes next.
+    next_look: Option<Instant>,
 }
 
 impl Actor {
@@ -480,6 +489,8 @@ impl Actor {
             write_rate: Rate::new(control::WRITES_PER_SEC, control::WRITES_BURST),
             capture_rate: Rate::per_second(control::CAPTURES_PER_SEC),
             captures: HashMap::new(),
+            calls: control::calls::Table::default(),
+            floors: HashMap::new(),
         };
         let id = att.id;
         // What the connection subscribed to before it had rights is not
@@ -517,8 +528,14 @@ impl Actor {
 
     /// Closes a control attachment: its rights and its subscription go,
     /// the access log gets what it is owed, and the clients of the session
-    /// are told. With `bye`, the connection is told why and closed.
-    fn control_close(&mut self, id: u64, bye: Option<ByeReason>) {
+    /// are told. With `bye`, the calls still waiting are answered with the
+    /// refusal given, and the connection is told why and closed; without,
+    /// the connection is gone and they are dropped.
+    fn control_close(&mut self, id: u64, bye: Option<(ByeReason, Refusal, &'static str)>) {
+        if let Some((_, name, message)) = bye {
+            self.calls_refuse_all(id, name, message);
+        }
+        self.calls_forget(id);
         let Some(mut att) = self.ctl.open.remove(&id) else {
             return;
         };
@@ -528,7 +545,7 @@ impl Actor {
             self.control_log(r);
         }
         self.control_log(att.record(AccessAction::ControlClose, None, ControlAccess::default()));
-        if let Some(reason) = bye {
+        if let Some((reason, _, _)) = bye {
             self.bye(att.conn, reason);
         }
         self.control_notice(att.session);
@@ -555,17 +572,19 @@ impl Actor {
             .map(|a| a.id)
             .collect();
         for id in ids {
-            self.control_close(id, Some(reason));
+            self.control_close(id, Some((reason, Refusal::NotFound, "the session ended")));
         }
         self.ctl.noticed.remove(&sid);
         self.ctl.owed.remove(&sid);
     }
 
-    /// A pane is gone: the reads of it that the access log has not heard
-    /// of are written now.
+    /// A pane is gone: the calls that wait on it are answered, and the
+    /// reads of it that the access log has not heard of are written now.
     pub(super) fn control_pane_gone(&mut self, pane: PaneId) {
+        self.calls_pane_ended(pane, true);
         let mut records = Vec::new();
         for att in self.ctl.open.values_mut() {
+            att.floors.remove(&pane);
             if let Some(sum) = att.captures.remove(&pane)
                 && sum.calls > 0
             {
@@ -613,7 +632,14 @@ impl Actor {
                 ..ControlAccess::default()
             })),
         );
-        self.control_close(id, Some(ByeReason::Kicked));
+        self.control_close(
+            id,
+            Some((
+                ByeReason::Kicked,
+                Refusal::Forbidden,
+                "a person removed this program's access to the session",
+            )),
+        );
         self.send(conn, ControlMsg::Done);
     }
 
@@ -732,6 +758,10 @@ impl Actor {
         }
         if let Err(e) = control::check_send(mode, &bytes) {
             self.call_error(conn, call, Refusal::Invalid, e.message());
+            return;
+        }
+        if let Err((name, m)) = self.call_free(conn, call) {
+            self.call_error(conn, call, name, m);
             return;
         }
         // 2. The rights, and 3. the rate.
@@ -900,6 +930,10 @@ impl Actor {
                 Refusal::Invalid,
                 "at least one row has to be asked for",
             );
+            return;
+        }
+        if let Err((name, m)) = self.call_free(conn, call) {
+            self.call_error(conn, call, name, m);
             return;
         }
         // 2. The rights, and 3. the rate.
@@ -1139,7 +1173,10 @@ impl Actor {
         }
         let ids: Vec<u64> = self.ctl.open.keys().copied().collect();
         for id in ids {
-            self.control_close(id, Some(ByeReason::Kicked));
+            self.control_close(
+                id,
+                Some((ByeReason::Kicked, Refusal::Forbidden, CONTROL_OFF)),
+            );
         }
         let waiting: Vec<ConnId> = self.ctl.waiting.keys().copied().collect();
         for conn in waiting {
@@ -1180,6 +1217,7 @@ impl Actor {
         for r in records {
             self.control_log(r);
         }
+        self.calls_due(now);
     }
 
     /// When [`Self::control_timers`] next has something to do.
@@ -1196,9 +1234,12 @@ impl Actor {
             .copied()
             .chain(self.ctl.owed.values().copied())
             .chain(sums)
+            .chain(self.calls_deadline())
             .min()
     }
 }
+
+mod calls;
 
 #[cfg(test)]
 mod tests;

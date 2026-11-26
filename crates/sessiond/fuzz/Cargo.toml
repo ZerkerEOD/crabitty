@@ -96,3 +96,10 @@ path = "fuzz_targets/command_marks.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "control_calls"
+path = "fuzz_targets/control_calls.rs"
+test = false
+doc = false
+bench = false

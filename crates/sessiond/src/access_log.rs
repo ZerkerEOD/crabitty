@@ -109,6 +109,7 @@ enum ActionJson {
     ControlOpen,
     ControlClose,
     ControlSend,
+    ControlRun,
     ControlCapture,
     ControlRefused,
     ControlKick,
@@ -142,6 +143,7 @@ impl From<AccessAction> for ActionJson {
             AccessAction::ControlOpen => Self::ControlOpen,
             AccessAction::ControlClose => Self::ControlClose,
             AccessAction::ControlSend => Self::ControlSend,
+            AccessAction::ControlRun => Self::ControlRun,
             AccessAction::ControlCapture => Self::ControlCapture,
             AccessAction::ControlRefused => Self::ControlRefused,
             AccessAction::ControlKick => Self::ControlKick,
@@ -1221,6 +1223,31 @@ mod tests {
         let l = lines(&d.0);
         assert!(l[0].contains("\"transport\":\"shared\""), "{}", l[0]);
         assert!(l[1].contains("\"action\":\"rename\""), "{}", l[1]);
+    }
+
+    #[test]
+    fn a_command_a_program_ran_is_written_and_verifies() {
+        use crate::msg::ControlAccess;
+        let d = TempDir::new();
+        let mut log = AccessLog::open(&d.0, None, T0).unwrap();
+        let mut r = rec(0, AccessAction::ControlRun);
+        r.role = None;
+        r.control = Some(Box::new(ControlAccess {
+            control: 78,
+            pane: Some(5),
+            bytes: Some(6),
+            sha256: Some("cd".repeat(32)),
+            approval: Some("not_needed"),
+            ..ControlAccess::default()
+        }));
+        log.append(&r, T0).unwrap();
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        let l = lines(&d.0);
+        assert!(l[0].contains("\"action\":\"control_run\""), "{}", l[0]);
+        assert!(l[0].contains("\"control\":78"), "{}", l[0]);
+        assert!(l[0].contains("\"bytes\":6"), "{}", l[0]);
+        assert!(!l[0].contains("\"text\""), "{}", l[0]);
     }
 
     #[test]

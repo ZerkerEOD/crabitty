@@ -1087,6 +1087,9 @@ pub struct ScriptPanes {
     panes: Arc<Mutex<HashMap<PaneId, Arc<ScriptPane>>>>,
     order: Arc<Mutex<Vec<PaneId>>>,
     fail_next: Arc<Mutex<Option<String>>>,
+    /// The next spawn gets a jobs secret, and the panes that got one.
+    jobs_next: Arc<Mutex<bool>>,
+    jobs: Arc<Mutex<HashMap<PaneId, String>>>,
 }
 
 impl std::fmt::Debug for ScriptPanes {
@@ -1176,6 +1179,20 @@ impl ScriptPanes {
     pub fn fail_next_spawn(&self, why: &str) {
         *lock(&self.fail_next) = Some(why.into());
     }
+
+    /// The next pane started has a jobs secret, as a shell started with the
+    /// bundled integration and the jobs report has.
+    pub fn jobs_next_spawn(&self) {
+        *lock(&self.jobs_next) = true;
+    }
+
+    /// The jobs report a shell in `p` would print: the secret and no job.
+    #[must_use]
+    pub fn jobs_report(&self, p: PaneId) -> Option<String> {
+        lock(&self.jobs)
+            .get(&p)
+            .map(|t| format!("\x1b]6133;jobs;{t};\x07"))
+    }
 }
 
 /// The factory of scripted panes.
@@ -1207,9 +1224,16 @@ impl PaneFactory for ScriptFactory {
             r.ring,
         );
         input.feed_prelude(&r.prelude);
+        let jobs_token = std::mem::take(&mut *lock(&self.panes.jobs_next))
+            .then(crabitty_core::jobs::JobsToken::generate)
+            .flatten();
+        if let Some(t) = &jobs_token {
+            lock(&self.panes.jobs).insert(r.pane, t.as_str().to_owned());
+        }
         pane.set_launch(PaneLaunch {
             profile: r.launch.profile.clone(),
             program: "script".into(),
+            jobs_token,
             ..PaneLaunch::default()
         });
         lock(&self.panes.panes).insert(
