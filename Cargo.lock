@@ -918,6 +918,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-plugin-layouts"
+version = "0.0.0"
+dependencies = [
+ "crabitty-core",
+ "crabitty-plugin-api",
+ "crabitty-plugin-sdk",
+ "crabitty-plugin-testkit",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "crabitty-plugin-notify-channels"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,71 @@
+manifest = 1
+id = "io.zerkersec.layouts"
+name = "Layouts"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+hosts = ["gui"]
+description = "Save the open windows as a layout, open a saved layout, and bring back the windows from last time from the command palette. Can keep a layout named last up to date."
+publisher = "Crabitty"
+license = "Apache-2.0"
+priority = "post-first-frame"
+activation = ["onStartupFinished"]
+# windows.read: the saved layouts, the windows from last time and window
+# events (for the layout named last). windows.manage: saving, opening and
+# restoring. The ui permissions: the name prompt, the list of layouts, the
+# question before a layout is replaced, the result in the status bar, and a
+# desktop notification when the layout named last could not be saved.
+# No sessions.create: this version of the host cannot start a session.
+capabilities = ["windows.read", "windows.manage", "ui.prompt", "ui.status", "ui.notify"]
+
+[entry]
+component = "layouts.wasm"
+
+[[actions]]
+name = "save"
+title = "Layouts: Save layout…"
+
+# With an argument (a layout name) the layout opens at once, so a key can
+# be bound to one layout: `io.zerkersec.layouts.apply:work`.
+[[actions]]
+name = "apply"
+title = "Layouts: Apply layout…"
+argument = "optional"
+
+# Listed in the palette only while there are windows from last time: the
+# plugin adds the entry itself.
+[[actions]]
+name = "restore"
+title = "Layouts: Restore windows from last time"
+palette = false
+
+[[menus]]
+location = "new_tab"
+action = "save"
+title = "Save layout…"
+
+[[menus]]
+location = "new_tab"
+action = "apply"
+title = "Apply layout…"
+
+[[status]]
+id = "result"
+title = "Result of the last layout command"
+side = "right"
+
+[[settings]]
+key = "keep_last"
+type = "bool"
+default = "false"
+title = "Keep a layout named last up to date"
+description = "Saves the open windows as your layout last whenever a window opens or closes, or its size, tabs, splits, workspace or monitor change, once the windows have stayed the same for a few seconds. Each save replaces the layout last."
+
+[[settings]]
+key = "last_wait_seconds"
+type = "integer"
+default = "5"
+min = 1
+max = 600
+title = "Wait before saving last (seconds)"
+description = "How long the windows must stay the same before the layout last is saved. It is saved at most once every 10 seconds."
