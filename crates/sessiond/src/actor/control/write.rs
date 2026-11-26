@@ -607,7 +607,7 @@ impl Actor {
         // waited: nothing is written, and the attachment closes.
         if self.token_lapsed(id) {
             if let Some(b) = w.built() {
-                self.control_refused(id, Refusal::Forbidden, about(w.pane, &b.out));
+                self.control_refused(id, Refusal::Forbidden, about(&w, &b.out));
             }
             self.write_unreserve(id, call, &w);
             self.answer_error(
