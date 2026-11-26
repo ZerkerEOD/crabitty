@@ -24,7 +24,7 @@ use crate::ids::{
 };
 use crate::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use crate::layout::{LayoutDoc, PaneMetaDoc};
-use crate::sharing::{ShareAccount, ShareSocket};
+use crate::sharing::{RosterEntry, ShareAccount, ShareSocket};
 
 // ------------------------------------------------------------------ shared
 
@@ -1943,6 +1943,18 @@ pub enum ControlMsg {
         /// The accounts the daemon admits now, at most 32.
         accounts: Vec<ShareAccount>,
     },
+    /// Daemon → every attached client of a session that negotiated
+    /// `ROSTER`, peers from other accounts included: who is attached to
+    /// it. The whole list each time, never a change. Sent once after
+    /// `Attached`, then when somebody attaches or leaves, and for the
+    /// coarse focus and typing marks on a two-second tick; at most one a
+    /// second to each client, none while nothing changes.
+    Roster {
+        /// The session.
+        session: SessionId,
+        /// Its attachments, at most 24.
+        entries: Vec<RosterEntry>,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2197,6 +2209,7 @@ impl Message {
                 ControlMsg::SharingStatusRequest | ControlMsg::SharingStatus { .. } => {
                     features::SHARING
                 }
+                ControlMsg::Roster { .. } => features::ROSTER,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,

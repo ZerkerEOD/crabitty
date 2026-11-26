@@ -585,7 +585,8 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::PaneSent { .. }
             | ControlMsg::PaneCaptured { .. }
             | ControlMsg::ControlNotice { .. }
-            | ControlMsg::SharingStatus { .. } => false,
+            | ControlMsg::SharingStatus { .. }
+            | ControlMsg::Roster { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }
@@ -642,16 +643,17 @@ pub fn client_may_send(m: &Message) -> bool {
 
 /// The features a peer from another account (`PeerKind::Shared`) is
 /// offered, whatever it asks for: compression, images, screen mode, input
-/// acknowledgements, tray previews, its own view, and command records of
-/// the session it is attached to. A feature added later is not here until
-/// somebody decides that it is for guests.
+/// acknowledgements, tray previews, its own view, command records of the
+/// session it is attached to, and who else is attached to it. A feature
+/// added later is not here until somebody decides that it is for guests.
 pub const GUEST_FEATURES: u64 = features::ZSTD
     | features::IMAGES
     | features::SCREEN_MODE
     | features::INPUT_ACKS
     | features::TRAY_PREVIEW
     | features::INDEPENDENT_VIEW
-    | features::COMMANDS;
+    | features::COMMANDS
+    | features::ROSTER;
 
 /// The answer to a request that a client may make and a peer from another
 /// account may not.
@@ -809,6 +811,7 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneCaptured { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
+        | ControlMsg::Roster { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -981,6 +984,7 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneCaptured { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
+        | ControlMsg::Roster { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -1085,7 +1089,10 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::IntentResult { .. }
             // Answers to a command-record request.
             | ControlMsg::CommandsReply { .. }
-            | ControlMsg::CallError { .. } => true,
+            | ControlMsg::CallError { .. }
+            // Who is attached to its session; a paired device is named
+            // by the owner's account there, never by its own name.
+            | ControlMsg::Roster { .. } => true,
             // The owner's clipboard, notifications, questions and events.
             ControlMsg::ClipboardWrite { .. }
             | ControlMsg::ClipboardRead { .. }
@@ -4789,6 +4796,8 @@ mod tests {
             | features::PROMOTE
             | features::CONTROL;
         assert_eq!(GUEST_FEATURES & beyond, 0);
+        // Who else is attached is for guests too, where the build has it.
+        assert_eq!(got & features::ROSTER, features::ROSTER_OFFERED);
         assert!(!admin);
         let peer = r.h.peer();
         assert_eq!(peer.kind, PeerKind::Shared);

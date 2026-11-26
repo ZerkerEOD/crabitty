@@ -1,6 +1,7 @@
 //! Sharing with other accounts of the same machine (feature `SHARING`):
 //! what the daemon reports to its owner about the shared socket and about
-//! the other accounts attached through it.
+//! the other accounts attached through it. Also who is attached to a
+//! session, which the daemon tells every client of it (feature `ROSTER`).
 //!
 //! The owner asks with `SharingStatusRequest` over the private socket; the
 //! answer is `SharingStatus`. Only an admin peer may ask, and a peer from
@@ -12,7 +13,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::msg::Role;
+use crate::ids::{ClientId, PaneId};
+use crate::msg::{ClientKind, Role};
 
 /// Most entries of `SharingStatus.accounts` (the list's own limit).
 pub const SHARE_ACCOUNTS_MAX: usize = 32;
@@ -66,4 +68,51 @@ pub struct ShareAttachment {
     pub pid: Option<u32>,
     /// When it attached (daemon wall clock, ms since the Unix epoch).
     pub since_ms: u64,
+}
+
+// ------------------------------------------------------------------ roster
+
+/// Most entries of `Roster.entries` (the clients of one session that a
+/// roster can name: 16 of the owner's and 8 of other accounts).
+pub const ROSTER_ENTRIES_MAX: usize = 24;
+/// Most bytes of `RosterEntry.label`.
+pub const ROSTER_LABEL_MAX: usize = 64;
+/// Most bytes of a whole `Roster` body. The caps above keep every roster
+/// below it; it is stated so that a later change of them is checked.
+pub const ROSTER_BYTES_MAX: usize = 4096;
+
+/// Who is behind one attachment of a roster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RosterWho {
+    /// The daemon's own account, on this machine or over SSH.
+    Owner,
+    /// A paired device of the owner.
+    Device,
+    /// Another account of the same machine, through the shared socket.
+    Account,
+}
+
+/// One attachment of a session, as the daemon tells its clients who is
+/// there (feature `ROSTER`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RosterEntry {
+    /// The attachment's client id.
+    pub client: ClientId,
+    /// This entry is the receiving client itself.
+    pub me: bool,
+    /// Who it is.
+    pub who: RosterWho,
+    /// A name to show for it (at most [`ROSTER_LABEL_MAX`] bytes; text of
+    /// another party, sanitised by the daemon and again by the client).
+    pub label: String,
+    /// The kind of client.
+    pub kind: ClientKind,
+    /// The attachment's role.
+    pub role: Role,
+    /// The pane its keys go to while its window has focus; `None` while
+    /// its window does not.
+    pub focused: Option<PaneId>,
+    /// Input came from it within the last two to four seconds. Nothing
+    /// finer is sent.
+    pub typing: bool,
 }
