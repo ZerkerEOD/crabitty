@@ -1,0 +1,3 @@
+echo abcdefghij
+/usr/local/bin/something-longÿ
+echo abcdefghij /usr/local/bin/something-long

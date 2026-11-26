@@ -1,0 +1,3 @@
+sudo rm -rf --no-pre
+serve-root / && echo done
+xÿ[200~sudo rm -rf --no-preserve-root / && echo done[201~
