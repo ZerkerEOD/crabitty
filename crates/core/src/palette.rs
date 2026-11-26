@@ -101,6 +101,9 @@ pub enum TextPrompt {
     },
     /// An SSH alias whose sessions to list (remote-sessions spec 10.1).
     SessionHost,
+    /// Another account of this machine whose shared sessions to list (an
+    /// account name, or `#` and a uid; session sharing).
+    SessionAccount,
     /// The name of a new session (empty: the daemon picks one), on `host`
     /// (`None`: the local daemon).
     SessionName {
@@ -142,6 +145,7 @@ impl TextPrompt {
             Self::WindowName { session: false } => "Rename window:",
             Self::WindowName { session: true } => "Rename session:",
             Self::SessionHost => "Sessions on host (SSH alias):",
+            Self::SessionAccount => "Sessions of another account (its name, or # and its number):",
             Self::SessionName { .. } => "New session name (empty: automatic):",
             Self::Askpass { label, .. } => label,
             Self::Plugin { label, .. } => label,
