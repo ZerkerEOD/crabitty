@@ -433,9 +433,10 @@ impl Actor {
 
     // --------------------------------------------------------------- log
 
-    /// 8. The record goes to the log; the reservation of the pane for a
-    /// run is taken now, so that no other run passes its prompt checks
-    /// while this one waits for the log. `Some`: the log's queue was full.
+    /// Step 8 of a write: the record goes to the log; the reservation of the
+    /// pane for a run is taken now, so that no other run passes its prompt
+    /// checks while this one waits for the log. `Some`: the log's queue was
+    /// full.
     fn write_log(
         &mut self,
         id: u64,
@@ -537,8 +538,8 @@ impl Actor {
         }
     }
 
-    /// 9. The log took the record: exactly the logged bytes go to the
-    /// pane, once.
+    /// Step 9 of a write: the log took the record, and exactly the logged bytes
+    /// go to the pane, once.
     fn write_now(&mut self, id: u64, call: u32, w: Write) {
         let Stage::Logging {
             built, approval, ..
@@ -831,9 +832,9 @@ impl Actor {
         }
     }
 
-    /// 7. After a person's answer: the pane still runs the program the
-    /// bytes were built for, the paste mode they were built with did not
-    /// change, and a run's prompt still holds.
+    /// Step 7 of a write, after a person's answer: the pane still runs the
+    /// program the bytes were built for, the paste mode they were built with
+    /// did not change, and a run's prompt still holds.
     fn write_recheck(
         &self,
         session: SessionId,

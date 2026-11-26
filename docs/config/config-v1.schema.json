@@ -1794,7 +1794,8 @@
               "write_ask"
             ],
             "enabled": true,
-            "log_text": false
+            "log_text": false,
+            "session_grant": true
           },
           "description": "What programs that control a session, such as scripts and\nassistants, may do."
         },
@@ -2753,7 +2754,8 @@
             "write_ask"
           ],
           "enabled": true,
-          "log_text": false
+          "log_text": false,
+          "session_grant": true
         },
         "default_persistent": false,
         "dormant_days": 7,
