@@ -4,7 +4,7 @@
 //! names) is sanitised and clipped here; the compositor draws it.
 
 use crabitty_core::park::TaskState;
-use crabitty_core::session::ConnectionState;
+use crabitty_core::session::{ConnectionState, Role, RosterMember, RosterWho};
 
 use crate::encode::sanitize_text;
 use crate::{StatusLine, StatusSegment};
@@ -14,6 +14,9 @@ pub const MAX_TAB_TITLE_CHARS: usize = 24;
 
 /// Most characters of the session name and host.
 pub const MAX_NAME_CHARS: usize = 32;
+
+/// Most characters of an account's name in the sharing mark.
+pub const MAX_SHARED_NAME_CHARS: usize = 24;
 
 /// One tab as the status line shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub struct StatusInput {
     pub viewport: bool,
     /// Attached read-only.
     pub read_only: bool,
+    /// The sharing mark ([`shared_text`]).
+    pub shared: Option<String>,
     /// A mode label (`COPY`, `SEARCH`).
     pub mode: Option<String>,
 }
@@ -165,6 +170,51 @@ pub fn connection_text(c: &ConnectionState) -> Option<String> {
     }
 }
 
+/// The sharing mark (session-sharing 7.5). On one's own session, while
+/// another account is attached: `[shared: NAME]` for one, `[shared: N]`
+/// for more, with `rw` after `shared` when any of them can type; nothing
+/// while none is. On another account's session (`guest_of`), always:
+/// `[OWNER: watching]` or `[OWNER: can type]`, by this attachment's role
+/// as the daemon lists it (`role` until it has). Names are another party's
+/// text: sanitised and clipped here.
+#[must_use]
+pub fn shared_text(roster: &[RosterMember], guest_of: Option<&str>, role: Role) -> Option<String> {
+    if let Some(owner) = guest_of {
+        let role = roster.iter().find(|m| m.me).map_or(role, |m| m.role);
+        let what = match role {
+            Role::ReadOnly => "watching",
+            Role::ReadWrite => "can type",
+        };
+        return Some(format!("[{}: {what}]", clip(owner, MAX_SHARED_NAME_CHARS)));
+    }
+    let others: Vec<&RosterMember> = roster
+        .iter()
+        .filter(|m| m.who == RosterWho::Account && !m.me)
+        .collect();
+    let first = others.first()?;
+    let rw = if others.iter().any(|m| m.role == Role::ReadWrite) {
+        " rw"
+    } else {
+        ""
+    };
+    let who = if others.len() == 1 {
+        clip(&first.label, MAX_SHARED_NAME_CHARS)
+    } else {
+        others.len().to_string()
+    };
+    Some(format!("[shared{rw}: {who}]"))
+}
+
+/// What the client of another account's session says on leaving when that
+/// account ended its access.
+#[must_use]
+pub fn removed_text(owner: &str) -> String {
+    format!(
+        "{} ended your access to this session.",
+        clip(owner, MAX_SHARED_NAME_CHARS)
+    )
+}
+
 /// The status line for row `row`, and where each tab's label lies on it
 /// (`start..end` columns, tab index) for mouse clicks. `cols` is the outer
 /// width.
@@ -195,6 +245,9 @@ pub fn build(input: &StatusInput, row: u16, cols: u16) -> (StatusLine, Vec<(u16,
     }
     if input.viewport {
         right.push(seg("[viewport]", false));
+    }
+    if let Some(s) = &input.shared {
+        right.push(seg(s.clone(), true));
     }
     if input.read_only {
         right.push(seg("read-only", false));
@@ -339,6 +392,87 @@ mod tests {
         assert_eq!(clip("a\u{202e}b\u{2066}c", 10), "abc");
         assert_eq!(width("ab"), 2);
         assert_eq!(width("日本"), 4);
+    }
+
+    fn member(who: RosterWho, label: &str, role: Role, me: bool) -> RosterMember {
+        RosterMember {
+            client: 1,
+            me,
+            who,
+            label: label.into(),
+            role,
+            focused: None,
+            typing: false,
+        }
+    }
+
+    #[test]
+    fn the_sharing_mark_has_its_four_forms_and_the_guests_two() {
+        let me = member(RosterWho::Owner, "alex", Role::ReadWrite, true);
+        let dana = member(RosterWho::Account, "dana", Role::ReadOnly, false);
+        let sam = member(RosterWho::Account, "sam", Role::ReadWrite, false);
+        let lee = member(RosterWho::Account, "lee", Role::ReadOnly, false);
+        let phone = member(RosterWho::Device, "alex", Role::ReadWrite, false);
+        let rw = Role::ReadWrite;
+        // Nobody else, or only the owner's own devices: no mark.
+        assert_eq!(shared_text(&[], None, rw), None);
+        assert_eq!(shared_text(&[me.clone(), phone.clone()], None, rw), None);
+        // One account, watching; one that can type.
+        assert_eq!(
+            shared_text(&[me.clone(), dana.clone()], None, rw).as_deref(),
+            Some("[shared: dana]")
+        );
+        assert_eq!(
+            shared_text(&[me.clone(), sam.clone()], None, rw).as_deref(),
+            Some("[shared rw: sam]")
+        );
+        // Two or more: a count.
+        assert_eq!(
+            shared_text(&[me.clone(), dana.clone(), lee.clone()], None, rw).as_deref(),
+            Some("[shared: 2]")
+        );
+        assert_eq!(
+            shared_text(&[me.clone(), dana.clone(), sam, lee, phone], None, rw).as_deref(),
+            Some("[shared rw: 3]")
+        );
+        // A guest's own client: whose session, and what it may do, as the
+        // daemon lists it (an asked read-write lowered to read-only).
+        let guest_me = member(RosterWho::Account, "dana", Role::ReadOnly, true);
+        assert_eq!(
+            shared_text(
+                &[member(RosterWho::Owner, "alex", rw, false), guest_me],
+                Some("alex"),
+                rw
+            )
+            .as_deref(),
+            Some("[alex: watching]")
+        );
+        let typer = member(RosterWho::Account, "dana", Role::ReadWrite, true);
+        assert_eq!(
+            shared_text(&[typer], Some("alex"), Role::ReadOnly).as_deref(),
+            Some("[alex: can type]")
+        );
+        // Before any roster, by the attachment's own role.
+        assert_eq!(
+            shared_text(&[], Some("alex"), Role::ReadOnly).as_deref(),
+            Some("[alex: watching]")
+        );
+        // A name is another party's text.
+        let evil = member(
+            RosterWho::Account,
+            "da\u{1b}]0;x\u{7}na\u{202e}",
+            Role::ReadOnly,
+            false,
+        );
+        let t = shared_text(&[me, evil], None, rw).unwrap();
+        assert!(!t.chars().any(char::is_control), "{t:?}");
+        assert!(!t.contains('\u{202e}'), "{t:?}");
+        let long = shared_text(&[], Some(&"x".repeat(100)), rw).unwrap();
+        assert!(long.chars().count() <= MAX_SHARED_NAME_CHARS + "[: watching]".len());
+        assert_eq!(
+            removed_text("alex\u{1b}[2J"),
+            "alex[2J ended your access to this session."
+        );
     }
 
     #[test]

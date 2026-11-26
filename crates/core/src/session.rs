@@ -26,6 +26,7 @@ use crate::session_layout::SessionLayout;
 use crate::{Pane, Waker};
 
 pub use crabitty_session_proto::msg::{Role, SessionInfo, ViewMode};
+pub use crabitty_session_proto::sharing::RosterWho;
 
 /// Names an intent sent through a [`SessionLink`], echoed in its result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,6 +48,28 @@ pub struct Presence {
     pub visible_panes: Vec<PaneId>,
     /// The tray band is expanded.
     pub tray_expanded: bool,
+}
+
+/// One attachment of the session, as the daemon lists who is attached
+/// (feature `ROSTER`), in this process's ids. The label is another
+/// party's text, already sanitised by the link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RosterMember {
+    /// The attachment's client id (the daemon's).
+    pub client: u64,
+    /// This is the window's own attachment.
+    pub me: bool,
+    /// The owner, one of the owner's paired devices, or another account.
+    pub who: RosterWho,
+    /// Its name (at most 64 bytes, no control or bidirectional
+    /// formatting characters).
+    pub label: String,
+    /// Its role.
+    pub role: Role,
+    /// The pane its keys go to while its window has focus.
+    pub focused: Option<PaneId>,
+    /// It typed in the last few seconds.
+    pub typing: bool,
 }
 
 /// What a session window shows about its link (spec 10.1's chip).
@@ -209,6 +232,10 @@ pub enum SessionUpdate {
     /// The answer to [`SessionLink::list_sessions`]: the daemon's sessions
     /// (names sanitised).
     Sessions(Vec<SessionInfo>),
+    /// Who is attached to the session now (feature `ROSTER`): the whole
+    /// list each time. A link to a daemon without the feature never sends
+    /// it.
+    Roster(Vec<RosterMember>),
     /// A plugin channel opened.
     ChannelOpened(ChannelId),
     /// Data on a plugin channel.
@@ -333,6 +360,13 @@ pub trait SessionLink: Send {
     /// link that cannot know says yes.
     fn admin(&self) -> bool {
         true
+    }
+
+    /// The account whose session this is, when the link reached another
+    /// account's sessions on this machine (`attach --of OWNER`): the name
+    /// as it was asked for. `None` for one's own sessions.
+    fn guest_of(&self) -> Option<String> {
+        None
     }
 }
 

@@ -6,7 +6,9 @@
 //! queue. A toast is only ever drawn: it takes no key and no click, hit
 //! tests do not know it, and whatever is under it behaves as without it.
 //! Its text is always one of this module's own strings, never text from
-//! a program.
+//! a program. The ones about another account in a shared session name
+//! that account as the owner's sharing list does, and the session; both
+//! are cleaned and cut here.
 //!
 //! Timing costs nothing while no toast shows: showing one asks for a
 //! redraw, every frame that draws it reports its end in
@@ -23,6 +25,7 @@ use super::TerminalWindow;
 use crate::Host;
 use crate::layout::Rect;
 use crate::search::SearchBar;
+use crate::session::{Role, RosterMember, RosterWho};
 
 /// After the copy action, one line copied.
 const COPIED: &str = "Copied";
@@ -42,6 +45,52 @@ pub(super) fn copied(text: &str) -> String {
         0 | 1 => COPIED.to_owned(),
         n => format!("Copied {n} lines"),
     }
+}
+
+/// What a toast says when another account came to the session `session`
+/// or left it, between the rosters `before` and `after`: the last such
+/// change, or `None` when there was none. Only other accounts count, never
+/// the owner's own windows and devices.
+pub(super) fn roster_change(
+    before: &[RosterMember],
+    after: &[RosterMember],
+    session: &str,
+) -> Option<String> {
+    let others = |r: &[RosterMember]| -> Vec<(u64, String, Role)> {
+        r.iter()
+            .filter(|m| m.who == RosterWho::Account && !m.me)
+            .map(|m| {
+                let name = crate::notify::sanitize(&m.label, 32);
+                (
+                    m.client,
+                    if name.is_empty() { "?".into() } else { name },
+                    m.role,
+                )
+            })
+            .collect()
+    };
+    let (was, is) = (others(before), others(after));
+    let session = crate::notify::sanitize(session, 32);
+    let session = if session.is_empty() {
+        "this session".to_owned()
+    } else {
+        session
+    };
+    let mut said = None;
+    for (id, name, role) in &is {
+        if !was.iter().any(|(w, _, _)| w == id) {
+            said = Some(match role {
+                Role::ReadOnly => format!("{name} is now watching {session}"),
+                Role::ReadWrite => format!("{name} can now type in {session}"),
+            });
+        }
+    }
+    for (id, name, _) in &was {
+        if !is.iter().any(|(i, _, _)| i == id) {
+            said = Some(format!("{name} left {session}"));
+        }
+    }
+    said
 }
 
 /// The toast showing.
@@ -148,6 +197,56 @@ impl TerminalWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn account(client: u64, label: &str, role: Role) -> RosterMember {
+        RosterMember {
+            client,
+            me: false,
+            who: RosterWho::Account,
+            label: label.into(),
+            role,
+            focused: None,
+            typing: false,
+        }
+    }
+
+    #[test]
+    fn another_account_coming_and_leaving_is_said() {
+        let me = RosterMember {
+            me: true,
+            who: RosterWho::Owner,
+            ..account(1, "alex", Role::ReadWrite)
+        };
+        let dana = account(2, "dana", Role::ReadOnly);
+        let sam = account(3, "sam", Role::ReadWrite);
+        let phone = RosterMember {
+            who: RosterWho::Device,
+            ..account(4, "alex", Role::ReadWrite)
+        };
+        let alone = [me.clone()];
+        let with_dana = [me.clone(), dana.clone()];
+        assert_eq!(
+            roster_change(&alone, &with_dana, "build").as_deref(),
+            Some("dana is now watching build")
+        );
+        assert_eq!(
+            roster_change(&with_dana, &[me.clone(), dana.clone(), sam], "build").as_deref(),
+            Some("sam can now type in build")
+        );
+        assert_eq!(
+            roster_change(&with_dana, &alone, "build").as_deref(),
+            Some("dana left build")
+        );
+        // The owner's own device, or nothing new: no toast.
+        assert_eq!(roster_change(&alone, &[me.clone(), phone], "build"), None);
+        assert_eq!(roster_change(&with_dana, &with_dana, "build"), None);
+        // Names are cleaned.
+        let evil = account(5, "da\u{1b}[2Jna\u{202e}", Role::ReadOnly);
+        assert_eq!(
+            roster_change(&alone, &[me, evil], "bu\u{7}ild").as_deref(),
+            Some("da[2Jna is now watching build")
+        );
+    }
 
     #[test]
     fn the_background_opacity_is_said_in_percent() {

@@ -666,7 +666,11 @@ impl TerminalWindow {
                         ChromeHit::Caption(CaptionButton::Close) => {
                             self.request_close(host, CloseTarget::Window)
                         }
-                        ChromeHit::Status(i) => self.status_clicked(host, i),
+                        ChromeHit::Status(i) => {
+                            if !self.sharing_clicked(host, i, m.x, m.y) {
+                                self.status_clicked(host, i);
+                            }
+                        }
                         // The plugin page lists who uses what (spec 7.2).
                         ChromeHit::Indicator => host.open_settings(),
                         _ => {}

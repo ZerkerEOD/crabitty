@@ -105,6 +105,9 @@ impl TerminalWindow {
     /// list: the text its plugin sent (sanitised and cut by the board),
     /// `None` when it sent none.
     pub(super) fn status_tooltip(&self, index: usize) -> Option<String> {
+        if let Some(t) = self.sharing_tooltip(index) {
+            return Some(t);
+        }
         self.plugin_segment_at(index).and_then(|s| s.tooltip)
     }
 

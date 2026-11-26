@@ -53,6 +53,10 @@ pub enum Exit {
     /// `prefix s`): this attachment was detached; the caller attaches to
     /// the named session.
     Switch(String),
+    /// Another account's session, and that account ended this one's
+    /// access (detached it, or took it off its list). Exit status 0, as
+    /// for any detach by another; the text says who.
+    Removed(String),
 }
 
 impl Exit {
@@ -61,7 +65,7 @@ impl Exit {
     #[must_use]
     pub fn code(&self) -> u8 {
         match self {
-            Self::Detached | Self::Switch(_) => 0,
+            Self::Detached | Self::Switch(_) | Self::Removed(_) => 0,
             Self::SessionEnded(c) => c.map_or(0, |c| (c & 0xff) as u8),
             Self::Closed(_) | Self::Failed(_) => 1,
         }
@@ -73,7 +77,7 @@ impl Exit {
         match self {
             Self::Detached | Self::SessionEnded(_) | Self::Switch(_) => None,
             Self::Closed(m) => Some(format!("the session link closed: {m}")),
-            Self::Failed(m) => Some(m.clone()),
+            Self::Failed(m) | Self::Removed(m) => Some(m.clone()),
         }
     }
 }
