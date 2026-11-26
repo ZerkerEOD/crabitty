@@ -36,10 +36,22 @@ crabitty-render-gl = { version = "0.0.0", path = "../../crates/render-gl" }
 # crate without a toolkit; its Hyprland adapter is built for Linux only.
 crabitty-placement = { version = "0.0.0", path = "../../crates/placement" }
 libloading.workspace = true
+# GDK's X11 part: the X11 id of a realized window and its desktop (window-
+# restore spec 4.6), through GDK's own connection; no X11 client crate.
+# Optional behind the default feature `x11`, so a build against a GTK
+# without its X11 backend can turn it off (`--no-default-features`).
+gdk4-x11 = { workspace = true, optional = true }
 # The plugin end-to-end smoke scenario installs the GUI's host factory
 # (the GUI binary links the host anyway; ADR 0127, `just plugin-guards`
 # allows this crate).
 crabitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
+
+[features]
+default = ["x11"]
+# Workspace placement on X11 desktops (EWMH) and the window's X11 id for
+# i3. Off: the shell builds against a GTK without its X11 backend and
+# reports X11 desktops as not built.
+x11 = ["dep:gdk4-x11"]
 
 [lints]
 workspace = true

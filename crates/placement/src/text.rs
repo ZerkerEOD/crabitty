@@ -30,6 +30,21 @@ pub fn describe(desktop: &Desktop, caps: &Caps) -> String {
         (DesktopKind::Sway, None | Some(Limit::NoAnswer)) => format!(
             "Sway did not answer as expected, so a window cannot be put back on its workspace until the next start. {WITHOUT}"
         ),
+        (DesktopKind::I3, None) if caps.workspace.set == SetWhen::AfterShow => {
+            "On i3 a window is put back on its workspace, and a floating window also at its size, but not at its position. A window is moved after it appears, so it can show on the current workspace for a moment.".to_owned()
+        }
+        (DesktopKind::I3, None | Some(Limit::NoAnswer)) => format!(
+            "i3 did not answer as expected, so a window cannot be put back on its workspace until the next start. {WITHOUT}"
+        ),
+        (DesktopKind::X11, None) if caps.workspace.set == SetWhen::AfterShow => {
+            "On this X11 desktop a window is put back on its workspace, but not at its position. A window is moved after it appears, so it can show on the current workspace for a moment.".to_owned()
+        }
+        (DesktopKind::X11, Some(Limit::Unsupported)) => format!(
+            "This window manager does not let an application choose the workspace of its windows. {WITHOUT}"
+        ),
+        (DesktopKind::X11, None | Some(Limit::NoAnswer)) => format!(
+            "The window manager did not answer as expected, so a window cannot be put back on its workspace until the next start. {WITHOUT}"
+        ),
         (kind, Some(_)) => {
             let name = match kind {
                 DesktopKind::Hyprland => "Hyprland on this system",
@@ -145,6 +160,49 @@ mod tests {
     }
 
     #[test]
+    fn i3_and_x11_are_described_by_what_they_can_do_now() {
+        assert_eq!(
+            describe(&desktop(DesktopKind::I3, None), &Caps::i3()),
+            "On i3 a window is put back on its workspace, and a floating window also at its size, but not at its position. A window is moved after it appears, so it can show on the current workspace for a moment."
+        );
+        let i3_off = "i3 did not answer as expected, so a window cannot be put back on its workspace until the next start. Windows come back with their size, and maximised or full screen, on the workspace you are on.";
+        assert_eq!(
+            describe(&desktop(DesktopKind::I3, None), &Caps::NONE),
+            i3_off
+        );
+        assert_eq!(
+            describe(
+                &desktop(DesktopKind::I3, Some(Limit::NoAnswer)),
+                &Caps::toolkit()
+            ),
+            i3_off
+        );
+        assert_eq!(
+            describe(&desktop(DesktopKind::X11, None), &Caps::x11()),
+            "On this X11 desktop a window is put back on its workspace, but not at its position. A window is moved after it appears, so it can show on the current workspace for a moment."
+        );
+        assert_eq!(
+            describe(
+                &desktop(DesktopKind::X11, Some(Limit::Unsupported)),
+                &Caps::toolkit()
+            ),
+            "This window manager does not let an application choose the workspace of its windows. Windows come back with their size, and maximised or full screen, on the workspace you are on."
+        );
+        let x11_off = "The window manager did not answer as expected, so a window cannot be put back on its workspace until the next start. Windows come back with their size, and maximised or full screen, on the workspace you are on.";
+        assert_eq!(
+            describe(&desktop(DesktopKind::X11, None), &Caps::NONE),
+            x11_off
+        );
+        assert_eq!(
+            describe(
+                &desktop(DesktopKind::X11, Some(Limit::NoAnswer)),
+                &Caps::toolkit()
+            ),
+            x11_off
+        );
+    }
+
+    #[test]
     fn a_desktop_whose_adapter_is_not_built_says_so() {
         for (kind, name) in [
             (DesktopKind::Sway, "sway"),
@@ -179,10 +237,17 @@ mod tests {
             Some(Limit::NotBuilt),
             Some(Limit::TooOld),
             Some(Limit::NoAnswer),
+            Some(Limit::Unsupported),
         ];
         for kind in kinds {
             for limit in limits {
-                for caps in [Caps::NONE, Caps::toolkit(), Caps::hyprland()] {
+                for caps in [
+                    Caps::NONE,
+                    Caps::toolkit(),
+                    Caps::hyprland(),
+                    Caps::i3(),
+                    Caps::x11(),
+                ] {
                     let text = describe(&desktop(kind, limit), &caps);
                     assert!(text.ends_with('.'), "{text}");
                     assert!(text.is_ascii(), "{text}");

@@ -1,7 +1,8 @@
 //! The sway adapter against a window manager that is not there: one
 //! socket in a private folder, owned by the test, that speaks the i3-ipc
 //! frame and answers with what the test tells it to. No test reads the
-//! process environment or touches a socket outside its own folder.
+//! process environment or touches a socket outside its own folder. The
+//! i3 tests use the same stand-in.
 
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -25,12 +26,12 @@ const SOCKET: &str = "sway-ipc.1000.4321.sock";
 
 /// Long enough for a loaded machine; a test that wants a reply to be
 /// late sets its own.
-const PATIENT: Duration = Duration::from_secs(20);
+pub(crate) const PATIENT: Duration = Duration::from_secs(20);
 
 const VERSION: &str = r#"{"human_readable":"1.12","variant":"sway","major":1,"minor":12,"patch":0,"loaded_config_file_name":"/etc/sway/config"}"#;
 
 /// What the window manager does with one request.
-enum Answer {
+pub(crate) enum Answer {
     /// A reply of the request's own type.
     Reply(String),
     /// A frame of this type.
@@ -43,23 +44,23 @@ enum Answer {
     Silence,
 }
 
-fn reply(s: &str) -> Answer {
+pub(crate) fn reply(s: &str) -> Answer {
     Answer::Reply(s.to_owned())
 }
 
-fn success() -> Answer {
+pub(crate) fn success() -> Answer {
     reply(r#"[{"success":true}]"#)
 }
 
-type Script = Box<dyn FnMut(u32, &str) -> Answer + Send>;
+pub(crate) type Script = Box<dyn FnMut(u32, &str) -> Answer + Send>;
 
 /// One request as the window manager read it: its type, its payload and
 /// the bytes of the whole frame.
 #[derive(Clone, Debug)]
-struct Request {
-    kind: u32,
-    payload: String,
-    bytes: Vec<u8>,
+pub(crate) struct Request {
+    pub(crate) kind: u32,
+    pub(crate) payload: String,
+    pub(crate) bytes: Vec<u8>,
 }
 
 struct Shared {
@@ -70,16 +71,18 @@ struct Shared {
     silent: Mutex<Vec<UnixStream>>,
 }
 
-struct Fake {
-    root: PathBuf,
-    env: Env,
+pub(crate) struct Fake {
+    pub(crate) root: PathBuf,
+    /// The socket, in `root` or in a folder of it.
+    pub(crate) socket: PathBuf,
+    pub(crate) env: Env,
     shared: Arc<Shared>,
 }
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// A private runtime folder.
-fn runtime_dir() -> PathBuf {
+pub(crate) fn runtime_dir() -> PathBuf {
     let root = std::env::temp_dir().join(format!(
         "sw-{}-{}",
         std::process::id(),
@@ -129,9 +132,20 @@ fn read_frame(stream: &mut UnixStream) -> Option<Request> {
 }
 
 impl Fake {
-    fn start(mut script: Script) -> Self {
+    fn start(script: Script) -> Self {
+        Self::start_at(script, SOCKET)
+    }
+
+    /// The stand-in with its socket at `at` under a fresh runtime folder;
+    /// a folder in `at` is made with mode 0700.
+    pub(crate) fn start_at(mut script: Script, at: &str) -> Self {
         let root = runtime_dir();
-        let listener = UnixListener::bind(root.join(SOCKET)).unwrap();
+        let socket = root.join(at);
+        if let Some(dir) = socket.parent().filter(|d| *d != root) {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let listener = UnixListener::bind(&socket).unwrap();
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             requests: Mutex::new(Vec::new()),
@@ -177,6 +191,7 @@ impl Fake {
         Self {
             env: env_for(&root),
             root,
+            socket,
             shared,
         }
     }
@@ -187,7 +202,7 @@ impl Fake {
     }
 
     /// Sends one window event to the adapter.
-    fn emit(&self, payload: &str) {
+    pub(crate) fn emit(&self, payload: &str) {
         let mut events = self.shared.events.lock().unwrap();
         let until = Instant::now() + PATIENT;
         while events.is_none() {
@@ -205,13 +220,13 @@ impl Fake {
         let _ = self.shared.events.lock().unwrap().take();
     }
 
-    fn requests(&self) -> Vec<Request> {
+    pub(crate) fn requests(&self) -> Vec<Request> {
         self.shared.requests.lock().unwrap().clone()
     }
 
     /// The requests as (type, payload), without the version request and
     /// the subscription.
-    fn asked(&self) -> Vec<(u32, String)> {
+    pub(crate) fn asked(&self) -> Vec<(u32, String)> {
         self.requests()
             .into_iter()
             .skip(2)
@@ -223,16 +238,19 @@ impl Fake {
 impl Drop for Fake {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        let _ = UnixStream::connect(self.root.join(SOCKET));
+        let _ = UnixStream::connect(&self.socket);
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
 #[derive(Clone)]
-struct Win {
+pub(crate) struct Win {
     id: u64,
     pid: u32,
     app: &'static str,
+    /// The X11 id i3 gives; 0 writes `null`, as sway does for a Wayland
+    /// window.
+    window: u32,
     workspace: String,
     output: String,
     floating: bool,
@@ -245,10 +263,21 @@ impl Win {
             id,
             pid: PID,
             app: APP,
+            window: 0,
             workspace: "1".to_owned(),
             output: "DP-1".to_owned(),
             floating: false,
             rect: (0, 30, 960, 1050),
+        }
+    }
+
+    /// An i3 window: X11 id `window`, no process id.
+    pub(crate) fn x(id: u64, window: u32) -> Self {
+        Self {
+            pid: 0,
+            app: "",
+            window,
+            ..Self::ours(id)
         }
     }
 
@@ -257,7 +286,7 @@ impl Win {
         self
     }
 
-    fn on(mut self, workspace: &str) -> Self {
+    pub(crate) fn on(mut self, workspace: &str) -> Self {
         self.workspace = workspace.to_owned();
         self
     }
@@ -266,7 +295,7 @@ impl Win {
 /// A tree in the documented shape: outputs, their workspaces, the
 /// windows in `nodes` or `floating_nodes`, with fields the adapter does
 /// not read and other programs' titles.
-fn tree(wins: &[Win]) -> String {
+pub(crate) fn tree(wins: &[Win]) -> String {
     let mut outputs: Vec<&str> = vec!["DP-1", "HDMI-A-1"];
     for w in wins {
         if !outputs.contains(&w.output.as_str()) {
@@ -285,11 +314,16 @@ fn tree(wins: &[Win]) -> String {
         for (wi, space) in spaces.iter().enumerate() {
             let view = |w: &Win| {
                 format!(
-                    r#"{{"id":{},"name":"a title, with; words","type":"{}","pid":{},"app_id":"{}","shell":"xdg_shell","focused":false,"visible":true,"rect":{{"x":{},"y":{},"width":{},"height":{}}},"marks":[],"nodes":[],"floating_nodes":[]}}"#,
+                    r#"{{"id":{},"name":"a title, with; words","type":"{}","pid":{},"app_id":"{}","window":{},"shell":"xdg_shell","focused":false,"visible":true,"rect":{{"x":{},"y":{},"width":{},"height":{}}},"marks":[],"nodes":[],"floating_nodes":[]}}"#,
                     w.id,
                     if w.floating { "floating_con" } else { "con" },
                     w.pid,
                     w.app,
+                    if w.window == 0 {
+                        "null".to_owned()
+                    } else {
+                        w.window.to_string()
+                    },
                     w.rect.0,
                     w.rect.1,
                     w.rect.2,
@@ -343,13 +377,13 @@ fn last_quoted(command: &str) -> Option<String> {
 }
 
 /// A window manager that does what the commands of the adapter ask.
-fn world(wins: Vec<Win>) -> Script {
+pub(crate) fn world(wins: Vec<Win>) -> Script {
     world_with(wins, |_, _| None)
 }
 
 /// As [`world`], with `first` deciding a command's answer before the
 /// world does (`Some`).
-fn world_with(
+pub(crate) fn world_with(
     wins: Vec<Win>,
     mut first: impl FnMut(&mut Vec<Win>, &str) -> Option<Answer> + Send + 'static,
 ) -> Script {
@@ -393,25 +427,25 @@ fn world_with(
     })
 }
 
-fn ws(name: &str) -> Workspace {
+pub(crate) fn ws(name: &str) -> Workspace {
     Workspace {
         name: name.to_owned(),
         number: name.parse().ok(),
     }
 }
 
-fn want_workspace(name: &str) -> Placement {
+pub(crate) fn want_workspace(name: &str) -> Placement {
     Placement {
         workspace: Some(ws(name)),
         ..Placement::default()
     }
 }
 
-fn tree_request() -> (u32, String) {
+pub(crate) fn tree_request() -> (u32, String) {
     (4, String::new())
 }
 
-fn command(text: &str) -> (u32, String) {
+pub(crate) fn command(text: &str) -> (u32, String) {
     (0, text.to_owned())
 }
 

@@ -7,7 +7,10 @@
 //! the report of what an adapter can do ([`Caps`]), the choice of the
 //! adapter from the environment ([`Env`], [`expected`], [`open`]), the
 //! adapter for desktops that offer nothing ([`Toolkit`]), and the adapters
-//! for Hyprland and for sway. It links no toolkit.
+//! for Hyprland, sway, i3 and other X11 window managers. It links no
+//! toolkit: what only the toolkit knows (a window's X11 id) comes with
+//! [`Expect`], and what only the toolkit can do on X11 goes through
+//! [`X11Calls`], which the shell implements.
 //!
 //! # Rules every adapter obeys
 //!
@@ -38,6 +41,8 @@ pub mod reply;
 
 #[cfg(target_os = "linux")]
 mod hyprland;
+#[cfg(target_os = "linux")]
+mod i3;
 mod select;
 #[cfg(target_os = "linux")]
 mod socket;
@@ -47,7 +52,10 @@ mod text;
 mod toolkit;
 #[cfg(target_os = "linux")]
 mod worker;
+mod x11;
 
+#[cfg(all(test, target_os = "linux"))]
+mod i3_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod sway_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -58,6 +66,7 @@ pub use text::describe;
 pub use toolkit::Toolkit;
 #[cfg(target_os = "linux")]
 pub use worker::{Report, Worker};
+pub use x11::{ALL_DESKTOPS, Desktops, X11Calls, desktop_of_workspace, workspace_of_desktop};
 
 /// How long an adapter looks for a window that was just shown.
 pub const BIND_WAIT: Duration = Duration::from_secs(2);
@@ -124,6 +133,9 @@ pub enum Limit {
     TooOld,
     /// The desktop's socket failed a check or did not answer.
     NoAnswer,
+    /// The desktop does not offer what the adapter needs (an X11 window
+    /// manager without `_NET_WM_DESKTOP`).
+    Unsupported,
 }
 
 /// The desktop an adapter serves.
@@ -237,6 +249,35 @@ impl Caps {
         Self::hyprland()
     }
 
+    /// What the i3 adapter offers: the workspace, the monitor, floating
+    /// and the size are read and set once the window is on screen. The
+    /// position is neither: i3's user's guide does not say whether `move
+    /// position` counts from the output or from all outputs.
+    #[must_use]
+    pub const fn i3() -> Self {
+        let after = Cap::new(true, SetWhen::AfterShow);
+        Self {
+            workspace: after,
+            monitor: after,
+            position: Cap::NONE,
+            size: after,
+            floating: after,
+        }
+    }
+
+    /// What the adapter for other X11 window managers offers: the
+    /// workspace, read and set once the window is on screen; the rest is
+    /// what the toolkit offers. Whether GDK's move may be asked before the
+    /// window shows is not documented, so it is not.
+    #[must_use]
+    pub const fn x11() -> Self {
+        let toolkit = Self::toolkit();
+        Self {
+            workspace: Cap::new(true, SetWhen::AfterShow),
+            ..toolkit
+        }
+    }
+
     /// Whether the adapter can do nothing.
     #[must_use]
     pub fn is_none(&self) -> bool {
@@ -298,6 +339,10 @@ pub struct Expect {
     /// start. Only an adapter that sets a place before the window shows
     /// uses it.
     pub title: Option<String>,
+    /// The window's X11 id, when the toolkit's display is an X11 display
+    /// and the window is realized. Only the toolkit gives it, for a
+    /// surface of this process; it is never read from anywhere else.
+    pub xid: Option<u32>,
 }
 
 impl Expect {
@@ -308,6 +353,7 @@ impl Expect {
             since: Instant::now(),
             mapped: false,
             title: None,
+            xid: None,
         }
     }
 
@@ -318,6 +364,7 @@ impl Expect {
             since: Instant::now(),
             mapped: true,
             title: None,
+            xid: None,
         }
     }
 }

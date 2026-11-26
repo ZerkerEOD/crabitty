@@ -1,15 +1,16 @@
 //! Which adapter serves this desktop.
 //!
 //! The choice is made from the environment, in this order: Hyprland's
-//! instance variable, sway's socket variable, i3's socket variable, an X11
-//! display, KDE named as the current desktop of a Wayland session, and
-//! else the adapter that uses the toolkit alone. The Hyprland and the
-//! sway adapters are built; the other desktops are named so the settings
-//! page can say what is missing.
+//! instance variable, sway's socket variable, i3's socket variable with an
+//! X11 display, an X11 display, KDE named as the current desktop of a
+//! Wayland session, and else the adapter that uses the toolkit alone. The
+//! adapters for Hyprland, sway, i3 and other X11 window managers are
+//! built; the other desktops are named so the settings page can say what
+//! is missing.
 
 use std::path::PathBuf;
 
-use crate::{Caps, Desktop, DesktopKind, Limit, Placer, Toolkit};
+use crate::{Caps, Desktop, DesktopKind, Limit, Placer, Toolkit, X11Calls};
 
 /// The longest desktop name that is shown.
 const MAX_DESKTOP_NAME: usize = 32;
@@ -88,12 +89,12 @@ pub fn expected(env: &Env) -> Desktop {
         desktop(DesktopKind::Hyprland, built)
     } else if env.sway.is_some() {
         desktop(DesktopKind::Sway, built)
-    } else if env.i3.is_some() {
-        // i3 finds a window by its X11 id, which the shell cannot give
-        // yet.
-        desktop(DesktopKind::I3, Some(Limit::NotBuilt))
+    } else if env.i3.is_some() && env.x11 {
+        // i3 finds a window by its X11 id, which only an X11 display
+        // gives. `I3SOCK` without one names no i3 this process can use.
+        desktop(DesktopKind::I3, built)
     } else if env.x11 {
-        desktop(DesktopKind::X11, Some(Limit::NotBuilt))
+        desktop(DesktopKind::X11, built)
     } else if env.wayland && env.current_desktop_has("KDE") {
         desktop(DesktopKind::Kde, Some(Limit::NotBuilt))
     } else if env.current_desktop_has("GNOME") {
@@ -110,7 +111,11 @@ pub fn expected(env: &Env) -> Desktop {
 /// it here. No socket is opened.
 #[must_use]
 pub fn has_adapter(desktop: &Desktop) -> bool {
-    desktop.limit.is_none() && matches!(desktop.kind, DesktopKind::Hyprland | DesktopKind::Sway)
+    desktop.limit.is_none()
+        && matches!(
+            desktop.kind,
+            DesktopKind::Hyprland | DesktopKind::Sway | DesktopKind::I3 | DesktopKind::X11
+        )
 }
 
 /// What the adapter for `desktop` can do while it works; without an
@@ -122,21 +127,31 @@ pub fn promised(desktop: &Desktop) -> Caps {
     }
     match desktop.kind {
         DesktopKind::Sway => Caps::sway(),
+        DesktopKind::I3 => Caps::i3(),
+        DesktopKind::X11 => Caps::x11(),
         _ => Caps::hyprland(),
     }
 }
 
 /// The adapter for this desktop. `pid` is this process and `app_id` the
-/// application id its windows carry.
+/// application id its windows carry; `x11` the calls into the toolkit's
+/// X11 part, which only the adapter for other X11 window managers uses
+/// (without them that desktop is served as not built).
 ///
-/// For Hyprland and sway this opens the desktop's sockets and asks for
-/// its version, which can take as long as two request deadlines: call it off
+/// For Hyprland, sway and i3 this opens the desktop's sockets and asks
+/// for its version, which can take as long as two request deadlines; on
+/// X11 it asks the toolkit what the window manager offers. Call it off
 /// the thread that draws. A socket that fails a check, a desktop that
-/// does not answer and a version that is too old all give the adapter
-/// that uses the toolkit alone, with the reason in its
-/// [`Desktop::limit`].
+/// does not answer, a version that is too old and a window manager
+/// without workspaces all give the adapter that uses the toolkit alone,
+/// with the reason in its [`Desktop::limit`].
 #[must_use]
-pub fn open(env: &Env, pid: u32, app_id: &str) -> Box<dyn Placer + Send> {
+pub fn open(
+    env: &Env,
+    pid: u32,
+    app_id: &str,
+    x11: Option<Box<dyn X11Calls>>,
+) -> Box<dyn Placer + Send> {
     let desktop = expected(env);
     #[cfg(target_os = "linux")]
     if desktop.kind == DesktopKind::Hyprland {
@@ -162,7 +177,34 @@ pub fn open(env: &Env, pid: u32, app_id: &str) -> Box<dyn Placer + Send> {
             })),
         };
     }
-    let _ = (pid, app_id);
+    #[cfg(target_os = "linux")]
+    if desktop.kind == DesktopKind::I3 && desktop.limit.is_none() {
+        let guard = crate::socket::Guard::current();
+        return match crate::i3::I3::connect(env, guard) {
+            Ok(adapter) => Box::new(adapter),
+            Err((limit, version)) => Box::new(Toolkit::new(Desktop {
+                version,
+                limit: Some(limit),
+                ..desktop
+            })),
+        };
+    }
+    if desktop.kind == DesktopKind::X11 && desktop.limit.is_none() {
+        let Some(calls) = x11 else {
+            return Box::new(Toolkit::new(Desktop {
+                limit: Some(Limit::NotBuilt),
+                ..desktop
+            }));
+        };
+        return match crate::x11::X11::connect(calls) {
+            Ok(adapter) => Box::new(adapter),
+            Err(limit) => Box::new(Toolkit::new(Desktop {
+                limit: Some(limit),
+                ..desktop
+            })),
+        };
+    }
+    let _ = (pid, app_id, x11);
     Box::new(Toolkit::new(desktop))
 }
 
@@ -194,9 +236,9 @@ mod tests {
         };
         assert_eq!(kind(&env), (DesktopKind::Sway, built));
         env.sway = None;
-        assert_eq!(kind(&env), (DesktopKind::I3, Some(Limit::NotBuilt)));
+        assert_eq!(kind(&env), (DesktopKind::I3, built));
         env.i3 = None;
-        assert_eq!(kind(&env), (DesktopKind::X11, Some(Limit::NotBuilt)));
+        assert_eq!(kind(&env), (DesktopKind::X11, built));
         env.x11 = false;
         assert_eq!(kind(&env), (DesktopKind::Kde, Some(Limit::NotBuilt)));
         // KDE is its own case on Wayland only.
@@ -231,21 +273,105 @@ mod tests {
         assert_eq!(name(":"), None);
     }
 
-    /// i3 and the desktops after it get the adapter that opens no
-    /// socket.
+    /// Every combination of `I3SOCK`, `SWAYSOCK`, the session type and an
+    /// X11 display picks the adapter the module text names.
+    #[test]
+    fn i3_sway_and_x11_are_chosen_for_every_combination() {
+        let built = (!cfg!(target_os = "linux")).then_some(Limit::NotBuilt);
+        for sway in [false, true] {
+            for i3 in [false, true] {
+                for x11 in [false, true] {
+                    for wayland in [false, true] {
+                        let env = Env {
+                            runtime_dir: Some(PathBuf::from("/run/user/1000")),
+                            sway: sway.then(|| PathBuf::from("/run/user/1000/sway-ipc.sock")),
+                            i3: i3.then(|| PathBuf::from("/run/user/1000/i3/ipc-socket.1")),
+                            x11,
+                            wayland,
+                            ..Env::default()
+                        };
+                        let want = if sway {
+                            DesktopKind::Sway
+                        } else if i3 && x11 {
+                            DesktopKind::I3
+                        } else if x11 {
+                            DesktopKind::X11
+                        } else {
+                            DesktopKind::Other
+                        };
+                        let got = expected(&env);
+                        assert_eq!(
+                            (got.kind, got.limit),
+                            (
+                                want,
+                                if want == DesktopKind::Other {
+                                    None
+                                } else {
+                                    built
+                                }
+                            ),
+                            "{env:?}"
+                        );
+                        assert_eq!(
+                            has_adapter(&got),
+                            want != DesktopKind::Other && built.is_none()
+                        );
+                    }
+                }
+            }
+        }
+        let promised_for = |kind| {
+            promised(&Desktop {
+                kind,
+                version: None,
+                name: None,
+                wayland: false,
+                limit: None,
+            })
+        };
+        assert_eq!(promised_for(DesktopKind::I3), Caps::i3());
+        assert_eq!(promised_for(DesktopKind::X11), Caps::x11());
+        assert_eq!(promised_for(DesktopKind::Gnome), Caps::toolkit());
+    }
+
+    /// Without the toolkit's X11 calls the X11 adapter is not built; KDE
+    /// has no adapter: both open no socket.
     #[test]
     fn a_desktop_without_an_adapter_gets_the_toolkit_one() {
         let env = Env {
+            x11: true,
+            ..Env::default()
+        };
+        let adapter = open(&env, 1, "test.app.Terminal", None);
+        assert_eq!(adapter.desktop().kind, DesktopKind::X11);
+        assert_eq!(adapter.desktop().limit, Some(Limit::NotBuilt));
+        assert_eq!(adapter.caps(), Caps::toolkit());
+        let kde = Env {
+            current_desktop: Some("KDE".to_owned()),
+            wayland: true,
+            ..Env::default()
+        };
+        let adapter = open(&kde, 1, "test.app.Terminal", None);
+        assert_eq!(adapter.desktop().kind, DesktopKind::Kde);
+        assert!(!has_adapter(&adapter.desktop()));
+        assert_eq!(promised(&adapter.desktop()), Caps::toolkit());
+    }
+
+    /// An i3 socket that fails its checks gives the adapter that opens no
+    /// socket, with the reason.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_i3_socket_that_fails_its_checks_is_not_used() {
+        let env = Env {
+            runtime_dir: Some(PathBuf::from("/nonexistent")),
             i3: Some(PathBuf::from("/nonexistent/i3/ipc-socket.1")),
             x11: true,
             ..Env::default()
         };
-        let adapter = open(&env, 1, "test.app.Terminal");
+        let adapter = open(&env, 1, "test.app.Terminal", None);
         assert_eq!(adapter.desktop().kind, DesktopKind::I3);
-        assert_eq!(adapter.desktop().limit, Some(Limit::NotBuilt));
+        assert_eq!(adapter.desktop().limit, Some(Limit::NoAnswer));
         assert_eq!(adapter.caps(), Caps::toolkit());
-        assert!(!has_adapter(&adapter.desktop()));
-        assert_eq!(promised(&adapter.desktop()), Caps::toolkit());
     }
 
     /// A sway socket that fails its checks gives the adapter that opens
@@ -262,7 +388,7 @@ mod tests {
         let expected = expected(&env);
         assert!(has_adapter(&expected));
         assert_eq!(promised(&expected), Caps::sway());
-        let adapter = open(&env, 1, "test.app.Terminal");
+        let adapter = open(&env, 1, "test.app.Terminal", None);
         assert_eq!(adapter.desktop().kind, DesktopKind::Sway);
         assert_eq!(adapter.desktop().limit, Some(Limit::NoAnswer));
         assert_eq!(adapter.caps(), Caps::toolkit());

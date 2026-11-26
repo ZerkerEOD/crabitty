@@ -386,9 +386,12 @@ and the monitor the file names, where the desktop lets an application place its 
 layout uses the same way to place a window as a start that brings windows back.
 [Restoring windows](restore.md#workspaces-and-monitors) describes what each desktop allows.
 
-- On Hyprland and sway, a window with a `workspace` is moved to that workspace, and its
+- On Hyprland, sway and i3, a window with a `workspace` is moved to that workspace, and its
   `monitor` is then not applied. A window with a `monitor` and no `workspace` is moved to that
   monitor.
+- On other X11 desktops, a window with a `workspace` is moved to that desktop when the
+  workspace is a plain number from 1 to the number of desktops (`1` is the first desktop).
+  `monitor` is not applied there.
 - The window is moved after it has appeared. You can therefore see it on the workspace you are
   on for a moment before it goes to its own. The workspace you are looking at is not switched.
 - A full screen window is asked to go full screen on the monitor the file names. This is asked
@@ -396,12 +399,11 @@ layout uses the same way to place a window as a start that brings windows back.
 - A monitor that is not connected is not asked for. The window opens where the desktop puts it,
   a full screen window goes full screen there, and `monitor` is listed as not applied.
 - On GNOME under Wayland an application cannot choose the workspace of its windows, and for
-  i3, KDE and desktops that use X11 placing a window is not built yet. On these desktops
-  a window opens where the desktop puts it, and its line lists `workspace` and `monitor` as not
-  applied.
+  KDE placing a window is not built yet. On these desktops a window opens where the desktop
+  puts it, and its line lists `workspace` and `monitor` as not applied.
 - The window of a session that exists already is left where it is.
 
-Hyprland and sway are asked only with `restore.placement = "full"`, which is the default. With `"state"`
+The desktop is asked only with `restore.placement = "full"`, which is the default. With `"state"`
 or `"off"` the application does not talk to the desktop, and `workspace` and `monitor` are not
 applied. The same holds for a crabitty that was started with `--config`, with a setting on the
 command line (`-o`), with a start-up trace or with a time to exit. Whether windows are
@@ -441,10 +443,11 @@ What is written for each window: its size, its state when it is maximized or ful
 whether it has the focus, its tabs with their names, the splits of each tab with their shares,
 and for each pane its folder and its profile. A window of a session is written with `session`.
 
-A window is also written with the `monitor` it is on, and on Hyprland and sway with its
-`workspace`: by its number when the workspace has one, else by its name. Each is written only
-when the desktop has told crabitty where the window is. The workspace is known only while
-crabitty follows its windows on Hyprland or sway, as described under
+A window is also written with the `monitor` it is on, and on Hyprland, sway, i3 and other X11
+desktops with its `workspace`: by its number when the workspace has one, else by its name (on
+X11 the desktop counted from 1). Each is written only when the desktop has told crabitty where
+the window is. The workspace is known only while crabitty follows its windows on one of these
+desktops, as described under
 [Restoring windows](restore.md#hyprland). A crabitty
 that was started with `--config`, with a setting on the command line (`-o`), with a start-up
 trace or with a time to exit writes neither. A name that a layout file cannot hold is left out.

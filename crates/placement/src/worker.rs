@@ -52,6 +52,7 @@ enum Command {
         want: Placement,
     },
     Forget(Handle),
+    Refresh,
     Stop,
 }
 
@@ -68,6 +69,7 @@ impl std::fmt::Debug for Command {
         f.write_str(match self {
             Self::Place { .. } => "Place",
             Self::Forget(_) => "Forget",
+            Self::Refresh => "Refresh",
             Self::Stop => "Stop",
         })
     }
@@ -120,6 +122,12 @@ impl Worker {
     /// The window closed.
     pub fn forget(&self, window: Handle) {
         self.send(Command::Forget(window));
+    }
+
+    /// Wakes the thread so the adapter reads its windows again: for an
+    /// adapter that hears of no move by itself (X11's).
+    pub fn refresh(&self) {
+        self.send(Command::Refresh);
     }
 
     /// What the thread has reported since the last call. Never waits.
@@ -183,6 +191,7 @@ fn run(
                     });
                 }
                 Ok(Command::Forget(window)) => placer.forget(window),
+                Ok(Command::Refresh) => {}
                 Ok(Command::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
                 Err(mpsc::TryRecvError::Empty) => break,
             }
