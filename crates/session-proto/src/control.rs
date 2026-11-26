@@ -169,6 +169,131 @@ impl Approval {
     }
 }
 
+/// Most bytes of `ApprovalRequest.bytes`: a write a person has to allow
+/// ([`SEND_ASK_MAX`], or a command line of [`RUN_COMMAND_MAX`]) with the
+/// paste brackets and the carriage return the daemon adds.
+pub const APPROVAL_BYTES_MAX: usize = SEND_ASK_MAX + 64;
+/// How long a client's approval prompt takes no key after it opened, so
+/// that typing meant for a pane cannot answer it.
+pub const APPROVAL_KEY_DELAY_MS: u64 = 500;
+
+/// What an `ApprovalRequest` asks a person to allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ApprovalKind {
+    /// Bytes for a pane (`PaneSend`), written as they are or as a paste.
+    Send {
+        /// How the caller asked for them to be written.
+        mode: SendMode,
+    },
+    /// A command line typed at a pane's prompt (`PaneRun`).
+    Run,
+    /// A token that writes without asking. No daemon of this version asks
+    /// this.
+    MintToken,
+}
+
+/// A person's answer to an `ApprovalRequest`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ApprovalChoice {
+    /// This one write.
+    Once,
+    /// This write and the later ones of the same program to the same pane,
+    /// until the program disconnects or the pane's program ends. Read as
+    /// [`ApprovalChoice::Deny`] when the request did not offer it.
+    Session,
+    /// No.
+    Deny,
+}
+
+/// Why the daemon closed an approval prompt (`ApprovalClosed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ApprovalEnd {
+    /// An answer was taken.
+    Answered,
+    /// Nobody answered in time.
+    TimedOut,
+    /// The program that asked withdrew the request or disconnected.
+    Cancelled,
+    /// The pane closed or its program ended.
+    PaneGone,
+    /// The session ended, the control calls were turned off, the daemon
+    /// stops, or this client may no longer answer.
+    Ended,
+}
+
+/// Shows bytes that a program wants to type, for a person to read:
+/// printable text as it is, and everything that a terminal would act on,
+/// hide or turn around in a visible escaped form. Control characters
+/// (C0, DEL, C1) and escape sequences become `\x1b`, `\r`, `\n`, `\t` or
+/// `\xNN`; invisible and direction-changing characters become `\u{...}`;
+/// bytes that are not UTF-8 become `\xNN`; a backslash is doubled so that
+/// nothing printed can pass for an escape. The result holds no control
+/// character at all.
+#[must_use]
+pub fn shown_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() + bytes.len() / 4);
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (good, bad) = match std::str::from_utf8(rest) {
+            Ok(s) => (s, &[][..]),
+            Err(e) => {
+                let (a, b) = rest.split_at(e.valid_up_to());
+                // The prefix was checked just above.
+                (std::str::from_utf8(a).unwrap_or_default(), b)
+            }
+        };
+        for c in good.chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '\r' => out.push_str("\\r"),
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 || c as u32 == 0x7F => {
+                    let _ = write!(out, "\\x{:02x}", c as u32);
+                }
+                c if (0x80..0xA0).contains(&(c as u32)) || hidden(c) => {
+                    let _ = write!(out, "\\u{{{:x}}}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        if bad.is_empty() {
+            break;
+        }
+        // One byte that does not start valid UTF-8, then go on after it.
+        let _ = write!(out, "\\x{:02x}", bad[0]);
+        rest = &bad[1..];
+    }
+    out
+}
+
+/// Characters that draw nothing, join or split what is around them, or
+/// change the direction of text: never shown as themselves in a prompt.
+const fn hidden(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD          // soft hyphen
+        | 0x034F        // combining grapheme joiner
+        | 0x061C        // Arabic letter mark
+        | 0x115F | 0x1160 // Hangul fillers
+        | 0x17B4 | 0x17B5
+        | 0x180B..=0x180F // Mongolian selectors and vowel separator
+        | 0x200B..=0x200F // zero widths, LRM, RLM
+        | 0x2028..=0x202E // separators, embeddings, overrides
+        | 0x205F..=0x206F // spaces, invisible operators, isolates
+        | 0x3164        // Hangul filler
+        | 0xFE00..=0xFE0F // variation selectors
+        | 0xFEFF        // byte order mark
+        | 0xFFA0
+        | 0xFFF0..=0xFFFB // specials, interlinear annotation
+        | 0x1D173..=0x1D17A
+        | 0xE0000..=0xE0FFF // tags, variation selectors supplement
+    ) || matches!(
+        c as u32,
+        0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD
+    )
+}
+
 /// Which rows a `PaneCapture` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CaptureWhat {
@@ -399,6 +524,93 @@ mod tests {
             "read_screen,read_history,write_ask,write"
         );
         assert_eq!(Rights(0xF0 | Rights::WRITE).names(), "write");
+    }
+
+    /// Nothing a terminal acts on, hides or turns around is left in what
+    /// a prompt shows.
+    fn plain(shown: &str) -> bool {
+        shown.chars().all(|c| !c.is_control() && !hidden(c))
+    }
+
+    #[test]
+    fn shown_bytes_escape_every_control_character() {
+        // Every C0 control and DEL.
+        for b in (0u8..0x20).chain([0x7F]) {
+            let got = shown_bytes(&[b]);
+            let want = match b {
+                b'\r' => "\\r".to_owned(),
+                b'\n' => "\\n".to_owned(),
+                b'\t' => "\\t".to_owned(),
+                _ => format!("\\x{b:02x}"),
+            };
+            assert_eq!(got, want, "0x{b:02x}");
+        }
+        // Every C1 control, as UTF-8 and as a lone byte.
+        for c in 0x80u32..0xA0 {
+            let ch = char::from_u32(c).unwrap();
+            let mut buf = [0; 4];
+            assert_eq!(
+                shown_bytes(ch.encode_utf8(&mut buf).as_bytes()),
+                format!("\\u{{{c:x}}}")
+            );
+            assert_eq!(shown_bytes(&[c as u8]), format!("\\x{c:02x}"));
+        }
+    }
+
+    #[test]
+    fn shown_bytes_table() {
+        let table: &[(&[u8], &str)] = &[
+            (b"ls -la", "ls -la"),
+            (b"echo hi\r", "echo hi\\r"),
+            (b"\x1b[200~make\x1b[201~\r", "\\x1b[200~make\\x1b[201~\\r"),
+            (b"\x1b]52;c;aGk=\x07", "\\x1b]52;c;aGk=\\x07"),
+            (b"a\\x1b", "a\\\\x1b"),
+            (
+                "caf\u{e9} \u{65e5}\u{672c}".as_bytes(),
+                "caf\u{e9} \u{65e5}\u{672c}",
+            ),
+            (
+                "rm -rf /\u{202e}gpj.txt".as_bytes(),
+                "rm -rf /\\u{202e}gpj.txt",
+            ),
+            ("a\u{200b}b".as_bytes(), "a\\u{200b}b"),
+            ("\u{feff}x".as_bytes(), "\\u{feff}x"),
+            ("\u{2066}x\u{2069}".as_bytes(), "\\u{2066}x\\u{2069}"),
+            (b"\xff\xfe ok \xc3", "\\xff\\xfe ok \\xc3"),
+            (b"\xe2\x80", "\\xe2\\x80"),
+        ];
+        for (bytes, want) in table {
+            assert_eq!(&shown_bytes(bytes), want, "{bytes:?}");
+        }
+        for c in (0x202A..=0x202E)
+            .chain(0x2066..=0x2069)
+            .chain(0x200B..=0x200F)
+            .chain([0xFEFF])
+        {
+            let ch = char::from_u32(c).unwrap();
+            assert_eq!(
+                shown_bytes(ch.to_string().as_bytes()),
+                format!("\\u{{{c:x}}}")
+            );
+        }
+    }
+
+    #[test]
+    fn shown_bytes_leave_nothing_plain_in_any_byte_string() {
+        // Every single byte, every pair of bytes, and a long line.
+        for a in 0u8..=255 {
+            assert!(plain(&shown_bytes(&[a])), "{a}");
+            for b in 0u8..=255 {
+                assert!(plain(&shown_bytes(&[a, b])), "{a} {b}");
+            }
+        }
+        let line: Vec<u8> = (0..4096u32).map(|i| (i * 37 % 256) as u8).collect();
+        let shown = shown_bytes(&line);
+        assert!(plain(&shown));
+        assert!(shown.len() >= line.len());
+        // A long line of text is shown whole, not cut.
+        let text = "x".repeat(4096);
+        assert_eq!(shown_bytes(text.as_bytes()), text);
     }
 
     #[test]

@@ -524,6 +524,9 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::PaneWait { .. }
             | ControlMsg::PaneRun { .. }
             | ControlMsg::ControlKick { .. }
+            // A person's answer to a program's write (the actor counts it
+            // only from the client that was asked).
+            | ControlMsg::ApprovalAnswer { .. }
             // The owner asks for the state of sharing with other accounts.
             | ControlMsg::SharingStatusRequest => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
@@ -590,6 +593,8 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::PaneRows { .. }
             | ControlMsg::PaneWaited { .. }
             | ControlMsg::PaneRan { .. }
+            | ControlMsg::ApprovalRequest { .. }
+            | ControlMsg::ApprovalClosed { .. }
             | ControlMsg::ControlNotice { .. }
             | ControlMsg::SharingStatus { .. } => false,
             ControlMsg::Paired { .. }
@@ -711,6 +716,7 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         // Answers to questions a guest is never asked.
         | ControlMsg::ClipboardAnswer { .. }
         | ControlMsg::ConfirmAnswer { .. }
+        | ControlMsg::ApprovalAnswer { .. }
         // The owner's settings, events, hooks, notifications, relay,
         // secrets, audit log, tmux and window hand-over.
         | ControlMsg::ListProfiles
@@ -819,6 +825,8 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneRows { .. }
         | ControlMsg::PaneWaited { .. }
         | ControlMsg::PaneRan { .. }
+        | ControlMsg::ApprovalRequest { .. }
+        | ControlMsg::ApprovalClosed { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
         | ControlMsg::PairedVia { .. }
@@ -904,6 +912,7 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::Resurrect { .. }
         | ControlMsg::ClipboardAnswer { .. }
         | ControlMsg::ConfirmAnswer { .. }
+        | ControlMsg::ApprovalAnswer { .. }
         | ControlMsg::ListProfiles
         | ControlMsg::HookCall { .. }
         | ControlMsg::NotifyTest { .. }
@@ -997,6 +1006,8 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneRows { .. }
         | ControlMsg::PaneWaited { .. }
         | ControlMsg::PaneRan { .. }
+        | ControlMsg::ApprovalRequest { .. }
+        | ControlMsg::ApprovalClosed { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
         | ControlMsg::PairedVia { .. }
@@ -1132,6 +1143,9 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::PaneWaited { .. }
             | ControlMsg::PaneRan { .. }
             | ControlMsg::ControlNotice { .. }
+            // A program's write that a person of the owner allows.
+            | ControlMsg::ApprovalRequest { .. }
+            | ControlMsg::ApprovalClosed { .. }
             // Who else the owner shares with.
             | ControlMsg::SharingStatus { .. } => false,
             // Devices, services and sync: answers and pushes.
@@ -1184,6 +1198,7 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::BlobRequest { .. }
             | ControlMsg::ClipboardAnswer { .. }
             | ControlMsg::ConfirmAnswer { .. }
+            | ControlMsg::ApprovalAnswer { .. }
             | ControlMsg::ListProfiles
             | ControlMsg::EventsSubscribe { .. }
             | ControlMsg::WatchRequest(_)

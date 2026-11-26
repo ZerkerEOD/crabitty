@@ -16,7 +16,8 @@ use crabitty_session_proto::command::{
     CommandRec, CommandRows, CommandState, MarkLevel, Refusal, RowsLost,
 };
 use crabitty_session_proto::control::{
-    Approval, ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode, WaitResult,
+    Approval, ApprovalKind, ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode,
+    WaitResult,
 };
 use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
 use crabitty_session_proto::msg::{
@@ -689,7 +690,35 @@ fn capped() -> Vec<Capped> {
         c("ControlNotice.controls[].token", 64, false, |n| {
             notice(vec![control_info(0, Some(n))])
         }),
+        c("ApprovalRequest.label", 64, false, |n| {
+            approval_request("l".repeat(n), None, Vec::new())
+        }),
+        c("ApprovalRequest.token", 64, false, |n| {
+            approval_request(String::new(), Some("t".repeat(n)), Vec::new())
+        }),
+        c("ApprovalRequest.bytes", 4096 + 64, false, |n| {
+            approval_request(String::new(), None, vec![b'b'; n])
+        }),
     ]
+}
+
+fn approval_request(label: String, token: Option<String>, bytes: Vec<u8>) -> ControlMsg {
+    ControlMsg::ApprovalRequest {
+        id: 1,
+        control: 2,
+        label,
+        pid: None,
+        uid: None,
+        transport: ControlTransport::Local,
+        token,
+        pane: Some(PaneId(3)),
+        kind: ApprovalKind::Run,
+        bytes,
+        sha256: [0; 32],
+        replay_of: None,
+        may_grant: true,
+        expires_ms: 4,
+    }
 }
 
 fn row(n: usize) -> RowText {
@@ -907,6 +936,8 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "PaneSent",
         "PaneCapture",
         "ControlKick",
+        "ApprovalAnswer",
+        "ApprovalClosed",
         // Bounded by the message's cap; the daemon answers a value it does
         // not allow with `CallError`.
         "PaneRead",
@@ -1118,7 +1149,6 @@ fn every_unassigned_kind_on_every_lane_closes() {
         .chain(0xC2..=0xCF)
         .chain(0xD3..=0xD3)
         .chain(0xD6..=0xDF)
-        .chain(0xF0..=0xF2)
         .chain(0xF5..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
@@ -1193,6 +1223,9 @@ fn feature_of(name: &str) -> u64 {
         "PaneWaited",
         "PaneRun",
         "PaneRan",
+        "ApprovalRequest",
+        "ApprovalAnswer",
+        "ApprovalClosed",
         "ControlNotice",
         "ControlKick",
     ];

@@ -176,6 +176,9 @@ const MAY_NOT_SEND: &[&str] = &[
     "PaneWaited",
     "PaneRun",
     "PaneRan",
+    "ApprovalRequest",
+    "ApprovalAnswer",
+    "ApprovalClosed",
     "ControlNotice",
     "ControlKick",
     "SharingStatusRequest",
@@ -357,6 +360,9 @@ const IS_NEVER_SENT: &[&str] = &[
     "PaneWaited",
     "PaneRun",
     "PaneRan",
+    "ApprovalRequest",
+    "ApprovalAnswer",
+    "ApprovalClosed",
     "ControlNotice",
     "ControlKick",
     "SharingStatusRequest",
@@ -508,6 +514,13 @@ fn the_two_directions_fit_together() {
         assert!(IS_NEVER_SENT.contains(&request), "{request}");
         assert!(MAY_NOT_SEND.contains(&answer), "{answer}");
     }
+    // A guest is never asked to allow a write and may never answer one.
+    for name in ["ApprovalRequest", "ApprovalClosed"] {
+        assert!(IS_NEVER_SENT.contains(&name), "{name}");
+    }
+    assert!(MAY_NOT_SEND.contains(&"ApprovalAnswer"));
+    // Nor may a control connection: it never answers a prompt.
+    assert!(!CONTROL_MAY_SEND.contains(&"ApprovalAnswer"));
 }
 
 #[test]

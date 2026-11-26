@@ -420,6 +420,11 @@ pub struct OutboundGate {
     clipboard_bytes: usize,
     notify: VecDeque<Instant>,
     confirm: Option<(u64, Instant)>,
+    /// An approval prompt is open (session-control 6.3): it shares the
+    /// one-at-a-time gate with `ConfirmRequest`, so a plugin's question
+    /// and a program's write are never asked together. The daemon closes
+    /// every approval prompt it opens (`ApprovalClosed`).
+    approval: Option<(u64, Instant)>,
     clip_read: Option<(u64, Instant)>,
 }
 
@@ -432,6 +437,7 @@ impl OutboundGate {
             clipboard_bytes: l.clipboard_bytes,
             notify: VecDeque::new(),
             confirm: None,
+            approval: None,
             clip_read: None,
         }
     }
@@ -463,10 +469,21 @@ impl OutboundGate {
                 self.notify.push_back(now);
             }
             ControlMsg::ConfirmRequest(p) => {
-                if !Self::open(&mut self.confirm, now) {
+                if !Self::open(&mut self.confirm, now) || !Self::open(&mut self.approval, now) {
                     return Err(Dropped::ConfirmBusy);
                 }
                 self.confirm = Some((p.id, now));
+            }
+            ControlMsg::ApprovalRequest { id, .. } => {
+                if !Self::open(&mut self.confirm, now) || !Self::open(&mut self.approval, now) {
+                    return Err(Dropped::ConfirmBusy);
+                }
+                self.approval = Some((*id, now));
+            }
+            ControlMsg::ApprovalClosed { id, .. } => {
+                if self.approval.is_some_and(|(a, _)| a == *id) {
+                    self.approval = None;
+                }
             }
             ControlMsg::ClipboardRead { id, .. } => {
                 if !Self::open(&mut self.clip_read, now) {
@@ -947,6 +964,53 @@ mod tests {
         assert_eq!(g.admit(&notify(), t + ms(31)), Err(Dropped::NotifyRate));
         assert_eq!(g.admit(&notify(), t + ms(59_000)), Err(Dropped::NotifyRate));
         assert_eq!(g.admit(&notify(), t + ms(60_000)), Ok(()));
+    }
+
+    fn approval(id: u64) -> ControlMsg {
+        use crabitty_session_proto::control::{ApprovalKind, ControlTransport};
+        ControlMsg::ApprovalRequest {
+            id,
+            control: 1,
+            label: String::new(),
+            pid: None,
+            uid: None,
+            transport: ControlTransport::Local,
+            token: None,
+            pane: Some(PaneId(1)),
+            kind: ApprovalKind::Run,
+            bytes: b"x\r".to_vec(),
+            sha256: [0; 32],
+            replay_of: None,
+            may_grant: false,
+            expires_ms: 0,
+        }
+    }
+
+    fn approval_closed(id: u64) -> ControlMsg {
+        ControlMsg::ApprovalClosed {
+            id,
+            why: crabitty_session_proto::control::ApprovalEnd::Answered,
+        }
+    }
+
+    #[test]
+    fn a_plugin_question_and_an_approval_prompt_are_never_open_together() {
+        let mut g = OutboundGate::new(&Limits::default());
+        let t = t0();
+        assert_eq!(g.admit(&approval(1), t), Ok(()));
+        assert_eq!(g.admit(&confirm(1), t), Err(Dropped::ConfirmBusy));
+        assert_eq!(g.admit(&approval(2), t), Err(Dropped::ConfirmBusy));
+        // Closing another prompt changes nothing; closing this one reopens.
+        assert_eq!(g.admit(&approval_closed(9), t), Ok(()));
+        assert_eq!(g.admit(&confirm(1), t), Err(Dropped::ConfirmBusy));
+        assert_eq!(g.admit(&approval_closed(1), t), Ok(()));
+        assert_eq!(g.admit(&confirm(1), t), Ok(()));
+        assert_eq!(g.admit(&approval(2), t), Err(Dropped::ConfirmBusy));
+        g.answered(&ControlMsg::ConfirmAnswer {
+            id: 1,
+            choice: ConfirmChoice::Decline,
+        });
+        assert_eq!(g.admit(&approval(2), t), Ok(()));
     }
 
     #[test]
