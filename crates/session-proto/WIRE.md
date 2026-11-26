@@ -722,7 +722,7 @@ in `TokenMinted`, and never logged.
 - `TextScope`: 0 `New` (what is written after the call arrived, a wrapped line read as one), 1 `Screen` (the screen shown, now and after each change)
 - `WaitResult`: 0 `Prompt`, 1 `CommandEnded(CommandRec)`, 2 `Text(row: u64)` (the row id where the text starts), 3 `Silence(quiet_ms: u64)`, 4 `Exit(code: Option<i32>)`, 5 `TimedOut`
 - `OutputPartial`: 0 `AltScreen`, 1 `Evicted`, 2 `Erased`, 3 `Untracked`
-- `ControlTransport`: 0 `Local`, 1 `Ssh`, 2 `Tls`, 3 `Broker`
+- `ControlTransport`: 0 `Local`, 1 `Ssh`, 2 `Tls`, 3 `Broker`, 4 `Plugin` (a plugin inside the daemon asks; only in `ApprovalRequest`, where `label` is the plugin's name from its manifest, `control` is 0 and `pid`, `uid` and `token` are absent)
 - `ControlInfo`: `control: u64`, `label: String` (≤ 64; the caller's own words about itself, shown as a claim), `pid: Option<u32>`, `uid: Option<u32>` (both read from a local connection by the daemon), `transport: ControlTransport`, `rights: Rights`, `token: Option<String>` (≤ 64; a token's name, never the token), `opened_ms: u64`, `writes: u32`, `last_write_ms: Option<u64>`, `session_grants: u16`
 
 **Sharing** (feature `SHARING`). The owner of a daemon may let other

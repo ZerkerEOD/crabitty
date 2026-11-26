@@ -1826,3 +1826,36 @@ fn non_minimal_varints_decode_and_re_encode_minimally() {
         assert_eq!(out[8..], [epoch as u8]);
     }
 }
+
+/// A plugin of the daemon asks (session-control 11): the new transport
+/// value goes over the wire and back, and stays the last value.
+#[test]
+fn an_approval_request_from_a_plugin_of_the_daemon_round_trips() {
+    let mut c = approval_request("Agents".into(), None, b"make\r".to_vec());
+    if let ControlMsg::ApprovalRequest {
+        control,
+        transport,
+        replay_of,
+        may_grant,
+        kind,
+        ..
+    } = &mut c
+    {
+        *control = 0;
+        *transport = ControlTransport::Plugin;
+        *replay_of = Some(PaneId(3));
+        *may_grant = false;
+        *kind = ApprovalKind::Send {
+            mode: SendMode::Raw,
+        };
+    }
+    assert!(accepted(&c));
+    // The value after the last one is refused.
+    let mut wire = raw_msg(&c);
+    let at = wire
+        .windows(3)
+        .position(|w| w == [0, 0, 4])
+        .expect("pid, uid, then the transport");
+    wire[at + 2] = 5;
+    assert!(decode(&wire, EVERY_BIT).is_err());
+}

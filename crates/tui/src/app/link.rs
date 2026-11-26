@@ -248,6 +248,9 @@ pub struct ApprovalView {
     /// The text repeats what the terminal showed a program a moment ago:
     /// the number of the pane it was shown from.
     pub replay_of: Option<u64>,
+    /// A plugin of the session daemon asks; `label` is then its name from
+    /// its manifest, not a program's claim.
+    pub plugin: bool,
 }
 
 impl std::fmt::Debug for ApprovalView {

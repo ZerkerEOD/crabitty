@@ -243,6 +243,8 @@ impl Prompt {
     const fn too_small_text(&self) -> &'static str {
         if self.is_mint() {
             TOO_SMALL_MINT
+        } else if self.view.plugin {
+            TOO_SMALL_PLUGIN
         } else {
             TOO_SMALL
         }
@@ -322,10 +324,16 @@ impl Prompt {
                 head.extend(wrap(&l, cols));
             }
         } else {
-            let mut who = format!(
-                " A program that says it is \"{}\"",
-                status::clip(&v.label, 64)
-            );
+            let mut who = if v.plugin {
+                // The name from the plugin's manifest, put there by the
+                // daemon: not a string the plugin sent.
+                format!(" The plugin \"{}\"", status::clip(&v.label, 64))
+            } else {
+                format!(
+                    " A program that says it is \"{}\"",
+                    status::clip(&v.label, 64)
+                )
+            };
             if let Some(t) = &v.token {
                 who.push_str(&format!(" (token {})", status::clip(t, 64)));
             }
@@ -355,7 +363,8 @@ impl Prompt {
             );
             // A held write says where its text came from; the sentence
             // is part of what has to fit.
-            for l in [Some(who), Some(what), v.replay_of.map(replayed), Some(size)]
+            let replay = v.replay_of.map(|from| replayed(from, v.plugin));
+            for l in [Some(who), Some(what), replay, Some(size)]
                 .into_iter()
                 .flatten()
             {
@@ -393,15 +402,21 @@ impl Prompt {
 
 /// The sentence of a write the replay guard held: the text came from the
 /// screen of pane `from` and goes back in as typing.
-fn replayed(from: u64) -> String {
+fn replayed(from: u64, plugin: bool) -> String {
+    let who = if plugin { "plugin" } else { "program" };
     format!(
-        " The terminal showed this text to the program a moment ago, in pane {from}, \
-         and now it comes back as typing; text on a screen can steer a program."
+        " The terminal showed this text to the {who} a moment ago, in pane {from}, \
+         and now it comes back as typing; text on a screen can steer a {who}."
     )
 }
 
 /// What the band says when it has no room for the text.
 const TOO_SMALL: &str = " A program asks to type into a pane. This window is too small to show what it \
+     would type, so it cannot be allowed here. Make the window larger, or press d to deny.";
+
+/// What the band says for a plugin's write when it has no room for the
+/// text.
+const TOO_SMALL_PLUGIN: &str = " A plugin asks to type into a pane. This window is too small to show what it \
      would type, so it cannot be allowed here. Make the window larger, or press d to deny.";
 
 /// What the band says for a token when it has no room for the text.

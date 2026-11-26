@@ -461,6 +461,10 @@ pub enum ControlTransport {
     Tls,
     /// Through the hosted broker.
     Broker,
+    /// Not a connection: a plugin that runs inside the session daemon
+    /// (only in an `ApprovalRequest`, whose `label` is then the plugin's
+    /// name from its manifest; never in a [`ControlInfo`]).
+    Plugin,
 }
 
 /// One control attachment as the clients of its session see it.

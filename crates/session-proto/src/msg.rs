@@ -2042,10 +2042,13 @@ pub enum ControlMsg {
     ApprovalRequest {
         /// The request's id; the answer repeats it.
         id: u64,
-        /// The control attachment that asks.
+        /// The control attachment that asks (0 for a token request and for
+        /// a plugin of the daemon).
         control: u64,
         /// What the program calls itself: a claim, not an identity
-        /// (sanitised, at most [`crate::control::LABEL_MAX`] bytes).
+        /// (sanitised, at most [`crate::control::LABEL_MAX`] bytes). With
+        /// [`ControlTransport::Plugin`], the plugin's name from its
+        /// manifest.
         label: String,
         /// The process on the other end of a local connection.
         pid: Option<u32>,
@@ -2065,7 +2068,7 @@ pub enum ControlMsg {
         /// SHA-256 of `bytes`, as the access log will hold it.
         sha256: [u8; 32],
         /// The pane these bytes were read from a moment ago, when the
-        /// daemon noticed (always `None` in this version).
+        /// daemon's replay guard held the write.
         replay_of: Option<PaneId>,
         /// "Allow for this session" may be offered.
         may_grant: bool,

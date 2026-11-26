@@ -408,10 +408,18 @@ impl ApprovalState {
             .wire_pane
             .map_or_else(|| "a pane".to_owned(), |n| format!("pane {n}"));
         let mint = self.is_mint();
+        let plugin = p.transport == ControlTransport::Plugin && !mint;
         let mut who = if mint {
             // A token request carries no label of the program's own: who
             // asks is the connection.
             "A program".to_owned()
+        } else if plugin {
+            // A plugin of the session daemon: the daemon put the name from
+            // the plugin's manifest here, not a string the plugin sent.
+            format!(
+                "The plugin \u{201c}{}\u{201d}",
+                clip(&shown_bytes(p.label.as_bytes()), NAME_SHOWN)
+            )
         } else {
             format!(
                 "A program that says it is \u{201c}{}\u{201d}",
@@ -462,12 +470,7 @@ impl ApprovalState {
             )
         };
         // The in-terminal prompt's words for the replay guard.
-        let replay = p.replay_of.map(|n| {
-            format!(
-                "The terminal showed this text to the program a moment ago, in pane {n}, \
-                 and now it comes back as typing; text on a screen can steer a program."
-            )
-        });
+        let replay = p.replay_of.map(|n| replayed_words(n, plugin));
         let awake = self.awake(now);
         let pausing = self
             .armed
@@ -508,6 +511,8 @@ impl ApprovalState {
             id: p.id,
             title: if mint {
                 format!("{product}: a program asks for a token that lets it type without asking")
+            } else if plugin {
+                format!("{product}: a plugin asks to type into this window")
             } else {
                 format!("{product}: a program asks to type into this window")
             },
@@ -656,7 +661,19 @@ pub const fn transport_words(t: ControlTransport) -> &'static str {
         ControlTransport::Ssh => "over SSH",
         ControlTransport::Tls => "from a paired device",
         ControlTransport::Broker => "through the relay",
+        ControlTransport::Plugin => "run by the session daemon",
     }
+}
+
+/// The sentence of a held write: the terminal showed its text a moment
+/// ago in pane `pane` (`plugin`: to a plugin, else to a program).
+#[must_use]
+pub fn replayed_words(pane: u64, plugin: bool) -> String {
+    let who = if plugin { "plugin" } else { "program" };
+    format!(
+        "The terminal showed this text to the {who} a moment ago, in pane {pane}, \
+         and now it comes back as typing; text on a screen can steer a {who}."
+    )
 }
 
 /// The one quiet line a window shows when the daemon closed its prompt
