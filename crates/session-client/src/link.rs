@@ -392,6 +392,7 @@ impl AttachedSession {
             history_sent: VecDeque::new(),
             lists: 0,
             asks: VecDeque::new(),
+            kicks_errored: VecDeque::new(),
             controls_shown: false,
             last_exit: None,
             exited: std::collections::BTreeSet::new(),
@@ -694,6 +695,11 @@ struct Link {
     /// Requests with one answer sent on this connection and not answered,
     /// oldest first.
     asks: VecDeque<Ask>,
+    /// Kicks an error about the request answered, oldest first (at most
+    /// [`MAX_PENDING_KICKS`]): that error may have answered another
+    /// request (a blob request is answered off the actor's order), so a
+    /// later `Done` with no kick waiting is the kick's real answer.
+    kicks_errored: VecDeque<u64>,
     /// The last list of programs posted was not empty.
     controls_shown: bool,
     /// The exit code of the session's pane that exited last (spec 8.4).
@@ -868,6 +874,7 @@ impl Link {
         if let Some(w) = self.wire.take() {
             w.close();
         }
+        self.kicks_errored.clear();
         for a in std::mem::take(&mut self.asks) {
             if let Ask::Kick(control) = a {
                 self.shared.update(SessionUpdate::ControlKicked {
@@ -1071,9 +1078,20 @@ impl Link {
                         self.stats(|s| s.unknown_dropped += 1);
                     }
                 }
-                // The answer to the oldest request, when it is a kick.
-                C::Done if matches!(self.asks.front(), Some(Ask::Kick(_))) => {
-                    if let Some(Ask::Kick(control)) = self.asks.pop_front() {
+                // Only a kick is answered with `Done` on this connection: the
+                // oldest waiting kick, wherever it stands; with none waiting,
+                // the oldest kick an error answered (that error was not the
+                // kick's, and the person is told what really happened).
+                C::Done
+                    if self.asks.iter().any(|a| matches!(a, Ask::Kick(_)))
+                        || !self.kicks_errored.is_empty() =>
+                {
+                    let waiting = self.asks.iter().position(|a| matches!(a, Ask::Kick(_)));
+                    let control = match waiting.and_then(|i| self.asks.remove(i)) {
+                        Some(Ask::Kick(control)) => Some(control),
+                        _ => self.kicks_errored.pop_front(),
+                    };
+                    if let Some(control) = control {
                         self.shared.update(SessionUpdate::ControlKicked {
                             control,
                             outcome: KickOutcome::Done,
@@ -1362,6 +1380,10 @@ impl Link {
                     };
                     self.shared
                         .update(SessionUpdate::ControlKicked { control, outcome });
+                    if self.kicks_errored.len() >= MAX_PENDING_KICKS {
+                        self.kicks_errored.pop_front();
+                    }
+                    self.kicks_errored.push_back(control);
                     return;
                 }
                 Some(Ask::List) | None => {}
@@ -2200,6 +2222,7 @@ impl Link {
         self.lists = 0;
         // Requests of the lost connection get no answer; the list of
         // programs is the daemon's to send again after the reattach.
+        self.kicks_errored.clear();
         for a in std::mem::take(&mut self.asks) {
             if let Ask::Kick(control) = a {
                 self.shared.update(SessionUpdate::ControlKicked {

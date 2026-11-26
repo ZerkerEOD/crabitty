@@ -337,3 +337,122 @@ fn after_a_lost_connection_the_list_is_empty_until_the_daemon_sends_it() {
         |u| matches!(u, SessionUpdate::Controls(l) if l.len() == 1 && l[0].control == 7),
     );
 }
+
+/// Waits until the link takes a notice again: it is still live.
+fn still_live(link: &crabitty_session_client::AttachedSession, d: &mut support::FakeDaemon) {
+    d.control(ControlMsg::ControlNotice {
+        session: SessionId(1),
+        controls: vec![info(42)],
+    });
+    let mut seen = Vec::new();
+    wait_for(
+        link,
+        &mut seen,
+        T,
+        |u| matches!(u, SessionUpdate::Controls(l) if l.len() == 1 && l[0].control == 42),
+    );
+    assert!(matches!(
+        link.info().state,
+        ConnectionState::Connected { .. }
+    ));
+}
+
+#[test]
+fn an_error_that_was_not_the_kicks_answer_does_not_end_the_link() {
+    let (link, mut d) = attached(Role::ReadWrite);
+    assert!(link.control_kick(5));
+    let _ = d.recv_control(T, |m| matches!(m, ControlMsg::ControlKick { .. }));
+    // As the daemon answers a blob request it does not know, off the
+    // actor's order; then the kick's own answer.
+    d.control(ControlMsg::Error {
+        code: ErrorCode::NotFound,
+        message: "unknown blob".into(),
+        about: ErrorAbout::Request,
+    });
+    d.control(ControlMsg::Done);
+    let mut seen = Vec::new();
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(
+            u,
+            SessionUpdate::ControlKicked {
+                control: 5,
+                outcome: KickOutcome::Done
+            }
+        )
+    });
+    assert_eq!(
+        kicked(&seen),
+        vec![(5, KickOutcome::NotFound), (5, KickOutcome::Done)]
+    );
+    still_live(&link, &mut d);
+}
+
+#[test]
+fn a_done_before_the_lists_answer_goes_to_the_kick() {
+    let (link, mut d) = attached(Role::ReadWrite);
+    link.list_sessions();
+    assert!(link.control_kick(4));
+    let _ = d.recv_control(T, |m| matches!(m, ControlMsg::ControlKick { .. }));
+    d.control(ControlMsg::Done);
+    d.control(ControlMsg::SessionList {
+        sessions: Vec::new(),
+    });
+    let mut seen = Vec::new();
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::Sessions(_))
+    });
+    assert_eq!(kicked(&seen), vec![(4, KickOutcome::Done)]);
+    still_live(&link, &mut d);
+}
+
+#[test]
+fn a_done_with_nothing_waiting_still_closes_the_link() {
+    let (link, mut d) = attached(Role::ReadWrite);
+    d.control(ControlMsg::Done);
+    let mut seen = Vec::new();
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::Connection(ConnectionState::Closed(_)))
+    });
+    assert!(kicked(&seen).is_empty());
+}
+
+#[test]
+fn after_a_lost_connection_no_kick_is_remembered() {
+    let dialer = Arc::new(QueueDialer::default());
+    let dd = dialer.clone();
+    let mut t = timing();
+    t.lost_after = Duration::from_millis(600);
+    let (link, mut d, _w) = attach_with(features::CONTROL, doc(1, 1), Role::ReadWrite, t, |c| {
+        c.set_dialer(dd);
+    });
+    assert!(link.control_kick(5));
+    let _ = d.recv_control(T, |m| matches!(m, ControlMsg::ControlKick { .. }));
+    d.control(ControlMsg::Error {
+        code: ErrorCode::NotFound,
+        message: String::new(),
+        about: ErrorAbout::Request,
+    });
+    let mut seen = Vec::new();
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::ControlKicked { control: 5, .. })
+    });
+    let (t2, mut d2) = pair();
+    dialer.queue.lock().unwrap().push_back(t2);
+    d.close();
+    d2.accept(features::CONTROL);
+    let _ = d2.recv_control(T, |c| matches!(c, ControlMsg::Attach { .. }));
+    d2.attached(doc(1, 1), true);
+    seen.clear();
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(
+            u,
+            SessionUpdate::Connection(ConnectionState::Connected { .. })
+        )
+    });
+    // The first thing on the new connection: a `Done` nobody asked for.
+    d2.control(ControlMsg::Done);
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::Connection(ConnectionState::Closed(_)))
+    });
+    assert!(kicked(&seen).is_empty());
+}
