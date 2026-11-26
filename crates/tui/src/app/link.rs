@@ -245,6 +245,9 @@ pub struct ApprovalView {
     pub bytes: Vec<u8>,
     /// "Allow for this session" may be offered.
     pub may_grant: bool,
+    /// The text repeats what the terminal showed a program a moment ago:
+    /// the number of the pane it was shown from.
+    pub replay_of: Option<u64>,
 }
 
 impl std::fmt::Debug for ApprovalView {
@@ -254,6 +257,7 @@ impl std::fmt::Debug for ApprovalView {
             .field("pane", &self.wire_pane)
             .field("what", &self.what)
             .field("bytes", &self.bytes.len())
+            .field("replay_of", &self.replay_of)
             .finish_non_exhaustive()
     }
 }

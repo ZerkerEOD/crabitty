@@ -590,6 +590,10 @@ pub enum AccessAction {
     /// A write of a control attachment was refused after the pane was
     /// found; the detail names the refusal.
     ControlRefused,
+    /// The replay guard held a write of a control attachment: it repeats
+    /// text served to an outside reader a moment ago. The pane that text
+    /// came from, never the text.
+    ControlHeld,
     /// A client removed a control attachment.
     ControlKick,
     /// A token was made, or a request for one refused (session-control
@@ -647,6 +651,9 @@ pub struct ControlAccess {
     pub text: Option<String>,
     /// The text is longer than what was kept.
     pub text_cut: Option<bool>,
+    /// The replay guard held the write: the pane the text it repeats was
+    /// served from.
+    pub replay_of: Option<u64>,
 }
 
 /// One access-log record (spec 16.5); the hash chain is added by

@@ -76,7 +76,7 @@ pub(crate) struct Sway {
     next: u64,
 }
 
-fn applied(result: Result<(), PlaceError>) -> Part {
+pub(crate) fn applied(result: Result<(), PlaceError>) -> Part {
     if result.is_ok() {
         Part::Applied
     } else {
@@ -86,7 +86,7 @@ fn applied(result: Result<(), PlaceError>) -> Part {
 
 /// Whether a window on `now` is on the workspace `want` names. sway's
 /// tree names a workspace; the name decides.
-fn same_workspace(now: Option<&Workspace>, want: &Workspace) -> bool {
+pub(crate) fn same_workspace(now: Option<&Workspace>, want: &Workspace) -> bool {
     now.is_some_and(|now| now.name == want.name)
 }
 

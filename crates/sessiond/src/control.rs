@@ -23,6 +23,7 @@ use crabitty_vt_core::{Screen, Terminal};
 pub mod approve;
 pub mod calls;
 pub mod tokens;
+pub mod replay;
 
 /// Writes a control attachment may make each second, on average.
 pub const WRITES_PER_SEC: u64 = 2;

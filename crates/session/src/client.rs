@@ -929,6 +929,7 @@ fn update(u: SessionUpdate) -> Option<Update> {
             wire_pane: p.wire_pane,
             bytes: p.bytes,
             may_grant: p.may_grant,
+            replay_of: p.replay_of,
         }),
         SessionUpdate::ApprovalClosed { id } => Update::ApprovalClosed { id },
         SessionUpdate::Connection(s) => Update::Connection(s),
