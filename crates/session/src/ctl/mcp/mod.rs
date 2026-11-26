@@ -873,8 +873,12 @@ fn open(s: &Server, sess: &Sess, label: &str) -> Result<control::Attachment, Ctl
     Ok(att)
 }
 
-/// The pane `target` names in `sess`, from the layout of `link` when it
-/// is fresh or names that id, else from a layout read now.
+/// The pane `target` names in `sess`. A link opened by this very call
+/// (`fresh`) resolves from its own layout; so does a pane id the link's
+/// layout holds. Positions, tab-relative targets, the default pane and an
+/// id the layout lacks are resolved from a layout read now, through a
+/// short-lived attachment on a connection of its own; that layout then
+/// replaces the link's, so an id seen once resolves from the link after.
 fn resolve_pane(
     s: &Server,
     link: &Link,
@@ -895,16 +899,16 @@ fn resolve_pane(
         },
         other => other,
     };
+    let cached = link.layout();
     let known_id = match (t.tab, t.pane) {
-        (None, Some(PaneSel::Id(id))) => link.layout.panes.iter().any(|f| f.pane.0 == id),
+        (None, Some(PaneSel::Id(id))) => cached.panes.iter().any(|f| f.pane.0 == id),
         _ => false,
     };
     if fresh || known_id {
-        return control::resolve_pane(&link.layout, Some(&t), None).map_err(not_found);
+        return control::resolve_pane(&cached, Some(&t), None).map_err(not_found);
     }
-    // Positions and the active pane as they are now: a short-lived
-    // attachment reads the layout and is closed at once.
     let att = open(s, sess, label)?;
+    link.set_layout(att.layout.clone());
     control::resolve_pane(&att.layout, Some(&t), None).map_err(not_found)
 }
 
@@ -942,6 +946,12 @@ fn session_list(s: &Server, label: &str) -> Result<Value, CtlError> {
         s.setup.want(),
         label,
     )?;
+    {
+        let links = locked(&s.links);
+        for (id, l) in &layouts {
+            links.refresh(SessionId(*id), label, l);
+        }
+    }
     let mut live: Vec<SessionInfo> = list.into_iter().filter(|x| !x.dormant).collect();
     live.sort_by(|a, b| a.name.cmp(&b.name));
     let positions: HashMap<u64, Vec<control::PanePos>> = layouts
@@ -1002,7 +1012,10 @@ fn pane_tool(
             }
         }
     };
-    let r = (|| {
+    // What fails before a call goes out on the link (the resolution's own
+    // connection, the own-pane rule) is this call's error only: the link
+    // did nothing wrong and stays.
+    let ready = (|| {
         let pane = resolve_pane(s, &link, fresh, &sess, target, label)?;
         *named = Some(pane);
         if tools::writes_call(call)
@@ -1016,9 +1029,18 @@ fn pane_tool(
                     .into(),
             });
         }
-        let mut caller = LinkCaller(Arc::clone(&link));
-        run_on(&mut caller, pane, call, cancel)
+        Ok(pane)
     })();
+    let pane = match ready {
+        Ok(p) => p,
+        Err(e) => {
+            locked(&s.links).release(&link, false);
+            return Err(e);
+        }
+    };
+    // Only an error of the link's own call ends the link.
+    let mut caller = LinkCaller(Arc::clone(&link));
+    let r = run_on(&mut caller, pane, call, cancel);
     let dead = matches!(&r, Err(e) if link::ends_link(e));
     locked(&s.links).release(&link, dead);
     r

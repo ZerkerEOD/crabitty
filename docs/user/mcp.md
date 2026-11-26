@@ -86,8 +86,3 @@ and capabilities. For hosts that have not moved to it, it also answers the hands
 revisions 2025-11-25 and 2025-06-18 (`initialize`) and then serves the same tools. In that older
 form `--confirm` asks nothing (the server never sends a request to a host); the session's prompt
 is unchanged.
-
-What was not checked: the 2025-06-18 pages themselves (only the change list of 2025-11-25 was
-read; the server sends nothing that revision added), whether a line holding a JSON array (a
-batch) is allowed (the server refuses it), and which hosts speak which revision. The server was
-not tried with any particular host.

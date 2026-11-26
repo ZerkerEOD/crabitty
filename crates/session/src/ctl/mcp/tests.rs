@@ -2083,7 +2083,7 @@ struct SlowPort {
     out: std::collections::VecDeque<ControlMsg>,
 }
 
-fn fake_layout() -> crabitty_session_proto::layout::LayoutDoc {
+fn fake_layout_of(ids: &[u64]) -> crabitty_session_proto::layout::LayoutDoc {
     use crabitty_session_proto::ids::{Instance, SessionId, TabId};
     use crabitty_session_proto::layout::{LayoutDoc, Node, PaneFacts, Progress, TabDoc};
     LayoutDoc {
@@ -2107,17 +2107,43 @@ fn fake_layout() -> crabitty_session_proto::layout::LayoutDoc {
         }],
         active_tab: TabId(1),
         tray: vec![],
-        panes: vec![PaneFacts {
-            pane: PaneId(5),
-            instance: Instance(1),
-            profile: None,
-            program: "sh".into(),
-            integrated: true,
-            exited: None,
-            command_since_ms: None,
-            program_running: None,
-            monitor_activity: false,
-            monitor_silence_s: 0,
+        panes: ids
+            .iter()
+            .map(|id| PaneFacts {
+                pane: PaneId(*id),
+                instance: Instance(1),
+                profile: None,
+                program: "sh".into(),
+                integrated: true,
+                exited: None,
+                command_since_ms: None,
+                program_running: None,
+                monitor_activity: false,
+                monitor_silence_s: 0,
+            })
+            .collect(),
+    }
+}
+
+fn fake_layout() -> crabitty_session_proto::layout::LayoutDoc {
+    fake_layout_of(&[5])
+}
+
+fn fake_sessions() -> ControlMsg {
+    ControlMsg::SessionList {
+        sessions: vec![crabitty_session_proto::msg::SessionInfo {
+            id: crabitty_session_proto::ids::SessionId(1),
+            name: "s".into(),
+            tabs: 1,
+            panes: 1,
+            cols: 80,
+            rows: 24,
+            policy: crabitty_session_proto::intent::SizePolicy::default(),
+            clients: 1,
+            created_ms: 0,
+            last_attached_ms: None,
+            dormant: false,
+            tmux: false,
         }],
     }
 }
@@ -2244,4 +2270,242 @@ fn a_panic_and_a_long_line_end_the_server_without_a_cut_line() {
     assert!(m.err.text().contains("over 1 MiB"), "{}", m.err.text());
     assert!(m.all.lock().unwrap().is_empty());
     let _ = Ordering::Relaxed;
+}
+
+// ------------------------------------------------------------ links
+
+/// How the script fails the next `ControlOpen`.
+#[derive(Clone, Copy, Debug)]
+enum OpenFail {
+    /// The connection is lost.
+    Lost,
+    /// The daemon refuses it.
+    Refused,
+}
+
+/// What the scripted daemon has seen and will do.
+#[derive(Default)]
+struct ScriptState {
+    /// `ControlOpen`s received.
+    opens: usize,
+    /// `PaneWait`s held.
+    held: usize,
+    /// Held waits answer.
+    release: bool,
+    /// The next open fails so.
+    fail_open: Option<OpenFail>,
+    /// The next capture loses its connection.
+    fail_call: bool,
+    /// The panes of the layout of the next open.
+    panes: Vec<u64>,
+}
+
+/// A daemon of one session, scripted.
+struct Script(Arc<Mutex<ScriptState>>);
+
+struct ScriptPort {
+    st: Arc<Mutex<ScriptState>>,
+    out: std::collections::VecDeque<ControlMsg>,
+    held: Vec<u32>,
+    broken: bool,
+}
+
+fn cursor0() -> crabitty_session_proto::control::ReadCursor {
+    crabitty_session_proto::control::ReadCursor {
+        instance: crabitty_session_proto::ids::Instance(1),
+        epoch: 1,
+        row: 0,
+    }
+}
+
+impl CallPort for ScriptPort {
+    fn send(&mut self, m: ControlMsg) -> Result<(), ClientError> {
+        let mut st = self.st.lock().unwrap();
+        match m {
+            ControlMsg::ListSessions { .. } => self.out.push_back(fake_sessions()),
+            ControlMsg::ControlOpen { .. } => {
+                st.opens += 1;
+                match st.fail_open.take() {
+                    Some(OpenFail::Lost) => self.broken = true,
+                    Some(OpenFail::Refused) => self.out.push_back(ControlMsg::Error {
+                        code: crabitty_session_proto::msg::ErrorCode::Forbidden,
+                        message: "refused by the script".into(),
+                        about: crabitty_session_proto::msg::ErrorAbout::Request,
+                    }),
+                    None => self.out.push_back(ControlMsg::ControlOpened {
+                        control: 1,
+                        session: crabitty_session_proto::ids::SessionId(1),
+                        name: "s".into(),
+                        rights: Rights(Rights::READ_SCREEN | Rights::WRITE_ASK),
+                        layout: fake_layout_of(&st.panes),
+                    }),
+                }
+            }
+            ControlMsg::PaneCapture { call, pane, .. } => {
+                if std::mem::take(&mut st.fail_call) {
+                    self.broken = true;
+                } else {
+                    self.out.push_back(ControlMsg::PaneCaptured {
+                        call,
+                        pane,
+                        instance: crabitty_session_proto::ids::Instance(1),
+                        epoch: 1,
+                        first: 0,
+                        rows: vec![],
+                        cursor: (0, 0),
+                        size: (80, 24),
+                        alt_screen: false,
+                        truncated: false,
+                        next: cursor0(),
+                    });
+                }
+            }
+            ControlMsg::PaneWait { call, .. } => {
+                st.held += 1;
+                self.held.push(call);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn next(&mut self, deadline: Instant) -> Result<Option<ControlMsg>, ClientError> {
+        if self.broken {
+            return Err(ClientError::Transport(
+                crabitty_session_transport::TransportError::Io(std::io::Error::other(
+                    "lost by the script",
+                )),
+            ));
+        }
+        if let Some(m) = self.out.pop_front() {
+            return Ok(Some(m));
+        }
+        if self.st.lock().unwrap().release
+            && let Some(call) = self.held.pop()
+        {
+            return Ok(Some(ControlMsg::PaneWaited {
+                call,
+                met: Some(0),
+                result: crabitty_session_proto::control::WaitResult::Prompt,
+                cursor: cursor0(),
+            }));
+        }
+        std::thread::sleep(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(5)),
+        );
+        Ok(None)
+    }
+    fn features(&self) -> u64 {
+        crabitty_session_proto::features::CONTROL | crabitty_session_proto::features::COMMANDS
+    }
+    fn daemon_epoch(&self) -> u64 {
+        1
+    }
+}
+
+impl Connector for Script {
+    fn connect(
+        &self,
+        _: Option<&str>,
+        _: Option<&std::path::Path>,
+        _: bool,
+    ) -> Result<Box<dyn super::super::port::Port>, ClientError> {
+        Err(ClientError::Unsupported("not here"))
+    }
+    fn local_endpoint(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    fn calls(&self, _: Option<&std::path::Path>, _: u64) -> Result<Box<dyn CallPort>, ClientError> {
+        Ok(Box::new(ScriptPort {
+            st: Arc::clone(&self.0),
+            out: std::collections::VecDeque::new(),
+            held: Vec::new(),
+            broken: false,
+        }))
+    }
+}
+
+fn scripted(panes: &[u64]) -> (Arc<Mutex<ScriptState>>, Mcp) {
+    let st = Arc::new(Mutex::new(ScriptState {
+        panes: panes.to_vec(),
+        ..ScriptState::default()
+    }));
+    let dir = crabitty_sessiond::testing::private_root().unwrap();
+    let m = Mcp::start(Setup {
+        connector: Arc::new(Script(Arc::clone(&st))),
+        ..setup_at(&dir)
+    });
+    (st, m)
+}
+
+#[test]
+fn a_failed_resolution_leaves_the_shared_attachment_and_its_calls_alone() {
+    for (fail, name) in [
+        (OpenFail::Lost, "transport"),
+        (OpenFail::Refused, "forbidden"),
+    ] {
+        let (st, mut m) = scripted(&[5]);
+        // A wait in flight on the link.
+        let wait = m.send_call(
+            "pane_wait",
+            json!({ "target": "%5", "until": [{ "prompt": true }] }),
+        );
+        ct::eventually("the wait held", || st.lock().unwrap().held == 1);
+        assert_eq!(st.lock().unwrap().opens, 1);
+        // A default target reads the layout through a second open, which
+        // fails: that call's error only.
+        st.lock().unwrap().fail_open = Some(fail);
+        let v = m.call("pane_capture", json!({}));
+        assert_eq!(err_of(&v), name, "{fail:?}: {v}");
+        assert_eq!(st.lock().unwrap().opens, 2);
+        // The wait still completes on the same link.
+        st.lock().unwrap().release = true;
+        let v = ok_of(m.result(wait, "pane_wait"));
+        assert_eq!(v["met"], "prompt");
+        // And the link serves the next call without a new open.
+        ok_of(m.call("pane_capture", json!({ "target": "%5" })));
+        assert_eq!(st.lock().unwrap().opens, 2, "{fail:?}");
+        let (code, _, err) = m.end();
+        assert_eq!(code, 0, "{err}");
+    }
+}
+
+#[test]
+fn an_error_of_the_links_own_call_ends_it_and_the_next_call_reconnects() {
+    let (st, mut m) = scripted(&[5]);
+    ok_of(m.call("pane_capture", json!({ "target": "%5" })));
+    assert_eq!(st.lock().unwrap().opens, 1);
+    st.lock().unwrap().fail_call = true;
+    let v = m.call("pane_capture", json!({ "target": "%5" }));
+    assert_eq!(err_of(&v), "transport");
+    ok_of(m.call("pane_capture", json!({ "target": "%5" })));
+    assert_eq!(st.lock().unwrap().opens, 2, "a new link");
+    drop(m.end());
+}
+
+#[test]
+fn a_layout_read_later_replaces_the_links_so_an_id_seen_once_is_known() {
+    let (st, mut m) = scripted(&[5]);
+    ok_of(m.call("pane_capture", json!({ "target": "%5" })));
+    assert_eq!(st.lock().unwrap().opens, 1);
+    // A pane the link's first layout lacks: one extra open, then none.
+    st.lock().unwrap().panes = vec![5, 7];
+    let v = ok_of(m.call("pane_capture", json!({ "target": "%7" })));
+    assert_eq!(v["pane"], 7);
+    assert_eq!(st.lock().unwrap().opens, 2);
+    let v = ok_of(m.call("pane_capture", json!({ "target": "%7" })));
+    assert_eq!(v["pane"], 7);
+    assert_eq!(st.lock().unwrap().opens, 2, "straight to the link");
+    // The session list's layouts are kept too.
+    st.lock().unwrap().panes = vec![5, 7, 9];
+    ok_of(m.call("session_list", json!({})));
+    assert_eq!(st.lock().unwrap().opens, 3);
+    let v = ok_of(m.call("pane_capture", json!({ "target": "%9" })));
+    assert_eq!(v["pane"], 9);
+    assert_eq!(st.lock().unwrap().opens, 3);
+    // Positions and the default pane still read a fresh layout each time.
+    ok_of(m.call("pane_capture", json!({})));
+    assert_eq!(st.lock().unwrap().opens, 4);
+    drop(m.end());
 }

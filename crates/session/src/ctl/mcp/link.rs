@@ -51,6 +51,9 @@ enum Cmd {
         reply: Reply,
     },
     Cancel(u32),
+    /// The caller gave up on a cancelled call: its entry goes, and a late
+    /// answer is skipped as one for an unknown call.
+    Forget(u32),
     Close,
 }
 
@@ -77,8 +80,10 @@ pub(crate) struct Link {
     pub control: u64,
     /// The rights granted.
     pub rights: Rights,
-    /// The layout when it opened.
-    pub layout: LayoutDoc,
+    /// The session's layout: from the open, replaced each time a layout
+    /// of the session was read since (a short-lived attachment of a
+    /// resolution, the session list).
+    layout: Mutex<LayoutDoc>,
     /// Calls in flight on it.
     in_flight: AtomicUsize,
     last_used: Mutex<Instant>,
@@ -116,7 +121,7 @@ impl Link {
             label,
             control,
             rights,
-            layout,
+            layout: Mutex::new(layout),
             in_flight: AtomicUsize::new(0),
             last_used: Mutex::new(Instant::now()),
             retiring: AtomicBool::new(false),
@@ -145,6 +150,22 @@ impl Link {
         if let Some(t) = t {
             let _ = t.join();
         }
+    }
+
+    /// The layout as last read.
+    pub(crate) fn layout(&self) -> LayoutDoc {
+        self.layout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keeps `layout`, read just now for this session.
+    pub(crate) fn set_layout(&self, layout: LayoutDoc) {
+        *self
+            .layout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = layout;
     }
 
     fn busy(&self) -> usize {
@@ -191,6 +212,7 @@ impl Caller for LinkCaller {
                         cancelled = Some(Instant::now());
                     }
                     if cancelled.is_some_and(|t| t.elapsed() > CANCEL_WAIT) {
+                        let _ = link.tx.send(Cmd::Forget(call));
                         return Err(CtlError::Cancelled);
                     }
                 }
@@ -249,6 +271,9 @@ fn pump(mut port: Box<dyn CallPort>, rx: &Receiver<Cmd>, alive: &AtomicBool) {
                     {
                         last_sent = Instant::now();
                     }
+                }
+                Cmd::Forget(call) => {
+                    pending.remove(&call);
                 }
                 Cmd::Close => closing = true,
             }
@@ -437,6 +462,16 @@ impl Links {
             }
             keep || l.busy() > 0
         });
+    }
+
+    /// Keeps `layout` for the live link of `session` under `label`, if
+    /// there is one.
+    pub(crate) fn refresh(&self, session: SessionId, label: &str, layout: &LayoutDoc) {
+        for l in &self.all {
+            if l.session == session && l.label == label && l.alive() {
+                l.set_layout(layout.clone());
+            }
+        }
     }
 
     /// Closes every link and waits for their threads.
