@@ -23,7 +23,6 @@
 //! the daemon answers; until then the commands say so.
 
 use std::ffi::OsString;
-use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
