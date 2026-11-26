@@ -311,6 +311,22 @@ impl Served {
         work
     }
 
+    /// Keeps `line`, already as [`kept_line`] gives it, as served from
+    /// `pane` at `now` (a line a plugin was handed off the actor's thread,
+    /// `control::handed`). The work it took.
+    pub fn note_kept(&mut self, pane: PaneId, line: Vec<u8>, now: Instant) -> usize {
+        let work = self.expire(now);
+        if line.len() < LINE_MIN {
+            return work;
+        }
+        let line = if line.len() > LINE_MAX {
+            line[..LINE_MAX].to_vec()
+        } else {
+            line
+        };
+        work + self.keep(line, pane, now)
+    }
+
     /// Notes rows served from `pane` at `now`: each row on its own, and
     /// each line that runs over several rows (`wrapped`: the line goes on
     /// in the next row) also as the whole line. One pass over the rows;

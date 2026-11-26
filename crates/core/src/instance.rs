@@ -1405,19 +1405,21 @@ impl CommandLog {
         lock(&self.inner).attached
     }
 
-    /// Adds a record (or counts it as missed).
-    pub fn push(&self, record: CommandRecord) {
+    /// Adds a record (or counts it as missed): `true` when it was kept,
+    /// so that a subscriber will be handed it.
+    pub fn push(&self, record: CommandRecord) -> bool {
         let mut i = lock(&self.inner);
         if !i.attached {
             i.missed += 1;
-            return;
+            return false;
         }
         i.flush_gap();
         if i.missed > 0 || i.queue.len() >= MAX_COMMAND_EVENTS {
             i.missed += 1;
-            return;
+            return false;
         }
         i.queue.push_back(CommandEvent::Finished(record));
+        true
     }
 
     /// Everything queued, oldest first.

@@ -164,9 +164,11 @@ fn pty_write_is_limited_to_own_panes_and_any_is_never_for_untrusted() {
     k.run_action("send-text", Some("7"));
     assert_eq!(k.last_result("send-text"), "ok ()");
     assert!(k.requests().contains(&PluginRequest::SendText {
+        plugin: "dev.test.probe".into(),
         pane: PaneId(7),
         text: "echo hi\n".into(),
         paste: false,
+        reply: None,
     }));
     // Executables not on the list.
     k.run_action("open-argv", Some("sh"));

@@ -62,6 +62,15 @@ them), it also gets the bus events `shell.prompt`, `shell.command_started` and
 plugin. All of it is what the pane printed: a program can print the same marks as a shell, so a
 plugin must not take a command line or an exit code from them as a fact.
 
+In the session daemon, `terminal.send-text` returns only once the daemon has decided. What a
+plugin was actually given (rows it read, and the command lines, folders, pane titles and lines
+of output delivered to it) is kept for a minute; text no plugin received is not kept. A write
+that contains one of those lines unchanged (16 bytes or more, with a space) is held, and the person attached to the session is asked to allow exactly those bytes. Only "Allow
+once" writes it; with nobody attached, a denial, no answer within a minute, or after three denials
+in a row (a pause that starts at 30 seconds), nothing is written and the call answers `denied`
+with the reason. This holds for every plugin, bundled or not, and cannot be turned off. Every read
+and write of a daemon plugin is in the daemon's access log.
+
 Session panes in the application window (API 1.1 hosts): a pane of a session attached
 read-only takes no input from plugins, whatever was granted: `terminal.send-text` answers
 `denied` (`pty.write: the pane's session is attached read-only`), and `terminal.open` into such

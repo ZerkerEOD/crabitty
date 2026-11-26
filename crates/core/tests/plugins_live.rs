@@ -583,9 +583,11 @@ fn requests_are_applied_and_answered() {
     // Typed text is written literally.
     let pane = h.window.focused_pane();
     f.lock().unwrap().request(PluginRequest::SendText {
+        plugin: ID.into(),
         pane,
         text: "ls\r".into(),
         paste: false,
+        reply: None,
     });
     h.wake();
     assert_eq!(h.written(), b"ls\r");
@@ -594,9 +596,11 @@ fn requests_are_applied_and_answered() {
     // A multi-line paste without bracketed paste asks first.
     h.host.confirms.clear();
     f.lock().unwrap().request(PluginRequest::SendText {
+        plugin: ID.into(),
         pane,
         text: "a\nb".into(),
         paste: true,
+        reply: None,
     });
     h.wake();
     assert!(h.written().is_empty(), "nothing before the answer");

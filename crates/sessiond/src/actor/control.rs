@@ -295,6 +295,8 @@ pub(super) struct Controls {
     /// (the replay guard). A session has a table once it had such a
     /// reader; the table goes when the session ends.
     served: HashMap<SessionId, control::replay::Served>,
+    /// The reads and writes of the daemon's plugins (`plugin.rs`).
+    plugins: plugin::PluginAccess,
 }
 
 impl Actor {
@@ -626,6 +628,7 @@ impl Actor {
         for id in ids {
             self.control_close(id, Some((reason, Refusal::NotFound, "the session ended")));
         }
+        self.plugin_session_ended(sid);
         self.ctl.noticed.remove(&sid);
         self.ctl.owed.remove(&sid);
         self.ctl.served.remove(&sid);
@@ -635,6 +638,7 @@ impl Actor {
     /// reads of it that the access log has not heard of are written now.
     pub(super) fn control_pane_gone(&mut self, pane: PaneId) {
         self.calls_pane_ended(pane, true);
+        self.plugin_pane_gone(pane);
         let mut records = Vec::new();
         for att in self.ctl.open.values_mut() {
             att.floors.remove(&pane);
@@ -1160,6 +1164,10 @@ impl Actor {
         session: SessionId,
         bytes: &[u8],
     ) -> Option<PaneId> {
+        // What the daemon's plugins were handed off this thread first: the
+        // table is shared, so a line a plugin read holds a program's write
+        // as much as a plugin's.
+        self.plugin_handed_take();
         let t = self.ctl.served.get_mut(&session)?;
         t.check(bytes, Instant::now()).verdict.held()
     }
@@ -1293,6 +1301,7 @@ impl Actor {
             self.control_log(r);
         }
         self.calls_due(now);
+        self.plugin_due(now);
         self.tokens_due();
         // Plugin questions nobody answered free their client after the
         // gate of the connection reopened.
@@ -1324,6 +1333,7 @@ impl Actor {
             .chain(self.calls_deadline())
             .chain(self.ctl.asks.deadline())
             .chain(self.tokens_deadline())
+            .chain(self.plugin_deadline())
             .chain(
                 self.ctl
                     .plugin_prompts
@@ -1335,6 +1345,7 @@ impl Actor {
 }
 
 mod calls;
+mod plugin;
 mod tokens;
 mod write;
 

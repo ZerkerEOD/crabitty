@@ -1373,5 +1373,6 @@ fn control_settings_reloaded_while_the_daemon_starts_are_not_lost() {
 
 mod approve;
 mod calls;
+mod plugin;
 mod replay;
 mod tokens;

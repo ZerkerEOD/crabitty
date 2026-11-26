@@ -114,6 +114,8 @@ enum ActionJson {
     ControlRefused,
     ControlHeld,
     ControlKick,
+    PluginWrite,
+    PluginRead,
     TokenMint,
     TokenRevoke,
     TokenExpired,
@@ -156,6 +158,8 @@ impl From<AccessAction> for ActionJson {
             AccessAction::ControlRefused => Self::ControlRefused,
             AccessAction::ControlHeld => Self::ControlHeld,
             AccessAction::ControlKick => Self::ControlKick,
+            AccessAction::PluginWrite => Self::PluginWrite,
+            AccessAction::PluginRead => Self::PluginRead,
             AccessAction::TokenMint => Self::TokenMint,
             AccessAction::TokenRevoke => Self::TokenRevoke,
             AccessAction::TokenExpired => Self::TokenExpired,
@@ -275,10 +279,14 @@ struct AccessJson {
     text_cut: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replay_of: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plugin: Option<String>,
 }
 
 /// Longest `token` and `rights` written.
 const CONTROL_NAME_MAX: usize = 64;
+/// Longest `plugin` written (the longest plugin id).
+const PLUGIN_ID_MAX: usize = 255;
 /// Most characters of `text` written. The daemon keeps the first 2048
 /// bytes of what was typed, which is never more characters than this; a
 /// longer text is cut again here, so that a line stays within
@@ -325,7 +333,11 @@ impl From<&AccessRecord> for AccessJson {
                 .as_deref()
                 .map(|a| sanitize(a, HOST_LABEL_MAX)),
             detail: r.detail.as_deref().map(|d| sanitize(d, DETAIL_MAX)),
-            control: c.map(|c| c.control).filter(|_| !about_token),
+            // Nor does a record about a plugin of the daemon.
+            control: c
+                .filter(|c| c.plugin.is_none())
+                .map(|c| c.control)
+                .filter(|_| !about_token),
             pane: c.and_then(|c| c.pane),
             bytes: c.and_then(|c| c.bytes),
             rows: c.and_then(|c| c.rows),
@@ -342,6 +354,9 @@ impl From<&AccessRecord> for AccessJson {
             text: c.and_then(|c| c.text.as_deref()).map(control_text),
             text_cut: c.and_then(|c| c.text_cut),
             replay_of: c.and_then(|c| c.replay_of),
+            plugin: c
+                .and_then(|c| c.plugin.as_deref())
+                .map(|p| sanitize(p, PLUGIN_ID_MAX)),
         }
     }
 }
@@ -1476,6 +1491,121 @@ mod tests {
         // Every other record leaves the field out.
         log.append(&rec(4, AccessAction::Attach), T0 + 4).unwrap();
         assert!(!lines(&d.0)[4].contains("replay_of"));
+    }
+
+    #[test]
+    fn what_a_plugin_read_and_wrote_is_written_and_verifies() {
+        use crate::msg::ControlAccess;
+        let d = TempDir::new();
+        let mut log = AccessLog::open(&d.0, None, T0).unwrap();
+        let with = |i: u64, action, detail: Option<&str>, c: ControlAccess| {
+            let mut r = rec(i, action);
+            r.role = None;
+            r.client_kind = None;
+            r.detail = detail.map(str::to_owned);
+            r.control = Some(Box::new(ControlAccess {
+                plugin: Some("io.example.agents".into()),
+                pane: Some(5),
+                ..c
+            }));
+            r
+        };
+        let records = [
+            with(
+                0,
+                AccessAction::PluginRead,
+                None,
+                ControlAccess {
+                    rows: Some(40),
+                    bytes: Some(900),
+                    calls: Some(1),
+                    sha256: Some("ab".repeat(32)),
+                    ..ControlAccess::default()
+                },
+            ),
+            with(
+                1,
+                AccessAction::PluginRead,
+                None,
+                ControlAccess {
+                    rows: Some(80),
+                    bytes: Some(1800),
+                    calls: Some(2),
+                    ..ControlAccess::default()
+                },
+            ),
+            with(
+                2,
+                AccessAction::PluginWrite,
+                None,
+                ControlAccess {
+                    bytes: Some(4),
+                    sha256: Some("cd".repeat(32)),
+                    approval: Some("not_needed"),
+                    ..ControlAccess::default()
+                },
+            ),
+            with(
+                3,
+                AccessAction::ControlHeld,
+                None,
+                ControlAccess {
+                    bytes: Some(26),
+                    sha256: Some("ef".repeat(32)),
+                    replay_of: Some(5),
+                    ..ControlAccess::default()
+                },
+            ),
+            with(
+                4,
+                AccessAction::PluginWrite,
+                None,
+                ControlAccess {
+                    bytes: Some(26),
+                    sha256: Some("ef".repeat(32)),
+                    approval: Some("once"),
+                    approver: Some(12),
+                    replay_of: Some(5),
+                    ..ControlAccess::default()
+                },
+            ),
+            with(
+                5,
+                AccessAction::ControlRefused,
+                Some("denied"),
+                ControlAccess {
+                    bytes: Some(26),
+                    sha256: Some("ef".repeat(32)),
+                    approval: Some("denied"),
+                    approver: Some(12),
+                    replay_of: Some(5),
+                    ..ControlAccess::default()
+                },
+            ),
+        ];
+        for (i, r) in records.iter().enumerate() {
+            log.append(r, T0 + i as u64).unwrap();
+        }
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!((v.records, v.first_bad), (6, None));
+        let l = lines(&d.0);
+        for line in &l {
+            assert!(line.contains("\"plugin\":\"io.example.agents\""), "{line}");
+            // A record about a plugin names no control attachment.
+            assert!(!line.contains("\"control\""), "{line}");
+        }
+        assert!(l[0].contains("\"action\":\"plugin_read\""), "{}", l[0]);
+        assert!(l[0].contains("\"calls\":1"), "{}", l[0]);
+        assert!(l[1].contains("\"calls\":2"), "{}", l[1]);
+        assert!(!l[1].contains("sha256"), "{}", l[1]);
+        assert!(l[2].contains("\"action\":\"plugin_write\""), "{}", l[2]);
+        assert!(l[2].contains("\"approval\":\"not_needed\""), "{}", l[2]);
+        assert!(l[4].contains("\"approver\":12"), "{}", l[4]);
+        assert!(l[5].contains("\"detail\":\"denied\""), "{}", l[5]);
+        // Every other record leaves the field out.
+        log.append(&rec(6, AccessAction::Attach), T0 + 6).unwrap();
+        assert!(!lines(&d.0)[6].contains("plugin"));
     }
 
     #[test]

