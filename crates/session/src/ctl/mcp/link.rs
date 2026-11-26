@@ -439,12 +439,6 @@ impl Links {
         });
     }
 
-    /// How many are open.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn len(&self) -> usize {
-        self.all.len()
-    }
-
     /// Closes every link and waits for their threads.
     pub(crate) fn close_all(&mut self) {
         for l in &self.all {
