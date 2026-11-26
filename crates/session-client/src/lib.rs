@@ -42,6 +42,7 @@ use crabitty_session_proto::{Message, features, text};
 use crabitty_session_transport::{Transport, TransportError};
 
 pub mod blobs;
+mod calls;
 mod dial;
 pub mod fuzz;
 mod guard;

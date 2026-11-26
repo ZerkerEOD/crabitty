@@ -21,6 +21,10 @@ codec = ["dep:ruzstd", "dep:crabitty-vt-core", "dep:sha2"]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
 serde.workspace = true
 postcard.workspace = true
+# A control token's bytes are overwritten when the value is dropped
+# (session-control 6.2). Already in the graph (session-client, keychain);
+# Apache-2.0 OR MIT.
+zeroize = "1.9.1"
 # Snapshot sections are built from vt-core's `SavedState` (codec only).
 crabitty-vt-core = { version = "0.0.0", path = "../vt-core", optional = true }
 # zstd for frame bodies (spec 6.2; our choice: pure Rust, so no C enters
