@@ -870,7 +870,7 @@ fn restore_chain(name: &'static str, wayland: bool) {
     c.check(
         bare.starts_with("[~]")
             && bare.contains("work/d")
-            && bare.contains("nolongerexists.Thispanestartedinthehomefolder."),
+            && bare.contains("nolongerexistsorcannotbereached.Thispanestartedinyourhomefolder."),
         format!("the pane says which folder is gone and where it started: {notes:?}"),
     );
     println!(
