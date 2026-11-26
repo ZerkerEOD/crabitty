@@ -42,12 +42,13 @@ Attach…" also offers these, and "Size policy: smallest", "active" and "largest
 Detaching closes the window and leaves the session running; attach again to get it back.
 
 On Linux an ordinary window can become a session without restarting anything in it. "Make This
-Window a Session" (`session_promote`, also in the new-tab menu) gives the window's running
-programs to the background session service and keeps the window open as a window of that session.
-"Detach This Window" in an ordinary window does the same and then closes the window. The
-programs are not interrupted, and keys typed meanwhile arrive afterwards. Run the command again
-to stop while the banner still says so. If it cannot be done, the window stays as it was and a
-banner says why.
+Window a Session" (`session_promote`, also in the new-tab menu) moves the window's running
+programs into a new session of the daemon and keeps the window open as that session's window.
+"Detach This Window" (in the new-tab menu; in the palette with "(Its Programs Keep Running)")
+does the same in an ordinary window and then closes the window. The programs are not
+interrupted, and keys typed meanwhile arrive afterwards. While the banner says "Detaching…" or
+"Making this window a session…", choose the same entry again to stop. If it cannot be done, the
+window stays as it was and a banner says why.
 
 Every ordinary window has a name from the moment it opens (`<profile>-<number>`, for example
 `default-1`). The window shows it where a session window shows its session's name, and
@@ -74,9 +75,9 @@ this window?", with three answers:
 | Cancel | nothing happens | nothing happens |
 
 The question names the session and says how to come back: run `crabitty attach -t NAME`, or
-choose "Sessions…" in the new-tab menu. It also says when a program or a parked task is still
-running. If the programs cannot be moved to a session, the window stays open and a banner says
-why.
+choose "Sessions…" in the new-tab menu. For an ordinary window it also says when a program or a
+parked task is still running. If the programs cannot be moved to a session, the window stays
+open and a banner says why.
 
 Tick "Do not ask again" to keep the answer. It is stored in `sessions.on_close`, which you can
 also set in Settings ("When a window closes") or in the config file:
@@ -96,8 +97,8 @@ on_close = "ask"      # "ask", "detach" or "close"
 
 Where the programs cannot be kept, there is no Detach: the window asks "Close this window?"
 only when a program is still running (`tabs.confirm_close`), as before. That is the case on
-Windows, when the background session service is not available, and for a window with a pane that
-is not a local program. A session window that is read-only, disconnected or already ended closes
+Windows, when the daemon is not available, and for a window with a pane that is not a local
+program. A session window that is read-only, disconnected or already ended closes
 without a question and leaves the session alone.
 
 Closing a tab or a pane is not affected (`tabs.confirm_close`), and a window whose last shell

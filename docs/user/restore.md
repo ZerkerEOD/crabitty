@@ -1,8 +1,8 @@
 # Restoring windows
 
-When the application ends, the windows that were open can come back at the next start: each
-window with its tabs, its splits and the folder every pane was in. This page describes what
-comes back, what does not, and the settings.
+When Crabitty ends, because you quit it, it crashed or the computer restarted, the windows that
+were open can come back at the next start: each window with its tabs, its splits and the folder
+every pane was in. This page describes what comes back, what does not, and the settings.
 
 This works on Linux. On Windows nothing is recorded and nothing is restored.
 
@@ -19,8 +19,9 @@ been checked by hand on every desktop, and the page says where that matters.
   and says so.
 - The size of the window in columns and rows, and whether it was maximised or full screen.
 - A full screen window comes back on the monitor it was on, if that monitor is connected.
-- On Hyprland and on sway, the workspace of each window, and for a floating window its position
-  and its size. See "Workspaces and monitors" below for what other desktops can and cannot do.
+- On Hyprland, sway, i3 and other X11 desktops, the workspace of each window. A floating window
+  floats again, with its position and size on Hyprland and sway and with its size on i3. See
+  "Workspaces and monitors" below for what each desktop can and cannot do.
 - The name of a window, if you gave it one and no open window has that name.
 - A session window is attached to its session again. The programs in a session never stopped,
   because the session daemon kept them running.
@@ -32,8 +33,9 @@ been checked by hand on every desktop, and the page says where that matters.
   profile's program instead: "A command ran here before. It was not started again."
 - The text that was on screen and the scrollback of plain windows.
 - Panes that were parked in the tray of a plain window.
-- The workspace and the position of a window on any desktop other than Hyprland and sway. On
-  GNOME under Wayland this is not possible at all; see "Workspaces and monitors" below.
+- The workspace of a window on GNOME under Wayland, on KDE and on other Wayland desktops, and the
+  position of a window on any desktop other than Hyprland and sway. On GNOME under Wayland this is
+  not possible at all; see "Workspaces and monitors" below.
 - Windows that were attached to a session on another host, and windows that showed a tmux
   session. They are counted in the note described below, and you open them again yourself.
 - A session that no longer exists. The note names it.
@@ -54,7 +56,7 @@ The bar never takes the keyboard. You can go on typing and answer it later, or n
 - **Restore** opens the windows, one after the other. If you have not typed anything in the
   window that showed the question, that window closes once the others are open.
 - **Not now** closes the bar. The windows are kept, and you can still bring them back: run
-  "Restore windows from last time" in the command palette. The entry is only there while there
+  "Restore Windows from Last Time" in the command palette. The entry is only there while there
   is something to restore. The question comes back at the next start.
 - **Don't ask again** sets `restore.windows = "off"` in your configuration file and deletes
   what was kept.
@@ -63,8 +65,8 @@ If windows could not all be brought back, the last restored window shows one not
 how many came back and why the others did not. The note stays until you dismiss it.
 
 The bundled Layouts plugin also lists "Layouts: Restore windows from last time" in the palette
-while there is something to bring back. The question and the entry "Restore windows from last
-time" do not need the plugin: they work the same with it disabled. See
+while there is something to bring back. The question and the entry "Restore Windows from Last
+Time" do not need the plugin: they work the same with it disabled. See
 [Layout files](layouts.md#from-the-window) for the plugin's other entries.
 
 ## Workspaces and monitors
@@ -86,19 +88,19 @@ This needs Hyprland 0.56 or newer.
 The window is moved after it has appeared. You can therefore see it on the workspace you are
 on for a moment before it goes to its own. The workspace you are looking at is not switched.
 
-While the application runs, it follows its windows: when you move a window to another
+While Crabitty runs, it follows its windows: when you move a window to another
 workspace, or make it float or tile again, that is what the next start brings back. One thing
 is not followed: if you drag a floating window to another spot on the same workspace, the
 position from the last change of workspace or floating state is the one that is kept.
 
-To do this, the application talks to Hyprland through Hyprland's own two sockets in your
+To do this, Crabitty talks to Hyprland through Hyprland's own two sockets in your
 runtime folder. It asks which windows are its own, and it moves only those. It does this only
 with `restore.placement = "full"`, and then only while windows are recorded or while a
 [layout](layouts.md#workspaces-and-monitors) that names a workspace or a monitor is being
 applied.
 
-If Hyprland is older than 0.56, or does not answer, or answers with something the application
-does not understand, the windows come back without their workspace and the application leaves
+If Hyprland is older than 0.56, or does not answer, or answers with something Crabitty
+does not understand, the windows come back without their workspace and Crabitty leaves
 Hyprland alone until its next start. The settings window says which of these is the case.
 
 This part has automated tests that run against a stand-in for Hyprland. It has not yet been
@@ -112,7 +114,7 @@ checked by hand on a running Hyprland.
 - A maximised or full screen window gets its workspace and is maximised or full screen again.
 
 The window is moved after it has appeared. You can therefore see it on the workspace you are
-on for a moment before it goes to its own. The application asks sway for no change of the
+on for a moment before it goes to its own. Crabitty asks sway for no change of the
 workspace you are looking at and of the focus; sway's manual does not say outright that moving
 a window leaves both alone.
 
@@ -120,18 +122,18 @@ A workspace whose name sway reads as a word of its own (`next`, `prev`, `next_on
 `prev_on_output`, `back_and_forth`, `current`, `number`), or whose name starts with `-` or
 `__`, is not asked for: such a window opens where sway puts it, and is counted as not put back.
 
-While the application runs, it follows its windows: when you move a window to another
+While Crabitty runs, it follows its windows: when you move a window to another
 workspace, or make it float or tile again, that is what the next start brings back.
 
-To do this, the application talks to sway through the socket named by `SWAYSOCK`, and only
+To do this, Crabitty talks to sway through the socket named by `SWAYSOCK`, and only
 when that socket is directly in your runtime folder and belongs to you. It asks which windows
 are its own, and it moves only those. It adds no rule to sway's configuration and never asks
 sway to reload it. It does this only with `restore.placement = "full"`, and then only while
 windows are recorded or while a [layout](layouts.md#workspaces-and-monitors) that names a
 workspace or a monitor is being applied.
 
-If sway does not answer, or answers with something the application does not understand, the
-windows come back without their workspace and the application leaves sway alone until its
+If sway does not answer, or answers with something Crabitty does not understand, the
+windows come back without their workspace and Crabitty leaves sway alone until its
 next start. The settings window says so.
 
 This part has automated tests that run against a stand-in for sway. It has not yet been
@@ -154,18 +156,17 @@ No setting changes this.
 - A maximised or full screen window gets its workspace and is maximised or full screen again.
 
 The window is moved after it has appeared, so you can see it on the workspace you are on for
-a moment before it goes to its own. The application asks i3 for no change of the workspace you
+a moment before it goes to its own. Crabitty asks i3 for no change of the workspace you
 are looking at and of the focus.
 
-The application finds its own window in i3 by the window's X11 id, which only the application
-itself knows, and it moves only that window. It talks to i3 through the socket named by
-`I3SOCK`, and only when that socket is directly in your runtime folder or in its folder `i3`,
-and belongs to you. Without `I3SOCK`, i3 is treated as any other X11 desktop (below). The same
-names as on sway are not asked for, and the window is then counted as not put back. While the
-application runs, it follows its windows as it does on sway.
+Crabitty finds its own windows in i3 and moves only those. It talks to i3 through the socket
+named by `I3SOCK`, and only when that socket is directly in your runtime folder or in its folder
+`i3`, and belongs to you. Without `I3SOCK`, i3 is treated as any other X11 desktop (below). The
+same names as on sway are not asked for, and the window is then counted as not put back. While
+Crabitty runs, it follows its windows as it does on sway.
 
-If i3 does not answer, or answers with something the application does not understand, the
-windows come back without their workspace and the application leaves i3 alone until its next
+If i3 does not answer, or answers with something Crabitty does not understand, the
+windows come back without their workspace and Crabitty leaves i3 alone until its next
 start. The settings window says so.
 
 This part has automated tests that run against a stand-in for i3. It has not yet been checked
@@ -188,10 +189,10 @@ or full screen, come back as on every desktop.
   is counted as not put back.
 
 If the window manager does not offer desktops to applications, the windows come back on the
-desktop you are on, and the settings window says so. While the application runs, it reads
+desktop you are on, and the settings window says so. While Crabitty runs, it reads
 again which desktop a window is on when you switch to that window.
 
-The application asks only through the toolkit, about its own windows. This part has automated
+Crabitty asks only through the toolkit, about its own windows. This part has automated
 tests that run without an X server. It has not yet been checked by hand on a running X11
 desktop.
 
@@ -246,7 +247,7 @@ profile or a session, opens that window and shows the question instead of restor
 | Value | What comes back |
 |---|---|
 | `"full"` | The size, whether the window was maximised or full screen, the monitor of a full screen window, and where the desktop allows it the workspace and the position. This is the default. |
-| `"state"` | The size and whether the window was maximised or full screen. The application does not talk to the desktop about workspaces. |
+| `"state"` | The size and whether the window was maximised or full screen. Crabitty does not talk to the desktop about workspaces. |
 | `"off"` | Nothing. Every window opens at the configured size. |
 
 A change to `restore.placement` in the configuration file takes effect at once.
@@ -272,28 +273,28 @@ If both are given, the last one counts.
 
 ## When a restore goes wrong
 
-Before the first window of a restore opens, the application notes that it tried. If two
-attempts in a row ended before they finished, for example because the application crashed
+Before the first window of a restore opens, Crabitty notes that it tried. If two
+attempts in a row ended before they finished, for example because Crabitty crashed
 while the windows were opening, the windows are no longer restored without a question, even
 with `restore.windows = "always"`. The question then has one more line: "The last two attempts
 to restore these windows failed." You can still choose Restore.
 
 ## What is kept, and where
 
-While the application runs, it keeps one small file that lists its windows, in the folder
-`windows` inside the application's state folder (`$XDG_STATE_HOME/crabitty`, usually
+While Crabitty runs, it keeps one small file that lists its windows, in the folder
+`windows` inside Crabitty's state folder (`$XDG_STATE_HOME/crabitty`, usually
 `~/.local/state/crabitty`). The file holds the layout of each window, the folder and the
 profile of each pane, and the names of sessions. It also holds the monitor each window is on
-and, on Hyprland, its workspace and whether it floats, with the position and the size of a
-floating window. It holds no screen text, no command and no environment. Only your user can
+and, where the desktop tells, its workspace and whether it floats, with the position and the size
+of a floating window. It holds no screen text, no command and no environment. Only your user can
 read it.
 
 A process started with `--config`, with a setting on the command line (`-o`), with a start-up
 trace or with a time to exit keeps no such file and restores nothing.
 
-If the application is ended by a signal, or the desktop session ends, the file written last
+If Crabitty is ended by a signal, or the desktop session ends, the file written last
 is what the next start finds. It is written shortly after each change, so the very last change
 before a sudden end can be missing.
 
-If several application processes run at once, each keeps its own file. Windows are brought
+If several Crabitty processes run at once, each keeps its own file. Windows are brought
 back once: the process that reads a file first restores it, and no other process does.

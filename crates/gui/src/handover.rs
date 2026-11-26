@@ -337,9 +337,8 @@ const NOT_READY: &str = "The background session service is not ready to take a w
 const OTHER_VERSION: &str =
     "The background session service is a different version from this window and cannot take it.";
 const NOT_OURS: &str = "The background session service's connection point does not belong to you, so the \
-                        window was not sent.";
-const NO_WATCH: &str =
-    "The background session service could not be watched, so the window was not sent.";
+                        window's programs were not moved.";
+const NO_WATCH: &str = "The window could not keep watch on the background session service, so its programs were not moved.";
 const TOO_MUCH_HISTORY: &str = "A pane holds more history than can be moved to a session.";
 const TOO_MUCH_INPUT: &str = "A pane holds more unsent input than can be moved to a session.";
 

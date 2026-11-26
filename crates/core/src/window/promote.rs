@@ -377,8 +377,9 @@ mod linux {
     /// typed keys reach them.
     const CLOSE_WAIT: Duration = Duration::from_secs(10);
 
-    const DETACHING: &str = "Detaching… Run the command again to stop.";
-    const PROMOTING: &str = "Making this window a session… Run the command again to stop.";
+    const DETACHING: &str = "Detaching… To stop, choose Detach This Window again.";
+    const PROMOTING: &str =
+        "Making this window a session… To stop, choose Make This Window a Session again.";
     const STOPPING: &str = "Stopping…";
     const UNKNOWN: &str = "The background session service has not answered. The panes are paused \
         until it is known whether the session exists.";
@@ -1140,7 +1141,7 @@ mod linux {
                                 h.resume();
                             }
                             done = Some(Outcome::Local {
-                                why: "The hand-over stopped unexpectedly. The window is as it was."
+                                why: "Making the window a session stopped unexpectedly. The window is as it was."
                                     .into(),
                             });
                         }

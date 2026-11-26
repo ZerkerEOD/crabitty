@@ -399,7 +399,7 @@ fn a_second_request_does_not_stop_the_hand_over_that_runs() {
     let e =
         r.w.promote_for_request(&mut r.host, true, Some("other"))
             .unwrap_err();
-    assert_eq!(e, "the window is already being handed over");
+    assert_eq!(e, "the window is already becoming a session");
     assert_eq!(r.w.window_name(), name);
     r.daemon.plan(|p| p.wait = false);
     let mut got = None;
@@ -484,7 +484,7 @@ fn waiting_answers_come_when_their_outcome_does() {
         answers[1],
         (
             2,
-            Err("the window closed before the hand-over ended".into())
+            Err("the window closed before it became a session".into())
         )
     );
 }

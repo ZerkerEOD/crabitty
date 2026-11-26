@@ -66,7 +66,7 @@ pub const OFFER_LATER: &str = "Not now";
 /// The offer's third button.
 pub const OFFER_NEVER: &str = "Don't ask again";
 /// The palette entry that restores the windows of an earlier run.
-pub const ACTION_TITLE: &str = "Restore windows from last time";
+pub const ACTION_TITLE: &str = "Restore Windows from Last Time";
 /// Why that entry does nothing when no such window is left.
 pub const NOTHING_TO_RESTORE: &str = "there is no window from last time";
 /// The line in a pane that had been started with a command.
@@ -483,7 +483,7 @@ pub fn pane_start(
         Some(f) => {
             out.folder = home.map(Path::to_path_buf);
             out.notes.push(format!(
-                "The folder {} no longer exists. This pane started in the home folder.",
+                "The folder {} no longer exists or cannot be reached. This pane started in your home folder.",
                 quoted(&clipped(f))
             ));
         }
@@ -641,8 +641,8 @@ impl Summary {
                 let host = quoted(&clipped(host));
                 parts.push(counted(
                     n,
-                    &format!("One window was attached to host {host} and was not reopened."),
-                    |n| format!("{n} windows were attached to host {host} and were not reopened."),
+                    &format!("One window was attached to host {host} and was not restored."),
+                    |n| format!("{n} windows were attached to host {host} and were not restored."),
                 ));
             } else {
                 unnamed += n;
@@ -651,15 +651,15 @@ impl Summary {
         if tmux > 0 {
             parts.push(counted(
                 tmux,
-                "One window showed a tmux session and was not reopened.",
-                |n| format!("{n} windows showed tmux sessions and were not reopened."),
+                "One window showed a tmux session and was not restored.",
+                |n| format!("{n} windows showed tmux sessions and were not restored."),
             ));
         }
         if over > 0 {
             parts.push(counted(
                 over,
-                "One window was over the limit and was not reopened.",
-                |n| format!("{n} windows were over the limit and were not reopened."),
+                "One window was beyond the number set in restore.max_windows and was not restored.",
+                |n| format!("{n} windows were beyond the number set in restore.max_windows and were not restored."),
             ));
         }
         if failed > 0 {
@@ -668,8 +668,8 @@ impl Summary {
             }));
         }
         if unnamed > 0 {
-            parts.push(counted(unnamed, "One more window was not reopened.", |n| {
-                format!("{n} more windows were not reopened.")
+            parts.push(counted(unnamed, "One more window was not restored.", |n| {
+                format!("{n} more windows were not restored.")
             }));
         }
         if self.unplaced > 0 {

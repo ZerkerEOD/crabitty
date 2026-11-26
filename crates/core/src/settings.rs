@@ -950,9 +950,17 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("window.toasts", "window", "Show confirmations"),
     ("instance.mode", "window", "Running copies"),
     ("instance.open", "window", "When launched again"),
-    ("restore.windows", "window", "Reopen last windows"),
-    ("restore.placement", "window", "Reopened window placement"),
-    ("restore.max_windows", "window", "Maximum reopened windows"),
+    (
+        "restore.windows",
+        "window",
+        "Restore windows from last time",
+    ),
+    (
+        "restore.placement",
+        "window",
+        "Placement of restored windows",
+    ),
+    ("restore.max_windows", "window", "Maximum restored windows"),
     // Shell.
     ("default_profile", "shell", "Default profile"),
     ("profile", "shell", "Profiles"),

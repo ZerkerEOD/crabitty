@@ -1,7 +1,9 @@
 # Layout files
 
 A layout file describes windows, their tabs and the panes in each tab: where the windows go,
-which folder each pane starts in and which program it runs.
+which folder each pane starts in and which program it runs. Use one to open the same set of
+windows for a piece of work with one command, or to keep the windows you have open now for
+later.
 
 This page describes the format of the file and the `layout` commands: applying a layout, which
 opens its windows; saving the open windows as a layout; listing your layouts; checking what a
@@ -250,11 +252,13 @@ dot or a dash. If you type a name that cannot be used, the prompt says why and k
 typed.
 
 A layout saved this way starts no program, like `layout save` without `--with-commands`.
-Applying a layout that starts programs asks no question, because it is one of your own layouts.
+Applying a layout that starts programs from these entries asks no question, because the layout is
+one of your own and the Layouts plugin comes with Crabitty. A plugin that you installed yourself
+asks you first.
 
-The result shows for a few seconds at the right end of the status bar: for example "Saved layout
+The result shows for a few seconds at the right end of the tab bar: for example "Saved layout
 work". Hold the pointer over it to read the whole sentence. Saving, applying and restoring can
-each be done once every 10 seconds; sooner, the status bar asks you to try again in a few seconds.
+each be done once every 10 seconds; sooner, the tab bar asks you to try again in a few seconds.
 
 To open one layout with a key, bind the action `io.zerkersec.layouts.apply` with the layout's
 name as its argument, for example `io.zerkersec.layouts.apply:work`.
@@ -283,7 +287,7 @@ To open those windows again later, apply the layout `last`, from the palette or 
 
 The plugin only adds these entries and the layout `last`. If you disable the plugin, the windows
 are still recorded and restored as described in [Restoring windows](restore.md), the question at
-the start still appears, the palette entry "Restore windows from last time" is still there, and
+the start still appears, the palette entry "Restore Windows from Last Time" is still there, and
 every `layout` command works as before.
 
 ## Commands
@@ -322,7 +326,7 @@ crabitty layout apply ./layout.toml
 
 `layout apply` opens the windows of the layout, one after the other in the order of the file.
 Each pane starts in its folder, with its profile, and runs its program if the file gives it
-one. When crabitty is running, the windows open in it and the command ends when they are open.
+one. When Crabitty is running, the windows open in it and the command ends when they are open.
 When it is not running, the command starts it: the windows open, the answer is printed, and
 the command stays until the last window is closed, as `crabitty` itself does.
 
@@ -335,7 +339,7 @@ Before anything opens, the file is checked as a whole:
   what the file would do and asks, exactly as [`layout trust`](#trusting-a-file) does. Only
   `yes` goes on. Any other answer, and no terminal to ask on, opens nothing and exits with
   code 7.
-- The file is read again by the crabitty that opens the windows. If it changed since the
+- The file is read again by the Crabitty that opens the windows. If it changed since the
   command read it, nothing opens and the exit code is 7; apply it again.
 
 A file that does not pass starts no program.
@@ -353,7 +357,7 @@ many opened, names the window that did not, goes to standard error, and the exit
 
 What is applied to a window:
 
-- `size` is applied to a window that is not maximized or full screen. `state` is applied.
+- `size` is applied to a window that is not maximised or full screen. `state` is applied.
 - `workspace` and `monitor` are applied where the desktop lets an application place its
   windows. A window line says `Not applied: workspace, monitor.` when the desktop did not
   confirm that the window was put there. See [Workspaces and monitors](#workspaces-and-monitors).
@@ -405,7 +409,7 @@ layout uses the same way to place a window as a start that brings windows back.
 
 The desktop is asked only with `restore.placement = "full"`, which is the default. With `"state"`
 or `"off"` the application does not talk to the desktop, and `workspace` and `monitor` are not
-applied. The same holds for a crabitty that was started with `--config`, with a setting on the
+applied. The same holds for a Crabitty that was started with `--config`, with a setting on the
 command line (`-o`), with a start-up trace or with a time to exit. Whether windows are
 recorded (`restore.windows`) makes no difference to a layout.
 
@@ -431,7 +435,7 @@ crabitty layout save work --window default-2
 crabitty layout save work --stdout
 ```
 
-`layout save NAME` asks the running crabitty for its open windows and writes them as your
+`layout save NAME` asks the running Crabitty for its open windows and writes them as your
 layout `NAME`: the file `NAME.toml` in your layouts folder, readable by you only. It prints
 one sentence:
 
@@ -439,16 +443,16 @@ one sentence:
 Saved 3 windows as your layout work, in the file /home/u/.config/crabitty/layouts/work.toml.
 ```
 
-What is written for each window: its size, its state when it is maximized or full screen,
+What is written for each window: its size, its state when it is maximised or full screen,
 whether it has the focus, its tabs with their names, the splits of each tab with their shares,
 and for each pane its folder and its profile. A window of a session is written with `session`.
 
 A window is also written with the `monitor` it is on, and on Hyprland, sway, i3 and other X11
 desktops with its `workspace`: by its number when the workspace has one, else by its name (on
-X11 the desktop counted from 1). Each is written only when the desktop has told crabitty where
-the window is. The workspace is known only while crabitty follows its windows on one of these
+X11 the desktop counted from 1). Each is written only when the desktop has told Crabitty where
+the window is. The workspace is known only while Crabitty follows its windows on one of these
 desktops, as described under
-[Restoring windows](restore.md#hyprland). A crabitty
+[Restoring windows](restore.md#workspaces-and-monitors). A Crabitty
 that was started with `--config`, with a setting on the command line (`-o`), with a start-up
 trace or with a time to exit writes neither. A name that a layout file cannot hold is left out.
 
@@ -469,14 +473,14 @@ layouts, so applying it asks no question, and it starts every program in it.
 
 A layout cannot describe a window of a session on another machine or a window of a tmux
 session, and it holds at most 16 windows. Windows that are left out are counted in the
-sentence. If crabitty is not running there are no windows to save, and the exit code is 4.
+sentence. If Crabitty is not running there are no windows to save, and the exit code is 4.
 
 ### On Windows
 
 Layout files are read, listed, checked and trusted on Windows as everywhere else. Applying and
 saving are not built there yet: `layout apply` opens nothing and says that a layout cannot be
-applied on this system yet, and `layout save` says that the running crabitty cannot apply or
-save layouts. Both exit with code 1; `layout save` exits with code 4 when crabitty is not
+applied on this system yet, and `layout save` says that layouts cannot be applied or saved on
+this system yet. Both exit with code 1; `layout save` exits with code 4 when Crabitty is not
 running.
 
 ### What a check prints
@@ -522,7 +526,7 @@ Nothing else is run. If the file changes you are asked again.
 Every program is listed with each of its arguments in quotes, the folder it would start in and
 its profile. `found:` is the file that the program's name leads to on the `PATH` of the shell
 you run the check in; a name that leads nowhere is marked `not found on PATH`. Lines for
-profiles, workspaces, monitors and maximized or full-screen windows follow when the file names
+profiles, workspaces, monitors and maximised or full screen windows follow when the file names
 any.
 
 A check reads the file and looks program names up, and that is all. It does not test whether
@@ -602,12 +606,12 @@ When `layout apply --json` fails after the file was read, the object still has `
 | Code | Meaning |
 |---|---|
 | 0 | success |
-| 1 | failure: the file or the list of trusted files could not be read, no home folder is set, a window of the layout could not be opened, the sessions could not be listed, or the running crabitty could not be asked |
+| 1 | failure: the file or the list of trusted files could not be read, no home folder is set, a window of the layout could not be opened, the sessions could not be listed, or the running Crabitty could not be asked |
 | 2 | usage error, the layout file has errors or is not a regular file, or it names a folder or a profile that does not exist |
 | 3 | there is no such layout or file; for `layout save`, there is no open window, or none with the name given |
-| 4 | `layout save`: crabitty is not running |
-| 5 | the crabitty that is running is another version than the command; close its windows and start it again |
+| 4 | `layout save`: Crabitty is not running |
+| 5 | the Crabitty that is running is another version than the command; close its windows and start it again |
 | 7 | refused: the file was not trusted (the answer was not yes, there was no terminal to ask on, or the SHA-256 given with `--hash` is not the file's), the file changed after it was read, a session exists and the layout says `if_exists = "fail"`, or `layout save` would replace a layout and `--force` was not given |
 
-When `layout apply` starts crabitty itself and at least one window opened, the command becomes
-that crabitty: it ends when the last window is closed, with crabitty's own exit code.
+When `layout apply` starts Crabitty itself and at least one window opened, the command becomes
+that Crabitty: it ends when the last window is closed, with Crabitty's own exit code.

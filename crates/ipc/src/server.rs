@@ -83,21 +83,23 @@ pub(crate) const NO_SESSIONS: &str = "this instance cannot open session windows"
 
 /// The message for a `Windows`, `Promote` or `Inside` a shell does not
 /// serve.
-pub(crate) const NO_WINDOWS: &str = "this instance cannot list its windows or hand them over";
+pub(crate) const NO_WINDOWS: &str =
+    "open windows cannot be listed or made into sessions on this system";
 
 /// The message when a hand-over's outcome is not known in time.
 pub(crate) const PROMOTE_PENDING: &str =
-    "the window is still being handed over; its outcome is still being checked";
+    "the window is still becoming a session, and whether that worked is not known yet";
 
 /// The message when too many hand-overs are waiting for their outcome.
-pub(crate) const PROMOTE_BUSY: &str = "too many hand-overs are waiting for their outcome";
+pub(crate) const PROMOTE_BUSY: &str =
+    "too many windows are becoming sessions at the same time; try again in a moment";
 
 /// `Promote` requests waiting for their outcome at the same time; more are
 /// answered [`Response::Failed`] at once.
 pub(crate) const MAX_PROMOTES: usize = 4;
 
 /// The message for a `LayoutApply` or `LayoutSave` a shell does not serve.
-pub(crate) const NO_LAYOUTS: &str = "this instance cannot apply or save layouts";
+pub(crate) const NO_LAYOUTS: &str = "layouts cannot be applied or saved on this system yet";
 
 /// The message when a layout's windows are not all open in time.
 pub(crate) const LAYOUT_PENDING: &str =
@@ -107,8 +109,7 @@ pub(crate) const LAYOUT_PENDING: &str =
 pub(crate) const LAYOUT_BUSY: &str = "another layout is still being applied";
 
 /// The message when the open windows cannot be listed in time.
-pub(crate) const LAYOUT_SAVE_LATE: &str =
-    "the running instance did not describe its windows in time";
+pub(crate) const LAYOUT_SAVE_LATE: &str = "its open windows could not be listed in time";
 
 /// The message for a saved layout that is longer than an answer may be.
 pub(crate) const LAYOUT_TOO_LONG: &str = "the layout is too long to save";

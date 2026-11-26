@@ -49,7 +49,7 @@ pub const ANSWER_WITHIN: Duration = Duration::from_secs(15);
 
 /// The answer to a request whose hand-over has no outcome yet.
 pub const STILL_CHECKED: &str =
-    "the window is still being handed over; its outcome is still being checked";
+    "the window is still becoming a session, and whether that worked is not known yet";
 
 /// Most steps up the parent chain when looking for the window a process
 /// runs in.
@@ -318,7 +318,7 @@ impl<R> Pending<R> {
                 Ok(HandoverReport::Session(name)) => Some(Ok(name)),
                 Ok(HandoverReport::Failed(why)) => Some(Err(why)),
                 Err(TryRecvError::Disconnected) => Some(Err(
-                    "the window closed before the hand-over ended".to_owned(),
+                    "the window closed before it became a session".to_owned(),
                 )),
                 Err(TryRecvError::Empty) if now >= self.waiting[i].deadline => {
                     Some(Err(STILL_CHECKED.to_owned()))
@@ -488,7 +488,7 @@ impl TerminalWindow {
         }
         if self.reach_handing_over() {
             // Starting again would stop the hand-over that runs.
-            return Err("the window is already being handed over".into());
+            return Err("the window is already becoming a session".into());
         }
         let then = if keep_open {
             super::promote::Then::Keep

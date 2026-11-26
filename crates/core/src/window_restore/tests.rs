@@ -692,7 +692,9 @@ fn a_missing_folder_gives_the_home_folder_and_one_line() {
     assert_eq!(s.folder, Some(home.clone()));
     assert_eq!(
         s.notes,
-        ["The folder \"/gone/dir\" no longer exists. This pane started in the home folder."]
+        [
+            "The folder \"/gone/dir\" no longer exists or cannot be reached. This pane started in your home folder."
+        ]
     );
     // A folder that is not absolute is never asked about.
     let s = pane_start(
@@ -1010,7 +1012,7 @@ fn windows_that_were_not_put_back_are_counted_in_one_sentence() {
     assert_eq!(
         more.text("term").as_deref(),
         Some(
-            "Restored 4 of 5 windows. One window showed a tmux session and was not reopened. \
+            "Restored 4 of 5 windows. One window showed a tmux session and was not restored. \
              3 windows could not be put back where they were."
         )
     );
@@ -1063,7 +1065,7 @@ fn the_message_of_the_specification() {
         s.text("term").as_deref(),
         Some(
             "Restored 3 of 5 windows. Session \"api\" no longer exists. One window was \
-             attached to host \"build\" and was not reopened."
+             attached to host \"build\" and was not restored."
         )
     );
 }
@@ -1105,9 +1107,9 @@ fn every_kind_of_note_has_its_sentence() {
              Session \"old\" is not running. To start it again, run \"term resurrect -t old\". \
              Session \"busy\" could not be attached: too many clients. \
              Session \"mute\" could not be attached. \
-             2 windows were attached to host \"build\" and were not reopened. \
-             2 windows showed tmux sessions and were not reopened. \
-             3 windows were over the limit and were not reopened. \
+             2 windows were attached to host \"build\" and were not restored. \
+             2 windows showed tmux sessions and were not restored. \
+             3 windows were beyond the number set in restore.max_windows and were not restored. \
              One window could not be opened."
         )
     );
@@ -1120,9 +1122,9 @@ fn every_kind_of_note_has_its_sentence() {
     assert_eq!(
         s.text("term").as_deref(),
         Some(
-            "No window was restored. One window showed a tmux session and was not reopened. \
-             One window was over the limit and was not reopened. One window could not be \
-             opened."
+            "No window was restored. One window showed a tmux session and was not restored. \
+             One window was beyond the number set in restore.max_windows and was not restored. \
+             One window could not be opened."
         )
     );
 }
@@ -1181,7 +1183,7 @@ fn a_long_list_of_names_ends_in_a_count() {
     assert!(!text.contains("host"), "{text}");
     // Three sessions and four windows on hosts are counted.
     assert!(
-        text.ends_with("7 more windows were not reopened."),
+        text.ends_with("7 more windows were not restored."),
         "{text}"
     );
 }

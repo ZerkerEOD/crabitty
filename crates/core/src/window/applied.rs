@@ -74,7 +74,7 @@ fn pane_start<'a>(
             changed = true;
             start.folder = home.map(Path::to_path_buf);
             start.notes.push(format!(
-                "The folder {} no longer exists. This pane started in the home folder.",
+                "The folder {} no longer exists or cannot be reached. This pane started in your home folder.",
                 quoted(&clipped(&f.to_string_lossy()))
             ));
         }
