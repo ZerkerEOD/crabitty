@@ -30,8 +30,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use crate::remote::{
-    Bell, Client, ClientAction, ClientCaps, Notify, ProfileMonitor, RawTables, Relay, Resurrect,
-    Session, SessionHost, Sessiond, SessiondLimits, SizePolicy, StatusPosition, Subscribe, Tmux,
+    Bell, Client, ClientAction, ClientCaps, ControlRight, Notify, ProfileMonitor, RawTables, Relay,
+    Resurrect, Session, SessionHost, Sessiond, SessiondControl, SessiondLimits, SizePolicy,
+    StatusPosition, Subscribe, Tmux,
 };
 pub use crate::services::{Broker, PublicBind, Services, SessiondListen, SettingsSync};
 pub use crate::units::{ByteSize, Cap, Duration, LineLimit, MemoryLimit};

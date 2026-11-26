@@ -53,8 +53,8 @@ pub enum Section {
     Restore,
     /// `[session]` (Phase 5) and `[sessions]`.
     Session,
-    /// `[sessiond]`, `[sessiond.limits]` (Phase 5) and `[sessiond.listen]`
-    /// (Phase 6).
+    /// `[sessiond]`, `[sessiond.limits]` (Phase 5), `[sessiond.listen]`
+    /// (Phase 6) and `[sessiond.control]`.
     Sessiond,
     /// `[client]` (Phase 5, the in-terminal client).
     Client,
@@ -284,6 +284,11 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "sessiond.limits.pending_connections" => field!(sessiond.limits.pending_connections),
         "sessiond.limits.image_budget" => field!(sessiond.limits.image_budget),
         "sessiond.limits.event_rate" => field!(sessiond.limits.event_rate),
+        "sessiond.limits.control_per_session" => field!(sessiond.limits.control_per_session),
+        "sessiond.limits.control" => field!(sessiond.limits.control),
+        "sessiond.control.enabled" => field!(sessiond.control.enabled),
+        "sessiond.control.default_rights" => field!(sessiond.control.default_rights),
+        "sessiond.control.log_text" => field!(sessiond.control.log_text),
         "client.prefix" => field!(client.prefix),
         "client.status" => field!(client.status),
         "client.direct_bindings" => field!(client.direct_bindings),

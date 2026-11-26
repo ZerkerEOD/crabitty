@@ -60,6 +60,9 @@ pub(crate) enum Kind {
     HostLabel,
     /// `sessiond.host_tags`.
     HostTags,
+    /// `sessiond.control.default_rights`: an array of the rights' names,
+    /// each at most once.
+    ControlRights,
     /// `session.host`: SSH aliases to host tables.
     Hosts,
     /// `client.prefix_keys`: key chords to client actions.
@@ -121,7 +124,7 @@ impl Kind {
             Self::LineLimit => "a number of lines or \"unlimited\"".into(),
             Self::MemoryLimit => "a size like \"128MiB\" or \"unlimited\"".into(),
             Self::TabTitle => "\"auto\", \"program\" or a pattern like \"{program} {dir}\"".into(),
-            Self::HostTags | Self::Adopt => "an array of strings".into(),
+            Self::HostTags | Self::Adopt | Self::ControlRights => "an array of strings".into(),
             Self::Hosts => "a table of SSH host tables".into(),
             Self::PrefixKeys => "a table of keys to actions".into(),
             Self::RawArray { .. } => "an array of tables".into(),
@@ -433,6 +436,14 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
         },
     ),
     ("sessiond.limits.event_rate", Int { min: 1, max: 1000 }),
+    (
+        "sessiond.limits.control_per_session",
+        Int { min: 1, max: 32 },
+    ),
+    ("sessiond.limits.control", Int { min: 1, max: 64 }),
+    ("sessiond.control.enabled", Bool),
+    ("sessiond.control.default_rights", Kind::ControlRights),
+    ("sessiond.control.log_text", Bool),
     // Phase 6 (supporter-services spec section 19).
     ("sessiond.listen.enabled", Bool),
     ("sessiond.listen.address", Kind::ListenAddress),

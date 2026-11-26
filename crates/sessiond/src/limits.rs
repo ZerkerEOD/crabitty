@@ -36,6 +36,10 @@ pub mod hard {
     pub const EVENT_RATE: u32 = 1000;
     /// Decoded image budget of the process.
     pub const IMAGE_BUDGET: u64 = 4 << 30;
+    /// Control attachments on one session.
+    pub const CONTROL_PER_SESSION: u32 = 32;
+    /// Control attachments per daemon.
+    pub const CONTROL: u32 = 64;
 }
 
 /// History rows the daemon puts into an attach snapshot at most (the
@@ -65,6 +69,11 @@ pub struct DaemonLimits {
     pub event_rate: u32,
     /// Decoded image budget in bytes.
     pub image_budget: u64,
+    /// Control attachments on one session. They are counted apart from
+    /// the clients: neither takes a place of the other.
+    pub control_per_session: u32,
+    /// Control attachments on the daemon.
+    pub control: u32,
 }
 
 impl Default for DaemonLimits {
@@ -93,6 +102,8 @@ impl DaemonLimits {
             output_ring: output_ring.clamp(hard::OUTPUT_RING_MIN, hard::OUTPUT_RING),
             event_rate: clamp32(l.event_rate, hard::EVENT_RATE),
             image_budget: l.image_budget.as_bytes().clamp(1, hard::IMAGE_BUDGET),
+            control_per_session: clamp32(l.control_per_session, hard::CONTROL_PER_SESSION),
+            control: clamp32(l.control, hard::CONTROL),
         }
     }
 
@@ -177,6 +188,22 @@ impl DaemonLimits {
         }
         Ok(())
     }
+
+    /// One more control attachment, when the session has
+    /// `session_controls` and the daemon `daemon_controls`.
+    pub fn check_control(
+        &self,
+        session_controls: usize,
+        daemon_controls: usize,
+    ) -> Result<(), LimitRefusal> {
+        if daemon_controls >= self.control as usize {
+            return Err(LimitRefusal::Control(self.control));
+        }
+        if session_controls >= self.control_per_session as usize {
+            return Err(LimitRefusal::ControlPerSession(self.control_per_session));
+        }
+        Ok(())
+    }
 }
 
 /// A limit that refused a new item (with the limit's value).
@@ -194,6 +221,10 @@ pub enum LimitRefusal {
     ClientsPerSession(u32),
     /// Clients per daemon.
     Clients(u32),
+    /// Control attachments per session.
+    ControlPerSession(u32),
+    /// Control attachments per daemon.
+    Control(u32),
 }
 
 impl std::fmt::Display for LimitRefusal {
@@ -212,6 +243,14 @@ impl std::fmt::Display for LimitRefusal {
                 )
             }
             Self::Clients(n) => write!(f, "this daemon already has {n} clients (its limit)"),
+            Self::ControlPerSession(n) => write!(
+                f,
+                "this session already has {n} programs working on it (its limit)"
+            ),
+            Self::Control(n) => write!(
+                f,
+                "this daemon already has {n} programs working on its sessions (its limit)"
+            ),
         }
     }
 }
@@ -234,6 +273,7 @@ mod tests {
         );
         assert_eq!(l.output_ring, 4 << 20);
         assert_eq!(l.event_rate, 100);
+        assert_eq!((l.control_per_session, l.control), (8, 16));
         let s = l.summary();
         assert_eq!(s.sessions, 64);
         assert_eq!(s.output_ring, 4 << 20);
@@ -251,6 +291,8 @@ mod tests {
             pending_connections: 1_000,
             image_budget: ByteSize::gib(100),
             event_rate: 1_000_000,
+            control_per_session: 1_000,
+            control: 0,
         };
         let l = DaemonLimits::from_config(&c, 1 << 40);
         assert_eq!(l.sessions, hard::SESSIONS);
@@ -263,6 +305,8 @@ mod tests {
         assert_eq!(l.output_ring, hard::OUTPUT_RING);
         assert_eq!(l.event_rate, hard::EVENT_RATE);
         assert_eq!(l.image_budget, hard::IMAGE_BUDGET);
+        assert_eq!(l.control_per_session, hard::CONTROL_PER_SESSION);
+        assert_eq!(l.control, 1);
         assert_eq!(
             DaemonLimits::from_config(&c, 1).output_ring,
             hard::OUTPUT_RING_MIN
@@ -278,6 +322,8 @@ mod tests {
             tabs_per_session: 2,
             clients_per_session: 1,
             clients: 2,
+            control_per_session: 2,
+            control: 3,
             ..SessiondLimits::default()
         };
         let l = DaemonLimits::from_config(&c, 4 << 20);
@@ -297,6 +343,12 @@ mod tests {
         assert_eq!(l.check_attach(1), Err(LimitRefusal::ClientsPerSession(1)));
         assert_eq!(l.check_connection(1), Ok(()));
         assert_eq!(l.check_connection(2), Err(LimitRefusal::Clients(2)));
+        assert_eq!(l.check_control(1, 2), Ok(()));
+        assert_eq!(
+            l.check_control(2, 2),
+            Err(LimitRefusal::ControlPerSession(2))
+        );
+        assert_eq!(l.check_control(0, 3), Err(LimitRefusal::Control(3)));
         assert!(LimitRefusal::Tabs(2).to_string().contains("2 tabs"));
         let rules = l.layout_rules(LayoutRules::default());
         assert_eq!((rules.max_tabs, rules.max_panes), (2, 3));

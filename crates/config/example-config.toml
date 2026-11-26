@@ -425,6 +425,23 @@ clients = 64                 # 1 to 256, whole daemon
 pending_connections = 16     # 1 to 64
 image_budget = "1GiB"        # "16MiB" to "4GiB", decoded images
 event_rate = 100             # 1 to 1000 events per second into the bus
+control_per_session = 8      # 1 to 32 programs that control one session
+control = 16                 # 1 to 64, whole daemon
+
+[sessiond.control]
+# Programs that control a session, such as scripts and assistants: they
+# read its panes and type into them. Turning this off refuses new ones and
+# disconnects the ones connected. (live)
+enabled = true
+# What such a program may do: "read_screen" reads what a pane shows,
+# "read_history" reads scrollback and the list of commands, "write_ask"
+# types into a pane after you allow it. Each at most once; an empty list
+# allows none of these. (live)
+default_rights = ["read_screen", "read_history", "write_ask"]
+# Keep the start of the text that programs type into panes in the access
+# log, up to 2048 bytes of each. The log always keeps the length and a
+# fingerprint of the text. (live)
+log_text = false
 
 [sessiond.listen]
 # The daemon's network listener for paired devices (TLS with mutual keys),

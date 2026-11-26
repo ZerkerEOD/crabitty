@@ -1114,6 +1114,21 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("sessiond.host_label", "session", "Computer name"),
     ("sessiond.host_tags", "session", "Computer tags"),
     ("sessiond.plugins", "session", "Run plugins for sessions"),
+    (
+        "sessiond.control.enabled",
+        "session",
+        "Let programs control sessions",
+    ),
+    (
+        "sessiond.control.default_rights",
+        "session",
+        "What controlling programs may do",
+    ),
+    (
+        "sessiond.control.log_text",
+        "session",
+        "Log text typed by programs",
+    ),
     ("tmux.path", "session", "Path to tmux"),
     ("tmux.adopt", "session", "Adopted tmux sessions"),
     // Attach from a terminal.
@@ -1228,6 +1243,16 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "sessiond.limits.event_rate",
         "advanced",
         "Events per second",
+    ),
+    (
+        "sessiond.limits.control_per_session",
+        "advanced",
+        "Maximum controlling programs per session",
+    ),
+    (
+        "sessiond.limits.control",
+        "advanced",
+        "Maximum controlling programs",
     ),
     (
         "tmux.pause_after",
@@ -1904,7 +1929,9 @@ mod tests {
             // Phase 6 keys in these tables: `every_phase6_key_is_reachable`.
             .filter(|p| !p.starts_with("sessiond.listen.") && *p != "notify.accept_managed")
             .collect();
-        assert_eq!(phase5.len(), 51, "{phase5:?}");
+        // 51 keys of Phase 5 and the five later ones for programs that
+        // control a session.
+        assert_eq!(phase5.len(), 56, "{phase5:?}");
         for path in phase5 {
             let row = m.row(path).unwrap_or_else(|| panic!("{path}: no row"));
             let page = pages

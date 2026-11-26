@@ -132,6 +132,16 @@ fn every_key_of_the_spec_block_is_a_setting_with_the_default_value() {
         if phase6 {
             continue;
         }
+        // Later keys in the Phase 5 tables: the ones for programs that
+        // control a session (`tests/control_keys.rs`).
+        let control = s.path.starts_with("sessiond.control.")
+            || matches!(
+                s.path,
+                "sessiond.limits.control_per_session" | "sessiond.limits.control"
+            );
+        if control {
+            continue;
+        }
         if phase5 && !example {
             assert!(
                 leaves.iter().any(|l| l == s.path),

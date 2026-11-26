@@ -132,6 +132,9 @@ pub struct Sessiond {
     /// Daemon-wide limits; each has a hard maximum. Applies after the
     /// daemon restarts.
     pub limits: SessiondLimits,
+    /// What programs that control a session, such as scripts and
+    /// assistants, may do.
+    pub control: SessiondControl,
     /// The network listener for paired devices. Phase 6.
     pub listen: crate::services::SessiondListen,
 }
@@ -150,6 +153,7 @@ impl Default for Sessiond {
             host_tags: Vec::new(),
             plugins: true,
             limits: SessiondLimits::default(),
+            control: SessiondControl::default(),
             listen: crate::services::SessiondListen::default(),
         }
     }
@@ -218,6 +222,15 @@ pub struct SessiondLimits {
     /// 1000. Events past the limit are combined.
     #[schemars(range(min = 1, max = 1000))]
     pub event_rate: u32,
+    /// The most programs, such as scripts and assistants, that can control
+    /// one session at once, from 1 to 32. A new one past the limit is
+    /// refused; connected ones are never closed.
+    #[schemars(range(min = 1, max = 32))]
+    pub control_per_session: u32,
+    /// The most programs that can control sessions at once, in all sessions
+    /// together, from 1 to 64.
+    #[schemars(range(min = 1, max = 64))]
+    pub control: u32,
 }
 
 impl Default for SessiondLimits {
@@ -232,7 +245,74 @@ impl Default for SessiondLimits {
             pending_connections: 16,
             image_budget: ByteSize::gib(1),
             event_rate: 100,
+            control_per_session: 8,
+            control: 16,
         }
+    }
+}
+
+/// `[sessiond.control]`: what programs that control a session (scripts,
+/// assistants) may do. They read the panes of a session and type into
+/// them through the daemon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct SessiondControl {
+    /// Let other programs, such as scripts and assistants, read the panes
+    /// of a session and type into them. When off, they are refused and the
+    /// ones connected are disconnected.
+    pub enabled: bool,
+    /// What a program that controls a session may do: "read_screen" reads
+    /// what a pane shows, "read_history" reads scrollback and the list of
+    /// commands, "write_ask" types into a pane after you allow it. An
+    /// empty list allows none of these.
+    pub default_rights: Vec<ControlRight>,
+    /// Keep the start of the text that programs type into panes in the
+    /// access log, up to 2048 bytes of each. The log always keeps the
+    /// length and a fingerprint of the text.
+    pub log_text: bool,
+}
+
+impl Default for SessiondControl {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            default_rights: ControlRight::ALL.to_vec(),
+            log_text: false,
+        }
+    }
+}
+
+/// One entry of `sessiond.control.default_rights`. There is no right to
+/// type without asking: typing is always "write_ask".
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlRight {
+    /// Read what a pane shows.
+    ReadScreen,
+    /// Read scrollback and the list of commands.
+    ReadHistory,
+    /// Type into a pane after you allow it.
+    WriteAsk,
+}
+
+impl ControlRight {
+    /// Every right, in the order of the default list.
+    pub const ALL: [Self; 3] = [Self::ReadScreen, Self::ReadHistory, Self::WriteAsk];
+
+    /// The name in the file.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadScreen => "read_screen",
+            Self::ReadHistory => "read_history",
+            Self::WriteAsk => "write_ask",
+        }
+    }
+
+    /// The right with this name in the file.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.as_str() == name)
     }
 }
 
@@ -971,6 +1051,8 @@ pub const MAX_CHORD_BYTES: usize = 64;
 pub const MAX_HOST_TAGS: usize = 32;
 /// Longest host tag, in bytes.
 pub const MAX_HOST_TAG_BYTES: usize = 64;
+/// Most `sessiond.control.default_rights` (one of each right).
+pub const MAX_CONTROL_RIGHTS: usize = ControlRight::ALL.len();
 /// Longest `sessiond.host_label`, in bytes (the protocol's cap).
 pub const MAX_HOST_LABEL_BYTES: usize = 255;
 /// Most `tmux.adopt` entries.
@@ -1173,6 +1255,29 @@ pub fn host_tag_error(tag: &str) -> Option<String> {
     }
 }
 
+/// Why `name` is not a right of `sessiond.control.default_rights`.
+pub fn control_right_error(name: &str) -> Option<String> {
+    if ControlRight::from_name(name).is_some() {
+        None
+    } else {
+        Some("a right is \"read_screen\", \"read_history\" or \"write_ask\"".into())
+    }
+}
+
+/// Why `rights` as a whole is unusable (too many entries, or one listed
+/// more than once).
+pub fn control_rights_error(rights: &[ControlRight]) -> Option<String> {
+    if rights.len() > MAX_CONTROL_RIGHTS {
+        return Some(format!("at most {MAX_CONTROL_RIGHTS} rights can be listed"));
+    }
+    for (i, right) in rights.iter().enumerate() {
+        if rights.iter().take(i).any(|earlier| earlier == right) {
+            return Some(format!("\"{}\" is listed more than once", right.as_str()));
+        }
+    }
+    None
+}
+
 /// Why `label` is not a usable host label (at most 255 bytes, no control
 /// characters).
 pub fn host_label_error(label: &str) -> Option<String> {
@@ -1330,10 +1435,16 @@ pub(crate) fn validate(c: &crate::Config) -> Result<(), String> {
         ("sessiond.limits.clients", l.clients),
         ("sessiond.limits.pending_connections", l.pending_connections),
         ("sessiond.limits.event_rate", l.event_rate),
+        ("sessiond.limits.control_per_session", l.control_per_session),
+        ("sessiond.limits.control", l.control),
     ] {
         int(path, v)?;
     }
     size("sessiond.limits.image_budget", l.image_budget)?;
+    fail(
+        control_rights_error(&s.control.default_rights)
+            .map(|e| format!("`sessiond.control.default_rights`: {e}")),
+    )?;
 
     fail(prefix_error(&c.client.prefix))?;
     if c.client.prefix_keys.len() > MAX_PREFIX_KEYS {

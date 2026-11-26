@@ -145,7 +145,7 @@ fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
 
 #[test]
 fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
-    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 15);
+    assert_eq!(crabitty_config::SNAPSHOT_VERSION, 16);
     let want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
         .unwrap()
         .config;
@@ -167,6 +167,9 @@ fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
     assert_eq!(migrated.sessions, Default::default());
     // `[colors]` keeps its colours and gains `minimum_contrast`.
     assert_eq!(migrated.colors.minimum_contrast, 4.5);
+    // `[sessiond]` is new, with the keys for programs that control a
+    // session.
+    assert_eq!(migrated.sessiond, Default::default());
     // Another fingerprint, or a damaged body, is still "no snapshot".
     assert_eq!(decode_snapshot(&version5_snapshot(11), 12), None);
     let good = version5_snapshot(3);
@@ -223,6 +226,12 @@ fn a_version_6_snapshot_loads_with_the_phase6_keys_at_their_defaults() {
     // `[sessions]` is new and asks.
     assert_eq!(migrated.sessions, Default::default());
     assert_eq!(migrated.colors.minimum_contrast, 4.5);
+    // `[sessiond.limits]` keeps what it had and gains the two limits on
+    // programs that control a session; `[sessiond.control]` is new.
+    assert_eq!(migrated.sessiond.limits.sessions, 32);
+    assert_eq!(migrated.sessiond.limits.control_per_session, 8);
+    assert_eq!(migrated.sessiond.limits.control, 16);
+    assert_eq!(migrated.sessiond.control, Default::default());
     assert_eq!(decode_snapshot(&version6_snapshot(21), 22), None);
     let good = version6_snapshot(3);
     for cut in 0..good.len() {
@@ -311,10 +320,39 @@ fn minimum_contrast_round_trips_through_the_snapshot() {
     assert_eq!(decode_snapshot(&bytes, 4), Some(c));
 }
 
+/// The keys for programs that control a session (snapshot version 16)
+/// survive the snapshot.
+#[test]
+fn control_keys_round_trip_through_the_snapshot() {
+    let c = parse_str(
+        "[sessiond.limits]\ncontrol_per_session = 2\ncontrol = 5\n\
+         [sessiond.control]\nenabled = false\n\
+         default_rights = [\"write_ask\", \"read_screen\"]\nlog_text = true\n",
+        Layer::User,
+    )
+    .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+    .config;
+    assert_eq!(c.sessiond.limits.control_per_session, 2);
+    assert_eq!(c.sessiond.limits.control, 5);
+    assert!(!c.sessiond.control.enabled);
+    assert_eq!(c.sessiond.control.default_rights.len(), 2);
+    assert!(c.sessiond.control.log_text);
+    let bytes = encode_snapshot(4, &c);
+    assert_eq!(decode_snapshot(&bytes, 4), Some(c));
+}
+
 #[test]
 fn snapshot_of_an_invalid_config_is_ignored() {
     let mut c = Config::default();
     c.font.size = 1000.0;
+    assert!(validate(&c).is_err());
+    assert_eq!(decode_snapshot(&encode_snapshot(1, &c), 1), None);
+    // A right listed twice (a decoded snapshot is checked like a file).
+    let mut c = Config::default();
+    c.sessiond
+        .control
+        .default_rights
+        .push(crabitty_config::model::ControlRight::WriteAsk);
     assert!(validate(&c).is_err());
     assert_eq!(decode_snapshot(&encode_snapshot(1, &c), 1), None);
     let mut c = Config::default();
