@@ -40,6 +40,8 @@ pub struct Script {
     pub no_admin: bool,
     /// Another account's session (`attach --of`): that account's name.
     pub guest_of: Option<String>,
+    /// `control_kick` calls.
+    pub kicks: Vec<u64>,
     next: u64,
 }
 
@@ -113,6 +115,10 @@ impl ClientLink for FakeLink {
     }
     fn guest_of(&self) -> Option<String> {
         guard(&self.0).guest_of.clone()
+    }
+    fn control_kick(&self, control: u64) -> bool {
+        guard(&self.0).kicks.push(control);
+        true
     }
 }
 

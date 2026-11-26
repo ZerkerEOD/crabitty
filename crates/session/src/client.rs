@@ -944,6 +944,10 @@ fn update(u: SessionUpdate) -> Option<Update> {
                 .collect(),
         ),
         SessionUpdate::Roster(r) => Update::Roster(r),
+        SessionUpdate::Controls(l) => Update::Controls(l),
+        SessionUpdate::ControlKicked { control, outcome } => {
+            Update::ControlKicked { control, outcome }
+        }
         SessionUpdate::Event(_)
         | SessionUpdate::ChannelOpened(_)
         | SessionUpdate::ChannelData { .. }
@@ -962,6 +966,10 @@ impl ClientLink for Bridge {
 
     fn guest_of(&self) -> Option<String> {
         self.guest_of.clone()
+    }
+
+    fn control_kick(&self, control: u64) -> bool {
+        self.link.control_kick(control)
     }
 
     fn send(&self, c: Cmd) -> IntentId {

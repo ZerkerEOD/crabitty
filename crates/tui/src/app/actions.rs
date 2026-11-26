@@ -84,6 +84,9 @@ pub enum Action {
     Redraw,
     /// `key_help`.
     KeyHelp,
+    /// `session_programs`: the programs that control the session, with
+    /// the disconnect key where the client may manage the session.
+    SessionPrograms,
     /// `paste`, `copy` and others that have no meaning in the terminal
     /// client: a message, nothing else.
     Unavailable(String),
@@ -162,6 +165,7 @@ pub fn parse(action: &str) -> Option<Action> {
         "open_palette" => Action::Palette,
         "redraw" => Action::Redraw,
         "key_help" => Action::KeyHelp,
+        "session_programs" => Action::SessionPrograms,
         other if crabitty_config::BUILTIN_ACTION_IDS.contains(&other) => {
             Action::Unavailable(other.to_owned())
         }
@@ -202,6 +206,7 @@ pub const PALETTE_IDS: &[&str] = &[
     "search",
     "redraw",
     "key_help",
+    "session_programs",
 ];
 
 /// Palette entries matching `query`: every character of the query in order

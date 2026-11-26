@@ -447,6 +447,7 @@ pub const CLIENT_ACTION_IDS: &[&str] = &[
     "monitor_activity",
     "monitor_silence",
     "open_as_window",
+    "session_programs",
 ];
 
 /// The built-in prefix keys (spec 9.4), which `[client.prefix_keys]` is
@@ -496,6 +497,7 @@ pub const DEFAULT_PREFIX_KEYS: &[(&str, &str)] = &[
     ("/", "search"),
     ("s", "session_picker"),
     ("w", "open_as_window"),
+    ("P", "session_programs"),
     (":", "open_palette"),
     ("r", "redraw"),
     ("?", "key_help"),

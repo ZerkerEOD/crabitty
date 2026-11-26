@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 use crabitty_config::remote::StatusPosition;
 use crabitty_core::keybind::Chord;
 use crabitty_core::layout::{Axis, PaneId, SplitPath, TabId};
+use crabitty_core::session::controls::kick_refusal;
 use crabitty_core::session::{
-    ConnectionState, IntentId, Presence, Role, RosterMember, SessionInfoView, ViewMode,
+    CONTROLS_MAX, ConnectionState, ControlMember, IntentId, Presence, Role, RosterMember,
+    SessionInfoView, ViewMode,
 };
 use crabitty_core::session_layout::{
     CELL_PARAMS, ClientView, client_view, followed_cell, task_elapsed,
@@ -31,6 +33,7 @@ use super::link::{
     Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewFacts, ViewJob,
     ViewLayout, lock,
 };
+use super::programs::{Programs, ProgramsKey};
 use super::prompt::{AskKind, AskTicket, EditOutcome, LineEdit};
 use super::status::{self, StatusInput, TabLabel};
 use super::tray;
@@ -184,6 +187,8 @@ enum Overlay {
     TrayPick { action: TrayAction },
     /// A program asks to type into a pane (its bytes in the band).
     Approval(Box<approve::Prompt>),
+    /// The programs that control the session (in the band).
+    Programs(Box<Programs>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -316,6 +321,9 @@ pub struct App {
     detached: bool,
     /// Who is attached to the session, as the daemon last said.
     roster: Vec<RosterMember>,
+    /// The programs that control the session, as the daemon last said.
+    /// Never counted as clients.
+    controls: Vec<ControlMember>,
     /// What to say on leaving when the owner of another account's session
     /// ended this client's access.
     farewell: Option<String>,
@@ -389,6 +397,7 @@ impl App {
             extra: Vec::new(),
             detached: false,
             roster: Vec::new(),
+            controls: Vec::new(),
             farewell: None,
             window_offered: false,
             window_opening: false,
@@ -750,6 +759,25 @@ impl App {
                 }
             }
             Update::Roster(members) => self.roster = members,
+            // The programs that control the session; another account's
+            // session shows none (the daemon sends a guest no list).
+            Update::Controls(mut list) => {
+                if self.link.guest_of().is_none() {
+                    list.truncate(CONTROLS_MAX);
+                    self.controls = list;
+                    let open = self.overlay.iter_mut().chain(self.queue.iter_mut());
+                    for o in open {
+                        if let Overlay::Programs(p) = o {
+                            p.list_changed();
+                        }
+                    }
+                }
+            }
+            // Believed on the daemon's answer only.
+            Update::ControlKicked { outcome, .. } => match kick_refusal(&outcome) {
+                None => self.say("the program was disconnected", now),
+                Some(sentence) => self.say(sentence, now),
+            },
             Update::Ended(code) => {
                 if self.exit.is_none() || matches!(self.exit, Some(Exit::Closed(_))) {
                     self.exit = Some(Exit::SessionEnded(code));
@@ -1028,6 +1056,16 @@ impl App {
                 }
             },
             Overlay::Help => self.close_overlay(),
+            Overlay::Programs(mut p) => match p.key(ev, ch, escape) {
+                ProgramsKey::Stay => self.overlay = Some(Overlay::Programs(p)),
+                ProgramsKey::Close => self.close_overlay(),
+                ProgramsKey::Disconnect(control) => {
+                    self.close_overlay();
+                    if !self.link.control_kick(control) {
+                        self.say("this client cannot disconnect a program", now);
+                    }
+                }
+            },
             Overlay::Approval(mut prompt) => match prompt.key(ev, now) {
                 KeyOutcome::Stay => self.overlay = Some(Overlay::Approval(prompt)),
                 KeyOutcome::Answer(choice) => {
@@ -1400,6 +1438,17 @@ impl App {
                 self.reported = None;
             }
             Action::KeyHelp => self.push_overlay(Overlay::Help),
+            Action::SessionPrograms => {
+                let list: &[ControlMember] = if self.link.guest_of().is_none() {
+                    &self.controls
+                } else {
+                    &[]
+                };
+                match Programs::new(list, self.may_manage()) {
+                    Some(p) => self.push_overlay(Overlay::Programs(Box::new(p))),
+                    None => self.say("no program controls this session now", now),
+                }
+            }
             Action::Unavailable(id) => {
                 self.say(format!("{id} is not available in the terminal client"), now);
             }
@@ -1720,6 +1769,8 @@ impl App {
                 lines,
                 selected: None,
             })
+        } else if let Some(Overlay::Programs(p)) = &mut self.overlay {
+            Some(p.band(usize::from(rows.saturating_sub(4)).max(3)))
         } else if matches!(self.overlay, Some(Overlay::Help)) {
             Some(tray::Band {
                 cards: vec![0; help_lines.len()],
@@ -1994,6 +2045,9 @@ impl App {
             Some(Overlay::Approval(p)) => {
                 return (status::banner(row, &p.banner(now), true), Vec::new());
             }
+            Some(Overlay::Programs(p)) => {
+                return (status::banner(row, &p.banner(), true), Vec::new());
+            }
             Some(Overlay::Prompt { label, edit, .. }) => {
                 let mut text = format!("{label} {}", edit.shown());
                 if let Some(PromptFor::Palette) = self.prompt_purpose()
@@ -2067,9 +2121,22 @@ impl App {
                 self.link.guest_of().as_deref(),
                 self.info.role,
             ),
+            control: if self.link.guest_of().is_none() {
+                status::control_text(&self.controls)
+            } else {
+                None
+            },
             mode: self.copy.as_ref().map(|_| "COPY".to_owned()),
         };
         status::build(&input, row, cols)
+    }
+
+    /// Whether this client may manage the session (disconnect a program
+    /// from it): attached read-write on a connection the daemon called an
+    /// admin's. The daemon decides; this keeps the client from offering
+    /// what it would refuse.
+    fn may_manage(&self) -> bool {
+        self.info.role != Role::ReadOnly && self.link.admin() && self.link.guest_of().is_none()
     }
 
     fn prompt_purpose(&self) -> Option<&PromptFor> {

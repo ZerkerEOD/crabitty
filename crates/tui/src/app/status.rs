@@ -4,7 +4,8 @@
 //! names) is sanitised and clipped here; the compositor draws it.
 
 use crabitty_core::park::TaskState;
-use crabitty_core::session::{ConnectionState, Role, RosterMember, RosterWho};
+use crabitty_core::session::controls::types_unasked;
+use crabitty_core::session::{ConnectionState, ControlMember, Role, RosterMember, RosterWho};
 
 use crate::encode::sanitize_text;
 use crate::{StatusLine, StatusSegment};
@@ -57,6 +58,9 @@ pub struct StatusInput {
     pub read_only: bool,
     /// The sharing mark ([`shared_text`]).
     pub shared: Option<String>,
+    /// The mark of the programs that control the session
+    /// ([`control_text`]).
+    pub control: Option<String>,
     /// A mode label (`COPY`, `SEARCH`).
     pub mode: Option<String>,
 }
@@ -205,6 +209,23 @@ pub fn shared_text(roster: &[RosterMember], guest_of: Option<&str>, role: Role) 
     Some(format!("[shared{rw}: {who}]"))
 }
 
+/// The mark of the programs that control the session (session-control
+/// 4.4): `[control: N]` while N programs do, `[control rw: N]` when one of
+/// them can type without a person allowing each write; nothing while none
+/// does. A count of programs, never of clients; no program's text.
+#[must_use]
+pub fn control_text(list: &[ControlMember]) -> Option<String> {
+    if list.is_empty() {
+        return None;
+    }
+    let rw = if list.iter().any(types_unasked) {
+        " rw"
+    } else {
+        ""
+    };
+    Some(format!("[control{rw}: {}]", list.len()))
+}
+
 /// What the client of another account's session says on leaving when that
 /// account ended its access.
 #[must_use]
@@ -248,6 +269,9 @@ pub fn build(input: &StatusInput, row: u16, cols: u16) -> (StatusLine, Vec<(u16,
     }
     if let Some(s) = &input.shared {
         right.push(seg(s.clone(), true));
+    }
+    if let Some(c) = &input.control {
+        right.push(seg(c.clone(), true));
     }
     if input.read_only {
         right.push(seg("read-only", false));
