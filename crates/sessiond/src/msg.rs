@@ -264,6 +264,9 @@ pub enum ActorMsg {
     /// (the bus its `[notify]` rules, spec 13.2): the actor re-checks what
     /// depends on them (trigger taps, 13.3).
     ConfigReloaded,
+    /// The `sessiond.control` settings as the reloaded configuration has
+    /// them (they apply at once, session-control spec 14).
+    ControlSettings(crate::control::ControlSettings),
     /// From an adopted tmux session's worker (spec 11.1; WP-TMUXI).
     Tmux(SessionId, crate::tmux::adopt::AdoptEvent),
     /// A live upgrade's new daemon brings the handed sessions back (spec
@@ -556,6 +559,53 @@ pub enum AccessAction {
     /// (window-handover 4): the window's pid, the pane count in the
     /// detail.
     Promote,
+    /// A control attachment opened (session-control spec 8): its id and
+    /// what it was granted.
+    ControlOpen,
+    /// A control attachment closed.
+    ControlClose,
+    /// A control attachment wrote to a pane: how many bytes and their
+    /// SHA-256, never the bytes unless the owner turned that on.
+    ControlSend,
+    /// A control attachment read rows of a pane.
+    ControlCapture,
+    /// A write of a control attachment was refused after the pane was
+    /// found; the detail names the refusal.
+    ControlRefused,
+    /// A client removed a control attachment.
+    ControlKick,
+}
+
+/// What an access-log record about a control attachment says beyond the
+/// fields of every record (session-control spec 8). A field that does not
+/// apply stays `None` and is left out of the line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ControlAccess {
+    /// The control attachment's id.
+    pub control: u64,
+    /// The pane a call was about.
+    pub pane: Option<u64>,
+    /// How many bytes were written or returned.
+    pub bytes: Option<u64>,
+    /// How many rows were returned.
+    pub rows: Option<u32>,
+    /// How many calls the line sums up.
+    pub calls: Option<u32>,
+    /// SHA-256 (hex) of the bytes written, or of the returned rows
+    /// joined with line feeds.
+    pub sha256: Option<String>,
+    /// How a write came to be allowed.
+    pub approval: Option<&'static str>,
+    /// The client that allowed it.
+    pub approver: Option<u64>,
+    /// The name of the token the attachment opened with.
+    pub token: Option<String>,
+    /// The rights granted, by name.
+    pub rights: Option<String>,
+    /// The start of the written text, when the setting for it is on.
+    pub text: Option<String>,
+    /// The text is longer than what was kept.
+    pub text_cut: Option<bool>,
 }
 
 /// One access-log record (spec 16.5); the hash chain is added by
@@ -582,6 +632,8 @@ pub struct AccessRecord {
     pub bridge_addr: Option<String>,
     /// A short reason for refusals (no secrets, no content).
     pub detail: Option<String>,
+    /// More, for a record about a control attachment.
+    pub control: Option<Box<ControlAccess>>,
 }
 
 /// Layout files and the access log (WP-PERSIST implements).
@@ -590,6 +642,14 @@ pub trait Persist: Send + Sync {
     fn layout_changed(&self, s: SessionId, doc: &LayoutDoc, launch: &[LaunchFacts]);
     /// Appends an access-log record.
     fn access(&self, r: AccessRecord);
+    /// Hands over a record that must be in the log before what it
+    /// describes happens (a write by a control attachment, session-control
+    /// spec 5.10): waits up to `wait` for room in the writer's queue.
+    /// `false`: the record was not taken, and the caller must not go on.
+    fn access_wait(&self, r: AccessRecord, _wait: std::time::Duration) -> bool {
+        self.access(r);
+        true
+    }
     /// A session ended for good (killed, its last pane closed,
     /// `kill-server`): its files go. Not called when the daemon stops
     /// otherwise (its sessions become dormant, spec 5.10).

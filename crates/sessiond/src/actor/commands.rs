@@ -296,11 +296,28 @@ impl Actor {
             refuse(self, Refusal::Invalid, "max is 1 to 128");
             return;
         }
+        // A program that controls a session reads the records of that
+        // session's panes, with the right to read history, and each
+        // answer counts as a read of the pane.
+        let control = if self.on_control_side(conn) {
+            match self.control_history(conn) {
+                Ok(held) => Some(held),
+                Err((name, message)) => {
+                    refuse(self, name, message);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         // A pane of another session answers as one that does not exist.
-        let session = self
-            .client_of(conn)
-            .and_then(|id| self.clients.get(&id))
-            .map(|c| c.session);
+        let session = match control {
+            Some((_, sid)) => Some(sid),
+            None => self
+                .client_of(conn)
+                .and_then(|id| self.clients.get(&id))
+                .map(|c| c.session),
+        };
         let handle = self.h.panes().get(pane);
         let state = self
             .panes
@@ -323,6 +340,14 @@ impl Actor {
                 max,
             )
         };
+        if let (Some((id, _)), ControlMsg::CommandsReply { records, .. }) = (control, &reply) {
+            let text: Vec<&str> = records
+                .iter()
+                .flat_map(|r| [r.command.as_deref(), r.cwd.as_deref()])
+                .flatten()
+                .collect();
+            self.control_read_commands(id, pane, &text);
+        }
         self.send(conn, reply);
     }
 }

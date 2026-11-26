@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use crabitty_session_proto::{Message, kind_of, kind_table};
-use crabitty_sessiond::conn::{guest_may_receive, guest_may_send};
+use crabitty_sessiond::conn::{control_may_send, guest_may_receive, guest_may_send};
 use crabitty_sessiond::intents::guest_intent_allowed;
 
 #[path = "../../session-proto/tests/support/samples.rs"]
@@ -164,6 +164,14 @@ const MAY_NOT_SEND: &[&str] = &[
     "CommandsReply",
     "CallError",
     "CallCancel",
+    "ControlOpen",
+    "ControlOpened",
+    "PaneSend",
+    "PaneSent",
+    "PaneCapture",
+    "PaneCaptured",
+    "ControlNotice",
+    "ControlKick",
     "Snapshot",
     "Output",
     "PaneGone",
@@ -329,12 +337,37 @@ const IS_NEVER_SENT: &[&str] = &[
     "Nowhere",
     "CommandsRequest",
     "CallCancel",
+    "ControlOpen",
+    "ControlOpened",
+    "PaneSend",
+    "PaneSent",
+    "PaneCapture",
+    "PaneCaptured",
+    "ControlNotice",
+    "ControlKick",
     "Input",
     "ChannelOpen",
     "ChannelOpened",
     "ChannelRefused",
     "ChannelData",
     "ChannelClose",
+];
+
+/// What a connection may send once it has sent `ControlOpen`: liveness,
+/// leaving, the open itself, the calls on panes, cancelling one, command
+/// records and events. Every other kind is refused, so a control
+/// connection is never also a client.
+const CONTROL_MAY_SEND: &[&str] = &[
+    "Ping",
+    "Pong",
+    "Bye",
+    "Error",
+    "ControlOpen",
+    "PaneSend",
+    "PaneCapture",
+    "CallCancel",
+    "CommandsRequest",
+    "EventsSubscribe",
 ];
 
 /// The intents a guest that may write may send: the layout of the session
@@ -399,6 +432,32 @@ fn every_kind_is_decided_for_what_a_guest_may_send() {
 #[test]
 fn every_kind_is_decided_for_what_a_guest_is_sent() {
     check("to the guest", IS_SENT, IS_NEVER_SENT, guest_may_receive);
+}
+
+/// The short list of a control connection holds exactly the names above;
+/// a new kind is refused until it is added here and in the daemon's list.
+#[test]
+fn a_control_connection_may_send_the_short_list_and_nothing_else() {
+    let mut allowed = 0;
+    for m in samples::all() {
+        let (_, _, name) = kind_of(&m);
+        let listed = CONTROL_MAY_SEND.contains(&name);
+        assert_eq!(control_may_send(&m), listed, "{name}");
+        allowed += usize::from(listed);
+    }
+    assert_eq!(allowed, CONTROL_MAY_SEND.len(), "a listed name has no kind");
+    // What a peer from another account may not do, it may not do through
+    // a control connection either: it can send none of the kinds that
+    // open or use one.
+    for name in [
+        "ControlOpen",
+        "PaneSend",
+        "PaneCapture",
+        "CallCancel",
+        "ControlKick",
+    ] {
+        assert!(MAY_NOT_SEND.contains(&name), "{name}");
+    }
 }
 
 /// A guest asks for nothing whose answer it would not be sent, and is

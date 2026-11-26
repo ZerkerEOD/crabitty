@@ -115,6 +115,7 @@ impl Daemon {
             on_exit: startup.config.shell.on_exit,
             resurrect: startup.config.sessiond.resurrect,
             tmux: crate::tmux::adopt::TmuxSettings::default(),
+            control: crate::control::ControlSettings::default(),
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),

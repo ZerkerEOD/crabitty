@@ -52,6 +52,7 @@ use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
 mod commands;
+mod control;
 mod folders;
 mod phase6;
 mod relay_glue;
@@ -179,6 +180,8 @@ pub struct ActorConfig {
     pub resurrect: crabitty_config::remote::Resurrect,
     /// `[tmux]` (spec 11.1, 21): adoption of local tmux sessions.
     pub tmux: crate::tmux::adopt::TmuxSettings,
+    /// `[sessiond.control]`: what programs that control a session may do.
+    pub control: crate::control::ControlSettings,
 }
 
 /// One attached connection's input route (spec 3.3: the reader checks
@@ -258,6 +261,9 @@ struct Shared {
     /// A pane got input since the actor last read the panes' folders
     /// ([`ActorHandle::input_seen`]).
     typed: AtomicBool,
+    /// The owner turned the control calls off (`sessiond.control.enabled`):
+    /// a new connection is not offered `CONTROL`.
+    control_off: AtomicBool,
     /// Phase 6: the TLS exporters of network connections served by
     /// `crate::conn`, set by the listener (or the broker link) before
     /// `ConnServer::serve`; `accepted` copies one into `ConnInfo.exporter`.
@@ -297,6 +303,22 @@ impl ActorHandle {
     #[must_use]
     pub fn info(&self) -> &DaemonInfo {
         &self.0.info
+    }
+
+    /// The feature bits a new connection is offered: the build's, less
+    /// `CONTROL` while the owner has the control calls turned off.
+    #[must_use]
+    pub fn offered(&self, build: u64) -> u64 {
+        if self.0.control_off.load(Ordering::Acquire) {
+            build & !crabitty_session_proto::features::CONTROL
+        } else {
+            build
+        }
+    }
+
+    /// Whether a new connection is offered the control calls.
+    pub(crate) fn set_control_offered(&self, on: bool) {
+        self.0.control_off.store(!on, Ordering::Release);
     }
 
     /// The daemon is stopping (new connections are refused with
@@ -444,6 +466,9 @@ pub(crate) struct Actor {
     dormant: BTreeMap<SessionId, crate::persist::DormantSession>,
     /// `events tail` subscribers.
     event_subs: HashMap<ConnId, crate::events::TailFilter>,
+    /// Control attachments: programs that read and type into the panes of
+    /// a session without being a client of it.
+    ctl: control::Controls,
     /// The last scrollback save (`persist_scrollback`).
     last_scrollback: Instant,
     /// A `kill-session` is ending its session (the exit reason).
@@ -543,6 +568,7 @@ impl Actor {
             stop: None,
             dormant: BTreeMap::new(),
             event_subs: HashMap::new(),
+            ctl: control::Controls::default(),
             last_scrollback: Instant::now(),
             killing: false,
             last_preview: Instant::now(),
@@ -620,6 +646,7 @@ impl Actor {
             d.push(self.last_scrollback + crate::persist::SCROLLBACK_INTERVAL);
         }
         d.extend(self.folders.deadline());
+        d.extend(self.control_deadline());
         if let (Some(after), Some(since)) = (self.cfg.exit_when_idle, self.idle_since) {
             d.push(since + after);
         }
@@ -661,15 +688,18 @@ impl Actor {
             }
             ActorMsg::Plugin(m) => self.plugin_msg(m),
             ActorMsg::ConfigReloaded => self.config_reloaded(),
+            ActorMsg::ControlSettings(s) => self.control_settings(s),
             ActorMsg::Tmux(sid, e) => self.tmux_event(sid, e),
             ActorMsg::Hook(call, reply) => {
                 // A hook may decide for a program (spec 16.3): never from a
-                // peer whose ceiling is read-only (spec 7.3).
+                // peer whose ceiling is read-only (spec 7.3), and never
+                // from a connection that asked to control a session.
                 let may = self
                     .h
                     .port(call.conn)
                     .is_some_and(|i| i.peer.role_ceiling == Role::ReadWrite)
-                    && self.attachment_role(call.conn) != Some(Role::ReadOnly);
+                    && self.attachment_role(call.conn) != Some(Role::ReadOnly)
+                    && !self.on_control_side(call.conn);
                 match (&self.ports.plugins, may) {
                     (Some(p), true) => p.hook(call, reply),
                     _ => reply.send(None),
@@ -798,6 +828,19 @@ impl Actor {
         session: Option<SessionId>,
         detail: Option<String>,
     ) {
+        self.access_more(conn, action, session, detail, None);
+    }
+
+    /// [`Self::access`], with what a record about a control attachment
+    /// carries.
+    pub(crate) fn access_more(
+        &self,
+        conn: Option<ConnId>,
+        action: AccessAction,
+        session: Option<SessionId>,
+        detail: Option<String>,
+        control: Option<Box<crate::msg::ControlAccess>>,
+    ) {
         let Some(p) = &self.ports.persist else { return };
         let info = conn.and_then(|c| self.conn_info(c));
         let role = conn
@@ -816,6 +859,7 @@ impl Actor {
             uid: peer.and_then(|p| p.uid),
             bridge_addr: peer.and_then(|p| p.bridge_addr.clone()),
             detail,
+            control,
         });
     }
 
@@ -843,17 +887,25 @@ impl Actor {
                 },
             );
         }
-        if let Err(e) = self.cfg.limits.check_connection(self.accepted.len()) {
-            self.error(conn, ErrorCode::Limit, &e.to_string(), ErrorAbout::Request);
-            self.access(
-                Some(conn),
-                AccessAction::Refused,
-                None,
-                Some("client limit".into()),
-            );
-            self.close_conn(conn);
-            lock(&self.h.0.conns).remove(&conn);
-            return;
+        // Clients and control attachments have a pool each. A connection
+        // that has not said which it is counts as a client.
+        if let Err(e) = self.cfg.limits.check_connection(self.client_places()) {
+            if self.control_may_wait(conn) {
+                // No client place is free, but a program may still open a
+                // control attachment: it comes in for that and nothing else.
+                self.control_wait(conn);
+            } else {
+                self.error(conn, ErrorCode::Limit, &e.to_string(), ErrorAbout::Request);
+                self.access(
+                    Some(conn),
+                    AccessAction::Refused,
+                    None,
+                    Some("client limit".into()),
+                );
+                self.close_conn(conn);
+                lock(&self.h.0.conns).remove(&conn);
+                return;
+            }
         }
         let _ = peer;
         self.accepted.insert(conn);
@@ -865,6 +917,7 @@ impl Actor {
         self.accepted.remove(&conn);
         self.conn_gone_from_services(conn);
         self.set_route(conn, None);
+        self.control_conn_closed(conn);
         lock(&self.h.0.conns).remove(&conn);
         let Some(id) = self.attached.remove(&conn) else {
             return;
@@ -1143,6 +1196,10 @@ impl Actor {
             );
             return;
         }
+        // The same for a connection that asked to control a session.
+        if !self.control_gate(conn, &c) {
+            return;
+        }
         match c {
             ControlMsg::Ping { nonce } => {
                 self.send(conn, ControlMsg::Pong { nonce });
@@ -1330,6 +1387,30 @@ impl Actor {
                 after,
                 max,
             } => self.commands_request(conn, call, pane, after, max),
+            // Programs that control a session.
+            ControlMsg::ControlOpen {
+                session,
+                token,
+                want,
+                label,
+            } => self.control_open(conn, &session, token.is_some(), want, &label),
+            ControlMsg::PaneSend {
+                call,
+                pane,
+                mode,
+                bytes,
+            } => self.pane_send(conn, call, pane, mode, bytes),
+            ControlMsg::PaneCapture {
+                call,
+                pane,
+                what,
+                max_rows,
+                max_bytes,
+            } => self.pane_capture(conn, call, pane, what, max_rows, max_bytes),
+            // No call of this build goes on after its answer: there is
+            // never one to cancel.
+            ControlMsg::CallCancel { .. } => {}
+            ControlMsg::ControlKick { control } => self.control_kick(conn, control),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
@@ -1657,6 +1738,7 @@ impl Actor {
                 self.bye(c, reason);
             }
         }
+        self.control_session_ended(sid, reason);
         self.focus.remove(&sid);
         self.resize_due.remove(&sid);
         self.folders.forget(sid);
@@ -1972,6 +2054,7 @@ impl Actor {
     }
 
     fn drop_pane(&mut self, p: PaneId) {
+        self.control_pane_gone(p);
         if let Some(h) = self.h.panes().remove(p) {
             h.terminate();
         }
@@ -2186,6 +2269,7 @@ impl Actor {
             AccessAction::Attach
         };
         self.access(Some(conn), action, Some(sid), None);
+        self.control_notice_to(conn, sid);
         let _ = info.kind == ClientKind::Ctl;
     }
 
@@ -3276,6 +3360,7 @@ impl Actor {
     // ---------------------------------------------------------- timers
 
     pub(crate) fn timers(&mut self, now: Instant) {
+        self.control_timers(now);
         let due: Vec<SessionId> = self
             .resize_due
             .iter()
@@ -3554,6 +3639,7 @@ pub fn start(
         stopping: AtomicBool::new(false),
         nudged: Arc::new(AtomicBool::new(false)),
         typed: AtomicBool::new(false),
+        control_off: AtomicBool::new(!cfg.control.enabled),
         exporters: Mutex::new(HashMap::new()),
     });
     let handle = ActorHandle(shared);
@@ -3993,6 +4079,9 @@ pub fn watch_config(
                 let _ = e.sync(RELOAD_SYNC);
             }
             if let Some(h) = late.get() {
+                h.post(ActorMsg::ControlSettings(
+                    crate::control::ControlSettings::from_config(&config.sessiond.control),
+                ));
                 h.post(ActorMsg::ConfigReloaded);
             }
         }
@@ -4172,6 +4261,7 @@ pub fn daemon_ports(
                     } else {
                         format!("sha256 {hex}")
                     }),
+                    control: None,
                 });
             })),
         })
@@ -4420,6 +4510,7 @@ pub fn daemon_ports(
                 uid: r.peer.uid,
                 bridge_addr: None,
                 detail: Some(detail),
+                control: None,
             });
         }));
         crate::dial::DialService::start(d)
@@ -4756,6 +4847,7 @@ pub fn actor_config(
             &c.tmux,
             std::env::var_os("PATH").as_deref(),
         ),
+        control: crate::control::ControlSettings::from_config(&c.sessiond.control),
         socket: o.endpoint.path.clone(),
         info: DaemonInfo {
             epoch,

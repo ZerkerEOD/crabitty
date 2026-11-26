@@ -119,6 +119,7 @@ pub fn access_record(r: &DeviceLogRecord) -> AccessRecord {
         uid: p.and_then(|p| p.uid),
         bridge_addr: p.and_then(|p| p.bridge_addr.clone()),
         detail: Some(r.detail.clone()),
+        control: None,
     }
 }
 

@@ -180,6 +180,10 @@ pub struct TestOptions {
     /// (`upgrade::adopt_path`) and start panes that can take over a
     /// window's programs, as `run_daemon` does. Ignored elsewhere.
     pub handover: bool,
+    /// Gives a control attachment the right to write without asking, which
+    /// no configuration can name. Only the tests of this crate have it.
+    #[cfg(test)]
+    pub(crate) control_write: bool,
 }
 
 impl Default for TestOptions {
@@ -215,6 +219,8 @@ impl Default for TestOptions {
             plugin_factory: None,
             device_clock: None,
             handover: false,
+            #[cfg(test)]
+            control_write: false,
         }
     }
 }
@@ -412,6 +418,10 @@ impl TestDaemon {
                 startup.config.sessiond.output_ring.as_bytes(),
             )
         });
+        let control =
+            crate::control::ControlSettings::from_config(&startup.config.sessiond.control);
+        #[cfg(test)]
+        let control = control.with_test_write(o.control_write);
         let cfg = ActorConfig {
             limits,
             policy: o.policy.unwrap_or(SizePolicy::Smallest),
@@ -422,6 +432,7 @@ impl TestDaemon {
             on_exit: startup.config.shell.on_exit,
             resurrect: startup.config.sessiond.resurrect,
             tmux: o.tmux.clone(),
+            control,
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),
