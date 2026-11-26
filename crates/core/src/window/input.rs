@@ -50,6 +50,11 @@ impl TerminalWindow {
             InputEvent::Ime(_) => true,
             _ => false,
         };
+        // An open approval prompt has the keyboard and the pointer: nothing
+        // reaches the panes (session-control 6.3).
+        if self.approval_input(host, &event, Instant::now()) {
+            return;
+        }
         match event {
             InputEvent::Key(k) => self.key(host, k),
             InputEvent::Ime(e) => self.ime(host, e),
@@ -301,6 +306,11 @@ impl TerminalWindow {
     }
 
     pub(super) fn paste(&mut self, host: &mut dyn Host, id: PaneId, text: &str) {
+        // Nothing is pasted while an approval prompt is open, not even a
+        // paste asked for before it opened.
+        if self.approval().is_some() {
+            return;
+        }
         // Clipboards on Windows (and some Linux apps) use CRLF; send one
         // line end, not two. vt-core removes every control character that
         // could end the bracket or act as a command, and turns LF into CR

@@ -60,6 +60,7 @@ impl TerminalWindow {
         session_redraw |= self.sessions_ui_wake(host);
         session_redraw |= self.askpass_wake(host);
         session_redraw |= self.reach_wake(host);
+        session_redraw |= self.approval_wake(host, now);
         let visible = self.visible_panes();
         let mut redraw = visible
             .iter()
