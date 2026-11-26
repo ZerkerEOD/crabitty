@@ -8,7 +8,7 @@ use crabitty_session_proto::command::{
 use crabitty_session_proto::control::{
     Approval, ApprovalChoice, ApprovalEnd, ApprovalKind, CaptureWhat, ControlInfo,
     ControlTransport, Gap, OutputPartial, ReadCursor, ReadStart, Rights, RowText, SendMode,
-    TextScope, WaitFor, WaitResult,
+    TextScope, TokenInfo, WaitFor, WaitResult,
 };
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
@@ -1133,6 +1133,35 @@ fn phase6() -> Vec<ControlMsg> {
         C::ApprovalClosed {
             id: 21,
             why: ApprovalEnd::Answered,
+        },
+        // Tokens (feature CONTROL).
+        C::TokenMint {
+            name: "build-bot".into(),
+            rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
+            session: Some("work".into()),
+            life_s: 3600,
+        },
+        C::TokenMinted {
+            name: "build-bot".into(),
+            token: [0x5A; 32],
+            expires_ms: 1_700_003_600_000,
+        },
+        C::TokenList,
+        C::TokenListed {
+            tokens: vec![TokenInfo {
+                name: "build-bot".into(),
+                rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
+                session: Some("work".into()),
+                expires_ms: 1_700_003_600_000,
+                created_ms: 1_700_000_000_000,
+                created_pid: Some(4242),
+                created_uid: Some(1000),
+                last_used_ms: Some(1_700_000_100_000),
+                uses: 3,
+            }],
+        },
+        C::TokenRevoke {
+            name: "build-bot".into(),
         },
         // Sharing with other accounts (feature SHARING).
         C::SharingStatusRequest,

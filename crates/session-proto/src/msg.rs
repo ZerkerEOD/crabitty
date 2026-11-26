@@ -20,7 +20,7 @@ use crate::command::{CommandRec, CommandState, MarkLevel, Refusal};
 use crate::control::{
     Approval, ApprovalChoice, ApprovalEnd, ApprovalKind, CaptureWhat, ControlInfo,
     ControlTransport, Gap, OutputPartial, ReadCursor, ReadStart, Rights, RowText, SendMode,
-    WaitFor, WaitResult,
+    TokenInfo, WaitFor, WaitResult,
 };
 use crate::features;
 use crate::ids::{
@@ -1834,8 +1834,10 @@ pub enum ControlMsg {
     ControlOpen {
         /// The session.
         session: SessionTarget,
-        /// A token that names another grant than the owner's default. This
-        /// build knows no token: an open that carries one is refused.
+        /// A token (`TokenMinted`): the attachment gets what the token,
+        /// the connection and `want` all allow, never more than without
+        /// it. A token that is unknown, ended or for another session
+        /// refuses the open. Never in a `Debug` print.
         token: Option<[u8; 32]>,
         /// The rights asked for; the daemon may grant fewer, never more.
         want: Rights,
@@ -2102,6 +2104,48 @@ pub enum ControlMsg {
     ControlKick {
         /// The control attachment.
         control: u64,
+    },
+    /// Client → daemon: make a token (feature `CONTROL`). Only from an
+    /// admin peer with a read-write ceiling, no read-only attachment on the
+    /// connection, and never from a control connection. A token that holds
+    /// `write` is made only after a person allowed it (`ApprovalRequest` of
+    /// kind `MintToken`). Answered `TokenMinted` or `Error`.
+    TokenMint {
+        /// Its name: 1 to 64 of `A-Z a-z 0-9 . _ -`, unique.
+        name: String,
+        /// The rights it holds at most; it can only ever lower what a
+        /// connection is granted.
+        rights: Rights,
+        /// The one session it opens, by name; `None` for any session.
+        session: Option<String>,
+        /// Its life in seconds: 0 for 24 hours, at most 90 days.
+        life_s: u32,
+    },
+    /// The answer to `TokenMint` (feature `CONTROL`): the only time the
+    /// daemon sends a token. Sent to the connection that asked, once.
+    TokenMinted {
+        /// Its name.
+        name: String,
+        /// The token. Never in a `Debug` print.
+        token: [u8; 32],
+        /// Wall clock when it ends, in milliseconds since the Unix epoch.
+        expires_ms: u64,
+    },
+    /// Client → daemon: the tokens there are (feature `CONTROL`). As
+    /// `TokenMint` for who may ask. Answered `TokenListed` or `Error`.
+    TokenList,
+    /// The answer to `TokenList` (feature `CONTROL`): what each token
+    /// allows and how it was used; never a token and never its hash.
+    TokenListed {
+        /// At most 64, by name.
+        tokens: Vec<TokenInfo>,
+    },
+    /// Client → daemon: end a token now (feature `CONTROL`). As
+    /// `TokenMint` for who may ask. Every control attachment opened with it
+    /// is closed. Answered `Done` or `Error`.
+    TokenRevoke {
+        /// Its name.
+        name: String,
     },
     // ------------------------------------------------------------ Sharing
     /// Client → daemon: the state of the shared socket and the other
@@ -2387,7 +2431,12 @@ impl Message {
                 | ControlMsg::ApprovalAnswer { .. }
                 | ControlMsg::ApprovalClosed { .. }
                 | ControlMsg::ControlNotice { .. }
-                | ControlMsg::ControlKick { .. } => features::CONTROL,
+                | ControlMsg::ControlKick { .. }
+                | ControlMsg::TokenMint { .. }
+                | ControlMsg::TokenMinted { .. }
+                | ControlMsg::TokenList
+                | ControlMsg::TokenListed { .. }
+                | ControlMsg::TokenRevoke { .. } => features::CONTROL,
                 ControlMsg::SharingStatusRequest | ControlMsg::SharingStatus { .. } => {
                     features::SHARING
                 }
@@ -2460,6 +2509,7 @@ impl ControlMsg {
                 | Self::PaneCaptured { .. }
                 | Self::PaneRows { .. }
                 | Self::PaneRan { .. }
+                | Self::TokenListed { .. }
         )
     }
 

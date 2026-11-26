@@ -187,8 +187,9 @@ pub enum ApprovalKind {
     },
     /// A command line typed at a pane's prompt (`PaneRun`).
     Run,
-    /// A token that writes without asking. No daemon of this version asks
-    /// this.
+    /// A token that writes without asking. The request names no pane; its
+    /// `token` is the name the program gave, and its `bytes` are a
+    /// [`MintAsk`]: what the token would hold, where, and until when.
     MintToken,
 }
 
@@ -494,6 +495,130 @@ pub struct ControlInfo {
     pub session_grants: u16,
 }
 
+/// Most tokens a daemon keeps (`TokenListed.tokens`); one more mint is
+/// answered `Limit`.
+pub const TOKENS_MAX: usize = 64;
+/// The life of a token minted with `life_s: 0`: 24 hours.
+pub const TOKEN_LIFE_DEFAULT_S: u32 = 24 * 60 * 60;
+/// The longest life of a token: 90 days. There is no token without an end.
+pub const TOKEN_LIFE_MAX_S: u32 = 90 * 24 * 60 * 60;
+
+/// Whether `name` is a token name: 1 to [`TOKEN_NAME_MAX`] characters of
+/// `A` to `Z`, `a` to `z`, `0` to `9`, `.`, `_` and `-`.
+#[must_use]
+pub fn token_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= TOKEN_NAME_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// One token as `TokenListed` shows it: what it allows and how it was
+/// used, never the token and never its hash.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TokenInfo {
+    /// Its name (1 to [`TOKEN_NAME_MAX`] bytes).
+    pub name: String,
+    /// The rights it holds at most.
+    pub rights: Rights,
+    /// The one session it opens, by name; `None` for any session.
+    pub session: Option<String>,
+    /// Wall clock when it ends, in milliseconds since the Unix epoch.
+    pub expires_ms: u64,
+    /// Wall clock when it was minted.
+    pub created_ms: u64,
+    /// The process that minted it, on a local connection.
+    pub created_pid: Option<u32>,
+    /// The user that minted it, on a local connection.
+    pub created_uid: Option<u32>,
+    /// Wall clock of the last open with it.
+    pub last_used_ms: Option<u64>,
+    /// How many control attachments were opened with it.
+    pub uses: u64,
+}
+
+/// What a person is asked to allow for a token that writes without
+/// asking (`ApprovalRequest` of kind [`ApprovalKind::MintToken`]): the
+/// request's `bytes` are this, encoded with [`MintAsk::encode`], and its
+/// `sha256` is of those bytes. The token's name is the request's `token`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MintAsk {
+    /// The rights the token would hold.
+    pub rights: Rights,
+    /// The one session it would open; `None` for any session.
+    pub session: Option<String>,
+    /// Wall clock when it would end, in milliseconds since the Unix epoch.
+    pub until_ms: u64,
+}
+
+impl MintAsk {
+    /// The bytes of an `ApprovalRequest` for this.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        postcard::to_stdvec(self).unwrap_or_default()
+    }
+
+    /// What `bytes` ask, when they are exactly one encoded [`MintAsk`]
+    /// whose session name is at most 64 bytes.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let (m, rest): (Self, &[u8]) = postcard::take_from_bytes(bytes).ok()?;
+        let session_ok = m
+            .session
+            .as_ref()
+            .is_none_or(|s| s.len() <= crate::text::NAME_MAX);
+        (rest.is_empty() && session_ok).then_some(m)
+    }
+}
+
+/// The rights in plain words for a person, in bit order, joined with
+/// commas; "no rights" for none.
+#[must_use]
+pub fn rights_words(r: Rights) -> String {
+    const WORDS: [(u8, &str); 4] = [
+        (Rights::READ_SCREEN, "read the screen"),
+        (Rights::READ_HISTORY, "read earlier output and commands"),
+        (Rights::WRITE_ASK, "type after a person allows it"),
+        (Rights::WRITE, "type without asking"),
+    ];
+    let words: Vec<&str> = WORDS
+        .iter()
+        .filter(|(bit, _)| r.0 & bit != 0)
+        .map(|(_, w)| *w)
+        .collect();
+    if words.is_empty() {
+        "no rights".into()
+    } else {
+        words.join(", ")
+    }
+}
+
+/// A wall-clock time in milliseconds since the Unix epoch as a date and a
+/// time of day in UTC (`2026-11-27 14:05 UTC`).
+#[must_use]
+pub fn utc_text(ms: u64) -> String {
+    let secs = ms / 1000;
+    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX / 2);
+    let in_day = secs % 86_400;
+    // Days since 1970-01-01 to a civil date in the proleptic Gregorian
+    // calendar (the usual era-based conversion).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        in_day / 3600,
+        in_day % 3600 / 60
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,6 +736,58 @@ mod tests {
         // A long line of text is shown whole, not cut.
         let text = "x".repeat(4096);
         assert_eq!(shown_bytes(text.as_bytes()), text);
+    }
+
+    #[test]
+    fn token_names_follow_the_rule() {
+        for ok in ["a", "build-bot_1.2", &"x".repeat(64)] {
+            assert!(token_name_ok(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            &"x".repeat(65),
+            "a b",
+            "a/b",
+            "ä",
+            "a\n",
+            "~index",
+            "a:b",
+        ] {
+            assert!(!token_name_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_mint_ask_decodes_only_whole_and_short() {
+        let a = MintAsk {
+            rights: Rights(Rights::WRITE | Rights::READ_SCREEN),
+            session: Some("work".into()),
+            until_ms: 1_800_000_000_000,
+        };
+        let b = a.encode();
+        assert_eq!(MintAsk::decode(&b), Some(a.clone()));
+        let mut longer = b.clone();
+        longer.push(0);
+        assert_eq!(MintAsk::decode(&longer), None);
+        assert_eq!(MintAsk::decode(&b[..b.len() - 1]), None);
+        let long = MintAsk {
+            session: Some("s".repeat(65)),
+            ..a
+        };
+        assert_eq!(MintAsk::decode(&long.encode()), None);
+    }
+
+    #[test]
+    fn rights_in_words_and_dates_in_utc() {
+        assert_eq!(rights_words(Rights::NONE), "no rights");
+        assert_eq!(
+            rights_words(Rights(Rights::WRITE | Rights::READ_SCREEN)),
+            "read the screen, type without asking"
+        );
+        assert_eq!(utc_text(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc_text(951_782_400_000), "2000-02-29 00:00 UTC");
+        assert_eq!(utc_text(1_798_761_599_000), "2026-12-31 23:59 UTC");
+        assert_eq!(utc_text(4_107_542_400_000), "2100-03-01 00:00 UTC");
     }
 
     #[test]
