@@ -5,7 +5,7 @@
 //! checks before an upgrade under systemd
 //! (`upgrade::systemd_unit_allows_upgrade`). Where `systemd-analyze` is
 //! installed, `systemd-analyze verify` (an offline check that never talks
-//! to a running manager) must know every key.
+//! to a running manager) must know every key. It sets no private `/tmp`.
 
 #![cfg(target_os = "linux")]
 
@@ -86,6 +86,29 @@ fn the_unit_file_has_the_keys_the_daemon_and_a_live_upgrade_need() {
     assert!(crabitty_sessiond::upgrade::systemd_unit_allows_upgrade(true, &env).is_ok());
     let plain = |k: &str| (k == "INVOCATION_ID").then(|| "x".into());
     assert!(crabitty_sessiond::upgrade::systemd_unit_allows_upgrade(true, &plain).is_err());
+}
+
+/// Session sharing puts its socket in the machine's `/tmp`, where other
+/// accounts find it. A private `/tmp` for the unit (systemd.exec(5):
+/// `PrivateTmp=`, which `DynamicUser=` implies; `TemporaryFileSystem=`
+/// over `/tmp`) would hide it from them.
+#[test]
+fn the_unit_file_keeps_the_machines_tmp() {
+    let text = std::fs::read_to_string(unit_path()).expect("the unit file is shipped");
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let key = line.split_once('=').map_or("", |(k, _)| k.trim());
+        assert!(
+            !matches!(key, "PrivateTmp" | "DynamicUser" | "TemporaryFileSystem"),
+            "{line}"
+        );
+    }
+    assert!(
+        !service_keys(&text).is_empty(),
+        "the [Service] section is read"
+    );
 }
 
 #[test]
