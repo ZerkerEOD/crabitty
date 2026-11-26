@@ -163,7 +163,8 @@ mod linux {
     /// folder's lock go.
     #[derive(Debug)]
     pub struct SharedSocket {
-        listener: UnixListener,
+        /// Shared with the stoppers, which shut it down.
+        listener: Arc<UnixListener>,
         /// The folder, opened without following a link and locked.
         dir: File,
         dir_path: PathBuf,
@@ -177,6 +178,7 @@ mod linux {
     /// Stops [`SharedSocket::accept`] from another thread.
     #[derive(Clone, Debug)]
     pub struct ShareStopper {
+        listener: Arc<UnixListener>,
         path: PathBuf,
         stop: Arc<AtomicBool>,
     }
@@ -185,9 +187,17 @@ mod linux {
         /// Makes `accept` return `Ok(None)`, now and on every later call.
         pub fn stop(&self) {
             self.stop.store(true, Ordering::SeqCst);
-            // Wake a blocked `accept`: a connection it drops at once
-            // because the flag is set.
-            let _ = UnixStream::connect(&self.path);
+            // Wake a blocked `accept` by shutting the listening socket
+            // down: on Linux the call then returns with an error, at once
+            // and every time after. This needs nothing of the socket's
+            // name, which another process may have removed (a cleaner of
+            // the base folder), so the thread that accepts always ends.
+            let shut = rustix::net::shutdown(&*self.listener, rustix::net::Shutdown::Read);
+            // If that was refused: a connection, which `accept` drops at
+            // once because the flag is set.
+            if shut.is_err() {
+                let _ = UnixStream::connect(&self.path);
+            }
         }
     }
 
@@ -294,7 +304,7 @@ mod linux {
                 }
             };
             Ok(Self {
-                listener,
+                listener: Arc::new(listener),
                 dir,
                 dir_path: p,
                 path,
@@ -315,6 +325,7 @@ mod linux {
         #[must_use]
         pub fn stopper(&self) -> ShareStopper {
             ShareStopper {
+                listener: Arc::clone(&self.listener),
                 path: self.path.clone(),
                 stop: Arc::clone(&self.stop),
             }
@@ -324,10 +335,13 @@ mod linux {
         /// why that could not be read). Reads nothing from the peer.
         /// `Ok(None)` once stopped.
         pub fn accept(&self) -> io::Result<Option<(UnixStream, io::Result<PeerCred>)>> {
-            let (stream, _) = self.listener.accept()?;
+            let accepted = self.listener.accept();
+            // Stopped: whatever the call gave (the error of a listener
+            // that was shut down, or a connection, which is dropped).
             if self.stop.load(Ordering::SeqCst) {
                 return Ok(None);
             }
+            let (stream, _) = accepted?;
             let cred = peer_cred(&stream);
             Ok(Some((stream, cred)))
         }
@@ -591,6 +605,36 @@ mod tests {
         assert!(t.join().unwrap());
         // Gone, socket and folder.
         assert!(fs::symlink_metadata(b.dir()).is_err());
+    }
+
+    #[test]
+    fn it_stops_when_its_name_was_removed_by_another() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        // Blocked in `accept` when the stop comes, and stopped before the
+        // call: both end, with the socket's name gone either way.
+        for wait in [Duration::from_millis(200), Duration::ZERO] {
+            let b = Base::new();
+            let s = SharedSocket::create(&b.0, me()).unwrap();
+            let stop = s.stopper();
+            fs::remove_file(s.path()).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let t = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200).saturating_sub(wait));
+                let first = matches!(s.accept(), Ok(None));
+                let again = matches!(s.accept(), Ok(None));
+                let _ = tx.send(first && again);
+            });
+            std::thread::sleep(wait);
+            stop.stop();
+            assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
+            t.join().unwrap();
+            // The folder goes with the socket's owner, though not the
+            // name, which was not there any more.
+            assert!(fs::symlink_metadata(b.dir()).is_err());
+            // No connection reaches a stopped socket.
+            assert!(UnixStream::connect(socket_for(&b.0, me())).is_err());
+        }
     }
 
     #[test]
