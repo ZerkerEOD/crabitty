@@ -9,7 +9,7 @@ Installing from source on Linux: [Installing](install.md).
 | Page | What it covers |
 |---|---|
 | [Sessions from a terminal](sessions-terminal.md) | `new`, `attach`, `ls`, `kill`, detaching, the prefix keys, copy mode, mouse; reading and typing into panes from a script (`capture`, `send`, `run`, `wait`, `watch`, `commands`, `token`) |
-| [AI tools over MCP](mcp.md) | `crabitty mcp`: letting an AI coding tool read panes and ask to type, every write shown to a person first |
+| [AI tools over MCP](mcp.md) | `crabitty mcp`: letting an AI tool read panes and ask a person before it types into them |
 | [Sharing with another account](sharing.md) | Letting a co-worker's account on the same machine watch or type in your sessions, what they type, who is attached, taking access away |
 | [Sessions in the GUI](sessions-gui.md) | Session windows, opening them (new-tab menu, palette, links), closing a window (Detach, Close, `sessions.on_close`), parking panes in the tray, persistent profiles, banners |
 | [The session daemon](daemon.md) | How it starts, the systemd user unit, where its files live, limits, live upgrade |

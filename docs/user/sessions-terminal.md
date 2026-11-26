@@ -137,11 +137,36 @@ name another pane if the layout changed a moment before, an id cannot. Without `
 session pane, the target is that pane; elsewhere the active pane of the session used most
 recently.
 
+**Options first, then the text.** `send` and `run` take their options first. The first word that
+is not an option starts the text, and every word after it belongs to the text, even one that
+starts with `-`: `crabitty run -t work ls --json` runs `ls --json`, and a `--json` after the
+text is typed, not read as an option. Put `--` before a text that itself starts with `-`. The
+words are joined with one space each, so `crabitty send -t work echo   hi` types `echo hi`; to
+keep several spaces, tabs or quotes, quote the whole text as one word in your shell.
+`crabitty send -t work -` types what it reads from standard input instead (at most 64 KiB).
+
 **Typing needs a person.** `send` and `run` ask a person at the session to allow exactly what
 they will type: the window or the in-terminal client shows the text, and nothing is typed until
 someone allows it. The command says so on standard error while it waits; `Ctrl+C` withdraws it.
-With nobody attached the write is refused (exit 7). `run` types only at a prompt the shell
+Nobody is asked when someone chose "Allow for this session" for this program and pane before,
+or when the token it opened with may type without asking (see Tokens below). With nobody at the
+session who can be asked, the write is refused (exit 7). `run` types only at a prompt the shell
 reported (shell integration), never into a running program or a full-screen one.
+
+The person asked is the one at the session who was active most recently, in a session window or
+an in-terminal client attached read-write, as yourself or from a paired device with the admin
+role. The question shows who asks (the name is the program's own claim), the pane, the exact
+text with characters that do not print escaped, and whether it ends by pressing Enter. Deny is
+the default (`d`, `n`, Enter, Escape). Allowing takes two keys: `a` for "Allow once", or `s` for
+"Allow for this session", then `y` to confirm; any other key takes the choice back, and the keys
+work only a moment after the question appears and once the whole text has been shown. "Allow for
+this session" lets the same program type into the same pane again without asking until it
+disconnects or the pane's program ends. It is not offered when `sessiond.control.session_grant`
+is off, nor for text the terminal showed a program a moment ago that now comes back as typing:
+text on a screen can steer a program, so such a write is always asked, whatever the program's
+rights. A question nobody answers within a minute counts as a no, and after three denials in a
+row the program has to wait 30 seconds before it may ask again (longer after each further
+denial, up to 10 minutes).
 
 **What is printed.** Text read from a pane is the pane's output, which any program in it
 controls. Printed for a person, control characters, escape sequences and invisible or
