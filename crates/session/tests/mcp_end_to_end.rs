@@ -131,7 +131,10 @@ fn the_launchers_mcp_speaks_json_rpc_only_and_ends_with_its_input() {
         &format!(r#"{{"name":"session_list","arguments":{{}},"_meta":{META}}}"#),
     );
     assert_eq!(s["result"]["isError"], false, "{s}");
-    assert_eq!(s["result"]["structuredContent"]["sessions"][0]["name"], "work");
+    assert_eq!(
+        s["result"]["structuredContent"]["sessions"][0]["name"],
+        "work"
+    );
     let c = ask(
         4,
         "tools/call",
@@ -141,7 +144,9 @@ fn the_launchers_mcp_speaks_json_rpc_only_and_ends_with_its_input() {
     let e = ask(
         5,
         "tools/call",
-        &format!(r#"{{"name":"pane_send","arguments":{{"target":"work","text":"ls"}},"_meta":{META}}}"#),
+        &format!(
+            r#"{{"name":"pane_send","arguments":{{"target":"work","text":"ls"}},"_meta":{META}}}"#
+        ),
     );
     assert_eq!(
         e["result"]["structuredContent"]["error"]["name"], "no_approver",
