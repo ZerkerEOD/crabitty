@@ -177,12 +177,13 @@ pub fn parse_etc_shells(text: &str) -> Vec<String> {
 }
 
 /// The shell field of the `/etc/passwd` line whose uid is `uid`
-/// (passwd(5): `name:password:uid:gid:gecos:home:shell`).
+/// (passwd(5): `name:password:uid:gid:gecos:home:shell`). The line parser
+/// is the one the account lookup of session sharing uses.
 pub fn passwd_shell(text: &str, uid: u32) -> Option<String> {
     text.lines().find_map(|line| {
-        let f: Vec<&str> = line.split(':').collect();
-        (f.len() == 7 && f[2].parse::<u32>().ok() == Some(uid))
-            .then(|| f[6].trim().to_owned())
+        let l = crabitty_config::sharing::passwd_line(line)?;
+        (l.uid == uid)
+            .then(|| l.shell.trim().to_owned())
             .filter(|s| s.starts_with('/') && !s.chars().any(char::is_control))
     })
 }

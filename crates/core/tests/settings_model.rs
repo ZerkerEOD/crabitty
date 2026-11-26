@@ -274,7 +274,11 @@ fn every_scalar_list_and_colour_key_is_editable() {
     let file_only = |p: &str| {
         matches!(
             p,
-            "session.host" | "notify.rule" | "notify.channel" | "notify.trigger"
+            "session.host"
+                | "sharing.accounts"
+                | "notify.rule"
+                | "notify.channel"
+                | "notify.trigger"
         )
     };
     for row in &model().rows {

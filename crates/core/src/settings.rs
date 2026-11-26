@@ -326,6 +326,10 @@ fn file_only_reason(path: &str) -> Option<&'static str> {
     Some(match path {
         "session.host" => "SSH hosts are edited in the config file in this version.",
         "client.prefix_keys" => "Prefix keys are edited in the config file in this version.",
+        "sharing.accounts" => {
+            "The accounts that can attach to your sessions are edited in the config file in \
+             this version, or with the access commands."
+        }
         "notify.rule" => {
             "Notification rules are edited in the config file in this version; problems \
              found when loading them are reported."
@@ -1111,6 +1115,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     ("session.lost_after", "session", "Connection lost after"),
     ("session.subscribe", "session", "Panes that stream output"),
     ("session.host", "session", "SSH hosts"),
+    ("sharing.accounts", "session", "Shared with other accounts"),
     ("sessiond.host_label", "session", "Computer name"),
     ("sessiond.host_tags", "session", "Computer tags"),
     ("sessiond.plugins", "session", "Run plugins for sessions"),
@@ -2107,6 +2112,7 @@ mod tests {
         // Read-only with a reason.
         for p in [
             "session.host",
+            "sharing.accounts",
             "notify.rule",
             "notify.channel",
             "notify.trigger",
