@@ -378,7 +378,7 @@ fn a_write_the_replay_guard_held_says_so_and_offers_no_session() {
     w.approval_view(&mut host, 5, Fit::Whole, t0);
     let m = host.approvals.last().expect("drawn").clone();
     assert!(m.session.is_none(), "no session choice");
-    let sentence = m.replay.expect("the replay guard's sentence");
+    let sentence = m.replay.clone().expect("the replay guard's sentence");
     assert!(sentence.contains(&format!("in pane {}", b.0)));
     assert!(sentence.contains("text on a screen can steer a program"));
     assert!(m.lines().contains(&sentence.as_str()));
