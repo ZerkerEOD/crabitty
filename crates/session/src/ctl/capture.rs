@@ -15,7 +15,6 @@
 //! `--json`: see `capture-schema.json`; the rows are listed in
 //! `untrusted`.
 
-
 use crabitty_core::launch::control::{CaptureArgs, CaptureSel};
 use crabitty_core::launch::exit_code;
 use crabitty_session_proto::control::{CaptureWhat, Rights, RowText};

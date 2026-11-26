@@ -8,7 +8,6 @@
 //!
 //! `--json`: see `commands-schema.json`.
 
-
 use crabitty_core::launch::control::CommandsArgs;
 use crabitty_core::launch::exit_code;
 use crabitty_session_proto::command::{CommandRec, CommandRows, CommandState, MarkLevel, RowsLost};

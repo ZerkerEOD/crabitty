@@ -15,7 +15,6 @@
 //!
 //! `--json`: see `wait-schema.json`.
 
-
 use crabitty_core::launch::control::WaitArgs;
 use crabitty_core::launch::exit_code;
 use crabitty_session_proto::control::{
