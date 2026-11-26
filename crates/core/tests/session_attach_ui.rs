@@ -552,6 +552,7 @@ fn a_session_link_with_a_bad_alias_is_refused() {
     );
 }
 
+#[cfg(target_os = "linux")]
 fn accounts_listed(owner: &str) -> usize {
     connector()
         .accounts
@@ -563,6 +564,7 @@ fn accounts_listed(owner: &str) -> usize {
 }
 
 /// Opens the local picker and picks "Sessions of another account…".
+#[cfg(target_os = "linux")]
 fn ask_for_an_account(h: &mut Harness) {
     run_palette_entry(h, "Sessions: Attach\u{2026}");
     until(h, "the picker", |h| {
