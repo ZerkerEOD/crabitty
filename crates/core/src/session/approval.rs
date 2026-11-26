@@ -397,9 +397,11 @@ impl ApprovalState {
                 "it does not end by pressing Enter"
             }
         );
+        // The in-terminal prompt's words for the replay guard.
         let replay = p.replay_of.map(|n| {
             format!(
-                "This text was shown to the program by the terminal a moment ago (it was read from pane {n}), and now it comes back as typing."
+                "The terminal showed this text to the program a moment ago, in pane {n}, \
+                 and now it comes back as typing; text on a screen can steer a program."
             )
         });
         let awake = self.awake(now);

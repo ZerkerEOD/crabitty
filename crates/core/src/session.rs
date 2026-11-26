@@ -347,9 +347,6 @@ pub struct ApprovalPrompt {
     pub pane: Option<PaneId>,
     /// The pane's number on the wire, for showing.
     pub wire_pane: Option<u64>,
-    /// The pane's number on the wire whose text these bytes were read
-    /// from a moment ago, when the daemon noticed (the replay guard).
-    pub replay_of: Option<u64>,
     /// What is asked.
     pub kind: ApprovalKind,
     /// Exactly the bytes that will be written.
@@ -371,7 +368,6 @@ impl std::fmt::Debug for ApprovalPrompt {
             .field("id", &self.id)
             .field("control", &self.control)
             .field("pane", &self.wire_pane)
-            .field("replay_of", &self.replay_of)
             .field("kind", &self.kind)
             .field("bytes", &self.bytes.len())
             .field("may_grant", &self.may_grant)

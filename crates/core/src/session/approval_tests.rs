@@ -194,7 +194,11 @@ fn a_write_the_terminal_showed_never_offers_the_session_and_says_so() {
     let m = s.model(t0 + ms(600), true);
     assert!(m.session.is_none());
     let replay = m.replay.expect("one sentence");
-    assert!(replay.contains("pane 2") && replay.contains("a moment ago"));
+    assert_eq!(
+        replay,
+        "The terminal showed this text to the program a moment ago, in pane 2, and now it \
+         comes back as typing; text on a screen can steer a program."
+    );
     assert_eq!(s.key(PromptKey::Char('s'), t0 + ms(600)), Outcome::Ignored);
 }
 

@@ -369,11 +369,16 @@ impl Prompt {
         let adj = self.scroller.vadjustment();
         let (page, upper, value) = (adj.page_size(), adj.upper(), adj.value());
         let (w, h) = (f64::from(overlay.width()), f64::from(overlay.height()));
-        let inside = self.scroller.compute_bounds(overlay).is_some_and(|b| {
-            let (x, y) = (f64::from(b.x()), f64::from(b.y()));
-            let (bw, bh) = (f64::from(b.width()), f64::from(b.height()));
-            x >= -0.5 && y >= -0.5 && x + bw <= w + 0.5 && y + bh <= h + 0.5 && bw >= 1.0
-        });
+        // The whole prompt must be on the screen: the text's view, and
+        // every sentence about it (the replay guard's among them).
+        let on_screen = |widget: &gtk4::Widget| {
+            widget.compute_bounds(overlay).is_some_and(|b| {
+                let (x, y) = (f64::from(b.x()), f64::from(b.y()));
+                let (bw, bh) = (f64::from(b.width()), f64::from(b.height()));
+                x >= -0.5 && y >= -0.5 && x + bw <= w + 0.5 && y + bh <= h + 0.5 && bw >= 1.0
+            })
+        };
+        let inside = on_screen(self.scroller.upcast_ref()) && on_screen(self.root.upcast_ref());
         let layout = self.text.layout();
         let lines = f64::from(layout.line_count().max(1));
         let one_line = (f64::from(layout.pixel_size().1) / lines).max(4.0);

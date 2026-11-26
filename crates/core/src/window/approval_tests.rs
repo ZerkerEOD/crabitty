@@ -365,3 +365,32 @@ fn focus_leaving_takes_the_choice_back_and_coming_back_pauses() {
     w.approval_click(&mut host, 3, Control::Deny, Instant::now());
     assert!(link.answers().is_empty());
 }
+
+#[test]
+fn a_write_the_replay_guard_held_says_so_and_offers_no_session() {
+    let (mut w, mut host, link, b, _) = window();
+    let mut r = request(5, Some(b));
+    r.replay_of = Some(b.0);
+    r.may_grant = false;
+    link.push(SessionUpdate::Approval(r));
+    let t0 = Instant::now();
+    w.on_wake(&mut host, t0);
+    w.approval_view(&mut host, 5, Fit::Whole, t0);
+    let m = host.approvals.last().expect("drawn").clone();
+    assert!(m.session.is_none(), "no session choice");
+    let sentence = m.replay.expect("the replay guard's sentence");
+    assert!(sentence.contains(&format!("in pane {}", b.0)));
+    assert!(sentence.contains("text on a screen can steer a program"));
+    assert!(m.lines().contains(&sentence.as_str()));
+    // The session choice does nothing, by click or by key.
+    let t = t0 + Duration::from_millis(600);
+    w.approval_click(&mut host, 5, Control::Choose(Allow::Session), t);
+    assert!(w.approval().unwrap().chosen().is_none());
+    w.approval_click(
+        &mut host,
+        5,
+        Control::Confirm,
+        t + Duration::from_millis(600),
+    );
+    assert!(link.answers().is_empty());
+}
