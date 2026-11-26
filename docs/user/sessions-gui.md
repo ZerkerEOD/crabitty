@@ -128,7 +128,7 @@ Your paired devices do not count.
 ### Programs that control the session
 
 A program can read a session and type into it without attaching to it: a script that runs
-`crabitty send` or `crabitty run`, an MCP server for an AI assistant, another tool. While one or
+`crabitty send` or `crabitty run`, the MCP server for an AI tool, another tool. While one or
 more programs do, a mark after the chip (after the `shared` pill, when there is one) reads
 `controlled by a program` or `controlled by 3 programs`. It ends in `· can type` when one of them
 can type without asking each time: it holds the `write` right, or someone chose "Allow for this

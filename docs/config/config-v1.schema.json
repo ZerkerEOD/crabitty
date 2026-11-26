@@ -1798,7 +1798,7 @@
             "log_text": false,
             "session_grant": true
           },
-          "description": "What programs that control a session, such as scripts and\nassistants, may do."
+          "description": "What programs that control a session, such as scripts and\nAI tools, may do."
         },
         "default_persistent": {
           "default": false,
@@ -1886,7 +1886,7 @@
       "type": "object"
     },
     "SessiondControl": {
-      "description": "`[sessiond.control]`: what programs that control a session (scripts,\nassistants) may do. They read the panes of a session and type into\nthem through the daemon.",
+      "description": "`[sessiond.control]`: what programs that control a session (scripts,\nAI tools) may do. They read the panes of a session and type into\nthem through the daemon.",
       "properties": {
         "default_rights": {
           "default": [
@@ -1902,7 +1902,7 @@
         },
         "enabled": {
           "default": true,
-          "description": "Let other programs, such as scripts and assistants, read the panes\nof a session and type into them. When off, they are refused and the\nones connected are disconnected.",
+          "description": "Let other programs, such as scripts and AI tools, read the panes\nof a session and type into them. When off, they are refused and the\nones connected are disconnected.",
           "type": "boolean"
         },
         "log_text": {
@@ -1947,7 +1947,7 @@
         },
         "control_per_session": {
           "default": 8,
-          "description": "The most programs, such as scripts and assistants, that can control\none session at once, from 1 to 32. A new one past the limit is\nrefused; connected ones are never closed.",
+          "description": "The most programs, such as scripts and AI tools, that can control\none session at once, from 1 to 32. A new one past the limit is\nrefused; connected ones are never closed.",
           "format": "uint32",
           "maximum": 32,
           "minimum": 1,
