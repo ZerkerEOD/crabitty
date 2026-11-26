@@ -1216,12 +1216,10 @@ impl Shell {
 
     /// Tells the core what the approval prompt's view of the text shows.
     pub(crate) fn approval_report_fit(self: &Rc<Self>) {
-        let Some((id, fit)) = self
-            .approval
-            .borrow()
-            .as_ref()
-            .map(|p| (p.id(), p.fit(&self.overlay)))
-        else {
+        let Some((id, fit)) = self.approval.borrow().as_ref().map(|p| {
+            p.size_view(&self.overlay);
+            (p.id(), p.fit(&self.overlay))
+        }) else {
             return;
         };
         self.record(|| format!("approval_fit {fit:?}"));

@@ -399,23 +399,35 @@ impl Prompt {
 
     /// Reports what the view shows, from a fresh main-loop turn.
     pub(crate) fn refit(&self, shell: &Rc<Shell>) {
+        report_fit_later(&Rc::downgrade(shell), &self.fit_pending);
+    }
+
+    /// Sizes the view of the text for `overlay` (from a main-loop turn of
+    /// its own, never during an allocation).
+    pub(crate) fn size_view(&self, overlay: &gtk4::Overlay) {
         // The text's view takes what the rest of the prompt leaves of the
         // window's height, so that the whole prompt stays on the screen in
         // a small window and a long text scrolls instead.
-        let h = shell.overlay.height();
+        let h = overlay.height();
         if h > 0 {
-            let rest = if self.root.height() > 0 {
-                self.root.height() - self.scroller.height()
-            } else {
-                h * 2 / 3
-            };
+            // Measured, not allocated: the sizes the prompt asks for at
+            // the width it has, with the view as it is now.
+            let width = |w: &gtk4::Widget| if w.width() > 0 { w.width() } else { -1 };
+            let (_, root_h, _, _) = self
+                .root
+                .measure(gtk4::Orientation::Vertical, width(self.root.upcast_ref()));
+            let (_, view_h, _, _) = self.scroller.measure(
+                gtk4::Orientation::Vertical,
+                width(self.scroller.upcast_ref()),
+            );
+            // A little room for rounding.
+            let rest = root_h - view_h + 8;
             let margins = self.root.margin_top() + self.root.margin_bottom();
             let most = (h - margins - rest).clamp(TEXT_MIN_HEIGHT, TEXT_MAX_HEIGHT);
             if self.scroller.max_content_height() != most {
                 self.scroller.set_max_content_height(most);
             }
         }
-        report_fit_later(&Rc::downgrade(shell), &self.fit_pending);
     }
 }
 
