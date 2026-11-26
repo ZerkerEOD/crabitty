@@ -239,6 +239,69 @@ pub fn post_lookup(
     }
 }
 
+/// The sharing list on its way from the configuration's watcher to the
+/// actor.
+///
+/// A reload can come while the daemon still starts, when there is no actor
+/// to post to. Its list is kept here, and the start's first lookup
+/// ([`ShareWatch::started`]) takes it in place of the list the daemon was
+/// started with: a change made in that moment (an account removed, say)
+/// is not lost until the next one.
+#[derive(Clone)]
+pub struct ShareWatch {
+    port: Arc<dyn SharePort>,
+    waiting: Arc<Mutex<Option<WaitingList>>>,
+}
+
+/// The newest list no one has posted yet, with its [`next_seq`].
+type WaitingList = (u64, Vec<SharedAccount>);
+
+impl ShareWatch {
+    /// For the service `port`.
+    #[must_use]
+    pub fn new(port: Arc<dyn SharePort>) -> Self {
+        Self {
+            port,
+            waiting: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// An applied reload brought `accounts` (the watcher's thread). With
+    /// an actor to reach, the list is resolved here (a lookup may take
+    /// seconds) and posted; without one it waits for
+    /// [`ShareWatch::started`].
+    pub fn reloaded(
+        &self,
+        actor: &std::sync::OnceLock<crate::actor::ActorHandle>,
+        accounts: Vec<SharedAccount>,
+    ) {
+        // Kept first and only then looked for the actor, so that a start
+        // that finishes in between finds the list: one of the two posts
+        // it, whoever takes it.
+        *lock(&self.waiting) = Some((next_seq(), accounts));
+        let Some(h) = actor.get() else { return };
+        let Some((seq, accounts)) = lock(&self.waiting).take() else {
+            return;
+        };
+        let resolved = self.port.resolve(&accounts);
+        h.post(crate::msg::ActorMsg::Sharing(ListUpdate {
+            seq,
+            refresh: false,
+            accounts,
+            resolved,
+        }));
+    }
+
+    /// The first lookup of a daemon whose actor now runs and can be
+    /// reached by the watcher: the list of a reload that came while it
+    /// started, else `accounts`, the list it was started with, read at
+    /// `seq`.
+    pub fn started(&self, h: &crate::actor::ActorHandle, seq: u64, accounts: Vec<SharedAccount>) {
+        let (seq, accounts) = lock(&self.waiting).take().unwrap_or((seq, accounts));
+        post_lookup(&self.port, h, seq, false, accounts);
+    }
+}
+
 // ================================================================ limits
 
 /// Slots for other accounts' connections in their hello: [`GUEST_PENDING`]

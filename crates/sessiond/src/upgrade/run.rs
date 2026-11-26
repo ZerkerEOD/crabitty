@@ -600,7 +600,7 @@ fn serve(
         s
     });
     ports.share = crate::actor::share_port(&startup.config, &server);
-    let share = ports.share.clone();
+    let share = ports.share.clone().map(crate::sharing::ShareWatch::new);
     let share_accounts = startup.config.sharing.accounts.clone();
     let watcher = crate::actor::watch_config(
         sources,
@@ -640,7 +640,7 @@ fn serve(
         f(&handle);
     }
     if let Some(s) = &share {
-        crate::sharing::post_lookup(s, &handle, share_seq, false, share_accounts);
+        s.started(&handle, share_seq, share_accounts);
     }
     let listen = Arc::new(crate::listen::ListenService::start(
         services.phase6.key_loader(),

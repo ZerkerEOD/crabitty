@@ -3808,7 +3808,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         s
     });
     ports.share = share_port(&startup.config, &server);
-    let share = ports.share.clone();
+    let share = ports.share.clone().map(crate::sharing::ShareWatch::new);
     let watcher = watch_config(
         sources,
         startup.config.clone(),
@@ -3832,11 +3832,9 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
     let _ = late.set(running.handle.clone());
     if let Some(s) = &share {
-        crate::sharing::post_lookup(
-            s,
+        s.started(
             &running.handle,
             share_seq,
-            false,
             startup_config.sharing.accounts.clone(),
         );
     }
@@ -4057,7 +4055,7 @@ pub fn watch_config(
     services: Option<Arc<dyn crate::msg::ServicesPort>>,
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
     phase6: &Phase6Wiring,
-    share: Option<Arc<dyn crate::sharing::SharePort>>,
+    share: Option<crate::sharing::ShareWatch>,
 ) -> Option<crabitty_config::Watcher> {
     let name = crabitty_brand::SESSION_BINARY_NAME;
     let late = Arc::clone(late);
@@ -4120,23 +4118,15 @@ pub fn watch_config(
                 }
                 let _ = e.sync(RELOAD_SYNC);
             }
+            // The sharing list: applied by the actor in one turn, or
+            // kept for the daemon's start when there is no actor yet.
+            if let Some(s) = &share {
+                s.reloaded(&late, config.sharing.accounts.clone());
+            }
             if let Some(h) = late.get() {
                 h.post(ActorMsg::ControlSettings(
                     crate::control::ControlSettings::from_config(&config.sessiond.control),
                 ));
-                // The sharing list, resolved here (a lookup may take
-                // seconds), applied by the actor in one turn.
-                if let Some(s) = &share {
-                    let seq = crate::sharing::next_seq();
-                    let accounts = config.sharing.accounts.clone();
-                    let resolved = s.resolve(&accounts);
-                    h.post(ActorMsg::Sharing(crate::sharing::ListUpdate {
-                        seq,
-                        refresh: false,
-                        accounts,
-                        resolved,
-                    }));
-                }
                 h.post(ActorMsg::ConfigReloaded);
             }
         }

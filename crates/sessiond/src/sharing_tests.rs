@@ -416,6 +416,57 @@ fn an_older_list_or_a_lookup_of_another_list_changes_nothing() {
     kicked(&g);
 }
 
+/// The accounts the daemon admits become `want` (a lookup posts from a
+/// thread of its own).
+fn admitted_become(owner: &TestConn, want: &[u32]) {
+    let until = std::time::Instant::now() + SHORT;
+    loop {
+        let got: Vec<u32> = status(owner).1.iter().map(|a| a.uid).collect();
+        if got == want {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "{got:?}, not {want:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_reload_while_the_daemon_starts_is_not_lost() {
+    let port = Arc::new(FakePort::default());
+    let td = with_port(&port, None);
+    let owner = td.connect();
+    let list = |uid: u32| {
+        vec![SharedAccount {
+            user: format!("#{uid}"),
+            role: ShareRole::ReadOnly,
+            sessions: None,
+        }]
+    };
+    let watch = || crate::sharing::ShareWatch::new(Arc::clone(&port) as Arc<dyn SharePort>);
+    // The start read a list; a reload brings another before the actor can
+    // be reached: the start's first lookup is of the reload's list.
+    let w = watch();
+    let actor = std::sync::OnceLock::new();
+    let read = next_seq();
+    w.reloaded(&actor, list(61_902));
+    assert_eq!(status(&owner).1, Vec::new(), "nothing posted yet");
+    let _ = actor.set(td.handle().clone());
+    w.started(td.handle(), read, list(61_901));
+    admitted_become(&owner, &[61_902]);
+    // With the actor reachable the watcher posts the list itself, and
+    // nothing waits for a start.
+    w.reloaded(&actor, list(61_903));
+    admitted_become(&owner, &[61_903]);
+    w.started(td.handle(), read, list(61_901));
+    sync(&owner);
+    std::thread::sleep(Duration::from_millis(200));
+    admitted_become(&owner, &[61_903]);
+    // No reload while it started: the list the daemon was started with.
+    let w = watch();
+    w.started(td.handle(), next_seq(), list(61_904));
+    admitted_become(&owner, &[61_904]);
+}
+
 // ---------------------------------------------------------------- limits
 
 #[test]

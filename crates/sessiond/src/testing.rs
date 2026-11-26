@@ -569,7 +569,7 @@ impl TestDaemon {
         if let Some(s) = &share {
             ports.share = Some(Arc::clone(s) as Arc<dyn crate::sharing::SharePort>);
         }
-        let share_port = ports.share.clone();
+        let share_watch = ports.share.clone().map(crate::sharing::ShareWatch::new);
         // As `run_daemon`: hot reload of the services' configuration.
         let late_phase6 = services
             .as_ref()
@@ -583,7 +583,7 @@ impl TestDaemon {
                 ports.services.clone(),
                 &late,
                 &late_phase6,
-                share_port.clone(),
+                share_watch,
             )
         } else {
             None
