@@ -64,6 +64,8 @@ pub(crate) mod services;
 mod sharing;
 mod whereami;
 
+pub(crate) use sharing::INTENT_REFUSED;
+
 pub use folders::FOLDER_CHECK;
 pub use services::{DaemonPanes, channel_secret_service};
 
@@ -707,6 +709,7 @@ impl Actor {
             ActorMsg::ConfigReloaded => self.config_reloaded(),
             ActorMsg::ControlSettings(s) => self.control_settings(s),
             ActorMsg::Sharing(u) => self.share_update(u),
+            ActorMsg::GuestRefused(conn, kind) => self.share_refusal(conn, kind),
             ActorMsg::Tmux(sid, e) => self.tmux_event(sid, e),
             ActorMsg::Hook(call, reply) => {
                 // A hook may decide for a program (spec 16.3): never from a
@@ -960,11 +963,22 @@ impl Actor {
             if let Some(slot) = self.clients.get(&id) {
                 self.raise_detached(sid, slot, crate::events::DetachReason::Detach);
             }
+            let why = match why {
+                CloseReason::Closed => "closed by the daemon",
+                _ => sharing::LEFT,
+            };
+            let guest = self.guest_gone(id, sid, why);
             self.remove_client(id);
-            self.access(None, AccessAction::Detach, Some(sid), None);
+            if !guest {
+                self.access(None, AccessAction::Detach, Some(sid), None);
+            }
         } else {
             // Keep the slot for a resume (spec 6.10); it no longer counts
             // for sizing.
+            self.share_tag_lost(id, why);
+            let Some(slot) = self.clients.get_mut(&id) else {
+                return;
+            };
             slot.conn = None;
             slot.dropped_at = Some(Instant::now());
             slot.streaming.clear();
@@ -994,6 +1008,11 @@ impl Actor {
     }
 
     fn remove_client(&mut self, id: ClientId) {
+        // A guest's attachment that ends on a path that wrote no record of
+        // its own still leaves one.
+        if let Some(sid) = self.clients.get(&id).map(|s| s.session) {
+            self.guest_gone(id, sid, "detached");
+        }
         if let Some(slot) = self.clients.remove(&id) {
             if let Some(s) = self.sessions.get_mut(&slot.session) {
                 s.clients.remove(&id);
@@ -1190,10 +1209,20 @@ impl Actor {
         sessions::resolve(&all, target)
     }
 
-    fn resolve_or_error(&self, conn: ConnId, target: &SessionTarget) -> Option<SessionId> {
+    fn resolve_or_error(&mut self, conn: ConnId, target: &SessionTarget) -> Option<SessionId> {
         match self.resolve(conn, target) {
             Ok(s) => Some(s),
             Err(e) => {
+                // A guest that names a session it may not see is noted in
+                // the owner's log (at most a line a minute); the answer is
+                // the one for a session that does not exist.
+                if matches!(e, sessions::TargetError::NotFound) && self.is_guest(conn) {
+                    let all: Vec<sessions::Candidate<'_>> =
+                        self.sessions.values().map(Session::candidate).collect();
+                    if sessions::resolve(&all, target).is_ok() {
+                        self.share_refusal(conn, sharing::OUT_OF_SCOPE);
+                    }
+                }
                 // A guest gets one answer for a session that does not
                 // exist and for one outside its scope, whatever the form
                 // of the target: the text must not tell the two apart.
@@ -1218,6 +1247,9 @@ impl Actor {
         // goes around the list.
         let guest = self.is_guest(conn);
         if guest && !crate::conn::guest_may_send_control(&c) {
+            let (_, _, kind) =
+                crabitty_session_proto::kind_of(&crabitty_session_proto::msg::Message::Control(c));
+            self.share_refusal(conn, kind);
             self.error(
                 conn,
                 ErrorCode::Forbidden,
@@ -1288,8 +1320,11 @@ impl Actor {
                     if let (Some(sid), Some(slot)) = (sid, self.clients.get(&id)) {
                         self.raise_detached(sid, slot, crate::events::DetachReason::Detach);
                     }
+                    let guest = sid.is_some_and(|sid| self.guest_gone(id, sid, sharing::LEFT));
                     self.remove_client(id);
-                    self.access(Some(conn), AccessAction::Detach, sid, None);
+                    if !guest {
+                        self.access(Some(conn), AccessAction::Detach, sid, None);
+                    }
                     if let Some(sid) = sid {
                         self.schedule_resize(sid);
                         self.update_focus(sid);
@@ -1695,12 +1730,14 @@ impl Actor {
             if let Some(slot) = self.clients.get(&id) {
                 self.raise_detached(sid, slot, crate::events::DetachReason::Kicked);
             }
-            if let Some(c) = conn {
+            if !self.guest_gone(id, sid, sharing::RENAMED)
+                && let Some(c) = conn
+            {
                 self.access(
                     Some(c),
                     AccessAction::Detach,
                     Some(sid),
-                    Some("out of scope after rename".into()),
+                    Some(sharing::RENAMED.into()),
                 );
             }
             self.remove_client(id);
@@ -1744,6 +1781,7 @@ impl Actor {
             if let Some(slot) = self.clients.get(&id) {
                 self.raise_detached(sid, slot, crate::events::DetachReason::Kicked);
             }
+            self.guest_gone(id, sid, sharing::KICKED);
             self.remove_client(id);
             if let Some(c) = conn {
                 self.bye(c, ByeReason::Kicked);
@@ -1783,7 +1821,13 @@ impl Actor {
         for p in s.layout.pane_ids() {
             self.drop_pane(wire_pane(p));
         }
+        let gone = match reason {
+            ByeReason::ServerExit => "the daemon stopped",
+            ByeReason::Upgrade => "the daemon was upgraded",
+            _ => "the session ended",
+        };
         for id in &s.clients {
+            self.guest_gone(*id, sid, gone);
             if let Some(slot) = self.clients.remove(id)
                 && let Some(c) = slot.conn
             {
@@ -2324,7 +2368,11 @@ impl Actor {
             }
             AccessAction::Attach
         };
-        self.access(Some(conn), action, Some(sid), None);
+        // A guest's record names its account; who it is is kept for the
+        // record of its end.
+        self.share_tag(conn, id);
+        let label = self.guest_label(conn);
+        self.access(Some(conn), action, Some(sid), label);
         self.control_notice_to(conn, sid);
         self.roster_attached(conn, id, sid);
         let _ = info.kind == ClientKind::Ctl;
@@ -3464,8 +3512,11 @@ impl Actor {
             if let (Some(sid), Some(slot)) = (sid, self.clients.get(&id)) {
                 self.raise_detached(sid, slot, crate::events::DetachReason::Lost);
             }
+            let guest = sid.is_some_and(|sid| self.guest_gone(id, sid, sharing::LOST));
             self.remove_client(id);
-            if let Some(sid) = sid {
+            if let Some(sid) = sid
+                && !guest
+            {
                 self.access(
                     None,
                     AccessAction::Detach,

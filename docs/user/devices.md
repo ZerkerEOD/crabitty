@@ -19,6 +19,11 @@ crabitty devices revoke DEVICE            # asks first; -y to skip the question
 The GUI's devices page shows the same list per daemon (your local daemon and every paired or SSH
 host) with rename, role and revoke.
 
+A device with the `rw` role types, changes layouts and creates sessions, but cannot rename or
+end a session, disconnect other clients, change a session's size policy or stop the daemon. Those
+need `admin`; before this release a read-write device could do them too. See the role table in
+[Pairing](pairing.md#roles).
+
 ## Revoking a device
 
 Revoke a device you lost, sold or no longer trust. Before the command returns, the daemon:

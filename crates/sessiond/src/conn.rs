@@ -2392,6 +2392,12 @@ impl Reader {
         }
         let now = (self.cfg.rate_clock)();
         if self.guest && !guest_may_send(&m) {
+            // The owner's log learns of it (at most a line a minute for
+            // this connection: the actor counts).
+            let (_, _, name) = kind_of(&m);
+            self.cfg
+                .actor
+                .post(ActorMsg::GuestRefused(self.shared.id, name));
             return self.guest_refused(now);
         }
         // A control connection is never also a client (session-control
@@ -4901,10 +4907,16 @@ mod tests {
         // Not one of them reached the actor; a request it may make does,
         // on the same connection.
         r.c.control(ControlMsg::ListSessions { dormant: false });
-        match r.actor.recv_timeout(T).unwrap() {
-            ActorMsg::Control(ConnId(1), ControlMsg::ListSessions { .. }) => {}
-            other => panic!("{other:?}"),
+        // Each refusal was only reported, for the owner's log.
+        let mut reported = 0;
+        loop {
+            match r.actor.recv_timeout(T).unwrap() {
+                ActorMsg::GuestRefused(ConnId(1), _) => reported += 1,
+                ActorMsg::Control(ConnId(1), ControlMsg::ListSessions { .. }) => break,
+                other => panic!("{other:?}"),
+            }
         }
+        assert!(reported > 0);
         // A blob it was never sent: not found, as for anybody.
         r.c.control(ControlMsg::BlobRequest { hash: [3; 32] });
         let m = r.c.recv(T).unwrap();
@@ -4965,10 +4977,16 @@ mod tests {
             *lock(&clock) += Duration::from_secs(1);
         }
         r.c.control(ControlMsg::ListSessions { dormant: false });
-        match r.actor.recv_timeout(T).unwrap() {
-            ActorMsg::Control(ConnId(1), ControlMsg::ListSessions { .. }) => {}
-            other => panic!("{other:?}"),
+        // Each refusal was only reported, for the owner's log.
+        let mut reported = 0;
+        loop {
+            match r.actor.recv_timeout(T).unwrap() {
+                ActorMsg::GuestRefused(ConnId(1), "ListProfiles") => reported += 1,
+                ActorMsg::Control(ConnId(1), ControlMsg::ListSessions { .. }) => break,
+                other => panic!("{other:?}"),
+            }
         }
+        assert_eq!(reported, 3 * GUEST_REFUSALS_PER_SEC);
     }
 
     #[test]

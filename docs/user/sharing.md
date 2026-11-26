@@ -1,0 +1,168 @@
+# Sharing sessions with another account
+
+There are two ways to use a session from somewhere else. Most people only need the first.
+
+## Your own account: nothing to set up
+
+When you log in to a machine as yourself, from another terminal, from another window or over
+SSH, you already reach every session your account runs there:
+
+```sh
+crabitty ls
+crabitty attach -t work
+crabitty attach -H build-server -t work     # from your laptop, over your own SSH login
+```
+
+Nothing on this page is needed for that.
+
+## Another account on the same machine
+
+You can let a co-worker's account on the same machine attach to your sessions with their own
+client. There is no invitation, code or key to pass on: you put their account on a list, and the
+daemon lets that account in. Sharing works on Linux only, for now.
+
+### Giving access
+
+```sh
+crabitty access allow dana                  # dana can watch every session of yours
+crabitty access allow dana -t build         # only the session called build
+crabitty access allow dana -t build -t deploy
+crabitty access allow sam --rw              # sam can also type (asks you first)
+```
+
+`USER` is the name of an account on this machine. For an account the system cannot look up,
+give its number instead: `crabitty access allow '#1001'`. Root cannot be listed: root can already
+read every session on the machine, so listing it would suggest a control that does not exist.
+
+Without `--rw` the account can **watch**: it sees the screen and can scroll back through
+earlier output, including what was shown before it attached. Its keys do nothing, and it cannot
+change the layout.
+
+With `--rw` the account can **type**. Read this before you give it: whatever is typed in your
+session runs as you. A person who can type there can read, change and delete your files, use
+your saved logins and SSH keys, and start programs that keep running after you take the access
+away. Taking the access away later does not undo anything already done. This is true even when
+the access is limited to some sessions, because a program started in one of them can do
+anything you can. Give it only to someone you would hand your unlocked computer to. The command
+prints this warning and asks you to type `yes`; `--yes` skips the question, and without a
+terminal to ask in, `--rw` needs `--yes`.
+
+A read-write account can also open and close tabs and panes in your session. It cannot create
+new sessions, rename or end a session, disconnect other people, change the size policy or stop
+the daemon. Ending the last shell of a session still ends that session, as it would for you.
+
+Sessions saved from before a restart, and tmux sessions you opened here, are never shared.
+
+The list is kept in your configuration, in `local.toml` beside your settings file (or in your
+settings file when the list is already there). It belongs to this machine only and is never
+synced. You can edit it by hand too:
+
+```toml
+[sharing]
+accounts = [
+  { user = "dana", role = "read-only" },
+  { user = "sam",  role = "read-write", sessions = ["build", "deploy"] },
+]
+```
+
+The daemon applies a change as soon as the file is saved. A file with a mistake in it is not
+applied: the list stays as it was until the file is fixed. `crabitty access allow` and `deny`
+check the file before they save it.
+
+### What your co-worker types
+
+Your co-worker logs in to the same machine as themselves (with SSH if they sit elsewhere) and
+runs:
+
+```sh
+crabitty ls --of alex                # the sessions alex shares with this account
+crabitty attach --of alex -t build   # attach to one of them
+crabitty attach --of alex            # the one attached most recently
+```
+
+`alex` is your account's name. `crabitty access allow` prints the exact line for them. They see
+only the sessions their entry names. A session they may not see and a session that does not
+exist give the same answer.
+
+When they cannot reach you, the answer is always the same: "cannot reach alex's sessions: alex
+is not sharing with this account, or has no sessions running". That covers an account that is
+not listed, a daemon that is not running, and everything in between.
+
+Their status line shows whose session it is: `[alex: watching]` or `[alex: can type]`. When you
+take the access away while they are attached, they see "alex ended your access to this
+session."
+
+### Seeing who is there
+
+While another account is attached to a session, everyone attached to it can see so.
+
+- In a terminal, the status line shows `[shared: dana]`, or `[shared: 3]` for three accounts.
+  When one of them can type, it reads `[shared rw: sam]` or `[shared rw: 3]`.
+- In a session window, a pill next to the session's name reads `shared`, or `shared · can
+  type` when one of them can type. Click it for the list: "dana · watching", "sam · can type ·
+  typing now".
+- A short message appears when another account comes or goes: "dana is now watching build",
+  "sam can now type in build", "dana left build".
+
+The list shows who is attached and whether someone typed in the last few seconds. It never
+shows what anybody types.
+
+```sh
+crabitty access ls
+```
+
+lists every account on your list, its role, its sessions, where it is attached right now, and
+whether sharing works.
+
+### Taking access away
+
+```sh
+crabitty access deny dana             # remove dana from the list
+crabitty access deny dana -t deploy   # take one session away; the others stay
+```
+
+The account is disconnected at once, and the command tells you how many connections it closed.
+Lowering an account from `--rw` to watching also disconnects it; it can attach again and then
+only watch. Programs it started while it could type keep running: look for them yourself.
+
+To cut everyone off from one session at once, run `crabitty detach -s NAME`. `crabitty
+kill-server` ends every session.
+
+### How it works, and what it costs
+
+While your list is not empty, the daemon opens a second socket that other accounts can reach:
+`/tmp/crabitty-share-<your uid>/s`. It is the only way in for another account; your own
+socket stays private. Every local account can see that this folder exists, and so can learn
+that you share something, but not with whom. The daemon decides on every connection by the
+account the system reports for it, never by file permissions, and closes any connection of an
+account that is not on the list without reading from it. When the list becomes empty, the
+socket and its folder are removed.
+
+If another account made that folder before your daemon did, sharing cannot start until the
+folder is removed (by that account or by root). `crabitty access ls` then says why. Your
+co-worker's client checks that the socket really belongs to you before it sends anything, so a
+socket made by someone else is never used.
+
+Sharing stops when your daemon stops, for example when you log out and your system ends your
+programs at logout. `loginctl enable-linger` keeps your daemon and your sessions running while
+you are logged out; `crabitty access allow` reminds you when it is off.
+
+Root can read every session on the machine whatever the list says.
+
+### What is written to the access log
+
+The daemon's access log ([Security notes](security.md#the-access-log)) records:
+
+- every change of the list as the daemon applies it (an account added, removed, given more or
+  less), and the whole list each time the daemon starts;
+- when the shared socket opens, closes or cannot be made, and why;
+- every attach and detach of another account, with its account, role and session, and for a
+  detach the reason: it left, it was removed from the list, its role was lowered, the session
+  was renamed out of its reach, someone disconnected it, its connection was lost, or the
+  session ended;
+- a listed account asking for something it may not have, such as a session outside its list,
+  at most once a minute per connection with a count;
+- connections from accounts that are not listed, as one summary a minute at most with the
+  accounts that tried most often.
+
+Nothing your co-worker types or sees is written, and neither is anybody's typing or focus.

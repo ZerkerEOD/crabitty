@@ -15,11 +15,16 @@ would on the same machine.
 | Role | Can |
 |---|---|
 | read-only (`ro`) | list sessions, watch them, read history, receive notifications and pushes |
-| read-write (`rw`, the default) | everything above, plus typing, layout changes and plugin channels |
-| admin | everything above, plus invitations, device management, key rotation, service settings, relay and watch requests, secrets, tmux adoption and pushed notification rules |
+| read-write (`rw`, the default) | everything above, plus typing, layout changes, new sessions and plugin channels |
+| admin | everything above, plus renaming and ending sessions, disconnecting other clients, the size policy, stopping the daemon, invitations, device management, key rotation, service settings, relay and watch requests, secrets, tmux adoption and pushed notification rules |
 
-A local client and an SSH client of the daemon are always admin. Give a device the least role it
-needs; you can change it later ([Devices](devices.md)).
+A local client and an SSH client of the daemon are always admin. A read-write device cannot
+rename or end a session, disconnect other clients, change a session's size policy or stop the
+daemon: give it admin for that. Give a device the least role it needs; you can change it later
+([Devices](devices.md)).
+
+Other accounts on the same machine are not paired devices: they get access through a list of
+their own ([Sharing with another account](sharing.md)).
 
 A changed role applies from the device's next connection. Lowering it closes the device's open
 connections, so it reconnects at once with the new role; a session it resumes never gets more

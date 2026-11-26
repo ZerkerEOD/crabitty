@@ -3,7 +3,8 @@
 ## Who can reach your sessions
 
 The daemon serves one user. Its socket lives in a private (0700) directory, and every connection
-is checked to come from the same user. Anything that runs **as your user** on that host (other
+is checked to come from the same user. The one exception is an account you list yourself
+([Sharing with another account](#sharing-with-another-account)). Anything that runs **as your user** on that host (other
 programs, a compromised tool, malware) can attach to your sessions, read their screens and
 scrollback, type into them, and read the daemon's state directory and secrets that are not in a
 locked keyring: as with any terminal multiplexer, a daemon on a shared host protects you from
@@ -13,6 +14,33 @@ Over SSH, the remote daemon is reached through your own `ssh` login on that host
 your agent and X11 is turned off for these connections. A host you attach to can show you any
 content in its session windows and ask for your clipboard (you are always asked first), but
 cannot read your files or run programs on your machine.
+
+## Sharing with another account
+
+`crabitty access allow` lets another account of the same machine attach to your sessions
+([Sharing](sharing.md)). What each choice gives:
+
+- **Watching** (the default) shows everything in the listed sessions: the screen, earlier
+  output still in the scrollback (also from before the account attached), titles, folder names
+  in prompts, images, and who else is attached. It does not get your clipboard, your
+  notifications, your other sessions or a count of them, your profiles or your plugins.
+- **Typing** (`--rw`) runs whatever is typed as you. Someone who can type in your session can
+  do anything your account can: read and change your files, use your saved logins and SSH keys,
+  run your own `crabitty` commands, and leave programs running after you take the access away.
+  Limiting it to some sessions does not limit that. Give it only to someone you would hand your
+  unlocked computer to.
+
+While the list is not empty, the daemon listens on a second socket in a folder of its own under
+`/tmp` (`/tmp/crabitty-share-<uid>/s`), because no other place can be reached by other accounts
+without root. Each connection is let in or closed by the account the system reports for it,
+never by file permissions; an account that is not listed is closed before anything is read.
+Any local user can see that the folder exists; a user who creates it first can stop your
+sharing from starting, but cannot make your daemon or your co-worker's client use theirs.
+
+Root can read every session on the machine and cannot be listed.
+
+Taking the access away (`crabitty access deny`) disconnects the account at once. It does not
+undo what it did, and it does not stop programs it started.
 
 ## Read-only attachments
 
@@ -31,7 +59,11 @@ keyring, secrets are stored the same way under `<state>/secrets/`.
 
 The daemon records who did what: creating, attaching, detaching, resuming, killing and renaming
 sessions, stopping the daemon, relay enrolment and watches, and refused requests, with the
-client kind, role, transport, process id, user id and, over SSH, the client's address. The log
+client kind, role, transport, process id, user id and, over SSH, the client's address. For
+sharing with another account it also records each change of the list, the shared socket opening
+and closing, each attach and detach of another account with the reason it ended, and refused
+attempts in a summary at most once a minute ([Sharing](sharing.md#what-is-written-to-the-access-log)).
+Nothing anybody types is recorded. The log
 is `<state>/sessiond/access.log` (one file per month, kept 90 days). Each record chains to the
 previous one by SHA-256, and checkpoints are signed with the daemon's identity key once it has
 one, so editing or deleting records is detected:

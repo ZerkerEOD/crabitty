@@ -113,6 +113,10 @@ enum ActionJson {
     ControlCapture,
     ControlRefused,
     ControlKick,
+    ShareAllow,
+    ShareDeny,
+    ShareSocket,
+    ShareRefused,
 }
 
 impl From<AccessAction> for ActionJson {
@@ -147,6 +151,10 @@ impl From<AccessAction> for ActionJson {
             AccessAction::ControlCapture => Self::ControlCapture,
             AccessAction::ControlRefused => Self::ControlRefused,
             AccessAction::ControlKick => Self::ControlKick,
+            AccessAction::ShareAllow => Self::ShareAllow,
+            AccessAction::ShareDeny => Self::ShareDeny,
+            AccessAction::ShareSocket => Self::ShareSocket,
+            AccessAction::ShareRefused => Self::ShareRefused,
         }
     }
 }
@@ -1223,6 +1231,97 @@ mod tests {
         let l = lines(&d.0);
         assert!(l[0].contains("\"transport\":\"shared\""), "{}", l[0]);
         assert!(l[1].contains("\"action\":\"rename\""), "{}", l[1]);
+    }
+
+    #[test]
+    fn sharing_records_are_written_and_verify() {
+        let d = TempDir::new();
+        let mut log = AccessLog::open(&d.0, None, T0).unwrap();
+        // A log that a daemon without these values wrote first.
+        log.append(&rec(0, AccessAction::Attach), T0).unwrap();
+        let shared = |i: u64, action, uid: Option<u32>, detail: &str| {
+            let mut r = rec(i, action);
+            r.transport = PeerKind::Shared;
+            r.uid = uid;
+            r.pid = None;
+            r.bridge_addr = None;
+            r.detail = Some(detail.into());
+            r
+        };
+        let records = [
+            shared(
+                1,
+                AccessAction::ShareAllow,
+                Some(1001),
+                "at start: dana read-write sessions build,deploy",
+            ),
+            shared(
+                2,
+                AccessAction::ShareSocket,
+                None,
+                "listening /tmp/x-1000/s",
+            ),
+            shared(3, AccessAction::Attach, Some(1001), "dana"),
+            shared(
+                4,
+                AccessAction::Refused,
+                Some(1001),
+                "dana: asked for a session outside its scope",
+            ),
+            shared(
+                5,
+                AccessAction::Detach,
+                Some(1001),
+                "dana: removed\nfrom the list",
+            ),
+            shared(
+                6,
+                AccessAction::ShareDeny,
+                Some(1001),
+                "dana removed from the list; closed 1",
+            ),
+            shared(
+                7,
+                AccessAction::ShareRefused,
+                None,
+                "40 connections; uids 1002 x38, 1003 x2",
+            ),
+            shared(8, AccessAction::ShareSocket, None, "removed"),
+        ];
+        for (i, r) in records.iter().enumerate() {
+            log.append(r, T0 + 1 + i as u64).unwrap();
+        }
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!((v.records, v.first_bad), (9, None));
+        let l = lines(&d.0);
+        for (line, action) in l[1..].iter().zip([
+            "share_allow",
+            "share_socket",
+            "attach",
+            "refused",
+            "detach",
+            "share_deny",
+            "share_refused",
+            "share_socket",
+        ]) {
+            assert!(line.contains(&format!("\"action\":\"{action}\"")), "{line}");
+            assert!(line.contains("\"transport\":\"shared\""), "{line}");
+        }
+        assert!(l[1].contains("\"uid\":1001"), "{}", l[1]);
+        assert!(l[2].contains("\"uid\":null"), "{}", l[2]);
+        // A line break in a name cannot start a line of its own.
+        assert!(
+            l[5].contains("\"detail\":\"dana: removedfrom the list\""),
+            "{}",
+            l[5]
+        );
+        assert_eq!(l.len(), 9);
+        // Reopened, the chain goes on over the new values.
+        drop(log);
+        let mut log = AccessLog::open(&d.0, None, T0 + 100).unwrap();
+        log.append(&records[0], T0 + 100).unwrap();
+        assert!(verify_log(&d.0, None).ok);
     }
 
     #[test]

@@ -167,6 +167,325 @@ pub fn admit(uid: u32, pid: Option<u32>, owner: u32, table: &AdmitTable) -> Admi
     }
 }
 
+// ================================================================ the log
+
+/// The longest `detail` of a sharing record (the access log's own bound).
+pub const LOG_DETAIL_MAX: usize = crate::access_log::DETAIL_MAX;
+/// How often at most a summary of unlisted connections is written, and a
+/// refusal record for one guest's connection.
+pub const LOG_EVERY: Duration = Duration::from_secs(60);
+/// The uids a summary of unlisted connections names.
+pub const UNLISTED_NAMED: usize = 8;
+/// The distinct uids counted between two summaries; the connections of
+/// further uids are counted without their uid.
+pub const UNLISTED_UIDS_MAX: usize = 1024;
+
+fn role_word(r: Role) -> &'static str {
+    match r {
+        Role::ReadOnly => "read-only",
+        Role::ReadWrite => "read-write",
+    }
+}
+
+/// `words` joined by `sep` after `head`, as many as fit in `max` bytes
+/// with room for a closing `+N more`.
+fn fit(head: &str, words: &[String], sep: &str, max: usize) -> String {
+    let mut out = head.to_owned();
+    for (i, w) in words.iter().enumerate() {
+        let left = words.len() - i - 1;
+        let piece = if i == 0 {
+            w.clone()
+        } else {
+            format!("{sep}{w}")
+        };
+        // Room for this word and, if more follow, for the tail.
+        let tail = if left > 0 {
+            format!(", +{left} more").len()
+        } else {
+            0
+        };
+        if out.len() + piece.len() + tail > max {
+            let rest = words.len() - i;
+            out.push_str(&format!("{}+{rest} more", if i == 0 { "" } else { ", " }));
+            return out;
+        }
+        out.push_str(&piece);
+    }
+    out
+}
+
+/// An entry as the log names it: `dana read-write sessions build,deploy`
+/// or `dana read-only all`.
+#[must_use]
+pub fn describe_entry(e: &AdmitEntry) -> String {
+    let head = format!("{} {}", e.user, role_word(e.role));
+    match &e.scope {
+        Scope::All => format!("{head} all"),
+        Scope::Sessions(names) => fit(&format!("{head} sessions "), names, ",", LOG_DETAIL_MAX),
+    }
+}
+
+/// What a change of the list in force says to the log: an account that
+/// gained access (`share_allow`) or lost some (`share_deny`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListChange {
+    /// The uid gained an entry, a role or sessions: the entry as it is now.
+    Allow {
+        /// The entry's uid.
+        uid: u32,
+        /// [`describe_entry`] of the entry now.
+        detail: String,
+    },
+    /// The uid lost its entry, a role or sessions: what changed (the
+    /// actor adds how many connections it closed).
+    Deny {
+        /// The uid it had.
+        uid: u32,
+        /// What changed.
+        what: String,
+    },
+}
+
+/// Whether every session `b` covers is covered by `a`.
+fn covers(a: &Scope, b: &Scope) -> bool {
+    match (a, b) {
+        (Scope::All, _) => true,
+        (Scope::Sessions(_), Scope::All) => false,
+        (Scope::Sessions(x), Scope::Sessions(y)) => y.iter().all(|n| x.contains(n)),
+    }
+}
+
+/// Why the account of `old` (an entry that counted) no longer counts,
+/// from the list as resolved now.
+fn why_gone(old: &AdmitEntry, old_uid: u32, now: &[ResolvedAccount]) -> String {
+    use crabitty_config::sharing::AccountState as S;
+    let Some(r) = now.iter().find(|r| r.user == old.user) else {
+        return format!("{} removed from the list", old.user);
+    };
+    match (r.state, r.uid) {
+        (S::NoSuchAccount, _) => format!("{} no longer resolves to an account", old.user),
+        (S::LookupFailed, _) => format!("{} could not be looked up", old.user),
+        (S::Root, _) => format!("{} now resolves to root", old.user),
+        (S::OwnAccount, _) => format!("{} now resolves to this account", old.user),
+        (S::Duplicate, _) => format!("{} is now named by an earlier entry", old.user),
+        (S::Active, Some(u)) if u != old_uid => {
+            format!("{} now resolves to uid {u}", old.user)
+        }
+        (S::Active, _) => format!("{} removed from the list", old.user),
+    }
+}
+
+/// The records a change of the list in force from `old` to `new` gives
+/// (`now` is the new list as resolved, for the reason an entry no longer
+/// counts), in uid order: a removed account a deny; a new one an allow; a
+/// changed one an allow when it gained a role or sessions and a deny when
+/// it lost one (both when it did both). A change of the entry's `user`
+/// text alone gives nothing.
+#[must_use]
+pub fn list_changes(
+    old: &AdmitTable,
+    new: &AdmitTable,
+    now: &[ResolvedAccount],
+) -> Vec<ListChange> {
+    let mut uids = old.uids();
+    uids.extend(new.uids());
+    uids.sort_unstable();
+    uids.dedup();
+    let mut out = Vec::new();
+    for uid in uids {
+        match (old.get(uid), new.get(uid)) {
+            (Some(o), None) => out.push(ListChange::Deny {
+                uid,
+                what: why_gone(o, uid, now),
+            }),
+            (None, Some(n)) => out.push(ListChange::Allow {
+                uid,
+                detail: describe_entry(n),
+            }),
+            (Some(o), Some(n)) => {
+                let raised = o.role == Role::ReadOnly && n.role == Role::ReadWrite;
+                let lowered = o.role == Role::ReadWrite && n.role == Role::ReadOnly;
+                let widened = !covers(&o.scope, &n.scope);
+                let narrowed = !covers(&n.scope, &o.scope);
+                if raised || widened {
+                    out.push(ListChange::Allow {
+                        uid,
+                        detail: describe_entry(n),
+                    });
+                }
+                if lowered || narrowed {
+                    let mut what = Vec::new();
+                    if lowered {
+                        what.push("role read-write to read-only".to_owned());
+                    }
+                    if narrowed {
+                        let lost: Vec<String> = match (&o.scope, &n.scope) {
+                            (Scope::Sessions(x), Scope::Sessions(y)) => {
+                                x.iter().filter(|s| !y.contains(s)).cloned().collect()
+                            }
+                            _ => Vec::new(),
+                        };
+                        what.push(if lost.is_empty() {
+                            "every session to some".to_owned()
+                        } else {
+                            fit("lost sessions ", &lost, ",", LOG_DETAIL_MAX / 2)
+                        });
+                    }
+                    out.push(ListChange::Deny {
+                        uid,
+                        what: format!("{} {}", n.user, what.join(", ")),
+                    });
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+/// Connections from accounts that are not listed, counted by the accept
+/// thread between two summaries; at most [`UNLISTED_UIDS_MAX`] uids are
+/// held, so a flood costs a bounded amount of memory however many uids it
+/// comes from.
+#[derive(Debug, Default)]
+pub struct UnlistedTally {
+    inner: Mutex<Tally>,
+}
+
+#[derive(Debug, Default)]
+struct Tally {
+    total: u64,
+    per: HashMap<u32, u64>,
+}
+
+/// One summary of unlisted connections.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnlistedSummary {
+    /// Connections.
+    pub total: u64,
+    /// The most frequent uids (at most [`UNLISTED_NAMED`]), most first,
+    /// with their count.
+    pub top: Vec<(u32, u64)>,
+    /// Further uids counted.
+    pub more: usize,
+    /// Connections of uids beyond [`UNLISTED_UIDS_MAX`], not by uid.
+    pub uncounted: u64,
+}
+
+impl UnlistedTally {
+    /// Counts one closed connection of `uid`.
+    pub fn note(&self, uid: u32) {
+        let mut t = lock(&self.inner);
+        t.total = t.total.saturating_add(1);
+        let len = t.per.len();
+        match t.per.get_mut(&uid) {
+            Some(n) => *n = n.saturating_add(1),
+            None if len < UNLISTED_UIDS_MAX => {
+                t.per.insert(uid, 1);
+            }
+            None => {}
+        }
+    }
+
+    /// The summary of what was counted since the last one, and a fresh
+    /// count; `None` when nothing was.
+    #[must_use]
+    pub fn take(&self) -> Option<UnlistedSummary> {
+        let t = std::mem::take(&mut *lock(&self.inner));
+        if t.total == 0 {
+            return None;
+        }
+        let mut all: Vec<(u32, u64)> = t.per.into_iter().collect();
+        all.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let counted: u64 = all.iter().map(|(_, n)| *n).sum();
+        let more = all.len().saturating_sub(UNLISTED_NAMED);
+        all.truncate(UNLISTED_NAMED);
+        Some(UnlistedSummary {
+            total: t.total,
+            top: all,
+            more,
+            uncounted: t.total.saturating_sub(counted),
+        })
+    }
+}
+
+impl UnlistedSummary {
+    /// The record's detail: `40 connections; uids 1002 x38, 1003 x2, +3
+    /// more`, within [`LOG_DETAIL_MAX`] bytes.
+    #[must_use]
+    pub fn detail(&self) -> String {
+        let mut s = format!(
+            "{} connection{}; uids ",
+            self.total,
+            if self.total == 1 { "" } else { "s" }
+        );
+        // Room kept for the two tails below.
+        let room = LOG_DETAIL_MAX - 64;
+        let mut shown = 0;
+        for (uid, n) in &self.top {
+            let sep = if shown == 0 { "" } else { ", " };
+            let piece = format!("{sep}{uid} x{n}");
+            if s.len() + piece.len() > room {
+                break;
+            }
+            s.push_str(&piece);
+            shown += 1;
+        }
+        let more = self.top.len() - shown + self.more;
+        if more > 0 {
+            s.push_str(&format!(
+                "{}+{more} more",
+                if shown == 0 { "" } else { ", " }
+            ));
+        }
+        if self.uncounted > 0 {
+            s.push_str(&format!("; {} not by uid", self.uncounted));
+        }
+        s
+    }
+}
+
+/// The refusals of one guest connection: written at once the first time,
+/// then at most once per [`LOG_EVERY`] with the count since the last
+/// record.
+#[derive(Clone, Debug, Default)]
+pub struct RefusalGate {
+    last: Option<Instant>,
+    owed: u64,
+    what: &'static str,
+}
+
+impl RefusalGate {
+    /// A refusal of `what` at `now`: `Some((count, what))` when a record
+    /// is due now (the count includes this one).
+    pub fn note(&mut self, now: Instant, what: &'static str) -> Option<(u64, &'static str)> {
+        self.owed = self.owed.saturating_add(1);
+        self.what = what;
+        self.due(now)
+    }
+
+    /// The record owed at `now`, if a minute has passed since the last.
+    pub fn due(&mut self, now: Instant) -> Option<(u64, &'static str)> {
+        if self.owed == 0 {
+            return None;
+        }
+        if self
+            .last
+            .is_some_and(|t| now.saturating_duration_since(t) < LOG_EVERY)
+        {
+            return None;
+        }
+        self.last = Some(now);
+        Some((std::mem::take(&mut self.owed), self.what))
+    }
+
+    /// Refusals not yet written.
+    #[must_use]
+    pub fn owed(&self) -> u64 {
+        self.owed
+    }
+}
+
 // ================================================================ updates
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -206,6 +525,11 @@ pub trait SharePort: Send + Sync {
     fn open(&self, h: &crate::actor::ActorHandle) -> Result<String, String>;
     /// Stops accepting and removes the socket and its folder.
     fn close(&self);
+    /// What the accept path counted of unlisted accounts since the last
+    /// call (the summary record of session-sharing 9.3).
+    fn take_unlisted(&self) -> Option<UnlistedSummary> {
+        None
+    }
 }
 
 /// Resolves `accounts` and posts the result to the actor, on a thread of
@@ -462,6 +786,8 @@ pub struct Acceptor {
     pub server: Arc<dyn crate::actor::ConnServer>,
     /// Connections closed because their uid is not listed, since start.
     pub unlisted: Arc<AtomicU64>,
+    /// The same by uid, since the last summary.
+    pub tally: Arc<UnlistedTally>,
 }
 
 #[cfg(target_os = "linux")]
@@ -504,6 +830,7 @@ impl Acceptor {
             other => {
                 if other == Admit::Unlisted {
                     self.unlisted.fetch_add(1, Ordering::Relaxed);
+                    self.tally.note(cred.uid);
                 }
                 drop(stream);
                 Accepted::Closed(other)
@@ -557,6 +884,7 @@ impl ShareService {
                 table: Arc::default(),
                 server,
                 unlisted: Arc::default(),
+                tally: Arc::default(),
             },
             resolver,
             running: Mutex::new(None),
@@ -618,6 +946,10 @@ impl SharePort for ShareService {
         Ok(path)
     }
 
+    fn take_unlisted(&self) -> Option<UnlistedSummary> {
+        self.acceptor.tally.take()
+    }
+
     fn close(&self) {
         let taken = lock(&self.running).take();
         if let Some(mut r) = taken {
@@ -677,6 +1009,213 @@ mod tests {
             sessions: None,
             state,
         }
+    }
+
+    fn table(list: &[ResolvedAccount]) -> AdmitTable {
+        AdmitTable::from_resolved(list)
+    }
+
+    fn with(
+        user: &str,
+        uid: Option<u32>,
+        role: ShareRole,
+        sessions: Option<&[&str]>,
+    ) -> ResolvedAccount {
+        ResolvedAccount {
+            role,
+            sessions: sessions.map(|s| s.iter().map(|n| (*n).to_owned()).collect()),
+            ..resolved(
+                user,
+                uid,
+                if uid.is_some() {
+                    AccountState::Active
+                } else {
+                    AccountState::NoSuchAccount
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn an_entry_is_named_by_account_role_and_sessions() {
+        let t = table(&[
+            with(
+                "dana",
+                Some(1001),
+                ShareRole::ReadWrite,
+                Some(&["build", "deploy"]),
+            ),
+            with("sam", Some(1002), ShareRole::ReadOnly, None),
+        ]);
+        assert_eq!(
+            describe_entry(t.get(1001).unwrap()),
+            "dana read-write sessions build,deploy"
+        );
+        assert_eq!(describe_entry(t.get(1002).unwrap()), "sam read-only all");
+        // Sixty-four long names do not fit: the rest is counted.
+        let long: Vec<String> = (0..64)
+            .map(|i| format!("{i:02}{}", "x".repeat(62)))
+            .collect();
+        let refs: Vec<&str> = long.iter().map(String::as_str).collect();
+        let t = table(&[with("kim", Some(1003), ShareRole::ReadOnly, Some(&refs))]);
+        let d = describe_entry(t.get(1003).unwrap());
+        assert!(d.len() <= LOG_DETAIL_MAX, "{d}");
+        assert!(d.starts_with("kim read-only sessions 00"), "{d}");
+        assert!(d.ends_with(" more"), "{d}");
+    }
+
+    #[test]
+    fn a_change_of_the_list_gives_allow_and_deny_records() {
+        let ro = ShareRole::ReadOnly;
+        let rw = ShareRole::ReadWrite;
+        let none = AdmitTable::default();
+        let one = [with("dana", Some(1001), ro, None)];
+        // A new entry; a removed one.
+        assert_eq!(
+            list_changes(&none, &table(&one), &one),
+            [ListChange::Allow {
+                uid: 1001,
+                detail: "dana read-only all".into()
+            }]
+        );
+        assert_eq!(
+            list_changes(&table(&one), &none, &[]),
+            [ListChange::Deny {
+                uid: 1001,
+                what: "dana removed from the list".into()
+            }]
+        );
+        // The name no longer resolves; it resolves to another uid.
+        let gone = [with("dana", None, ro, None)];
+        assert_eq!(
+            list_changes(&table(&one), &table(&gone), &gone),
+            [ListChange::Deny {
+                uid: 1001,
+                what: "dana no longer resolves to an account".into()
+            }]
+        );
+        let moved = [with("dana", Some(1005), ro, None)];
+        assert_eq!(
+            list_changes(&table(&one), &table(&moved), &moved),
+            [
+                ListChange::Deny {
+                    uid: 1001,
+                    what: "dana now resolves to uid 1005".into()
+                },
+                ListChange::Allow {
+                    uid: 1005,
+                    detail: "dana read-only all".into()
+                },
+            ]
+        );
+        // Raised and narrowed at once: both.
+        let both = [with("dana", Some(1001), rw, Some(&["build"]))];
+        assert_eq!(
+            list_changes(&table(&one), &table(&both), &both),
+            [
+                ListChange::Allow {
+                    uid: 1001,
+                    detail: "dana read-write sessions build".into()
+                },
+                ListChange::Deny {
+                    uid: 1001,
+                    what: "dana every session to some".into()
+                },
+            ]
+        );
+        // Lowered, and sessions lost.
+        let wide = [with("dana", Some(1001), rw, Some(&["build", "deploy"]))];
+        let narrow = [with("dana", Some(1001), ro, Some(&["build"]))];
+        assert_eq!(
+            list_changes(&table(&wide), &table(&narrow), &narrow),
+            [ListChange::Deny {
+                uid: 1001,
+                what: "dana role read-write to read-only, lost sessions deploy".into()
+            }]
+        );
+        // Widened: an allow with the entry as it is now.
+        assert_eq!(
+            list_changes(&table(&narrow), &table(&wide), &wide),
+            [ListChange::Allow {
+                uid: 1001,
+                detail: "dana read-write sessions build,deploy".into()
+            }]
+        );
+        // The same access under another text of the name: nothing.
+        let renamed = [with("#1001", Some(1001), ro, None)];
+        assert!(list_changes(&table(&one), &table(&renamed), &renamed).is_empty());
+        assert!(list_changes(&table(&one), &table(&one), &one).is_empty());
+    }
+
+    #[test]
+    fn a_thousand_unlisted_connections_make_one_bounded_summary() {
+        let t = UnlistedTally::default();
+        assert_eq!(t.take(), None, "nothing counted, nothing written");
+        for i in 0..1000u32 {
+            let uid = match i {
+                0..600 => 1002,
+                600..900 => 1003,
+                _ => 1010 + i % 10,
+            };
+            t.note(uid);
+        }
+        let s = t.take().unwrap();
+        assert_eq!(s.total, 1000);
+        assert_eq!(s.top.len(), UNLISTED_NAMED);
+        assert_eq!((s.top[0], s.top[1]), ((1002, 600), (1003, 300)));
+        assert_eq!(s.more, 4);
+        assert_eq!(
+            s.detail(),
+            "1000 connections; uids 1002 x600, 1003 x300, 1010 x10, 1011 x10, 1012 x10, \
+             1013 x10, 1014 x10, 1015 x10, +4 more"
+        );
+        assert_eq!(t.take(), None, "counted afresh after a summary");
+
+        // However many uids and connections: memory and the line are bounded.
+        for uid in 0..(UNLISTED_UIDS_MAX as u32 + 500) {
+            t.note(u32::MAX - uid);
+            t.note(u32::MAX - uid);
+        }
+        let s = t.take().unwrap();
+        assert_eq!(s.more + s.top.len(), UNLISTED_UIDS_MAX);
+        assert_eq!(s.uncounted, 1000);
+        let d = s.detail();
+        assert!(d.len() <= LOG_DETAIL_MAX, "{} bytes: {d}", d.len());
+        assert!(d.ends_with("; 1000 not by uid"), "{d}");
+        let big = UnlistedSummary {
+            total: u64::MAX,
+            top: vec![(u32::MAX, u64::MAX); UNLISTED_NAMED],
+            more: usize::MAX / 2,
+            uncounted: u64::MAX,
+        };
+        assert!(big.detail().len() <= LOG_DETAIL_MAX, "{}", big.detail());
+        let one = UnlistedSummary {
+            total: 1,
+            top: vec![(1002, 1)],
+            more: 0,
+            uncounted: 0,
+        };
+        assert_eq!(one.detail(), "1 connection; uids 1002 x1");
+    }
+
+    #[test]
+    fn a_connections_refusals_are_written_at_most_once_a_minute() {
+        let t0 = Instant::now();
+        let s = |n| t0 + Duration::from_secs(n);
+        let mut g = RefusalGate::default();
+        assert_eq!(g.due(t0), None, "nothing owed");
+        assert_eq!(g.note(t0, "x"), Some((1, "x")), "the first at once");
+        for _ in 0..49 {
+            assert_eq!(g.note(s(1), "y"), None);
+        }
+        assert_eq!(g.owed(), 49);
+        assert_eq!(g.due(s(59)), None);
+        assert_eq!(g.due(s(60)), Some((49, "y")), "a minute later, the count");
+        assert_eq!(g.note(s(61), "z"), None);
+        assert_eq!(g.due(s(119)), None);
+        assert_eq!(g.due(s(120)), Some((1, "z")));
+        assert_eq!(g.due(s(500)), None);
+        assert_eq!(g.note(s(500), "w"), Some((1, "w")));
     }
 
     #[test]
