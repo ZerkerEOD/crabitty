@@ -253,7 +253,10 @@ fn a_terminal_too_small_for_the_text_cannot_allow() {
     let bytes: Vec<u8> = (0..4096u32).map(|i| (i % 256) as u8).collect();
     let mut p = Prompt::new(view(&bytes, true));
     let fits = (1..30usize)
-        .find(|r| !p.frame(40, *r, t).join("\n").contains("too small"))
+        .find(|r| {
+            p.frame(40, *r, t);
+            !p.too_small
+        })
         .unwrap();
     let lines = p.frame(40, fits, t);
     assert_eq!(lines.len(), fits);
