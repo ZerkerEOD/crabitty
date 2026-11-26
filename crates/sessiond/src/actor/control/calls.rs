@@ -787,12 +787,14 @@ impl Actor {
         let Some(&(id, call)) = self.ctl.runs.get(&p) else {
             return;
         };
-        let Some(Call::Run(mut run)) = self
-            .ctl
-            .open
-            .get_mut(&id)
-            .and_then(|a| a.calls.remove(call))
-        else {
+        // Only a run is taken out: a call of another kind under the same
+        // number stays where it is and is answered in its own time.
+        let run = self.ctl.open.get_mut(&id).and_then(|a| {
+            matches!(a.calls.get(call), Some(Call::Run(_)))
+                .then(|| a.calls.remove(call))
+                .flatten()
+        });
+        let Some(Call::Run(mut run)) = run else {
             self.ctl.runs.remove(&p);
             return;
         };
@@ -812,7 +814,7 @@ impl Actor {
                     .and_then(|st| st.records.ring.newest().map(|r| (r.id, r.command.clone())));
                 if let Some((record, shown)) = newest {
                     run.record = record;
-                    run.matched = shown.is_some_and(|s| s.trim() == run.command);
+                    run.matched = shown.is_some_and(|s| s.trim() == run.command.trim());
                     run.stage = Stage::Running;
                     run.until = now + run.timeout;
                 }

@@ -672,10 +672,13 @@ pub fn seek_screen(t: &Terminal, needle: &str) -> Option<u64> {
 /// Why a command line cannot be typed, whatever the pane.
 ///
 /// # Errors
-/// `Invalid` for an empty line, a line break or a control character other
-/// than a tab; `TooLarge` over [`RUN_COMMAND_MAX`] bytes.
+/// `Invalid` for an empty line or one of blanks only, a line break or a
+/// control character other than a tab; `TooLarge` over [`RUN_COMMAND_MAX`]
+/// bytes.
 pub fn check_command(command: &str) -> Result<(), (Refusal, &'static str)> {
-    if command.is_empty() {
+    // A line of blanks starts nothing: the shell would only print its
+    // prompt again and the caller would wait for a start that never comes.
+    if command.trim().is_empty() {
         return Err((Refusal::Invalid, "there is no command to run"));
     }
     if command.len() > RUN_COMMAND_MAX {

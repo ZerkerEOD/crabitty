@@ -364,6 +364,8 @@ fn a_command_is_one_line_of_at_most_4096_bytes() {
     assert!(check_command("make test").is_ok());
     assert!(check_command("a\tb").is_ok());
     assert_eq!(check_command("").unwrap_err().0, Refusal::Invalid);
+    assert_eq!(check_command("  \t ").unwrap_err().0, Refusal::Invalid);
+    assert!(check_command("  ls  ").is_ok());
     assert_eq!(check_command("a\nb").unwrap_err().0, Refusal::Invalid);
     assert_eq!(check_command("a\rb").unwrap_err().0, Refusal::Invalid);
     assert_eq!(check_command("a\x1bb").unwrap_err().0, Refusal::Invalid);
