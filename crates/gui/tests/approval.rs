@@ -8,7 +8,7 @@
 
 #![cfg(target_os = "linux")]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crabitty_config::Config;
@@ -23,13 +23,29 @@ use crabitty_gui::Connector;
 use crabitty_session_proto::command::Refusal;
 use crabitty_session_proto::control::{Approval, Rights, SendMode};
 use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::ids::SessionId;
+use crabitty_session_proto::layout::LayoutDoc;
 use crabitty_session_proto::msg::{ControlMsg, SessionTarget};
-use crabitty_sessiond::testing::{TestConn, TestDaemon};
+use crabitty_sessiond::actor::Ports;
+use crabitty_sessiond::msg::{AccessRecord, LaunchFacts, Persist};
+use crabitty_sessiond::testing::{TestConn, TestDaemon, TestOptions};
 use crabitty_text::{FontConfig, FontSystem, Hinting};
 
 const T: Duration = Duration::from_secs(20);
 
 struct NoWake;
+
+/// The access log: a write by a program is written only once its record
+/// was taken.
+#[derive(Default)]
+struct Log(Mutex<Vec<AccessRecord>>);
+
+impl Persist for Log {
+    fn layout_changed(&self, _: SessionId, _: &LayoutDoc, _: &[LaunchFacts]) {}
+    fn access(&self, r: AccessRecord) {
+        self.0.lock().unwrap().push(r);
+    }
+}
 
 impl Waker for NoWake {
     fn wake(&self) {}
@@ -198,7 +214,17 @@ fn answered(c: &TestConn, call: u32) -> ControlMsg {
 
 #[test]
 fn a_session_window_is_asked_and_its_two_clicks_write_the_bytes() {
-    let td = TestDaemon::scripted().expect("test daemon");
+    let log = Arc::new(Log::default());
+    let persist: Arc<dyn Persist> = log.clone();
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        ports: Ports {
+            persist: Some(persist),
+            ..Ports::default()
+        },
+        ..TestOptions::default()
+    })
+    .expect("test daemon");
 
     // A process whose shell has no prompt: its window never offers the
     // control calls, so it is never asked.
@@ -258,6 +284,10 @@ fn a_session_window_is_asked_and_its_two_clicks_write_the_bytes() {
         td.scripts().written(pane) == b"make test\r"
     });
     assert_eq!(gui.host.closed, 1);
+    assert!(
+        !log.0.lock().unwrap().is_empty(),
+        "the write is on the record"
+    );
 
     // A second request, denied by closing the window: nothing is written.
     send(&c, 3, pane, b"rm -rf ~\r");
