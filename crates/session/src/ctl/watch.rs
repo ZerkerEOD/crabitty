@@ -124,37 +124,38 @@ fn go(
     let mut cursor: Option<ReadCursor> = None;
     let mut last_tail: Option<String> = None;
     let why = loop {
-        let mut hooks = Hooks {
-            interrupt: Some(env.interrupt),
-            slow: None,
-            other: Some(&mut on_event),
+        let r = {
+            let mut hooks = Hooks {
+                interrupt: Some(env.interrupt),
+                slow: None,
+                other: Some(&mut on_event),
+            };
+            if a.rows {
+                let at = cursor;
+                att.call(
+                    |call| ControlMsg::PaneRead {
+                        call,
+                        pane,
+                        cursor: at,
+                        start,
+                        max_rows: 0,
+                        max_bytes: 0,
+                        wait_ms: READ_WAIT_MAX_MS,
+                    },
+                    &mut hooks,
+                )
+            } else {
+                att.call(
+                    |call| ControlMsg::PaneWait {
+                        call,
+                        pane,
+                        until: vec![WaitFor::Exit],
+                        timeout_ms: crabitty_session_proto::control::WAIT_TIMEOUT_MAX_MS,
+                    },
+                    &mut hooks,
+                )
+            }
         };
-        let r = if a.rows {
-            let at = cursor;
-            att.call(
-                |call| ControlMsg::PaneRead {
-                    call,
-                    pane,
-                    cursor: at,
-                    start,
-                    max_rows: 0,
-                    max_bytes: 0,
-                    wait_ms: READ_WAIT_MAX_MS,
-                },
-                &mut hooks,
-            )
-        } else {
-            att.call(
-                |call| ControlMsg::PaneWait {
-                    call,
-                    pane,
-                    until: vec![WaitFor::Exit],
-                    timeout_ms: crabitty_session_proto::control::WAIT_TIMEOUT_MAX_MS,
-                },
-                &mut hooks,
-            )
-        };
-        drop(hooks);
         let answer = match r {
             Ok(m) => m,
             Err(
