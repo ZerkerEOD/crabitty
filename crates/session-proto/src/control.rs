@@ -35,6 +35,32 @@ pub const SEND_ASK_MAX: usize = 4096;
 pub const CAPTURE_ROWS_MAX: usize = 2000;
 /// Most bytes of row text in one `PaneCaptured`.
 pub const CAPTURE_TEXT_MAX: usize = 960 << 10;
+/// Most bytes of `PaneRows.tail`: the row the cursor is on, cut.
+pub const READ_TAIL_MAX: usize = 16 << 10;
+/// The longest `PaneRead.wait_ms`; a longer wait is lowered to this.
+pub const READ_WAIT_MAX_MS: u32 = 30_000;
+/// Most conditions in one `PaneWait`.
+pub const WAIT_CONDITIONS_MAX: usize = 4;
+/// Most bytes of the text a `PaneWait` looks for.
+pub const WAIT_TEXT_MAX: usize = 256;
+/// The longest `PaneWait.timeout_ms`; a longer one is lowered to this.
+pub const WAIT_TIMEOUT_MAX_MS: u32 = 600_000;
+/// The shortest and the longest quiet time `WaitFor::Silence` may ask for.
+pub const SILENCE_MS: std::ops::RangeInclusive<u32> = 250..=600_000;
+/// Most bytes of `PaneRun.command`.
+pub const RUN_COMMAND_MAX: usize = 4096;
+/// The longest `PaneRun.timeout_ms`; a longer one is lowered to this.
+pub const RUN_TIMEOUT_MAX_MS: u32 = 600_000;
+/// The output a `PaneRun` returns when the caller sends `u32::MAX` as
+/// `max_output`.
+pub const RUN_OUTPUT_DEFAULT: usize = 64 << 10;
+/// Most bytes of `PaneRan.output`.
+pub const RUN_OUTPUT_MAX: usize = 960 << 10;
+/// Most calls one connection may have waiting for their answer.
+pub const CALLS_MAX: usize = 16;
+/// Of those, most that wait for something in a pane (`PaneWait`, and
+/// `PaneRead` with a wait).
+pub const WAITS_MAX: usize = 8;
 
 /// What a control attachment may do, as a set of bits.
 ///
@@ -188,6 +214,114 @@ pub struct ReadCursor {
     pub epoch: u64,
     /// The first row not yet returned.
     pub row: u64,
+}
+
+/// Where a `PaneRead` without a cursor starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReadStart {
+    /// At the end: no rows now, and a cursor to read on from.
+    Now,
+    /// At the top of the screen.
+    Screen,
+    /// At the oldest row the pane keeps.
+    Oldest,
+}
+
+/// Why a `PaneRead` did not go on exactly where its cursor said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Gap {
+    /// Rows left the scrollback before they were read; `skipped` of them
+    /// are missing. The answer starts at the oldest row kept.
+    Evicted {
+        /// How many rows are missing.
+        skipped: u64,
+    },
+    /// The pane changed size and the cursor could not be carried over. The
+    /// answer starts at the top of the screen.
+    Resized,
+    /// The pane's program was started again. The answer starts at the top
+    /// of the screen.
+    Respawned,
+    /// The terminal was reset or its scrollback cleared.
+    Reset,
+}
+
+/// One thing a `PaneWait` waits for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WaitFor {
+    /// The shell is at a prompt; met at once when it already is.
+    Prompt,
+    /// A command record closed. `Some(n)`: met at once when a closed record
+    /// with an id above `n` exists. `None`: the first record that closes
+    /// after the call arrived.
+    CommandEnded {
+        /// Only records with a larger id.
+        after: Option<u64>,
+    },
+    /// `text` appears: a plain substring of at most [`WAIT_TEXT_MAX`]
+    /// bytes, no pattern language.
+    Text {
+        /// What to look for.
+        text: String,
+        /// Where.
+        scope: TextScope,
+    },
+    /// No output for `ms` milliseconds ([`SILENCE_MS`]).
+    Silence {
+        /// The quiet time.
+        ms: u32,
+    },
+    /// The pane's program ended; met at once when it already has.
+    Exit,
+}
+
+/// Where `WaitFor::Text` looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TextScope {
+    /// What is written after the call arrived, a wrapped line read whole.
+    New,
+    /// The screen that is shown, now and after each change.
+    Screen,
+}
+
+/// What ended a `PaneWait`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WaitResult {
+    /// The shell is at a prompt.
+    Prompt,
+    /// This record closed.
+    CommandEnded(crate::command::CommandRec),
+    /// The text was found on this row (of the screen that was searched).
+    Text {
+        /// The row id where the text starts.
+        row: u64,
+    },
+    /// The pane was quiet this long.
+    Silence {
+        /// Milliseconds without output.
+        quiet_ms: u64,
+    },
+    /// The pane's program ended.
+    Exit {
+        /// Its exit code, when it had one.
+        code: Option<i32>,
+    },
+    /// Nothing was met in time.
+    TimedOut,
+}
+
+/// Why the output of a `PaneRun` may be incomplete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OutputPartial {
+    /// The command used the alternate screen; only what reached the main
+    /// screen is there.
+    AltScreen,
+    /// Its first rows left the scrollback.
+    Evicted,
+    /// The screen was cleared; the output is empty.
+    Erased,
+    /// The daemon could not follow where the output was; it is empty.
+    Untracked,
 }
 
 /// How a control attachment's connection reached the daemon.

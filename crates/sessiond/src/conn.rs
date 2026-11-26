@@ -506,6 +506,9 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::ControlOpen { .. }
             | ControlMsg::PaneSend { .. }
             | ControlMsg::PaneCapture { .. }
+            | ControlMsg::PaneRead { .. }
+            | ControlMsg::PaneWait { .. }
+            | ControlMsg::PaneRun { .. }
             | ControlMsg::ControlKick { .. } => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
@@ -568,6 +571,9 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::ControlOpened { .. }
             | ControlMsg::PaneSent { .. }
             | ControlMsg::PaneCaptured { .. }
+            | ControlMsg::PaneRows { .. }
+            | ControlMsg::PaneWaited { .. }
+            | ControlMsg::PaneRan { .. }
             | ControlMsg::ControlNotice { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
@@ -713,6 +719,9 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlOpen { .. }
         | ControlMsg::PaneSend { .. }
         | ControlMsg::PaneCapture { .. }
+        | ControlMsg::PaneRead { .. }
+        | ControlMsg::PaneWait { .. }
+        | ControlMsg::PaneRun { .. }
         | ControlMsg::ControlKick { .. } => false,
         // Devices, services and sync.
         ControlMsg::PairRequest { .. }
@@ -788,6 +797,9 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlOpened { .. }
         | ControlMsg::PaneSent { .. }
         | ControlMsg::PaneCaptured { .. }
+        | ControlMsg::PaneRows { .. }
+        | ControlMsg::PaneWaited { .. }
+        | ControlMsg::PaneRan { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
@@ -840,6 +852,9 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlOpen { .. }
         | ControlMsg::PaneSend { .. }
         | ControlMsg::PaneCapture { .. }
+        | ControlMsg::PaneRead { .. }
+        | ControlMsg::PaneWait { .. }
+        | ControlMsg::PaneRun { .. }
         | ControlMsg::CallCancel { .. }
         | ControlMsg::CommandsRequest { .. }
         | ControlMsg::EventsSubscribe { .. } => true,
@@ -958,6 +973,9 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlOpened { .. }
         | ControlMsg::PaneSent { .. }
         | ControlMsg::PaneCaptured { .. }
+        | ControlMsg::PaneRows { .. }
+        | ControlMsg::PaneWaited { .. }
+        | ControlMsg::PaneRan { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
@@ -1088,6 +1106,9 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::ControlOpened { .. }
             | ControlMsg::PaneSent { .. }
             | ControlMsg::PaneCaptured { .. }
+            | ControlMsg::PaneRows { .. }
+            | ControlMsg::PaneWaited { .. }
+            | ControlMsg::PaneRan { .. }
             | ControlMsg::ControlNotice { .. } => false,
             // Devices, services and sync: answers and pushes.
             ControlMsg::PairedVia { .. }
@@ -1161,6 +1182,9 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::ControlOpen { .. }
             | ControlMsg::PaneSend { .. }
             | ControlMsg::PaneCapture { .. }
+            | ControlMsg::PaneRead { .. }
+            | ControlMsg::PaneWait { .. }
+            | ControlMsg::PaneRun { .. }
             | ControlMsg::ControlKick { .. }
             | ControlMsg::PairRequest { .. }
             | ControlMsg::InviteCreate { .. }
