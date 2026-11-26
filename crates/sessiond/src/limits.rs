@@ -225,6 +225,12 @@ pub enum LimitRefusal {
     ControlPerSession(u32),
     /// Control attachments per daemon.
     Control(u32),
+    /// Connections of one other account.
+    GuestsPerAccount(u32),
+    /// Connections of other accounts, all together.
+    Guests(u32),
+    /// Other accounts' clients attached to one session.
+    GuestsPerSession(u32),
 }
 
 impl std::fmt::Display for LimitRefusal {
@@ -250,6 +256,18 @@ impl std::fmt::Display for LimitRefusal {
             Self::Control(n) => write!(
                 f,
                 "this daemon already has {n} programs working on its sessions (its limit)"
+            ),
+            Self::GuestsPerAccount(n) => write!(
+                f,
+                "this account already has {n} connections to these sessions (its limit)"
+            ),
+            Self::Guests(n) => write!(
+                f,
+                "{n} connections from other accounts are open already (their limit)"
+            ),
+            Self::GuestsPerSession(n) => write!(
+                f,
+                "this session already has {n} other accounts attached (their limit)"
             ),
         }
     }

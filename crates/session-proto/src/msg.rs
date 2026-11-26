@@ -24,6 +24,7 @@ use crate::ids::{
 };
 use crate::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use crate::layout::{LayoutDoc, PaneMetaDoc};
+use crate::sharing::{ShareAccount, ShareSocket};
 
 // ------------------------------------------------------------------ shared
 
@@ -1929,6 +1930,19 @@ pub enum ControlMsg {
         /// The control attachment.
         control: u64,
     },
+    // ------------------------------------------------------------ Sharing
+    /// Client → daemon: the state of the shared socket and the other
+    /// accounts attached through it (feature `SHARING`). An admin peer
+    /// only; never on a connection from another account. Answered
+    /// `SharingStatus`.
+    SharingStatusRequest,
+    /// The answer to `SharingStatusRequest` (feature `SHARING`).
+    SharingStatus {
+        /// The shared socket.
+        socket: ShareSocket,
+        /// The accounts the daemon admits now, at most 32.
+        accounts: Vec<ShareAccount>,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2180,6 +2194,9 @@ impl Message {
                 | ControlMsg::PaneCaptured { .. }
                 | ControlMsg::ControlNotice { .. }
                 | ControlMsg::ControlKick { .. } => features::CONTROL,
+                ControlMsg::SharingStatusRequest | ControlMsg::SharingStatus { .. } => {
+                    features::SHARING
+                }
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,

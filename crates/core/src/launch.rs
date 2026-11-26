@@ -324,8 +324,8 @@ pub fn session_usage() -> String {
     format!(
         "session commands (aliases in brackets):\n\
          \x20      {0} new [-s NAME] [-d] [-c DIR] [--profile P] [-H HOST] [--window] [-r] [--nested] [-- ARGV...]  [new-session]\n\
-         \x20      {0} attach [-t NAME] [-H HOST | -D NAME [--via direct|hosted]] [-r] [-d] [--independent] [--window] [--nested]  [a, at, attach-session]\n\
-         \x20      {0} ls [-H HOST] [--json] [-a | --all]  [list-sessions]\n\
+         \x20      {0} attach [-t NAME] [-H HOST | -D NAME [--via direct|hosted] | --of ACCOUNT] [-r] [-d] [--independent] [--window] [--nested]  [a, at, attach-session]\n\
+         \x20      {0} ls [-H HOST | --of ACCOUNT] [--json] [-a | --all]  [list-sessions]\n\
          \x20      {0} kill -t NAME [-H HOST] [-y]  [kill-session]\n\
          \x20      {0} kill-server [-H HOST] [-y]\n\
          \x20      {0} rename -t NAME NEW  [rename-session]\n\
@@ -698,6 +698,9 @@ pub struct AttachSession {
     /// `--via direct|hosted` with `-D` (`None`: direct when the daemon
     /// has an endpoint, else hosted).
     pub via: Option<PairedVia>,
+    /// `--of OWNER`: a session another account of this machine shares
+    /// with this one (an account name, or `#` and a uid).
+    pub of: Option<String>,
 }
 
 /// How `attach -D` reaches the paired daemon (supporter-services 16).
@@ -799,7 +802,7 @@ pub enum SessionCommand {
     New(NewSession),
     /// `attach`.
     Attach(AttachSession),
-    /// `ls [-H HOST] [--json] [--all]`.
+    /// `ls [-H HOST | --of OWNER] [--json] [--all]`.
     Ls {
         /// `-H HOST`.
         host: Option<String>,
@@ -807,6 +810,9 @@ pub enum SessionCommand {
         json: bool,
         /// `--all`: dormant sessions too.
         all: bool,
+        /// `--of OWNER`: the sessions another account of this machine
+        /// shares with this one (an account name, or `#` and a uid).
+        of: Option<String>,
     },
     /// `kill -t NAME [-H HOST] [-y]`.
     Kill {
@@ -1048,6 +1054,15 @@ impl Words<'_> {
         Ok(Some(h))
     }
 
+    /// The value of `--of`: an account name or `#N` (never digits alone).
+    fn owner(&mut self) -> Result<String, ArgsError> {
+        let o = self.value("--of")?;
+        if let Some(e) = crabitty_config::sharing::account_error(&o) {
+            return Err(ArgsError(format!("{} --of {o:?}: {e}", self.cmd)));
+        }
+        Ok(o)
+    }
+
     fn target(&mut self, flag: &str) -> Result<String, ArgsError> {
         let t = self.value(flag)?;
         check_target(flag, &t)?;
@@ -1083,16 +1098,28 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
         "new" => parse_new(w),
         "attach" => parse_attach(w),
         "ls" => {
-            let (mut host, mut json, mut all) = (None, false, false);
+            let (mut host, mut json, mut all, mut of) = (None, false, false, None);
             while let Some(a) = w.next() {
                 match a?.as_str() {
                     "-H" => host = w.host()?,
                     "--json" => json = true,
                     "--all" | "-a" => all = true,
+                    "--of" => of = Some(w.owner()?),
                     o => return Err(w.unknown(o)),
                 }
             }
-            Ok(SessionCommand::Ls { host, json, all })
+            if of.is_some() && host.is_some() {
+                return Err(ArgsError("ls: --of and -H exclude each other".into()));
+            }
+            if of.is_some() && all {
+                return Err(ArgsError("ls: --all needs your own sessions".into()));
+            }
+            Ok(SessionCommand::Ls {
+                host,
+                json,
+                all,
+                of,
+            })
         }
         "kill" => {
             let (mut target, mut host, mut yes) = (None, None, false);
@@ -1387,7 +1414,26 @@ fn parse_attach(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
                         ArgsError(format!("attach: --via {v:?}: direct or hosted"))
                     })?);
             }
+            "--of" => a.of = Some(w.owner()?),
             o => return Err(w.unknown(o)),
+        }
+    }
+    if a.of.is_some() {
+        if a.host.is_some() {
+            return Err(ArgsError("attach: --of and -H exclude each other".into()));
+        }
+        if a.paired.is_some() || a.via.is_some() {
+            return Err(ArgsError("attach: --of and -D exclude each other".into()));
+        }
+        if a.detach_others {
+            return Err(ArgsError("attach: -d needs your own sessions".into()));
+        }
+        // The window would be opened by the GUI, which does not reach
+        // another account's sessions yet.
+        if a.window {
+            return Err(ArgsError(
+                "attach: --of and --window exclude each other".into(),
+            ));
         }
     }
     if a.paired.is_some() && a.host.is_some() {
@@ -2272,6 +2318,7 @@ mod session_tests {
                 nested: true,
                 paired: None,
                 via: None,
+                of: None,
             }
         );
         assert_eq!(ok(&["a"]), SessionCommand::Attach(AttachSession::default()));
@@ -2320,13 +2367,89 @@ mod session_tests {
     }
 
     #[test]
+    fn of_names_another_account_and_excludes_what_reaches_elsewhere() {
+        assert_eq!(
+            ok(&["ls", "--of", "dana", "--json"]),
+            SessionCommand::Ls {
+                host: None,
+                json: true,
+                all: false,
+                of: Some("dana".into()),
+            }
+        );
+        let SessionCommand::Attach(a) = ok(&[
+            "attach",
+            "--of",
+            "#1001",
+            "-t",
+            "build",
+            "-r",
+            "--independent",
+            "--nested",
+        ]) else {
+            panic!("attach --of");
+        };
+        assert_eq!(
+            (a.of.as_deref(), a.target.as_deref(), a.read_only),
+            (Some("#1001"), Some("build"), true)
+        );
+        for (bad, says) in [
+            (
+                &["attach", "--of", "dana", "-H", "box"][..],
+                "attach: --of and -H exclude each other",
+            ),
+            (
+                &["attach", "-H", "box", "--of", "dana"],
+                "attach: --of and -H exclude each other",
+            ),
+            (
+                &["attach", "--of", "dana", "-D", "phone"],
+                "attach: --of and -D exclude each other",
+            ),
+            (
+                &["attach", "--of", "dana", "-D", "p", "--via", "direct"],
+                "attach: --of and -D exclude each other",
+            ),
+            (
+                &["attach", "--of", "dana", "-d"],
+                "attach: -d needs your own sessions",
+            ),
+            (
+                &["attach", "--of", "dana", "--window"],
+                "attach: --of and --window exclude each other",
+            ),
+            (
+                &["ls", "--of", "dana", "-H", "box"],
+                "ls: --of and -H exclude each other",
+            ),
+            (
+                &["ls", "--of", "dana", "--all"],
+                "ls: --all needs your own sessions",
+            ),
+        ] {
+            assert_eq!(parse(bad).unwrap_err().0, says, "{bad:?}");
+        }
+        // The account's form: never digits alone, never an option.
+        for bad in [
+            &["ls", "--of", "1001"][..],
+            &["attach", "--of", "-x"],
+            &["ls", "--of"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        // `attach -d` keeps its meaning without `--of`.
+        assert!(parse(&["attach", "-d"]).is_ok());
+    }
+
+    #[test]
     fn the_other_commands_parse() {
         assert_eq!(
             ok(&["ls", "-H", "h", "--json", "--all"]),
             SessionCommand::Ls {
                 host: Some("h".into()),
                 json: true,
-                all: true
+                all: true,
+                of: None,
             }
         );
         assert_eq!(
@@ -2334,7 +2457,8 @@ mod session_tests {
             SessionCommand::Ls {
                 host: None,
                 json: false,
-                all: false
+                all: false,
+                of: None,
             }
         );
         assert_eq!(

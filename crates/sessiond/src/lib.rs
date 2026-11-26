@@ -68,6 +68,8 @@ pub mod sync;
 // Command records (session control, C1).
 pub mod commands;
 pub mod control;
+// Sharing sessions with other accounts of the same machine.
+pub mod sharing;
 
 #[cfg(all(test, unix))]
 mod socket_tests;
@@ -77,6 +79,9 @@ mod services_tests;
 
 #[cfg(all(test, unix))]
 mod roles_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod sharing_tests;
 
 pub use msg::{DaemonError, DaemonOptions};
 

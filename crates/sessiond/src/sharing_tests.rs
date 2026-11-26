@@ -1,0 +1,996 @@
+//! Sharing with other accounts, through the actor and the accept path:
+//! what a change of the list does to connections that are in, the guests'
+//! own limits beside the owner's, the owner's status request, and the
+//! shared socket itself under a private base folder.
+//!
+//! The test account is the only one there is, so another account's uid
+//! reaches the daemon in two ways: as an in-process connection whose peer
+//! the test writes, or through `Acceptor::handle`, the accept path after
+//! `accept`, which takes the peer's credentials as a value. What only a
+//! real second account shows is listed in the package's report.
+
+use std::collections::VecDeque;
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crabitty_config::sharing::{AccountState, ResolvedAccount, ShareRole, SharedAccount};
+use crabitty_session_client::{Connection, HelloOptions};
+use crabitty_session_proto::features;
+use crabitty_session_proto::ids::{PaneId, SessionId};
+use crabitty_session_proto::intent::Launch;
+use crabitty_session_proto::msg::{
+    ByeReason, ClientKind, ControlMsg, ErrorCode, Role, SessionTarget,
+};
+use crabitty_session_proto::sharing::ShareSocket;
+use crabitty_session_transport::share::PeerCred;
+use crabitty_session_transport::{PeerInfo, PeerKind, Scope};
+
+use crate::actor::InputRefusal;
+use crate::msg::ActorMsg;
+use crate::sharing::{
+    Accepted, Admit, AdmitTable, GUEST_PENDING, GUEST_PENDING_PER_UID, GUEST_PER_ACCOUNT, GUESTS,
+    GUESTS_PER_SESSION, ListUpdate, SharePort, next_seq,
+};
+use crate::testing::{TestConn, TestDaemon, TestOptions, attach_params};
+
+const SHORT: Duration = Duration::from_secs(5);
+
+fn me() -> u32 {
+    crate::hardening::current_euid().unwrap()
+}
+
+// ------------------------------------------------------------- helpers
+
+fn entry(
+    user: &str,
+    uid: Option<u32>,
+    role: ShareRole,
+    sessions: Option<&[&str]>,
+) -> ResolvedAccount {
+    ResolvedAccount {
+        user: user.into(),
+        uid,
+        role,
+        sessions: sessions.map(|s| s.iter().map(|n| (*n).to_owned()).collect()),
+        state: if uid.is_some() {
+            AccountState::Active
+        } else {
+            AccountState::NoSuchAccount
+        },
+    }
+}
+
+/// The list in force becomes `resolved` (as after an applied reload), and
+/// the actor has applied it when this returns.
+fn apply(td: &TestDaemon, owner: &TestConn, resolved: Vec<ResolvedAccount>) {
+    td.handle().post(ActorMsg::Sharing(ListUpdate {
+        seq: next_seq(),
+        refresh: false,
+        accounts: Vec::new(),
+        resolved,
+    }));
+    sync(owner);
+}
+
+/// Waits until the actor has handled everything posted before.
+fn sync(c: &TestConn) {
+    static N: AtomicUsize = AtomicUsize::new(1);
+    let nonce = N.fetch_add(1, Ordering::Relaxed) as u64;
+    c.send(ControlMsg::Ping { nonce });
+    c.expect(
+        "Pong",
+        |m| matches!(m, ControlMsg::Pong { nonce: n } if *n == nonce),
+    );
+}
+
+fn peer(uid: u32, role: Role, scope: Scope) -> PeerInfo {
+    PeerInfo {
+        kind: PeerKind::Shared,
+        admin: false,
+        pid: Some(4242),
+        uid: Some(uid),
+        bridge_addr: None,
+        device: None,
+        role_ceiling: role,
+        scope,
+        account: Some("guest".into()),
+    }
+}
+
+/// A connection of the account `uid` as the accept path would have made it
+/// under `e`.
+fn guest(td: &TestDaemon, uid: u32, role: Role, scope: Scope) -> TestConn {
+    td.connect_with(
+        ClientKind::Gui,
+        features::OFFERED & crate::conn::GUEST_FEATURES,
+        peer(uid, role, scope),
+    )
+}
+
+fn names(s: &[&str]) -> Scope {
+    Scope::Sessions(s.iter().map(|n| (*n).to_owned()).collect())
+}
+
+fn new_session(c: &TestConn, name: &str) -> SessionId {
+    c.send(ControlMsg::NewSession {
+        name: Some(name.into()),
+        launch: Launch::default(),
+        size: Some(crabitty_session_proto::msg::Area { cols: 80, rows: 24 }),
+        attach: None,
+    });
+    match c.expect("Created", |m| {
+        matches!(m, ControlMsg::Created { .. } | ControlMsg::Error { .. })
+    }) {
+        ControlMsg::Created { session, .. } => session,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Attaches (asking for read-write): the session and its first pane, or
+/// the error.
+fn try_attach(c: &TestConn, name: &str) -> Result<(SessionId, PaneId), (ErrorCode, String)> {
+    c.send(ControlMsg::Attach {
+        target: SessionTarget::Name(name.into()),
+        params: attach_params(80, 24),
+    });
+    match c.expect("Attached", |m| {
+        matches!(m, ControlMsg::Attached { .. } | ControlMsg::Error { .. })
+    }) {
+        ControlMsg::Attached { session, panes, .. } => Ok((session, panes[0].pane)),
+        ControlMsg::Error { code, message, .. } => Err((code, message)),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn attach(c: &TestConn, name: &str) -> (SessionId, PaneId) {
+    try_attach(c, name).unwrap_or_else(|e| panic!("attach {name}: {e:?}"))
+}
+
+fn listed(c: &TestConn) -> Vec<String> {
+    c.send(ControlMsg::ListSessions { dormant: false });
+    match c.expect("SessionList", |m| {
+        matches!(m, ControlMsg::SessionList { .. })
+    }) {
+        ControlMsg::SessionList { sessions } => {
+            let mut v: Vec<String> = sessions.into_iter().map(|s| s.name).collect();
+            v.sort();
+            v
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Told `Kicked`, then closed.
+fn kicked(c: &TestConn) {
+    c.expect("Bye", |m| {
+        matches!(
+            m,
+            ControlMsg::Bye {
+                reason: ByeReason::Kicked
+            }
+        )
+    });
+    assert!(c.closed_within(SHORT));
+}
+
+/// Still in: it answers.
+fn alive(c: &TestConn) {
+    sync(c);
+}
+
+fn status(
+    owner: &TestConn,
+) -> (
+    ShareSocket,
+    Vec<crabitty_session_proto::sharing::ShareAccount>,
+) {
+    owner.send(ControlMsg::SharingStatusRequest);
+    match owner.expect("SharingStatus", |m| {
+        matches!(m, ControlMsg::SharingStatus { .. })
+    }) {
+        ControlMsg::SharingStatus { socket, accounts } => (socket, accounts),
+        _ => unreachable!(),
+    }
+}
+
+/// A port that records what the actor asks of it.
+#[derive(Default)]
+struct FakePort {
+    tables: Mutex<Vec<Arc<AdmitTable>>>,
+    opens: AtomicUsize,
+    closes: AtomicUsize,
+    fail: Mutex<VecDeque<String>>,
+}
+
+impl SharePort for FakePort {
+    fn resolve(&self, accounts: &[SharedAccount]) -> Vec<ResolvedAccount> {
+        crabitty_config::sharing::resolve_list(accounts, me(), &mut |u| {
+            Ok(u.strip_prefix('#').and_then(|n| n.parse().ok()))
+        })
+    }
+    fn set_table(&self, t: Arc<AdmitTable>) {
+        self.tables.lock().unwrap().push(t);
+    }
+    fn open(&self, _h: &crate::actor::ActorHandle) -> Result<String, String> {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        match self.fail.lock().unwrap().pop_front() {
+            Some(r) => Err(r),
+            None => Ok("/fake/s".into()),
+        }
+    }
+    fn close(&self) {
+        self.closes.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn with_port(port: &Arc<FakePort>, limits: Option<crate::limits::DaemonLimits>) -> TestDaemon {
+    TestDaemon::start_with(TestOptions {
+        scripted: true,
+        limits,
+        ports: crate::actor::Ports {
+            share: Some(Arc::clone(port) as Arc<dyn SharePort>),
+            ..crate::actor::Ports::default()
+        },
+        ..TestOptions::default()
+    })
+    .unwrap()
+}
+
+// ------------------------------------------------------ the list in force
+
+#[test]
+fn another_account_comes_in_only_under_an_entry() {
+    let port = Arc::new(FakePort::default());
+    let td = with_port(&port, None);
+    let owner = td.connect();
+    new_session(&owner, "work");
+    new_session(&owner, "build");
+    // No list: closed at its hello.
+    let g = guest(&td, 61_001, Role::ReadOnly, Scope::All);
+    assert!(g.closed_within(SHORT));
+    // An entry for every session: every live session, as the entry says
+    // (the scope its transport claimed is replaced by the entry's).
+    apply(
+        &td,
+        &owner,
+        vec![entry("dana", Some(61_001), ShareRole::ReadOnly, None)],
+    );
+    let g = guest(&td, 61_001, Role::ReadOnly, names(&["nothing"]));
+    assert_eq!(listed(&g), ["build", "work"]);
+    // A role above the entry's in its threads' copy: closed.
+    let g = guest(&td, 61_001, Role::ReadWrite, Scope::All);
+    assert!(g.closed_within(SHORT));
+    // The socket was asked for once, with a table that holds the uid.
+    assert_eq!(port.opens.load(Ordering::SeqCst), 1);
+    let last = port.tables.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last.uids(), [61_001]);
+}
+
+#[test]
+fn every_row_of_the_reload_table() {
+    let port = Arc::new(FakePort::default());
+    let td = with_port(&port, None);
+    let owner = td.connect();
+    new_session(&owner, "work");
+    new_session(&owner, "build");
+    let rw = ShareRole::ReadWrite;
+    let ro = ShareRole::ReadOnly;
+
+    // Removed.
+    apply(&td, &owner, vec![entry("dana", Some(61_001), ro, None)]);
+    let g = guest(&td, 61_001, Role::ReadOnly, Scope::All);
+    attach(&g, "work");
+    apply(&td, &owner, Vec::new());
+    kicked(&g);
+    // The socket goes with the last entry.
+    assert_eq!(port.closes.load(Ordering::SeqCst), 1);
+
+    // No longer resolves; resolves to another uid; its lookup failed.
+    for after in [
+        entry("dana", None, ro, None),
+        entry("dana", Some(61_002), ro, None),
+        ResolvedAccount {
+            state: AccountState::LookupFailed,
+            ..entry("dana", None, ro, None)
+        },
+    ] {
+        apply(&td, &owner, vec![entry("dana", Some(61_001), ro, None)]);
+        let g = guest(&td, 61_001, Role::ReadOnly, Scope::All);
+        attach(&g, "work");
+        apply(&td, &owner, vec![after.clone()]);
+        kicked(&g);
+    }
+
+    // Lowered: closed; the next connection gets the new ceiling.
+    apply(&td, &owner, vec![entry("sam", Some(61_003), rw, None)]);
+    let g = guest(&td, 61_003, Role::ReadWrite, Scope::All);
+    let (_, pane) = attach(&g, "work");
+    assert_eq!(g.input(pane, b"x"), Ok(()));
+    apply(&td, &owner, vec![entry("sam", Some(61_003), ro, None)]);
+    kicked(&g);
+    let g = guest(&td, 61_003, Role::ReadOnly, Scope::All);
+    let (_, pane) = attach(&g, "work");
+    assert_eq!(g.input(pane, b"x"), Err(InputRefusal::ReadOnly));
+
+    // Narrowed: the connection attached outside the new scope goes, the
+    // others take the new scope.
+    apply(
+        &td,
+        &owner,
+        vec![entry("kim", Some(61_004), ro, Some(&["work", "build"]))],
+    );
+    let a = guest(&td, 61_004, Role::ReadOnly, names(&["work", "build"]));
+    let b = guest(&td, 61_004, Role::ReadOnly, names(&["work", "build"]));
+    let idle = guest(&td, 61_004, Role::ReadOnly, names(&["work", "build"]));
+    attach(&a, "work");
+    attach(&b, "build");
+    apply(
+        &td,
+        &owner,
+        vec![entry("kim", Some(61_004), ro, Some(&["build"]))],
+    );
+    kicked(&a);
+    alive(&b);
+    assert_eq!(listed(&idle), ["build"]);
+    assert_eq!(
+        try_attach(&idle, "work").unwrap_err(),
+        (
+            ErrorCode::NotFound,
+            crate::sessions::NO_SUCH_SESSION.to_owned()
+        )
+    );
+
+    // Raised: the connection stays, and its next attach has the new role.
+    apply(&td, &owner, vec![entry("lee", Some(61_005), ro, None)]);
+    let g = guest(&td, 61_005, Role::ReadOnly, Scope::All);
+    let watching = guest(&td, 61_005, Role::ReadOnly, Scope::All);
+    let (_, pane) = attach(&watching, "work");
+    apply(&td, &owner, vec![entry("lee", Some(61_005), rw, None)]);
+    alive(&watching);
+    // Attached before: stays read-only.
+    assert_eq!(watching.input(pane, b"x"), Err(InputRefusal::ReadOnly));
+    let (_, pane) = attach(&g, "work");
+    assert_eq!(g.input(pane, b"x"), Ok(()));
+
+    // Widened: the same connection sees more.
+    apply(
+        &td,
+        &owner,
+        vec![entry("ann", Some(61_006), ro, Some(&["work"]))],
+    );
+    let g = guest(&td, 61_006, Role::ReadOnly, names(&["work"]));
+    assert_eq!(listed(&g), ["work"]);
+    apply(&td, &owner, vec![entry("ann", Some(61_006), ro, None)]);
+    assert_eq!(listed(&g), ["build", "work"]);
+}
+
+#[test]
+fn an_older_list_or_a_lookup_of_another_list_changes_nothing() {
+    let port = Arc::new(FakePort::default());
+    let td = with_port(&port, None);
+    let owner = td.connect();
+    new_session(&owner, "work");
+    let older = next_seq();
+    let accounts = vec![SharedAccount {
+        user: "#61001".into(),
+        role: ShareRole::ReadOnly,
+        sessions: None,
+    }];
+    td.handle().post(ActorMsg::Sharing(ListUpdate {
+        seq: next_seq(),
+        refresh: false,
+        accounts: accounts.clone(),
+        resolved: vec![entry("#61001", Some(61_001), ShareRole::ReadOnly, None)],
+    }));
+    sync(&owner);
+    let g = guest(&td, 61_001, Role::ReadOnly, Scope::All);
+    alive(&g);
+    // A list read from an older configuration arrives late: dropped.
+    td.handle().post(ActorMsg::Sharing(ListUpdate {
+        seq: older,
+        refresh: false,
+        accounts: Vec::new(),
+        resolved: Vec::new(),
+    }));
+    // A lookup again of a list that is not the one in force: dropped.
+    td.handle().post(ActorMsg::Sharing(ListUpdate {
+        seq: next_seq(),
+        refresh: true,
+        accounts: Vec::new(),
+        resolved: Vec::new(),
+    }));
+    sync(&owner);
+    alive(&g);
+    // A lookup again of the list in force that no longer finds the name:
+    // applied, the account goes.
+    td.handle().post(ActorMsg::Sharing(ListUpdate {
+        seq: next_seq(),
+        refresh: true,
+        accounts,
+        resolved: vec![entry("#61001", None, ShareRole::ReadOnly, None)],
+    }));
+    kicked(&g);
+}
+
+/// The accounts the daemon admits become `want` (a lookup posts from a
+/// thread of its own).
+fn admitted_become(owner: &TestConn, want: &[u32]) {
+    let until = std::time::Instant::now() + SHORT;
+    loop {
+        let got: Vec<u32> = status(owner).1.iter().map(|a| a.uid).collect();
+        if got == want {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "{got:?}, not {want:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_reload_while_the_daemon_starts_is_not_lost() {
+    let port = Arc::new(FakePort::default());
+    let td = with_port(&port, None);
+    let owner = td.connect();
+    let list = |uid: u32| {
+        vec![SharedAccount {
+            user: format!("#{uid}"),
+            role: ShareRole::ReadOnly,
+            sessions: None,
+        }]
+    };
+    let watch = || crate::sharing::ShareWatch::new(Arc::clone(&port) as Arc<dyn SharePort>);
+    // The start read a list; a reload brings another before the actor can
+    // be reached: the start's first lookup is of the reload's list.
+    let w = watch();
+    let actor = std::sync::OnceLock::new();
+    let read = next_seq();
+    w.reloaded(&actor, list(61_902));
+    assert_eq!(status(&owner).1, Vec::new(), "nothing posted yet");
+    let _ = actor.set(td.handle().clone());
+    w.started(td.handle(), read, list(61_901));
+    admitted_become(&owner, &[61_902]);
+    // With the actor reachable the watcher posts the list itself, and
+    // nothing waits for a start.
+    w.reloaded(&actor, list(61_903));
+    admitted_become(&owner, &[61_903]);
+    w.started(td.handle(), read, list(61_901));
+    sync(&owner);
+    std::thread::sleep(Duration::from_millis(200));
+    admitted_become(&owner, &[61_903]);
+    // No reload while it started: the list the daemon was started with.
+    let w = watch();
+    w.started(td.handle(), next_seq(), list(61_904));
+    admitted_become(&owner, &[61_904]);
+}
+
+// ---------------------------------------------------------------- limits
+
+#[test]
+fn guests_have_their_own_connection_limits_and_take_none_of_the_owners() {
+    let port = Arc::new(FakePort::default());
+    let limits = crate::limits::DaemonLimits {
+        clients: 2,
+        ..crate::limits::DaemonLimits::default()
+    };
+    let td = with_port(&port, Some(limits));
+    // The owner's connections, without the control calls (a connection
+    // that could open a control attachment may come in past a full
+    // client limit for that, which is not what this counts).
+    let owner = || {
+        td.connect_as(
+            ClientKind::Test,
+            features::OFFERED & !features::CONTROL,
+            Role::ReadWrite,
+        )
+    };
+    let first = owner();
+    let accounts: Vec<ResolvedAccount> = (0..5)
+        .map(|i| {
+            entry(
+                &format!("u{i}"),
+                Some(61_100 + i),
+                ShareRole::ReadOnly,
+                None,
+            )
+        })
+        .collect();
+    apply(&td, &first, accounts);
+    // Four per account; the fifth of one account is refused.
+    let mut held = Vec::new();
+    for _ in 0..GUEST_PER_ACCOUNT {
+        let g = guest(&td, 61_100, Role::ReadOnly, Scope::All);
+        alive(&g);
+        held.push(g);
+    }
+    let over = guest(&td, 61_100, Role::ReadOnly, Scope::All);
+    let e = over.expect("Error", |m| matches!(m, ControlMsg::Error { .. }));
+    assert!(
+        matches!(
+            e,
+            ControlMsg::Error {
+                code: ErrorCode::Limit,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert!(over.closed_within(SHORT));
+    // Sixteen in all.
+    for uid in 61_101..61_100 + (GUESTS / GUEST_PER_ACCOUNT) as u32 {
+        for _ in 0..GUEST_PER_ACCOUNT {
+            let g = guest(&td, uid, Role::ReadOnly, Scope::All);
+            alive(&g);
+            held.push(g);
+        }
+    }
+    assert_eq!(held.len(), GUESTS);
+    let over = guest(&td, 61_104, Role::ReadOnly, Scope::All);
+    assert!(over.closed_within(SHORT));
+    // The owner still has both of its places, and only those.
+    let second = owner();
+    alive(&second);
+    let third = owner();
+    let e = third.expect("Error", |m| matches!(m, ControlMsg::Error { .. }));
+    assert!(
+        matches!(
+            e,
+            ControlMsg::Error {
+                code: ErrorCode::Limit,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    // And the guests that are in stay in.
+    for g in &held {
+        alive(g);
+    }
+}
+
+#[test]
+fn guests_have_their_own_limit_on_a_session() {
+    let port = Arc::new(FakePort::default());
+    let limits = crate::limits::DaemonLimits {
+        clients_per_session: GUESTS_PER_SESSION as u32 + 1,
+        ..crate::limits::DaemonLimits::default()
+    };
+    let td = with_port(&port, Some(limits));
+    let owner = td.connect();
+    new_session(&owner, "work");
+    apply(
+        &td,
+        &owner,
+        (0..3)
+            .map(|i| {
+                entry(
+                    &format!("u{i}"),
+                    Some(61_200 + i),
+                    ShareRole::ReadOnly,
+                    None,
+                )
+            })
+            .collect(),
+    );
+    let mut held = Vec::new();
+    for i in 0..GUESTS_PER_SESSION {
+        let g = guest(
+            &td,
+            61_200 + (i / GUEST_PER_ACCOUNT) as u32,
+            Role::ReadOnly,
+            Scope::All,
+        );
+        attach(&g, "work");
+        held.push(g);
+    }
+    let over = guest(&td, 61_202, Role::ReadOnly, Scope::All);
+    let (code, message) = try_attach(&over, "work").unwrap_err();
+    assert_eq!(code, ErrorCode::Limit);
+    assert!(message.contains("other accounts"), "{message}");
+    // The owner attaches: guests do not count against its clients.
+    attach(&owner, "work");
+    // A guest counts everyone: with the session full, it is refused.
+    held.pop().unwrap().close();
+    sync(&owner);
+    let late = guest(&td, 61_202, Role::ReadOnly, Scope::All);
+    let owner2 = td.connect();
+    attach(&owner2, "work");
+    assert_eq!(try_attach(&late, "work").unwrap_err().0, ErrorCode::Limit);
+}
+
+#[test]
+fn a_guest_does_not_keep_an_idle_daemon_alive() {
+    let port = Arc::new(FakePort::default());
+    let mut td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        exit_when_idle: Some(Duration::from_millis(300)),
+        tick: Duration::from_millis(50),
+        ports: crate::actor::Ports {
+            share: Some(Arc::clone(&port) as Arc<dyn SharePort>),
+            ..crate::actor::Ports::default()
+        },
+        ..TestOptions::default()
+    })
+    .unwrap();
+    td.handle().post(ActorMsg::Sharing(ListUpdate {
+        seq: next_seq(),
+        refresh: false,
+        accounts: Vec::new(),
+        resolved: vec![entry("dana", Some(61_300), ShareRole::ReadOnly, None)],
+    }));
+    let g = guest(&td, 61_300, Role::ReadOnly, Scope::All);
+    alive(&g);
+    assert!(td.wait_stopped(Duration::from_secs(10)).is_some());
+    // On the way out the shared socket was removed.
+    assert!(port.closes.load(Ordering::SeqCst) >= 1);
+}
+
+// ---------------------------------------------------------------- status
+
+#[test]
+fn the_owner_asks_for_the_state_and_nobody_else_may() {
+    let port = Arc::new(FakePort::default());
+    port.fail
+        .lock()
+        .unwrap()
+        .push_back("/b/x exists and is not ours".into());
+    let td = with_port(&port, None);
+    let owner = td.connect();
+    // No list: off.
+    assert_eq!(status(&owner), (ShareSocket::Off, Vec::new()));
+    // The socket could not be made: the reason is kept; the private socket
+    // and the actor run on.
+    apply(
+        &td,
+        &owner,
+        vec![entry("dana", Some(61_400), ShareRole::ReadWrite, None)],
+    );
+    let (socket, accounts) = status(&owner);
+    assert_eq!(
+        socket,
+        ShareSocket::Failed {
+            reason: "/b/x exists and is not ours".into()
+        }
+    );
+    assert_eq!(accounts.len(), 1);
+    // A later change of the list tries again.
+    apply(
+        &td,
+        &owner,
+        vec![
+            entry("dana", Some(61_400), ShareRole::ReadWrite, None),
+            entry("sam", Some(61_401), ShareRole::ReadOnly, None),
+        ],
+    );
+    new_session(&owner, "build");
+    let g = guest(&td, 61_400, Role::ReadWrite, Scope::All);
+    let idle = guest(&td, 61_400, Role::ReadWrite, Scope::All);
+    alive(&idle);
+    attach(&g, "build");
+    let (socket, accounts) = status(&owner);
+    assert_eq!(
+        socket,
+        ShareSocket::Listening {
+            path: "/fake/s".into()
+        }
+    );
+    assert_eq!(accounts.len(), 2);
+    let dana = &accounts[0];
+    assert_eq!((dana.uid, dana.connections), (61_400, 2));
+    assert_eq!(dana.attached.len(), 1);
+    assert_eq!(dana.attached[0].session, "build");
+    assert_eq!(dana.attached[0].role, Role::ReadWrite);
+    assert_eq!(dana.attached[0].pid, Some(4242));
+    assert!(dana.attached[0].since_ms > 0);
+    assert_eq!((accounts[1].uid, accounts[1].connections), (61_401, 0));
+    // A device that may write but is no admin, and a guest: refused.
+    let device = td.connect_peer(ClientKind::Gui, features::OFFERED, Role::ReadWrite, false);
+    device.send(ControlMsg::SharingStatusRequest);
+    let e = device.expect("Error", |m| matches!(m, ControlMsg::Error { .. }));
+    assert!(
+        matches!(
+            e,
+            ControlMsg::Error {
+                code: ErrorCode::Forbidden,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    g.send(ControlMsg::SharingStatusRequest);
+    match g.expect("Error", |m| matches!(m, ControlMsg::Error { .. })) {
+        ControlMsg::Error { code, message, .. } => {
+            assert_eq!(code, ErrorCode::Forbidden);
+            assert_eq!(message, crate::conn::GUEST_REFUSED);
+        }
+        _ => unreachable!(),
+    }
+}
+
+// ------------------------------------------------- the socket, for real
+
+/// A private base folder (0700) in place of `/tmp`, removed when dropped.
+struct Base(PathBuf);
+
+impl Base {
+    fn new() -> Self {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let root = crate::testing::private_root().unwrap();
+        let p = root.join("b");
+        std::fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+        Self(p)
+    }
+
+    fn dir(&self) -> PathBuf {
+        crabitty_session_transport::share::dir_for(&self.0, me())
+    }
+}
+
+impl Drop for Base {
+    fn drop(&mut self) {
+        if let Some(root) = self.0.parent() {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+}
+
+fn real(base: &Base, limits: Option<crate::limits::DaemonLimits>) -> TestDaemon {
+    TestDaemon::start_with(TestOptions {
+        scripted: true,
+        limits,
+        share_base: Some(base.0.clone()),
+        share_resolver: Some(Arc::new(|a: &[SharedAccount]| {
+            crabitty_config::sharing::resolve_list(a, me(), &mut |u| {
+                Ok(u.strip_prefix('#').and_then(|n| n.parse().ok()))
+            })
+        })),
+        ..TestOptions::default()
+    })
+    .unwrap()
+}
+
+/// What the accept path does with a connection whose peer is `uid`; the
+/// other end of it.
+fn accept_as(td: &TestDaemon, uid: u32) -> (Accepted, UnixStream) {
+    let (a, b) = UnixStream::pair().unwrap();
+    let got =
+        td.share()
+            .unwrap()
+            .acceptor()
+            .handle(td.handle(), a, Ok(PeerCred { uid, pid: Some(77) }));
+    (got, b)
+}
+
+/// The other end saw nothing but the close.
+fn closed_unread(mut b: UnixStream) {
+    b.set_read_timeout(Some(SHORT)).unwrap();
+    let mut got = Vec::new();
+    b.read_to_end(&mut got).unwrap();
+    assert!(got.is_empty(), "{got:?}");
+}
+
+fn hello(b: UnixStream) -> Result<Connection, crabitty_session_client::ClientError> {
+    let t =
+        crabitty_session_transport::share::guest_transport(b, peer(0, Role::ReadOnly, Scope::All));
+    Connection::open(t, HelloOptions::new(ClientKind::Test, "0.0.0"))
+}
+
+#[test]
+fn the_socket_lives_while_the_list_admits_someone() {
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+    let base = Base::new();
+    let td = real(&base, None);
+    let owner = td.connect();
+    // Empty: no folder, no socket.
+    assert!(std::fs::symlink_metadata(base.dir()).is_err());
+    apply(
+        &td,
+        &owner,
+        vec![entry("#61500", Some(61_500), ShareRole::ReadOnly, None)],
+    );
+    let path = base.dir().join("s");
+    let (socket, _) = status(&owner);
+    assert_eq!(
+        socket,
+        ShareSocket::Listening {
+            path: path.display().to_string()
+        }
+    );
+    let m = std::fs::symlink_metadata(&path).unwrap();
+    assert!(m.file_type().is_socket());
+    assert_eq!(m.mode() & 0o777, 0o666);
+    assert_eq!(
+        std::fs::symlink_metadata(base.dir()).unwrap().mode() & 0o777,
+        0o711
+    );
+    // The owner's own uid through it: closed unread (the owner has the
+    // private socket).
+    let mut own = UnixStream::connect(&path).unwrap();
+    own.set_read_timeout(Some(SHORT)).unwrap();
+    let mut got = Vec::new();
+    let _ = own.read_to_end(&mut got);
+    assert!(got.is_empty());
+    // A listed account in, then the last entry goes: the guest is told,
+    // the socket and its folder are removed.
+    let (Accepted::Served(_), b) = accept_as(&td, 61_500) else {
+        panic!("listed");
+    };
+    let mut c = hello(b).unwrap();
+    assert_eq!(c.list(false).unwrap().len(), 0);
+    apply(&td, &owner, Vec::new());
+    assert!(c.list(false).is_err());
+    assert!(std::fs::symlink_metadata(base.dir()).is_err());
+    assert_eq!(status(&owner).0, ShareSocket::Off);
+    // Again, then the daemon stops: removed on the way out.
+    apply(
+        &td,
+        &owner,
+        vec![entry("#61500", Some(61_500), ShareRole::ReadOnly, None)],
+    );
+    assert!(std::fs::symlink_metadata(&path).is_ok());
+    td.stop();
+    assert!(std::fs::symlink_metadata(base.dir()).is_err());
+}
+
+#[test]
+fn a_squatted_folder_fails_sharing_and_nothing_else() {
+    let base = Base::new();
+    std::fs::write(base.dir(), b"mine").unwrap();
+    let td = real(&base, None);
+    let owner = td.connect();
+    apply(
+        &td,
+        &owner,
+        vec![entry("#61600", Some(61_600), ShareRole::ReadOnly, None)],
+    );
+    match status(&owner).0 {
+        ShareSocket::Failed { reason } => {
+            assert!(reason.ends_with("exists and is not ours"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(std::fs::read(base.dir()).unwrap(), b"mine", "left alone");
+    // The private socket works on.
+    let t = crabitty_session_transport::connect_local(
+        &td.endpoint(),
+        crabitty_session_transport::Autostart::Never,
+    )
+    .unwrap();
+    let mut c = Connection::open(t, HelloOptions::new(ClientKind::Test, "0.0.0")).unwrap();
+    assert!(c.server().admin);
+    assert!(c.list(false).is_ok());
+    // Once the name is free, a change of the list makes the socket.
+    std::fs::remove_file(base.dir()).unwrap();
+    apply(
+        &td,
+        &owner,
+        vec![
+            entry("#61600", Some(61_600), ShareRole::ReadOnly, None),
+            entry("#61601", Some(61_601), ShareRole::ReadOnly, None),
+        ],
+    );
+    assert!(matches!(status(&owner).0, ShareSocket::Listening { .. }));
+}
+
+#[test]
+fn the_accept_path_decides_by_the_peers_uid_before_reading() {
+    let base = Base::new();
+    let td = real(&base, None);
+    let owner = td.connect();
+    new_session(&owner, "work");
+    new_session(&owner, "secret");
+    apply(
+        &td,
+        &owner,
+        vec![entry(
+            "#61700",
+            Some(61_700),
+            ShareRole::ReadOnly,
+            Some(&["work"]),
+        )],
+    );
+    let acceptor = td.share().unwrap().acceptor();
+    // The owner, root, an unlisted account: closed, nothing written.
+    for (uid, why) in [
+        (me(), Admit::Owner),
+        (0, Admit::Root),
+        (61_799, Admit::Unlisted),
+    ] {
+        let (got, b) = accept_as(&td, uid);
+        assert_eq!(got, Accepted::Closed(why));
+        closed_unread(b);
+    }
+    assert_eq!(acceptor.unlisted.load(Ordering::Relaxed), 1);
+    // No credentials: closed.
+    let (a, b) = UnixStream::pair().unwrap();
+    assert_eq!(
+        acceptor.handle(td.handle(), a, Err(std::io::Error::other("none"))),
+        Accepted::NoCredentials
+    );
+    closed_unread(b);
+    // Listed: the hello offers the guest features only, no admin, the
+    // entry's role; it sees its sessions only.
+    let (Accepted::Served(_), b) = accept_as(&td, 61_700) else {
+        panic!("listed");
+    };
+    let mut c = hello(b).unwrap();
+    let s = c.server().clone();
+    assert!(!s.admin);
+    assert_eq!(s.role_ceiling, Role::ReadOnly);
+    assert_eq!(s.features & !crate::conn::GUEST_FEATURES, 0);
+    assert_eq!(s.features & (features::SHARING | features::CONTROL), 0);
+    let got: Vec<String> = c.list(false).unwrap().into_iter().map(|s| s.name).collect();
+    assert_eq!(got, ["work"]);
+    // The bridge preamble from another account: closed, no hello.
+    let (Accepted::Served(_), mut b) = accept_as(&td, 61_700) else {
+        panic!("listed");
+    };
+    b.write_all(&crabitty_session_transport::preamble::encode(Some(
+        "10.0.0.1 1 10.0.0.2 22",
+    )))
+    .unwrap();
+    closed_unread(b);
+}
+
+#[test]
+fn guests_wait_for_their_hello_in_their_own_slots() {
+    let base = Base::new();
+    let td = real(&base, None);
+    let owner = td.connect();
+    apply(
+        &td,
+        &owner,
+        (0..5)
+            .map(|i| {
+                entry(
+                    &format!("#{}", 61_800 + i),
+                    Some(61_800 + i),
+                    ShareRole::ReadOnly,
+                    None,
+                )
+            })
+            .collect(),
+    );
+    // Connections that say nothing hold their slot.
+    let mut silent = Vec::new();
+    for _ in 0..GUEST_PENDING_PER_UID {
+        let (got, b) = accept_as(&td, 61_800);
+        assert!(matches!(got, Accepted::Served(_)));
+        silent.push(b);
+    }
+    // A third of the same account is refused before its hello.
+    let (_, mut b) = accept_as(&td, 61_800);
+    b.set_read_timeout(Some(SHORT)).unwrap();
+    let mut got = Vec::new();
+    let _ = b.read_to_end(&mut got);
+    assert!(!got.is_empty(), "a Refused before the close");
+    // Eight in all.
+    for uid in 61_801..61_800 + (GUEST_PENDING / GUEST_PENDING_PER_UID) as u32 {
+        for _ in 0..GUEST_PENDING_PER_UID {
+            let (got, b) = accept_as(&td, uid);
+            assert!(matches!(got, Accepted::Served(_)));
+            silent.push(b);
+        }
+    }
+    assert_eq!(silent.len(), GUEST_PENDING);
+    let (_, mut b) = accept_as(&td, 61_804);
+    b.set_read_timeout(Some(SHORT)).unwrap();
+    let mut got = Vec::new();
+    let _ = b.read_to_end(&mut got);
+    assert!(!got.is_empty(), "a Refused before the close");
+    // The owner is not kept out: its own connections come in on the
+    // private socket while every guest slot is held.
+    for _ in 0..3 {
+        let t = crabitty_session_transport::connect_local(
+            &td.endpoint(),
+            crabitty_session_transport::Autostart::Never,
+        )
+        .unwrap();
+        let mut c = Connection::open(t, HelloOptions::new(ClientKind::Test, "0.0.0")).unwrap();
+        assert!(c.list(false).is_ok());
+    }
+    drop(silent);
+}

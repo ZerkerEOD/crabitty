@@ -485,16 +485,17 @@ fn a_guest_with_no_sessions_sees_nothing() {
             assert_eq!(error(&g), no_such_session());
         }
     }
-    // A peer of that kind whose scope says "every session" has none: the
-    // wide scope belongs to the owner's own connections.
-    let wide = td.connect_with(
+    // A peer of that kind that no entry of the owner's list admits is
+    // closed when its hello completes, whatever scope and admin flag its
+    // transport gave it: only the list lets another account in.
+    let unlisted = td.connect_with(
         ClientKind::Gui,
         features::OFFERED & crate::conn::GUEST_FEATURES,
         crabitty_session_transport::PeerInfo {
             kind: crabitty_session_transport::PeerKind::Shared,
             admin: true,
             pid: None,
-            uid: Some(60_001),
+            uid: Some(59_999),
             bridge_addr: None,
             device: None,
             role_ceiling: Role::ReadWrite,
@@ -502,10 +503,9 @@ fn a_guest_with_no_sessions_sees_nothing() {
             account: Some("guest".into()),
         },
     );
-    assert!(names(&wide).is_empty());
-    // And is no admin, whatever its transport said.
-    wide.send(ControlMsg::KillServer { confirm: true });
-    assert_eq!(error(&wide).0, ErrorCode::Forbidden);
+    assert!(unlisted.closed_within(Duration::from_secs(5)));
+    unlisted.send(ControlMsg::KillServer { confirm: true });
+    std::thread::sleep(Duration::from_millis(100));
     assert!(!td.handle().stopping());
 }
 

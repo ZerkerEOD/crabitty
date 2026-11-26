@@ -184,6 +184,13 @@ pub struct TestOptions {
     /// no configuration can name. Only the tests of this crate have it.
     #[cfg(test)]
     pub(crate) control_write: bool,
+    /// Linux: serve the shared socket for other accounts under this base
+    /// folder (never the real `/tmp`), with `share_resolver` for the names
+    /// (`None`: every name is unknown). Without it the daemon has no
+    /// shared socket; [`TestDaemon::connect_guest`] works either way.
+    pub share_base: Option<PathBuf>,
+    /// How the sharing list's names are resolved with `share_base`.
+    pub share_resolver: Option<crate::sharing::Resolver>,
 }
 
 impl Default for TestOptions {
@@ -221,6 +228,8 @@ impl Default for TestOptions {
             handover: false,
             #[cfg(test)]
             control_write: false,
+            share_base: None,
+            share_resolver: None,
         }
     }
 }
@@ -290,6 +299,12 @@ pub struct TestDaemon {
     /// The window hand-over endpoint (with [`TestOptions::handover`]).
     #[cfg(target_os = "linux")]
     adopt: Option<crate::upgrade::adopt::Server>,
+    /// The shared socket's service (with [`TestOptions::share_base`]).
+    #[cfg(target_os = "linux")]
+    share: Option<Arc<crate::sharing::ShareService>>,
+    /// The entries [`TestDaemon::connect_guest`] added to the sharing list,
+    /// and the next uid it gives out.
+    guests: Mutex<(Vec<crabitty_config::sharing::ResolvedAccount>, u32)>,
 }
 
 /// The loopback TLS listener of a test daemon and the key it presents.
@@ -534,6 +549,27 @@ impl TestDaemon {
             s.dial = ports.dial.clone();
             s
         });
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut ports = ports;
+        #[cfg(target_os = "linux")]
+        let share = o.share_base.clone().map(|base| {
+            let resolver = o.share_resolver.clone().unwrap_or_else(|| {
+                Arc::new(|a: &[crabitty_config::sharing::SharedAccount]| {
+                    crabitty_config::sharing::resolve_list(a, u32::MAX, &mut |_| Ok(None))
+                })
+            });
+            Arc::new(crate::sharing::ShareService::new(
+                base,
+                crate::hardening::current_euid().unwrap_or(u32::MAX),
+                Arc::clone(&server),
+                resolver,
+            ))
+        });
+        #[cfg(target_os = "linux")]
+        if let Some(s) = &share {
+            ports.share = Some(Arc::clone(s) as Arc<dyn crate::sharing::SharePort>);
+        }
+        let share_watch = ports.share.clone().map(crate::sharing::ShareWatch::new);
         // As `run_daemon`: hot reload of the services' configuration.
         let late_phase6 = services
             .as_ref()
@@ -547,6 +583,7 @@ impl TestDaemon {
                 ports.services.clone(),
                 &late,
                 &late_phase6,
+                share_watch,
             )
         } else {
             None
@@ -616,6 +653,9 @@ impl TestDaemon {
             tls,
             #[cfg(target_os = "linux")]
             adopt,
+            #[cfg(target_os = "linux")]
+            share,
+            guests: Mutex::new((Vec::new(), 60_001)),
         })
     }
 
@@ -713,6 +753,13 @@ impl TestDaemon {
         }
     }
 
+    /// The shared socket's service (with [`TestOptions::share_base`]).
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn share(&self) -> Option<&Arc<crate::sharing::ShareService>> {
+        self.share.as_ref()
+    }
+
     /// The daemon's handle (pane table, input routing, posting messages).
     #[must_use]
     pub fn handle(&self) -> &ActorHandle {
@@ -785,8 +832,36 @@ impl TestDaemon {
     /// guest's hello ends with. Like every in-process connection it
     /// talks to the actor directly, so the checks of the connection's
     /// reader and writer are not in its path.
+    ///
+    /// The guest gets an account of its own (a uid from 60001 up), and an
+    /// entry for it with that ceiling and those sessions is added to the
+    /// sharing list in force before it comes in, as the owner's list would
+    /// have it.
     #[must_use]
     pub fn connect_guest(&self, kind: ClientKind, ceiling: Role, sessions: &[&str]) -> TestConn {
+        let uid = {
+            let mut g = lock(&self.guests);
+            let uid = g.1;
+            g.1 += 1;
+            g.0.push(crabitty_config::sharing::ResolvedAccount {
+                user: "guest".into(),
+                uid: Some(uid),
+                role: match ceiling {
+                    Role::ReadOnly => crabitty_config::sharing::ShareRole::ReadOnly,
+                    Role::ReadWrite => crabitty_config::sharing::ShareRole::ReadWrite,
+                },
+                sessions: Some(sessions.iter().map(|s| (*s).to_owned()).collect()),
+                state: crabitty_config::sharing::AccountState::Active,
+            });
+            self.handle
+                .post(crate::msg::ActorMsg::Sharing(crate::sharing::ListUpdate {
+                    seq: crate::sharing::next_seq(),
+                    refresh: false,
+                    accounts: Vec::new(),
+                    resolved: g.0.clone(),
+                }));
+            uid
+        };
         self.connect_with(
             kind,
             features::OFFERED & crate::conn::GUEST_FEATURES,
@@ -794,7 +869,7 @@ impl TestDaemon {
                 kind: PeerKind::Shared,
                 admin: false,
                 pid: Some(std::process::id()),
-                uid: Some(60_001),
+                uid: Some(uid),
                 bridge_addr: None,
                 device: None,
                 role_ceiling: ceiling,

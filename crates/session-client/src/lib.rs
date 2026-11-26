@@ -37,6 +37,7 @@ use crabitty_session_proto::intent::Launch;
 use crabitty_session_proto::msg::{
     Area, AttachParams, ClientKind, ControlMsg, SessionInfo, SessionTarget,
 };
+use crabitty_session_proto::sharing::ShareSocket;
 use crabitty_session_proto::{Message, features, text};
 use crabitty_session_transport::{Transport, TransportError};
 
@@ -385,6 +386,45 @@ impl Connection {
         }
     }
 
+    /// `SharingStatusRequest` (feature `SHARING`; admin only): the shared
+    /// socket's state and the other accounts attached through it. Paths,
+    /// reasons and session names are sanitised.
+    pub fn sharing_status(
+        &mut self,
+    ) -> Result<
+        (
+            ShareSocket,
+            Vec<crabitty_session_proto::sharing::ShareAccount>,
+        ),
+        ClientError,
+    > {
+        match self.control(ControlMsg::SharingStatusRequest)? {
+            ControlMsg::SharingStatus {
+                socket,
+                mut accounts,
+            } => {
+                let socket = match socket {
+                    ShareSocket::Off => ShareSocket::Off,
+                    ShareSocket::Listening { path } => ShareSocket::Listening {
+                        path: text::sanitize(&path, 1024),
+                    },
+                    ShareSocket::Failed { reason } => ShareSocket::Failed {
+                        reason: text::sanitize(&reason, 256),
+                    },
+                };
+                for a in &mut accounts {
+                    for x in &mut a.attached {
+                        x.session = text::sanitize(&x.session, text::NAME_MAX);
+                    }
+                }
+                Ok((socket, accounts))
+            }
+            _ => Err(ClientError::Protocol(
+                crabitty_session_proto::ProtoError::Malformed("reply"),
+            )),
+        }
+    }
+
     /// A request of spec 6.4 that has one reply, and its reply: the
     /// control-only requests, the session commands (`DetachClients`,
     /// `KillSession`, `RenameSession`, `KillServer`, `Resurrect`, a
@@ -667,6 +707,7 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::VerifyLog => |m| matches!(m, C::LogVerdict(_)),
         C::TmuxPane { .. } => |m| matches!(m, C::TmuxPaneIs { .. }),
         C::WhereAmI => |m| matches!(m, C::Here { .. } | C::Nowhere),
+        C::SharingStatusRequest => |m| matches!(m, C::SharingStatus { .. }),
         C::DetachClients { .. }
         | C::KillSession { .. }
         | C::RenameSession { .. }
@@ -743,6 +784,7 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::TmuxPaneIs { .. }
             | C::Here { .. }
             | C::Nowhere
+            | C::SharingStatus { .. }
             | C::Done
             | C::Attached { .. }
             // Phase 6.

@@ -742,11 +742,15 @@ pub(crate) mod common {
     use super::super::run::Console;
 
     /// The features a Phase 6 command offers: compression, the three
-    /// Phase 6 bits (6.4) and events (`pair` waits for `device.paired`,
-    /// 15). A wrapper refuses, sending nothing, a request whose bit the
+    /// Phase 6 bits (6.4), events (`pair` waits for `device.paired`, 15)
+    /// and sharing (`access` reads the state of the shared socket). A wrapper refuses, sending nothing, a request whose bit the
     /// daemon did not grant.
-    pub(crate) const FEATURES: u64 =
-        features::ZSTD | features::DEVICES | features::SERVICES | features::SYNC | features::EVENTS;
+    pub(crate) const FEATURES: u64 = features::ZSTD
+        | features::DEVICES
+        | features::SERVICES
+        | features::SYNC
+        | features::EVENTS
+        | features::SHARING;
 
     /// Largest secret file read.
     const SECRET_FILE_MAX: u64 = 64 << 10;
@@ -810,7 +814,22 @@ pub(crate) mod common {
         fn watch_events(&mut self, filter: Vec<String>) -> Result<(), ClientError>;
         /// The next event's JSON, or `None` after `timeout`.
         fn next_event(&mut self, timeout: Duration) -> Result<Option<String>, ClientError>;
+        /// The state of the shared socket and the other accounts attached
+        /// (`SharingStatusRequest`; a daemon without it answers
+        /// `Unsupported`).
+        fn sharing_status(&mut self) -> Result<ShareState, ClientError> {
+            Err(ClientError::Unsupported(
+                "the daemon does not report the state of sharing",
+            ))
+        }
     }
+
+    /// The shared socket and the accounts attached through it, as the
+    /// daemon reports them.
+    pub(crate) type ShareState = (
+        crabitty_session_proto::sharing::ShareSocket,
+        Vec<crabitty_session_proto::sharing::ShareAccount>,
+    );
 
     impl Daemon for Connection {
         fn invite(&mut self, p: InviteParams) -> Result<Invitation, RequestError> {
@@ -914,6 +933,9 @@ pub(crate) mod common {
         }
         fn next_event(&mut self, timeout: Duration) -> Result<Option<String>, ClientError> {
             Connection::next_event(self, timeout)
+        }
+        fn sharing_status(&mut self) -> Result<ShareState, ClientError> {
+            Connection::sharing_status(self)
         }
     }
 
@@ -1431,6 +1453,9 @@ pub(crate) mod common {
             pub events: Rc<RefCell<VecDeque<String>>>,
             /// `watch_events` answers `Error{Unsupported}` (no event bus).
             pub no_events: bool,
+            /// What `sharing_status` answers, in turn; the last one stays.
+            /// Empty: the request is not known (an older daemon).
+            pub sharing: Rc<RefCell<VecDeque<super::ShareState>>>,
         }
 
         impl Fake {
@@ -1623,6 +1648,18 @@ pub(crate) mod common {
             ) -> Result<Option<String>, ClientError> {
                 self.log.borrow_mut().push("next_event".into());
                 Ok(self.events.borrow_mut().pop_front())
+            }
+            fn sharing_status(&mut self) -> Result<super::ShareState, ClientError> {
+                self.log.borrow_mut().push("sharing_status".into());
+                let mut q = self.sharing.borrow_mut();
+                let next = if q.len() > 1 {
+                    q.pop_front()
+                } else {
+                    q.front().cloned()
+                };
+                next.ok_or(ClientError::Unsupported(
+                    "the daemon did not negotiate this feature",
+                ))
             }
         }
 

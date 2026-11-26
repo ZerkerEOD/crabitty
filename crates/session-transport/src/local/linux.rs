@@ -220,7 +220,7 @@ pub(crate) struct LocalStream {
 }
 
 impl LocalStream {
-    fn new(stream: UnixStream, peer: PeerInfo) -> Self {
+    pub(crate) fn new(stream: UnixStream, peer: PeerInfo) -> Self {
         Self {
             stream: Arc::new(stream),
             peer,

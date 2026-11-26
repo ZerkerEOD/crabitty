@@ -16,6 +16,10 @@ use crate::msg::{
     AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message, OwnKeyOutcome,
     PairTarget, PluginMsg, Presence, SessionTarget, StreamMsg, WatchGranted,
 };
+use crate::sharing::{
+    SHARE_ACCOUNTS_MAX, SHARE_ATTACHED_MAX, SHARE_PATH_MAX, SHARE_REASON_MAX, SHARE_SESSION_MAX,
+    ShareSocket,
+};
 use crate::text::{ARG_MAX, ARGV_MAX, HOST_LABEL_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX};
 use crate::{Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, ProtoError};
 
@@ -762,6 +766,23 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             for c in controls {
                 s("control label", &c.label, LABEL_MAX)?;
                 opt("token name", c.token.as_ref(), TOKEN_NAME_MAX)?;
+            }
+            Ok(())
+        }
+        // Sharing (feature SHARING).
+        C::SharingStatusRequest => Ok(()),
+        C::SharingStatus { socket, accounts } => {
+            match socket {
+                ShareSocket::Off => {}
+                ShareSocket::Listening { path } => s("socket path", path, SHARE_PATH_MAX)?,
+                ShareSocket::Failed { reason } => s("socket reason", reason, SHARE_REASON_MAX)?,
+            }
+            n("shared accounts", accounts.len(), SHARE_ACCOUNTS_MAX)?;
+            for a in accounts {
+                n("shared attachments", a.attached.len(), SHARE_ATTACHED_MAX)?;
+                for x in &a.attached {
+                    s("session name", &x.session, SHARE_SESSION_MAX)?;
+                }
             }
             Ok(())
         }

@@ -30,6 +30,7 @@ pub mod layout;
 mod limits;
 pub mod msg;
 pub mod redact;
+pub mod sharing;
 
 #[cfg(feature = "codec")]
 #[doc(hidden)]
@@ -215,15 +216,28 @@ pub mod features {
     /// may be sent under this bit or under [`COMMANDS`]. A daemon whose
     /// owner turned the control calls off does not offer the bit.
     pub const CONTROL: u64 = 1 << 17;
+    /// Sharing with other accounts of the same machine: the owner asks the
+    /// daemon for the state of the shared socket and for the other
+    /// accounts attached (`SharingStatusRequest`, answered
+    /// `SharingStatus`). Never offered to a peer from another account.
+    pub const SHARING: u64 = 1 << 24;
+    /// The sharing bit where this build has the shared socket (Linux),
+    /// nothing elsewhere.
+    #[cfg(target_os = "linux")]
+    pub const SHARE: u64 = SHARING;
+    /// The sharing bit where this build has the shared socket (Linux),
+    /// nothing elsewhere.
+    #[cfg(not(target_os = "linux"))]
+    pub const SHARE: u64 = 0;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls
-    /// and, on Linux, window hand-over.
+    /// and, on Linux, window hand-over and sharing.
     /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
     /// in any case (`codec::decompress_bounded`: the kind's cap and 1:256,
     /// checked before every append).
-    pub const OFFERED: u64 = ALL_V1 | PHASE6 | PHASE7 | HANDOVER | COMMANDS | CONTROL;
+    pub const OFFERED: u64 = ALL_V1 | PHASE6 | PHASE7 | HANDOVER | COMMANDS | CONTROL | SHARE;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

@@ -1,0 +1,821 @@
+//! The shared socket: the one endpoint of the daemon that other accounts
+//! of the same machine can reach, at `<base>/<DIR_NAME>-share-<uid>/s`.
+//!
+//! The base is `/tmp`, the one folder every account can reach without
+//! root. That folder is shared and anyone may create names in it, so
+//! nothing here is trusted because of a path or a file mode:
+//!
+//! - The daemon's side ([`SharedSocket::create`]) takes its folder step by
+//!   step, never following a link: the base must be a sticky folder owned
+//!   by root (or, for tests, a private folder of the caller's); the folder
+//!   is made 0700, or an existing one must be a real folder of ours with no
+//!   write bit for anyone else, checked by `lstat` and again on the opened
+//!   descriptor; an exclusive `flock` is held on that descriptor for the
+//!   socket's life (so `systemd-tmpfiles` does not age the folder away);
+//!   only then is a stale socket of ours removed and the new one bound.
+//!   A failed step ends the attempt with a reason; there is no other path.
+//! - Who may come in is decided by the peer's uid as the kernel reports it
+//!   ([`peer_cred`], `SO_PEERCRED`), by the daemon, at accept time. The
+//!   socket is 0666 and the folder 0711 so that every account can connect
+//!   at all; the modes decide nothing.
+//! - The other account's side ([`connect_shared`]) computes the path from
+//!   the owner's uid alone, requires the folder to be the owner's and the
+//!   server end of the connection to run as the owner, and never starts a
+//!   daemon.
+//!
+//! Linux only; elsewhere every operation says it is not available.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// The socket's file name inside the folder.
+pub const SOCKET_NAME: &str = "s";
+
+/// The base folder when nothing else is set.
+pub const DEFAULT_BASE: &str = "/tmp";
+
+/// `<ENV_PREFIX>_SHARE_BASE`: a folder that replaces `/tmp` on both sides
+/// (tests only; nothing sets it otherwise). It must pass the same checks.
+#[must_use]
+pub fn base_env_var() -> String {
+    format!("{}_SHARE_BASE", crabitty_brand::ENV_PREFIX)
+}
+
+/// The base folder: `<ENV_PREFIX>_SHARE_BASE` when it is set to an
+/// absolute path, else `/tmp`. `TMPDIR` is not read: the other account
+/// must find the same path from the owner's uid alone.
+#[must_use]
+pub fn base_from(env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+    env(&base_env_var())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_BASE))
+}
+
+/// [`base_from`] with the process environment.
+#[must_use]
+pub fn base() -> PathBuf {
+    base_from(&|k| std::env::var_os(k))
+}
+
+/// The folder of the owner `uid`: `<base>/<DIR_NAME>-share-<uid>`.
+#[must_use]
+pub fn dir_for(base: &Path, uid: u32) -> PathBuf {
+    base.join(format!("{}-share-{uid}", crabitty_brand::DIR_NAME))
+}
+
+/// The socket of the owner `uid`.
+#[must_use]
+pub fn socket_for(base: &Path, uid: u32) -> PathBuf {
+    dir_for(base, uid).join(SOCKET_NAME)
+}
+
+/// The peer of an accepted connection as the kernel reported it at
+/// connect time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerCred {
+    /// The peer's uid.
+    pub uid: u32,
+    /// The peer's pid (shown, never a decision input).
+    pub pid: Option<u32>,
+}
+
+/// Why the shared socket could not be made: a sentence for the owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareError(pub String);
+
+impl fmt::Display for ShareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ShareError {}
+
+#[cfg(target_os = "linux")]
+pub use linux::{ShareStopper, SharedSocket, connect_shared, guest_transport, peer_cred};
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::fs::{self, File, OpenOptions};
+    use std::io;
+    use std::os::unix::fs::{
+        DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+    };
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
+    use rustix::io::Errno;
+
+    use super::{PeerCred, SOCKET_NAME, ShareError, dir_for};
+    use crate::local::LocalStream;
+    use crate::{PeerInfo, PeerKind, Role, Scope, Transport, TransportError};
+
+    /// The sticky bit (inode(7)).
+    const STICKY: u32 = 0o1000;
+    /// Write for group or others.
+    const OTHERS_WRITE: u32 = 0o022;
+
+    fn shown(p: &Path) -> String {
+        p.display().to_string()
+    }
+
+    fn not_ours(p: &Path) -> ShareError {
+        ShareError(format!("{} exists and is not ours", shown(p)))
+    }
+
+    /// Step 1: the base is a real folder, and either sticky and root's (the
+    /// system's `/tmp`) or `caller`'s own with no write bit for anyone else
+    /// (a private base for tests).
+    fn check_base(base: &Path, caller: u32) -> Result<(), ShareError> {
+        let bad = || {
+            ShareError(format!(
+                "{} is not a sticky folder owned by root",
+                shown(base)
+            ))
+        };
+        let m = fs::symlink_metadata(base).map_err(|_| bad())?;
+        if !m.file_type().is_dir() {
+            return Err(bad());
+        }
+        let sticky_root = m.uid() == 0 && m.mode() & STICKY != 0;
+        let private = m.uid() == caller && m.mode() & OTHERS_WRITE == 0;
+        if sticky_root || private {
+            Ok(())
+        } else {
+            Err(bad())
+        }
+    }
+
+    /// The checks of step 3 on what `lstat` or `fstat` said: a folder of
+    /// `uid` with no write bit for group or others.
+    fn folder_ok(m: &fs::Metadata, uid: u32) -> bool {
+        m.file_type().is_dir() && m.uid() == uid && m.mode() & OTHERS_WRITE == 0
+    }
+
+    /// The shared socket, listening. Dropping it removes the socket (only
+    /// if it is still the one bound here) and the folder, then lets the
+    /// folder's lock go.
+    #[derive(Debug)]
+    pub struct SharedSocket {
+        /// Shared with the stoppers, which shut it down.
+        listener: Arc<UnixListener>,
+        /// The folder, opened without following a link and locked.
+        dir: File,
+        dir_path: PathBuf,
+        path: PathBuf,
+        /// Device and inode of the folder and of the socket.
+        dir_id: (u64, u64),
+        sock_id: (u64, u64),
+        stop: Arc<AtomicBool>,
+    }
+
+    /// Stops [`SharedSocket::accept`] from another thread.
+    #[derive(Clone, Debug)]
+    pub struct ShareStopper {
+        listener: Arc<UnixListener>,
+        path: PathBuf,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl ShareStopper {
+        /// Makes `accept` return `Ok(None)`, now and on every later call.
+        pub fn stop(&self) {
+            self.stop.store(true, Ordering::SeqCst);
+            // Wake a blocked `accept` by shutting the listening socket
+            // down: on Linux the call then returns with an error, at once
+            // and every time after. This needs nothing of the socket's
+            // name, which another process may have removed (a cleaner of
+            // the base folder), so the thread that accepts always ends.
+            let shut = rustix::net::shutdown(&*self.listener, rustix::net::Shutdown::Read);
+            // If that was refused: a connection, which `accept` drops at
+            // once because the flag is set.
+            if shut.is_err() {
+                let _ = UnixStream::connect(&self.path);
+            }
+        }
+    }
+
+    impl SharedSocket {
+        /// Makes the folder and the socket of the owner `uid` under `base`,
+        /// in the order of the module comment; the first step that fails
+        /// ends it with its reason, and nothing it found is changed.
+        /// `uid` is the account the folder must belong to: this process's
+        /// in the daemon; a test passes another to see a folder that is
+        /// not its own refused.
+        pub fn create(base: &Path, uid: u32) -> Result<Self, ShareError> {
+            let caller = rustix::process::geteuid().as_raw();
+            // 1. The base.
+            check_base(base, caller)?;
+            let p = dir_for(base, uid);
+            // 2. The folder, 0700. `mkdir` never follows a link at `p`.
+            let existed = match fs::DirBuilder::new().mode(0o700).create(&p) {
+                Ok(()) => false,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => true,
+                Err(e) => {
+                    return Err(ShareError(format!("{} cannot be made: {e}", shown(&p))));
+                }
+            };
+            // 3. One that was there must be a real folder of ours.
+            if existed {
+                match fs::symlink_metadata(&p) {
+                    Ok(m) if folder_ok(&m, uid) => {}
+                    _ => return Err(not_ours(&p)),
+                }
+            }
+            // 4. Open it without following a link, check again on the
+            //    descriptor, lock it, then 0711.
+            let dir = OpenOptions::new()
+                .read(true)
+                .custom_flags((OFlags::DIRECTORY | OFlags::NOFOLLOW).bits() as i32)
+                .open(&p)
+                .map_err(|_| not_ours(&p))?;
+            let dm = dir.metadata().map_err(|_| not_ours(&p))?;
+            if !folder_ok(&dm, uid) {
+                return Err(not_ours(&p));
+            }
+            match rustix::fs::flock(&dir, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => {}
+                Err(Errno::WOULDBLOCK) => {
+                    return Err(ShareError(format!(
+                        "{} is held by another process",
+                        shown(&p)
+                    )));
+                }
+                Err(e) => {
+                    return Err(ShareError(format!(
+                        "{} cannot be locked: {}",
+                        shown(&p),
+                        io::Error::from(e)
+                    )));
+                }
+            }
+            dir.set_permissions(fs::Permissions::from_mode(0o711))
+                .map_err(|e| ShareError(format!("{} cannot be set up: {e}", shown(&p))))?;
+            let path = p.join(SOCKET_NAME);
+            // 5. What is at `s`: nothing, a stale socket of ours (the
+            //    private socket's lock says no other daemon of ours runs),
+            //    or something that is left alone.
+            match rustix::fs::statat(&dir, SOCKET_NAME, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => {}
+                Ok(st)
+                    if FileType::from_raw_mode(st.st_mode) == FileType::Socket
+                        && st.st_uid == uid =>
+                {
+                    rustix::fs::unlinkat(&dir, SOCKET_NAME, AtFlags::empty()).map_err(|e| {
+                        ShareError(format!(
+                            "{} cannot be removed: {}",
+                            shown(&path),
+                            io::Error::from(e)
+                        ))
+                    })?;
+                }
+                _ => {
+                    return Err(ShareError(format!(
+                        "{} exists and is not a socket of ours",
+                        shown(&path)
+                    )));
+                }
+            }
+            // 6. Bind, 0666, listen; remember what was bound.
+            let listener = UnixListener::bind(&path)
+                .map_err(|e| ShareError(format!("cannot listen at {}: {e}", shown(&path))))?;
+            let bound = rustix::fs::chmodat(
+                &dir,
+                SOCKET_NAME,
+                Mode::from_raw_mode(0o666),
+                AtFlags::empty(),
+            )
+            .and_then(|()| rustix::fs::statat(&dir, SOCKET_NAME, AtFlags::SYMLINK_NOFOLLOW));
+            let st = match bound {
+                Ok(st) => st,
+                Err(e) => {
+                    let _ = rustix::fs::unlinkat(&dir, SOCKET_NAME, AtFlags::empty());
+                    return Err(ShareError(format!(
+                        "{} cannot be set up: {}",
+                        shown(&path),
+                        io::Error::from(e)
+                    )));
+                }
+            };
+            Ok(Self {
+                listener: Arc::new(listener),
+                dir,
+                dir_path: p,
+                path,
+                dir_id: (dm.dev(), dm.ino()),
+                #[allow(clippy::useless_conversion)] // the types differ by target
+                sock_id: (u64::from(st.st_dev), u64::from(st.st_ino)),
+                stop: Arc::new(AtomicBool::new(false)),
+            })
+        }
+
+        /// Where the socket is.
+        #[must_use]
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+
+        /// A handle that stops [`SharedSocket::accept`].
+        #[must_use]
+        pub fn stopper(&self) -> ShareStopper {
+            ShareStopper {
+                listener: Arc::clone(&self.listener),
+                path: self.path.clone(),
+                stop: Arc::clone(&self.stop),
+            }
+        }
+
+        /// The next connection, with its peer as the kernel reports it (or
+        /// why that could not be read). Reads nothing from the peer.
+        /// `Ok(None)` once stopped.
+        pub fn accept(&self) -> io::Result<Option<(UnixStream, io::Result<PeerCred>)>> {
+            let accepted = self.listener.accept();
+            // Stopped: whatever the call gave (the error of a listener
+            // that was shut down, or a connection, which is dropped).
+            if self.stop.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            let (stream, _) = accepted?;
+            let cred = peer_cred(&stream);
+            Ok(Some((stream, cred)))
+        }
+    }
+
+    impl Drop for SharedSocket {
+        fn drop(&mut self) {
+            // The socket only if it is still the one bound here.
+            #[allow(clippy::useless_conversion)] // the types differ by target
+            let ours = rustix::fs::statat(&self.dir, SOCKET_NAME, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|st| (u64::from(st.st_dev), u64::from(st.st_ino)) == self.sock_id);
+            if ours {
+                let _ = rustix::fs::unlinkat(&self.dir, SOCKET_NAME, AtFlags::empty());
+            }
+            // The folder only if the name still holds the folder that was
+            // locked (it cannot have changed: the base is sticky).
+            if fs::symlink_metadata(&self.dir_path)
+                .is_ok_and(|m| m.file_type().is_dir() && (m.dev(), m.ino()) == self.dir_id)
+            {
+                let _ = fs::remove_dir(&self.dir_path);
+            }
+            // The descriptor, and with it the lock, goes after this.
+        }
+    }
+
+    /// The peer of a connected Unix socket (`SO_PEERCRED`): the
+    /// credentials the peer had when it connected, set by the kernel
+    /// (unix(7)).
+    pub fn peer_cred(s: &UnixStream) -> io::Result<PeerCred> {
+        let c = rustix::net::sockopt::socket_peercred(s).map_err(io::Error::from)?;
+        Ok(PeerCred {
+            uid: c.uid.as_raw(),
+            pid: u32::try_from(c.pid.as_raw_nonzero().get()).ok(),
+        })
+    }
+
+    /// An accepted connection of another account as a transport. The peer
+    /// is always [`PeerKind::Shared`] and never an admin, whatever `peer`
+    /// says.
+    #[must_use]
+    pub fn guest_transport(s: UnixStream, peer: PeerInfo) -> Box<dyn Transport> {
+        let peer = PeerInfo {
+            kind: PeerKind::Shared,
+            admin: false,
+            ..peer
+        };
+        Box::new(LocalStream::new(s, peer))
+    }
+
+    /// Connects to the shared socket of the owner `owner_uid` under `base`.
+    ///
+    /// The folder must be a real folder of the owner with no write bit for
+    /// anyone else ([`TransportError::Unsafe`]); nothing there is the
+    /// daemon's [`TransportError::NotRunning`]; the server end must run as
+    /// the owner ([`TransportError::Peer`]). Never starts a daemon.
+    pub fn connect_shared(
+        base: &Path,
+        owner_uid: u32,
+    ) -> Result<Box<dyn Transport>, TransportError> {
+        let dir = dir_for(base, owner_uid);
+        match fs::symlink_metadata(&dir) {
+            Ok(m) if folder_ok(&m, owner_uid) => {}
+            Ok(_) => return Err(TransportError::Unsafe(dir)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(TransportError::NotRunning);
+            }
+            Err(e) => return Err(TransportError::Io(e)),
+        }
+        let path = dir.join(SOCKET_NAME);
+        let addr =
+            rustix::net::SocketAddrUnix::new(&path).map_err(|e| TransportError::Io(e.into()))?;
+        let fd = rustix::net::socket_with(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::STREAM,
+            rustix::net::SocketFlags::CLOEXEC | rustix::net::SocketFlags::NONBLOCK,
+            None,
+        )
+        .map_err(|e| TransportError::Io(e.into()))?;
+        match rustix::net::connect(&fd, &addr) {
+            Ok(()) => {}
+            Err(Errno::NOENT | Errno::CONNREFUSED) => return Err(TransportError::NotRunning),
+            // A full backlog: not accepting now.
+            Err(Errno::AGAIN | Errno::INPROGRESS) => {
+                return Err(TransportError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the shared socket does not accept connections",
+                )));
+            }
+            Err(e) => return Err(TransportError::Io(e.into())),
+        }
+        rustix::io::ioctl_fionbio(&fd, false).map_err(|e| TransportError::Io(e.into()))?;
+        let stream = UnixStream::from(fd);
+        let cred = peer_cred(&stream)?;
+        if cred.uid != owner_uid {
+            return Err(TransportError::Peer(format!(
+                "the shared socket's server runs as uid {}",
+                cred.uid
+            )));
+        }
+        Ok(Box::new(LocalStream::new(
+            stream,
+            PeerInfo {
+                kind: PeerKind::Shared,
+                admin: false,
+                pid: cred.pid,
+                uid: Some(cred.uid),
+                bridge_addr: None,
+                device: None,
+                role_ceiling: Role::ReadOnly,
+                scope: Scope::All,
+                account: None,
+            },
+        )))
+    }
+}
+
+/// Not available on this system (no shared socket is built here).
+#[cfg(not(target_os = "linux"))]
+const UNAVAILABLE: &str = "sharing sessions with other accounts on this system";
+
+/// The shared socket (not built on this system).
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug)]
+pub struct SharedSocket(());
+
+/// Stops [`SharedSocket::accept`] (not built on this system).
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Debug)]
+pub struct ShareStopper(());
+
+#[cfg(not(target_os = "linux"))]
+impl ShareStopper {
+    /// Does nothing here.
+    pub fn stop(&self) {}
+}
+
+#[cfg(not(target_os = "linux"))]
+impl SharedSocket {
+    /// Always fails on this system.
+    pub fn create(_base: &Path, _uid: u32) -> Result<Self, ShareError> {
+        Err(ShareError(format!("{UNAVAILABLE} is not available")))
+    }
+
+    /// Never reached.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        Path::new("")
+    }
+
+    /// Never reached.
+    #[must_use]
+    pub fn stopper(&self) -> ShareStopper {
+        ShareStopper(())
+    }
+}
+
+/// Not available on this system.
+#[cfg(not(target_os = "linux"))]
+pub fn connect_shared(
+    _base: &Path,
+    _owner_uid: u32,
+) -> Result<Box<dyn crate::Transport>, crate::TransportError> {
+    Err(crate::TransportError::Unsupported(UNAVAILABLE))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::fs;
+    use std::io::Read as _;
+    use std::os::unix::fs::{
+        DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, PermissionsExt as _,
+    };
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::{PeerInfo, TransportError};
+
+    fn me() -> u32 {
+        rustix::process::geteuid().as_raw()
+    }
+
+    /// A private base folder of this test (0700, short enough for a socket
+    /// path), removed when dropped. Never the real `/tmp` itself.
+    struct Base(PathBuf);
+
+    impl Base {
+        fn new() -> Self {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "sst-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+            Self(p)
+        }
+
+        fn dir(&self) -> PathBuf {
+            dir_for(&self.0, me())
+        }
+    }
+
+    impl Drop for Base {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn reason(r: Result<SharedSocket, ShareError>) -> String {
+        match r {
+            Ok(_) => panic!("made"),
+            Err(e) => e.0,
+        }
+    }
+
+    #[test]
+    fn the_path_comes_from_the_owners_uid_alone() {
+        let none = |_: &str| None;
+        assert_eq!(base_from(&none), Path::new("/tmp"));
+        let set = |k: &str| (k == base_env_var()).then(|| OsString::from("/x/y"));
+        assert_eq!(base_from(&set), Path::new("/x/y"));
+        // Relative or empty: the default.
+        let rel = |k: &str| (k == base_env_var()).then(|| OsString::from("rel"));
+        assert_eq!(base_from(&rel), Path::new("/tmp"));
+        let empty = |k: &str| (k == base_env_var()).then(OsString::new);
+        assert_eq!(base_from(&empty), Path::new("/tmp"));
+        assert_eq!(
+            socket_for(Path::new("/tmp"), 1000),
+            PathBuf::from(format!("/tmp/{}-share-1000/s", crabitty_brand::DIR_NAME))
+        );
+        assert!(base_env_var().ends_with("_SHARE_BASE"));
+    }
+
+    #[test]
+    fn it_is_made_with_its_modes_and_removed_again() {
+        let b = Base::new();
+        let s = SharedSocket::create(&b.0, me()).unwrap();
+        let dir = fs::symlink_metadata(b.dir()).unwrap();
+        assert!(dir.is_dir());
+        assert_eq!(dir.mode() & 0o7777, 0o711);
+        let sock = fs::symlink_metadata(s.path()).unwrap();
+        assert!(sock.file_type().is_socket());
+        assert_eq!(sock.mode() & 0o777, 0o666);
+        assert_eq!(s.path(), socket_for(&b.0, me()));
+        // A connection: the peer is this process, as the kernel says.
+        let c = UnixStream::connect(s.path()).unwrap();
+        let (_, cred) = s.accept().unwrap().unwrap();
+        assert_eq!(cred.unwrap().uid, me());
+        drop(c);
+        // Stopped: `accept` ends.
+        let stop = s.stopper();
+        let t = std::thread::spawn(move || {
+            let r = s.accept().unwrap().is_none();
+            drop(s);
+            r
+        });
+        stop.stop();
+        assert!(t.join().unwrap());
+        // Gone, socket and folder.
+        assert!(fs::symlink_metadata(b.dir()).is_err());
+    }
+
+    #[test]
+    fn it_stops_when_its_name_was_removed_by_another() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        // Blocked in `accept` when the stop comes, and stopped before the
+        // call: both end, with the socket's name gone either way.
+        for wait in [Duration::from_millis(200), Duration::ZERO] {
+            let b = Base::new();
+            let s = SharedSocket::create(&b.0, me()).unwrap();
+            let stop = s.stopper();
+            fs::remove_file(s.path()).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let t = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200).saturating_sub(wait));
+                let first = matches!(s.accept(), Ok(None));
+                let again = matches!(s.accept(), Ok(None));
+                let _ = tx.send(first && again);
+            });
+            std::thread::sleep(wait);
+            stop.stop();
+            assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
+            t.join().unwrap();
+            // The folder goes with the socket's owner, though not the
+            // name, which was not there any more.
+            assert!(fs::symlink_metadata(b.dir()).is_err());
+            // No connection reaches a stopped socket.
+            assert!(UnixStream::connect(socket_for(&b.0, me())).is_err());
+        }
+    }
+
+    #[test]
+    fn a_base_that_is_not_sticky_or_private_is_refused() {
+        let b = Base::new();
+        fs::set_permissions(&b.0, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(
+            reason(SharedSocket::create(&b.0, me()))
+                .ends_with("is not a sticky folder owned by root")
+        );
+        assert!(fs::symlink_metadata(b.dir()).is_err(), "nothing made");
+        // A link in place of the base.
+        let b2 = Base::new();
+        let link = b2.0.join("base");
+        std::os::unix::fs::symlink(&b2.0, &link).unwrap();
+        assert!(reason(SharedSocket::create(&link, me())).contains("is not a sticky folder"));
+        // Missing.
+        assert!(reason(SharedSocket::create(&b2.0.join("none"), me())).contains("is not a sticky"));
+    }
+
+    #[test]
+    fn what_another_put_at_the_folders_name_is_refused_and_left_alone() {
+        // A link to a folder of ours.
+        let b = Base::new();
+        let target = b.0.join("elsewhere");
+        fs::DirBuilder::new().mode(0o700).create(&target).unwrap();
+        std::os::unix::fs::symlink(&target, b.dir()).unwrap();
+        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("exists and is not ours"));
+        assert!(
+            fs::symlink_metadata(b.dir())
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            fs::read_dir(&target).unwrap().next().is_none(),
+            "nothing made there"
+        );
+        // A file.
+        let b = Base::new();
+        fs::write(b.dir(), b"x").unwrap();
+        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("exists and is not ours"));
+        assert_eq!(fs::read(b.dir()).unwrap(), b"x");
+        // A folder that others may write to.
+        let b = Base::new();
+        fs::DirBuilder::new().mode(0o700).create(b.dir()).unwrap();
+        fs::set_permissions(b.dir(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("exists and is not ours"));
+        assert_eq!(fs::symlink_metadata(b.dir()).unwrap().mode() & 0o777, 0o777);
+        // A folder of another account: the test cannot own one, so it asks
+        // for the folder of another uid, which this process's folder then
+        // is not.
+        let b = Base::new();
+        let other = me().wrapping_add(1);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir_for(&b.0, other))
+            .unwrap();
+        assert!(reason(SharedSocket::create(&b.0, other)).ends_with("exists and is not ours"));
+    }
+
+    #[test]
+    fn what_is_at_the_sockets_name_decides_what_happens() {
+        // A file of ours named `s`: left alone.
+        let b = Base::new();
+        fs::DirBuilder::new().mode(0o700).create(b.dir()).unwrap();
+        fs::write(b.dir().join(SOCKET_NAME), b"keep").unwrap();
+        assert!(
+            reason(SharedSocket::create(&b.0, me()))
+                .ends_with("exists and is not a socket of ours")
+        );
+        assert_eq!(fs::read(b.dir().join(SOCKET_NAME)).unwrap(), b"keep");
+        // A link in place of the socket: left alone.
+        let b = Base::new();
+        fs::DirBuilder::new().mode(0o700).create(b.dir()).unwrap();
+        let elsewhere = b.0.join("real");
+        drop(UnixListener::bind(&elsewhere).unwrap());
+        std::os::unix::fs::symlink(&elsewhere, b.dir().join(SOCKET_NAME)).unwrap();
+        assert!(
+            reason(SharedSocket::create(&b.0, me()))
+                .ends_with("exists and is not a socket of ours")
+        );
+        assert!(
+            fs::symlink_metadata(b.dir().join(SOCKET_NAME))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        // A stale socket of ours after a crash: replaced; the folder kept.
+        let b = Base::new();
+        fs::DirBuilder::new().mode(0o711).create(b.dir()).unwrap();
+        fs::set_permissions(b.dir(), fs::Permissions::from_mode(0o711)).unwrap();
+        drop(UnixListener::bind(b.dir().join(SOCKET_NAME)).unwrap());
+        let s = SharedSocket::create(&b.0, me()).unwrap();
+        let c = UnixStream::connect(s.path()).unwrap();
+        assert!(s.accept().unwrap().is_some());
+        drop(c);
+    }
+
+    #[test]
+    fn a_folder_held_by_another_process_is_refused() {
+        let b = Base::new();
+        fs::DirBuilder::new().mode(0o700).create(b.dir()).unwrap();
+        let held = fs::File::open(b.dir()).unwrap();
+        rustix::fs::flock(&held, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("is held by another process"));
+        drop(held);
+        // And two sockets of one owner cannot be made at once.
+        let first = SharedSocket::create(&b.0, me()).unwrap();
+        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("is held by another process"));
+        drop(first);
+        assert!(fs::symlink_metadata(b.dir()).is_err());
+    }
+
+    #[test]
+    fn the_other_account_checks_the_folder_and_never_starts_anything() {
+        let b = Base::new();
+        // Nothing there.
+        assert!(matches!(
+            connect_shared(&b.0, me()),
+            Err(TransportError::NotRunning)
+        ));
+        // A folder that is not the owner's, or that others may write to.
+        fs::DirBuilder::new().mode(0o700).create(b.dir()).unwrap();
+        assert!(matches!(
+            connect_shared(&b.0, me().wrapping_add(1)),
+            Err(TransportError::NotRunning)
+        ));
+        fs::set_permissions(b.dir(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(
+            connect_shared(&b.0, me()),
+            Err(TransportError::Unsafe(_))
+        ));
+        fs::remove_dir(b.dir()).unwrap();
+        // A link in place of the folder.
+        let target = b.0.join("t");
+        fs::DirBuilder::new().mode(0o700).create(&target).unwrap();
+        std::os::unix::fs::symlink(&target, b.dir()).unwrap();
+        assert!(matches!(
+            connect_shared(&b.0, me()),
+            Err(TransportError::Unsafe(_))
+        ));
+        fs::remove_file(b.dir()).unwrap();
+        // The owner's folder, no socket: nothing runs.
+        fs::DirBuilder::new().mode(0o711).create(b.dir()).unwrap();
+        assert!(matches!(
+            connect_shared(&b.0, me()),
+            Err(TransportError::NotRunning)
+        ));
+        fs::remove_dir(b.dir()).unwrap();
+        // The owner's socket: connected, and the server is the owner.
+        let s = SharedSocket::create(&b.0, me()).unwrap();
+        let mut t = connect_shared(&b.0, me()).unwrap();
+        assert_eq!(t.peer().uid, Some(me()));
+        assert_eq!(t.peer().kind, crate::PeerKind::Shared);
+        let (mut srv, _) = s.accept().unwrap().unwrap();
+        std::io::Write::write_all(&mut srv, b"hi").unwrap();
+        let mut got = [0u8; 2];
+        t.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"hi");
+    }
+
+    #[test]
+    fn a_guest_transport_is_never_an_admin() {
+        let (a, _b) = UnixStream::pair().unwrap();
+        let t = guest_transport(
+            a,
+            PeerInfo {
+                kind: crate::PeerKind::Local,
+                admin: true,
+                pid: None,
+                uid: Some(1001),
+                bridge_addr: None,
+                device: None,
+                role_ceiling: crate::Role::ReadWrite,
+                scope: crate::Scope::All,
+                account: Some("dana".into()),
+            },
+        );
+        assert_eq!(t.peer().kind, crate::PeerKind::Shared);
+        assert!(!t.peer().admin);
+        assert_eq!(t.peer().uid, Some(1001));
+    }
+}

@@ -42,6 +42,7 @@ mod bridge;
 mod local;
 mod net;
 pub mod preamble;
+pub mod share;
 mod ssh;
 
 pub use local::detach;

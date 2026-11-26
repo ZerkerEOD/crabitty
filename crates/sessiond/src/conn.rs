@@ -219,6 +219,15 @@ impl PendingSlots {
 #[derive(Debug)]
 struct PendingGuard(Arc<AtomicUsize>);
 
+/// The slot a connection holds until its hello completes: one of the
+/// daemon's, or one of the guests'.
+#[derive(Debug)]
+#[allow(dead_code)] // held for its `Drop`
+enum HelloSlot {
+    Daemon(PendingGuard),
+    Guest(crate::sharing::GuestGuard),
+}
+
 impl Drop for PendingGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
@@ -240,8 +249,12 @@ pub struct ConnConfig {
     pub channels: Option<ChannelPort>,
     /// Log lines.
     pub log: LogSink,
-    /// The daemon's pending-connection slots (`None`: unlimited).
+    /// The daemon's pending-connection slots (`None`: unlimited). Never
+    /// taken by a peer from another account.
     pub pending: Option<PendingSlots>,
+    /// The pending slots of peers from other accounts (`None`:
+    /// unlimited); apart from `pending`, so they never use the owner's.
+    pub guests: Option<crate::sharing::GuestSlots>,
     /// The registry the actor looks connections up in.
     pub registry: Connections,
     /// Timeouts.
@@ -274,6 +287,7 @@ impl ConnConfig {
             channels: None,
             log: Arc::new(|line: &str| eprintln!("{line}")),
             pending: None,
+            guests: None,
             registry,
             timeouts: Timeouts::default(),
             rate_clock: Arc::new(Instant::now),
@@ -506,7 +520,9 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::ControlOpen { .. }
             | ControlMsg::PaneSend { .. }
             | ControlMsg::PaneCapture { .. }
-            | ControlMsg::ControlKick { .. } => true,
+            | ControlMsg::ControlKick { .. }
+            // The owner asks for the state of sharing with other accounts.
+            | ControlMsg::SharingStatusRequest => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
             ControlMsg::PairRequest { .. }
@@ -568,7 +584,8 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::ControlOpened { .. }
             | ControlMsg::PaneSent { .. }
             | ControlMsg::PaneCaptured { .. }
-            | ControlMsg::ControlNotice { .. } => false,
+            | ControlMsg::ControlNotice { .. }
+            | ControlMsg::SharingStatus { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }
@@ -713,7 +730,9 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ControlOpen { .. }
         | ControlMsg::PaneSend { .. }
         | ControlMsg::PaneCapture { .. }
-        | ControlMsg::ControlKick { .. } => false,
+        | ControlMsg::ControlKick { .. }
+        // Who else the owner shares with: the owner's to know.
+        | ControlMsg::SharingStatusRequest => false,
         // Devices, services and sync.
         ControlMsg::PairRequest { .. }
         | ControlMsg::InviteCreate { .. }
@@ -789,6 +808,7 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneSent { .. }
         | ControlMsg::PaneCaptured { .. }
         | ControlMsg::ControlNotice { .. }
+        | ControlMsg::SharingStatus { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -886,6 +906,7 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::TmuxPane { .. }
         | ControlMsg::WhereAmI
         | ControlMsg::ControlKick { .. }
+        | ControlMsg::SharingStatusRequest
         | ControlMsg::PairRequest { .. }
         | ControlMsg::InviteCreate { .. }
         | ControlMsg::InviteCancel { .. }
@@ -959,6 +980,7 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneSent { .. }
         | ControlMsg::PaneCaptured { .. }
         | ControlMsg::ControlNotice { .. }
+        | ControlMsg::SharingStatus { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -1088,7 +1110,9 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::ControlOpened { .. }
             | ControlMsg::PaneSent { .. }
             | ControlMsg::PaneCaptured { .. }
-            | ControlMsg::ControlNotice { .. } => false,
+            | ControlMsg::ControlNotice { .. }
+            // Who else the owner shares with.
+            | ControlMsg::SharingStatus { .. } => false,
             // Devices, services and sync: answers and pushes.
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
@@ -1162,6 +1186,7 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::PaneSend { .. }
             | ControlMsg::PaneCapture { .. }
             | ControlMsg::ControlKick { .. }
+            | ControlMsg::SharingStatusRequest
             | ControlMsg::PairRequest { .. }
             | ControlMsg::InviteCreate { .. }
             | ControlMsg::InviteCancel { .. }
@@ -1800,6 +1825,8 @@ pub struct StreamServer {
     pub log: LogSink,
     /// The daemon's pending-connection slots.
     pub pending: PendingSlots,
+    /// The pending slots of peers from other accounts.
+    pub guests: crate::sharing::GuestSlots,
     /// Timeouts.
     pub timeouts: Timeouts,
     /// The dialler (supporter-services 6.5).
@@ -1824,6 +1851,7 @@ impl StreamServer {
             channels: None,
             log: Arc::new(|line: &str| eprintln!("{line}")),
             pending: PendingSlots::new(pending),
+            guests: crate::sharing::GuestSlots::default(),
             timeouts: Timeouts::default(),
             dial: None,
         }
@@ -1850,6 +1878,7 @@ impl crate::actor::ConnServer for StreamServer {
             channels: self.channels.clone(),
             log: self.log.clone(),
             pending: Some(self.pending.clone()),
+            guests: Some(self.guests.clone()),
             registry: h.connections().clone(),
             timeouts: self.timeouts,
             actor: Arc::new(h),
@@ -1873,34 +1902,47 @@ pub fn spawn(
     mut transport: Box<dyn Transport>,
     cfg: ConnConfig,
 ) -> std::io::Result<ConnHandle> {
-    let guard = match &cfg.pending {
-        Some(p) => match p.enter() {
-            Some(g) => Some(g),
-            None => {
-                let mut out = Vec::new();
-                let refused = Message::Control(ControlMsg::Refused {
-                    reason: RefuseReason::Limit,
-                    daemon_versions: [PROTO_VERSION.0; 2],
-                    message: "too many connections waiting for their handshake".into(),
-                });
-                if Encoder::new(DEFAULT_MAX_FRAME, false)
-                    .encode(&refused, &mut out)
-                    .is_ok()
-                {
-                    let _ = transport.write_all(&out);
-                }
-                transport.shutdown();
-                return Err(std::io::Error::other("too many pending connections"));
+    // A peer from another account takes a slot of the guests', never one
+    // of the daemon's: guests cannot keep the owner out.
+    let peer_now = transport.peer().clone().normalized();
+    let slot = if peer_now.kind == PeerKind::Shared {
+        match &cfg.guests {
+            Some(g) => g
+                .enter(peer_now.uid.unwrap_or(u32::MAX))
+                .map(|g| Some(HelloSlot::Guest(g))),
+            None => Some(None),
+        }
+    } else {
+        match &cfg.pending {
+            Some(p) => p.enter().map(|g| Some(HelloSlot::Daemon(g))),
+            None => Some(None),
+        }
+    };
+    let guard = match slot {
+        Some(g) => g,
+        None => {
+            let mut out = Vec::new();
+            let refused = Message::Control(ControlMsg::Refused {
+                reason: RefuseReason::Limit,
+                daemon_versions: [PROTO_VERSION.0; 2],
+                message: "too many connections waiting for their handshake".into(),
+            });
+            if Encoder::new(DEFAULT_MAX_FRAME, false)
+                .encode(&refused, &mut out)
+                .is_ok()
+            {
+                let _ = transport.write_all(&out);
             }
-        },
-        None => None,
+            transport.shutdown();
+            return Err(std::io::Error::other("too many pending connections"));
+        }
     };
     let writer = transport.split_writer()?;
     let (tx, rx) = mpsc::sync_channel(SEND_QUEUE);
     let shared = Arc::new(Shared {
         id,
         started: Instant::now(),
-        peer: Mutex::new(transport.peer().clone().normalized()),
+        peer: Mutex::new(peer_now),
         hello: Mutex::new(None),
         routes: RwLock::new(Arc::new(Routes::detached())),
         input_acks: Mutex::new(BTreeMap::new()),
@@ -2008,7 +2050,7 @@ pub const MAX_HOOK_TIMEOUT_S: u64 = 600;
 struct Reader {
     shared: Arc<Shared>,
     cfg: ConnConfig,
-    pending: Option<PendingGuard>,
+    pending: Option<HelloSlot>,
     decoder: Decoder,
     rates: ClientRates,
     read_only_log: LogGate,
@@ -2033,7 +2075,7 @@ fn protocol(e: impl std::fmt::Display) -> CloseReason {
 }
 
 impl Reader {
-    fn new(shared: Arc<Shared>, cfg: ConnConfig, pending: Option<PendingGuard>) -> Self {
+    fn new(shared: Arc<Shared>, cfg: ConnConfig, pending: Option<HelloSlot>) -> Self {
         Self {
             decoder: Decoder::new(cfg.limits.clone()),
             rates: ClientRates::new(&cfg.limits),

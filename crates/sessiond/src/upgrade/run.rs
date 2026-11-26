@@ -566,6 +566,9 @@ fn serve(
     start: Start,
     after_start: Option<AfterStart>,
 ) -> Result<(), DaemonError> {
+    // The configuration snapshot the sharing list of the start comes from:
+    // a reload seen later has a later number.
+    let share_seq = crate::sharing::next_seq();
     let key_store: Arc<dyn crabitty_crypto::KeyStore> =
         Arc::new(crate::actor::open_key_store(&o.dirs.state));
     let mut cfg = crate::actor::actor_config(&startup.config, &o, start.epoch);
@@ -596,6 +599,9 @@ fn serve(
         s.dial = ports.dial.clone();
         s
     });
+    ports.share = crate::actor::share_port(&startup.config, &server);
+    let share = ports.share.clone().map(crate::sharing::ShareWatch::new);
+    let share_accounts = startup.config.sharing.accounts.clone();
     let watcher = crate::actor::watch_config(
         sources,
         startup.config.clone(),
@@ -604,6 +610,7 @@ fn serve(
         ports.services.clone(),
         &late,
         &services.phase6,
+        share.clone(),
     );
     let broker_config = startup.config.clone();
     // Phase 6 (supporter-services 6.1): the TLS listener, as
@@ -631,6 +638,9 @@ fn serve(
     let _ = late.set(handle.clone());
     if let Some(f) = after_start {
         f(&handle);
+    }
+    if let Some(s) = &share {
+        s.started(&handle, share_seq, share_accounts);
     }
     let listen = Arc::new(crate::listen::ListenService::start(
         services.phase6.key_loader(),

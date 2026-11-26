@@ -18,6 +18,7 @@ use crabitty_session_proto::layout::{
     TaskStateDoc, TrayDoc,
 };
 use crabitty_session_proto::msg::*;
+use crabitty_session_proto::sharing::{ShareAccount, ShareAttachment, ShareSocket};
 
 fn facts(p: u64) -> PaneFacts {
     PaneFacts {
@@ -1002,6 +1003,30 @@ fn phase6() -> Vec<ControlMsg> {
             ],
         },
         C::ControlKick { control: 310 },
+        // Sharing with other accounts (feature SHARING).
+        C::SharingStatusRequest,
+        C::SharingStatus {
+            socket: ShareSocket::Listening {
+                path: "/tmp/share-1000/s".into(),
+            },
+            accounts: vec![
+                ShareAccount {
+                    uid: 1001,
+                    connections: 2,
+                    attached: vec![ShareAttachment {
+                        session: "build".into(),
+                        role: Role::ReadOnly,
+                        pid: Some(4242),
+                        since_ms: 1_795_000_000_000,
+                    }],
+                },
+                ShareAccount {
+                    uid: 1002,
+                    connections: 0,
+                    attached: Vec::new(),
+                },
+            ],
+        },
     ]
 }
 
