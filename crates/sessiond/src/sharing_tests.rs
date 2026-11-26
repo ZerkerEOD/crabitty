@@ -1204,6 +1204,7 @@ fn a_guests_attach_and_detach_records_keep_its_account_and_say_why() {
     // Attached, then left.
     let g = guest(&td, 61_001, Role::ReadWrite, names(&["work", "build"]));
     let (sid, _) = attach(&g, "work");
+    sync(&owner);
     let attached: Vec<crate::msg::AccessRecord> = log
         .0
         .lock()
