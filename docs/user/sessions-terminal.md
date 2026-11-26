@@ -174,6 +174,9 @@ environment: `--token-name` reads the OS keychain (where `token mint` keeps it),
 `--token-stdin`. A token is no protection against a program that runs as you: such a program
 can attach to the session itself.
 
+**AI tools.** `crabitty mcp` offers the same reading and typing to an AI tool that speaks the
+Model Context Protocol, with every write shown to a person first: see [AI tools over MCP](mcp.md).
+
 ## Sessions on another host
 
 Add `-H HOST` to run the command against the daemon on another machine over SSH:
