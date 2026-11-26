@@ -947,6 +947,11 @@ impl Link {
                     }
                 }
                 C::EventNotice { json } => self.shared.update(SessionUpdate::Event(json)),
+                // The programs that control the session (feature
+                // `CONTROL`): nothing here shows them yet, so the list is
+                // read and dropped. It is not counted: it comes on every
+                // attach and after every write of such a program.
+                C::ControlNotice { .. } => {}
                 // Unprompted Phase 6 notices (supporter-services spec 7.7,
                 // 10.2) are the device agent's business: on the desktop the
                 // local daemon's (13.2), so without a notice sink they are
