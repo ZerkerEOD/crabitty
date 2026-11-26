@@ -234,8 +234,12 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xD0, "WhereAmI", Cap::Control),
     (0xD1, "Here", Cap::Control),
     (0xD2, "Nowhere", Cap::Control),
+    // Sharing with other accounts (feature SHARING). 0xD3 is kept for the
+    // list of who is attached; 0xD6 to 0xDF stay free for sharing.
+    (0xD4, "SharingStatusRequest", Cap::Control),
+    (0xD5, "SharingStatus", Cap::Control),
     // Command records (feature COMMANDS) and the cancel of a call (feature
-    // CONTROL). 0xD3 to 0xDF stay free for the sharing stream.
+    // CONTROL).
     (0xE0, "CommandsRequest", Cap::Control),
     (0xE1, "CommandsReply", Cap::LargeControl),
     (0xE2, "CallError", Cap::Control),

@@ -203,7 +203,7 @@ are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
 reused by accident: 0x63 to 0x6F, 0x99 to 0x9F, 0xB7 to 0xBF, 0xC2 to 0xCF,
-0xD3 to 0xDF, 0xEA to 0xF2, 0xF5 to 0xFF.
+0xD3, 0xD6 to 0xDF, 0xEA to 0xF2, 0xF5 to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
 the daemon key rotation trigger); their numbers are as final as the rest.
@@ -226,6 +226,10 @@ when either of the two bits was negotiated. They follow the same rules.
 Every call carries a number chosen by the caller (`call`) and its answer
 repeats it. The numbers 0xEA to 0xF2 and 0xF5 to 0xF9 are kept for the
 control calls that are not built yet; until then they are unknown kinds.
+The kinds 0xD4 and 0xD5 (`SharingStatusRequest` and its answer
+`SharingStatus`) belong to sharing with other accounts of the same machine
+and need `SHARING` (bit 24). 0xD3 and 0xD6 to 0xDF are kept for sharing;
+until a kind is given one of them it is unknown.
 
 | Kind | Message | Cap | Body fields (in order) |
 |---|---|---|---|
@@ -298,6 +302,8 @@ control calls that are not built yet; until then they are unknown kinds.
 | 0xD0 | `WhereAmI` | C | — (the daemon reads the asking process from the local connection, never from the message) (`PROMOTE`) |
 | 0xD1 | `Here` | C | `session: SessionId`, `pane: PaneId` (`PROMOTE`) |
 | 0xD2 | `Nowhere` | C | — (`PROMOTE`) |
+| 0xD4 | `SharingStatusRequest` | C | — (`SHARING`) |
+| 0xD5 | `SharingStatus` | C | `socket: ShareSocket`, `accounts: Vec<ShareAccount>` (≤ 32; the accounts the daemon admits now) (`SHARING`) |
 | 0xE0 | `CommandsRequest` | C | `call: u32`, `pane: PaneId`, `after: u64` (only records with a larger id; 0 for all), `max: u16` (1 to 128; another value is answered `CallError`, it does not close) (`COMMANDS`) |
 | 0xE1 | `CommandsReply` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `marks: MarkLevel`, `at_prompt: bool`, `running: Option<u64>`, `oldest: u64`, `newest: u64` (both 0 when the pane keeps no record), `records: Vec<CommandRec>` (≤ 128, oldest first; `command` and `cwd` ≤ 4096 bytes each and ≤ 65 536 bytes over the whole reply) (`COMMANDS`) |
 | 0xE2 | `CallError` | C | `call: u32`, `name: Refusal`, `message: String` (≤ 256) (`COMMANDS`) |
@@ -399,6 +405,8 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `PaneCaptured` | daemon | — |
 | `ControlNotice` | daemon, to every attached client of the session that was granted `CONTROL`; never to a control attachment and never to a peer from another account | — |
 | `ControlKick` | an attached client that may manage the session (not a read-only one, not a peer from another account) | `Done`, then the daemon closes that control attachment's connection; `Error` with `NotFound` (no such control attachment in the client's session) or `Forbidden` |
+| `SharingStatusRequest` | admin; never a peer from another account, which is not granted the bit, and never a control connection | `SharingStatus`, or `Error{Forbidden}` for a peer that is no admin |
+| `SharingStatus` | daemon | — |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3);
 a peer from another account (section 4.3) never is.
@@ -661,6 +669,13 @@ connection closes.
 - `ControlTransport`: 0 `Local`, 1 `Ssh`, 2 `Tls`, 3 `Broker`
 - `ControlInfo`: `control: u64`, `label: String` (≤ 64; the caller's own words about itself, shown as a claim), `pid: Option<u32>`, `uid: Option<u32>` (both read from a local connection by the daemon), `transport: ControlTransport`, `rights: Rights`, `token: Option<String>` (≤ 64; a token's name, never the token), `opened_ms: u64`, `writes: u32`, `last_write_ms: Option<u64>`, `session_grants: u16`
 
+**Sharing** (feature `SHARING`). The owner of a daemon may let other
+accounts of the same machine attach through a second socket. What the
+daemon reports about it to the owner:
+- `ShareSocket`: 0 `Off` (no account is admitted, so there is no socket), 1 `Listening(path: String)` (≤ 1024), 2 `Failed(reason: String)` (≤ 256; the socket could not be made and nothing else was tried)
+- `ShareAccount`: `uid: u32`, `connections: u16` (its connections past their hello, attached or not), `attached: Vec<ShareAttachment>` (≤ 16)
+- `ShareAttachment`: `session: String` (≤ 64; a session name), `role: Role`, `pid: Option<u32>` (the connecting process as the kernel reported it; shown, never decided on), `since_ms: u64`
+
 When a capture has to leave rows out, `Tail` and `Command` drop the oldest
 and `Rows` drops the newest, and `truncated` is set. `Screen` returns the
 alternate screen when the pane shows it; the other three always read the
@@ -851,9 +866,11 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 15 | `PROMOTE` (window hand-over: the daemon has the local endpoint through which a window of the same user hands its running panes over; allows `WhereAmI`, `Here` and `Nowhere`) |
 | 16 | `COMMANDS` (command records: allows `CommandsRequest`, `CommandsReply` and `CallError`; a client granted it also receives the events `shell.prompt`, `shell.command_started` and `shell.command_ended` when its event filter names them or `shell.*`) |
 | 17 | `CONTROL` (the control calls: allows `ControlOpen`, `ControlOpened`, `PaneSend`, `PaneSent`, `PaneCapture`, `PaneCaptured`, `CallCancel`, `ControlNotice` and `ControlKick`, and `CallError` as their answer; a daemon whose owner turned the control calls off does not grant it) |
+| 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
 
 `features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
-bit 16 and bit 17 on every platform and bit 15 on Linux only, where the
-hand-over endpoint exists (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
+bit 16 and bit 17 on every platform, bit 15 on Linux only, where the
+hand-over endpoint exists, and bit 24 on Linux only, where the shared
+socket exists (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a
 channel-only client slot (mobile spec 18.1).
