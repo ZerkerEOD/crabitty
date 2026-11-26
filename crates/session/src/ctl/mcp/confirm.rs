@@ -55,7 +55,7 @@ fn shown(b: &[u8]) -> String {
 
 /// The question's text for a write.
 pub(crate) fn question(call: &Call) -> String {
-    let again = "A person at the session is asked again before anything is typed.";
+    let again = "Unless this server may already type into that pane without asking, a person at the session is asked again before anything is typed.";
     match call {
         Call::Send {
             text, paste, enter, ..
@@ -103,7 +103,7 @@ fn ask(key: &StateKey, now_ms: u64, tool: &str, args: &Value, call: &Call) -> De
                             "allow": {
                                 "type": "boolean",
                                 "title": "Allow",
-                                "description": "Allow this write. The session's own prompt still follows.",
+                                "description": "Allow this write. The session's own prompt still follows, unless this server may already type into that pane without asking.",
                                 "default": false,
                             },
                         },

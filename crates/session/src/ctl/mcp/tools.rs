@@ -314,7 +314,7 @@ pub(crate) fn list() -> Vec<Value> {
             input(
                 json!({
                     "target": target_schema(),
-                    "cursor": json!({ "type": "string", "maxLength": 62, "description": "The next of an earlier answer." }),
+                    "cursor": json!({ "type": "string", "maxLength": 62, "description": "The value of next in an earlier answer." }),
                     "from": { "enum": ["now", "screen", "oldest"], "default": "now", "description": "Without a cursor: now (only what comes from now on), screen (from the top of the screen) or oldest (the oldest row kept; needs read_history)." },
                     "wait_ms": int_range(0, u64::from(READ_WAIT_MAX_MS), "Wait this long for a new row; 0 answers at once."),
                     "max_rows": int_range(1, CAPTURE_ROWS_MAX as u64, "At most this many rows."),
@@ -424,7 +424,7 @@ pub(crate) fn list() -> Vec<Value> {
         tool(
             "pane_send",
             "Type into a pane",
-            "Types text into a pane, as keys or as a paste. Every write is shown to a person at the session with the exact text before anything is typed, and the person may refuse; the call waits while they decide, up to a minute. Refused writes: denied (the person said no), no_approver (nobody can be asked now), approval_timeout (nobody answered), held (the text repeats what the terminal showed a moment ago and nobody could allow it). Nothing is typed then; do not retry a refused write.",
+            "Types text into a pane, as keys or as a paste. Before anything is typed, a person at the session is shown the exact text and may refuse; the call waits while they decide, up to a minute. Nobody is asked when a person already allowed this server's writes to this pane for the session, or when the server opened with a token that may type without asking; a write that repeats what the terminal showed a moment ago is always asked. Refused writes: denied (the person said no), no_approver (nobody can be asked now), approval_timeout (nobody answered), held (the text repeats what the terminal showed a moment ago and nobody could allow it). Nothing is typed then; do not retry a refused write.",
             input(
                 json!({
                     "target": target_schema(),
@@ -447,7 +447,7 @@ pub(crate) fn list() -> Vec<Value> {
         tool(
             "pane_run",
             "Run a command",
-            "Types one command line at the shell prompt of a pane, waits for it to end and returns its exit code and output. The line is shown to a person at the session before it is typed, and the person may refuse; the call waits while they decide, up to a minute. It is refused when the shell is not at an empty prompt or a full-screen program is open; nothing is typed then. A command that does not end in time keeps running. Refusals as for pane_send; do not retry a refused write.",
+            "Types one command line at the shell prompt of a pane, waits for it to end and returns its exit code and output. Before the line is typed, a person at the session is shown it and may refuse, except where pane_send says nobody is asked; the call waits while they decide, up to a minute. It is refused when the shell is not at an empty prompt or a full-screen program is open; nothing is typed then. A command that does not end in time keeps running. Refusals as for pane_send; do not retry a refused write.",
             input(
                 json!({
                     "target": target_schema(),
@@ -604,14 +604,14 @@ pub(crate) fn read(name: &str, args: &Map<String, Value>) -> Result<Call, String
             let what = match what.unwrap_or("screen") {
                 "tail" => {
                     if record.is_some() {
-                        return Err("record: goes with what \"command\"".into());
+                        return Err("record: only with what \"command\"".into());
                     }
                     let rows = rows.ok_or("rows: what \"tail\" needs rows, from 1 to 2000")?;
                     CaptureKind::Tail(u32::try_from(rows).unwrap_or(1))
                 }
                 "command" => {
                     if rows.is_some() {
-                        return Err("rows: goes with what \"tail\"".into());
+                        return Err("rows: only with what \"tail\"".into());
                     }
                     CaptureKind::Command(
                         record.ok_or("record: what \"command\" needs the record's id")?,
@@ -619,10 +619,10 @@ pub(crate) fn read(name: &str, args: &Map<String, Value>) -> Result<Call, String
                 }
                 _ => {
                     if rows.is_some() {
-                        return Err("rows: goes with what \"tail\"".into());
+                        return Err("rows: only with what \"tail\"".into());
                     }
                     if record.is_some() {
-                        return Err("record: goes with what \"command\"".into());
+                        return Err("record: only with what \"command\"".into());
                     }
                     CaptureKind::Screen
                 }
@@ -638,13 +638,13 @@ pub(crate) fn read(name: &str, args: &Map<String, Value>) -> Result<Call, String
             let cursor = match args.get("cursor") {
                 None => None,
                 Some(Value::String(c)) => Some(parse_cursor(c).ok_or(
-                    "cursor: the next of an earlier answer, three numbers joined by dots",
+                    "cursor: the value of next in an earlier answer, three numbers joined by dots",
                 )?),
                 Some(_) => return Err("cursor: a string".into()),
             };
             let from = opt_word(args, "from", &["now", "screen", "oldest"])?;
             if cursor.is_some() && from.is_some() {
-                return Err("from: goes without a cursor".into());
+                return Err("from: only without a cursor".into());
             }
             let start = match from.unwrap_or("now") {
                 "screen" => ReadStart::Screen,
