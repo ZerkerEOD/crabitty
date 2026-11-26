@@ -263,7 +263,7 @@ impl Prompt {
             return "Allow this program to type? Read it first; keys work in a moment.".into();
         }
         if self.too_small {
-            return "d or Enter: deny   To allow, make the window larger first.".into();
+            return "d or Enter: deny   To allow, make the terminal larger first.".into();
         }
         if !self.seen_all {
             return "d or Enter: deny   To allow, read to the end first: Page Down or End".into();
@@ -411,18 +411,18 @@ fn replayed(from: u64, plugin: bool) -> String {
 }
 
 /// What the band says when it has no room for the text.
-const TOO_SMALL: &str = " A program asks to type into a pane. This window is too small to show what it \
-     would type, so it cannot be allowed here. Make the window larger, or press d to deny.";
+const TOO_SMALL: &str = " A program asks to type into a pane. This terminal is too small to show what it \
+     would type, so it cannot be allowed here. Make the terminal larger, or press d to deny.";
 
 /// What the band says for a plugin's write when it has no room for the
 /// text.
-const TOO_SMALL_PLUGIN: &str = " A plugin asks to type into a pane. This window is too small to show what it \
-     would type, so it cannot be allowed here. Make the window larger, or press d to deny.";
+const TOO_SMALL_PLUGIN: &str = " A plugin asks to type into a pane. This terminal is too small to show what it \
+     would type, so it cannot be allowed here. Make the terminal larger, or press d to deny.";
 
 /// What the band says for a token when it has no room for the text.
-const TOO_SMALL_MINT: &str = " A program asks for a token that types without asking. This window is too \
-     small to show what the token would allow, so it cannot be allowed here. Make the window \
-     larger, or press d to deny.";
+const TOO_SMALL_MINT: &str = " A program asks for a token that lets a program type without asking. This \
+     terminal is too small to show what the token would allow, so it cannot be allowed here. Make \
+     the terminal larger, or press d to deny.";
 
 /// What a person is asked to allow for a token: the name the program gave
 /// it (marked as the program's own, and with every character that is not
