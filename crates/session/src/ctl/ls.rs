@@ -70,7 +70,7 @@ pub(crate) fn json(sessions: &[SessionInfo], windows: &[WindowInfo]) -> String {
 }
 
 /// [`json`], and with `panes` (`ls --panes`) each listed session's panes:
-/// `"panes":[{"tab":1,"tab_id":7,"pane":2,"id":12}]`, the positions a
+/// `"positions":[{"tab":1,"tab_id":7,"pane":2,"id":12}]`, the positions a
 /// control target names them by (the walk of `control::walk`).
 pub(crate) fn json_with(
     sessions: &[SessionInfo],
@@ -107,7 +107,7 @@ pub(crate) fn json_with(
             s.dormant, s.tmux
         );
         if let Some(list) = panes.and_then(|m| m.get(&s.id.0)) {
-            o.push_str(",\"panes\":[");
+            o.push_str(",\"positions\":[");
             for (i, p) in list.iter().enumerate() {
                 if i > 0 {
                     o.push(',');

@@ -481,6 +481,7 @@ fn the_schema_files_are_json_schemas() {
         ("commands", super::commands::SCHEMA),
         ("token", super::token::SCHEMA),
         ("error", control::ERROR_SCHEMA),
+        ("ls", super::ls::SCHEMA),
     ] {
         let v: serde_json::Value =
             serde_json::from_str(s).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -988,7 +989,7 @@ fn ls_panes_names_the_positions_a_target_names() {
     let out = String::from_utf8_lossy(&out).into_owned();
     assert_eq!(code, 0, "{out}{}", String::from_utf8_lossy(&err));
     let v = valid(super::ls::SCHEMA, &out);
-    let panes = &v["sessions"][0]["panes"];
+    let panes = &v["sessions"][0]["positions"];
     assert_eq!(panes[0]["tab"], 1);
     assert_eq!(panes[0]["pane"], 1);
     assert_eq!(panes[0]["id"], p.0);

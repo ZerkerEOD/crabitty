@@ -28,7 +28,7 @@
           "dormant": { "type": "boolean", "description": "Saved but not running (listed with --all)." },
           "tmux": { "type": "boolean", "description": "An adopted tmux session." },
           "kind": { "const": "session" },
-          "panes": {
+          "positions": {
             "type": "array",
             "description": "With --panes only: the session's panes in the order of its tabs and, within a tab, of a walk of its split tree, first child first. tab and pane are the positions a control target (SESSION:TAB.PANE) names; tab_id and id are the @ID and %ID forms.",
             "items": {
