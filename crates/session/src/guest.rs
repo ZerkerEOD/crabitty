@@ -18,13 +18,13 @@ use crabitty_session_client::guest::GuestDialer;
 use crabitty_session_client::{Connection, HelloOptions, Timing};
 
 /// The one refusal for every case without a hello.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn refusal(name: &str) -> String {
     crabitty_session_client::guest::refusal(name)
 }
 
 /// The uid of the account `name` (`#N` is the number).
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn owner_uid(name: &str, lookup: &Lookup) -> Result<u32, String> {
     crabitty_session_client::guest::owner_uid(name, lookup)
 }
