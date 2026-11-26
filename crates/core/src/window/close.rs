@@ -83,7 +83,7 @@ pub struct CloseState {
     /// The session's name, or the one the window's session would get.
     name: String,
     /// The command that attaches to it.
-    attach: String,
+    pub(super) attach: String,
     /// A program runs in a pane that is shown.
     running: bool,
     /// The running parked tasks' titles.

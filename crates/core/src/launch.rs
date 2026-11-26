@@ -2899,6 +2899,7 @@ mod session_tests {
                 independent: true,
                 paired: None,
                 via: None,
+                of: None,
             }
         );
         let n = ok(&["new", "-s", "x", "--window"]).window().unwrap();
