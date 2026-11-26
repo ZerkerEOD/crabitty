@@ -278,6 +278,70 @@ mod tests {
         assert!(b.granted().is_empty());
     }
 
+    /// The bundled agents plugin's manifest as shipped.
+    const AGENTS: &str = include_str!("../../../plugins/agents/plugin.toml");
+
+    #[test]
+    fn the_bundled_agents_plugin_holds_the_commands_and_the_rows_without_a_question() {
+        let m = Manifest::parse(AGENTS.as_bytes()).unwrap();
+        assert_eq!(m.kind, PluginKind::Service);
+        for cap in [Capability::TerminalCommands, Capability::ScrollbackRead] {
+            assert!(m.capabilities.contains(&cap), "{cap}");
+            // Owner choice 12: a bundled plugin's declaration is its grant
+            // (`Capability::grant`: bundled is `Declared`), so nothing is
+            // asked and `grants.toml` needs no entry.
+            assert_eq!(cap.grant(TrustLevel::Bundled, m.kind), GrantMode::Declared);
+        }
+        let g = GrantSet::compute(&m, TrustLevel::Bundled, &[]);
+        assert_eq!(g.check(&Capability::TerminalCommands), Check::Granted);
+        assert_eq!(g.check(&Capability::ScrollbackRead), Check::Granted);
+        assert_eq!(g.pty_write(false), Check::Granted);
+        // Shown with the indicator like the other high-risk ones.
+        let lit = g.indicator_capabilities();
+        assert!(lit.contains("terminal.commands") && lit.contains("scrollback.read"));
+    }
+
+    #[test]
+    fn a_plugin_that_is_not_bundled_whose_manifest_grows_is_asked_for_each() {
+        let old = manifest(&["terminal.info"], "service");
+        let new = manifest(
+            &["terminal.info", "terminal.commands", "scrollback.read"],
+            "service",
+        );
+        let grown = new.new_capabilities(&old);
+        assert_eq!(
+            grown,
+            [Capability::TerminalCommands, Capability::ScrollbackRead]
+        );
+        for trust in [
+            TrustLevel::Trusted,
+            TrustLevel::Signed,
+            TrustLevel::Unsigned,
+        ] {
+            for cap in &grown {
+                // Each needs its own yes at the update (the tool's consent
+                // asks for every new capability of this mode).
+                assert_eq!(
+                    cap.grant(trust, new.kind),
+                    GrantMode::Individual,
+                    "{trust:?}"
+                );
+            }
+            // Until the person said yes, the host refuses both.
+            let g = GrantSet::compute(&new, trust, &old.capabilities);
+            assert_eq!(
+                g.check(&Capability::TerminalCommands),
+                Check::Denied("terminal.commands".into())
+            );
+            assert_eq!(
+                g.check(&Capability::ScrollbackRead),
+                Check::Denied("scrollback.read".into())
+            );
+            let g = GrantSet::compute(&new, trust, &new.capabilities);
+            assert_eq!(g.check(&Capability::ScrollbackRead), Check::Granted);
+        }
+    }
+
     #[test]
     fn pane_open_scopes() {
         let m = manifest(&["pane.open:ssh"], "component");

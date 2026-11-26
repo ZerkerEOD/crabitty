@@ -17,9 +17,14 @@ activation = ["onHook:claude", "onHook:codex", "onChannel:agents", "onSession"]
 # - `process.spawn:claude` (a session listing through the CLI) is not
 #   declared: the broker has no argument rules for `claude` yet.
 # fs.write is used only by "install hooks" after the user confirmed the diff.
+# terminal.commands and scrollback.read let it see a pane's commands and
+# read its rows; a write that repeats text it (or any program) was just
+# shown is held for a person by the session daemon (see the README).
 capabilities = [
   "terminal.info",
   "terminal.processes",
+  "terminal.commands",
+  "scrollback.read",
   "pty.write:any",
   "pane.open:claude,codex",
   "fs.read:~/.claude/projects/*,~/.claude/projects/*/*.jsonl,~/.codex/sessions/*,~/.codex/sessions/*/*,~/.codex/sessions/*/*/*,~/.codex/sessions/*/*/*/rollout-*.jsonl,~/.claude/settings.json,~/.codex/config.toml",
