@@ -68,7 +68,7 @@ impl TokenValue {
             return None;
         }
         let mut out = [0u8; TOKEN_BYTES];
-        for (o, pair) in out.iter_mut().zip(digits.chunks_exact(2)) {
+        for (o, pair) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
             *o = (nibble(pair[0])? << 4) | nibble(pair[1])?;
         }
         Some(Self(out))

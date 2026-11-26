@@ -137,7 +137,7 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = [0u8; 32];
-    for (o, pair) in out.iter_mut().zip(b.chunks_exact(2)) {
+    for (o, pair) in out.iter_mut().zip(b.as_chunks::<2>().0) {
         let s = std::str::from_utf8(pair).ok()?;
         *o = u8::from_str_radix(s, 16).ok()?;
     }
