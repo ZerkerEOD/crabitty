@@ -561,6 +561,23 @@ fn refused(c: &mut Connection, m: ControlMsg) -> (ErrorCode, String) {
     }
 }
 
+/// What the daemon answers an attach to `name` on a new connection.
+fn attach_error(owner: u32, name: &str) -> (ErrorCode, String) {
+    let c = shared(owner).expect("hello");
+    match c.attach(
+        AttachRequest {
+            kind: AttachKind::Existing(SessionTarget::Name(name.into())),
+            params: attach_params(80, 24),
+            detach_others: false,
+        },
+        Arc::new(NoWake),
+    ) {
+        Err(ClientError::Daemon { code, message }) => (code, message),
+        Err(e) => panic!("attach {name}: {e:?}"),
+        Ok(_) => panic!("attach {name} was let in"),
+    }
+}
+
 /// The admin operations, each refused.
 fn admin_refused(c: &mut Connection) {
     let w = || SessionTarget::Name("work".into());
@@ -687,20 +704,8 @@ fn guest_step() {
                 .collect();
             assert_eq!(names, ["work"]);
             admin_refused(&mut c);
-            let outside = refused(
-                &mut c,
-                ControlMsg::Attach {
-                    target: SessionTarget::Name("secret".into()),
-                    params: attach_params(80, 24),
-                },
-            );
-            let missing = refused(
-                &mut c,
-                ControlMsg::Attach {
-                    target: SessionTarget::Name("missing".into()),
-                    params: attach_params(80, 24),
-                },
-            );
+            let outside = attach_error(owner, "secret");
+            let missing = attach_error(owner, "missing");
             assert_eq!(outside, missing, "outside the scope and missing differ");
             let (link, pane) = attach_work(c);
             if let Some(sink) = link.input_sink(pane) {
