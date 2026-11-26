@@ -82,3 +82,10 @@ path = "fuzz_targets/zstd_bounded.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "token_text"
+path = "fuzz_targets/token_text.rs"
+test = false
+doc = false
+bench = false

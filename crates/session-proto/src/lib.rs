@@ -37,6 +37,7 @@ pub mod sharing;
 pub mod fuzz;
 pub mod records;
 pub mod text;
+pub mod token;
 
 #[cfg(feature = "codec")]
 mod codec;
@@ -215,7 +216,8 @@ pub mod features {
     /// `CallCancel`, and for attached clients the list of
     /// control attachments (`ControlNotice`), `ControlKick` and the
     /// approval prompt (`ApprovalRequest`, `ApprovalAnswer`,
-    /// `ApprovalClosed`). `CallError` may be sent under this bit or under
+    /// `ApprovalClosed`), and the tokens (`TokenMint`, `TokenMinted`,
+    /// `TokenList`, `TokenListed`, `TokenRevoke`). `CallError` may be sent under this bit or under
     /// [`COMMANDS`]. A daemon whose owner turned the control calls off does
     /// not offer the bit. An attached client offers it only when it can
     /// show the approval prompt to a person: a client that offers it may be

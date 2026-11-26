@@ -527,6 +527,10 @@ pub fn client_may_send(m: &Message) -> bool {
             // A person's answer to a program's write (the actor counts it
             // only from the client that was asked).
             | ControlMsg::ApprovalAnswer { .. }
+            // Tokens (the actor checks who asks).
+            | ControlMsg::TokenMint { .. }
+            | ControlMsg::TokenList
+            | ControlMsg::TokenRevoke { .. }
             // The owner asks for the state of sharing with other accounts.
             | ControlMsg::SharingStatusRequest => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
@@ -595,6 +599,8 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::PaneRan { .. }
             | ControlMsg::ApprovalRequest { .. }
             | ControlMsg::ApprovalClosed { .. }
+            | ControlMsg::TokenMinted { .. }
+            | ControlMsg::TokenListed { .. }
             | ControlMsg::ControlNotice { .. }
             | ControlMsg::SharingStatus { .. }
             | ControlMsg::Roster { .. } => false,
@@ -748,6 +754,10 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneWait { .. }
         | ControlMsg::PaneRun { .. }
         | ControlMsg::ControlKick { .. }
+        // Tokens: the owner's own, never a guest's to make, see or end.
+        | ControlMsg::TokenMint { .. }
+        | ControlMsg::TokenList
+        | ControlMsg::TokenRevoke { .. }
         // Who else the owner shares with: the owner's to know.
         | ControlMsg::SharingStatusRequest => false,
         // Devices, services and sync.
@@ -829,6 +839,8 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneRan { .. }
         | ControlMsg::ApprovalRequest { .. }
         | ControlMsg::ApprovalClosed { .. }
+        | ControlMsg::TokenMinted { .. }
+        | ControlMsg::TokenListed { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
         | ControlMsg::Roster { .. }
@@ -933,6 +945,10 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::TmuxPane { .. }
         | ControlMsg::WhereAmI
         | ControlMsg::ControlKick { .. }
+        // A token cannot make, list or end a token.
+        | ControlMsg::TokenMint { .. }
+        | ControlMsg::TokenList
+        | ControlMsg::TokenRevoke { .. }
         | ControlMsg::SharingStatusRequest
         | ControlMsg::PairRequest { .. }
         | ControlMsg::InviteCreate { .. }
@@ -1011,6 +1027,8 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneRan { .. }
         | ControlMsg::ApprovalRequest { .. }
         | ControlMsg::ApprovalClosed { .. }
+        | ControlMsg::TokenMinted { .. }
+        | ControlMsg::TokenListed { .. }
         | ControlMsg::ControlNotice { .. }
         | ControlMsg::SharingStatus { .. }
         | ControlMsg::Roster { .. }
@@ -1153,6 +1171,9 @@ pub fn guest_may_receive(m: &Message) -> bool {
             // A program's write that a person of the owner allows.
             | ControlMsg::ApprovalRequest { .. }
             | ControlMsg::ApprovalClosed { .. }
+            // The owner's tokens.
+            | ControlMsg::TokenMinted { .. }
+            | ControlMsg::TokenListed { .. }
             // Who else the owner shares with.
             | ControlMsg::SharingStatus { .. } => false,
             // Devices, services and sync: answers and pushes.
@@ -1232,6 +1253,9 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::PaneWait { .. }
             | ControlMsg::PaneRun { .. }
             | ControlMsg::ControlKick { .. }
+            | ControlMsg::TokenMint { .. }
+            | ControlMsg::TokenList
+            | ControlMsg::TokenRevoke { .. }
             | ControlMsg::SharingStatusRequest
             | ControlMsg::PairRequest { .. }
             | ControlMsg::InviteCreate { .. }

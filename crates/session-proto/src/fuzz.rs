@@ -195,3 +195,32 @@ pub fn zstd_bounded(data: &[u8]) {
         assert_eq!(back, out);
     }
 }
+
+/// A token's text form (session-control 6.2) and the mint prompt's
+/// bytes: whatever is parsed prints back to the same text, the text is
+/// always `ct1-` and 64 lower-case digits, and a mint prompt that decodes
+/// encodes to the same bytes.
+pub fn token_text(data: &[u8]) {
+    use crate::token::{TOKEN_PREFIX, TOKEN_TEXT_LEN, TokenValue};
+    if let Ok(s) = std::str::from_utf8(data) {
+        for parsed in [TokenValue::parse(s), TokenValue::parse_line(s)]
+            .into_iter()
+            .flatten()
+        {
+            let t = parsed.text();
+            assert_eq!(t.len(), TOKEN_TEXT_LEN);
+            assert!(t.starts_with(TOKEN_PREFIX));
+            assert!(
+                t[TOKEN_PREFIX.len()..]
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            );
+            assert_eq!(TokenValue::parse(&t).as_ref(), Some(&parsed));
+            assert!(!format!("{parsed:?}").contains(&t[TOKEN_PREFIX.len()..]));
+        }
+        let _ = crate::control::token_name_ok(s);
+    }
+    if let Some(a) = crate::control::MintAsk::decode(data) {
+        assert_eq!(a.encode(), data);
+    }
+}

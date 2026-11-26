@@ -181,6 +181,11 @@ const MAY_NOT_SEND: &[&str] = &[
     "ApprovalClosed",
     "ControlNotice",
     "ControlKick",
+    "TokenMint",
+    "TokenMinted",
+    "TokenList",
+    "TokenListed",
+    "TokenRevoke",
     "SharingStatusRequest",
     "SharingStatus",
     "Roster",
@@ -369,6 +374,11 @@ const IS_NEVER_SENT: &[&str] = &[
     "ApprovalClosed",
     "ControlNotice",
     "ControlKick",
+    "TokenMint",
+    "TokenMinted",
+    "TokenList",
+    "TokenListed",
+    "TokenRevoke",
     "SharingStatusRequest",
     "SharingStatus",
     "Input",
@@ -525,6 +535,16 @@ fn the_two_directions_fit_together() {
     assert!(MAY_NOT_SEND.contains(&"ApprovalAnswer"));
     // Nor may a control connection: it never answers a prompt.
     assert!(!CONTROL_MAY_SEND.contains(&"ApprovalAnswer"));
+    // Tokens are the owner's: a guest and a control connection neither
+    // make, list nor end one, and a guest is never sent one or a list.
+    for name in ["TokenMint", "TokenList", "TokenRevoke"] {
+        assert!(MAY_NOT_SEND.contains(&name), "{name}");
+        assert!(!CONTROL_MAY_SEND.contains(&name), "{name}");
+    }
+    for name in ["TokenMinted", "TokenListed"] {
+        assert!(IS_NEVER_SENT.contains(&name), "{name}");
+        assert!(!CONTROL_MAY_SEND.contains(&name), "{name}");
+    }
 }
 
 #[test]

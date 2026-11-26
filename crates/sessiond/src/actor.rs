@@ -35,6 +35,7 @@ use crabitty_session_proto::msg::{
     AttachParams, ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, GoneReason, Message,
     PaneHeader, Role, SessionTarget, Subscription, ViewMode,
 };
+use crabitty_session_proto::token::TokenValue;
 use crabitty_session_proto::{features, text};
 use crabitty_session_transport::{PeerInfo, PeerKind, Scope};
 use crabitty_vt_core::Event;
@@ -708,6 +709,7 @@ impl Actor {
             ActorMsg::Plugin(m) => self.plugin_msg(m),
             ActorMsg::ConfigReloaded => self.config_reloaded(),
             ActorMsg::ControlSettings(s) => self.control_settings(s),
+            ActorMsg::TokenStore(d) => self.token_store_done(d),
             ActorMsg::Sharing(u) => self.share_update(u),
             ActorMsg::GuestRefused(conn, kind) => self.share_refusal(conn, kind),
             ActorMsg::Tmux(sid, e) => self.tmux_event(sid, e),
@@ -1275,6 +1277,11 @@ impl Actor {
         if !self.control_gate(conn, &c) {
             return;
         }
+        // A request that needs the token table waits until it was read
+        // (read the first time one is needed).
+        let Some(c) = self.tokens_park(conn, c) else {
+            return;
+        };
         match c {
             ControlMsg::Ping { nonce } => {
                 self.send(conn, ControlMsg::Pong { nonce });
@@ -1471,7 +1478,13 @@ impl Actor {
                 token,
                 want,
                 label,
-            } => self.control_open(conn, &session, token.is_some(), want, &label),
+            } => self.control_open(
+                conn,
+                &session,
+                token.as_ref().map(TokenValue::bytes),
+                want,
+                &label,
+            ),
             ControlMsg::PaneSend {
                 call,
                 pane,
@@ -1512,6 +1525,15 @@ impl Actor {
             ControlMsg::CallCancel { call } => self.call_cancel(conn, call),
             ControlMsg::ApprovalAnswer { id, choice } => self.approval_answer(conn, id, choice),
             ControlMsg::ControlKick { control } => self.control_kick(conn, control),
+            // Tokens (session-control 6.2).
+            ControlMsg::TokenMint {
+                name,
+                rights,
+                session,
+                life_s,
+            } => self.token_mint(conn, name, rights, session, life_s),
+            ControlMsg::TokenList => self.token_list(conn),
+            ControlMsg::TokenRevoke { name } => self.token_revoke(conn, &name),
             // Sharing with other accounts: the owner's status.
             ControlMsg::SharingStatusRequest => self.share_status(conn),
             // Stream-lane requests are WP-STREAM's; they never need the

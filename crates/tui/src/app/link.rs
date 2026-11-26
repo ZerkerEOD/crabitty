@@ -201,7 +201,7 @@ pub enum Allow {
 }
 
 /// How a program asks to write (`ApprovalKind`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApprovalWhat {
     /// Bytes as they are.
     Raw,
@@ -209,6 +209,17 @@ pub enum ApprovalWhat {
     Paste,
     /// A command line typed at the shell's prompt.
     Run,
+    /// A token that types without asking (`MintToken`); the view's
+    /// `token` is the name the program gave it.
+    Mint {
+        /// What it would hold, in plain words.
+        rights: String,
+        /// The one session it would type into (sanitised); `None` for
+        /// any session.
+        session: Option<String>,
+        /// When it would end, as a date and a time of day.
+        until: String,
+    },
 }
 
 /// A program's write that a person has to allow (`ApprovalRequest`).

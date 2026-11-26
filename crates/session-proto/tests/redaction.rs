@@ -9,6 +9,7 @@ use crabitty_session_proto::msg::{
     Area, AttachParams, BrokerRoute, ControlMsg, DeviceRole, DialTarget, PairTarget, Platform,
     Presence, Role, ServiceKind, SessionTarget, Subscription, ViewMode, WatchGranted,
 };
+use crabitty_session_proto::token::TokenValue;
 
 /// Distinct, non-repeating bytes for canary `n` (no 8-byte window occurs
 /// anywhere else in a message).
@@ -219,6 +220,18 @@ fn secret_messages(c: &mut Canaries) -> Vec<ControlMsg> {
             target: SessionTarget::Name("s".into()),
             params: params(c),
         },
+        // Control tokens: redacted by their type, whatever the field.
+        C::ControlOpen {
+            session: SessionTarget::Name("s".into()),
+            token: Some(TokenValue::from_bytes(c.a::<32>(40))),
+            want: crabitty_session_proto::control::Rights(1),
+            label: "a bot".into(),
+        },
+        C::TokenMinted {
+            name: "build-bot".into(),
+            token: TokenValue::from_bytes(c.a::<32>(41)),
+            expires_ms: 1,
+        },
     ]
 }
 
@@ -271,6 +284,39 @@ fn the_canary_search_finds_what_it_looks_for() {
     let hex: String = b[10..18].iter().map(|x| format!("{x:02x}")).collect();
     assert!(found(&hex));
     assert!(!found("nothing secret here"));
+}
+
+/// A token's name is not secret: it stays readable where a token's value
+/// would not be.
+#[test]
+fn a_token_name_stays_readable() {
+    let m = ControlMsg::ApprovalRequest {
+        id: 1,
+        control: 2,
+        label: "a bot".into(),
+        pid: None,
+        uid: None,
+        transport: crabitty_session_proto::control::ControlTransport::Local,
+        token: Some("build-bot".into()),
+        pane: None,
+        kind: crabitty_session_proto::control::ApprovalKind::MintToken,
+        bytes: Vec::new(),
+        sha256: [0; 32],
+        replay_of: None,
+        may_grant: false,
+        expires_ms: 0,
+    };
+    assert!(format!("{m:?}").contains("token: Some(\"build-bot\")"));
+    let m = ControlMsg::TokenMinted {
+        name: "build-bot".into(),
+        token: TokenValue::from_bytes([0xAB; 32]),
+        expires_ms: 0,
+    };
+    let out = format!("{m:?}");
+    assert!(
+        out.contains("name: \"build-bot\", token: <redacted>"),
+        "{out}"
+    );
 }
 
 /// What is not secret stays readable: names, ids, URLs without userinfo,
