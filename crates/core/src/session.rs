@@ -434,6 +434,17 @@ pub enum AttachTarget {
         /// tmux session; `None`: tmux's default.
         session: Option<String>,
     },
+    /// A session another account of this machine shares with this one,
+    /// through that account's shared socket (`attach --of OWNER --window`,
+    /// the session picker's "Sessions of another account…"). Never a new
+    /// session; no daemon is started, this account's own included.
+    Guest {
+        /// The account as it was asked for: a name, or `#` and a uid.
+        owner: String,
+        /// Session name or prefix, among the ones the account shares with
+        /// this one; `None`: the most recent of those.
+        session: Option<String>,
+    },
 }
 
 /// Creates links (spec 3.1); made by the GUI executable and handed to the
@@ -466,6 +477,14 @@ pub trait SessionConnector: Send + Sync {
     ) -> Result<Vec<SessionInfo>, String> {
         let _ = (daemon, via);
         Err("paired hosts are not available in this build".into())
+    }
+    /// Lists the sessions the account `owner` (a name, or `#N`) shares with
+    /// this one, through its shared socket (session sharing). Every
+    /// failure before the daemon answers is one sentence that tells no
+    /// more (whether it shares at all, runs at all).
+    fn list_of(&self, owner: &str) -> Result<Vec<SessionInfo>, String> {
+        let _ = owner;
+        Err("sessions of another account are not available in this build".into())
     }
     /// Attaches. Returns at once with a link in the `Connecting` state, or
     /// an error that needs no network to find (a bad alias).

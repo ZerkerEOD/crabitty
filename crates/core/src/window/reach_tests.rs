@@ -694,6 +694,8 @@ fn a_request_for_a_sessions_window_may_mean_an_open_window_of_that_name() {
     };
     assert_eq!(means(&with(|s| s.host = Some("build".into()))), None);
     assert_eq!(means(&with(|s| s.paired = Some("phone".into()))), None);
+    // Nor another account's session of that name.
+    assert_eq!(means(&with(|s| s.of = Some("dana".into()))), None);
     assert_eq!(means(&with(|s| s.tmux = true)), None);
     assert_eq!(means(&with(|s| s.new = true)), None);
     assert_eq!(means(&with(|s| s.session = None)), None);
