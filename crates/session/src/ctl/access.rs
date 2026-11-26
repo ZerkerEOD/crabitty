@@ -19,8 +19,9 @@
 //! never moved to another file behind the owner's back.
 //!
 //! What the session daemon does with the list (who is attached, the
-//! shared socket) comes from [`sharing_status`], which a later version of
-//! the daemon answers; until then the commands say so.
+//! shared socket) comes from [`sharing_status`]: `ls` shows it, `allow`
+//! says when the socket is not working, `deny` how many connections the
+//! daemon closed. A daemon that does not report it is said to be one.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -234,8 +235,8 @@ pub(crate) fn run(
             role,
             sessions,
             yes,
-        } => allow(env, own_uid, json, con, user, *role, sessions, *yes),
-        Op::Deny { user, sessions } => deny(env, own_uid, json, con, user, sessions),
+        } => allow(env, own_uid, json, c, con, user, *role, sessions, *yes),
+        Op::Deny { user, sessions } => deny(env, own_uid, json, c, con, user, sessions),
     }
 }
 
@@ -402,7 +403,6 @@ fn save(place: &Place, list: &[SharedAccount]) -> Result<(), String> {
 
 /// The shared socket as the daemon reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // built by `sharing_status` once the daemon answers
 pub(crate) enum SocketState {
     /// Listening at this path.
     Listening(String),
@@ -414,7 +414,6 @@ pub(crate) enum SocketState {
 
 /// One attachment of another account.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // built by `sharing_status` once the daemon answers
 pub(crate) struct Attachment {
     pub session: String,
     pub role: ShareRole,
@@ -424,11 +423,12 @@ pub(crate) struct Attachment {
 
 /// What the daemon reports about sharing.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // built by `sharing_status` once the daemon answers
 pub(crate) struct SharingStatus {
     pub socket: SocketState,
     /// The attachments of each uid; a uid that is not here has none.
     pub attached: Vec<(u32, Vec<Attachment>)>,
+    /// The connections of each uid, attached or not.
+    pub connections: Vec<(u32, u16)>,
 }
 
 impl SharingStatus {
@@ -437,15 +437,69 @@ impl SharingStatus {
             .map(|(_, a)| a.clone())
             .unwrap_or_default()
     }
+
+    /// The connections of `uid`.
+    fn connections_of(&self, uid: u32) -> u16 {
+        self.connections
+            .iter()
+            .find(|(x, _)| *x == uid)
+            .map_or(0, |(_, n)| *n)
+    }
 }
 
-/// The daemon's sharing state over the private socket. The daemon of this
-/// version has no request for it, so the answer is always `None`; the
-/// version that adds the request fills this in, and nothing else here has
-/// to change.
+/// The daemon's sharing state over the private socket; `None` when the
+/// daemon does not report it (an older daemon, or one that refused).
 pub(crate) fn sharing_status(d: &mut dyn Daemon) -> Option<SharingStatus> {
-    let _ = d;
-    None
+    use crabitty_session_proto::sharing::ShareSocket;
+    let (socket, accounts) = d.sharing_status().ok()?;
+    let socket = match socket {
+        ShareSocket::Off => SocketState::Off,
+        ShareSocket::Listening { path } => SocketState::Listening(path),
+        ShareSocket::Failed { reason } => SocketState::Failed(reason),
+    };
+    let role = |r: crabitty_session_proto::msg::Role| match r {
+        crabitty_session_proto::msg::Role::ReadOnly => ShareRole::ReadOnly,
+        crabitty_session_proto::msg::Role::ReadWrite => ShareRole::ReadWrite,
+    };
+    Some(SharingStatus {
+        socket,
+        attached: accounts
+            .iter()
+            .map(|a| {
+                let list = a
+                    .attached
+                    .iter()
+                    .map(|x| Attachment {
+                        session: x.session.clone(),
+                        role: role(x.role),
+                        pid: x.pid,
+                        since_ms: x.since_ms,
+                    })
+                    .collect();
+                (a.uid, list)
+            })
+            .collect(),
+        connections: accounts.iter().map(|a| (a.uid, a.connections)).collect(),
+    })
+}
+
+/// How long `allow` and `deny` wait for the daemon to apply what they
+/// wrote (the daemon reloads its configuration on its own).
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Asks the running daemon (never starting one) until `done` holds or
+/// [`SETTLE`] has passed; the last report, or `None` without a daemon that
+/// reports sharing.
+fn settle(c: &dyn Connect, done: &dyn Fn(&SharingStatus) -> bool) -> Option<SharingStatus> {
+    let until = std::time::Instant::now() + SETTLE;
+    let mut d = c.connect(None, false).ok()?;
+    loop {
+        let s = sharing_status(&mut *d)?;
+        if done(&s) || std::time::Instant::now() >= until {
+            return Some(s);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// What could be learnt from the local daemon.
@@ -577,10 +631,12 @@ fn read_answer(con: &mut Console<'_>) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn allow(
     env: &Env<'_>,
     own_uid: u32,
     json: bool,
+    c: &dyn Connect,
     con: &mut Console<'_>,
     user: &str,
     role: Option<ShareRole>,
@@ -749,6 +805,16 @@ fn allow(
         );
         return exit_code::SUCCESS;
     }
+    // When a daemon runs: once it has the account in force (or after a
+    // while), whether its shared socket works.
+    let live = if changed {
+        settle(c, &|s| {
+            matches!(s.socket, SocketState::Failed(_))
+                || s.connections.iter().any(|(u, _)| *u == uid)
+        })
+    } else {
+        settle(c, &|_| true)
+    };
     let out = &mut *con.out;
     if !changed {
         let _ = writeln!(out, "Nothing changed.");
@@ -772,6 +838,17 @@ fn allow(
             out,
             "Sharing stops when you log out of this machine. `loginctl enable-linger` keeps \
              your sessions running."
+        );
+    }
+    if let Some(SharingStatus {
+        socket: SocketState::Failed(reason),
+        ..
+    }) = &live
+    {
+        let _ = writeln!(
+            out,
+            "Saved, but sharing is not working: {}",
+            common::clean(reason)
         );
     }
     exit_code::SUCCESS
@@ -799,6 +876,7 @@ fn deny(
     env: &Env<'_>,
     own_uid: u32,
     json: bool,
+    c: &dyn Connect,
     con: &mut Console<'_>,
     user: &str,
     sessions: &[String],
@@ -851,6 +929,10 @@ fn deny(
         return nothing(con, None, &format!("{user} is not on the list."));
     };
     let old = place.list[at].clone();
+    // The daemon's count before the change, to say how many connections
+    // it closed.
+    let uid = env.lookup.resolve(user).ok().flatten();
+    let before = uid.and_then(|_| settle(c, &|_| true));
     let mut list = place.list.clone();
     let mut kept: Option<SharedAccount> = None;
     let mut missing: Vec<String> = Vec::new();
@@ -953,15 +1035,35 @@ fn deny(
             ),
         );
     }
+    // Until the daemon has closed what it must (or after a while): its
+    // count after.
+    let closed = match (uid, &before) {
+        (Some(uid), Some(b)) => {
+            let gone = |s: &SharingStatus| match &kept {
+                None => s.connections_of(uid) == 0,
+                Some(_) => s
+                    .of(Some(uid))
+                    .iter()
+                    .all(|a| !removed.contains(&a.session)),
+            };
+            settle(c, &gone).map(|a| b.connections_of(uid).saturating_sub(a.connections_of(uid)))
+        }
+        _ => None,
+    };
+    let count = match closed {
+        Some(1) => " 1 connection closed.".to_owned(),
+        Some(n) => format!(" {n} connections closed."),
+        None => String::new(),
+    };
     let out = &mut *con.out;
     match &kept {
         None => {
-            let _ = writeln!(out, "{user} no longer has access.");
+            let _ = writeln!(out, "{user} no longer has access.{count}");
         }
         Some(e) => {
             let _ = writeln!(
                 out,
-                "{user} can no longer attach to these sessions: {}.",
+                "{user} can no longer attach to these sessions: {}.{count}",
                 names(&removed)
             );
             let _ = writeln!(out, "{}", can(e, "still "));
@@ -1129,8 +1231,11 @@ fn table(out: &mut dyn std::io::Write, rows: &[ResolvedAccount], status: Option<
 mod tests {
     use std::path::Path;
 
+    use super::super::pair::common::ShareState;
     use super::super::pair::common::testing::{Fake, FakeConnect, Io, words};
     use super::*;
+    use crabitty_session_proto::msg::Role;
+    use crabitty_session_proto::sharing::{ShareAccount, ShareAttachment, ShareSocket};
 
     const PASSWD: &str = "\
 root:x:0:0::/root:/bin/sh
@@ -1886,16 +1991,63 @@ toor:x:0:0::/root:/bin/sh
         }
     }
 
+    fn report(socket: ShareSocket, accounts: &[(u32, u16, &[&str])]) -> ShareState {
+        let accounts = accounts
+            .iter()
+            .map(|(uid, connections, sessions)| ShareAccount {
+                uid: *uid,
+                connections: *connections,
+                attached: sessions
+                    .iter()
+                    .map(|s| ShareAttachment {
+                        session: (*s).into(),
+                        role: Role::ReadOnly,
+                        pid: Some(4242),
+                        since_ms: 7,
+                    })
+                    .collect(),
+            })
+            .collect();
+        (socket, accounts)
+    }
+
+    fn reporting(states: Vec<ShareState>) -> FakeConnect {
+        let f = Fake::default();
+        f.sharing.borrow_mut().extend(states);
+        FakeConnect::new(f)
+    }
+
     #[test]
-    fn the_seam_reports_nothing_yet() {
-        // The daemon of this version has no sharing request: a connection
-        // gives nothing, and nothing is sent on it.
+    fn the_seam_reads_the_daemons_report() {
+        // A daemon that does not know the request: nothing, and `ls` says
+        // the daemon does not report.
         let f = Fake::default();
         let mut d: Box<dyn Daemon> = Box::new(f.clone());
         assert_eq!(sharing_status(&mut *d), None);
-        assert!(f.log.borrow().is_empty());
         assert_eq!(probe(&no_daemon()), Live::NotRunning);
         assert_eq!(probe(&FakeConnect::new(Fake::default())), Live::Silent);
+        // A daemon that does: its report, mapped.
+        let c = reporting(vec![report(
+            ShareSocket::Listening {
+                path: "/tmp/x/s".into(),
+            },
+            &[(1001, 2, &["build"]), (1002, 0, &[])],
+        )]);
+        let Live::Known(got) = probe(&c) else {
+            panic!("a report");
+        };
+        assert_eq!(got.socket, SocketState::Listening("/tmp/x/s".into()));
+        assert_eq!(got.connections, vec![(1001, 2), (1002, 0)]);
+        assert_eq!(
+            got.of(Some(1001)),
+            vec![Attachment {
+                session: "build".into(),
+                role: ShareRole::ReadOnly,
+                pid: Some(4242),
+                since_ms: 7,
+            }]
+        );
+        assert!(got.of(Some(1002)).is_empty());
         // A report is shown when there is one.
         let s = SharingStatus {
             socket: SocketState::Listening("/tmp/x/s".into()),
@@ -1908,6 +2060,7 @@ toor:x:0:0::/root:/bin/sh
                     since_ms: 1,
                 }],
             )],
+            connections: vec![(1001, 1)],
         };
         let rows = sharing::resolve_list(
             &[
@@ -1932,5 +2085,150 @@ toor:x:0:0::/root:/bin/sh
             "  dana   read-only    every session   attached: build\n\
              \x20 sam    read-only    every session   not attached\n"
         );
+    }
+
+    #[test]
+    fn ls_shows_who_is_attached_and_the_socket() {
+        let f = Fixture::new();
+        std::fs::write(
+            f.local(),
+            "[sharing]\naccounts = [\n  { user = \"dana\" },\n  { user = \"sam\" },\n]\n",
+        )
+        .unwrap();
+        let c = reporting(vec![report(
+            ShareSocket::Listening {
+                path: "/tmp/x/s".into(),
+            },
+            &[(1001, 1, &["build"])],
+        )]);
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
+        let out = io.out();
+        assert!(
+            out.contains("  dana   read-only    every session   attached: build\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  sam    read-only    every session   not attached\n"),
+            "{out}"
+        );
+        assert!(
+            out.ends_with("\nShared socket: listening at /tmp/x/s\n"),
+            "{out}"
+        );
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["ls", "--json"], None, &c), 0);
+        let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
+        assert_eq!(
+            v["socket"],
+            serde_json::json!({"state": "listening", "path": "/tmp/x/s", "reason": null})
+        );
+        assert_eq!(
+            v["accounts"][0]["attached"],
+            serde_json::json!([{"session": "build", "role": "read-only", "pid": 4242, "since_ms": 7}])
+        );
+        assert_eq!(v["accounts"][1]["attached"], serde_json::json!([]));
+        // A socket that could not be made, and none at all.
+        for (socket, line, state) in [
+            (
+                ShareSocket::Failed {
+                    reason: "/tmp/x exists and is not ours".into(),
+                },
+                "Shared socket: not working: /tmp/x exists and is not ours\n",
+                "failed",
+            ),
+            (ShareSocket::Off, "Shared socket: off\n", "off"),
+        ] {
+            let c = reporting(vec![report(socket, &[])]);
+            let mut io = Io::new("");
+            assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
+            assert!(io.out().ends_with(line), "{}", io.out());
+            let mut io = Io::new("");
+            assert_eq!(f.run_with(&mut io, &["ls", "--json"], None, &c), 0);
+            let v: serde_json::Value = serde_json::from_str(&io.out()).unwrap();
+            assert_eq!(v["socket"]["state"], state);
+        }
+    }
+
+    #[test]
+    fn allow_says_when_the_shared_socket_is_not_working() {
+        let f = Fixture::new();
+        let failed = report(
+            ShareSocket::Failed {
+                reason: "/tmp/x exists and is not ours".into(),
+            },
+            &[(1001, 0, &[])],
+        );
+        let c = reporting(vec![failed]);
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["allow", "dana"], Some(true), &c), 0);
+        assert!(
+            io.out()
+                .ends_with("Saved, but sharing is not working: /tmp/x exists and is not ours\n"),
+            "{}",
+            io.out()
+        );
+        // The entry is written all the same; the exit code stays 0.
+        assert_eq!(Fixture::users(f.local()), ["dana:read-only"]);
+        // A socket that works, or no daemon: no such line.
+        let ok = report(
+            ShareSocket::Listening {
+                path: "/tmp/x/s".into(),
+            },
+            &[(1002, 0, &[])],
+        );
+        let mut io = Io::new("");
+        assert_eq!(
+            f.run_with(&mut io, &["allow", "sam"], Some(true), &reporting(vec![ok])),
+            0
+        );
+        assert!(!io.out().contains("not working"), "{}", io.out());
+        let (_, out, _) = f.run(&["allow", "kim"]);
+        assert!(!out.contains("not working"), "{out}");
+    }
+
+    #[test]
+    fn deny_says_how_many_connections_the_daemon_closed() {
+        let f = Fixture::new();
+        std::fs::write(
+            f.local(),
+            "[sharing]\naccounts = [\n  { user = \"dana\" },\n  { user = \"sam\", sessions = [\"build\", \"deploy\"] },\n]\n",
+        )
+        .unwrap();
+        let listening = || ShareSocket::Listening {
+            path: "/tmp/x/s".into(),
+        };
+        // Before: two of dana's; the daemon closes them a moment later.
+        let c = reporting(vec![
+            report(listening(), &[(1001, 2, &["a", "b"])]),
+            report(listening(), &[(1001, 2, &["a", "b"])]),
+            report(listening(), &[]),
+        ]);
+        let mut io = Io::new("");
+        assert_eq!(f.run_with(&mut io, &["deny", "dana"], None, &c), 0);
+        assert_eq!(
+            io.out(),
+            "dana no longer has access. 2 connections closed.\n"
+        );
+        // One session of sam's: the connection attached to it goes.
+        let c = reporting(vec![
+            report(listening(), &[(1002, 2, &["build", "deploy"])]),
+            report(listening(), &[(1002, 1, &["deploy"])]),
+        ]);
+        let mut io = Io::new("");
+        assert_eq!(
+            f.run_with(&mut io, &["deny", "sam", "-t", "build"], None, &c),
+            0
+        );
+        assert!(
+            io.out().starts_with(
+                "sam can no longer attach to these sessions: build. 1 connection closed.\n"
+            ),
+            "{}",
+            io.out()
+        );
+        // Without a daemon the count is left out.
+        let (code, out, _) = f.run(&["deny", "sam"]);
+        assert_eq!((code, out.as_str()), (0, "sam no longer has access.\n"));
     }
 }
