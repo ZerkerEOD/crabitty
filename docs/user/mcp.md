@@ -5,11 +5,14 @@ AI tool that speaks MCP (an "MCP host") starts it as a child process and can the
 sessions, read a pane, wait for something in it, list the commands its shell ran, and **ask** to
 type into it or run a command line in it.
 
-Every write is shown to a person first. The server opens its connection with the right to type
-only after a person allowed it, so the window or the in-terminal client attached to the session
+Every write is shown to a person first. The server asks the session daemon only for the right to
+type after a person allows it, so the window or the in-terminal client attached to the session
 shows the exact text, who asks (`mcp:` and the name the tool gives itself) and which pane, and
-nothing is typed until someone allows it. This works the same whatever the host does: a host's
-own "allow this tool" question and the hints in the tool list are not what protects you.
+nothing is typed until someone allows it. Only two things let the tool type without that
+question, and both are yours to give: "Allow for this session" on the question (see below), and a
+token that may type without asking (`--token-name`). This works the same whatever the host does:
+a host's own "allow this tool" question and the hints in the tool list are not what protects
+you.
 
 The server runs on this machine only. It opens no network port and no listening socket, writes
 no file, and never starts the session daemon (start it first, or open a session window).
@@ -75,9 +78,12 @@ When a write is refused nothing was typed. The names:
 | `forbidden` | The server's rights (or its token) do not cover this. |
 | `daemon_not_running`, `no_session`, `transport`, `version` | No daemon, no such session, the connection was lost, the daemon is too old. |
 
-"Allow for this session" on the prompt lets that server type into that pane without asking again
-until it ends. A host that runs several conversations through one server shares that answer
-between them.
+"Allow for this session" on the question lets that server type into that pane again without
+asking, until the server ends or the program in the pane ends. A host that runs several
+conversations through one server shares that answer between them. The server keeps at most four
+connections to the daemon, one for each session and host name; when it closes one to make room,
+or the host starts to give another name, the answer ends with it and the next write is asked
+again. A write that repeats text the terminal showed a moment ago is always asked.
 
 ## The two forms of the protocol
 
