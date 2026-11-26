@@ -14,7 +14,7 @@ is installed. Nothing else needs to run first: the session daemon starts on dema
 | attach as a window | `crabitty attach -t NAME --window` |
 | attach to a session on another host | `crabitty attach -H HOST -t NAME` |
 | let another account of this machine attach | `crabitty access allow USER` ([Sharing](sharing.md)) |
-| attach to another account's session | `crabitty attach --of OWNER -t NAME` |
+| attach to another account's session | `crabitty attach --of ACCOUNT -t NAME` |
 
 `crabitty --help` prints the same table.
 
@@ -34,9 +34,9 @@ crabitty promote -t default-1 # make an open window a session (Linux)
 | Command | Options |
 |---|---|
 | `new` (`new-session`) | `-s NAME`, `-d` detached, `-c DIR` working directory, `--profile P`, `-H HOST`, `--window`, `-r` read-only, `--nested`, `-- PROGRAM ARGS…` |
-| `attach` (`a`, `at`, `attach-session`) | `-t NAME`, `-H HOST`, `-r` read-only, `-d` detach the other clients, `--independent` (own view), `--window`, `--nested`, `--of OWNER` (a session another account of this machine shares with you; not with `-H`, `-d` or `--window`) |
-| `ls` (`list-sessions`) | `-H HOST`, `--json`, `--all` or `-a` (also dormant sessions), `--of OWNER` (the sessions OWNER shares with you; not with `-H` or `--all`) |
-| `access` | `allow USER [--rw] [-t NAME]…`, `deny USER [-t NAME]…`, `ls`; each with `--json`: who else on this machine may attach to your sessions ([Sharing](sharing.md)) |
+| `attach` (`a`, `at`, `attach-session`) | `-t NAME`, `-H HOST`, `-r` read-only, `-d` detach the other clients, `--independent` (own view), `--window`, `--nested`, `--of ACCOUNT` (a session another account of this machine shares with you; not with `-H`, `-D` or `-d`) |
+| `ls` (`list-sessions`) | `-H HOST`, `--json`, `--all` or `-a` (also dormant sessions), `--of ACCOUNT` (the sessions ACCOUNT shares with you; not with `-H` or `--all`) |
+| `access` | `allow USER [--rw] [--ro] [-t NAME]… [--yes]`, `deny USER [-t NAME]…`, `ls`; each with `--json`: who else on this machine may attach to your sessions ([Sharing](sharing.md)) |
 | `kill` (`kill-session`) | `-t NAME`, `-H HOST`, `-y` |
 | `kill-server` | `-H HOST`, `-y`: ends every session and stops the daemon |
 | `rename` (`rename-session`) | `-t NAME NEW` |

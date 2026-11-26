@@ -36,7 +36,7 @@ read every session on the machine, so listing it would suggest a control that do
 
 Without `--rw` the account can **watch**: it sees the screen and can scroll back through
 earlier output, including what was shown before it attached. Its keys do nothing, and it cannot
-change the layout.
+change the layout. Its terminal or window never changes the size of your session.
 
 With `--rw` the account can **type**. Read this before you give it: whatever is typed in your
 session runs as you. A person who can type there can read, change and delete your files, use
@@ -47,9 +47,10 @@ anything you can. Give it only to someone you would hand your unlocked computer 
 prints this warning and asks you to type `yes`; `--yes` skips the question, and without a
 terminal to ask in, `--rw` needs `--yes`.
 
-A read-write account can also open and close tabs and panes in your session. It cannot create
-new sessions, rename or end a session, disconnect other people, change the size policy or stop
-the daemon. Ending the last shell of a session still ends that session, as it would for you.
+A read-write account can also open and close tabs and panes in your session, and its terminal
+or window counts when the session's size is chosen, as yours does (see `size_policy`). It cannot
+create new sessions, rename or end a session, disconnect other people, change the size policy or
+stop the daemon. Ending the last shell of a session still ends that session, as it would for you.
 
 Sessions saved from before a restart, and tmux sessions you opened here, are never shared.
 
@@ -84,9 +85,10 @@ crabitty attach --of alex            # the one attached most recently
 only the sessions their entry names. A session they may not see and a session that does not
 exist give the same answer.
 
-When they cannot reach you, the answer is always the same: "cannot reach alex's sessions: alex
-is not sharing with this account, or has no sessions running". That covers an account that is
-not listed, a daemon that is not running, and everything in between.
+When `alex` is an account on this machine but cannot be reached, the answer is always the same:
+"cannot reach alex's sessions: alex is not sharing with this account, or has no sessions
+running". That covers an account that is not listed, a daemon that is not running, and
+everything in between. A name that is no account on this machine gets "no account named alex".
 
 Their status line shows whose session it is: `[alex: watching]` or `[alex: can type]`. When you
 take the access away while they are attached, they see "alex ended your access to this
@@ -121,8 +123,9 @@ crabitty access deny dana             # remove dana from the list
 crabitty access deny dana -t deploy   # take one session away; the others stay
 ```
 
-The account is disconnected at once, and the command tells you how many connections it closed.
-Lowering an account from `--rw` to watching also disconnects it; it can attach again and then
+The account is disconnected at once (with `-t`, only where it is attached to a session you took
+away), and the command tells you how many connections it closed. Lowering an account from `--rw`
+to watching (`crabitty access allow sam --ro`) also disconnects it; it can attach again and then
 only watch. Programs it started while it could type keep running: look for them yourself.
 
 To cut everyone off from one session at once, run `crabitty detach -s NAME`. `crabitty
@@ -149,6 +152,11 @@ you are logged out; `crabitty access allow` reminds you when it is off.
 
 Root can read every session on the machine whatever the list says.
 
+There are limits, so that other accounts can never crowd you out: at most 32 accounts can be
+listed, one account can hold 4 connections at a time, all other accounts together 16, and at
+most 8 of their clients can be attached to one session. Your own clients do not count toward
+these.
+
 ### What is written to the access log
 
 The daemon's access log ([Security notes](security.md#the-access-log)) records:
@@ -157,9 +165,9 @@ The daemon's access log ([Security notes](security.md#the-access-log)) records:
   less), and the whole list each time the daemon starts;
 - when the shared socket opens, closes or cannot be made, and why;
 - every attach and detach of another account, with its account, role and session, and for a
-  detach the reason: it left, it was removed from the list, its role was lowered, the session
-  was renamed out of its reach, someone disconnected it, its connection was lost, or the
-  session ended;
+  detach the reason, for example: it left, it was removed from the list, its role was lowered,
+  the session was renamed out of its reach, someone disconnected it, its connection was lost,
+  the session ended, or the daemon stopped;
 - a listed account asking for something it may not have, such as a session outside its list,
   at most once a minute per connection with a count;
 - connections from accounts that are not listed, as one summary a minute at most with the

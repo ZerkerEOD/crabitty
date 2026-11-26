@@ -128,7 +128,10 @@ mod linux {
     }
 
     fn not_ours(p: &Path) -> ShareError {
-        ShareError(format!("{} exists and is not ours", shown(p)))
+        ShareError(format!(
+            "{} exists and is not a private folder of yours",
+            shown(p)
+        ))
     }
 
     /// Step 1: the base is a real folder, and either sticky and root's (the
@@ -279,7 +282,7 @@ mod linux {
                 }
                 _ => {
                     return Err(ShareError(format!(
-                        "{} exists and is not a socket of ours",
+                        "{} exists and is not a socket of yours",
                         shown(&path)
                     )));
                 }
@@ -678,7 +681,10 @@ mod tests {
         let target = b.0.join("elsewhere");
         fs::DirBuilder::new().mode(0o700).create(&target).unwrap();
         std::os::unix::fs::symlink(&target, b.dir()).unwrap();
-        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("exists and is not ours"));
+        assert!(
+            reason(SharedSocket::create(&b.0, me()))
+                .ends_with("exists and is not a private folder of yours")
+        );
         assert!(
             fs::symlink_metadata(b.dir())
                 .unwrap()
@@ -692,13 +698,19 @@ mod tests {
         // A file.
         let b = Base::new();
         fs::write(b.dir(), b"x").unwrap();
-        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("exists and is not ours"));
+        assert!(
+            reason(SharedSocket::create(&b.0, me()))
+                .ends_with("exists and is not a private folder of yours")
+        );
         assert_eq!(fs::read(b.dir()).unwrap(), b"x");
         // A folder that others may write to.
         let b = Base::new();
         fs::DirBuilder::new().mode(0o700).create(b.dir()).unwrap();
         fs::set_permissions(b.dir(), fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("exists and is not ours"));
+        assert!(
+            reason(SharedSocket::create(&b.0, me()))
+                .ends_with("exists and is not a private folder of yours")
+        );
         assert_eq!(fs::symlink_metadata(b.dir()).unwrap().mode() & 0o777, 0o777);
         // A folder of another account: the test cannot own one, so it asks
         // for the folder of another uid, which this process's folder then
@@ -709,7 +721,10 @@ mod tests {
             .mode(0o700)
             .create(dir_for(&b.0, other))
             .unwrap();
-        assert!(reason(SharedSocket::create(&b.0, other)).ends_with("exists and is not ours"));
+        assert!(
+            reason(SharedSocket::create(&b.0, other))
+                .ends_with("exists and is not a private folder of yours")
+        );
     }
 
     #[test]
@@ -720,7 +735,7 @@ mod tests {
         fs::write(b.dir().join(SOCKET_NAME), b"keep").unwrap();
         assert!(
             reason(SharedSocket::create(&b.0, me()))
-                .ends_with("exists and is not a socket of ours")
+                .ends_with("exists and is not a socket of yours")
         );
         assert_eq!(fs::read(b.dir().join(SOCKET_NAME)).unwrap(), b"keep");
         // A link in place of the socket: left alone.
@@ -731,7 +746,7 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, b.dir().join(SOCKET_NAME)).unwrap();
         assert!(
             reason(SharedSocket::create(&b.0, me()))
-                .ends_with("exists and is not a socket of ours")
+                .ends_with("exists and is not a socket of yours")
         );
         assert!(
             fs::symlink_metadata(b.dir().join(SOCKET_NAME))

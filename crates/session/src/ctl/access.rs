@@ -46,7 +46,7 @@ pub(super) fn usage() -> String {
         "usage: {0} access allow USER [--rw | --ro] [-t SESSION]... [--yes] [--json]\n       \
          {0} access deny USER [-t SESSION]... [--json]\n       \
          {0} access ls [--json]\n       \
-         (USER: an account of this computer, or # and its number, such as '#1001')",
+         (USER: an account of this machine, or # and its number, such as '#1001')",
         crabitty_brand::BINARY_NAME
     )
 }
@@ -225,7 +225,7 @@ pub(crate) fn run(
         return fail(
             con,
             exit_code::FAILURE,
-            "This account's number could not be found.",
+            "Your account's number could not be found.",
         );
     };
     match op {
@@ -594,7 +594,7 @@ fn state_text(state: AccountState) -> &'static str {
         AccountState::Active => "",
         AccountState::NoSuchAccount => "no such account",
         AccountState::Duplicate => "listed twice, this entry is not used",
-        AccountState::OwnAccount => "that is this account",
+        AccountState::OwnAccount => "that is your own account",
         AccountState::Root => "root can already read every session; not used",
         AccountState::LookupFailed => "could not be looked up",
     }
@@ -685,7 +685,7 @@ fn allow(
         return fail(
             con,
             exit_code::FAILURE,
-            &format!("{user} is this account; you can always attach to your own sessions."),
+            &format!("{user} is your own account, which can always attach to your sessions."),
         );
     }
     let at = place.list.iter().position(|e| e.user == user);
@@ -762,7 +762,7 @@ fn allow(
         return fail(
             con,
             exit_code::USAGE,
-            &format!("access allow{flag} needs --yes when it cannot ask"),
+            &format!("access allow{flag} needs --yes when there is no terminal to ask in"),
         );
     }
     if grants_typing {
@@ -946,7 +946,7 @@ fn deny(
                 exit_code::FAILURE,
                 &format!(
                     "{user} has every session. Remove the account with `{b} access deny \
-                     {user}`, then list sessions with `{b} access allow {user} -t NAME`"
+                     {user}`, then allow only the sessions to keep with `{b} access allow {user} -t NAME`."
                 ),
             );
         };
@@ -1175,7 +1175,11 @@ fn ls(env: &Env<'_>, own_uid: u32, json: bool, c: &dyn Connect, con: &mut Consol
             let _ = writeln!(out, "The session daemon is not running.");
         }
         Live::Unreachable(m) => {
-            let _ = writeln!(out, "The session daemon could not be asked: {}.", clean(m));
+            let _ = writeln!(
+                out,
+                "The session daemon could not be reached: {}.",
+                clean(m)
+            );
         }
         Live::Silent => {
             let _ = writeln!(
@@ -1563,7 +1567,7 @@ toor:x:0:0::/root:/bin/sh
         assert_eq!(code, 2);
         assert!(out.is_empty());
         assert!(
-            err.contains("access allow --rw needs --yes when it cannot ask"),
+            err.contains("access allow --rw needs --yes when there is no terminal to ask in"),
             "{err}"
         );
         assert!(!f.local().exists());
@@ -1630,8 +1634,8 @@ toor:x:0:0::/root:/bin/sh
                 "no account named nobody-here on this machine",
             ),
             ("toor", ROOT_REFUSED),
-            ("alex", "alex is this account"),
-            ("#1000", "#1000 is this account"),
+            ("alex", "alex is your own account"),
+            ("#1000", "#1000 is your own account"),
         ] {
             let (code, out, err) = f.run(&["allow", user]);
             assert_eq!(code, 1, "{user}");
@@ -1705,7 +1709,7 @@ toor:x:0:0::/root:/bin/sh
         assert!(
             err.contains(&format!(
                 "dana has every session. Remove the account with `{0} access deny dana`, then \
-                 list sessions with `{0} access allow dana -t NAME`",
+                 allow only the sessions to keep with `{0} access allow dana -t NAME`.",
                 crabitty_brand::BINARY_NAME
             )),
             "{err}"
@@ -1917,7 +1921,7 @@ toor:x:0:0::/root:/bin/sh
                  \x20 sam     read-write   build, deploy\n\
                  \x20 gone    read-only    every session   no such account\n\
                  \x20 #1001   read-only    every session   listed twice, this entry is not used\n\
-                 \x20 alex    read-only    every session   that is this account\n\
+                 \x20 alex    read-only    every session   that is your own account\n\
                  \x20 toor    read-only    every session   root can already read every session; not used\n\
                  \nThe session daemon is not running.\n",
                 f.local().display()

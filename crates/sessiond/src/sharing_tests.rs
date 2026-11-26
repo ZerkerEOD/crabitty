@@ -848,7 +848,10 @@ fn a_squatted_folder_fails_sharing_and_nothing_else() {
     );
     match status(&owner).0 {
         ShareSocket::Failed { reason } => {
-            assert!(reason.ends_with("exists and is not ours"), "{reason}");
+            assert!(
+                reason.ends_with("exists and is not a private folder of yours"),
+                "{reason}"
+            );
         }
         other => panic!("{other:?}"),
     }
