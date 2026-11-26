@@ -847,7 +847,9 @@ impl Actor {
             pid: att.pid,
             uid: att.uid,
             transport: att.transport,
-            token: None,
+            // The name of the token the program opened with, never the
+            // token.
+            token: att.token.clone(),
             pane: Some(w.pane),
             kind,
             bytes: built.out.clone(),

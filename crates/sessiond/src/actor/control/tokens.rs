@@ -5,8 +5,8 @@
 //! of its own, the first time a request needs it (so that a daemon whose
 //! programs use no token never touches the key store, and a locked
 //! keyring is not asked at every start); the requests that need it wait
-//! until it was read. The worker the actor keeps a copy and sends the worker
-//! every change, in order. The actor never waits for the key store. Until
+//! until it was read. The actor keeps a copy and sends the worker every
+//! change, in order. The actor never waits for the key store. Until
 //! the table was read no token is honoured; when it cannot be read, or a
 //! later write to it fails, no token is honoured again until the daemon
 //! restarts (the control attachments already open stay, and end with their
