@@ -267,6 +267,10 @@ pub enum ActorMsg {
     /// The `sessiond.control` settings as the reloaded configuration has
     /// them (they apply at once, session-control spec 14).
     ControlSettings(crate::control::ControlSettings),
+    /// Tests only: the role of the client attached on a connection
+    /// changes in place.
+    #[cfg(test)]
+    TestRole(ConnId, Role),
     /// The sharing list as configured and resolved (at start, after an
     /// applied reload, and again every few minutes): the actor applies it
     /// in one turn, closing every connection of another account that the
@@ -644,6 +648,17 @@ pub struct AccessRecord {
     pub control: Option<Box<ControlAccess>>,
 }
 
+/// What became of a record given to [`Persist::access_try`].
+#[derive(Debug)]
+pub enum Handed {
+    /// The log's writer has it.
+    Taken,
+    /// The writer's queue is full; the record is given back.
+    Full(AccessRecord),
+    /// The log is closed; it takes nothing more.
+    Closed,
+}
+
 /// Layout files and the access log (WP-PERSIST implements).
 pub trait Persist: Send + Sync {
     /// A session's layout changed (debounced 1 s by the implementation).
@@ -652,11 +667,12 @@ pub trait Persist: Send + Sync {
     fn access(&self, r: AccessRecord);
     /// Hands over a record that must be in the log before what it
     /// describes happens (a write by a control attachment, session-control
-    /// spec 5.10): waits up to `wait` for room in the writer's queue.
-    /// `false`: the record was not taken, and the caller must not go on.
-    fn access_wait(&self, r: AccessRecord, _wait: std::time::Duration) -> bool {
+    /// spec 5.10), without waiting: the writer's queue takes it now, or the
+    /// record comes back so that the caller can try again later. The
+    /// caller does not go on until it was [`Handed::Taken`].
+    fn access_try(&self, r: AccessRecord) -> Handed {
         self.access(r);
-        true
+        Handed::Taken
     }
     /// A session ended for good (killed, its last pane closed,
     /// `kill-server`): its files go. Not called when the daemon stops

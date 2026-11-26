@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 use crabitty_core::profile::ShellKind;
 use crabitty_session_proto::command::{CommandState, MarkLevel, Refusal};
 use crabitty_session_proto::control::{
-    Approval, OutputPartial, READ_WAIT_MAX_MS, RUN_TIMEOUT_MAX_MS, ReadCursor, ReadStart, Rights,
-    SILENCE_MS, TextScope, WAIT_CONDITIONS_MAX, WAIT_TEXT_MAX, WAIT_TIMEOUT_MAX_MS, WaitFor,
-    WaitResult,
+    Approval, ApprovalEnd, OutputPartial, READ_WAIT_MAX_MS, RUN_TIMEOUT_MAX_MS, ReadCursor,
+    ReadStart, Rights, SILENCE_MS, TextScope, WAIT_CONDITIONS_MAX, WAIT_TEXT_MAX,
+    WAIT_TIMEOUT_MAX_MS, WaitFor, WaitResult,
 };
 use crabitty_session_proto::ids::{Instance, PaneId};
 use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode};
@@ -25,14 +25,15 @@ use crabitty_vt_core::Screen;
 use crabitty_vt_core::grid::PromptKind;
 
 use super::super::{Actor, core_pane};
+use super::write::What;
 use super::{NO_ATTACHMENT, NO_PANE, NOT_NEGOTIATED};
 use crate::commands::rows;
 use crate::control::calls::{
-    self as pure, Confirm, Floor, POLL, PromptFacts, RUN_CONFIRM_WAIT, RUN_START_WAIT, ReadAsk,
-    Seek, SeekNew, TAIL_QUIET,
+    self as pure, Confirm, Floor, POLL, RUN_CONFIRM_WAIT, RUN_START_WAIT, ReadAsk, Seek, SeekNew,
+    TAIL_QUIET,
 };
 use crate::control::{self, calls::Admit};
-use crate::msg::{AccessAction, ConnId, ControlAccess};
+use crate::msg::ConnId;
 use crate::panes::mono_ms;
 
 /// One call of a control attachment that waits for its answer.
@@ -43,6 +44,9 @@ pub(in crate::actor) enum Call {
     Wait(Wait),
     /// A `PaneRun` whose line was typed.
     Run(Run),
+    /// A `PaneSend` or `PaneRun` that is not written yet: behind an
+    /// earlier write, before a person, or before the access log.
+    Write(Box<super::write::Write>),
 }
 
 impl Call {
@@ -51,20 +55,27 @@ impl Call {
             Self::Read(r) => r.pane,
             Self::Wait(w) => w.pane,
             Self::Run(r) => r.pane,
+            Self::Write(w) => w.pane(),
         }
     }
 
     /// Whether it counts among the waits of the table.
     const fn waits(&self) -> bool {
-        !matches!(self, Self::Run(_))
+        matches!(self, Self::Read(_) | Self::Wait(_))
+    }
+
+    /// Whether the actor looks at it every [`POLL`].
+    const fn looks(&self) -> bool {
+        matches!(self, Self::Read(_) | Self::Wait(_))
     }
 
     /// When it has to be answered at the latest, or looked at again.
-    fn until(&self) -> Instant {
+    fn until(&self) -> Option<Instant> {
         match self {
-            Self::Read(r) => r.until,
-            Self::Wait(w) => w.until,
-            Self::Run(r) => r.until,
+            Self::Read(r) => Some(r.until),
+            Self::Wait(w) => Some(w.until),
+            Self::Run(r) => Some(r.until),
+            Self::Write(w) => w.until(),
         }
     }
 }
@@ -144,6 +155,37 @@ pub(in crate::actor) struct Run {
     matched: bool,
     confirm: Confirm,
     closed: Option<Closed>,
+    /// How the line came to be allowed.
+    approval: Approval,
+}
+
+impl Run {
+    /// A run whose line was just typed.
+    pub(super) fn typed(
+        pane: PaneId,
+        command: String,
+        timeout_ms: u32,
+        max_output: u32,
+        output_right: bool,
+        secret: bool,
+        approval: Approval,
+    ) -> Self {
+        Self {
+            pane,
+            command,
+            timeout: Duration::from_millis(u64::from(timeout_ms.min(RUN_TIMEOUT_MAX_MS))),
+            max_output: pure::output_limit(max_output),
+            output_right,
+            secret,
+            stage: Stage::Typed,
+            until: Instant::now() + RUN_START_WAIT,
+            record: 0,
+            matched: false,
+            confirm: Confirm::default(),
+            closed: None,
+            approval,
+        }
+    }
 }
 
 /// What a wait found.
@@ -154,7 +196,7 @@ const PANE_ENDED: &str = "the program in this pane has ended";
 
 /// Whether a pane's launch stands for start marks before any was seen:
 /// the bundled integration of a shell whose script sends them.
-fn sends_starts(integrated: bool, program: &str) -> bool {
+pub(super) fn sends_starts(integrated: bool, program: &str) -> bool {
     integrated
         && matches!(
             ShellKind::from_program(program),
@@ -218,7 +260,7 @@ impl Actor {
     }
 
     fn insert_call(&mut self, id: u64, call: u32, c: Call) {
-        let looks = !matches!(c, Call::Run(_));
+        let looks = c.looks();
         if let Some(att) = self.ctl.open.get_mut(&id) {
             let _ = att.calls.insert(call, c.waits(), c);
         }
@@ -227,13 +269,13 @@ impl Actor {
         }
     }
 
-    fn answer(&self, id: u64, m: ControlMsg) {
+    pub(super) fn answer(&self, id: u64, m: ControlMsg) {
         if let Some(att) = self.ctl.open.get(&id) {
             self.send(att.conn, m);
         }
     }
 
-    fn answer_error(&self, id: u64, call: u32, name: Refusal, message: &str) {
+    pub(super) fn answer_error(&self, id: u64, call: u32, name: Refusal, message: &str) {
         self.answer(
             id,
             ControlMsg::CallError {
@@ -631,154 +673,28 @@ impl Actor {
         let now = Instant::now();
         let held = self.ctl.by_conn.get(&conn).copied();
         let checked = match held.and_then(|id| self.ctl.open.get_mut(&id)) {
-            Some(att) => att
-                .may_send(command.len(), now)
-                .map(|asks| (att.id, att.session, asks, att.rights)),
+            Some(att) => att.may_send(command.len(), now).map(|_| att.id),
             None => Err((Refusal::Forbidden, NO_ATTACHMENT.to_owned())),
         };
-        let (id, session, asks, rights) = match checked {
+        let id = match checked {
             Ok(v) => v,
             Err((name, m)) => {
                 self.call_error(conn, call, name, &m);
                 return;
             }
         };
-        // 4. The pane, and the prompt the line is typed at.
-        let Some(h) = self.control_pane(session, pane) else {
-            self.call_error(conn, call, Refusal::NotFound, NO_PANE);
-            return;
-        };
-        let Some(st) = self.panes.get(&pane) else {
-            self.call_error(conn, call, Refusal::NotFound, NO_PANE);
-            return;
-        };
-        let jobs = self
-            .sessions
-            .get(&session)
-            .and_then(|s| s.layout.jobs(core_pane(pane)))
-            .cloned()
-            .unwrap_or_default();
-        let level = st.records.ring.level();
-        let integrated = sends_starts(st.integrated, &st.program);
-        let exited = st.exited.is_some();
-        let busy = self.ctl.runs.contains_key(&pane);
-        let typed = {
-            let p = h.pane();
-            let t = p.lock();
-            let c = t.cursor();
-            let facts = PromptFacts {
-                exited,
-                alt_screen: t.active_screen() == Screen::Alternate,
-                level,
-                integrated,
-                at_prompt: jobs.at_prompt,
-                input_at: jobs.input_at,
-                cursor: (t.grid().active_row_id(c.row).0, c.col),
-                secret: jobs.token.is_some(),
-                fresh: jobs.fresh,
-                busy,
-            };
-            pure::may_type(&facts).map(|()| pure::run_bytes(&t, command))
-        };
-        let out = match typed {
-            Err((name, m)) => {
-                self.call_error(conn, call, name, m);
-                return;
-            }
-            Ok(Err((name, m))) => {
-                self.control_refused(
-                    id,
-                    name,
-                    ControlAccess {
-                        pane: Some(pane.0),
-                        bytes: Some(command.len() as u64),
-                        ..ControlAccess::default()
-                    },
-                );
-                self.call_error(conn, call, name, m);
-                return;
-            }
-            Ok(Ok(out)) => out,
-        };
-        let more = ControlAccess {
-            pane: Some(pane.0),
-            bytes: Some(out.len() as u64),
-            sha256: Some(control::sha256_hex(&out)),
-            ..ControlAccess::default()
-        };
-        // 6. A person has to allow it, and this build has no way to ask.
-        if asks || pure::write_gate(rights) != Some(false) {
-            self.control_refused(
-                id,
-                Refusal::NoApprover,
-                ControlAccess {
-                    approval: Some(Refusal::NoApprover.name()),
-                    ..more
-                },
-            );
-            self.call_error(
-                conn,
-                call,
-                Refusal::NoApprover,
-                "nobody is there to allow this command",
-            );
-            return;
-        }
-        // 8. The access log first. A line it cannot take is not typed.
-        let (text, text_cut) = if self.cfg.control.log_text {
-            let (text, cut) = control::log_text(&out);
-            (Some(text), cut.then_some(true))
-        } else {
-            (None, None)
-        };
-        let record = self.ctl.open.get(&id).map(|att| {
-            att.record(
-                AccessAction::ControlRun,
-                None,
-                ControlAccess {
-                    approval: Some(Approval::NotNeeded.name()),
-                    text,
-                    text_cut,
-                    ..more
-                },
-            )
-        });
-        let logged = match (&self.ports.persist, record) {
-            (Some(p), Some(r)) => p.access_wait(r, control::LOG_WAIT),
-            _ => false,
-        };
-        if !logged {
-            self.call_error(
-                conn,
-                call,
-                Refusal::Failed,
-                "the access log cannot take the record; nothing was typed",
-            );
-            return;
-        }
-        // 9. The line, in one piece, exactly as logged.
-        h.write(out);
-        self.ctl.runs.insert(pane, (id, call));
-        if let Some(att) = self.ctl.open.get_mut(&id) {
-            att.writes = att.writes.saturating_add(1);
-            att.last_write_ms = Some(super::now_ms());
-        }
-        let run = Run {
+        // The rest in the order of the writes of this attachment: the
+        // pane and its prompt, a person, the access log, the line.
+        self.write_arrived(
+            id,
+            call,
             pane,
-            command: command.to_owned(),
-            timeout: Duration::from_millis(u64::from(timeout_ms.min(RUN_TIMEOUT_MAX_MS))),
-            max_output: pure::output_limit(max_output),
-            output_right: rights.has(Rights::READ_SCREEN),
-            secret: jobs.token.is_some(),
-            stage: Stage::Typed,
-            until: Instant::now() + RUN_START_WAIT,
-            record: 0,
-            matched: false,
-            confirm: Confirm::default(),
-            closed: None,
-        };
-        self.insert_call(id, call, Call::Run(run));
-        self.control_notice_soon(session);
+            What::Run {
+                command: command.to_owned(),
+                timeout_ms,
+                max_output,
+            },
+        );
     }
 
     /// A prompt mark of pane `p` reached the actor (after the command
@@ -787,6 +703,14 @@ impl Actor {
         let Some(&(id, call)) = self.ctl.runs.get(&p) else {
             return;
         };
+        // A run whose record waits for the log holds the pane already;
+        // nothing was typed, so no mark is its own.
+        if matches!(
+            self.ctl.open.get(&id).and_then(|a| a.calls.get(call)),
+            Some(Call::Write(_))
+        ) {
+            return;
+        }
         // Only a run is taken out: a call of another kind under the same
         // number stays where it is and is answered in its own time.
         let run = self.ctl.open.get_mut(&id).and_then(|a| {
@@ -921,7 +845,7 @@ impl Actor {
                     output: c.output,
                     output_truncated: c.truncated,
                     output_partial: c.partial,
-                    approval: Approval::NotNeeded,
+                    approval: run.approval,
                 }
             }
             None => ControlMsg::PaneRan {
@@ -937,7 +861,7 @@ impl Actor {
                 output: String::new(),
                 output_truncated: false,
                 output_partial: None,
-                approval: Approval::NotNeeded,
+                approval: run.approval,
             },
         };
         self.answer(id, m);
@@ -946,8 +870,9 @@ impl Actor {
     // ------------------------------------------------------------ cancel
 
     /// `CallCancel`: a read or a wait that is still waiting answers
-    /// `cancelled`. A run was typed already: it is not undone and answers
-    /// as it would have. A call that is not waiting is ignored.
+    /// `cancelled`, and so does a write that is not written yet (its
+    /// prompt is closed). A run was typed already: it is not undone and
+    /// answers as it would have. A call that is not waiting is ignored.
     pub(in crate::actor) fn call_cancel(&mut self, conn: ConnId, call: u32) {
         let Some(id) = self.ctl.by_conn.get(&conn).copied() else {
             return;
@@ -955,6 +880,10 @@ impl Actor {
         let Some(att) = self.ctl.open.get_mut(&id) else {
             return;
         };
+        if matches!(att.calls.get(call), Some(Call::Write(_))) {
+            self.write_cancel(id, call);
+            return;
+        }
         if matches!(att.calls.get(call), Some(Call::Read(_) | Call::Wait(_))) {
             att.calls.remove(call);
             self.answer_error(
@@ -975,7 +904,7 @@ impl Actor {
         self.ctl
             .open
             .values()
-            .flat_map(|a| a.calls.iter().map(|(_, c)| c.until()))
+            .flat_map(|a| a.calls.iter().filter_map(|(_, c)| c.until()))
             .chain(self.ctl.next_look)
             .min()
     }
@@ -986,7 +915,7 @@ impl Actor {
             .ctl
             .open
             .values()
-            .any(|a| a.calls.iter().any(|(_, c)| !matches!(c, Call::Run(_))));
+            .any(|a| a.calls.iter().any(|(_, c)| c.looks()));
         if !any {
             self.ctl.next_look = None;
         }
@@ -999,7 +928,7 @@ impl Actor {
         if look {
             self.ctl.next_look = Some(now + POLL);
         }
-        let is_due = move |c: &Call| c.until() <= now || (look && !matches!(c, Call::Run(_)));
+        let is_due = move |c: &Call| c.until().is_some_and(|u| u <= now) || (look && c.looks());
         let due: Vec<(u64, u32)> = self
             .ctl
             .open
@@ -1027,6 +956,10 @@ impl Actor {
                     self.run_answer(id, call, run, true);
                     None
                 }
+                Call::Write(w) => {
+                    self.write_due(id, call, *w, now);
+                    None
+                }
             };
             if let (Some(c), Some(att)) = (back, self.ctl.open.get_mut(&id)) {
                 let _ = att.calls.insert(call, c.waits(), c);
@@ -1043,6 +976,7 @@ impl Actor {
     /// how its record closed, or, when the pane goes first, that it is
     /// gone.
     pub(in crate::actor) fn calls_pane_ended(&mut self, p: PaneId, closing: bool) {
+        let mut pumps = Vec::new();
         let waiting: Vec<(u64, u32)> = self
             .ctl
             .open
@@ -1073,6 +1007,15 @@ impl Actor {
                         .unwrap_or(Err((Refusal::NotFound, PANE_CLOSED)));
                     self.wait_answer(id, call, p, met);
                 }
+                Call::Write(w) => {
+                    let (name, m) = if closing {
+                        (Refusal::NotFound, PANE_CLOSED)
+                    } else {
+                        (Refusal::PaneExited, PANE_ENDED)
+                    };
+                    self.write_ended(id, call, *w, name, Some(m), ApprovalEnd::PaneGone);
+                    pumps.push(id);
+                }
                 Call::Run(mut run) => {
                     if matches!(run.stage, Stage::Running) {
                         self.run_close_if_done(&mut run, Instant::now());
@@ -1087,27 +1030,63 @@ impl Actor {
             }
         }
         self.ctl.runs.remove(&p);
+        // A grant of a person for this pane ends with its program.
+        for att in self.ctl.open.values_mut() {
+            att.grants.remove(&p);
+        }
+        for id in pumps {
+            self.write_pump(id);
+        }
+        self.asks_pump();
         self.calls_settle();
     }
 
-    /// Answers every call of attachment `id` with `name`.
+    /// Answers every call of attachment `id` with `name`; the prompts of
+    /// its writes are closed.
     pub(super) fn calls_refuse_all(&mut self, id: u64, name: Refusal, message: &'static str) {
         let Some(att) = self.ctl.open.get_mut(&id) else {
             return;
         };
-        for (call, _) in att.calls.drain() {
-            self.answer_error(id, call, name, message);
+        att.line.clear();
+        for (call, c) in att.calls.drain() {
+            match c {
+                Call::Write(w) => {
+                    self.write_ended(id, call, *w, name, Some(message), ApprovalEnd::Ended);
+                }
+                _ => self.answer_error(id, call, name, message),
+            }
         }
     }
 
     /// Forgets the calls of attachment `id`: its runs no longer hold
-    /// their panes.
+    /// their panes, and the writes it waited for a person or the log for
+    /// are closed and logged as cancelled; nothing is answered (its
+    /// connection is gone).
     pub(super) fn calls_forget(&mut self, id: u64) {
-        if let Some(att) = self.ctl.open.get_mut(&id) {
-            let _ = att.calls.drain();
+        let drained = self
+            .ctl
+            .open
+            .get_mut(&id)
+            .map(|att| {
+                att.line.clear();
+                att.calls.drain()
+            })
+            .unwrap_or_default();
+        for (call, c) in drained {
+            if let Call::Write(w) = c {
+                self.write_ended(
+                    id,
+                    call,
+                    *w,
+                    Refusal::Cancelled,
+                    None,
+                    ApprovalEnd::Cancelled,
+                );
+            }
         }
         self.ctl.runs.retain(|_, (a, _)| *a != id);
         self.calls_settle();
+        self.asks_pump();
     }
 
     /// The daemon stops: every waiting call is answered.

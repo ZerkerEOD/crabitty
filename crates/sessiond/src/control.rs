@@ -20,6 +20,7 @@ use crabitty_session_proto::text;
 use crabitty_vt_core::grid::{RowId, RowRef};
 use crabitty_vt_core::{Screen, Terminal};
 
+pub mod approve;
 pub mod calls;
 
 /// Writes a control attachment may make each second, on average.
@@ -46,11 +47,27 @@ pub struct ControlSettings {
     pub default_rights: Rights,
     /// The access log keeps the start of what a program writes.
     pub log_text: bool,
+    /// A person may allow a program's writes to a pane for the session.
+    pub session_grant: bool,
     /// Tests only: the grant also holds the right to write without asking.
     /// The field does not exist outside this crate's own tests, so no file
     /// and no variable of the environment can set it in a build that ships.
     #[cfg(test)]
     pub(crate) test_write: bool,
+    /// Tests only: shorter waits for the access log and for a person's
+    /// answer, so that a test of a time-out does not sleep for seconds.
+    #[cfg(test)]
+    pub(crate) test_waits: Option<TestWaits>,
+}
+
+/// The waits a test of this crate may shorten.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TestWaits {
+    /// In place of [`LOG_WAIT`].
+    pub log: std::time::Duration,
+    /// In place of [`approve::APPROVAL_WAIT`].
+    pub approval: std::time::Duration,
 }
 
 impl Default for ControlSettings {
@@ -76,9 +93,32 @@ impl ControlSettings {
             enabled: c.enabled,
             default_rights: Rights(bits),
             log_text: c.log_text,
+            session_grant: c.session_grant,
             #[cfg(test)]
             test_write: false,
+            #[cfg(test)]
+            test_waits: None,
         }
+    }
+
+    /// How long a write waits for room in the access log before it fails.
+    #[must_use]
+    pub fn log_wait(&self) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(w) = self.test_waits {
+            return w.log;
+        }
+        LOG_WAIT
+    }
+
+    /// How long a write waits for a person's answer at most.
+    #[must_use]
+    pub fn approval_wait(&self) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(w) = self.test_waits {
+            return w.approval;
+        }
+        approve::APPROVAL_WAIT
     }
 
     /// The same with the switch of this crate's tests, which adds the
@@ -94,6 +134,51 @@ impl ControlSettings {
     #[must_use]
     pub fn grant(&self) -> Rights {
         Rights(self.default_rights.0 | test_bits(self))
+    }
+}
+
+/// The control settings on their way from the configuration's watcher to
+/// the actor.
+///
+/// A reload can come while the daemon still starts, when there is no actor
+/// to post to. Its settings are kept here and posted once the actor can be
+/// reached ([`ControlWatch::started`]), so that a change made in that
+/// moment (the calls turned off, say) is not lost until the next one. As
+/// `crate::sharing::ShareWatch` for the sharing list.
+#[derive(Clone, Default)]
+pub struct ControlWatch {
+    waiting: std::sync::Arc<std::sync::Mutex<Option<ControlSettings>>>,
+}
+
+impl ControlWatch {
+    fn waiting(&self) -> std::sync::MutexGuard<'_, Option<ControlSettings>> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// An applied reload brought `s` (the watcher's thread): posted when
+    /// there is an actor to reach, else kept for [`ControlWatch::started`].
+    pub fn reloaded(
+        &self,
+        actor: &std::sync::OnceLock<crate::actor::ActorHandle>,
+        s: ControlSettings,
+    ) {
+        // Kept first and only then looked for the actor, so that a start
+        // that finishes in between finds them: one of the two posts them.
+        *self.waiting() = Some(s);
+        let Some(h) = actor.get() else { return };
+        if let Some(s) = self.waiting().take() {
+            h.post(crate::msg::ActorMsg::ControlSettings(s));
+        }
+    }
+
+    /// The actor runs and the watcher can reach it: the settings of a
+    /// reload that came while it started are posted now.
+    pub fn started(&self, h: &crate::actor::ActorHandle) {
+        if let Some(s) = self.waiting().take() {
+            h.post(crate::msg::ActorMsg::ControlSettings(s));
+        }
     }
 }
 
