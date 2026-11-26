@@ -95,7 +95,9 @@ impl fmt::Display for ShareError {
 impl std::error::Error for ShareError {}
 
 #[cfg(target_os = "linux")]
-pub use linux::{ShareStopper, SharedSocket, connect_shared, guest_transport, peer_cred};
+pub use linux::{
+    ShareStopper, SharedSocket, connect_shared, connect_shared_with, guest_transport, peer_cred,
+};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -401,6 +403,20 @@ mod linux {
         base: &Path,
         owner_uid: u32,
     ) -> Result<Box<dyn Transport>, TransportError> {
+        connect_shared_with(base, owner_uid, &peer_cred)
+    }
+
+    /// [`connect_shared`] with the server end's credentials read by
+    /// `server_cred` instead of `SO_PEERCRED`: the seam through which a
+    /// test of one account stands in a server of another uid. Every other
+    /// step is the same, and nothing is written to the socket before the
+    /// check.
+    #[doc(hidden)]
+    pub fn connect_shared_with(
+        base: &Path,
+        owner_uid: u32,
+        server_cred: &dyn Fn(&UnixStream) -> io::Result<PeerCred>,
+    ) -> Result<Box<dyn Transport>, TransportError> {
         let dir = dir_for(base, owner_uid);
         match fs::symlink_metadata(&dir) {
             Ok(m) if folder_ok(&m, owner_uid) => {}
@@ -434,7 +450,7 @@ mod linux {
         }
         rustix::io::ioctl_fionbio(&fd, false).map_err(|e| TransportError::Io(e.into()))?;
         let stream = UnixStream::from(fd);
-        let cred = peer_cred(&stream)?;
+        let cred = server_cred(&stream)?;
         if cred.uid != owner_uid {
             return Err(TransportError::Peer(format!(
                 "the shared socket's server runs as uid {}",
@@ -795,6 +811,29 @@ mod tests {
         let mut got = [0u8; 2];
         t.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"hi");
+    }
+
+    #[test]
+    fn a_server_of_another_uid_is_refused_before_anything_is_sent() {
+        let b = Base::new();
+        let s = SharedSocket::create(&b.0, me()).unwrap();
+        let other = me().wrapping_add(1);
+        let r = connect_shared_with(&b.0, me(), &|_| {
+            Ok(PeerCred {
+                uid: other,
+                pid: None,
+            })
+        });
+        assert!(
+            matches!(r, Err(TransportError::Peer(ref m)) if m.contains(&other.to_string())),
+            "{:?}",
+            r.err()
+        );
+        // The connection was made and dropped: the server reads nothing.
+        let (mut srv, _) = s.accept().unwrap().unwrap();
+        let mut got = Vec::new();
+        srv.read_to_end(&mut got).unwrap();
+        assert!(got.is_empty());
     }
 
     #[test]

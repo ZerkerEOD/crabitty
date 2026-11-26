@@ -11,6 +11,9 @@ publish.workspace = true
 # The GUI links this crate (spec 3.2): no TLS, no cryptography, no daemon.
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
+# The account lookup of `guest` (`attach --of OWNER`); already in the graph
+# through the core.
+crabitty-config = { version = "0.0.0", path = "../config" }
 # Without `desktop` (mobile spec 19.5): the phone links this crate, and the
 # GUI turns the feature on for itself.
 crabitty-core = { version = "0.0.0", path = "../core", default-features = false }

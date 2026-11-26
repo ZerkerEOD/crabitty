@@ -436,3 +436,76 @@ fn detach_ends_a_reader_blocked_in_read() {
     link.detach();
     assert!(d.closed_by_client(T));
 }
+
+/// A dialer of another account's sessions: the queue's transports, and
+/// the account's name as `guest_of`.
+struct GuestQueue(Arc<QueueDialer>);
+
+impl crabitty_session_client::Dialer for GuestQueue {
+    fn dial(
+        &self,
+    ) -> Result<
+        Box<dyn crabitty_session_transport::Transport>,
+        crabitty_session_transport::TransportError,
+    > {
+        crabitty_session_client::Dialer::dial(&*self.0)
+    }
+    fn guest_of(&self) -> Option<String> {
+        Some("#1001".into())
+    }
+}
+
+/// session-sharing: a link through a guest's dialer says whose session it
+/// is, keeps saying so across a reconnect (through the same dialer), its
+/// mirrors never touch the clipboard, and once the owner ends the access
+/// (`Bye{Kicked}`) it closes without dialling again.
+#[test]
+fn a_guest_link_names_its_owner_and_does_not_come_back_after_a_kick() {
+    let queue = Arc::new(QueueDialer::default());
+    let q = queue.clone();
+    let (link, d, _w) = support::attach_with(0, doc(3, 2), Role::ReadOnly, quick(), move |c| {
+        assert_eq!(c.guest_of(), None);
+        c.set_engine_config(crabitty_vt_core::Config::default());
+        c.set_dialer(Arc::new(GuestQueue(q)));
+        assert_eq!(c.guest_of().as_deref(), Some("#1001"));
+        let deny = crabitty_vt_core::config::ClipboardAccess::Deny;
+        assert_eq!(c.engine_config().clipboard.write, deny);
+        assert_eq!(c.engine_config().clipboard.read, deny);
+        c.set_engine_config(crabitty_vt_core::Config::default());
+        assert_eq!(c.engine_config().clipboard.write, deny);
+    });
+    assert_eq!(link.guest_of().as_deref(), Some("#1001"));
+    let mut seen = Vec::new();
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::Layout(_))
+    });
+    // Lost: the same dialer again.
+    let mut d2 = next_daemon(&queue);
+    d.close();
+    d2.accept(0);
+    d2.expect_attach();
+    d2.attached(doc(3, 2), true);
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(
+            u,
+            SessionUpdate::Connection(ConnectionState::Connected { .. })
+        )
+    });
+    assert_eq!(link.guest_of().as_deref(), Some("#1001"));
+    let dials = queue.dials.load(Ordering::SeqCst);
+    // The owner ends the access: reported, closed, never dialled again.
+    d2.control(ControlMsg::Bye {
+        reason: ByeReason::Kicked,
+    });
+    seen.clear();
+    wait_for(&link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::Connection(ConnectionState::Closed(_)))
+    });
+    assert!(
+        seen.iter()
+            .any(|u| matches!(u, SessionUpdate::Detached { by_other: true }))
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(queue.dials.load(Ordering::SeqCst), dials);
+    assert_eq!(link.guest_of().as_deref(), Some("#1001"));
+}

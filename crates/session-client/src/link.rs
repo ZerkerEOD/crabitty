@@ -98,6 +98,9 @@ struct SharedState {
     /// admin flag and role ceiling (a daemon may lower them between
     /// connections, supporter-services spec 7.3).
     server_role: (bool, Role),
+    /// The other account whose session this is (the dialer's
+    /// `guest_of`); fixed for the link's life, reconnects included.
+    guest_of: Option<String>,
 }
 
 /// State shared by the window's handle, input sinks and the worker.
@@ -349,6 +352,7 @@ impl AttachedSession {
                 features: s.server.features,
                 refused: None,
                 server_role: (s.server.admin, s.server.role_ceiling),
+                guest_of: s.opts.dialer.as_ref().and_then(|d| d.guest_of()),
             }),
             cmds: Mutex::new(VecDeque::new()),
             tx: s.chan.tx.clone(),
@@ -484,6 +488,10 @@ impl SessionLink for AttachedSession {
 
     fn admin(&self) -> bool {
         self.server_role().0
+    }
+
+    fn guest_of(&self) -> Option<String> {
+        lock(&self.shared.st).guest_of.clone()
     }
 
     fn send_intent(&self, i: Intent) -> IntentId {

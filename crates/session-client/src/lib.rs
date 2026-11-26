@@ -45,6 +45,7 @@ pub mod blobs;
 mod dial;
 pub mod fuzz;
 mod guard;
+pub mod guest;
 pub mod history;
 mod ids;
 mod link;
@@ -239,6 +240,12 @@ pub trait Dialer: Send + Sync {
     fn awaiting_user(&self) -> bool {
         false
     }
+    /// The other account whose shared socket this dialer reaches, as it
+    /// was asked for (`attach --of OWNER`, [`guest::GuestDialer`]); `None`
+    /// for a daemon of one's own.
+    fn guest_of(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The client-side events of spec 12.2, raised by an attached session for
@@ -341,17 +348,43 @@ impl Connection {
         let t = d.dial().map_err(ClientError::Transport)?;
         let mut c = Self::open_held(t, h, timing, &|| d.awaiting_user())?;
         c.opts.dialer = Some(d);
+        let engine = std::mem::take(&mut c.opts.engine);
+        c.set_engine_config(engine);
         Ok(c)
     }
 
     /// Sets the dialer an attachment reconnects with.
     pub fn set_dialer(&mut self, d: Arc<dyn Dialer>) {
         self.opts.dialer = Some(d);
+        let engine = std::mem::take(&mut self.opts.engine);
+        self.set_engine_config(engine);
+    }
+
+    /// The other account whose session this connection reaches (its
+    /// dialer's [`Dialer::guest_of`]); `None` for one's own daemon.
+    #[must_use]
+    pub fn guest_of(&self) -> Option<String> {
+        self.opts.dialer.as_ref().and_then(|d| d.guest_of())
+    }
+
+    /// The engine configuration the mirrors of an attachment get (tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn engine_config(&self) -> &crabitty_vt_core::Config {
+        &self.opts.engine
     }
 
     /// Sets this client's engine configuration (the policies that stay the
-    /// client's own in a mirror, spec 6.5).
-    pub fn set_engine_config(&mut self, c: crabitty_vt_core::Config) {
+    /// client's own in a mirror, spec 6.5). On another account's session
+    /// the mirrors refuse OSC 52 writes and reads whatever `c` says: that
+    /// session's programs never reach this account's clipboard.
+    pub fn set_engine_config(&mut self, mut c: crabitty_vt_core::Config) {
+        if self.guest_of().is_some() {
+            c.clipboard = crabitty_vt_core::config::ClipboardPolicy {
+                write: crabitty_vt_core::config::ClipboardAccess::Deny,
+                read: crabitty_vt_core::config::ClipboardAccess::Deny,
+            };
+        }
         self.opts.engine = c;
     }
 

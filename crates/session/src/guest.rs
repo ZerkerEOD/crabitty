@@ -1,48 +1,49 @@
 //! The other account's side of sharing (`ls --of OWNER`, `attach --of
-//! OWNER`): the owner's uid from the account name, the owner's shared
-//! socket computed from that uid alone, and every check of the transport's
-//! `connect_shared` (the folder must be the owner's, the server end must
-//! run as the owner). A daemon is never started.
+//! OWNER`) for the commands of this executable: the shared path of
+//! `session_client::guest` (the owner's uid from the account name, the
+//! owner's shared socket computed from that uid alone, the folder must be
+//! the owner's, the server end must run as the owner), which the GUI's
+//! window takes too. A daemon is never started.
 //!
 //! Every way of not getting a hello ends in one text, so that the command
 //! says no more than was asked: whether the owner shares at all, runs a
 //! daemon, or lists this account is not told apart.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use crabitty_config::sharing::Lookup;
 use crabitty_core::launch::exit_code;
-use crabitty_session_client::{Connection, HelloOptions};
+use crabitty_session_client::guest::GuestDialer;
+use crabitty_session_client::{Connection, HelloOptions, Timing};
 
 /// The one refusal for every case without a hello.
+#[cfg(test)]
 pub(crate) fn refusal(name: &str) -> String {
-    format!(
-        "cannot reach {name}'s sessions: {name} is not sharing with this account, or has no \
-         sessions running"
-    )
+    crabitty_session_client::guest::refusal(name)
 }
 
 /// The uid of the account `name` (`#N` is the number).
+#[cfg(test)]
 pub(crate) fn owner_uid(name: &str, lookup: &Lookup) -> Result<u32, String> {
-    match lookup.resolve(name) {
-        Ok(Some(uid)) => Ok(uid),
-        Ok(None) => Err(format!("no account named {name}")),
-        Err(_) => Err(format!("{name} could not be looked up")),
-    }
+    crabitty_session_client::guest::owner_uid(name, lookup)
 }
 
 /// A connection to the sessions `name` shares with this account, with the
-/// hello `hello`; else the exit status (1) and the message.
+/// hello `hello`, through the path every client of another account's
+/// sessions takes (`session_client::guest`); an attachment made from it
+/// reconnects through the same checks. Else the exit status (1) and the
+/// message.
 pub(crate) fn connect(
     name: &str,
     base: &Path,
     lookup: &Lookup,
     hello: HelloOptions,
 ) -> Result<Connection, (u8, String)> {
-    let uid = owner_uid(name, lookup).map_err(|m| (exit_code::FAILURE, m))?;
-    let t = crabitty_session_transport::share::connect_shared(base, uid)
-        .map_err(|_| (exit_code::FAILURE, refusal(name)))?;
-    Connection::open(t, hello).map_err(|_| (exit_code::FAILURE, refusal(name)))
+    let d =
+        GuestDialer::new(name, base.to_path_buf(), lookup).map_err(|m| (exit_code::FAILURE, m))?;
+    crabitty_session_client::guest::connect(Arc::new(d), hello, Timing::default())
+        .map_err(|m| (exit_code::FAILURE, m))
 }
 
 #[cfg(all(test, target_os = "linux"))]
