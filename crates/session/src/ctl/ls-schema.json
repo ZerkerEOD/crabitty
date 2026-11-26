@@ -27,7 +27,21 @@
           "last_attached_ms": { "type": ["integer", "null"], "minimum": 0, "description": "Milliseconds since the Unix epoch; null if never attached." },
           "dormant": { "type": "boolean", "description": "Saved but not running (listed with --all)." },
           "tmux": { "type": "boolean", "description": "An adopted tmux session." },
-          "kind": { "const": "session" }
+          "kind": { "const": "session" },
+          "panes": {
+            "type": "array",
+            "description": "With --panes only: the session's panes in the order of its tabs and, within a tab, of a walk of its split tree, first child first. tab and pane are the positions a control target (SESSION:TAB.PANE) names; tab_id and id are the @ID and %ID forms.",
+            "items": {
+              "type": "object",
+              "required": ["tab", "tab_id", "pane", "id"],
+              "properties": {
+                "tab": { "type": "integer", "minimum": 1 },
+                "tab_id": { "type": "integer", "minimum": 0 },
+                "pane": { "type": "integer", "minimum": 1 },
+                "id": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
         }
       }
     },

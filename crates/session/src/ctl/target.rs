@@ -1,0 +1,123 @@
+//! Pane targets (session-control 9.2): positions resolved against the
+//! layout a control attachment opened with, by one walk of each tab's
+//! split tree that `ls --panes` uses too, so both name the same positions.
+//! A position can name another pane when the layout changed a moment
+//! before; a script that must be exact uses `%ID`.
+
+use crabitty_core::launch::control::{PaneSel, TabSel, Target};
+use crabitty_session_proto::ids::PaneId;
+use crabitty_session_proto::layout::{LayoutDoc, Node};
+use crabitty_session_proto::text::sanitize;
+
+use super::control::CtlError;
+
+/// Where a pane sits in a session's layout: its tab's position and id,
+/// its own position in the tab, and its id. Positions count from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PanePos {
+    /// The tab's position in the order of the tabs.
+    pub tab: u32,
+    /// The tab's id.
+    pub tab_id: u64,
+    /// The pane's position in the order a walk of the tab's split tree
+    /// meets the panes, first child first.
+    pub pane: u32,
+    /// The pane's id.
+    pub id: PaneId,
+}
+
+/// Every pane of the session's tabs, in tab order and, within a tab, in
+/// the order of the walk. The one walk `ls --panes` and every target use,
+/// so both name the same positions.
+pub(crate) fn walk(layout: &LayoutDoc) -> Vec<PanePos> {
+    fn leaves(n: &Node, out: &mut Vec<PaneId>) {
+        match n {
+            Node::Leaf(p) => out.push(*p),
+            Node::Split { first, second, .. } => {
+                leaves(first, out);
+                leaves(second, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (ti, tab) in layout.tabs.iter().enumerate() {
+        let mut panes = Vec::new();
+        leaves(&tab.root, &mut panes);
+        for (pi, p) in panes.into_iter().enumerate() {
+            out.push(PanePos {
+                tab: u32::try_from(ti + 1).unwrap_or(u32::MAX),
+                tab_id: tab.id.0,
+                pane: u32::try_from(pi + 1).unwrap_or(u32::MAX),
+                id: p,
+            });
+        }
+    }
+    out
+}
+
+/// The pane `target` names in `layout`. `inside`: the pane this process
+/// runs in, which a target without tab and pane names when the session is
+/// the default one.
+pub(crate) fn resolve_pane(
+    layout: &LayoutDoc,
+    target: Option<&Target>,
+    inside: Option<PaneId>,
+) -> Result<PaneId, CtlError> {
+    let name = sanitize(&layout.name, 69);
+    let gone = |what: String| CtlError::NotFound(format!("no {what} in session {name}"));
+    let all = walk(layout);
+    let (tab, pane) = match target {
+        Some(t) => (t.tab, t.pane),
+        None => (None, None),
+    };
+    if tab.is_none() && pane.is_none() {
+        if let Some(p) = inside.filter(|_| target.is_none_or(|t| t.session.is_none())) {
+            return if layout.panes.iter().any(|f| f.pane == p) {
+                Ok(p)
+            } else {
+                Err(gone(format!("pane %{}", p.0)))
+            };
+        }
+    }
+    let tab_doc = match tab {
+        None => {
+            if let (None, Some(PaneSel::Id(id))) = (tab, pane) {
+                // A pane id alone may name any pane of the session, a
+                // parked one too.
+                return if layout.panes.iter().any(|f| f.pane.0 == id) {
+                    Ok(PaneId(id))
+                } else {
+                    Err(gone(format!("pane %{id}")))
+                };
+            }
+            layout
+                .tabs
+                .iter()
+                .find(|t| t.id == layout.active_tab)
+                .ok_or_else(|| gone("active tab".into()))?
+        }
+        Some(TabSel::Position(n)) => layout
+            .tabs
+            .get(usize::try_from(n).unwrap_or(usize::MAX).saturating_sub(1))
+            .ok_or_else(|| gone(format!("tab {n}")))?,
+        Some(TabSel::Id(id)) => layout
+            .tabs
+            .iter()
+            .find(|t| t.id.0 == id)
+            .ok_or_else(|| gone(format!("tab @{id}")))?,
+    };
+    let in_tab: Vec<&PanePos> = all.iter().filter(|p| p.tab_id == tab_doc.id.0).collect();
+    match pane {
+        None => Ok(tab_doc.focused),
+        Some(PaneSel::Position(n)) => in_tab
+            .iter()
+            .find(|p| p.pane == n)
+            .map(|p| p.id)
+            .ok_or_else(|| gone(format!("pane {n} in that tab"))),
+        Some(PaneSel::Id(id)) => in_tab
+            .iter()
+            .find(|p| p.id.0 == id)
+            .map(|p| p.id)
+            .ok_or_else(|| gone(format!("pane %{id} in that tab"))),
+    }
+}

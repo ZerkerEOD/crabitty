@@ -40,11 +40,20 @@ crabitty-tui = { version = "0.0.0", path = "../tui" }
 # `ls --json` against its schema in the end-to-end tests. Already in this
 # executable's graph through the daemon. MIT OR Apache-2.0.
 serde_json = { workspace = true }
+# The control API's tokens on the caller's side (session-control 6.2):
+# the OS keychain through the plugin tool's secret helper (no GIO in this
+# executable's graph), wiped copies of a token's text. Both are already in
+# the graph through the daemon and the client.
+crabitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
+zeroize = "1.9.1"
 
 # Closing inherited descriptors at daemon start (spec 4.3); no echo while
 # the relay enrolment token is typed (`termios`).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["std", "termios"] }
+# Ctrl+C withdraws a control write that waits for a person (a flag the
+# command polls); the version the daemon and the terminal client use.
+signal-hook = { version = "0.4.4", default-features = false }
 
 # The askpass end-to-end test's outer terminal (already in the graph
 # through the terminal client).
