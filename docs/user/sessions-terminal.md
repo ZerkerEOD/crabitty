@@ -108,9 +108,71 @@ host named with `-H`, are not listed.
 | 4 | the daemon is not running (commands that do not start it) |
 | 5 | the daemon is another version |
 | 6 | the connection failed (SSH, socket, timeout) |
+| 7 | refused (the commands of the next section): no right, a person said no or was not there, a limit, or the pane cannot take it now |
+| 8 | timed out (the commands of the next section): `wait` saw nothing in time, or `run`'s command did not end in time (it keeps running) |
 
 When a session ends while you are attached, `attach` exits with the code of its last pane
 (128 + n when that program died by signal n).
+
+## Driving a pane from a script
+
+These commands read and type into a session's panes from a shell or a script, on this machine.
+They do not attach: the session's size, focus and client list stay as they are.
+
+```sh
+crabitty capture -t work                 # what pane 1 of work's active tab shows
+crabitty capture -t work:2.1 --tail 200  # the last 200 rows of tab 2, pane 1
+crabitty send -t work --enter make test  # type "make test" and press Enter
+crabitty run -t work -- cargo build      # type it at the prompt, wait, print the output
+crabitty wait -t work --prompt --timeout 5m
+crabitty commands -t work --json         # the commands the shell reported
+crabitty watch -t work --json            # follow rows and events as JSON lines
+crabitty ls --json --panes               # every pane with its position and id
+```
+
+**Targets.** `-t SESSION[:TAB[.PANE]]`: tab and pane are positions from 1, in the order of the
+tabs and, within a tab, of its panes from the first split's first side. `%ID` is a pane id and
+`@ID` a tab id (as `ls --json --panes` and every `--json` answer print them); a position can
+name another pane if the layout changed a moment before, an id cannot. Without `-t`, inside a
+session pane, the target is that pane; elsewhere the active pane of the session used most
+recently.
+
+**Typing needs a person.** `send` and `run` ask a person at the session to allow exactly what
+they will type: the window or the in-terminal client shows the text, and nothing is typed until
+someone allows it. The command says so on standard error while it waits; `Ctrl+C` withdraws it.
+With nobody attached the write is refused (exit 7). `run` types only at a prompt the shell
+reported (shell integration), never into a running program or a full-screen one.
+
+**What is printed.** Text read from a pane is the pane's output, which any program in it
+controls. Printed for a person, control characters, escape sequences and invisible or
+direction-changing characters are shown escaped (`\x1b`, `\u{202e}`), so a pane cannot drive
+your terminal. With `--json`, terminal text is listed under `untrusted`. Exit codes, prompts and
+command records come from the shell's marks, which any output can print: `run --json` says
+`"confirmed": true` only where the shell's own report backs them.
+
+**`run`'s exit code** is the command's own (0 to 255; `run -t s false` exits 1). With
+`--no-pass` it exits 0 whenever the command ended. A command that does not end within
+`--timeout` (default 60s) keeps running and `run` exits 8.
+
+**Tokens.** A program can open its connection with a token that allows less, or one that may
+type without asking:
+
+```sh
+crabitty token mint ci --rights read,write_ask --session work --life 7d
+crabitty capture -t work --token-name ci     # read from the OS keychain
+crabitty token mint deploy --rights write --print   # shows the value once; keeps nothing
+crabitty send -t work --token-stdin -- ls < token-file
+crabitty token ls
+crabitty token revoke ci
+```
+
+Rights are `read_screen`, `read_history` (`read` is both), `write_ask` (type after a person
+allows it) and `write` (type without asking). A token that writes without asking is made only
+after a person at a session allowed it. A token is never given as an argument or in the
+environment: `--token-name` reads the OS keychain (where `token mint` keeps it), and
+`--token-stdin` reads one line of standard input. Where there is no keychain, use `--print` and
+`--token-stdin`. A token is no protection against a program that runs as you: such a program
+can attach to the session itself.
 
 ## Sessions on another host
 

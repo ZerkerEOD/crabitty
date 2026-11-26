@@ -106,8 +106,10 @@ dependencies = [
  "crabitty-theme",
  "notify",
  "postcard",
+ "rustix",
  "schemars",
  "serde",
+ "sha2",
  "toml",
  "toml_edit",
 ]
@@ -132,6 +134,7 @@ dependencies = [
  "rustix",
  "serde",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -187,6 +190,7 @@ dependencies = [
  "crabitty-brand",
  "postcard",
  "serde",
+ "zeroize",
 ]
 
 [[package]]
@@ -1277,6 +1281,12 @@ dependencies = [
  "syn 3.0.10",
  "synstructure",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 
 [[package]]
 name = "zlib-rs"

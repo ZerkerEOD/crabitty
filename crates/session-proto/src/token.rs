@@ -29,6 +29,20 @@ impl std::fmt::Debug for TokenValue {
     }
 }
 
+impl zeroize::Zeroize for TokenValue {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+/// The bytes are overwritten when a value is dropped, so no copy that a
+/// holder let go of stays in memory.
+impl Drop for TokenValue {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(self);
+    }
+}
+
 impl TokenValue {
     /// The token of these bytes.
     #[must_use]
@@ -124,6 +138,13 @@ mod tests {
         ] {
             assert_eq!(TokenValue::parse(&bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_value_can_be_wiped() {
+        let mut v = TokenValue::from_bytes([0xAB; TOKEN_BYTES]);
+        zeroize::Zeroize::zeroize(&mut v);
+        assert_eq!(v.bytes(), &[0; TOKEN_BYTES]);
     }
 
     #[test]

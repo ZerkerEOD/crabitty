@@ -183,7 +183,11 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             Ok(exit_code::SUCCESS)
         }
         SessionCommand::Ls {
-            host, json, all, ..
+            host,
+            json,
+            all,
+            panes,
+            ..
         } => {
             // The open windows of this desktop that are not sessions yet,
             // for the local list only. No instance, or one that does not
@@ -207,7 +211,11 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
                 Err(e) => return Err(e.into()),
             };
             list.sort_by(|a, b| a.name.cmp(&b.name));
-            let text = if *json {
+            let text = if *json && *panes && down.is_none() {
+                let found =
+                    ls_panes(c, &list).map_err(|e| Fail::Code(con.fail(e.exit(), &e.message())))?;
+                ls::json_with(&list, &windows, Some(&found))
+            } else if *json {
                 ls::json(&list, &windows)
             } else {
                 ls::table(&list, &windows, con.now_ms)
@@ -395,8 +403,54 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
         // Dispatched before `run` (their own modules).
         SessionCommand::Relay(_)
         | SessionCommand::Hook(_)
+        | SessionCommand::Control(_)
         | SessionCommand::Sessiond(SessiondOp::Stdio) => Err(Fail::Code(exit_code::USAGE)),
     }
+}
+
+/// `ls --json --panes`: each live session's panes by the positions a
+/// control target names them by, through a control attachment of its own
+/// that asks only for the right to read the screen and reads nothing. A
+/// session that cannot be opened (a tmux session, one that ended a moment
+/// ago) has no list.
+fn ls_panes(
+    c: &dyn Connector,
+    list: &[SessionInfo],
+) -> Result<std::collections::HashMap<u64, Vec<super::control::PanePos>>, super::control::CtlError>
+{
+    use crabitty_core::launch::control::Target;
+    use crabitty_session_proto::control::Rights;
+    let mut out = std::collections::HashMap::new();
+    let place = super::control::Place {
+        inside: None,
+        pane: None,
+    };
+    for s in list.iter().filter(|s| !s.dormant) {
+        let t = Target {
+            session: Some(s.name.clone()),
+            tab: None,
+            pane: None,
+        };
+        match super::control::open(
+            c,
+            &place,
+            Some(&t),
+            None,
+            Rights(Rights::READ_SCREEN),
+            &super::control::label("ls"),
+            0,
+        ) {
+            Ok(att) if att.session == s.id => {
+                out.insert(s.id.0, super::control::walk(&att.layout));
+            }
+            Ok(_) => {}
+            Err(e @ (super::control::CtlError::Version | super::control::CtlError::Client(_))) => {
+                return Err(e);
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(out)
 }
 
 /// `hook-env` (spec 17.6): inside a pane of a tmux session the local

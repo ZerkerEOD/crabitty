@@ -64,6 +64,19 @@ pub(crate) trait Connector {
     fn gui(&self) -> &dyn super::gui::Gui {
         &super::gui::NoGui
     }
+
+    /// A connection to the local daemon (at `endpoint` when given, else
+    /// the user's) for the control calls and token requests, after a hello
+    /// that offers `features`. Never starts a daemon. The default has
+    /// none.
+    fn calls(
+        &self,
+        endpoint: Option<&Path>,
+        features: u64,
+    ) -> Result<Box<dyn super::control::CallPort>, ClientError> {
+        let _ = (endpoint, features);
+        Err(ClientError::Unsupported("no control connection here"))
+    }
 }
 
 /// The exit status for a failure (spec 8.4).
@@ -144,6 +157,8 @@ fn ssh_text(f: &crabitty_session_transport::SshFailure) -> String {
 pub(crate) struct Live {
     /// The features offered in the hello.
     pub features: u64,
+    /// The local endpoint instead of the user's (tests).
+    pub endpoint: Option<PathBuf>,
 }
 
 impl Live {
@@ -156,7 +171,19 @@ impl Live {
         if events {
             f |= features::EVENTS | features::COMMANDS;
         }
-        Self { features: f }
+        Self {
+            features: f,
+            endpoint: None,
+        }
+    }
+
+    /// The live connector for the daemon at `endpoint` (tests).
+    #[cfg(test)]
+    pub(crate) fn at(endpoint: &Path) -> Self {
+        Self {
+            features: features::ZSTD,
+            endpoint: Some(endpoint.to_path_buf()),
+        }
     }
 
     fn hello(&self) -> HelloOptions {
@@ -205,7 +232,7 @@ impl Connector for Live {
                 crabitty_session_transport::connect_ssh(&t)
             }
             None => {
-                let e = match endpoint {
+                let e = match endpoint.or(self.endpoint.as_deref()) {
                     Some(p) => Endpoint {
                         path: p.to_path_buf(),
                     },
@@ -231,11 +258,39 @@ impl Connector for Live {
     }
 
     fn local_endpoint(&self) -> Option<PathBuf> {
-        local_endpoint().ok().map(|e| e.path)
+        match &self.endpoint {
+            Some(p) => Some(p.clone()),
+            None => local_endpoint().ok().map(|e| e.path),
+        }
     }
 
     fn gui(&self) -> &dyn super::gui::Gui {
         &super::gui::Live
+    }
+
+    fn calls(
+        &self,
+        endpoint: Option<&Path>,
+        features: u64,
+    ) -> Result<Box<dyn super::control::CallPort>, ClientError> {
+        let e = match endpoint.or(self.endpoint.as_deref()) {
+            Some(p) => Endpoint {
+                path: p.to_path_buf(),
+            },
+            None => local_endpoint().map_err(ClientError::Transport)?,
+        };
+        let t = crabitty_session_transport::connect_local(&e, Autostart::Never)
+            .map_err(ClientError::Transport)?;
+        let hello = HelloOptions {
+            client_kind: ClientKind::Ctl,
+            features,
+            max_frame: crabitty_session_proto::MAX_MAX_FRAME,
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            resume: false,
+        };
+        Ok(Box::new(super::control::LiveCalls::new(Connection::open(
+            t, hello,
+        )?)))
     }
 }
 

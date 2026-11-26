@@ -734,8 +734,15 @@ impl Actor {
                     })
                     .map(|(c, _)| *c)
                     .collect();
+                // Terminal text in a notice that a program controlling the
+                // session hears is served text for the replay guard, as
+                // what its calls read is.
+                let to_control = to.iter().any(|c| self.on_control_side(*c));
                 for c in to {
                     self.send(c, ControlMsg::EventNotice { json: json.clone() });
+                }
+                if to_control && let Some(s) = session {
+                    self.served_event(s, &json);
                 }
             }
         }

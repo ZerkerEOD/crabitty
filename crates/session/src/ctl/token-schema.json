@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "token ls --json, version 1",
+  "description": "The daemon's control tokens: what each allows and how it was used, never a token's value. Fields are only added within version 1. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "tokens"],
+  "properties": {
+    "v": { "const": 1 },
+    "tokens": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "rights", "session", "expires_ms", "created_ms", "created_pid", "created_uid", "last_used_ms", "uses"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+          "rights": { "type": "array", "items": { "enum": ["read_screen", "read_history", "write_ask", "write"] } },
+          "session": { "type": ["string", "null"], "description": "The one session it opens; null for any." },
+          "expires_ms": { "type": "integer", "minimum": 0 },
+          "created_ms": { "type": "integer", "minimum": 0 },
+          "created_pid": { "type": ["integer", "null"], "minimum": 0 },
+          "created_uid": { "type": ["integer", "null"], "minimum": 0 },
+          "last_used_ms": { "type": ["integer", "null"], "minimum": 0 },
+          "uses": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

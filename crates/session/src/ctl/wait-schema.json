@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wait --json, version 1",
+  "description": "What ended a wait. Prompts, records and exit codes rest on shell marks, which any output can print. Fields are only added within version 1. A failure prints the object of error-schema.json instead.",
+  "type": "object",
+  "required": ["v", "pane", "met", "timed_out", "record", "row", "quiet_ms", "exit_code", "next", "untrusted"],
+  "properties": {
+    "v": { "const": 1 },
+    "pane": { "type": "integer", "minimum": 0 },
+    "met": { "enum": ["prompt", "ended", "text", "silence", "exit", null], "description": "The condition that was met; null when none was in time." },
+    "timed_out": { "type": "boolean" },
+    "record": { "type": ["object", "null"], "description": "With ended: the record that closed, as one record of commands-schema.json." },
+    "row": { "type": ["integer", "null"], "minimum": 0, "description": "With text: the row id where the text starts." },
+    "quiet_ms": { "type": ["integer", "null"], "minimum": 0, "description": "With silence: how long the pane was quiet." },
+    "exit_code": { "type": ["integer", "null"], "description": "With exit: the program's exit code, when it had one." },
+    "next": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "description": "A read cursor at the end now: instance.epoch.row." },
+    "untrusted": { "type": "array", "items": { "type": "string" } }
+  }
+}

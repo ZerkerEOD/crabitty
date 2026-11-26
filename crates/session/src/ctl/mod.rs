@@ -17,7 +17,15 @@ use std::process::ExitCode;
 use crabitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 
 mod access;
+mod capture;
+mod commands;
+// The control API's client: a library part for the commands here and for
+// the MCP server of a later package.
+pub(crate) mod control;
+#[cfg(test)]
+mod control_tests;
 mod devices;
+mod exec;
 // Crate-visible for the in-terminal client: `attach -t` on an open window
 // that is not a session yet (`run::attach_window`).
 pub(crate) mod gui;
@@ -32,10 +40,15 @@ mod pair;
 pub(crate) mod port;
 mod relay;
 pub(crate) mod run;
+mod send;
 mod service;
 mod sync;
+mod target;
 #[cfg(test)]
 mod tests;
+mod token;
+mod wait;
+mod watch;
 
 /// The usage of the command `args` names when its words ask for it with
 /// `--help` or `-h` (`launch::asks_for_help`): the Phase 6 commands' own
@@ -102,6 +115,9 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
             return ExitCode::from(exit_code::USAGE);
         }
     };
+    if let SessionCommand::Control(cc) = &cmd {
+        return control_main(cc);
+    }
     let connector = port::Live::new(matches!(cmd, SessionCommand::EventsTail { .. }));
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr();
@@ -133,6 +149,76 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         cwd: std::env::current_dir().ok(),
     };
     let code = run::run(&cmd, &connector, &mut con);
+    let _ = con.out.flush();
+    ExitCode::from(code)
+}
+
+/// The caller's keychain for control tokens: the Secret Service through
+/// the plugin tool's secret helper beside this executable on Unix (this
+/// executable links no D-Bus client), Credential Manager on Windows.
+/// Without one, every call is unavailable with the reason; no file is ever
+/// used instead.
+fn caller_keychain() -> Box<dyn crabitty_keychain::Keychain> {
+    #[cfg(unix)]
+    {
+        let tool = std::env::current_exe()
+            .ok()
+            .and_then(|e| Some(e.parent()?.join(crabitty_brand::PLUGIN_TOOL_BINARY_NAME)))
+            .filter(|p| p.is_file());
+        match tool {
+            Some(t) => Box::new(
+                crabitty_keychain::HeadlessChain::empty()
+                    .with_tool(crabitty_keychain::tool::ToolStore::new(&t)),
+            ),
+            None => Box::new(crabitty_keychain::Unavailable(
+                "the secret helper is not installed beside this program".into(),
+            )),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        crabitty_keychain::platform()
+    }
+}
+
+/// `send`, `capture`, `wait`, `run`, `watch`, `commands` and `token`.
+fn control_main(cmd: &crabitty_core::launch::control::ControlCommand) -> ExitCode {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    // Ctrl+C sets the flag (a call that waits is withdrawn); a second one
+    // ends the process as usual.
+    let interrupt = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    {
+        use signal_hook::consts::signal::SIGINT;
+        let _ = signal_hook::flag::register_conditional_default(SIGINT, Arc::clone(&interrupt));
+        let _ = signal_hook::flag::register(SIGINT, Arc::clone(&interrupt));
+    }
+    let connector = port::Live::new(false);
+    let keychain = caller_keychain();
+    let mut out = std::io::stdout().lock();
+    let mut err = std::io::stderr();
+    let mut input = std::io::stdin();
+    let mut no = |_: &str| false;
+    let inside = std::env::var_os(crabitty_core::env::session_variable())
+        .and_then(|v| crabitty_core::env::SessionEnv::parse(&v));
+    let mut con = run::Console {
+        out: &mut out,
+        err: &mut err,
+        interactive: false,
+        ask: &mut no,
+        stdin: &mut input,
+        now_ms: 0,
+        inside,
+        cwd: None,
+    };
+    let env = control::CtlEnv {
+        keychain: keychain.as_ref(),
+        pane: control::pane_from_env(),
+        interrupt: &interrupt,
+        slow: std::time::Duration::from_millis(300),
+    };
+    let code = control::run(cmd, &connector, &mut con, &env);
     let _ = con.out.flush();
     ExitCode::from(code)
 }
