@@ -177,6 +177,7 @@ pub const SETTINGS: &[Setting] = &[
     s("sessiond.control.enabled", Live),
     s("sessiond.control.default_rights", Live),
     s("sessiond.control.log_text", Live),
+    s("sessiond.control.session_grant", Live),
     // Phase 6 (supporter-services spec section 19): every new key is
     // `live` (the listener rebinds, the broker link and the sync agent
     // restart with the new values).

@@ -292,6 +292,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "sessiond.control.enabled" => field!(sessiond.control.enabled),
         "sessiond.control.default_rights" => field!(sessiond.control.default_rights),
         "sessiond.control.log_text" => field!(sessiond.control.log_text),
+        "sessiond.control.session_grant" => field!(sessiond.control.session_grant),
         "client.prefix" => field!(client.prefix),
         "client.status" => field!(client.status),
         "client.direct_bindings" => field!(client.direct_bindings),

@@ -144,6 +144,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("sessiond.control.enabled", "false"),
     ("sessiond.control.default_rights", "[\"read_screen\"]"),
     ("sessiond.control.log_text", "true"),
+    ("sessiond.control.session_grant", "false"),
     ("sessiond.listen.enabled", "true"),
     ("sessiond.listen.address", "\"127.0.0.1:7443\""),
     ("sessiond.listen.allow_public_bind", "\"i-understand\""),

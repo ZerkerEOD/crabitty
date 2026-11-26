@@ -442,6 +442,10 @@ default_rights = ["read_screen", "read_history", "write_ask"]
 # log, up to 2048 bytes of each. The log always keeps the length and a
 # fingerprint of the text. (live)
 log_text = false
+# When a program asks to type into a pane, also offer "Allow for this
+# session": it may then type into that pane again without asking until it
+# disconnects or the pane's program ends. Off asks for every write. (live)
+session_grant = true
 
 [sessiond.listen]
 # The daemon's network listener for paired devices (TLS with mutual keys),

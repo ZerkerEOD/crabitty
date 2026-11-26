@@ -270,6 +270,11 @@ pub struct SessiondControl {
     /// access log, up to 2048 bytes of each. The log always keeps the
     /// length and a fingerprint of the text.
     pub log_text: bool,
+    /// When a program asks to type into a pane, also offer "Allow for this
+    /// session", which lets it type into that pane again without asking
+    /// until it disconnects or the pane's program ends. When off, every
+    /// write is asked for.
+    pub session_grant: bool,
 }
 
 impl Default for SessiondControl {
@@ -278,6 +283,7 @@ impl Default for SessiondControl {
             enabled: true,
             default_rights: ControlRight::ALL.to_vec(),
             log_text: false,
+            session_grant: true,
         }
     }
 }

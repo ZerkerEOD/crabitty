@@ -59,6 +59,7 @@ fn the_defaults_allow_reading_and_typing_after_asking() {
         ]
     );
     assert!(!c.sessiond.control.log_text);
+    assert!(c.sessiond.control.session_grant);
     assert_eq!(config(""), c);
     assert_eq!(config("[sessiond.control]\n"), c);
     assert_eq!(config("[sessiond.limits]\n"), c);
@@ -96,6 +97,8 @@ fn every_key_loads() {
         assert_eq!(c.sessiond.control.enabled, on);
         let c = config(&format!("sessiond.control.log_text = {on}\n"));
         assert_eq!(c.sessiond.control.log_text, on);
+        let c = config(&format!("sessiond.control.session_grant = {on}\n"));
+        assert_eq!(c.sessiond.control.session_grant, on);
     }
     for (text, want) in [
         ("\"read_screen\"", vec![ControlRight::ReadScreen]),
@@ -303,7 +306,8 @@ fn the_keys_round_trip_through_serde_and_the_snapshot() {
         serde_json::json!({
             "enabled": false,
             "default_rights": ["write_ask", "read_history"],
-            "log_text": true
+            "log_text": true,
+            "session_grant": true
         })
     );
     assert_eq!(
@@ -419,6 +423,7 @@ fn the_limits_need_a_restart_and_the_rest_applies_at_once() {
             ("sessiond.control.enabled", ApplyScope::Live),
             (RIGHTS, ApplyScope::Live),
             ("sessiond.control.log_text", ApplyScope::Live),
+            ("sessiond.control.session_grant", ApplyScope::Live),
         ]
     );
     // Each change is reported on its own, in the daemon's section.
@@ -442,6 +447,7 @@ fn the_keys_never_leave_this_machine() {
         "sessiond.control.enabled",
         RIGHTS,
         "sessiond.control.log_text",
+        "sessiond.control.session_grant",
         "sessiond.limits.control_per_session",
         "sessiond.limits.control",
     ] {
