@@ -1,0 +1,169 @@
+//! The MCP server as an MCP host starts it: the real launcher's `mcp`, its
+//! standard input and output pipes, against the real daemon in a private
+//! root. Standard output carries JSON-RPC lines only, the process opens no
+//! listening socket, and it ends with 0 when standard input closes.
+//!
+//! Linux only (it reads `/proc`). Needs the launcher binary beside the
+//! session executable (`cargo build --workspace --bins` builds it); without
+//! it the test says `skipping:` and returns.
+#![cfg(target_os = "linux")]
+
+#[macro_use]
+mod support;
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use support::Root;
+
+const META: &str = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"e2e","version":"1"}}"#;
+
+/// The socket inodes of `pid` that listen (unix, TCP, both families).
+fn listening(pid: u32) -> Vec<String> {
+    let mut inodes = Vec::new();
+    for e in std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
+        if let Ok(t) = std::fs::read_link(e.unwrap().path()) {
+            let t = t.display().to_string();
+            if let Some(n) = t.strip_prefix("socket:[").and_then(|r| r.strip_suffix(']')) {
+                inodes.push(n.to_owned());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let unix = std::fs::read_to_string(format!("/proc/{pid}/net/unix")).unwrap_or_default();
+    for l in unix.lines().skip(1) {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        // Num RefCount Protocol Flags Type St Inode [Path]
+        if f.len() >= 7
+            && inodes.iter().any(|i| i == f[6])
+            && u32::from_str_radix(f[3], 16).is_ok_and(|x| x & 0x0001_0000 != 0)
+        {
+            out.push(l.to_owned());
+        }
+    }
+    for table in ["tcp", "tcp6"] {
+        let t = std::fs::read_to_string(format!("/proc/{pid}/net/{table}")).unwrap_or_default();
+        for l in t.lines().skip(1) {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() >= 10 && f[3] == "0A" && inodes.iter().any(|i| i == f[9]) {
+                out.push(l.to_owned());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_launchers_mcp_speaks_json_rpc_only_and_ends_with_its_input() {
+    needs_tools!();
+    let launcher = support::session_binary()
+        .parent()
+        .unwrap()
+        .join(crabitty_brand::BINARY_NAME);
+    if !launcher.is_file() {
+        eprintln!("skipping: {} is not built", launcher.display());
+        return;
+    }
+    let mut root = Root::new("");
+    root.start_daemon();
+    let made = root.ctl(&["new", "-s", "work", "-d"]);
+    assert_eq!(made.code, 0, "{made}");
+
+    // A usage error says so on standard error and nothing on output.
+    let out = std::process::Command::new(&launcher)
+        .env_clear()
+        .envs(root.env())
+        .args(["mcp", "--rights", "write"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+
+    let mut child = std::process::Command::new(&launcher)
+        .env_clear()
+        .envs(root.env())
+        .arg("mcp")
+        .current_dir(root.dir.join("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut r = BufReader::new(stdout);
+        loop {
+            let mut l = String::new();
+            match r.read_line(&mut l) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    let _ = tx.send(l);
+                }
+            }
+        }
+    });
+    let mut lines = Vec::new();
+    let mut ask = |id: u32, method: &str, params: &str| -> serde_json::Value {
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+        let l = rx.recv_timeout(Duration::from_secs(30)).expect("an answer");
+        lines.push(l.clone());
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["id"], id, "{l}");
+        v
+    };
+    let d = ask(1, "server/discover", &format!(r#"{{"_meta":{META}}}"#));
+    assert_eq!(d["result"]["supportedVersions"][0], "2026-07-28");
+    let l = ask(2, "tools/list", &format!(r#"{{"_meta":{META}}}"#));
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), 7);
+    let s = ask(
+        3,
+        "tools/call",
+        &format!(r#"{{"name":"session_list","arguments":{{}},"_meta":{META}}}"#),
+    );
+    assert_eq!(s["result"]["isError"], false, "{s}");
+    assert_eq!(s["result"]["structuredContent"]["sessions"][0]["name"], "work");
+    let c = ask(
+        4,
+        "tools/call",
+        &format!(r#"{{"name":"pane_capture","arguments":{{"target":"work"}},"_meta":{META}}}"#),
+    );
+    assert_eq!(c["result"]["isError"], false, "{c}");
+    let e = ask(
+        5,
+        "tools/call",
+        &format!(r#"{{"name":"pane_send","arguments":{{"target":"work","text":"ls"}},"_meta":{META}}}"#),
+    );
+    assert_eq!(
+        e["result"]["structuredContent"]["error"]["name"], "no_approver",
+        "{e}"
+    );
+    // The launcher exec'd the session executable: same process.
+    let pid = child.id();
+    assert_eq!(listening(pid), Vec::<String>::new());
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+    while let Ok(l) = rx.recv_timeout(Duration::from_millis(200)) {
+        lines.push(l);
+    }
+    for l in &lines {
+        let v: serde_json::Value = serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"));
+        assert_eq!(v["jsonrpc"], "2.0");
+        assert!(l.ends_with('\n'));
+    }
+    assert_eq!(lines.len(), 5);
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
+    assert!(err.contains("standard input ended"), "{err}");
+    assert!(err.contains("session_list: ok"), "{err}");
+}

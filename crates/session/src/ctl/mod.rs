@@ -32,6 +32,8 @@ pub(crate) mod gui;
 mod hidden;
 mod hook;
 mod ls;
+// The MCP server of the control API (session-control 10).
+mod mcp;
 mod notify_push;
 mod pair;
 // `port` and `run` are crate-visible for the in-terminal client
@@ -181,9 +183,16 @@ fn caller_keychain() -> Box<dyn crabitty_keychain::Keychain> {
     }
 }
 
-/// `send`, `capture`, `wait`, `run`, `watch`, `commands` and `token`.
+/// `send`, `capture`, `wait`, `run`, `watch`, `commands`, `token` and
+/// `mcp`.
 fn control_main(cmd: &crabitty_core::launch::control::ControlCommand) -> ExitCode {
     use std::sync::Arc;
+    // The MCP server: standard input and output are its protocol, so no
+    // console holds them and Ctrl+C ends it as any signal does (its
+    // connections close, which withdraws what still waits).
+    if let crabitty_core::launch::control::ControlCommand::Mcp(a) = cmd {
+        return mcp::main(a, caller_keychain().as_ref());
+    }
     use std::sync::atomic::AtomicBool;
     // Ctrl+C sets the flag (a call that waits is withdrawn); a second one
     // ends the process as usual.
