@@ -399,12 +399,18 @@ impl Prompt {
 
     /// Reports what the view shows, from a fresh main-loop turn.
     pub(crate) fn refit(&self, shell: &Rc<Shell>) {
-        // The text's view takes at most a third of the window's height, so
-        // that the whole prompt stays on the screen in a small window and
-        // a long text scrolls instead.
+        // The text's view takes what the rest of the prompt leaves of the
+        // window's height, so that the whole prompt stays on the screen in
+        // a small window and a long text scrolls instead.
         let h = shell.overlay.height();
         if h > 0 {
-            let most = (h / 3).clamp(TEXT_MIN_HEIGHT, TEXT_MAX_HEIGHT);
+            let rest = if self.root.height() > 0 {
+                self.root.height() - self.scroller.height()
+            } else {
+                h * 2 / 3
+            };
+            let margins = self.root.margin_top() + self.root.margin_bottom();
+            let most = (h - margins - rest).clamp(TEXT_MIN_HEIGHT, TEXT_MAX_HEIGHT);
             if self.scroller.max_content_height() != most {
                 self.scroller.set_max_content_height(most);
             }
