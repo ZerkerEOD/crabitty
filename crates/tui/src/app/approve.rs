@@ -14,8 +14,15 @@
 //! appears, so that typing meant for a pane cannot answer it. Deny is the
 //! default: `d`, `n`, Escape and Enter deny. Allowing takes two keys, each
 //! after its own pause: `a` (once) or `s` (for the session, when offered)
-//! chooses, then `y` confirms. Enter alone never allows, and no single key
-//! a person types into a shell allows.
+//! chooses, then `y` confirms. Any other key in the pause after the choice
+//! takes it back, so that a person who goes on typing never confirms.
+//! Enter alone never allows, and no single key a person types into a shell
+//! allows.
+//!
+//! What can be allowed is only what was on the screen: the keys that allow
+//! do nothing until the end of the text has been shown (a long text has to
+//! be scrolled to its end first), and nothing can be allowed in a terminal
+//! too small to show the text at all. Denying always works.
 
 use std::time::{Duration, Instant};
 
@@ -52,7 +59,15 @@ pub struct Prompt {
     scroll: usize,
     /// The bytes as they are shown, built once.
     shown: String,
+    /// The end of the text has been on the screen. It stays so: a person
+    /// who read to the end may scroll back before they answer.
+    seen_all: bool,
+    /// The last frame had no room for the text.
+    too_small: bool,
 }
+
+/// The narrowest terminal the prompt shows its text in.
+const MIN_COLS: u16 = 20;
 
 impl Prompt {
     /// A prompt for `view`, not shown yet.
@@ -65,12 +80,30 @@ impl Prompt {
             armed: None,
             scroll: 0,
             shown,
+            seen_all: false,
+            too_small: false,
         }
     }
 
-    /// The prompt is on the screen at `now` (the first time counts).
-    pub fn shown_at(&mut self, now: Instant) {
+    /// The prompt is drawn at `now` (the first time starts the pause of
+    /// the keys): the lines of the band above the status line, at most
+    /// `max_rows`, each at most `cols` cells wide. What this frame shows
+    /// is remembered: whether the end of the text has been on the screen,
+    /// and whether there was room for the text at all.
+    pub fn frame(&mut self, cols: u16, max_rows: usize, now: Instant) -> Vec<String> {
         self.opened.get_or_insert(now);
+        let Some(page) = self.page(cols, max_rows) else {
+            self.too_small = true;
+            // Nothing can be allowed, so a choice made before is gone.
+            self.armed = None;
+            let mut out = wrap(TOO_SMALL, usize::from(cols.max(1)));
+            out.truncate(max_rows.max(1));
+            return out;
+        };
+        self.too_small = false;
+        self.scroll = page.first;
+        self.seen_all |= page.to_end;
+        page.lines
     }
 
     /// The prompt lost the screen to another one: it starts again when it
@@ -112,6 +145,15 @@ impl Prompt {
                 self.scroll = self.scroll.saturating_add(8);
                 return KeyOutcome::Stay;
             }
+            Key::Named(NamedKey::Home) => {
+                self.scroll = 0;
+                return KeyOutcome::Stay;
+            }
+            Key::Named(NamedKey::End) => {
+                // The next frame brings it back to the last page.
+                self.scroll = usize::MAX;
+                return KeyOutcome::Stay;
+            }
             _ => {}
         }
         let plain = [
@@ -129,10 +171,16 @@ impl Prompt {
         let escape = matches!(ev.key, Key::Named(NamedKey::Escape));
         let enter = matches!(ev.key, Key::Named(NamedKey::Enter));
         if let Some((choice, at)) = self.armed {
+            let yes = matches!(ch, Some('y'));
             if now.saturating_duration_since(at) < KEY_DELAY {
+                // Too early to confirm. A `y` is only too early; any other
+                // key is a person still typing, and takes the choice back.
+                if !yes {
+                    self.armed = None;
+                }
                 return KeyOutcome::Stay;
             }
-            if matches!(ch, Some('y')) {
+            if yes && self.may_allow() {
                 return KeyOutcome::Answer(choice);
             }
             // Anything else takes the choice back; the prompt stays.
@@ -141,17 +189,23 @@ impl Prompt {
         }
         match ch {
             Some('d' | 'n') => KeyOutcome::Answer(Allow::Deny),
-            Some('a') => {
+            Some('a') if self.may_allow() => {
                 self.armed = Some((Allow::Once, now));
                 KeyOutcome::Stay
             }
-            Some('s') if self.view.may_grant => {
+            Some('s') if self.view.may_grant && self.may_allow() => {
                 self.armed = Some((Allow::Session, now));
                 KeyOutcome::Stay
             }
             _ if escape || enter => KeyOutcome::Answer(Allow::Deny),
             _ => KeyOutcome::Stay,
         }
+    }
+
+    /// Whether the keys that allow do anything: the whole text has been
+    /// on the screen, and the last frame had room for it.
+    const fn may_allow(&self) -> bool {
+        self.seen_all && !self.too_small
     }
 
     /// The status line while the prompt is open: what the keys do now.
@@ -162,6 +216,12 @@ impl Prompt {
             .is_none_or(|o| now.saturating_duration_since(o) < KEY_DELAY);
         if waiting {
             return "Allow this program to type? Read it first; keys work in a moment.".into();
+        }
+        if self.too_small {
+            return "d or Enter: deny   To allow, make the window larger first.".into();
+        }
+        if !self.seen_all {
+            return "d or Enter: deny   To allow, read to the end first: Page Down or End".into();
         }
         match self.armed {
             Some((Allow::Once, _)) => "Allow this one write? y: yes   any other key: back".into(),
@@ -176,12 +236,29 @@ impl Prompt {
         }
     }
 
-    /// The lines of the band above the status line: at most `max_rows`,
-    /// each at most `cols` cells wide.
+    /// The lines of the band as [`Prompt::frame`] would draw them now,
+    /// without counting as shown.
     #[must_use]
     pub fn lines(&self, cols: u16, max_rows: usize) -> Vec<String> {
+        self.page(cols, max_rows).map_or_else(
+            || {
+                let mut out = wrap(TOO_SMALL, usize::from(cols.max(1)));
+                out.truncate(max_rows.max(1));
+                out
+            },
+            |p| p.lines,
+        )
+    }
+
+    /// The band at this size: who asks, then the part of the text the
+    /// scroll position shows. `None` when the terminal is too narrow, or
+    /// has no row left for the text under the lines that say who asks.
+    fn page(&self, cols: u16, max_rows: usize) -> Option<Page> {
+        if cols < MIN_COLS {
+            return None;
+        }
         let v = &self.view;
-        let cols = usize::from(cols.max(20));
+        let cols = usize::from(cols);
         let mut who = format!(
             " A program that says it is \"{}\"",
             status::clip(&v.label, 64)
@@ -215,30 +292,47 @@ impl Prompt {
         for l in [who, what, size] {
             head.extend(wrap(&l, cols));
         }
-        let body = wrap(&self.shown, cols.saturating_sub(2).max(10));
-        let mut room = max_rows.saturating_sub(head.len()).max(1);
+        let body = wrap(&self.shown, cols.saturating_sub(2));
+        let mut room = max_rows.checked_sub(head.len()).filter(|r| *r > 0)?;
         let cut = body.len() > room;
         if cut {
             // One row says where in the text the view is.
-            room = room.saturating_sub(1).max(1);
+            room = room.checked_sub(1).filter(|r| *r > 0)?;
         }
         let first = self.scroll.min(body.len().saturating_sub(room));
         let shown_rows = body.len().saturating_sub(first).min(room);
-        let mut out = head;
+        let mut lines = head;
         for l in body.iter().skip(first).take(shown_rows) {
-            out.push(format!("  {l}"));
+            lines.push(format!("  {l}"));
         }
         if cut {
-            out.push(format!(
+            lines.push(format!(
                 " (lines {} to {} of {}; arrows scroll)",
                 first + 1,
                 first + shown_rows,
                 body.len()
             ));
         }
-        out.truncate(max_rows.max(1));
-        out
+        Some(Page {
+            lines,
+            first,
+            to_end: first + shown_rows >= body.len(),
+        })
     }
+}
+
+/// What the band says when it has no room for the text.
+const TOO_SMALL: &str = " A program asks to type into a pane. This window is too small to show what it \
+     would type, so it cannot be allowed here. Make the window larger, or press d to deny.";
+
+/// One frame of the band.
+struct Page {
+    /// Its lines.
+    lines: Vec<String>,
+    /// The first line of the text it shows.
+    first: usize,
+    /// It shows the text to its end.
+    to_end: bool,
 }
 
 /// Whether the bytes end by pressing Enter (a carriage return or a line

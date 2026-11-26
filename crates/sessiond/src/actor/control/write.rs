@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use crabitty_session_proto::command::Refusal;
 use crabitty_session_proto::control::{
-    Approval, ApprovalChoice, ApprovalEnd, ApprovalKind, Rights, SendMode,
+    APPROVAL_BYTES_MAX, Approval, ApprovalChoice, ApprovalEnd, ApprovalKind, Rights, SendMode,
 };
 use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId};
 use crabitty_session_proto::msg::{ControlMsg, Role};
@@ -293,6 +293,18 @@ impl Actor {
             refuse(self, Refusal::Limited, None, &m);
             return None;
         }
+        // What a person is shown is exactly what is written, so a buffer a
+        // prompt cannot hold is not asked for (the limits of a write that
+        // asks keep it below; this holds should they change).
+        if built.out.len() > APPROVAL_BYTES_MAX {
+            refuse(
+                self,
+                Refusal::TooLarge,
+                None,
+                "this write is too large to show to a person",
+            );
+            return None;
+        }
         if self.approver(session).is_none() {
             refuse(
                 self,
@@ -541,6 +553,32 @@ impl Actor {
     /// Step 9 of a write: the log took the record, and exactly the logged bytes
     /// go to the pane, once.
     fn write_now(&mut self, id: u64, call: u32, w: Write) {
+        // The log can keep a record waiting, and in that time the pane can
+        // change: it is looked at once more, as after a person's answer, so
+        // that the bytes never reach a program, a paste mode or a prompt
+        // other than the one they were built for. A run's own hold on the
+        // pane is put down for the look and taken again below.
+        self.write_unreserve(id, call, &w);
+        let checked = match (self.ctl.open.get(&id).map(|a| a.session), w.built()) {
+            (Some(session), Some(b)) => self.write_recheck(session, &w, b),
+            _ => return,
+        };
+        if let Err((name, m)) = checked {
+            // The record of the write is in the log already: a second one
+            // says that it did not happen.
+            if let (Some(b), Stage::Logging { approval, .. }) = (w.built(), &w.stage) {
+                self.control_refused(
+                    id,
+                    name,
+                    ControlAccess {
+                        approval: Some(approval_name(*approval)),
+                        ..about(w.pane, &b.out)
+                    },
+                );
+            }
+            self.answer_error(id, call, name, m);
+            return;
+        }
         let Stage::Logging {
             built, approval, ..
         } = w.stage
@@ -551,10 +589,6 @@ impl Actor {
             .pane_handle(w.pane)
             .filter(|_| !self.pane_exited_now(w.pane));
         let Some(h) = alive else {
-            if matches!(w.what, What::Run { .. }) && self.ctl.runs.get(&w.pane) == Some(&(id, call))
-            {
-                self.ctl.runs.remove(&w.pane);
-            }
             self.answer_error(
                 id,
                 call,
@@ -820,6 +854,13 @@ impl Actor {
         }
         let Stage::Asking { built } = std::mem::replace(&mut w.stage, Stage::Behind) else {
             return;
+        };
+        // "For this session" chosen on a prompt that was shown before the
+        // owner turned that choice off: this one write, and no more.
+        let approval = if approval == Approval::SessionGrant && !self.cfg.control.session_grant {
+            Approval::Once
+        } else {
+            approval
         };
         if approval == Approval::SessionGrant
             && let Some(att) = self.ctl.open.get_mut(&id)

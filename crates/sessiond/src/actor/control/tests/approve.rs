@@ -172,6 +172,40 @@ fn allowed_for_the_session_later_writes_to_that_pane_need_no_prompt() {
 }
 
 #[test]
+fn turning_the_session_choice_off_ends_what_it_allowed() {
+    let (td, _, owner, c, p) = setup();
+    let call = send_call(&c, p, b"a");
+    let a = asked(&owner);
+    answer_with(&owner, a.id, ApprovalChoice::Session);
+    assert_eq!(sent(answer(&c, call)), Ok(Approval::SessionGrant));
+    // A second write waits at its prompt, which still offers the choice.
+    let (c2, _) = open(&td, "work", ALL).unwrap();
+    let call2 = send_call(&c2, p, b"b");
+    let a2 = asked(&owner);
+    assert!(a2.may_grant);
+    td.handle().post(ActorMsg::ControlSettings(ControlSettings {
+        session_grant: false,
+        ..ControlSettings::default()
+    }));
+    // The first program is asked again.
+    let call = send_call(&c, p, b"c");
+    // The choice made on the prompt shown before allows that one write.
+    answer_with(&owner, a2.id, ApprovalChoice::Session);
+    assert_eq!(sent(answer(&c2, call2)), Ok(Approval::Once));
+    let a3 = asked(&owner);
+    assert_eq!(a3.bytes, b"c");
+    assert!(!a3.may_grant);
+    answer_with(&owner, a3.id, ApprovalChoice::Deny);
+    assert_eq!(sent(answer(&c, call)), Err(Refusal::Denied));
+    assert_eq!(written(&td, p, 2), b"ab");
+    let call2 = send_call(&c2, p, b"d");
+    let a4 = asked(&owner);
+    assert_eq!(a4.bytes, b"d");
+    answer_with(&owner, a4.id, ApprovalChoice::Deny);
+    assert_eq!(sent(answer(&c2, call2)), Err(Refusal::Denied));
+}
+
+#[test]
 fn the_session_choice_without_the_setting_is_a_denial() {
     let (td, log) = daemon_with(false, "sessiond.control.session_grant = false\n");
     let owner = td.connect();
@@ -465,6 +499,38 @@ fn a_full_log_fails_the_write_without_holding_the_daemon() {
     let call = send_call(&c, p, b"y");
     assert_eq!(sent(answer(&c, call)), Ok(Approval::NotNeeded));
     assert_eq!(written(&td, p, 1), b"y");
+}
+
+#[test]
+fn a_paste_whose_record_waited_while_the_paste_mode_changed_is_not_written() {
+    let (td, log) = daemon_waits(
+        true,
+        "",
+        TestWaits {
+            log: Duration::from_secs(5),
+            approval: Duration::from_secs(3),
+        },
+    );
+    let (_, p) = detached(&td, "work");
+    let (c, _) = open(&td, "work", ALL).unwrap();
+    log.full.store(true, Ordering::Release);
+    let call = next_call();
+    c.send(ControlMsg::PaneSend {
+        call,
+        pane: p,
+        mode: SendMode::Paste,
+        bytes: b"echo hi".to_vec(),
+    });
+    // The record waits for the log; the program turns bracketed paste on.
+    std::thread::sleep(Duration::from_millis(50));
+    out(&td, p, "\x1b[?2004h");
+    bracketed(&td, p, true);
+    log.full.store(false, Ordering::Release);
+    assert_eq!(sent(answer(&c, call)), Err(Refusal::Invalid));
+    assert!(td.scripts().written(p).is_empty());
+    // The log says both: the write, and that it did not happen.
+    assert_eq!(log.of(AccessAction::ControlSend).len(), 1);
+    assert_eq!(log.of(AccessAction::ControlRefused).len(), 1);
 }
 
 #[test]

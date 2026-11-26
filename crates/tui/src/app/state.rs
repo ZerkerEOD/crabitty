@@ -1700,11 +1700,10 @@ impl App {
         let (cols, rows) = self.size;
         // The tray band (or the help) above the status line.
         let help_lines = self.help_lines();
-        if let Some(Overlay::Approval(p)) = &mut self.overlay {
-            p.shown_at(now);
-        }
-        let band = if let Some(Overlay::Approval(p)) = &self.overlay {
-            let lines = p.lines(cols, usize::from(rows.saturating_sub(4)).max(1));
+        let band = if let Some(Overlay::Approval(p)) = &mut self.overlay {
+            // Never more rows than the band is given below, so that what
+            // the prompt counts as shown was drawn.
+            let lines = p.frame(cols, usize::from(rows.saturating_sub(4)), now);
             Some(tray::Band {
                 cards: vec![0; lines.len()],
                 lines,

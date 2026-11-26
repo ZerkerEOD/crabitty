@@ -43,7 +43,7 @@ const MS: Duration = Duration::from_millis(1);
 fn no_key_counts_in_the_first_half_second() {
     let t = Instant::now();
     let mut p = Prompt::new(view(b"ls\r", true));
-    p.shown_at(t);
+    p.frame(80, 20, t);
     // Typing meant for the pane, 100 ms after the prompt appeared.
     for k in [
         ch('l'),
@@ -61,7 +61,7 @@ fn no_key_counts_in_the_first_half_second() {
         KeyOutcome::Answer(Allow::Deny)
     );
     let mut p = Prompt::new(view(b"x", true));
-    p.shown_at(t);
+    p.frame(80, 20, t);
     assert_eq!(
         p.key(&key(Key::Named(NamedKey::Escape)), t + MS * 600),
         KeyOutcome::Answer(Allow::Deny)
@@ -72,7 +72,7 @@ fn no_key_counts_in_the_first_half_second() {
 fn allowing_takes_two_keys_each_after_a_pause() {
     let t = Instant::now();
     let mut p = Prompt::new(view(b"ls\r", true));
-    p.shown_at(t);
+    p.frame(80, 20, t);
     assert_eq!(p.key(&ch('a'), t + MS * 600), KeyOutcome::Stay);
     // The confirmation right after the choice does not count.
     assert_eq!(p.key(&ch('y'), t + MS * 700), KeyOutcome::Stay);
@@ -83,7 +83,7 @@ fn allowing_takes_two_keys_each_after_a_pause() {
 
     // Any other key takes the choice back.
     let mut p = Prompt::new(view(b"ls\r", true));
-    p.shown_at(t);
+    p.frame(80, 20, t);
     assert_eq!(p.key(&ch('s'), t + MS * 600), KeyOutcome::Stay);
     assert_eq!(p.key(&ch('x'), t + MS * 1200), KeyOutcome::Stay);
     assert_eq!(p.key(&ch('y'), t + MS * 1300), KeyOutcome::Stay);
@@ -98,7 +98,7 @@ fn allowing_takes_two_keys_each_after_a_pause() {
 fn the_session_choice_is_there_only_when_offered_and_enter_never_allows() {
     let t = Instant::now();
     let mut p = Prompt::new(view(b"ls\r", false));
-    p.shown_at(t);
+    p.frame(80, 20, t);
     assert_eq!(p.key(&ch('s'), t + MS * 600), KeyOutcome::Stay);
     assert_eq!(p.key(&ch('y'), t + MS * 1200), KeyOutcome::Stay);
     assert!(!p.banner(t + MS * 1200).contains("session"));
@@ -143,8 +143,7 @@ fn a_long_text_scrolls_and_every_line_fits() {
     let bytes: Vec<u8> = (0..4096u32).map(|i| (i % 256) as u8).collect();
     let t = Instant::now();
     let mut p = Prompt::new(view(&bytes, true));
-    p.shown_at(t);
-    let lines = p.lines(40, 10);
+    let lines = p.frame(40, 10, t);
     assert_eq!(lines.len(), 10);
     assert!(lines.last().unwrap().contains("lines 1 to"), "{lines:?}");
     for l in &lines {
@@ -157,4 +156,125 @@ fn a_long_text_scrolls_and_every_line_fits() {
     );
     let after = p.lines(40, 10);
     assert!(after.last().unwrap().contains("lines 9 to"), "{after:?}");
+}
+
+#[test]
+fn a_key_in_the_pause_after_the_choice_takes_it_back() {
+    let t = Instant::now();
+    let mut p = Prompt::new(view(b"ls\r", true));
+    p.frame(80, 20, t);
+    // A person typing on: the letters of a word, one of them `a`, and a
+    // `y` later on.
+    assert_eq!(p.key(&ch('a'), t + MS * 600), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('x'), t + MS * 700), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 1300), KeyOutcome::Stay);
+    assert!(p.banner(t + MS * 1300).contains("a: allow once"));
+    // Typed faster than the pause, no run of keys allows.
+    let mut p = Prompt::new(view(b"ls\r", true));
+    p.frame(80, 20, t);
+    let mut at = t + MS * 600;
+    for c in "say yes stay away yay a y s y".chars() {
+        assert_eq!(p.key(&ch(c), at), KeyOutcome::Stay, "{c:?}");
+        at += MS * 120;
+    }
+}
+
+#[test]
+fn a_long_text_is_allowed_only_after_its_end_was_shown() {
+    let bytes: Vec<u8> = (0..4096u32).map(|i| (i % 256) as u8).collect();
+    let t = Instant::now();
+    let mut p = Prompt::new(view(&bytes, true));
+    p.frame(40, 10, t);
+    // Only the first lines were on the screen: the keys that allow do
+    // nothing, and the status line says why.
+    assert_eq!(p.key(&ch('a'), t + MS * 600), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 1200), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('s'), t + MS * 1300), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 1900), KeyOutcome::Stay);
+    assert!(p.banner(t + MS * 1900).contains("read to the end"));
+    // A page further is not the end.
+    p.key(&key(Key::Named(NamedKey::PageDown)), t + MS * 2000);
+    p.frame(40, 10, t + MS * 2000);
+    assert_eq!(p.key(&ch('a'), t + MS * 2100), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 2700), KeyOutcome::Stay);
+    // The key was pressed, but no frame showed the end yet.
+    p.key(&key(Key::Named(NamedKey::End)), t + MS * 2800);
+    assert_eq!(p.key(&ch('a'), t + MS * 2900), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('y'), t + MS * 3500), KeyOutcome::Stay);
+    let end = p.frame(40, 10, t + MS * 3600);
+    let last = end.last().unwrap();
+    assert!(last.contains(" of "), "{last}");
+    let total = last
+        .split(" of ")
+        .nth(1)
+        .and_then(|r| r.split(';').next())
+        .unwrap();
+    assert!(last.contains(&format!("to {total} of")), "{last}");
+    // Having read to the end, the person may look at the start again.
+    p.key(&key(Key::Named(NamedKey::Home)), t + MS * 3700);
+    let top = p.frame(40, 10, t + MS * 3700);
+    assert!(top.last().unwrap().contains("lines 1 to"), "{top:?}");
+    assert_eq!(p.key(&ch('a'), t + MS * 3800), KeyOutcome::Stay);
+    assert_eq!(
+        p.key(&ch('y'), t + MS * 4400),
+        KeyOutcome::Answer(Allow::Once)
+    );
+    // Denying never needs the end.
+    let mut p = Prompt::new(view(&bytes, true));
+    p.frame(40, 10, t);
+    assert_eq!(
+        p.key(&ch('d'), t + MS * 600),
+        KeyOutcome::Answer(Allow::Deny)
+    );
+}
+
+#[test]
+fn a_terminal_too_small_for_the_text_cannot_allow() {
+    let t = Instant::now();
+    for (cols, rows) in [(80, 3), (80, 0), (19, 30), (1, 1)] {
+        let mut p = Prompt::new(view(b"make test\r", true));
+        let lines = p.frame(cols, rows, t);
+        let all = lines.join("\n");
+        // Nothing of the text, not even a part of it.
+        assert!(!all.contains("make test"), "{cols}x{rows}: {all}");
+        assert!(lines.len() <= rows.max(1), "{cols}x{rows}: {all}");
+        assert_eq!(p.key(&ch('a'), t + MS * 600), KeyOutcome::Stay);
+        assert_eq!(p.key(&ch('y'), t + MS * 1200), KeyOutcome::Stay);
+        assert_eq!(p.key(&ch('s'), t + MS * 1300), KeyOutcome::Stay);
+        assert_eq!(p.key(&ch('y'), t + MS * 1900), KeyOutcome::Stay);
+        assert!(p.banner(t + MS * 1900).contains("larger"));
+        assert_eq!(
+            p.key(&ch('d'), t + MS * 2000),
+            KeyOutcome::Answer(Allow::Deny)
+        );
+    }
+    // A long text needs the line that says where the view is, and one
+    // line of the text: less than that shows nothing.
+    let bytes: Vec<u8> = (0..4096u32).map(|i| (i % 256) as u8).collect();
+    let mut p = Prompt::new(view(&bytes, true));
+    let fits = (1..30usize)
+        .find(|r| !p.frame(40, *r, t).join("\n").contains("too small"))
+        .unwrap();
+    let lines = p.frame(40, fits, t);
+    assert_eq!(lines.len(), fits);
+    assert!(
+        lines.last().unwrap().contains("lines 1 to 1 of"),
+        "{lines:?}"
+    );
+
+    // Made larger, it shows the text and can be allowed. Made small again
+    // after the choice, the choice is gone.
+    let mut p = Prompt::new(view(b"make test\r", true));
+    p.frame(80, 3, t);
+    let lines = p.frame(80, 20, t + MS * 100);
+    assert!(lines.join("\n").contains("make test\\r"), "{lines:?}");
+    assert_eq!(p.key(&ch('a'), t + MS * 600), KeyOutcome::Stay);
+    p.frame(80, 3, t + MS * 700);
+    p.frame(80, 20, t + MS * 800);
+    assert_eq!(p.key(&ch('y'), t + MS * 1200), KeyOutcome::Stay);
+    assert_eq!(p.key(&ch('a'), t + MS * 1300), KeyOutcome::Stay);
+    assert_eq!(
+        p.key(&ch('y'), t + MS * 1900),
+        KeyOutcome::Answer(Allow::Once)
+    );
 }

@@ -1098,6 +1098,22 @@ impl Actor {
         };
         self.cfg.control = s;
         self.h.set_control_offered(s.enabled);
+        if !s.session_grant {
+            // "Allow for this session" was turned off: what was allowed
+            // that way ends now, so that every write is asked for again.
+            let mut changed = Vec::new();
+            for att in self.ctl.open.values_mut() {
+                if !att.grants.is_empty() {
+                    att.grants.clear();
+                    if !changed.contains(&att.session) {
+                        changed.push(att.session);
+                    }
+                }
+            }
+            for sid in changed {
+                self.control_notice(sid);
+            }
+        }
         if s.enabled {
             return;
         }
