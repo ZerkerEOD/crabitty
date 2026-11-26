@@ -1561,6 +1561,11 @@ fn every_command_answers_help() {
         ),
         (&["service", "--help"], format!("{b} service set")),
         (&["sync", "join", "-h"], format!("{b} sync status")),
+        (&["access", "--help"], format!("{b} access allow USER")),
+        (
+            &["access", "deny", "dana", "-h"],
+            format!("{b} access deny USER"),
+        ),
         (
             &["notify", "push", "--help"],
             format!("{b} notify push -H HOST"),
@@ -1576,6 +1581,8 @@ fn every_command_answers_help() {
     for args in [
         &["devices"][..],
         &["devices", "ls"],
+        &["access"],
+        &["access", "ls"],
         &["pair", "--role", "ro"],
         &["new", "-d", "--", "prog", "--help"],
         &["hook", "agents", "-h"],
