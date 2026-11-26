@@ -203,7 +203,7 @@ are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
 reused by accident: 0x63 to 0x6F, 0x99 to 0x9F, 0xB7 to 0xBF, 0xC2 to 0xCF,
-0xD3 to 0xDF, 0xE4 to 0xFF.
+0xD3 to 0xDF, 0xEA to 0xF2, 0xF5 to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
 the daemon key rotation trigger); their numbers are as final as the rest.
@@ -220,10 +220,12 @@ kinds; they are listed here because they follow the same rules: additive,
 behind a feature bit, refused by the decoder without it.
 The kinds 0xE0 to 0xE2 (`CommandsRequest` and its answers `CommandsReply`
 and `CallError`) came with command records and need `COMMANDS` (bit 16).
-Kind 0xE3 (`CallCancel`) needs `CONTROL` (bit 17), which no build offers
-yet, so the decoder refuses it on every connection. They follow the same
-rules too. Every call carries a number chosen by the caller (`call`) and its
-answer repeats it.
+The kinds 0xE3 to 0xE9, 0xF3 and 0xF4 are the control calls and need
+`CONTROL` (bit 17); `CallError` answers them too, so the decoder takes it
+when either of the two bits was negotiated. They follow the same rules.
+Every call carries a number chosen by the caller (`call`) and its answer
+repeats it. The numbers 0xEA to 0xF2 and 0xF5 to 0xF9 are kept for the
+control calls that are not built yet; until then they are unknown kinds.
 
 | Kind | Message | Cap | Body fields (in order) |
 |---|---|---|---|
@@ -300,6 +302,14 @@ answer repeats it.
 | 0xE1 | `CommandsReply` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `marks: MarkLevel`, `at_prompt: bool`, `running: Option<u64>`, `oldest: u64`, `newest: u64` (both 0 when the pane keeps no record), `records: Vec<CommandRec>` (≤ 128, oldest first; `command` and `cwd` ≤ 4096 bytes each and ≤ 65 536 bytes over the whole reply) (`COMMANDS`) |
 | 0xE2 | `CallError` | C | `call: u32`, `name: Refusal`, `message: String` (≤ 256) (`COMMANDS`) |
 | 0xE3 | `CallCancel` | C | `call: u32` (`CONTROL`) |
+| 0xE4 | `ControlOpen` | C | `session: SessionTarget`, `token: Option<[u8; 32]>`, `want: Rights` (the rights asked for; it can only lower what the daemon would grant), `label: String` (≤ 64; what the caller calls itself) (`CONTROL`) |
+| 0xE5 | `ControlOpened` | L | `control: u64`, `session: SessionId`, `name: String` (≤ 64), `rights: Rights` (what was granted), `layout: LayoutDoc` (`CONTROL`) |
+| 0xE6 | `PaneSend` | C | `call: u32`, `pane: PaneId`, `mode: SendMode`, `bytes: Vec<u8>` (≤ 65 504, so that the whole body fits the cap) (`CONTROL`) |
+| 0xE7 | `PaneSent` | C | `call: u32`, `written: u32` (bytes handed to the pane's program, after the paste filter and with the bracket sequences when they were added), `approval: Approval` (`CONTROL`) |
+| 0xE8 | `PaneCapture` | C | `call: u32`, `pane: PaneId`, `what: CaptureWhat`, `max_rows: u16`, `max_bytes: u32` (each can only lower the daemon's limit; 0 asks for the limit itself) (`CONTROL`) |
+| 0xE9 | `PaneCaptured` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `epoch: u64`, `first: u64` (the row id of the first row returned), `rows: Vec<RowText>` (≤ 2000 rows and ≤ 983 040 bytes of text over all of them), `cursor: (u64, u16)` (row id and column), `size: (u16, u16)` (columns and rows), `alt_screen: bool` (the pane shows its alternate screen now), `truncated: bool` (rows were left out to fit a limit), `next: ReadCursor` (`CONTROL`) |
+| 0xF3 | `ControlNotice` | C | `session: SessionId`, `controls: Vec<ControlInfo>` (≤ 32; the whole list each time) (`CONTROL`) |
+| 0xF4 | `ControlKick` | C | `control: u64` (`CONTROL`) |
 
 `ManagedApply` is a large control kind: its whole body, the document's
 length varint included, is at most 1 MiB, so the longest document that
@@ -380,7 +390,15 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `CommandsRequest` | any client attached to the pane's session, a read-only one too; at most 20 a second for each connection | `CommandsReply`, or `CallError` with `not_found` (no such pane in the session the connection is attached to, or no attachment), `invalid` (`max` outside 1 to 128), `limited` (over the rate) or `forbidden` |
 | `CommandsReply` | daemon | — |
 | `CallError` | daemon | — |
-| `CallCancel` | nobody yet: no build offers `CONTROL` | — |
+| `CallCancel` | a control attachment | none; a call that already answered, or that never existed, is ignored |
+| `ControlOpen` | a connection that has not attached and will not: a local or SSH peer, or a paired device. Once sent, the connection is a control connection for the rest of its life, also when the open was refused | `ControlOpened`, or `Error` about the session with `NotFound`, `Forbidden` (the control calls are turned off, no right is left to grant, or a token was shown and this build has none), `Limit` (too many control attachments) or `Invalid` (the connection is attached, or already has a control attachment) |
+| `ControlOpened` | daemon | — |
+| `PaneSend` | a control attachment holding `write` or `write_ask`, for a pane of its own session; at most 2 a second on average, 20 at once. A write with `write_ask` alone needs a person to allow it, which this build cannot ask, so it is answered `no_approver` | `PaneSent`, or `CallError` with `forbidden` (no right to write), `limited`, `not_found` (no such pane in its session; a pane of another session answers the same), `pane_exited`, `no_approver` (the write would need a person to allow it and this build cannot ask one), `too_large` (more than 4096 bytes in a write a person would have to allow), `invalid` (a paste that is not UTF-8) or `failed` |
+| `PaneSent` | daemon | — |
+| `PaneCapture` | a control attachment holding `read_screen` (for `Screen`) or `read_history` (for the rest), for a pane of its own session; at most 10 a second for each connection | `PaneCaptured`, or `CallError` with `forbidden`, `limited`, `not_found`, `gap` (the rows asked for belong to an earlier geometry epoch, or the record's rows are lost) or `invalid` |
+| `PaneCaptured` | daemon | — |
+| `ControlNotice` | daemon, to every attached client of the session that was granted `CONTROL`; never to a control attachment and never to a peer from another account | — |
+| `ControlKick` | an attached client that may manage the session (not a read-only one, not a peer from another account) | `Done`, then the daemon closes that control attachment's connection; `Error` with `NotFound` (no such control attachment in the client's session) or `Forbidden` |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3);
 a peer from another account (section 4.3) never is.
@@ -620,9 +638,38 @@ folder to open.
 - `MarkLevel`: 0 `None`, 1 `Prompt`, 2 `Full`
 - `Refusal`: 0 `Forbidden`, 1 `NotFound`, 2 `Invalid`, 3 `TooLarge`, 4 `Limit`, 5 `Limited`, 6 `Unsupported`, 7 `PaneExited`, 8 `AltScreen`, 9 `NoIntegration`, 10 `NotAtPrompt`, 11 `LineNotEmpty`, 12 `Busy`, 13 `NotStarted`, 14 `Gap`, 15 `Denied`, 16 `NoApprover`, 17 `ApprovalTimeout`, 18 `Held`, 19 `Cancelled`, 20 `Failed`
 
+**Control calls** (feature `CONTROL`). A control attachment is a
+connection that works on a session's panes for a program: it has no size, no
+focus and no entry in the list of clients, and it is counted against limits
+of its own. What it may do is a set of rights the daemon fixes when it
+opens: what the connection could have at most (a read-only peer never
+writes), cut down by the owner's setting and then by what the caller asked
+for. Nothing in a later message changes it. A control connection may send
+`Ping`, `Pong`, `Bye`, `Error`, `ControlOpen`, `CallCancel`, `PaneSend`,
+`PaneCapture`, `CommandsRequest` (needs `read_history`) and
+`EventsSubscribe` (needs `read_screen`; it gets the events of its own
+session only). Any other kind, on any lane, is answered
+`Error{Forbidden}` about the request and the connection stays open. When
+its session ends or a client removes it, it receives `Detached` and the
+connection closes.
+- `Rights`: a `u8` of bits: 1 `read_screen`, 2 `read_history`, 4 `write_ask`, 8 `write`. Other bits are ignored and never granted.
+- `SendMode`: 0 `Raw` (the bytes as they are), 1 `Paste` (UTF-8 text, filtered as a paste by a person is, and bracketed when the pane's program asked for bracketed paste)
+- `Approval`: 0 `NotNeeded`, 1 `Once`, 2 `SessionGrant`
+- `CaptureWhat`: 0 `Screen` (the screen a client shows now, alternate screen included), 1 `Tail(rows: u32)` (the newest rows of the primary grid, scrollback included), 2 `Rows(epoch: u64, first: u64, count: u32)` (rows of the primary grid by id), 3 `Command(record: u64)` (the output rows of one command record)
+- `RowText`: `text: String` (trailing blanks removed; no colours or styles), `wrapped: bool` (the line goes on in the next row)
+- `ReadCursor`: `instance: Instance`, `epoch: u64`, `row: u64` (the first row not yet returned)
+- `ControlTransport`: 0 `Local`, 1 `Ssh`, 2 `Tls`, 3 `Broker`
+- `ControlInfo`: `control: u64`, `label: String` (≤ 64; the caller's own words about itself, shown as a claim), `pid: Option<u32>`, `uid: Option<u32>` (both read from a local connection by the daemon), `transport: ControlTransport`, `rights: Rights`, `token: Option<String>` (≤ 64; a token's name, never the token), `opened_ms: u64`, `writes: u32`, `last_write_ms: Option<u64>`, `session_grants: u16`
+
+When a capture has to leave rows out, `Tail` and `Command` drop the oldest
+and `Rows` drops the newest, and `truncated` is set. `Screen` returns the
+alternate screen when the pane shows it; the other three always read the
+primary grid and `alt_screen` only tells what the pane shows.
+
 **Secrets and `Debug`** (J2): the Rust types' `Debug` never prints
 `secret`, `uri`, `proof`, `wrap`, `ticket`, `grant`, `token`, `k_notify`,
-`resume_token`, `recovery_code`, `short_code`, `SecretSet.value`, or a `url`
+`resume_token`, `recovery_code`, `short_code`, `SecretSet.value`,
+`PaneSend.bytes`, `PaneCaptured.rows`, or a `url`
 field holding userinfo (`crabitty_session_proto::redact`); the wire is not
 affected.
 
@@ -803,10 +850,10 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 14 | `EPOCH_ACK` (Phase 7: the client answers `NotifyEpoch` with `NotifyEpochAck`; the daemon repeats an unacknowledged epoch's announcement on such connections; supporter-services 10.2) |
 | 15 | `PROMOTE` (window hand-over: the daemon has the local endpoint through which a window of the same user hands its running panes over; allows `WhereAmI`, `Here` and `Nowhere`) |
 | 16 | `COMMANDS` (command records: allows `CommandsRequest`, `CommandsReply` and `CallError`; a client granted it also receives the events `shell.prompt`, `shell.command_started` and `shell.command_ended` when its event filter names them or `shell.*`) |
-| 17 | `CONTROL` (the control calls; defined, offered by no build yet; allows `CallCancel`) |
+| 17 | `CONTROL` (the control calls: allows `ControlOpen`, `ControlOpened`, `PaneSend`, `PaneSent`, `PaneCapture`, `PaneCaptured`, `CallCancel`, `ControlNotice` and `ControlKick`, and `CallError` as their answer; a daemon whose owner turned the control calls off does not grant it) |
 
-`features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14 and
-bit 16 on every platform and bit 15 on Linux only, where the hand-over
-endpoint exists (`features::OFFERED`). It does not offer bit 17. Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
+`features::ALL_V1` stays bits 0 to 9. This build offers bits 0 to 14,
+bit 16 and bit 17 on every platform and bit 15 on Linux only, where the
+hand-over endpoint exists (`features::OFFERED`). Bit 14 allows `NotifyEpochAck`. Bit 13 adds no kind: a connection granted it may send
 `ChannelOpen` (lane 4) with no attachment, and the daemon gives it a
 channel-only client slot (mobile spec 18.1).

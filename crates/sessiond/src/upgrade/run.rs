@@ -165,6 +165,12 @@ impl Persist for CapturePersist {
             p.access(r);
         }
     }
+    fn access_wait(&self, r: AccessRecord, wait: std::time::Duration) -> bool {
+        match &self.inner {
+            Some(p) => p.access_wait(r, wait),
+            None => false,
+        }
+    }
     fn session_ended(&self, s: SessionId) {
         lock(&self.latest).remove(&s);
         if let Some(p) = &self.inner {

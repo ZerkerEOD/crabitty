@@ -639,7 +639,11 @@ impl Actor {
                 let ok = self.desktop(session, delivery);
                 taken.answer(ok);
             }
-            EventsMsg::Notice { kind, json, .. } => {
+            EventsMsg::Notice {
+                session,
+                kind,
+                json,
+            } => {
                 // A quiet type goes only to a connection that negotiated
                 // the command records and named the type.
                 let quiet = crabitty_notify::EventKind::is_quiet_type(&kind);
@@ -647,6 +651,12 @@ impl Actor {
                     .event_subs
                     .iter()
                     .filter(|(c, f)| {
+                        // A program that controls a session gets what
+                        // happens in the panes of that session, and only
+                        // what its rights let it read.
+                        if self.control_takes_event(**c, session, &kind) == Some(false) {
+                            return false;
+                        }
                         if quiet {
                             f.matches(&kind)
                                 && self.h.port(**c).is_some_and(|i| {
@@ -747,9 +757,23 @@ impl Actor {
             );
             return;
         }
-        if !self.may_write(conn) {
-            self.forbidden(conn);
-            return;
+        match self.control_may_subscribe(conn) {
+            // A program that controls a session: by its rights.
+            Some(true) => {}
+            Some(false) => {
+                self.error(
+                    conn,
+                    ErrorCode::Forbidden,
+                    "this connection may not follow the events of a session",
+                    ErrorAbout::Request,
+                );
+                return;
+            }
+            None if self.may_write(conn) => {}
+            None => {
+                self.forbidden(conn);
+                return;
+            }
         }
         match TailFilter::new(filter) {
             Ok(f) => {
@@ -1316,6 +1340,7 @@ impl Actor {
                 uid: Some(uid),
                 bridge_addr: None,
                 detail: Some(format!("panes={n} not_started={}", not_started.len())),
+                control: None,
             });
         }
         Ok(not_started)

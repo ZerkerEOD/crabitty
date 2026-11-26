@@ -498,7 +498,15 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::VerifyLog
             | ControlMsg::SetSizePolicy { .. }
             // Command records (session-control spec 2.10).
-            | ControlMsg::CommandsRequest { .. } => true,
+            | ControlMsg::CommandsRequest { .. }
+            // Control calls (session-control spec 4 and 5): opening a
+            // control attachment, its calls, cancelling one, and a client
+            // removing one.
+            | ControlMsg::CallCancel { .. }
+            | ControlMsg::ControlOpen { .. }
+            | ControlMsg::PaneSend { .. }
+            | ControlMsg::PaneCapture { .. }
+            | ControlMsg::ControlKick { .. } => true,
             // Phase 6 requests (supporter-services spec 6.4); the actor
             // applies their transport and role rules (`actor::phase6`).
             ControlMsg::PairRequest { .. }
@@ -553,11 +561,14 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::OwnKeyRotation { .. }
             | ControlMsg::BrokerLinkStatusReply { .. }
             | ControlMsg::JoinMinted { .. } => false,
-            // The answers to a call, and the cancelling of one, which no
-            // build offers yet.
+            // The answers to a call and to a control open, and the list
+            // of control attachments.
             ControlMsg::CommandsReply { .. }
             | ControlMsg::CallError { .. }
-            | ControlMsg::CallCancel { .. } => false,
+            | ControlMsg::ControlOpened { .. }
+            | ControlMsg::PaneSent { .. }
+            | ControlMsg::PaneCaptured { .. }
+            | ControlMsg::ControlNotice { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }
@@ -696,8 +707,13 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::TmuxAdopt { .. }
         | ControlMsg::TmuxPane { .. }
         | ControlMsg::WhereAmI
-        // Cancelling a control call: no build offers the calls.
-        | ControlMsg::CallCancel { .. } => false,
+        // Control calls: a peer from another account opens no control
+        // attachment, makes none of its calls and removes none.
+        | ControlMsg::CallCancel { .. }
+        | ControlMsg::ControlOpen { .. }
+        | ControlMsg::PaneSend { .. }
+        | ControlMsg::PaneCapture { .. }
+        | ControlMsg::ControlKick { .. } => false,
         // Devices, services and sync.
         ControlMsg::PairRequest { .. }
         | ControlMsg::InviteCreate { .. }
@@ -769,6 +785,10 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::LogVerdict(_)
         | ControlMsg::CommandsReply { .. }
         | ControlMsg::CallError { .. }
+        | ControlMsg::ControlOpened { .. }
+        | ControlMsg::PaneSent { .. }
+        | ControlMsg::PaneCaptured { .. }
+        | ControlMsg::ControlNotice { .. }
         | ControlMsg::PairedVia { .. }
         | ControlMsg::PairViaCheck { .. }
         | ControlMsg::DaemonKeyRotation { .. }
@@ -794,6 +814,198 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::SyncStatusReply(_)
         | ControlMsg::JoinWrap { .. }
         | ControlMsg::ManagedApplied { .. } => false,
+    }
+}
+
+/// The answer to a message that a connection which opened a control
+/// attachment (or tried to) may not send.
+pub const CONTROL_REFUSED: &str = "not available on a control connection";
+
+/// Whether a connection that sent `ControlOpen` may send this control
+/// message (session-control spec 4.2). An allow list like
+/// [`guest_may_send_control`]: every kind is named, and a new kind does
+/// not compile until it is placed. Place it under `false` unless the kind
+/// is a call a program makes on a session's panes. The actor asks again,
+/// so a path that skips the reader is covered too.
+#[must_use]
+pub fn control_may_send_control(c: &ControlMsg) -> bool {
+    match c {
+        // Liveness and leaving; opening (a second one is refused by the
+        // actor); the calls and the cancelling of one; command records
+        // and events of the session it works on.
+        ControlMsg::Ping { .. }
+        | ControlMsg::Pong { .. }
+        | ControlMsg::Bye { .. }
+        | ControlMsg::Error { .. }
+        | ControlMsg::ControlOpen { .. }
+        | ControlMsg::PaneSend { .. }
+        | ControlMsg::PaneCapture { .. }
+        | ControlMsg::CallCancel { .. }
+        | ControlMsg::CommandsRequest { .. }
+        | ControlMsg::EventsSubscribe { .. } => true,
+        // Everything a client does for a person: attaching, a size, focus,
+        // the stream, plugins, the daemon and its services. Also the kinds
+        // only a daemon sends.
+        ControlMsg::ListSessions { .. }
+        | ControlMsg::Attach { .. }
+        | ControlMsg::Detach
+        | ControlMsg::Intent { .. }
+        | ControlMsg::ClientArea { .. }
+        | ControlMsg::Presence(_)
+        | ControlMsg::ViewMode(_)
+        | ControlMsg::IndependentFocus { .. }
+        | ControlMsg::Subscribe { .. }
+        | ControlMsg::Unsubscribe { .. }
+        | ControlMsg::Ack { .. }
+        | ControlMsg::HistoryRequest { .. }
+        | ControlMsg::ResyncRequest { .. }
+        | ControlMsg::BlobRequest { .. }
+        | ControlMsg::NewSession { .. }
+        | ControlMsg::DetachClients { .. }
+        | ControlMsg::KillSession { .. }
+        | ControlMsg::RenameSession { .. }
+        | ControlMsg::KillServer { .. }
+        | ControlMsg::SetSizePolicy { .. }
+        | ControlMsg::Resurrect { .. }
+        | ControlMsg::ClipboardAnswer { .. }
+        | ControlMsg::ConfirmAnswer { .. }
+        | ControlMsg::ListProfiles
+        | ControlMsg::HookCall { .. }
+        | ControlMsg::NotifyTest { .. }
+        | ControlMsg::WatchRequest(_)
+        | ControlMsg::WatchInstall { .. }
+        | ControlMsg::Unwatch { .. }
+        | ControlMsg::UnwatchHost { .. }
+        | ControlMsg::RelayEnroll { .. }
+        | ControlMsg::RelayStatus
+        | ControlMsg::IdentityRequest
+        | ControlMsg::SecretSet { .. }
+        | ControlMsg::SecretDelete { .. }
+        | ControlMsg::VerifyLog
+        | ControlMsg::TmuxAdopt { .. }
+        | ControlMsg::TmuxPane { .. }
+        | ControlMsg::WhereAmI
+        | ControlMsg::ControlKick { .. }
+        | ControlMsg::PairRequest { .. }
+        | ControlMsg::InviteCreate { .. }
+        | ControlMsg::InviteCancel { .. }
+        | ControlMsg::JoinDeposit { .. }
+        | ControlMsg::DeviceAdd { .. }
+        | ControlMsg::DeviceProof { .. }
+        | ControlMsg::DevicesList
+        | ControlMsg::DeviceSet { .. }
+        | ControlMsg::DeviceRevoke { .. }
+        | ControlMsg::EnrollNonce
+        | ControlMsg::EnrollOverSsh { .. }
+        | ControlMsg::RotateDeviceKey { .. }
+        | ControlMsg::RotationAck { .. }
+        | ControlMsg::WatchPaired { .. }
+        | ControlMsg::PushTarget { .. }
+        | ControlMsg::TicketRenew
+        | ControlMsg::IdentityRequest2 { .. }
+        | ControlMsg::Dial { .. }
+        | ControlMsg::DaemonInfo
+        | ControlMsg::ServiceSet { .. }
+        | ControlMsg::ServiceClear { .. }
+        | ControlMsg::ServiceStatus { .. }
+        | ControlMsg::GrantDeposit { .. }
+        | ControlMsg::GrantNeeds
+        | ControlMsg::SyncStatus
+        | ControlMsg::JoinFetch { .. }
+        | ControlMsg::ManagedApply { .. }
+        | ControlMsg::PairVia { .. }
+        | ControlMsg::RotateDaemonKey { .. }
+        | ControlMsg::SyncNow
+        | ControlMsg::SyncRotate
+        | ControlMsg::SyncRecovery
+        | ControlMsg::SyncInvite
+        | ControlMsg::SyncJoin { .. }
+        | ControlMsg::RotateRoute
+        | ControlMsg::KnownDaemons
+        | ControlMsg::RotateOwnKey { .. }
+        | ControlMsg::BrokerLinkStatus
+        | ControlMsg::JoinMint { .. }
+        | ControlMsg::DeviceLeave
+        | ControlMsg::NotifyEpochAck { .. }
+        | ControlMsg::ClientHello { .. }
+        | ControlMsg::ServerHello { .. }
+        | ControlMsg::Refused { .. }
+        | ControlMsg::Done
+        | ControlMsg::SessionList { .. }
+        | ControlMsg::Created { .. }
+        | ControlMsg::Attached { .. }
+        | ControlMsg::IntentResult { .. }
+        | ControlMsg::LayoutUpdate { .. }
+        | ControlMsg::SessionSize { .. }
+        | ControlMsg::PaneMeta { .. }
+        | ControlMsg::TrayPreview { .. }
+        | ControlMsg::ClipboardWrite { .. }
+        | ControlMsg::ClipboardRead { .. }
+        | ControlMsg::Notify { .. }
+        | ControlMsg::ConfirmRequest(_)
+        | ControlMsg::Profiles { .. }
+        | ControlMsg::EventNotice { .. }
+        | ControlMsg::WatchGranted(_)
+        | ControlMsg::HookReply { .. }
+        | ControlMsg::IdentityKey { .. }
+        | ControlMsg::RelayStatusReply(_)
+        | ControlMsg::TmuxPaneIs { .. }
+        | ControlMsg::Here { .. }
+        | ControlMsg::Nowhere
+        | ControlMsg::LogVerdict(_)
+        | ControlMsg::CommandsReply { .. }
+        | ControlMsg::CallError { .. }
+        | ControlMsg::ControlOpened { .. }
+        | ControlMsg::PaneSent { .. }
+        | ControlMsg::PaneCaptured { .. }
+        | ControlMsg::ControlNotice { .. }
+        | ControlMsg::PairedVia { .. }
+        | ControlMsg::PairViaCheck { .. }
+        | ControlMsg::DaemonKeyRotation { .. }
+        | ControlMsg::RecoveryCode { .. }
+        | ControlMsg::SyncInviteUri { .. }
+        | ControlMsg::KnownDaemonsReply { .. }
+        | ControlMsg::OwnKeyRotation { .. }
+        | ControlMsg::BrokerLinkStatusReply { .. }
+        | ControlMsg::JoinMinted { .. }
+        | ControlMsg::Paired { .. }
+        | ControlMsg::Invitation { .. }
+        | ControlMsg::Proof { .. }
+        | ControlMsg::Devices { .. }
+        | ControlMsg::Nonce { .. }
+        | ControlMsg::DaemonRotation { .. }
+        | ControlMsg::WatchPairedGranted { .. }
+        | ControlMsg::NotifyEpoch { .. }
+        | ControlMsg::TicketIssued { .. }
+        | ControlMsg::Dialed { .. }
+        | ControlMsg::DaemonInfoReply { .. }
+        | ControlMsg::ServiceStatusReply { .. }
+        | ControlMsg::GrantNeedsReply { .. }
+        | ControlMsg::SyncStatusReply(_)
+        | ControlMsg::JoinWrap { .. }
+        | ControlMsg::ManagedApplied { .. } => false,
+    }
+}
+
+/// Whether a connection that sent `ControlOpen` may send this message,
+/// on any lane. Such a connection types through `PaneSend`, never on the
+/// input lane, and opens no plugin channel.
+#[must_use]
+pub fn control_may_send(m: &Message) -> bool {
+    match m {
+        Message::Control(c) => control_may_send_control(c),
+        Message::Input(InputMsg::Input { .. }) => false,
+        Message::Stream(
+            StreamMsg::Snapshot { .. } | StreamMsg::Output { .. } | StreamMsg::PaneGone { .. },
+        )
+        | Message::Bulk(BulkMsg::HistoryPage { .. } | BulkMsg::BlobChunk { .. }) => false,
+        Message::Plugin(
+            WirePluginMsg::ChannelOpen { .. }
+            | WirePluginMsg::ChannelOpened { .. }
+            | WirePluginMsg::ChannelRefused { .. }
+            | WirePluginMsg::ChannelData { .. }
+            | WirePluginMsg::ChannelClose { .. },
+        ) => false,
     }
 }
 
@@ -870,7 +1082,13 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::Here { .. }
             | ControlMsg::Nowhere
             | ControlMsg::LogVerdict(_)
-            | ControlMsg::CallCancel { .. } => false,
+            | ControlMsg::CallCancel { .. }
+            // Control attachments: their answers, and who works on the
+            // owner's session, which is the owner's to know.
+            | ControlMsg::ControlOpened { .. }
+            | ControlMsg::PaneSent { .. }
+            | ControlMsg::PaneCaptured { .. }
+            | ControlMsg::ControlNotice { .. } => false,
             // Devices, services and sync: answers and pushes.
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
@@ -940,6 +1158,10 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::VerifyLog
             | ControlMsg::SetSizePolicy { .. }
             | ControlMsg::CommandsRequest { .. }
+            | ControlMsg::ControlOpen { .. }
+            | ControlMsg::PaneSend { .. }
+            | ControlMsg::PaneCapture { .. }
+            | ControlMsg::ControlKick { .. }
             | ControlMsg::PairRequest { .. }
             | ControlMsg::InviteCreate { .. }
             | ControlMsg::InviteCancel { .. }
@@ -1619,9 +1841,11 @@ impl StreamServer {
 
 impl crate::actor::ConnServer for StreamServer {
     fn serve(&self, conn: ConnId, t: Box<dyn Transport>, h: crate::actor::ActorHandle) {
+        let mut server = Self::server_info(h.info());
+        server.features = h.offered(server.features);
         let cfg = ConnConfig {
             limits: self.limits.clone(),
-            server: Self::server_info(h.info()),
+            server,
             snapshot_history_rows: self.snapshot_history_rows,
             channels: self.channels.clone(),
             log: self.log.clone(),
@@ -1794,8 +2018,13 @@ struct Reader {
     handover: Option<crabitty_session_proto::msg::DialTarget>,
     /// The peer is from another account (set at the hello).
     guest: bool,
-    /// When this connection was last told [`GUEST_REFUSED`] (at most
-    /// [`GUEST_REFUSALS_PER_SEC`] times, all within the last second).
+    /// The connection sent `ControlOpen`: from then on it may send only
+    /// what [`control_may_send`] allows, whether the open was granted or
+    /// not, and it never becomes a client.
+    control: bool,
+    /// When this connection was last told [`GUEST_REFUSED`] or
+    /// [`CONTROL_REFUSED`] (at most [`GUEST_REFUSALS_PER_SEC`] times, all
+    /// within the last second).
     guest_refusals: VecDeque<Instant>,
 }
 
@@ -1816,6 +2045,7 @@ impl Reader {
             hook_busy: Arc::new(AtomicBool::new(false)),
             handover: None,
             guest: false,
+            control: false,
             guest_refusals: VecDeque::new(),
         }
     }
@@ -2041,6 +2271,29 @@ impl Reader {
     /// an ordinary client sends some of these on its own. A peer that
     /// keeps asking is closed.
     fn guest_refused(&mut self, now: Instant) -> Result<(), CloseReason> {
+        self.refused(
+            now,
+            GUEST_REFUSED,
+            "too many requests that a shared connection may not make",
+        )
+    }
+
+    /// A message that a control connection may not send: refused the same
+    /// way, and the connection stays open unless it keeps asking.
+    fn control_refused(&mut self, now: Instant) -> Result<(), CloseReason> {
+        self.refused(
+            now,
+            CONTROL_REFUSED,
+            "too many requests that a control connection may not make",
+        )
+    }
+
+    fn refused(
+        &mut self,
+        now: Instant,
+        answer: &'static str,
+        too_many: &'static str,
+    ) -> Result<(), CloseReason> {
         while self
             .guest_refusals
             .front()
@@ -2049,14 +2302,12 @@ impl Reader {
             self.guest_refusals.pop_front();
         }
         if self.guest_refusals.len() >= GUEST_REFUSALS_PER_SEC {
-            return Err(protocol(
-                "too many requests that a shared connection may not make",
-            ));
+            return Err(protocol(too_many));
         }
         self.guest_refusals.push_back(now);
         self.send(ControlMsg::Error {
             code: ErrorCode::Forbidden,
-            message: GUEST_REFUSED.into(),
+            message: answer.into(),
             about: ErrorAbout::Request,
         });
         Ok(())
@@ -2069,6 +2320,15 @@ impl Reader {
         let now = (self.cfg.rate_clock)();
         if self.guest && !guest_may_send(&m) {
             return self.guest_refused(now);
+        }
+        // A control connection is never also a client (session-control
+        // spec 4.2): from its `ControlOpen` on, the short list applies on
+        // every lane.
+        if self.control && !control_may_send(&m) {
+            return self.control_refused(now);
+        }
+        if matches!(m, Message::Control(ControlMsg::ControlOpen { .. })) {
+            self.control = true;
         }
         let id = self.shared.id;
         match m {
@@ -4186,7 +4446,10 @@ mod tests {
                 name: Refusal::Invalid,
                 message: String::new(),
             },
-            ControlMsg::CallCancel { call: 1 },
+            ControlMsg::ControlNotice {
+                session: crabitty_session_proto::ids::SessionId(1),
+                controls: vec![],
+            },
         ] {
             assert!(!client_may_send(&Message::Control(m)));
         }

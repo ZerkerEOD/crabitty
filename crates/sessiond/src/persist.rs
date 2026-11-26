@@ -1512,6 +1512,31 @@ impl Persist for FilePersist {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
+
+    /// Waits for room in the access queue instead of dropping the record.
+    /// The queue is emptied by the log's own thread, so the wait ends as
+    /// soon as that thread wrote one line. `false` when there was no room
+    /// in `wait`, or the log is closed.
+    fn access_wait(&self, mut r: AccessRecord, wait: Duration) -> bool {
+        const STEP: Duration = Duration::from_millis(5);
+        let Some(tx) = lock(&self.access).as_ref().cloned() else {
+            return false;
+        };
+        let until = Instant::now() + wait;
+        loop {
+            match tx.try_send(r) {
+                Ok(()) => return true,
+                Err(TrySendError::Disconnected(_)) => return false,
+                Err(TrySendError::Full(back)) => {
+                    if Instant::now() >= until {
+                        return false;
+                    }
+                    r = back;
+                    std::thread::sleep(STEP);
+                }
+            }
+        }
+    }
 }
 
 /// The writer thread's state.
@@ -2654,6 +2679,7 @@ mod tests {
                 uid: Some(1000),
                 bridge_addr: None,
                 detail: None,
+                control: None,
             });
         }
         let dir = p.access_log_dir().to_owned();

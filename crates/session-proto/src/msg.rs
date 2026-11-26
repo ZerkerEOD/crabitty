@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Lane;
 use crate::command::{CommandRec, MarkLevel, Refusal};
+use crate::control::{Approval, CaptureWhat, ControlInfo, ReadCursor, Rights, RowText, SendMode};
 use crate::features;
 use crate::ids::{
     ChanId, ClientId, DaemonEpoch, Instance, IntentId, PaneId, ResumeToken, SessionId, TabId,
@@ -1815,11 +1816,118 @@ pub enum ControlMsg {
         /// Why, for a person: plain text of at most 256 bytes.
         message: String,
     },
-    /// Client → daemon: end a pending call (feature `CONTROL`, which this
-    /// build does not offer).
+    /// Client → daemon: end a pending call (feature `CONTROL`). A call
+    /// that is not pending is not an error; nothing is answered then.
     CallCancel {
         /// The call to end.
         call: u32,
+    },
+    // --------------------------------------------------- Control calls
+    /// Client → daemon: open a control attachment on one session, in place
+    /// of `Attach` (feature `CONTROL`). A connection does one or the
+    /// other. Answered `ControlOpened`, or `Error` about the session.
+    ControlOpen {
+        /// The session.
+        session: SessionTarget,
+        /// A token that names another grant than the owner's default. This
+        /// build knows no token: an open that carries one is refused.
+        token: Option<[u8; 32]>,
+        /// The rights asked for; the daemon may grant fewer, never more.
+        want: Rights,
+        /// What the caller calls itself, at most 64 bytes. Shown to the
+        /// session's clients as a claim.
+        label: String,
+    },
+    /// The answer to `ControlOpen` (feature `CONTROL`).
+    ControlOpened {
+        /// The control attachment's id, from the daemon's id counter.
+        control: u64,
+        /// The session it is bound to.
+        session: SessionId,
+        /// The session's name.
+        name: String,
+        /// The rights granted.
+        rights: Rights,
+        /// The session's layout now. It is sent once; no update follows.
+        layout: LayoutDoc,
+    },
+    /// Client → daemon: write bytes to a pane (feature `CONTROL`).
+    /// Answered `PaneSent` or `CallError`.
+    PaneSend {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// As they are, or as a paste.
+        mode: SendMode,
+        /// The bytes, at most [`crate::control::SEND_MAX`].
+        bytes: Vec<u8>,
+    },
+    /// The answer to `PaneSend` (feature `CONTROL`).
+    PaneSent {
+        /// The request's `call`.
+        call: u32,
+        /// The bytes handed to the pane's program, after paste encoding.
+        written: u32,
+        /// How the write came to be allowed.
+        approval: Approval,
+    },
+    /// Client → daemon: rows of a pane as text (feature `CONTROL`).
+    /// Answered `PaneCaptured` or `CallError`.
+    PaneCapture {
+        /// The caller's id for this call; the answer repeats it.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// Which rows.
+        what: CaptureWhat,
+        /// At most this many rows (0: the daemon's limit, which a larger
+        /// value does not raise).
+        max_rows: u16,
+        /// At most this many bytes of text (0: the daemon's limit, which a
+        /// larger value does not raise).
+        max_bytes: u32,
+    },
+    /// The answer to `PaneCapture` (feature `CONTROL`).
+    PaneCaptured {
+        /// The request's `call`.
+        call: u32,
+        /// Pane.
+        pane: PaneId,
+        /// The pane's instance now.
+        instance: Instance,
+        /// The geometry epoch the row ids belong to.
+        epoch: u64,
+        /// The id of the first row returned.
+        first: u64,
+        /// At most 2000 rows and 960 KiB of text, oldest first.
+        rows: Vec<RowText>,
+        /// The terminal cursor: row id and column.
+        cursor: (u64, u16),
+        /// The pane's size: columns and rows.
+        size: (u16, u16),
+        /// The pane shows its alternate screen now.
+        alt_screen: bool,
+        /// A limit cut the answer.
+        truncated: bool,
+        /// Just after the last row returned.
+        next: ReadCursor,
+    },
+    /// Daemon → client: the control attachments of the session the client
+    /// is attached to (feature `CONTROL`). Sent when the list changes, and
+    /// on attach when it is not empty. Never sent to a guest.
+    ControlNotice {
+        /// The session.
+        session: SessionId,
+        /// At most 32 entries, oldest first.
+        controls: Vec<ControlInfo>,
+    },
+    /// Client → daemon: close a control attachment of the session the
+    /// client is attached to (feature `CONTROL`). Only a client that may
+    /// manage sessions. Answered `Done` or `Error`.
+    ControlKick {
+        /// The control attachment.
+        control: u64,
     },
 }
 
@@ -2024,9 +2132,22 @@ impl Message {
         }
     }
 
+    /// Whether a connection that negotiated `features` may carry this
+    /// message: its bit of [`Message::required_feature`] is there. One
+    /// kind has two bits that allow it: `CallError` answers a refused call
+    /// of either `COMMANDS` or `CONTROL`, so either bit is enough.
+    #[must_use]
+    pub fn feature_negotiated(&self, features: u64) -> bool {
+        if let Self::Control(ControlMsg::CallError { .. }) = self {
+            return features & (features::COMMANDS | features::CONTROL) != 0;
+        }
+        self.required_feature() & !features == 0
+    }
+
     /// The feature bit that must have been negotiated before this message
     /// may be sent (0: none). Sending it otherwise is a protocol error
-    /// (spec 6.3).
+    /// (spec 6.3). For `CallError` this names `COMMANDS`; `CONTROL` allows
+    /// it too ([`Message::feature_negotiated`]).
     #[must_use]
     pub fn required_feature(&self) -> u64 {
         match self {
@@ -2050,7 +2171,15 @@ impl Message {
                 ControlMsg::CommandsRequest { .. }
                 | ControlMsg::CommandsReply { .. }
                 | ControlMsg::CallError { .. } => features::COMMANDS,
-                ControlMsg::CallCancel { .. } => features::CONTROL,
+                ControlMsg::CallCancel { .. }
+                | ControlMsg::ControlOpen { .. }
+                | ControlMsg::ControlOpened { .. }
+                | ControlMsg::PaneSend { .. }
+                | ControlMsg::PaneSent { .. }
+                | ControlMsg::PaneCapture { .. }
+                | ControlMsg::PaneCaptured { .. }
+                | ControlMsg::ControlNotice { .. }
+                | ControlMsg::ControlKick { .. } => features::CONTROL,
                 c => c.phase6_feature(),
             },
             Self::Input(_) => 0,
@@ -2115,6 +2244,8 @@ impl ControlMsg {
                 | Self::ManagedApply { .. }
                 | Self::KnownDaemonsReply { .. }
                 | Self::CommandsReply { .. }
+                | Self::ControlOpened { .. }
+                | Self::PaneCaptured { .. }
         )
     }
 

@@ -15,11 +15,14 @@ use std::path::Path;
 use crabitty_session_proto::command::{
     CommandRec, CommandRows, CommandState, MarkLevel, Refusal, RowsLost,
 };
-use crabitty_session_proto::ids::{Instance, PaneId};
+use crabitty_session_proto::control::{
+    ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode,
+};
+use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
 use crabitty_session_proto::msg::{
     BrokerRoute, BrokerState, ControlMsg, DaemonCounters, DeviceInfo, DeviceRole, DialTarget,
     IdentityWhich, InviteVia, KnownDaemonInfo, NamedLimit, OwnKeyOutcome, OwnKeyResult, PairTarget,
-    Platform, ProofPurpose, RotationStep, ServiceKind, ServiceState, SyncStatusInfo,
+    Platform, ProofPurpose, RotationStep, ServiceKind, ServiceState, SessionTarget, SyncStatusInfo,
 };
 use crabitty_session_proto::{
     Decoder, Encoder, FLAG_MORE, FrameHeader, Lane, Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, Message,
@@ -32,9 +35,8 @@ use support::samples;
 
 /// What the receiving side of these tests negotiated: every bit a build
 /// may offer. `PROMOTE` is named because `OFFERED` holds it on Linux only,
-/// and its kinds are tested on every platform. `CONTROL` is named because
-/// no build offers it yet, and its one kind (`CallCancel`) is tested.
-const EVERY_BIT: u64 = features::OFFERED | features::PROMOTE | features::CONTROL;
+/// and its kinds are tested on every platform.
+const EVERY_BIT: u64 = features::OFFERED | features::PROMOTE;
 
 /// The Phase 6 samples of the golden fixtures (control kinds from 0x70).
 fn phase6_samples() -> Vec<ControlMsg> {
@@ -617,7 +619,97 @@ fn capped() -> Vec<Capped> {
             name: Refusal::Invalid,
             message: "m".repeat(n),
         }),
+        c("ControlOpen.label", 64, false, |n| C::ControlOpen {
+            session: SessionTarget::MostRecent,
+            token: None,
+            want: Rights::ALL,
+            label: "l".repeat(n),
+        }),
+        c("ControlOpen.session", 64, false, |n| C::ControlOpen {
+            session: SessionTarget::Name("s".repeat(n)),
+            token: Some([7; 32]),
+            want: Rights(Rights::READS),
+            label: String::new(),
+        }),
+        c("ControlOpened.name", 64, false, |n| C::ControlOpened {
+            control: 5,
+            session: SessionId(1),
+            name: "s".repeat(n),
+            rights: Rights(Rights::READS),
+            layout: samples::layout(),
+        }),
+        c("PaneSend.bytes", 65_504, false, |n| C::PaneSend {
+            call: 1,
+            pane: PaneId(2),
+            mode: SendMode::Raw,
+            bytes: vec![b'x'; n],
+        }),
+        c("PaneCaptured.rows", 2000, false, |n| {
+            captured((0..n).map(|_| row(0)).collect())
+        }),
+        c("PaneCaptured.rows[].text", 960 << 10, false, |n| {
+            captured(vec![row(n / 2), row(n - n / 2)])
+        }),
+        c("ControlNotice.controls", 32, false, |n| {
+            notice((0..n).map(|_| control_info(0, None)).collect())
+        }),
+        c("ControlNotice.controls[].label", 64, false, |n| {
+            notice(vec![control_info(n, None)])
+        }),
+        c("ControlNotice.controls[].token", 64, false, |n| {
+            notice(vec![control_info(0, Some(n))])
+        }),
     ]
+}
+
+fn row(n: usize) -> RowText {
+    RowText {
+        text: "r".repeat(n),
+        wrapped: false,
+    }
+}
+
+fn captured(rows: Vec<RowText>) -> ControlMsg {
+    ControlMsg::PaneCaptured {
+        call: 1,
+        pane: PaneId(2),
+        instance: Instance(1),
+        epoch: 0,
+        first: 0,
+        rows,
+        cursor: (0, 0),
+        size: (80, 24),
+        alt_screen: false,
+        truncated: false,
+        next: ReadCursor {
+            instance: Instance(1),
+            epoch: 0,
+            row: 0,
+        },
+    }
+}
+
+fn control_info(label: usize, token: Option<usize>) -> ControlInfo {
+    ControlInfo {
+        control: 5,
+        label: "l".repeat(label),
+        pid: Some(4242),
+        uid: Some(1000),
+        transport: ControlTransport::Local,
+        rights: Rights(Rights::READS),
+        token: token.map(|n| "t".repeat(n)),
+        opened_ms: 1,
+        writes: 0,
+        last_write_ms: None,
+        session_grants: 0,
+    }
+}
+
+fn notice(controls: Vec<ControlInfo>) -> ControlMsg {
+    ControlMsg::ControlNotice {
+        session: SessionId(1),
+        controls,
+    }
 }
 
 fn command_rec(command: Option<usize>, cwd: Option<usize>) -> CommandRec {
@@ -748,6 +840,9 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "Nowhere",
         "CommandsRequest",
         "CallCancel",
+        "PaneSent",
+        "PaneCapture",
+        "ControlKick",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -953,7 +1048,8 @@ fn every_unassigned_kind_on_every_lane_closes() {
         .chain(0xB7..=0xBF)
         .chain(0xC2..=0xCF)
         .chain(0xD3..=0xDF)
-        .chain(0xE4..=0xFF)
+        .chain(0xEA..=0xF2)
+        .chain(0xF5..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
     }
@@ -1012,11 +1108,22 @@ fn feature_of(name: &str) -> u64 {
     ];
     const PROMOTE: &[&str] = &["WhereAmI", "Here", "Nowhere"];
     const COMMANDS: &[&str] = &["CommandsRequest", "CommandsReply", "CallError"];
+    const CONTROL: &[&str] = &[
+        "CallCancel",
+        "ControlOpen",
+        "ControlOpened",
+        "PaneSend",
+        "PaneSent",
+        "PaneCapture",
+        "PaneCaptured",
+        "ControlNotice",
+        "ControlKick",
+    ];
     if PROMOTE.contains(&name) {
         features::PROMOTE
     } else if COMMANDS.contains(&name) {
         features::COMMANDS
-    } else if name == "CallCancel" {
+    } else if CONTROL.contains(&name) {
         features::CONTROL
     } else if SERVICES.contains(&name) {
         features::SERVICES
@@ -1050,8 +1157,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
         }
     );
     // Command records: bit 16, offered everywhere, with `CommandsRequest`
-    // and its two answers. The control calls: bit 17, with `CallCancel`;
-    // defined and offered by no build yet.
+    // and its two answers. The control calls: bit 17, offered everywhere.
     assert_eq!(features::COMMANDS, 1 << 16);
     assert_eq!(features::CONTROL, 1 << 17);
     assert_eq!(
@@ -1062,14 +1168,14 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::EPOCH_ACK
             | features::HANDOVER
             | features::COMMANDS
+            | features::CONTROL
     );
-    assert_eq!(features::OFFERED & features::CONTROL, 0);
 }
 
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 73);
+    assert_eq!(samples.len(), 81);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);
@@ -1079,8 +1185,19 @@ fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
         Encoder::new(MAX_MAX_FRAME, false)
             .encode(&m, &mut wire)
             .unwrap();
+        // `CallError` answers the calls of two bits, so either allows it.
+        let allowed_by = if name == "CallError" {
+            assert_eq!(
+                decode(&wire, features::CONTROL),
+                Ok(Some(m.clone())),
+                "{name}"
+            );
+            features::COMMANDS | features::CONTROL
+        } else {
+            bit
+        };
         // Never negotiated: refused, and the stream stays in sync.
-        for have in [0, features::ALL_V1, EVERY_BIT & !bit] {
+        for have in [0, features::ALL_V1, EVERY_BIT & !allowed_by] {
             let mut d = decoder(have);
             d.push(&wire).unwrap();
             d.push(&raw(Lane::Control, 0x04, &[7])).unwrap();

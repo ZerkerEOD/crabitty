@@ -530,6 +530,30 @@ fn check(
                 None => Some(list),
             }
         }
+        (Kind::ControlRights, DeValue::Array(items)) => {
+            let list = string_list(
+                text,
+                path,
+                v,
+                items,
+                crate::remote::MAX_CONTROL_RIGHTS,
+                crate::remote::control_right_error,
+                sink,
+            )?;
+            let rights: Vec<crate::remote::ControlRight> = list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().and_then(crate::remote::ControlRight::from_name))
+                .collect();
+            match crate::remote::control_rights_error(&rights) {
+                Some(e) => {
+                    sink.error(text, at(v), format!("`{path}`: {e}"));
+                    None
+                }
+                None => Some(list),
+            }
+        }
         (Kind::Hosts, DeValue::Table(t)) => hosts(text, path, v, t, sink),
         (Kind::PrefixKeys, DeValue::Table(t)) => prefix_keys(text, path, v, t, sink),
         (Kind::RawArray { max_items }, DeValue::Array(items)) => {

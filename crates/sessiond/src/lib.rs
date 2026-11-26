@@ -67,6 +67,7 @@ pub mod managed;
 pub mod sync;
 // Command records (session control, C1).
 pub mod commands;
+pub mod control;
 
 #[cfg(all(test, unix))]
 mod socket_tests;

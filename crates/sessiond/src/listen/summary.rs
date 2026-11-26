@@ -206,6 +206,7 @@ fn emit(t: &Shared, p: [u64; 3], span: Duration) {
             uid: None,
             bridge_addr: None,
             detail: Some(text),
+            control: None,
         });
     }
     if let Some(a) = &t.alert {

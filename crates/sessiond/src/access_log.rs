@@ -106,6 +106,12 @@ enum ActionJson {
     ManagedApply,
     DeviceLeave,
     Promote,
+    ControlOpen,
+    ControlClose,
+    ControlSend,
+    ControlCapture,
+    ControlRefused,
+    ControlKick,
 }
 
 impl From<AccessAction> for ActionJson {
@@ -133,6 +139,12 @@ impl From<AccessAction> for ActionJson {
             AccessAction::ManagedApply => Self::ManagedApply,
             AccessAction::DeviceLeave => Self::DeviceLeave,
             AccessAction::Promote => Self::Promote,
+            AccessAction::ControlOpen => Self::ControlOpen,
+            AccessAction::ControlClose => Self::ControlClose,
+            AccessAction::ControlSend => Self::ControlSend,
+            AccessAction::ControlCapture => Self::ControlCapture,
+            AccessAction::ControlRefused => Self::ControlRefused,
+            AccessAction::ControlKick => Self::ControlKick,
         }
     }
 }
@@ -216,10 +228,65 @@ struct AccessJson {
     bridge_addr: Option<String>,
     #[serde(default)]
     detail: Option<String>,
+    // Records about a control attachment (session-control spec 8). Left
+    // out of the line when unset, so the lines of every other action are
+    // byte for byte what they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    control: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pane: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rows: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calls: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approver: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rights: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_cut: Option<bool>,
+}
+
+/// Longest `token` and `rights` written.
+const CONTROL_NAME_MAX: usize = 64;
+/// Most characters of `text` written. The daemon keeps the first 2048
+/// bytes of what was typed, which is never more characters than this; a
+/// longer text is cut again here, so that a line stays within
+/// [`LINE_MAX`] whatever a caller hands over (a character takes at most
+/// six bytes of a JSON string).
+pub const CONTROL_TEXT_MAX: usize = 2048;
+
+/// The text a program typed, as the log keeps it. JSON escapes the
+/// control characters below U+0020 itself. The others that could change
+/// what a terminal shows when somebody prints the log (DEL, the C1
+/// controls, the direction marks) are replaced by U+FFFD; the record's
+/// SHA-256 is of the bytes as they were.
+fn control_text(t: &str) -> String {
+    t.chars()
+        .take(CONTROL_TEXT_MAX)
+        .map(|c| {
+            if c >= '\u{7f}' && crabitty_session_proto::text::is_forbidden(c) {
+                char::REPLACEMENT_CHARACTER
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 impl From<&AccessRecord> for AccessJson {
     fn from(r: &AccessRecord) -> Self {
+        let c = r.control.as_deref();
         Self {
             action: r.action.into(),
             session: r.session.map(|s| s.0),
@@ -233,6 +300,22 @@ impl From<&AccessRecord> for AccessJson {
                 .as_deref()
                 .map(|a| sanitize(a, HOST_LABEL_MAX)),
             detail: r.detail.as_deref().map(|d| sanitize(d, DETAIL_MAX)),
+            control: c.map(|c| c.control),
+            pane: c.and_then(|c| c.pane),
+            bytes: c.and_then(|c| c.bytes),
+            rows: c.and_then(|c| c.rows),
+            calls: c.and_then(|c| c.calls),
+            sha256: c.and_then(|c| c.sha256.as_deref()).map(|h| sanitize(h, 64)),
+            approval: c.and_then(|c| c.approval).map(str::to_owned),
+            approver: c.and_then(|c| c.approver),
+            token: c
+                .and_then(|c| c.token.as_deref())
+                .map(|t| sanitize(t, CONTROL_NAME_MAX)),
+            rights: c
+                .and_then(|c| c.rights.as_deref())
+                .map(|t| sanitize(t, CONTROL_NAME_MAX)),
+            text: c.and_then(|c| c.text.as_deref()).map(control_text),
+            text_cut: c.and_then(|c| c.text_cut),
         }
     }
 }
@@ -1103,6 +1186,7 @@ mod tests {
             uid: Some(1000),
             bridge_addr: (i % 2 == 1).then(|| "192.0.2.7 51000 198.51.100.2 22".into()),
             detail: None,
+            control: None,
         }
     }
 
@@ -1137,6 +1221,133 @@ mod tests {
         let l = lines(&d.0);
         assert!(l[0].contains("\"transport\":\"shared\""), "{}", l[0]);
         assert!(l[1].contains("\"action\":\"rename\""), "{}", l[1]);
+    }
+
+    #[test]
+    fn what_a_program_did_to_a_session_is_written_and_verifies() {
+        use crate::msg::ControlAccess;
+        let d = TempDir::new();
+        let mut log = AccessLog::open(&d.0, None, T0).unwrap();
+        let hash = "ab".repeat(32);
+        let with = |i: u64, action, detail: Option<&str>, c: ControlAccess| {
+            let mut r = rec(i, action);
+            r.role = None;
+            r.detail = detail.map(str::to_owned);
+            r.control = Some(Box::new(ControlAccess { control: 77, ..c }));
+            r
+        };
+        let records = [
+            with(
+                0,
+                AccessAction::ControlOpen,
+                None,
+                ControlAccess {
+                    rights: Some("read_screen,read_history,write_ask".into()),
+                    token: Some("build\u{1b}[2Jbot".into()),
+                    ..ControlAccess::default()
+                },
+            ),
+            with(
+                1,
+                AccessAction::ControlCapture,
+                None,
+                ControlAccess {
+                    pane: Some(5),
+                    rows: Some(24),
+                    bytes: Some(900),
+                    calls: Some(1),
+                    sha256: Some(hash.clone()),
+                    ..ControlAccess::default()
+                },
+            ),
+            with(
+                2,
+                AccessAction::ControlSend,
+                None,
+                ControlAccess {
+                    pane: Some(5),
+                    bytes: Some(9),
+                    sha256: Some(hash.clone()),
+                    approval: Some("not_needed"),
+                    text: Some("make\rx\u{9b}2J\u{202e}".into()),
+                    text_cut: Some(true),
+                    ..ControlAccess::default()
+                },
+            ),
+            with(
+                3,
+                AccessAction::ControlRefused,
+                Some("no_approver"),
+                ControlAccess {
+                    pane: Some(5),
+                    bytes: Some(4),
+                    sha256: Some(hash.clone()),
+                    approval: Some("no_approver"),
+                    ..ControlAccess::default()
+                },
+            ),
+            with(4, AccessAction::ControlKick, None, ControlAccess::default()),
+            with(
+                5,
+                AccessAction::ControlClose,
+                None,
+                ControlAccess::default(),
+            ),
+        ];
+        for (i, r) in records.iter().enumerate() {
+            log.append(r, T0 + i as u64).unwrap();
+        }
+        // A record of anything else carries none of these fields.
+        log.append(&rec(6, AccessAction::Attach), T0 + 6).unwrap();
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!((v.records, v.first_bad), (7, None));
+
+        let l = lines(&d.0);
+        for (line, action) in l.iter().zip([
+            "control_open",
+            "control_capture",
+            "control_send",
+            "control_refused",
+            "control_kick",
+            "control_close",
+        ]) {
+            assert!(line.contains(&format!("\"action\":\"{action}\"")), "{line}");
+            assert!(line.contains("\"control\":77"), "{line}");
+            // A control attachment has no role of its own.
+            assert!(line.contains("\"role\":null"), "{line}");
+        }
+        assert!(
+            l[0].contains("\"rights\":\"read_screen,read_history,write_ask\""),
+            "{}",
+            l[0]
+        );
+        assert!(l[0].contains("\"token\":\"build[2Jbot\""), "{}", l[0]);
+        assert!(l[1].contains("\"rows\":24"), "{}", l[1]);
+        assert!(l[1].contains("\"calls\":1"), "{}", l[1]);
+        assert!(l[1].contains(&format!("\"sha256\":\"{hash}\"")), "{}", l[1]);
+        assert!(!l[1].contains("\"text\""), "{}", l[1]);
+        assert!(l[2].contains("\"pane\":5"), "{}", l[2]);
+        assert!(l[2].contains("\"bytes\":9"), "{}", l[2]);
+        assert!(l[2].contains("\"approval\":\"not_needed\""), "{}", l[2]);
+        // The Enter is escaped by JSON; what could change the terminal of
+        // somebody who prints the log is replaced.
+        assert!(
+            l[2].contains("\"text\":\"make\\rx\u{fffd}2J\u{fffd}\""),
+            "{}",
+            l[2]
+        );
+        assert!(l[2].contains("\"text_cut\":true"), "{}", l[2]);
+        assert!(l[3].contains("\"detail\":\"no_approver\""), "{}", l[3]);
+        assert!(l[3].contains("\"approval\":\"no_approver\""), "{}", l[3]);
+        assert!(!l[6].contains("\"control\""), "{}", l[6]);
+        assert!(!l[6].contains("\"sha256\""), "{}", l[6]);
+
+        // A changed hash of what was typed breaks the chain.
+        let mut changed = l.clone();
+        changed[2] = changed[2].replace(&hash, &"cd".repeat(32));
+        rewrite(&d.0, &changed);
+        assert!(!verify_log(&d.0, None).ok);
     }
 
     #[test]

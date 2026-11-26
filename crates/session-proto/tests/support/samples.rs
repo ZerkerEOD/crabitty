@@ -5,6 +5,9 @@ use crabitty_session_proto::Message;
 use crabitty_session_proto::command::{
     CommandRec, CommandRows, CommandState, MarkLevel, Refusal, RowsLost,
 };
+use crabitty_session_proto::control::{
+    Approval, CaptureWhat, ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode,
+};
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
 use crabitty_session_proto::intent::{
@@ -901,6 +904,104 @@ fn phase6() -> Vec<ControlMsg> {
             message: "too many requests; try again in a moment".into(),
         },
         C::CallCancel { call: 7 },
+        // The control calls.
+        C::ControlOpen {
+            session: SessionTarget::Name("work".into()),
+            token: Some([0x5A; 32]),
+            want: Rights(Rights::READS | Rights::WRITE_ASK),
+            label: "build watcher".into(),
+        },
+        C::ControlOpened {
+            control: 310,
+            session: SessionId(3),
+            name: "work".into(),
+            rights: Rights(Rights::READS),
+            layout: layout(),
+        },
+        C::PaneSend {
+            call: 8,
+            pane: PaneId(9),
+            mode: SendMode::Paste,
+            bytes: b"make test\r".to_vec(),
+        },
+        C::PaneSent {
+            call: 8,
+            written: 22,
+            approval: Approval::SessionGrant,
+        },
+        C::PaneCapture {
+            call: 9,
+            pane: PaneId(9),
+            what: CaptureWhat::Rows {
+                epoch: 3,
+                first: 120,
+                count: 60,
+            },
+            max_rows: 500,
+            max_bytes: 65_536,
+        },
+        C::PaneCaptured {
+            call: 9,
+            pane: PaneId(9),
+            instance: Instance(2),
+            epoch: 3,
+            first: 120,
+            rows: vec![
+                RowText {
+                    text: "running 2 tests, the first of which has a long na".into(),
+                    wrapped: true,
+                },
+                RowText {
+                    text: "me".into(),
+                    wrapped: false,
+                },
+                RowText {
+                    text: String::new(),
+                    wrapped: false,
+                },
+            ],
+            cursor: (123, 4),
+            size: (80, 24),
+            alt_screen: true,
+            truncated: true,
+            next: ReadCursor {
+                instance: Instance(2),
+                epoch: 3,
+                row: 123,
+            },
+        },
+        C::ControlNotice {
+            session: SessionId(3),
+            controls: vec![
+                ControlInfo {
+                    control: 310,
+                    label: "build watcher".into(),
+                    pid: Some(4242),
+                    uid: Some(1000),
+                    transport: ControlTransport::Local,
+                    rights: Rights(Rights::READS | Rights::WRITE_ASK),
+                    token: Some("ci".into()),
+                    opened_ms: 1_700_000_000_000,
+                    writes: 3,
+                    last_write_ms: Some(1_700_000_004_500),
+                    session_grants: 1,
+                },
+                ControlInfo {
+                    control: 311,
+                    label: String::new(),
+                    pid: None,
+                    uid: None,
+                    transport: ControlTransport::Ssh,
+                    rights: Rights(Rights::READ_SCREEN),
+                    token: None,
+                    opened_ms: 1_700_000_005_000,
+                    writes: 0,
+                    last_write_ms: None,
+                    session_grants: 0,
+                },
+            ],
+        },
+        C::ControlKick { control: 310 },
     ]
 }
 

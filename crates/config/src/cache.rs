@@ -40,12 +40,13 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// encoding is unchanged). 9: `tabs.title`. 10: `window.style`. 11:
 /// `window.toasts`. 12: `colors.minimum_contrast`. 13: its default went
 /// from 3 to 4.5 (a snapshot holds defaults too). 14: `[sessions]`
-/// (`sessions.on_close`). 15: `[restore]`. 16: `[sharing]`. Version 5 and 6
-/// snapshots are migrated (the `v5` and `v6` modules: the new keys take
-/// their defaults); a version 7 to 15 snapshot is not migrated and is simply not used (the
-/// header also names the build, so it only ever served starts of the same
-/// build).
-pub const SNAPSHOT_VERSION: u32 = 16;
+/// (`sessions.on_close`). 15: `[restore]`. 16: `[sharing]`. 17:
+/// `[sessiond.control]`, `sessiond.limits.control_per_session` and
+/// `sessiond.limits.control`. Version 5 and 6 snapshots are migrated (the
+/// `v5` and `v6` modules: the new keys take their defaults); a version 7 to
+/// 16 snapshot is not migrated and is simply not used (the header also names
+/// the build, so it only ever served starts of the same build).
+pub const SNAPSHOT_VERSION: u32 = 17;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -358,9 +359,9 @@ mod v5 {
 
 /// The snapshot form of version 6 (Phase 5, before the Phase 6 keys),
 /// decoded and migrated: the new keys take their defaults. Only `Config`,
-/// `Sessiond` (`listen`) and `Notify` (`accept_managed`) changed shape.
-/// Postcard is not self-describing, so these mirror the version 6 field
-/// order exactly.
+/// `Sessiond` (`listen`, and later `control` and two limits) and `Notify`
+/// (`accept_managed`) changed shape. Postcard is not self-describing, so
+/// these mirror the version 6 field order exactly.
 mod v6 {
     use std::collections::BTreeMap;
 
@@ -421,7 +422,7 @@ mod v6 {
         host_label: String,
         host_tags: Vec<String>,
         plugins: bool,
-        limits: r::SessiondLimits,
+        limits: super::SessiondLimits15,
     }
 
     #[derive(Deserialize)]
@@ -447,7 +448,8 @@ mod v6 {
                 host_label: s.host_label,
                 host_tags: s.host_tags,
                 plugins: s.plugins,
-                limits: s.limits,
+                limits: s.limits.into(),
+                control: m::SessiondControl::default(),
                 listen: m::SessiondListen::default(),
             }
         }
@@ -523,6 +525,38 @@ impl From<Scrollback7> for crate::model::Scrollback {
     fn from(s: Scrollback7) -> Self {
         Self {
             lines: s.lines.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// `[sessiond.limits]` up to snapshot version 15: without
+/// `control_per_session` and `control`.
+#[derive(Deserialize)]
+struct SessiondLimits15 {
+    sessions: u32,
+    panes_per_session: u32,
+    panes: u32,
+    tabs_per_session: u32,
+    clients_per_session: u32,
+    clients: u32,
+    pending_connections: u32,
+    image_budget: crate::units::ByteSize,
+    event_rate: u32,
+}
+
+impl From<SessiondLimits15> for crate::model::SessiondLimits {
+    fn from(l: SessiondLimits15) -> Self {
+        Self {
+            sessions: l.sessions,
+            panes_per_session: l.panes_per_session,
+            panes: l.panes,
+            tabs_per_session: l.tabs_per_session,
+            clients_per_session: l.clients_per_session,
+            clients: l.clients,
+            pending_connections: l.pending_connections,
+            image_budget: l.image_budget,
+            event_rate: l.event_rate,
             ..Self::default()
         }
     }

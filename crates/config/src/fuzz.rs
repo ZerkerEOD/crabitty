@@ -107,6 +107,11 @@ const TOKENS: &[&str] = &[
     "\"https://sync.example/x\"",
     "\"https://TESTKEY-1@h\"",
     "\"10m\"",
+    // Programs that control a session.
+    "[sessiond.control]",
+    "default_rights",
+    "\"write_ask\"",
+    "\"read_screen\"",
 ];
 
 fn check_bytes(bytes: &[u8]) {

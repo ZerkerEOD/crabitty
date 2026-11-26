@@ -505,6 +505,14 @@ fn sample(path: &str, kind: &ValueKind) -> Vec<Value> {
     if path == "sessiond.host_tags" {
         return vec![strs(&["prod", "eu-west"]), strs(&[])];
     }
+    // The names of the rights, each at most once; an empty list is a value.
+    if path == "sessiond.control.default_rights" {
+        return vec![
+            strs(&["read_screen"]),
+            strs(&["write_ask", "read_history"]),
+            strs(&[]),
+        ];
+    }
     match kind {
         ValueKind::Bool => vec![Value::from(true), Value::from(false)],
         ValueKind::Integer { min, max, .. } => {

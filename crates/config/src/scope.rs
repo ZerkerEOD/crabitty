@@ -171,6 +171,12 @@ pub const SETTINGS: &[Setting] = &[
     s("sessiond.limits.pending_connections", Restart),
     s("sessiond.limits.image_budget", Restart),
     s("sessiond.limits.event_rate", Restart),
+    s("sessiond.limits.control_per_session", Restart),
+    s("sessiond.limits.control", Restart),
+    // Programs that control a session: every key is `live`.
+    s("sessiond.control.enabled", Live),
+    s("sessiond.control.default_rights", Live),
+    s("sessiond.control.log_text", Live),
     // Phase 6 (supporter-services spec section 19): every new key is
     // `live` (the listener rebinds, the broker link and the sync agent
     // restart with the new values).

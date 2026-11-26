@@ -636,6 +636,26 @@
         }
       ]
     },
+    "ControlRight": {
+      "description": "One entry of `sessiond.control.default_rights`. There is no right to\ntype without asking: typing is always \"write_ask\".",
+      "oneOf": [
+        {
+          "const": "read_screen",
+          "description": "Read what a pane shows.",
+          "type": "string"
+        },
+        {
+          "const": "read_history",
+          "description": "Read scrollback and the list of commands.",
+          "type": "string"
+        },
+        {
+          "const": "write_ask",
+          "description": "Type into a pane after you allow it.",
+          "type": "string"
+        }
+      ]
+    },
     "Cursor": {
       "description": "`[cursor]`.",
       "properties": {
@@ -1765,6 +1785,19 @@
     "Sessiond": {
       "description": "`[sessiond]`: the session daemon, read by the daemon on its own host.\nPhase 5.",
       "properties": {
+        "control": {
+          "$ref": "#/$defs/SessiondControl",
+          "default": {
+            "default_rights": [
+              "read_screen",
+              "read_history",
+              "write_ask"
+            ],
+            "enabled": true,
+            "log_text": false
+          },
+          "description": "What programs that control a session, such as scripts and\nassistants, may do."
+        },
         "default_persistent": {
           "default": false,
           "description": "Open new windows as sessions that keep running after the application\ncloses, so you can attach to them again. A profile can turn this on\nfor its own windows.",
@@ -1801,6 +1834,8 @@
           "default": {
             "clients": 64,
             "clients_per_session": 16,
+            "control": 16,
+            "control_per_session": 8,
             "event_rate": 100,
             "image_budget": "1GiB",
             "panes": 1024,
@@ -1848,6 +1883,34 @@
       },
       "type": "object"
     },
+    "SessiondControl": {
+      "description": "`[sessiond.control]`: what programs that control a session (scripts,\nassistants) may do. They read the panes of a session and type into\nthem through the daemon.",
+      "properties": {
+        "default_rights": {
+          "default": [
+            "read_screen",
+            "read_history",
+            "write_ask"
+          ],
+          "description": "What a program that controls a session may do: \"read_screen\" reads\nwhat a pane shows, \"read_history\" reads scrollback and the list of\ncommands, \"write_ask\" types into a pane after you allow it. An\nempty list allows none of these.",
+          "items": {
+            "$ref": "#/$defs/ControlRight"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Let other programs, such as scripts and assistants, read the panes\nof a session and type into them. When off, they are refused and the\nones connected are disconnected.",
+          "type": "boolean"
+        },
+        "log_text": {
+          "default": false,
+          "description": "Keep the start of the text that programs type into panes in the\naccess log, up to 2048 bytes of each. The log always keeps the\nlength and a fingerprint of the text.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "SessiondLimits": {
       "description": "`[sessiond.limits]`: daemon-wide limits. A new item past a limit is\nrefused with a reason; existing ones are never evicted.",
       "properties": {
@@ -1864,6 +1927,22 @@
           "description": "The most windows and devices attached to one session at once, from 1\nto 64.",
           "format": "uint32",
           "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "control": {
+          "default": 16,
+          "description": "The most programs that can control sessions at once, in all sessions\ntogether, from 1 to 64.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "control_per_session": {
+          "default": 8,
+          "description": "The most programs, such as scripts and assistants, that can control\none session at once, from 1 to 32. A new one past the limit is\nrefused; connected ones are never closed.",
+          "format": "uint32",
+          "maximum": 32,
           "minimum": 1,
           "type": "integer"
         },
@@ -2662,6 +2741,15 @@
     "sessiond": {
       "$ref": "#/$defs/Sessiond",
       "default": {
+        "control": {
+          "default_rights": [
+            "read_screen",
+            "read_history",
+            "write_ask"
+          ],
+          "enabled": true,
+          "log_text": false
+        },
         "default_persistent": false,
         "dormant_days": 7,
         "exit_when_idle": "60s",
@@ -2670,6 +2758,8 @@
         "limits": {
           "clients": 64,
           "clients_per_session": 16,
+          "control": 16,
+          "control_per_session": 8,
           "event_rate": 100,
           "image_budget": "1GiB",
           "panes": 1024,

@@ -80,6 +80,16 @@ pub(crate) fn attached(body: &[u8], max_depth: usize) -> Result<(), ProtoError> 
     layout_doc(&body[c.i..], max_depth)
 }
 
+/// `ControlOpened { control, session, name, rights, layout }`: two
+/// varints, a string and one byte first.
+pub(crate) fn control_opened(body: &[u8], max_depth: usize) -> Result<(), ProtoError> {
+    let mut c = Cur { b: body, i: 0 };
+    if c.varint().is_none() || c.varint().is_none() || c.string().is_none() || c.byte().is_none() {
+        return Ok(());
+    }
+    layout_doc(&body[c.i..], max_depth)
+}
+
 fn scan_doc(c: &mut Cur<'_>, max_depth: usize) -> Option<Scan> {
     // rev, daemon_now_ms, session, name, cols, rows.
     c.varint()?;
@@ -189,6 +199,29 @@ mod tests {
         doc.tabs[1].root = chain(100);
         let b = postcard::to_stdvec(&doc).unwrap();
         assert!(layout_doc(&b, l.layout_depth).is_err());
+    }
+
+    #[test]
+    fn the_layout_of_a_control_open_answer_is_scanned_too() {
+        let l = crate::Limits::default();
+        let mut doc = crate::layout::tests_support::doc();
+        for (depth, ok) in [(l.layout_depth, true), (l.layout_depth + 1, false)] {
+            doc.tabs[0].root = chain(depth);
+            let m = crate::msg::ControlMsg::ControlOpened {
+                control: 300,
+                session: crate::ids::SessionId(70_000),
+                name: "a name of some length".into(),
+                rights: crate::control::Rights::ALL,
+                layout: doc.clone(),
+            };
+            let mut b = Vec::new();
+            let e = crate::codec::kinds::encode_body(&crate::Message::Control(m), &mut b).unwrap();
+            assert_eq!(
+                control_opened(&b[e.prefix..], l.layout_depth).is_ok(),
+                ok,
+                "{depth}"
+            );
+        }
     }
 
     #[test]
