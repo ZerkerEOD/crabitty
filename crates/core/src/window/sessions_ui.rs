@@ -331,6 +331,11 @@ impl TerminalWindow {
             if !name_ok(name.trim_start_matches("tmux:")) {
                 continue;
             }
+            // Another account shares its daemon's sessions only: a name
+            // in tmux's form is not one of those.
+            if matches!(daemon, Daemon::Account(_)) && !name_ok(&name) {
+                continue;
+            }
             titles.push((title, name.clone()));
             rows.push(Row::Attach {
                 daemon: daemon.clone(),

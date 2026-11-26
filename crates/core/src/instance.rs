@@ -1450,7 +1450,13 @@ mod tests {
         assert_eq!(session_target(&w, None), guest);
         // Whatever else the request says, nothing new and no launch goes
         // to the other account.
-        let odd = crate::launch::SessionWindow { new: true, ..w };
+        let odd = crate::launch::SessionWindow {
+            new: true,
+            tmux: true,
+            host: Some("box".into()),
+            paired: Some("phone".into()),
+            ..w
+        };
         let launch = crabitty_session_proto::intent::Launch {
             profile: Some("mine".into()),
             cwd: Some("/home/me".into()),
@@ -1706,17 +1712,18 @@ pub fn session_target(
     launch: Option<crabitty_session_proto::intent::Launch>,
 ) -> crate::session::AttachTarget {
     use crate::session::AttachTarget;
-    if w.tmux {
-        return AttachTarget::Tmux {
-            alias: w.host.clone(),
-            session: w.session.clone(),
-        };
-    }
     // Another account's session: never new, never anything but its
-    // shared socket.
+    // shared socket, whatever else the request says (so it is looked at
+    // first).
     if let Some(owner) = &w.of {
         return AttachTarget::Guest {
             owner: owner.clone(),
+            session: w.session.clone(),
+        };
+    }
+    if w.tmux {
+        return AttachTarget::Tmux {
+            alias: w.host.clone(),
             session: w.session.clone(),
         };
     }
