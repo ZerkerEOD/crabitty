@@ -122,9 +122,19 @@ When the local daemon has sessions with no client attached, the first window aft
 application starts shows "You have N detached sessions. To reattach, choose Sessions… in the
 new-tab menu." ("1 detached session" for one). Turn it off with `session.reattach_banner = false`.
 
-When the window is smaller than the session, the session is clipped at the top left; when it is
-larger, the rest is filled (letterbox). The session size follows `[sessiond] size_policy`
-(`smallest` by default: the smallest attached client decides).
+When the window is larger than the session, the rest is filled (letterbox). The session size
+follows `[sessiond] size_policy` (`smallest` by default: the smallest attached client decides).
+
+When the window is smaller than the session, it shows a part of the session and follows the
+cursor: the part moves just far enough to keep the cursor of the focused pane in view. While that
+pane shows no cursor (a program hid it, or you scrolled into its history), the part stays where it
+is. When the focus moves to such a pane, its top left corner is brought into view. Scrolling
+through a pane's history never moves the part.
+
+A coloured line marks every edge of the window beyond which the session goes on. Click one of
+these lines to look further in that direction: the part moves by half the window's width or
+height, and stays there until the cursor moves or the focus changes. Mouse clicks, selections and
+divider drags act on the cells you see. Panes that lie wholly outside the part are not drawn.
 
 ## Parking a pane
 
