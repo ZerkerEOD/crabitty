@@ -1,0 +1,357 @@
+//! The rules of the window's approval prompt, as a pure state.
+
+use std::time::{Duration, Instant};
+
+use crabitty_session_proto::control::{
+    ApprovalChoice, ApprovalEnd, ApprovalKind, ControlTransport, SendMode,
+};
+
+use super::*;
+use crate::session::ApprovalPrompt;
+
+fn prompt(bytes: &[u8], may_grant: bool) -> ApprovalPrompt {
+    ApprovalPrompt {
+        id: 7,
+        control: 1,
+        label: "helper".into(),
+        pid: Some(4242),
+        transport: ControlTransport::Local,
+        token: None,
+        pane: None,
+        wire_pane: Some(3),
+        replay_of: None,
+        kind: ApprovalKind::Send {
+            mode: SendMode::Raw,
+        },
+        bytes: bytes.to_vec(),
+        may_grant,
+        expires_ms: 0,
+    }
+}
+
+const fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// A focused prompt opened at `t0`, its whole text in the view.
+fn open(may_grant: bool) -> (ApprovalState, Instant) {
+    let t0 = Instant::now();
+    let mut s = ApprovalState::new(prompt(b"make test\r", may_grant), t0, true);
+    s.view(Fit::Whole);
+    (s, t0)
+}
+
+#[test]
+fn nothing_counts_in_the_first_pause() {
+    let (mut s, t0) = open(true);
+    for k in [
+        PromptKey::Enter,
+        PromptKey::Escape,
+        PromptKey::Char('d'),
+        PromptKey::Char('a'),
+    ] {
+        assert_eq!(s.key(k, t0 + ms(100)), Outcome::Ignored);
+    }
+    for c in [
+        Control::Deny,
+        Control::Choose(Allow::Once),
+        Control::Confirm,
+    ] {
+        assert_eq!(s.click(c, t0 + ms(499)), Outcome::Ignored);
+    }
+    assert_eq!(s.chosen(), None);
+    assert!(!s.model(t0 + ms(100), true).deny.live);
+    assert_eq!(
+        s.click(Control::Deny, t0 + ms(500)),
+        Outcome::Answer(ApprovalChoice::Deny)
+    );
+}
+
+#[test]
+fn allowing_takes_a_choice_a_pause_and_a_confirmation() {
+    let (mut s, t0) = open(true);
+    let t = t0 + ms(600);
+    assert_eq!(s.click(Control::Choose(Allow::Once), t), Outcome::Changed);
+    assert_eq!(s.chosen(), Some(Allow::Once));
+    let m = s.model(t, true);
+    let confirm = m.confirm.expect("the confirm control shows");
+    assert!(!confirm.live, "the confirm control does nothing yet");
+    assert!(!m.once.live, "the allow buttons are off while one waits");
+    // Too early: nothing, and the choice stays.
+    assert_eq!(s.click(Control::Confirm, t + ms(499)), Outcome::Ignored);
+    assert_eq!(s.chosen(), Some(Allow::Once));
+    assert!(s.model(t + ms(500), true).confirm.unwrap().live);
+    assert_eq!(
+        s.click(Control::Confirm, t + ms(500)),
+        Outcome::Answer(ApprovalChoice::Once)
+    );
+    // Once only.
+    assert!(s.answered());
+    assert_eq!(s.click(Control::Confirm, t + ms(900)), Outcome::Ignored);
+    assert_eq!(s.key(PromptKey::Char('y'), t + ms(900)), Outcome::Ignored);
+    assert_eq!(s.close(), None);
+}
+
+#[test]
+fn by_keys_too_two_letters_each_after_its_pause() {
+    let (mut s, t0) = open(true);
+    let t = t0 + ms(600);
+    assert_eq!(s.key(PromptKey::Char('a'), t), Outcome::Changed);
+    // A `y` in the pause is only too early.
+    assert_eq!(s.key(PromptKey::Char('y'), t + ms(100)), Outcome::Ignored);
+    assert_eq!(s.chosen(), Some(Allow::Once));
+    assert_eq!(
+        s.key(PromptKey::Char('y'), t + ms(500)),
+        Outcome::Answer(ApprovalChoice::Once)
+    );
+}
+
+#[test]
+fn any_other_key_or_click_in_between_takes_the_choice_back() {
+    let (mut s, t0) = open(true);
+    let t = t0 + ms(600);
+    // In the pause.
+    s.key(PromptKey::Char('a'), t);
+    assert_eq!(s.key(PromptKey::Char('l'), t + ms(50)), Outcome::Changed);
+    assert_eq!(s.chosen(), None);
+    // After it.
+    s.key(PromptKey::Char('a'), t + ms(100));
+    assert_eq!(s.key(PromptKey::Other, t + ms(700)), Outcome::Changed);
+    assert_eq!(s.chosen(), None);
+    // Enter after a choice takes it back too; it never allows.
+    s.click(Control::Choose(Allow::Once), t + ms(800));
+    assert_eq!(s.key(PromptKey::Enter, t + ms(1400)), Outcome::Changed);
+    assert_eq!(s.chosen(), None);
+    // A click elsewhere, Back, or another allow button.
+    for c in [
+        Control::Elsewhere,
+        Control::Back,
+        Control::Choose(Allow::Session),
+    ] {
+        s.click(Control::Choose(Allow::Once), t + ms(1500));
+        assert_eq!(s.click(c, t + ms(1600)), Outcome::Changed);
+        assert_eq!(s.chosen(), None, "{c:?}");
+    }
+    assert!(!s.answered());
+}
+
+#[test]
+fn enter_and_escape_deny_and_never_allow() {
+    for k in [
+        PromptKey::Enter,
+        PromptKey::Escape,
+        PromptKey::Char('d'),
+        PromptKey::Char('n'),
+    ] {
+        let (mut s, t0) = open(true);
+        assert_eq!(
+            s.key(k, t0 + ms(600)),
+            Outcome::Answer(ApprovalChoice::Deny)
+        );
+    }
+    // No single key allows.
+    for c in ['y', 'a', 's', 'Y', 'A', '\r', ' '] {
+        let (mut s, t0) = open(true);
+        assert!(
+            !matches!(
+                s.key(PromptKey::Char(c), t0 + ms(600)),
+                Outcome::Answer(ApprovalChoice::Once | ApprovalChoice::Session)
+            ),
+            "{c:?}"
+        );
+    }
+}
+
+#[test]
+fn the_session_choice_only_when_offered() {
+    let (mut s, t0) = open(false);
+    let t = t0 + ms(600);
+    assert!(s.model(t, true).session.is_none());
+    assert_eq!(
+        s.click(Control::Choose(Allow::Session), t),
+        Outcome::Ignored
+    );
+    assert_eq!(s.key(PromptKey::Char('s'), t), Outcome::Ignored);
+    assert_eq!(s.chosen(), None);
+
+    let (mut s, t0) = open(true);
+    let t = t0 + ms(600);
+    assert!(s.model(t, true).session.is_some_and(|b| b.live));
+    s.key(PromptKey::Char('s'), t);
+    assert_eq!(
+        s.key(PromptKey::Char('y'), t + ms(500)),
+        Outcome::Answer(ApprovalChoice::Session)
+    );
+}
+
+#[test]
+fn a_write_the_terminal_showed_never_offers_the_session_and_says_so() {
+    let t0 = Instant::now();
+    let mut p = prompt(b"secret\r", true);
+    p.replay_of = Some(2);
+    let mut s = ApprovalState::new(p, t0, true);
+    s.view(Fit::Whole);
+    let m = s.model(t0 + ms(600), true);
+    assert!(m.session.is_none());
+    let replay = m.replay.expect("one sentence");
+    assert!(replay.contains("pane 2") && replay.contains("a moment ago"));
+    assert_eq!(s.key(PromptKey::Char('s'), t0 + ms(600)), Outcome::Ignored);
+}
+
+#[test]
+fn a_long_text_is_allowed_only_after_its_end_was_shown() {
+    let t0 = Instant::now();
+    let mut s = ApprovalState::new(prompt(&[b'x'; 4000], true), t0, true);
+    let t = t0 + ms(600);
+    // Before the view said anything: nothing can be allowed.
+    assert_eq!(s.click(Control::Choose(Allow::Once), t), Outcome::Ignored);
+    s.view(Fit::Part { at_end: false });
+    assert!(!s.model(t, true).once.live);
+    assert_eq!(s.click(Control::Choose(Allow::Once), t), Outcome::Ignored);
+    assert_eq!(s.key(PromptKey::Char('a'), t), Outcome::Ignored);
+    s.view(Fit::Part { at_end: true });
+    // Scrolled back up: what was read stays read.
+    s.view(Fit::Part { at_end: false });
+    assert!(s.model(t, true).once.live);
+    assert_eq!(s.click(Control::Choose(Allow::Once), t), Outcome::Changed);
+    assert_eq!(
+        s.click(Control::Confirm, t + ms(500)),
+        Outcome::Answer(ApprovalChoice::Once)
+    );
+}
+
+#[test]
+fn a_view_too_small_cannot_allow_and_deny_still_works() {
+    let (mut s, t0) = open(true);
+    let t = t0 + ms(600);
+    s.click(Control::Choose(Allow::Once), t);
+    // The window shrank: the choice is gone, nothing can be chosen.
+    assert_eq!(s.view(Fit::TooSmall), Outcome::Changed);
+    assert_eq!(s.chosen(), None);
+    let m = s.model(t, true);
+    assert!(!m.once.live && m.deny.live);
+    assert!(m.status.contains("too small"));
+    assert_eq!(s.click(Control::Choose(Allow::Once), t), Outcome::Ignored);
+    assert_eq!(s.key(PromptKey::Char('a'), t), Outcome::Ignored);
+    // Even a text that was read before: the view has no room now.
+    assert_eq!(s.click(Control::Confirm, t + ms(600)), Outcome::Ignored);
+    assert_eq!(
+        s.click(Control::Deny, t),
+        Outcome::Answer(ApprovalChoice::Deny)
+    );
+}
+
+#[test]
+fn focus_arriving_restarts_the_pause_and_takes_the_choice_back() {
+    let (mut s, t0) = open(true);
+    let t = t0 + ms(600);
+    s.click(Control::Choose(Allow::Once), t);
+    s.focus(false, t + ms(100));
+    assert_eq!(s.chosen(), None);
+    // No focus: nothing counts.
+    assert_eq!(s.click(Control::Deny, t + ms(5000)), Outcome::Ignored);
+    s.focus(true, t + ms(6000));
+    // The click that brought the focus is not an answer.
+    assert_eq!(
+        s.click(Control::Choose(Allow::Once), t + ms(6010)),
+        Outcome::Ignored
+    );
+    assert_eq!(s.click(Control::Deny, t + ms(6499)), Outcome::Ignored);
+    assert_eq!(
+        s.click(Control::Choose(Allow::Once), t + ms(6500)),
+        Outcome::Changed
+    );
+    // Focus coming again (another window was raised and left) restarts
+    // it all.
+    s.focus(true, t + ms(7100));
+    assert_eq!(s.chosen(), None);
+    assert_eq!(s.click(Control::Confirm, t + ms(7200)), Outcome::Ignored);
+}
+
+#[test]
+fn a_prompt_in_a_window_without_focus_waits_for_it() {
+    let t0 = Instant::now();
+    let mut s = ApprovalState::new(prompt(b"x", true), t0, false);
+    s.view(Fit::Whole);
+    assert_eq!(s.key(PromptKey::Escape, t0 + ms(2000)), Outcome::Ignored);
+    assert!(s.model(t0, false).status.contains("focus"));
+    s.focus(true, t0 + ms(3000));
+    assert_eq!(s.next_change(t0 + ms(3000)), Some(t0 + ms(3500)));
+    assert_eq!(
+        s.key(PromptKey::Escape, t0 + ms(3500)),
+        Outcome::Answer(ApprovalChoice::Deny)
+    );
+}
+
+#[test]
+fn closing_denies_once() {
+    let (mut s, _) = open(true);
+    assert_eq!(s.close(), Some(ApprovalChoice::Deny));
+    assert_eq!(s.close(), None);
+}
+
+#[test]
+fn pauses_end_with_a_change() {
+    let (mut s, t0) = open(true);
+    assert_eq!(s.next_change(t0), Some(t0 + PAUSE));
+    let t = t0 + ms(600);
+    assert_eq!(s.next_change(t), None);
+    s.click(Control::Choose(Allow::Once), t);
+    assert_eq!(s.next_change(t), Some(t + PAUSE));
+}
+
+#[test]
+fn the_model_says_who_asks_and_shows_only_escaped_bytes() {
+    let t0 = Instant::now();
+    let mut p = prompt(b"echo <b>hi</b>\x1b[2J\xff\xe2\x80\xae\r", true);
+    p.label = "x".repeat(200);
+    p.token = Some("ci".into());
+    p.kind = ApprovalKind::Run;
+    let s = ApprovalState::new(p, t0, true);
+    let m = s.model(t0, true);
+    assert!(m.title.starts_with(crabitty_brand::PRODUCT_NAME));
+    assert!(m.origin.contains(crabitty_brand::PRODUCT_NAME));
+    assert!(m.who.starts_with("A program that says it is"));
+    assert!(m.who.contains("token \u{201c}ci\u{201d}"));
+    assert!(m.who.contains("process 4242") && m.who.contains("on this computer"));
+    assert!(m.who.chars().count() < 200, "a long label is cut");
+    assert!(m.what.contains("run a command in pane 3"));
+    assert!(m.size.contains("it ends by pressing Enter"));
+    assert_eq!(
+        m.text,
+        crate::session::shown_bytes(s.prompt().bytes.as_slice())
+    );
+    assert!(m.text.contains("<b>hi</b>"), "markup is only text here");
+    assert!(m.text.contains("\\x1b") && m.text.contains("\\xff"));
+    assert!(m.text.contains("\\u{202e}") && m.text.contains("\\r"));
+    assert!(!m.text.chars().any(char::is_control));
+    for l in m.lines() {
+        assert!(!l.chars().any(char::is_control), "{l:?}");
+    }
+    // The debug print never holds the text.
+    assert!(!format!("{m:?}").contains("echo"));
+    assert!(!format!("{s:?}").contains("echo"));
+}
+
+#[test]
+fn a_token_request_is_never_shown() {
+    let mut p = prompt(b"", false);
+    p.kind = ApprovalKind::MintToken;
+    assert!(!is_shown(&p));
+    assert!(is_shown(&prompt(b"x", false)));
+}
+
+#[test]
+fn every_end_has_one_line() {
+    for why in [
+        Some(ApprovalEnd::TimedOut),
+        Some(ApprovalEnd::Cancelled),
+        Some(ApprovalEnd::PaneGone),
+        Some(ApprovalEnd::Ended),
+        None,
+    ] {
+        let l = closed_line(why);
+        assert!(l.ends_with("nothing was typed."), "{l}");
+        assert!(!l.contains('\n'));
+    }
+}

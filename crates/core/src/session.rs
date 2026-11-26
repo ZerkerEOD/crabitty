@@ -15,7 +15,9 @@
 
 use std::sync::Arc;
 
-use crabitty_session_proto::control::{ApprovalChoice, ApprovalKind, ControlTransport};
+use crabitty_session_proto::control::{
+    ApprovalChoice, ApprovalEnd, ApprovalKind, ControlTransport,
+};
 use crabitty_session_proto::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use crabitty_session_proto::layout::{PaneFacts, PaneMetaDoc};
 use crabitty_session_proto::msg::{
@@ -31,6 +33,8 @@ use crate::{Pane, Waker};
 pub use crabitty_session_proto::control::{APPROVAL_KEY_DELAY_MS, shown_bytes};
 pub use crabitty_session_proto::msg::{Role, SessionInfo, ViewMode};
 pub use crabitty_session_proto::sharing::RosterWho;
+
+pub mod approval;
 
 /// Names an intent sent through a [`SessionLink`], echoed in its result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -221,6 +225,9 @@ pub enum SessionUpdate {
     ApprovalClosed {
         /// The request's id.
         id: u64,
+        /// Why, as the daemon said; `None`: the connection it was shown
+        /// on was lost.
+        why: Option<ApprovalEnd>,
     },
     /// A displayed event (feature `EVENTS`), its 12.1 JSON.
     Event(String),
@@ -340,6 +347,9 @@ pub struct ApprovalPrompt {
     pub pane: Option<PaneId>,
     /// The pane's number on the wire, for showing.
     pub wire_pane: Option<u64>,
+    /// The pane's number on the wire whose text these bytes were read
+    /// from a moment ago, when the daemon noticed (the replay guard).
+    pub replay_of: Option<u64>,
     /// What is asked.
     pub kind: ApprovalKind,
     /// Exactly the bytes that will be written.
@@ -357,6 +367,7 @@ impl std::fmt::Debug for ApprovalPrompt {
             .field("id", &self.id)
             .field("control", &self.control)
             .field("pane", &self.wire_pane)
+            .field("replay_of", &self.replay_of)
             .field("kind", &self.kind)
             .field("bytes", &self.bytes.len())
             .field("may_grant", &self.may_grant)

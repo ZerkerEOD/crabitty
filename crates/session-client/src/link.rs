@@ -970,6 +970,7 @@ impl Link {
                     pane,
                     kind,
                     bytes,
+                    replay_of,
                     may_grant,
                     expires_ms,
                     ..
@@ -986,6 +987,7 @@ impl Link {
                             token: token.map(|t| text::sanitize(&t, LABEL_MAX)),
                             pane: pane.and_then(|p| self.core_pane(p)),
                             wire_pane: pane.map(|p| p.0),
+                            replay_of: replay_of.map(|p| p.0),
                             kind,
                             bytes,
                             may_grant,
@@ -993,9 +995,10 @@ impl Link {
                         }));
                     }
                 }
-                C::ApprovalClosed { id, .. } => {
+                C::ApprovalClosed { id, why } => {
                     if self.guard.approval_closed(id) {
-                        self.shared.update(SessionUpdate::ApprovalClosed { id });
+                        self.shared
+                            .update(SessionUpdate::ApprovalClosed { id, why: Some(why) });
                     }
                 }
                 // The programs that control the session (feature
@@ -2071,7 +2074,8 @@ impl Link {
         self.lists = 0;
         if let Some(id) = self.guard.reset_prompts() {
             // The daemon gives up on a prompt whose client went away.
-            self.shared.update(SessionUpdate::ApprovalClosed { id });
+            self.shared
+                .update(SessionUpdate::ApprovalClosed { id, why: None });
         }
         self.close_channels(ChannelCloseCause::LinkEnded, "the connection was lost");
         for p in self.panes.values_mut() {
