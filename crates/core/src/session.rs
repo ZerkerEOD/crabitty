@@ -15,9 +15,7 @@
 
 use std::sync::Arc;
 
-use crabitty_session_proto::control::{
-    ApprovalChoice, ApprovalEnd, ApprovalKind, ControlTransport,
-};
+use crabitty_session_proto::control::{ApprovalChoice, ApprovalEnd, ApprovalKind};
 use crabitty_session_proto::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use crabitty_session_proto::layout::{PaneFacts, PaneMetaDoc};
 use crabitty_session_proto::msg::{
@@ -31,10 +29,14 @@ use crate::{Pane, Waker};
 /// How a program's bytes are shown in an approval prompt, and how long the
 /// prompt takes no key: the GUI and the in-terminal client use the same.
 pub use crabitty_session_proto::control::{APPROVAL_KEY_DELAY_MS, shown_bytes};
+/// How a program reached the daemon and what it may do, as the list of
+/// programs that control a session names them.
+pub use crabitty_session_proto::control::{CONTROLS_MAX, ControlTransport, Rights};
 pub use crabitty_session_proto::msg::{Role, SessionInfo, ViewMode};
 pub use crabitty_session_proto::sharing::RosterWho;
 
 pub mod approval;
+pub mod controls;
 
 /// Names an intent sent through a [`SessionLink`], echoed in its result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -78,6 +80,52 @@ pub struct RosterMember {
     pub focused: Option<PaneId>,
     /// It typed in the last few seconds.
     pub typing: bool,
+}
+
+/// One program that controls the session through the control API (a
+/// script, an MCP server, another tool), as the daemon lists them
+/// (feature `CONTROL`). The label and the token's name are that program's
+/// own text, already sanitised by the link and shown only as its claim;
+/// the rest is what the daemon measured. Never counted as a client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlMember {
+    /// The daemon's id of that program's connection: the one thing sent
+    /// back, in [`SessionLink::control_kick`].
+    pub control: u64,
+    /// What the program calls itself (at most 64 bytes; a claim).
+    pub label: String,
+    /// Its process, on a local connection.
+    pub pid: Option<u32>,
+    /// Its user id, on a local connection.
+    pub uid: Option<u32>,
+    /// How its connection reached the daemon.
+    pub transport: ControlTransport,
+    /// What the daemon granted it.
+    pub rights: Rights,
+    /// The name of the token it opened with (never the token).
+    pub token: Option<String>,
+    /// The daemon's wall clock when it connected (ms since the epoch).
+    pub opened_ms: u64,
+    /// How many writes it made.
+    pub writes: u32,
+    /// The daemon's wall clock of its last write.
+    pub last_write_ms: Option<u64>,
+    /// How many panes a person allowed it to type into for the session.
+    pub session_grants: u16,
+}
+
+/// The daemon's answer to [`SessionLink::control_kick`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KickOutcome {
+    /// The program's connection was closed.
+    Done,
+    /// No such program controls the session (it left already).
+    NotFound,
+    /// This attachment may not do that.
+    Forbidden,
+    /// It could not be asked or did not work; the text says why (for
+    /// logs; sanitised).
+    Failed(String),
 }
 
 /// What a session window shows about its link (spec 10.1's chip).
@@ -256,6 +304,19 @@ pub enum SessionUpdate {
     /// list each time. A link to a daemon without the feature never sends
     /// it.
     Roster(Vec<RosterMember>),
+    /// The programs that control the session now (feature `CONTROL`): the
+    /// whole list each time, at most [`CONTROLS_MAX`]. Empty when none
+    /// does, and empty again after the connection was lost until the
+    /// daemon says otherwise.
+    Controls(Vec<ControlMember>),
+    /// The answer to [`SessionLink::control_kick`]: what became of the
+    /// request to disconnect the program `control`.
+    ControlKicked {
+        /// The id the request named.
+        control: u64,
+        /// The daemon's answer.
+        outcome: KickOutcome,
+    },
     /// A plugin channel opened.
     ChannelOpened(ChannelId),
     /// Data on a plugin channel.
@@ -440,6 +501,15 @@ pub trait SessionLink: Send {
         true
     }
 
+    /// Asks the daemon to disconnect the program `control` from the
+    /// session (`ControlKick`): its connection closes and what a person
+    /// allowed it for the session ends. The answer arrives as
+    /// [`SessionUpdate::ControlKicked`]. `false`: this link cannot ask,
+    /// and no answer follows.
+    fn control_kick(&self, control: u64) -> bool {
+        let _ = control;
+        false
+    }
     /// The account whose session this is, when the link reached another
     /// account's sessions on this machine (`attach --of OWNER`): the name
     /// as it was asked for. `None` for one's own sessions.

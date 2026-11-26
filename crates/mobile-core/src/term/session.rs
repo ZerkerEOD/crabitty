@@ -812,6 +812,9 @@ impl Inner {
             | SessionUpdate::Event(_)
             | SessionUpdate::Sessions(_)
             | SessionUpdate::Roster(_)
+            // A phone does not offer the control calls: no list comes.
+            | SessionUpdate::Controls(_)
+            | SessionUpdate::ControlKicked { .. }
             | SessionUpdate::ChannelOpened(_) => false,
             // A phone shows no approval prompt and does not offer the
             // control calls; nothing is allowed from here.
