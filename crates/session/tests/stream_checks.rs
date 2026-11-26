@@ -109,7 +109,7 @@ fn answered(
     let end = Instant::now() + WAIT;
     while !r.ended() {
         c.pump();
-        let new: Vec<ApprovalPrompt> = c.approvals.drain(..).collect();
+        let new = std::mem::take(&mut c.approvals);
         for p in new {
             c.answer(p.id, choice);
             asked.push(p);
