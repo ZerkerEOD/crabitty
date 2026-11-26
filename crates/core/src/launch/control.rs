@@ -532,6 +532,27 @@ pub enum TokenOp {
     },
 }
 
+/// `mcp`: the MCP server on standard input and output.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct McpArgs {
+    /// `-t SESSION`: the session a target without a session names.
+    pub session: Option<String>,
+    /// `--rights LIST`: rights added to reading the screen and typing
+    /// after a person allowed it (only the right to read history adds
+    /// anything).
+    pub rights: Rights,
+    /// `--confirm`: a write first asks in the MCP client, where the client
+    /// says it can ask.
+    pub confirm: bool,
+    /// `--token-name NAME`: the OS keychain's entry of the token to open
+    /// with.
+    pub token: Option<String>,
+}
+
+/// The rights `mcp --rights` may name: they add nothing but reading
+/// history to what the server asks for anyway.
+pub const MCP_RIGHTS: u8 = Rights::READ_SCREEN | Rights::READ_HISTORY | Rights::WRITE_ASK;
+
 /// A command of the control API.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlCommand {
@@ -549,6 +570,8 @@ pub enum ControlCommand {
     Commands(CommandsArgs),
     /// `token`.
     Token(TokenOp),
+    /// `mcp`.
+    Mcp(McpArgs),
 }
 
 impl ControlCommand {
@@ -563,13 +586,14 @@ impl ControlCommand {
             Self::Watch(_) => "watch",
             Self::Commands(_) => "commands",
             Self::Token(_) => "token",
+            Self::Mcp(_) => "mcp",
         }
     }
 }
 
 /// The words of the control API's commands.
 pub const WORDS: &[&str] = &[
-    "send", "capture", "wait", "run", "watch", "commands", "token",
+    "send", "capture", "wait", "run", "watch", "commands", "token", "mcp",
 ];
 
 fn usage(m: impl Into<String>) -> ArgsError {
@@ -672,8 +696,62 @@ pub(super) fn parse(cmd: &'static str, w: &mut Words<'_>) -> Result<ControlComma
         "watch" => parse_watch(w),
         "commands" => parse_commands(w),
         "token" => parse_token(w),
+        "mcp" => parse_mcp(w),
         _ => Err(usage(format!("unknown session command {cmd:?}"))),
     }
+}
+
+fn parse_mcp(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
+    let mut a = McpArgs::default();
+    let mut rights = false;
+    while let Some(word) = w.next() {
+        match word?.as_str() {
+            "-t" => {
+                let s = w.value("-t")?;
+                if !is_session_name(&s) {
+                    return Err(usage(format!(
+                        "mcp -t {s:?}: a session name is 1 to 64 characters of letters, digits, `.`, `_` and `-`; the server's tools name panes in their own target"
+                    )));
+                }
+                if a.session.replace(s).is_some() {
+                    return Err(usage("mcp: -t is given once"));
+                }
+            }
+            "--rights" => {
+                let v = w.value("--rights")?;
+                let r = parse_rights(&v).map_err(usage)?;
+                if r.0 & !MCP_RIGHTS != 0 {
+                    return Err(usage(
+                        "mcp --rights: only read_history adds to what the server asks for; the right to type without asking comes only from a token that holds it (--token-name)",
+                    ));
+                }
+                if rights {
+                    return Err(usage("mcp: --rights is given once"));
+                }
+                rights = true;
+                a.rights = r;
+            }
+            "--confirm" => a.confirm = true,
+            "--token-name" => {
+                let n = w.value("--token-name")?;
+                if !token_name_ok(&n) {
+                    return Err(usage(format!(
+                        "--token-name {n:?}: a token name is 1 to 64 characters of letters, digits, `.`, `_` and `-`"
+                    )));
+                }
+                if a.token.replace(n).is_some() {
+                    return Err(usage("mcp: --token-name is given once"));
+                }
+            }
+            "--token-stdin" => {
+                return Err(usage(
+                    "mcp: standard input carries the protocol; give the token with --token-name",
+                ));
+            }
+            o => return Err(w.unknown(o)),
+        }
+    }
+    Ok(ControlCommand::Mcp(a))
 }
 
 fn parse_send(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
@@ -1613,6 +1691,52 @@ mod tests {
             &["token", "ls", "x"],
             &["token", "revoke"],
             &["token", "revoke", "a", "b"],
+        ] {
+            assert!(cmd(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn mcp_flags() {
+        assert_eq!(cmd(&["mcp"]), Ok(ControlCommand::Mcp(McpArgs::default())));
+        assert_eq!(
+            cmd(&[
+                "mcp",
+                "-t",
+                "work",
+                "--rights",
+                "read_history",
+                "--confirm",
+                "--token-name",
+                "agent",
+            ]),
+            Ok(ControlCommand::Mcp(McpArgs {
+                session: Some("work".into()),
+                rights: Rights(Rights::READ_HISTORY),
+                confirm: true,
+                token: Some("agent".into()),
+            }))
+        );
+        assert_eq!(
+            cmd(&["mcp", "--rights", "read,write_ask"]),
+            Ok(ControlCommand::Mcp(McpArgs {
+                rights: Rights(Rights::READS | Rights::WRITE_ASK),
+                ..McpArgs::default()
+            }))
+        );
+        for bad in [
+            &["mcp", "--rights", "write"][..],
+            &["mcp", "--rights", "read,write"],
+            &["mcp", "--rights", "admin"],
+            &["mcp", "-t", "work:1.2"],
+            &["mcp", "-t", "%3"],
+            &["mcp", "-t", "a", "-t", "b"],
+            &["mcp", "--token-stdin"],
+            &["mcp", "--token-name", "a b"],
+            &["mcp", "--token-name", "a", "--token-name", "b"],
+            &["mcp", "--json"],
+            &["mcp", "extra"],
+            &["mcp", "--rights", "read", "--rights", "read"],
         ] {
             assert!(cmd(bad).is_err(), "{bad:?}");
         }
