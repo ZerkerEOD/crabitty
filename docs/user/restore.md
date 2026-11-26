@@ -62,6 +62,11 @@ The bar never takes the keyboard. You can go on typing and answer it later, or n
 If windows could not all be brought back, the last restored window shows one note that says
 how many came back and why the others did not. The note stays until you dismiss it.
 
+The bundled Layouts plugin also lists "Layouts: Restore windows from last time" in the palette
+while there is something to bring back. The question and the entry "Restore windows from last
+time" do not need the plugin: they work the same with it disabled. See
+[Layout files](layouts.md#from-the-window) for the plugin's other entries.
+
 ## Workspaces and monitors
 
 With `restore.placement = "full"`, which is the default, a window can also come back in its

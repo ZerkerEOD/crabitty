@@ -5,7 +5,8 @@ which folder each pane starts in and which program it runs.
 
 This page describes the format of the file and the `layout` commands: applying a layout, which
 opens its windows; saving the open windows as a layout; listing your layouts; checking what a
-layout would do; and trusting a file. See [Commands](#commands).
+layout would do; and trusting a file. See [Commands](#commands). You can also save and apply
+layouts from the command palette; see [From the window](#from-the-window).
 
 ## An example
 
@@ -232,6 +233,58 @@ A `..` in the path is kept as it is written.
 
 A file that breaks a rule is refused as a whole. Each error names the file, the line and the
 column, the window, tab and pane, and the rule. At most twenty errors are reported for a file.
+
+## From the window
+
+The bundled Layouts plugin puts these entries in the command palette. "Save layout…" and "Apply
+layout…" are also in the menu of the button that opens a new tab.
+
+| Entry | What it does |
+|---|---|
+| Layouts: Save layout… | Asks for a name, then saves the open windows as your layout of that name. If you already have a layout with that name, it asks before it replaces it. |
+| Layouts: Apply layout… | Lists your layouts, each with its number of windows and panes and the programs it starts, and opens the one you choose. |
+| Layouts: Restore windows from last time | Brings back the windows from last time, as described in [Restoring windows](restore.md). The entry is only listed while there is something to bring back. |
+
+A name has at most 64 letters, digits, dots, dashes and underscores, and does not start with a
+dot or a dash. If you type a name that cannot be used, the prompt says why and keeps what you
+typed.
+
+A layout saved this way starts no program, like `layout save` without `--with-commands`.
+Applying a layout that starts programs asks no question, because it is one of your own layouts.
+
+The result shows for a few seconds at the right end of the status bar: for example "Saved layout
+work". Hold the pointer over it to read the whole sentence. Saving, applying and restoring can
+each be done once every 10 seconds; sooner, the status bar asks you to try again in a few seconds.
+
+To open one layout with a key, bind the action `io.zerkersec.layouts.apply` with the layout's
+name as its argument, for example `io.zerkersec.layouts.apply:work`.
+
+### Keeping a layout named last
+
+The plugin can keep a layout named `last` up to date. It is off until you turn it on:
+
+```toml
+[plugin."io.zerkersec.layouts"]
+keep_last = true
+last_wait_seconds = 5
+```
+
+When it is on, the plugin saves the open windows as your layout `last` whenever a window opens or
+closes, or its size, tabs, splits, workspace or monitor change, once the windows have stayed the
+same for `last_wait_seconds` seconds (1 to 600, 5 by default). It saves at most once every 10
+seconds. Each save replaces the layout `last`, without asking. Nothing is saved while no window
+is open. If a save fails, a desktop notification says why, once until a save works again; the
+next change tries again.
+
+To open those windows again later, apply the layout `last`, from the palette or with
+`crabitty layout apply last`.
+
+### With the plugin turned off
+
+The plugin only adds these entries and the layout `last`. If you disable the plugin, the windows
+are still recorded and restored as described in [Restoring windows](restore.md), the question at
+the start still appears, the palette entry "Restore windows from last time" is still there, and
+every `layout` command works as before.
 
 ## Commands
 
