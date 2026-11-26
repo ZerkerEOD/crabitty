@@ -153,7 +153,8 @@ not an admin. Other windows show the list only. A window on another account's se
 list.
 
 A short message appears when a program starts to control one of your sessions ("A program now
-controls build"). Later changes, such as each time a program types, show nothing.
+controls build"), but only when no program controlled it during the last ten minutes. Later
+changes, such as each time a program types, show nothing.
 
 When the local daemon has sessions with no client attached, the first window after the
 application starts shows "You have N detached sessions. To reattach, choose Sessions… in the

@@ -281,14 +281,10 @@ fn a_toast_when_programs_begin_not_for_the_list_of_the_attach() {
     assert_eq!(w.toast(), None);
     controls(&mut w, &mut host, &link, Vec::new());
     assert_eq!(w.toast(), None);
+    // Within ten minutes of the last program: the mark, no toast.
     controls(&mut w, &mut host, &link, vec![program(6, "\x1b[2Jevil")]);
-    assert_eq!(w.toast(), Some("A program now controls work"));
-    // Every later change, writes included, is quiet.
-    w.clear_toast();
-    let mut busy = program(6, "evil");
-    busy.writes = 9;
-    controls(&mut w, &mut host, &link, vec![busy, program(7, "b")]);
     assert_eq!(w.toast(), None);
+    assert!(status_texts(&w).iter().any(|t| t.starts_with("controlled")));
     // After a reconnect the daemon's list says what is there, not what
     // began.
     controls(&mut w, &mut host, &link, Vec::new());
@@ -302,6 +298,57 @@ fn a_toast_when_programs_begin_not_for_the_list_of_the_attach() {
     }));
     controls(&mut w, &mut host, &link, vec![program(6, "evil")]);
     assert_eq!(w.toast(), None);
+}
+
+fn controls_at(
+    w: &mut TerminalWindow,
+    host: &mut TestHost,
+    link: &FakeLink,
+    l: Vec<ControlMember>,
+    at: Instant,
+) {
+    link.push(SessionUpdate::Controls(l));
+    w.on_wake(host, at);
+}
+
+/// One quiet toast when programs begin after none for ten minutes; a
+/// program that comes and goes again sooner only moves the mark.
+#[test]
+fn the_toast_waits_ten_minutes_after_the_last_program() {
+    let (mut w, mut host, link, _, _) = attached();
+    let t0 = Instant::now();
+    let s = std::time::Duration::from_secs;
+    controls_at(&mut w, &mut host, &link, Vec::new(), t0);
+    controls_at(&mut w, &mut host, &link, vec![program(5, "a")], t0 + s(1));
+    assert_eq!(w.toast(), Some("A program now controls work"));
+    w.clear_toast();
+    // Every later change, writes included, is quiet.
+    let mut busy = program(5, "a");
+    busy.writes = 9;
+    controls_at(
+        &mut w,
+        &mut host,
+        &link,
+        vec![busy, program(7, "b")],
+        t0 + s(2),
+    );
+    assert_eq!(w.toast(), None);
+    controls_at(&mut w, &mut host, &link, Vec::new(), t0 + s(60));
+    assert!(!status_texts(&w).iter().any(|t| t.starts_with("controlled")));
+    // Back within ten minutes of the last one: the mark, no toast.
+    controls_at(&mut w, &mut host, &link, vec![program(8, "c")], t0 + s(500));
+    assert_eq!(w.toast(), None);
+    assert!(status_texts(&w).iter().any(|t| t.starts_with("controlled")));
+    controls_at(&mut w, &mut host, &link, Vec::new(), t0 + s(501));
+    // More than ten minutes after the last one: the toast again.
+    controls_at(
+        &mut w,
+        &mut host,
+        &link,
+        vec![program(9, "d")],
+        t0 + s(501 + 601),
+    );
+    assert_eq!(w.toast(), Some("A program now controls work"));
 }
 
 #[test]

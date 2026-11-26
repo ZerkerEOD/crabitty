@@ -163,6 +163,9 @@ pub(super) struct SessionView {
     /// A list of programs arrived since the attach or the last reconnect
     /// (the first one says what was there already).
     pub(super) controlled: bool,
+    /// The last moment the list of programs was not empty, as the updates
+    /// that carried it were applied (`controls`: the toast's quiet time).
+    pub(super) controlled_at: Option<std::time::Instant>,
 }
 
 impl std::fmt::Debug for SessionView {
@@ -199,6 +202,7 @@ impl SessionView {
             rostered: false,
             controls: Vec::new(),
             controlled: false,
+            controlled_at: None,
         }
     }
 

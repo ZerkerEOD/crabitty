@@ -17,7 +17,7 @@
 //! quiet toast when the list goes from empty to not empty on one's own
 //! session, never for the list that arrives with the attach.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{BannerKind, Pending, TerminalWindow};
 use crate::Host;
@@ -29,6 +29,12 @@ use crate::session::{ControlMember, KickOutcome};
 
 /// The prompt id of the list's pick list (the session picker's is 1).
 pub(super) const PROGRAMS: u64 = 2;
+
+/// The toast that programs began to control the session is said only
+/// when none did during this long before (a script that connects in a
+/// loop, or a tool that looks at every session at once, would otherwise
+/// say it again and again). The mark always shows the list as it is.
+pub(super) const TOAST_QUIET: Duration = Duration::from_secs(10 * 60);
 
 /// Most lines the mark's tooltip shows.
 const TOOLTIP_LINES: usize = 8;
@@ -207,8 +213,9 @@ impl TerminalWindow {
     }
 
     /// A new list from the daemon: kept for the mark and the list; a
-    /// toast when programs began to control one's own session (not for
-    /// the list the attach brought).
+    /// toast when programs began to control one's own session after none
+    /// did for [`TOAST_QUIET`] (not for the list the attach or a reconnect
+    /// brought).
     pub(super) fn session_controls(
         &mut self,
         host: &mut dyn Host,
@@ -227,8 +234,18 @@ impl TerminalWindow {
         list.truncate(crate::session::CONTROLS_MAX);
         let was_empty = s.controls.is_empty();
         let first = !std::mem::replace(&mut s.controlled, true);
+        // The list was not empty until now: that is its last such moment.
+        if !was_empty {
+            s.controlled_at = Some(now);
+        }
+        let quiet = s
+            .controlled_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= TOAST_QUIET);
         s.controls = list;
-        let began = !first && was_empty && !s.controls.is_empty();
+        if !s.controls.is_empty() {
+            s.controlled_at = Some(now);
+        }
+        let began = !first && was_empty && !s.controls.is_empty() && quiet;
         let toast = began.then(|| super::toast::controls_began(&s.info.name));
         if let Some(t) = toast {
             self.show_toast(host, t, now);
