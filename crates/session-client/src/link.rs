@@ -21,12 +21,13 @@ use std::time::{Duration, Instant};
 
 use crabitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
 use crabitty_core::session::{
-    ApprovalPrompt, ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, IntentId,
-    LayoutView, Presence, RosterMember, SessionInfoView, SessionLink, SessionUpdate, ViewMode,
+    ApprovalPrompt, ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, ControlMember,
+    IntentId, KickOutcome, LayoutView, Presence, RosterMember, SessionInfoView, SessionLink,
+    SessionUpdate, ViewMode,
 };
 use crabitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
 use crabitty_core::{Pane, PaneSource, Waker};
-use crabitty_session_proto::control::LABEL_MAX;
+use crabitty_session_proto::control::{CONTROLS_MAX, LABEL_MAX, TOKEN_NAME_MAX};
 use crabitty_session_proto::ids::Instance as WireInstance;
 use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId};
 use crabitty_session_proto::intent::{Intent, IntentOutcome, SizePolicy};
@@ -52,6 +53,21 @@ use crate::{ClientError, HelloOptions, Mirror, Options};
 /// `ListSessions` requests of the window waiting for their reply; more are
 /// answered locally with an empty list (our choice).
 const MAX_PENDING_LISTS: u32 = 4;
+
+/// `ControlKick` requests waiting for their answer; more are answered
+/// locally as failed (our choice).
+const MAX_PENDING_KICKS: usize = 8;
+
+/// A request with one answer sent on the attached connection, in the
+/// order sent: the daemon answers control-only requests in order, so a
+/// `Done` or an `Error` about the request belongs to the oldest one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// `ListSessions`.
+    List,
+    /// `ControlKick` of this control attachment.
+    Kick(u64),
+}
 
 /// What the window asked for.
 #[derive(Debug)]
@@ -82,6 +98,7 @@ enum Cmd {
         pane: CorePaneId,
     },
     List,
+    Kick(u64),
     Detach,
 }
 
@@ -374,6 +391,9 @@ impl AttachedSession {
             fetcher: BlobFetcher::new(&limits),
             history_sent: VecDeque::new(),
             lists: 0,
+            asks: VecDeque::new(),
+            kicks_errored: VecDeque::new(),
+            controls_shown: false,
             last_exit: None,
             exited: std::collections::BTreeSet::new(),
             opts: s.opts,
@@ -582,6 +602,14 @@ impl SessionLink for AttachedSession {
         self.shared.cmd(Cmd::Focus { tab, pane });
     }
 
+    fn control_kick(&self, control: u64) -> bool {
+        if lock(&self.shared.st).closed {
+            return false;
+        }
+        self.shared.cmd(Cmd::Kick(control));
+        true
+    }
+
     fn list_sessions(&self) {
         self.shared.cmd(Cmd::List);
     }
@@ -664,6 +692,16 @@ struct Link {
     history_sent: VecDeque<Instant>,
     /// `ListSessions` sent and not answered.
     lists: u32,
+    /// Requests with one answer sent on this connection and not answered,
+    /// oldest first.
+    asks: VecDeque<Ask>,
+    /// Kicks an error about the request answered, oldest first (at most
+    /// [`MAX_PENDING_KICKS`]): that error may have answered another
+    /// request (a blob request is answered off the actor's order), so a
+    /// later `Done` with no kick waiting is the kick's real answer.
+    kicks_errored: VecDeque<u64>,
+    /// The last list of programs posted was not empty.
+    controls_shown: bool,
     /// The exit code of the session's pane that exited last (spec 8.4).
     last_exit: Option<i32>,
     /// Panes known to have exited (each exit counted once).
@@ -836,6 +874,15 @@ impl Link {
         if let Some(w) = self.wire.take() {
             w.close();
         }
+        self.kicks_errored.clear();
+        for a in std::mem::take(&mut self.asks) {
+            if let Ask::Kick(control) = a {
+                self.shared.update(SessionUpdate::ControlKicked {
+                    control,
+                    outcome: KickOutcome::Failed("the session link closed".into()),
+                });
+            }
+        }
         self.close_channels(ChannelCloseCause::LinkEnded, "the session link closed");
         self.shared.state(ConnectionState::Closed(text::sanitize(
             &why,
@@ -1002,10 +1049,55 @@ impl Link {
                     }
                 }
                 // The programs that control the session (feature
-                // `CONTROL`): nothing here shows them yet, so the list is
-                // read and dropped. It is not counted: it comes on every
-                // attach and after every write of such a program.
-                C::ControlNotice { .. } => {}
+                // `CONTROL`), of the attached session only, never on
+                // another account's session (the daemon sends a guest none).
+                // Labels and token names are the programs' own text: they
+                // are cleaned again here, whatever the daemon did.
+                C::ControlNotice { session, controls } => {
+                    if session == self.session && self.shared.stats().guest_of.is_none() {
+                        let list: Vec<ControlMember> = controls
+                            .into_iter()
+                            .take(CONTROLS_MAX)
+                            .map(|c| ControlMember {
+                                control: c.control,
+                                label: text::sanitize(&c.label, LABEL_MAX),
+                                pid: c.pid,
+                                uid: c.uid,
+                                transport: c.transport,
+                                rights: c.rights,
+                                token: c.token.map(|t| text::sanitize(&t, TOKEN_NAME_MAX)),
+                                opened_ms: c.opened_ms,
+                                writes: c.writes,
+                                last_write_ms: c.last_write_ms,
+                                session_grants: c.session_grants,
+                            })
+                            .collect();
+                        self.controls_shown = !list.is_empty();
+                        self.shared.update(SessionUpdate::Controls(list));
+                    } else {
+                        self.stats(|s| s.unknown_dropped += 1);
+                    }
+                }
+                // Only a kick is answered with `Done` on this connection: the
+                // oldest waiting kick, wherever it stands; with none waiting,
+                // the oldest kick an error answered (that error was not the
+                // kick's, and the person is told what really happened).
+                C::Done
+                    if self.asks.iter().any(|a| matches!(a, Ask::Kick(_)))
+                        || !self.kicks_errored.is_empty() =>
+                {
+                    let waiting = self.asks.iter().position(|a| matches!(a, Ask::Kick(_)));
+                    let control = match waiting.and_then(|i| self.asks.remove(i)) {
+                        Some(Ask::Kick(control)) => Some(control),
+                        _ => self.kicks_errored.pop_front(),
+                    };
+                    if let Some(control) = control {
+                        self.shared.update(SessionUpdate::ControlKicked {
+                            control,
+                            outcome: KickOutcome::Done,
+                        });
+                    }
+                }
                 // Who is attached (feature `ROSTER`), of the attached
                 // session only. The names are another party's text: they
                 // are cleaned again here, whatever the daemon did.
@@ -1037,6 +1129,9 @@ impl Link {
                 n @ (C::DaemonRotation { .. } | C::NotifyEpoch { .. }) => self.notice(&n),
                 C::SessionList { mut sessions } if self.lists > 0 => {
                     self.lists -= 1;
+                    if let Some(i) = self.asks.iter().position(|a| *a == Ask::List) {
+                        self.asks.remove(i);
+                    }
                     for s in &mut sessions {
                         s.name = text::sanitize(&s.name, text::NAME_MAX);
                     }
@@ -1274,6 +1369,26 @@ impl Link {
     ) {
         use crabitty_session_proto::msg::ErrorAbout as A;
         let message = text::sanitize(message, text::MESSAGE_MAX);
+        // An error about the request just sent answers the oldest one.
+        if code != ErrorCode::Protocol && about == A::Request {
+            match self.asks.pop_front() {
+                Some(Ask::Kick(control)) => {
+                    let outcome = match code {
+                        ErrorCode::NotFound => KickOutcome::NotFound,
+                        ErrorCode::Forbidden => KickOutcome::Forbidden,
+                        _ => KickOutcome::Failed(message),
+                    };
+                    self.shared
+                        .update(SessionUpdate::ControlKicked { control, outcome });
+                    if self.kicks_errored.len() >= MAX_PENDING_KICKS {
+                        self.kicks_errored.pop_front();
+                    }
+                    self.kicks_errored.push_back(control);
+                    return;
+                }
+                Some(Ask::List) | None => {}
+            }
+        }
         match (code, about) {
             (ErrorCode::Protocol, _) => {
                 self.close(format!("the daemon reported a protocol error: {message}"));
@@ -1983,9 +2098,42 @@ impl Link {
             Cmd::List => {
                 if self.live() && self.lists < MAX_PENDING_LISTS {
                     self.lists += 1;
+                    self.asks.push_back(Ask::List);
                     self.control(ControlMsg::ListSessions { dormant: false });
                 } else {
                     self.shared.update(SessionUpdate::Sessions(Vec::new()));
+                }
+            }
+            Cmd::Kick(control) => {
+                let refused = if self.server.features & features::CONTROL == 0 {
+                    Some("the daemon did not negotiate the control calls")
+                } else if !self.live() {
+                    Some("the connection is being restored")
+                } else if self
+                    .asks
+                    .iter()
+                    .filter(|a| matches!(a, Ask::Kick(_)))
+                    .count()
+                    >= MAX_PENDING_KICKS
+                {
+                    Some("too many requests at once")
+                } else {
+                    None
+                };
+                if let Some(why) = refused {
+                    self.shared.update(SessionUpdate::ControlKicked {
+                        control,
+                        outcome: KickOutcome::Failed(why.into()),
+                    });
+                } else if self.params.role == Role::ReadOnly {
+                    // The daemon refuses it from a read-only client.
+                    self.shared.update(SessionUpdate::ControlKicked {
+                        control,
+                        outcome: KickOutcome::Forbidden,
+                    });
+                } else {
+                    self.asks.push_back(Ask::Kick(control));
+                    self.control(ControlMsg::ControlKick { control });
                 }
             }
             Cmd::Detach => {
@@ -2072,6 +2220,20 @@ impl Link {
         self.fetcher = BlobFetcher::new(&self.limits);
         self.history_sent.clear();
         self.lists = 0;
+        // Requests of the lost connection get no answer; the list of
+        // programs is the daemon's to send again after the reattach.
+        self.kicks_errored.clear();
+        for a in std::mem::take(&mut self.asks) {
+            if let Ask::Kick(control) = a {
+                self.shared.update(SessionUpdate::ControlKicked {
+                    control,
+                    outcome: KickOutcome::Failed("the connection was lost".into()),
+                });
+            }
+        }
+        if std::mem::take(&mut self.controls_shown) {
+            self.shared.update(SessionUpdate::Controls(Vec::new()));
+        }
         if let Some(id) = self.guard.reset_prompts() {
             // The daemon gives up on a prompt whose client went away.
             self.shared

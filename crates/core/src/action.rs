@@ -732,6 +732,12 @@ const MODE_ENTRIES: &[(&str, &str, Category)] = &[
         "Sessions on Host…",
         Category::Window,
     ),
+    // The programs that control the session (session-control 4.4).
+    (
+        "open_palette:session_programs",
+        "Sessions: Programs in Control…",
+        Category::Window,
+    ),
 ];
 
 impl ActionRegistry {
@@ -816,7 +822,7 @@ impl ActionRegistry {
                 Some(m) => PaletteMode::parse(m).map(ActionArg::Mode).ok_or_else(|| {
                     bad(
                         "expected actions, tabs, profiles, themes, parked, jobs, sessions, \
-                         session_new or session_hosts",
+                         session_new, session_hosts or session_programs",
                     )
                 }),
             },
@@ -930,7 +936,8 @@ impl ActionRegistry {
             | PaletteMode::Jobs
             | PaletteMode::Sessions
             | PaletteMode::SessionHosts
-            | PaletteMode::SessionNew => tabs.to_vec(),
+            | PaletteMode::SessionNew
+            | PaletteMode::SessionPrograms => tabs.to_vec(),
             PaletteMode::Profiles => self.dynamic_with_id("new_tab"),
             PaletteMode::Themes => self.dynamic_with_id("set_theme"),
         };

@@ -47,6 +47,8 @@ pub(super) struct Script {
     pub(super) no_admin: bool,
     /// Another account's session: that account's name.
     pub(super) guest_of: Option<String>,
+    /// The programs the window asked the daemon to disconnect.
+    pub(super) kicks: Vec<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -135,6 +137,10 @@ impl SessionLink for FakeLink {
     }
     fn guest_of(&self) -> Option<String> {
         self.with(|s| s.guest_of.clone())
+    }
+    fn control_kick(&self, control: u64) -> bool {
+        self.with(|s| s.kicks.push(control));
+        true
     }
 }
 

@@ -13,7 +13,9 @@ use std::time::Instant;
 
 use crabitty_core::layout::{Axis, Direction, PaneId, SplitTree, TabId};
 use crabitty_core::park::TaskState;
-use crabitty_core::session::{ConnectionState, IntentId, Presence, RosterMember, SessionInfoView};
+use crabitty_core::session::{
+    ConnectionState, ControlMember, IntentId, KickOutcome, Presence, RosterMember, SessionInfoView,
+};
 use crabitty_vt_core::Terminal;
 
 /// A layout change the client asks for (spec 5.6), in this process's ids.
@@ -507,6 +509,17 @@ pub enum Update {
     /// Who is attached to the session now (the whole list; labels are
     /// another party's text, sanitised by the link and again at display).
     Roster(Vec<RosterMember>),
+    /// The programs that control the session now (the whole list; labels
+    /// and token names are the programs' own text, sanitised by the link
+    /// and shown only escaped, as their claim).
+    Controls(Vec<ControlMember>),
+    /// The answer to [`ClientLink::control_kick`].
+    ControlKicked {
+        /// The program the request named.
+        control: u64,
+        /// The daemon's answer.
+        outcome: KickOutcome,
+    },
 }
 
 impl std::fmt::Debug for Update {
@@ -532,6 +545,10 @@ impl std::fmt::Debug for Update {
             Self::WindowOffer(yes) => write!(f, "WindowOffer({yes})"),
             Self::WindowOpened(r) => write!(f, "WindowOpened(ok: {})", r.is_ok()),
             Self::Roster(r) => write!(f, "Roster({})", r.len()),
+            Self::Controls(l) => write!(f, "Controls({})", l.len()),
+            Self::ControlKicked { control, outcome } => {
+                write!(f, "ControlKicked({control}, {outcome:?})")
+            }
         }
     }
 }
@@ -587,6 +604,13 @@ pub trait ClientLink: Send {
     /// account's sessions (`attach --of OWNER`); `None` for one's own.
     fn guest_of(&self) -> Option<String> {
         None
+    }
+    /// Asks the daemon to disconnect the program `control` from the
+    /// session ([`Update::ControlKicked`] answers). `false`: this link
+    /// cannot ask, and no answer follows.
+    fn control_kick(&self, control: u64) -> bool {
+        let _ = control;
+        false
     }
 }
 

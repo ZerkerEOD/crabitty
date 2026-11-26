@@ -318,7 +318,8 @@
         "key_help",
         "monitor_activity",
         "monitor_silence",
-        "open_as_window"
+        "open_as_window",
+        "session_programs"
       ]
     },
     "ClientCaps": {

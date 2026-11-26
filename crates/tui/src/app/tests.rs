@@ -1433,3 +1433,198 @@ fn an_independent_view_navigates_on_its_own() {
     h.type_bytes(b"\x02c");
     assert_eq!(h.last_sent(), Some(Cmd::NewTab));
 }
+
+// ------------------------------------------------------- controlling programs
+
+fn program(control: u64, label: &str) -> crabitty_core::session::ControlMember {
+    use crabitty_core::session::{ControlTransport, Rights};
+    crabitty_core::session::ControlMember {
+        control,
+        label: label.into(),
+        pid: Some(4000 + u32::try_from(control).unwrap()),
+        uid: Some(1000),
+        transport: ControlTransport::Local,
+        rights: Rights(Rights::READ_SCREEN | Rights::WRITE_ASK),
+        token: None,
+        opened_ms: 0,
+        writes: 0,
+        last_write_ms: None,
+        session_grants: 0,
+    }
+}
+
+#[test]
+fn the_status_line_marks_programs_in_control_apart_from_who_is_attached() {
+    let mut h = H::session();
+    let owner = member(1, RosterWho::Owner, "alex", Role::ReadWrite, true);
+    h.push(Update::Roster(vec![
+        owner,
+        member(2, RosterWho::Account, "dana", Role::ReadOnly, false),
+    ]));
+    h.push(Update::Controls(vec![program(5, "agent")]));
+    h.poll();
+    h.frame();
+    let status = h.row(23);
+    assert!(status.contains("[shared: dana]"), "{status:?}");
+    assert!(status.contains("[control: 1]"), "{status:?}");
+    let mut writer = program(6, "deploy");
+    writer.rights = crabitty_core::session::Rights(crabitty_core::session::Rights::WRITE);
+    h.push(Update::Controls(vec![program(5, "agent"), writer]));
+    h.poll();
+    h.frame();
+    let status = h.row(23);
+    assert!(status.contains("[control rw: 2]"), "{status:?}");
+    // The programs are not counted with the other account.
+    assert!(status.contains("[shared: dana]"), "{status:?}");
+    h.push(Update::Controls(Vec::new()));
+    h.poll();
+    h.frame();
+    assert!(!h.row(23).contains("[control"), "{:?}", h.row(23));
+    // Another account's session shows none, whatever comes.
+    let mut h = H::session();
+    h.s().guest_of = Some("alex".into());
+    h.push(Update::Controls(vec![program(5, "agent")]));
+    h.poll();
+    h.frame();
+    assert!(!h.row(23).contains("[control"), "{:?}", h.row(23));
+}
+
+#[test]
+fn the_list_overlay_keeps_hostile_labels_on_one_line_and_inert() {
+    let mut h = H::session();
+    let evil = "\x1b]0;owned\x07\x1b[2J\r\nprocess 1 \u{b7} on this computer\u{202e}";
+    h.push(Update::Controls(vec![
+        program(5, "agent"),
+        program(6, evil),
+    ]));
+    h.poll();
+    h.frame();
+    let before = h.out.len();
+    h.app.run_action("session_programs", h.now);
+    h.frame();
+    let screen = h.screen();
+    assert!(
+        screen.contains("2 programs controlling this session"),
+        "{screen}"
+    );
+    assert!(screen.contains("calls itself \"agent\""), "{screen}");
+    // The hostile row: its label is escaped and stays on its own row;
+    // nothing of it reached the outer terminal as a sequence.
+    let rows: Vec<&str> = screen
+        .lines()
+        .filter(|l| l.contains("process 400"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{screen}");
+    assert!(
+        !screen
+            .lines()
+            .any(|l| l.trim_start().starts_with("process 1")),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("calls itself \"\\x1b]0;owned\\x07"),
+        "{screen}"
+    );
+    let written = &h.out[before..];
+    assert!(
+        !written.windows(4).any(|w| w == b"\x1b]0;"),
+        "a title sequence went out"
+    );
+    assert!(!written.windows(4).any(|w| w == b"\x1b[2J"));
+    assert!(!String::from_utf8_lossy(written).contains('\u{202e}'));
+    assert_ne!(h.outer.title(), "owned");
+    assert!(h.row(23).contains("x disconnects"), "{:?}", h.row(23));
+}
+
+#[test]
+fn x_then_y_disconnects_the_selected_program_and_the_answer_is_said() {
+    let mut h = H::session();
+    h.push(Update::Controls(vec![
+        program(5, "agent"),
+        program(6, "watcher"),
+    ]));
+    h.poll();
+    h.app.run_action("session_programs", h.now);
+    h.frame();
+    // Down to the second row; while the overlay is open the list changes
+    // under it: the row still names program 6.
+    h.type_bytes(b"\x1b[B");
+    h.push(Update::Controls(vec![
+        program(7, "agent"),
+        program(8, "other"),
+    ]));
+    h.poll();
+    h.frame();
+    assert!(h.row(23).contains("the list changed"), "{:?}", h.row(23));
+    h.type_bytes(b"x");
+    h.frame();
+    assert!(h.row(23).contains("(y/n)"), "{:?}", h.row(23));
+    assert!(h.s().kicks.is_empty());
+    h.type_bytes(b"y");
+    assert_eq!(h.s().kicks, [6]);
+    // Keys go to the pane again.
+    h.type_bytes(b"ls");
+    assert_eq!(h.panes[&2].take_written(), b"ls");
+    h.push(Update::ControlKicked {
+        control: 6,
+        outcome: crabitty_core::session::KickOutcome::Forbidden,
+    });
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23)
+            .contains("Only the session's owner can disconnect a program from it."),
+        "{:?}",
+        h.row(23)
+    );
+    h.push(Update::ControlKicked {
+        control: 7,
+        outcome: crabitty_core::session::KickOutcome::Done,
+    });
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23).contains("the program was disconnected"),
+        "{:?}",
+        h.row(23)
+    );
+}
+
+#[test]
+fn without_the_right_to_manage_the_list_has_no_disconnect_key() {
+    for (role, no_admin) in [(Role::ReadOnly, false), (Role::ReadWrite, true)] {
+        let mut h = H::session();
+        {
+            let mut s = h.s();
+            s.no_admin = no_admin;
+            let mut i = fake::info("work");
+            i.role = role;
+            s.info = Some(i);
+        }
+        h.push(Update::Connection(ConnectionState::Connected {
+            screen_mode: false,
+        }));
+        h.push(Update::Controls(vec![program(5, "agent")]));
+        h.poll();
+        h.app.run_action("session_programs", h.now);
+        h.frame();
+        assert!(h.screen().contains("calls itself \"agent\""));
+        assert!(
+            h.row(23).contains("only the session's owner"),
+            "{:?}",
+            h.row(23)
+        );
+        h.type_bytes(b"x");
+        h.type_bytes(b"y");
+        assert!(h.s().kicks.is_empty(), "{role:?} {no_admin}");
+    }
+    // An empty list: one sentence, no overlay.
+    let mut h = H::session();
+    h.app.run_action("session_programs", h.now);
+    h.frame();
+    assert!(
+        h.row(23).contains("no program controls this session now"),
+        "{:?}",
+        h.row(23)
+    );
+}

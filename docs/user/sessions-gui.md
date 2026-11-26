@@ -125,6 +125,37 @@ to see who is attached: "dana · watching", "sam · can type · typing now". A s
 appears when another account comes or goes ("dana is now watching build", "dana left build").
 Your paired devices do not count.
 
+### Programs that control the session
+
+A program can read a session and type into it without attaching to it: a script that runs
+`crabitty send` or `crabitty run`, an MCP server for an AI assistant, another tool. While one or
+more programs do, a mark after the chip (after the `shared` pill, when there is one) reads
+`controlled by a program` or `controlled by 3 programs`. It ends in `· can type` when one of them
+can type without asking each time: it holds the `write` right, or someone chose "Allow for this
+session" for one of its requests. Programs are never counted with the clients attached to the
+session.
+
+Click the mark to see the list. "Sessions: Programs in Control…" in the command palette, and
+"Programs controlling this session…" in "Sessions…" of a session window, show it too. Each line
+shows how the program reached the session (on this computer, over SSH, from a paired device,
+through the relay), its process number when it runs on this computer, the name it gives itself,
+what it may do (read the screen, read earlier output and commands, type after a person allows it,
+type without asking), the name of the token it used, when it connected, how often it typed and
+when it last did, and in how many panes it was allowed to type for this session. The name comes
+from the program itself, so it is shown as its claim, in quotes after "calls itself": any program
+can call itself anything. Everything else on the line comes from the session service.
+
+To disconnect a program, pick its line and confirm with Disconnect. Its connection to the session
+closes, and what was allowed for it in this session ends. It can connect again; it then has to be
+allowed again before it types, unless its token lets it type without asking. Only a window that
+may manage the session offers Disconnect: not a read-only window, and not a paired device that is
+not an admin. Other windows show the list only. A window on another account's session shows no
+list.
+
+A short message appears when a program starts to control one of your sessions ("A program now
+controls build"), but only when no program controlled it during the last ten minutes. Later
+changes, such as each time a program types, show nothing.
+
 When the local daemon has sessions with no client attached, the first window after the
 application starts shows "You have N detached sessions. To reattach, choose Sessions… in the
 new-tab menu." ("1 detached session" for one). Turn it off with `session.reattach_banner = false`.

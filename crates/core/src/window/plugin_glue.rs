@@ -108,6 +108,9 @@ impl TerminalWindow {
         if let Some(t) = self.sharing_tooltip(index) {
             return Some(t);
         }
+        if let Some(t) = self.controls_tooltip(index) {
+            return Some(t);
+        }
         self.plugin_segment_at(index).and_then(|s| s.tooltip)
     }
 

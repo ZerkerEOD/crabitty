@@ -522,6 +522,9 @@ impl TerminalWindow {
                 self.plugin_write(host, pane, &text, true);
             }
             Some(Pending::KillSession) if yes => self.kill_session(),
+            Some(Pending::DisconnectProgram(control)) if yes => {
+                self.disconnect_program(host, control);
+            }
             Some(Pending::PairAgain) if yes => {
                 if !crate::pairing_ui::open_page(crate::pairing_ui::PageKind::PairHost, None) {
                     self.show_banner(

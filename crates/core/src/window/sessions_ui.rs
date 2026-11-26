@@ -115,6 +115,8 @@ enum Row {
     KeyChanged(super::session_picker::KnownDaemon),
     /// "Sessions of another account…": asks for the account.
     OtherAccount,
+    /// The programs that control this session (`controls`).
+    Programs,
     Detach,
     Kill,
     View(ViewMode),
@@ -395,6 +397,13 @@ impl TerminalWindow {
                 })
             });
         }
+        if self.session.is_some() && !self.controls().is_empty() {
+            titles.push((
+                "Programs controlling this session\u{2026}".to_owned(),
+                "programs control controlling disconnect".to_owned(),
+            ));
+            rows.push(Row::Programs);
+        }
         if let Some(s) = &self.session {
             let follow = s.info.view == ViewMode::Independent;
             // Ending the session and its size policy are for the owner
@@ -468,6 +477,10 @@ impl TerminalWindow {
 
     /// A picker row was chosen.
     pub(super) fn session_picked(&mut self, host: &mut dyn Host, prompt: u64, id: &str) {
+        if prompt == super::controls::PROGRAMS {
+            self.program_picked(host, id);
+            return;
+        }
         if prompt != PICKER {
             return;
         }
@@ -503,6 +516,7 @@ impl TerminalWindow {
             }
             Row::KeyChanged(d) => self.show_key_changed(host, &d),
             Row::OtherAccount => self.open_text(host, TextPrompt::SessionAccount),
+            Row::Programs => self.open_programs(host),
             Row::Detach => {
                 self.detach_session();
                 host.close(None);

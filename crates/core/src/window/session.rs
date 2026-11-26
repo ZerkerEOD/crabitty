@@ -157,6 +157,15 @@ pub(super) struct SessionView {
     /// A roster arrived since the attach (the first one says who was there
     /// already; only later ones tell of comings and goings).
     rostered: bool,
+    /// The programs that control the session, as the daemon last said
+    /// (`SessionUpdate::Controls`; `controls`). Never counted as clients.
+    pub(super) controls: Vec<crate::session::ControlMember>,
+    /// A list of programs arrived since the attach or the last reconnect
+    /// (the first one says what was there already).
+    pub(super) controlled: bool,
+    /// The last moment the list of programs was not empty, as the updates
+    /// that carried it were applied (`controls`: the toast's quiet time).
+    pub(super) controlled_at: Option<std::time::Instant>,
 }
 
 impl std::fmt::Debug for SessionView {
@@ -191,6 +200,9 @@ impl SessionView {
             follow: Follow::default(),
             roster: Vec::new(),
             rostered: false,
+            controls: Vec::new(),
+            controlled: false,
+            controlled_at: None,
         }
     }
 
@@ -861,6 +873,11 @@ impl TerminalWindow {
                 clickable: true,
             });
         }
+        // The mark of the programs that control the session, after the
+        // pill and in its form (`controls`).
+        if let Some(mark) = self.controls_mark() {
+            out.push(mark);
+        }
         out
     }
 
@@ -1222,6 +1239,11 @@ impl TerminalWindow {
             }
             SessionUpdate::Connection(state) => {
                 if let Some(s) = self.session.as_mut() {
+                    // The list after a reattach says what is there, not
+                    // what began.
+                    if matches!(state, ConnectionState::Reconnecting { .. }) {
+                        s.controlled = false;
+                    }
                     s.info.state = state.clone();
                     if let ConnectionState::Closed(why) = state
                         && s.end.is_none()
@@ -1258,6 +1280,10 @@ impl TerminalWindow {
                 true
             }
             SessionUpdate::Roster(members) => self.session_roster(host, members, now),
+            SessionUpdate::Controls(list) => self.session_controls(host, list, now),
+            SessionUpdate::ControlKicked { outcome, .. } => {
+                self.control_kicked(host, &outcome, now)
+            }
             // Plugin channels went to the plugin host before (in
             // `plugin_session_wake`); displayed events have no consumer in
             // the window yet.

@@ -677,7 +677,9 @@ impl TerminalWindow {
                             self.request_close(host, CloseTarget::Window)
                         }
                         ChromeHit::Status(i) => {
-                            if !self.sharing_clicked(host, i, m.x, m.y) {
+                            if !self.sharing_clicked(host, i, m.x, m.y)
+                                && !self.controls_clicked(host, i)
+                            {
                                 self.status_clicked(host, i);
                             }
                         }

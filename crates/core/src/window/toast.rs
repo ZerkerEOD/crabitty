@@ -93,6 +93,18 @@ pub(super) fn roster_change(
     said
 }
 
+/// What a toast says when programs began to control the session
+/// `session` (the list of programs went from empty to not empty). Never
+/// a program's own words.
+pub(super) fn controls_began(session: &str) -> String {
+    let session = crate::notify::sanitize(session, 32);
+    if session.is_empty() {
+        "A program now controls this session".to_owned()
+    } else {
+        format!("A program now controls {session}")
+    }
+}
+
 /// The toast showing.
 #[derive(Clone, Debug)]
 pub(super) struct Toast {
