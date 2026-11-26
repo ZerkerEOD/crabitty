@@ -18,8 +18,8 @@ use crate::msg::{
     PairTarget, PluginMsg, Presence, SessionTarget, StreamMsg, WatchGranted,
 };
 use crate::sharing::{
-    SHARE_ACCOUNTS_MAX, SHARE_ATTACHED_MAX, SHARE_PATH_MAX, SHARE_REASON_MAX, SHARE_SESSION_MAX,
-    ShareSocket,
+    ROSTER_ENTRIES_MAX, ROSTER_LABEL_MAX, SHARE_ACCOUNTS_MAX, SHARE_ATTACHED_MAX, SHARE_PATH_MAX,
+    SHARE_REASON_MAX, SHARE_SESSION_MAX, ShareSocket,
 };
 use crate::text::{ARG_MAX, ARGV_MAX, HOST_LABEL_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX};
 use crate::{Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, ProtoError};
@@ -805,6 +805,14 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
                 for x in &a.attached {
                     s("session name", &x.session, SHARE_SESSION_MAX)?;
                 }
+            }
+            Ok(())
+        }
+        // Who is attached (feature ROSTER).
+        C::Roster { entries, .. } => {
+            n("roster entries", entries.len(), ROSTER_ENTRIES_MAX)?;
+            for e in entries {
+                s("roster label", &e.label, ROSTER_LABEL_MAX)?;
             }
             Ok(())
         }

@@ -12,7 +12,7 @@ use crabitty_config::remote::StatusPosition;
 use crabitty_core::keybind::Chord;
 use crabitty_core::layout::{Axis, PaneId, SplitPath, TabId};
 use crabitty_core::session::{
-    ConnectionState, IntentId, Presence, Role, SessionInfoView, ViewMode,
+    ConnectionState, IntentId, Presence, Role, RosterMember, SessionInfoView, ViewMode,
 };
 use crabitty_core::session_layout::{
     CELL_PARAMS, ClientView, client_view, followed_cell, task_elapsed,
@@ -311,6 +311,11 @@ pub struct App {
     mouse_select: Option<MouseSelect>,
     extra: Vec<u8>,
     detached: bool,
+    /// Who is attached to the session, as the daemon last said.
+    roster: Vec<RosterMember>,
+    /// What to say on leaving when the owner of another account's session
+    /// ended this client's access.
+    farewell: Option<String>,
     /// The link said a window with this session would appear in front of
     /// the user: the key for it is shown and works.
     window_offered: bool,
@@ -380,6 +385,8 @@ impl App {
             mouse_select: None,
             extra: Vec::new(),
             detached: false,
+            roster: Vec::new(),
+            farewell: None,
             window_offered: false,
             window_opening: false,
             redraw_requested: false,
@@ -713,17 +720,21 @@ impl App {
                     && self.exit.is_none()
                 {
                     self.exit = Some(if self.detached {
-                        Exit::Detached
+                        self.farewell.take().map_or(Exit::Detached, Exit::Removed)
                     } else {
                         Exit::Closed(status::clip(text, 200))
                     });
                 }
                 self.info.state = state;
             }
-            Update::Detached { .. } => {
+            Update::Detached { by_other } => {
                 // The link closes next; that close is a detach (exit 0).
                 self.detached = true;
+                if by_other && let Some(owner) = self.link.guest_of() {
+                    self.farewell = Some(status::removed_text(&owner));
+                }
             }
+            Update::Roster(members) => self.roster = members,
             Update::Ended(code) => {
                 if self.exit.is_none() || matches!(self.exit, Some(Exit::Closed(_))) {
                     self.exit = Some(Exit::SessionEnded(code));
@@ -2012,7 +2023,13 @@ impl App {
             connection: Some(self.info.state.clone()),
             prefix: self.prefix.armed().then(|| self.cfg.prefix_label.clone()),
             viewport: g.view.clipped,
-            read_only: self.info.role == Role::ReadOnly,
+            // Another account's session says how it is shared instead.
+            read_only: self.info.role == Role::ReadOnly && self.link.guest_of().is_none(),
+            shared: status::shared_text(
+                &self.roster,
+                self.link.guest_of().as_deref(),
+                self.info.role,
+            ),
             mode: self.copy.as_ref().map(|_| "COPY".to_owned()),
         };
         status::build(&input, row, cols)

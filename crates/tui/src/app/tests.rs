@@ -10,7 +10,7 @@ use crabitty_config::remote::StatusPosition;
 use crabitty_core::Waker;
 use crabitty_core::layout::{Axis, Direction, PaneId, TabId};
 use crabitty_core::park::TaskState;
-use crabitty_core::session::ConnectionState;
+use crabitty_core::session::{ConnectionState, Role, RosterMember, RosterWho};
 use crabitty_core::session_layout::CELL_PARAMS;
 use crabitty_vt_core::{Config, Event, Screen, Size, Terminal};
 
@@ -698,6 +698,88 @@ fn a_detach_by_the_daemon_exits_as_a_detach() {
     h.poll();
     assert_eq!(h.app.exit(), Some(&Exit::Detached));
     assert_eq!(h.app.exit().map(Exit::code), Some(0));
+}
+
+/// A client of another account's session leaves with a sentence that
+/// names who ended its access; the owner's own client, detached the same
+/// way, says nothing.
+#[test]
+fn a_guest_whose_access_ended_says_who_ended_it() {
+    let mut h = H::session();
+    h.s().guest_of = Some("alex".into());
+    h.push(Update::Detached { by_other: true });
+    h.push(Update::Connection(ConnectionState::Closed(
+        "detached by another client".into(),
+    )));
+    h.poll();
+    let said = "alex ended your access to this session.".to_owned();
+    assert_eq!(h.app.exit(), Some(&Exit::Removed(said.clone())));
+    assert_eq!(h.app.exit().map(Exit::code), Some(0));
+    assert_eq!(h.app.exit().and_then(Exit::message), Some(said));
+    // Its own detach is a plain detach.
+    let mut h = H::session();
+    h.s().guest_of = Some("alex".into());
+    h.push(Update::Detached { by_other: false });
+    h.push(Update::Connection(ConnectionState::Closed(
+        "detached".into(),
+    )));
+    h.poll();
+    assert_eq!(h.app.exit(), Some(&Exit::Detached));
+}
+
+fn member(client: u64, who: RosterWho, label: &str, role: Role, me: bool) -> RosterMember {
+    RosterMember {
+        client,
+        me,
+        who,
+        label: label.into(),
+        role,
+        focused: None,
+        typing: false,
+    }
+}
+
+#[test]
+fn the_status_line_says_who_else_is_attached() {
+    let mut h = H::session();
+    let owner = member(1, RosterWho::Owner, "alex", Role::ReadWrite, true);
+    // Alone: nothing.
+    h.push(Update::Roster(vec![owner.clone()]));
+    h.poll();
+    h.frame();
+    assert!(!h.row(23).contains("[shared"), "{:?}", h.row(23));
+    // Another account watches.
+    h.push(Update::Roster(vec![
+        owner.clone(),
+        member(2, RosterWho::Account, "dana", Role::ReadOnly, false),
+    ]));
+    h.poll();
+    h.frame();
+    assert!(h.row(23).contains("[shared: dana]"), "{:?}", h.row(23));
+    // And the owner's phone is not another account.
+    h.push(Update::Roster(vec![
+        owner,
+        member(2, RosterWho::Account, "dana", Role::ReadOnly, false),
+        member(3, RosterWho::Device, "alex", Role::ReadWrite, false),
+        member(4, RosterWho::Account, "sam", Role::ReadWrite, false),
+    ]));
+    h.poll();
+    h.frame();
+    assert!(h.row(23).contains("[shared rw: 2]"), "{:?}", h.row(23));
+    // A guest's own client says whose session it is, and not read-only.
+    let mut h = H::session();
+    h.s().guest_of = Some("alex".into());
+    h.push(Update::Roster(vec![member(
+        9,
+        RosterWho::Account,
+        "dana",
+        Role::ReadOnly,
+        true,
+    )]));
+    h.poll();
+    h.frame();
+    assert!(h.row(23).contains("[alex: watching]"), "{:?}", h.row(23));
+    assert!(!h.row(23).contains("read-only"), "{:?}", h.row(23));
 }
 
 // ---------------------------------------------------------------- forwarding

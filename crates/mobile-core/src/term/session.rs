@@ -809,6 +809,7 @@ impl Inner {
             | SessionUpdate::Notify(_)
             | SessionUpdate::Event(_)
             | SessionUpdate::Sessions(_)
+            | SessionUpdate::Roster(_)
             | SessionUpdate::ChannelOpened(_) => false,
         }
     }

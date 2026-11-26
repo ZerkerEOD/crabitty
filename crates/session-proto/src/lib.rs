@@ -230,15 +230,29 @@ pub mod features {
     /// nothing elsewhere.
     #[cfg(not(target_os = "linux"))]
     pub const SHARE: u64 = 0;
+    /// Who is attached to a session (`Roster`): the daemon tells every
+    /// client of a session, peers from other accounts included, which
+    /// attachments it has, with a name, a role, the pane each one's keys
+    /// go to and a coarse mark of typing.
+    pub const ROSTER: u64 = 1 << 25;
+    /// The roster bit where this build has the shared socket (Linux),
+    /// nothing elsewhere.
+    #[cfg(target_os = "linux")]
+    pub const ROSTER_OFFERED: u64 = ROSTER;
+    /// The roster bit where this build has the shared socket (Linux),
+    /// nothing elsewhere.
+    #[cfg(not(target_os = "linux"))]
+    pub const ROSTER_OFFERED: u64 = 0;
     /// What this build offers in its hello: every version-1 bit, the
     /// Phase 6 bits, the Phase 7 bits, command records, the control calls
-    /// and, on Linux, window hand-over and sharing.
+    /// and, on Linux, window hand-over, sharing and the roster.
     /// `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
     /// in any case (`codec::decompress_bounded`: the kind's cap and 1:256,
     /// checked before every append).
-    pub const OFFERED: u64 = ALL_V1 | PHASE6 | PHASE7 | HANDOVER | COMMANDS | CONTROL | SHARE;
+    pub const OFFERED: u64 =
+        ALL_V1 | PHASE6 | PHASE7 | HANDOVER | COMMANDS | CONTROL | SHARE | ROSTER_OFFERED;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing

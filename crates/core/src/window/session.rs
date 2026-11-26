@@ -46,8 +46,8 @@ use crate::chrome::StatusChrome;
 use crate::layout::{Axis, Layout, PaneId, Rect, TabId};
 use crate::plugins::Tone;
 use crate::session::{
-    ClientAnswer, ConnectionState, IntentId, Presence, Role, SessionInfoView, SessionLink,
-    SessionUpdate, ViewMode,
+    ClientAnswer, ConnectionState, IntentId, Presence, Role, RosterMember, RosterWho,
+    SessionInfoView, SessionLink, SessionUpdate, ViewMode,
 };
 use crate::session_layout::{CellRect, followed_cell, view_origin};
 use crate::{ClipboardKind, ConfirmRequest, Host, Pane, PaneSource, PromptId, Waker, WinSize};
@@ -151,6 +151,12 @@ pub(super) struct SessionView {
     facts: HashMap<PaneId, PaneFacts>,
     /// Where the window looks while it is smaller than the session.
     pub(super) follow: Follow,
+    /// Who is attached to the session, as the daemon last said
+    /// (`SessionUpdate::Roster`).
+    pub(super) roster: Vec<RosterMember>,
+    /// A roster arrived since the attach (the first one says who was there
+    /// already; only later ones tell of comings and goings).
+    rostered: bool,
 }
 
 impl std::fmt::Debug for SessionView {
@@ -183,11 +189,77 @@ impl SessionView {
             history_asked: HashMap::new(),
             facts: HashMap::new(),
             follow: Follow::default(),
+            roster: Vec::new(),
+            rostered: false,
         }
     }
 
     fn read_only(&self) -> bool {
         self.info.role == Role::ReadOnly
+    }
+
+    /// This attachment's role as the daemon lists it, else as asked.
+    fn own_role(&self) -> Role {
+        self.roster
+            .iter()
+            .find(|m| m.me)
+            .map_or(self.info.role, |m| m.role)
+    }
+
+    /// The other accounts attached (session-sharing 7.5: `who = Account`,
+    /// not this window).
+    fn other_accounts(&self) -> impl Iterator<Item = &RosterMember> {
+        self.roster
+            .iter()
+            .filter(|m| m.who == RosterWho::Account && !m.me)
+    }
+
+    /// The sharing pill's text and tone. On one's own session while
+    /// another account is attached: `shared`, or `shared · can type` when
+    /// one of them may type (in the warning tone: that account can act as
+    /// the owner). On another account's session, always: whose session it
+    /// is and what this window may do. `None` otherwise.
+    fn sharing_pill(&self) -> Option<(String, Tone)> {
+        if let Some(owner) = self.link.guest_of() {
+            let owner = crate::notify::sanitize(&owner, 32);
+            let what = match self.own_role() {
+                Role::ReadOnly => "watching",
+                Role::ReadWrite => "can type",
+            };
+            return Some((format!("{owner}'s session \u{b7} {what}"), Tone::Accent));
+        }
+        let mut others = self.other_accounts().peekable();
+        others.peek()?;
+        if others.any(|m| m.role == Role::ReadWrite) {
+            Some(("shared \u{b7} can type".to_owned(), Tone::Warning))
+        } else {
+            Some(("shared".to_owned(), Tone::Accent))
+        }
+    }
+
+    /// One line per other attachment: its name, what it may do and
+    /// whether it is typing now (`dana · watching`, `sam · can type ·
+    /// typing now`).
+    fn sharing_lines(&self) -> Vec<String> {
+        self.roster
+            .iter()
+            .filter(|m| !m.me)
+            .map(|m| {
+                let name = crate::notify::sanitize(&m.label, 32);
+                let mut line = format!(
+                    "{} \u{b7} {}",
+                    if name.is_empty() { "?" } else { &name },
+                    match m.role {
+                        Role::ReadOnly => "watching",
+                        Role::ReadWrite => "can type",
+                    }
+                );
+                if m.typing {
+                    line.push_str(" \u{b7} typing now");
+                }
+                line
+            })
+            .collect()
     }
 
     /// Whether this window may manage its session (end or rename it, set
@@ -745,14 +817,105 @@ impl TerminalWindow {
             }];
         };
         let (text, tone) = s.chip();
-        vec![StatusChrome {
+        let mut out = vec![StatusChrome {
             text,
             tone,
             icon: None,
             right: false,
             priority: i16::MAX,
             clickable: false,
-        }]
+        }];
+        // The sharing pill right after the chip; it gives way only after
+        // every plugin's segment. It is the window's own, so the quiet
+        // mode of bundled plugins has nothing to do with it.
+        if let Some((text, tone)) = s.sharing_pill() {
+            out.push(StatusChrome {
+                text,
+                tone,
+                icon: None,
+                right: false,
+                priority: i16::MAX - 1,
+                clickable: true,
+            });
+        }
+        out
+    }
+
+    /// Whether the status item at `index` is the sharing pill.
+    fn is_sharing_pill(&self, index: usize) -> bool {
+        index == 1
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.sharing_pill().is_some())
+    }
+
+    /// The people the sharing pill lists, one line each.
+    pub(super) fn sharing_lines(&self) -> Vec<String> {
+        self.session
+            .as_ref()
+            .map(|s| s.sharing_lines())
+            .unwrap_or_default()
+    }
+
+    /// A click on the status item at `index` (surface position `x`, `y`):
+    /// the sharing pill opens its list as a menu of lines that do nothing.
+    /// `false` when it was not the pill.
+    pub(super) fn sharing_clicked(
+        &mut self,
+        host: &mut dyn Host,
+        index: usize,
+        x: f64,
+        y: f64,
+    ) -> bool {
+        if !self.is_sharing_pill(index) {
+            return false;
+        }
+        let items: Vec<crate::MenuItem> = self
+            .sharing_lines()
+            .into_iter()
+            .map(|label| crate::MenuItem::Action {
+                label,
+                action: crabitty_config::ActionRef::none(),
+                chord: None,
+                enabled: false,
+            })
+            .collect();
+        if !items.is_empty() {
+            host.show_menu(&items, x, y);
+        }
+        true
+    }
+
+    /// The tooltip of the sharing pill: its list.
+    pub(super) fn sharing_tooltip(&self, index: usize) -> Option<String> {
+        self.is_sharing_pill(index)
+            .then(|| self.sharing_lines().join("\n"))
+            .filter(|t| !t.is_empty())
+    }
+
+    /// A new roster: kept for the pill, and on one's own session a toast
+    /// when another account came or left (not for the first roster, which
+    /// tells who was there before this window).
+    fn session_roster(
+        &mut self,
+        host: &mut dyn Host,
+        members: Vec<RosterMember>,
+        now: Instant,
+    ) -> bool {
+        let Some(s) = self.session.as_mut() else {
+            return false;
+        };
+        let before = std::mem::replace(&mut s.roster, members);
+        let first = !std::mem::replace(&mut s.rostered, true);
+        let toast = (!first && s.link.guest_of().is_none())
+            .then(|| super::toast::roster_change(&before, &s.roster, &s.info.name))
+            .flatten();
+        if let Some(t) = toast {
+            self.show_toast(host, t, now);
+        }
+        host.chrome_changed();
+        true
     }
 
     /// The banner a session window shows when nothing else does.
@@ -1041,6 +1204,7 @@ impl TerminalWindow {
                 self.sessions_listed(host, None, Ok(list));
                 true
             }
+            SessionUpdate::Roster(members) => self.session_roster(host, members, now),
             // Plugin channels went to the plugin host before (in
             // `plugin_session_wake`); displayed events have no consumer in
             // the window yet.

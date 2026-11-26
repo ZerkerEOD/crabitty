@@ -180,6 +180,7 @@ const MAY_NOT_SEND: &[&str] = &[
     "ControlKick",
     "SharingStatusRequest",
     "SharingStatus",
+    "Roster",
     "Snapshot",
     "Output",
     "PaneGone",
@@ -210,6 +211,9 @@ const IS_SENT: &[&str] = &[
     "IntentResult",
     "CommandsReply",
     "CallError",
+    // Who is attached to its session, the owner's devices under the
+    // owner's name.
+    "Roster",
     "Snapshot",
     "Output",
     "PaneGone",

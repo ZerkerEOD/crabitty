@@ -165,7 +165,7 @@ fn switch_to(cmd: &SessionCommand, name: &str) -> SessionCommand {
 /// failure's status, else 1.
 fn exit_status(exit: &Exit, failed: Option<u8>) -> u8 {
     match exit {
-        Exit::Detached | Exit::Switch(_) => exit_code::SUCCESS,
+        Exit::Detached | Exit::Switch(_) | Exit::Removed(_) => exit_code::SUCCESS,
         Exit::SessionEnded(_) => exit.code(),
         Exit::Failed(_) => failed.unwrap_or(exit_code::FAILURE),
         Exit::Closed(_) => exit_code::FAILURE,
@@ -541,6 +541,7 @@ fn attach(
         .map_err(|e| fail(&e))?;
     let mut bridge = Bridge::new(Box::new(session));
     bridge.door = door;
+    bridge.guest_of = of.map(str::to_owned);
     if !said.is_empty() {
         // The nesting warning (spec 8.3), shown in the status line.
         bridge.early(Update::Notify {
@@ -627,6 +628,8 @@ struct Bridge {
     /// The way to show this session in a window instead; `None` where
     /// such a window could not appear in front of the user.
     door: Option<Door>,
+    /// `attach --of OWNER`: the other account whose session this is.
+    guest_of: Option<String>,
 }
 
 /// How the client asks the running window instance to show its session
@@ -648,6 +651,7 @@ impl Bridge {
             early: Arc::new(Mutex::new(Vec::new())),
             keep: None,
             door: None,
+            guest_of: None,
         }
     }
 
@@ -893,6 +897,7 @@ fn update(u: SessionUpdate) -> Option<Update> {
                 .map(|s| s.name)
                 .collect(),
         ),
+        SessionUpdate::Roster(r) => Update::Roster(r),
         SessionUpdate::Event(_)
         | SessionUpdate::ChannelOpened(_)
         | SessionUpdate::ChannelData { .. }
@@ -907,6 +912,10 @@ impl ClientLink for Bridge {
 
     fn admin(&self) -> bool {
         self.link.admin()
+    }
+
+    fn guest_of(&self) -> Option<String> {
+        self.guest_of.clone()
     }
 
     fn send(&self, c: Cmd) -> IntentId {

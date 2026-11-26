@@ -110,6 +110,8 @@ pub struct PairSeen {
 #[derive(Debug, Default)]
 pub struct FakeDevices {
     known: Mutex<HashMap<KeyId, (Role, bool)>>,
+    /// The names devices were paired under.
+    names: Mutex<HashMap<KeyId, String>>,
     /// Requests seen.
     pub seen: Mutex<Vec<PairSeen>>,
     /// Whether a `PairRequest` succeeds.
@@ -131,6 +133,14 @@ impl FakeDevices {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key.key_id(), (role, admin));
+    }
+
+    /// Gives the device `id` the name it was paired under.
+    pub fn name(&self, id: KeyId, name: &str) {
+        self.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, name.to_owned());
     }
 
     /// Removes `key` (a revocation: the registry no longer knows it).
@@ -228,6 +238,14 @@ impl DevicesPort for FakeDevices {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains_key(id)
+    }
+
+    fn device_name(&self, id: &KeyId) -> Option<String> {
+        self.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
     }
 
     fn denied_tickets(&self) -> Vec<([u8; 16], u64)> {

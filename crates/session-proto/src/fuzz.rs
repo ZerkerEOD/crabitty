@@ -9,9 +9,9 @@ use crate::{Decoder, Encoder, Lane, Limits, Message, features};
 
 fn decoder(max_frame: u32) -> Decoder {
     let mut d = Decoder::new(Limits::default());
-    // `PROMOTE` and `SHARING` by name: the build offers them on Linux
-    // only, and their kinds are fuzzed on every platform.
-    d.set_features(features::OFFERED | features::PROMOTE | features::SHARING);
+    // `PROMOTE`, `SHARING` and `ROSTER` by name: the build offers them on
+    // Linux only, and their kinds are fuzzed on every platform.
+    d.set_features(features::OFFERED | features::PROMOTE | features::SHARING | features::ROSTER);
     d.set_max_frame(max_frame);
     d
 }

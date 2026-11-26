@@ -19,7 +19,9 @@ use crabitty_session_proto::layout::{
     TaskStateDoc, TrayDoc,
 };
 use crabitty_session_proto::msg::*;
-use crabitty_session_proto::sharing::{ShareAccount, ShareAttachment, ShareSocket};
+use crabitty_session_proto::sharing::{
+    RosterEntry, RosterWho, ShareAccount, ShareAttachment, ShareSocket,
+};
 
 fn facts(p: u64) -> PaneFacts {
     PaneFacts {
@@ -1125,6 +1127,32 @@ fn phase6() -> Vec<ControlMsg> {
                     uid: 1002,
                     connections: 0,
                     attached: Vec::new(),
+                },
+            ],
+        },
+        // Who is attached (feature ROSTER).
+        C::Roster {
+            session: SessionId(7),
+            entries: vec![
+                RosterEntry {
+                    client: ClientId(41),
+                    me: true,
+                    who: RosterWho::Owner,
+                    label: "alex".into(),
+                    kind: ClientKind::Gui,
+                    role: Role::ReadWrite,
+                    focused: Some(PaneId(3)),
+                    typing: false,
+                },
+                RosterEntry {
+                    client: ClientId(42),
+                    me: false,
+                    who: RosterWho::Account,
+                    label: "dana".into(),
+                    kind: ClientKind::Tui,
+                    role: Role::ReadOnly,
+                    focused: None,
+                    typing: true,
                 },
             ],
         },

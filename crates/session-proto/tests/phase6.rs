@@ -34,9 +34,10 @@ use support::samples;
 // ------------------------------------------------------------------ helpers
 
 /// What the receiving side of these tests negotiated: every bit a build
-/// may offer. `PROMOTE` and `SHARING` are named because `OFFERED` holds
-/// them on Linux only, and their kinds are tested on every platform.
-const EVERY_BIT: u64 = features::OFFERED | features::PROMOTE | features::SHARING;
+/// may offer. `PROMOTE`, `SHARING` and `ROSTER` are named because
+/// `OFFERED` holds them on Linux only, and their kinds are tested on every
+/// platform.
+const EVERY_BIT: u64 = features::OFFERED | features::PROMOTE | features::SHARING | features::ROSTER;
 
 /// The Phase 6 samples of the golden fixtures (control kinds from 0x70).
 fn phase6_samples() -> Vec<ControlMsg> {
@@ -899,9 +900,10 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "WhereAmI",
         "Here",
         "Nowhere",
-        // Sharing: no field, and one whose caps `tests/sharing.rs` checks.
+        // Sharing: no field, and two whose caps `tests/sharing.rs` checks.
         "SharingStatusRequest",
         "SharingStatus",
+        "Roster",
         "CommandsRequest",
         "CallCancel",
         "PaneSent",
@@ -1116,7 +1118,6 @@ fn every_unassigned_kind_on_every_lane_closes() {
         .chain(0x99..=0x9F)
         .chain(0xB7..=0xBF)
         .chain(0xC2..=0xCF)
-        .chain(0xD3..=0xD3)
         .chain(0xD6..=0xDF)
         .chain(0xF0..=0xF2)
         .chain(0xF5..=0xFF)
@@ -1178,6 +1179,7 @@ fn feature_of(name: &str) -> u64 {
     ];
     const PROMOTE: &[&str] = &["WhereAmI", "Here", "Nowhere"];
     const SHARING: &[&str] = &["SharingStatusRequest", "SharingStatus"];
+    const ROSTER: &[&str] = &["Roster"];
     const COMMANDS: &[&str] = &["CommandsRequest", "CommandsReply", "CallError"];
     const CONTROL: &[&str] = &[
         "CallCancel",
@@ -1200,6 +1202,8 @@ fn feature_of(name: &str) -> u64 {
         features::PROMOTE
     } else if SHARING.contains(&name) {
         features::SHARING
+    } else if ROSTER.contains(&name) {
+        features::ROSTER
     } else if COMMANDS.contains(&name) {
         features::COMMANDS
     } else if CONTROL.contains(&name) {
@@ -1249,6 +1253,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             | features::COMMANDS
             | features::CONTROL
             | features::SHARE
+            | features::ROSTER_OFFERED
     );
     // Sharing: bit 24, with `SharingStatusRequest` and its answer; offered
     // where the build has the shared socket (Linux), nowhere else.
@@ -1261,12 +1266,22 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
             0
         }
     );
+    // The roster: bit 25, with `Roster`; offered where sharing is.
+    assert_eq!(features::ROSTER, 1 << 25);
+    assert_eq!(
+        features::ROSTER_OFFERED,
+        if cfg!(target_os = "linux") {
+            features::ROSTER
+        } else {
+            0
+        }
+    );
 }
 
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 89);
+    assert_eq!(samples.len(), 90);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

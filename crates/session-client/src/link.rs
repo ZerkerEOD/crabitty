@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use crabitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
 use crabitty_core::session::{
     ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, IntentId, LayoutView, Presence,
-    SessionInfoView, SessionLink, SessionUpdate, ViewMode,
+    RosterMember, SessionInfoView, SessionLink, SessionUpdate, ViewMode,
 };
 use crabitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
 use crabitty_core::{Pane, PaneSource, Waker};
@@ -36,6 +36,7 @@ use crabitty_session_proto::msg::{
     SnapshotMode, StreamMsg, SubscribeMode,
 };
 use crabitty_session_proto::records::{Record, RecordReader};
+use crabitty_session_proto::sharing::{ROSTER_ENTRIES_MAX, ROSTER_LABEL_MAX};
 use crabitty_session_proto::{Limits, Message, ProtoError, features, text};
 use crabitty_session_transport::PeerKind;
 use crabitty_vt_core::config::EngineRole;
@@ -952,6 +953,29 @@ impl Link {
                 // read and dropped. It is not counted: it comes on every
                 // attach and after every write of such a program.
                 C::ControlNotice { .. } => {}
+                // Who is attached (feature `ROSTER`), of the attached
+                // session only. The names are another party's text: they
+                // are cleaned again here, whatever the daemon did.
+                C::Roster { session, entries } => {
+                    if session == self.session {
+                        let members: Vec<RosterMember> = entries
+                            .into_iter()
+                            .take(ROSTER_ENTRIES_MAX)
+                            .map(|e| RosterMember {
+                                client: e.client.0,
+                                me: e.me,
+                                who: e.who,
+                                label: text::sanitize(&e.label, ROSTER_LABEL_MAX),
+                                role: e.role,
+                                focused: e.focused.and_then(|p| self.core_pane(p)),
+                                typing: e.typing,
+                            })
+                            .collect();
+                        self.shared.update(SessionUpdate::Roster(members));
+                    } else {
+                        self.stats(|s| s.unknown_dropped += 1);
+                    }
+                }
                 // Unprompted Phase 6 notices (supporter-services spec 7.7,
                 // 10.2) are the device agent's business: on the desktop the
                 // local daemon's (13.2), so without a notice sink they are

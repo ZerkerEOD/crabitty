@@ -38,6 +38,8 @@ pub struct Script {
     pub opens: usize,
     /// The daemon said this connection is no admin.
     pub no_admin: bool,
+    /// Another account's session (`attach --of`): that account's name.
+    pub guest_of: Option<String>,
     next: u64,
 }
 
@@ -108,6 +110,9 @@ impl ClientLink for FakeLink {
     }
     fn admin(&self) -> bool {
         !guard(&self.0).no_admin
+    }
+    fn guest_of(&self) -> Option<String> {
+        guard(&self.0).guest_of.clone()
     }
 }
 

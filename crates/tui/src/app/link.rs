@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use crabitty_core::layout::{Axis, Direction, PaneId, SplitTree, TabId};
 use crabitty_core::park::TaskState;
-use crabitty_core::session::{ConnectionState, IntentId, Presence, SessionInfoView};
+use crabitty_core::session::{ConnectionState, IntentId, Presence, RosterMember, SessionInfoView};
 use crabitty_vt_core::Terminal;
 
 /// A layout change the client asks for (spec 5.6), in this process's ids.
@@ -413,6 +413,9 @@ pub enum Update {
     /// The answer to [`ClientLink::open_window`]: the window was asked
     /// for and the request accepted, or why not (untrusted text).
     WindowOpened(Result<(), String>),
+    /// Who is attached to the session now (the whole list; labels are
+    /// another party's text, sanitised by the link and again at display).
+    Roster(Vec<RosterMember>),
 }
 
 impl std::fmt::Debug for Update {
@@ -435,6 +438,7 @@ impl std::fmt::Debug for Update {
             Self::Sessions(s) => write!(f, "Sessions({})", s.len()),
             Self::WindowOffer(yes) => write!(f, "WindowOffer({yes})"),
             Self::WindowOpened(r) => write!(f, "WindowOpened(ok: {})", r.is_ok()),
+            Self::Roster(r) => write!(f, "Roster({})", r.len()),
         }
     }
 }
@@ -485,6 +489,11 @@ pub trait ClientLink: Send {
     /// offer what would be refused. A link that cannot know says yes.
     fn admin(&self) -> bool {
         true
+    }
+    /// The account whose session this is when the client reached another
+    /// account's sessions (`attach --of OWNER`); `None` for one's own.
+    fn guest_of(&self) -> Option<String> {
+        None
     }
 }
 

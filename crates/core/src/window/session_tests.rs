@@ -45,6 +45,8 @@ pub(super) struct Script {
     pub(super) info: Option<SessionInfoView>,
     /// The daemon said this connection is no admin.
     pub(super) no_admin: bool,
+    /// Another account's session: that account's name.
+    pub(super) guest_of: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -128,6 +130,9 @@ impl SessionLink for FakeLink {
     fn admin(&self) -> bool {
         !self.with(|s| s.no_admin)
     }
+    fn guest_of(&self) -> Option<String> {
+        self.with(|s| s.guest_of.clone())
+    }
 }
 
 /// A host that records what the window asked of it.
@@ -150,6 +155,8 @@ pub(super) struct TestHost {
     pub(super) presented: Vec<Option<String>>,
     /// Times the window asked for the windows from last time.
     pub(super) restores: u32,
+    /// The menus the window showed.
+    pub(super) menus: Vec<Vec<crate::MenuItem>>,
 }
 
 impl TestHost {
@@ -205,6 +212,9 @@ impl Host for TestHost {
             self.quits += 1;
         }
         self.can_quit
+    }
+    fn show_menu(&mut self, items: &[crate::MenuItem], _: f64, _: f64) {
+        self.menus.push(items.to_vec());
     }
 }
 
@@ -1247,4 +1257,164 @@ fn a_session_windows_menus_offer_parking_and_detaching() {
     assert!(!menu_row(&m, "Park Pane").unwrap().0);
     assert!(!menu_row(&m, "Restore Parked Pane\u{2026}").unwrap().0);
     assert!(menu_row(&m, "Detach Session").unwrap().0);
+}
+
+// ------------------------------------------------------------ who is here
+
+fn member(
+    client: u64,
+    who: crate::session::RosterWho,
+    label: &str,
+    role: Role,
+) -> crate::session::RosterMember {
+    crate::session::RosterMember {
+        client,
+        me: false,
+        who,
+        label: label.into(),
+        role,
+        focused: None,
+        typing: false,
+    }
+}
+
+fn me(role: Role) -> crate::session::RosterMember {
+    crate::session::RosterMember {
+        me: true,
+        ..member(1, crate::session::RosterWho::Owner, "alex", role)
+    }
+}
+
+fn roster(
+    w: &mut TerminalWindow,
+    host: &mut TestHost,
+    link: &FakeLink,
+    r: Vec<crate::session::RosterMember>,
+) {
+    link.push(SessionUpdate::Roster(r));
+    w.on_wake(host, Instant::now());
+}
+
+/// The pill after the chip: none while nobody else is attached, `shared`
+/// while another account watches, `shared · can type` once one may type.
+#[test]
+fn the_sharing_pill_says_whether_another_account_is_attached_and_may_type() {
+    use crate::session::RosterWho::{Account, Device};
+    let (mut w, mut host, link, _, _) = attached();
+    assert_eq!(w.chrome_model().status.len(), 1);
+    // The owner's own phone is not another account.
+    roster(
+        &mut w,
+        &mut host,
+        &link,
+        vec![
+            me(Role::ReadWrite),
+            member(4, Device, "alex", Role::ReadWrite),
+        ],
+    );
+    assert_eq!(w.chrome_model().status.len(), 1);
+    let dana = member(2, Account, "dana", Role::ReadOnly);
+    roster(
+        &mut w,
+        &mut host,
+        &link,
+        vec![me(Role::ReadWrite), dana.clone()],
+    );
+    let pill = w.chrome_model().status[1].clone();
+    assert_eq!(pill.text, "shared");
+    assert_eq!(pill.tone, crate::plugins::Tone::Accent);
+    assert!(pill.clickable);
+    let mut sam = member(3, Account, "sam", Role::ReadWrite);
+    sam.typing = true;
+    roster(
+        &mut w,
+        &mut host,
+        &link,
+        vec![me(Role::ReadWrite), dana, sam],
+    );
+    let pill = w.chrome_model().status[1].clone();
+    assert_eq!(pill.text, "shared \u{b7} can type");
+    assert_eq!(pill.tone, crate::plugins::Tone::Warning);
+    // A click lists them; the lines do nothing.
+    assert!(!w.sharing_clicked(&mut host, 0, 1.0, 1.0));
+    assert!(w.sharing_clicked(&mut host, 1, 1.0, 1.0));
+    let labels: Vec<(String, bool)> = host.menus[0]
+        .iter()
+        .map(|i| match i {
+            crate::MenuItem::Action { label, enabled, .. } => (label.clone(), *enabled),
+            crate::MenuItem::Separator => (String::new(), false),
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("dana \u{b7} watching".to_owned(), false),
+            ("sam \u{b7} can type \u{b7} typing now".to_owned(), false),
+        ]
+    );
+    // Gone again when they leave.
+    roster(&mut w, &mut host, &link, vec![me(Role::ReadWrite)]);
+    assert_eq!(w.chrome_model().status.len(), 1);
+}
+
+/// A toast when another account comes or goes, not for who was there when
+/// the window attached.
+#[test]
+fn another_account_coming_and_going_shows_a_toast() {
+    use crate::session::RosterWho::Account;
+    let (mut w, mut host, link, _, _) = attached();
+    let dana = member(2, Account, "dana", Role::ReadOnly);
+    roster(
+        &mut w,
+        &mut host,
+        &link,
+        vec![me(Role::ReadWrite), dana.clone()],
+    );
+    assert_eq!(w.toast(), None);
+    let sam = member(3, Account, "sam", Role::ReadWrite);
+    roster(
+        &mut w,
+        &mut host,
+        &link,
+        vec![me(Role::ReadWrite), dana.clone(), sam],
+    );
+    assert_eq!(w.toast(), Some("sam can now type in work"));
+    roster(&mut w, &mut host, &link, vec![me(Role::ReadWrite), dana]);
+    assert_eq!(w.toast(), Some("sam left work"));
+}
+
+/// A window on another account's session says whose it is and what it may
+/// do, and shows no toasts about the others there.
+#[test]
+fn a_window_on_another_accounts_session_says_whose_it_is() {
+    use crate::session::RosterWho::{Account, Owner};
+    let link = FakeLink::default();
+    link.with(|s| {
+        s.guest_of = Some("alex".into());
+        s.no_admin = true;
+    });
+    let (mut w, mut host) = window(&link);
+    let (l, _, _) = split_layout();
+    link.push(layout_update(l, 1));
+    w.on_wake(&mut host, Instant::now());
+    // Before any roster: as attached (read-write asked).
+    assert_eq!(
+        w.chrome_model().status[1].text,
+        "alex's session \u{b7} can type"
+    );
+    let mut mine = member(9, Account, "dana", Role::ReadOnly);
+    mine.me = true;
+    let owner = member(1, Owner, "alex", Role::ReadWrite);
+    roster(&mut w, &mut host, &link, vec![owner.clone(), mine.clone()]);
+    assert_eq!(
+        w.chrome_model().status[1].text,
+        "alex's session \u{b7} watching"
+    );
+    roster(
+        &mut w,
+        &mut host,
+        &link,
+        vec![owner, mine, member(7, Account, "sam", Role::ReadOnly)],
+    );
+    assert_eq!(w.toast(), None);
 }
