@@ -144,9 +144,11 @@ pub(crate) fn mark(app: &App, shell: &Rc<Shell>) {
 pub(crate) fn first_frame(app: &Rc<App>, shell: &Rc<Shell>) {
     let marked = {
         let mut waiting = app.project.waiting.borrow_mut();
-        let before = waiting.len();
+        let marked = waiting
+            .iter()
+            .any(|w| w.upgrade().is_some_and(|s| Rc::ptr_eq(&s, shell)));
         waiting.retain(|w| w.upgrade().is_some_and(|s| !Rc::ptr_eq(&s, shell)));
-        waiting.len() != before
+        marked
     };
     if !marked {
         return;

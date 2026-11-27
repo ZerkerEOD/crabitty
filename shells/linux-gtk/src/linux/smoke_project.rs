@@ -3,8 +3,9 @@
 //! The parent test makes a project folder below the child's private home
 //! folder, with a layout file in it, and starts the child several times
 //! against one scratch folder; the child starts as the product does (the
-//! configuration in the private config folder, no `--config`), in the
-//! project folder (`SMOKE_PROJECT`).
+//! configuration in the private config folder, no `--config`). The
+//! configuration's `shell.working_directory` is the project folder, so the
+//! first pane starts there.
 //!
 //! `SMOKE_STEP` names what this run does:
 //!
@@ -48,11 +49,6 @@ pub(crate) fn start(
 ) -> Option<(LaunchOptions, bridge::Prepared, restore::Start)> {
     if plan.scenario != "project" {
         return None;
-    }
-    // A plain start in a folder: the first pane runs where the process
-    // runs.
-    if let Some(project) = std::env::var_os("SMOKE_PROJECT") {
-        let _ = std::env::set_current_dir(PathBuf::from(project));
     }
     let options = LaunchOptions::default();
     let startup = crabitty_core::Startup::load(&options);

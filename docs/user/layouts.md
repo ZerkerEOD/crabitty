@@ -155,7 +155,9 @@ simply no bar.
 **Which windows.** The bar can appear in:
 
 - the first window when you start Crabitty without a command, a session or a layout file of its
-  own (`--working-directory` and `--profile` are fine);
+  own (`--working-directory` and `--profile` are fine). Its first pane starts in your home folder
+  unless `--working-directory` or `working_directory` in `[shell]` says otherwise, and the home
+  folder itself is never looked at;
 - a window you open with New Window, unless its profile opens a session;
 - a window another launch of `crabitty` asks the running program for, without a command or a
   session.

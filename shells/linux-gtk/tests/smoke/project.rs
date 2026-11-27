@@ -3,7 +3,7 @@
 //!
 //! A test is a chain of child runs against one scratch directory. The
 //! child's private home folder holds a project, `~/src/api`, with a layout
-//! file; every run starts in that folder. What one run leaves (the trust
+//! file; the configuration starts every first pane in that folder. What one run leaves (the trust
 //! list, the list of files not to offer, a record of open windows) is what
 //! the next run finds.
 //!
@@ -68,7 +68,6 @@ impl Chain {
             (XVFB, x11_env())
         };
         env.push(("SMOKE_SCENARIO", "project".into()));
-        env.push(("SMOKE_PROJECT", project.display().to_string()));
         env.push(("XDG_CURRENT_DESKTOP", "smoke".into()));
         let c = Self {
             name,
@@ -105,8 +104,10 @@ impl Chain {
         std::fs::create_dir_all(&folder).expect("config folder");
         let after_crash = if restore { "restore" } else { "off" };
         let text = format!(
-            "[cursor]\nblink = false\n\n[restore]\nafter_crash = \"{after_crash}\"\n\
-             after_quit = \"off\"\n\n[layouts]\noffer_project = {offer}\n"
+            "[cursor]\nblink = false\n\n[shell]\nworking_directory = \"{}\"\n\n[restore]\n\
+             after_crash = \"{after_crash}\"\nafter_quit = \"off\"\n\n[layouts]\n\
+             offer_project = {offer}\n",
+            self.project.display()
         );
         std::fs::write(folder.join("config.toml"), text).expect("config file");
     }
