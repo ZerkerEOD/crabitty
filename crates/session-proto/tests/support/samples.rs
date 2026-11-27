@@ -234,6 +234,8 @@ pub fn all() -> Vec<Message> {
                 last_attached_ms: Some(1_763_300_000_000),
                 dormant: false,
                 tmux: true,
+                last_active_ms: Some(1_763_300_900_000),
+                running: true,
             }],
         }),
         c(C::NewSession {
@@ -269,6 +271,9 @@ pub fn all() -> Vec<Message> {
         }),
         c(C::KillSession {
             target: SessionTarget::MostRecent,
+        }),
+        c(C::KillIdleSession {
+            target: SessionTarget::Id(SessionId(7)),
         }),
         c(C::RenameSession {
             target: SessionTarget::Name("work".into()),

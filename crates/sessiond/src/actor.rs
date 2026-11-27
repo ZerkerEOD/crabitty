@@ -55,6 +55,7 @@ use crate::sizing::{self, FocusReports};
 mod commands;
 mod control;
 mod folders;
+mod idle;
 mod phase6;
 mod relay_glue;
 // Only the relay daemon tests (Unix) read it.
@@ -1038,6 +1039,8 @@ impl Actor {
                 self.set_route(c, None);
             }
             self.roster_client_gone(id, slot.session);
+            // A detach is activity: the layout file keeps its time.
+            self.persist_layout(slot.session);
         }
     }
 
@@ -1306,6 +1309,7 @@ impl Actor {
                     .map(|s| {
                         let mut i = s.info(self.connected_clients(s.id));
                         i.tmux = self.tmux.contains_key(&s.id);
+                        self.idle_facts(s.id, &mut i);
                         i
                     })
                     .collect();
@@ -1376,6 +1380,7 @@ impl Actor {
                 self.end_session(sid, ByeReason::SessionEnded);
                 self.killing = false;
             }
+            ControlMsg::KillIdleSession { target } => self.kill_idle_session(conn, &target),
             ControlMsg::RenameSession { target, name } => {
                 if !self.manage_or_refuse(conn) {
                     return;
@@ -1664,6 +1669,8 @@ impl Actor {
                 name: name.clone(),
                 created_ms: now_ms(),
                 last_attached_ms: None,
+                active_ms: Some(now_ms()),
+                pane_floor_ms: 0,
                 recent: self.recent,
                 layout,
                 policy,
@@ -2111,6 +2118,8 @@ impl Actor {
                             name,
                             created_ms: now_ms(),
                             last_attached_ms: None,
+                            active_ms: Some(now_ms()),
+                            pane_floor_ms: 0,
                             recent: self.recent,
                             layout,
                             policy: self.cfg.policy,
@@ -2374,6 +2383,8 @@ impl Actor {
         s.last_attached_ms = Some(now_ms());
         s.recent = recent;
         self.refresh_routes(sid);
+        // An attach is activity: the layout file keeps its time.
+        self.persist_layout(sid);
         let doc = self.doc(sid);
         let headers = self.pane_headers(sid);
         let Some(doc) = doc else { return };
@@ -2956,6 +2967,7 @@ impl Actor {
                 }
             })
             .collect();
+        self.note_active_for_save(sid);
         p.layout_changed(sid, &doc, &launch);
         self.folders.saved(sid, folders);
     }
@@ -3638,6 +3650,9 @@ impl Actor {
         if *reason != ShutdownReason::KillServer {
             // Their last state, for the dormant sessions of the next start.
             self.save_scrollback();
+            // Every session's last activity first; the folders that moved
+            // are written with it, so the folder pass finds none left.
+            self.save_activity();
             self.save_moved_folders();
         }
         let conns: Vec<ConnId> = self.accepted.iter().copied().collect();

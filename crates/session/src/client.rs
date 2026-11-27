@@ -1256,6 +1256,8 @@ mod tests {
             last_attached_ms: Some(last),
             dormant,
             tmux: false,
+            last_active_ms: None,
+            running: false,
         }
     }
 

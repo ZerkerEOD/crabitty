@@ -79,6 +79,9 @@ struct Cell {
     changes: AtomicU64,
     /// When output last arrived, in milliseconds of [`mono_ms`].
     last_output: AtomicU64,
+    /// When input was last written, in milliseconds of [`mono_ms`]; 0
+    /// never.
+    last_input: Arc<AtomicU64>,
     /// The last changes of size and the last reset, for read cursors.
     reads: Mutex<crate::control::calls::Track>,
 }
@@ -128,11 +131,13 @@ impl OutputSink for Fanout {
 }
 
 /// [`InputSink`] over the core pane's input path (`Pane::input_handle`):
-/// writes and the queued count, without the pane's lock.
-struct CoreInput(PaneInputHandle);
+/// writes and the queued count, without the pane's lock. Every write
+/// stamps the pane's last input ([`mono_ms`]).
+struct CoreInput(PaneInputHandle, Arc<AtomicU64>);
 
 impl InputSink for CoreInput {
     fn write(&self, bytes: Vec<u8>) {
+        self.1.store(mono_ms(), Ordering::Release);
         self.0.write(bytes);
     }
     fn queued(&self) -> usize {
@@ -173,7 +178,9 @@ impl PaneHandle {
         let stream = pane.stream().cloned();
         let instance = next_instance();
         let source = CorePane::of(&pane, instance).map(|c| Arc::new(c) as Arc<dyn StreamPane>);
-        let input: Arc<dyn InputSink> = Arc::new(CoreInput(pane.input_handle()));
+        let last_input = Arc::new(AtomicU64::new(0));
+        let input: Arc<dyn InputSink> =
+            Arc::new(CoreInput(pane.input_handle(), Arc::clone(&last_input)));
         let pid = pane.process_id();
         Self(Arc::new(Cell {
             id,
@@ -192,6 +199,7 @@ impl PaneHandle {
             taps: Mutex::new(Taps::default()),
             changes: AtomicU64::new(0),
             last_output: AtomicU64::new(mono_ms()),
+            last_input,
             reads: Mutex::new(crate::control::calls::Track::default()),
         }))
     }
@@ -363,6 +371,14 @@ impl PaneHandle {
     #[must_use]
     pub fn last_output_ms(&self) -> u64 {
         self.0.last_output.load(Ordering::Acquire)
+    }
+
+    /// The pane's last activity ([`mono_ms`]): the later of its last
+    /// output and its last input (idle time, remote-sessions spec 27.1).
+    #[must_use]
+    pub fn last_active_ms(&self) -> u64 {
+        self.last_output_ms()
+            .max(self.0.last_input.load(Ordering::Acquire))
     }
 
     fn core_id(&self) -> CorePaneId {

@@ -286,6 +286,8 @@ fn info(id: u64, name: &str) -> SessionInfo {
         last_attached_ms: Some(NOW - 1_000),
         dormant: false,
         tmux: false,
+        last_active_ms: None,
+        running: false,
     }
 }
 

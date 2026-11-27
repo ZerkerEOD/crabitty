@@ -744,6 +744,7 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::SharingStatusRequest => |m| matches!(m, C::SharingStatus { .. }),
         C::DetachClients { .. }
         | C::KillSession { .. }
+        | C::KillIdleSession { .. }
         | C::RenameSession { .. }
         | C::KillServer { .. }
         | C::WatchInstall { .. }

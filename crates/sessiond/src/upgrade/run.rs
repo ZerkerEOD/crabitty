@@ -981,7 +981,10 @@ fn collect(ctx: &Ctx, infos: &[SessionInfo]) -> Result<Collected, String> {
         for f in &doc.panes {
             panes.push((i.id, f.pane));
         }
-        let saved = crate::persist::SavedSession::new(now, i.created_ms, doc, &launch);
+        // The session's last activity goes with it (remote-sessions spec
+        // 27.1).
+        let saved = crate::persist::SavedSession::new(now, i.created_ms, doc, &launch)
+            .with_last_active(i.last_active_ms);
         sessions.push(saved.encode());
     }
     if panes.len() > wire::MAX_PANES as usize || sessions.len() > wire::MAX_SESSIONS {

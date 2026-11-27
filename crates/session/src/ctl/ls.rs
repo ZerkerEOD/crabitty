@@ -247,6 +247,8 @@ mod tests {
             last_attached_ms: Some(1_763_300_500_000),
             dormant: false,
             tmux: false,
+            last_active_ms: None,
+            running: false,
         }
     }
 

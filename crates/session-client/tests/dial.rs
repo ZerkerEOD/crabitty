@@ -97,6 +97,8 @@ fn session() -> SessionInfo {
         last_attached_ms: None,
         dormant: false,
         tmux: false,
+        last_active_ms: None,
+        running: false,
     }
 }
 

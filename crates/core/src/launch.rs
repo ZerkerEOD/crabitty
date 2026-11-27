@@ -3093,6 +3093,8 @@ mod session_tests {
             last_attached_ms: attached,
             dormant,
             tmux: false,
+            last_active_ms: None,
+            running: false,
         }
     }
 

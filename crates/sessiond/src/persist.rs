@@ -501,6 +501,19 @@ pub struct SavedSession {
     pub doc: LayoutDoc,
     /// Launch facts, at most one per pane of the document.
     pub launch: Vec<SavedLaunch>,
+    /// The session's last activity (ms) when it was written; `None`
+    /// unknown (a file written before the daemon kept it).
+    pub last_active_ms: Option<u64>,
+}
+
+/// A layout file written before [`SavedSession::last_active_ms`] existed:
+/// read with that time unknown.
+#[derive(Deserialize)]
+struct SavedSessionBefore {
+    saved_ms: u64,
+    created_ms: u64,
+    doc: LayoutDoc,
+    launch: Vec<SavedLaunch>,
 }
 
 impl SavedSession {
@@ -521,7 +534,15 @@ impl SavedSession {
             created_ms,
             doc,
             launch,
+            last_active_ms: None,
         }
+    }
+
+    /// The same, with the session's last activity.
+    #[must_use]
+    pub fn with_last_active(mut self, ms: Option<u64>) -> Self {
+        self.last_active_ms = ms;
+        self
     }
 
     /// Checks everything a loaded file must satisfy: the document validates
@@ -562,8 +583,23 @@ impl SavedSession {
             return Err(PersistError::TooLarge);
         }
         let body = unframe(LAYOUT_MAGIC, b)?;
-        let (s, rest): (Self, &[u8]) =
-            postcard::take_from_bytes(body).map_err(|_| PersistError::Invalid("encoding"))?;
+        let (s, rest): (Self, &[u8]) = match postcard::take_from_bytes(body) {
+            Ok(r) => r,
+            // A file of a daemon before the activity time: it ends where
+            // that field would start.
+            Err(_) => {
+                let (o, rest): (SavedSessionBefore, &[u8]) = postcard::take_from_bytes(body)
+                    .map_err(|_| PersistError::Invalid("encoding"))?;
+                let s = Self {
+                    saved_ms: o.saved_ms,
+                    created_ms: o.created_ms,
+                    doc: o.doc,
+                    launch: o.launch,
+                    last_active_ms: None,
+                };
+                (s, rest)
+            }
+        };
         if !rest.is_empty() {
             return Err(PersistError::Invalid("trailing bytes"));
         }
@@ -768,6 +804,8 @@ impl DormantSession {
             last_attached_ms: Some(self.saved.saved_ms),
             dormant: true,
             tmux: false,
+            last_active_ms: self.saved.last_active_ms,
+            running: false,
         }
     }
 
@@ -1091,7 +1129,15 @@ const SHELLS: &[&str] = &[
 /// also knows the profile's configured shell.
 #[must_use]
 pub fn default_is_shell(l: &SavedLaunch) -> bool {
-    let Some(first) = l.argv.first() else {
+    argv_is_shell(&l.argv)
+}
+
+/// Whether an `argv` starts a shell: empty (the profile's default), or a
+/// first element whose basename (without `.exe` and a leading `-` of a
+/// login shell) is a known shell.
+#[must_use]
+pub fn argv_is_shell(argv: &[String]) -> bool {
+    let Some(first) = argv.first() else {
         return true;
     };
     let base = first.rsplit(['/', '\\']).next().unwrap_or(first);
@@ -1233,6 +1279,7 @@ enum Job {
     Forget(SessionId),
     ForgetPane(SessionId, PaneId),
     Created(SessionId, u64),
+    Active(SessionId, Option<u64>),
     PurgeScrollback,
     Scrollback {
         s: SessionId,
@@ -1333,6 +1380,7 @@ impl FilePersist {
                         pending: BTreeMap::new(),
                         deb: Debouncer::new(DEBOUNCE),
                         created,
+                        active: BTreeMap::new(),
                         errors,
                         queued,
                     }
@@ -1402,6 +1450,12 @@ impl FilePersist {
     /// original one); otherwise the first layout change counts.
     pub fn set_created(&self, s: SessionId, created_ms: u64) {
         self.send(Job::Created(s, created_ms));
+    }
+
+    /// Records a session's last activity (ms; `None` unknown), written with
+    /// its next layout write (remote-sessions spec 27.1).
+    pub fn set_active(&self, s: SessionId, ms: Option<u64>) {
+        self.send(Job::Active(s, ms));
     }
 
     /// `sessiond.persist_scrollback` changed (live): turning it off removes
@@ -1534,6 +1588,8 @@ struct Writer {
     pending: BTreeMap<SessionId, SavedSession>,
     deb: Debouncer<SessionId>,
     created: BTreeMap<SessionId, u64>,
+    /// The last activity the actor reported per session.
+    active: BTreeMap<SessionId, Option<u64>>,
     errors: Arc<Errors>,
     queued: Arc<AtomicUsize>,
 }
@@ -1580,9 +1636,12 @@ impl Writer {
                 launch,
             } => {
                 let created = *self.created.entry(s).or_insert(at_ms);
+                let active = self.active.get(&s).copied().flatten();
                 doc.session = s;
-                self.pending
-                    .insert(s, SavedSession::new(at_ms, created, *doc, &launch));
+                self.pending.insert(
+                    s,
+                    SavedSession::new(at_ms, created, *doc, &launch).with_last_active(active),
+                );
                 self.deb.note(s, Instant::now());
                 Ok(())
             }
@@ -1590,11 +1649,19 @@ impl Writer {
                 self.pending.remove(&s);
                 self.deb.cancel(s);
                 self.created.remove(&s);
+                self.active.remove(&s);
                 self.store.remove_session(s)
             }
             Job::ForgetPane(s, p) => self.store.remove_scrollback(s, p),
             Job::Created(s, ms) => {
                 self.created.insert(s, ms);
+                Ok(())
+            }
+            Job::Active(s, ms) => {
+                self.active.insert(s, ms);
+                if let Some(p) = self.pending.get_mut(&s) {
+                    p.last_active_ms = ms;
+                }
                 Ok(())
             }
             Job::PurgeScrollback => self.store.remove_all_scrollback(),
@@ -1826,6 +1893,35 @@ mod tests {
         assert_eq!(&b[..8], &LAYOUT_MAGIC);
         assert_eq!(SavedSession::decode(&b, Some(SessionId(7))).unwrap(), s);
         assert_eq!(SavedSession::decode(&b, None).unwrap(), s);
+    }
+
+    #[test]
+    fn the_last_activity_is_saved_and_an_older_file_reads_it_as_unknown() {
+        let s = saved(7, 2_000).with_last_active(Some(1_900));
+        let back = SavedSession::decode(&s.encode(), Some(SessionId(7))).unwrap();
+        assert_eq!(back.last_active_ms, Some(1_900));
+        assert_eq!(
+            DormantSession {
+                saved: back,
+                scrollback: Vec::new()
+            }
+            .info()
+            .last_active_ms,
+            Some(1_900)
+        );
+        // A file of a daemon before the field ends where it would start
+        // (`None` is one byte at the end of the body).
+        let body = postcard::to_allocvec(&saved(7, 2_000)).unwrap();
+        let old = frame(LAYOUT_MAGIC, &body[..body.len() - 1]);
+        let back = SavedSession::decode(&old, Some(SessionId(7))).unwrap();
+        assert_eq!(back, saved(7, 2_000));
+        assert_eq!(back.last_active_ms, None);
+        let info = DormantSession {
+            saved: back,
+            scrollback: Vec::new(),
+        }
+        .info();
+        assert_eq!((info.last_active_ms, info.running), (None, false));
     }
 
     #[test]

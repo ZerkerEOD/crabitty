@@ -103,6 +103,7 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x19, "RenameSession", Cap::Control),
     (0x1A, "KillServer", Cap::Control),
     (0x1B, "Resurrect", Cap::Control),
+    (0x1C, "KillIdleSession", Cap::Control),
     (0x20, "Intent", Cap::Control),
     (0x21, "IntentResult", Cap::Control),
     (0x22, "LayoutUpdate", Cap::LargeControl),

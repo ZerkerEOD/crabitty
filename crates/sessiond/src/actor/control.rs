@@ -338,6 +338,12 @@ impl Actor {
         self.ctl.side.contains(&conn)
     }
 
+    /// A control attachment is open on `sid` (a reason to keep the session
+    /// when idle ones are ended).
+    pub(super) fn controlled(&self, sid: SessionId) -> bool {
+        self.ctl.open.values().any(|a| a.session == sid)
+    }
+
     fn client_limit_message(&self) -> String {
         self.cfg
             .limits
