@@ -1157,7 +1157,6 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::PaneWaited { .. }
             | ControlMsg::PaneRan { .. }
             | ControlMsg::ControlNotice { .. }
-            // A program's write that a person of the owner allows.
             // The owner's tokens.
             | ControlMsg::TokenMinted { .. }
             | ControlMsg::TokenListed { .. }

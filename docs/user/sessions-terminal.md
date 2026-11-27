@@ -202,16 +202,16 @@ MCP](mcp.md).
 
 **Seeing and disconnecting these programs.** While programs control a session this way, the
 in-terminal client's status line shows `[control: 2]` for two of them, or `[control rw: 2]` when
-one of them may type (it holds `write`). A session window shows a mark too. These programs are never counted as attached clients. The
-prefix, then `:` and `session_programs`, lists them, one line each: how the program connected,
-its process number, the name it gives itself (escaped, in quotes after "calls itself": it is the
-program's own claim, not a fact), what it may do, the token's name, when it connected and how
-often it typed. The prefix and then `P` opens the same list. The last line repeats the details
-of the selected program. The arrow keys select; `x` and then `y` disconnects the selected
-program: its connection closes. It can connect again; to keep it out, revoke its token or stop
-the program. Only a client that may manage the session (attached read-write, as yourself or from an
-admin device) has the `x` key. To give the list a different key, bind `session_programs` under
-`[client.prefix_keys]`.
+one of them may type (it holds `write`). A session window shows a mark too. These programs are
+never counted as attached clients. The prefix, then `:` and `session_programs`, lists them, one
+line each: how the program connected, its process number, the name it gives itself (escaped, in
+quotes after "calls itself": it is the program's own claim, not a fact), what it may do, the
+token's name, when it connected and how often it typed. The prefix and then `P` opens the same
+list. The last line repeats the details of the selected program. The arrow keys select; `x` and
+then `y` disconnects the selected program: its connection closes. It can connect again; to keep
+it out, revoke its token or stop the program. Only a client that may manage the session (attached
+read-write, as yourself or from an admin device) has the `x` key. To give the list a different
+key, bind `session_programs` under `[client.prefix_keys]`.
 
 ## Sessions on another host
 
