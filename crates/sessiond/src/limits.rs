@@ -231,6 +231,8 @@ pub enum LimitRefusal {
     Guests(u32),
     /// Other accounts' clients attached to one session.
     GuestsPerSession(u32),
+    /// Other accounts' control attachments on one session.
+    GuestControlsPerSession(u32),
 }
 
 impl std::fmt::Display for LimitRefusal {
@@ -268,6 +270,10 @@ impl std::fmt::Display for LimitRefusal {
             Self::GuestsPerSession(n) => write!(
                 f,
                 "this session already has {n} clients of other accounts attached (their limit)"
+            ),
+            Self::GuestControlsPerSession(n) => write!(
+                f,
+                "this session already has {n} programs of other accounts working on it (their limit)"
             ),
         }
     }

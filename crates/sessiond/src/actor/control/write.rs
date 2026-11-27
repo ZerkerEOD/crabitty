@@ -466,6 +466,16 @@ impl Actor {
             self.tokens_due();
             return;
         }
+        // Another account's access can be taken away while the record
+        // waits: nothing is written then (see `guest_may_still_write`).
+        if !self.guest_may_still_write(id) {
+            if let Some(b) = w.built() {
+                self.control_refused(id, Refusal::Forbidden, about(&w, &b.out));
+            }
+            self.write_unreserve(id, call, &w);
+            self.answer_error(id, call, Refusal::Forbidden, super::ACCESS_TAKEN);
+            return;
+        }
         // The log can keep a record waiting, and in that time the pane can
         // change: it is looked at once more, so that the bytes never reach
         // a program, a paste mode or a prompt other than the one they were

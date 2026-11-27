@@ -46,6 +46,11 @@ const NOT_NEGOTIATED: &str = "the control calls were not negotiated";
 const CONTROL_OFF: &str = "control by other programs is turned off on this host";
 const NO_ATTACHMENT: &str = "this connection controls no session";
 const NO_PANE: &str = "no such pane in this session";
+const GUEST_TOKEN: &str = "tokens are not used on another account's connection";
+/// The answer to the calls of another account's control attachment when
+/// the owner takes its access away.
+pub(super) const ACCESS_TAKEN: &str =
+    "the owner took this account's access away; nothing more was typed";
 
 /// The captures of one pane by one control attachment that the access log
 /// has not been told of yet.
@@ -85,10 +90,25 @@ struct Attachment {
     line: VecDeque<u32>,
     /// The name of the token it opened with.
     token: Option<String>,
+    /// Who is behind the connection as the daemon knows it: the account of
+    /// a peer from another account (its entry's name), or the name the
+    /// owner gave a paired device; cleaned and cut. `None` for the owner's
+    /// own programs on this machine or over SSH.
+    who: Option<String>,
+    /// Why it holds no right to write, for the refusal of a write.
+    no_write: &'static str,
 }
 
 impl Attachment {
-    fn info(&self) -> ControlInfo {
+    /// As the clients of the session see it. A paired device's own name
+    /// goes to a client that is an admin only (as in the roster); an
+    /// account's name goes to every client (a guest gets no list at all).
+    fn info(&self, admin_receiver: bool) -> ControlInfo {
+        let who = match self.transport {
+            ControlTransport::Shared => self.who.clone(),
+            ControlTransport::Tls | ControlTransport::Broker if admin_receiver => self.who.clone(),
+            _ => None,
+        };
         ControlInfo {
             control: self.id,
             label: self.label.clone(),
@@ -100,7 +120,19 @@ impl Attachment {
             opened_ms: self.opened_ms,
             writes: self.writes,
             last_write_ms: self.last_write_ms,
+            who,
         }
+    }
+
+    /// Who it is, for the `detail` of its access-log records: the account's
+    /// name, or `device NAME`; `None` for the owner's own programs, whose
+    /// records keep the shape they had.
+    fn log_tag(&self) -> Option<String> {
+        let who = self.who.as_deref()?;
+        Some(match self.transport {
+            ControlTransport::Shared => who.to_owned(),
+            _ => format!("device {who}"),
+        })
     }
 
     /// An access-log record about this attachment, with its own
@@ -121,7 +153,11 @@ impl Attachment {
             pid: self.pid,
             uid: self.uid,
             bridge_addr: self.bridge_addr.clone(),
-            detail: detail.map(str::to_owned),
+            detail: match (self.log_tag(), detail) {
+                (Some(who), Some(d)) => Some(format!("{who}: {d}")),
+                (Some(who), None) => Some(who),
+                (None, d) => d.map(str::to_owned),
+            },
             control: Some(Box::new(ControlAccess {
                 control: self.id,
                 ..more
@@ -132,7 +168,7 @@ impl Attachment {
     /// The right and the rate of a write.
     fn may_send(&mut self, now: Instant) -> Result<(), (Refusal, &'static str)> {
         if !self.rights.has(Rights::WRITE) {
-            return Err((Refusal::Forbidden, "this connection may not write to panes"));
+            return Err((Refusal::Forbidden, self.no_write));
         }
         if !self.write_rate.try_take(now, 1) {
             return Err((Refusal::Limited, "too many writes; try again in a moment"));
@@ -225,15 +261,14 @@ impl Attachment {
     }
 }
 
-/// How a control attachment's connection is shown; `None` for a peer from
-/// another account, which may not open one.
-const fn transport(kind: PeerKind) -> Option<ControlTransport> {
+/// How a control attachment's connection is shown.
+const fn transport(kind: PeerKind) -> ControlTransport {
     match kind {
-        PeerKind::Local => Some(ControlTransport::Local),
-        PeerKind::Ssh => Some(ControlTransport::Ssh),
-        PeerKind::Tls => Some(ControlTransport::Tls),
-        PeerKind::Broker => Some(ControlTransport::Broker),
-        PeerKind::Shared => None,
+        PeerKind::Local => ControlTransport::Local,
+        PeerKind::Ssh => ControlTransport::Ssh,
+        PeerKind::Tls => ControlTransport::Tls,
+        PeerKind::Broker => ControlTransport::Broker,
+        PeerKind::Shared => ControlTransport::Shared,
     }
 }
 
@@ -271,20 +306,34 @@ impl Actor {
     /// The connections that count as clients: all but the ones that hold
     /// a control attachment or were let in to open one, and those of other
     /// accounts, which have limits of their own. A connection that has not
-    /// said yet what it is counts as a client.
+    /// said yet what it is counts as a client. A control connection of
+    /// another account is one of the guests and is taken away once.
     pub(super) fn client_places(&self) -> usize {
         self.accepted
             .len()
-            .saturating_sub(self.ctl.by_conn.len() + self.ctl.waiting.len() + self.guest_count())
+            .saturating_sub(self.owner_controls() + self.ctl.waiting.len() + self.guest_count())
+    }
+
+    /// The open control attachments of the owner's own programs (and of
+    /// paired devices): the pool the owner's limits count. Those of other
+    /// accounts have a pool of their own.
+    fn owner_controls(&self) -> usize {
+        self.ctl
+            .open
+            .values()
+            .filter(|a| a.peer != PeerKind::Shared)
+            .count()
     }
 
     /// Whether a connection that finds no client place may come in to
-    /// open a control attachment: the pool of those has room for it.
+    /// open a control attachment: the pool of those has room for it. Never
+    /// a connection of another account, which counts in the guests' limits
+    /// and has no client place to find.
     pub(super) fn control_may_wait(&self, conn: ConnId) -> bool {
         self.cfg.control.enabled
             && self.control_negotiated(conn)
             && !self.is_guest(conn)
-            && self.ctl.open.len() + self.ctl.waiting.len() < self.cfg.limits.control as usize
+            && self.owner_controls() + self.ctl.waiting.len() < self.cfg.limits.control as usize
     }
 
     /// Lets `conn` in past the client limit, to open a control attachment
@@ -392,20 +441,20 @@ impl Actor {
             false
         };
         let request = ErrorAbout::Request;
-        if !self.cfg.control.enabled {
-            return refuse(self, ErrorCode::Forbidden, CONTROL_OFF, request);
-        }
         let Some(info) = self.conn_info(conn) else {
             return false;
         };
-        let Some(shown) = transport(info.peer.kind) else {
-            return refuse(
-                self,
-                ErrorCode::Forbidden,
-                crate::conn::GUEST_REFUSED,
-                request,
-            );
-        };
+        let guest = info.peer.kind == PeerKind::Shared;
+        // Tokens are the owner's: one shown on a connection of another
+        // account is refused before anything else is looked at.
+        if guest && token.is_some() {
+            self.share_refusal(conn, crate::actor::sharing::A_TOKEN);
+            return refuse(self, ErrorCode::Forbidden, GUEST_TOKEN, request);
+        }
+        if !self.cfg.control.enabled {
+            return refuse(self, ErrorCode::Forbidden, CONTROL_OFF, request);
+        }
+        let shown = transport(info.peer.kind);
         if info.features & features::CONTROL == 0 {
             return refuse(self, ErrorCode::Unsupported, NOT_NEGOTIATED, request);
         }
@@ -456,9 +505,12 @@ impl Actor {
         let grant = via
             .as_ref()
             .map_or_else(|| self.cfg.control.grant(), |(_, r, _)| *r);
-        // A write is typed at once, so a paired device types only when it
-        // is an admin of this daemon.
-        let paired_not_admin = info.peer.kind == PeerKind::Tls && !self.peer_is_admin(conn);
+        // A write is typed at once, so a paired device, direct or through
+        // the relay, types only when it is an admin of this daemon. A peer
+        // of another account has the role of its entry in the owner's list
+        // as its ceiling (the actor keeps the peer's copy up to date).
+        let paired_not_admin =
+            matches!(info.peer.kind, PeerKind::Tls | PeerKind::Broker) && !self.peer_is_admin(conn);
         let ceiling = control::ceiling(info.peer.role_ceiling, paired_not_admin);
         let rights = control::granted(ceiling, grant, want);
         if rights.is_empty() {
@@ -469,16 +521,52 @@ impl Actor {
                 about,
             );
         }
-        let in_session = self.ctl.open.values().filter(|a| a.session == sid).count();
-        // The places promised to connections that were let in to open one
-        // are taken.
-        let in_daemon = self.ctl.open.len() + self.ctl.waiting.len();
-        if let Err(e) = self.cfg.limits.check_control(in_session, in_daemon) {
+        let no_write = control::no_write(control::NoWrite {
+            guest,
+            role: info.peer.role_ceiling,
+            paired_not_admin,
+            token: via.is_some(),
+            grant,
+            want,
+        });
+        // Other accounts' attachments have a pool of their own, so that
+        // they never take a place the owner's programs need; the owner's
+        // pool counts the owner's own.
+        let limit = if guest {
+            let guests = self
+                .ctl
+                .open
+                .values()
+                .filter(|a| a.session == sid && a.peer == PeerKind::Shared)
+                .count();
+            (guests >= crate::sharing::GUEST_CONTROLS_PER_SESSION).then_some((
+                crate::limits::LimitRefusal::GuestControlsPerSession(
+                    crate::sharing::GUEST_CONTROLS_PER_SESSION as u32,
+                ),
+                "guest control limit",
+            ))
+        } else {
+            let in_session = self
+                .ctl
+                .open
+                .values()
+                .filter(|a| a.session == sid && a.peer != PeerKind::Shared)
+                .count();
+            // The places promised to connections that were let in to open
+            // one are taken.
+            let in_daemon = self.owner_controls() + self.ctl.waiting.len();
+            self.cfg
+                .limits
+                .check_control(in_session, in_daemon)
+                .err()
+                .map(|e| (e, "control limit"))
+        };
+        if let Some((e, what)) = limit {
             self.access(
                 Some(conn),
                 AccessAction::Refused,
                 Some(sid),
-                Some("control limit".into()),
+                Some(what.into()),
             );
             return refuse(self, ErrorCode::Limit, &e.to_string(), about);
         }
@@ -511,6 +599,8 @@ impl Actor {
             floors: HashMap::new(),
             line: VecDeque::new(),
             token: via.as_ref().map(|(name, _, _)| name.clone()),
+            who: self.control_who(&info.peer),
+            no_write,
         };
         let id = att.id;
         // What the connection subscribed to before it had rights is not
@@ -544,6 +634,47 @@ impl Actor {
         true
     }
 
+    /// Who is behind a connection, as the daemon knows it: the account
+    /// name of a peer from another account (from the owner's list), or the
+    /// name the owner gave a paired device in the registry; cleaned and at
+    /// most [`crabitty_session_proto::control::WHO_MAX`] bytes.
+    fn control_who(&self, p: &crabitty_session_transport::PeerInfo) -> Option<String> {
+        let raw = match p.kind {
+            PeerKind::Shared => p.account.clone(),
+            PeerKind::Tls | PeerKind::Broker => {
+                let key = crate::devices::peer_key_id(p)?;
+                self.ports.devices.as_ref()?.device_name(&key)
+            }
+            PeerKind::Local | PeerKind::Ssh => None,
+        }?;
+        let clean =
+            crabitty_session_proto::text::sanitize(&raw, crabitty_session_proto::control::WHO_MAX);
+        (!clean.trim().is_empty()).then_some(clean)
+    }
+
+    /// Whether the writes of control attachment `id` may still be typed:
+    /// always for the owner's own programs and paired devices (their rights
+    /// were fixed at the open); for another account's, only while the list
+    /// in force still gives that account the read-write role and the
+    /// session.
+    ///
+    /// The list's change closes such an attachment in the actor turn that
+    /// applies it (`share_update` rechecks every guest before it returns),
+    /// and the messages of one connection reach the actor in order, so a
+    /// write that comes after the change never finds the attachment open.
+    /// This is a second line behind that, checked when a write arrives and
+    /// again right before its bytes go.
+    pub(super) fn guest_may_still_write(&self, id: u64) -> bool {
+        let Some(att) = self.ctl.open.get(&id) else {
+            return false;
+        };
+        if att.peer != PeerKind::Shared {
+            return true;
+        }
+        att.uid
+            .is_some_and(|uid| self.guest_entry_writes(uid, att.session))
+    }
+
     fn control_log(&self, r: AccessRecord) {
         if let Some(p) = &self.ports.persist {
             p.access(r);
@@ -556,6 +687,16 @@ impl Actor {
     /// refusal given, and the connection is told why and closed; without,
     /// the connection is gone and they are dropped.
     fn control_close(&mut self, id: u64, bye: Option<(ByeReason, Refusal, &'static str)>) {
+        self.control_close_why(id, bye, None);
+    }
+
+    /// [`Self::control_close`], with why it closed for the access log.
+    pub(super) fn control_close_why(
+        &mut self,
+        id: u64,
+        bye: Option<(ByeReason, Refusal, &'static str)>,
+        why: Option<&str>,
+    ) {
         if let Some((_, name, message)) = bye {
             self.calls_refuse_all(id, name, message);
         }
@@ -568,7 +709,7 @@ impl Actor {
         for r in att.sums_due(None) {
             self.control_log(r);
         }
-        self.control_log(att.record(AccessAction::ControlClose, None, ControlAccess::default()));
+        self.control_log(att.record(AccessAction::ControlClose, why, ControlAccess::default()));
         if let Some((reason, _, _)) = bye {
             self.bye(att.conn, reason);
         }
@@ -584,6 +725,31 @@ impl Actor {
         if let Some(id) = self.ctl.by_conn.get(&conn).copied() {
             self.control_close(id, None);
         }
+    }
+
+    /// The session the control attachment of `conn` works on.
+    pub(super) fn control_session(&self, conn: ConnId) -> Option<SessionId> {
+        let id = self.ctl.by_conn.get(&conn)?;
+        self.ctl.open.get(id).map(|a| a.session)
+    }
+
+    /// The owner took the access of the account behind `conn` away (`why`
+    /// is the reason in the access log's words): its control attachment
+    /// closes at once. Every waiting call is answered with a refusal, so a
+    /// write that was not written yet never is (a write is written in one
+    /// piece, so none is cut in half; a run already typed goes on in the
+    /// shell); the close record says why; `Bye Kicked`. `false` when the
+    /// connection holds no control attachment.
+    pub(super) fn control_kick_guest(&mut self, conn: ConnId, why: &str) -> bool {
+        let Some(id) = self.ctl.by_conn.get(&conn).copied() else {
+            return false;
+        };
+        self.control_close_why(
+            id,
+            Some((ByeReason::Kicked, Refusal::Forbidden, ACCESS_TAKEN)),
+            Some(why),
+        );
+        true
     }
 
     /// The session ended: its control attachments close. A control
@@ -678,7 +844,9 @@ impl Actor {
             .is_some_and(|i| i.features & features::CONTROL != 0 && i.peer.kind != PeerKind::Shared)
     }
 
-    fn notice(&self, sid: SessionId) -> ControlMsg {
+    /// The list for a client that is an admin or not (a paired device's
+    /// own name goes to an admin only).
+    fn notice(&self, sid: SessionId, admin: bool) -> ControlMsg {
         ControlMsg::ControlNotice {
             session: sid,
             controls: self
@@ -687,7 +855,7 @@ impl Actor {
                 .values()
                 .filter(|a| a.session == sid)
                 .take(CONTROLS_MAX)
-                .map(Attachment::info)
+                .map(|a| a.info(admin))
                 .collect(),
         }
     }
@@ -712,9 +880,12 @@ impl Actor {
         if to.is_empty() {
             return;
         }
-        let m = self.notice(sid);
+        let (mut admins, mut others) = (None, None);
         for c in to {
-            self.send(c, m.clone());
+            let admin = self.peer_is_admin(c);
+            let slot = if admin { &mut admins } else { &mut others };
+            let m = slot.get_or_insert_with(|| self.notice(sid, admin)).clone();
+            self.send(c, m);
         }
     }
 
@@ -734,7 +905,7 @@ impl Actor {
     /// also when nothing does, since what it knew may be old.
     pub(super) fn control_notice_to(&self, conn: ConnId, sid: SessionId) {
         if self.takes_notice(conn) && !self.is_guest(conn) {
-            self.send(conn, self.notice(sid));
+            self.send(conn, self.notice(sid, self.peer_is_admin(conn)));
         }
     }
 
@@ -810,7 +981,11 @@ impl Actor {
             None => Err((Refusal::Forbidden, NO_ATTACHMENT)),
         };
         let id = match checked {
-            Ok(v) => v,
+            Ok(v) if self.guest_may_still_write(v) => v,
+            Ok(_) => {
+                self.call_error(conn, call, Refusal::Forbidden, ACCESS_TAKEN);
+                return;
+            }
             Err((name, m)) => {
                 self.call_error(conn, call, name, m);
                 return;

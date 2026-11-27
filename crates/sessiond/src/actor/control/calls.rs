@@ -672,7 +672,11 @@ impl Actor {
             None => Err((Refusal::Forbidden, NO_ATTACHMENT)),
         };
         let id = match checked {
-            Ok(v) => v,
+            Ok(v) if self.guest_may_still_write(v) => v,
+            Ok(_) => {
+                self.call_error(conn, call, Refusal::Forbidden, super::ACCESS_TAKEN);
+                return;
+            }
             Err((name, m)) => {
                 self.call_error(conn, call, name, m);
                 return;

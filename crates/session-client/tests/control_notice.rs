@@ -33,6 +33,7 @@ fn info(control: u64) -> ControlInfo {
         opened_ms: 1,
         writes: 2,
         last_write_ms: Some(3),
+        who: None,
     }
 }
 

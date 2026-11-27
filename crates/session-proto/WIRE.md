@@ -412,7 +412,7 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `CommandsReply` | daemon | — |
 | `CallError` | daemon | — |
 | `CallCancel` | a control attachment | none; a call that already answered, or that never existed, is ignored |
-| `ControlOpen` | a connection that has not attached and will not: a local or SSH peer, or a paired device. Once sent, the connection is a control connection for the rest of its life, also when the open was refused | `ControlOpened`, or `Error` about the session with `NotFound`, `Forbidden` (the control calls are turned off, no right is left to grant, or the token shown is unknown, ended, revoked or for another session, or tokens cannot be checked because the daemon's key store is not available; a refused token never falls back to the rights of an open without one), `Limit` (too many control attachments) or `Invalid` (the connection is attached, or already has a control attachment) |
+| `ControlOpen` | a connection that has not attached and will not: a local or SSH peer, a paired device, or a peer from another account (which may not show a token, and reaches only the sessions the owner named for it). Once sent, the connection is a control connection for the rest of its life, also when the open was refused | `ControlOpened`, or `Error` about the session with `NotFound`, `Forbidden` (the control calls are turned off, no right is left to grant, a peer from another account showed a token, or the token shown is unknown, ended, revoked or for another session, or tokens cannot be checked because the daemon's key store is not available; a refused token never falls back to the rights of an open without one), `Limit` (too many control attachments; the attachments of peers from other accounts have a limit of their own, 8 on one session, and take none of the owner's places) or `Invalid` (the connection is attached, or already has a control attachment) |
 | `ControlOpened` | daemon | — |
 | `PaneSend` | a control attachment holding `write`, for a pane of its own session; at most 2 a second on average, 20 at once. The bytes are written at once; nobody is asked. The writes of one control attachment are made in the order they came: one waits until the one before it was written or refused | `PaneSent`, or `CallError` with `forbidden` (no right to write), `limited` (over the rate), `limit` (too many calls pending), `not_found` (no such pane in its session; a pane of another session answers the same), `pane_exited`, `cancelled`, `invalid` (a paste that is not UTF-8, or the pane's program changed whether it takes bracketed paste while the write waited for the access log) or `failed` (the access log did not take the record within 2 seconds; nothing was written) |
 | `PaneSent` | daemon | — |
@@ -493,31 +493,43 @@ until somebody places it.
 
 - Its `ServerHello` has `admin = false`, and of the features it asked for
   it is granted at most `ZSTD`, `IMAGES`, `SCREEN_MODE`, `INPUT_ACKS`,
-  `TRAY_PREVIEW`, `INDEPENDENT_VIEW` and `COMMANDS`. A message of any
+  `TRAY_PREVIEW`, `INDEPENDENT_VIEW`, `COMMANDS`, `CONTROL` and `ROSTER`. A message of any
   other feature is, as for every client, a message of a feature that was
   not negotiated: a protocol error.
 - It may send `Ping`, `Pong`, `Bye`, `Error`, `ListSessions`, `Attach`,
   `Detach`, `Intent`, `ClientArea`, `Presence`, `ViewMode`,
   `IndependentFocus`, `Subscribe`, `Unsubscribe`, `Ack`, `HistoryRequest`,
-  `ResyncRequest`, `BlobRequest`, `CommandsRequest` and, on lane 1,
-  `Input`. Any other client kind is answered `Error{Forbidden}` and the
+  `ResyncRequest`, `BlobRequest`, `CommandsRequest`, `ControlOpen`,
+  `PaneSend`, `PaneCapture`, `PaneRead`, `PaneWait`, `PaneRun`,
+  `CallCancel` and, on lane 1, `Input`. It never sends `ControlKick`,
+  `EventsSubscribe` or a token request. Once it sent `ControlOpen`, the
+  short list of a control connection applies on top: what is on both. Any other client kind is answered `Error{Forbidden}` and the
   connection stays open; more than ten such answers within one second
   close it as a protocol error.
 - Of the intents it may send every one except `RenameSession` and
   `SetSizePolicy`, when it may write.
 - It is sent `ServerHello`, `Refused`, `Ping`, `Pong`, `Bye`, `Error`,
   `SessionList`, `Attached`, `LayoutUpdate`, `SessionSize`, `PaneMeta`,
-  `TrayPreview`, `IntentResult`, `CommandsReply`, `CallError`, and
-  everything of lanes 2 and 3. It is never sent a clipboard request, a
-  notification, a confirmation, an event or anything of lane 4.
+  `TrayPreview`, `IntentResult`, `CommandsReply`, `CallError`,
+  `ControlOpened`, `PaneSent`, `PaneCaptured`, `PaneRows`, `PaneWaited`,
+  `PaneRan`, `Roster`, and everything of lanes 2 and 3. It is never sent a
+  clipboard request, a notification, a confirmation, an event, the list
+  of programs that control a session, a token or anything of lane 4.
 - It sees the sessions the owner named for it and no others. `SessionList`
   holds only those; a name, an id or a prefix that leads anywhere else is
   answered `Error{NotFound}` with the same message as a session that does
   not exist. A dormant session and a session that mirrors a tmux server
   are never among them. When a rename takes a session out of what a
   connected guest may see, the guest gets `Bye` with reason `Kicked`.
+- Its control attachment gets at most the two reads when the owner let
+  it in read-only, and at most what the owner's programs get without a
+  token when read-write. When the owner takes the account off the list,
+  lowers its role or takes the session out of what it may see, the
+  connection is closed at once: calls still waiting are answered
+  `CallError` with `forbidden`, nothing that was not written yet is
+  written, and then `Bye` with reason `Kicked`.
 
-None of this adds a kind or a feature bit.
+None of this adds a kind or a feature bit (`ControlTransport` has a variant for it).
 
 ## 5. Receiver caps and actions (spec 6.13)
 
@@ -712,8 +724,8 @@ in `TokenMinted`, and never logged.
 - `TextScope`: 0 `New` (what is written after the call arrived, a wrapped line read as one), 1 `Screen` (the screen shown, now and after each change)
 - `WaitResult`: 0 `Prompt`, 1 `CommandEnded(CommandRec)`, 2 `Text(row: u64)` (the row id where the text starts), 3 `Silence(quiet_ms: u64)`, 4 `Exit(code: Option<i32>)`, 5 `TimedOut`
 - `OutputPartial`: 0 `AltScreen`, 1 `Evicted`, 2 `Erased`, 3 `Untracked`
-- `ControlTransport`: 0 `Local`, 1 `Ssh`, 2 `Tls`, 3 `Broker`
-- `ControlInfo`: `control: u64`, `label: String` (≤ 64; the caller's own words about itself, shown as a claim), `pid: Option<u32>`, `uid: Option<u32>` (both read from a local connection by the daemon), `transport: ControlTransport`, `rights: Rights`, `token: Option<String>` (≤ 64; a token's name, never the token), `opened_ms: u64`, `writes: u32`, `last_write_ms: Option<u64>`
+- `ControlTransport`: 0 `Local`, 1 `Ssh`, 2 `Tls`, 3 `Broker`, 4 `Shared` (a peer from another account of the machine, through the shared socket)
+- `ControlInfo`: `control: u64`, `label: String` (≤ 64; the caller's own words about itself, shown as a claim), `pid: Option<u32>`, `uid: Option<u32>` (both read from a local connection by the daemon), `transport: ControlTransport`, `rights: Rights`, `token: Option<String>` (≤ 64; a token's name, never the token), `opened_ms: u64`, `writes: u32`, `last_write_ms: Option<u64>`, `who: Option<String>` (≤ 64; who is at the other end as the daemon knows it, not a claim: the account's name from the owner's allow list for `Shared`, the device's name as the owner named it for `Tls` and `Broker`, which only a client that is an admin is sent; else none)
 
 **Sharing** (feature `SHARING`). The owner of a daemon may let other
 accounts of the same machine attach through a second socket. What the

@@ -17,7 +17,8 @@ use crabitty_sessiond::intents::guest_intent_allowed;
 mod samples;
 
 /// What a guest may send: the requests of a client that watches and types
-/// in the session it was given, and nothing that manages the daemon.
+/// in the session it was given, the control calls on that session (with
+/// its entry's role as their ceiling), and nothing that manages the daemon.
 const MAY_SEND: &[&str] = &[
     "Ping",
     "Pong",
@@ -39,6 +40,15 @@ const MAY_SEND: &[&str] = &[
     "BlobRequest",
     "CommandsRequest",
     "Input",
+    // Moved here on 2026-11-27: a program of a listed account reads and
+    // (read-write) types through the control calls, as its client could.
+    "ControlOpen",
+    "PaneSend",
+    "PaneCapture",
+    "PaneRead",
+    "PaneWait",
+    "PaneRun",
+    "CallCancel",
 ];
 
 /// What a guest may not send.
@@ -164,18 +174,11 @@ const MAY_NOT_SEND: &[&str] = &[
     "Nowhere",
     "CommandsReply",
     "CallError",
-    "CallCancel",
-    "ControlOpen",
     "ControlOpened",
-    "PaneSend",
     "PaneSent",
-    "PaneCapture",
     "PaneCaptured",
-    "PaneRead",
     "PaneRows",
-    "PaneWait",
     "PaneWaited",
-    "PaneRun",
     "PaneRan",
     "ControlNotice",
     "ControlKick",
@@ -220,6 +223,14 @@ const IS_SENT: &[&str] = &[
     // Who is attached to its session, the owner's devices under the
     // owner's name.
     "Roster",
+    // Moved here on 2026-11-27: the answers to its own control open and
+    // calls.
+    "ControlOpened",
+    "PaneSent",
+    "PaneCaptured",
+    "PaneRows",
+    "PaneWaited",
+    "PaneRan",
     "Snapshot",
     "Output",
     "PaneGone",
@@ -357,17 +368,11 @@ const IS_NEVER_SENT: &[&str] = &[
     "CommandsRequest",
     "CallCancel",
     "ControlOpen",
-    "ControlOpened",
     "PaneSend",
-    "PaneSent",
     "PaneCapture",
-    "PaneCaptured",
     "PaneRead",
-    "PaneRows",
     "PaneWait",
-    "PaneWaited",
     "PaneRun",
-    "PaneRan",
     "ControlNotice",
     "ControlKick",
     "TokenMint",
@@ -481,20 +486,23 @@ fn a_control_connection_may_send_the_short_list_and_nothing_else() {
         allowed += usize::from(listed);
     }
     assert_eq!(allowed, CONTROL_MAY_SEND.len(), "a listed name has no kind");
-    // What a peer from another account may not do, it may not do through
-    // a control connection either: it can send none of the kinds that
-    // open or use one.
-    for name in [
-        "ControlOpen",
-        "PaneSend",
-        "PaneCapture",
-        "PaneRead",
-        "PaneWait",
-        "PaneRun",
-        "CallCancel",
-        "ControlKick",
-    ] {
+    // A guest's control connection may send what is on both lists. Of the
+    // control connection's list, a guest may not subscribe to events (it is
+    // sent none); everything else of it is on the guest's list.
+    for name in CONTROL_MAY_SEND {
+        assert_eq!(
+            MAY_SEND.contains(name),
+            *name != "EventsSubscribe",
+            "{name}"
+        );
+    }
+    // What a guest may never do through the calls: disconnect a program,
+    // see the programs, use a token.
+    for name in ["ControlKick", "TokenMint", "TokenList", "TokenRevoke"] {
         assert!(MAY_NOT_SEND.contains(&name), "{name}");
+    }
+    for name in ["ControlNotice", "TokenMinted", "TokenListed", "EventNotice"] {
+        assert!(IS_NEVER_SENT.contains(&name), "{name}");
     }
 }
 
@@ -510,6 +518,13 @@ fn the_two_directions_fit_together() {
         ("BlobRequest", "BlobChunk"),
         ("CommandsRequest", "CommandsReply"),
         ("Ping", "Pong"),
+        ("ControlOpen", "ControlOpened"),
+        ("PaneSend", "PaneSent"),
+        ("PaneCapture", "PaneCaptured"),
+        ("PaneRead", "PaneRows"),
+        ("PaneWait", "PaneWaited"),
+        ("PaneRun", "PaneRan"),
+        ("CallCancel", "CallError"),
     ] {
         assert!(MAY_SEND.contains(&request), "{request}");
         assert!(IS_SENT.contains(&answer), "{answer}");

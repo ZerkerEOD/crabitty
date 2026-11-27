@@ -10,7 +10,7 @@ use std::time::Duration;
 use crabitty_session_proto::Message;
 use crabitty_session_proto::command::Refusal;
 use crabitty_session_proto::control::{
-    CaptureWhat, ControlInfo, ReadCursor, Rights, RowText, SendMode,
+    CaptureWhat, ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode,
 };
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
@@ -23,6 +23,7 @@ use crabitty_session_proto::msg::{
 
 use crabitty_notify::{Event, EventKind, EventLimits};
 
+use super::{ACCESS_TAKEN, GUEST_TOKEN};
 use crate::actor::Ports;
 use crate::control::{ControlSettings, TestWaits};
 use crate::msg::{AccessAction, AccessRecord, ActorMsg, Handed, LaunchFacts, Persist};
@@ -691,11 +692,38 @@ fn a_paired_device_types_only_as_an_admin_and_reads_either_way() {
     let plain = device(false);
     let (_, rights, _) = open_with(&plain, "work", ALL, "phone").unwrap();
     assert_eq!(rights, Rights(Rights::READS));
+    // Refused with the reason, not only the name.
     assert_eq!(
-        refusal(send(&plain, p, SendMode::Raw, b"x")),
-        Refusal::Forbidden
+        send(&plain, p, SendMode::Raw, b"x"),
+        Err((
+            Refusal::Forbidden,
+            crate::control::NO_WRITE_DEVICE.to_owned()
+        ))
     );
     capture(&plain, p, CaptureWhat::Screen).unwrap();
+    // The same device through the relay reads only too.
+    let relayed = td.connect_with(
+        ClientKind::Ctl,
+        features::OFFERED,
+        PeerInfo {
+            kind: PeerKind::Broker,
+            admin: false,
+            pid: None,
+            uid: None,
+            bridge_addr: None,
+            device: None,
+            role_ceiling: Role::ReadWrite,
+            scope: Scope::All,
+            account: None,
+        },
+    );
+    let (_, rights, _) = open_with(&relayed, "work", ALL, "phone").unwrap();
+    assert_eq!(rights, Rights(Rights::READS));
+    assert_eq!(
+        refusal(send(&relayed, p, SendMode::Raw, b"x")),
+        Refusal::Forbidden
+    );
+    assert!(td.scripts().written(p).is_empty());
     let admin = device(true);
     let (_, rights, _) = open_with(&admin, "work", ALL, "laptop").unwrap();
     assert_eq!(rights, Rights::ALL);
@@ -1421,3 +1449,473 @@ fn control_settings_reloaded_while_the_daemon_starts_are_not_lost() {
 mod calls;
 mod plugin;
 mod tokens;
+
+// ------------------------------------------------ another account's program
+
+use crabitty_config::sharing::{AccountState, ResolvedAccount, ShareRole};
+use crabitty_session_transport::{PeerInfo, PeerKind, Scope};
+
+/// The account of the guests below.
+const DANA: u32 = 61_101;
+
+/// The owner's list in force becomes: `dana` with `role` and, if given,
+/// these sessions; applied when the next message of `c` is answered.
+fn list(td: &TestDaemon, c: &TestConn, entry: Option<(ShareRole, Option<&[&str]>)>) {
+    let resolved = entry
+        .map(|(role, sessions)| ResolvedAccount {
+            user: "dana".into(),
+            uid: Some(DANA),
+            role,
+            sessions: sessions.map(|s| s.iter().map(|n| (*n).to_owned()).collect()),
+            state: AccountState::Active,
+        })
+        .into_iter()
+        .collect();
+    td.handle()
+        .post(ActorMsg::Sharing(crate::sharing::ListUpdate {
+            seq: crate::sharing::next_seq(),
+            refresh: false,
+            accounts: Vec::new(),
+            resolved,
+        }));
+    ping(c);
+}
+
+/// Waits until the actor answered everything `c` sent before.
+fn ping(c: &TestConn) {
+    let nonce = u64::from(next_call());
+    c.send(ControlMsg::Ping { nonce });
+    c.expect(
+        "Pong",
+        |m| matches!(m, ControlMsg::Pong { nonce: n } if *n == nonce),
+    );
+}
+
+/// A connection of `dana` as the shared socket's accept path makes it,
+/// with the features a guest's hello ends with (the control calls among
+/// them). Its transport's copy of the role is `role`.
+fn dana(td: &TestDaemon, role: Role) -> TestConn {
+    let c = td.connect_with(
+        ClientKind::Ctl,
+        features::OFFERED & crate::conn::GUEST_FEATURES,
+        PeerInfo {
+            kind: PeerKind::Shared,
+            admin: false,
+            pid: Some(4242),
+            uid: Some(DANA),
+            bridge_addr: None,
+            device: None,
+            role_ceiling: role,
+            scope: Scope::All,
+            account: Some("dana".into()),
+        },
+    );
+    ping(&c);
+    c
+}
+
+fn guest_daemon(entry: (ShareRole, Option<&[&str]>)) -> (TestDaemon, Arc<Log>, TestConn) {
+    let (td, log) = daemon(true);
+    let owner = td.connect();
+    list(&td, &owner, Some(entry));
+    (td, log, owner)
+}
+
+fn run_call(c: &TestConn, pane: PaneId, command: &str) -> Result<ControlMsg, (Refusal, String)> {
+    let call = next_call();
+    c.send(ControlMsg::PaneRun {
+        call,
+        pane,
+        command: command.into(),
+        timeout_ms: 1000,
+        max_output: 0,
+    });
+    match c.expect("the answer to the run", |m| {
+        matches!(m,
+            ControlMsg::PaneRan { call: n, .. } | ControlMsg::CallError { call: n, .. } if *n == call)
+    }) {
+        ControlMsg::CallError { name, message, .. } => Err((name, message)),
+        other => Ok(other),
+    }
+}
+
+/// The error of an open, or a panic.
+fn open_error(c: &TestConn, target: SessionTarget, token: Option<[u8; 32]>) -> ControlMsg {
+    c.send(ControlMsg::ControlOpen {
+        session: target,
+        token: token.map(crabitty_session_proto::token::TokenValue::from_bytes),
+        want: Rights::ALL,
+        label: "probe".into(),
+    });
+    c.expect("the refusal of the open", |m| {
+        matches!(
+            m,
+            ControlMsg::ControlOpened { .. } | ControlMsg::Error { .. }
+        )
+    })
+}
+
+#[test]
+fn a_read_write_account_types_into_its_sessions_and_is_logged_by_name() {
+    let (td, log, _owner) = guest_daemon((ShareRole::ReadWrite, Some(&["work"])));
+    let (_, p) = detached(&td, "work");
+    let g = dana(&td, Role::ReadWrite);
+    let (_, rights, _) = open_with(&g, "work", ALL, "script").unwrap();
+    // What the owner's programs get without a token, never more.
+    assert_eq!(rights, Rights::ALL);
+    assert_eq!(send(&g, p, SendMode::Raw, b"ls\r"), Ok(3));
+    assert_eq!(written(&td, p, 3), b"ls\r");
+    capture(&g, p, CaptureWhat::Screen).unwrap();
+    // The records name the account; the transport is the shared socket.
+    let opens = log.of(AccessAction::ControlOpen);
+    let (r, _) = opens.last().unwrap();
+    assert_eq!(
+        (r.transport, r.uid, r.detail.as_deref()),
+        (PeerKind::Shared, Some(DANA), Some("dana"))
+    );
+    let sends = log.of(AccessAction::ControlSend);
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].0.detail.as_deref(), Some("dana"));
+    assert_eq!(sends[0].0.uid, Some(DANA));
+}
+
+#[test]
+fn a_read_only_account_reads_and_is_refused_every_write_for_its_role() {
+    let (td, log, _owner) = guest_daemon((ShareRole::ReadOnly, None));
+    let (_, p) = detached(&td, "work");
+    let g = dana(&td, Role::ReadOnly);
+    let (_, rights, _) = open_with(&g, "work", ALL, "script").unwrap();
+    assert_eq!(rights, Rights(Rights::READS));
+    let why = crate::control::NO_WRITE_GUEST.to_owned();
+    assert_eq!(
+        send(&g, p, SendMode::Raw, b"x"),
+        Err((Refusal::Forbidden, why.clone()))
+    );
+    assert_eq!(
+        run_call(&g, p, "ls").unwrap_err(),
+        (Refusal::Forbidden, why)
+    );
+    assert!(td.scripts().written(p).is_empty());
+    assert!(log.of(AccessAction::ControlSend).is_empty());
+    // The reading calls work: the screen, earlier rows, command records,
+    // a wait.
+    capture(&g, p, CaptureWhat::Screen).unwrap();
+    capture(&g, p, CaptureWhat::Tail { rows: 5 }).unwrap();
+    let call = next_call();
+    g.send(ControlMsg::CommandsRequest {
+        call,
+        pane: p,
+        after: 0,
+        max: 8,
+    });
+    assert!(matches!(answer(&g, call), ControlMsg::CommandsReply { .. }));
+    let call = next_call();
+    g.send(ControlMsg::PaneWait {
+        call,
+        pane: p,
+        until: vec![crabitty_session_proto::control::WaitFor::Silence { ms: 250 }],
+        timeout_ms: 5000,
+    });
+    let got = g.expect("the wait's answer", |m| {
+        matches!(m, ControlMsg::PaneWaited { call: n, .. } | ControlMsg::CallError { call: n, .. } if *n == call)
+    });
+    assert!(matches!(got, ControlMsg::PaneWaited { .. }), "{got:?}");
+}
+
+#[test]
+fn a_session_outside_the_scope_answers_as_one_that_does_not_exist() {
+    let (td, _log, _owner) = guest_daemon((ShareRole::ReadWrite, Some(&["work"])));
+    let (build, _) = detached(&td, "build");
+    let _ = detached(&td, "work");
+    let g = dana(&td, Role::ReadWrite);
+    let missing = open_error(&g, SessionTarget::Name("nosuch".into()), None);
+    for target in [
+        SessionTarget::Name("build".into()),
+        SessionTarget::Name("bu".into()),
+        SessionTarget::Id(build),
+    ] {
+        assert_eq!(open_error(&g, target, None), missing);
+    }
+    assert!(matches!(
+        missing,
+        ControlMsg::Error {
+            code: ErrorCode::NotFound,
+            about: ErrorAbout::Request,
+            ..
+        }
+    ));
+    // The session it was given opens.
+    open_with(&g, "work", ALL, "").unwrap();
+}
+
+#[test]
+fn a_token_on_another_accounts_connection_is_refused_before_anything_else() {
+    let (td, log, _owner) = guest_daemon((ShareRole::ReadWrite, None));
+    let _ = detached(&td, "work");
+    let g = dana(&td, Role::ReadWrite);
+    // Before the session is looked at: a session that does not exist gets
+    // the same answer as one that does.
+    for target in ["work", "nosuch"] {
+        let m = open_error(&g, SessionTarget::Name(target.into()), Some([7; 32]));
+        let ControlMsg::Error { code, message, .. } = m else {
+            panic!("{m:?}")
+        };
+        assert_eq!(code, ErrorCode::Forbidden);
+        assert_eq!(message, GUEST_TOKEN);
+    }
+    assert!(log.of(AccessAction::ControlOpen).is_empty());
+    // And a guest makes, lists and ends no token.
+    for m in [
+        ControlMsg::TokenList,
+        ControlMsg::TokenRevoke { name: "ci".into() },
+        ControlMsg::TokenMint {
+            name: "mine".into(),
+            rights: Rights::ALL,
+            session: None,
+            life_s: 60,
+        },
+    ] {
+        g.send(m);
+        let got = g.expect("a refusal", |m| matches!(m, ControlMsg::Error { .. }));
+        assert!(
+            matches!(&got, ControlMsg::Error { code: ErrorCode::Forbidden, message, .. }
+                if message == crate::conn::GUEST_REFUSED),
+            "{got:?}"
+        );
+    }
+}
+
+#[test]
+fn what_another_accounts_control_connection_may_never_do() {
+    let (td, _log, owner) = guest_daemon((ShareRole::ReadWrite, Some(&["work"])));
+    let _ = session(&owner, "work");
+    let g = dana(&td, Role::ReadWrite);
+    let (id, _, _) = open_with(&g, "work", ALL, "script").unwrap();
+    // The owner's window lists it, by the account's name.
+    let listed = owner.expect(
+        "the list",
+        |m| matches!(m, ControlMsg::ControlNotice { controls, .. } if !controls.is_empty()),
+    );
+    let ControlMsg::ControlNotice { controls, .. } = listed else {
+        unreachable!()
+    };
+    let me = controls.iter().find(|c| c.control == id).unwrap();
+    assert_eq!(
+        (me.transport, me.who.as_deref()),
+        (ControlTransport::Shared, Some("dana"))
+    );
+    // It disconnects no program, subscribes to no event, starts no
+    // session, sends no intent (a control connection sends none), and is
+    // never told who controls the session.
+    let (other, r) = open_on(&td, "work", Rights::READS);
+    let (other_id, _, _) = r.unwrap();
+    for m in [
+        ControlMsg::ControlKick { control: other_id },
+        ControlMsg::EventsSubscribe { filter: vec![] },
+        ControlMsg::NewSession {
+            name: Some("mine".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: None,
+        },
+        ControlMsg::Intent {
+            id: 1,
+            rev: 0,
+            intent: crabitty_session_proto::intent::Intent::Equalize {
+                tab: crabitty_session_proto::ids::TabId(1),
+            },
+        },
+    ] {
+        g.send(m);
+        let got = g.expect("a refusal", |m| matches!(m, ControlMsg::Error { .. }));
+        assert!(
+            matches!(
+                &got,
+                ControlMsg::Error {
+                    code: ErrorCode::Forbidden,
+                    ..
+                }
+            ),
+            "{got:?}"
+        );
+    }
+    assert!(!other.closed_within(QUIET));
+    let seen = g.drain(QUIET);
+    assert!(notices(&seen).is_empty(), "{seen:?}");
+}
+
+#[test]
+fn taking_an_accounts_access_away_closes_its_control_connection_and_says_why() {
+    for (change, why) in [
+        (None, "dana: removed from the list"),
+        (Some((ShareRole::ReadOnly, None)), "dana: role lowered"),
+        (
+            Some((ShareRole::ReadWrite, Some(&["build"][..]))),
+            "dana: out of scope after a change of the list",
+        ),
+    ] {
+        let (td, log, owner) = guest_daemon((ShareRole::ReadWrite, None));
+        let (_, p) = detached(&td, "work");
+        let _ = detached(&td, "build");
+        let g = dana(&td, Role::ReadWrite);
+        let (id, _, _) = open_with(&g, "work", ALL, "script").unwrap();
+        // A wait in flight is answered, not dropped.
+        let call = next_call();
+        g.send(ControlMsg::PaneWait {
+            call,
+            pane: p,
+            until: vec![crabitty_session_proto::control::WaitFor::Text {
+                text: "never".into(),
+                scope: crabitty_session_proto::control::TextScope::New,
+            }],
+            timeout_ms: 60_000,
+        });
+        ping(&g);
+        list(&td, &owner, change);
+        let got = answer(&g, call);
+        assert!(
+            matches!(&got, ControlMsg::CallError { name: Refusal::Forbidden, message, .. }
+                if message == ACCESS_TAKEN),
+            "{why}: {got:?}"
+        );
+        g.expect("Bye", |m| {
+            matches!(
+                m,
+                ControlMsg::Bye {
+                    reason: ByeReason::Kicked
+                }
+            )
+        });
+        assert!(g.closed_within(Duration::from_secs(5)), "{why}");
+        let closes = log.of(AccessAction::ControlClose);
+        let (r, _) = closes
+            .iter()
+            .find(|(r, _)| r.control.as_ref().unwrap().control == id)
+            .expect("the close record");
+        assert_eq!(r.detail.as_deref(), Some(why));
+        assert_eq!(r.uid, Some(DANA));
+    }
+}
+
+#[test]
+fn a_write_that_waits_for_the_log_is_never_typed_once_access_is_gone() {
+    let (td, log, owner) = guest_daemon((ShareRole::ReadWrite, None));
+    let (_, p) = detached(&td, "work");
+    let g = dana(&td, Role::ReadWrite);
+    open_with(&g, "work", ALL, "script").unwrap();
+    log.full.store(true, Ordering::Release);
+    let first = next_call();
+    g.send(ControlMsg::PaneSend {
+        call: first,
+        pane: p,
+        mode: SendMode::Raw,
+        bytes: b"rm -rf build\r".to_vec(),
+    });
+    // A second write waits behind the first.
+    let second = next_call();
+    g.send(ControlMsg::PaneSend {
+        call: second,
+        pane: p,
+        mode: SendMode::Raw,
+        bytes: b"y\r".to_vec(),
+    });
+    ping(&g);
+    list(&td, &owner, None);
+    for call in [first, second] {
+        let got = answer(&g, call);
+        assert!(
+            matches!(&got, ControlMsg::CallError { name: Refusal::Forbidden, message, .. }
+                if message == ACCESS_TAKEN),
+            "{got:?}"
+        );
+    }
+    log.full.store(false, Ordering::Release);
+    std::thread::sleep(QUIET);
+    assert!(td.scripts().written(p).is_empty());
+    // The write whose bytes were built is on the record as refused.
+    let refused = log.of(AccessAction::ControlRefused);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].0.detail.as_deref(), Some("dana: forbidden"));
+}
+
+#[test]
+fn the_list_changes_before_a_later_write_of_the_account_is_looked_at() {
+    // Both messages are on the actor's queue, the list's first: the
+    // connection is closed in the turn that applies the list, so the write
+    // never finds an open attachment (`guest_may_still_write`).
+    let (td, log, _owner) = guest_daemon((ShareRole::ReadWrite, None));
+    let (_, p) = detached(&td, "work");
+    let g = dana(&td, Role::ReadWrite);
+    open_with(&g, "work", ALL, "script").unwrap();
+    td.handle()
+        .post(ActorMsg::Sharing(crate::sharing::ListUpdate {
+            seq: crate::sharing::next_seq(),
+            refresh: false,
+            accounts: Vec::new(),
+            resolved: vec![ResolvedAccount {
+                user: "dana".into(),
+                uid: Some(DANA),
+                role: ShareRole::ReadOnly,
+                sessions: None,
+                state: AccountState::Active,
+            }],
+        }));
+    g.send(ControlMsg::PaneSend {
+        call: next_call(),
+        pane: p,
+        mode: SendMode::Raw,
+        bytes: b"x".to_vec(),
+    });
+    g.expect("Bye", |m| {
+        matches!(
+            m,
+            ControlMsg::Bye {
+                reason: ByeReason::Kicked
+            }
+        )
+    });
+    assert!(g.closed_within(Duration::from_secs(5)));
+    std::thread::sleep(QUIET);
+    assert!(td.scripts().written(p).is_empty());
+    assert!(log.of(AccessAction::ControlSend).is_empty());
+}
+
+#[test]
+fn other_accounts_have_their_own_control_pool() {
+    let (td, log, _owner) = guest_daemon((ShareRole::ReadOnly, None));
+    let _ = detached(&td, "work");
+    // A guest connection never uses the door past the client limit; the
+    // guests' own connection limit (4 an account) would refuse a fifth
+    // connection of dana, so each attachment here is of an account of its
+    // own.
+    let mut guests = Vec::new();
+    for _ in 0..crate::sharing::GUEST_CONTROLS_PER_SESSION {
+        let g = td.connect_guest(ClientKind::Ctl, Role::ReadOnly, &["work"]);
+        ping(&g);
+        open_with(&g, "work", Rights::READS, "").unwrap();
+        guests.push(g);
+    }
+    let late = td.connect_guest(ClientKind::Ctl, Role::ReadOnly, &["work"]);
+    ping(&late);
+    let (code, message) = open_with(&late, "work", Rights::READS, "").unwrap_err();
+    assert_eq!(code, ErrorCode::Limit);
+    assert_eq!(
+        message,
+        crate::limits::LimitRefusal::GuestControlsPerSession(8).to_string()
+    );
+    assert!(message.contains('8'), "{message}");
+    assert!(
+        log.of(AccessAction::Refused)
+            .iter()
+            .any(|(r, _)| { r.detail.as_deref() == Some("guest control limit") })
+    );
+    // The owner's programs find every place of their own pool.
+    let mut mine = Vec::new();
+    for _ in 0..8 {
+        let (c, r) = open_on(&td, "work", Rights::READS);
+        r.unwrap();
+        mine.push(c);
+    }
+    let (_, r) = open_on(&td, "work", Rights::READS);
+    assert_eq!(r.unwrap_err().0, ErrorCode::Limit);
+}
