@@ -120,7 +120,9 @@ This needs Hyprland 0.56 or newer.
 - A maximised or full screen window gets its workspace and is maximised or full screen again.
   Hyprland tells every application that each of its windows is maximised, so Crabitty asks
   Hyprland itself whether a window is maximised, and asks Hyprland, not the toolkit, to
-  maximise it again.
+  maximise it again. With `restore.placement = "state"` Crabitty does not talk to Hyprland, so
+  there a window that was maximised comes back not maximised. A full screen window is full
+  screen again with either value.
 
 A window opens on its own workspace straight away: before it appears, Crabitty gives it a
 first title of its own (the program's name and a random string), and adds a rule to Hyprland
@@ -302,7 +304,7 @@ With both set to `"off"`, Crabitty keeps no list of its windows at all. With one
 | Value | What comes back |
 |---|---|
 | `"full"` | The size, whether the window was maximised or full screen, the monitor of a full screen window, and where the desktop allows it the workspace and the position. This is the default. |
-| `"state"` | The size and whether the window was maximised or full screen. Crabitty does not talk to the desktop about workspaces. |
+| `"state"` | The size and whether the window was maximised or full screen. Crabitty does not talk to the desktop about workspaces. On Hyprland a maximised window comes back not maximised with this value. |
 | `"off"` | Nothing. Every window opens at the configured size. |
 
 A change to `restore.placement` in the configuration file takes effect at once.

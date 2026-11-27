@@ -424,6 +424,10 @@ pub struct Ticket {
     /// The rule that waits for this window, for an adapter that set one
     /// before the window showed.
     pub(crate) rule: Option<usize>,
+    /// The first title of a window that has a rule: the desktop announces
+    /// the window with it, which tells it from another window of this
+    /// process that opens in the meantime.
+    pub(crate) first_title: Option<String>,
     /// The title of a window that is on screen already, within
     /// [`MAX_TITLE_BYTES`].
     pub(crate) title_now: Option<String>,
@@ -437,6 +441,7 @@ impl Ticket {
             since: w.since,
             mapped: w.mapped,
             rule: None,
+            first_title: None,
             title_now: w
                 .title_now
                 .clone()

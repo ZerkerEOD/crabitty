@@ -974,8 +974,8 @@ impl Desk {
     }
 
     /// Tells the listeners about a new window, as the desktop does when
-    /// it maps one.
-    fn announce(&self, address: u64) {
+    /// it maps one: with the title the window has then.
+    fn announce(&self, address: u64, title: &str) {
         let mut w = self.world();
         let workspace = w
             .windows
@@ -983,7 +983,9 @@ impl Desk {
             .find(|x| x.address == address)
             .map_or(OPEN_WORKSPACE, |x| x.workspace);
         if w.manner != Manner::Silent {
-            w.emit(&format!("openwindow>>{address:x},{workspace},{APP_ID},sh"));
+            w.emit(&format!(
+                "openwindow>>{address:x},{workspace},{APP_ID},{title}"
+            ));
         }
     }
 
@@ -1053,7 +1055,7 @@ impl Seat {
             say(&l, "first_title", &title);
             let address = s.desk.open(&title);
             s.bound.borrow_mut().push((shell.clone(), address));
-            s.desk.announce(address);
+            s.desk.announce(address, &title);
         }));
         Some(seat)
     }

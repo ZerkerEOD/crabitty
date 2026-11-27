@@ -127,6 +127,8 @@ pub enum Event<'a> {
         address: u64,
         /// Its class (the application id on Wayland).
         class: &'a str,
+        /// Its title when it opened: whatever the program in it set.
+        title: &'a str,
     },
     /// A window closed.
     Closed {
@@ -165,12 +167,17 @@ pub fn event(line: &str) -> Option<Event<'_>> {
     match name {
         "openwindow" => {
             // Address, workspace name, class, title. The title comes last
-            // and is not looked at.
+            // and may hold commas of its own.
             let mut parts = data.splitn(4, ',');
             let address = address(parts.next()?)?;
             let _workspace = parts.next()?;
             let class = parts.next()?;
-            Some(Event::Opened { address, class })
+            let title = parts.next().unwrap_or("");
+            Some(Event::Opened {
+                address,
+                class,
+                title,
+            })
         }
         "closewindow" => Some(Event::Closed {
             address: address(data)?,
@@ -869,14 +876,16 @@ mod tests {
             event("openwindow>>55d4c0a1b2c0,3,test.app.Terminal,a title, with commas"),
             Some(Event::Opened {
                 address: 0x55d4_c0a1_b2c0,
-                class: "test.app.Terminal"
+                class: "test.app.Terminal",
+                title: "a title, with commas"
             })
         );
         assert_eq!(
             event("openwindow>>0x10,special:pad,other,"),
             Some(Event::Opened {
                 address: 0x10,
-                class: "other"
+                class: "other",
+                title: ""
             })
         );
         assert_eq!(

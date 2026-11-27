@@ -50,6 +50,17 @@ const MAX_CANDIDATES: usize = 16;
 /// How long an `openwindow` event that nobody asked about is kept.
 const CANDIDATE_AGE: Duration = Duration::from_secs(10);
 
+/// A window of this application the desktop said has opened.
+#[derive(Debug)]
+struct Candidate {
+    address: u64,
+    seen: Instant,
+    /// The title it opened with, kept only when it could be the first
+    /// title of a window that has a rule ([`rule_title_ok`]): any other
+    /// title is the word of the program in the window and is not needed.
+    title: Option<String>,
+}
+
 /// The number of rule names the adapter takes turns with.
 const RULES: usize = 8;
 
@@ -81,7 +92,7 @@ pub(crate) struct Hyprland {
     /// How many windows in a row did not announce themselves in time.
     missed: u8,
     off: bool,
-    candidates: VecDeque<(u64, Instant)>,
+    candidates: VecDeque<Candidate>,
     bound: Vec<Bound>,
     /// An event said that a bound window may sit elsewhere or have
     /// another state without naming what changed: the list is read again
@@ -360,19 +371,27 @@ impl Hyprland {
             self.on_event(line, now);
         }
         self.candidates
-            .retain(|(_, seen)| now.duration_since(*seen) < CANDIDATE_AGE);
+            .retain(|c| now.duration_since(c.seen) < CANDIDATE_AGE);
     }
 
     fn on_event(&mut self, line: &str, now: Instant) {
         match reply::event(line) {
-            Some(Event::Opened { address, class }) if class == self.app_id => {
+            Some(Event::Opened {
+                address,
+                class,
+                title,
+            }) if class == self.app_id => {
                 if self.candidates.len() >= MAX_CANDIDATES {
                     self.candidates.pop_front();
                 }
-                self.candidates.push_back((address, now));
+                self.candidates.push_back(Candidate {
+                    address,
+                    seen: now,
+                    title: rule_title_ok(title).then(|| title.to_owned()),
+                });
             }
             Some(Event::Closed { address }) => {
-                self.candidates.retain(|(a, _)| *a != address);
+                self.candidates.retain(|c| c.address != address);
                 if let Some(i) = self.bound.iter().position(|b| b.address == address) {
                     let gone = self.bound.swap_remove(i);
                     self.changes.push(Change {
@@ -458,8 +477,20 @@ impl Hyprland {
         }
     }
 
+    /// Where in the list of opened windows the one for `t` is: the first
+    /// that opened since the ticket was taken. With `exact`, a ticket
+    /// that has a rule takes only the window that opened with its first
+    /// title, so that another window of this process that opens while
+    /// this one is held back is not taken for it.
+    fn candidate(&self, t: &Ticket, exact: bool) -> Option<usize> {
+        self.candidates.iter().position(|c| {
+            c.seen >= t.since && (!exact || t.first_title.is_none() || c.title == t.first_title)
+        })
+    }
+
     /// The window a ticket is for: the first window of this application
-    /// that opened since the ticket was taken, confirmed as this
+    /// that opened since the ticket was taken (for a window with a rule,
+    /// the one that opened with its first title), confirmed as this
     /// process's by the window list. When no such event came in time, or
     /// the window was on screen already, the window list alone decides
     /// ([`one_of`]).
@@ -470,23 +501,23 @@ impl Hyprland {
         let mut address = None;
         if !t.mapped {
             let until = t.since + self.bind_wait;
-            loop {
+            let at = loop {
                 self.pump();
-                if let Some(i) = self
-                    .candidates
-                    .iter()
-                    .position(|(_, seen)| *seen >= t.since)
-                {
-                    address = self.candidates.remove(i).map(|c| c.0);
-                    break;
+                if let Some(i) = self.candidate(t, true) {
+                    break Some(i);
                 }
                 let Some(events) = &self.events else {
                     return Err(PlaceError::Off);
                 };
                 if !events.wait(until) {
-                    break;
+                    // A window that was not announced with its first
+                    // title is looked for as one without a rule is.
+                    break self.candidate(t, false);
                 }
-            }
+            };
+            address = at
+                .and_then(|i| self.candidates.remove(i))
+                .map(|c| c.address);
             if address.is_some() {
                 self.missed = 0;
             } else {
@@ -684,6 +715,7 @@ impl Placer for Hyprland {
         }
         Ok(Ticket {
             rule,
+            first_title: rule.and(w.title.clone()),
             ..Ticket::of(w)
         })
     }

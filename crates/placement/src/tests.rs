@@ -916,13 +916,55 @@ fn a_rule_the_window_did_not_meet_is_followed_by_the_move_after_show() {
     let mut adapter = fake.connect();
     let want = want_workspace(4);
     let ticket = adapter.before_show(&titled_now(), &want).unwrap();
-    fake.emit(&opened(ADDR, APP));
+    fake.emit(&format!("openwindow>>{ADDR:x},1,{APP},{TOKEN_TITLE}"));
     let done = adapter.after_show(ticket, &want).unwrap();
     assert_eq!(done.workspace, Part::Applied);
     let requests = fake.requests();
     assert!(is_rule(&requests[1]));
     assert!(is_rule_off(&requests[3]));
     assert_eq!(requests[4], move_to(ADDR, "4"));
+}
+
+#[test]
+fn another_window_that_opens_while_one_is_held_back_is_not_taken_for_it() {
+    // The window with the rule is held back; one the user opened in the
+    // meantime is announced first, with a title of its own.
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(OTHER).on(1, "1").titled("sh"),
+        Win::ours(ADDR).on(4, "4").titled(TOKEN_TITLE),
+    ]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
+    assert_eq!(ticket.first_title.as_deref(), Some(TOKEN_TITLE));
+    fake.emit(&opened(OTHER, APP));
+    fake.emit(&format!("openwindow>>{ADDR:x},4,{APP},{TOKEN_TITLE}"));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert_eq!(done.facts.workspace, Some(ws("4", Some(4))));
+    // The window that was on its workspace already was not moved, and
+    // the other one was not touched.
+    assert!(fake.requests().iter().all(|r| !r.contains("dispatch")));
+    // The other window is still there to be found, by its own ticket.
+    let ticket = adapter
+        .before_show(&on_screen("sh"), &Placement::default())
+        .unwrap();
+    let other = adapter.after_show(ticket, &Placement::default()).unwrap();
+    assert_eq!(other.facts.workspace, Some(ws("1", Some(1))));
+    assert_ne!(other.window, done.window);
+}
+
+#[test]
+fn a_window_with_a_rule_that_opens_under_another_title_is_still_found() {
+    let fake = Fake::start(obeys(vec![Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    adapter.bind_wait = Duration::from_millis(120);
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    assert!(fake.requests().contains(&move_to(ADDR, "4")));
 }
 
 #[test]
