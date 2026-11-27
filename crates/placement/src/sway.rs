@@ -43,6 +43,19 @@ const MAX_CANDIDATES: usize = 16;
 /// How long a `new` event that nobody asked about is kept.
 const CANDIDATE_AGE: Duration = Duration::from_secs(10);
 
+/// The most container ids kept of this process's views that were left
+/// unbound, and of views that closed.
+const MAX_REMEMBERED: usize = 64;
+
+/// Keeps `con` at the end of `list`, at most [`MAX_REMEMBERED`] long.
+fn remember(list: &mut VecDeque<u64>, con: u64) {
+    list.retain(|c| *c != con);
+    if list.len() >= MAX_REMEMBERED {
+        list.pop_front();
+    }
+    list.push_back(con);
+}
+
 #[derive(Debug)]
 struct Bound {
     window: Handle,
@@ -74,6 +87,16 @@ pub(crate) struct Sway {
     bound: Vec<Bound>,
     changes: Vec<Change>,
     next: u64,
+    /// This process's views that no ticket binds: left unbound in a tree
+    /// read to find a window on screen already, or let go by the shell
+    /// ([`Placer::forget`]).
+    unbound_seen: VecDeque<u64>,
+    /// This process's views (bound, or in `unbound_seen`) sway said have
+    /// closed: left out of every later tree read to tell windows apart,
+    /// until a `new` event names that id again.
+    closed: VecDeque<u64>,
+    /// One of `unbound_seen` closed since the shell was last told.
+    unbound_gone: bool,
 }
 
 pub(crate) fn applied(result: Result<(), PlaceError>) -> Part {
@@ -163,6 +186,9 @@ impl Sway {
             bound: Vec::new(),
             changes: Vec::new(),
             next: 1,
+            unbound_seen: VecDeque::new(),
+            closed: VecDeque::new(),
+            unbound_gone: false,
         })
     }
 
@@ -171,6 +197,9 @@ impl Sway {
         self.events = None;
         self.candidates.clear();
         self.bound.clear();
+        self.unbound_seen.clear();
+        self.closed.clear();
+        self.unbound_gone = false;
     }
 
     /// One request, and its reply read by `read`. A command that sway
@@ -262,6 +291,10 @@ impl Sway {
         let Some(con) = event.id else {
             return;
         };
+        if event.change == WindowChange::New {
+            // A container with an id that closed before: a window again.
+            self.closed.retain(|c| *c != con);
+        }
         match event.change {
             WindowChange::New if event.ours && event.app => {
                 if self.candidates.len() >= MAX_CANDIDATES {
@@ -277,6 +310,13 @@ impl Sway {
                         window: gone.window,
                         what: What::Closed,
                     });
+                    remember(&mut self.closed, con);
+                } else if let Some(i) = self.unbound_seen.iter().position(|c| *c == con) {
+                    // A view of ours that could not be told apart is gone:
+                    // the others may be told apart now.
+                    self.unbound_seen.remove(i);
+                    self.unbound_gone = true;
+                    remember(&mut self.closed, con);
                 }
             }
             WindowChange::Move | WindowChange::Floating => {
@@ -352,6 +392,11 @@ impl Sway {
                 return Err(PlaceError::NotFound);
             }
         }
+        // A window on screen already: the events that came meanwhile are
+        // read first, so a view sway said has closed is known.
+        if t.mapped {
+            self.pump();
+        }
         let mut views = self.tree()?;
         match con {
             Some(con) => views
@@ -359,7 +404,14 @@ impl Sway {
                 .find(|v| v.id == con)
                 .ok_or(PlaceError::NotOurs),
             None => {
-                views.retain(|v| self.bound.iter().all(|b| b.con != v.id));
+                // A view sway said has closed may still be in the tree for
+                // a moment; it is not counted.
+                views.retain(|v| {
+                    self.bound.iter().all(|b| b.con != v.id) && !self.closed.contains(&v.id)
+                });
+                for v in &views {
+                    remember(&mut self.unbound_seen, v.id);
+                }
                 one_of(views, t.title_now.as_deref())
             }
         }
@@ -504,6 +556,7 @@ impl Placer for Sway {
             facts: view.facts.clone(),
             state: Part::NotAsked,
         };
+        self.unbound_seen.retain(|c| *c != view.id);
         self.bound.push(Bound {
             window,
             con: view.id,
@@ -526,7 +579,17 @@ impl Placer for Sway {
     }
 
     fn forget(&mut self, w: Handle) {
-        self.bound.retain(|b| b.window != w);
+        // The shell lets go of a window that closes before sway says so:
+        // it is a view of ours that no ticket binds until its `close`
+        // event comes, which then wakes the retry.
+        if let Some(i) = self.bound.iter().position(|b| b.window == w) {
+            let gone = self.bound.swap_remove(i);
+            remember(&mut self.unbound_seen, gone.con);
+        }
+    }
+
+    fn take_unbound_gone(&mut self) -> bool {
+        std::mem::take(&mut self.unbound_gone)
     }
 
     fn events(&self) -> Option<std::os::fd::BorrowedFd<'_>> {

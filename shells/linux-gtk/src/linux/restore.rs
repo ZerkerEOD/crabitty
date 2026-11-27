@@ -339,6 +339,8 @@ pub(crate) fn started(
     st.policy.set(start.policy);
     st.after.set(start.after);
     let (mut run, orphans) = start.begun?;
+    // The window built here counts when a record fills it.
+    super::placement::run_begins(app, run.left() + usize::from(record.is_some()) > 1);
     let mut running = Running {
         run: Run::new(plan::Plan::default(), Default::default()),
         orphans,
@@ -749,8 +751,10 @@ fn begin(app: &Rc<App>, spare: Option<&Rc<Shell>>, reading: Reading) -> bool {
     record_off(app);
     let (windows, orphans) = found.into_parts();
     super::kept_text::restoring(app, &orphans);
+    let run = Run::new(windows, config.sessiond.resurrect);
+    super::placement::run_begins(app, run.left() > 1);
     *st.run.borrow_mut() = Some(Running {
-        run: Run::new(windows, config.sessiond.resurrect),
+        run,
         orphans,
         last: None,
         spare: spare.map(Rc::downgrade),
@@ -791,7 +795,15 @@ fn advance(app: &Rc<App>) {
         return;
     };
     let opened = match step {
-        Step::Done => return finish(app),
+        Step::Done => {
+            // The states held back are asked for now; the end waits for
+            // the answer.
+            if super::placement::run_ends(app) {
+                app.restore.held.set(true);
+                return;
+            }
+            return finish(app);
+        }
         Step::ListSessions => return list_sessions(app),
         Step::Plain(record) => open_plain(app, &record),
         Step::Session {

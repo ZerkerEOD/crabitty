@@ -1195,21 +1195,51 @@ fn a_version_that_cannot_be_read_gets_the_adapter_without_a_socket() {
     }
 }
 
-#[test]
-fn a_floating_window_gets_its_position_and_size() {
-    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
+/// The number after `key = ` in a request.
+fn number_after(request: &str, key: &str) -> Option<i64> {
+    let rest = request.split_once(&format!("{key} = "))?.1;
+    let end = rest
+        .find(|c: char| c != '-' && !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// A desktop whose resize keeps the window's centre and whose move puts
+/// the top left corner where asked, as Hyprland 0.57 was measured to do.
+fn keeps_the_centre(wins: Vec<Win>) -> Script {
+    world(wins, |wins, request| {
         let w = &mut wins[0];
+        let x = number_after(request, "x");
+        let y = number_after(request, "y");
         if request.contains("workspace = \"4\"") {
             w.workspace = (4, "4");
         } else if request.contains(".float(") {
             w.floating = true;
-        } else if request.contains(".resize(") {
-            w.size = (900, 500);
-        } else if request.contains("x = 310") {
-            w.at = (310, -40);
+        } else if request.contains(".resize(")
+            && let (Some(width), Some(height)) = (x, y)
+        {
+            let (width, height) = (
+                u32::try_from(width).unwrap(),
+                u32::try_from(height).unwrap(),
+            );
+            let half = |old: u32, new: u32| (i64::from(old) - i64::from(new)) / 2;
+            w.at = (
+                w.at.0 + i32::try_from(half(w.size.0, width)).unwrap(),
+                w.at.1 + i32::try_from(half(w.size.1, height)).unwrap(),
+            );
+            w.size = (width, height);
+        } else if let (Some(x), Some(y)) = (x, y) {
+            w.at = (i32::try_from(x).unwrap(), i32::try_from(y).unwrap());
         }
         ok()
-    }));
+    })
+}
+
+#[test]
+fn a_floating_window_gets_its_size_then_its_position() {
+    // Formerly the position went first; a desktop that keeps the centre
+    // on a resize then put the window elsewhere.
+    let fake = Fake::start(keeps_the_centre(vec![Win::ours(ADDR)]));
     let mut adapter = fake.connect();
     let want = Placement {
         workspace: Some(ws("4", Some(4))),
@@ -1246,14 +1276,94 @@ fn a_floating_window_gets_its_position_and_size() {
             format!("/dispatch hl.dsp.window.float({{ window = {window}, action = \"enable\" }})"),
             "j/clients".to_owned(),
             format!(
-                "/dispatch hl.dsp.window.move({{ window = {window}, x = 310, y = -40, relative = false }})"
+                "/dispatch hl.dsp.window.resize({{ window = {window}, x = 900, y = 500, relative = false }})"
             ),
             format!(
-                "/dispatch hl.dsp.window.resize({{ window = {window}, x = 900, y = 500, relative = false }})"
+                "/dispatch hl.dsp.window.move({{ window = {window}, x = 310, y = -40, relative = false }})"
             ),
             "j/clients".to_owned(),
         ]
     );
+}
+
+#[test]
+fn the_measured_window_lands_where_it_was_recorded() {
+    // 24.7: a window at 100,100 of 1903x1020 resized to 500x300 alone
+    // would be at 802,460; with the move after the resize it is where the
+    // record says.
+    let fake = Fake::start(keeps_the_centre(vec![
+        Win::ours(ADDR).floating((100, 100), (1903, 1020)),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        floating: Some(true),
+        position: Some((310, 205)),
+        size: Some((500, 300)),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert!(done.complete());
+    assert_eq!(done.facts.position, Some((310, 205)));
+    assert_eq!(done.facts.size, Some((500, 300)));
+}
+
+#[test]
+fn a_size_the_desktop_refuses_does_not_hold_the_position_back() {
+    let fake = Fake::start(world(
+        vec![Win::ours(ADDR).floating((5, 5), (300, 200))],
+        |wins, request| {
+            if request.contains(".resize(") {
+                return text("error: no");
+            }
+            if request.contains("x = 40") {
+                wins[0].at = (40, 50);
+            }
+            ok()
+        },
+    ));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        floating: Some(true),
+        position: Some((40, 50)),
+        size: Some((640, 480)),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(
+        (done.floating, done.size, done.position),
+        (Part::Applied, Part::Failed, Part::Applied)
+    );
+    assert_eq!(done.facts.position, Some((40, 50)));
+    let requests = fake.requests();
+    let resize = requests.iter().position(|r| r.contains(".resize("));
+    let moved = requests.iter().position(|r| r.contains("x = 40"));
+    assert!(
+        resize.is_some() && moved.is_some() && resize < moved,
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn a_position_without_a_size_is_still_sent() {
+    let fake = Fake::start(keeps_the_centre(vec![
+        Win::ours(ADDR).floating((5, 5), (300, 200)),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        floating: Some(true),
+        position: Some((70, 80)),
+        ..Placement::default()
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!((done.size, done.position), (Part::NotAsked, Part::Applied));
+    assert_eq!(done.facts.position, Some((70, 80)));
+    assert!(fake.requests().iter().all(|r| !r.contains(".resize(")));
 }
 
 #[test]
@@ -1710,6 +1820,175 @@ fn a_window_with_a_shared_title_is_bound_after_the_other_closes() {
     assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
 }
 
+/// Polls until the adapter says an unbound window of ours is gone.
+fn unbound_gone(adapter: &mut Hyprland) {
+    let until = Instant::now() + PATIENT;
+    loop {
+        let _ = adapter.poll();
+        if adapter.take_unbound_gone() {
+            return;
+        }
+        assert!(Instant::now() < until, "no window was said to be gone");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_closed_window_the_list_still_holds_costs_no_try() {
+    // 24.7, fault 3: the desktop says the window closed and its list
+    // still has it for a moment.
+    let (script, _list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    assert!(!adapter.take_unbound_gone());
+
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    unbound_gone(&mut adapter);
+    // Said once.
+    assert!(!adapter.take_unbound_gone());
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+}
+
+#[test]
+fn a_close_heard_just_before_the_retry_is_taken_into_account() {
+    // The event is there, nobody polled yet: the retry reads it first.
+    let (script, _list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    let until = Instant::now() + PATIENT;
+    loop {
+        let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+        match adapter.after_show(ticket, &want) {
+            Ok(done) => {
+                assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+                break;
+            }
+            // The line has not reached the adapter's socket yet.
+            Err(PlaceError::NotFound) => assert!(Instant::now() < until),
+            Err(other) => panic!("{other:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn only_a_window_of_ours_that_was_left_unbound_is_said_to_be_gone() {
+    let (script, list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("one"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+        Win::ours(THIRD).on(4, "4").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("one"), &want).unwrap();
+    let one = adapter.after_show(ticket, &want).unwrap();
+    // A window nobody knows, and a bound one: not an unbound one gone.
+    fake.emit("closewindow>>abcdef");
+    list.lock().unwrap().remove(0);
+    fake.emit(&format!("closewindow>>{ADDR:x}"));
+    assert_eq!(
+        changes(&mut adapter),
+        [Change {
+            window: one.window,
+            what: What::Closed,
+        }]
+    );
+    assert!(!adapter.take_unbound_gone());
+}
+
+#[test]
+fn an_address_that_opens_again_is_a_window_again() {
+    let (script, list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    list.lock().unwrap().remove(1);
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    unbound_gone(&mut adapter);
+    // The desktop gives the address to a new window of ours.
+    list.lock()
+        .unwrap()
+        .push(Win::ours(OTHER).on(5, "5").titled("same"));
+    fake.emit(&format!("openwindow>>{OTHER:x},5,{APP},same"));
+    fake.emit("configreloaded>>");
+    std::thread::sleep(Duration::from_millis(50));
+    let _ = adapter.poll();
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+}
+
+#[test]
+fn the_worker_says_when_an_unbound_window_of_ours_is_gone() {
+    let (script, _list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let env = fake.env.clone();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    let worker = Worker::start(
+        move || {
+            let adapter: Box<dyn Placer + Send> = Box::new(
+                Hyprland::connect_within(&env, Guard::current(), PID, APP, PATIENT).unwrap(),
+            );
+            adapter
+        },
+        move || {
+            let _ = woke.send(());
+        },
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    let mut until = |worker: &Worker, want: &dyn Fn(&Report) -> bool| loop {
+        if let Some(at) = seen.iter().position(want) {
+            return seen.remove(at);
+        }
+        wakes
+            .recv_timeout(PATIENT)
+            .expect("the worker wakes the shell");
+        seen.extend(worker.reports());
+    };
+    until(&worker, &|r| matches!(r, Report::State { .. }));
+    worker.place(1, on_screen("same"), Placement::default());
+    let got = until(&worker, &|r| matches!(r, Report::Unplaced { key: 1, .. }));
+    assert_eq!(
+        got,
+        Report::Unplaced {
+            key: 1,
+            error: PlaceError::NotFound
+        }
+    );
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    until(&worker, &|r| *r == Report::UnboundGone);
+    worker.place(2, on_screen("same"), Placement::default());
+    let got = until(&worker, &|r| matches!(r, Report::Placed { key: 2, .. }));
+    let Report::Placed { done, .. } = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+}
+
 #[test]
 fn a_hostile_title_does_no_harm() {
     let hostile = "a\"; os.exit() --[[ \u{1}\u{1b}[2J\n\r\u{7f} \"]] \\";
@@ -1939,4 +2218,288 @@ fn a_change_of_focus_reads_the_list_again_only_while_a_window_floats() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(adapter.poll().is_empty());
     assert_eq!(asked(&fake), after + 1);
+}
+
+// ------------------------------------- the state at the end of a run
+
+/// A desktop that maximises the window a `fullscreen` call names, unless
+/// `refuse` says not, and keeps one maximised window per workspace.
+fn maximises(wins: Vec<Win>, refuse: bool) -> Script {
+    world(wins, move |wins, request| {
+        if request.contains("hl.dsp.window.fullscreen") {
+            if refuse {
+                return ok();
+            }
+            let Some(at) = wins
+                .iter()
+                .position(|w| request.contains(&format!("address:0x{:x}\"", w.address)))
+            else {
+                return text("error: no such window");
+            };
+            let workspace = wins[at].workspace;
+            for w in wins.iter_mut() {
+                if w.workspace == workspace {
+                    w.fullscreen = 0;
+                }
+            }
+            wins[at].fullscreen = 1;
+        }
+        ok()
+    })
+}
+
+/// Binds the window at `address`, shown right after the ticket.
+fn bind(fake: &Fake, adapter: &mut Hyprland, address: u64, want: &Placement) -> crate::Done {
+    let ticket = adapter.before_show(&Expect::now(), want).unwrap();
+    fake.emit(&opened(address, APP));
+    adapter.after_show(ticket, want).unwrap()
+}
+
+#[test]
+fn the_first_of_two_windows_is_maximised_after_the_second_was_answered() {
+    // 24.7, fault 2: A was maximised, B opens on its workspace after it.
+    let fake = Fake::start(maximises(
+        vec![Win::ours(ADDR).on(1, "1"), Win::ours(OTHER).on(1, "1")],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    // The run hands A over without its state, then B.
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    let b = bind(&fake, &mut adapter, OTHER, &want_workspace(1));
+    assert_eq!(a.state, Part::NotAsked);
+    assert_eq!(fullscreen_calls(&fake), 0);
+    let answered = fake.requests().len();
+
+    let parts = adapter.set_states(&[(a.window, Shown::Maximized)]);
+    assert_eq!(parts, [Part::Applied]);
+    let window = format!("\"address:0x{ADDR:x}\"");
+    // The list first, then the call, then the list again; all after B.
+    assert_eq!(
+        fake.requests()[answered..],
+        [
+            "j/clients".to_owned(),
+            format!(
+                "/dispatch hl.dsp.window.fullscreen({{ window = {window}, mode = \"maximized\" }})"
+            ),
+            "j/clients".to_owned(),
+        ]
+    );
+    assert_ne!(a.window, b.window);
+}
+
+#[test]
+fn the_shell_is_told_once_that_a_window_was_maximised_at_the_end() {
+    // The window's record is written from what the shell is told: without
+    // this the record would keep "not maximised" from the window's own
+    // answer, and the next start would open it tiled.
+    let fake = Fake::start(maximises(
+        vec![Win::ours(ADDR).on(1, "1"), Win::ours(OTHER).on(1, "1")],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    bind(&fake, &mut adapter, OTHER, &want_workspace(1));
+    assert_ne!(a.facts.state, Some(Shown::Maximized));
+    assert_eq!(
+        adapter.set_states(&[(a.window, Shown::Maximized)]),
+        [Part::Applied]
+    );
+    let got = adapter.poll();
+    let [
+        Change {
+            window,
+            what: What::Moved(facts),
+        },
+    ] = &got[..]
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!(*window, a.window);
+    assert_eq!(facts.state, Some(Shown::Maximized));
+    // The desktop's own event for the call comes afterwards and finds
+    // nothing new: no second report.
+    fake.emit("fullscreen>>1");
+    fake.emit("configreloaded>>");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(adapter.poll().is_empty());
+}
+
+#[test]
+fn a_window_the_list_shows_maximised_at_the_end_is_not_asked_again() {
+    // The call toggles: the list decides.
+    let fake = Fake::start(maximises(vec![Win::ours(ADDR).on(1, "1").shown(1)], false));
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    assert_eq!(
+        adapter.set_states(&[(a.window, Shown::Maximized)]),
+        [Part::Applied]
+    );
+    assert_eq!(fullscreen_calls(&fake), 0);
+}
+
+#[test]
+fn of_two_maximised_windows_on_one_workspace_the_later_one_wins() {
+    let fake = Fake::start(maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1"),
+            Win::ours(OTHER).on(1, "1"),
+            Win::ours(THIRD).on(2, "2"),
+        ],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    let b = bind(&fake, &mut adapter, OTHER, &want_workspace(1));
+    let c = bind(&fake, &mut adapter, THIRD, &want_workspace(2));
+    let parts = adapter.set_states(&[
+        (a.window, Shown::Maximized),
+        (b.window, Shown::Maximized),
+        (c.window, Shown::Maximized),
+    ]);
+    // A is taken over by B, which is not an error.
+    assert_eq!(parts, [Part::NotAsked, Part::Applied, Part::Applied]);
+    let requests = fake.requests();
+    let calls: Vec<&String> = requests
+        .iter()
+        .filter(|r| r.contains("hl.dsp.window.fullscreen"))
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].contains(&format!("0x{OTHER:x}")));
+    assert!(calls[1].contains(&format!("0x{THIRD:x}")));
+}
+
+#[test]
+fn a_state_the_list_does_not_show_at_the_end_fails() {
+    let fake = Fake::start(maximises(vec![Win::ours(ADDR).on(1, "1")], true));
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    assert_eq!(
+        adapter.set_states(&[(a.window, Shown::Maximized)]),
+        [Part::Failed]
+    );
+    assert_eq!(fullscreen_calls(&fake), 1);
+}
+
+#[test]
+fn a_window_gone_before_the_end_and_a_state_not_set_are_not_asked() {
+    let (script, list) = shared(vec![
+        Win::ours(ADDR).on(1, "1"),
+        Win::ours(OTHER).on(1, "1"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    let b = bind(&fake, &mut adapter, OTHER, &want_workspace(1));
+    // A closes; the list no longer has it.
+    list.lock().unwrap().remove(0);
+    let parts = adapter.set_states(&[(a.window, Shown::Maximized), (b.window, Shown::Normal)]);
+    assert_eq!(parts, [Part::NotAsked, Part::NotAsked]);
+    assert_eq!(fullscreen_calls(&fake), 0);
+}
+
+#[test]
+fn an_adapter_that_is_off_sets_no_state_at_the_end() {
+    let fake = Fake::start(maximises(vec![Win::ours(ADDR).on(1, "1")], false));
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    fake.emit("configreloaded>>");
+    fake.hang_up();
+    let until = Instant::now() + PATIENT;
+    while adapter.caps() != Caps::NONE {
+        assert!(Instant::now() < until);
+        let _ = adapter.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        adapter.set_states(&[(a.window, Shown::Maximized)]),
+        [Part::Failed]
+    );
+}
+
+#[test]
+fn the_worker_asks_for_the_states_at_the_end_of_a_run() {
+    let fake = Fake::start(maximises(
+        vec![Win::ours(ADDR).on(1, "1"), Win::ours(OTHER).on(1, "1")],
+        false,
+    ));
+    let env = fake.env.clone();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    let worker = Worker::start(
+        move || {
+            let adapter: Box<dyn Placer + Send> = Box::new(
+                Hyprland::connect_within(&env, Guard::current(), PID, APP, PATIENT).unwrap(),
+            );
+            adapter
+        },
+        move || {
+            let _ = woke.send(());
+        },
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    let mut until = |worker: &Worker, want: &dyn Fn(&Report) -> bool| loop {
+        if let Some(at) = seen.iter().position(want) {
+            return seen.remove(at);
+        }
+        wakes
+            .recv_timeout(PATIENT)
+            .expect("the worker wakes the shell");
+        seen.extend(worker.reports());
+    };
+    until(&worker, &|r| matches!(r, Report::State { .. }));
+    let mut handles = Vec::new();
+    for (key, address) in [(1, ADDR), (2, OTHER)] {
+        worker.place(key, Expect::now(), want_workspace(1));
+        fake.emit(&opened(address, APP));
+        let got = until(
+            &worker,
+            &|r| matches!(r, Report::Placed { key: k, .. } if *k == key),
+        );
+        let Report::Placed { done, .. } = got else {
+            panic!("{got:?}");
+        };
+        handles.push(done.window);
+    }
+    assert_eq!(fullscreen_calls(&fake), 0);
+    worker.states(3, vec![(handles[0], Shown::Maximized)]);
+    let got = until(&worker, &|r| matches!(r, Report::States { .. }));
+    assert_eq!(
+        got,
+        Report::States {
+            key: 3,
+            parts: vec![(handles[0], Part::Applied)],
+        }
+    );
+    assert_eq!(fullscreen_calls(&fake), 1);
+    // The shell also hears what the window is now, for its record.
+    let got = until(&worker, &|r| matches!(r, Report::Changed(_)));
+    assert!(
+        matches!(
+            &got,
+            Report::Changed(Change { window, what: What::Moved(facts) })
+                if *window == handles[0] && facts.state == Some(Shown::Maximized)
+        ),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_bound_window_the_shell_let_go_of_wakes_the_retry_when_it_closes() {
+    // The shell forgets a window as it closes, before the desktop's
+    // `closewindow`: that event is the one that says the list is free of
+    // it.
+    let (script, _list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("one"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+        Win::ours(THIRD).on(4, "4").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("one"), &want).unwrap();
+    let one = adapter.after_show(ticket, &want).unwrap();
+    adapter.forget(one.window);
+    assert!(!adapter.take_unbound_gone());
+    fake.emit(&format!("closewindow>>{ADDR:x}"));
+    unbound_gone(&mut adapter);
 }

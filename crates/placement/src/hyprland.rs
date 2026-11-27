@@ -21,6 +21,15 @@
 //! so at most eight exist, and a reload of the desktop's configuration
 //! removes them. The move after show stays for every window the rule did
 //! not reach.
+//!
+//! The order of the calls for a floating window is float, size, then
+//! position: a resize keeps the window's centre, a move puts its top left
+//! corner where asked (measured on 0.57.2).
+//!
+//! A run that opens several windows (a restore) asks for their maximised
+//! states at its end ([`Placer::set_states`]): Hyprland ends a window's
+//! maximised state when another window opens on its workspace, and keeps
+//! at most one maximised window per workspace.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -64,6 +73,19 @@ struct Candidate {
 /// The number of rule names the adapter takes turns with.
 const RULES: usize = 8;
 
+/// The most addresses kept of this process's windows that were left
+/// unbound, and of windows that closed.
+const MAX_REMEMBERED: usize = 64;
+
+/// Keeps `address` at the end of `list`, at most [`MAX_REMEMBERED`] long.
+fn remember(list: &mut VecDeque<u64>, address: u64) {
+    list.retain(|a| *a != address);
+    if list.len() >= MAX_REMEMBERED {
+        list.pop_front();
+    }
+    list.push_back(address);
+}
+
 #[derive(Debug)]
 struct Bound {
     window: Handle,
@@ -106,6 +128,16 @@ pub(crate) struct Hyprland {
     next_rule: usize,
     /// The rule that waits for a window that was not found yet.
     pending_rule: Option<usize>,
+    /// Addresses of this process's windows that no ticket binds: left
+    /// unbound in a list read to find a window on screen already, or let
+    /// go by the shell ([`Placer::forget`]).
+    unbound_seen: VecDeque<u64>,
+    /// Addresses of this process's windows (bound, or in `unbound_seen`)
+    /// the desktop said have closed: left out of every later list read
+    /// to tell windows apart, until a window opens at that address again.
+    closed: VecDeque<u64>,
+    /// One of `unbound_seen` closed since the shell was last told.
+    unbound_gone: bool,
 }
 
 fn ok_reply(bytes: &[u8]) -> Result<(), PlaceError> {
@@ -154,6 +186,24 @@ fn one_of(mut unbound: Vec<Client>, title: Option<&str>) -> Result<Client, Place
     } else {
         Err(PlaceError::NotFound)
     }
+}
+
+/// Which windows of a run get their maximised state at its end, given
+/// where each is now (`None`: it is not asked about, or is gone): on
+/// Hyprland a workspace has at most one maximised window, so of the
+/// windows on one workspace only the last in the run's order is acted on.
+/// A window whose workspace is not known is acted on.
+fn last_per_workspace(now: &[Option<Option<&Workspace>>]) -> Vec<bool> {
+    now.iter()
+        .enumerate()
+        .map(|(i, here)| match here {
+            None => false,
+            Some(None) => true,
+            Some(Some(ws)) => !now[i + 1..].iter().any(
+                |later| matches!(later, Some(Some(other)) if same_workspace(Some(*other), ws)),
+            ),
+        })
+        .collect()
 }
 
 fn rule_name(app_id: &str, slot: usize) -> String {
@@ -258,6 +308,9 @@ impl Hyprland {
             rule_before_show: true,
             next_rule: 0,
             pending_rule: None,
+            unbound_seen: VecDeque::new(),
+            closed: VecDeque::new(),
+            unbound_gone: false,
         })
     }
 
@@ -270,6 +323,9 @@ impl Hyprland {
         self.events = None;
         self.candidates.clear();
         self.bound.clear();
+        self.unbound_seen.clear();
+        self.closed.clear();
+        self.unbound_gone = false;
     }
 
     /// Switches the rule in `slot` off. Sent even when the adapter takes
@@ -356,6 +412,19 @@ impl Hyprland {
         self.bound.iter_mut().find(|b| b.address == address)
     }
 
+    /// The list shows the bound window at `address` with `facts`. When
+    /// they differ from what the shell was told, the shell is told at the
+    /// next [`Placer::poll`]: the event that follows a call of this
+    /// adapter finds nothing new by then, so it would not say it.
+    fn learn(&mut self, address: u64, facts: &Facts) {
+        if let Some(b) = self.bound_mut(address)
+            && b.facts != *facts
+        {
+            b.facts = facts.clone();
+            b.changed = true;
+        }
+    }
+
     /// Reads the events that have arrived. A broken event stream turns
     /// the adapter off: without it no window can be found.
     fn pump(&mut self) {
@@ -375,7 +444,13 @@ impl Hyprland {
     }
 
     fn on_event(&mut self, line: &str, now: Instant) {
-        match reply::event(line) {
+        let event = reply::event(line);
+        // A window at an address that closed before: that address is a
+        // window again.
+        if let Some(Event::Opened { address, .. }) = &event {
+            self.closed.retain(|a| a != address);
+        }
+        match event {
             Some(Event::Opened {
                 address,
                 class,
@@ -398,6 +473,13 @@ impl Hyprland {
                         window: gone.window,
                         what: What::Closed,
                     });
+                    remember(&mut self.closed, address);
+                } else if let Some(i) = self.unbound_seen.iter().position(|a| *a == address) {
+                    // A window of ours that could not be told apart is
+                    // gone: the others may be told apart now.
+                    self.unbound_seen.remove(i);
+                    self.unbound_gone = true;
+                    remember(&mut self.closed, address);
                 }
             }
             Some(Event::Moved { address, workspace }) => {
@@ -530,6 +612,11 @@ impl Hyprland {
                 }
             }
         }
+        // A window on screen already: the events that came meanwhile are
+        // read first, so a window the desktop said has closed is known.
+        if t.mapped {
+            self.pump();
+        }
         let mut list = self.clients()?;
         match address {
             Some(address) => list
@@ -537,10 +624,28 @@ impl Hyprland {
                 .find(|c| c.address == address)
                 .ok_or(PlaceError::NotOurs),
             None => {
-                list.retain(|c| self.bound.iter().all(|b| b.address != c.address));
+                // A window the desktop said has closed may still be in the
+                // list for a moment; it is not counted.
+                list.retain(|c| {
+                    self.bound.iter().all(|b| b.address != c.address)
+                        && !self.closed.contains(&c.address)
+                });
+                for c in &list {
+                    remember(&mut self.unbound_seen, c.address);
+                }
                 one_of(list, t.title_now.as_deref())
             }
         }
+    }
+
+    /// Asks the desktop to maximise the window at `address`. The call
+    /// without `action` toggles (24.5), so it is sent only for a window
+    /// the list says is not maximised.
+    fn maximize(&mut self, address: u64) -> Result<(), PlaceError> {
+        let window = quote(address_selector(address).as_bytes());
+        self.dispatch(&format!(
+            "hl.dsp.window.fullscreen({{ window = {window}, mode = \"maximized\" }})"
+        ))
     }
 
     /// Gives the window at `address` what `want` asks for.
@@ -599,21 +704,24 @@ impl Hyprland {
                 old = false;
             }
             done.floating = if floats { Part::Applied } else { Part::Failed };
-            if let Some((x, y)) = want.position {
-                done.position = if floats {
-                    old = true;
-                    applied(self.dispatch(&format!(
-                        "hl.dsp.window.move({{ window = {window}, x = {x}, y = {y}, relative = false }})"
-                    )))
-                } else {
-                    Part::Failed
-                };
-            }
+            // The size first: a resize keeps the window's centre, a move
+            // puts its top left corner where asked. A size that was not
+            // given does not hold the position back.
             if let Some((w, h)) = want.size {
                 done.size = if floats {
                     old = true;
                     applied(self.dispatch(&format!(
                         "hl.dsp.window.resize({{ window = {window}, x = {w}, y = {h}, relative = false }})"
+                    )))
+                } else {
+                    Part::Failed
+                };
+            }
+            if let Some((x, y)) = want.position {
+                done.position = if floats {
+                    old = true;
+                    applied(self.dispatch(&format!(
+                        "hl.dsp.window.move({{ window = {window}, x = {x}, y = {y}, relative = false }})"
                     )))
                 } else {
                     Part::Failed
@@ -626,12 +734,7 @@ impl Hyprland {
         if want.state == Some(Shown::Maximized) {
             done.state = if done.facts.state == Some(Shown::Maximized) {
                 Part::Applied
-            } else if self
-                .dispatch(&format!(
-                    "hl.dsp.window.fullscreen({{ window = {window}, mode = \"maximized\" }})"
-                ))
-                .is_ok()
-            {
+            } else if self.maximize(address).is_ok() {
                 old = true;
                 maximized = true;
                 Part::Applied
@@ -736,6 +839,7 @@ impl Placer for Hyprland {
             facts: client.facts,
             state: Part::NotAsked,
         };
+        self.unbound_seen.retain(|a| *a != client.address);
         self.bound.push(Bound {
             window,
             address: client.address,
@@ -759,11 +863,96 @@ impl Placer for Hyprland {
     }
 
     fn forget(&mut self, w: Handle) {
-        self.bound.retain(|b| b.window != w);
+        // The shell lets go of a window that closes before the desktop
+        // says so: it is a window of ours that no ticket binds until its
+        // `closewindow` comes, which then wakes the retry.
+        if let Some(i) = self.bound.iter().position(|b| b.window == w) {
+            let gone = self.bound.swap_remove(i);
+            remember(&mut self.unbound_seen, gone.address);
+        }
     }
 
     fn cancel(&mut self, t: Ticket) {
         self.rule_done(&t);
+    }
+
+    fn take_unbound_gone(&mut self) -> bool {
+        std::mem::take(&mut self.unbound_gone)
+    }
+
+    fn set_states(&mut self, windows: &[(Handle, Shown)]) -> Vec<Part> {
+        let asked = |state: &Shown| *state == Shown::Maximized;
+        let failed = || {
+            windows
+                .iter()
+                .map(|(_, s)| {
+                    if asked(s) {
+                        Part::Failed
+                    } else {
+                        Part::NotAsked
+                    }
+                })
+                .collect()
+        };
+        if self.off {
+            return failed();
+        }
+        // The list decides, as for one window: read it first.
+        let Ok(list) = self.clients() else {
+            return failed();
+        };
+        let addresses: Vec<Option<u64>> = windows
+            .iter()
+            .map(|(handle, state)| {
+                let b = self.bound.iter().find(|b| b.window == *handle)?;
+                asked(state).then_some(b.address)
+            })
+            .collect();
+        let now: Vec<Option<&Client>> = addresses
+            .iter()
+            .map(|a| a.and_then(|a| list.iter().find(|c| c.address == a)))
+            .collect();
+        let acted = last_per_workspace(
+            &now.iter()
+                .map(|c| c.map(|c| c.facts.workspace.as_ref()))
+                .collect::<Vec<_>>(),
+        );
+        let mut parts = vec![Part::NotAsked; windows.len()];
+        let mut sent = Vec::new();
+        for (i, client) in now.iter().enumerate() {
+            let Some(client) = client.filter(|_| acted[i]) else {
+                continue;
+            };
+            parts[i] = if client.facts.state == Some(Shown::Maximized) {
+                self.learn(client.address, &client.facts);
+                Part::Applied
+            } else if self.maximize(client.address).is_ok() {
+                sent.push((i, client.address));
+                Part::Applied
+            } else {
+                Part::Failed
+            };
+        }
+        if sent.is_empty() {
+            return parts;
+        }
+        // `ok` says the call was taken: the list says whether the window
+        // is maximised now. A list that cannot be read leaves the word of
+        // the call, as for one window.
+        let Ok(list) = self.clients() else {
+            return parts;
+        };
+        for (i, address) in sent {
+            let Some(client) = list.iter().find(|c| c.address == address) else {
+                continue;
+            };
+            if client.facts.state != Some(Shown::Maximized) {
+                parts[i] = Part::Failed;
+            }
+            // The window's record is to say what the window is now.
+            self.learn(address, &client.facts);
+        }
+        parts
     }
 
     fn events(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
@@ -793,6 +982,27 @@ mod tests {
         assert!(!same_workspace(Some(&ws("mail", None)), &ws("chat", None)));
         assert!(!same_workspace(Some(&ws("3", None)), &ws("3", Some(3))));
         assert!(!same_workspace(None, &ws("3", Some(3))));
+    }
+
+    #[test]
+    fn of_the_windows_on_one_workspace_only_the_last_is_maximised() {
+        let one = ws("1", Some(1));
+        let two = ws("2", Some(2));
+        let named = ws("mail", None);
+        assert_eq!(
+            last_per_workspace(&[
+                Some(Some(&one)),
+                Some(Some(&two)),
+                Some(Some(&one)),
+                None,
+                Some(None),
+                Some(Some(&named)),
+            ]),
+            [false, true, true, false, true, true]
+        );
+        // A window that is gone or not asked about takes nothing over.
+        assert_eq!(last_per_workspace(&[Some(Some(&one)), None]), [true, false]);
+        assert!(last_per_workspace(&[]).is_empty());
     }
 
     #[test]

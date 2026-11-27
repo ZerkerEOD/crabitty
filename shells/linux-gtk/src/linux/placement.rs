@@ -113,6 +113,33 @@ impl<T> Unsure<T> {
     }
 }
 
+/// A window of a restore whose maximised state is asked for at the end of
+/// the restore ([`run_ends`]).
+#[derive(Debug)]
+struct Late {
+    /// The window as the adapter knows it.
+    window: Handle,
+    shell: Weak<Shell>,
+    /// It was counted as not placed already, at its own answer.
+    counted: bool,
+}
+
+/// Whether the maximised state a window asks for is held back to the end
+/// of its run: only for a restore that opens several windows. A desktop
+/// that ends a window's maximised state when the next window maps
+/// (Hyprland) would otherwise end it for every window but the last. A
+/// record asks the desktop for maximised only where the desktop owns that
+/// state (Hyprland).
+fn holds_state(several: bool, owes: Owes, want: &Placement) -> bool {
+    several && owes == Owes::Restore && want.state == Some(Shown::Maximized)
+}
+
+/// Whether a state that failed at the end of a run is counted as not
+/// placed: only when the window was not counted at its own answer.
+fn counts_late(part: Part, counted: bool) -> bool {
+    part == Part::Failed && !counted
+}
+
 /// Who hears what became of the place a window was to get.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owes {
@@ -158,6 +185,9 @@ enum Stage {
     Showing,
     /// It is on screen and the adapter looks for it.
     Placing,
+    /// Not a window: the states held back during a restore are asked for
+    /// at its end ([`run_ends`]).
+    States,
 }
 
 /// The window that is with the adapter.
@@ -171,6 +201,8 @@ struct Flight {
     mapped: bool,
     /// How many times it has been handed over, this time included.
     tries: u8,
+    /// Its maximised state was held back to the end of its run.
+    late: bool,
 }
 
 /// The process's part of placement (one per [`App`]).
@@ -196,6 +228,12 @@ pub(crate) struct State {
     wants: RefCell<Vec<(Weak<Shell>, Place, Owes)>>,
     /// A layout that names a workspace or a monitor is being applied.
     lent: Cell<bool>,
+    /// A restore that opens several windows is under way ([`run_begins`]).
+    several: Cell<bool>,
+    /// Windows of that restore whose maximised state waits for its end.
+    late: RefCell<Vec<Late>>,
+    /// Those whose states were asked for, while the answer is out.
+    asked_late: RefCell<Vec<Late>>,
 }
 
 impl State {
@@ -429,8 +467,19 @@ fn drop_adapter(app: &Rc<App>) {
     st.bound.borrow_mut().clear();
     let flight = st.flight.borrow_mut().take();
     if let Some(flight) = flight {
-        let_go(&flight);
-        refuse(app, flight.owes, &flight.shell);
+        if flight.stage == Stage::States {
+            // The states asked for at the end of a restore: each window
+            // not counted yet did not get its state.
+            let asked = std::mem::take(&mut *st.asked_late.borrow_mut());
+            for late in asked {
+                if counts_late(Part::Failed, late.counted) {
+                    super::restore::not_placed(app);
+                }
+            }
+        } else {
+            let_go(&flight);
+            refuse(app, flight.owes, &flight.shell);
+        }
     }
     for shell in app.shells() {
         tell(&shell, |t| t.set_desktop_place(None));
@@ -448,6 +497,8 @@ pub(crate) fn stop(app: &App) {
     st.unsure.borrow_mut().clear();
     st.bound.borrow_mut().clear();
     st.wants.borrow_mut().clear();
+    st.late.borrow_mut().clear();
+    st.asked_late.borrow_mut().clear();
 }
 
 /// Without an adapter no window is waited for: the windows whose records
@@ -741,8 +792,13 @@ pub(crate) fn before_present(shell: &Rc<Shell>) -> bool {
         title: Some(title),
         ..Expect::now()
     };
+    let mut want = placement_of(place);
+    let late = holds_state(st.several.get(), owes, &want);
+    if late {
+        want.state = None;
+    }
     if let Some(worker) = st.worker.borrow().as_ref() {
-        worker.rule(key, expect, placement_of(place));
+        worker.rule(key, expect, want);
     }
     *st.flight.borrow_mut() = Some(Flight {
         key,
@@ -751,6 +807,7 @@ pub(crate) fn before_present(shell: &Rc<Shell>) -> bool {
         owes,
         mapped: false,
         tries: 1,
+        late,
     });
     let weak = Rc::downgrade(&app);
     glib::timeout_add_local_once(RULE_WAIT, move || {
@@ -825,10 +882,14 @@ fn placement_of(place: Place) -> Placement {
 /// Hands `shell` to the adapter; `tries` counts this time.
 fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect, tries: u8) {
     let st = state(app);
-    let (want, owes) = match st.take_want(shell) {
+    let (mut want, owes) = match st.take_want(shell) {
         Some((place, owes)) => (placement_of(place), owes),
         None => (Placement::default(), Owes::Nobody),
     };
+    let late = holds_state(st.several.get(), owes, &want);
+    if late {
+        want.state = None;
+    }
     let key = st.next_key.get() + 1;
     st.next_key.set(key);
     let mapped = expect.mapped;
@@ -843,6 +904,7 @@ fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect, tries: u8) {
         owes,
         mapped,
         tries,
+        late,
     });
     let weak = Rc::downgrade(app);
     glib::timeout_add_local_once(ANSWER_WAIT, move || {
@@ -850,6 +912,67 @@ fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect, tries: u8) {
             overdue(&app, key);
         }
     });
+}
+
+/// A restore starts; `several`: its plan has two windows or more. While
+/// it runs, the maximised state of its windows is held back to its end.
+pub(crate) fn run_begins(app: &App, several: bool) {
+    let st = state(app);
+    st.several.set(several);
+    st.late.borrow_mut().clear();
+}
+
+/// The restore has handled its last window and none is with the adapter.
+/// The maximised states held back are asked for now, in the restore's
+/// order, in one request. `true`: the restore waits for the answer, and
+/// [`restore::go_on`](super::restore::go_on) is called when it is there
+/// (or when the adapter is given up). `false`: nothing to wait for.
+pub(crate) fn run_ends(app: &Rc<App>) -> bool {
+    let st = state(app);
+    st.several.set(false);
+    let late: Vec<Late> = std::mem::take(&mut *st.late.borrow_mut())
+        .into_iter()
+        .filter(|l| l.shell.strong_count() > 0)
+        .collect();
+    if late.is_empty() {
+        return false;
+    }
+    let key = st.next_key.get() + 1;
+    let sent = match st.worker.borrow().as_ref() {
+        Some(worker) => {
+            let windows = late.iter().map(|l| (l.window, Shown::Maximized)).collect();
+            worker.states(key, windows);
+            true
+        }
+        None => false,
+    };
+    if !sent {
+        // The adapter was given up meanwhile: the states were not set.
+        for l in late {
+            if counts_late(Part::Failed, l.counted) {
+                super::restore::not_placed(app);
+            }
+        }
+        return false;
+    }
+    st.next_key.set(key);
+    *st.asked_late.borrow_mut() = late;
+    *st.flight.borrow_mut() = Some(Flight {
+        key,
+        shell: Weak::new(),
+        stage: Stage::States,
+        owes: Owes::Restore,
+        mapped: false,
+        tries: 1,
+        late: false,
+    });
+    let weak = Rc::downgrade(app);
+    glib::timeout_add_local_once(ANSWER_WAIT, move || {
+        if let Some(app) = weak.upgrade() {
+            overdue(&app, key);
+        }
+    });
+    true
 }
 
 /// No answer for window `key` in time: the adapter is given up.
@@ -932,6 +1055,7 @@ pub(crate) fn closed(app: &App, shell: &Rc<Shell>) {
     st.waiting
         .borrow_mut()
         .retain(|(s, _)| !State::is(shell, s));
+    st.late.borrow_mut().retain(|l| !State::is(shell, &l.shell));
     st.unsure
         .borrow_mut()
         .drop_where(|s| State::is(shell, s) || s.strong_count() == 0);
@@ -946,14 +1070,10 @@ pub(crate) fn closed(app: &App, shell: &Rc<Shell>) {
     for handle in gone {
         st.forget(handle);
     }
-    // One window fewer: the ones the adapter could not tell apart may be
-    // told apart now.
-    if !st.unsure.borrow().list.is_empty()
-        && let Some(app) = shell.app()
-    {
-        st.try_unsure_again();
-        pump(&app);
-    }
+    // The windows the adapter could not tell apart are tried again when
+    // the desktop says this one is gone (`Closed` for a bound window,
+    // `UnboundGone` for one that was not), not now: the desktop may list
+    // it still, and a try spent on that list is lost.
 }
 
 /// Tells the window's record where the desktop has the window.
@@ -1028,6 +1148,14 @@ pub(crate) fn on_wake(app: &Rc<App>) {
                 st.bound
                     .borrow_mut()
                     .push((done.window, Rc::downgrade(&shell)));
+                if flight.late {
+                    // Its state is asked for at the end of the restore.
+                    st.late.borrow_mut().push(Late {
+                        window: done.window,
+                        shell: Rc::downgrade(&shell),
+                        counted: !done.complete(),
+                    });
+                }
                 feed(&shell, desktop, done.facts);
                 // One unbound window fewer: try the unsure ones again.
                 st.try_unsure_again();
@@ -1052,10 +1180,32 @@ pub(crate) fn on_wake(app: &Rc<App>) {
                 }
                 What::Closed => {
                     st.bound.borrow_mut().retain(|(h, _)| *h != change.window);
+                    st.late.borrow_mut().retain(|l| l.window != change.window);
                     st.try_unsure_again();
                     answered = true;
                 }
             },
+            Report::States { key, parts } => {
+                if st.take_flight(key).is_none() {
+                    continue;
+                }
+                answered = true;
+                let asked = std::mem::take(&mut *st.asked_late.borrow_mut());
+                for (window, part) in parts {
+                    let counted = asked
+                        .iter()
+                        .find(|l| l.window == window)
+                        .is_none_or(|l| l.counted);
+                    if counts_late(part, counted) {
+                        super::restore::not_placed(app);
+                    }
+                }
+            }
+            // One unbound window fewer, by the desktop's word.
+            Report::UnboundGone => {
+                st.try_unsure_again();
+                answered = true;
+            }
         }
     }
     if answered {
@@ -1357,6 +1507,40 @@ mod tests {
         // Two windows never share one.
         let other = crabitty_core::jobs::new_token().expect("random bytes");
         assert_ne!(first_title(&other), title);
+    }
+
+    #[test]
+    fn the_maximised_state_waits_for_the_end_only_in_a_restore_of_several_windows() {
+        let maximised = Placement {
+            state: Some(Shown::Maximized),
+            ..Placement::default()
+        };
+        assert!(holds_state(true, Owes::Restore, &maximised));
+        // One window by itself keeps the path of a window found.
+        assert!(!holds_state(false, Owes::Restore, &maximised));
+        // Nor is a window of a layout or a plugin held back.
+        for owes in [Owes::Layout, Owes::Plugin, Owes::Nobody] {
+            assert!(!holds_state(true, owes, &maximised), "{owes:?}");
+        }
+        // Nothing to hold back for a window that is not maximised.
+        assert!(!holds_state(true, Owes::Restore, &Placement::default()));
+        let fullscreen = Placement {
+            state: Some(Shown::Fullscreen),
+            ..Placement::default()
+        };
+        assert!(!holds_state(true, Owes::Restore, &fullscreen));
+    }
+
+    #[test]
+    fn a_window_is_counted_as_not_placed_once_at_most() {
+        // A state that failed at the end counts, unless the window was
+        // counted at its own answer for another part.
+        assert!(counts_late(Part::Failed, false));
+        assert!(!counts_late(Part::Failed, true));
+        // Taken over by a later window on its workspace, or gone: not an
+        // error.
+        assert!(!counts_late(Part::NotAsked, false));
+        assert!(!counts_late(Part::Applied, false));
     }
 
     #[test]
