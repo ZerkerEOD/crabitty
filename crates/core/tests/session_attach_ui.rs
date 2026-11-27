@@ -660,6 +660,15 @@ fn sessions_of_another_account_are_listed_and_attached_as_a_guest() {
         if bad != "root" && bad != "1001" {
             assert!(!b.contains(bad), "{bad:?} is not shown back: {b}");
         }
+        // A sentence for the window: what a name may look like, and root's
+        // own sentence (not the allow list's).
+        let want = if bad == "root" {
+            "The sessions of root cannot be reached from another account."
+        } else {
+            "That is not an account. Type the account's name (letters, digits, '.', '_' and '-', \
+             not starting with '-' and not only digits) or # and its number, such as #1001."
+        };
+        assert_eq!(b, want, "{bad:?}");
     }
     // dana's sessions: only real session names are offered.
     ask_for_an_account(&mut h);

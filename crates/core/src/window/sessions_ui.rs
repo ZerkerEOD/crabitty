@@ -88,6 +88,16 @@ impl Daemon {
 /// sharing 10): elsewhere the picker does not offer another account.
 const OTHER_ACCOUNTS: bool = cfg!(target_os = "linux");
 
+/// The banner for a text in the account field that is not an account's
+/// name or number: what one may look like.
+pub(crate) const NOT_AN_ACCOUNT: &str = "That is not an account. Type the account's name (letters, \
+     digits, '.', '_' and '-', not starting with '-' and not only digits) or # and its number, \
+     such as #1001.";
+
+/// The banner for root in the account field.
+pub(crate) const ROOT_ACCOUNT: &str =
+    "The sessions of root cannot be reached from another account.";
+
 /// Why a listing runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Purpose {
@@ -840,13 +850,14 @@ impl TerminalWindow {
             TextPrompt::SessionAccount => {
                 // The form first: nothing is looked up or connected for a
                 // text that cannot be an account (and none is shown back).
-                if let Some(e) = crabitty_config::sharing::account_error(text) {
-                    let mut said = e.chars();
-                    let e = said
-                        .next()
-                        .map(|c| c.to_uppercase().chain(said).collect::<String>())
-                        .unwrap_or_default();
-                    self.show_banner(super::strip_controls(&e), BannerKind::Warning);
+                use crabitty_config::sharing::{AccountRef, account_ref};
+                let said = match account_ref(text) {
+                    Ok(AccountRef::Uid(0) | AccountRef::Name("root")) => Some(ROOT_ACCOUNT),
+                    Ok(_) => None,
+                    Err(_) => Some(NOT_AN_ACCOUNT),
+                };
+                if let Some(said) = said {
+                    self.show_banner(said.into(), BannerKind::Warning);
                     host.request_redraw();
                     return;
                 }

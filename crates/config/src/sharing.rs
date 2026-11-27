@@ -47,7 +47,7 @@ pub const ROOT_REFUSED: &str =
 /// What a client says to someone who asked for root's sessions (`--of
 /// root`, or root in the window's account field): root is never on a
 /// list, so its sessions are never reached from another account.
-pub const ROOT_GUEST_REFUSED: &str = "root's sessions cannot be reached from another account";
+pub const ROOT_GUEST_REFUSED: &str = "the sessions of root cannot be reached from another account";
 /// What the list says about an empty `sessions` array.
 pub const EMPTY_SESSIONS: &str =
     "list at least one session, or remove `sessions` to share every session";

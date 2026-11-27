@@ -209,7 +209,7 @@ mod tests {
         for root in ["root", "#0"] {
             assert_eq!(
                 owner_uid(root, &l),
-                Err("root's sessions cannot be reached from another account".into())
+                Err("the sessions of root cannot be reached from another account".into())
             );
         }
         // Not an account's form: refused with the form's own sentence,
