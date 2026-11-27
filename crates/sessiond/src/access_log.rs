@@ -2099,4 +2099,46 @@ mod tests {
             checkpoint_message(5, 6, &[1; 32], CheckpointReason::Retention, Some(&r2))
         );
     }
+
+    /// A log the daemon wrote while writes of programs could be held for
+    /// a person: records that carry `approval`, `approver` and
+    /// `replay_of`, the `control_held` action, a token a person allowed and
+    /// one they denied, a held write of a plugin, and a signed checkpoint.
+    /// Written by that code (16 lines, one checkpoint) and kept as it was.
+    const OLD_LOG: &[u8] = include_bytes!("../testdata/access-log-before-2026-11-27.log");
+    /// The time of its last line.
+    const OLD_LOG_END: u64 = 1_795_683_616_000;
+
+    #[test]
+    fn a_log_with_held_allowed_and_denied_writes_from_before_still_verifies() {
+        let old = std::str::from_utf8(OLD_LOG).unwrap();
+        for what in [
+            "\"action\":\"control_held\"",
+            "\"approval\":\"once\",\"approver\":12",
+            "\"approval\":\"denied\"",
+            "\"approval\":\"no_approver\",\"replay_of\":6",
+            "\"detail\":\"approval_timeout\"",
+        ] {
+            assert!(old.contains(what), "the fixture lost {what}");
+        }
+        let d = TempDir::new();
+        let mut f = open_private_append(&d.0.join(LOG_NAME)).unwrap();
+        f.write_all(OLD_LOG).unwrap();
+        drop(f);
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!(
+            (v.records, v.checkpoints, v.signed_checkpoints, v.first_bad),
+            (16, 1, 1, None)
+        );
+        // The daemon of today goes on after it, and the whole still verifies.
+        let now = OLD_LOG_END + 1000;
+        let mut log = AccessLog::open(&d.0, None, now).unwrap();
+        let mut r = rec(0, AccessAction::Attach);
+        r.time_ms = now;
+        log.append(&r, now).unwrap();
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!(v.records, 17);
+    }
 }
