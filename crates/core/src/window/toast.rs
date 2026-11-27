@@ -28,7 +28,7 @@ use crate::search::SearchBar;
 use crate::session::{Role, RosterMember, RosterWho};
 
 /// After the copy action, one line copied.
-const COPIED: &str = "Copied";
+pub(super) const COPIED: &str = "Copied";
 /// After a program's OSC 52 write that the policy allowed.
 pub(super) const PROGRAM_COPIED: &str = "A program copied to the clipboard";
 /// After the reload action, when the files loaded without a problem.

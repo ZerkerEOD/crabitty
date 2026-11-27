@@ -32,7 +32,7 @@ use crate::window_registry::WindowState;
 use crate::window_restore::{MAX_PANES, PaneStart};
 
 /// Said in a pane whose program was not started.
-const NOTE_NOT_STARTED: &str = "The program of this pane was not started.";
+pub(super) const NOTE_NOT_STARTED: &str = "The program of this pane was not started.";
 
 /// What the layout document is given for a pane: its id only.
 fn blank_facts(pane: PaneId) -> PaneFacts {
