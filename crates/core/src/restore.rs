@@ -20,11 +20,52 @@
 //! not: hyperlinks (their targets are untrusted and not re-armed), images,
 //! prompt marks, line attributes. Control characters never pass: the rows
 //! are untrusted.
+//!
+//! [`restored_prefix`] is the whole output above such a pane's prompt: the
+//! rows of a saved state, a dim separator that says how old they are, and
+//! a dim banner. The session daemon uses it for resurrected panes and the
+//! GUI for the kept text of restored windows (`crate::kept_text`).
 
 use std::fmt::Write as _;
 
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::grid::{Color, RowId, Style, Underline};
+use crabitty_vt_core::snapshot::SavedState;
+
+/// Rows of a saved state written above a new prompt at most.
+pub const RESTORED_ROWS_MAX: usize = 10_000;
+
+/// The output written above a restored pane's prompt: the rows of `saved`
+/// (a state and its save time in ms) with their colours and attributes
+/// (oldest first, at most [`RESTORED_ROWS_MAX`]; [`styled_rows`] of an
+/// engine restored from the state), a dim separator line with the age in
+/// minutes, and `banner` as a dim line. Only text and SGR: nothing else of
+/// the state (titles, hyperlinks, modes, the parser's unfinished sequence,
+/// images) becomes output, and control characters of the banner are
+/// dropped. A state that does not restore gives no rows and no separator.
+#[must_use]
+pub fn restored_prefix(
+    saved: Option<(&SavedState, u64)>,
+    banner: Option<&str>,
+    now_ms: u64,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some((state, saved_ms)) = saved
+        && let Ok(t) = Terminal::restore_state(state, Default::default())
+    {
+        out = styled_rows(&t, RESTORED_ROWS_MAX);
+        let age_min = now_ms.saturating_sub(saved_ms) / 60_000;
+        out.extend_from_slice(
+            format!("\x1b[2m--- restored scrollback, saved {age_min} min ago ---\x1b[m\r\n")
+                .as_bytes(),
+        );
+    }
+    if let Some(b) = banner {
+        let clean: String = b.chars().filter(|c| !c.is_control()).collect();
+        out.extend_from_slice(format!("\x1b[2m{clean}\x1b[m\r\n").as_bytes());
+    }
+    out
+}
 
 /// The rows from the oldest kept one (at most `max_rows` above the bottom
 /// of the screen) to the screen's bottom, trailing blank rows left out, as

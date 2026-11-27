@@ -25,7 +25,6 @@ use crabitty_session_proto::msg::{
 };
 use crabitty_session_proto::text;
 use crabitty_session_transport::PeerKind;
-use crabitty_vt_core::Terminal;
 use crabitty_vt_core::grid::RowId;
 
 use super::{Actor, core_pane, lock, now_ms, wire_pane};
@@ -51,8 +50,8 @@ pub const SECRET_NAME_MAX: usize = 255;
 pub const SECRET_VALUE_MAX: usize = 64 << 10;
 
 /// Rows of a saved scrollback written above a resurrected pane's prompt at
-/// most.
-pub const RESTORED_ROWS_MAX: usize = 10_000;
+/// most (shared with the GUI's kept window text).
+pub const RESTORED_ROWS_MAX: usize = crabitty_core::restore::RESTORED_ROWS_MAX;
 
 // ------------------------------------------------------------- PaneAccess
 
@@ -1547,30 +1546,20 @@ impl Actor {
 
 /// The output written above a resurrected pane's prompt: the saved
 /// scrollback's rows with their colours and attributes (oldest first, at
-/// most [`RESTORED_ROWS_MAX`]; `core::restore::styled_rows`), a dim
-/// separator line, and the "was running" banner. Control characters never
-/// pass (the rows are untrusted): only text and SGR.
+/// most [`RESTORED_ROWS_MAX`]), a dim separator line, and the "was running"
+/// banner (`core::restore::restored_prefix`, which the GUI's kept window
+/// text shares). Control characters never pass (the rows are untrusted):
+/// only text and SGR.
 fn restored_prefix(
     saved: Option<&crate::persist::SavedScrollback>,
     banner: Option<&str>,
     now_ms: u64,
 ) -> Vec<u8> {
-    let mut out = Vec::new();
-    if let Some(s) = saved
-        && let Ok(t) = Terminal::restore_state(&s.snapshot.state, Default::default())
-    {
-        out = crabitty_core::restore::styled_rows(&t, RESTORED_ROWS_MAX);
-        let age_min = now_ms.saturating_sub(s.saved_ms) / 60_000;
-        out.extend_from_slice(
-            format!("\x1b[2m--- restored scrollback, saved {age_min} min ago ---\x1b[m\r\n")
-                .as_bytes(),
-        );
-    }
-    if let Some(b) = banner {
-        let clean: String = b.chars().filter(|c| !c.is_control()).collect();
-        out.extend_from_slice(format!("\x1b[2m{clean}\x1b[m\r\n").as_bytes());
-    }
-    out
+    crabitty_core::restore::restored_prefix(
+        saved.map(|s| (&s.snapshot.state, s.saved_ms)),
+        banner,
+        now_ms,
+    )
 }
 
 // ------------------------------------------------------------- glue objects
