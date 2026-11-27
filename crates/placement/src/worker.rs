@@ -202,6 +202,9 @@ fn run(
     // The ticket of a window that was set up before it shows, with its key
     // and its wanted place, until the window is on screen.
     let mut kept: Option<(u64, Ticket, Placement)> = None;
+    // The window whose set-up before show was refused, and why: it hears
+    // the same when it is on screen.
+    let mut refused: Option<(u64, PlaceError)> = None;
     let state = |placer: &dyn Placer, caps| Report::State {
         desktop: placer.desktop(),
         caps,
@@ -225,22 +228,30 @@ fn run(
                     if let Some((_, ticket, _)) = kept.take() {
                         placer.cancel(ticket);
                     }
+                    refused = None;
                     let set = match placer.before_show(&expect, &want) {
                         Ok(ticket) => {
                             let set = ticket.rule.is_some();
                             kept = Some((key, ticket, want));
                             set
                         }
-                        // The window is handed over as any other when it
-                        // is on screen, and hears the same error then.
-                        Err(_) => false,
+                        // The window is handed over when it is on screen,
+                        // and hears the same error then.
+                        Err(error) => {
+                            refused = Some((key, error));
+                            false
+                        }
                     };
                     out.push(Report::Ruled { key, set });
                 }
                 Ok(Command::Place { key, expect, want }) => {
-                    let result = match kept.take() {
-                        Some((k, ticket, want)) if k == key => placer.after_show(ticket, &want),
-                        other => {
+                    let early = refused.take().filter(|(k, _)| *k == key);
+                    let result = match (early, kept.take()) {
+                        (Some((_, error)), _) => Err(error),
+                        (None, Some((k, ticket, want))) if k == key => {
+                            placer.after_show(ticket, &want)
+                        }
+                        (None, other) => {
                             if let Some((_, ticket, _)) = other {
                                 placer.cancel(ticket);
                             }

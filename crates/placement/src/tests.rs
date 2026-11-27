@@ -1083,6 +1083,23 @@ fn the_worker_sets_the_rule_before_the_window_shows_and_keeps_its_ticket() {
     );
     assert_eq!(fake.requests().iter().filter(|r| is_rule_off(r)).count(), 2);
 
+    // A workspace name that may not be sent: no rule, and the window hears
+    // why once it is on screen.
+    let bad = Placement {
+        workspace: Some(ws("two words", None)),
+        ..Placement::default()
+    };
+    worker.rule(4, titled_now(), bad);
+    assert_eq!(next(&worker), [Report::Ruled { key: 4, set: false }]);
+    worker.place(4, Expect::now(), Placement::default());
+    assert_eq!(
+        next(&worker),
+        [Report::Unplaced {
+            key: 4,
+            error: PlaceError::BadName
+        }]
+    );
+
     // The shell gives the adapter up while a rule waits: the stop undoes it.
     worker.rule(3, titled_now(), want_workspace(4));
     assert_eq!(next(&worker), [Report::Ruled { key: 3, set: true }]);
