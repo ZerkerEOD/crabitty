@@ -110,6 +110,8 @@ fn labels_and_token_names_are_cleaned_again() {
     let mut c = info(5);
     c.label = "evil\u{202e}\x1b[31mla\u{200b}bel\r\n".into();
     c.token = Some("t\u{2066}ok\x07".into());
+    c.transport = ControlTransport::Shared;
+    c.who = Some("da\u{202e}na\x1b]0;x\x07".into());
     d.control(ControlMsg::ControlNotice {
         session: SessionId(1),
         controls: vec![c],
@@ -122,7 +124,8 @@ fn labels_and_token_names_are_cleaned_again() {
         |u| matches!(u, SessionUpdate::Controls(l) if !l.is_empty()),
     );
     let m = controls(&seen).pop().unwrap().pop().unwrap();
-    for t in [&m.label, m.token.as_ref().unwrap()] {
+    assert_eq!(m.transport, ControlTransport::Shared);
+    for t in [&m.label, m.token.as_ref().unwrap(), m.who.as_ref().unwrap()] {
         assert!(
             !t.chars()
                 .any(|c| c.is_control() || matches!(c, '\u{202e}' | '\u{2066}')),

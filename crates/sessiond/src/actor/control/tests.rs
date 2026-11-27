@@ -1919,3 +1919,30 @@ fn other_accounts_have_their_own_control_pool() {
     let (_, r) = open_on(&td, "work", Rights::READS);
     assert_eq!(r.unwrap_err().0, ErrorCode::Limit);
 }
+
+#[test]
+fn a_rename_that_takes_the_session_out_of_scope_closes_the_accounts_program() {
+    let (td, log, owner) = guest_daemon((ShareRole::ReadWrite, Some(&["work"])));
+    let _ = detached(&td, "work");
+    let g = dana(&td, Role::ReadWrite);
+    let (id, _, _) = open_with(&g, "work", ALL, "script").unwrap();
+    owner.send(ControlMsg::RenameSession {
+        target: SessionTarget::Name("work".into()),
+        name: "elsewhere".into(),
+    });
+    g.expect("Bye", |m| {
+        matches!(
+            m,
+            ControlMsg::Bye {
+                reason: ByeReason::Kicked
+            }
+        )
+    });
+    assert!(g.closed_within(Duration::from_secs(5)));
+    let closes = log.of(AccessAction::ControlClose);
+    let (r, _) = closes
+        .iter()
+        .find(|(r, _)| r.control.as_ref().unwrap().control == id)
+        .expect("the close record");
+    assert_eq!(r.detail.as_deref(), Some("dana: out of scope after rename"));
+}

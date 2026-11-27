@@ -752,6 +752,29 @@ impl Actor {
         true
     }
 
+    /// After a rename of `sid`: the control attachments of other accounts
+    /// whose scope does not hold the new name close, as their clients do.
+    pub(super) fn control_guests_out_of_scope(&mut self, sid: SessionId) {
+        let Some(s) = self.sessions.get(&sid) else {
+            return;
+        };
+        let out: Vec<ConnId> = self
+            .ctl
+            .open
+            .values()
+            .filter(|a| a.session == sid && a.peer == PeerKind::Shared)
+            .filter(|a| {
+                self.guest_scope(a.conn)
+                    .is_none_or(|scope| !self.in_guest_scope(&scope, s))
+            })
+            .map(|a| a.conn)
+            .collect();
+        for conn in out {
+            self.control_kick_guest(conn, super::sharing::RENAMED);
+            self.conn_closed(conn, &CloseReason::Closed);
+        }
+    }
+
     /// The session ended: its control attachments close. A control
     /// attachment does not keep a session.
     pub(super) fn control_session_ended(&mut self, sid: SessionId, reason: ByeReason) {
