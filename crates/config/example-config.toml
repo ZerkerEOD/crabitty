@@ -309,10 +309,14 @@ enabled = true
 notify = true
 
 [restore]
-# The windows that were open when the program last closed: "off" keeps no
-# record and brings none back, "ask" offers it at the next start, "always"
-# brings them back at every plain start. (live)
-windows = "ask"
+# The windows that were open when the program ended without being quit (a
+# crash, a kill, a logout, a restart of the computer or a power cut):
+# "restore" brings them back at the next plain start, "ask" offers it, "off"
+# brings nothing back. (live)
+after_crash = "restore"
+# The windows that were open when you chose Quit, with the same three values.
+# With both keys "off" no record of open windows is kept. (live)
+after_quit = "ask"
 # How much of a window's place is put back: "full" (workspace, monitor,
 # position and size, where the desktop allows it), "state" (size, maximized
 # and full screen only) or "off" (the default size, wherever the desktop

@@ -87,8 +87,9 @@ fn walk_table(
             // Counted, not formatted.
             sink.warning(text, at(key), String::new());
         } else {
-            let hint = keys::suggest(&path)
-                .map(|s| format!("; did you mean `{s}`?"))
+            let hint = keys::replaced_by(&path)
+                .map(|s| format!("; it was replaced by {s}"))
+                .or_else(|| keys::suggest(&path).map(|s| format!("; did you mean `{s}`?")))
                 .unwrap_or_default();
             sink.warning(
                 text,
