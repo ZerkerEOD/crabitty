@@ -147,6 +147,7 @@ fn document(instance: InstanceId, windows: Vec<WindowRecord>) -> Document {
         adopted: Vec::new(),
         attempts: 0,
         windows,
+        quit: false,
     }
 }
 
@@ -246,10 +247,11 @@ fn every_field_survives_a_round_trip() {
         adopted: vec![id(1), id(2)],
         attempts: 2,
         windows: vec![first, second, third, fourth],
+        quit: true,
     };
     let bytes = encode(&doc).unwrap();
     assert_eq!(&bytes[..8], b"WINDOWRG");
-    assert_eq!(bytes[8..12], 1u32.to_le_bytes());
+    assert_eq!(bytes[8..12], 2u32.to_le_bytes());
     let back = decode(&bytes).unwrap();
     assert_eq!(back, doc);
     assert_eq!(encode(&back).unwrap(), bytes);
@@ -580,8 +582,13 @@ fn the_reader_refuses_what_is_not_a_record() {
     assert_eq!(malformed(&b), "the version");
 
     let mut b = good.clone();
-    b[8..12].copy_from_slice(&2u32.to_le_bytes());
-    assert_eq!(decode(&b), Err(Refusal::Newer(2)));
+    b[8..12].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(decode(&b), Err(Refusal::Newer(3)));
+
+    // The mark is one byte, 0 or 1; another value is not a record.
+    let mut body = good[HEADER_LEN..].to_vec();
+    *body.last_mut().unwrap() = 2;
+    assert_eq!(malformed(&frame(&body).unwrap()), "the body");
 
     // A wrong check sum: a byte of the body, then a byte of the sum.
     let mut b = good.clone();
@@ -619,6 +626,53 @@ fn the_reader_refuses_what_is_not_a_record() {
         [0x80, 0x00],
     );
     assert!(decode(&frame(&body).unwrap()).is_err());
+}
+
+#[test]
+fn a_record_of_the_first_version_reads_as_one_whose_process_did_not_quit() {
+    let mut doc = document(id(1), vec![plain("w", &[&[1, 2]]), session("s")]);
+    doc.attempts = 1;
+    doc.adopted = vec![id(2)];
+    let now = encode(&doc).unwrap();
+    // The first version's body is this one without the mark, the last
+    // byte; its header says version 1.
+    let body = &now[HEADER_LEN..now.len() - 1];
+    let old = frame_as(VERSION_NO_MARK, body).unwrap();
+    let read = decode(&old).unwrap();
+    assert_eq!(read, doc);
+    assert!(!read.quit);
+    // Written again it is a record of this version.
+    assert_eq!(encode(&read).unwrap(), now);
+    // A first-version body that carries the mark has a byte left over.
+    let marked = encode(&Document {
+        quit: true,
+        ..doc.clone()
+    })
+    .unwrap();
+    let wrong = frame_as(VERSION_NO_MARK, &marked[HEADER_LEN..]).unwrap();
+    assert_eq!(decode(&wrong), Err(Refusal::Malformed("bytes left over")));
+    // A body of this version under the first version's header: the same.
+    let wrong = frame_as(VERSION_NO_MARK, &now[HEADER_LEN..]).unwrap();
+    assert_eq!(decode(&wrong), Err(Refusal::Malformed("bytes left over")));
+    // And the first version's body under this version's header is cut
+    // short.
+    assert_eq!(
+        decode(&frame(body).unwrap()),
+        Err(Refusal::Malformed("the body"))
+    );
+}
+
+#[test]
+fn the_mark_of_a_quit_survives_a_round_trip() {
+    for quit in [false, true] {
+        let doc = Document {
+            quit,
+            ..document(id(1), vec![plain("w", &[&[1]])])
+        };
+        let bytes = encode(&doc).unwrap();
+        assert_eq!(bytes.last(), Some(&u8::from(quit)));
+        assert_eq!(decode(&bytes).unwrap(), doc);
+    }
 }
 
 // ------------------------------------------------------------------- files
@@ -818,17 +872,17 @@ mod files {
         let dir = scratch("newer");
         let store = Store::open(&dir).unwrap();
         let mut b = good(id(7));
-        b[8..12].copy_from_slice(&2u32.to_le_bytes());
+        b[8..12].copy_from_slice(&3u32.to_le_bytes());
         put(&reg(&store, id(7)), &b, 0o600);
         for _ in 0..2 {
             let scan = store.scan(NOW).unwrap();
             assert!(scan.orphans.is_empty());
-            assert_eq!(scan.refused, [Refusal::Newer(2)]);
+            assert_eq!(scan.refused, [Refusal::Newer(3)]);
             assert_eq!(fs::read(reg(&store, id(7))).unwrap(), b, "left alone");
         }
         age(&reg(&store, id(7)), Duration::from_secs(31 * 24 * 60 * 60));
         let scan = store.scan(NOW).unwrap();
-        assert_eq!(scan.refused, [Refusal::Newer(2)]);
+        assert_eq!(scan.refused, [Refusal::Newer(3)]);
         assert!(!reg(&store, id(7)).exists());
         assert!(!lock(&store, id(7)).exists());
     }
@@ -1127,14 +1181,22 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
     kinds.attempts = 2;
 
     let good = encode(&one).unwrap();
+    let quit = Document {
+        quit: true,
+        ..one.clone()
+    };
+    // The same record as the first version wrote it: no mark.
+    let old = frame_as(VERSION_NO_MARK, &good[HEADER_LEN..good.len() - 1]).unwrap();
     let mut newer = good.clone();
-    newer[8] = 2;
+    newer[8] = 3;
     let mut damaged = good.clone();
     *damaged.last_mut().unwrap() ^= 0x40;
     vec![
         ("empty", encode(&empty).unwrap()),
         ("plain", good.clone()),
         ("kinds", encode(&kinds).unwrap()),
+        ("quit", encode(&quit).unwrap()),
+        ("old", old),
         ("newer", newer),
         ("damaged", damaged),
         ("cut", good[..good.len() / 2].to_vec()),
@@ -1152,8 +1214,10 @@ fn the_seeds_of_the_fuzz_target_are_what_this_version_writes() {
         assert_eq!(committed, bytes, "{name}");
         let read = decode(&bytes);
         match name {
-            "empty" | "plain" | "kinds" => assert!(read.is_ok(), "{name}: {read:?}"),
-            "newer" => assert_eq!(read, Err(Refusal::Newer(2))),
+            "empty" | "plain" | "kinds" | "quit" | "old" => {
+                assert!(read.is_ok(), "{name}: {read:?}");
+            }
+            "newer" => assert_eq!(read, Err(Refusal::Newer(3))),
             _ => assert!(matches!(read, Err(Refusal::Malformed(_))), "{name}"),
         }
     }
@@ -1605,6 +1669,7 @@ mod recording {
         assert!(rec.next_deadline().is_some());
         assert!(pass(&rec, NOW + 1));
         assert_eq!(record(&dir, &rec).windows.len(), 2);
+        assert!(!record(&dir, &rec).quit);
 
         // Quitting writes at once and keeps what was open, whatever
         // closes afterwards.
@@ -1614,6 +1679,7 @@ mod recording {
         assert_eq!(rec.next_deadline(), None);
         let kept = record(&dir, &rec);
         assert_eq!(kept.windows.len(), 3);
+        assert!(kept.quit);
         assert_eq!(folders(&kept, 2), [Some("/srv/last".into())]);
         for n in 2..=4 {
             rec.window_closed_by_user(WindowId(n));
@@ -1632,6 +1698,7 @@ mod recording {
             .join(format!("{}.reg", kept.instance.to_hex()));
         let last = decode(&fs::read(path).unwrap()).unwrap();
         assert_eq!(last.windows.len(), 3);
+        assert!(last.quit, "a hand-over during the quit keeps the mark");
         assert_eq!(
             last.windows[1].kind,
             WindowKind::Session {
@@ -1644,7 +1711,7 @@ mod recording {
     }
 
     #[test]
-    fn a_quit_that_does_not_finish_goes_on_recording() {
+    fn a_quit_that_does_not_finish_takes_its_mark_back_at_once_and_goes_on_recording() {
         let (dir, rec) = started("quit-stopped");
         let folder = Folder::new("/srv");
         for n in 1..=3 {
@@ -1667,12 +1734,14 @@ mod recording {
         rec.window_closed_by_user(WindowId(1));
         assert_eq!(rec.next_deadline(), None);
         assert_eq!(record(&dir, &rec).windows.len(), 3);
+        assert!(record(&dir, &rec).quit);
 
-        // The quit is over: the window that closed leaves the record.
+        // The quit is over: the record is written at once, without the
+        // mark and without the window that closed.
         rec.quit_stopped();
-        assert!(rec.next_deadline().is_some());
-        assert!(pass(&rec, NOW + 1));
+        assert_eq!(rec.next_deadline(), None);
         let doc = record(&dir, &rec);
+        assert!(!doc.quit);
         assert_eq!(doc.windows.len(), 2);
         assert!(doc.windows.iter().all(|w| !w.focused));
 
@@ -1686,7 +1755,57 @@ mod recording {
         let path = dir
             .join("windows")
             .join(format!("{}.reg", doc.instance.to_hex()));
-        assert_eq!(decode(&fs::read(path).unwrap()).unwrap().windows.len(), 1);
+        let last = decode(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(last.windows.len(), 1);
+        assert!(last.quit);
+    }
+
+    #[test]
+    fn the_mark_of_a_quit_is_on_the_disk_when_quitting_returns() {
+        // A recorder with its own thread: nothing is left to it.
+        let dir = scratch("quit-now");
+        let rec = Recorder::new();
+        rec.enable(&dir).unwrap();
+        let folder = Folder::new("/srv");
+        rec.window_changed(WindowId(1), window("w", &[1], &folder), Mark::Dirty);
+        rec.window_changed(WindowId(2), window("v", &[2], &folder), Mark::Dirty);
+        let path = reg_path(&dir, &rec);
+        // Well inside the debounce: the first write is not due yet.
+        rec.quitting();
+        let doc = decode(&fs::read(&path).unwrap()).unwrap();
+        assert!(doc.quit);
+        assert_eq!(doc.windows.len(), 2);
+        // The process ends as a quit does: the windows close, then the
+        // shutdown; the file is the one written at the quit.
+        let bytes = fs::read(&path).unwrap();
+        rec.window_closed_by_user(WindowId(1));
+        rec.window_closed_by_user(WindowId(2));
+        rec.shutdown();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn an_end_that_runs_no_code_leaves_a_record_without_the_mark() {
+        let (dir, rec) = started("abrupt");
+        let folder = Folder::new("/srv");
+        rec.window_changed(WindowId(1), window("w", &[1], &folder), Mark::Dirty);
+        assert!(pass(&rec, NOW));
+        let path = reg_path(&dir, &rec);
+        // A kill, a signal or a lost display: no shutdown, no quit. The
+        // recorder goes with the process.
+        drop(rec);
+        let doc = decode(&fs::read(&path).unwrap()).unwrap();
+        assert!(!doc.quit);
+        assert_eq!(doc.windows.len(), 1);
+
+        // The same right after a quit that was called off.
+        let (dir, rec) = started("abrupt-after-quit");
+        rec.window_changed(WindowId(1), window("w", &[1], &folder), Mark::Dirty);
+        rec.quitting();
+        rec.quit_stopped();
+        let path = reg_path(&dir, &rec);
+        drop(rec);
+        assert!(!decode(&fs::read(&path).unwrap()).unwrap().quit);
     }
 
     #[test]
@@ -1742,6 +1861,8 @@ mod recording {
         let scan = store.scan(now_ms()).unwrap();
         assert_eq!(scan.orphans.len(), 1);
         assert_eq!(scan.orphans[0].id(), id);
+        // Not quit: it reads as a crash.
+        assert!(!scan.orphans[0].document().quit);
         assert_eq!(
             folders(scan.orphans[0].document(), 0),
             [Some("/srv/end".into())]

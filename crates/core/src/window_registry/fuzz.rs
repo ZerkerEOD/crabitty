@@ -2,11 +2,14 @@
 //! the crate's stable replay test over `fuzz/seeds/` and
 //! `fuzz/regressions/`. A body must never panic on any input.
 
-use super::{MAX_ADOPTED, MAX_FILE_BYTES, MAX_PANES, MAX_WINDOWS, WindowKind, decode, encode};
+use super::{
+    MAX_ADOPTED, MAX_FILE_BYTES, MAX_PANES, MAX_WINDOWS, VERSION, WindowKind, decode, encode,
+};
 
 /// Any bytes as a record file: the reader refuses them or accepts them,
 /// and what it accepts is within the bounds and encodes back to the same
-/// bytes.
+/// bytes. A file of the older version, which has no mark of a quit, reads
+/// as one without it and comes back the same from its new form.
 pub fn registry_decode(data: &[u8]) {
     let Ok(doc) = decode(data) else {
         return;
@@ -24,5 +27,14 @@ pub fn registry_decode(data: &[u8]) {
         .sum();
     assert!(panes <= MAX_PANES, "panes");
     let again = encode(&doc).expect("an accepted record encodes");
-    assert_eq!(again, data, "one written form");
+    if data[8..12] == VERSION.to_le_bytes() {
+        assert_eq!(again, data, "one written form");
+    } else {
+        assert!(!doc.quit, "an older record holds no mark");
+        assert_eq!(
+            decode(&again).as_ref(),
+            Ok(&doc),
+            "the same in the new form"
+        );
+    }
 }

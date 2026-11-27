@@ -146,6 +146,7 @@ pub(crate) fn doc(n: u8, written_ms: u64, windows: Vec<WindowRecord>) -> Documen
                 w
             })
             .collect(),
+        quit: false,
     }
 }
 

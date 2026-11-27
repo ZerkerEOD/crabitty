@@ -12,7 +12,9 @@
 //! - Every pass reads the folders again and compares the encoded record
 //!   with the last one written; equal bytes are not written.
 //! - A window the user closes leaves the record. After [`Recorder::quitting`]
-//!   the record is kept as it was at that moment.
+//!   the record is kept as it was at that moment, with the mark of a quit.
+//!   Any other end of the process (a crash, a signal, a lost display) runs
+//!   no code here and leaves the record as last written, without the mark.
 //!
 //! The work is done on one thread, started with the first mark, that
 //! sleeps without a time limit while nothing is due.
@@ -434,6 +436,8 @@ struct Draft {
     generation: u64,
     windows: Vec<DraftWindow>,
     adopted: Vec<InstanceId>,
+    /// The owner chose Quit.
+    quit: bool,
 }
 
 #[derive(Default)]
@@ -447,7 +451,7 @@ struct Core {
     dirty_at: Option<Instant>,
     /// When the pass for input is due.
     input_at: Option<Instant>,
-    /// The application is quitting: the record is kept as it is.
+    /// The owner chose Quit: the record is kept as it is, with the mark.
     frozen: bool,
     /// The windows that closed since the application began to quit. They
     /// leave the record if the quit does not finish.
@@ -479,6 +483,7 @@ impl Core {
                 })
                 .collect(),
             adopted: self.adopted.clone(),
+            quit: self.frozen,
         }
     }
 
@@ -563,6 +568,7 @@ impl Inner {
             adopted: draft.adopted,
             attempts: 0,
             windows: draft.windows.into_iter().filter_map(record_of).collect(),
+            quit: draft.quit,
         };
         let invalid = |_| io::Error::new(io::ErrorKind::InvalidData, "not encodable");
         let bytes = encode_fitting(&mut doc).map_err(invalid)?;
@@ -892,10 +898,13 @@ impl Recorder {
         let _ = self.inner.write(draft, now_ms(), false);
     }
 
-    /// The application is quitting (the quit action, a termination
-    /// signal, the end of the desktop session): the windows open now are
-    /// written once more and stay in the record, whatever closes after
+    /// The owner chose Quit: the windows open now are written at once,
+    /// on the caller's thread and without waiting for [`DEBOUNCE`], with
+    /// the mark of a quit, and stay in the record whatever closes after
     /// this call. Call it before any window is closed or handed over.
+    /// Nothing else calls it: a signal or a lost display ends the process
+    /// without running any code here, which leaves a record without the
+    /// mark.
     pub fn quitting(&self) {
         if !self.is_on() {
             return;
@@ -916,24 +925,33 @@ impl Recorder {
     /// A window stayed open although the application was quitting (its
     /// programs could not be moved, or its question was not answered):
     /// the quit is over and recording goes on. The windows that closed in
-    /// between leave the record, as windows closed on their own do; the
-    /// window that stayed reports itself afterwards. Nothing happens
-    /// unless [`quitting`](Self::quitting) was called before.
+    /// between leave the record, as windows closed on their own do, and
+    /// the record is written at once without the mark of a quit, so that
+    /// a crash from now on reads as one. The window that stayed reports
+    /// itself afterwards. Nothing happens unless
+    /// [`quitting`](Self::quitting) was called before.
     pub fn quit_stopped(&self) {
         if !self.is_on() {
             return;
         }
-        let mut core = lock(&self.inner.core);
-        if !core.frozen {
-            return;
+        let draft = {
+            let mut core = lock(&self.inner.core);
+            if !core.frozen {
+                return;
+            }
+            core.frozen = false;
+            let closed = std::mem::take(&mut core.closed);
+            core.entries.retain(|e| !closed.contains(&e.id));
+            if core.focused.is_some_and(|id| closed.contains(&id)) {
+                core.focused = None;
+            }
+            core.dirty_at = None;
+            core.draft()
+        };
+        if self.inner.write(draft, now_ms(), false).is_err() {
+            // The mark may still be on the disk: the next pass tries again.
+            self.mark_dirty(&mut lock(&self.inner.core));
         }
-        core.frozen = false;
-        let closed = std::mem::take(&mut core.closed);
-        core.entries.retain(|e| !closed.contains(&e.id));
-        if core.focused.is_some_and(|id| closed.contains(&id)) {
-            core.focused = None;
-        }
-        self.mark_dirty(&mut core);
     }
 
     /// The process is ending in order: what is due is written, the thread
