@@ -55,6 +55,10 @@ const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/x
 #[path = "smoke/restore.rs"]
 mod restore;
 
+/// A project's layout file offered in a bar (`smoke/project.rs`).
+#[path = "smoke/project.rs"]
+mod project;
+
 /// The child: opens the window and runs the plan from the environment.
 #[test]
 fn smoke_child() {
