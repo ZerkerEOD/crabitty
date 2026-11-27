@@ -15,7 +15,7 @@ use std::sync::Arc;
 pub use crabitty_civil_time::Zone;
 use crabitty_civil_time::civil_from_days;
 
-/// The last second of year 9999: later times are not shown as a date.
+/// The last year shown as a date: a time in a later year is not shown.
 const LAST_YEAR: i64 = 9999;
 
 /// The zone a person's times are shown in.

@@ -44,8 +44,8 @@ pub fn refusal(name: &str) -> String {
 /// checked first, so a name that is not one is never looked up.
 ///
 /// # Errors
-/// The name is not an account's form; no account has it; the lookup
-/// failed.
+/// The name is root's, by its form or by the number the lookup gives; the
+/// name is not an account's form; no account has it; the lookup failed.
 pub fn owner_uid(name: &str, lookup: &Lookup) -> Result<u32, String> {
     use crabitty_config::sharing::{AccountRef, ROOT_GUEST_REFUSED, account_ref};
     // The list's own sentence about root is written for the owner.
@@ -56,6 +56,8 @@ pub fn owner_uid(name: &str, lookup: &Lookup) -> Result<u32, String> {
         return Err(e);
     }
     match lookup.resolve(name) {
+        // Another name of root (a second passwd line with the number 0).
+        Ok(Some(0)) => Err(ROOT_GUEST_REFUSED.into()),
         Ok(Some(uid)) => Ok(uid),
         Ok(None) => Err(format!("no account named {name}")),
         Err(_) => Err(format!("{name} could not be looked up")),
@@ -212,6 +214,22 @@ mod tests {
                 Err("the sessions of root cannot be reached from another account".into())
             );
         }
+        // So has another name of the number 0, which only the lookup shows.
+        let alias = Lookup {
+            passwd: dir.join("passwd-alias"),
+            ..lookup(&dir)
+        };
+        std::fs::write(
+            &alias.passwd,
+            "toor:x:0:0::/root:/bin/sh\ndana:x:1001:1001::/home/dana:/bin/sh\n",
+        )
+        .unwrap();
+        assert_eq!(
+            owner_uid("toor", &alias),
+            Err("the sessions of root cannot be reached from another account".into())
+        );
+        assert_eq!(owner_uid("dana", &alias), Ok(1001));
+        assert!(GuestDialer::new("toor", dir.clone(), &alias).is_err());
         // Not an account's form: refused with the form's own sentence,
         // and the passwd file is not even needed.
         let gone = Lookup {
