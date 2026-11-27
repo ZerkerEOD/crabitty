@@ -500,15 +500,14 @@ pub(crate) fn apply_failed(app: &Rc<App>, shell: Option<Rc<Shell>>, report: &Lay
 
 // ------------------------------------------------------------ the dialog
 
+/// Gets the dialog's answer: `true` for Trust and Open.
+type TrustAnswer = Box<dyn FnOnce(bool)>;
+
 /// Shows the trust question over `parent`: what the file would do, in a
 /// scrolling monospace view, and Cancel (the default, with the focus) and
 /// Trust and Open. Escape, the window's close button and Enter anywhere
 /// are Cancel. `answer` gets `true` only from the Trust and Open button.
-fn trust_dialog(
-    parent: &gtk4::Window,
-    summary: &str,
-    answer: Box<dyn FnOnce(bool)>,
-) -> gtk4::Window {
+fn trust_dialog(parent: &gtk4::Window, summary: &str, answer: TrustAnswer) -> gtk4::Window {
     let window = gtk4::Window::builder()
         .title(plan::TRUST_TITLE)
         .modal(true)
@@ -562,7 +561,7 @@ fn trust_dialog(
     window.set_child(Some(&col));
     window.set_default_widget(Some(&cancel));
 
-    let slot: Rc<Cell<Option<Box<dyn FnOnce(bool)>>>> = Rc::new(Cell::new(Some(answer)));
+    let slot: Rc<Cell<Option<TrustAnswer>>> = Rc::new(Cell::new(Some(answer)));
     let finish = {
         let (slot, window) = (slot.clone(), window.clone());
         move |trusted: bool| {

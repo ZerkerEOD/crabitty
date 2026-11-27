@@ -3,7 +3,7 @@
 //! the system's temporary folder, which plays the home folder: nothing
 //! here reads the user's folders.
 
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::*;
