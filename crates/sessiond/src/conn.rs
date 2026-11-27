@@ -657,8 +657,10 @@ pub fn client_may_send(m: &Message) -> bool {
 /// The features a peer from another account (`PeerKind::Shared`) is
 /// offered, whatever it asks for: compression, images, screen mode, input
 /// acknowledgements, tray previews, its own view, command records of the
-/// session it is attached to, and who else is attached to it. A feature
-/// added later is not here until somebody decides that it is for guests.
+/// session it is attached to, the control calls on the sessions it was
+/// given (with the role of its entry as their ceiling, never a token), and
+/// who else is attached to it. A feature added later is not here until
+/// somebody decides that it is for guests.
 pub const GUEST_FEATURES: u64 = features::ZSTD
     | features::IMAGES
     | features::SCREEN_MODE
@@ -666,6 +668,7 @@ pub const GUEST_FEATURES: u64 = features::ZSTD
     | features::TRAY_PREVIEW
     | features::INDEPENDENT_VIEW
     | features::COMMANDS
+    | features::CONTROL
     | features::ROSTER;
 
 /// The answer to a request that a client may make and a peer from another
@@ -708,7 +711,18 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::ResyncRequest { .. }
         | ControlMsg::BlobRequest { .. }
         // Command records of a pane of the attached session.
-        | ControlMsg::CommandsRequest { .. } => true,
+        | ControlMsg::CommandsRequest { .. }
+        // A control attachment on a session of its scope, its calls on the
+        // panes of that session and the cancelling of one (the actor gives
+        // it the role of its entry as the ceiling and refuses a token; a
+        // session outside the scope answers as one that does not exist).
+        | ControlMsg::ControlOpen { .. }
+        | ControlMsg::PaneSend { .. }
+        | ControlMsg::PaneCapture { .. }
+        | ControlMsg::PaneRead { .. }
+        | ControlMsg::PaneWait { .. }
+        | ControlMsg::PaneRun { .. }
+        | ControlMsg::CallCancel { .. } => true,
         // Creating, ending and managing sessions and the daemon.
         ControlMsg::NewSession { .. }
         | ControlMsg::DetachClients { .. }
@@ -740,15 +754,7 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::TmuxAdopt { .. }
         | ControlMsg::TmuxPane { .. }
         | ControlMsg::WhereAmI
-        // Control calls: a peer from another account opens no control
-        // attachment, makes none of its calls and removes none.
-        | ControlMsg::CallCancel { .. }
-        | ControlMsg::ControlOpen { .. }
-        | ControlMsg::PaneSend { .. }
-        | ControlMsg::PaneCapture { .. }
-        | ControlMsg::PaneRead { .. }
-        | ControlMsg::PaneWait { .. }
-        | ControlMsg::PaneRun { .. }
+        // Disconnecting the owner's programs: the owner's to do.
         | ControlMsg::ControlKick { .. }
         // Tokens: the owner's own, never a guest's to make, see or end.
         | ControlMsg::TokenMint { .. }
@@ -1129,6 +1135,13 @@ pub fn guest_may_receive(m: &Message) -> bool {
             // Answers to a command-record request.
             | ControlMsg::CommandsReply { .. }
             | ControlMsg::CallError { .. }
+            // Answers to its own control open and calls.
+            | ControlMsg::ControlOpened { .. }
+            | ControlMsg::PaneSent { .. }
+            | ControlMsg::PaneCaptured { .. }
+            | ControlMsg::PaneRows { .. }
+            | ControlMsg::PaneWaited { .. }
+            | ControlMsg::PaneRan { .. }
             // Who is attached to its session; a paired device is named
             // by the owner's account there, never by its own name.
             | ControlMsg::Roster { .. } => true,
@@ -1151,14 +1164,8 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::Nowhere
             | ControlMsg::LogVerdict(_)
             | ControlMsg::CallCancel { .. }
-            // Control attachments: their answers, and who works on the
-            // owner's session, which is the owner's to know.
-            | ControlMsg::ControlOpened { .. }
-            | ControlMsg::PaneSent { .. }
-            | ControlMsg::PaneCaptured { .. }
-            | ControlMsg::PaneRows { .. }
-            | ControlMsg::PaneWaited { .. }
-            | ControlMsg::PaneRan { .. }
+            // Who works on the owner's session (names, process ids, token
+            // names): the owner's to know.
             | ControlMsg::ControlNotice { .. }
             // The owner's tokens.
             | ControlMsg::TokenMinted { .. }
@@ -4851,9 +4858,10 @@ mod tests {
             | features::RELAY_WATCH
             | features::PHASE6
             | features::PHASE7
-            | features::PROMOTE
-            | features::CONTROL;
+            | features::PROMOTE;
         assert_eq!(GUEST_FEATURES & beyond, 0);
+        // The control calls are, on the sessions it was given.
+        assert_eq!(got & features::CONTROL, features::CONTROL);
         // Who else is attached is for guests too, where the build has it.
         assert_eq!(got & features::ROSTER, features::ROSTER_OFFERED);
         assert!(!admin);
@@ -5078,6 +5086,7 @@ mod tests {
             ControlMsg::Detach,
             ControlMsg::Ping { nonce: 1 },
             ControlMsg::BlobRequest { hash: [0; 32] },
+            ControlMsg::CallCancel { call: 1 },
         ] {
             let m = Message::Control(m);
             assert!(guest_may_send(&m) && client_may_send(&m), "{m:?}");
@@ -5087,7 +5096,8 @@ mod tests {
             ControlMsg::ListProfiles,
             ControlMsg::VerifyLog,
             ControlMsg::DevicesList,
-            ControlMsg::CallCancel { call: 1 },
+            ControlMsg::ControlKick { control: 1 },
+            ControlMsg::TokenList,
             ControlMsg::EventsSubscribe { filter: vec![] },
         ] {
             assert!(!guest_may_send(&Message::Control(m.clone())), "{m:?}");

@@ -1753,6 +1753,8 @@ impl Actor {
     /// slot that waits for its client to come back goes too, so the old
     /// name's token cannot be used to return.
     pub(crate) fn drop_guests_out_of_scope(&mut self, sid: SessionId) {
+        // Another account's programs on the session go the same way.
+        self.control_guests_out_of_scope(sid);
         let Some(s) = self.sessions.get(&sid) else {
             return;
         };

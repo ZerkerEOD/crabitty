@@ -127,16 +127,19 @@ pub(crate) fn main(a: &McpArgs, keychain: &dyn crabitty_keychain::Keychain) -> E
             return ExitCode::from(exit_code::FAILURE);
         }
     };
+    // The pane this server runs in is a pane of this machine's own daemon:
+    // with `-H`, `--of` or `-D` there is none on the daemon the tools reach.
     let own = std::env::var_os(crabitty_core::env::session_variable())
         .and_then(|v| crabitty_core::env::SessionEnv::parse(&v))
         .zip(control::pane_from_env())
+        .filter(|_| a.reach.is_own())
         .map(|(s, pane)| OwnPane {
             epoch: s.epoch,
             session: s.session,
             pane,
         });
     let setup = Setup {
-        connector: Arc::new(super::port::Live::new(false)),
+        connector: Arc::new(super::port::Live::reaching(a.reach.clone())),
         session: a.session.clone(),
         rights: a.rights,
         token,

@@ -105,6 +105,8 @@ pub(super) const LOST: &str = "connection lost";
 /// What a guest asked for and may not have (the detail of a `refused`
 /// record, after the account's name).
 pub(super) const OUT_OF_SCOPE: &str = "a session outside its scope";
+/// A token shown on a control open (the detail of a `refused` record).
+pub(super) const A_TOKEN: &str = "the use of a token";
 pub(crate) const INTENT_REFUSED: &str = "a change it may not make";
 
 impl Actor {
@@ -472,7 +474,11 @@ impl Actor {
             self.share_kick(conn, LOWERED);
             return false;
         }
-        if let Some(sid) = self.attached_session(conn)
+        // A client attachment and a control attachment alike: the session
+        // it works on must still be one the entry covers.
+        if let Some(sid) = self
+            .attached_session(conn)
+            .or_else(|| self.control_session(conn))
             && !self.entry_covers(&entry, sid)
         {
             self.share_kick(conn, NARROWED);
@@ -493,6 +499,15 @@ impl Actor {
             .map(|s| s.session)
     }
 
+    /// Whether the list in force gives the account `uid` the read-write
+    /// role and the session `sid` (a write of its control attachment).
+    pub(super) fn guest_entry_writes(&self, uid: u32, sid: SessionId) -> bool {
+        self.share
+            .table
+            .get(uid)
+            .is_some_and(|e| e.role == Role::ReadWrite && self.entry_covers(e, sid))
+    }
+
     fn entry_covers(&self, e: &AdmitEntry, sid: SessionId) -> bool {
         self.sessions
             .get(&sid)
@@ -500,9 +515,15 @@ impl Actor {
     }
 
     /// Closes a guest's connection now: its attachment goes (written to
-    /// the access log as a detach, with why), it is told `Kicked`, and the
-    /// actor forgets it at once.
+    /// the access log as a detach, with why), or its control attachment
+    /// (its waiting calls are answered and nothing more is typed; the close
+    /// record says why), it is told `Kicked`, and the actor forgets it at
+    /// once.
     fn share_kick(&mut self, conn: ConnId, why: &str) {
+        if self.control_kick_guest(conn, why) {
+            self.conn_closed(conn, &CloseReason::Closed);
+            return;
+        }
         if let Some(id) = self.attached.get(&conn).copied()
             && let Some(slot) = self.clients.get(&id)
         {

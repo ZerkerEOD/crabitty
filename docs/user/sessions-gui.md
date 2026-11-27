@@ -172,8 +172,11 @@ attached to the session.
 
 Click the mark to see the list. "Sessions: Programs in Control…" in the command palette, and
 "Programs controlling this session…" in "Sessions…" of a session window, show it too. Each line
-shows how the program reached the session (on this computer, over SSH, from a paired device,
-through the relay), its process number when it runs on this computer, the name it gives itself,
+shows how the program reached the session (on this computer, over SSH, from another account,
+from a paired device, through the relay), who is behind it where the session service knows
+(the account's name for another account on your allow list; the name you gave a paired device,
+in a window that may manage the session), its process number when it runs on this computer,
+the name it gives itself,
 what it may do (read the screen, read earlier output and commands, type into panes), the name of
 the token it used, when it connected, how often it typed and when it last did. The name comes
 from the program itself, so it is shown as its claim, in quotes after "calls itself": any program

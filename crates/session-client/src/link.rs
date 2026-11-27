@@ -1025,6 +1025,9 @@ impl Link {
                                 opened_ms: c.opened_ms,
                                 writes: c.writes,
                                 last_write_ms: c.last_write_ms,
+                                who: c.who.map(|w| {
+                                    text::sanitize(&w, crabitty_session_proto::control::WHO_MAX)
+                                }),
                             })
                             .collect();
                         self.controls_shown = !list.is_empty();

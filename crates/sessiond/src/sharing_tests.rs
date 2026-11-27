@@ -924,7 +924,9 @@ fn the_accept_path_decides_by_the_peers_uid_before_reading() {
     assert!(!s.admin);
     assert_eq!(s.role_ceiling, Role::ReadOnly);
     assert_eq!(s.features & !crate::conn::GUEST_FEATURES, 0);
-    assert_eq!(s.features & (features::SHARING | features::CONTROL), 0);
+    assert_eq!(s.features & features::SHARING, 0);
+    // The control calls are offered: on its sessions, with its entry's role.
+    assert_eq!(s.features & features::CONTROL, features::CONTROL);
     let got: Vec<String> = c.list(false).unwrap().into_iter().map(|s| s.name).collect();
     assert_eq!(got, ["work"]);
     // The bridge preamble from another account: closed, no hello.

@@ -2277,3 +2277,46 @@ fn a_layout_read_later_replaces_the_links_so_an_id_seen_once_is_known() {
     assert_eq!(st.lock().unwrap().opens, 4);
     drop(m.end());
 }
+
+// ============================================================ another account
+
+/// `mcp --of ACCOUNT` for an account the owner let in read-only: the
+/// reading tools work on its session, the writing tools answer with the
+/// refusal for its role, and nothing is typed. Every connection the server
+/// opens goes the one way (here: as that account, to the daemon's actor).
+#[test]
+fn a_read_only_account_reads_and_its_writes_are_refused() {
+    use crabitty_session_proto::msg::Role;
+    let td = ct::daemon("");
+    let owner = td.connect();
+    let p = ct::session(&owner, "work");
+    ct::out(td.scripts(), p, "hello from the owner\r\n");
+    let setup = Setup {
+        connector: Arc::new(ct::Guests::new(&td, Role::ReadOnly, &["work"], 12)),
+        ..setup_at(&td.socket)
+    };
+    let mut m = Mcp::start(setup);
+    let v = ok_of(m.call("pane_capture", json!({ "target": "work" })));
+    assert_eq!(v["pane"].as_u64(), Some(p.0));
+    let v = ok_of(m.call("pane_commands", json!({ "target": "work" })));
+    assert_eq!(v["pane"].as_u64(), Some(p.0));
+    for (tool, args) in [
+        (
+            "pane_send",
+            json!({ "target": "work", "text": "rm -rf x", "enter": true }),
+        ),
+        ("pane_run", json!({ "target": "work", "command": "true" })),
+    ] {
+        let v = m.call(tool, args);
+        assert_eq!(err_of(&v), "forbidden", "{tool}: {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("may only read"),
+            "{tool}: {v}"
+        );
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(td.scripts().written(p).is_empty());
+}

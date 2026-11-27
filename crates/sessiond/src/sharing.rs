@@ -40,6 +40,10 @@ pub const GUEST_PER_ACCOUNT: usize = 4;
 pub const GUESTS: usize = 16;
 /// Other accounts' clients attached to one session.
 pub const GUESTS_PER_SESSION: usize = 8;
+/// Other accounts' control attachments on one session, all together. They
+/// are counted apart from the owner's programs, which never lose a place to
+/// them; across the daemon they are bounded by [`GUESTS`].
+pub const GUEST_CONTROLS_PER_SESSION: usize = 8;
 /// Accepts on the shared socket per second, and the burst above it.
 pub const ACCEPTS_PER_SEC: u32 = 20;
 /// See [`ACCEPTS_PER_SEC`].

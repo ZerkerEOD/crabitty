@@ -691,6 +691,13 @@ fn capped() -> Vec<Capped> {
         c("ControlNotice.controls[].token", 64, false, |n| {
             notice(vec![control_info(0, Some(n))])
         }),
+        c("ControlNotice.controls[].who", 64, false, |n| {
+            notice(vec![ControlInfo {
+                transport: ControlTransport::Shared,
+                who: Some("w".repeat(n)),
+                ..control_info(0, None)
+            }])
+        }),
         c("TokenMint.name", 64, false, |n| ControlMsg::TokenMint {
             name: "n".repeat(n),
             rights: Rights(Rights::READS),
@@ -813,6 +820,7 @@ fn control_info(label: usize, token: Option<usize>) -> ControlInfo {
         opened_ms: 1,
         writes: 0,
         last_write_ms: None,
+        who: None,
     }
 }
 

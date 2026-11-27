@@ -164,6 +164,70 @@ pub const fn ceiling(role: Role, paired_not_admin: bool) -> Rights {
     }
 }
 
+/// What decided that a control attachment may not write, for the sentence
+/// its refused writes carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoWrite {
+    /// A peer from another account.
+    pub guest: bool,
+    /// The role its transport (or the owner's list) allows at most.
+    pub role: Role,
+    /// A paired device that is not an admin of this daemon.
+    pub paired_not_admin: bool,
+    /// It opened with a token (the token's rights were the grant).
+    pub token: bool,
+    /// The token's rights, or the owner's default.
+    pub grant: Rights,
+    /// What it asked for.
+    pub want: Rights,
+}
+
+/// A read-only account of the owner's list wrote.
+pub const NO_WRITE_GUEST: &str =
+    "this account may only read the owner's sessions, so it cannot type into them";
+/// A read-only connection wrote.
+pub const NO_WRITE_ROLE: &str = "this connection may only read: its role is read-only";
+/// A paired device that is no admin wrote.
+pub const NO_WRITE_DEVICE: &str =
+    "this device is not an admin of the computer it connects to, so it may read but not type";
+/// A token without the right to write.
+pub const NO_WRITE_TOKEN: &str = "the token this program opened with does not allow typing";
+/// The owner's default leaves writing out.
+pub const NO_WRITE_DEFAULT: &str = "this computer's settings let programs without a token read \
+     panes but not type into them";
+/// The caller did not ask for it.
+pub const NO_WRITE_UNASKED: &str =
+    "this program did not ask for the right to type when it connected";
+
+/// The sentence for a write of an attachment that holds no right to
+/// write: the first of the role, the device, the grant and the wish that
+/// took the right away.
+#[must_use]
+pub const fn no_write(n: NoWrite) -> &'static str {
+    if matches!(n.role, Role::ReadOnly) {
+        return if n.guest {
+            NO_WRITE_GUEST
+        } else {
+            NO_WRITE_ROLE
+        };
+    }
+    if n.paired_not_admin {
+        return NO_WRITE_DEVICE;
+    }
+    if !n.grant.has(Rights::WRITE) {
+        return if n.token {
+            NO_WRITE_TOKEN
+        } else {
+            NO_WRITE_DEFAULT
+        };
+    }
+    if !n.want.has(Rights::WRITE) {
+        return NO_WRITE_UNASKED;
+    }
+    // Every set held it, so it is held: never shown.
+    "this connection may not write to panes"
+}
+
 /// What a control attachment gets: the rights that the connection's
 /// ceiling, the owner's grant and the caller's wish all hold.
 #[must_use]

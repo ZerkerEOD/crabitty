@@ -380,6 +380,9 @@ pub enum ControlTransport {
     Tls,
     /// Through the hosted broker.
     Broker,
+    /// A peer from another account of the machine, through the shared
+    /// socket.
+    Shared,
 }
 
 /// One control attachment as the clients of its session see it.
@@ -410,7 +413,16 @@ pub struct ControlInfo {
     pub writes: u32,
     /// Wall clock of its last write.
     pub last_write_ms: Option<u64>,
+    /// Who is at the other end, as the daemon knows it (not a claim): the
+    /// account's name from the owner's allow list for a peer from another
+    /// account; the device's name as the owner named it for a paired
+    /// device, sent only to clients that are admins. At most
+    /// [`WHO_MAX`] bytes, sanitised.
+    pub who: Option<String>,
 }
+
+/// Most bytes of [`ControlInfo::who`].
+pub const WHO_MAX: usize = 64;
 
 /// Most tokens a daemon keeps (`TokenListed.tokens`); one more mint is
 /// answered `Limit`.

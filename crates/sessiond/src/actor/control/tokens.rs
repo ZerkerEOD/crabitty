@@ -152,7 +152,9 @@ impl Actor {
                 | ControlMsg::TokenList
                 | ControlMsg::TokenRevoke { .. }
         );
-        if !needs {
+        // Another account's connection uses no token: its open is refused
+        // without the table being read for it.
+        if !needs || self.is_guest(conn) {
             return Some(c);
         }
         if matches!(self.ctl.tokens.state, State::Idle) {

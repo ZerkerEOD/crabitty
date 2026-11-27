@@ -1371,6 +1371,7 @@ fn program(control: u64, label: &str) -> crabitty_core::session::ControlMember {
         opened_ms: 0,
         writes: 0,
         last_write_ms: None,
+        who: None,
     }
 }
 

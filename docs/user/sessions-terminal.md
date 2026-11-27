@@ -135,7 +135,9 @@ When a session ends while you are attached, `attach` exits with the code of its 
 
 ## Driving a pane from a script
 
-These commands read and type into a session's panes from a shell or a script, on this machine.
+These commands read and type into a session's panes from a shell or a script: on this machine,
+on a host you reach over SSH, on a paired device, or in the sessions another account of this
+machine shares with you.
 They do not attach: the session's size, focus and client list stay as they are.
 
 ```sh
@@ -155,6 +157,30 @@ tabs and, within a tab, of its panes from the first split's first side. `%ID` is
 name another pane if the layout changed a moment before, an id cannot. Without `-t`, inside a
 session pane, the target is that pane; elsewhere the active pane of the session used most
 recently.
+
+**Where the session is.** Without anything more, the commands work on this machine's sessions.
+
+```sh
+crabitty run -H build-server -t work -- make     # your sessions on a host, over SSH
+crabitty capture --of dana -t build              # a session the account dana shares with you
+crabitty send -D laptop -t work --enter ls       # your sessions on a paired device
+```
+
+- `-H HOST` works as `attach -H` does (the same check of `HOST`, the same `ssh` options and
+  `remote_command`). `ssh` runs in batch mode, so it needs a key or an agent and a known host
+  key. As with `attach -H`, the other side starts the session daemon there if it is not running.
+- `--of ACCOUNT` works as `attach --of` does: only the sessions that account's allow list gives
+  you, with the role it gives you (see [Sharing sessions with other accounts](sharing.md)). A
+  session it does not give you is reported as one that does not exist. Linux only.
+- `-D NAME [--via direct|hosted]` reaches your sessions on a paired device as `attach -D` does.
+  The other side decides by this machine's role there: it types only with the admin role.
+- One of the three at a time. With any of them, the pane you run the command in is never the
+  default target (it is a pane of this machine): without `-t` the command takes the session
+  used most recently there.
+- Tokens: with `--of` no token is used (tokens are the owner's); with `-H` or `-D` a token of the
+  other machine is given with `--token-stdin` (`--token-name` reads this machine's keychain,
+  whose tokens belong to this machine's daemon). `token` itself works on this machine only.
+- `watch --of` follows the rows only: another account is sent no events.
 
 **Options first, then the text.** `send` and `run` take their options first. The first word that
 is not an option starts the text, and every word after it belongs to the text, even one that
@@ -216,6 +242,26 @@ environment: `--token-name` reads the OS keychain (where `token mint` keeps it),
 `--token-stdin`. A token is no protection against a program that runs as you: such a program
 can attach to the session itself.
 
+### Who may use these commands
+
+Typing through `send`, `run` and `crabitty mcp` is open to exactly these:
+
+- you, on this machine;
+- you, on another machine over SSH (`-H HOST`);
+- an account on your allow list with the read-write role (`--of YOU` from that account), in the
+  sessions its entry names;
+- a paired device with the admin role.
+
+An account on your allow list with the read-only role can use the reading commands (`capture`,
+`wait`, `watch`, `commands`, and the reading tools of `crabitty mcp`) in the sessions its entry
+names, and nothing else: `send` and `run` are refused (exit 7) with a sentence that says it may
+only read. A paired device that is not an admin can read and cannot type. Nobody is asked before
+a write, in any of these cases: the right to type is decided when the program connects. Another
+account never uses a token, never disconnects a program and never sees the list of programs.
+When you take an account off the list, lower it to read-only or take a session out of its entry,
+its programs are disconnected at once: what they had not typed yet is not typed (a command that
+was already typed keeps running).
+
 **AI tools.** `crabitty mcp` offers the same reading and typing to an AI tool that speaks the
 Model Context Protocol. Crabitty does not ask before the AI tool types: see [AI tools over
 MCP](mcp.md).
@@ -224,7 +270,9 @@ MCP](mcp.md).
 in-terminal client's status line shows `[control: 2]` for two of them, or `[control rw: 2]` when
 one of them may type (it holds `write`). A session window shows a mark too. These programs are
 never counted as attached clients. The prefix, then `:` and `session_programs`, lists them, one
-line each: how the program connected, its process number, the name it gives itself (escaped, in
+line each: how the program connected (on this computer, over SSH, from another account, from a
+paired device or through the relay), the account's name or the device's name where there is
+one, its process number, the name it gives itself (escaped, in
 quotes after "calls itself": it is the program's own claim, not a fact), what it may do, the
 token's name, when it connected and how often it typed. The prefix and then `P` opens the same
 list. The last line repeats the details of the selected program. The arrow keys select; `x` and

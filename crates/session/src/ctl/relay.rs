@@ -140,6 +140,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
     let connector = port::Live {
         features: features::ZSTD | features::TMUX_SESSIONS | features::RELAY_WATCH,
         endpoint: None,
+        reach: crabitty_core::launch::control::Reach::Own,
     };
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr();

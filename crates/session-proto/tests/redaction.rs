@@ -305,9 +305,12 @@ fn a_token_name_stays_readable() {
             opened_ms: 0,
             writes: 0,
             last_write_ms: None,
+            who: Some("dana".into()),
         }],
     };
     assert!(format!("{m:?}").contains("token: Some(\"build-bot\")"));
+    // Nor is the name of the account or device behind a connection.
+    assert!(format!("{m:?}").contains("who: Some(\"dana\")"));
     let m = ControlMsg::TokenMinted {
         name: "build-bot".into(),
         token: TokenValue::from_bytes([0xAB; 32]),

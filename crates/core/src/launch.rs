@@ -367,16 +367,18 @@ pub fn session_usage() -> String {
          \x20      {0} sync status|now|enable|invite|join|rotate|recovery\n\
          \x20      {0} notify push -H HOST [--remove]\n\
          \x20      {0} access allow USER [--rw | --ro] [-t SESSION]... [--yes] [--json] | access deny USER [-t SESSION]... [--json] | access ls [--json]\n\
-         \x20      {0} send [-t TARGET] [--paste | --hex] [--enter] [--json] [TOKEN] [--] TEXT... | -\n\
-         \x20      {0} capture [-t TARGET] [--screen | --tail N | --rows FIRST:COUNT | --command ID] [--join] [--json] [TOKEN]\n\
-         \x20      {0} wait [-t TARGET] [--prompt] [--ended] [--text STR] [--silence DUR] [--exit] [--timeout DUR] [--json] [TOKEN]\n\
-         \x20      {0} run [-t TARGET] [--timeout DUR] [--max-output BYTES | --no-output] [--no-pass] [--json] [TOKEN] [--] COMMAND\n\
-         \x20      {0} watch [-t TARGET] [--rows] [--events] [--from now|screen|oldest] --json [TOKEN]\n\
-         \x20      {0} commands [-t TARGET] [--after ID] [--max N] [--json] [TOKEN]\n\
+         \x20      {0} send [-t TARGET] [WHERE] [--paste | --hex] [--enter] [--json] [TOKEN] [--] TEXT... | -\n\
+         \x20      {0} capture [-t TARGET] [WHERE] [--screen | --tail N | --rows FIRST:COUNT | --command ID] [--join] [--json] [TOKEN]\n\
+         \x20      {0} wait [-t TARGET] [WHERE] [--prompt] [--ended] [--text STR] [--silence DUR] [--exit] [--timeout DUR] [--json] [TOKEN]\n\
+         \x20      {0} run [-t TARGET] [WHERE] [--timeout DUR] [--max-output BYTES | --no-output] [--no-pass] [--json] [TOKEN] [--] COMMAND\n\
+         \x20      {0} watch [-t TARGET] [WHERE] [--rows] [--events] [--from now|screen|oldest] --json [TOKEN]\n\
+         \x20      {0} commands [-t TARGET] [WHERE] [--after ID] [--max N] [--json] [TOKEN]\n\
          \x20      {0} token mint NAME --rights LIST [--session NAME] [--life DUR] [--print] | token ls [--json] | token revoke NAME\n\
-         \x20      {0} mcp [-t SESSION] [--rights LIST] [--token-name NAME]  (an MCP server on standard input and output, started by an MCP host)\n\
+         \x20      {0} mcp [-t SESSION] [WHERE] [--rights LIST] [--token-name NAME]  (an MCP server on standard input and output, started by an MCP host)\n\
          \x20      TARGET: SESSION[:TAB[.PANE]] | [SESSION:]%PANE-ID | @TAB-ID[.PANE]; TOKEN: --token-name NAME | --token-stdin;\n\
          \x20      LIST: read_screen, read_history, read, write; DUR: a number and ms, s, m, h or d\n\
+         \x20      WHERE: -H HOST | --of ACCOUNT | -D NAME [--via direct|hosted] (default: this computer);\n\
+         \x20      with --of no TOKEN, with -H or -D only --token-stdin\n\
          exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 background session service not running,\n\
          5 version mismatch, 6 transport failure, 7 refused, 8 timed out (run: the command's own status)\n",
         crabitty_brand::BINARY_NAME
@@ -435,6 +437,19 @@ fn command_usage(cmd: &str) -> String {
             out.push_str("\n       ");
         }
         out.push_str(l);
+    }
+    // The commands of a pane: what their placeholders mean.
+    if control::WORDS.contains(&cmd) && cmd != "token" {
+        for line in session_usage().lines() {
+            let l = line.trim_start();
+            if ["TARGET:", "LIST:", "WHERE:", "with --of"]
+                .iter()
+                .any(|p| l.starts_with(p))
+            {
+                out.push_str("\n       ");
+                out.push_str(l);
+            }
+        }
     }
     out.push('\n');
     out

@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crabitty_core::launch::control::Reach;
 use crabitty_core::launch::exit_code;
 use crabitty_session_client::{ClientError, Connection, HelloOptions};
 use crabitty_session_proto::features;
@@ -65,10 +66,11 @@ pub(crate) trait Connector {
         &super::gui::NoGui
     }
 
-    /// A connection to the local daemon (at `endpoint` when given, else
-    /// the user's) for the control calls and token requests, after a hello
-    /// that offers `features`. Never starts a daemon. The default has
-    /// none.
+    /// A connection for the control calls and token requests, after a
+    /// hello that offers `features`: to the daemon of the way this
+    /// connector was made for (the local one at `endpoint` when given, else
+    /// the user's; a host over SSH; another account's shared socket; a
+    /// paired host). Never starts a local daemon. The default has none.
     fn calls(
         &self,
         endpoint: Option<&Path>,
@@ -159,6 +161,9 @@ pub(crate) struct Live {
     pub features: u64,
     /// The local endpoint instead of the user's (tests).
     pub endpoint: Option<PathBuf>,
+    /// The daemon the control calls reach (`-H`, `--of`, `-D` of a
+    /// control command; this machine's own otherwise).
+    pub reach: Reach,
 }
 
 impl Live {
@@ -174,6 +179,15 @@ impl Live {
         Self {
             features: f,
             endpoint: None,
+            reach: Reach::Own,
+        }
+    }
+
+    /// The live connector of a control command whose calls go `reach`.
+    pub(crate) fn reaching(reach: Reach) -> Self {
+        Self {
+            reach,
+            ..Self::new(false)
         }
     }
 
@@ -183,6 +197,7 @@ impl Live {
         Self {
             features: features::ZSTD,
             endpoint: Some(endpoint.to_path_buf()),
+            reach: Reach::Own,
         }
     }
 
@@ -273,14 +288,6 @@ impl Connector for Live {
         endpoint: Option<&Path>,
         features: u64,
     ) -> Result<Box<dyn super::control::CallPort>, ClientError> {
-        let e = match endpoint.or(self.endpoint.as_deref()) {
-            Some(p) => Endpoint {
-                path: p.to_path_buf(),
-            },
-            None => local_endpoint().map_err(ClientError::Transport)?,
-        };
-        let t = crabitty_session_transport::connect_local(&e, Autostart::Never)
-            .map_err(ClientError::Transport)?;
         let hello = HelloOptions {
             client_kind: ClientKind::Ctl,
             features,
@@ -288,9 +295,69 @@ impl Connector for Live {
             app_version: env!("CARGO_PKG_VERSION").into(),
             resume: false,
         };
-        Ok(Box::new(super::control::LiveCalls::new(Connection::open(
-            t, hello,
-        )?)))
+        let conn = match &self.reach {
+            Reach::Own => {
+                let e = match endpoint.or(self.endpoint.as_deref()) {
+                    Some(p) => Endpoint {
+                        path: p.to_path_buf(),
+                    },
+                    None => local_endpoint().map_err(ClientError::Transport)?,
+                };
+                let t = crabitty_session_transport::connect_local(&e, Autostart::Never)
+                    .map_err(ClientError::Transport)?;
+                Connection::open(t, hello)?
+            }
+            // As `connect` for a host: batch mode, no askpass, the alias's
+            // remote command from the configuration. The far end is the
+            // session executable's bridge, which starts the far daemon when
+            // it does not run, as for `attach -H`.
+            Reach::Host(alias) => {
+                let t = SshTarget {
+                    alias: alias.clone(),
+                    remote_command: remote_command(alias),
+                    askpass: None,
+                    tool: PathBuf::new(),
+                    extra: Vec::new(),
+                };
+                let t =
+                    crabitty_session_transport::connect_ssh(&t).map_err(ClientError::Transport)?;
+                Connection::open(t, hello)?
+            }
+            // As `attach --of`: the owner's shared socket, never a daemon
+            // started; every failure before a hello is one sentence.
+            Reach::Of(owner) => crate::guest::connect(
+                owner,
+                &crabitty_session_transport::share::base(),
+                &crabitty_config::sharing::Lookup::system(),
+                hello,
+            )
+            .map_err(|(_, message)| failed(message))?,
+            // As `attach -D`: through the local daemon's `Dial`, never
+            // starting it.
+            Reach::Paired { name, via } => {
+                let dirs = crabitty_config::dirs::AppDirs::from_env().ok_or_else(|| {
+                    failed("no home directory to find the background session service in".into())
+                })?;
+                let target = crate::client::paired_target(&dirs.state.join("device"), name, *via)
+                    .map_err(failed)?;
+                let local = Endpoint::from_env_or(&dirs).map_err(ClientError::Transport)?;
+                let dialer = crabitty_session_client::DialDialer { local, target };
+                Connection::dial(
+                    std::sync::Arc::new(dialer),
+                    hello,
+                    crabitty_session_client::Timing::default(),
+                )?
+            }
+        };
+        Ok(Box::new(super::control::LiveCalls::new(conn)))
+    }
+}
+
+/// A failure in a sentence of this command's own (exit status 1).
+fn failed(message: String) -> ClientError {
+    ClientError::Daemon {
+        code: ErrorCode::Failed,
+        message,
     }
 }
 

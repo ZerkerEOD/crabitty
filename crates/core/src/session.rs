@@ -105,6 +105,11 @@ pub struct ControlMember {
     pub writes: u32,
     /// The daemon's wall clock of its last write.
     pub last_write_ms: Option<u64>,
+    /// Who is at the other end as the daemon knows it (not the program's
+    /// claim): the account of a peer from another account, or the name the
+    /// owner gave a paired device (sent to an admin's client only). Cleaned
+    /// by the link, at most 64 bytes.
+    pub who: Option<String>,
 }
 
 /// The daemon's answer to [`SessionLink::control_kick`].

@@ -90,6 +90,25 @@ When `alex` is an account on this machine but cannot be reached, the answer is a
 running". That covers an account that is not listed, a daemon that is not running, and
 everything in between. A name that is no account on this machine gets "no account named alex".
 
+They can also read and, with read-write access, type from a script, with the commands of
+[Driving a pane from a script](sessions-terminal.md#driving-a-pane-from-a-script) and
+`--of alex`:
+
+```sh
+crabitty capture --of alex -t build          # what the build session shows
+crabitty run --of alex -t build -- make      # read-write only: run it at the prompt
+crabitty mcp --of alex                       # an AI tool, on alex's sessions
+```
+
+The same entry decides: only the sessions it names, and with the read-only role only the reading
+commands (`capture`, `wait`, `watch` for the rows, `commands`); `send` and `run` are then refused
+with a sentence that says so. Nobody is asked before a write: a read-write account's script
+types at once, as its keyboard would. These programs never use a token, never see the list of
+programs that control your sessions and cannot disconnect one, and they appear in that list
+under the account's name (see [Seeing and disconnecting these
+programs](sessions-terminal.md#driving-a-pane-from-a-script)). Other accounts' programs have a
+pool of their own (8 on one session) and never take a place your own programs need.
+
 Their status line shows whose session it is: `[alex: watching]` or `[alex: can type]`. When you
 take the access away while they are attached, they see "alex ended your access to this
 session."
@@ -124,7 +143,9 @@ crabitty access deny dana -t deploy   # take one session away; the others stay
 ```
 
 The account is disconnected at once (with `-t`, only where it is attached to a session you took
-away), and the command tells you how many connections it closed. Lowering an account from `--rw`
+away), and the command tells you how many connections it closed. That includes its scripts and
+AI tools: a write they had sent and that was not typed yet is not typed, and they are told
+that their access was taken away. A command they had already typed keeps running. Lowering an account from `--rw`
 to watching (`crabitty access allow sam --ro`) also disconnects it; it can attach again and then
 only watch. Programs it started while it could type keep running: look for them yourself.
 
@@ -164,6 +185,8 @@ The daemon's access log ([Security notes](security.md#the-access-log)) records:
 - every change of the list as the daemon applies it (an account added, removed, given more or
   less), and the whole list each time the daemon starts;
 - when the shared socket opens, closes or cannot be made, and why;
+- every program another account connects to a session and every write it makes, with the
+  account's name, and when you take its access away, why it was disconnected;
 - every attach and detach of another account, with its account, role and session, and for a
   detach the reason, for example: it left, it was removed from the list, its role was lowered,
   the session was renamed out of its reach, someone disconnected it, its connection was lost,
