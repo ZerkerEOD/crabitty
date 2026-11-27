@@ -876,6 +876,134 @@ fn kill_server_and_sessiond_stop_confirm_then_send() {
     assert_eq!(f.connects()[0].0.as_deref(), Some("h"));
 }
 
+/// Sessions for `kill --idle`: two idle and detached ones, one with a
+/// client, one with a running program, a tmux mirror and a dormant one.
+fn idle_sessions() -> Vec<SessionInfo> {
+    let idle = |id, name: &str, active: Option<u64>| SessionInfo {
+        clients: 0,
+        last_active_ms: active,
+        ..info(id, name)
+    };
+    vec![
+        idle(1, "logs", Some(NOW - 3 * 3_600_000)),
+        idle(2, "api", None),
+        info(3, "seen"),
+        SessionInfo {
+            running: true,
+            ..idle(4, "build", Some(NOW))
+        },
+        SessionInfo {
+            tmux: true,
+            ..idle(5, "tmux:main", Some(NOW))
+        },
+        dormant(6, "old"),
+    ]
+}
+
+#[test]
+fn kill_idle_lists_asks_once_and_ends_only_the_idle_detached_sessions() {
+    let f = Fake::with(idle_sessions());
+    let r = run_with(
+        &["kill", "--idle"],
+        &f,
+        Term {
+            interactive: true,
+            answer: true,
+            ..Term::default()
+        },
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.asked, ["end these 2 sessions? [y/N] "]);
+    assert_eq!(
+        r.out,
+        concat!(
+            "sessions with no client and no running program:\n",
+            "  api   idle time unknown\n",
+            "  logs  idle 3h\n",
+            "ended api\n",
+            "ended logs\n",
+        )
+    );
+    assert_eq!(
+        f.sent(),
+        [
+            ControlMsg::KillIdleSession {
+                target: SessionTarget::Id(SessionId(2))
+            },
+            ControlMsg::KillIdleSession {
+                target: SessionTarget::Id(SessionId(1))
+            },
+        ]
+    );
+}
+
+#[test]
+fn kill_idle_names_what_the_daemon_kept_and_why() {
+    let f = Fake::with(idle_sessions());
+    f.reply(ControlMsg::Error {
+        code: ErrorCode::Invalid,
+        message: "a client is attached to it".into(),
+        about: ErrorAbout::Session(SessionId(2)),
+    })
+    .reply(ControlMsg::Error {
+        code: ErrorCode::NotFound,
+        message: "no session with id 1".into(),
+        about: ErrorAbout::Request,
+    });
+    let r = run(&["kill-session", "--idle", "-y"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(r.asked.is_empty());
+    assert!(
+        r.out.ends_with(
+            "kept api: a client is attached to it\nskipped logs: it has ended already\n"
+        ),
+        "{}",
+        r.out
+    );
+    // Any other refusal ends the command as `kill` would.
+    let f = Fake::with(idle_sessions());
+    f.reply(ControlMsg::Error {
+        code: ErrorCode::Forbidden,
+        message: "this needs the owner".into(),
+        about: ErrorAbout::Request,
+    });
+    let r = run(&["kill", "--idle", "-y"], &f);
+    assert_ne!(r.code, 0);
+    assert!(r.err.contains("this needs the owner"), "{}", r.err);
+    assert_eq!(f.sent().len(), 1);
+}
+
+#[test]
+fn kill_idle_refuses_without_a_terminal_and_says_when_nothing_is_idle() {
+    let f = Fake::with(idle_sessions());
+    let r = run(&["kill", "--idle"], &f);
+    assert_eq!(r.code, exit_code::FAILURE);
+    assert!(r.err.contains("-y"), "{}", r.err);
+    assert!(f.sent().is_empty());
+    // A no at the question ends nothing.
+    let r = run_with(
+        &["kill", "--idle"],
+        &f,
+        Term {
+            interactive: true,
+            answer: false,
+            ..Term::default()
+        },
+    );
+    assert_eq!(r.code, exit_code::FAILURE);
+    assert!(f.sent().is_empty());
+    // Nothing to end: no question, exit 0.
+    let f = Fake::with(sessions());
+    let r = run(&["kill", "--idle", "-H", "box"], &f);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "no session is idle and detached; nothing was ended\n"
+    );
+    assert!(f.sent().is_empty());
+    assert_eq!(f.connects()[0].0.as_deref(), Some("box"));
+}
+
 #[test]
 fn rename_resize_policy_and_resurrect() {
     let f = Fake::with(sessions());
