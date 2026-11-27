@@ -64,6 +64,7 @@ fn is_temp(name: &str) -> bool {
 
 /// The session field of a file's body: the first eight bytes of the
 /// process id.
+#[cfg(any(feature = "kept-text", test))]
 pub(super) fn session_of(instance: InstanceId) -> u64 {
     let mut b = [0u8; 8];
     b.copy_from_slice(&instance.0[..8]);
