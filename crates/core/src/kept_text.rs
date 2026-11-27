@@ -528,13 +528,13 @@ impl KeptText {
     }
 
     /// The store's state, for tests.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     fn with_state<R>(&self, f: impl FnOnce(&State) -> R) -> R {
         f(&lock(&self.inner.state))
     }
 
     /// The store's state, changed by a test.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     fn with_state_mut<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut lock(&self.inner.state))
     }
