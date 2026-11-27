@@ -40,23 +40,6 @@ pub fn refusal(name: &str) -> String {
     )
 }
 
-/// What a client of this system says instead of reaching another account
-/// (only Linux has the shared socket); `None` on Linux.
-#[must_use]
-pub fn platform_refusal() -> Option<String> {
-    let name = match std::env::consts::OS {
-        "linux" => return None,
-        "windows" => "Windows",
-        "macos" => "macOS",
-        "ios" => "iOS",
-        "android" => "Android",
-        other => other,
-    };
-    Some(format!(
-        "Sharing sessions with other accounts is not available on {name} yet."
-    ))
-}
-
 /// The uid of the account `name` (`#N` is the number). The name's form is
 /// checked first, so a name that is not one is never looked up.
 ///
@@ -64,6 +47,11 @@ pub fn platform_refusal() -> Option<String> {
 /// The name is not an account's form; no account has it; the lookup
 /// failed.
 pub fn owner_uid(name: &str, lookup: &Lookup) -> Result<u32, String> {
+    use crabitty_config::sharing::{AccountRef, ROOT_GUEST_REFUSED, account_ref};
+    // The list's own sentence about root is written for the owner.
+    if let Ok(AccountRef::Uid(0) | AccountRef::Name("root")) = account_ref(name) {
+        return Err(ROOT_GUEST_REFUSED.into());
+    }
     if let Some(e) = crabitty_config::sharing::account_error(name) {
         return Err(e);
     }
@@ -108,7 +96,7 @@ impl GuestDialer {
     /// The sentence to show: sharing is not built on this system, or the
     /// name is not an account's ([`owner_uid`]).
     pub fn new(owner: &str, base: PathBuf, lookup: &Lookup) -> Result<Self, String> {
-        if let Some(m) = platform_refusal() {
+        if let Some(m) = crabitty_config::sharing::platform_refusal(std::env::consts::OS) {
             return Err(m);
         }
         let uid = owner_uid(owner, lookup)?;
@@ -217,6 +205,13 @@ mod tests {
         assert_eq!(owner_uid("dana", &l), Ok(1001));
         assert_eq!(owner_uid("#1002", &l), Ok(1002));
         assert_eq!(owner_uid("kim", &l), Err("no account named kim".into()));
+        // Root has a sentence of its own on this side.
+        for root in ["root", "#0"] {
+            assert_eq!(
+                owner_uid(root, &l),
+                Err("root's sessions cannot be reached from another account".into())
+            );
+        }
         // Not an account's form: refused with the form's own sentence,
         // and the passwd file is not even needed.
         let gone = Lookup {
