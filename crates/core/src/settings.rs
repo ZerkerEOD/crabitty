@@ -963,6 +963,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "window",
         "Restore window text",
     ),
+    ("layouts.offer_project", "window", "Offer project layouts"),
     // Shell.
     ("default_profile", "shell", "Default profile"),
     ("profile", "shell", "Profiles"),

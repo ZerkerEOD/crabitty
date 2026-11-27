@@ -135,6 +135,7 @@ pub const SETTINGS: &[Setting] = &[
     s("restore.placement", Live),
     s("restore.max_windows", Live),
     s("restore.persist_scrollback", Live),
+    s("layouts.offer_project", Live),
     s("plugins.enabled", Live),
     s("plugins.allow_untrusted", Live),
     s("plugins.disabled", Live),

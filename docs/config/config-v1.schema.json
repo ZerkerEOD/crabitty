@@ -855,6 +855,17 @@
       },
       "type": "object"
     },
+    "Layouts": {
+      "description": "`[layouts]`: layout files of projects.",
+      "properties": {
+        "offer_project": {
+          "default": true,
+          "description": "When a new window opens inside a project that has its own layout\nfile, offer to open it; nothing in the file runs before you choose\nOpen.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "LineLimit": {
       "anyOf": [
         {
@@ -2603,6 +2614,13 @@
       "default": {},
       "description": "Key combinations and the actions they run, such as \"ctrl+shift+c\" =\n\"copy\". Your entries add to or replace the built-in ones; \"none\"\nremoves one.",
       "type": "object"
+    },
+    "layouts": {
+      "$ref": "#/$defs/Layouts",
+      "default": {
+        "offer_project": true
+      },
+      "description": "Layout files of projects."
     },
     "links": {
       "$ref": "#/$defs/Links",

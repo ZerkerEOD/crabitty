@@ -331,6 +331,14 @@ max_windows = 16
 # on Windows. (live)
 persist_scrollback = false
 
+[layouts]
+# When a new window opens inside a project that has a layout file
+# (.crabitty/layout.toml in the project folder or a folder above it, below
+# your home folder), offer to open it in a bar. Nothing in the file runs
+# before you choose Open, and a file you have not trusted shows every
+# program it starts first. Not on Windows. (live)
+offer_project = true
+
 [plugins]
 # Load plugins at all; false runs no plugin code, bundled ones included.
 # (live)
