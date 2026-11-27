@@ -148,14 +148,6 @@ pub enum Refusal {
     NotStarted,
     /// Rows asked for are gone.
     Gap,
-    /// A person refused.
-    Denied,
-    /// Nobody is there to approve.
-    NoApprover,
-    /// Nobody answered in time.
-    ApprovalTimeout,
-    /// The pane is held.
-    Held,
     /// The caller cancelled.
     Cancelled,
     /// It failed for another reason.
@@ -164,7 +156,7 @@ pub enum Refusal {
 
 impl Refusal {
     /// Every refusal, in wire order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 17] = [
         Self::Forbidden,
         Self::NotFound,
         Self::Invalid,
@@ -180,10 +172,6 @@ impl Refusal {
         Self::Busy,
         Self::NotStarted,
         Self::Gap,
-        Self::Denied,
-        Self::NoApprover,
-        Self::ApprovalTimeout,
-        Self::Held,
         Self::Cancelled,
         Self::Failed,
     ];
@@ -207,10 +195,6 @@ impl Refusal {
             Self::Busy => "busy",
             Self::NotStarted => "not_started",
             Self::Gap => "gap",
-            Self::Denied => "denied",
-            Self::NoApprover => "no_approver",
-            Self::ApprovalTimeout => "approval_timeout",
-            Self::Held => "held",
             Self::Cancelled => "cancelled",
             Self::Failed => "failed",
         }

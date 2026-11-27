@@ -312,27 +312,6 @@ pub trait Host {
         false
     }
 
-    /// Shows, or draws again, the approval prompt of a session window
-    /// (session-control 6.3): a program asks to type into one of its
-    /// panes. The shell draws `model` with its toolkit above the terminal
-    /// area, never inside it; every string as plain text (no markup), the
-    /// program's text in a monospace font in a view of its own. It reports
-    /// what that view shows with `TerminalWindow::approval_view`, and
-    /// every click on the prompt with `TerminalWindow::approval_click`
-    /// (keys come through `handle_input` as always: the window routes
-    /// them to the prompt). No control of the prompt takes the keyboard
-    /// focus. A call with another `model.id` replaces the prompt. Returns
-    /// `false` when the shell has no such prompt: the window then shows
-    /// nothing and answers nothing.
-    fn show_approval(&mut self, model: &crate::session::approval::ApprovalModel) -> bool {
-        let _ = model;
-        false
-    }
-
-    /// Takes the approval prompt away (answered, closed by the daemon,
-    /// the window detached). Nothing when none shows.
-    fn close_approval(&mut self) {}
-
     /// Asks what closing the window should do with its programs: detach
     /// (the default button), close or cancel, with a tick box that keeps
     /// the answer. Non-modal, like [`confirm`](Self::confirm); the shell

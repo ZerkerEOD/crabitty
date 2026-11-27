@@ -220,7 +220,4 @@ pub fn token_text(data: &[u8]) {
         }
         let _ = crate::control::token_name_ok(s);
     }
-    if let Some(a) = crate::control::MintAsk::decode(data) {
-        assert_eq!(a.encode(), data);
-    }
 }

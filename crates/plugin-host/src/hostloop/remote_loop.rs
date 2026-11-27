@@ -644,7 +644,7 @@ impl HostLoop {
                 .grants
                 .holds(|c| matches!(c, crabitty_plugin_api::Capability::TerminalCommands));
             let mut any = false;
-            for e in events {
+            for e in &events {
                 let wanted = if bus::quiet(&e.event_type) {
                     commands && patterns.iter().any(|p| bus::names_quiet(p, &e.event_type))
                 } else {

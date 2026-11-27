@@ -6,9 +6,8 @@ use crabitty_session_proto::command::{
     CommandRec, CommandRows, CommandState, MarkLevel, Refusal, RowsLost,
 };
 use crabitty_session_proto::control::{
-    Approval, ApprovalChoice, ApprovalEnd, ApprovalKind, CaptureWhat, ControlInfo,
-    ControlTransport, Gap, OutputPartial, ReadCursor, ReadStart, Rights, RowText, SendMode,
-    TextScope, TokenInfo, WaitFor, WaitResult,
+    CaptureWhat, ControlInfo, ControlTransport, Gap, OutputPartial, ReadCursor, ReadStart, Rights,
+    RowText, SendMode, TextScope, TokenInfo, WaitFor, WaitResult,
 };
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
@@ -933,7 +932,6 @@ fn phase6() -> Vec<ControlMsg> {
         C::PaneSent {
             call: 8,
             written: 22,
-            approval: Approval::SessionGrant,
         },
         C::PaneCapture {
             call: 9,
@@ -1074,7 +1072,6 @@ fn phase6() -> Vec<ControlMsg> {
             output: "test result: FAILED. 3 passed; 1 failed".into(),
             output_truncated: true,
             output_partial: Some(OutputPartial::Evicted),
-            approval: Approval::NotNeeded,
         },
         C::ControlNotice {
             session: SessionId(3),
@@ -1090,7 +1087,6 @@ fn phase6() -> Vec<ControlMsg> {
                     opened_ms: 1_700_000_000_000,
                     writes: 3,
                     last_write_ms: Some(1_700_000_004_500),
-                    session_grants: 1,
                 },
                 ControlInfo {
                     control: 311,
@@ -1103,38 +1099,10 @@ fn phase6() -> Vec<ControlMsg> {
                     opened_ms: 1_700_000_005_000,
                     writes: 0,
                     last_write_ms: None,
-                    session_grants: 0,
                 },
             ],
         },
         C::ControlKick { control: 310 },
-        C::ApprovalRequest {
-            id: 21,
-            control: 310,
-            label: "an assistant".into(),
-            pid: Some(4242),
-            uid: Some(1000),
-            transport: ControlTransport::Local,
-            token: None,
-            pane: Some(PaneId(9)),
-            kind: ApprovalKind::Run,
-            bytes: b"\x1b[200~make test\x1b[201~\r".to_vec(),
-            sha256: [
-                59, 113, 179, 85, 246, 105, 138, 199, 90, 228, 224, 115, 159, 42, 116, 97, 167,
-                100, 22, 140, 41, 39, 221, 89, 180, 50, 220, 241, 26, 94, 34, 132,
-            ],
-            replay_of: None,
-            may_grant: true,
-            expires_ms: 1_700_000_060_000,
-        },
-        C::ApprovalAnswer {
-            id: 21,
-            choice: ApprovalChoice::Session,
-        },
-        C::ApprovalClosed {
-            id: 21,
-            why: ApprovalEnd::Answered,
-        },
         // Tokens (feature CONTROL).
         C::TokenMint {
             name: "build-bot".into(),

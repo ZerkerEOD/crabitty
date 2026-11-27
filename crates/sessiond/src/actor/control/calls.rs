@@ -15,9 +15,8 @@ use std::time::{Duration, Instant};
 use crabitty_core::profile::ShellKind;
 use crabitty_session_proto::command::{CommandState, MarkLevel, Refusal};
 use crabitty_session_proto::control::{
-    Approval, OutputPartial, READ_WAIT_MAX_MS, RUN_TIMEOUT_MAX_MS, ReadCursor, ReadStart, Rights,
-    SILENCE_MS, TextScope, WAIT_CONDITIONS_MAX, WAIT_TEXT_MAX, WAIT_TIMEOUT_MAX_MS, WaitFor,
-    WaitResult,
+    OutputPartial, READ_WAIT_MAX_MS, RUN_TIMEOUT_MAX_MS, ReadCursor, ReadStart, Rights, SILENCE_MS,
+    TextScope, WAIT_CONDITIONS_MAX, WAIT_TEXT_MAX, WAIT_TIMEOUT_MAX_MS, WaitFor, WaitResult,
 };
 use crabitty_session_proto::ids::{Instance, PaneId};
 use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode};
@@ -669,18 +668,18 @@ impl Actor {
         let now = Instant::now();
         let held = self.ctl.by_conn.get(&conn).copied();
         let checked = match held.and_then(|id| self.ctl.open.get_mut(&id)) {
-            Some(att) => att.may_send(command.len(), now).map(|_| att.id),
-            None => Err((Refusal::Forbidden, NO_ATTACHMENT.to_owned())),
+            Some(att) => att.may_send(now).map(|()| att.id),
+            None => Err((Refusal::Forbidden, NO_ATTACHMENT)),
         };
         let id = match checked {
             Ok(v) => v,
             Err((name, m)) => {
-                self.call_error(conn, call, name, &m);
+                self.call_error(conn, call, name, m);
                 return;
             }
         };
         // The rest in the order of the writes of this attachment: the
-        // pane and its prompt, a person, the access log, the line.
+        // pane and its prompt, the access log, the line.
         self.write_arrived(
             id,
             call,
@@ -841,7 +840,6 @@ impl Actor {
                     output: c.output,
                     output_truncated: c.truncated,
                     output_partial: c.partial,
-                    approval: Approval::NotNeeded,
                 }
             }
             None => ControlMsg::PaneRan {
@@ -857,7 +855,6 @@ impl Actor {
                 output: String::new(),
                 output_truncated: false,
                 output_partial: None,
-                approval: Approval::NotNeeded,
             },
         };
         self.answer(id, m);

@@ -13,7 +13,7 @@
         "required": ["name", "rights", "session", "expires_ms", "created_ms", "created_pid", "created_uid", "last_used_ms", "uses"],
         "properties": {
           "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
-          "rights": { "type": "array", "items": { "enum": ["read_screen", "read_history", "write_ask", "write"] } },
+          "rights": { "type": "array", "items": { "enum": ["read_screen", "read_history", "write"] } },
           "session": { "type": ["string", "null"], "description": "The one session it opens; null for any." },
           "expires_ms": { "type": "integer", "minimum": 0 },
           "created_ms": { "type": "integer", "minimum": 0 },

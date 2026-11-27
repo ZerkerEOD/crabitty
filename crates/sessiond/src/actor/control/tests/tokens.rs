@@ -453,7 +453,7 @@ fn a_token_that_writes_is_made_at_once_and_nobody_is_asked() {
         bytes: b"make\r".to_vec(),
     });
     match answer(&c, call) {
-        ControlMsg::PaneSent { approval, .. } => assert_eq!(approval, Approval::NotNeeded),
+        ControlMsg::PaneSent { written, .. } => assert_eq!(written, 5),
         other => panic!("{other:?}"),
     }
     assert_eq!(written(&td, p, 5), b"make\r");

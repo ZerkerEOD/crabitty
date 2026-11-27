@@ -54,9 +54,6 @@ pub(crate) fn keychain_service() -> String {
     format!("{}.control", crabitty_brand::APP_ID)
 }
 
-/// How long a token request waits for its answer: a mint that holds the
-/// right to write waits for a person for up to a minute.
-pub(crate) const TOKEN_WAIT: Duration = Duration::from_secs(75);
 /// How long an in-order request (the session list, the open) waits.
 pub(crate) const REQUEST_WAIT: Duration = Duration::from_secs(30);
 /// A keep-alive goes out after this long without sending.
@@ -159,10 +156,6 @@ pub(crate) fn refusal_exit(r: Refusal) -> u8 {
         R::NotFound => exit_code::NO_SESSION,
         R::Unsupported => exit_code::VERSION,
         R::Forbidden
-        | R::Denied
-        | R::NoApprover
-        | R::ApprovalTimeout
-        | R::Held
         | R::Limit
         | R::Limited
         | R::Busy
@@ -197,7 +190,7 @@ fn code_name(c: ErrorCode) -> &'static str {
         ErrorCode::Forbidden => "forbidden",
         ErrorCode::Limit => "limit",
         ErrorCode::Limited => "limited",
-        ErrorCode::Timeout => "approval_timeout",
+        ErrorCode::Timeout => "timeout",
         ErrorCode::Invalid => "invalid",
         ErrorCode::Unsupported => "unsupported",
         ErrorCode::Exists => "exists",
@@ -379,8 +372,6 @@ pub(crate) struct Attachment {
 pub(crate) struct Hooks<'a> {
     /// Ctrl+C: the call is withdrawn with `CallCancel` once.
     pub interrupt: Option<&'a AtomicBool>,
-    /// Called once when no answer came after the delay.
-    pub slow: Option<(Duration, &'a mut dyn FnMut())>,
     /// Every message that is not the answer (event notices).
     pub other: Option<&'a mut dyn FnMut(ControlMsg)>,
 }
@@ -615,9 +606,7 @@ impl Attachment {
         let call = self.next_call;
         self.next_call = self.next_call.checked_add(1).unwrap_or(1);
         self.send(make(call))?;
-        let started = Instant::now();
         let mut cancelled: Option<Instant> = None;
-        let mut slow_done = false;
         loop {
             if self.last_sent.elapsed() >= PING_AFTER {
                 self.nonce = self.nonce.wrapping_add(1);
@@ -634,14 +623,6 @@ impl Attachment {
                     }
                     if cancelled.is_some_and(|t| t.elapsed() > CANCEL_WAIT) {
                         return Err(CtlError::Cancelled);
-                    }
-                    if !slow_done
-                        && cancelled.is_none()
-                        && let Some((after, f)) = hooks.slow.as_mut()
-                        && started.elapsed() >= *after
-                    {
-                        slow_done = true;
-                        f();
                     }
                 }
                 Some(m) => match answer_of(&m) {
@@ -728,16 +709,15 @@ pub(crate) fn token_port(c: &dyn Connector) -> Result<Box<dyn CallPort>, CtlErro
     Ok(port)
 }
 
-/// Sends a token request on `port` and waits for its answer; Ctrl+C
-/// gives up on it (a mint that waits for a person is then withdrawn when
-/// the connection closes).
+/// Sends a token request on `port` and waits for its answer, as long as
+/// any in-order request; Ctrl+C gives up on it.
 pub(crate) fn token_request(
     port: &mut dyn CallPort,
     m: ControlMsg,
     want: fn(&ControlMsg) -> bool,
     interrupt: &AtomicBool,
 ) -> Result<ControlMsg, CtlError> {
-    request(port, m, TOKEN_WAIT, want, Some(interrupt))
+    request(port, m, REQUEST_WAIT, want, Some(interrupt))
 }
 
 /// The label a command's control attachment shows to the session's
@@ -765,9 +745,6 @@ pub(crate) struct CtlEnv<'a> {
     pub pane: Option<u64>,
     /// Set by Ctrl+C.
     pub interrupt: &'a AtomicBool,
-    /// How long a write waits for its answer before it says on standard
-    /// error that a person may be asked.
-    pub slow: Duration,
 }
 
 /// Prints `v` as one line of JSON.

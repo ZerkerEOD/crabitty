@@ -373,9 +373,9 @@ pub fn session_usage() -> String {
          \x20      {0} watch [-t TARGET] [--rows] [--events] [--from now|screen|oldest] --json [TOKEN]\n\
          \x20      {0} commands [-t TARGET] [--after ID] [--max N] [--json] [TOKEN]\n\
          \x20      {0} token mint NAME --rights LIST [--session NAME] [--life DUR] [--print] | token ls [--json] | token revoke NAME\n\
-         \x20      {0} mcp [-t SESSION] [--rights read_history] [--confirm] [--token-name NAME]  (an MCP server on standard input and output, started by an MCP host)\n\
+         \x20      {0} mcp [-t SESSION] [--rights LIST] [--token-name NAME]  (an MCP server on standard input and output, started by an MCP host)\n\
          \x20      TARGET: SESSION[:TAB[.PANE]] | [SESSION:]%PANE-ID | @TAB-ID[.PANE]; TOKEN: --token-name NAME | --token-stdin;\n\
-         \x20      LIST: read_screen, read_history, read, write_ask, write; DUR: a number and ms, s, m, h or d\n\
+         \x20      LIST: read_screen, read_history, read, write; DUR: a number and ms, s, m, h or d\n\
          exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 background session service not running,\n\
          5 version mismatch, 6 transport failure, 7 refused, 8 timed out (run: the command's own status)\n",
         crabitty_brand::BINARY_NAME

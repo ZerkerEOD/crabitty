@@ -23,7 +23,7 @@
 use std::time::{Duration, Instant};
 
 use crabitty_session_proto::command::Refusal;
-use crabitty_session_proto::control::{Approval, Rights, SendMode};
+use crabitty_session_proto::control::{Rights, SendMode};
 use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
 use crabitty_session_proto::msg::ControlMsg;
 use crabitty_vt_core::Screen;
@@ -512,14 +512,7 @@ impl Actor {
         }
         match w.what {
             What::Send { .. } => {
-                self.answer(
-                    id,
-                    ControlMsg::PaneSent {
-                        call,
-                        written,
-                        approval: Approval::NotNeeded,
-                    },
-                );
+                self.answer(id, ControlMsg::PaneSent { call, written });
             }
             What::Run {
                 command,

@@ -29,9 +29,6 @@ use crabitty_core::session::{
     ClientAnswer, IntentId, Presence, SessionInfoView, SessionLink, SessionUpdate,
 };
 use crabitty_session_client::ClientError;
-use crabitty_session_proto::control::{
-    ApprovalChoice, ApprovalKind, ControlTransport, MintAsk, SendMode, rights_words, utc_text,
-};
 use crabitty_session_proto::ids;
 use crabitty_session_proto::intent::{
     Axis as WAxis, Dir, Intent, IntentOutcome, Launch, ParkReason, RestoreHow as WRestoreHow,
@@ -43,8 +40,8 @@ use crabitty_session_proto::msg::{
     SessionTarget, Subscription, ViewMode,
 };
 use crabitty_tui::app::link::{
-    Allow, Answer, AppPane, ApprovalView, ApprovalWhat, Choice, ClientLink, Cmd, Outcome,
-    RestoreHow, Update, ViewCard, ViewFacts, ViewJob, ViewLayout, ViewTab,
+    Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewCard, ViewFacts,
+    ViewJob, ViewLayout, ViewTab,
 };
 use crabitty_tui::app::{Exit, RunOptions, term};
 
@@ -891,49 +888,6 @@ fn update(u: SessionUpdate) -> Option<Update> {
             detail: p.detail,
             always: p.always,
         },
-        SessionUpdate::Approval(p) => Update::Approval(ApprovalView {
-            what: match p.kind {
-                ApprovalKind::Send {
-                    mode: SendMode::Raw,
-                } => ApprovalWhat::Raw,
-                ApprovalKind::Send {
-                    mode: SendMode::Paste,
-                } => ApprovalWhat::Paste,
-                ApprovalKind::Run => ApprovalWhat::Run,
-                // A token that types without asking: what it would hold,
-                // where and until when, from the request's bytes. A
-                // request that does not say all of it is not shown.
-                ApprovalKind::MintToken => {
-                    p.token.as_ref()?;
-                    let ask = MintAsk::decode(&p.bytes)?;
-                    ApprovalWhat::Mint {
-                        rights: rights_words(ask.rights),
-                        session: ask
-                            .session
-                            .map(|s| crabitty_session_proto::text::sanitize(&s, 64)),
-                        until: utc_text(ask.until_ms),
-                    }
-                }
-            },
-            id: p.id,
-            label: p.label,
-            pid: p.pid,
-            transport: match p.transport {
-                ControlTransport::Local => "on this computer",
-                ControlTransport::Ssh => "over SSH",
-                ControlTransport::Tls => "from a paired device",
-                ControlTransport::Broker => "through the relay",
-                ControlTransport::Plugin => "run by the session daemon",
-            },
-            plugin: p.transport == ControlTransport::Plugin,
-            token: p.token,
-            pane: p.pane,
-            wire_pane: p.wire_pane,
-            bytes: p.bytes,
-            may_grant: p.may_grant,
-            replay_of: p.replay_of,
-        }),
-        SessionUpdate::ApprovalClosed { id, .. } => Update::ApprovalClosed { id },
         SessionUpdate::Connection(s) => Update::Connection(s),
         SessionUpdate::Ended { code } => Update::Ended(code),
         SessionUpdate::Detached { by_other } => Update::Detached { by_other },
@@ -1043,14 +997,6 @@ impl ClientLink for Bridge {
                     Choice::Accept => ConfirmChoice::Accept,
                     Choice::AcceptAlways => ConfirmChoice::AcceptAlways,
                     Choice::Decline => ConfirmChoice::Decline,
-                },
-            },
-            Answer::Approval { id, choice } => ClientAnswer::Approval {
-                id,
-                choice: match choice {
-                    Allow::Once => ApprovalChoice::Once,
-                    Allow::Session => ApprovalChoice::Session,
-                    Allow::Deny => ApprovalChoice::Deny,
                 },
             },
         });

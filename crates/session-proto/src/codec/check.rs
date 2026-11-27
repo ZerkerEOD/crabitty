@@ -9,8 +9,8 @@
 
 use crate::command::{CALL_MESSAGE_MAX, COMMAND_TEXT_MAX, COMMAND_TEXT_TOTAL_MAX, RECORDS_MAX};
 use crate::control::{
-    APPROVAL_BYTES_MAX, CAPTURE_ROWS_MAX, CAPTURE_TEXT_MAX, CONTROLS_MAX, LABEL_MAX, READ_TAIL_MAX,
-    RUN_OUTPUT_MAX, SEND_MAX, TOKEN_NAME_MAX, TOKENS_MAX, WaitResult,
+    CAPTURE_ROWS_MAX, CAPTURE_TEXT_MAX, CONTROLS_MAX, LABEL_MAX, READ_TAIL_MAX, RUN_OUTPUT_MAX,
+    SEND_MAX, TOKEN_NAME_MAX, TOKENS_MAX, WaitResult,
 };
 use crate::intent::{Intent, IntentOutcome, Launch};
 use crate::msg::{
@@ -783,19 +783,6 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             _ => Ok(()),
         },
         C::PaneRan { output, .. } => s("run output", output, RUN_OUTPUT_MAX),
-        // Approval (session-control 6.3): the bytes shown are at most what
-        // a write that needs a person may hold, with its paste brackets.
-        C::ApprovalRequest {
-            label,
-            token,
-            bytes,
-            ..
-        } => {
-            s("control label", label, LABEL_MAX)?;
-            opt("token name", token.as_ref(), TOKEN_NAME_MAX)?;
-            n("approval bytes", bytes.len(), APPROVAL_BYTES_MAX)
-        }
-        C::ApprovalAnswer { .. } | C::ApprovalClosed { .. } => Ok(()),
         C::ControlNotice { controls, .. } => {
             n("control attachments", controls.len(), CONTROLS_MAX)?;
             for c in controls {

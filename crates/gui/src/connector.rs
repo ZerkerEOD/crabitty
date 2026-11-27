@@ -22,7 +22,7 @@
 // The pages' executor, a sibling module here and in the Windows shell.
 use super::manage;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -220,30 +220,16 @@ pub fn set_transport_events(e: Option<Arc<dyn crabitty_session_client::Transport
         .unwrap_or_else(std::sync::PoisonError::into_inner) = e;
 }
 
-/// Whether this process's session windows can show a program's request to
-/// type (session-control 6.3): set by an executable whose shell has the
-/// approval prompt, at start ([`set_approval_prompt`]). Off by default, so
-/// a shell or build without the prompt never offers the control calls.
-static APPROVAL_PROMPT: AtomicBool = AtomicBool::new(false);
-
-/// Says whether the windows of this process show the approval prompt.
-/// Session windows of the account's own sessions attached afterwards
-/// offer the control calls (and so may be asked) only while it is on.
-pub fn set_approval_prompt(on: bool) {
-    APPROVAL_PROMPT.store(on, Ordering::SeqCst);
-}
-
 /// What a connection is for, which decides what its hello offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Purpose {
     /// A session window of the account's own sessions (local, over SSH,
-    /// paired): it may be asked to approve a write where the shell can
-    /// show the prompt.
+    /// paired): it shows the programs that control its session.
     Window,
-    /// Another account's session: never asked, never offers the control
-    /// calls (session-sharing; session-control 6.3).
+    /// Another account's session: never offers the control calls
+    /// (session-sharing; session-control 4.1).
     Guest,
-    /// Lists, pages, the hand-over's first look: no window to ask.
+    /// Lists, pages, the hand-over's first look: no window to show them.
     Other,
 }
 
@@ -424,15 +410,9 @@ impl Connector {
         Some((Arc::new(server), tool, prompts))
     }
 
-    /// The hello of a connection for `purpose`. A client that offers the
-    /// control calls may be asked to show a program's write to a person
-    /// (session-control 6.3), so only a session window of the account's own
-    /// sessions offers them, and only where the shell shows the prompt
-    /// ([`set_approval_prompt`]). Everywhere else a write that would need a
-    /// person is refused with "no approver" rather than left waiting at a
-    /// window that cannot show it.
+    /// The hello of a connection for `purpose` ([`hello_for`]).
     fn hello(&self, purpose: Purpose) -> HelloOptions {
-        hello_for(purpose, APPROVAL_PROMPT.load(Ordering::SeqCst))
+        hello_for(purpose)
     }
 
     /// A control connection to a host's daemon for the Phase 6 pages
@@ -668,11 +648,15 @@ impl Connector {
     }
 }
 
-/// The hello of a connection for `purpose`, `prompt`: the shell shows the
-/// approval prompt.
-fn hello_for(purpose: Purpose, prompt: bool) -> HelloOptions {
+/// The hello of a connection for `purpose`. A session window of the
+/// account's own sessions offers the control calls, and so receives the
+/// list of programs that control its session (`ControlNotice`) and can
+/// disconnect one. No other connection offers them: not a guest's, not a
+/// page's or a picker's, and not a window of the Win32 shell, which shows
+/// no such list.
+fn hello_for(purpose: Purpose) -> HelloOptions {
     let mut h = HelloOptions::new(ClientKind::Gui, env!("CARGO_PKG_VERSION"));
-    if !(purpose == Purpose::Window && prompt) {
+    if purpose != Purpose::Window || cfg!(windows) {
         h.features &= !crabitty_session_proto::features::CONTROL;
     }
     h
@@ -1171,24 +1155,22 @@ mod hello_tests {
     use crabitty_session_proto::features::CONTROL;
 
     #[test]
-    fn only_an_own_session_window_with_the_prompt_offers_the_control_calls() {
-        assert_ne!(hello_for(Purpose::Window, true).features & CONTROL, 0);
-        for (purpose, prompt) in [
-            (Purpose::Window, false),
-            (Purpose::Guest, true),
-            (Purpose::Guest, false),
-            (Purpose::Other, true),
-            (Purpose::Other, false),
-        ] {
-            assert_eq!(
-                hello_for(purpose, prompt).features & CONTROL,
-                0,
-                "{purpose:?} with the prompt {prompt}"
-            );
+    fn an_own_session_window_always_offers_the_control_calls_and_nothing_else_does() {
+        // The list of programs reaches a window only through the control
+        // calls: an owner's window offers them with no switch to set.
+        // The Win32 shell shows no list and offers none.
+        let window = hello_for(Purpose::Window).features & CONTROL;
+        assert_eq!(window == 0, cfg!(windows));
+        for purpose in [Purpose::Guest, Purpose::Other] {
+            assert_eq!(hello_for(purpose).features & CONTROL, 0, "{purpose:?}");
         }
         // Nothing else is taken away.
         let all = HelloOptions::new(ClientKind::Gui, "").features;
-        assert_eq!(hello_for(Purpose::Guest, true).features, all & !CONTROL);
+        assert_eq!(hello_for(Purpose::Guest).features, all & !CONTROL);
+        assert_eq!(
+            hello_for(Purpose::Window).features,
+            (all & !CONTROL) | window
+        );
     }
 }
 
@@ -1329,14 +1311,12 @@ mod guest_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The guest path's own hello, as the server reads it: even in a
-    /// process whose windows show the approval prompt, a connection to
+    /// The guest path's own hello, as the server reads it: a connection to
     /// another account's sessions never offers the control calls.
     #[test]
     fn a_guest_connection_never_offers_the_control_calls() {
         use crabitty_session_proto::msg::ControlMsg;
         use crabitty_session_proto::{Decoder, Limits, Message, features};
-        set_approval_prompt(true);
         let dir = private();
         let base = dir.join("base");
         std::fs::DirBuilder::new()

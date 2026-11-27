@@ -385,7 +385,7 @@ fn the_keys_are_written_by_the_editor_and_refused_when_wrong() {
     for edit in [
         Edit::set("sessiond.limits.control_per_session", 33),
         Edit::set("sessiond.limits.control", 0),
-        Edit::set(RIGHTS, list(&["write"])),
+        Edit::set(RIGHTS, list(&["write_ask"])),
         Edit::set(RIGHTS, list(&["write", "write"])),
         Edit::set(RIGHTS, "read_screen"),
         Edit::set("sessiond.control.enabled", "yes"),

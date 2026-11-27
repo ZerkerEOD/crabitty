@@ -290,21 +290,22 @@ fn the_canary_search_finds_what_it_looks_for() {
 /// would not be.
 #[test]
 fn a_token_name_stays_readable() {
-    let m = ControlMsg::ApprovalRequest {
-        id: 1,
-        control: 2,
-        label: "a bot".into(),
-        pid: None,
-        uid: None,
-        transport: crabitty_session_proto::control::ControlTransport::Local,
-        token: Some("build-bot".into()),
-        pane: None,
-        kind: crabitty_session_proto::control::ApprovalKind::MintToken,
-        bytes: Vec::new(),
-        sha256: [0; 32],
-        replay_of: None,
-        may_grant: false,
-        expires_ms: 0,
+    let m = ControlMsg::ControlNotice {
+        session: crabitty_session_proto::ids::SessionId(1),
+        controls: vec![crabitty_session_proto::control::ControlInfo {
+            control: 2,
+            label: "a bot".into(),
+            pid: None,
+            uid: None,
+            transport: crabitty_session_proto::control::ControlTransport::Local,
+            rights: crabitty_session_proto::control::Rights(
+                crabitty_session_proto::control::Rights::READS,
+            ),
+            token: Some("build-bot".into()),
+            opened_ms: 0,
+            writes: 0,
+            last_write_ms: None,
+        }],
     };
     assert!(format!("{m:?}").contains("token: Some(\"build-bot\")"));
     let m = ControlMsg::TokenMinted {

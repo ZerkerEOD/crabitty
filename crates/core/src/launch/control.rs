@@ -545,9 +545,6 @@ pub struct McpArgs {
     /// every right. The daemon grants no more than the owner's default or
     /// the token allows.
     pub rights: Rights,
-    /// `--confirm`: a write first asks in the MCP client, where the client
-    /// says it can ask.
-    pub confirm: bool,
     /// `--token-name NAME`: the OS keychain's entry of the token to open
     /// with.
     pub token: Option<String>,
@@ -726,7 +723,6 @@ fn parse_mcp(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
                 rights = true;
                 a.rights = r;
             }
-            "--confirm" => a.confirm = true,
             "--token-name" => {
                 let n = w.value("--token-name")?;
                 if !token_name_ok(&n) {
@@ -1170,7 +1166,7 @@ fn parse_token(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             }
             let name = name.ok_or_else(|| usage("token mint needs the token's NAME"))?;
             let rights = rights.ok_or_else(|| {
-                usage("token mint needs --rights LIST (read_screen, read_history, read, write_ask, write)")
+                usage("token mint needs --rights LIST (read_screen, read_history, read, write)")
             })?;
             TokenOp::Mint {
                 name,
@@ -1703,14 +1699,12 @@ mod tests {
                 "work",
                 "--rights",
                 "read_history",
-                "--confirm",
                 "--token-name",
                 "agent",
             ]),
             Ok(ControlCommand::Mcp(McpArgs {
                 session: Some("work".into()),
                 rights: Rights(Rights::READ_HISTORY),
-                confirm: true,
                 token: Some("agent".into()),
             }))
         );

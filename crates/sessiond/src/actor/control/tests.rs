@@ -10,7 +10,7 @@ use std::time::Duration;
 use crabitty_session_proto::Message;
 use crabitty_session_proto::command::Refusal;
 use crabitty_session_proto::control::{
-    Approval, CaptureWhat, ControlInfo, ReadCursor, Rights, RowText, SendMode,
+    CaptureWhat, ControlInfo, ReadCursor, Rights, RowText, SendMode,
 };
 use crabitty_session_proto::features;
 use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
@@ -267,12 +267,7 @@ fn send(
         bytes: bytes.to_vec(),
     });
     match answer(c, call) {
-        ControlMsg::PaneSent {
-            written, approval, ..
-        } => {
-            assert_eq!(approval, Approval::NotNeeded);
-            Ok(written)
-        }
+        ControlMsg::PaneSent { written, .. } => Ok(written),
         ControlMsg::CallError { name, message, .. } => Err((name, message)),
         other => panic!("{other:?}"),
     }

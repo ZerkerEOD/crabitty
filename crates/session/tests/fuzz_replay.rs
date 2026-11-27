@@ -1,8 +1,8 @@
 //! Replays the cargo-fuzz project's committed seeds and regressions
 //! (`fuzz/seeds/<target>/`, `fuzz/regressions/<target>/`) through the same
 //! bodies the fuzz binaries run, on the stable toolchain. The session crate
-//! has no library, so the pure modules are included as files, as the fuzz
-//! targets include them.
+//! has no library, so the pure module is included as a file, as the fuzz
+//! target includes it.
 
 use std::path::Path;
 
@@ -10,16 +10,9 @@ use std::path::Path;
 #[path = "../src/ctl/mcp/wire.rs"]
 mod wire;
 
-#[allow(dead_code)]
-#[path = "../src/ctl/mcp/state.rs"]
-mod state;
-
 type Body = fn(&[u8]);
 
-const TARGETS: &[(&str, Body)] = &[
-    ("mcp_input", wire::fuzz_mcp_input),
-    ("mcp_request_state", state::fuzz_request_state),
-];
+const TARGETS: &[(&str, Body)] = &[("mcp_input", wire::fuzz_mcp_input)];
 
 #[test]
 fn fuzz_seeds_and_regressions_replay() {

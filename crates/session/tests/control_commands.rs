@@ -43,7 +43,6 @@ fn the_control_commands_through_the_executable() {
         (&["send", "--token", "ct1-00", "x"], 2),
         (&["watch", "-t", "work"], 2),
         (&["capture", "-t", "nosuch"], 3),
-        (&["send", "-t", "work", "ls"], 7),
         (
             &[
                 "wait",
@@ -60,9 +59,14 @@ fn the_control_commands_through_the_executable() {
         let r = root.ctl(args);
         assert_eq!(r.code, code, "{r}");
     }
-    let refused = root.ctl(&["send", "-t", "work", "--json", "ls"]);
-    let v: serde_json::Value = serde_json::from_str(refused.stdout.trim()).expect("JSON");
-    assert_eq!(v["error"]["name"], "no_approver", "{refused}");
+    // With nobody attached a send is typed: nobody is asked.
+    let sent = root.ctl(&["send", "-t", "work", "--json", "ls"]);
+    assert_eq!(sent.code, 0, "{sent}");
+    let v: serde_json::Value = serde_json::from_str(sent.stdout.trim()).expect("JSON");
+    assert_eq!(v["written"], 2, "{sent}");
+    let mut fields: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["pane", "v", "written"], "{sent}");
 
     // A token that only reads, printed once and given on standard input.
     let minted = root.ctl(&["token", "mint", "reader", "--rights", "read", "--print"]);
@@ -84,7 +88,7 @@ fn the_control_commands_through_the_executable() {
     assert!(listed.stdout.contains("\"reader\""), "{listed}");
     // The value is in no output but the one that printed it, and not in
     // the daemon's log.
-    for r in [&cap, &by_id, &refused, &listed] {
+    for r in [&cap, &by_id, &sent, &listed] {
         assert!(!r.stdout.contains(&value) && !r.stderr.contains(&value));
     }
     assert!(!String::from_utf8_lossy(&out.stdout).contains(&value));

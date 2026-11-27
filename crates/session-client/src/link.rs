@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 
 use crabitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
 use crabitty_core::session::{
-    ApprovalPrompt, ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, ControlMember,
-    IntentId, KickOutcome, LayoutView, Presence, RosterMember, SessionInfoView, SessionLink,
-    SessionUpdate, ViewMode,
+    ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, ControlMember, IntentId,
+    KickOutcome, LayoutView, Presence, RosterMember, SessionInfoView, SessionLink, SessionUpdate,
+    ViewMode,
 };
 use crabitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
 use crabitty_core::{Pane, PaneSource, Waker};
@@ -1004,50 +1004,6 @@ impl Link {
                     }
                 }
                 C::EventNotice { json } => self.shared.update(SessionUpdate::Event(json)),
-                // A program asks to type into a pane (session-control 6.3).
-                // Everything in it but the bytes is cleaned here; the bytes
-                // are handed on as they are, to be shown only escaped.
-                C::ApprovalRequest {
-                    id,
-                    control,
-                    label,
-                    pid,
-                    transport,
-                    token,
-                    pane,
-                    kind,
-                    bytes,
-                    may_grant,
-                    expires_ms,
-                    replay_of,
-                    ..
-                } => {
-                    if self.params.role == Role::ReadOnly || !self.guard.approval_begin(id) {
-                        self.stats(|s| s.approval_dropped += 1);
-                    } else {
-                        self.shared.update(SessionUpdate::Approval(ApprovalPrompt {
-                            id,
-                            control,
-                            label: text::sanitize(&label, LABEL_MAX),
-                            pid,
-                            transport,
-                            token: token.map(|t| text::sanitize(&t, LABEL_MAX)),
-                            pane: pane.and_then(|p| self.core_pane(p)),
-                            wire_pane: pane.map(|p| p.0),
-                            kind,
-                            bytes,
-                            may_grant,
-                            expires_ms,
-                            replay_of: replay_of.map(|p| p.0),
-                        }));
-                    }
-                }
-                C::ApprovalClosed { id, why } => {
-                    if self.guard.approval_closed(id) {
-                        self.shared
-                            .update(SessionUpdate::ApprovalClosed { id, why: Some(why) });
-                    }
-                }
                 // The programs that control the session (feature
                 // `CONTROL`), of the attached session only, never on
                 // another account's session (the daemon sends a guest none).
@@ -1069,7 +1025,6 @@ impl Link {
                                 opened_ms: c.opened_ms,
                                 writes: c.writes,
                                 last_write_ms: c.last_write_ms,
-                                session_grants: c.session_grants,
                             })
                             .collect();
                         self.controls_shown = !list.is_empty();
@@ -1980,13 +1935,6 @@ impl Link {
                     self.stats(|s| s.unknown_dropped += 1);
                 }
             }
-            Cmd::Answer(ClientAnswer::Approval { id, choice }) => {
-                if self.live() && self.guard.approval_end(id) {
-                    self.control(ControlMsg::ApprovalAnswer { id, choice });
-                } else {
-                    self.stats(|s| s.unknown_dropped += 1);
-                }
-            }
             Cmd::Answer(ClientAnswer::Confirm { id, choice }) => {
                 if self.live() && self.guard.confirm_end(id) {
                     self.control(ControlMsg::ConfirmAnswer { id, choice });
@@ -2234,11 +2182,7 @@ impl Link {
         if std::mem::take(&mut self.controls_shown) {
             self.shared.update(SessionUpdate::Controls(Vec::new()));
         }
-        if let Some(id) = self.guard.reset_prompts() {
-            // The daemon gives up on a prompt whose client went away.
-            self.shared
-                .update(SessionUpdate::ApprovalClosed { id, why: None });
-        }
+        self.guard.reset_prompts();
         self.close_channels(ChannelCloseCause::LinkEnded, "the connection was lost");
         for p in self.panes.values_mut() {
             p.screens_asked = false;

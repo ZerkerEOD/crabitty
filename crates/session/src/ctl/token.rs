@@ -11,9 +11,8 @@
 //! Where no keychain is available, `token mint` without `--print` fails
 //! before anything is made.
 //!
-//! A token that holds the right to write without asking is made only after
-//! a person at a session allowed it (up to a minute); `token mint` says so
-//! on standard error while it waits. `token revoke` ends a token, closes
+//! A token is made at once, whatever rights it holds; nobody is asked.
+//! `token revoke` ends a token, closes
 //! what was opened with it, and removes the keychain's entry of that name
 //! when there is one.
 //!
@@ -23,7 +22,7 @@ use zeroize::Zeroizing;
 
 use crabitty_core::launch::control::TokenOp;
 use crabitty_core::launch::exit_code;
-use crabitty_session_proto::control::{Rights, TokenInfo, rights_words, utc_text};
+use crabitty_session_proto::control::{TokenInfo, rights_words, utc_text};
 use crabitty_session_proto::msg::ControlMsg;
 use crabitty_session_proto::text::sanitize;
 
@@ -80,14 +79,6 @@ fn go(
                 return Err(CtlError::Keychain(control::keychain_unusable(&e)));
             }
             let mut port = control::token_port(c)?;
-            if rights.has(Rights::WRITE) {
-                let _ = writeln!(
-                    con.err,
-                    "{}: a token that lets a program type without asking needs a person at a \
-                     session to allow it; waiting up to a minute",
-                    crabitty_brand::BINARY_NAME
-                );
-            }
             let minted = control::token_request(
                 port.as_mut(),
                 ControlMsg::TokenMint {

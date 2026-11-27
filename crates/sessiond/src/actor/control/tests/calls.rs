@@ -229,23 +229,19 @@ fn ran(m: ControlMsg) -> Ran {
             output,
             output_truncated,
             output_partial,
-            approval,
             ..
-        } => {
-            assert_eq!(approval, Approval::NotNeeded);
-            Ran {
-                record,
-                finished,
-                still_running,
-                end,
-                exit_code,
-                confirmed,
-                matched,
-                output,
-                truncated: output_truncated,
-                partial: output_partial,
-            }
-        }
+        } => Ran {
+            record,
+            finished,
+            still_running,
+            end,
+            exit_code,
+            confirmed,
+            matched,
+            output,
+            truncated: output_truncated,
+            partial: output_partial,
+        },
         other => panic!("not a run's answer: {other:?}"),
     }
 }

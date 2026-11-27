@@ -100,7 +100,6 @@ impl Attachment {
             opened_ms: self.opened_ms,
             writes: self.writes,
             last_write_ms: self.last_write_ms,
-            session_grants: 0,
         }
     }
 

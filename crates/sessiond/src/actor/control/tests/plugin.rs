@@ -79,7 +79,6 @@ struct Fixture {
     log: Arc<Log>,
     host: Host,
     panes: Arc<DaemonPanes>,
-    plugins: Arc<DaemonPlugins>,
 }
 
 static TOKEN: AtomicU32 = AtomicU32::new(1);
@@ -118,7 +117,6 @@ impl Fixture {
             log,
             host,
             panes,
-            plugins,
         }
     }
 

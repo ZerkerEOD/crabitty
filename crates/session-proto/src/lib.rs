@@ -214,14 +214,11 @@ pub mod features {
     /// `Attach`, the calls on a pane (`PaneSend`, `PaneCapture`,
     /// `PaneRead`, `PaneWait`, `PaneRun`) with their answers,
     /// `CallCancel`, and for attached clients the list of
-    /// control attachments (`ControlNotice`), `ControlKick` and the
-    /// approval prompt (`ApprovalRequest`, `ApprovalAnswer`,
-    /// `ApprovalClosed`), and the tokens (`TokenMint`, `TokenMinted`,
-    /// `TokenList`, `TokenListed`, `TokenRevoke`). `CallError` may be sent under this bit or under
+    /// control attachments (`ControlNotice`) and `ControlKick`, and the
+    /// tokens (`TokenMint`, `TokenMinted`, `TokenList`, `TokenListed`,
+    /// `TokenRevoke`). `CallError` may be sent under this bit or under
     /// [`COMMANDS`]. A daemon whose owner turned the control calls off does
-    /// not offer the bit. An attached client offers it only when it can
-    /// show the approval prompt to a person: a client that offers it may be
-    /// the one asked.
+    /// not offer the bit.
     pub const CONTROL: u64 = 1 << 17;
     /// Sharing with other accounts of the same machine: the owner asks the
     /// daemon for the state of the shared socket and for the other

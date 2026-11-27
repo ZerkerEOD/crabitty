@@ -3,7 +3,7 @@
   "title": "run --json, version 1",
   "description": "A command line typed at a pane's prompt, and how it ended. The end and the exit code rest on shell marks unless confirmed is true. Fields are only added within version 1. A failure prints the object of error-schema.json instead.",
   "type": "object",
-  "required": ["v", "pane", "record", "finished", "still_running", "end", "exit_code", "duration_ms", "confirmed", "matched", "output", "output_truncated", "output_partial", "approval", "untrusted"],
+  "required": ["v", "pane", "record", "finished", "still_running", "end", "exit_code", "duration_ms", "confirmed", "matched", "output", "output_truncated", "output_partial", "untrusted"],
   "properties": {
     "v": { "const": 1 },
     "pane": { "type": "integer", "minimum": 0 },
@@ -18,7 +18,6 @@
     "output": { "type": "string", "description": "The output, its end kept when it was cut." },
     "output_truncated": { "type": "boolean" },
     "output_partial": { "enum": ["alt_screen", "evicted", "erased", "untracked", null] },
-    "approval": { "enum": ["not_needed", "once", "session"] },
     "untrusted": { "type": "array", "items": { "type": "string" } }
   }
 }

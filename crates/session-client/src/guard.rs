@@ -16,8 +16,6 @@ pub struct LinkStats {
     pub notify_dropped: u64,
     /// `ConfirmRequest` while one was unanswered (or for a read-only link).
     pub confirm_dropped: u64,
-    /// `ApprovalRequest` while one was open, or for a read-only link.
-    pub approval_dropped: u64,
     /// `ClipboardRead` while one was unanswered.
     pub clipboard_read_dropped: u64,
     /// `ClipboardRead` refused at once because the link is read-only.
@@ -65,9 +63,6 @@ pub(crate) struct Guard {
     notify_per_min: usize,
     confirm: Option<Pending>,
     clipboard: Option<Pending>,
-    /// The open approval prompt (session-control 6.3). The daemon closes
-    /// each one it opens, so it does not expire here.
-    approval: Option<u64>,
     expiry: Duration,
 }
 
@@ -78,7 +73,6 @@ impl Guard {
             notify_per_min: notify_per_min as usize,
             confirm: None,
             clipboard: None,
-            approval: None,
             expiry,
         }
     }
@@ -120,42 +114,10 @@ impl Guard {
         end(&mut self.clipboard, id)
     }
 
-    /// An `ApprovalRequest` arrives: shown only when none is open (the
-    /// daemon opens one at a time).
-    pub(crate) fn approval_begin(&mut self, id: u64) -> bool {
-        if self.approval.is_some() {
-            return false;
-        }
-        self.approval = Some(id);
-        true
-    }
-
-    /// The person answered approval prompt `id`: sent only when it is the
-    /// open one, and only once.
-    pub(crate) fn approval_end(&mut self, id: u64) -> bool {
-        if self.approval == Some(id) {
-            self.approval = None;
-            return true;
-        }
-        false
-    }
-
-    /// The daemon closed approval prompt `id`: whether it was the open
-    /// one (an answered one was already let go).
-    pub(crate) fn approval_closed(&mut self, id: u64) -> bool {
-        if self.approval == Some(id) {
-            self.approval = None;
-            return true;
-        }
-        false
-    }
-
-    /// Forgets the prompts (a new connection). The approval prompt that
-    /// was open, if any, is returned so that it can be closed.
-    pub(crate) fn reset_prompts(&mut self) -> Option<u64> {
+    /// Forgets the prompts (a new connection).
+    pub(crate) fn reset_prompts(&mut self) {
         self.confirm = None;
         self.clipboard = None;
-        self.approval.take()
     }
 }
 

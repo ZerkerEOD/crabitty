@@ -73,8 +73,6 @@ impl TerminalWindow {
             );
             out.extend(items);
         }
-        // The pane an approval prompt names, marked over everything.
-        out.extend(self.approval_items());
         out
     }
 

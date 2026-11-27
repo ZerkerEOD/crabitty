@@ -780,7 +780,7 @@ fn the_hook_backstop_outlasts_every_declarable_timeout() {
 }
 
 #[test]
-fn a_plugins_write_goes_to_the_actor_with_its_id_a_name_to_show_and_its_token() {
+fn a_plugins_write_goes_to_the_actor_with_its_id_and_its_token() {
     let fake = Fake::default();
     let p = plugins(&fake);
     p.session_activity(1);
@@ -797,9 +797,6 @@ fn a_plugins_write_goes_to_the_actor_with_its_id_a_name_to_show_and_its_token() 
     let w = clients.writes.lock().unwrap().clone();
     assert_eq!(w.len(), 1);
     assert_eq!(w[0].plugin, "dev.example.x\u{1b}[2J");
-    // The host lists no such plugin: its id, made safe to show.
-    assert!(!w[0].name.contains('\u{1b}'), "{:?}", w[0].name);
-    assert!(w[0].name.starts_with("dev.example.x"), "{:?}", w[0].name);
     assert_eq!(
         (w[0].pane, w[0].text.as_str(), w[0].paste),
         (9, "make\r", false)
@@ -807,41 +804,4 @@ fn a_plugins_write_goes_to_the_actor_with_its_id_a_name_to_show_and_its_token() 
     assert_eq!(w[0].reply, Some(41));
     // Its text never goes into a debug print.
     assert!(!format!("{:?}", w[0]).contains("make"));
-}
-
-#[test]
-fn a_bus_event_carries_its_pane_and_terminal_text_for_the_host() {
-    let mut e = crabitty_notify::Event::new(
-        crabitty_notify::EventKind::ShellCommandStarted,
-        crabitty_notify::Origin::Daemon,
-        crabitty_notify::HostRef::default(),
-        1,
-    );
-    e.pane = Some(crabitty_notify::PaneRef {
-        id: 9,
-        title: "vim notes for the week".into(),
-        cwd: Some("/srv/app".into()),
-        parked: false,
-    });
-    e.data.insert(
-        "command".into(),
-        serde_json::Value::String("make release --all-targets".into()),
-    );
-    e.untrusted = e.untrusted_paths();
-    let b = bus_event(&e);
-    assert_eq!(b.pane, Some(crabitty_core::layout::PaneId(9)));
-    assert!(
-        b.texts.contains(&"vim notes for the week".to_owned()),
-        "{:?}",
-        b.texts
-    );
-    assert!(b.texts.contains(&"/srv/app".to_owned()), "{:?}", b.texts);
-    assert!(
-        b.texts.contains(&"make release --all-targets".to_owned()),
-        "{:?}",
-        b.texts
-    );
-    // An event about no pane carries no text.
-    e.pane = None;
-    assert!(bus_event(&e).texts.is_empty());
 }

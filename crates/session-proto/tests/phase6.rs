@@ -16,8 +16,7 @@ use crabitty_session_proto::command::{
     CommandRec, CommandRows, CommandState, MarkLevel, Refusal, RowsLost,
 };
 use crabitty_session_proto::control::{
-    Approval, ApprovalKind, ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode,
-    TokenInfo, WaitResult,
+    ControlInfo, ControlTransport, ReadCursor, Rights, RowText, SendMode, TokenInfo, WaitResult,
 };
 use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
 use crabitty_session_proto::msg::{
@@ -682,7 +681,6 @@ fn capped() -> Vec<Capped> {
             output: "o".repeat(n),
             output_truncated: false,
             output_partial: None,
-            approval: Approval::NotNeeded,
         }),
         c("ControlNotice.controls", 32, false, |n| {
             notice((0..n).map(|_| control_info(0, None)).collect())
@@ -692,15 +690,6 @@ fn capped() -> Vec<Capped> {
         }),
         c("ControlNotice.controls[].token", 64, false, |n| {
             notice(vec![control_info(0, Some(n))])
-        }),
-        c("ApprovalRequest.label", 64, false, |n| {
-            approval_request("l".repeat(n), None, Vec::new())
-        }),
-        c("ApprovalRequest.token", 64, false, |n| {
-            approval_request(String::new(), Some("t".repeat(n)), Vec::new())
-        }),
-        c("ApprovalRequest.bytes", 4096 + 64, false, |n| {
-            approval_request(String::new(), None, vec![b'b'; n])
         }),
         c("TokenMint.name", 64, false, |n| ControlMsg::TokenMint {
             name: "n".repeat(n),
@@ -751,25 +740,6 @@ fn token_info(name: usize, session: Option<usize>) -> TokenInfo {
         created_uid: None,
         last_used_ms: None,
         uses: 0,
-    }
-}
-
-fn approval_request(label: String, token: Option<String>, bytes: Vec<u8>) -> ControlMsg {
-    ControlMsg::ApprovalRequest {
-        id: 1,
-        control: 2,
-        label,
-        pid: None,
-        uid: None,
-        transport: ControlTransport::Local,
-        token,
-        pane: Some(PaneId(3)),
-        kind: ApprovalKind::Run,
-        bytes,
-        sha256: [0; 32],
-        replay_of: None,
-        may_grant: true,
-        expires_ms: 4,
     }
 }
 
@@ -843,7 +813,6 @@ fn control_info(label: usize, token: Option<usize>) -> ControlInfo {
         opened_ms: 1,
         writes: 0,
         last_write_ms: None,
-        session_grants: 0,
     }
 }
 
@@ -989,8 +958,6 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "PaneSent",
         "PaneCapture",
         "ControlKick",
-        "ApprovalAnswer",
-        "ApprovalClosed",
         "TokenList",
         // Bounded by the message's cap; the daemon answers a value it does
         // not allow with `CallError`.
@@ -1277,9 +1244,6 @@ fn feature_of(name: &str) -> u64 {
         "PaneWaited",
         "PaneRun",
         "PaneRan",
-        "ApprovalRequest",
-        "ApprovalAnswer",
-        "ApprovalClosed",
         "ControlNotice",
         "ControlKick",
         "TokenMint",
@@ -1371,7 +1335,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 98);
+    assert_eq!(samples.len(), 95);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);
@@ -1825,37 +1789,4 @@ fn non_minimal_varints_decode_and_re_encode_minimally() {
             .unwrap();
         assert_eq!(out[8..], [epoch as u8]);
     }
-}
-
-/// A plugin of the daemon asks (session-control 11): the new transport
-/// value goes over the wire and back, and stays the last value.
-#[test]
-fn an_approval_request_from_a_plugin_of_the_daemon_round_trips() {
-    let mut c = approval_request("Agents".into(), None, b"make\r".to_vec());
-    if let ControlMsg::ApprovalRequest {
-        control,
-        transport,
-        replay_of,
-        may_grant,
-        kind,
-        ..
-    } = &mut c
-    {
-        *control = 0;
-        *transport = ControlTransport::Plugin;
-        *replay_of = Some(PaneId(3));
-        *may_grant = false;
-        *kind = ApprovalKind::Send {
-            mode: SendMode::Raw,
-        };
-    }
-    assert!(accepted(&c));
-    // The value after the last one is refused.
-    let mut wire = raw_msg(&c);
-    let at = wire
-        .windows(3)
-        .position(|w| w == [0, 0, 4])
-        .expect("pid, uid, then the transport");
-    wire[at + 2] = 5;
-    assert!(decode(&wire, EVERY_BIT).is_err());
 }

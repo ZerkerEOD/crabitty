@@ -273,9 +273,6 @@ pub(crate) struct Meta {
     /// `clientInfo.name`, as the client reports it (self-reported: it
     /// decides nothing).
     pub client: Option<String>,
-    /// The client can show a question in form mode in answer to this
-    /// request (`clientCapabilities.elicitation` is `{}` or has `form`).
-    pub form: bool,
 }
 
 /// Which revision a request is served in.
@@ -330,21 +327,17 @@ pub(crate) fn era(
         }));
         return Err(e);
     }
-    let caps = match meta.get(META_CAPABILITIES) {
-        Some(Value::Object(c)) => c,
+    match meta.get(META_CAPABILITIES) {
+        Some(Value::Object(_)) => {}
         Some(_) => return Err(bad("the client capabilities are an object")),
         None => return Err(bad("the client capabilities are missing")),
-    };
+    }
     let client = match meta.get(META_CLIENT) {
         None => None,
         Some(Value::Object(c)) => c.get("name").and_then(Value::as_str).map(str::to_owned),
         Some(_) => return Err(bad("the client information is an object")),
     };
-    let form = match caps.get("elicitation") {
-        Some(Value::Object(e)) => e.is_empty() || e.get("form").is_some_and(Value::is_object),
-        _ => false,
-    };
-    Ok(Era::Modern(Meta { client, form }))
+    Ok(Era::Modern(Meta { client }))
 }
 
 // ------------------------------------------------------------ fuzz

@@ -225,7 +225,6 @@ fn control_main(cmd: &crabitty_core::launch::control::ControlCommand) -> ExitCod
         keychain: keychain.as_ref(),
         pane: control::pane_from_env(),
         interrupt: &interrupt,
-        slow: std::time::Duration::from_millis(300),
     };
     let code = control::run(cmd, &connector, &mut con, &env);
     let _ = con.out.flush();

@@ -1520,8 +1520,6 @@ impl Actor {
                 max_output,
             } => self.pane_run(conn, call, pane, &command, timeout_ms, max_output),
             ControlMsg::CallCancel { call } => self.call_cancel(conn, call),
-            // Nobody is asked any more: an answer has nothing to answer.
-            ControlMsg::ApprovalAnswer { .. } => {}
             ControlMsg::ControlKick { control } => self.control_kick(conn, control),
             // Tokens (session-control 6.2).
             ControlMsg::TokenMint {
