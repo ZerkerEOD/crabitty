@@ -298,10 +298,11 @@ apply-layout: func(name: string) -> result<u32, error>;
 Opens one of the user's saved layouts by name (1 to 64 of `A-Z a-z
 0-9 . _ -`, not starting with a dot or a dash; never a path) and
 answers how many windows it opened.
-When the layout starts programs, the user is asked first, with the
-layout's name and the number of programs; without a yes nothing is
-started and the call fails with `cancelled`. At most one call in 10
-seconds. Capability: `windows.manage`.
+When the layout starts programs and the plugin is not bundled, the
+user is asked first, with the layout's name and the number of
+programs; without a yes nothing is started and the call fails with
+`cancelled`. A bundled plugin's call opens the layout without asking.
+At most one call in 10 seconds. Capability: `windows.manage`.
 
 ### `save-layout`
 
