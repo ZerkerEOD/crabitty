@@ -1,8 +1,8 @@
 # Sessions in the GUI
 
 A session can be shown in a GUI window instead of a terminal. A **session window** shows one
-session: its tabs, splits and tray belong to the daemon, so every change you make (split, close,
-zoom, rename, park) is made in the session and every other client sees it. Local tabs and
+session: its tabs, splits and tray belong to the session daemon, so every change you make (split,
+close, zoom, rename, park) is made in the session and every other client sees it. Local tabs and
 session tabs never mix in one window.
 
 Use a session when you want the shells to outlive the window. Closing a window asks what to do
@@ -88,7 +88,7 @@ Closing a whole window (its close button, "Close Window", or "Quit") asks one qu
 this window?", when a program is running in it or a parked task is still running. A window with
 nothing but shells waiting at their prompts closes without a question: in an ordinary window
 the shells end; a session window detaches and the session keeps running. A session window also
-asks when the session daemon has not told the window whether something runs (for example just
+asks when the daemon has not told the window whether something runs (for example just
 after it attached), so it never decides on a guess. The question has three answers:
 
 | Answer | An ordinary window | A session window |
@@ -173,14 +173,14 @@ attached to the session.
 Click the mark to see the list. "Sessions: Programs in Control…" in the command palette, and
 "Programs controlling this session…" in "Sessions…" of a session window, show it too. Each line
 shows how the program reached the session (on this computer, over SSH, from another account,
-from a paired device, through the relay), who is behind it where the session service knows
+from a paired device, through the relay), who is behind it where the daemon knows
 (the account's name for another account on your allow list; the name you gave a paired device,
 in a window that may manage the session), its process number when it runs on this computer,
 the name it gives itself,
 what it may do (read the screen, read earlier output and commands, type into panes), the name of
 the token it used, when it connected, how often it typed and when it last did. The name comes
 from the program itself, so it is shown as its claim, in quotes after "calls itself": any program
-can call itself anything. Everything else on the line comes from the session service.
+can call itself anything. Everything else on the line comes from the daemon.
 
 To disconnect a program, pick its line and confirm with Disconnect. Its connection to the session
 closes. It can connect again; to keep it out, revoke its token or stop the program. Only a window
