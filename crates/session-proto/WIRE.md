@@ -149,6 +149,7 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 | 0x19 | `RenameSession` | C | `target: SessionTarget`, `name: String` (≤ 64) |
 | 0x1A | `KillServer` | C | `confirm: bool` |
 | 0x1B | `Resurrect` | C | `target: SessionTarget` |
+| 0x1C | `KillIdleSession` | C | `target: SessionTarget` (ended only if idle and detached when handled; `Done`, or `Error{Invalid}` naming why it was kept) |
 | 0x20 | `Intent` | C | `id: u64`, `rev: u64`, `intent: Intent` |
 | 0x21 | `IntentResult` | C | `id: u64`, `outcome: IntentOutcome` |
 | 0x22 | `LayoutUpdate` | L | `doc: LayoutDoc` |
@@ -474,7 +475,7 @@ a client that may write on a connection whose `admin` is true.
 
 | Request | Needs | Refused with |
 |---|---|---|
-| `DetachClients`, `KillSession`, `RenameSession`, `SetSizePolicy`, `KillServer` | write and `admin` | `Error{Forbidden}`, about the request |
+| `DetachClients`, `KillSession`, `KillIdleSession`, `RenameSession`, `SetSizePolicy`, `KillServer` | write and `admin` | `Error{Forbidden}`, about the request |
 | `Intent` carrying `RenameSession` or `SetSizePolicy` | write and `admin` | `IntentResult` with `Forbidden` |
 | every other intent | write | `IntentResult` with `Forbidden` |
 
@@ -633,7 +634,7 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `AttachParams`: `role: Role`, `view: ViewMode`, `area: Area`, `cell_px: (u16, u16)`, `subscribe: Subscription`, `presence: Presence`, `resume_token: [u8; 16]`, `resume: Option<Resume>`
 - `Resume`: `daemon_epoch: u64`, `client: ClientId`, `panes: Vec<ResumePane>` (≤ 1024), `input_seq: u32`
 - `ResumePane`: `pane: PaneId`, `instance: Instance`, `applied_seq: u64`, `digest: u64`
-- `SessionInfo`: `id: SessionId`, `name: String ≤ 64`, `tabs: u32`, `panes: u32`, `cols: u16`, `rows: u16`, `policy: SizePolicy`, `clients: u32`, `created_ms: u64`, `last_attached_ms: Option<u64>`, `dormant: bool`, `tmux: bool`
+- `SessionInfo`: `id: SessionId`, `name: String ≤ 64`, `tabs: u32`, `panes: u32`, `cols: u16`, `rows: u16`, `policy: SizePolicy`, `clients: u32`, `created_ms: u64`, `last_attached_ms: Option<u64>`, `dormant: bool`, `tmux: bool`, `last_active_ms: Option<u64>`, `running: bool`
 - `LimitSummary`: `sessions: u32`, `panes_per_session: u32`, `panes: u32`, `tabs_per_session: u32`, `clients_per_session: u32`, `clients: u32`, `output_ring: u64`, `snapshot_history_rows: u32`
 - `PaneHeader`: `pane: PaneId`, `instance: Instance`, `cols: u16`, `rows: u16`
 - `Notification`: `event_id: String ≤ 64`, `title: String ≤ 256`, `body: String ≤ 1024`, `urgency: u8 ≤ 2`, `session: Option<SessionId>`, `pane: Option<PaneId>`, `plugin: Option<String ≤ 255>`

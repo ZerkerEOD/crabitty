@@ -344,6 +344,7 @@ pub fn session_usage() -> String {
          \x20      {0} attach [-t NAME] [-H HOST | -D NAME [--via direct|hosted] | --of ACCOUNT] [-r] [-d] [--independent] [--window] [--nested]  [a, at, attach-session]\n\
          \x20      {0} ls [-H HOST | --of ACCOUNT] [--json [--panes]] [-a | --all]  [list-sessions]\n\
          \x20      {0} kill -t NAME [-H HOST] [-y]  [kill-session]\n\
+         \x20      {0} kill --idle [-H HOST] [-y]\n\
          \x20      {0} kill-server [-H HOST] [-y]\n\
          \x20      {0} rename -t NAME NEW  [rename-session]\n\
          \x20      {0} promote [-t WINDOW] [--name NEW] [--close]\n\
@@ -873,6 +874,14 @@ pub enum SessionCommand {
         /// `-y`: no confirmation.
         yes: bool,
     },
+    /// `kill --idle [-H HOST] [-y]`: every session with no client and no
+    /// running program, after one question.
+    KillIdle {
+        /// `-H HOST`.
+        host: Option<String>,
+        /// `-y`: no confirmation.
+        yes: bool,
+    },
     /// `kill-server [-H HOST] [-y]`.
     KillServer {
         /// `-H HOST`.
@@ -1194,14 +1203,23 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
             })
         }
         "kill" => {
-            let (mut target, mut host, mut yes) = (None, None, false);
+            let (mut target, mut host, mut yes, mut idle) = (None, None, false, false);
             while let Some(a) = w.next() {
                 match a?.as_str() {
                     "-t" => target = Some(w.target("-t")?),
                     "-H" => host = w.host()?,
                     "-y" => yes = true,
+                    "--idle" => idle = true,
                     o => return Err(w.unknown(o)),
                 }
+            }
+            if idle {
+                if target.is_some() {
+                    return Err(ArgsError(
+                        "kill: --idle ends every idle session and takes no -t NAME".into(),
+                    ));
+                }
+                return Ok(SessionCommand::KillIdle { host, yes });
             }
             let target = target.ok_or_else(|| ArgsError("kill needs -t NAME".into()))?;
             Ok(SessionCommand::Kill { target, host, yes })
@@ -1666,7 +1684,7 @@ impl SessionCommand {
             Self::New(_) => "new",
             Self::Attach(_) => "attach",
             Self::Ls { .. } => "ls",
-            Self::Kill { .. } => "kill",
+            Self::Kill { .. } | Self::KillIdle { .. } => "kill",
             Self::KillServer { .. } => "kill-server",
             Self::Rename { .. } => "rename",
             Self::Promote { .. } => "promote",
@@ -1692,6 +1710,7 @@ impl SessionCommand {
             Self::Attach(a) => a.host.as_deref(),
             Self::Ls { host, .. }
             | Self::Kill { host, .. }
+            | Self::KillIdle { host, .. }
             | Self::KillServer { host, .. }
             | Self::ResizePolicy { host, .. }
             | Self::TmuxAttach { host, .. }
@@ -2629,6 +2648,26 @@ mod session_tests {
             }
         );
         assert_eq!(
+            ok(&["kill", "--idle", "-H", "h"]),
+            SessionCommand::KillIdle {
+                host: Some("h".into()),
+                yes: false
+            }
+        );
+        assert_eq!(
+            ok(&["kill-session", "-y", "--idle"]),
+            SessionCommand::KillIdle {
+                host: None,
+                yes: true
+            }
+        );
+        assert!(
+            parse(&["kill", "--idle", "-t", "w"])
+                .unwrap_err()
+                .0
+                .contains("takes no -t NAME")
+        );
+        assert_eq!(
             ok(&["kill-server", "-y"]),
             SessionCommand::KillServer {
                 host: None,
@@ -2922,6 +2961,7 @@ mod session_tests {
             &["a", "-t", "w", "-r"][..],
             &["new", "-d", "-s", "x", "--", "sh", "-c", "true"],
             &["kill-session", "-t", "w", "-y"],
+            &["kill", "--idle", "-y", "-H", "h"],
             &["sessiond", "--verify-log"],
         ] {
             let w = words(a);
@@ -3093,6 +3133,8 @@ mod session_tests {
             last_attached_ms: attached,
             dormant,
             tmux: false,
+            last_active_ms: None,
+            running: false,
         }
     }
 

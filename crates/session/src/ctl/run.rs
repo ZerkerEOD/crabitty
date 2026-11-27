@@ -241,6 +241,7 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             })?)?;
             Ok(exit_code::SUCCESS)
         }
+        SessionCommand::KillIdle { host, yes } => kill_idle(c, host.as_deref(), *yes, con),
         SessionCommand::KillServer { host, yes } => kill_server(c, host.as_deref(), *yes, con),
         SessionCommand::Sessiond(SessiondOp::Stop { yes }) => kill_server(c, None, *yes, con),
         SessionCommand::Rename { target, name } => {
@@ -531,6 +532,88 @@ fn kill_server(
     );
     con.confirm(yes, &q).map_err(Fail::Code)?;
     expect_done(p.control(ControlMsg::KillServer { confirm: true })?)?;
+    Ok(exit_code::SUCCESS)
+}
+
+/// Whether `kill --idle` offers to end a session: live, not a tmux
+/// mirror, no client, no running program (as the list says; the daemon
+/// checks again when it ends one).
+fn idle_detached(s: &SessionInfo) -> bool {
+    !s.dormant && !s.tmux && s.clients == 0 && !s.running
+}
+
+/// `kill --idle` (remote-sessions spec 27.4): the sessions with no client
+/// and no running program, one question, then `KillIdleSession` for each
+/// by id. The daemon keeps a session that is no longer idle and says why;
+/// that is no failure of the command.
+fn kill_idle(
+    c: &dyn Connector,
+    host: Option<&str>,
+    yes: bool,
+    con: &mut Console<'_>,
+) -> Result<u8, Fail> {
+    let mut p = c.connect(host, None, false)?;
+    let mut idle: Vec<SessionInfo> = p.list(false)?.into_iter().filter(idle_detached).collect();
+    idle.sort_by(|a, b| a.name.cmp(&b.name));
+    if idle.is_empty() {
+        let _ = writeln!(
+            con.out,
+            "no session is idle and detached; nothing was ended"
+        );
+        return Ok(exit_code::SUCCESS);
+    }
+    let _ = writeln!(con.out, "sessions with no client and no running program:");
+    let width = idle
+        .iter()
+        .map(|s| shown(&s.name).chars().count())
+        .max()
+        .unwrap_or(0);
+    for s in &idle {
+        let since = s
+            .last_active_ms
+            .and_then(|t| ls::span(con.now_ms, t))
+            .map_or_else(|| "idle time unknown".to_owned(), |t| format!("idle {t}"));
+        let _ = writeln!(con.out, "  {:<width$}  {since}", shown(&s.name));
+    }
+    let q = match idle.len() {
+        1 => "end this session? [y/N] ".to_owned(),
+        n => format!("end these {n} sessions? [y/N] "),
+    };
+    con.confirm(yes, &q).map_err(Fail::Code)?;
+    for s in &idle {
+        let reply = p.control(ControlMsg::KillIdleSession {
+            target: SessionTarget::Id(s.id),
+        });
+        let name = shown(&s.name);
+        match reply {
+            Ok(ControlMsg::Done) => {
+                let _ = writeln!(con.out, "ended {name}");
+            }
+            Ok(ControlMsg::Error {
+                code: ErrorCode::Invalid,
+                message,
+                ..
+            })
+            | Err(ClientError::Daemon {
+                code: ErrorCode::Invalid,
+                message,
+            }) => {
+                let _ = writeln!(con.out, "kept {name}: {}", sanitize(&message, MESSAGE_MAX));
+            }
+            Ok(ControlMsg::Error {
+                code: ErrorCode::NotFound,
+                ..
+            })
+            | Err(ClientError::Daemon {
+                code: ErrorCode::NotFound,
+                ..
+            }) => {
+                let _ = writeln!(con.out, "skipped {name}: it has ended already");
+            }
+            Ok(other) => return Err(unexpected(other)),
+            Err(e) => return Err(e.into()),
+        }
+    }
     Ok(exit_code::SUCCESS)
 }
 

@@ -33,6 +33,39 @@ struct FakeConnector {
     paired: Mutex<Vec<(String, Option<crabitty_core::launch::PairedVia>)>>,
     /// Other accounts listed.
     accounts: Mutex<Vec<String>>,
+    /// Idle sessions ended: (host, ids).
+    ended: Mutex<Vec<(Option<String>, Vec<SessionId>)>>,
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// The sessions of the host `idle-host`: two idle and detached ones, one
+/// that runs a program and one with a window attached.
+fn idle_host() -> Vec<SessionInfo> {
+    let s = |id, name: &str, clients, running, active: Option<u64>| SessionInfo {
+        id: SessionId(id),
+        running,
+        last_active_ms: active,
+        ..info(name, clients)
+    };
+    vec![
+        s(
+            11,
+            "logs",
+            0,
+            false,
+            Some(now_ms() - 3 * 3_600_000 - 60_000),
+        ),
+        s(12, "api", 0, false, None),
+        s(13, "build", 0, true, Some(now_ms())),
+        s(14, "seen", 1, false, Some(now_ms() - 120_000)),
+    ]
 }
 
 /// The one sentence for another account that cannot be reached.
@@ -82,13 +115,42 @@ fn info(name: &str, clients: u32) -> SessionInfo {
         last_attached_ms: None,
         dormant: false,
         tmux: false,
+        last_active_ms: None,
+        running: false,
     }
 }
 
 impl SessionConnector for FakeConnector {
     fn list(&self, host: Option<&str>) -> Result<Vec<SessionInfo>, String> {
         self.listed.lock().unwrap().push(host.map(str::to_owned));
-        Ok(vec![info("work", 0), info("build", 1)])
+        match host {
+            Some("idle-host") => Ok(idle_host()),
+            // Nothing idle: a program runs in one, a window shows the other.
+            Some("busy-host") => Ok(idle_host().split_off(2)),
+            _ => Ok(vec![info("work", 0), info("build", 1)]),
+        }
+    }
+    /// The first session is ended; the daemon keeps the others.
+    fn kill_idle(
+        &self,
+        host: Option<&str>,
+        sessions: &[SessionId],
+    ) -> Result<Vec<Result<(), String>>, String> {
+        self.ended
+            .lock()
+            .unwrap()
+            .push((host.map(str::to_owned), sessions.to_vec()));
+        Ok(sessions
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i == 0 {
+                    Ok(())
+                } else {
+                    Err("a client is attached to it".to_owned())
+                }
+            })
+            .collect())
     }
     fn known_daemons(&self) -> Result<Vec<KnownDaemon>, String> {
         Ok(known())
@@ -653,4 +715,141 @@ fn sessions_of_another_account_are_listed_and_attached_as_a_guest() {
     until(&mut h, "the empty list", |h| {
         h.window.banner() == Some("#1002 shares no running session with this account.")
     });
+}
+
+/// The titles of the open picker.
+fn titles(h: &Harness) -> Vec<String> {
+    h.window
+        .palette()
+        .map(|p| p.rows().iter().map(|e| e.title.to_string()).collect())
+        .unwrap_or_default()
+}
+
+fn host_picker(h: &mut Harness, alias: &str) {
+    run_palette_entry(h, "Sessions on Host\u{2026}");
+    type_text(h, alias);
+    enter(h);
+    let header = format!("Sessions on {alias}");
+    until(h, "the host's picker", |h| {
+        h.window
+            .palette()
+            .is_some_and(|p| p.header.as_deref() == Some(header.as_str()))
+    });
+}
+
+fn ended(host: &str) -> Vec<Vec<SessionId>> {
+    connector()
+        .ended
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(h, _)| h.as_deref() == Some(host))
+        .map(|(_, ids)| ids.clone())
+        .collect()
+}
+
+#[test]
+fn picker_rows_say_how_long_a_session_is_idle_or_that_it_runs_a_program() {
+    let mut h = harness();
+    host_picker(&mut h, "idle-host");
+    let t = titles(&h);
+    let row = |name: &str| {
+        t.iter()
+            .find(|x| x.starts_with(&format!("{name}  \u{b7}")))
+            .unwrap_or_else(|| panic!("no row {name}: {t:?}"))
+            .clone()
+    };
+    assert_eq!(
+        row("logs"),
+        "logs  \u{b7}  1 tab, 1 pane, 80\u{d7}24, detached, idle for 3 hours"
+    );
+    // An unknown time says nothing.
+    assert_eq!(
+        row("api"),
+        "api  \u{b7}  1 tab, 1 pane, 80\u{d7}24, detached"
+    );
+    assert_eq!(
+        row("build"),
+        "build  \u{b7}  1 tab, 1 pane, 80\u{d7}24, detached, running"
+    );
+    assert_eq!(
+        row("seen"),
+        "seen  \u{b7}  1 tab, 1 pane, 80\u{d7}24, 1 attached, idle for 2 minutes"
+    );
+}
+
+#[test]
+fn end_idle_sessions_shows_only_when_one_qualifies_and_asks_once_before_ending() {
+    let mut h = harness();
+    host_picker(&mut h, "busy-host");
+    assert!(
+        !titles(&h).iter().any(|t| t == "End Idle Sessions\u{2026}"),
+        "{:?}",
+        titles(&h)
+    );
+    host_picker(&mut h, "idle-host");
+    assert!(titles(&h).iter().any(|t| t == "End Idle Sessions\u{2026}"));
+    // The dialog is shown (the answer comes later).
+    h.host.confirm_answer = true;
+    let asked = h.host.confirms.len();
+    type_text(&mut h, "End Idle Sessions");
+    enter(&mut h);
+    assert_eq!(h.host.confirms.len(), asked + 1, "one question");
+    let (id, c) = h.host.confirms.last().unwrap().clone();
+    assert_eq!(c.title, "End 2 idle sessions?");
+    assert_eq!(
+        c.detail,
+        "logs and api are detached and run no program. Every shell in them ends."
+    );
+    assert_eq!(c.accept, "End Sessions");
+    assert!(c.destructive, "Cancel is the default");
+    // Nothing is ended before the yes.
+    assert!(ended("idle-host").is_empty());
+    h.window.answer_prompt(&mut h.host, id, true);
+    until(&mut h, "the outcome", |h| {
+        h.window.banner().is_some_and(|b| b.starts_with("Ended"))
+    });
+    assert_eq!(ended("idle-host"), [vec![SessionId(11), SessionId(12)]]);
+    assert_eq!(
+        h.window.banner(),
+        Some("Ended 1 idle session. Kept api: a client is attached to it.")
+    );
+}
+
+#[test]
+fn the_end_idle_sessions_action_asks_about_the_local_daemon_and_a_no_ends_nothing() {
+    let entries = ActionRegistry::new().palette_entries(PaletteMode::Actions, None, &[]);
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.title == "End Idle Sessions\u{2026}"
+                && e.action.as_str() == "session_end_idle")
+    );
+    let mut h = harness();
+    h.host.confirm_answer = true;
+    let asked = h.host.confirms.len();
+    h.window
+        .perform(&mut h.host, &ActionRef::parse("session_end_idle").unwrap())
+        .unwrap();
+    until(&mut h, "the question", |h| h.host.confirms.len() > asked);
+    let (id, c) = h.host.confirms.last().unwrap().clone();
+    assert_eq!(c.title, "End 1 idle session?");
+    assert_eq!(
+        c.detail,
+        "work is detached and runs no program. Every shell in it ends."
+    );
+    assert_eq!(c.accept, "End Session");
+    let local = || {
+        connector()
+            .ended
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(h, _)| h.is_none())
+            .count()
+    };
+    h.window.answer_prompt(&mut h.host, id, false);
+    std::thread::sleep(Duration::from_millis(50));
+    h.wake();
+    assert_eq!(local(), 0);
 }

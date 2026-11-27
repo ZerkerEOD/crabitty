@@ -41,6 +41,16 @@ an independent view you look around without moving the others). In a session win
 Attach…" also offers these, and "Size policy: smallest", "active" and "largest" for the session.
 Detaching closes the window and leaves the session running; attach again to get it back.
 
+Each session in "Sessions…" says how long it has been idle ("idle for 3 hours": no typing, no
+output, no attach or detach), or "running" when a program other than the shell runs in one of
+its panes or Crabitty cannot tell. Sessions are never ended on their own, so sessions you leave
+behind add up. When at least one listed session is detached and runs no program, the list
+offers "End Idle Sessions…": it asks once, naming the sessions, and ends them; Cancel is the
+default. The palette action "End Idle Sessions…" (`session_end_idle`) does the same for the
+local daemon's sessions. A session that gains a client or starts a program before you answer is
+kept, and the banner says why. A program in the background of a shell (started with `&`) does
+not count as running and ends with its session.
+
 On Linux an ordinary window can become a session without restarting anything in it. "Make This
 Window a Session" (`session_promote`, also in the new-tab menu) moves the window's running
 programs into a new session of the daemon and keeps the window open as that session's window.

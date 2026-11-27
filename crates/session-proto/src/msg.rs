@@ -216,6 +216,13 @@ pub struct SessionInfo {
     pub dormant: bool,
     /// An adopted tmux session (spec 11.1).
     pub tmux: bool,
+    /// The last activity (ms since the Unix epoch): input to or output of
+    /// any pane, an attach or a detach; `None` when the daemon does not
+    /// know it.
+    pub last_active_ms: Option<u64>,
+    /// A pane runs a program other than its shell, or the daemon cannot
+    /// tell for one (false for a dormant session).
+    pub running: bool,
 }
 
 /// The daemon's configured limits of spec 4.5, for messages and pickers.
@@ -968,6 +975,13 @@ pub enum ControlMsg {
     },
     /// End a session.
     KillSession {
+        /// Session.
+        target: SessionTarget,
+    },
+    /// End a session only if it is idle and detached when the daemon
+    /// handles this: no client, no control attachment, no pane running a
+    /// program. `Done`, or `Error{Invalid}` naming why it was kept.
+    KillIdleSession {
         /// Session.
         target: SessionTarget,
     },

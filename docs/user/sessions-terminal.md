@@ -28,6 +28,7 @@ crabitty ls                   # list sessions
 crabitty attach -t work       # attach (an exact name or a unique prefix)
 crabitty attach               # attach the session attached most recently
 crabitty kill -t work         # end it (asks first; -y skips the question)
+crabitty kill --idle          # end every detached session where no program runs (asks once)
 crabitty promote -t default-1 # make an open window a session (Linux)
 ```
 
@@ -37,7 +38,7 @@ crabitty promote -t default-1 # make an open window a session (Linux)
 | `attach` (`a`, `at`, `attach-session`) | `-t NAME`, `-H HOST`, `-r` read-only, `-d` detach the other clients, `--independent` (own view), `--window`, `--nested`, `--of ACCOUNT` (a session another account of this machine shares with you; not with `-H`, `-D` or `-d`) |
 | `ls` (`list-sessions`) | `-H HOST`, `--json`, `--all` or `-a` (also dormant sessions), `--of ACCOUNT` (the sessions ACCOUNT shares with you; not with `-H` or `--all`) |
 | `access` | `allow USER [--rw] [--ro] [-t NAME]… [--yes]`, `deny USER [-t NAME]…`, `ls`; each with `--json`: who else on this machine may attach to your sessions ([Sharing](sharing.md)) |
-| `kill` (`kill-session`) | `-t NAME`, `-H HOST`, `-y` |
+| `kill` (`kill-session`) | `-t NAME` or `--idle` (see [Idle sessions](#idle-sessions)), `-H HOST`, `-y` |
 | `kill-server` | `-H HOST`, `-y`: ends every session and stops the daemon |
 | `rename` (`rename-session`) | `-t NAME NEW` |
 | `promote` | `-t WINDOW` an open window that is not a session yet (without it: the window this command runs in), `--name NEW` the session's name, `--close` close the window afterwards |
@@ -57,6 +58,25 @@ the open windows that are not sessions yet (see below), each with `"kind":"windo
 `name`, `tabs`, `panes` and `title`; it is empty when there are none and for `-H HOST`.
 
 `detach -a` is not built: it is refused. Use the detach key in the client, or `detach -s NAME`.
+
+### Idle sessions
+
+The IDLE column of `crabitty ls` shows how long a session has gone without activity: no typing
+and no output in any of its panes, and no attach or detach (`12s`, `3m`, `2h`, `5d`; `-` when the
+daemon does not know, for example for a session saved by an older version). The flag `running`
+marks a session where a program other than the shell runs in a pane, or where the daemon cannot
+tell. `ls --json` gives the same as `last_active_ms` (milliseconds since the Unix epoch, or
+`null`) and `running`.
+
+Sessions are never ended on their own: a session you leave behind stays until you end it. To
+clear old ones, `crabitty kill --idle` lists every session that has nothing attached (no window,
+no terminal client, no other account or device, no program connected through the commands) and
+no running program, with how long each has been idle, asks once, and ends them. `-y` skips the
+question; without a terminal it refuses unless you pass `-y`. `-H HOST` does the same on a
+host. If a session gains a client or starts a program between the list and your answer, the
+daemon keeps it and the command prints why. Dormant sessions are not touched. A program in the
+background of a shell (started with `&`) does not count as running: `kill --idle` ends it with
+its session.
 
 Every command prints its usage with `--help` or `-h` (`crabitty ls --help`,
 `crabitty devices -h`) and exits 0 without doing anything else. Words after `--` belong to the

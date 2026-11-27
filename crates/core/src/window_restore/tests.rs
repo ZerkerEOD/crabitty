@@ -173,6 +173,8 @@ fn info(name: &str, dormant: bool) -> SessionInfo {
         last_attached_ms: None,
         dormant,
         tmux: false,
+        last_active_ms: None,
+        running: false,
     }
 }
 

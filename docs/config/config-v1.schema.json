@@ -81,6 +81,7 @@
         "session_promote",
         "rename_window",
         "session_kill",
+        "session_end_idle",
         "session_follow"
       ]
     },
@@ -307,6 +308,7 @@
         "session_promote",
         "rename_window",
         "session_kill",
+        "session_end_idle",
         "session_follow"
       ],
       "x-client-actions": [

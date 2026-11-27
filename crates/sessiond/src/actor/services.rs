@@ -1153,6 +1153,13 @@ impl Actor {
             })
             .collect();
         self.recent += 1;
+        // New shells are activity; a live upgrade's session keeps the time
+        // the daemon before it reported (remote-sessions spec 27.1).
+        let active_ms = if announce {
+            Some(now_ms())
+        } else {
+            d.saved.last_active_ms
+        };
         self.sessions.insert(
             id,
             crate::sessions::Session {
@@ -1160,6 +1167,8 @@ impl Actor {
                 name,
                 created_ms: d.saved.created_ms,
                 last_attached_ms: None,
+                active_ms,
+                pane_floor_ms: 0,
                 recent: self.recent,
                 layout,
                 policy: doc.policy,
@@ -1200,6 +1209,10 @@ impl Actor {
                 // screen (session-control spec 2.8).
                 self.record_seed(id, rp.pane);
             }
+        }
+        if !announce && let Some(s) = self.sessions.get_mut(&id) {
+            // The panes' clocks started at the take-over.
+            s.pane_floor_ms = crate::panes::mono_ms();
         }
         if let Some(f) = &self.ports.files {
             f.set_created(id, d.saved.created_ms);
@@ -1340,6 +1353,8 @@ impl Actor {
                 name,
                 created_ms,
                 last_attached_ms: None,
+                active_ms: Some(created_ms),
+                pane_floor_ms: 0,
                 recent: self.recent,
                 layout,
                 policy: doc.policy,

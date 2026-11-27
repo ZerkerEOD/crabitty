@@ -2144,6 +2144,8 @@ fn fake_sessions() -> ControlMsg {
             last_attached_ms: None,
             dormant: false,
             tmux: false,
+            last_active_ms: None,
+            running: false,
         }],
     }
 }
@@ -2166,6 +2168,8 @@ impl CallPort for SlowPort {
                     last_attached_ms: None,
                     dormant: false,
                     tmux: false,
+                    last_active_ms: None,
+                    running: false,
                 }],
             }),
             ControlMsg::ControlOpen { .. } => self.out.push_back(ControlMsg::ControlOpened {

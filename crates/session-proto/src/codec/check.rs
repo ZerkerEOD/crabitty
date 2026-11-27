@@ -503,6 +503,7 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         C::Attached { panes, .. } => n("pane headers", panes.len(), l.layout_panes),
         C::DetachClients { target: t, .. }
         | C::KillSession { target: t }
+        | C::KillIdleSession { target: t }
         | C::Resurrect { target: t }
         | C::SetSizePolicy { target: t, .. } => target(t),
         C::RenameSession { target: t, name } => {

@@ -21,6 +21,7 @@
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+use crabitty_session_proto::ids::SessionId;
 use crabitty_session_proto::intent::SizePolicy;
 
 use super::{BannerKind, Pending, TerminalWindow};
@@ -94,6 +95,9 @@ enum Purpose {
     Picker(Daemon),
     /// The reattach banner (spec 10.2).
     Reattach,
+    /// "End Idle Sessions…" from the palette: the local daemon's idle
+    /// detached sessions, then the question.
+    EndIdle,
 }
 
 /// One row of the picker.
@@ -117,6 +121,12 @@ enum Row {
     OtherAccount,
     /// The programs that control this session (`controls`).
     Programs,
+    /// "End Idle Sessions…": the listed idle detached sessions of a daemon
+    /// (its SSH alias; `None` the local one).
+    EndIdle {
+        host: Option<String>,
+        sessions: Vec<(SessionId, String)>,
+    },
     Detach,
     Kill,
     View(ViewMode),
@@ -130,11 +140,21 @@ type Listed = (
     Vec<super::session_picker::KnownDaemon>,
 );
 
+/// What ending idle sessions came to: the sessions asked for, and per
+/// session whether it was ended (or why it was kept), or why nothing could
+/// be asked.
+type Ended = (
+    Vec<(SessionId, String)>,
+    Result<Vec<Result<(), String>>, String>,
+);
+
 /// The attach UI's state in one window.
 #[derive(Default)]
 pub(super) struct SessionsUi {
     listing: Option<(Purpose, Receiver<Listed>)>,
     rows: Vec<Row>,
+    /// Idle sessions being ended on a thread.
+    ending: Option<Receiver<Ended>>,
 }
 
 impl std::fmt::Debug for SessionsUi {
@@ -156,7 +176,60 @@ fn name_ok(n: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-fn row_title(s: &SessionInfo) -> (String, String) {
+/// How many session names a confirmation names before "and N more".
+const NAMES_SHOWN: usize = 5;
+
+/// Whether "End Idle Sessions…" would end a session, as the list says
+/// (the daemon checks again): live, not a tmux mirror, no client, no
+/// running program.
+fn idle_detached(s: &SessionInfo) -> bool {
+    !s.dormant && !s.tmux && s.clients == 0 && !s.running
+}
+
+/// The wall clock now, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// "idle for 3 hours" from `then` to `now` (wall clock milliseconds);
+/// `None` for a time in the future beyond a minute of clock skew.
+fn idle_words(now: u64, then: u64) -> Option<String> {
+    if then > now.saturating_add(60_000) {
+        return None;
+    }
+    let s = now.saturating_sub(then) / 1000;
+    let (n, unit) = match s {
+        0..60 => return Some("idle for less than a minute".into()),
+        60..3600 => (s / 60, "minute"),
+        3600..86_400 => (s / 3600, "hour"),
+        _ => (s / 86_400, "day"),
+    };
+    Some(format!(
+        "idle for {n} {unit}{}",
+        if n == 1 { "" } else { "s" }
+    ))
+}
+
+/// Names for a sentence: "a", "a and b", "a, b and c", and after
+/// [`NAMES_SHOWN`] of them "and N more".
+fn name_list(names: &[&str]) -> String {
+    let shown = &names[..names.len().min(NAMES_SHOWN)];
+    let more = names.len() - shown.len();
+    match (shown, more) {
+        ([], _) => String::new(),
+        ([one], 0) => (*one).to_owned(),
+        (_, 0) => format!(
+            "{} and {}",
+            shown[..shown.len() - 1].join(", "),
+            shown[shown.len() - 1]
+        ),
+        (_, n) => format!("{} and {n} more", shown.join(", ")),
+    }
+}
+
+fn row_title(s: &SessionInfo, now: u64) -> (String, String) {
     let name = crate::notify::sanitize(&s.name, 64);
     let mut detail = format!(
         "{} tab{}, {} pane{}, {}\u{d7}{}",
@@ -175,7 +248,64 @@ fn row_title(s: &SessionInfo) -> (String, String) {
     if s.dormant {
         detail.push_str(", dormant");
     }
+    if s.running {
+        detail.push_str(", running");
+    } else if let Some(words) = s.last_active_ms.and_then(|t| idle_words(now, t)) {
+        detail.push_str(", ");
+        detail.push_str(&words);
+    }
     (format!("{name}  \u{b7}  {detail}"), name)
+}
+
+/// The banner after ending idle sessions: how many were ended, which
+/// were kept and why, and how many were not tried.
+fn end_idle_text(
+    sessions: &[(SessionId, String)],
+    r: &Result<Vec<Result<(), String>>, String>,
+) -> String {
+    let outcomes = match r {
+        Ok(o) => o,
+        Err(e) => {
+            return format!("Cannot end idle sessions: {}", super::strip_controls(e));
+        }
+    };
+    let ended = outcomes.iter().filter(|o| o.is_ok()).count();
+    let mut text = match ended {
+        0 => "No session was ended.".to_owned(),
+        1 => "Ended 1 idle session.".to_owned(),
+        n => format!("Ended {n} idle sessions."),
+    };
+    let kept: Vec<String> = sessions
+        .iter()
+        .zip(outcomes)
+        .filter_map(|((_, name), o)| {
+            o.as_ref().err().map(|why| {
+                format!(
+                    "{}: {}",
+                    crate::notify::sanitize(name, 64),
+                    super::strip_controls(why)
+                )
+            })
+        })
+        .collect();
+    if !kept.is_empty() {
+        let shown: Vec<&str> = kept.iter().map(String::as_str).collect();
+        let more = shown.len().saturating_sub(NAMES_SHOWN);
+        text.push_str(" Kept ");
+        text.push_str(&shown[..shown.len().min(NAMES_SHOWN)].join("; "));
+        if more > 0 {
+            text.push_str(&format!("; and {more} more"));
+        }
+        text.push('.');
+    }
+    let untried = sessions.len().saturating_sub(outcomes.len());
+    if untried > 0 {
+        text.push_str(&format!(
+            " {untried} other{} not tried.",
+            if untried == 1 { " was" } else { "s were" }
+        ));
+    }
+    text
 }
 
 /// The row of an open window that is not a session yet.
@@ -235,7 +365,7 @@ impl TerminalWindow {
         let (tx, rx) = mpsc::channel();
         let daemon = match &purpose {
             Purpose::Picker(d) => d.clone(),
-            Purpose::Reattach => Daemon::Local,
+            Purpose::Reattach | Purpose::EndIdle => Daemon::Local,
         };
         let with_paired = purpose == Purpose::Picker(Daemon::Local);
         let waker = self.pane().waker().clone();
@@ -265,20 +395,22 @@ impl TerminalWindow {
 
     /// Takes a finished listing; returns whether to redraw.
     pub(super) fn sessions_ui_wake(&mut self, host: &mut dyn Host) -> bool {
+        let ended = self.end_idle_wake(host);
         let Some((purpose, rx)) = self.sessions_ui.listing.take() else {
-            return false;
+            return ended;
         };
         let r = match rx.try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Empty) => {
                 self.sessions_ui.listing = Some((purpose, rx));
-                return false;
+                return ended;
             }
             Err(TryRecvError::Disconnected) => (Err("the listing failed".into()), Vec::new()),
         };
         match purpose {
             Purpose::Picker(d) => self.sessions_listed_with(host, d, r.0, &r.1),
             Purpose::Reattach => self.reattach_listed(r.0),
+            Purpose::EndIdle => self.end_idle_listed(host, r.0),
         }
         true
     }
@@ -328,8 +460,10 @@ impl TerminalWindow {
         };
         let mut rows = Vec::new();
         let mut titles = Vec::new();
+        let now = now_ms();
+        let mut idle = Vec::new();
         for s in &list {
-            let (title, name) = row_title(s);
+            let (title, name) = row_title(s, now);
             if !name_ok(name.trim_start_matches("tmux:")) {
                 continue;
             }
@@ -337,6 +471,9 @@ impl TerminalWindow {
             // in tmux's form is not one of those.
             if matches!(daemon, Daemon::Account(_)) && !name_ok(&name) {
                 continue;
+            }
+            if idle_detached(s) {
+                idle.push((s.id, name.clone()));
             }
             titles.push((title, name.clone()));
             rows.push(Row::Attach {
@@ -368,6 +505,18 @@ impl TerminalWindow {
             rows.push(Row::New {
                 daemon: daemon.clone(),
             });
+            // Ending them is for this account's own daemons, here or over
+            // SSH, and only when the list holds one.
+            if !idle.is_empty() && matches!(daemon, Daemon::Local | Daemon::Ssh(_)) {
+                titles.push((
+                    "End Idle Sessions\u{2026}".into(),
+                    "end idle sessions clear detached".into(),
+                ));
+                rows.push(Row::EndIdle {
+                    host: daemon.alias(),
+                    sessions: idle,
+                });
+            }
         }
         if daemon == Daemon::Local && OTHER_ACCOUNTS {
             titles.push((
@@ -475,6 +624,134 @@ impl TerminalWindow {
         }
     }
 
+    /// `session_end_idle`: lists the local daemon's sessions, then asks.
+    pub(super) fn end_idle_sessions_action(&mut self, host: &mut dyn Host) {
+        if crate::instance::session_connector().is_none() {
+            self.show_banner(
+                "Sessions are not available in this build".into(),
+                BannerKind::Warning,
+            );
+            host.request_redraw();
+            return;
+        }
+        self.start_listing(Purpose::EndIdle);
+    }
+
+    /// The local daemon's list for `session_end_idle`.
+    fn end_idle_listed(&mut self, host: &mut dyn Host, r: Result<Vec<SessionInfo>, String>) {
+        let list = match r {
+            Ok(l) => l,
+            Err(e) => {
+                self.show_banner(
+                    format!("Cannot list sessions: {}", super::strip_controls(&e)),
+                    BannerKind::Warning,
+                );
+                host.request_redraw();
+                return;
+            }
+        };
+        let idle: Vec<(SessionId, String)> = list
+            .iter()
+            .filter(|s| idle_detached(s) && name_ok(&s.name))
+            .map(|s| (s.id, s.name.clone()))
+            .collect();
+        if idle.is_empty() {
+            self.show_banner(
+                "No session is idle and detached, so there is nothing to end.".into(),
+                BannerKind::Warning,
+            );
+            host.request_redraw();
+            return;
+        }
+        self.ask_end_idle(host, None, idle);
+    }
+
+    /// Asks once whether to end these idle detached sessions; the answer
+    /// ends them (Cancel is the default: the answer is destructive).
+    fn ask_end_idle(
+        &mut self,
+        host: &mut dyn Host,
+        alias: Option<String>,
+        sessions: Vec<(SessionId, String)>,
+    ) {
+        let names: Vec<&str> = sessions.iter().map(|(_, n)| n.as_str()).collect();
+        let one = sessions.len() == 1;
+        let request = crate::ConfirmRequest {
+            title: if one {
+                "End 1 idle session?".into()
+            } else {
+                format!("End {} idle sessions?", sessions.len())
+            },
+            detail: if one {
+                format!(
+                    "{} is detached and runs no program. Every shell in it ends.",
+                    name_list(&names)
+                )
+            } else {
+                format!(
+                    "{} are detached and run no program. Every shell in them ends.",
+                    name_list(&names)
+                )
+            },
+            accept: if one {
+                "End Session".into()
+            } else {
+                "End Sessions".into()
+            },
+            destructive: true,
+        };
+        let pid = crate::PromptId(self.next_token);
+        self.next_token += 1;
+        if host.confirm(pid, &request) {
+            self.closes.insert(
+                pid,
+                Pending::EndIdle {
+                    host: alias,
+                    sessions,
+                },
+            );
+        }
+    }
+
+    /// The person said yes: ends the sessions on a thread (the daemon
+    /// checks each again); the answer wakes the window.
+    pub(super) fn end_idle(&mut self, alias: Option<String>, sessions: Vec<(SessionId, String)>) {
+        let Some(c) = crate::instance::session_connector() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let waker = self.pane().waker().clone();
+        let spawned = std::thread::Builder::new()
+            .name("session-end-idle".into())
+            .spawn(move || {
+                let ids: Vec<SessionId> = sessions.iter().map(|(id, _)| *id).collect();
+                let r = c.kill_idle(alias.as_deref(), &ids);
+                let _ = tx.send((sessions, r));
+                waker.wake();
+            });
+        if spawned.is_ok() {
+            self.sessions_ui.ending = Some(rx);
+        }
+    }
+
+    /// Shows what ending idle sessions came to; returns whether to redraw.
+    fn end_idle_wake(&mut self, host: &mut dyn Host) -> bool {
+        let Some(rx) = self.sessions_ui.ending.take() else {
+            return false;
+        };
+        let (sessions, r) = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => {
+                self.sessions_ui.ending = Some(rx);
+                return false;
+            }
+            Err(TryRecvError::Disconnected) => (Vec::new(), Err("it stopped".into())),
+        };
+        self.show_banner(end_idle_text(&sessions, &r), BannerKind::Warning);
+        host.request_redraw();
+        true
+    }
+
     /// A picker row was chosen.
     pub(super) fn session_picked(&mut self, host: &mut dyn Host, prompt: u64, id: &str) {
         if prompt == super::controls::PROGRAMS {
@@ -517,6 +794,10 @@ impl TerminalWindow {
             Row::KeyChanged(d) => self.show_key_changed(host, &d),
             Row::OtherAccount => self.open_text(host, TextPrompt::SessionAccount),
             Row::Programs => self.open_programs(host),
+            Row::EndIdle {
+                host: alias,
+                sessions,
+            } => self.ask_end_idle(host, alias, sessions),
             Row::Detach => {
                 self.detach_session();
                 host.close(None);

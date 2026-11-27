@@ -145,6 +145,13 @@ pub struct Session {
     pub created_ms: u64,
     /// Last attach or detach (ms).
     pub last_attached_ms: Option<u64>,
+    /// Activity known apart from the panes' clocks (ms): the creation, or
+    /// what the daemon before a live upgrade reported (`None`: it did not
+    /// know).
+    pub active_ms: Option<u64>,
+    /// Pane activity at or before this instant ([`crate::panes::mono_ms`])
+    /// does not count: the panes were taken over by a live upgrade.
+    pub pane_floor_ms: u64,
     /// Recency for `MostRecent` (a daemon-wide counter).
     pub recent: u64,
     /// Tabs, splits, tray, markers.
@@ -177,7 +184,31 @@ impl Session {
             last_attached_ms: self.last_attached_ms,
             dormant: false,
             tmux: false,
+            last_active_ms: None,
+            running: false,
         }
+    }
+
+    /// The last activity (wall clock ms): the latest of the known times
+    /// and of the panes' last activity (`panes`, in
+    /// [`crate::panes::mono_ms`], turned into wall clock time against
+    /// `now_ms` and `now_mono`). `None` when nothing is known.
+    #[must_use]
+    pub fn last_active_ms(
+        &self,
+        panes: impl IntoIterator<Item = u64>,
+        now_ms: u64,
+        now_mono: u64,
+    ) -> Option<u64> {
+        let pane = panes
+            .into_iter()
+            .filter(|&m| m > self.pane_floor_ms)
+            .max()
+            .map(|m| now_ms.saturating_sub(now_mono.saturating_sub(m)));
+        [self.active_ms, self.last_attached_ms, pane]
+            .into_iter()
+            .flatten()
+            .max()
     }
 
     /// The layout document at the current revision.
@@ -271,6 +302,46 @@ mod tests {
             resolve(&[], &SessionTarget::MostRecent),
             Err(TargetError::NotFound)
         );
+    }
+
+    fn session(active_ms: Option<u64>, last_attached_ms: Option<u64>, floor: u64) -> Session {
+        let (layout, _) = SessionLayout::start(Default::default(), 80, 24);
+        Session {
+            id: SessionId(1),
+            name: "s".into(),
+            created_ms: 1_000,
+            last_attached_ms,
+            active_ms,
+            pane_floor_ms: floor,
+            recent: 0,
+            layout,
+            policy: SizePolicy::Smallest,
+            size: crate::sizing::DEFAULT_SIZE,
+            rev: 0,
+            clients: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn the_last_activity_is_the_latest_known_time() {
+        // Wall clock 100 000 at monotonic 50 000: a pane active at
+        // monotonic 49 000 was active at 99 000.
+        let s = session(Some(1_000), Some(5_000), 0);
+        assert_eq!(
+            s.last_active_ms([49_000, 10], 100_000, 50_000),
+            Some(99_000)
+        );
+        assert_eq!(s.last_active_ms([], 100_000, 50_000), Some(5_000));
+        let s = session(Some(1_000), None, 0);
+        assert_eq!(s.last_active_ms([], 100_000, 50_000), Some(1_000));
+        // Taken over by a live upgrade: the panes count after the floor
+        // only, and with no time reported nothing is known.
+        let s = session(Some(7_000), None, 49_500);
+        assert_eq!(s.last_active_ms([49_000], 100_000, 50_000), Some(7_000));
+        assert_eq!(s.last_active_ms([49_800], 100_000, 50_000), Some(99_800));
+        let s = session(None, None, 49_500);
+        assert_eq!(s.last_active_ms([49_500], 100_000, 50_000), None);
+        assert_eq!(s.last_active_ms([49_501], 100_000, 50_000), Some(99_501));
     }
 
     #[test]

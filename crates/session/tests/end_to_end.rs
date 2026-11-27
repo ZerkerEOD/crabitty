@@ -486,3 +486,67 @@ fn client_over_a_private_sshd() {
     assert_eq!(k.code, OK, "{k}");
     assert!(root.sessions(&[]).is_empty());
 }
+
+/// Idle time in `ls` and `ls --json`, and `kill --idle`: it ends a
+/// detached session whose shell waits at its prompt, and leaves one that
+/// runs `sleep 300` and one with a client attached.
+#[test]
+fn ls_shows_idle_time_and_kill_idle_ends_only_idle_detached_sessions() {
+    needs_tools!();
+    let mut root = Root::new("");
+    root.start_daemon();
+    assert_eq!(root.ctl(&["new", "-d", "-s", "quiet"]).code, OK);
+    let busy = root.ctl(&["new", "-d", "-s", "busy", "--", "sleep", "300"]);
+    assert_eq!(busy.code, OK, "{busy}");
+    assert_eq!(root.ctl(&["new", "-d", "-s", "seen"]).code, OK);
+    let a = root.client(&["attach", "-t", "seen"], 80, 24);
+    a.attached("seen");
+    a.shows("$");
+
+    // `ls --json` against its schema, with the new fields.
+    root.wait_until("quiet waits at its prompt", || {
+        root.session("quiet")
+            .is_some_and(|s| s["running"] == false && s["last_active_ms"].is_u64())
+    });
+    let b = root.session("busy").expect("busy");
+    assert_eq!(b["running"], true, "{b}");
+    // The table: the IDLE column, and the flag of a running program.
+    let ls = root.ctl(&["ls"]);
+    assert_eq!(ls.code, OK, "{ls}");
+    let header = ls.stdout.lines().next().unwrap_or_default();
+    assert!(header.contains("ATTACHED  IDLE"), "{ls}");
+    let line = |name: &str| {
+        ls.stdout
+            .lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(line("busy").ends_with("running"), "{ls}");
+    assert!(!line("quiet").contains("running"), "{ls}");
+
+    // Without a terminal and without -y it refuses and ends nothing.
+    let r = root.ctl(&["kill", "--idle"]);
+    assert_eq!(r.code, FAILURE, "{r}");
+    assert!(r.stderr.contains("-y"), "{r}");
+    assert!(root.session("quiet").is_some());
+
+    // With -y: only the idle detached session goes.
+    let r = root.ctl(&["kill", "--idle", "-y"]);
+    assert_eq!(r.code, OK, "{r}");
+    assert!(r.stdout.contains("ended quiet"), "{r}");
+    assert!(
+        !r.stdout.contains("busy") && !r.stdout.contains("seen"),
+        "{r}"
+    );
+    assert!(root.session("quiet").is_none());
+    assert!(root.session("busy").is_some());
+    assert!(root.session("seen").is_some());
+    let r = root.ctl(&["kill", "--idle", "-y"]);
+    assert_eq!(r.code, OK, "{r}");
+    assert!(r.stdout.contains("nothing was ended"), "{r}");
+
+    a.prefix('d');
+    assert_eq!(a.restored(), OK, "detach exits 0");
+    assert_eq!(root.ctl(&["kill", "-t", "busy", "-y"]).code, OK);
+}

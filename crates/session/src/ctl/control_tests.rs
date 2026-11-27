@@ -1304,6 +1304,8 @@ mod scripted {
                     last_attached_ms: Some(2),
                     dormant: false,
                     tmux: false,
+                    last_active_ms: None,
+                    running: false,
                 }],
             }],
             ControlMsg::ControlOpen { want, .. } => vec![ControlMsg::ControlOpened {

@@ -634,6 +634,18 @@ pub trait SessionConnector: Send + Sync {
         let _ = owner;
         Err("sessions of another account are not available in this build".into())
     }
+    /// Ends idle detached sessions on a host's daemon (`None`: the local
+    /// one, never started for it): `KillIdleSession` for each, in order.
+    /// The daemon checks each again when it ends it; per session, `Err` is
+    /// why it was kept, in the daemon's words (remote-sessions spec 27.5).
+    fn kill_idle(
+        &self,
+        host: Option<&str>,
+        sessions: &[crabitty_session_proto::ids::SessionId],
+    ) -> Result<Vec<Result<(), String>>, String> {
+        let _ = (host, sessions);
+        Err("ending sessions is not available in this build".into())
+    }
     /// Attaches. Returns at once with a link in the `Connecting` state, or
     /// an error that needs no network to find (a bad alias).
     fn attach(

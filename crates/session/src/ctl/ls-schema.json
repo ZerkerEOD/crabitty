@@ -12,7 +12,8 @@
         "type": "object",
         "required": [
           "id", "name", "tabs", "panes", "cols", "rows", "policy", "clients",
-          "created_ms", "last_attached_ms", "dormant", "tmux", "kind"
+          "created_ms", "last_attached_ms", "dormant", "tmux", "kind",
+          "last_active_ms", "running"
         ],
         "properties": {
           "id": { "type": "integer", "minimum": 0, "description": "The daemon's session id." },
@@ -28,6 +29,8 @@
           "dormant": { "type": "boolean", "description": "Saved but not running (listed with --all)." },
           "tmux": { "type": "boolean", "description": "An adopted tmux session." },
           "kind": { "const": "session" },
+          "last_active_ms": { "type": ["integer", "null"], "minimum": 0, "description": "Milliseconds since the Unix epoch of the last input to or output of any pane, attach or detach; null when the daemon does not know it." },
+          "running": { "type": "boolean", "description": "A pane runs a program, or the daemon cannot tell for one. Always false for a dormant session." },
           "positions": {
             "type": "array",
             "description": "With --panes only: the session's panes in the order of its tabs and, within a tab, of a walk of its split tree, first child first. tab and pane are the positions a control target (SESSION:TAB.PANE) names; tab_id and id are the @ID and %ID forms.",

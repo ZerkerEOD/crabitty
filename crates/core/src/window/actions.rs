@@ -366,6 +366,7 @@ impl TerminalWindow {
             ("job_foreground" | "job_background", ActionArg::Job(n)) => {
                 self.job_action(host, n, action.id() == "job_background")?;
             }
+            ("session_end_idle", _) => self.end_idle_sessions_action(host),
             ("session_kill" | "session_follow", _) => {
                 return Err(ActionError::Unavailable("this window shows no session"));
             }
@@ -526,6 +527,12 @@ impl TerminalWindow {
                 self.plugin_write(host, pane, &text, true);
             }
             Some(Pending::KillSession) if yes => self.kill_session(),
+            Some(Pending::EndIdle {
+                host: alias,
+                sessions,
+            }) if yes => {
+                self.end_idle(alias, sessions);
+            }
             Some(Pending::DisconnectProgram(control)) if yes => {
                 self.disconnect_program(host, control);
             }

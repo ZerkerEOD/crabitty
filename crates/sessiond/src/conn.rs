@@ -477,6 +477,7 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::Detach
             | ControlMsg::DetachClients { .. }
             | ControlMsg::KillSession { .. }
+            | ControlMsg::KillIdleSession { .. }
             | ControlMsg::RenameSession { .. }
             | ControlMsg::KillServer { .. }
             | ControlMsg::Resurrect { .. }
@@ -717,6 +718,7 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         ControlMsg::NewSession { .. }
         | ControlMsg::DetachClients { .. }
         | ControlMsg::KillSession { .. }
+        | ControlMsg::KillIdleSession { .. }
         | ControlMsg::RenameSession { .. }
         | ControlMsg::KillServer { .. }
         | ControlMsg::SetSizePolicy { .. }
@@ -921,6 +923,7 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::NewSession { .. }
         | ControlMsg::DetachClients { .. }
         | ControlMsg::KillSession { .. }
+        | ControlMsg::KillIdleSession { .. }
         | ControlMsg::RenameSession { .. }
         | ControlMsg::KillServer { .. }
         | ControlMsg::SetSizePolicy { .. }
@@ -1210,6 +1213,7 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::Detach
             | ControlMsg::DetachClients { .. }
             | ControlMsg::KillSession { .. }
+            | ControlMsg::KillIdleSession { .. }
             | ControlMsg::RenameSession { .. }
             | ControlMsg::KillServer { .. }
             | ControlMsg::Resurrect { .. }
