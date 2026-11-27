@@ -33,12 +33,14 @@ use std::time::Duration;
 
 use crabitty_config::model::RestorePlacement;
 use crabitty_core::instance::layouts::Placed as Confirmed;
-use crabitty_core::window_registry::{Desktop as RecordDesktop, MonitorRecord, WorkspaceRecord};
+use crabitty_core::window_registry::{
+    Desktop as RecordDesktop, MonitorRecord, WindowState, WorkspaceRecord,
+};
 use crabitty_core::window_restore::Place;
 use crabitty_core::{DesktopPlace, TerminalWindow, Waker};
 use crabitty_placement::{
     self as engine, BIND_WAIT, Caps, Desktop, DesktopKind, Env, Expect, Facts, Handle, Limit, Part,
-    PlaceError, Placement, Report, SetWhen, What, Worker, Workspace, X11Calls,
+    PlaceError, Placement, Report, SetWhen, Shown, What, Worker, Workspace, X11Calls,
 };
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
@@ -666,6 +668,7 @@ fn placement_of(place: Place) -> Placement {
         floating: place.floating.then_some(true),
         position: place.position,
         size: place.pixel_size,
+        state: place.maximized.then_some(Shown::Maximized),
     }
 }
 
@@ -795,6 +798,11 @@ fn feed(shell: &Rc<Shell>, desktop: RecordDesktop, facts: Facts) {
         floating: facts.floating,
         position: facts.position,
         pixel_size: facts.size,
+        state: facts.state.map(|s| match s {
+            Shown::Normal => WindowState::Normal,
+            Shown::Maximized => WindowState::Maximized,
+            Shown::Fullscreen => WindowState::Fullscreen,
+        }),
     };
     tell(shell, move |t| t.set_desktop_place(Some(place)));
 }
@@ -1030,6 +1038,7 @@ mod tests {
             floating: true,
             position: Some((10, -20)),
             pixel_size: Some((640, 480)),
+            maximized: false,
         };
         let want = Placement {
             workspace: Some(Workspace {
@@ -1040,8 +1049,21 @@ mod tests {
             floating: Some(true),
             position: Some((10, -20)),
             size: Some((640, 480)),
+            state: None,
         };
         assert_eq!(placement_of(place), want);
+    }
+
+    #[test]
+    fn a_maximised_window_is_asked_of_the_desktop() {
+        let place = Place {
+            maximized: true,
+            ..Place::default()
+        };
+        assert!(place.asks());
+        assert_eq!(Owes::restore(&place), Owes::Restore);
+        assert_eq!(placement_of(place).state, Some(Shown::Maximized));
+        assert_eq!(placement_of(Place::default()).state, None);
     }
 
     #[test]

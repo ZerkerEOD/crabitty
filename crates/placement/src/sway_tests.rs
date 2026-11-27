@@ -497,6 +497,7 @@ fn a_window_is_moved_to_its_workspace_and_floats_at_its_place() {
         floating: Some(true),
         position: Some((-100, 200)),
         size: Some((640, 480)),
+        state: None,
     };
     let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
     // The version and the subscription, and nothing before the window
@@ -532,6 +533,7 @@ fn a_window_is_moved_to_its_workspace_and_floats_at_its_place() {
             floating: Some(true),
             position: Some((-100, 200)),
             size: Some((640, 480)),
+            state: None,
         }
     );
     assert_eq!(
@@ -1007,6 +1009,7 @@ fn a_move_by_the_user_is_read_from_the_tree() {
                 floating: Some(false),
                 position: None,
                 size: None,
+                state: None,
             })
         }]
     );

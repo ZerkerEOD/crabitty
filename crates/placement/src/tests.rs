@@ -15,7 +15,7 @@ use crate::hyprland::Hyprland;
 use crate::socket::Guard;
 use crate::{
     Caps, Change, Desktop, DesktopKind, Env, Expect, Facts, Limit, MAX_REPLY_BYTES, Part,
-    PlaceError, Placement, Placer, Report, Version, What, Worker, Workspace,
+    PlaceError, Placement, Placer, Report, Shown, Version, What, Worker, Workspace,
 };
 
 const APP: &str = "test.app.Terminal";
@@ -226,6 +226,8 @@ struct Win {
     at: (i32, i32),
     size: (u32, u32),
     title: String,
+    /// `fullscreen` in the list: 0 neither, 1 maximised, 2 full screen.
+    fullscreen: u8,
 }
 
 impl Win {
@@ -238,7 +240,13 @@ impl Win {
             at: (20, 60),
             size: (1200, 800),
             title: "sh".to_owned(),
+            fullscreen: 0,
         }
+    }
+
+    fn shown(mut self, fullscreen: u8) -> Self {
+        self.fullscreen = fullscreen;
+        self
     }
 
     fn titled(mut self, title: &str) -> Self {
@@ -271,7 +279,7 @@ fn clients(wins: &[Win]) -> String {
         .iter()
         .map(|w| {
             format!(
-                r#"{{"address":"0x{:x}","mapped":true,"hidden":false,"at":[{},{}],"size":[{},{}],"workspace":{{"id":{},"name":"{}"}},"floating":{},"monitor":0,"class":"{APP}","title":{},"initialClass":"{APP}","initialTitle":"sh","pid":{},"xwayland":false,"pinned":false,"fullscreen":0,"grouped":[],"tags":[],"swallowing":"0x0","focusHistoryID":0}}"#,
+                r#"{{"address":"0x{:x}","mapped":true,"hidden":false,"at":[{},{}],"size":[{},{}],"workspace":{{"id":{},"name":"{}"}},"floating":{},"monitor":0,"class":"{APP}","title":{},"initialClass":"{APP}","initialTitle":"sh","pid":{},"xwayland":false,"pinned":false,"fullscreen":{},"fullscreenClient":{},"grouped":[],"tags":[],"swallowing":"0x0","focusHistoryID":0}}"#,
                 w.address,
                 w.at.0,
                 w.at.1,
@@ -281,7 +289,9 @@ fn clients(wins: &[Win]) -> String {
                 w.workspace.1,
                 w.floating,
                 serde_json::to_string(&w.title).unwrap(),
-                w.pid
+                w.pid,
+                w.fullscreen,
+                w.fullscreen
             )
         })
         .collect();
@@ -381,6 +391,7 @@ fn a_window_is_found_and_moved_to_its_workspace() {
             floating: Some(false),
             position: None,
             size: None,
+            state: Some(Shown::Normal),
         }
     );
     assert_eq!(
@@ -960,6 +971,7 @@ fn a_floating_window_gets_its_position_and_size() {
         floating: Some(true),
         position: Some((310, -40)),
         size: Some((900, 500)),
+        state: None,
     };
     let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
     fake.emit(&opened(ADDR, APP));
@@ -975,6 +987,7 @@ fn a_floating_window_gets_its_position_and_size() {
             floating: Some(true),
             position: Some((310, -40)),
             size: Some((900, 500)),
+            state: Some(Shown::Normal),
         }
     );
     let window = format!("\"address:0x{ADDR:x}\"");
@@ -1063,6 +1076,7 @@ fn events_tell_where_a_window_went() {
                 floating: Some(false),
                 position: None,
                 size: None,
+                state: Some(Shown::Normal),
             }),
         }]
     );
@@ -1112,6 +1126,7 @@ fn a_window_that_starts_to_float_is_read_again() {
                 floating: Some(true),
                 position: Some((40, 50)),
                 size: Some((640, 480)),
+                state: Some(Shown::Normal),
             }),
         }]
     );
@@ -1502,4 +1517,180 @@ fn a_window_on_screen_gets_no_rule_even_with_a_first_title() {
     assert!(ticket.rule.is_none());
     adapter.after_show(ticket, &want).unwrap();
     assert!(fake.requests().iter().all(|r| !r.contains("eval")));
+}
+
+// ---------------------------------------------- the state, from the desktop
+
+fn want_maximized(number: i32) -> Placement {
+    Placement {
+        state: Some(Shown::Maximized),
+        ..want_workspace(number)
+    }
+}
+
+fn fullscreen_calls(fake: &Fake) -> usize {
+    fake.requests()
+        .iter()
+        .filter(|r| r.contains("hl.dsp.window.fullscreen"))
+        .count()
+}
+
+#[test]
+fn a_maximised_record_is_maximised_by_the_desktop_once() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR).on(3, "3")], |wins, request| {
+        if request.contains("hl.dsp.window.fullscreen") && request.contains("\"maximized\"") {
+            wins[0].fullscreen = 1;
+        }
+        ok()
+    }));
+    let mut adapter = fake.connect();
+    assert_eq!(adapter.caps().state.set, crate::SetWhen::AfterShow);
+    let want = want_maximized(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.state, Part::Applied);
+    assert_eq!(done.facts.state, Some(Shown::Maximized));
+    assert_eq!(fullscreen_calls(&fake), 1);
+    assert!(fake.requests().contains(&format!(
+        "/dispatch hl.dsp.window.fullscreen({{ window = \"address:0x{ADDR:x}\", mode = \"maximized\" }})"
+    )));
+}
+
+#[test]
+fn a_window_the_desktop_has_maximised_already_is_not_asked_again() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3").shown(1)]));
+    let mut adapter = fake.connect();
+    let want = want_maximized(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.state, Part::Applied);
+    assert_eq!(fullscreen_calls(&fake), 0);
+}
+
+#[test]
+fn a_maximise_the_list_does_not_show_fails_its_part() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3")]));
+    let mut adapter = fake.connect();
+    let want = want_maximized(3);
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.state, Part::Failed);
+    assert!(!done.complete());
+}
+
+#[test]
+fn a_floating_record_floats_and_is_never_maximised() {
+    let fake = Fake::start(world(vec![Win::ours(ADDR).on(2, "2")], |wins, request| {
+        if request.contains("hl.dsp.window.float(") {
+            wins[0].floating = true;
+        }
+        ok()
+    }));
+    let mut adapter = fake.connect();
+    let want = Placement {
+        floating: Some(true),
+        position: Some((10, 20)),
+        size: Some((640, 480)),
+        ..want_workspace(2)
+    };
+    let ticket = adapter.before_show(&Expect::now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    adapter.after_show(ticket, &want).unwrap();
+    let requests = fake.requests();
+    assert!(requests.iter().any(|r| r.contains("hl.dsp.window.float(")));
+    assert!(requests.iter().any(|r| r.contains("x = 10, y = 20")));
+    assert!(requests.iter().any(|r| r.contains("hl.dsp.window.resize(")));
+    assert_eq!(fullscreen_calls(&fake), 0);
+}
+
+#[test]
+fn each_fullscreen_value_gives_its_state() {
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(ADDR).titled("a"),
+        Win::ours(OTHER).titled("b").shown(1),
+        Win::ours(THIRD).titled("c").shown(2),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    for (title, state) in [
+        ("a", Shown::Normal),
+        ("b", Shown::Maximized),
+        ("c", Shown::Fullscreen),
+    ] {
+        let ticket = adapter.before_show(&on_screen(title), &want).unwrap();
+        let done = adapter.after_show(ticket, &want).unwrap();
+        assert_eq!(done.facts.state, Some(state), "{title}");
+    }
+}
+
+#[test]
+fn a_fullscreen_event_has_every_bound_window_read_again() {
+    let (script, list) = shared(vec![Win::ours(ADDR).on(2, "2")]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&Expect::mapped(), &want).unwrap();
+    let done = adapter.after_show(ticket, &want).unwrap();
+    list.lock().unwrap()[0].fullscreen = 1;
+    fake.emit("fullscreen>>1");
+    let got = changes(&mut adapter);
+    let [
+        Change {
+            window,
+            what: What::Moved(facts),
+        },
+    ] = &got[..]
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!(*window, done.window);
+    assert_eq!(facts.state, Some(Shown::Maximized));
+}
+
+#[test]
+fn a_change_of_focus_reads_the_list_again_only_while_a_window_floats() {
+    let (script, list) = shared(vec![Win::ours(ADDR).on(2, "2")]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&Expect::mapped(), &want).unwrap();
+    adapter.after_show(ticket, &want).unwrap();
+    let asked = |fake: &Fake| fake.requests().iter().filter(|r| *r == "j/clients").count();
+    let before = asked(&fake);
+    // A tiled window: a change of focus costs nothing.
+    fake.emit(&format!("activewindowv2>>{OTHER:x}"));
+    fake.emit("configreloaded>>");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(adapter.poll().is_empty());
+    assert_eq!(asked(&fake), before);
+
+    // It floats, and is then moved by hand: no event says so, the next
+    // change of focus has it read again.
+    {
+        let mut wins = list.lock().unwrap();
+        wins[0].floating = true;
+        wins[0].at = (5, 6);
+        wins[0].size = (300, 200);
+    }
+    fake.emit(&format!("changefloatingmode>>{ADDR:x},1"));
+    let got = changes(&mut adapter);
+    assert!(
+        matches!(&got[..], [Change { what: What::Moved(f), .. }] if f.position == Some((5, 6)))
+    );
+    list.lock().unwrap()[0].at = (70, 80);
+    fake.emit(&format!("activewindowv2>>{OTHER:x}"));
+    let got = changes(&mut adapter);
+    assert!(
+        matches!(&got[..], [Change { what: What::Moved(f), .. }] if f.position == Some((70, 80))),
+        "{got:?}"
+    );
+    // Nothing differs at the next change: nothing is reported.
+    let after = asked(&fake);
+    fake.emit(&format!("activewindowv2>>{ADDR:x}"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(adapter.poll().is_empty());
+    assert_eq!(asked(&fake), after + 1);
 }

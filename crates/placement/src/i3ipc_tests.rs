@@ -167,6 +167,7 @@ fn only_this_process_windows_are_kept_with_their_place() {
             floating: Some(false),
             position: None,
             size: None,
+            state: None,
         }
     );
     assert_eq!(
@@ -176,6 +177,7 @@ fn only_this_process_windows_are_kept_with_their_place() {
             floating: Some(true),
             position: Some((-100, 200)),
             size: Some((640, 480)),
+            state: None,
         }
     );
     assert_eq!(by(13).facts.workspace, ws("4", Some(4)));
@@ -205,6 +207,7 @@ fn i3_windows_are_found_by_their_x11_id() {
             floating: Some(true),
             position: Some((5, 6)),
             size: Some((70, 80)),
+            state: None,
         }
     );
     // A window id of 0 is nobody's; sway's tree has no `window` for a

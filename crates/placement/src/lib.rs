@@ -170,6 +170,17 @@ pub enum SetWhen {
     BeforeShow,
 }
 
+/// A window's state as a desktop has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// Neither maximised nor full screen.
+    Normal,
+    /// Maximised.
+    Maximized,
+    /// Full screen.
+    Fullscreen,
+}
+
 /// What an adapter can do with one part of a window's place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cap {
@@ -204,6 +215,10 @@ pub struct Caps {
     pub size: Cap,
     /// Whether the window floats.
     pub floating: Cap,
+    /// Whether it is maximised or full screen, where the desktop's own
+    /// word is better than the toolkit's (Hyprland tells the toolkit that
+    /// every window is maximised).
+    pub state: Cap,
 }
 
 impl Caps {
@@ -214,6 +229,7 @@ impl Caps {
         position: Cap::NONE,
         size: Cap::NONE,
         floating: Cap::NONE,
+        state: Cap::NONE,
     };
 
     /// What the toolkit alone offers: it tells the monitor and the size,
@@ -226,11 +242,13 @@ impl Caps {
             position: Cap::NONE,
             size: Cap::new(true, SetWhen::BeforeShow),
             floating: Cap::NONE,
+            state: Cap::NONE,
         }
     }
 
     /// What the Hyprland adapter offers: every part is read, and set once
-    /// the window is on screen.
+    /// the window is on screen; the state too (maximised; full screen is
+    /// left to the toolkit, whose word on it Hyprland keeps right).
     #[must_use]
     pub const fn hyprland() -> Self {
         let after = Cap::new(true, SetWhen::AfterShow);
@@ -240,17 +258,26 @@ impl Caps {
             position: after,
             size: after,
             floating: after,
+            state: after,
         }
     }
 
-    /// What the sway adapter offers: every part is read, and set once the
-    /// window is on screen. Nothing is set before: sway(5) says a
-    /// `for_window` rule runs when a window "appears", not that this is
-    /// before it is drawn, and a rule added at run time stays until the
-    /// configuration is reloaded.
+    /// What the sway adapter offers: every part but the state is read,
+    /// and set once the window is on screen. Nothing is set before:
+    /// sway(5) says a `for_window` rule runs when a window "appears", not
+    /// that this is before it is drawn, and a rule added at run time stays
+    /// until the configuration is reloaded.
     #[must_use]
     pub const fn sway() -> Self {
-        Self::hyprland()
+        let after = Cap::new(true, SetWhen::AfterShow);
+        Self {
+            workspace: after,
+            monitor: after,
+            position: after,
+            size: after,
+            floating: after,
+            state: Cap::NONE,
+        }
     }
 
     /// What the i3 adapter offers: the workspace, the monitor, floating
@@ -266,6 +293,7 @@ impl Caps {
             position: Cap::NONE,
             size: after,
             floating: after,
+            state: Cap::NONE,
         }
     }
 
@@ -320,6 +348,9 @@ pub struct Placement {
     pub position: Option<(i32, i32)>,
     /// The size of a floating window in pixels.
     pub size: Option<(u32, u32)>,
+    /// The state, for an adapter whose [`Caps::state`] is set; only
+    /// [`Shown::Maximized`] is acted on.
+    pub state: Option<Shown>,
 }
 
 impl Placement {
@@ -438,6 +469,8 @@ pub struct Facts {
     pub position: Option<(i32, i32)>,
     /// The size in pixels; kept only for a floating window.
     pub size: Option<(u32, u32)>,
+    /// Maximised, full screen or neither, where the desktop tells.
+    pub state: Option<Shown>,
 }
 
 /// A window was found; which parts of the wanted place it was given, and
@@ -456,6 +489,8 @@ pub struct Done {
     pub position: Part,
     /// The size.
     pub size: Part,
+    /// The state.
+    pub state: Part,
     /// Where the window is now.
     pub facts: Facts,
 }
@@ -470,6 +505,7 @@ impl Done {
             self.floating,
             self.position,
             self.size,
+            self.state,
         ]
         .iter()
         .all(|p| *p != Part::Failed)

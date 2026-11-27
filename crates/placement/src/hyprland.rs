@@ -26,7 +26,7 @@ use crate::socket::{self, Events, Guard};
 use crate::{
     BIND_WAIT, Cap, Caps, Change, Desktop, DesktopKind, Done, Env, Expect, Facts, HYPRLAND_MINIMUM,
     Handle, Limit, MAX_FAILURES, Part, PlaceError, Placement, Placer, REQUEST_DEADLINE, SetWhen,
-    Ticket, Version, What, Workspace,
+    Shown, Ticket, Version, What, Workspace,
 };
 
 /// The request for the version, with JSON output.
@@ -77,6 +77,10 @@ pub(crate) struct Hyprland {
     off: bool,
     candidates: VecDeque<(u64, Instant)>,
     bound: Vec<Bound>,
+    /// An event said that a bound window may sit elsewhere or have
+    /// another state without naming what changed: the list is read again
+    /// and only what differs is reported.
+    look_again: bool,
     changes: Vec<Change>,
     next: u64,
     /// The switch of the first step. Nothing sets it outside this
@@ -215,6 +219,7 @@ impl Hyprland {
             off: false,
             candidates: VecDeque::new(),
             bound: Vec::new(),
+            look_again: false,
             changes: Vec::new(),
             next: 1,
             rule_before_show: false,
@@ -347,6 +352,27 @@ impl Hyprland {
                     b.reread |= floating;
                 }
             }
+            // Which window's state changed is not said: every bound one is
+            // read again.
+            Some(Event::Fullscreen) if !self.bound.is_empty() => {
+                for b in &mut self.bound {
+                    b.reread = true;
+                }
+                self.look_again = true;
+            }
+            // A floating window that was moved or resized by hand sends no
+            // event; a change of focus usually follows. Only while a bound
+            // window floats is the list read again, once per change.
+            Some(Event::Active { .. }) => {
+                let mut any = false;
+                for b in &mut self.bound {
+                    if b.facts.floating == Some(true) {
+                        b.reread = true;
+                        any = true;
+                    }
+                }
+                self.look_again |= any;
+            }
             _ => {}
         }
     }
@@ -354,7 +380,8 @@ impl Hyprland {
     /// Tells the shell about the windows that events changed, after one
     /// reading of the window list where a position is wanted.
     fn report_changes(&mut self) {
-        if !self.bound.iter().any(|b| b.changed) {
+        let look_again = std::mem::take(&mut self.look_again);
+        if !look_again && !self.bound.iter().any(|b| b.changed) {
             return;
         }
         let list = if self.bound.iter().any(|b| b.reread) {
@@ -363,16 +390,19 @@ impl Hyprland {
             None
         };
         for b in &mut self.bound {
-            if !b.changed {
-                continue;
-            }
+            let mut differs = false;
             if b.reread
                 && let Some(c) = list.iter().flatten().find(|c| c.address == b.address)
+                && c.facts != b.facts
             {
                 b.facts = c.facts.clone();
+                differs = true;
+            }
+            b.reread = false;
+            if !b.changed && !differs {
+                continue;
             }
             b.changed = false;
-            b.reread = false;
             self.changes.push(Change {
                 window: b.window,
                 what: What::Moved(b.facts.clone()),
@@ -441,6 +471,8 @@ impl Hyprland {
         let mut old = false;
         // A call for the workspace was sent and taken.
         let mut moved = false;
+        // A call to maximise was sent and taken.
+        let mut maximized = false;
         let version = self.version;
 
         if let Some(workspace) = &want.workspace {
@@ -510,9 +542,31 @@ impl Hyprland {
             }
         }
 
+        // Maximised is asked of the desktop, and only when its list says
+        // the window is not: the call toggles.
+        if want.state == Some(Shown::Maximized) {
+            done.state = if done.facts.state == Some(Shown::Maximized) {
+                Part::Applied
+            } else if self
+                .dispatch(&format!(
+                    "hl.dsp.window.fullscreen({{ window = {window}, mode = \"maximized\" }})"
+                ))
+                .is_ok()
+            {
+                old = true;
+                maximized = true;
+                Part::Applied
+            } else {
+                Part::Failed
+            };
+        }
+
         if old && let Some(facts) = self.reread(address) {
             done.facts = facts;
             old = false;
+        }
+        if maximized && !old && done.facts.state != Some(Shown::Maximized) {
+            done.state = Part::Failed;
         }
         // `ok` says the call was taken, not where the window went. When
         // the window list was read after the call and has the window on
@@ -601,6 +655,7 @@ impl Placer for Hyprland {
             position: Part::NotAsked,
             size: Part::NotAsked,
             facts: client.facts,
+            state: Part::NotAsked,
         };
         self.bound.push(Bound {
             window,

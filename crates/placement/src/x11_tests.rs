@@ -311,6 +311,7 @@ fn what_x11_cannot_do_fails_and_the_rest_is_left_to_the_shell() {
         floating: Some(true),
         position: Some((10, 20)),
         size: Some((640, 480)),
+        state: None,
     };
     let done = place(&mut adapter, XID, &want).unwrap();
     assert_eq!(done.workspace, Part::Applied);

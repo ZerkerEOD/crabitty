@@ -728,6 +728,7 @@ pub fn tree(bytes: &[u8], owner: Owner) -> Result<Vec<View>, PlaceError> {
                 floating: Some(f.floating),
                 position: position.filter(|_| f.floating),
                 size: size.filter(|_| f.floating),
+                state: None,
             },
         });
     }

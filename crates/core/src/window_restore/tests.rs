@@ -999,6 +999,7 @@ fn only_the_full_setting_asks_for_a_place() {
             floating: true,
             position: Some((40, -20)),
             pixel_size: Some((800, 600)),
+            maximized: false,
         }
     );
     assert!(place.asks());
@@ -1057,16 +1058,25 @@ fn a_monitor_that_is_gone_takes_the_position_and_full_screen_with_it() {
     assert!(place.floating);
     assert_eq!(place.pixel_size, Some((800, 600)));
 
+    // On Hyprland the maximised state that takes full screen's place is
+    // asked of the desktop, never of the toolkit.
     w.state = WindowState::Fullscreen;
-    assert_eq!(
-        placed(&w, RestorePlacement::Full, here).0.state,
-        WindowState::Maximized
-    );
+    let (s, place) = placed(&w, RestorePlacement::Full, here);
+    assert_eq!(s.state, WindowState::Normal);
+    assert!(place.maximized);
     w.state = WindowState::Maximized;
-    assert_eq!(
-        placed(&w, RestorePlacement::Full, here).0.state,
-        WindowState::Maximized
-    );
+    let (s, place) = placed(&w, RestorePlacement::Full, here);
+    assert_eq!(s.state, WindowState::Normal);
+    assert!(place.maximized);
+    // Elsewhere the toolkit maximises it, as before.
+    let sway = Here {
+        desktop: Some(Desktop::Sway),
+        monitors: &there,
+    };
+    w.state = WindowState::Fullscreen;
+    let (s, place) = placed(&w, RestorePlacement::Full, sway);
+    assert_eq!(s.state, WindowState::Maximized);
+    assert!(!place.maximized);
     // With the monitor there, full screen stays full screen; so it does
     // for a record that names no monitor, and under `state`, which does
     // not look at monitors.
@@ -1110,10 +1120,67 @@ fn only_a_normal_floating_window_gets_its_position_and_size() {
         let mut w = floating_on_three();
         w.state = state;
         let (s, place) = placed(&w, RestorePlacement::Full, here);
-        assert_eq!(s.state, state);
+        // On Hyprland maximised is the desktop's to set; full screen the
+        // toolkit's.
+        let (toolkit, desktop) = match state {
+            WindowState::Maximized => (WindowState::Normal, true),
+            _ => (state, false),
+        };
+        assert_eq!(s.state, toolkit, "{state:?}");
+        assert_eq!(place.maximized, desktop, "{state:?}");
         assert!(!place.floating, "{state:?}");
         assert_eq!((place.position, place.pixel_size), (None, None));
         assert_eq!(place.workspace, w.workspace);
+    }
+}
+
+#[test]
+fn a_floating_hyprland_window_is_asked_to_float_and_never_maximised() {
+    let there = monitors(&["DP-1"]);
+    let here = Here {
+        desktop: Some(Desktop::Hyprland),
+        monitors: &there,
+    };
+    let w = floating_on_three();
+    assert_eq!(w.state, WindowState::Normal);
+    let (s, place) = placed(&w, RestorePlacement::Full, here);
+    assert_eq!(s.state, WindowState::Normal);
+    assert!(place.floating);
+    assert_eq!(place.position, Some((40, -20)));
+    assert_eq!(place.pixel_size, Some((800, 600)));
+    assert!(!place.maximized);
+}
+
+#[test]
+fn on_hyprland_no_record_is_maximised_through_the_toolkit() {
+    let there = monitors(&["DP-1"]);
+    let here = Here {
+        desktop: Some(Desktop::Hyprland),
+        monitors: &there,
+    };
+    let mut w = floating_on_three();
+    w.state = WindowState::Maximized;
+    // Under `state` and `off` no desktop is asked, and the toolkit is not
+    // asked either.
+    for setting in [RestorePlacement::State, RestorePlacement::Off] {
+        let (s, place) = placed(&w, setting, here);
+        assert_eq!(s.state, WindowState::Normal, "{setting:?}");
+        assert!(!place.maximized);
+    }
+    // A record of another desktop: the toolkit is not asked on Hyprland,
+    // and nothing is asked of Hyprland for another desktop's record.
+    w.desktop = Some(Desktop::Sway);
+    let (s, place) = placed(&w, RestorePlacement::Full, here);
+    assert_eq!(s.state, WindowState::Normal);
+    assert!(!place.maximized);
+    assert!(state_from_desktop(Some(Desktop::Hyprland)));
+    for other in [
+        None,
+        Some(Desktop::Sway),
+        Some(Desktop::I3),
+        Some(Desktop::Gnome),
+    ] {
+        assert!(!state_from_desktop(other), "{other:?}");
     }
 }
 

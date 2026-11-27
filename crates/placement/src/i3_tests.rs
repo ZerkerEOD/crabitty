@@ -106,6 +106,7 @@ fn a_window_is_found_by_its_x11_id_and_moved() {
         floating: Some(true),
         position: Some((100, 200)),
         size: Some((640, 480)),
+        state: None,
     };
     let ticket = adapter.before_show(&shown(XID), &want).unwrap();
     assert_eq!(fake.requests().len(), 2, "nothing before the window shows");
@@ -122,6 +123,7 @@ fn a_window_is_found_by_its_x11_id_and_moved() {
             floating: Some(true),
             position: None,
             size: Some((640, 480)),
+            state: None,
         }
     );
     assert_eq!(
@@ -344,6 +346,7 @@ fn events_tell_where_a_window_went_and_that_it_closed() {
                 floating: Some(false),
                 position: None,
                 size: None,
+                state: None,
             }),
         }]
     );

@@ -331,6 +331,7 @@ impl Placer for X11 {
             position: not_asked_unless(want.position.is_some()),
             size: Part::NotAsked,
             facts,
+            state: Part::NotAsked,
         })
     }
 

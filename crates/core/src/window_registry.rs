@@ -40,8 +40,13 @@ pub use recorder::{
 /// The first eight bytes of a record file.
 pub const MAGIC: [u8; 8] = *b"WINDOWRG";
 /// The format version this build writes. Version 2 added
-/// [`Document::quit`].
-pub const VERSION: u32 = 2;
+/// [`Document::quit`]; version 3 has a Hyprland window's state from the
+/// desktop's own word, not from the toolkit's.
+pub const VERSION: u32 = 3;
+/// The format version before [`VERSION`], still read: the same body, but
+/// a window's state is the toolkit's, which on Hyprland says maximised for
+/// every window. Such a state is read as normal there.
+pub const VERSION_TOOLKIT_STATE: u32 = 2;
 /// The older format version this build still reads: a record of it holds
 /// no mark of how its process ended, and reads as one whose process did
 /// not quit.
@@ -629,7 +634,7 @@ pub fn decode(bytes: &[u8]) -> Result<Document, Refusal> {
         u32::from_le_bytes(b)
     };
     let version = match word(8) {
-        v @ (VERSION | VERSION_NO_MARK) => v,
+        v @ (VERSION | VERSION_TOOLKIT_STATE | VERSION_NO_MARK) => v,
         0 => return Err(bad("the version")),
         newer => return Err(Refusal::Newer(newer)),
     };
@@ -643,7 +648,7 @@ pub fn decode(bytes: &[u8]) -> Result<Document, Refusal> {
     if header[16..] != Sha256::digest(body)[..] {
         return Err(bad("the check sum"));
     }
-    let (doc, again) = if version == VERSION {
+    let (mut doc, again) = if version == VERSION || version == VERSION_TOOLKIT_STATE {
         let doc = exact::<Document>(body)?;
         let again = postcard::to_allocvec(&doc);
         (doc, again)
@@ -658,7 +663,22 @@ pub fn decode(bytes: &[u8]) -> Result<Document, Refusal> {
     if again.map_err(|_| bad("the body"))? != body {
         return Err(bad("not in the written form"));
     }
+    if version != VERSION {
+        toolkit_state_read_as_normal(&mut doc);
+    }
     Ok(doc)
+}
+
+/// In a record of a version before [`VERSION`], a Hyprland window's
+/// maximised state came from the toolkit, to which Hyprland says that
+/// every window is maximised: it means nothing and is read as normal. Full
+/// screen is the toolkit's word there too, and is right.
+fn toolkit_state_read_as_normal(doc: &mut Document) {
+    for w in &mut doc.windows {
+        if w.desktop == Some(Desktop::Hyprland) && w.state == WindowState::Maximized {
+            w.state = WindowState::Normal;
+        }
+    }
 }
 
 /// The whole of `body` as one `T`, with nothing left over.

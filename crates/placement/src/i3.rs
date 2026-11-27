@@ -442,6 +442,7 @@ impl Placer for I3 {
             position: Part::NotAsked,
             size: Part::NotAsked,
             facts: view.facts.clone(),
+            state: Part::NotAsked,
         };
         self.bound.retain(|b| b.con != view.id);
         self.bound.push(Bound {

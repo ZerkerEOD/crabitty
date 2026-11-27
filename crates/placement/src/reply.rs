@@ -13,7 +13,7 @@ use std::fmt;
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::names::name_ok;
-use crate::{Facts, MAX_DEPTH, MAX_REPLY_BYTES, PlaceError, Version, Workspace};
+use crate::{Facts, MAX_DEPTH, MAX_REPLY_BYTES, PlaceError, Shown, Version, Workspace};
 
 /// The longest text value that is kept.
 pub const MAX_TEXT_BYTES: usize = 256;
@@ -147,6 +147,14 @@ pub enum Event<'a> {
         /// Whether it floats now.
         floating: bool,
     },
+    /// The full screen or maximised state of some window changed; the
+    /// event does not say which (`fullscreen>>0` or `1`).
+    Fullscreen,
+    /// Another window has the focus.
+    Active {
+        /// Its address.
+        address: u64,
+    },
 }
 
 /// Reads one event line, `EVENT>>DATA`. `None` for every event that does
@@ -190,6 +198,10 @@ pub fn event(line: &str) -> Option<Event<'_>> {
                 floating,
             })
         }
+        "fullscreen" => matches!(data, "0" | "1").then_some(Event::Fullscreen),
+        "activewindowv2" => Some(Event::Active {
+            address: address(data)?,
+        }),
         _ => None,
     }
 }
@@ -208,6 +220,7 @@ enum Key {
     Version,
     Tag,
     Title,
+    Fullscreen,
     Other,
 }
 
@@ -232,6 +245,7 @@ impl<'de> Deserialize<'de> for Key {
                     "version" => Key::Version,
                     "tag" => Key::Tag,
                     "title" => Key::Title,
+                    "fullscreen" => Key::Fullscreen,
                     _ => Key::Other,
                 })
             }
@@ -390,6 +404,7 @@ struct Entry {
     version: Small,
     tag: Small,
     title: Small,
+    fullscreen: Small,
 }
 
 impl<'de> Deserialize<'de> for Entry {
@@ -413,6 +428,7 @@ impl<'de> Deserialize<'de> for Entry {
                         Key::Version => &mut e.version,
                         Key::Tag => &mut e.tag,
                         Key::Title => &mut e.title,
+                        Key::Fullscreen => &mut e.fullscreen,
                         Key::Id | Key::Name | Key::Other => {
                             map.next_value::<IgnoredAny>()?;
                             continue;
@@ -473,8 +489,20 @@ impl Entry {
                 floating,
                 position: position.filter(|_| floats),
                 size: size.filter(|_| floats),
+                state: shown(&self.fullscreen),
             },
         })
+    }
+}
+
+/// A window's `fullscreen` in the window list: 0 neither, 1 maximised, 2
+/// full screen (Hyprland 0.57, measured). Anything else is not known.
+fn shown(value: &Small) -> Option<Shown> {
+    match value.int()? {
+        0 => Some(Shown::Normal),
+        1 => Some(Shown::Maximized),
+        2 => Some(Shown::Fullscreen),
+        _ => None,
     }
 }
 
@@ -599,6 +627,30 @@ mod tests {
     }
 
     #[test]
+    fn the_state_is_read_from_fullscreen() {
+        let reply = br#"[
+          {"address": "0x10", "pid": 4242, "fullscreen": 0, "fullscreenClient": 0},
+          {"address": "0x20", "pid": 4242, "fullscreen": 1, "fullscreenClient": 1},
+          {"address": "0x30", "pid": 4242, "fullscreen": 2, "fullscreenClient": 2},
+          {"address": "0x40", "pid": 4242, "fullscreen": 3},
+          {"address": "0x50", "pid": 4242, "fullscreen": "1"},
+          {"address": "0x60", "pid": 4242}
+        ]"#;
+        let got = clients(reply, PID).unwrap();
+        let state = |a: u64| {
+            got.iter()
+                .find(|c| c.address == a)
+                .and_then(|c| c.facts.state)
+        };
+        assert_eq!(state(0x10), Some(Shown::Normal));
+        assert_eq!(state(0x20), Some(Shown::Maximized));
+        assert_eq!(state(0x30), Some(Shown::Fullscreen));
+        assert_eq!(state(0x40), None);
+        assert_eq!(state(0x50), None);
+        assert_eq!(state(0x60), None);
+    }
+
+    #[test]
     fn a_value_of_the_wrong_type_counts_as_absent() {
         let reply = br#"[
           {"address": "55d4c0a1b2c0", "pid": 4242, "workspace": "3",
@@ -626,6 +678,7 @@ mod tests {
                 floating: Some(true),
                 position: Some((1, -2)),
                 size: None,
+                state: None,
             })
         );
         let odd = by(0x30).unwrap();

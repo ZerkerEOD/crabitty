@@ -502,6 +502,7 @@ impl Placer for Sway {
             position: Part::NotAsked,
             size: Part::NotAsked,
             facts: view.facts.clone(),
+            state: Part::NotAsked,
         };
         self.bound.push(Bound {
             window,
