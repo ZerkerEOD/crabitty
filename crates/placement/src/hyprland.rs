@@ -10,7 +10,9 @@
 //! then has to show that the window at that address belongs to this
 //! process, else nothing is done with it. The window is moved once it is
 //! on screen, with `follow = false`, so the visible workspace does not
-//! change and the focus is not asked for.
+//! change and the focus is not asked for. The one place the adapter asks
+//! for the focus is after the maximised states at the end of a run (see
+//! below).
 //!
 //! A window that is about to be shown with a workspace wanted and a first
 //! title that ends in a token of this start gets a rule first: a named
@@ -29,7 +31,14 @@
 //! A run that opens several windows (a restore) asks for their maximised
 //! states at its end ([`Placer::set_states`]): Hyprland ends a window's
 //! maximised state when another window opens on its workspace, and keeps
-//! at most one maximised window per workspace.
+//! at most one maximised window per workspace. Maximising a window that
+//! does not have the focus while another window of its workspace has it
+//! leaves no window with the focus (measured on 0.57.2). So the active
+//! window is read before the first maximise call, and when it was another
+//! window on the workspace of a window that this request maximised, that
+//! window is given the focus: it covers the one that had it. A window on
+//! another workspace is never focused, so the workspace in view does not
+//! change.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -49,6 +58,10 @@ const VERSION_REQUEST: &str = "j/version";
 
 /// The request for the window list, with JSON output.
 const CLIENTS_REQUEST: &str = "j/clients";
+
+/// The request for the window that has the keyboard focus, with JSON
+/// output.
+const ACTIVE_REQUEST: &str = "j/activewindow";
 
 /// What Hyprland answers to a request that worked.
 const OK_REPLY: &[u8] = b"ok";
@@ -204,6 +217,21 @@ fn last_per_workspace(now: &[Option<Option<&Workspace>>]) -> Vec<bool> {
             ),
         })
         .collect()
+}
+
+/// Whether the window at `address`, just maximised and now with `facts`,
+/// took the focus from `before` (the window that had it before the
+/// maximise): another window on the same workspace. Nothing when no window
+/// had the focus, when the window had it itself, or when either workspace
+/// is not known, so the workspace in view never changes for it.
+fn took_focus(before: Option<&reply::Active>, address: u64, facts: &Facts) -> bool {
+    before.is_some_and(|active| {
+        active.address != address
+            && facts
+                .workspace
+                .as_ref()
+                .is_some_and(|ws| same_workspace(active.workspace.as_ref(), ws))
+    })
 }
 
 fn rule_name(app_id: &str, slot: usize) -> String {
@@ -379,6 +407,19 @@ impl Hyprland {
     fn clients(&mut self) -> Result<Vec<Client>, PlaceError> {
         let pid = self.pid;
         self.exchange(CLIENTS_REQUEST, |bytes| reply::clients(bytes, pid))
+    }
+
+    /// The window that has the keyboard focus, which may be another
+    /// program's; `None` when no window has it or the answer cannot be
+    /// read. A reply that is not the documented shape is taken as no
+    /// window, not as a failure of the adapter: what Hyprland answers when
+    /// no window has the focus is not documented.
+    fn active(&mut self) -> Option<reply::Active> {
+        self.exchange(ACTIVE_REQUEST, |bytes| {
+            Ok(reply::active(bytes).ok().flatten())
+        })
+        .ok()
+        .flatten()
     }
 
     /// One dispatcher call. The desktop's answer is `ok` or a reason; a
@@ -918,6 +959,14 @@ impl Placer for Hyprland {
                 .collect::<Vec<_>>(),
         );
         let mut parts = vec![Part::NotAsked; windows.len()];
+        // Which window has the focus, read before the first maximise call
+        // and only when one will be sent: maximising a window that does
+        // not have the focus while another of its workspace has it leaves
+        // no window active on Hyprland 0.57.2 (measured).
+        let will_send = now.iter().enumerate().any(|(i, client)| {
+            acted[i] && client.is_some_and(|c| c.facts.state != Some(Shown::Maximized))
+        });
+        let before = if will_send { self.active() } else { None };
         let mut sent = Vec::new();
         for (i, client) in now.iter().enumerate() {
             let Some(client) = client.filter(|_| acted[i]) else {
@@ -942,15 +991,24 @@ impl Placer for Hyprland {
         let Ok(list) = self.clients() else {
             return parts;
         };
+        let mut focus = None;
         for (i, address) in sent {
             let Some(client) = list.iter().find(|c| c.address == address) else {
                 continue;
             };
             if client.facts.state != Some(Shown::Maximized) {
                 parts[i] = Part::Failed;
+            } else if focus.is_none() && took_focus(before.as_ref(), address, &client.facts) {
+                focus = Some(address);
             }
             // The window's record is to say what the window is now.
             self.learn(address, &client.facts);
+        }
+        // The focus goes back to the window that covers the one that had
+        // it. Its answer changes no part: the state was set.
+        if let Some(address) = focus {
+            let window = quote(address_selector(address).as_bytes());
+            let _ = self.dispatch(&format!("hl.dsp.focus({{ window = {window} }})"));
         }
         parts
     }
@@ -1003,6 +1061,34 @@ mod tests {
         // A window that is gone or not asked about takes nothing over.
         assert_eq!(last_per_workspace(&[Some(Some(&one)), None]), [true, false]);
         assert!(last_per_workspace(&[]).is_empty());
+    }
+
+    #[test]
+    fn only_another_window_of_the_same_workspace_loses_the_focus_to_a_maximise() {
+        let on = |workspace: Option<Workspace>| Facts {
+            workspace,
+            ..Facts::default()
+        };
+        let active =
+            |address: u64, workspace: Option<Workspace>| reply::Active { address, workspace };
+        let one = Some(ws("1", Some(1)));
+        let a = active(0x20, one.clone());
+        assert!(took_focus(Some(&a), 0x10, &on(one.clone())));
+        // By name, for a workspace without a number.
+        let pad = Some(ws("special:pad", None));
+        assert!(took_focus(
+            Some(&active(0x20, pad.clone())),
+            0x10,
+            &on(pad.clone())
+        ));
+        // The window itself had it; another workspace; nothing active; a
+        // workspace not known on either side.
+        assert!(!took_focus(Some(&a), 0x20, &on(one.clone())));
+        assert!(!took_focus(Some(&a), 0x10, &on(Some(ws("2", Some(2))))));
+        assert!(!took_focus(Some(&a), 0x10, &on(pad)));
+        assert!(!took_focus(None, 0x10, &on(one.clone())));
+        assert!(!took_focus(Some(&a), 0x10, &on(None)));
+        assert!(!took_focus(Some(&active(0x20, None)), 0x10, &on(one)));
     }
 
     #[test]
