@@ -178,6 +178,9 @@ pub(crate) struct Shell {
     icon_set: Cell<bool>,
     /// The first frame was reported (presented, or given up on by a timer).
     frame_presented: Cell<bool>,
+    /// While a first title of placement's is shown: the window's own
+    /// title, shown again when placement lets go of the window.
+    held_title: RefCell<Option<String>>,
     exit_when: ExitWhen,
     pub(crate) hooks: Hooks,
     pub(crate) outcome: RefCell<Outcome>,
@@ -296,6 +299,7 @@ impl Shell {
             close_pending: Cell::new(false),
             icon_set: Cell::new(false),
             frame_presented: Cell::new(false),
+            held_title: RefCell::new(None),
             exit_when,
             hooks,
             outcome: RefCell::new(Outcome {
@@ -397,11 +401,42 @@ impl Shell {
     /// Shows the window, with the launching program's activation token
     /// when there is one (Wayland `xdg_activation_v1`, X11 startup id),
     /// so the compositor lets it take focus.
-    pub(crate) fn present_with(&self, token: Option<&str>) {
+    ///
+    /// A window that goes to a workspace the desktop can set before it
+    /// shows is presented a moment later, once that is set up
+    /// ([`placement::before_present`](super::placement::before_present)).
+    pub(crate) fn present_with(self: &Rc<Self>, token: Option<&str>) {
         if let Some(t) = token {
             self.window.set_startup_id(t);
         }
+        if super::placement::before_present(self) {
+            return;
+        }
         self.window.present();
+    }
+
+    /// Shows `first` as the window's title until [`Shell::release_title`];
+    /// titles the terminal sets meanwhile are kept aside, and the last one
+    /// is shown then.
+    pub(crate) fn hold_title(&self, first: &str) {
+        let mut held = self.held_title.borrow_mut();
+        if held.is_none() {
+            let now = self
+                .window
+                .title()
+                .map(|t| t.to_string())
+                .unwrap_or_default();
+            *held = Some(now);
+        }
+        self.window.set_title(Some(first));
+    }
+
+    /// The window's own title replaces the one [`Shell::hold_title`] put up.
+    pub(crate) fn release_title(&self) {
+        let held = self.held_title.borrow_mut().take();
+        if let Some(title) = held {
+            self.window.set_title(Some(&title));
+        }
     }
 
     /// Marks `window_mapped` (and tells the smoke hook) when this window
@@ -1439,6 +1474,11 @@ impl Host for HostRef<'_> {
         } else {
             title
         };
+        // A first title of placement's is up: this one waits its turn.
+        if let Some(held) = self.shell.held_title.borrow_mut().as_mut() {
+            title.clone_into(held);
+            return;
+        }
         self.shell.window.set_title(Some(title));
     }
 

@@ -246,14 +246,16 @@ impl Caps {
         }
     }
 
-    /// What the Hyprland adapter offers: every part is read, and set once
-    /// the window is on screen; the state too (maximised; full screen is
-    /// left to the toolkit, whose word on it Hyprland keeps right).
+    /// What the Hyprland adapter offers: every part is read; the workspace
+    /// is set before the window shows (a rule that waits for the window's
+    /// first title), the rest once the window is on screen, the state too
+    /// (maximised; full screen is left to the toolkit, whose word on it
+    /// Hyprland keeps right).
     #[must_use]
     pub const fn hyprland() -> Self {
         let after = Cap::new(true, SetWhen::AfterShow);
         Self {
-            workspace: after,
+            workspace: Cap::new(true, SetWhen::BeforeShow),
             monitor: after,
             position: after,
             size: after,
@@ -592,6 +594,13 @@ pub trait Placer {
 
     /// The window closed.
     fn forget(&mut self, w: Handle);
+
+    /// The window a ticket is for will not be shown after all (it closed
+    /// before it was mapped, or the shell gave up on it): whatever was set
+    /// up for it before show is undone.
+    fn cancel(&mut self, t: Ticket) {
+        let _ = t;
+    }
 
     /// A descriptor that is readable when [`poll`](Self::poll) has
     /// something to report, for an adapter that listens to the desktop.

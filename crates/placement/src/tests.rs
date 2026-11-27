@@ -852,59 +852,246 @@ fn three_refused_calls_in_a_row_turn_the_adapter_off() {
     );
 }
 
-#[test]
-fn the_rule_before_the_window_shows_stays_switched_off() {
-    let fake = Fake::start(world(vec![Win::ours(ADDR)], |wins, request| {
-        if request.contains("workspace = \"3\"") {
-            wins[0].workspace = (3, "3");
-        }
-        ok()
-    }));
-    let mut adapter = fake.connect();
-    assert!(!adapter.rule_before_show);
-    assert!(!adapter.caps().sets_before_show());
-    assert!(!Caps::hyprland().sets_before_show());
+const TOKEN_TITLE: &str = "app-0123456789abcdef0123456789abcdef";
 
-    // Even a window that comes with a title for a rule gets none.
-    let want = want_workspace(3);
-    let expect = Expect {
-        title: Some("t-1a2b3c".to_owned()),
+/// A window about to be shown with a first title that ends in a token.
+fn titled_now() -> Expect {
+    Expect {
+        title: Some(TOKEN_TITLE.to_owned()),
         ..Expect::now()
-    };
-    let ticket = adapter.before_show(&expect, &want).unwrap();
-    assert!(ticket.rule.is_none());
-    fake.emit(&opened(ADDR, APP));
-    let done = adapter.after_show(ticket, &want).unwrap();
-    assert_eq!(done.workspace, Part::Applied);
-    for request in fake.requests() {
-        assert!(!request.contains("eval"), "{request}");
-        assert!(!request.contains("window_rule"), "{request}");
     }
 }
 
-/// The switched-off code does what it is written for when a test turns
-/// it on, so the test above does not pass by accident.
+fn is_rule(request: &str) -> bool {
+    request.starts_with("/eval ") && request.contains("hl.window_rule(")
+}
+
+fn is_rule_off(request: &str) -> bool {
+    request.starts_with("/eval ") && request.contains("set_enabled(false)")
+}
+
 #[test]
-fn the_rule_is_sent_only_when_a_test_switches_it_on() {
-    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3")]));
-    let mut adapter = fake.connect();
-    adapter.rule_before_show = true;
+fn the_rule_before_the_window_shows_is_on_for_hyprland() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let adapter = fake.connect();
+    assert!(adapter.rule_before_show);
     assert!(adapter.caps().sets_before_show());
-    let want = want_workspace(3);
-    let expect = Expect {
-        title: Some("t-1a2b3c".to_owned()),
-        ..Expect::now()
-    };
-    let ticket = adapter.before_show(&expect, &want).unwrap();
+    assert!(Caps::hyprland().sets_before_show());
+    assert_eq!(Caps::hyprland().workspace.set, crate::SetWhen::BeforeShow);
+    // The other parts are still set after show.
+    assert_eq!(Caps::hyprland().floating.set, crate::SetWhen::AfterShow);
+}
+
+#[test]
+fn a_restored_window_gets_its_rule_then_shows_then_the_rule_goes() {
+    // The desktop obeys the rule: the window opens on workspace 4.
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(4, "4")]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
     assert_eq!(ticket.rule, Some(0));
-    fake.emit(&opened(ADDR, APP));
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(
+        requests[1],
+        format!(
+            "/eval _G[\"{APP}-restore-1\"] = hl.window_rule({{ name = \"{APP}-restore-1\", match = {{ initial_title = \"^{TOKEN_TITLE}$\" }}, workspace = \"4 silent\" }})"
+        )
+    );
+    fake.emit(&format!("openwindow>>{ADDR:x},4,{APP},{TOKEN_TITLE}"));
     let done = adapter.after_show(ticket, &want).unwrap();
     assert_eq!(done.workspace, Part::Applied);
     let requests = fake.requests();
     assert_eq!(requests.len(), 4, "{requests:?}");
-    assert!(requests[1].starts_with("/eval ") && requests[1].contains("\"3 silent\""));
     assert_eq!(requests[2], "j/clients");
-    assert!(requests[3].starts_with("/eval ") && requests[3].contains("set_enabled(false)"));
+    assert!(is_rule_off(&requests[3]), "{}", requests[3]);
+    assert!(requests[3].contains(&format!("{APP}-restore-1")));
+    // The window was where it should be: no move.
+    assert!(requests.iter().all(|r| !r.contains("dispatch")));
+}
+
+#[test]
+fn a_rule_the_window_did_not_meet_is_followed_by_the_move_after_show() {
+    let fake = Fake::start(obeys(vec![Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
+    fake.emit(&opened(ADDR, APP));
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.workspace, Part::Applied);
+    let requests = fake.requests();
+    assert!(is_rule(&requests[1]));
+    assert!(is_rule_off(&requests[3]));
+    assert_eq!(requests[4], move_to(ADDR, "4"));
+}
+
+#[test]
+fn the_rule_is_switched_off_when_the_window_is_not_found() {
+    let fake = Fake::with_clients("[]");
+    let mut adapter = fake.connect();
+    adapter.bind_wait = Duration::from_millis(80);
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    let requests = fake.requests();
+    assert!(is_rule(&requests[1]));
+    assert!(is_rule_off(requests.last().unwrap()), "{requests:?}");
+}
+
+#[test]
+fn the_rule_is_switched_off_when_the_window_will_not_show() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let ticket = adapter
+        .before_show(&titled_now(), &want_workspace(4))
+        .unwrap();
+    adapter.cancel(ticket);
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(is_rule(&requests[1]));
+    assert!(is_rule_off(&requests[2]));
+}
+
+#[test]
+fn the_rule_is_switched_off_when_the_adapter_turns_itself_off() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    let want = want_workspace(4);
+    let ticket = adapter.before_show(&titled_now(), &want).unwrap();
+    // The event stream ends while the window is looked for.
+    fake.hang_up();
+    assert!(adapter.after_show(ticket, &want).is_err());
+    assert_eq!(adapter.caps(), Caps::NONE);
+    let requests = fake.requests();
+    assert!(is_rule_off(requests.last().unwrap()), "{requests:?}");
+    assert_eq!(requests.iter().filter(|r| is_rule_off(r)).count(), 1);
+}
+
+#[test]
+fn no_rule_without_a_wanted_workspace_a_token_title_or_a_name_that_may_be_sent() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    // No workspace wanted.
+    let ticket = adapter
+        .before_show(&titled_now(), &Placement::default())
+        .unwrap();
+    assert!(ticket.rule.is_none());
+    // No first title of ours.
+    let ticket = adapter
+        .before_show(&Expect::now(), &want_workspace(4))
+        .unwrap();
+    assert!(ticket.rule.is_none());
+    // A title a pattern would read as more than itself.
+    let odd = Expect {
+        title: Some("app.x".to_owned()),
+        ..Expect::now()
+    };
+    assert!(
+        adapter
+            .before_show(&odd, &want_workspace(4))
+            .unwrap()
+            .rule
+            .is_none()
+    );
+    // A workspace name that may not be sent: nothing at all.
+    let bad = Placement {
+        workspace: Some(ws("two words", None)),
+        ..Placement::default()
+    };
+    assert_eq!(
+        adapter.before_show(&titled_now(), &bad).err(),
+        Some(PlaceError::BadName)
+    );
+    assert!(fake.requests().iter().all(|r| !r.contains("eval")));
+}
+
+#[test]
+fn the_pool_of_rule_names_goes_round() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR)]));
+    let mut adapter = fake.connect();
+    for slot in 0..10 {
+        let ticket = adapter
+            .before_show(&titled_now(), &want_workspace(4))
+            .unwrap();
+        assert_eq!(ticket.rule, Some(slot % 8));
+        adapter.cancel(ticket);
+    }
+    let names: std::collections::BTreeSet<String> = fake
+        .requests()
+        .iter()
+        .filter(|r| is_rule(r))
+        .filter_map(|r| r.split('"').nth(1).map(str::to_owned))
+        .collect();
+    assert_eq!(names.len(), 8);
+}
+
+#[test]
+fn the_worker_sets_the_rule_before_the_window_shows_and_keeps_its_ticket() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(4, "4")]));
+    let env = fake.env.clone();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    let worker = Worker::start(
+        move || {
+            let adapter: Box<dyn Placer + Send> = Box::new(
+                Hyprland::connect_within(&env, Guard::current(), PID, APP, PATIENT).unwrap(),
+            );
+            adapter
+        },
+        move || {
+            let _ = woke.send(());
+        },
+    )
+    .unwrap();
+    let next = |worker: &Worker| -> Vec<Report> {
+        loop {
+            wakes
+                .recv_timeout(PATIENT)
+                .expect("the worker wakes the shell");
+            let got = worker.reports();
+            if !got.is_empty() {
+                return got;
+            }
+        }
+    };
+    let first = next(&worker);
+    assert!(matches!(&first[..], [Report::State { caps, .. }] if caps.sets_before_show()));
+
+    worker.rule(1, titled_now(), want_workspace(4));
+    assert_eq!(next(&worker), [Report::Ruled { key: 1, set: true }]);
+    // On screen: the ticket that was kept is used; no second rule.
+    worker.place(1, Expect::now(), Placement::default());
+    fake.emit(&format!("openwindow>>{ADDR:x},4,{APP},{TOKEN_TITLE}"));
+    let placed = next(&worker);
+    let [Report::Placed { key: 1, done }] = &placed[..] else {
+        panic!("{placed:?}");
+    };
+    assert_eq!(done.workspace, Part::Applied);
+    let requests = fake.requests();
+    assert_eq!(requests.iter().filter(|r| is_rule(r)).count(), 1);
+    assert_eq!(requests.iter().filter(|r| is_rule_off(r)).count(), 1);
+
+    // A window that closes before it is on screen.
+    worker.rule(2, titled_now(), want_workspace(4));
+    assert_eq!(next(&worker), [Report::Ruled { key: 2, set: true }]);
+    worker.cancel(2);
+    assert_eq!(
+        next(&worker),
+        [Report::Unplaced {
+            key: 2,
+            error: PlaceError::NotFound
+        }]
+    );
+    assert_eq!(fake.requests().iter().filter(|r| is_rule_off(r)).count(), 2);
+
+    // The shell gives the adapter up while a rule waits: the stop undoes it.
+    worker.rule(3, titled_now(), want_workspace(4));
+    assert_eq!(next(&worker), [Report::Ruled { key: 3, set: true }]);
+    drop(worker);
+    let until = Instant::now() + PATIENT;
+    while fake.requests().iter().filter(|r| is_rule_off(r)).count() < 3 {
+        assert!(Instant::now() < until, "the rule was left on");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

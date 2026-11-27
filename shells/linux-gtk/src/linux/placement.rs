@@ -40,7 +40,8 @@ use crabitty_core::window_restore::Place;
 use crabitty_core::{DesktopPlace, TerminalWindow, Waker};
 use crabitty_placement::{
     self as engine, BIND_WAIT, Caps, Desktop, DesktopKind, Env, Expect, Facts, Handle, Limit, Part,
-    PlaceError, Placement, Report, SetWhen, Shown, What, Worker, Workspace, X11Calls,
+    PlaceError, Placement, REQUEST_DEADLINE, Report, SetWhen, Shown, What, Worker, Workspace,
+    X11Calls,
 };
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
@@ -53,6 +54,12 @@ use super::window::Shell;
 /// given up: the time a window may take to appear and the requests that
 /// follow, each with its own deadline, fit well inside it.
 const ANSWER_WAIT: Duration = BIND_WAIT.saturating_add(Duration::from_secs(3));
+
+/// How long a window that gets a rule before it shows waits for the
+/// adapter's word that the rule is set: the request deadline and 50 ms
+/// for the hand-off between the threads. The window is shown then
+/// whether or not the word came, and the move after show corrects it.
+pub(crate) const RULE_WAIT: Duration = REQUEST_DEADLINE.saturating_add(Duration::from_millis(50));
 
 /// How long the answer of a layout waits for the desktop's word about
 /// one window, from when that window is on screen: the time the adapter
@@ -142,10 +149,22 @@ fn confirmed(workspace: Part, monitor: Part) -> Confirmed {
     }
 }
 
+/// Where a window that is with the adapter is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// A rule is being set for it; it is not shown yet.
+    Ruling,
+    /// It is being shown; the adapter waits for it to be on screen.
+    Showing,
+    /// It is on screen and the adapter looks for it.
+    Placing,
+}
+
 /// The window that is with the adapter.
 struct Flight {
     key: u64,
     shell: Weak<Shell>,
+    stage: Stage,
     /// Who hears what the desktop did for it.
     owes: Owes,
     /// The window was on screen already when it was handed over.
@@ -410,6 +429,7 @@ fn drop_adapter(app: &Rc<App>) {
     st.bound.borrow_mut().clear();
     let flight = st.flight.borrow_mut().take();
     if let Some(flight) = flight {
+        let_go(&flight);
         refuse(app, flight.owes, &flight.shell);
     }
     for shell in app.shells() {
@@ -633,7 +653,32 @@ pub(crate) fn told(app: &App) -> Option<(Desktop, Caps)> {
 fn shown(shell: &Rc<Shell>) {
     let Some(app) = shell.app() else { return };
     let st = state(&app);
-    if !app.restore.on() || st.worker.borrow().is_none() || st.knows(shell) {
+    if !app.restore.on() || st.worker.borrow().is_none() {
+        return;
+    }
+    // A window that had its rule set up before it was shown: the adapter
+    // looks for it now, with the ticket it kept.
+    let ruled = {
+        let mut flight = st.flight.borrow_mut();
+        match flight.as_mut() {
+            Some(f) if State::is(shell, &f.shell) && f.stage != Stage::Placing => {
+                f.stage = Stage::Placing;
+                Some(f.key)
+            }
+            _ => None,
+        }
+    };
+    if let Some(key) = ruled {
+        let expect = Expect {
+            xid: x11_id(&shell.window),
+            ..Expect::now()
+        };
+        if let Some(worker) = st.worker.borrow().as_ref() {
+            worker.place(key, expect, Placement::default());
+        }
+        return;
+    }
+    if st.knows(shell) {
         return;
     }
     if st.flight.borrow().is_some() {
@@ -649,6 +694,111 @@ fn shown(shell: &Rc<Shell>) {
             },
             1,
         );
+    }
+}
+
+/// A window is about to be presented. When it should go to a workspace
+/// and the adapter can put it there before it shows, the window is given
+/// a first title that ends in a token of this start, the adapter is asked
+/// for a rule that waits for that title, and the window is presented when
+/// the adapter says the rule is set, or after [`RULE_WAIT`]: `true`, the
+/// window is presented from here. `false`: present it now.
+pub(crate) fn before_present(shell: &Rc<Shell>) -> bool {
+    let Some(app) = shell.app() else {
+        return false;
+    };
+    let st = state(&app);
+    let sets_before = st
+        .told
+        .borrow()
+        .as_ref()
+        .is_some_and(|(_, caps)| caps.workspace.set == SetWhen::BeforeShow);
+    let has_workspace = st
+        .wants
+        .borrow()
+        .iter()
+        .any(|(s, place, _)| State::is(shell, s) && place.workspace.is_some());
+    if !app.restore.on()
+        || !sets_before
+        || !has_workspace
+        || shell.window.is_mapped()
+        || st.flight.borrow().is_some()
+        || st.worker.borrow().is_none()
+    {
+        return false;
+    }
+    let Some(token) = crabitty_core::jobs::new_token() else {
+        return false;
+    };
+    let Some((place, owes)) = st.take_want(shell) else {
+        return false;
+    };
+    let title = first_title(&token);
+    shell.hold_title(&title);
+    let key = st.next_key.get() + 1;
+    st.next_key.set(key);
+    let expect = Expect {
+        title: Some(title),
+        ..Expect::now()
+    };
+    if let Some(worker) = st.worker.borrow().as_ref() {
+        worker.rule(key, expect, placement_of(place));
+    }
+    *st.flight.borrow_mut() = Some(Flight {
+        key,
+        shell: Rc::downgrade(shell),
+        stage: Stage::Ruling,
+        owes,
+        mapped: false,
+        tries: 1,
+    });
+    let weak = Rc::downgrade(&app);
+    glib::timeout_add_local_once(RULE_WAIT, move || {
+        if let Some(app) = weak.upgrade() {
+            present_held(&app, key);
+        }
+    });
+    let weak = Rc::downgrade(&app);
+    glib::timeout_add_local_once(ANSWER_WAIT, move || {
+        if let Some(app) = weak.upgrade() {
+            overdue(&app, key);
+        }
+    });
+    true
+}
+
+/// The first title of a window that gets a rule before it shows: the
+/// program's name and a token of 32 hex digits, which only that rule
+/// matches.
+fn first_title(token: &str) -> String {
+    format!("{}-{token}", crabitty_brand::BINARY_NAME)
+}
+
+/// The window under `key` that waits for its rule is presented, once.
+fn present_held(app: &Rc<App>, key: u64) {
+    let shell = {
+        let mut flight = state(app).flight.borrow_mut();
+        match flight.as_mut() {
+            Some(f) if f.key == key && f.stage == Stage::Ruling => {
+                f.stage = Stage::Showing;
+                f.shell.upgrade()
+            }
+            _ => None,
+        }
+    };
+    if let Some(shell) = shell {
+        shell.window.present();
+    }
+}
+
+/// A window leaves the adapter: one that was held back is shown, and its
+/// own title replaces the token.
+fn let_go(flight: &Flight) {
+    if let Some(shell) = flight.shell.upgrade() {
+        if flight.stage == Stage::Ruling {
+            shell.window.present();
+        }
+        shell.release_title();
     }
 }
 
@@ -689,6 +839,7 @@ fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect, tries: u8) {
     *st.flight.borrow_mut() = Some(Flight {
         key,
         shell: Rc::downgrade(shell),
+        stage: Stage::Placing,
         owes,
         mapped,
         tries,
@@ -757,6 +908,24 @@ fn pump(app: &Rc<App>) {
 /// A window closed.
 pub(crate) fn closed(app: &App, shell: &Rc<Shell>) {
     let st = state(app);
+    // Closed before it was on screen: what was set up for it is undone,
+    // and the adapter answers for it.
+    let waiting_key = {
+        let mut flight = st.flight.borrow_mut();
+        match flight.as_mut() {
+            Some(f) if State::is(shell, &f.shell) && f.stage != Stage::Placing => {
+                // Not to be shown any more when the answer comes.
+                f.stage = Stage::Placing;
+                Some(f.key)
+            }
+            _ => None,
+        }
+    };
+    if let Some(key) = waiting_key
+        && let Some(worker) = st.worker.borrow().as_ref()
+    {
+        worker.cancel(key);
+    }
     st.wants
         .borrow_mut()
         .retain(|(s, _, _)| !State::is(shell, s));
@@ -832,12 +1001,14 @@ pub(crate) fn on_wake(app: &Rc<App>) {
                 *st.told.borrow_mut() = Some((desktop, caps));
                 refresh_settings(app);
             }
+            Report::Ruled { key, .. } => present_held(app, key),
             Report::Placed { key, done } => {
                 let Some(flight) = st.take_flight(key) else {
                     st.forget(done.window);
                     continue;
                 };
                 answered = true;
+                let_go(&flight);
                 let (Some(shell), Some(desktop)) = (flight.shell.upgrade(), named) else {
                     st.forget(done.window);
                     if flight.owes == Owes::Layout {
@@ -864,6 +1035,7 @@ pub(crate) fn on_wake(app: &Rc<App>) {
             Report::Unplaced { key, error } => {
                 if let Some(flight) = st.take_flight(key) {
                     answered = true;
+                    let_go(&flight);
                     refuse(app, flight.owes, &flight.shell);
                     if flight.mapped && error == PlaceError::NotFound {
                         st.unsure
@@ -1166,5 +1338,30 @@ mod tests {
         assert!(unsure.failed("c", 2));
         unsure.clear();
         assert!(unsure.release().is_empty());
+    }
+
+    #[test]
+    fn a_first_title_ends_in_a_token_a_rule_can_match_as_it_is() {
+        let token = crabitty_core::jobs::new_token().expect("random bytes");
+        assert_eq!(token.len(), 32);
+        let title = first_title(&token);
+        assert!(title.starts_with(crabitty_brand::BINARY_NAME));
+        assert!(title.ends_with(&format!("-{token}")));
+        assert!(
+            title
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "{title}"
+        );
+        assert!(title.len() <= 128);
+        // Two windows never share one.
+        let other = crabitty_core::jobs::new_token().expect("random bytes");
+        assert_ne!(first_title(&other), title);
+    }
+
+    #[test]
+    fn a_window_is_held_back_no_longer_than_the_request_deadline_and_a_little() {
+        assert_eq!(RULE_WAIT, Duration::from_millis(300));
+        assert!(RULE_WAIT < LAYOUT_WAIT);
     }
 }
