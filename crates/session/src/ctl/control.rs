@@ -246,10 +246,14 @@ impl CtlError {
                 sanitize(message, MESSAGE_MAX)
             }
             Self::Closed(r) => match r {
-                ByeReason::Kicked => "the background session service closed this connection: \
-                     someone at the session disconnected this program, its token ended or was \
-                     revoked, or programs that control sessions were turned off in the settings"
-                    .into(),
+                // The farewell names no cause: someone at the session
+                // disconnected the program, its token ended or was revoked,
+                // control was turned off, or its account was taken off the
+                // list, lowered or narrowed. The user documents list them.
+                ByeReason::Kicked => {
+                    "the background session service disconnected this program from the session"
+                        .into()
+                }
                 ByeReason::SessionEnded => "the session ended".into(),
                 ByeReason::ServerExit | ByeReason::Upgrade => {
                     "the background session service stopped".into()
