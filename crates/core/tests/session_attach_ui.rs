@@ -810,7 +810,7 @@ fn end_idle_sessions_shows_only_when_one_qualifies_and_asks_once_before_ending()
         c.detail,
         "logs and api are detached and run no program. Every shell in them ends."
     );
-    assert_eq!(c.accept, "End Sessions");
+    assert_eq!(c.accept, "End sessions");
     assert!(c.destructive, "Cancel is the default");
     // Nothing is ended before the yes.
     assert!(ended("idle-host").is_empty());
@@ -847,7 +847,7 @@ fn the_end_idle_sessions_action_asks_about_the_local_daemon_and_a_no_ends_nothin
         c.detail,
         "work is detached and runs no program. Every shell in it ends."
     );
-    assert_eq!(c.accept, "End Session");
+    assert_eq!(c.accept, "End session");
     let local = || {
         connector()
             .ended

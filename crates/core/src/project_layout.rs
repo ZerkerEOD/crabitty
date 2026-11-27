@@ -54,9 +54,9 @@ pub const MAX_SHOWN_CHARS: usize = 80;
 /// The bar's first button.
 pub const OFFER_OPEN: &str = "Open";
 /// The bar's second button: the bar goes, the next start may offer again.
-pub const OFFER_LATER: &str = "Not Now";
+pub const OFFER_LATER: &str = "Not now";
 /// The bar's third button: the file is not offered again.
-pub const OFFER_NEVER: &str = "Don't Offer Here";
+pub const OFFER_NEVER: &str = "Don't offer here";
 /// The bar's second line.
 pub const OFFER_BODY: &str = "It can open windows and start programs. Nothing from it has run, \
                               and a file you have not trusted shows every program first.";

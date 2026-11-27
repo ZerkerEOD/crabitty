@@ -293,7 +293,7 @@ fn project_chain(name: &'static str, wayland: bool) {
     let trust_list = c.state().join(crabitty_config::layout_trust::STORE_FILE);
     let declined = c.state().join(DECLINED_FILE);
 
-    // 1. The bar shows and nothing opens; "Not Now" closes it.
+    // 1. The bar shows and nothing opens; "Not now" closes it.
     c.config(false, true);
     let run = c.run("later", "offer", &[("SMOKE_ANSWER", "later")]);
     offered(&mut c, &run, OFFER_LATER, false);
@@ -332,7 +332,7 @@ fn project_chain(name: &'static str, wayland: bool) {
     dialog(&mut c, &run, TRUST_CANCEL, true);
     c.line(&run, "after", "windows=1 panes=1 trusted=true bar=false");
 
-    // 6. "Don't Offer Here", then a new start: no bar.
+    // 6. "Don't offer here", then a new start: no bar.
     let run = c.run("never", "offer", &[("SMOKE_ANSWER", "never")]);
     offered(&mut c, &run, OFFER_NEVER, true);
     c.line(&run, "bar_gone", "true");

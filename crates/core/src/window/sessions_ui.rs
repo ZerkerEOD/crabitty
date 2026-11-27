@@ -704,9 +704,9 @@ impl TerminalWindow {
                 )
             },
             accept: if one {
-                "End Session".into()
+                "End session".into()
             } else {
-                "End Sessions".into()
+                "End sessions".into()
             },
             destructive: true,
         };
