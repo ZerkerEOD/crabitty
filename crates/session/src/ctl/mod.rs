@@ -203,14 +203,20 @@ fn control_main(cmd: &crabitty_core::launch::control::ControlCommand) -> ExitCod
         let _ = signal_hook::flag::register_conditional_default(SIGINT, Arc::clone(&interrupt));
         let _ = signal_hook::flag::register(SIGINT, Arc::clone(&interrupt));
     }
-    let connector = port::Live::new(false);
+    // `-H`, `--of` or `-D`: every connection goes that way, and the
+    // session and pane variables of this process, which name a pane of this
+    // machine's own daemon, name nothing there.
+    let reach = cmd.reach().clone();
+    let own = reach.is_own();
+    let connector = port::Live::reaching(reach);
     let keychain = caller_keychain();
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr();
     let mut input = std::io::stdin();
     let mut no = |_: &str| false;
     let inside = std::env::var_os(crabitty_core::env::session_variable())
-        .and_then(|v| crabitty_core::env::SessionEnv::parse(&v));
+        .and_then(|v| crabitty_core::env::SessionEnv::parse(&v))
+        .filter(|_| own);
     let mut con = run::Console {
         out: &mut out,
         err: &mut err,
@@ -223,7 +229,7 @@ fn control_main(cmd: &crabitty_core::launch::control::ControlCommand) -> ExitCod
     };
     let env = control::CtlEnv {
         keychain: keychain.as_ref(),
-        pane: control::pane_from_env(),
+        pane: control::pane_from_env().filter(|_| own),
         interrupt: &interrupt,
     };
     let code = control::run(cmd, &connector, &mut con, &env);

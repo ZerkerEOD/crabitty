@@ -14,6 +14,11 @@
 //! A token's value is never an argument: `--token-name NAME` names an entry
 //! of the OS keychain and `--token-stdin` reads one line from standard
 //! input. No flag takes the value itself.
+//!
+//! The commands of a pane reach this machine's own daemon, or with
+//! `-H HOST` the owner's daemon on a host over SSH, with `--of ACCOUNT` the
+//! sessions another account of this machine shares, or with `-D NAME` a
+//! paired host ([`Reach`]); each is checked as `attach` checks it.
 
 use std::fmt;
 
@@ -24,7 +29,7 @@ use crabitty_session_proto::control::{
 use crabitty_session_proto::ids::Instance;
 use crabitty_session_proto::text::is_session_name;
 
-use super::{ArgsError, Words};
+use super::{ArgsError, PairedVia, Words};
 
 /// Most bytes standard input may give `send -`.
 pub const SEND_STDIN_MAX: usize = 64 << 10;
@@ -341,6 +346,36 @@ pub fn parse_rights(s: &str) -> Result<Rights, String> {
 
 // ------------------------------------------------------------- commands
 
+/// Which daemon a command of a pane reaches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Reach {
+    /// This machine's own daemon (the session variable and pane of this
+    /// process name a pane there).
+    #[default]
+    Own,
+    /// `-H HOST`: the owner's daemon on a host, over SSH.
+    Host(String),
+    /// `--of ACCOUNT`: the sessions another account of this machine shares
+    /// with this one, through its shared socket.
+    Of(String),
+    /// `-D NAME [--via direct|hosted]`: a paired host, through this
+    /// machine's daemon.
+    Paired {
+        /// The paired host's name.
+        name: String,
+        /// `--via`.
+        via: Option<PairedVia>,
+    },
+}
+
+impl Reach {
+    /// This machine's own daemon.
+    #[must_use]
+    pub const fn is_own(&self) -> bool {
+        matches!(self, Self::Own)
+    }
+}
+
 /// Where a command reads its token from (never an argument, never the
 /// environment).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -366,6 +401,8 @@ pub enum SendText {
 pub struct SendArgs {
     /// `-t`.
     pub target: Option<Target>,
+    /// `-H`, `--of` or `-D`.
+    pub reach: Reach,
     /// `--paste`.
     pub paste: bool,
     /// `--hex`.
@@ -403,6 +440,8 @@ pub enum CaptureSel {
 pub struct CaptureArgs {
     /// `-t`.
     pub target: Option<Target>,
+    /// `-H`, `--of` or `-D`.
+    pub reach: Reach,
     /// Which rows.
     pub what: CaptureSel,
     /// `--join`: wrapped rows are printed as one line.
@@ -418,6 +457,8 @@ pub struct CaptureArgs {
 pub struct WaitArgs {
     /// `-t`.
     pub target: Option<Target>,
+    /// `-H`, `--of` or `-D`.
+    pub reach: Reach,
     /// `--prompt`.
     pub prompt: bool,
     /// `--ended`: the next command that ends.
@@ -452,6 +493,8 @@ pub enum RunOutput {
 pub struct RunArgs {
     /// `-t`.
     pub target: Option<Target>,
+    /// `-H`, `--of` or `-D`.
+    pub reach: Reach,
     /// `--timeout DUR`, milliseconds.
     pub timeout_ms: u64,
     /// The output asked for.
@@ -482,6 +525,8 @@ pub enum WatchFrom {
 pub struct WatchArgs {
     /// `-t`.
     pub target: Option<Target>,
+    /// `-H`, `--of` or `-D`.
+    pub reach: Reach,
     /// Follow the rows.
     pub rows: bool,
     /// Follow the events.
@@ -497,6 +542,8 @@ pub struct WatchArgs {
 pub struct CommandsArgs {
     /// `-t`.
     pub target: Option<Target>,
+    /// `-H`, `--of` or `-D`.
+    pub reach: Reach,
     /// `--after ID`.
     pub after: u64,
     /// `--max N`.
@@ -548,6 +595,8 @@ pub struct McpArgs {
     /// `--token-name NAME`: the OS keychain's entry of the token to open
     /// with.
     pub token: Option<String>,
+    /// `-H`, `--of` or `-D`: every connection of the server goes this way.
+    pub reach: Reach,
 }
 
 /// A command of the control API.
@@ -586,6 +635,22 @@ impl ControlCommand {
             Self::Mcp(_) => "mcp",
         }
     }
+
+    /// The daemon the command reaches (`token` always this machine's).
+    #[must_use]
+    pub fn reach(&self) -> &Reach {
+        const OWN: &Reach = &Reach::Own;
+        match self {
+            Self::Send(a) => &a.reach,
+            Self::Capture(a) => &a.reach,
+            Self::Wait(a) => &a.reach,
+            Self::Run(a) => &a.reach,
+            Self::Watch(a) => &a.reach,
+            Self::Commands(a) => &a.reach,
+            Self::Mcp(a) => &a.reach,
+            Self::Token(_) => OWN,
+        }
+    }
 }
 
 /// The words of the control API's commands.
@@ -597,17 +662,108 @@ fn usage(m: impl Into<String>) -> ArgsError {
     ArgsError(m.into())
 }
 
-/// The options every command of a pane shares: `-t` and the token.
+/// `-H`, `--of`, `-D` and `--via` as given, checked as `attach` checks
+/// them; [`Ways::reach`] says which daemon they name.
+#[derive(Default)]
+struct Ways {
+    host: Option<String>,
+    of: Option<String>,
+    paired: Option<String>,
+    via: Option<PairedVia>,
+}
+
+impl Ways {
+    /// Takes `a` when it is one of these options.
+    fn take(&mut self, a: &str, w: &mut Words<'_>) -> Result<bool, ArgsError> {
+        match a {
+            "-H" => self.host = w.host()?,
+            "--of" => self.of = Some(w.owner()?),
+            "-D" => {
+                let n = w.value("-D")?;
+                super::check_paired(&n).map_err(|e| usage(format!("{}: {}", w.cmd, e.0)))?;
+                self.paired = Some(n);
+            }
+            "--via" => {
+                let v = w.value("--via")?;
+                self.via =
+                    Some(PairedVia::from_word(&v).ok_or_else(|| {
+                        usage(format!("{}: --via {v:?}: direct or hosted", w.cmd))
+                    })?);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The daemon named, after the same exclusions as `attach`'s.
+    fn reach(self, cmd: &str) -> Result<Reach, ArgsError> {
+        if self.of.is_some() {
+            if self.host.is_some() {
+                return Err(usage(format!("{cmd}: --of and -H exclude each other")));
+            }
+            if self.paired.is_some() || self.via.is_some() {
+                return Err(usage(format!("{cmd}: --of and -D exclude each other")));
+            }
+        }
+        if self.paired.is_some() && self.host.is_some() {
+            return Err(usage(format!("{cmd}: -D and -H exclude each other")));
+        }
+        if self.via.is_some() && self.paired.is_none() {
+            return Err(usage(format!("{cmd}: --via needs -D NAME")));
+        }
+        Ok(match (self.host, self.of, self.paired) {
+            (Some(h), _, _) => Reach::Host(h),
+            (_, Some(o), _) => Reach::Of(o),
+            (_, _, Some(name)) => Reach::Paired {
+                name,
+                via: self.via,
+            },
+            _ => Reach::Own,
+        })
+    }
+}
+
+/// A token belongs to the daemon that minted it and is the owner's: with
+/// `--of` none is used, and with `-H` or `-D` this machine's keychain names
+/// none of the far daemon's.
+fn token_for(cmd: &str, reach: &Reach, token: Option<&TokenSource>) -> Result<(), ArgsError> {
+    match (reach, token) {
+        (Reach::Of(_), Some(_)) => Err(usage(format!(
+            "{cmd}: tokens are for your own sessions; another account's sessions take none"
+        ))),
+        (Reach::Host(_) | Reach::Paired { .. }, Some(TokenSource::Keychain(_))) => {
+            Err(usage(format!(
+                "{cmd}: --token-name names a token of this computer's background session service; \
+                 a token of another host is given with --token-stdin"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The options every command of a pane shares: `-t`, the token and the
+/// way to the daemon.
 #[derive(Default)]
 struct Common {
     target: Option<Target>,
     token: Option<TokenSource>,
     json: bool,
+    ways: Ways,
 }
 
 impl Common {
+    /// The daemon the command reaches, with the token rules of [`token_for`].
+    fn reach(&mut self, cmd: &str) -> Result<Reach, ArgsError> {
+        let reach = std::mem::take(&mut self.ways).reach(cmd)?;
+        token_for(cmd, &reach, self.token.as_ref())?;
+        Ok(reach)
+    }
+
     /// Takes `a` when it is one of the shared options.
     fn take(&mut self, a: &str, w: &mut Words<'_>) -> Result<bool, ArgsError> {
+        if self.ways.take(a, w)? {
+            return Ok(true);
+        }
         match a {
             "-t" => {
                 let t = w.value("-t")?;
@@ -701,8 +857,13 @@ pub(super) fn parse(cmd: &'static str, w: &mut Words<'_>) -> Result<ControlComma
 fn parse_mcp(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
     let mut a = McpArgs::default();
     let mut rights = false;
+    let mut ways = Ways::default();
     while let Some(word) = w.next() {
-        match word?.as_str() {
+        let word = word?;
+        if ways.take(&word, w)? {
+            continue;
+        }
+        match word.as_str() {
             "-t" => {
                 let s = w.value("-t")?;
                 if !is_session_name(&s) {
@@ -742,6 +903,12 @@ fn parse_mcp(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             o => return Err(w.unknown(o)),
         }
     }
+    a.reach = ways.reach(w.cmd)?;
+    token_for(
+        w.cmd,
+        &a.reach,
+        a.token.clone().map(TokenSource::Keychain).as_ref(),
+    )?;
     Ok(ControlCommand::Mcp(a))
 }
 
@@ -822,8 +989,10 @@ fn parse_send(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
         }
         SendText::Bytes(bytes)
     };
+    let reach = c.reach(w.cmd)?;
     Ok(ControlCommand::Send(SendArgs {
         target: c.target,
+        reach,
         paste,
         hex,
         enter,
@@ -877,8 +1046,10 @@ fn parse_capture(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             ));
         }
     }
+    let reach = c.reach(w.cmd)?;
     Ok(ControlCommand::Capture(CaptureArgs {
         target: c.target,
+        reach,
         what: what.unwrap_or(CaptureSel::Screen),
         join,
         json: c.json,
@@ -890,6 +1061,7 @@ fn parse_wait(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
     let mut c = Common::default();
     let mut a_ = WaitArgs {
         target: None,
+        reach: Reach::Own,
         prompt: false,
         ended: false,
         text: None,
@@ -949,6 +1121,7 @@ fn parse_wait(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             "wait needs at least one of --prompt, --ended, --text, --silence and --exit",
         ));
     }
+    a_.reach = c.reach(w.cmd)?;
     a_.target = c.target;
     a_.json = c.json;
     a_.token = c.token;
@@ -1018,8 +1191,10 @@ fn parse_run(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             "run: the command line is one line, without control characters",
         ));
     }
+    let reach = c.reach(w.cmd)?;
     Ok(ControlCommand::Run(RunArgs {
         target: c.target,
+        reach,
         timeout_ms: timeout.unwrap_or(TIMEOUT_DEFAULT_MS),
         output: output.unwrap_or(RunOutput::Default),
         no_pass,
@@ -1061,6 +1236,16 @@ fn parse_watch(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
     if !c.json {
         return Err(usage("watch prints JSON lines only: add --json"));
     }
+    let reach = c.reach(w.cmd)?;
+    // Another account is sent no events: its watch follows the rows.
+    if matches!(reach, Reach::Of(_)) {
+        if events {
+            return Err(usage(
+                "watch: --events is not available for another account's sessions; use --rows",
+            ));
+        }
+        rows = true;
+    }
     if !rows && !events {
         rows = true;
         events = true;
@@ -1070,6 +1255,7 @@ fn parse_watch(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
     }
     Ok(ControlCommand::Watch(WatchArgs {
         target: c.target,
+        reach,
         rows,
         events,
         from: from.unwrap_or(WatchFrom::Now),
@@ -1103,8 +1289,10 @@ fn parse_commands(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             o => return Err(w.unknown(o)),
         }
     }
+    let reach = c.reach(w.cmd)?;
     Ok(ControlCommand::Commands(CommandsArgs {
         target: c.target,
+        reach,
         after: after.unwrap_or(0),
         max: max.unwrap_or(COMMANDS_MAX),
         json: c.json,
@@ -1446,6 +1634,117 @@ mod tests {
     }
 
     #[test]
+    fn the_ways_to_a_daemon_are_checked_as_attach_checks_them() {
+        let reach = |w: &[&str]| cmd(w).map(|c| c.reach().clone());
+        for c in ["send", "run"] {
+            assert_eq!(
+                reach(&[c, "-H", "box", "-t", "work", "x"]),
+                Ok(Reach::Host("box".into()))
+            );
+            assert_eq!(
+                reach(&[c, "--of", "dana", "x"]),
+                Ok(Reach::Of("dana".into()))
+            );
+            assert_eq!(
+                reach(&[c, "-D", "build box", "--via", "hosted", "x"]),
+                Ok(Reach::Paired {
+                    name: "build box".into(),
+                    via: Some(PairedVia::Hosted)
+                })
+            );
+            assert_eq!(reach(&[c, "x"]), Ok(Reach::Own));
+            // Once the text started, -H is text.
+            let got = cmd(&[c, "x", "-H", "box"]).unwrap();
+            assert_eq!(got.reach(), &Reach::Own);
+        }
+        for c in ["capture", "commands"] {
+            assert_eq!(reach(&[c, "--of", "#1001"]), Ok(Reach::Of("#1001".into())));
+        }
+        assert_eq!(
+            reach(&["wait", "-H", "box", "--prompt"]),
+            Ok(Reach::Host("box".into()))
+        );
+        let Ok(ControlCommand::Mcp(m)) = cmd(&["mcp", "-H", "box", "-t", "work"]) else {
+            panic!()
+        };
+        assert_eq!(m.reach, Reach::Host("box".into()));
+        assert_eq!(m.session.as_deref(), Some("work"));
+        // `token` is this machine's only.
+        assert!(cmd(&["token", "ls", "-H", "box"]).is_err());
+        for (words, want) in [
+            // The alias and account checks of `attach`.
+            (&["send", "-H", "-oProxyCommand=x", "y"][..], "-H"),
+            (&["send", "-H", "a b", "y"], "-H"),
+            (&["capture", "--of", "1001"], "--of"),
+            (&["capture", "--of", "-x"], "--of"),
+            (&["capture", "-D", ""], "-D"),
+            (&["capture", "--via", "sideways"], "--via"),
+            // Its exclusions, in its words.
+            (
+                &["send", "--of", "dana", "-H", "box", "x"],
+                "--of and -H exclude each other",
+            ),
+            (
+                &["capture", "-H", "box", "--of", "dana"],
+                "--of and -H exclude each other",
+            ),
+            (
+                &["capture", "--of", "dana", "-D", "p"],
+                "--of and -D exclude each other",
+            ),
+            (
+                &["capture", "-D", "p", "-H", "box"],
+                "-D and -H exclude each other",
+            ),
+            (&["capture", "--via", "direct"], "--via needs -D NAME"),
+            (
+                &["mcp", "--of", "dana", "-H", "box"],
+                "--of and -H exclude each other",
+            ),
+            // Tokens: none with --of; no keychain name with -H or -D.
+            (
+                &["capture", "--of", "dana", "--token-stdin"],
+                "another account",
+            ),
+            (
+                &["capture", "--of", "dana", "--token-name", "ci"],
+                "another account",
+            ),
+            (
+                &["capture", "-H", "box", "--token-name", "ci"],
+                "--token-stdin",
+            ),
+            (
+                &["capture", "-D", "p", "--token-name", "ci"],
+                "--token-stdin",
+            ),
+            (&["mcp", "-H", "box", "--token-name", "ci"], "--token-stdin"),
+            (
+                &["mcp", "--of", "dana", "--token-name", "ci"],
+                "another account",
+            ),
+            // Another account is sent no events.
+            (
+                &["watch", "--of", "dana", "--events", "--json"],
+                "--events is not available",
+            ),
+        ] {
+            let e = cmd(words).expect_err(&format!("{words:?}"));
+            assert!(e.contains(want), "{words:?}: {e}");
+        }
+        // A far token on standard input is the person's own choice.
+        let Ok(ControlCommand::Capture(c)) = cmd(&["capture", "-H", "box", "--token-stdin"]) else {
+            panic!()
+        };
+        assert_eq!(c.token, Some(TokenSource::Stdin));
+        // Another account's watch follows the rows.
+        let Ok(ControlCommand::Watch(w)) = cmd(&["watch", "--of", "dana", "--json"]) else {
+            panic!()
+        };
+        assert!(w.rows && !w.events);
+    }
+
+    #[test]
     fn send_words() {
         let ControlCommand::Send(s) = cmd(&["send", "-t", "w:1.2", "echo", "hi"]).unwrap() else {
             unreachable!()
@@ -1706,6 +2005,7 @@ mod tests {
                 session: Some("work".into()),
                 rights: Rights(Rights::READ_HISTORY),
                 token: Some("agent".into()),
+                reach: Reach::Own,
             }))
         );
         assert_eq!(

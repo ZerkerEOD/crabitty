@@ -169,6 +169,78 @@ fn log_verifies_with(root: &Root, want: &[&str]) {
     assert_eq!(v.code, 0, "{v}");
 }
 
+// ----------------------------------------------------------- over SSH
+
+/// The owner over SSH: `run`, `send` and `capture` with `-H` reach the
+/// host's daemon through the tests' stand-in for `ssh` (the bridge of this
+/// root), `run` passes the command's status, the person's client sees a
+/// program "over SSH" and the access log records it so. A host alias that
+/// is not one, and `-H` with `--of`, are usage errors; a host that refuses
+/// is a transport failure.
+#[test]
+fn the_commands_reach_the_owners_daemon_over_ssh() {
+    needs_tools!();
+    let Some(root) = bash_root("stream_checks::the_commands_reach_the_owners_daemon_over_ssh")
+    else {
+        return;
+    };
+    let mut c = bash_client(&root);
+    let far = ["-H", "testhost", "-t", "work"];
+    let with = |words: &[&'static str]| -> Vec<&'static str> {
+        let mut v = vec![words[0]];
+        v.extend_from_slice(&far);
+        v.extend_from_slice(&words[1..]);
+        v
+    };
+    let r = run_at_prompt(&root, &mut c, &with(&["run", "false"]));
+    assert_eq!(r.code, 1, "{r}");
+    let r = run_at_prompt(&root, &mut c, &with(&["run", "--json", "true"]));
+    assert_eq!(r.code, 0, "{r}");
+    assert_eq!(json(&r)["exit_code"], 0, "{r}");
+    let r = run_at_prompt(
+        &root,
+        &mut c,
+        &with(&["send", "--json", "--enter", "echo far-$((6*7))"]),
+    );
+    assert_eq!(r.code, 0, "{r}");
+    root.wait_until("the far command's output", || {
+        let r = root.ctl(&with(&["capture", "--json"]));
+        r.code == 0 && rows(&json(&r)).iter().any(|l| l.contains("far-42"))
+    });
+    let log = std::fs::read_to_string(root.dir.join("ssh.log")).unwrap_or_default();
+    assert!(log.contains("-- testhost"), "{log}");
+    // The person saw a program that came over SSH.
+    c.pump();
+    assert!(
+        c.controls
+            .iter()
+            .flatten()
+            .any(|m| m.transport == crabitty_core::session::ControlTransport::Ssh),
+        "{:?}",
+        c.controls
+    );
+    // The access log has the writes with the transport, and verifies.
+    log_verifies_with(&root, &["control_send", "control_run"]);
+    let ssh_send = root.find("access.log").iter().any(|f| {
+        std::fs::read_to_string(f).is_ok_and(|s| {
+            s.lines().any(|l| {
+                l.contains("\"action\":\"control_send\"") && l.contains("\"transport\":\"ssh\"")
+            })
+        })
+    });
+    assert!(ssh_send);
+    // Usage errors, and a host that refuses.
+    for (args, code) in [
+        (&["send", "-H", "-oProxyCommand=x", "x"][..], 2),
+        (&["capture", "-H", "testhost", "--of", "dana"], 2),
+        (&["capture", "-H", "testhost", "--token-name", "ci"], 2),
+        (&["capture", "-H", "down", "-t", "work"], 6),
+    ] {
+        let r = root.ctl(args);
+        assert_eq!(r.code, code, "{r}");
+    }
+}
+
 // ------------------------------------------------------------------ run
 
 /// `run` passes the command's own status (`false` 1, `true` 0) and with

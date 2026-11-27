@@ -117,12 +117,21 @@ static PRINTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Runs `words` against the daemon at `socket`.
 pub(super) fn ctl_at(socket: &Path, words: &[&str], stdin: &[u8], keys: &Keys) -> Ran {
+    ctl_with(&Live::at(socket), words, stdin, keys)
+}
+
+/// Runs `words` through `connector`.
+pub(super) fn ctl_with(
+    connector: &dyn super::port::Connector,
+    words: &[&str],
+    stdin: &[u8],
+    keys: &Keys,
+) -> Ran {
     let args: Vec<OsString> = words.iter().map(Into::into).collect();
     let cmd = match parse_session_command(&args) {
         Some(Ok(SessionCommand::Control(c))) => c,
         other => panic!("{words:?}: {other:?}"),
     };
-    let connector = Live::at(socket);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut input = stdin;
     let mut no = |_: &str| false;
@@ -142,7 +151,7 @@ pub(super) fn ctl_at(socket: &Path, words: &[&str], stdin: &[u8], keys: &Keys) -
         pane: None,
         interrupt: &flag,
     };
-    let code = control::run(&cmd, &connector, &mut con, &env);
+    let code = control::run(&cmd, connector, &mut con, &env);
     let r = Ran {
         code,
         out: String::from_utf8_lossy(&out).into_owned(),
@@ -170,6 +179,80 @@ fn spawn(
         let w: Vec<&str> = words.iter().map(String::as_str).collect();
         ctl_at(&socket, &w, &stdin, &keys)
     })
+}
+
+// ------------------------------------------------- another account
+
+/// A connection of another account to a test daemon, as a call port: the
+/// daemon's actor itself with no socket between (one account's socket
+/// cannot be reached as another account in a test). Its features are the
+/// ones a guest's hello ends with.
+pub(super) struct GuestPort(TestConn);
+
+impl super::control::CallPort for GuestPort {
+    fn send(&mut self, m: ControlMsg) -> Result<(), crabitty_session_client::ClientError> {
+        self.0.send(m);
+        Ok(())
+    }
+    fn next(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Option<ControlMsg>, crabitty_session_client::ClientError> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        Ok(self.0.recv_control(left))
+    }
+    fn features(&self) -> u64 {
+        crabitty_session_proto::features::OFFERED & crabitty_sessiond::conn::GUEST_FEATURES
+    }
+    fn daemon_epoch(&self) -> u64 {
+        0
+    }
+}
+
+/// Connections of accounts on the owner's list, made beforehand (each one
+/// is an account of its own with an entry of `role` for `sessions`), one
+/// for each connection a command or the MCP server opens.
+pub(super) struct Guests(Mutex<std::collections::VecDeque<TestConn>>);
+
+impl Guests {
+    pub(super) fn new(
+        td: &TestDaemon,
+        role: crabitty_session_proto::msg::Role,
+        sessions: &[&str],
+        n: usize,
+    ) -> Self {
+        let conns = (0..n)
+            .map(|_| td.connect_guest(crabitty_session_proto::msg::ClientKind::Ctl, role, sessions))
+            .collect();
+        Self(Mutex::new(conns))
+    }
+}
+
+impl super::port::Connector for Guests {
+    fn connect(
+        &self,
+        _: Option<&str>,
+        _: Option<&Path>,
+        _: bool,
+    ) -> Result<Box<dyn super::port::Port>, crabitty_session_client::ClientError> {
+        Err(crabitty_session_client::ClientError::Unsupported("guests"))
+    }
+    fn local_endpoint(&self) -> Option<PathBuf> {
+        None
+    }
+    fn calls(
+        &self,
+        _: Option<&Path>,
+        _: u64,
+    ) -> Result<Box<dyn super::control::CallPort>, crabitty_session_client::ClientError> {
+        let c = self
+            .0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("a guest connection left");
+        Ok(Box::new(GuestPort(c)))
+    }
 }
 
 pub(super) fn eventually(what: &str, f: impl Fn() -> bool) {
@@ -1474,4 +1557,90 @@ mod scripted {
         fields.sort_unstable();
         assert_eq!(fields, ["pane", "v", "written"], "{r}");
     }
+}
+
+// ------------------------------------------------- another account's script
+
+/// A read-write account on the owner's list types and runs through the
+/// commands on its sessions; the exit status of `run` is the command's.
+#[test]
+fn a_read_write_account_sends_and_runs_with_of() {
+    use crabitty_session_proto::msg::Role;
+    let td = daemon("");
+    let owner = td.connect();
+    let p = session(&owner, "work");
+    let keys = Arc::new(Keys::default());
+    let g = Guests::new(&td, Role::ReadWrite, &["work"], 4);
+    let r = ctl_with(
+        &g,
+        &["send", "--of", "dana", "-t", "work", "--json", "ls"],
+        b"",
+        &keys,
+    );
+    assert_eq!(r.code, 0, "{r}");
+    assert_eq!(valid(super::send::SCHEMA, &r.out)["written"], 2);
+    eventually("the bytes at the pane", || td.scripts().written(p) == b"ls");
+    shell(&td, p, "work");
+    let shell_side = shell_answers(td.scripts().clone(), p, "false", "", 1);
+    let r = ctl_with(
+        &g,
+        &["run", "--of", "dana", "-t", "work", "false"],
+        b"",
+        &keys,
+    );
+    shell_side.join().unwrap();
+    assert_eq!(r.code, 1, "{r}");
+}
+
+/// A read-only account reads (capture, wait, commands) and is refused
+/// `send` and `run` with the sentence for its role; nothing is typed.
+#[test]
+fn a_read_only_account_reads_and_is_refused_typing_with_of() {
+    use crabitty_session_proto::msg::Role;
+    let td = daemon("");
+    let owner = td.connect();
+    let p = session(&owner, "work");
+    shell(&td, p, "work");
+    let keys = Arc::new(Keys::default());
+    let g = Guests::new(&td, Role::ReadOnly, &["work"], 8);
+    for words in [
+        &["capture", "--of", "dana", "-t", "work", "--json"][..],
+        &["commands", "--of", "dana", "-t", "work", "--json"],
+        &[
+            "wait",
+            "--of",
+            "dana",
+            "-t",
+            "work",
+            "--prompt",
+            "--timeout",
+            "2s",
+        ],
+    ] {
+        let r = ctl_with(&g, words, b"", &keys);
+        assert_eq!(r.code, 0, "{words:?}: {r}");
+    }
+    let typed = td.scripts().written(p).len();
+    for words in [
+        &["send", "--of", "dana", "-t", "work", "x"][..],
+        &["run", "--of", "dana", "-t", "work", "ls"],
+    ] {
+        let r = ctl_with(&g, words, b"", &keys);
+        assert_eq!(r.code, exit_code::REFUSED, "{words:?}: {r}");
+        assert!(
+            r.err
+                .contains("this account may only read the owner's sessions"),
+            "{r}"
+        );
+    }
+    assert_eq!(td.scripts().written(p).len(), typed);
+    // A session outside its entry answers as one that does not exist.
+    let _ = detached(&td, "build");
+    let a = ctl_with(&g, &["capture", "--of", "dana", "-t", "build"], b"", &keys);
+    let b = ctl_with(&g, &["capture", "--of", "dana", "-t", "nosuch"], b"", &keys);
+    assert_eq!(
+        (a.code, b.code),
+        (exit_code::NO_SESSION, exit_code::NO_SESSION)
+    );
+    assert_eq!(a.err.replace("build", "X"), b.err.replace("nosuch", "X"));
 }

@@ -171,3 +171,79 @@ fn the_launchers_mcp_speaks_json_rpc_only_and_ends_with_its_input() {
     assert!(err.contains("standard input ended"), "{err}");
     assert!(err.contains("session_list: ok"), "{err}");
 }
+
+/// `mcp -H HOST`: every tool goes over SSH (the tests' stand-in for
+/// `ssh` runs the bridge of this root), reads and types, and the access
+/// log records the write as one that came over SSH.
+#[test]
+fn the_launchers_mcp_reaches_a_host_over_ssh() {
+    needs_tools!();
+    let launcher = support::session_binary()
+        .parent()
+        .unwrap()
+        .join(crabitty_brand::BINARY_NAME);
+    if !launcher.is_file() {
+        eprintln!("skipping: {} is not built", launcher.display());
+        return;
+    }
+    let mut root = Root::new("");
+    root.start_daemon();
+    let made = root.ctl(&["new", "-s", "work", "-d"]);
+    assert_eq!(made.code, 0, "{made}");
+    let mut child = std::process::Command::new(&launcher)
+        .env_clear()
+        .envs(root.env())
+        .args(["mcp", "-H", "testhost"])
+        .current_dir(root.dir.join("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut r = BufReader::new(stdout);
+        loop {
+            let mut l = String::new();
+            match r.read_line(&mut l) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    let _ = tx.send(l);
+                }
+            }
+        }
+    });
+    let mut ask = |id: u32, name: &str, args: &str| -> serde_json::Value {
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{name}","arguments":{args},"_meta":{META}}}}}"#
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+        let l = rx.recv_timeout(Duration::from_secs(30)).expect("an answer");
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["id"], id, "{l}");
+        v
+    };
+    let c = ask(1, "pane_capture", r#"{"target":"work"}"#);
+    assert_eq!(c["result"]["isError"], false, "{c}");
+    let e = ask(2, "pane_send", r#"{"target":"work","text":"ls"}"#);
+    assert_eq!(e["result"]["isError"], false, "{e}");
+    assert_eq!(e["result"]["structuredContent"]["written"], 2, "{e}");
+    drop(ask);
+    drop(stdin);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    let log = std::fs::read_to_string(root.dir.join("ssh.log")).unwrap_or_default();
+    assert!(log.contains("-- testhost"), "{log}");
+    root.wait_until("the write in the access log", || {
+        root.find("access.log").iter().any(|f| {
+            std::fs::read_to_string(f).is_ok_and(|s| {
+                s.lines().any(|l| {
+                    l.contains("\"action\":\"control_send\"") && l.contains("\"transport\":\"ssh\"")
+                })
+            })
+        })
+    });
+}
