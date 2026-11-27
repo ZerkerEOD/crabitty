@@ -76,7 +76,7 @@ fn hostile_texts_in_the_hello_are_sanitised() {
 fn every_refusal_reason_fails_the_open_with_its_text() {
     for (reason, want) in [
         (RefuseReason::Version, "no common protocol version"),
-        (RefuseReason::SavedState, "update the client"),
+        (RefuseReason::SavedState, "update this program"),
         (RefuseReason::Limit, "limit"),
         (RefuseReason::ShuttingDown, "shutting down"),
         (RefuseReason::Forbidden, "not allowed"),

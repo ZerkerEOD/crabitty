@@ -1769,6 +1769,9 @@ mod tests {
         );
         assert_eq!(Feature::of(&ControlMsg::SyncStatus), Some(Feature::Sync));
         assert_eq!(Feature::of(&ControlMsg::ListProfiles), None);
-        assert!(Feature::Sync.not_granted().contains("SYNC"));
+        assert_eq!(
+            Feature::Sync.not_granted(),
+            "the background session service does not offer settings sync"
+        );
     }
 }
