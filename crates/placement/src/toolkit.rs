@@ -38,11 +38,7 @@ impl Placer for Toolkit {
     }
 
     fn before_show(&mut self, w: &Expect, _want: &Placement) -> Result<Ticket, PlaceError> {
-        Ok(Ticket {
-            since: w.since,
-            mapped: w.mapped,
-            rule: None,
-        })
+        Ok(Ticket::of(w))
     }
 
     /// Answers at once. A wanted workspace, a wanted floating state and a

@@ -38,7 +38,7 @@ use crabitty_core::window_restore::Place;
 use crabitty_core::{DesktopPlace, TerminalWindow, Waker};
 use crabitty_placement::{
     self as engine, BIND_WAIT, Caps, Desktop, DesktopKind, Env, Expect, Facts, Handle, Limit, Part,
-    Placement, Report, SetWhen, What, Worker, Workspace, X11Calls,
+    PlaceError, Placement, Report, SetWhen, What, Worker, Workspace, X11Calls,
 };
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
@@ -58,6 +58,51 @@ const ANSWER_WAIT: Duration = BIND_WAIT.saturating_add(Duration::from_secs(3));
 /// that comes later is not waited for, and the place is then reported as
 /// not applied.
 pub(crate) const LAYOUT_WAIT: Duration = BIND_WAIT.saturating_add(Duration::from_millis(500));
+
+/// How many times in all a window that is on screen already is handed to
+/// the adapter when the adapter cannot tell it apart from another.
+const MAX_TRIES: u8 = 4;
+
+/// Windows on screen already that the adapter could not tell apart, with
+/// how many tries each has had. They are tried again when that can have
+/// changed: after another window of this process was bound or closed.
+/// No timer: a window whose tries are spent stays unbound.
+#[derive(Debug)]
+struct Unsure<T> {
+    list: Vec<(T, u8)>,
+}
+
+impl<T> Default for Unsure<T> {
+    fn default() -> Self {
+        Self { list: Vec::new() }
+    }
+}
+
+impl<T> Unsure<T> {
+    /// A try of `who` failed; `tries` counts the tries so far, this one
+    /// included. `false`: no try is left and it is not kept.
+    fn failed(&mut self, who: T, tries: u8) -> bool {
+        if tries >= MAX_TRIES {
+            return false;
+        }
+        self.list.push((who, tries));
+        true
+    }
+
+    /// Everything kept, to be tried again, and the list empty.
+    fn release(&mut self) -> Vec<(T, u8)> {
+        std::mem::take(&mut self.list)
+    }
+
+    /// Drops what `gone` says is gone.
+    fn drop_where(&mut self, gone: impl Fn(&T) -> bool) {
+        self.list.retain(|(t, _)| !gone(t));
+    }
+
+    fn clear(&mut self) {
+        self.list.clear();
+    }
+}
 
 /// Who hears what became of the place a window was to get.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +146,10 @@ struct Flight {
     shell: Weak<Shell>,
     /// Who hears what the desktop did for it.
     owes: Owes,
+    /// The window was on screen already when it was handed over.
+    mapped: bool,
+    /// How many times it has been handed over, this time included.
+    tries: u8,
 }
 
 /// The process's part of placement (one per [`App`]).
@@ -115,8 +164,11 @@ pub(crate) struct State {
     told: RefCell<Option<(Desktop, Caps)>>,
     next_key: Cell<u64>,
     flight: RefCell<Option<Flight>>,
-    /// Windows that are on screen and wait for their turn.
-    waiting: RefCell<VecDeque<Weak<Shell>>>,
+    /// Windows that are on screen and wait for their turn, with the tries
+    /// each has had.
+    waiting: RefCell<VecDeque<(Weak<Shell>, u8)>>,
+    /// Windows on screen the adapter could not tell apart.
+    unsure: RefCell<Unsure<Weak<Shell>>>,
     /// The windows the adapter has found.
     bound: RefCell<Vec<(Handle, Weak<Shell>)>>,
     /// Where windows that are not found yet should go, and who asked.
@@ -133,7 +185,11 @@ impl State {
     /// Whether `shell` is found already, or is waiting to be.
     fn knows(&self, shell: &Rc<Shell>) -> bool {
         self.bound.borrow().iter().any(|(_, s)| Self::is(shell, s))
-            || self.waiting.borrow().iter().any(|s| Self::is(shell, s))
+            || self
+                .waiting
+                .borrow()
+                .iter()
+                .any(|(s, _)| Self::is(shell, s))
             || self
                 .flight
                 .borrow()
@@ -169,6 +225,12 @@ impl State {
         if let Some(worker) = self.worker.borrow().as_ref() {
             worker.forget(window);
         }
+    }
+
+    /// The windows the adapter could not tell apart wait for another try.
+    fn try_unsure_again(&self) {
+        let again = self.unsure.borrow_mut().release();
+        self.waiting.borrow_mut().extend(again);
     }
 }
 
@@ -317,7 +379,7 @@ fn start(app: &Rc<App>) {
             let mapped = app.shells().into_iter().filter(|s| s.window.is_mapped());
             st.waiting
                 .borrow_mut()
-                .extend(mapped.map(|s| Rc::downgrade(&s)));
+                .extend(mapped.map(|s| (Rc::downgrade(&s), 0)));
             pump(app);
         }
         Err(_) => give_up(app, desktop),
@@ -342,6 +404,7 @@ fn drop_adapter(app: &Rc<App>) {
         return;
     }
     st.waiting.borrow_mut().clear();
+    st.unsure.borrow_mut().clear();
     st.bound.borrow_mut().clear();
     let flight = st.flight.borrow_mut().take();
     if let Some(flight) = flight {
@@ -360,6 +423,7 @@ pub(crate) fn stop(app: &App) {
     st.worker.borrow_mut().take();
     st.flight.borrow_mut().take();
     st.waiting.borrow_mut().clear();
+    st.unsure.borrow_mut().clear();
     st.bound.borrow_mut().clear();
     st.wants.borrow_mut().clear();
 }
@@ -571,7 +635,7 @@ fn shown(shell: &Rc<Shell>) {
         return;
     }
     if st.flight.borrow().is_some() {
-        st.waiting.borrow_mut().push_back(Rc::downgrade(shell));
+        st.waiting.borrow_mut().push_back((Rc::downgrade(shell), 0));
     } else {
         let xid = x11_id(&shell.window);
         send(
@@ -581,6 +645,7 @@ fn shown(shell: &Rc<Shell>) {
                 xid,
                 ..Expect::now()
             },
+            1,
         );
     }
 }
@@ -604,7 +669,8 @@ fn placement_of(place: Place) -> Placement {
     }
 }
 
-fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect) {
+/// Hands `shell` to the adapter; `tries` counts this time.
+fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect, tries: u8) {
     let st = state(app);
     let (want, owes) = match st.take_want(shell) {
         Some((place, owes)) => (placement_of(place), owes),
@@ -612,6 +678,7 @@ fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect) {
     };
     let key = st.next_key.get() + 1;
     st.next_key.set(key);
+    let mapped = expect.mapped;
     match st.worker.borrow().as_ref() {
         Some(worker) => worker.place(key, expect, want),
         None => return,
@@ -620,6 +687,8 @@ fn send(app: &Rc<App>, shell: &Rc<Shell>, expect: Expect) {
         key,
         shell: Rc::downgrade(shell),
         owes,
+        mapped,
+        tries,
     });
     let weak = Rc::downgrade(app);
     glib::timeout_add_local_once(ANSWER_WAIT, move || {
@@ -651,7 +720,7 @@ fn overdue(app: &Rc<App>, key: u64) {
 fn pump(app: &Rc<App>) {
     let st = state(app);
     while st.flight.borrow().is_none() && st.worker.borrow().is_some() {
-        let Some(next) = st.waiting.borrow_mut().pop_front() else {
+        let Some((next, tries)) = st.waiting.borrow_mut().pop_front() else {
             return;
         };
         if let Some(shell) = next.upgrade()
@@ -659,13 +728,24 @@ fn pump(app: &Rc<App>) {
             && !st.knows(&shell)
         {
             let xid = x11_id(&shell.window);
+            // The title as the toolkit has it now tells this window from
+            // the others of this process in the desktop's list.
+            let title_now = Some(
+                shell
+                    .window
+                    .title()
+                    .map(|t| t.to_string())
+                    .unwrap_or_default(),
+            );
             send(
                 app,
                 &shell,
                 Expect {
                     xid,
+                    title_now,
                     ..Expect::mapped()
                 },
+                tries.saturating_add(1),
             );
         }
     }
@@ -677,7 +757,12 @@ pub(crate) fn closed(app: &App, shell: &Rc<Shell>) {
     st.wants
         .borrow_mut()
         .retain(|(s, _, _)| !State::is(shell, s));
-    st.waiting.borrow_mut().retain(|s| !State::is(shell, s));
+    st.waiting
+        .borrow_mut()
+        .retain(|(s, _)| !State::is(shell, s));
+    st.unsure
+        .borrow_mut()
+        .drop_where(|s| State::is(shell, s) || s.strong_count() == 0);
     let mut gone = Vec::new();
     st.bound.borrow_mut().retain(|(handle, s)| {
         let ours = State::is(shell, s);
@@ -688,6 +773,14 @@ pub(crate) fn closed(app: &App, shell: &Rc<Shell>) {
     });
     for handle in gone {
         st.forget(handle);
+    }
+    // One window fewer: the ones the adapter could not tell apart may be
+    // told apart now.
+    if !st.unsure.borrow().list.is_empty()
+        && let Some(app) = shell.app()
+    {
+        st.try_unsure_again();
+        pump(&app);
     }
 }
 
@@ -757,11 +850,18 @@ pub(crate) fn on_wake(app: &Rc<App>) {
                     .borrow_mut()
                     .push((done.window, Rc::downgrade(&shell)));
                 feed(&shell, desktop, done.facts);
+                // One unbound window fewer: try the unsure ones again.
+                st.try_unsure_again();
             }
-            Report::Unplaced { key, .. } => {
+            Report::Unplaced { key, error } => {
                 if let Some(flight) = st.take_flight(key) {
                     answered = true;
                     refuse(app, flight.owes, &flight.shell);
+                    if flight.mapped && error == PlaceError::NotFound {
+                        st.unsure
+                            .borrow_mut()
+                            .failed(flight.shell.clone(), flight.tries);
+                    }
                 }
             }
             Report::Changed(change) => match change.what {
@@ -770,7 +870,11 @@ pub(crate) fn on_wake(app: &Rc<App>) {
                         feed(&shell, desktop, facts);
                     }
                 }
-                What::Closed => st.bound.borrow_mut().retain(|(h, _)| *h != change.window),
+                What::Closed => {
+                    st.bound.borrow_mut().retain(|(h, _)| *h != change.window);
+                    st.try_unsure_again();
+                    answered = true;
+                }
             },
         }
     }
@@ -1008,5 +1112,37 @@ mod tests {
             ..Place::default()
         };
         assert_eq!(placement_of(tiled).floating, None);
+    }
+
+    #[test]
+    fn a_window_that_could_not_be_told_apart_has_four_tries_in_all() {
+        let mut unsure = Unsure::default();
+        // The first try failed: kept for a second.
+        assert!(unsure.failed("a", 1));
+        assert!(unsure.failed("b", 1));
+        // Nothing is tried again by itself; another window bound or
+        // closed releases every kept one, with its count.
+        let again = unsure.release();
+        assert_eq!(again, vec![("a", 1), ("b", 1)]);
+        assert!(unsure.release().is_empty());
+        assert!(unsure.failed("a", 2));
+        assert!(unsure.failed("a", 3));
+        // The fourth try was the last one.
+        assert!(!unsure.failed("a", MAX_TRIES));
+        assert!(!unsure.failed("a", MAX_TRIES + 1));
+        assert_eq!(unsure.release(), vec![("a", 2), ("a", 3)]);
+        assert_eq!(MAX_TRIES, 4);
+    }
+
+    #[test]
+    fn a_closed_window_leaves_the_retry_list() {
+        let mut unsure = Unsure::default();
+        assert!(unsure.failed("a", 1));
+        assert!(unsure.failed("b", 1));
+        unsure.drop_where(|w| *w == "a");
+        assert_eq!(unsure.release(), vec![("b", 1)]);
+        assert!(unsure.failed("c", 2));
+        unsure.clear();
+        assert!(unsure.release().is_empty());
     }
 }

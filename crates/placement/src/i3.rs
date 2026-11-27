@@ -418,11 +418,7 @@ impl Placer for I3 {
         }
         self.pending = w.xid.filter(|x| *x != 0);
         self.announced = false;
-        Ok(Ticket {
-            since: w.since,
-            mapped: w.mapped,
-            rule: None,
-        })
+        Ok(Ticket::of(w))
     }
 
     fn after_show(&mut self, t: Ticket, want: &Placement) -> Result<Done, PlaceError> {

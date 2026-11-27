@@ -110,6 +110,29 @@ fn same_workspace(now: Option<&Workspace>, want: &Workspace) -> bool {
     })
 }
 
+/// The one window among `unbound` (this process's windows no ticket has
+/// bound) that a ticket is for: exactly one with the ticket's title,
+/// compared byte for byte; else, exactly one window at all. Anything else
+/// is not guessed at.
+fn one_of(mut unbound: Vec<Client>, title: Option<&str>) -> Result<Client, PlaceError> {
+    if let Some(title) = title {
+        let same: Vec<usize> = unbound
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.title.as_deref() == Some(title))
+            .map(|(i, _)| i)
+            .collect();
+        if let [at] = same[..] {
+            return Ok(unbound.swap_remove(at));
+        }
+    }
+    if unbound.len() == 1 {
+        Ok(unbound.remove(0))
+    } else {
+        Err(PlaceError::NotFound)
+    }
+}
+
 fn rule_name(app_id: &str, slot: usize) -> String {
     format!("{app_id}-restore-{}", slot + 1)
 }
@@ -360,8 +383,8 @@ impl Hyprland {
     /// The window a ticket is for: the first window of this application
     /// that opened since the ticket was taken, confirmed as this
     /// process's by the window list. When no such event came in time, or
-    /// the window was on screen already, the window list alone decides:
-    /// exactly one window of this process that is not known yet.
+    /// the window was on screen already, the window list alone decides
+    /// ([`one_of`]).
     fn find(&mut self, t: &Ticket) -> Result<Client, PlaceError> {
         if self.off {
             return Err(PlaceError::Off);
@@ -406,11 +429,7 @@ impl Hyprland {
                 .ok_or(PlaceError::NotOurs),
             None => {
                 list.retain(|c| self.bound.iter().all(|b| b.address != c.address));
-                if list.len() == 1 {
-                    Ok(list.remove(0))
-                } else {
-                    Err(PlaceError::NotFound)
-                }
+                one_of(list, t.title_now.as_deref())
             }
         }
     }
@@ -547,7 +566,9 @@ impl Placer for Hyprland {
             return Err(PlaceError::BadName);
         }
         let mut rule = None;
+        // A window on screen already opened long ago: no rule can reach it.
         if self.rule_before_show
+            && !w.mapped
             && let (Some(title), Some(workspace)) = (&w.title, &want.workspace)
             && let Some(request) =
                 rule_request(&self.app_id, self.next_rule, title, workspace, self.version)
@@ -559,9 +580,8 @@ impl Placer for Hyprland {
             }
         }
         Ok(Ticket {
-            since: w.since,
-            mapped: w.mapped,
             rule,
+            ..Ticket::of(w)
         })
     }
 

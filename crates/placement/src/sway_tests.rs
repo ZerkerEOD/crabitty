@@ -255,6 +255,7 @@ pub(crate) struct Win {
     output: String,
     floating: bool,
     rect: (i32, i32, u32, u32),
+    title: String,
 }
 
 impl Win {
@@ -268,7 +269,13 @@ impl Win {
             output: "DP-1".to_owned(),
             floating: false,
             rect: (0, 30, 960, 1050),
+            title: "a title, with; words".to_owned(),
         }
+    }
+
+    fn titled(mut self, title: &str) -> Self {
+        self.title = title.to_owned();
+        self
     }
 
     /// An i3 window: X11 id `window`, no process id.
@@ -314,8 +321,9 @@ pub(crate) fn tree(wins: &[Win]) -> String {
         for (wi, space) in spaces.iter().enumerate() {
             let view = |w: &Win| {
                 format!(
-                    r#"{{"id":{},"name":"a title, with; words","type":"{}","pid":{},"app_id":"{}","window":{},"shell":"xdg_shell","focused":false,"visible":true,"rect":{{"x":{},"y":{},"width":{},"height":{}}},"marks":[],"nodes":[],"floating_nodes":[]}}"#,
+                    r#"{{"id":{},"name":{},"type":"{}","pid":{},"app_id":"{}","window":{},"shell":"xdg_shell","focused":false,"visible":true,"rect":{{"x":{},"y":{},"width":{},"height":{}}},"marks":[],"nodes":[],"floating_nodes":[]}}"#,
                     w.id,
+                    serde_json::to_string(&w.title).unwrap(),
                     if w.floating { "floating_con" } else { "con" },
                     w.pid,
                     w.app,
@@ -1073,4 +1081,36 @@ fn the_tree_reader_drops_every_other_window() {
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].id, 12);
     assert_eq!(views[0].output.as_deref(), Some("DP-1"));
+    assert_eq!(views[0].title.as_deref(), Some("a title, with; words"));
+}
+
+#[test]
+fn windows_on_screen_already_are_told_apart_by_their_title() {
+    let fake = Fake::start(world(vec![
+        Win::ours(12).on("2").titled("one"),
+        Win::ours(13).on("3").titled("two"),
+        Win::ours(14).on("4").titled("two"),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let on_screen = |title: &str| Expect {
+        title_now: Some(title.to_owned()),
+        ..Expect::mapped()
+    };
+    // Two with one title: neither is guessed at.
+    let ticket = adapter.before_show(&on_screen("two"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    let ticket = adapter.before_show(&on_screen("one"), &want).unwrap();
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.facts.workspace, Some(ws("2")));
+    // A title too long to be kept is not used.
+    let long = "two".repeat(4_000);
+    let ticket = adapter.before_show(&on_screen(&long), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    for (_, payload) in fake.asked() {
+        assert!(
+            !payload.contains("one") && !payload.contains("two"),
+            "{payload}"
+        );
+    }
 }

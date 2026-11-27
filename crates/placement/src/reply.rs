@@ -34,6 +34,9 @@ pub struct Client {
     pub address: u64,
     /// Where it is.
     pub facts: Facts,
+    /// Its title now, when it is at most [`MAX_TEXT_BYTES`] long. Text a
+    /// program chose: only compared, never sent and never logged.
+    pub title: Option<String>,
 }
 
 /// Whether `bytes` are within the size and the nesting a reply may have.
@@ -204,6 +207,7 @@ enum Key {
     Name,
     Version,
     Tag,
+    Title,
     Other,
 }
 
@@ -227,6 +231,7 @@ impl<'de> Deserialize<'de> for Key {
                     "name" => Key::Name,
                     "version" => Key::Version,
                     "tag" => Key::Tag,
+                    "title" => Key::Title,
                     _ => Key::Other,
                 })
             }
@@ -384,6 +389,7 @@ struct Entry {
     size: Small,
     version: Small,
     tag: Small,
+    title: Small,
 }
 
 impl<'de> Deserialize<'de> for Entry {
@@ -406,6 +412,7 @@ impl<'de> Deserialize<'de> for Entry {
                         Key::Size => &mut e.size,
                         Key::Version => &mut e.version,
                         Key::Tag => &mut e.tag,
+                        Key::Title => &mut e.title,
                         Key::Id | Key::Name | Key::Other => {
                             map.next_value::<IgnoredAny>()?;
                             continue;
@@ -459,6 +466,7 @@ impl Entry {
         // floating window's place is kept.
         let floats = floating == Some(true);
         Some(Client {
+            title: self.title.text(),
             address,
             facts: Facts {
                 workspace,

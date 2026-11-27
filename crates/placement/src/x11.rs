@@ -278,11 +278,7 @@ impl Placer for X11 {
             return Err(PlaceError::Off);
         }
         self.pending = w.xid;
-        Ok(Ticket {
-            since: w.since,
-            mapped: w.mapped,
-            rule: None,
-        })
+        Ok(Ticket::of(w))
     }
 
     /// Reads the window's desktop and, when another one is wanted and the

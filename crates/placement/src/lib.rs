@@ -81,6 +81,10 @@ pub const MAX_REPLY_BYTES: usize = 4 << 20;
 /// The deepest nesting of a reply that is read.
 pub const MAX_DEPTH: usize = 32;
 
+/// The longest window title that is compared to tell windows apart; a
+/// longer one is not used, on either side.
+pub const MAX_TITLE_BYTES: usize = reply::MAX_TEXT_BYTES;
+
 /// So many failed requests in a row turn an adapter off.
 pub const MAX_FAILURES: u8 = 3;
 
@@ -337,8 +341,14 @@ pub struct Expect {
     pub mapped: bool,
     /// The title the window starts with, when it ends in a token of this
     /// start. Only an adapter that sets a place before the window shows
-    /// uses it.
+    /// uses it, and never for a window that is on screen already.
     pub title: Option<String>,
+    /// For a window that is on screen already: its title as the toolkit
+    /// has it now. An adapter that finds such a window in the desktop's
+    /// list uses it to tell this process's windows apart, byte for byte.
+    /// It is text a program in the terminal chose: it is never sent to a
+    /// desktop and never logged.
+    pub title_now: Option<String>,
     /// The window's X11 id, when the toolkit's display is an X11 display
     /// and the window is realized. Only the toolkit gives it, for a
     /// surface of this process; it is never read from anywhere else.
@@ -353,6 +363,7 @@ impl Expect {
             since: Instant::now(),
             mapped: false,
             title: None,
+            title_now: None,
             xid: None,
         }
     }
@@ -364,6 +375,7 @@ impl Expect {
             since: Instant::now(),
             mapped: true,
             title: None,
+            title_now: None,
             xid: None,
         }
     }
@@ -379,6 +391,25 @@ pub struct Ticket {
     /// The rule that waits for this window, for an adapter that set one
     /// before the window showed.
     pub(crate) rule: Option<usize>,
+    /// The title of a window that is on screen already, within
+    /// [`MAX_TITLE_BYTES`].
+    pub(crate) title_now: Option<String>,
+}
+
+impl Ticket {
+    /// The ticket for `w`, with no rule.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn of(w: &Expect) -> Self {
+        Self {
+            since: w.since,
+            mapped: w.mapped,
+            rule: None,
+            title_now: w
+                .title_now
+                .clone()
+                .filter(|t| w.mapped && !t.is_empty() && t.len() <= MAX_TITLE_BYTES),
+        }
+    }
 }
 
 /// A window an adapter has found.

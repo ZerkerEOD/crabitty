@@ -225,6 +225,7 @@ struct Win {
     floating: bool,
     at: (i32, i32),
     size: (u32, u32),
+    title: String,
 }
 
 impl Win {
@@ -236,7 +237,13 @@ impl Win {
             floating: false,
             at: (20, 60),
             size: (1200, 800),
+            title: "sh".to_owned(),
         }
+    }
+
+    fn titled(mut self, title: &str) -> Self {
+        self.title = title.to_owned();
+        self
     }
 
     fn on(mut self, id: i32, name: &'static str) -> Self {
@@ -264,7 +271,7 @@ fn clients(wins: &[Win]) -> String {
         .iter()
         .map(|w| {
             format!(
-                r#"{{"address":"0x{:x}","mapped":true,"hidden":false,"at":[{},{}],"size":[{},{}],"workspace":{{"id":{},"name":"{}"}},"floating":{},"monitor":0,"class":"{APP}","title":"sh","initialClass":"{APP}","initialTitle":"sh","pid":{},"xwayland":false,"pinned":false,"fullscreen":0,"grouped":[],"tags":[],"swallowing":"0x0","focusHistoryID":0}}"#,
+                r#"{{"address":"0x{:x}","mapped":true,"hidden":false,"at":[{},{}],"size":[{},{}],"workspace":{{"id":{},"name":"{}"}},"floating":{},"monitor":0,"class":"{APP}","title":{},"initialClass":"{APP}","initialTitle":"sh","pid":{},"xwayland":false,"pinned":false,"fullscreen":0,"grouped":[],"tags":[],"swallowing":"0x0","focusHistoryID":0}}"#,
                 w.address,
                 w.at.0,
                 w.at.1,
@@ -273,6 +280,7 @@ fn clients(wins: &[Win]) -> String {
                 w.workspace.0,
                 w.workspace.1,
                 w.floating,
+                serde_json::to_string(&w.title).unwrap(),
                 w.pid
             )
         })
@@ -1319,4 +1327,179 @@ fn the_worker_serves_a_desktop_without_a_socket_too() {
         panic!("{got:?}");
     };
     assert_eq!(done.workspace, Part::Failed);
+}
+
+// ------------------------------------------- windows on screen already
+
+/// A ticket for a window that is on screen already, with its title now.
+fn on_screen(title: &str) -> Expect {
+    Expect {
+        title_now: Some(title.to_owned()),
+        ..Expect::mapped()
+    }
+}
+
+/// A script over a window list the test changes while it runs.
+fn shared(wins: Vec<Win>) -> (Script, Arc<Mutex<Vec<Win>>>) {
+    let list = Arc::new(Mutex::new(wins));
+    let held = list.clone();
+    let script: Script = Box::new(move |request| match request {
+        "j/version" => text(VERSION_057),
+        "j/clients" => text(&clients(&held.lock().unwrap())),
+        _ => ok(),
+    });
+    (script, list)
+}
+
+const THIRD: u64 = 0x55d0_c0ab_cd00;
+
+/// No request carries a title, whatever the titles were.
+fn no_title_sent(fake: &Fake) {
+    for request in fake.requests() {
+        assert!(
+            request == "j/version" || request == "j/clients" || request.starts_with("/dispatch "),
+            "{request}"
+        );
+        assert!(
+            !request.contains("one") && !request.contains("two"),
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn two_windows_on_screen_are_each_bound_by_their_title() {
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(ADDR).on(2, "2").titled("one"),
+        Win::ours(OTHER).on(3, "3").titled("two"),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("two"), &want).unwrap();
+    let two = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(two.facts.workspace, Some(ws("3", Some(3))));
+    let ticket = adapter.before_show(&on_screen("one"), &want).unwrap();
+    let one = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(one.facts.workspace, Some(ws("2", Some(2))));
+    assert_ne!(one.window, two.window);
+    no_title_sent(&fake);
+}
+
+#[test]
+fn three_windows_on_screen_are_each_bound_by_their_title() {
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(ADDR).on(1, "1").titled("~/src: vim"),
+        Win::ours(OTHER).on(2, "2").titled("~/src: make"),
+        Win::ours(THIRD).on(3, "3").titled("~/src"),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    for (title, number) in [("~/src", 3), ("~/src: vim", 1), ("~/src: make", 2)] {
+        let ticket = adapter.before_show(&on_screen(title), &want).unwrap();
+        let done = adapter.after_show(ticket, &want).unwrap();
+        assert_eq!(
+            done.facts.workspace,
+            Some(ws(&number.to_string(), Some(number))),
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn two_windows_with_one_title_are_bound_only_when_one_is_left() {
+    let (script, list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+        Win::ours(THIRD).on(4, "4").titled("else"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    // Neither is guessed at.
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+
+    // The program in one of them sets another title; that one is bound.
+    list.lock().unwrap()[1].title = "renamed".to_owned();
+    let ticket = adapter.before_show(&on_screen("renamed"), &want).unwrap();
+    let renamed = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(renamed.facts.workspace, Some(ws("3", Some(3))));
+
+    // Tried again: one window with the title is left among the unbound.
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    let same = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(same.facts.workspace, Some(ws("2", Some(2))));
+}
+
+#[test]
+fn a_window_with_a_shared_title_is_bound_after_the_other_closes() {
+    let (script, list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    list.lock().unwrap().remove(1);
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+}
+
+#[test]
+fn a_hostile_title_does_no_harm() {
+    let hostile = "a\"; os.exit() --[[ \u{1}\u{1b}[2J\n\r\u{7f} \"]] \\";
+    let huge = format!("{}\"", "x\"\u{2}".repeat(3_334));
+    assert!(huge.len() >= 10_000);
+    let fake = Fake::with_clients(&clients(&[
+        Win::ours(ADDR).on(2, "2").titled(hostile),
+        Win::ours(OTHER).on(3, "3").titled(&huge),
+    ]));
+    let mut adapter = fake.connect();
+    adapter.rule_before_show = true;
+    let want = want_workspace(5);
+
+    // The short one is compared byte for byte and found.
+    let ticket = adapter.before_show(&on_screen(hostile), &want).unwrap();
+    assert!(ticket.rule.is_none());
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+
+    // The long one is not used on either side; the window is found as the
+    // one window left.
+    let expect = Expect {
+        title: Some(huge.clone()),
+        ..on_screen(&huge)
+    };
+    let ticket = adapter.before_show(&expect, &want).unwrap();
+    assert!(ticket.title_now.is_none());
+    assert!(ticket.rule.is_none());
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.facts.workspace, Some(ws("3", Some(3))));
+
+    for request in fake.requests() {
+        assert!(!request.contains("os.exit"), "{request}");
+        assert!(!request.contains("window_rule"), "{request}");
+        assert!(request.len() < 256, "{request}");
+        assert!(!request.bytes().any(|b| b < 0x20), "{request}");
+    }
+}
+
+#[test]
+fn a_window_on_screen_gets_no_rule_even_with_a_first_title() {
+    let fake = Fake::with_clients(&clients(&[Win::ours(ADDR).on(3, "3")]));
+    let mut adapter = fake.connect();
+    adapter.rule_before_show = true;
+    let want = want_workspace(3);
+    let expect = Expect {
+        title: Some("t-1a2b3c".to_owned()),
+        ..on_screen("sh")
+    };
+    let ticket = adapter.before_show(&expect, &want).unwrap();
+    assert!(ticket.rule.is_none());
+    adapter.after_show(ticket, &want).unwrap();
+    assert!(fake.requests().iter().all(|r| !r.contains("eval")));
 }

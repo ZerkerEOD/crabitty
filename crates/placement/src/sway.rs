@@ -90,6 +90,28 @@ pub(crate) fn same_workspace(now: Option<&Workspace>, want: &Workspace) -> bool 
     now.is_some_and(|now| now.name == want.name)
 }
 
+/// The one view among `unbound` (this process's views no ticket has
+/// bound) that a ticket is for: exactly one with the ticket's title,
+/// compared byte for byte; else exactly one view at all.
+fn one_of(mut unbound: Vec<View>, title: Option<&str>) -> Result<View, PlaceError> {
+    if let Some(title) = title {
+        let same: Vec<usize> = unbound
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.title.as_deref() == Some(title))
+            .map(|(i, _)| i)
+            .collect();
+        if let [at] = same[..] {
+            return Ok(unbound.swap_remove(at));
+        }
+    }
+    if unbound.len() == 1 {
+        Ok(unbound.remove(0))
+    } else {
+        Err(PlaceError::NotFound)
+    }
+}
+
 impl Sway {
     /// Checks the socket, asks for the version and subscribes to window
     /// events.
@@ -294,9 +316,8 @@ impl Sway {
 
     /// The window a ticket is for: the first window of this process and
     /// this application that appeared since the ticket was taken,
-    /// confirmed by the tree. When no such event came in time, or the
-    /// window was on screen already, the tree alone decides: exactly one
-    /// window of this process that is not known yet.
+    /// confirmed by the tree. When the window was on screen already, the
+    /// tree alone decides ([`one_of`]).
     fn find(&mut self, t: &Ticket) -> Result<View, PlaceError> {
         if self.off {
             return Err(PlaceError::Off);
@@ -339,11 +360,7 @@ impl Sway {
                 .ok_or(PlaceError::NotOurs),
             None => {
                 views.retain(|v| self.bound.iter().all(|b| b.con != v.id));
-                if views.len() == 1 {
-                    Ok(views.remove(0))
-                } else {
-                    Err(PlaceError::NotFound)
-                }
+                one_of(views, t.title_now.as_deref())
             }
         }
     }
@@ -470,11 +487,7 @@ impl Placer for Sway {
         {
             return Err(PlaceError::BadName);
         }
-        Ok(Ticket {
-            since: w.since,
-            mapped: w.mapped,
-            rule: None,
-        })
+        Ok(Ticket::of(w))
     }
 
     fn after_show(&mut self, t: Ticket, want: &Placement) -> Result<Done, PlaceError> {
