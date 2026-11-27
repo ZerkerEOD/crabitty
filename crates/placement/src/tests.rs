@@ -2219,3 +2219,219 @@ fn a_change_of_focus_reads_the_list_again_only_while_a_window_floats() {
     assert!(adapter.poll().is_empty());
     assert_eq!(asked(&fake), after + 1);
 }
+
+// ------------------------------------- the state at the end of a run
+
+/// A desktop that maximises the window a `fullscreen` call names, unless
+/// `refuse` says not, and keeps one maximised window per workspace.
+fn maximises(wins: Vec<Win>, refuse: bool) -> Script {
+    world(wins, move |wins, request| {
+        if request.contains("hl.dsp.window.fullscreen") {
+            if refuse {
+                return ok();
+            }
+            let Some(at) = wins
+                .iter()
+                .position(|w| request.contains(&format!("address:0x{:x}\"", w.address)))
+            else {
+                return text("error: no such window");
+            };
+            let workspace = wins[at].workspace;
+            for w in wins.iter_mut() {
+                if w.workspace == workspace {
+                    w.fullscreen = 0;
+                }
+            }
+            wins[at].fullscreen = 1;
+        }
+        ok()
+    })
+}
+
+/// Binds the window at `address`, shown right after the ticket.
+fn bind(fake: &Fake, adapter: &mut Hyprland, address: u64, want: &Placement) -> crate::Done {
+    let ticket = adapter.before_show(&Expect::now(), want).unwrap();
+    fake.emit(&opened(address, APP));
+    adapter.after_show(ticket, want).unwrap()
+}
+
+#[test]
+fn the_first_of_two_windows_is_maximised_after_the_second_was_answered() {
+    // 24.7, fault 2: A was maximised, B opens on its workspace after it.
+    let fake = Fake::start(maximises(
+        vec![Win::ours(ADDR).on(1, "1"), Win::ours(OTHER).on(1, "1")],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    // The run hands A over without its state, then B.
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    let b = bind(&fake, &mut adapter, OTHER, &want_workspace(1));
+    assert_eq!(a.state, Part::NotAsked);
+    assert_eq!(fullscreen_calls(&fake), 0);
+    let answered = fake.requests().len();
+
+    let parts = adapter.set_states(&[(a.window, Shown::Maximized)]);
+    assert_eq!(parts, [Part::Applied]);
+    let window = format!("\"address:0x{ADDR:x}\"");
+    // The list first, then the call, then the list again; all after B.
+    assert_eq!(
+        fake.requests()[answered..],
+        [
+            "j/clients".to_owned(),
+            format!(
+                "/dispatch hl.dsp.window.fullscreen({{ window = {window}, mode = \"maximized\" }})"
+            ),
+            "j/clients".to_owned(),
+        ]
+    );
+    assert_ne!(a.window, b.window);
+}
+
+#[test]
+fn a_window_the_list_shows_maximised_at_the_end_is_not_asked_again() {
+    // The call toggles: the list decides.
+    let fake = Fake::start(maximises(vec![Win::ours(ADDR).on(1, "1").shown(1)], false));
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    assert_eq!(
+        adapter.set_states(&[(a.window, Shown::Maximized)]),
+        [Part::Applied]
+    );
+    assert_eq!(fullscreen_calls(&fake), 0);
+}
+
+#[test]
+fn of_two_maximised_windows_on_one_workspace_the_later_one_wins() {
+    let fake = Fake::start(maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1"),
+            Win::ours(OTHER).on(1, "1"),
+            Win::ours(THIRD).on(2, "2"),
+        ],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    let b = bind(&fake, &mut adapter, OTHER, &want_workspace(1));
+    let c = bind(&fake, &mut adapter, THIRD, &want_workspace(2));
+    let parts = adapter.set_states(&[
+        (a.window, Shown::Maximized),
+        (b.window, Shown::Maximized),
+        (c.window, Shown::Maximized),
+    ]);
+    // A is taken over by B, which is not an error.
+    assert_eq!(parts, [Part::NotAsked, Part::Applied, Part::Applied]);
+    let requests = fake.requests();
+    let calls: Vec<&String> = requests
+        .iter()
+        .filter(|r| r.contains("hl.dsp.window.fullscreen"))
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].contains(&format!("0x{OTHER:x}")));
+    assert!(calls[1].contains(&format!("0x{THIRD:x}")));
+}
+
+#[test]
+fn a_state_the_list_does_not_show_at_the_end_fails() {
+    let fake = Fake::start(maximises(vec![Win::ours(ADDR).on(1, "1")], true));
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    assert_eq!(
+        adapter.set_states(&[(a.window, Shown::Maximized)]),
+        [Part::Failed]
+    );
+    assert_eq!(fullscreen_calls(&fake), 1);
+}
+
+#[test]
+fn a_window_gone_before_the_end_and_a_state_not_set_are_not_asked() {
+    let (script, list) = shared(vec![
+        Win::ours(ADDR).on(1, "1"),
+        Win::ours(OTHER).on(1, "1"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    let b = bind(&fake, &mut adapter, OTHER, &want_workspace(1));
+    // A closes; the list no longer has it.
+    list.lock().unwrap().remove(0);
+    let parts = adapter.set_states(&[(a.window, Shown::Maximized), (b.window, Shown::Normal)]);
+    assert_eq!(parts, [Part::NotAsked, Part::NotAsked]);
+    assert_eq!(fullscreen_calls(&fake), 0);
+}
+
+#[test]
+fn an_adapter_that_is_off_sets_no_state_at_the_end() {
+    let fake = Fake::start(maximises(vec![Win::ours(ADDR).on(1, "1")], false));
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    fake.emit("configreloaded>>");
+    fake.hang_up();
+    let until = Instant::now() + PATIENT;
+    while adapter.caps() != Caps::NONE {
+        assert!(Instant::now() < until);
+        let _ = adapter.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        adapter.set_states(&[(a.window, Shown::Maximized)]),
+        [Part::Failed]
+    );
+}
+
+#[test]
+fn the_worker_asks_for_the_states_at_the_end_of_a_run() {
+    let fake = Fake::start(maximises(
+        vec![Win::ours(ADDR).on(1, "1"), Win::ours(OTHER).on(1, "1")],
+        false,
+    ));
+    let env = fake.env.clone();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    let worker = Worker::start(
+        move || {
+            let adapter: Box<dyn Placer + Send> = Box::new(
+                Hyprland::connect_within(&env, Guard::current(), PID, APP, PATIENT).unwrap(),
+            );
+            adapter
+        },
+        move || {
+            let _ = woke.send(());
+        },
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    let mut until = |worker: &Worker, want: &dyn Fn(&Report) -> bool| loop {
+        if let Some(at) = seen.iter().position(want) {
+            return seen.remove(at);
+        }
+        wakes
+            .recv_timeout(PATIENT)
+            .expect("the worker wakes the shell");
+        seen.extend(worker.reports());
+    };
+    until(&worker, &|r| matches!(r, Report::State { .. }));
+    let mut handles = Vec::new();
+    for (key, address) in [(1, ADDR), (2, OTHER)] {
+        worker.place(key, Expect::now(), want_workspace(1));
+        fake.emit(&opened(address, APP));
+        let got = until(
+            &worker,
+            &|r| matches!(r, Report::Placed { key: k, .. } if *k == key),
+        );
+        let Report::Placed { done, .. } = got else {
+            panic!("{got:?}");
+        };
+        handles.push(done.window);
+    }
+    assert_eq!(fullscreen_calls(&fake), 0);
+    worker.states(3, vec![(handles[0], Shown::Maximized)]);
+    let got = until(&worker, &|r| matches!(r, Report::States { .. }));
+    assert_eq!(
+        got,
+        Report::States {
+            key: 3,
+            parts: vec![(handles[0], Part::Applied)],
+        }
+    );
+    assert_eq!(fullscreen_calls(&fake), 1);
+}

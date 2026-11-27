@@ -607,6 +607,21 @@ pub trait Placer {
         let _ = t;
     }
 
+    /// The states of windows this adapter found before, asked for
+    /// together at the end of a run that opened several windows: a
+    /// desktop may end one window's state when the next window maps
+    /// (Hyprland ends a window's maximised state when another opens on
+    /// its workspace). `windows` are in the run's order; the answer has
+    /// one part per window, in the same order. A window that closed
+    /// meanwhile, a state the adapter does not set, and a window whose
+    /// state a later one of the list takes over (one maximised window
+    /// per workspace) are [`Part::NotAsked`]. Only an adapter whose
+    /// [`Caps::state`] is set acts; the others answer [`Part::NotAsked`]
+    /// for every window.
+    fn set_states(&mut self, windows: &[(Handle, Shown)]) -> Vec<Part> {
+        vec![Part::NotAsked; windows.len()]
+    }
+
     /// Whether a window of this process that the adapter saw in the
     /// desktop's list and could not bind has closed since the last call:
     /// the desktop no longer counts it, so the windows that could not be

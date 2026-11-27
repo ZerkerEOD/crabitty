@@ -15,7 +15,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use rustix::event::{PollFd, PollFlags};
 
-use crate::{Caps, Change, Desktop, Done, Expect, Handle, PlaceError, Placement, Placer, Ticket};
+use crate::{
+    Caps, Change, Desktop, Done, Expect, Handle, Part, PlaceError, Placement, Placer, Shown, Ticket,
+};
 
 /// What the thread tells the shell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +54,14 @@ pub enum Report {
     },
     /// A window moved or closed.
     Changed(Change),
+    /// What became of the states asked for with [`Worker::states`] under
+    /// `key`: one part per window, in the order they were asked.
+    States {
+        /// The key the shell gave with the request.
+        key: u64,
+        /// Each window and what became of its state.
+        parts: Vec<(Handle, Part)>,
+    },
     /// A window of this process that was not bound has closed, and the
     /// desktop said so: windows that could not be told apart may be
     /// tried again now.
@@ -70,6 +80,10 @@ enum Command {
         want: Placement,
     },
     Cancel(u64),
+    States {
+        key: u64,
+        windows: Vec<(Handle, Shown)>,
+    },
     Forget(Handle),
     Refresh,
     Stop,
@@ -89,6 +103,7 @@ impl std::fmt::Debug for Command {
             Self::Rule { .. } => "Rule",
             Self::Place { .. } => "Place",
             Self::Cancel(_) => "Cancel",
+            Self::States { .. } => "States",
             Self::Forget(_) => "Forget",
             Self::Refresh => "Refresh",
             Self::Stop => "Stop",
@@ -156,6 +171,13 @@ impl Worker {
     /// the window was handed over with [`Worker::place`] already).
     pub fn cancel(&self, key: u64) {
         self.send(Command::Cancel(key));
+    }
+
+    /// Windows found before should have these states, in this order: at
+    /// the end of a run that opened several windows. The answer is a
+    /// [`Report::States`] with the same `key`.
+    pub fn states(&self, key: u64, windows: Vec<(Handle, Shown)>) {
+        self.send(Command::States { key, windows });
     }
 
     /// The window closed.
@@ -281,6 +303,18 @@ fn run(
                         key,
                         error: PlaceError::NotFound,
                     });
+                }
+                Ok(Command::States { key, windows }) => {
+                    let parts = placer.set_states(&windows);
+                    // One part per window, whatever the adapter answered.
+                    let parts = windows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (window, _))| {
+                            (*window, parts.get(i).copied().unwrap_or(Part::NotAsked))
+                        })
+                        .collect();
+                    out.push(Report::States { key, parts });
                 }
                 Ok(Command::Forget(window)) => placer.forget(window),
                 Ok(Command::Refresh) => {}
