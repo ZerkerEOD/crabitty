@@ -1105,7 +1105,7 @@
       "oneOf": [
         {
           "const": "ask",
-          "description": "Ask each time: detach, close or cancel.",
+          "description": "Ask when something runs: detach, close or cancel.",
           "type": "string"
         },
         {
@@ -2036,7 +2036,7 @@
         "on_close": {
           "$ref": "#/$defs/OnClose",
           "default": "ask",
-          "description": "What happens to a window's programs when you close the window.\n\"ask\" lets you choose each time. \"detach\" keeps them running in a\nsession that you can attach to again. \"close\" ends them, and\nclosing a session window ends its session. Where a window cannot be\ndetached, as on Windows, closing it ends its programs. Closing a\ntab or a pane is not affected."
+          "description": "What happens to a window's programs when you close the window.\n\"ask\" lets you choose when a program or a parked task is running;\nwith nothing running an ordinary window closes and its shells end,\nand a session window detaches. \"detach\" keeps them running in a\nsession that you can attach to again. \"close\" ends them, and\nclosing a session window ends its session. Where a window cannot be\ndetached, as on Windows, closing it ends its programs. Closing a\ntab or a pane is not affected."
         }
       },
       "type": "object"

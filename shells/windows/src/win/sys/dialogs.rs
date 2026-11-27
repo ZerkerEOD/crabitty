@@ -180,6 +180,7 @@ pub(crate) fn ask_close(hwnd: HWND, title: &str, prompt: &ClosePrompt) -> CloseA
     let cancelled = CloseAnswer {
         choice: CloseChoice::Cancel,
         remember: false,
+        name: None,
     };
     let Some(f) = task_dialog_entry() else {
         let text = format!(
@@ -206,6 +207,7 @@ pub(crate) fn ask_close(hwnd: HWND, title: &str, prompt: &ClosePrompt) -> CloseA
         return CloseAnswer {
             choice,
             remember: false,
+            name: None,
         };
     };
     let (t, h, d) = (wide(title), wide(&prompt.title), wide(&prompt.detail));
@@ -256,6 +258,7 @@ pub(crate) fn ask_close(hwnd: HWND, title: &str, prompt: &ClosePrompt) -> CloseA
     CloseAnswer {
         choice,
         remember: ticked.as_bool(),
+        name: None,
     }
 }
 

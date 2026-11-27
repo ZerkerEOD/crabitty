@@ -985,7 +985,7 @@ impl Default for Tabs {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OnClose {
-    /// Ask each time: detach, close or cancel.
+    /// Ask when something runs: detach, close or cancel.
     #[default]
     Ask,
     /// Keep the programs running in a session, without asking.
@@ -999,7 +999,9 @@ pub enum OnClose {
 #[serde(default)]
 pub struct Sessions {
     /// What happens to a window's programs when you close the window.
-    /// "ask" lets you choose each time. "detach" keeps them running in a
+    /// "ask" lets you choose when a program or a parked task is running;
+    /// with nothing running an ordinary window closes and its shells end,
+    /// and a session window detaches. "detach" keeps them running in a
     /// session that you can attach to again. "close" ends them, and
     /// closing a session window ends its session. Where a window cannot be
     /// detached, as on Windows, closing it ends its programs. Closing a

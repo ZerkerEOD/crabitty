@@ -1405,7 +1405,7 @@ pub const CHOICE_LABELS: &[(&str, &str, &str)] = &[
     ),
     ("sessiond.size_policy", "active", "Fit the screen used last"),
     ("sessiond.size_policy", "largest", "Fit the largest screen"),
-    ("sessions.on_close", "ask", "Ask each time"),
+    ("sessions.on_close", "ask", "Ask when something runs"),
     ("sessions.on_close", "detach", "Keep its programs running"),
     ("sessions.on_close", "close", "End its programs"),
     ("session.subscribe", "all", "All panes"),

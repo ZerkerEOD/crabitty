@@ -21,6 +21,7 @@
 //!   pane once the window shows it.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Mutex;
 
 use super::{PaneState, TerminalWindow};
@@ -68,9 +69,57 @@ fn stem(profile: Option<&str>) -> String {
     }
 }
 
+/// The longest name taken from a folder.
+const FOLDER_NAME_MAX: usize = 48;
+
+/// A session name from the last part of `folder`: every character
+/// outside the name rule becomes `-`, runs of `-` become one, leading `.`
+/// and `-` and trailing `-` go, and at most 48 bytes stay. `None` for no
+/// last part, the home folder, `/`, or nothing left. A folder is what a
+/// program reported: its text goes nowhere but through this cutting.
+#[must_use]
+pub(super) fn folder_name(folder: &Path, home: Option<&Path>) -> Option<String> {
+    if home.is_some_and(|h| h.components().eq(folder.components())) {
+        return None;
+    }
+    let last = folder.file_name()?.to_string_lossy();
+    let mut out = String::new();
+    for c in last.chars() {
+        let c = if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            c
+        } else {
+            '-'
+        };
+        if !(c == '-' && out.ends_with('-')) {
+            out.push(c);
+        }
+    }
+    let cut = out.trim_start_matches(['.', '-']);
+    let cut = &cut[..cut.len().min(FOLDER_NAME_MAX)];
+    let cut = cut.trim_end_matches('-');
+    (!cut.is_empty()).then(|| cut.to_owned())
+}
+
+/// `name`, or the first name after it that no other window of this
+/// process has (`own` is the asking window's own name, which is free for
+/// it).
+pub(super) fn free_name(name: &str, own: &str) -> String {
+    let names = lock(&NAMES);
+    let mut name = name.to_owned();
+    for _ in 0..FREE_NAME_TRIES {
+        if name == own || !names.contains(&name) {
+            break;
+        }
+        name = name_after(&name);
+    }
+    name
+}
+
+/// Most counters tried for a name another window of this process has.
+const FREE_NAME_TRIES: u32 = 1024;
+
 /// The name after `name`: its counter plus one (`work-3` after `work-2`,
 /// `work-2` after `work`).
-#[cfg(target_os = "linux")]
 fn name_after(name: &str) -> String {
     let (stem, n) = match name.rsplit_once('-') {
         Some((s, n)) if !s.is_empty() => match n.parse::<u32>() {
@@ -85,8 +134,10 @@ fn name_after(name: &str) -> String {
 }
 
 /// A window's name: unique among this process's windows while it lives.
+/// The flag: the person gave it ([`TerminalWindow::set_window_name`]),
+/// so a hand-over keeps it instead of naming the session after a folder.
 #[derive(Debug)]
-pub(super) struct WindowName(String);
+pub(super) struct WindowName(String, bool);
 
 impl WindowName {
     /// The first free `<profile>-<counter>`.
@@ -97,7 +148,7 @@ impl WindowName {
         loop {
             let name = format!("{stem}-{n}");
             if names.insert(name.clone()) {
-                return Self(name);
+                return Self(name, false);
             }
             n = n.saturating_add(1);
         }
@@ -267,11 +318,43 @@ impl TerminalWindow {
 
     /// Renames the window. `false` (and no change) for a name that breaks
     /// the session name rule ([`valid_name`]) or that another window of
-    /// this process has.
+    /// this process has. The name is the person's from then on: a
+    /// hand-over started from the window keeps it.
     pub fn set_window_name(&mut self, name: &str) -> bool {
+        let renamed = self.name.set(name);
+        self.name.1 |= renamed;
+        self.record_sync();
+        renamed
+    }
+
+    /// Gives the window the name a restored record had, as
+    /// [`set_window_name`](Self::set_window_name) but not as the
+    /// person's: a later hand-over may still name the session after the
+    /// folder.
+    pub(super) fn restore_window_name(&mut self, name: &str) -> bool {
         let renamed = self.name.set(name);
         self.record_sync();
         renamed
+    }
+
+    /// The name a hand-over started from the window gives the session:
+    /// the last part of the active pane's folder cut to the name rule
+    /// ([`folder_name`]), moved on past the names of this process's
+    /// other windows; the window's own name when the person gave it one
+    /// or the folder gives none.
+    #[must_use]
+    pub fn proposed_session_name(&self) -> String {
+        let own = self.window_name();
+        if self.name.1 {
+            return own.to_owned();
+        }
+        let folder =
+            self.inherited_cwd(crabitty_config::model::NewWorkingDirectory::Inherit, false);
+        let home = super::actions::home_dir();
+        match folder.and_then(|f| folder_name(&f, home.as_deref())) {
+            Some(name) => free_name(&name, own),
+            None => own.to_owned(),
+        }
     }
 
     /// Names the window after its first pane's profile.
@@ -287,8 +370,18 @@ impl TerminalWindow {
     /// `session_detach` and `session_promote` in a plain window.
     pub(super) fn handover_start(
         &mut self,
+        host: &mut dyn crate::Host,
+        then: Then,
+    ) -> Result<(), crate::action::ActionError> {
+        self.handover_start_named(host, then, None)
+    }
+
+    /// A hand-over under `name` (never here).
+    pub(super) fn handover_start_named(
+        &mut self,
         _host: &mut dyn crate::Host,
         _then: Then,
+        _name: Option<String>,
     ) -> Result<(), crate::action::ActionError> {
         Err(crate::action::ActionError::Unavailable(
             if self.session.is_some() {
@@ -384,6 +477,8 @@ mod linux {
     const UNKNOWN: &str = "The background session service has not answered. The panes are paused \
         until it is known whether the session exists.";
     const STOPPED: &str = "Stopped. The window is as it was.";
+    const STOPPED_FIRST: &str = "The background session service stopped before it took the \
+        session. The window is as it was.";
 
     /// How far the transfer is. Its lock orders the worker's last steps
     /// against a cancel and against the window going away.
@@ -773,10 +868,7 @@ mod linux {
                     Err(_) => {}
                 }
             }
-            Err(
-                "The background session service stopped before it took the session.                 The window is as it was."
-                    .into(),
-            )
+            Err(STOPPED_FIRST.into())
         }
 
         fn transfer(&self) -> Option<Outcome> {
@@ -939,6 +1031,18 @@ mod linux {
             host: &mut dyn Host,
             then: Then,
         ) -> Result<(), ActionError> {
+            self.handover_start_named(host, then, None)
+        }
+
+        /// [`handover_start`](Self::handover_start) under `name` (a valid
+        /// session name) instead of the window's own; the window takes the
+        /// session's name once the daemon runs it.
+        pub(in crate::window) fn handover_start_named(
+            &mut self,
+            host: &mut dyn Host,
+            then: Then,
+            name: Option<String>,
+        ) -> Result<(), ActionError> {
             if self.session.is_some() {
                 return Err(ActionError::Unavailable(
                     "this window already shows a session",
@@ -1021,7 +1125,9 @@ mod linux {
             let job = Job {
                 connector: connector.clone(),
                 shared: shared.clone(),
-                name: self.name.0.clone(),
+                name: name
+                    .filter(|n| super::valid_name(n))
+                    .unwrap_or_else(|| self.name.0.clone()),
                 cols,
                 rows,
                 layout,

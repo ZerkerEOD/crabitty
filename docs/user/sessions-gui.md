@@ -63,21 +63,37 @@ and attaches to it (see [Sessions from a terminal](sessions-terminal.md)).
 name, makes the window a session where it is and brings it to the front instead of opening a
 second window.
 
+A session made from the window itself (Detach in the close question, "Detach This Window", "Make
+This Window a Session", or `sessions.on_close = "detach"`) is named after the folder of the
+active pane instead: a window in `~/work/api` becomes the session `api`. Characters other than
+letters, digits, `.`, `_` and `-` become `-`, and the name is cut to 48 characters. If another
+open window or a session already has that name, a number is added (`api-2`). The window's own
+name is used when the folder is your home folder or `/`, when no folder is known, or when you
+renamed the window: a name you gave wins. `crabitty promote`, `crabitty attach -t` and the
+Sessions list keep using the window's name, or the one you give with `--name`.
+
 ## Closing a window
 
 Closing a whole window (its close button, "Close Window", or "Quit") asks one question, "Close
-this window?", with three answers:
+this window?", when a program is running in it or a parked task is still running. A window with
+nothing but shells waiting at their prompts closes without a question: in an ordinary window
+the shells end; a session window detaches and the session keeps running. A session window also
+asks when the session daemon has not told the window whether something runs (for example just
+after it attached), so it never decides on a guess. The question has three answers:
 
 | Answer | An ordinary window | A session window |
 |---|---|---|
-| Detach (the default button) | its programs keep running in a new session named after the window, and the window closes | the session keeps running and the window closes |
+| Detach (the default button) | its programs keep running in a new session with the name in the field, and the window closes | the session keeps running and the window closes |
 | Close | the programs end | the session ends, with every program in it |
 | Cancel | nothing happens | nothing happens |
 
-The question names the session and says how to come back: run `crabitty attach -t NAME`, or
-choose "Sessions…" in the new-tab menu. For an ordinary window it also says when a program or a
-parked task is still running. If the programs cannot be moved to a session, the window stays
-open and a banner says why.
+The question says how to come back: run `crabitty attach -t NAME`, or choose "Sessions…" in the
+new-tab menu. For an ordinary window it also says when a program or a parked task is still
+running, and it shows the name of the new session in a field you can change before you choose
+Detach (Enter in the field is Detach). While the name has characters other than letters, digits,
+`.`, `_` and `-`, or is longer than 64 characters, Detach is greyed out and the rule shows. If a
+session of that name exists, a number is added to it. If the programs cannot be moved to a
+session, the window stays open and a banner says why.
 
 Tick "Do not ask again" to keep the answer. It is stored in `sessions.on_close`, which you can
 also set in Settings ("When a window closes") or in the config file:
@@ -89,11 +105,20 @@ on_close = "ask"      # "ask", "detach" or "close"
 
 | Value | Closing a window |
 |---|---|
-| `ask` (default) | asks each time |
-| `detach` | keeps its programs running, without a question |
+| `ask` (default) | asks when a program or a parked task is running; otherwise an ordinary window closes and its shells end, and a session window detaches |
+| `detach` | keeps its programs running, without a question, also when nothing is running |
 | `close` | ends its programs, and the session of a session window, without a question |
 
-"Quit" (`quit`, no key by default) closes every window and asks once for all of them.
+An idle window is not asked about: closing an ordinary window where nothing is running ends its
+shells and what they showed without a question. To be asked every time, set
+`tabs.confirm_close = "always"`; the question then comes even when nothing is running. In a
+session window a program that started a fraction of a second before you close may not be known
+yet; the window then detaches, and the program keeps running in the session.
+
+"Quit" (`quit`, no key by default) closes every window and asks once, about the windows where
+something is running. The other windows close as they would on their own, whatever you answer: an
+ordinary window where nothing is running ends its shells, and a window that shows a session
+detaches. The question says so. When nothing is running anywhere, nothing is asked.
 
 Where the programs cannot be kept, there is no Detach: the window asks "Close this window?"
 only when a program is still running (`tabs.confirm_close`), as before. That is the case on

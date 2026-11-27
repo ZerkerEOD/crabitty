@@ -1722,7 +1722,10 @@ fn check_park(run: &Run) {
     );
     let question = run.want("close_question");
     assert!(
-        question.starts_with("asked=true buttons=true tick=true how=true cancel=true kept=true"),
+        question.starts_with(
+            "asked=true buttons=true tick=true how=true field=true focus=true refused=true \
+             valid_again=true cancel=true kept=true"
+        ),
         "{question}"
     );
     for name in [

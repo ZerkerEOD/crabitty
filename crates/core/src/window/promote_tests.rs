@@ -88,6 +88,12 @@ impl Drop for Home {
 /// Echoes what is typed, byte for byte, and says when a hang-up arrives.
 pub(super) const ECHO: &str = "trap 'echo hung-up > hup' HUP; stty raw -echo; echo ready; exec cat";
 
+/// As [`ECHO`], but `cat` runs as a job of its own in the foreground of
+/// the terminal, as a program started at a shell's prompt does: the
+/// window counts it as running.
+pub(super) const BUSY: &str =
+    "trap 'echo hung-up > hup' HUP; set -m; stty raw -echo; echo ready; cat; exit 0";
+
 /// Counts on, twenty times a second.
 pub(super) const TICK: &str = "i=0; while :; do i=$((i+1)); echo tick $i; sleep 0.05; done";
 
@@ -490,6 +496,54 @@ fn unavailable(r: Result<(), ActionError>) -> bool {
 }
 
 #[test]
+fn a_folder_gives_a_session_name_cut_to_the_rule() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::Path;
+
+    use super::promote::folder_name;
+    let home = Some(Path::new("/home/me"));
+    let n = |p: &str| folder_name(Path::new(p), home);
+    assert_eq!(n("/home/me/src/api").as_deref(), Some("api"));
+    assert_eq!(n("/srv/api/").as_deref(), Some("api"));
+    assert_eq!(n("/srv/v1.2_beta-x").as_deref(), Some("v1.2_beta-x"));
+    // Characters outside the rule become one dash each, runs of dashes
+    // one, and leading dots and dashes and trailing dashes go.
+    assert_eq!(
+        n("/srv/my project (old)").as_deref(),
+        Some("my-project-old")
+    );
+    assert_eq!(n("/srv/a\u{1b}[31mb\nc").as_deref(), Some("a-31mb-c"));
+    assert_eq!(n("/srv/.config").as_deref(), Some("config"));
+    assert_eq!(n("/srv/..-.x").as_deref(), Some("x"));
+    assert_eq!(n("/srv/caf\u{e9} cr\u{e8}me").as_deref(), Some("caf-cr-me"));
+    // At most 48 bytes, with no dash left at the cut.
+    let long = "x".repeat(100);
+    assert_eq!(n(&format!("/srv/{long}")), Some("x".repeat(48)));
+    let cut = format!("/srv/{}-tail", "y".repeat(47));
+    assert_eq!(n(&cut), Some("y".repeat(47)));
+    // Bytes that are not UTF-8.
+    let raw = std::ffi::OsStr::from_bytes(b"/srv/caf\xe9");
+    assert_eq!(folder_name(Path::new(raw), home).as_deref(), Some("caf"));
+    // Nothing to name it after: the window's own name is used.
+    for none in [
+        "/home/me",
+        "/home/me/",
+        "/",
+        "/srv/...",
+        "/srv/---",
+        "/srv/\u{e4}",
+        "/srv/a/..",
+    ] {
+        assert_eq!(n(none), None, "{none}");
+    }
+    // The home folder only counts as itself.
+    assert_eq!(
+        folder_name(Path::new("/home/me"), None).as_deref(),
+        Some("me")
+    );
+}
+
+#[test]
 fn a_window_has_a_name_from_its_first_moment() {
     let a = Rig::new(Plan::default(), &[ECHO]);
     let b = Rig::new(Plan::default(), &[ECHO]);
@@ -526,7 +580,9 @@ fn detaching_gives_every_pane_to_the_daemon_and_closes_the_window() {
     assert_eq!(r.w.pane_ids().len(), 4);
     assert_eq!(r.w.parked_panes().len(), 1);
     let pids = r.pids();
-    let name = r.w.window_name().to_owned();
+    // Started from the window: the session is named after the folder.
+    let name = r.home.0.file_name().unwrap().to_str().unwrap().to_owned();
+    assert_eq!(r.w.proposed_session_name(), name);
     r.run("session_detach").expect("starts");
     assert!(r.w.handover_active());
     assert!(r.w.banner().is_some_and(|b| b.starts_with("Detaching")));
@@ -606,7 +662,7 @@ fn a_detached_window_is_recorded_as_its_session_until_it_closes() {
     };
     let before = written();
     assert!(matches!(before.windows[0].kind, WindowKind::Plain { .. }));
-    let name = r.w.window_name().to_owned();
+    let name = r.w.proposed_session_name();
     r.run("session_detach").expect("starts");
     r.until("the window to close", |r| r.host.closed);
     let handed = written();
@@ -634,7 +690,8 @@ fn a_quit_the_window_cannot_follow_is_over_and_recording_goes_on() {
         end: End::Failed,
         ..Plan::default()
     };
-    let mut r = Rig::new(plan, &[ECHO]);
+    // A program runs: the quit question was about this window.
+    let mut r = Rig::new(plan, &[BUSY]);
     let process = crate::instance::ProcessState::with_manual_registry();
     let rec = process.window_registry();
     rec.enable(&r.home.0.join("state"))
@@ -643,6 +700,10 @@ fn a_quit_the_window_cannot_follow_is_over_and_recording_goes_on() {
     r.w.record_window();
     let echo = r.w.focused_pane();
     r.ready(echo, "ready");
+    r.until("the program in the foreground", move |r| {
+        r.w.pane_by_id(echo)
+            .is_some_and(|p| p.program_running() == Some(true))
+    });
     let file = r.home.0.join("state/windows").join(format!(
         "{}.reg",
         rec.instance_id().expect("recording is on").to_hex()
@@ -1070,7 +1131,14 @@ fn an_end_without_an_answer_keeps_the_panes_paused_until_it_is_known() {
     r.daemon.plan(|p| p.daemon_gone = true);
     r.settled();
     assert!(!r.w.is_session());
-    assert!(r.w.banner().is_some_and(|b| b.contains("stopped before")));
+    // One sentence pair, no run of spaces between them.
+    assert_eq!(
+        r.w.banner(),
+        Some(
+            "The background session service stopped before it took the session. The window \
+             is as it was."
+        )
+    );
     let frozen = r.text(pane);
     r.until("more output", |r| r.text(pane) != frozen);
 
