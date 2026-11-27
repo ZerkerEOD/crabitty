@@ -489,6 +489,14 @@ pub trait Host {
         let _ = request;
     }
 
+    /// The person asked for a new window (the `new_window` action): as
+    /// [`request_window`](Self::request_window), which the default calls.
+    /// A shell that offers a project's layout file in a new window it
+    /// opens tells this window apart from the others here.
+    fn request_new_window(&mut self, request: crate::instance::WindowRequest) {
+        self.request_window(request);
+    }
+
     /// `move_tab_to_new_window`: the shell creates a window around `tab`
     /// with `TerminalWindow::from_detached_tab` (the panes keep running;
     /// their wakes go to the new window's waker from then on). The default
