@@ -83,7 +83,7 @@ impl std::fmt::Display for TransportError {
             Self::Io(e) => e.fmt(f),
             Self::Unsafe(p) => write!(f, "refusing unsafe path {}", p.display()),
             Self::Peer(m) => write!(f, "refused peer: {m}"),
-            Self::NotRunning => f.write_str("the session daemon is not running"),
+            Self::NotRunning => f.write_str("the background session service is not running"),
             Self::Ssh(s) => write!(f, "ssh failed: {s:?}"),
             Self::BadAlias(b) => write!(f, "invalid SSH alias: {b:?}"),
             Self::Unsupported(w) => write!(f, "not implemented yet: {w}"),

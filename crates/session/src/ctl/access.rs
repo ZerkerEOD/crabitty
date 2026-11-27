@@ -1150,19 +1150,19 @@ fn ls(env: &Env<'_>, own_uid: u32, json: bool, c: &dyn Connect, con: &mut Consol
     }
     match &live {
         Live::NotRunning => {
-            let _ = writeln!(out, "The session daemon is not running.");
+            let _ = writeln!(out, "The background session service is not running.");
         }
         Live::Unreachable(m) => {
             let _ = writeln!(
                 out,
-                "The session daemon could not be reached: {}.",
+                "The background session service could not be reached: {}.",
                 clean(m)
             );
         }
         Live::Silent => {
             let _ = writeln!(
                 out,
-                "This build of the session daemon does not report who is attached."
+                "This build of the background session service does not report who is attached."
             );
         }
         Live::Known(s) => {
@@ -1882,7 +1882,7 @@ toor:x:0:0::/root:/bin/sh
         assert_eq!(code, 0);
         assert_eq!(
             out,
-            "No other account can attach to your sessions.\nThe session daemon is not running.\n"
+            "No other account can attach to your sessions.\nThe background session service is not running.\n"
         );
         std::fs::write(
             f.local(),
@@ -1901,7 +1901,7 @@ toor:x:0:0::/root:/bin/sh
                  \x20 #1001   read-only    every session   listed twice, this entry is not used\n\
                  \x20 alex    read-only    every session   that is your own account\n\
                  \x20 toor    read-only    every session   root can already read every session; not used\n\
-                 \nThe session daemon is not running.\n",
+                 \nThe background session service is not running.\n",
                 f.local().display()
             )
         );
@@ -1909,10 +1909,9 @@ toor:x:0:0::/root:/bin/sh
         let mut io = Io::new("");
         let c = FakeConnect::new(Fake::default());
         assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
-        assert!(
-            io.out()
-                .ends_with("\nThis build of the session daemon does not report who is attached.\n")
-        );
+        assert!(io.out().ends_with(
+            "\nThis build of the background session service does not report who is attached.\n"
+        ));
         assert_eq!(c.hosts.borrow().as_slice(), [None]);
         // JSON.
         let mut io = Io::new("");

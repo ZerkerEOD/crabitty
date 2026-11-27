@@ -157,7 +157,7 @@ fn write(
     )? {
         ControlMsg::PaneSent { written, .. } => Ok(written),
         _ => Err(CtlError::Failed(
-            "unexpected answer from the session service".into(),
+            "unexpected answer from the background session service".into(),
         )),
     }
 }
