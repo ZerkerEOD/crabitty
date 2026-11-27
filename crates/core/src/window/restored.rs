@@ -10,7 +10,8 @@
 //! profile is checked again ([`pane_start`]), and the ids are new ones of
 //! this process. A pane never gets a command from here: the request's
 //! command is always empty, so what starts is what a new tab of the
-//! profile starts.
+//! profile starts. With kept text on (`crate::kept_text`), a pane first
+//! shows the rows its file kept, as text and SGR only.
 //!
 //! The rebuilding itself ([`Rebuild`]) is shared with the windows of a
 //! layout file (`super::applied`). A pane of it runs a command only when
@@ -58,6 +59,9 @@ pub(super) struct RebuildPane<'a> {
     /// The program it runs in place of its profile's. Only a layout file
     /// that passed its admission has one to give.
     pub program: Option<&'a Program>,
+    /// Its kept text from the last run (`crate::kept_text`), as text and
+    /// SGR; empty for a layout file.
+    pub text: Vec<u8>,
 }
 
 impl WireIds for FreshIds {
@@ -165,6 +169,7 @@ impl TerminalWindow {
 
         let detected = self.process.detected();
         let home = super::actions::home_dir();
+        let kept = self.process.kept_text();
         let panes = order
             .iter()
             .map(|id| RebuildPane {
@@ -177,6 +182,9 @@ impl TerminalWindow {
                 ),
                 // A record never names a program.
                 program: None,
+                // Read, checked and removed here; nothing while kept text
+                // is off.
+                text: kept.take(record, by_pane[id].pane),
             })
             .collect();
         self.rebuild(
@@ -212,7 +220,13 @@ impl TerminalWindow {
         let sizes = self.sizes_in(&layout);
         let waker = self.pane().waker().clone();
         let mut started = Vec::with_capacity(panes.len());
-        for RebuildPane { id, start, program } in panes {
+        for RebuildPane {
+            id,
+            start,
+            program,
+            text,
+        } in panes
+        {
             let (profile, config) = self
                 .profile_config(start.profile.as_deref())
                 .or_else(|_| self.profile_config(None))
@@ -227,6 +241,7 @@ impl TerminalWindow {
                     .copied()
                     .unwrap_or_else(|| self.new_tab_size()),
                 notes: start.notes,
+                restored_text: text,
             };
             let pane = match self.spawn(&req) {
                 Ok(p) => p,

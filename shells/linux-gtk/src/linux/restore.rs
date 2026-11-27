@@ -315,6 +315,7 @@ pub(crate) fn started(
         spare: None,
         sessions: None,
     };
+    super::kept_text::restoring(app, &running.orphans);
     let mut other = None;
     match record {
         // Only session windows come back: the window a start opens is
@@ -354,6 +355,7 @@ pub(crate) fn after_first_frame(app: &Rc<App>) {
         if !st.on.get() {
             return;
         }
+        super::kept_text::started(&app);
         // The desktop's adapter, when the setting asks for one: the first
         // window is found before a restore opens the next.
         let setting = config(&app).map(|c| c.restore.placement);
@@ -407,11 +409,14 @@ fn record_on(app: &Rc<App>) {
 /// Turns this process's record off and deletes it.
 fn record_off(app: &Rc<App>) {
     let Some(dir) = state_dir() else { return };
-    let instance = app.instance.borrow();
-    let recorder = instance.process_state().window_registry();
-    if let Err(e) = recorder.set_recording(Recording::Off, &dir) {
-        complain("the record of the open windows cannot be deleted", &e);
+    {
+        let instance = app.instance.borrow();
+        let recorder = instance.process_state().window_registry();
+        if let Err(e) = recorder.set_recording(Recording::Off, &dir) {
+            complain("the record of the open windows cannot be deleted", &e);
+        }
     }
+    super::kept_text::recording_stopped(app);
 }
 
 /// Deletes the records no process holds. A record can look held for a
@@ -419,7 +424,9 @@ fn record_off(app: &Rc<App>) {
 /// parent until it runs), so one more pass follows when any did.
 fn forget(app: &Rc<App>, second: bool) {
     let Some(dir) = state_dir() else { return };
-    match plan::forget(&dir) {
+    let forgotten = plan::forget(&dir);
+    super::kept_text::records_gone(app);
+    match forgotten {
         Ok(0) => {}
         Ok(_) if second => {}
         Ok(_) => {
@@ -467,6 +474,7 @@ pub(crate) fn config_reloaded(app: &Rc<App>, config: &Config) {
         }
     }
     super::placement::setting_changed(app, config.restore.placement);
+    super::kept_text::config_reloaded(app, config);
 }
 
 // ---------------------------------------------------------- the question
@@ -713,6 +721,7 @@ fn begin(app: &Rc<App>, spare: Option<&Rc<Shell>>) -> bool {
     // leaves the old records and nothing else.
     record_off(app);
     let (windows, orphans) = found.into_parts();
+    super::kept_text::restoring(app, &orphans);
     *st.run.borrow_mut() = Some(Running {
         run: Run::new(windows, config.sessiond.resurrect),
         orphans,
@@ -932,6 +941,7 @@ fn finish(app: &Rc<App>) {
         plan::finish(done.orphans, process.window_registry());
         process.set_restore_available(false);
     }
+    super::kept_text::records_gone(app);
     let summary = done.run.summary();
     let last = done.last.and_then(|w| w.upgrade());
     let mut spare = done.spare.and_then(|w| w.upgrade());

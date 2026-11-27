@@ -18,6 +18,12 @@ default = ["desktop"]
 # `devices_ui` and `tray`. `scripts/wording-guard.sh` skips exactly the
 # files of these modules and checks that `src/lib.rs` still gates them.
 desktop = []
+# The kept text of plain windows (window-restore spec 22): the saved-
+# scrollback file of `session-proto`, which needs its `codec` (zstd and
+# the snapshot container). Off by default so that the Linux launcher,
+# which links this crate, links no zstd (`just session-guards`); the GTK
+# shell turns it on. Without it no window text is ever written or read.
+kept-text = ["crabitty-session-proto/codec"]
 
 [dependencies]
 crabitty-brand ={ version = "0.0.0", path = "../brand" }
@@ -85,6 +91,9 @@ crabitty-render-wgpu = { version = "0.0.0", path = "../render-wgpu" }
 # cargo permits; the integration tests share one copy of this crate.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 crabitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+# The kept-text tests read and write real files (window-restore spec 22):
+# the codec, as the GTK shell builds this crate with `kept-text`.
+crabitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 crabitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 
 [lints]

@@ -162,6 +162,11 @@ pub struct PaneRequest {
     /// Lines shown in the pane before its program writes, one dim line
     /// each (a restored pane says what did not come back). Usually empty.
     pub notes: Vec<String>,
+    /// Rows shown before the notes: the kept text of a restored pane
+    /// (`kept_text`), already reduced to text and SGR by
+    /// [`restore::restored_prefix`](crate::restore::restored_prefix).
+    /// Usually empty.
+    pub restored_text: Vec<u8>,
 }
 
 /// Starts a pane for a [`PaneRequest`] (`TerminalWindow::set_pane_spawner`).
@@ -213,7 +218,8 @@ pub fn spawn_request_with(
         size: req.size,
         engine: crate::apply::engine_config(&req.config, size),
     };
-    let prelude = crate::window_restore::notes_prelude(&req.notes);
+    let mut prelude = req.restored_text.clone();
+    prelude.extend_from_slice(&crate::window_restore::notes_prelude(&req.notes));
     let mut pane = Pane::spawn_local_with_prelude(options, waker, &prelude)?;
     pane.set_launch(PaneLaunch {
         profile: req.profile.clone(),
@@ -548,6 +554,7 @@ impl Instance {
         self.process.config().stop();
         self.process.clear_plugin_bridge();
         self.process.window_registry().shutdown();
+        self.process.kept_text().shutdown();
     }
 }
 
@@ -602,6 +609,9 @@ struct ProcessInner {
     /// The record of this process's windows for the next start; off until
     /// the shell turns it on.
     registry: crate::window_registry::Recorder,
+    /// The kept text of this process's plain windows; off until the shell
+    /// turns it on.
+    kept_text: crate::kept_text::KeptText,
     /// The shell found windows of an earlier run that can come back.
     restore_available: std::sync::atomic::AtomicBool,
 }
@@ -702,6 +712,13 @@ impl ProcessState {
     /// [`Recorder::set_recording`](crate::window_registry::Recorder::set_recording).
     pub fn window_registry(&self) -> &crate::window_registry::Recorder {
         &self.inner.registry
+    }
+
+    /// The kept text of this process's plain windows
+    /// ([`crate::kept_text`]). Off until the shell turns it on with
+    /// [`KeptText::set_on`](crate::kept_text::KeptText::set_on).
+    pub fn kept_text(&self) -> &crate::kept_text::KeptText {
+        &self.inner.kept_text
     }
 
     /// Windows of an earlier run can be brought back: the palette lists

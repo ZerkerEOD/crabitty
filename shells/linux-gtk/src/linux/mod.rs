@@ -49,6 +49,7 @@ mod close_dialog;
 mod ime;
 mod input;
 mod keys;
+mod kept_text;
 mod layouts;
 mod menu;
 mod notify;

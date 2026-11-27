@@ -1088,6 +1088,7 @@ impl TerminalWindow {
                     working_directory: cwd,
                     size: self.new_tab_size(),
                     notes: Vec::new(),
+                    restored_text: Vec::new(),
                 };
                 let tab = self.open_tab(host, req).map_err(|e| e.to_string())?;
                 if self.model.len() == before {
