@@ -590,6 +590,18 @@ pub struct ClosePrompt {
     pub close: String,
     /// Label of the tick box that stores the answer.
     pub remember: String,
+    /// The name Detach gives the new session, which the person may
+    /// change: the shell shows it in an editable field labelled
+    /// [`name_label`](Self::name_label) and returns the text in
+    /// [`CloseAnswer::name`]. While the text breaks the name rule
+    /// ([`ClosePrompt::name_ok`]) Detach is disabled and
+    /// [`name_rule`](Self::name_rule) shows. `None`: no field (a session
+    /// window, several windows).
+    pub name: Option<String>,
+    /// Label of the name field.
+    pub name_label: String,
+    /// What a valid name is, shown while the field's text is not one.
+    pub name_rule: String,
 }
 
 /// One answer to a [`ClosePrompt`].
@@ -605,13 +617,16 @@ pub enum CloseChoice {
 }
 
 /// The user's answer to a [`ClosePrompt`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CloseAnswer {
     /// The button.
     pub choice: CloseChoice,
     /// The tick box was set: the choice is stored and not asked again.
     /// Ignored with [`CloseChoice::Cancel`].
     pub remember: bool,
+    /// The text of the name field ([`ClosePrompt::name`]) when the
+    /// question had one; `None` otherwise.
+    pub name: Option<String>,
 }
 
 /// One entry of a native menu for [`Host::show_menu`].

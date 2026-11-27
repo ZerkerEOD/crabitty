@@ -107,9 +107,13 @@ impl TerminalWindow {
         // transfer that is not final yet.
         match action.id() {
             "session_detach" if !self.is_session() => {
-                return self.handover_start(host, super::promote::Then::Close);
+                let name = self.proposed_session_name();
+                return self.handover_start_named(host, super::promote::Then::Close, Some(name));
             }
-            "session_promote" => return self.handover_start(host, super::promote::Then::Keep),
+            "session_promote" => {
+                let name = (!self.is_session()).then(|| self.proposed_session_name());
+                return self.handover_start_named(host, super::promote::Then::Keep, name);
+            }
             // Every window closes, with one question at most (`close`).
             "quit" => {
                 self.quit(host);

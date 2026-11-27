@@ -1242,7 +1242,7 @@ impl Shell {
             )
         });
         if self
-            .with_state(|st, host| st.term.answer_close(host, id, answer))
+            .with_state(|st, host| st.term.answer_close(host, id, answer.clone()))
             .is_none()
         {
             let s = self.clone();

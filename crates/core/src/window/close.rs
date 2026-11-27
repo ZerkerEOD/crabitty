@@ -1,11 +1,15 @@
 //! Closing a whole window: what happens to its programs.
 //!
 //! `sessions.on_close` decides. `ask` shows one question with three
-//! answers: Detach keeps the programs running in a session (a plain
-//! window is handed to the session daemon first, a session window just
-//! lets go of its session), Close ends them (a session window ends its
-//! session), Cancel does nothing. A tick box stores the answer in the
-//! key. `detach` and `close` act without a question.
+//! answers when something runs in the window: Detach keeps the programs
+//! running in a session (a plain window is handed to the session daemon
+//! first, under a name taken from its folder that the person may change;
+//! a session window just lets go of its session), Close ends them (a
+//! session window ends its session), Cancel does nothing. A tick box
+//! stores the answer in the key. When nothing runs a plain window ends
+//! and a session window lets go, without a question; a session window
+//! asks when the daemon has not said whether something runs.
+//! `detach` and `close` act without a question.
 //!
 //! Everything that decides is here, so that both shells only show the
 //! question: [`TerminalWindow::close_step`] says what a close request
@@ -20,22 +24,20 @@
 //! confirmation it always had.
 
 use crabitty_config::edit::Edit;
-use crabitty_config::model::OnClose;
+use crabitty_config::model::{ConfirmClose, OnClose};
 
 use super::{Banner, BannerKind, CloseTarget, Pending, TerminalWindow};
 use crate::action::ActionError;
 use crate::session::ConnectionState;
 use crate::{CloseAnswer, CloseChoice, ClosePrompt, ConfirmRequest, Host, PromptId};
 
-/// Whether a plain window in which nothing runs also asks. `false`: such
-/// a window just closes, and only one with a running program asks. (A
-/// session window always asks: Close there ends a session.)
-const ASK_WHEN_IDLE: bool = true;
-
 /// Names a question lists before it says "and N more".
 const NAMED: usize = 3;
 
 const ENDING: &str = "Ending the session\u{2026}";
+
+/// The session name rule, as the name field shows it.
+const NAME_RULE: &str = "A session name is 1 to 64 letters, digits, '.', '_' or '-'.";
 
 /// What a request to close the window does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +116,14 @@ pub enum QuitPlan {
 #[must_use]
 pub fn quit_plan(windows: &[CloseState]) -> QuitPlan {
     if windows.iter().any(|w| w.step == Step::Ask) {
-        return QuitPlan::Ask(prompt(windows));
+        // The question is about the windows that would ask (and those
+        // that cannot be detached); the others take their quiet path.
+        let asked: Vec<CloseState> = windows.iter().filter(|w| w.asked()).cloned().collect();
+        return QuitPlan::Ask(if windows.len() == 1 {
+            prompt(&asked, false)
+        } else {
+            several(windows.len(), &asked)
+        });
     }
     let asking: Vec<&CloseState> = windows.iter().filter(|w| w.step == Step::Confirm).collect();
     match asking.as_slice() {
@@ -124,6 +133,23 @@ pub fn quit_plan(windows: &[CloseState]) -> QuitPlan {
             None => QuitPlan::Close,
         },
         _ => QuitPlan::Confirm(confirmation(windows)),
+    }
+}
+
+impl CloseState {
+    /// The window is named in a question for several windows: it would
+    /// ask itself, or it cannot be detached and its programs end.
+    fn asked(&self) -> bool {
+        matches!(self.step, Step::Ask | Step::Confirm) || (self.live && !self.detaches)
+    }
+}
+
+impl ClosePrompt {
+    /// Whether `name` may be the session's name ([`ClosePrompt::name`]):
+    /// 1 to 64 letters, digits, `.`, `_` and `-`.
+    #[must_use]
+    pub fn name_ok(name: &str) -> bool {
+        super::promote::valid_name(name)
     }
 }
 
@@ -147,12 +173,13 @@ fn listed(names: &[&str]) -> String {
     }
 }
 
-/// The sentences that name what still runs, each followed by a space.
-fn running_text(windows: &[CloseState]) -> String {
+/// The sentences that name what still runs in `windows` (of `total`
+/// windows), each followed by a space.
+fn running_text(windows: &[CloseState], total: usize) -> String {
     let mut out = String::new();
     let running = windows.iter().filter(|w| w.running).count();
     if running > 0 {
-        if windows.len() == 1 {
+        if total == 1 {
             out.push_str("A program is still running in this window. ");
         } else {
             out.push_str(&format!(
@@ -179,8 +206,10 @@ fn come_back(attach: &str) -> String {
     format!("To come back, run {attach}, or choose Sessions\u{2026} in the new-tab menu.")
 }
 
-/// The three-way question for these windows.
-fn prompt(windows: &[CloseState]) -> ClosePrompt {
+/// The three-way question for one window; `field`: with the name field
+/// (an ordinary window closed by itself, not by a quit).
+fn prompt(windows: &[CloseState], field: bool) -> ClosePrompt {
+    let mut name = None;
     let (title, detail) = match windows {
         [w] if w.session => (
             "Close this window?".to_owned(),
@@ -191,52 +220,30 @@ fn prompt(windows: &[CloseState]) -> ClosePrompt {
                 come_back(&w.attach)
             ),
         ),
+        [w] if field => {
+            name = Some(w.name.clone());
+            (
+                "Close this window?".to_owned(),
+                format!(
+                    "{}Detach keeps this window's programs running in a session with the name \
+                     below. If that name is taken, a number is added to it. {} Close ends the \
+                     programs.",
+                    running_text(windows, 1),
+                    come_back(&format!("{} attach -t NAME", crabitty_brand::BINARY_NAME))
+                ),
+            )
+        }
         [w] => (
             "Close this window?".to_owned(),
             format!(
                 "{}Detach keeps this window's programs running in a session named {}. {} \
                  Close ends the programs.",
-                running_text(windows),
+                running_text(windows, 1),
                 w.name,
                 come_back(&w.attach)
             ),
         ),
-        _ => {
-            let names: Vec<&str> = windows
-                .iter()
-                .filter(|w| w.detaches)
-                .map(|w| w.name.as_str())
-                .collect();
-            let mut detail = running_text(windows);
-            detail.push_str(&format!(
-                "Detach keeps the programs running in {}: {}. {} ",
-                if names.len() == 1 {
-                    "the session"
-                } else {
-                    "the sessions"
-                },
-                listed(&names),
-                come_back(&format!("{} attach -t NAME", crabitty_brand::BINARY_NAME))
-            ));
-            detail.push_str(if windows.iter().any(|w| w.session) {
-                "Close ends the programs and the sessions that these windows show."
-            } else {
-                "Close ends the programs."
-            });
-            let stuck = windows.iter().filter(|w| w.live && !w.detaches).count();
-            if stuck > 0 {
-                detail.push_str(&format!(
-                    " {} cannot be detached: {} either way.",
-                    count(stuck, "window", "windows"),
-                    if stuck == 1 {
-                        "its programs end"
-                    } else {
-                        "their programs end"
-                    }
-                ));
-            }
-            (format!("Close all {} windows?", windows.len()), detail)
-        }
+        _ => return several(windows.len(), windows),
     };
     ClosePrompt {
         title,
@@ -244,6 +251,69 @@ fn prompt(windows: &[CloseState]) -> ClosePrompt {
         detach: "Detach".into(),
         close: "Close".into(),
         remember: "Do not ask again".into(),
+        name,
+        name_label: "Session name".into(),
+        name_rule: NAME_RULE.into(),
+    }
+}
+
+/// The three-way question when `total` windows close: it names the
+/// windows `asked` ([`CloseState::asked`]); the others have nothing
+/// running and close quietly.
+fn several(total: usize, windows: &[CloseState]) -> ClosePrompt {
+    let names: Vec<&str> = windows
+        .iter()
+        .filter(|w| w.detaches)
+        .map(|w| w.name.as_str())
+        .collect();
+    let mut detail = running_text(windows, total);
+    detail.push_str(&format!(
+        "Detach keeps the programs running in {}: {}. {} ",
+        if names.len() == 1 {
+            "the session"
+        } else {
+            "the sessions"
+        },
+        listed(&names),
+        come_back(&format!("{} attach -t NAME", crabitty_brand::BINARY_NAME))
+    ));
+    detail.push_str(if windows.iter().any(|w| w.session) {
+        "Close ends the programs and the sessions that these windows show."
+    } else {
+        "Close ends the programs."
+    });
+    let stuck = windows.iter().filter(|w| w.live && !w.detaches).count();
+    if stuck > 0 {
+        detail.push_str(&format!(
+            " {} cannot be detached: {} either way.",
+            count(stuck, "window", "windows"),
+            if stuck == 1 {
+                "its programs end"
+            } else {
+                "their programs end"
+            }
+        ));
+    }
+    let quiet = total.saturating_sub(windows.len());
+    if quiet == 1 {
+        detail.push_str(
+            " Nothing runs in the other window: it closes, and a session it shows keeps running.",
+        );
+    } else if quiet > 1 {
+        detail.push_str(&format!(
+            " Nothing runs in the other {quiet} windows: they close, and the sessions they show \
+             keep running."
+        ));
+    }
+    ClosePrompt {
+        title: format!("Close all {total} windows?"),
+        detail,
+        detach: "Detach".into(),
+        close: "Close".into(),
+        remember: "Do not ask again".into(),
+        name: None,
+        name_label: "Session name".into(),
+        name_rule: NAME_RULE.into(),
     }
 }
 
@@ -251,7 +321,7 @@ fn prompt(windows: &[CloseState]) -> ClosePrompt {
 /// detached and ask before they end their programs.
 fn confirmation(windows: &[CloseState]) -> ConfirmRequest {
     let ending = windows.iter().filter(|w| w.live && !w.detaches).count();
-    let mut detail = running_text(windows);
+    let mut detail = running_text(windows, windows.len());
     if ending == windows.len() {
         detail.push_str("Closing these windows ends their programs.");
     } else {
@@ -289,6 +359,46 @@ impl TerminalWindow {
         })
     }
 
+    /// Something runs in this plain window: a program in a shown pane or
+    /// a running parked task.
+    fn plain_runs(&self) -> bool {
+        self.shown_program_runs() || !self.running_parked_titles().is_empty()
+    }
+
+    /// Whether something runs in this session window, as the daemon's
+    /// facts say: a pane's program runs (or its integrated shell is
+    /// inside a command), or a parked task runs. `Some(false)`: every pane
+    /// is known to be idle or ended. `None`: a pane's state is not known
+    /// (no facts yet, or the daemon cannot tell), and nothing is known to
+    /// run. Not a session window: `None`.
+    fn session_runs(&self) -> Option<bool> {
+        self.session.as_ref()?;
+        let mut known = true;
+        for p in self.pane_ids().into_iter().chain(self.parked_panes()) {
+            let Some(f) = self.session_pane_facts(p) else {
+                known = false;
+                continue;
+            };
+            if f.exited.is_some() {
+                continue;
+            }
+            if f.program_running == Some(true)
+                || f.command_since_ms.is_some()
+                || self.tray.get(p).is_some_and(|t| t.state.is_running())
+            {
+                return Some(true);
+            }
+            known &= f.program_running.is_some();
+        }
+        known.then_some(false)
+    }
+
+    /// `tabs.confirm_close = "always"`: a window that has the question
+    /// asks it even when nothing runs.
+    fn always_asks(&self) -> bool {
+        self.config.tabs.confirm_close == ConfirmClose::Always
+    }
+
     /// Whether this window's session can be ended from here: attached
     /// read-write as the owner or an admin device, and connected.
     fn session_can_end(&self) -> bool {
@@ -311,8 +421,11 @@ impl TerminalWindow {
                 return Step::Leave;
             }
             return match policy {
-                OnClose::Ask => Step::Ask,
-                OnClose::Detach => Step::Leave,
+                // Asked when something runs or it is not known.
+                OnClose::Ask if self.always_asks() || self.session_runs() != Some(false) => {
+                    Step::Ask
+                }
+                OnClose::Ask | OnClose::Detach => Step::Leave,
                 OnClose::Close => Step::EndSession,
             };
         }
@@ -335,14 +448,9 @@ impl TerminalWindow {
             OnClose::Close => Step::End,
             OnClose::Detach if self.closing.detach_tried => Step::Ask,
             OnClose::Detach => Step::HandOver,
-            OnClose::Ask => {
-                let runs = self.shown_program_runs() || !self.running_parked_titles().is_empty();
-                if ASK_WHEN_IDLE || runs {
-                    Step::Ask
-                } else {
-                    Step::End
-                }
-            }
+            OnClose::Ask if self.always_asks() || self.plain_runs() => Step::Ask,
+            // Nothing runs: the shells end without a question.
+            OnClose::Ask => Step::End,
         }
     }
 
@@ -362,7 +470,7 @@ impl TerminalWindow {
                 (name, attach)
             }
             None => {
-                let name = self.window_name().to_owned();
+                let name = self.proposed_session_name();
                 let attach = format!("{bin} attach -t {name}");
                 (name, attach)
             }
@@ -408,7 +516,7 @@ impl TerminalWindow {
             }
             Step::HandOver => {
                 self.closing.detach_tried = true;
-                self.detach_window(host);
+                self.detach_window(host, None);
                 false
             }
             Step::Wait => {
@@ -426,7 +534,7 @@ impl TerminalWindow {
                 }
                 let id = PromptId(self.next_token);
                 self.next_token += 1;
-                let prompt = prompt(&[self.close_state()]);
+                let prompt = prompt(&[self.close_state()], !self.is_session());
                 if host.ask_close(id, &prompt) {
                     self.closes.insert(id, Pending::CloseWindow);
                     return false;
@@ -456,6 +564,23 @@ impl TerminalWindow {
         if answer.choice == CloseChoice::Cancel {
             return;
         }
+        // The name field's text: refused when it breaks the rule (the
+        // shell should not have let it through), else the next free one.
+        let name = match answer.name.as_deref().map(str::trim) {
+            Some(n) if answer.choice == CloseChoice::Detach && !self.is_session() => {
+                if !ClosePrompt::name_ok(n) {
+                    self.show_banner(
+                        format!("{NAME_RULE} The window was not closed."),
+                        BannerKind::Warning,
+                    );
+                    self.record_stayed();
+                    host.request_redraw();
+                    return;
+                }
+                Some(super::promote::free_name(n, self.window_name()))
+            }
+            _ => None,
+        };
         if answer.remember && !self.remember_close(host, answer.choice) {
             return;
         }
@@ -464,7 +589,7 @@ impl TerminalWindow {
                 self.detach_session();
                 host.close(None);
             }
-            CloseChoice::Detach => self.detach_window(host),
+            CloseChoice::Detach => self.detach_window(host, name),
             CloseChoice::Close => self.end_window(host),
             CloseChoice::Cancel => {}
         }
@@ -519,6 +644,16 @@ impl TerminalWindow {
     /// With Detach a window that cannot be detached closes and its
     /// programs end, as the question said.
     pub fn quit_close(&mut self, host: &mut dyn Host, choice: Option<CloseChoice>) {
+        // A window with nothing running was not asked about: it takes its
+        // quiet path whatever the answer.
+        let choice = match choice {
+            Some(CloseChoice::Detach | CloseChoice::Close)
+                if matches!(self.close_step(), Step::End | Step::Leave) =>
+            {
+                None
+            }
+            c => c,
+        };
         if choice != Some(CloseChoice::Cancel) {
             // Before anything closes: the windows open now are what the
             // next start brings back.
@@ -533,7 +668,7 @@ impl TerminalWindow {
                 } else if self.handover_transfers()
                     || (self.has_live_program() && self.handover_ready())
                 {
-                    self.detach_window(host);
+                    self.detach_window(host, None);
                 } else {
                     self.close_now(host, CloseTarget::Window);
                 }
@@ -548,7 +683,7 @@ impl TerminalWindow {
                 Step::EndSession => self.end_session(host),
                 Step::HandOver => {
                     self.closing.detach_tried = true;
-                    self.detach_window(host);
+                    self.detach_window(host, None);
                 }
                 Step::Wait => {
                     self.handover_then_close(host);
@@ -581,13 +716,16 @@ impl TerminalWindow {
     }
 
     /// Detach for a plain window: its programs go to the session daemon
-    /// and the window closes when they are there. When that cannot start
-    /// the window stays and a banner says why.
-    fn detach_window(&mut self, host: &mut dyn Host) {
+    /// under `name` (`None`: the name from the folder,
+    /// [`proposed_session_name`](Self::proposed_session_name)) and the
+    /// window closes when they are there. When that cannot start the
+    /// window stays and a banner says why.
+    fn detach_window(&mut self, host: &mut dyn Host, name: Option<String>) {
         if self.handover_then_close(host) {
             return;
         }
-        if let Err(e) = self.handover_start(host, super::promote::Then::Close) {
+        let name = name.unwrap_or_else(|| self.proposed_session_name());
+        if let Err(e) = self.handover_start_named(host, super::promote::Then::Close, Some(name)) {
             let why = match e {
                 ActionError::Unavailable(why) => why.to_owned(),
                 e => e.to_string(),

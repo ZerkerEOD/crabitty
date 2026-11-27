@@ -16,8 +16,8 @@ use crabitty_config::{ActionRef, Config};
 use crabitty_core::render::{Image, Renderer, SoftBackend, SurfaceSize};
 use crabitty_core::session::{AttachTarget, Role, SessionConnector, ViewMode};
 use crabitty_core::{
-    ClipboardKind, ClipboardToken, ExitStatus, Host, PointerShape, PromptId, Scale, TerminalWindow,
-    Waker,
+    ClipboardKind, ClipboardToken, CloseAnswer, CloseChoice, ClosePrompt, ExitStatus, Host,
+    PointerShape, PromptId, Scale, TerminalWindow, Waker,
 };
 use crabitty_gui::Connector;
 use crabitty_session_proto::intent::SizePolicy;
@@ -39,6 +39,10 @@ impl Waker for CountWaker {
 struct TestHost {
     closed: bool,
     windows: Vec<crabitty_core::instance::WindowRequest>,
+    /// The shell has the close question.
+    close_dialog: bool,
+    /// The close questions asked.
+    asked: Vec<PromptId>,
 }
 
 impl Host for TestHost {
@@ -58,6 +62,12 @@ impl Host for TestHost {
     }
     fn request_window(&mut self, r: crabitty_core::instance::WindowRequest) {
         self.windows.push(r);
+    }
+    fn ask_close(&mut self, id: PromptId, _: &ClosePrompt) -> bool {
+        if self.close_dialog {
+            self.asked.push(id);
+        }
+        self.close_dialog
     }
 }
 
@@ -316,4 +326,58 @@ fn attaching_a_missing_session_is_shown_as_a_refusal() {
     gui.until("the refusal is shown", |w| {
         w.banner().is_some_and(|b| b.starts_with("Disconnected"))
     });
+}
+
+#[test]
+fn closing_a_session_window_asks_only_while_something_runs_or_it_is_not_known() {
+    let td = TestDaemon::scripted().expect("test daemon");
+    let mut gui = Gui::open(&td, new_session("quiet"));
+    gui.host.close_dialog = true;
+    gui.until("attached", |w| w.session_size().is_some());
+    eventually("a pane", || !td.scripts().started().is_empty());
+    let p = td.scripts().started()[0];
+    let fact = |w: &TerminalWindow| {
+        w.session_pane_facts(w.pane_ids()[0])
+            .and_then(|f| f.program_running)
+    };
+    let cancel = |gui: &mut Gui| {
+        let id = *gui.host.asked.last().expect("a question");
+        gui.window.answer_close(
+            &mut gui.host,
+            id,
+            CloseAnswer {
+                choice: CloseChoice::Cancel,
+                remember: false,
+                name: None,
+            },
+        );
+    };
+    // The daemon cannot tell whether a program runs: the window asks.
+    assert_eq!(fact(&gui.window), None);
+    assert!(!gui.window.close_requested(&mut gui.host));
+    assert_eq!(gui.host.asked.len(), 1);
+    cancel(&mut gui);
+    // A program starts with no change to the layout: the window learns
+    // it and asks.
+    td.scripts().set_program_running(p, Some(true));
+    td.scripts().output(p, b"working\r\n");
+    gui.until("the running program", |w| fact(w) == Some(true));
+    assert!(!gui.window.close_requested(&mut gui.host));
+    assert_eq!(gui.host.asked.len(), 2);
+    cancel(&mut gui);
+    // It ended: the window detaches without a question, and the session
+    // and its program stay.
+    td.scripts().set_program_running(p, Some(false));
+    td.scripts().output(p, b"$ ");
+    gui.until("the idle shell", |w| fact(w) == Some(false));
+    assert!(gui.window.close_requested(&mut gui.host));
+    assert_eq!(gui.host.asked.len(), 2, "no question");
+    let c = Connector::new(&Config::default()).with_endpoint(td.endpoint());
+    eventually("the session lives on without clients", || {
+        c.list(None)
+            .ok()
+            .and_then(|l| l.into_iter().find(|s| s.name == "quiet"))
+            .is_some_and(|s| s.clients == 0)
+    });
+    assert!(!td.scripts().terminated(p));
 }

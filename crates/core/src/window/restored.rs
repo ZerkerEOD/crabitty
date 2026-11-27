@@ -262,7 +262,7 @@ impl TerminalWindow {
         if let Some(name) = name
             && name_ok(name)
         {
-            let _ = self.set_window_name(name);
+            let _ = self.restore_window_name(name);
         }
         self.mouse.selecting = None;
         self.ime_area = None;
