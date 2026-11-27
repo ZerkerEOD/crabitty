@@ -1482,6 +1482,12 @@ impl Run {
         let gone = wait(patient(10), || others(&self.app, &self.places).0 == 0).await;
         self.say("records_gone", gone);
         self.say("setting", self.setting());
+        // The record of this process starts on the idle after the first
+        // frame, when one of the keys is on.
+        wait(patient(10), || {
+            recording(&self.app) == self.app.restore.records()
+        })
+        .await;
         self.say(
             "after",
             format!(
