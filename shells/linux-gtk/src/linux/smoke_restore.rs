@@ -34,7 +34,11 @@
 //! two sockets inside the test's own runtime folder ([`Desk`]). It keeps
 //! a small world (address, workspace, floating, position, size), obeys
 //! the dispatch calls it is sent and announces a window of ours when it
-//! is mapped. `SMOKE_HYPR` picks its manner: `ok`, `stuck` (answers `ok`
+//! is mapped. It also takes the window rules the adapter sets before a
+//! window shows (a named rule that matches a first title exactly and
+//! names a workspace) and their switching off, and opens a window whose
+//! title at its mapping meets an enabled rule on that rule's workspace.
+//! `SMOKE_HYPR` picks its manner: `ok`, `stuck` (answers `ok`
 //! to one move and does not move), `old` (a version before the calls
 //! exist) or `silent` (never announces or lists a window).
 
@@ -657,6 +661,8 @@ struct DeskWindow {
     floating: bool,
     at: (i32, i32),
     size: (i32, i32),
+    /// As Hyprland lists it: 0 neither, 1 maximised, 2 full screen.
+    fullscreen: u8,
 }
 
 struct World {
@@ -668,6 +674,9 @@ struct World {
     event_connections: usize,
     events: UnixListener,
     listeners: Vec<UnixStream>,
+    /// Window rules by name: the first title they match, the workspace
+    /// they name and whether they are on.
+    rules: BTreeMap<String, (String, i32, bool)>,
 }
 
 impl World {
@@ -701,7 +710,7 @@ impl World {
                      \"at\":[{},{}],\"size\":[{},{}],\
                      \"workspace\":{{\"id\":{},\"name\":\"{}\"}},\"floating\":{},\
                      \"monitor\":0,\"class\":\"{APP_ID}\",\"title\":\"sh\",\"pid\":{pid},\
-                     \"xwayland\":false,\"pinned\":false}}",
+                     \"xwayland\":false,\"pinned\":false,\"fullscreen\":{}}}",
                     w.address,
                     w.at.0,
                     w.at.1,
@@ -709,11 +718,53 @@ impl World {
                     w.size.1,
                     w.workspace,
                     w.workspace,
-                    w.floating
+                    w.floating,
+                    w.fullscreen
                 )
             })
             .collect();
         format!("[{}]", items.join(","))
+    }
+
+    /// The two pieces of Lua the adapter sends: a named window rule that
+    /// matches a first title and names a workspace, and switching one off.
+    fn eval(&mut self, code: &str) -> String {
+        let between = |text: &str, from: &str, to: &str| -> Option<String> {
+            let (_, rest) = text.split_once(from)?;
+            rest.split_once(to).map(|(v, _)| v.to_owned())
+        };
+        if code.contains("hl.window_rule(") {
+            let name = between(code, "name = \"", "\"");
+            let title = between(code, "initial_title = \"^", "$\"");
+            let workspace =
+                between(code, "workspace = \"", " silent\"").and_then(|w| w.parse::<i32>().ok());
+            return match (name, title, workspace) {
+                (Some(name), Some(title), Some(workspace)) => {
+                    self.rules.insert(name, (title, workspace, true));
+                    "ok".to_owned()
+                }
+                _ => "not a rule".to_owned(),
+            };
+        }
+        if code.contains("set_enabled(false)") {
+            if let Some(rule) = between(code, "_G[\"", "\"]").and_then(|n| self.rules.get_mut(&n)) {
+                rule.2 = false;
+            }
+            return "ok".to_owned();
+        }
+        "unknown code".to_owned()
+    }
+
+    /// The workspace an enabled rule gives a window whose first title is
+    /// `title`.
+    /// A [`Manner::Stuck`] desktop takes a rule for
+    /// [`STUCK_WORKSPACE`] and does not follow it either.
+    fn ruled(&self, title: &str) -> Option<i32> {
+        self.rules
+            .values()
+            .find(|(t, _, on)| *on && t == title)
+            .map(|(_, w, _)| *w)
+            .filter(|w| !(self.manner == Manner::Stuck && *w == STUCK_WORKSPACE))
     }
 
     /// Obeys one dispatch call, as far as this desktop's manner goes.
@@ -761,6 +812,14 @@ impl World {
                     return "no size".to_owned();
                 };
                 self.windows[at].size = (x, y);
+            }
+            "hl.dsp.window.fullscreen" => {
+                self.windows[at].fullscreen = match args.get("mode") {
+                    Some(&"maximized") => 1,
+                    Some(&"fullscreen") => 2,
+                    _ => return "no such mode".to_owned(),
+                };
+                self.emit("fullscreen>>1");
             }
             "hl.dsp.window.float" => {
                 if args.get("action") != Some(&"enable") {
@@ -838,6 +897,7 @@ impl Desk {
                 event_connections: 0,
                 events,
                 listeners: Vec::new(),
+                rules: BTreeMap::new(),
             }),
             pid: std::process::id(),
         });
@@ -887,23 +947,28 @@ impl Desk {
         if request == "j/clients" {
             return w.clients(self.pid);
         }
-        match request.strip_prefix("/dispatch ") {
-            Some(call) => w.dispatch(call),
+        if let Some(call) = request.strip_prefix("/dispatch ") {
+            return w.dispatch(call);
+        }
+        match request.strip_prefix("/eval ") {
+            Some(code) => w.eval(code),
             None => "unknown request".to_owned(),
         }
     }
 
     /// A window of ours came to the desktop: on the workspace new windows
-    /// open on, tiled.
-    fn open(&self) -> u64 {
+    /// open on, tiled, unless an enabled rule matches its first title.
+    fn open(&self, title: &str) -> u64 {
         let mut w = self.world();
         let address = 0x5000_0000 + 0x10 * (w.windows.len() as u64 + 1);
+        let workspace = w.ruled(title).unwrap_or(OPEN_WORKSPACE);
         w.windows.push(DeskWindow {
             address,
-            workspace: OPEN_WORKSPACE,
+            workspace,
             floating: false,
             at: (0, 0),
             size: (640, 480),
+            fullscreen: 0,
         });
         address
     }
@@ -912,10 +977,13 @@ impl Desk {
     /// it maps one.
     fn announce(&self, address: u64) {
         let mut w = self.world();
+        let workspace = w
+            .windows
+            .iter()
+            .find(|x| x.address == address)
+            .map_or(OPEN_WORKSPACE, |x| x.workspace);
         if w.manner != Manner::Silent {
-            w.emit(&format!(
-                "openwindow>>{address:x},{OPEN_WORKSPACE},{APP_ID},sh"
-            ));
+            w.emit(&format!("openwindow>>{address:x},{workspace},{APP_ID},sh"));
         }
     }
 
@@ -971,12 +1039,19 @@ impl Seat {
         });
         // The first window is on screen before the product looks for a
         // desktop: it is found in the desktop's list of windows.
-        let first = seat.desk.open();
+        let first = seat.desk.open("");
         seat.bound.borrow_mut().push((shell.clone(), first));
         let (s, l) = (seat.clone(), lines.clone());
         app.hooks.borrow_mut().on_window_mapped = Some(Box::new(move |shell, us| {
             say(&l, "window_mapped_us", us);
-            let address = s.desk.open();
+            // The title the desktop sees first.
+            let title = shell
+                .window
+                .title()
+                .map(|t| t.to_string())
+                .unwrap_or_default();
+            say(&l, "first_title", &title);
+            let address = s.desk.open(&title);
             s.bound.borrow_mut().push((shell.clone(), address));
             s.desk.announce(address);
         }));
@@ -1337,6 +1412,14 @@ impl Run {
         say_records(&self.app, &self.places, &self.lines);
         if let Some(seat) = &self.seat {
             seat.report(&self.places, &self.lines);
+            for shell in self.app.shells() {
+                let title = shell
+                    .window
+                    .title()
+                    .map(|t| t.to_string())
+                    .unwrap_or_default();
+                self.say("title_now", title);
+            }
         }
         if self.placement {
             self.say(

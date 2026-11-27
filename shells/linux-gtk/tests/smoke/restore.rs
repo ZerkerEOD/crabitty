@@ -24,7 +24,7 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crabitty_brand::DIR_NAME;
+use crabitty_brand::{BINARY_NAME, DIR_NAME};
 use crabitty_core::window_registry::{
     Document, WindowKind, WindowRecord, WindowState, decode, encode,
 };
@@ -1098,29 +1098,71 @@ fn placement_chain(name: &'static str, wayland: bool) {
     came_back(&mut c, &run, &THREE, 5);
     no_summary(&mut c, &run);
     let asked = asked_of_desk(&run);
-    let want: BTreeMap<String, Vec<String>> = [
-        ("a|b", vec!["move workspace=3 follow=false"]),
-        (
-            "c / d",
-            vec![
-                "move workspace=2 follow=false",
-                "float action=enable",
-                "move x=120 y=90 relative=false",
-                "resize x=800 y=500 relative=false",
-            ],
-        ),
-        ("e", vec![]),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), v.into_iter().map(str::to_owned).collect()))
-    .collect();
-    c.same(
-        "what the desktop was asked, window by window",
-        &asked,
-        &want,
+    // A window opened once the desktop's adapter runs gets its workspace
+    // from a rule before it shows and is not moved; only the first
+    // window, on screen before the adapter started, can be moved after.
+    let moved: Vec<&String> = asked
+        .iter()
+        .filter(|(_, sent)| sent.iter().any(|t| t.starts_with("move workspace=")))
+        .map(|(desc, _)| desc)
+        .collect();
+    c.check(
+        moved.len() <= 1,
+        format!("windows moved after they showed: {moved:?} (asked: {asked:?})"),
+    );
+    let floating = asked.get("c / d").cloned().unwrap_or_default();
+    for want in [
+        "float action=enable",
+        "move x=120 y=90 relative=false",
+        "resize x=800 y=500 relative=false",
+    ] {
+        c.check(
+            floating.iter().any(|t| t == want),
+            format!("the floating window was asked for `{want}`: {floating:?}"),
+        );
+    }
+    c.check(
+        asked.values().flatten().all(|t| !t.contains("fullscreen")),
+        format!("no window was maximised by the desktop: {asked:?}"),
     );
     let total = calls(&run).len();
-    c.same("calls the desktop was sent in all", &total, &5);
+    c.same(
+        "calls the desktop was sent in all",
+        &total,
+        &(3 + moved.len()),
+    );
+    // Every rule was switched off again.
+    let requests = values(&run, "hypr_request");
+    let rules = requests
+        .iter()
+        .filter(|r| r.contains("hl.window_rule("))
+        .count();
+    let offs = requests
+        .iter()
+        .filter(|r| r.contains("set_enabled(false)"))
+        .count();
+    c.check(
+        rules >= 1,
+        format!("no rule before a window showed: {requests:?}"),
+    );
+    c.same("rules switched off", &offs, &rules);
+    // A window with a rule showed first with a title that ends in a token,
+    // and has its own title now.
+    let token = |t: &str| {
+        t.strip_prefix(BINARY_NAME)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let firsts = values(&run, "first_title");
+    c.check(
+        firsts.iter().filter(|t| token(t)).count() == rules,
+        format!("first titles of the windows that had a rule: {firsts:?}"),
+    );
+    let now = values(&run, "title_now");
+    c.check(
+        !now.is_empty() && now.iter().all(|t| !token(t)),
+        format!("titles once the windows are placed: {now:?}"),
+    );
     let desk = desk_windows(&run);
     for (desc, want) in [
         ("a|b", "workspace=3 floating=false "),
