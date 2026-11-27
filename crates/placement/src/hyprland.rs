@@ -64,6 +64,19 @@ struct Candidate {
 /// The number of rule names the adapter takes turns with.
 const RULES: usize = 8;
 
+/// The most addresses kept of this process's windows that were left
+/// unbound, and of windows that closed.
+const MAX_REMEMBERED: usize = 64;
+
+/// Keeps `address` at the end of `list`, at most [`MAX_REMEMBERED`] long.
+fn remember(list: &mut VecDeque<u64>, address: u64) {
+    list.retain(|a| *a != address);
+    if list.len() >= MAX_REMEMBERED {
+        list.pop_front();
+    }
+    list.push_back(address);
+}
+
 #[derive(Debug)]
 struct Bound {
     window: Handle,
@@ -106,6 +119,15 @@ pub(crate) struct Hyprland {
     next_rule: usize,
     /// The rule that waits for a window that was not found yet.
     pending_rule: Option<usize>,
+    /// Addresses of this process's windows that were in a list read to
+    /// find a window on screen already and were left unbound.
+    unbound_seen: VecDeque<u64>,
+    /// Addresses of this process's windows (bound, or in `unbound_seen`)
+    /// the desktop said have closed: left out of every later list read
+    /// to tell windows apart, until a window opens at that address again.
+    closed: VecDeque<u64>,
+    /// One of `unbound_seen` closed since the shell was last told.
+    unbound_gone: bool,
 }
 
 fn ok_reply(bytes: &[u8]) -> Result<(), PlaceError> {
@@ -258,6 +280,9 @@ impl Hyprland {
             rule_before_show: true,
             next_rule: 0,
             pending_rule: None,
+            unbound_seen: VecDeque::new(),
+            closed: VecDeque::new(),
+            unbound_gone: false,
         })
     }
 
@@ -270,6 +295,9 @@ impl Hyprland {
         self.events = None;
         self.candidates.clear();
         self.bound.clear();
+        self.unbound_seen.clear();
+        self.closed.clear();
+        self.unbound_gone = false;
     }
 
     /// Switches the rule in `slot` off. Sent even when the adapter takes
@@ -375,7 +403,13 @@ impl Hyprland {
     }
 
     fn on_event(&mut self, line: &str, now: Instant) {
-        match reply::event(line) {
+        let event = reply::event(line);
+        // A window at an address that closed before: that address is a
+        // window again.
+        if let Some(Event::Opened { address, .. }) = &event {
+            self.closed.retain(|a| a != address);
+        }
+        match event {
             Some(Event::Opened {
                 address,
                 class,
@@ -398,6 +432,13 @@ impl Hyprland {
                         window: gone.window,
                         what: What::Closed,
                     });
+                    remember(&mut self.closed, address);
+                } else if let Some(i) = self.unbound_seen.iter().position(|a| *a == address) {
+                    // A window of ours that could not be told apart is
+                    // gone: the others may be told apart now.
+                    self.unbound_seen.remove(i);
+                    self.unbound_gone = true;
+                    remember(&mut self.closed, address);
                 }
             }
             Some(Event::Moved { address, workspace }) => {
@@ -530,6 +571,11 @@ impl Hyprland {
                 }
             }
         }
+        // A window on screen already: the events that came meanwhile are
+        // read first, so a window the desktop said has closed is known.
+        if t.mapped {
+            self.pump();
+        }
         let mut list = self.clients()?;
         match address {
             Some(address) => list
@@ -537,7 +583,15 @@ impl Hyprland {
                 .find(|c| c.address == address)
                 .ok_or(PlaceError::NotOurs),
             None => {
-                list.retain(|c| self.bound.iter().all(|b| b.address != c.address));
+                // A window the desktop said has closed may still be in the
+                // list for a moment; it is not counted.
+                list.retain(|c| {
+                    self.bound.iter().all(|b| b.address != c.address)
+                        && !self.closed.contains(&c.address)
+                });
+                for c in &list {
+                    remember(&mut self.unbound_seen, c.address);
+                }
                 one_of(list, t.title_now.as_deref())
             }
         }
@@ -739,6 +793,7 @@ impl Placer for Hyprland {
             facts: client.facts,
             state: Part::NotAsked,
         };
+        self.unbound_seen.retain(|a| *a != client.address);
         self.bound.push(Bound {
             window,
             address: client.address,
@@ -767,6 +822,10 @@ impl Placer for Hyprland {
 
     fn cancel(&mut self, t: Ticket) {
         self.rule_done(&t);
+    }
+
+    fn take_unbound_gone(&mut self) -> bool {
+        std::mem::take(&mut self.unbound_gone)
     }
 
     fn events(&self) -> Option<std::os::fd::BorrowedFd<'_>> {

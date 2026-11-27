@@ -1117,3 +1117,38 @@ fn windows_on_screen_already_are_told_apart_by_their_title() {
         );
     }
 }
+
+#[test]
+fn a_closed_view_the_tree_still_holds_costs_no_try() {
+    // sway says the view closed (`close`) and its tree still has it for a
+    // moment: the retry does not count it.
+    let fake = Fake::start(world(vec![
+        Win::ours(13).on("3").titled("two"),
+        Win::ours(14).on("4").titled("two"),
+    ]));
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let on_screen = |title: &str| Expect {
+        title_now: Some(title.to_owned()),
+        ..Expect::mapped()
+    };
+    let ticket = adapter.before_show(&on_screen("two"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    assert!(!adapter.take_unbound_gone());
+    // A view nobody knows closes: nothing is said.
+    fake.emit(&event("close", 99));
+    fake.emit(&event("close", 14));
+    let until = Instant::now() + PATIENT;
+    loop {
+        let _ = adapter.poll();
+        if adapter.take_unbound_gone() {
+            break;
+        }
+        assert!(Instant::now() < until, "no view was said to be gone");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!adapter.take_unbound_gone());
+    let ticket = adapter.before_show(&on_screen("two"), &want).unwrap();
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.facts.workspace, Some(ws("3")));
+}

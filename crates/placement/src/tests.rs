@@ -1820,6 +1820,175 @@ fn a_window_with_a_shared_title_is_bound_after_the_other_closes() {
     assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
 }
 
+/// Polls until the adapter says an unbound window of ours is gone.
+fn unbound_gone(adapter: &mut Hyprland) {
+    let until = Instant::now() + PATIENT;
+    loop {
+        let _ = adapter.poll();
+        if adapter.take_unbound_gone() {
+            return;
+        }
+        assert!(Instant::now() < until, "no window was said to be gone");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_closed_window_the_list_still_holds_costs_no_try() {
+    // 24.7, fault 3: the desktop says the window closed and its list
+    // still has it for a moment.
+    let (script, _list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    assert!(!adapter.take_unbound_gone());
+
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    unbound_gone(&mut adapter);
+    // Said once.
+    assert!(!adapter.take_unbound_gone());
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    let done = adapter.after_show(ticket, &want).unwrap();
+    assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+}
+
+#[test]
+fn a_close_heard_just_before_the_retry_is_taken_into_account() {
+    // The event is there, nobody polled yet: the retry reads it first.
+    let (script, _list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    let until = Instant::now() + PATIENT;
+    loop {
+        let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+        match adapter.after_show(ticket, &want) {
+            Ok(done) => {
+                assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+                break;
+            }
+            // The line has not reached the adapter's socket yet.
+            Err(PlaceError::NotFound) => assert!(Instant::now() < until),
+            Err(other) => panic!("{other:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn only_a_window_of_ours_that_was_left_unbound_is_said_to_be_gone() {
+    let (script, list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("one"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+        Win::ours(THIRD).on(4, "4").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("one"), &want).unwrap();
+    let one = adapter.after_show(ticket, &want).unwrap();
+    // A window nobody knows, and a bound one: not an unbound one gone.
+    fake.emit("closewindow>>abcdef");
+    list.lock().unwrap().remove(0);
+    fake.emit(&format!("closewindow>>{ADDR:x}"));
+    assert_eq!(
+        changes(&mut adapter),
+        [Change {
+            window: one.window,
+            what: What::Closed,
+        }]
+    );
+    assert!(!adapter.take_unbound_gone());
+}
+
+#[test]
+fn an_address_that_opens_again_is_a_window_again() {
+    let (script, list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+    list.lock().unwrap().remove(1);
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    unbound_gone(&mut adapter);
+    // The desktop gives the address to a new window of ours.
+    list.lock()
+        .unwrap()
+        .push(Win::ours(OTHER).on(5, "5").titled("same"));
+    fake.emit(&format!("openwindow>>{OTHER:x},5,{APP},same"));
+    fake.emit("configreloaded>>");
+    std::thread::sleep(Duration::from_millis(50));
+    let _ = adapter.poll();
+    let ticket = adapter.before_show(&on_screen("same"), &want).unwrap();
+    assert_eq!(adapter.after_show(ticket, &want), Err(PlaceError::NotFound));
+}
+
+#[test]
+fn the_worker_says_when_an_unbound_window_of_ours_is_gone() {
+    let (script, _list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("same"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let env = fake.env.clone();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    let worker = Worker::start(
+        move || {
+            let adapter: Box<dyn Placer + Send> = Box::new(
+                Hyprland::connect_within(&env, Guard::current(), PID, APP, PATIENT).unwrap(),
+            );
+            adapter
+        },
+        move || {
+            let _ = woke.send(());
+        },
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    let mut until = |worker: &Worker, want: &dyn Fn(&Report) -> bool| loop {
+        if let Some(at) = seen.iter().position(want) {
+            return seen.remove(at);
+        }
+        wakes
+            .recv_timeout(PATIENT)
+            .expect("the worker wakes the shell");
+        seen.extend(worker.reports());
+    };
+    until(&worker, &|r| matches!(r, Report::State { .. }));
+    worker.place(1, on_screen("same"), Placement::default());
+    let got = until(&worker, &|r| matches!(r, Report::Unplaced { key: 1, .. }));
+    assert_eq!(
+        got,
+        Report::Unplaced {
+            key: 1,
+            error: PlaceError::NotFound
+        }
+    );
+    fake.emit(&format!("closewindow>>{OTHER:x}"));
+    until(&worker, &|r| *r == Report::UnboundGone);
+    worker.place(2, on_screen("same"), Placement::default());
+    let got = until(&worker, &|r| matches!(r, Report::Placed { key: 2, .. }));
+    let Report::Placed { done, .. } = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(done.facts.workspace, Some(ws("2", Some(2))));
+}
+
 #[test]
 fn a_hostile_title_does_no_harm() {
     let hostile = "a\"; os.exit() --[[ \u{1}\u{1b}[2J\n\r\u{7f} \"]] \\";

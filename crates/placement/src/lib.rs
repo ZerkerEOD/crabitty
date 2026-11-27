@@ -607,6 +607,14 @@ pub trait Placer {
         let _ = t;
     }
 
+    /// Whether a window of this process that the adapter saw in the
+    /// desktop's list and could not bind has closed since the last call:
+    /// the desktop no longer counts it, so the windows that could not be
+    /// told apart may be told apart now. Never waits.
+    fn take_unbound_gone(&mut self) -> bool {
+        false
+    }
+
     /// A descriptor that is readable when [`poll`](Self::poll) has
     /// something to report, for an adapter that listens to the desktop.
     #[cfg(unix)]

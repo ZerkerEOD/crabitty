@@ -52,6 +52,10 @@ pub enum Report {
     },
     /// A window moved or closed.
     Changed(Change),
+    /// A window of this process that was not bound has closed, and the
+    /// desktop said so: windows that could not be told apart may be
+    /// tried again now.
+    UnboundGone,
 }
 
 enum Command {
@@ -290,6 +294,9 @@ fn run(
             }
         }
         out.extend(placer.poll().into_iter().map(Report::Changed));
+        if placer.take_unbound_gone() {
+            out.push(Report::UnboundGone);
+        }
         let now = placer.caps();
         if now != caps {
             caps = now;

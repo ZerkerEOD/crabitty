@@ -946,14 +946,10 @@ pub(crate) fn closed(app: &App, shell: &Rc<Shell>) {
     for handle in gone {
         st.forget(handle);
     }
-    // One window fewer: the ones the adapter could not tell apart may be
-    // told apart now.
-    if !st.unsure.borrow().list.is_empty()
-        && let Some(app) = shell.app()
-    {
-        st.try_unsure_again();
-        pump(&app);
-    }
+    // The windows the adapter could not tell apart are tried again when
+    // the desktop says this one is gone (`Closed` for a bound window,
+    // `UnboundGone` for one that was not), not now: the desktop may list
+    // it still, and a try spent on that list is lost.
 }
 
 /// Tells the window's record where the desktop has the window.
@@ -1056,6 +1052,11 @@ pub(crate) fn on_wake(app: &Rc<App>) {
                     answered = true;
                 }
             },
+            // One unbound window fewer, by the desktop's word.
+            Report::UnboundGone => {
+                st.try_unsure_again();
+                answered = true;
+            }
         }
     }
     if answered {
