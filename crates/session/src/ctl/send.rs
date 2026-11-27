@@ -203,7 +203,7 @@ fn go(
         &control::place(con, env),
         a.target.as_ref(),
         token,
-        Rights(Rights::WRITE | Rights::WRITE_ASK),
+        Rights(Rights::WRITE),
         &control::label("send"),
         0,
     )?;

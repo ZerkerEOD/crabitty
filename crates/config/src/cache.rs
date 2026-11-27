@@ -42,12 +42,13 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"CRBTCF01";
 /// from 3 to 4.5 (a snapshot holds defaults too). 14: `[sessions]`
 /// (`sessions.on_close`). 15: `[restore]`. 16: `[sharing]`. 17:
 /// `[sessiond.control]`, `sessiond.limits.control_per_session` and
-/// `sessiond.limits.control`. 18: `sessiond.control.session_grant`.
+/// `sessiond.limits.control`. 18: `sessiond.control.session_grant`. 19:
+/// `session_grant` removed, and the right `write` in place of `write_ask`.
 /// Version 5 and 6 snapshots are migrated (the `v5` and `v6` modules: the
-/// new keys take their defaults); a version 7 to 17 snapshot is not
+/// new keys take their defaults); a version 7 to 18 snapshot is not
 /// migrated and is simply not used (the header also names the build, so it
 /// only ever served starts of the same build).
-pub const SNAPSHOT_VERSION: u32 = 18;
+pub const SNAPSHOT_VERSION: u32 = 19;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;

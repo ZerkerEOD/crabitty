@@ -1374,18 +1374,12 @@ mod scripted {
                 &["capture", "-t", "work", "--tail", "3"],
                 Rights::READ_HISTORY,
             ),
-            (
-                &["send", "-t", "work", "x"],
-                Rights::WRITE | Rights::WRITE_ASK,
-            ),
+            (&["send", "-t", "work", "x"], Rights::WRITE),
             (
                 &["run", "-t", "work", "ls"],
-                Rights::WRITE | Rights::WRITE_ASK | Rights::READ_SCREEN,
+                Rights::WRITE | Rights::READ_SCREEN,
             ),
-            (
-                &["run", "-t", "work", "--no-output", "ls"],
-                Rights::WRITE | Rights::WRITE_ASK,
-            ),
+            (&["run", "-t", "work", "--no-output", "ls"], Rights::WRITE),
             (&["wait", "-t", "work", "--exit"], Rights::READ_SCREEN),
             (&["commands", "-t", "work"], Rights::READ_HISTORY),
         ];

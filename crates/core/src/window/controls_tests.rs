@@ -21,7 +21,7 @@ fn program(control: u64, label: &str) -> ControlMember {
         pid: Some(4000 + u32::try_from(control).unwrap()),
         uid: Some(1000),
         transport: ControlTransport::Local,
-        rights: Rights(Rights::READ_SCREEN | Rights::WRITE_ASK),
+        rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
         token: None,
         opened_ms: 1_764_165_900_000,
         writes: 0,

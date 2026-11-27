@@ -527,14 +527,6 @@ fn the_output_runs_from_the_start_mark_to_the_end_mark_and_keeps_its_end() {
 }
 
 #[test]
-fn nothing_is_typed_without_the_right_to_write() {
-    assert_eq!(write_gate(Rights(Rights::WRITE)), Some(false));
-    assert_eq!(write_gate(Rights(Rights::WRITE_ASK)), Some(true));
-    assert_eq!(write_gate(Rights(Rights::READS)), None);
-    assert_eq!(write_gate(Rights::ALL), Some(false));
-}
-
-#[test]
 fn the_fuzz_body_takes_any_bytes() {
     fuzz_control_calls(&[]);
     fuzz_control_calls(&[3, 3, 3]);

@@ -1154,7 +1154,7 @@ fn setup_at(socket: &std::path::Path) -> Setup {
     Setup {
         connector: Arc::new(Live::at(socket)),
         session: None,
-        extra: Rights::NONE,
+        rights: Rights::NONE,
         token: None,
         confirm: None,
         own: None,
@@ -1493,7 +1493,7 @@ fn every_tool_on_its_good_path_and_no_terminal_text_outside_terminal() {
             == 0
     });
     let mut setup = setup_at(&td.socket);
-    setup.extra = Rights(Rights::READ_HISTORY);
+    setup.rights = Rights(Rights::READ_HISTORY);
     let mut m = Mcp::start(setup);
     let mut results = Vec::new();
     let mut calls: Vec<(&str, Value)> = vec![
@@ -2018,7 +2018,7 @@ fn tokens_good_wrong_and_revoked() {
     // A good token that reads: reads work, a write is forbidden (the token
     // narrows, and there is no fall-back to asking without it).
     let mut s = setup_at(&td.socket);
-    s.extra = Rights(Rights::READ_HISTORY);
+    s.rights = Rights(Rights::READ_HISTORY);
     s.token = read_token(Some("reader"), &keys).unwrap();
     assert!(s.token.is_some());
     let mut m = Mcp::start(s);
@@ -2172,7 +2172,7 @@ impl CallPort for SlowPort {
                 control: 1,
                 session: SessionId(1),
                 name: "s".into(),
-                rights: Rights(Rights::READ_SCREEN | Rights::WRITE_ASK),
+                rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
                 layout: fake_layout(),
             }),
             ControlMsg::PaneSend { call, .. } | ControlMsg::PaneRun { call, .. } => {
@@ -2336,7 +2336,7 @@ impl CallPort for ScriptPort {
                         control: 1,
                         session: crabitty_session_proto::ids::SessionId(1),
                         name: "s".into(),
-                        rights: Rights(Rights::READ_SCREEN | Rights::WRITE_ASK),
+                        rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
                         layout: fake_layout_of(&st.panes),
                     }),
                 }

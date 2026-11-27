@@ -21,7 +21,6 @@ const TARGETS: &[(&str, Body)] = &[
     ("services_json", crabitty_sessiond::fuzz::services_json),
     ("command_marks", crabitty_sessiond::fuzz::command_marks),
     ("control_calls", crabitty_sessiond::fuzz::control_calls),
-    ("replay_guard", crabitty_sessiond::fuzz::replay_guard),
 ];
 
 #[test]

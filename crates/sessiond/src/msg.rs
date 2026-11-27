@@ -590,10 +590,6 @@ pub enum AccessAction {
     /// A write of a control attachment was refused after the pane was
     /// found; the detail names the refusal.
     ControlRefused,
-    /// The replay guard held a write of a control attachment: it repeats
-    /// text served to an outside reader a moment ago. The pane that text
-    /// came from, never the text.
-    ControlHeld,
     /// A client removed a control attachment.
     ControlKick,
     /// A plugin of the daemon wrote to a pane (session-control 11): its
@@ -646,10 +642,6 @@ pub struct ControlAccess {
     /// SHA-256 (hex) of the bytes written, or of the returned rows
     /// joined with line feeds.
     pub sha256: Option<String>,
-    /// How a write came to be allowed.
-    pub approval: Option<&'static str>,
-    /// The client that allowed it.
-    pub approver: Option<u64>,
     /// The name of the token the attachment opened with.
     pub token: Option<String>,
     /// The rights granted, by name.
@@ -658,9 +650,6 @@ pub struct ControlAccess {
     pub text: Option<String>,
     /// The text is longer than what was kept.
     pub text_cut: Option<bool>,
-    /// The replay guard held the write: the pane the text it repeats was
-    /// served from.
-    pub replay_of: Option<u64>,
     /// The plugin of the daemon the record is about (its id); the record
     /// then names no control attachment.
     pub plugin: Option<String>,

@@ -201,7 +201,7 @@ fn go(
     let token = control::token_value(a.token.as_ref(), env.keychain, con.stdin)?;
     let (max_output, cap) = output_cap(a.output);
     let long = a.timeout_ms > u64::from(RUN_TIMEOUT_MAX_MS);
-    let mut want = Rights::WRITE | Rights::WRITE_ASK;
+    let mut want = Rights::WRITE;
     if cap > 0 {
         want |= Rights::READ_SCREEN;
         if long {

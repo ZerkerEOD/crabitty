@@ -64,10 +64,3 @@ pub fn command_marks(data: &[u8]) {
 pub fn control_calls(data: &[u8]) {
     crate::control::calls::fuzz_control_calls(data);
 }
-
-/// The replay guard (session-control 7.2, 17.5): random served text and
-/// writes. Every check stays within its cost cap, the table within its
-/// size, and a write that holds a kept line as a whole is always held.
-pub fn replay_guard(data: &[u8]) {
-    crate::control::replay::fuzz_replay_guard(data);
-}

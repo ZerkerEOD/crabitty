@@ -914,7 +914,7 @@ fn phase6() -> Vec<ControlMsg> {
         C::ControlOpen {
             session: SessionTarget::Name("work".into()),
             token: Some(TokenValue::from_bytes([0x5A; 32])),
-            want: Rights(Rights::READS | Rights::WRITE_ASK),
+            want: Rights(Rights::READS | Rights::WRITE),
             label: "build watcher".into(),
         },
         C::ControlOpened {
@@ -1085,7 +1085,7 @@ fn phase6() -> Vec<ControlMsg> {
                     pid: Some(4242),
                     uid: Some(1000),
                     transport: ControlTransport::Local,
-                    rights: Rights(Rights::READS | Rights::WRITE_ASK),
+                    rights: Rights(Rights::READS | Rights::WRITE),
                     token: Some("ci".into()),
                     opened_ms: 1_700_000_000_000,
                     writes: 3,

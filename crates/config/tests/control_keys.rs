@@ -45,7 +45,7 @@ fn list(names: &[&str]) -> Value {
 }
 
 #[test]
-fn the_defaults_allow_reading_and_typing_after_asking() {
+fn the_defaults_allow_reading_and_typing() {
     let c = Config::default();
     assert_eq!(c.sessiond.limits.control_per_session, 8);
     assert_eq!(c.sessiond.limits.control, 16);
@@ -55,11 +55,10 @@ fn the_defaults_allow_reading_and_typing_after_asking() {
         [
             ControlRight::ReadScreen,
             ControlRight::ReadHistory,
-            ControlRight::WriteAsk
+            ControlRight::Write
         ]
     );
     assert!(!c.sessiond.control.log_text);
-    assert!(c.sessiond.control.session_grant);
     assert_eq!(config(""), c);
     assert_eq!(config("[sessiond.control]\n"), c);
     assert_eq!(config("[sessiond.limits]\n"), c);
@@ -68,7 +67,7 @@ fn the_defaults_allow_reading_and_typing_after_asking() {
         config(
             "[sessiond.limits]\ncontrol_per_session = 8\ncontrol = 16\n\
              [sessiond.control]\nenabled = true\n\
-             default_rights = [\"read_screen\", \"read_history\", \"write_ask\"]\n\
+             default_rights = [\"read_screen\", \"read_history\", \"write\"]\n\
              log_text = false\n"
         ),
         c
@@ -97,23 +96,21 @@ fn every_key_loads() {
         assert_eq!(c.sessiond.control.enabled, on);
         let c = config(&format!("sessiond.control.log_text = {on}\n"));
         assert_eq!(c.sessiond.control.log_text, on);
-        let c = config(&format!("sessiond.control.session_grant = {on}\n"));
-        assert_eq!(c.sessiond.control.session_grant, on);
     }
     for (text, want) in [
         ("\"read_screen\"", vec![ControlRight::ReadScreen]),
         ("\"read_history\"", vec![ControlRight::ReadHistory]),
-        ("\"write_ask\"", vec![ControlRight::WriteAsk]),
+        ("\"write\"", vec![ControlRight::Write]),
         // The order written is the order kept.
         (
-            "\"write_ask\", \"read_screen\"",
-            vec![ControlRight::WriteAsk, ControlRight::ReadScreen],
+            "\"write\", \"read_screen\"",
+            vec![ControlRight::Write, ControlRight::ReadScreen],
         ),
         (
-            "\"read_history\", \"write_ask\", \"read_screen\"",
+            "\"read_history\", \"write\", \"read_screen\"",
             vec![
                 ControlRight::ReadHistory,
-                ControlRight::WriteAsk,
+                ControlRight::Write,
                 ControlRight::ReadScreen,
             ],
         ),
@@ -195,13 +192,16 @@ fn a_switch_takes_true_or_false_only() {
 }
 
 #[test]
-fn there_is_no_right_to_type_without_asking() {
-    // The entry is refused where it stands, and the message names the
-    // rights there are.
-    let e = error_of("[sessiond.control]\ndefault_rights = [\"write\"]\n");
+fn the_word_of_the_right_that_asked_a_person_is_refused_and_names_write() {
+    // The entry is refused where it stands, and the message names the word
+    // to use.
+    let e = error_of("[sessiond.control]\ndefault_rights = [\"write_ask\"]\n");
     assert_eq!((e.line, e.column), (2, 19));
     assert!(e.message.contains(RIGHTS), "{}", e.message);
-    for right in ["read_screen", "read_history", "write_ask"] {
+    assert!(e.message.contains("use \"write\""), "{}", e.message);
+    // Any other unknown word names the three rights there are.
+    let e = error_of("[sessiond.control]\ndefault_rights = [\"all\"]\n");
+    for right in ["read_screen", "read_history", "write"] {
         assert!(e.message.contains(right), "{}", e.message);
     }
     for bad in ["\"\"", "\"Read_Screen\"", "\"all\"", "\"*\"", "1", "true"] {
@@ -213,7 +213,7 @@ fn there_is_no_right_to_type_without_asking() {
     }
     // A good entry before a bad one does not hide it.
     assert_eq!(
-        error_at("[sessiond.control]\ndefault_rights = [\"read_screen\", \"write\"]\n"),
+        error_at("[sessiond.control]\ndefault_rights = [\"read_screen\", \"write_ask\"]\n"),
         (2, 34)
     );
     // Not a list.
@@ -224,23 +224,31 @@ fn there_is_no_right_to_type_without_asking() {
             "{bad}"
         );
     }
-    assert_eq!(ControlRight::from_name("write"), None);
-    assert_eq!(
-        ControlRight::from_name("write_ask"),
-        Some(ControlRight::WriteAsk)
-    );
+    assert_eq!(ControlRight::from_name("write_ask"), None);
+    assert_eq!(ControlRight::from_name("write"), Some(ControlRight::Write));
     assert!(
         serde_json::from_value::<SessiondControl>(
-            serde_json::json!({ "default_rights": ["write"] })
+            serde_json::json!({ "default_rights": ["write_ask"] })
         )
         .is_err()
+    );
+    // The old switch of "Allow for this session" is an unknown key: warned
+    // about and ignored.
+    let r = parse_str("sessiond.control.session_grant = true\n", Layer::User).unwrap();
+    assert_eq!(r.config, Config::default());
+    assert!(
+        r.warnings
+            .iter()
+            .any(|d| d.severity == Severity::Warning && d.message.contains("session_grant")),
+        "{:#?}",
+        r.warnings
     );
 }
 
 #[test]
 fn a_right_listed_twice_is_refused() {
     let e = error_of(
-        "[sessiond.control]\ndefault_rights = [\"read_screen\", \"write_ask\", \"read_screen\"]\n",
+        "[sessiond.control]\ndefault_rights = [\"read_screen\", \"write\", \"read_screen\"]\n",
     );
     assert_eq!((e.line, e.column), (2, 18));
     assert_eq!(
@@ -248,13 +256,13 @@ fn a_right_listed_twice_is_refused() {
         "`sessiond.control.default_rights`: \"read_screen\" is listed more than once"
     );
     assert_eq!(
-        error_at("[sessiond.control]\ndefault_rights = [\"write_ask\", \"write_ask\"]\n"),
+        error_at("[sessiond.control]\ndefault_rights = [\"write\", \"write\"]\n"),
         (2, 18)
     );
     // More entries than there are rights.
     let e = error_of(
         "[sessiond.control]\n\
-         default_rights = [\"read_screen\", \"read_history\", \"write_ask\", \"write_ask\"]\n",
+         default_rights = [\"read_screen\", \"read_history\", \"write\", \"write\"]\n",
     );
     assert_eq!((e.line, e.column), (2, 18));
     assert!(e.message.contains("at most 3"), "{}", e.message);
@@ -289,14 +297,14 @@ fn an_unknown_key_of_the_table_is_a_warning_not_an_error() {
 fn the_keys_round_trip_through_serde_and_the_snapshot() {
     let text = "[sessiond.limits]\ncontrol_per_session = 2\ncontrol = 3\n\
                 [sessiond.control]\nenabled = false\n\
-                default_rights = [\"write_ask\", \"read_history\"]\nlog_text = true\n";
+                default_rights = [\"write\", \"read_history\"]\nlog_text = true\n";
     let c = config(text);
     assert_eq!(c.sessiond.limits.control_per_session, 2);
     assert_eq!(c.sessiond.limits.control, 3);
     assert!(!c.sessiond.control.enabled);
     assert_eq!(
         c.sessiond.control.default_rights,
-        [ControlRight::WriteAsk, ControlRight::ReadHistory]
+        [ControlRight::Write, ControlRight::ReadHistory]
     );
     assert!(c.sessiond.control.log_text);
     // The names on the wire are the names in the file.
@@ -305,9 +313,8 @@ fn the_keys_round_trip_through_serde_and_the_snapshot() {
         json,
         serde_json::json!({
             "enabled": false,
-            "default_rights": ["write_ask", "read_history"],
-            "log_text": true,
-            "session_grant": true
+            "default_rights": ["write", "read_history"],
+            "log_text": true
         })
     );
     assert_eq!(
@@ -325,7 +332,7 @@ fn the_keys_round_trip_through_serde_and_the_snapshot() {
     let table = edit::config_table(&c).expect("a table");
     assert_eq!(
         edit::lookup(&table, RIGHTS),
-        Some(&list(&["write_ask", "read_history"]))
+        Some(&list(&["write", "read_history"]))
     );
     assert_eq!(
         edit::lookup(&table, "sessiond.limits.control"),
@@ -379,7 +386,7 @@ fn the_keys_are_written_by_the_editor_and_refused_when_wrong() {
         Edit::set("sessiond.limits.control_per_session", 33),
         Edit::set("sessiond.limits.control", 0),
         Edit::set(RIGHTS, list(&["write"])),
-        Edit::set(RIGHTS, list(&["write_ask", "write_ask"])),
+        Edit::set(RIGHTS, list(&["write", "write"])),
         Edit::set(RIGHTS, "read_screen"),
         Edit::set("sessiond.control.enabled", "yes"),
     ] {
@@ -423,7 +430,6 @@ fn the_limits_need_a_restart_and_the_rest_applies_at_once() {
             ("sessiond.control.enabled", ApplyScope::Live),
             (RIGHTS, ApplyScope::Live),
             ("sessiond.control.log_text", ApplyScope::Live),
-            ("sessiond.control.session_grant", ApplyScope::Live),
         ]
     );
     // Each change is reported on its own, in the daemon's section.
@@ -447,7 +453,6 @@ fn the_keys_never_leave_this_machine() {
         "sessiond.control.enabled",
         RIGHTS,
         "sessiond.control.log_text",
-        "sessiond.control.session_grant",
         "sessiond.limits.control_per_session",
         "sessiond.limits.control",
     ] {

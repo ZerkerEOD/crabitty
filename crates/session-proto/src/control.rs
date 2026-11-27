@@ -66,7 +66,8 @@ pub const WAITS_MAX: usize = 8;
 ///
 /// The daemon grants the bits that the connection's ceiling, the owner's
 /// grant and the caller's wish all hold. A bit this build does not know is
-/// never granted.
+/// never granted: `1 << 2` is not used, so a value from before writing
+/// stopped being asked for never holds a right through it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rights(pub u8);
 
@@ -75,12 +76,10 @@ impl Rights {
     pub const READ_SCREEN: u8 = 1 << 0;
     /// Scrollback from before, command records and their output.
     pub const READ_HISTORY: u8 = 1 << 1;
-    /// Write, each time after a person allowed it.
-    pub const WRITE_ASK: u8 = 1 << 2;
-    /// Write without asking.
+    /// Type into a pane (`PaneSend`, `PaneRun`).
     pub const WRITE: u8 = 1 << 3;
     /// Every bit this build knows.
-    pub const KNOWN: u8 = Self::READ_SCREEN | Self::READ_HISTORY | Self::WRITE_ASK | Self::WRITE;
+    pub const KNOWN: u8 = Self::READ_SCREEN | Self::READ_HISTORY | Self::WRITE;
     /// The two bits that read.
     pub const READS: u8 = Self::READ_SCREEN | Self::READ_HISTORY;
 
@@ -117,10 +116,9 @@ impl Rights {
     /// (`read_screen,read_history`); empty for none.
     #[must_use]
     pub fn names(self) -> String {
-        const NAMES: [(u8, &str); 4] = [
+        const NAMES: [(u8, &str); 3] = [
             (Rights::READ_SCREEN, "read_screen"),
             (Rights::READ_HISTORY, "read_history"),
-            (Rights::WRITE_ASK, "write_ask"),
             (Rights::WRITE, "write"),
         ];
         let mut out = String::new();
@@ -582,11 +580,10 @@ impl MintAsk {
 /// commas; "no rights" for none.
 #[must_use]
 pub fn rights_words(r: Rights) -> String {
-    const WORDS: [(u8, &str); 4] = [
+    const WORDS: [(u8, &str); 3] = [
         (Rights::READ_SCREEN, "read the screen"),
         (Rights::READ_HISTORY, "read earlier output and commands"),
-        (Rights::WRITE_ASK, "type after a person allows it"),
-        (Rights::WRITE, "type without asking"),
+        (Rights::WRITE, "type into panes"),
     ];
     let words: Vec<&str> = WORDS
         .iter()
@@ -630,12 +627,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rights_are_sets_of_the_four_known_bits() {
-        assert_eq!(Rights::KNOWN, 0x0F);
+    fn rights_are_sets_of_the_three_known_bits() {
+        assert_eq!(Rights::KNOWN, 0x0B);
         let all = Rights::ALL;
         assert!(all.has(Rights::WRITE | Rights::READ_SCREEN));
         let reads = Rights(Rights::READS);
-        assert!(!reads.any(Rights::WRITE | Rights::WRITE_ASK));
+        assert!(!reads.any(Rights::WRITE));
         assert!(reads.has(Rights::READ_HISTORY));
         assert!(!reads.has(Rights::READ_HISTORY | Rights::WRITE));
         // An unknown bit is never carried through an intersection, and a
@@ -643,7 +640,10 @@ mod tests {
         assert_eq!(Rights(0xFF).and(Rights(0xF0)), Rights::NONE);
         assert_eq!(Rights(0xFF).and(Rights(0xFF)), Rights::ALL);
         assert!(Rights(0xF0).is_empty());
-        assert!(!Rights(Rights::WRITE_ASK).is_empty());
+        // The bit that once meant writing after a question is unknown.
+        assert!(Rights(1 << 2).is_empty());
+        assert_eq!(Rights(0x0F).and(Rights::ALL), Rights::ALL);
+        assert_eq!(Rights::ALL.0, 0x0B);
     }
 
     #[test]
@@ -652,8 +652,9 @@ mod tests {
         assert_eq!(Rights(Rights::READS).names(), "read_screen,read_history");
         assert_eq!(
             Rights::ALL.names(),
-            "read_screen,read_history,write_ask,write"
+            "read_screen,read_history,write"
         );
+        assert_eq!(Rights(1 << 2).names(), "");
         assert_eq!(Rights(0xF0 | Rights::WRITE).names(), "write");
     }
 

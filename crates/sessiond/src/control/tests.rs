@@ -40,8 +40,13 @@ fn texts(c: &Captured) -> Vec<&str> {
 
 #[test]
 fn what_is_granted_is_what_all_three_sets_hold() {
-    for role in [Role::ReadWrite, Role::ReadOnly] {
-        let top = ceiling(role);
+    for (role, paired_not_admin) in [
+        (Role::ReadWrite, false),
+        (Role::ReadWrite, true),
+        (Role::ReadOnly, false),
+        (Role::ReadOnly, true),
+    ] {
+        let top = ceiling(role, paired_not_admin);
         for grant in 0..=u8::MAX {
             for want in 0..=u8::MAX {
                 let got = granted(top, Rights(grant), Rights(want));
@@ -50,11 +55,8 @@ fn what_is_granted_is_what_all_three_sets_hold() {
                     top.0 & grant & want & Rights::KNOWN,
                     "{role:?} {grant:#x} {want:#x}"
                 );
-                if role == Role::ReadOnly {
-                    assert!(
-                        !got.any(Rights::WRITE | Rights::WRITE_ASK),
-                        "{grant:#x} {want:#x}"
-                    );
+                if role == Role::ReadOnly || paired_not_admin {
+                    assert!(!got.any(Rights::WRITE), "{grant:#x} {want:#x}");
                 }
             }
         }
@@ -62,18 +64,21 @@ fn what_is_granted_is_what_all_three_sets_hold() {
 }
 
 #[test]
-fn a_connection_that_may_only_watch_has_the_two_reads_as_its_ceiling() {
-    assert_eq!(ceiling(Role::ReadOnly), Rights(Rights::READS));
-    assert_eq!(ceiling(Role::ReadWrite), Rights::ALL);
+fn a_watcher_and_a_paired_device_that_is_not_an_admin_have_the_two_reads_as_their_ceiling() {
+    assert_eq!(ceiling(Role::ReadOnly, false), Rights(Rights::READS));
+    assert_eq!(ceiling(Role::ReadOnly, true), Rights(Rights::READS));
+    assert_eq!(ceiling(Role::ReadWrite, true), Rights(Rights::READS));
+    assert_eq!(ceiling(Role::ReadWrite, false), Rights::ALL);
 }
 
 #[test]
-fn no_configuration_grants_the_right_to_write_without_asking() {
+fn the_three_rights_of_a_configuration_are_the_three_known_bits_and_the_default_holds_them_all() {
     let all = [
         ControlRight::ReadScreen,
         ControlRight::ReadHistory,
-        ControlRight::WriteAsk,
+        ControlRight::Write,
     ];
+    let bits = [Rights::READ_SCREEN, Rights::READ_HISTORY, Rights::WRITE];
     for pick in 0u8..8 {
         let default_rights: Vec<ControlRight> = all
             .iter()
@@ -81,41 +86,36 @@ fn no_configuration_grants_the_right_to_write_without_asking() {
             .filter(|(i, _)| pick & (1 << i) != 0)
             .map(|(_, r)| *r)
             .collect();
+        let want: u8 = bits
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| pick & (1 << i) != 0)
+            .map(|(_, b)| *b)
+            .sum();
         for enabled in [false, true] {
             for log_text in [false, true] {
                 let s = ControlSettings::from_config(&SessiondControl {
                     enabled,
                     default_rights: default_rights.clone(),
                     log_text,
-                    session_grant: !log_text,
                 });
-                assert!(!s.grant().any(Rights::WRITE), "{pick}");
-                assert_eq!(s.grant().0, pick, "the three rights are the three low bits");
+                assert_eq!(s.grant().0, want, "{pick}");
                 assert_eq!((s.enabled, s.log_text), (enabled, log_text));
-                assert_eq!(s.session_grant, !log_text);
             }
         }
     }
+    assert_eq!(Rights::KNOWN, Rights::READS | Rights::WRITE);
     let d = ControlSettings::default();
     assert!(d.enabled && !d.log_text);
-    assert_eq!(
-        d.grant(),
-        Rights(Rights::READS | Rights::WRITE_ASK),
-        "the default asks a person for every write"
-    );
+    assert_eq!(d.grant(), Rights::ALL, "the default reads and types");
 }
 
 #[test]
-fn the_switch_of_the_tests_adds_the_write_right_and_a_ceiling_still_takes_it_away() {
-    let s = ControlSettings {
-        test_write: true,
-        ..ControlSettings::default()
-    };
-    assert!(s.grant().has(Rights::WRITE));
-    let got = granted(ceiling(Role::ReadOnly), s.grant(), Rights::ALL);
-    assert_eq!(got, Rights(Rights::READS));
-    let got = granted(ceiling(Role::ReadWrite), s.grant(), Rights(Rights::WRITE));
-    assert_eq!(got, Rights(Rights::WRITE));
+fn the_bit_that_once_meant_writing_after_a_question_is_never_granted() {
+    let old = Rights(1 << 2);
+    assert!(old.is_empty());
+    assert_eq!(granted(Rights::ALL, old, Rights(u8::MAX)), Rights::NONE);
+    assert_eq!(old.and(Rights(u8::MAX)), Rights::NONE);
 }
 
 #[test]

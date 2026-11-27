@@ -780,9 +780,6 @@ impl Actor {
                 }
             }
         }
-        // A person who was asked to allow a write and went away, or may no
-        // longer write, is not waited for.
-        self.asks_check();
     }
 
     fn plugin_msg(&mut self, m: crate::msg::PluginMsg) {
@@ -1523,7 +1520,8 @@ impl Actor {
                 max_output,
             } => self.pane_run(conn, call, pane, &command, timeout_ms, max_output),
             ControlMsg::CallCancel { call } => self.call_cancel(conn, call),
-            ControlMsg::ApprovalAnswer { id, choice } => self.approval_answer(conn, id, choice),
+            // Nobody is asked any more: an answer has nothing to answer.
+            ControlMsg::ApprovalAnswer { .. } => {}
             ControlMsg::ControlKick { control } => self.control_kick(conn, control),
             // Tokens (session-control 6.2).
             ControlMsg::TokenMint {

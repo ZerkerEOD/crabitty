@@ -949,21 +949,6 @@ pub fn record_output(
     }
 }
 
-/// The rights a run needs to type at all, and whether a person must allow
-/// it (`Some(true)`). `None`: it may not write. Typing never happens
-/// without [`Rights::WRITE`] in this build: a write a person must allow is
-/// refused before it is typed.
-#[must_use]
-pub const fn write_gate(rights: Rights) -> Option<bool> {
-    if rights.has(Rights::WRITE) {
-        Some(false)
-    } else if rights.has(Rights::WRITE_ASK) {
-        Some(true)
-    } else {
-        None
-    }
-}
-
 // ----------------------------------------------------------------- fuzz
 
 /// Fuzz body (`control_calls`): random calls of a control connection, as
@@ -996,13 +981,8 @@ pub fn fuzz_control_calls(data: &[u8]) {
     let mut cursor: Option<ReadCursor> = None;
     let mut seek: Option<SeekNew> = None;
     let mut floor: Option<Floor> = None;
-    let mut asks = AsksModel::default();
     while let Some(op) = byte() {
         let arg = byte().unwrap_or(0);
-        if op >= 0xE0 {
-            asks.step(op, arg);
-            continue;
-        }
         match op % 12 {
             0 => {
                 let wait = arg & 1 == 1;
@@ -1097,13 +1077,11 @@ pub fn fuzz_control_calls(data: &[u8]) {
                 let n = usize::from(arg % 40);
                 let cmd: String = (0..n).map(|_| char::from(byte().unwrap_or(b'x'))).collect();
                 let rights = Rights(byte().unwrap_or(0));
-                let typed = match (check_command(&cmd), write_gate(rights)) {
-                    (Ok(()), Some(false)) => run_bytes(&t, &cmd).ok(),
-                    _ => None,
+                let typed = if check_command(&cmd).is_ok() && rights.has(Rights::WRITE) {
+                    run_bytes(&t, &cmd).ok()
+                } else {
+                    None
                 };
-                if typed.is_some() {
-                    assert!(rights.has(Rights::WRITE));
-                }
                 if let Some(b) = typed {
                     assert_eq!(b.last(), Some(&b'\r'));
                     assert_eq!(b.iter().filter(|&&c| c == b'\r').count(), 1);
@@ -1136,112 +1114,6 @@ pub fn fuzz_control_calls(data: &[u8]) {
         assert!(table.len() <= CALLS_MAX);
         assert!(table.waits() <= WAITS_MAX);
         assert!(table.waits() <= table.len());
-    }
-}
-
-/// The model of the writes that wait for a person, for the fuzz body: a
-/// line of requests per session, shown, answered from any connection,
-/// timed out, cancelled, ended with their pane or their approver. Each
-/// request stands for one write; it is "written" only when an answer that
-/// counted allowed it.
-#[derive(Default)]
-struct AsksModel {
-    asks: super::approve::Asks<u32>,
-    next_key: u32,
-    clock_ms: u64,
-    /// Request id to the connection it was shown to.
-    shown: std::collections::BTreeMap<u64, u64>,
-    /// Ids handed out, for answers to pick from.
-    ids: Vec<u64>,
-    /// How often each write was written.
-    written: std::collections::BTreeMap<u32, u32>,
-    start: Option<std::time::Instant>,
-}
-
-impl AsksModel {
-    fn now(&mut self) -> std::time::Instant {
-        *self.start.get_or_insert_with(std::time::Instant::now)
-            + std::time::Duration::from_millis(self.clock_ms)
-    }
-
-    fn step(&mut self, op: u8, arg: u8) {
-        use crabitty_session_proto::control::ApprovalChoice;
-        let session = u64::from(arg % 3);
-        let now = self.now();
-        match op & 7 {
-            0 => {
-                let key = self.next_key;
-                self.next_key += 1;
-                let until = now + std::time::Duration::from_millis(u64::from(arg % 8) * 10);
-                if let Ok(id) = self.asks.push(session, key, until, arg & 1 == 1) {
-                    self.ids.push(id);
-                }
-            }
-            1 => {
-                if let Some((id, _)) = self.asks.next_to_show(session) {
-                    let conn = u64::from(arg >> 4);
-                    if self.asks.show(id, conn, conn + 100) {
-                        self.shown.insert(id, conn);
-                    }
-                }
-            }
-            2 | 3 => {
-                let Some(&id) = self.ids.get(usize::from(arg) % self.ids.len().max(1)) else {
-                    return;
-                };
-                let conn = u64::from(arg >> 4);
-                let choice = match op % 3 {
-                    0 => ApprovalChoice::Once,
-                    1 => ApprovalChoice::Session,
-                    _ => ApprovalChoice::Deny,
-                };
-                if let Some(d) = self.asks.answer(conn, id, choice) {
-                    // Only the connection it was shown to decided.
-                    assert_eq!(self.shown.get(&d.id), Some(&conn));
-                    assert_eq!(d.client, conn + 100);
-                    if d.verdict != super::approve::Verdict::Deny {
-                        let n = self.written.entry(d.key).or_insert(0);
-                        *n += 1;
-                        assert_eq!(*n, 1, "a write allowed twice");
-                    }
-                    // A second answer to it finds nothing.
-                    assert!(self.asks.answer(conn, id, choice).is_none());
-                }
-            }
-            4 => {
-                self.clock_ms += u64::from(arg);
-                let now = self.now();
-                for g in self.asks.due(now) {
-                    assert!(!self.written.contains_key(&g.key));
-                }
-            }
-            5 => {
-                let key = u32::from(arg) % self.next_key.max(1);
-                if let Some(g) = self.asks.remove_key(key) {
-                    assert!(!self.written.contains_key(&g.key));
-                }
-            }
-            6 => {
-                let gone = u64::from(arg >> 4);
-                for g in self.asks.approvers_lost(|conn, _| conn != gone) {
-                    assert!(!self.written.contains_key(&g.key));
-                }
-            }
-            _ => {
-                // A pane ends: the writes for it go.
-                for g in self
-                    .asks
-                    .remove_where(|_, k, _| k % 4 == u32::from(arg % 4))
-                {
-                    assert!(!self.written.contains_key(&g.key));
-                }
-            }
-        }
-        assert!(self.asks.well_formed());
-        // A written write has left the table.
-        for key in self.written.keys() {
-            assert!(self.asks.remove_where(|_, k, _| k == key).is_empty());
-        }
     }
 }
 

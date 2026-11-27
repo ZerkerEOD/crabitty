@@ -91,9 +91,8 @@ pub(crate) struct Setup {
     pub connector: Arc<dyn Connector + Send + Sync>,
     /// `-t SESSION`.
     pub session: Option<String>,
-    /// `--rights`: added to reading the screen and typing after a
-    /// person allowed it.
-    pub extra: Rights,
+    /// `--rights`: what to ask for; empty means every right.
+    pub rights: Rights,
     /// The token of `--token-name`, read once at the start; wiped when
     /// dropped.
     pub token: Option<TokenValue>,
@@ -104,20 +103,16 @@ pub(crate) struct Setup {
 }
 
 impl Setup {
-    /// The rights every attachment asks for.
+    /// The rights every attachment asks for: what `--rights` named, or
+    /// every right, as the other commands ask. The daemon grants no more
+    /// than the owner's default or the token allows.
     fn want(&self) -> Rights {
-        let mut r = Rights::READ_SCREEN | Rights::WRITE_ASK | (self.extra.0 & tools_rights());
-        // Only a token can hold the right to type without asking; the
-        // daemon intersects with it.
-        if self.token.is_some() {
-            r |= Rights::WRITE;
+        if self.rights.is_empty() {
+            Rights::ALL
+        } else {
+            self.rights
         }
-        Rights(r)
     }
-}
-
-const fn tools_rights() -> u8 {
-    crabitty_core::launch::control::MCP_RIGHTS
 }
 
 // ------------------------------------------------------------ the process
@@ -160,7 +155,7 @@ pub(crate) fn main(a: &McpArgs, keychain: &dyn crabitty_keychain::Keychain) -> E
     let setup = Setup {
         connector: Arc::new(super::port::Live::new(false)),
         session: a.session.clone(),
-        extra: a.rights,
+        rights: a.rights,
         token,
         confirm,
         own,

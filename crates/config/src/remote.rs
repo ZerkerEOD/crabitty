@@ -263,18 +263,14 @@ pub struct SessiondControl {
     pub enabled: bool,
     /// What a program that controls a session may do: "read_screen" reads
     /// what a pane shows, "read_history" reads scrollback and the list of
-    /// commands, "write_ask" types into a pane after you allow it. An
-    /// empty list allows none of these.
+    /// commands, "write" types into a pane at once, as you would. Nobody
+    /// is asked before a program types. An empty list allows none of
+    /// these.
     pub default_rights: Vec<ControlRight>,
     /// Keep the start of the text that programs type into panes in the
     /// access log, up to 2048 bytes of each. The log always keeps the
     /// length and a fingerprint of the text.
     pub log_text: bool,
-    /// When a program asks to type into a pane, also offer "Allow for this
-    /// session", which lets it type into that pane again without asking
-    /// until it disconnects or the pane's program ends. When off, every
-    /// write is asked for.
-    pub session_grant: bool,
 }
 
 impl Default for SessiondControl {
@@ -283,13 +279,11 @@ impl Default for SessiondControl {
             enabled: true,
             default_rights: ControlRight::ALL.to_vec(),
             log_text: false,
-            session_grant: true,
         }
     }
 }
 
-/// One entry of `sessiond.control.default_rights`. There is no right to
-/// type without asking: typing is always "write_ask".
+/// One entry of `sessiond.control.default_rights`.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -299,20 +293,20 @@ pub enum ControlRight {
     ReadScreen,
     /// Read scrollback and the list of commands.
     ReadHistory,
-    /// Type into a pane after you allow it.
-    WriteAsk,
+    /// Type into a pane at once.
+    Write,
 }
 
 impl ControlRight {
     /// Every right, in the order of the default list.
-    pub const ALL: [Self; 3] = [Self::ReadScreen, Self::ReadHistory, Self::WriteAsk];
+    pub const ALL: [Self; 3] = [Self::ReadScreen, Self::ReadHistory, Self::Write];
 
     /// The name in the file.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ReadScreen => "read_screen",
             Self::ReadHistory => "read_history",
-            Self::WriteAsk => "write_ask",
+            Self::Write => "write",
         }
     }
 
@@ -1267,8 +1261,10 @@ pub fn host_tag_error(tag: &str) -> Option<String> {
 pub fn control_right_error(name: &str) -> Option<String> {
     if ControlRight::from_name(name).is_some() {
         None
+    } else if name == "write_ask" {
+        Some("\"write_ask\" is gone: programs type without asking now; use \"write\"".into())
     } else {
-        Some("a right is \"read_screen\", \"read_history\" or \"write_ask\"".into())
+        Some("a right is \"read_screen\", \"read_history\" or \"write\"".into())
     }
 }
 

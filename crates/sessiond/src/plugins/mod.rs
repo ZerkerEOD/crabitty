@@ -98,10 +98,6 @@ pub trait DaemonClients {
 pub struct PluginSend {
     /// The plugin's id (set by the host).
     pub plugin: String,
-    /// The plugin's name from its manifest (the host's list of plugins;
-    /// the id when the list has no entry), for the approval prompt. Never
-    /// a string the plugin sent with the call.
-    pub name: String,
     /// The pane.
     pub pane: u64,
     /// The text.
@@ -353,11 +349,8 @@ impl DaemonPlugins {
     /// record for the command log the host reads (`commands` events for
     /// plugins that hold `terminal.commands`). The log counts it as missed
     /// while no host reads it; this starts none.
-    ///
-    /// `true` when the log kept it, so that a plugin will be handed its
-    /// command line and folder.
-    pub fn command_finished(&self, record: crabitty_core::events::CommandRecord) -> bool {
-        self.options.commands.push(record)
+    pub fn command_finished(&self, record: crabitty_core::events::CommandRecord) {
+        self.options.commands.push(record);
     }
 
     /// The daemon's command log.
@@ -367,9 +360,7 @@ impl DaemonPlugins {
     }
 
     /// A command started in a daemon pane (OSC 133 C): `command-started`.
-    /// Only forwarded when the host runs (it never starts for this). The
-    /// host notes the command line and folder for the replay guard when,
-    /// and only when, it hands them to a plugin.
+    /// Only forwarded when the host runs (it never starts for this).
     pub fn command_started(&self, start: CommandStart) {
         if let Some(h) = lock(&self.bridge).as_mut() {
             h.command_started(start);
@@ -387,23 +378,6 @@ impl DaemonPlugins {
     /// The waker that posts `RequestsReady` to the actor.
     pub fn waker(&self) -> Arc<dyn Waker> {
         Arc::clone(&self.options.waker)
-    }
-
-    /// The name of plugin `id` from its manifest, as the host lists it,
-    /// made safe to show; the id when the host does not list it.
-    fn plugin_name(&self, id: &str) -> String {
-        let name = lock(&self.bridge)
-            .as_ref()
-            .map(|h| h.contributions())
-            .and_then(|c| {
-                c.plugins
-                    .iter()
-                    .find(|p| p.id == id)
-                    .map(|p| p.name.clone())
-            })
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| id.to_owned());
-        crabitty_session_proto::text::sanitize(&name, crabitty_session_proto::control::LABEL_MAX)
     }
 
     /// The notification channel kinds plugins provide (starts the host:
@@ -564,10 +538,8 @@ impl DaemonPlugins {
                     paste,
                     reply,
                 } => {
-                    let name = self.plugin_name(&plugin);
                     clients.send_text(PluginSend {
                         plugin,
-                        name,
                         pane: pane.0,
                         text,
                         paste,
@@ -733,32 +705,13 @@ pub fn plugin_event(
 }
 
 /// A bus event as plugins receive it.
-///
-/// The pane and its terminal text ride along (the title, the folder and
-/// every untrusted text field of `data`, such as a command line), so that
-/// the host can note them for the replay guard at the moment it hands the
-/// event to a plugin, and only then.
 pub fn bus_event(e: &crabitty_notify::Event) -> BusEvent {
-    let mut texts = Vec::new();
-    if let Some(p) = &e.pane {
-        texts.push(p.title.clone());
-        texts.extend(p.cwd.clone());
-        for path in &e.untrusted {
-            if let Some(key) = path.strip_prefix("data.")
-                && let Some(serde_json::Value::String(t)) = e.data.get(key)
-            {
-                texts.push(t.clone());
-            }
-        }
-    }
     BusEvent {
         id: e.id.clone(),
         event_type: e.kind.as_type(),
         time_ms: e.time_ms,
         origin: e.origin.to_string(),
         envelope_json: e.to_json(),
-        pane: e.pane.as_ref().map(|p| PaneId(p.id)),
-        texts,
     }
 }
 

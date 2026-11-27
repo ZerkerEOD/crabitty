@@ -327,7 +327,7 @@ fn control_keys_round_trip_through_the_snapshot() {
     let c = parse_str(
         "[sessiond.limits]\ncontrol_per_session = 2\ncontrol = 5\n\
          [sessiond.control]\nenabled = false\n\
-         default_rights = [\"write_ask\", \"read_screen\"]\nlog_text = true\n",
+         default_rights = [\"write\", \"read_screen\"]\nlog_text = true\n",
         Layer::User,
     )
     .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
@@ -352,7 +352,7 @@ fn snapshot_of_an_invalid_config_is_ignored() {
     c.sessiond
         .control
         .default_rights
-        .push(crabitty_config::model::ControlRight::WriteAsk);
+        .push(crabitty_config::model::ControlRight::Write);
     assert!(validate(&c).is_err());
     assert_eq!(decode_snapshot(&encode_snapshot(1, &c), 1), None);
     let mut c = Config::default();

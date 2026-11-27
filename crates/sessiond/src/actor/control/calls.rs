@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 use crabitty_core::profile::ShellKind;
 use crabitty_session_proto::command::{CommandState, MarkLevel, Refusal};
 use crabitty_session_proto::control::{
-    Approval, ApprovalEnd, OutputPartial, READ_WAIT_MAX_MS, RUN_TIMEOUT_MAX_MS, ReadCursor,
-    ReadStart, Rights, SILENCE_MS, TextScope, WAIT_CONDITIONS_MAX, WAIT_TEXT_MAX,
-    WAIT_TIMEOUT_MAX_MS, WaitFor, WaitResult,
+    Approval, OutputPartial, READ_WAIT_MAX_MS, RUN_TIMEOUT_MAX_MS, ReadCursor, ReadStart, Rights,
+    SILENCE_MS, TextScope, WAIT_CONDITIONS_MAX, WAIT_TEXT_MAX, WAIT_TIMEOUT_MAX_MS, WaitFor,
+    WaitResult,
 };
 use crabitty_session_proto::ids::{Instance, PaneId};
 use crabitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode};
@@ -155,8 +155,6 @@ pub(in crate::actor) struct Run {
     matched: bool,
     confirm: Confirm,
     closed: Option<Closed>,
-    /// How the line came to be allowed.
-    approval: Approval,
 }
 
 impl Run {
@@ -168,7 +166,6 @@ impl Run {
         max_output: u32,
         output_right: bool,
         secret: bool,
-        approval: Approval,
     ) -> Self {
         Self {
             pane,
@@ -183,7 +180,6 @@ impl Run {
             matched: false,
             confirm: Confirm::default(),
             closed: None,
-            approval,
         }
     }
 }
@@ -401,9 +397,6 @@ impl Actor {
                 control::rows_sha256(&out.rows)
             });
         }
-        if let Some(session) = self.ctl.open.get(&id).map(|a| a.session) {
-            self.served_rows(session, r.pane, &out.rows, out.tail.as_deref());
-        }
         let timed_out = out.rows.is_empty() && out.gap.is_none() && !exited && now >= r.until;
         self.answer(
             id,
@@ -540,14 +533,6 @@ impl Actor {
     fn wait_answer(&mut self, id: u64, call: u32, pane: PaneId, met: Met) {
         match met {
             Ok((met, result)) => {
-                // A command record carries terminal text too.
-                if let WaitResult::CommandEnded(rec) = &result {
-                    let text: Vec<&str> = [rec.command.as_deref(), rec.cwd.as_deref()]
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                    self.served_text_to(id, pane, &text);
-                }
                 let cursor = self.cursor_of(pane);
                 self.answer(
                     id,
@@ -842,7 +827,6 @@ impl Actor {
                 if !c.output.is_empty() {
                     let sha = control::sha256_hex(c.output.as_bytes());
                     self.control_read(id, run.pane, c.rows, c.output.len() as u64, || sha);
-                    self.served_text_to(id, run.pane, &[&c.output]);
                 }
                 ControlMsg::PaneRan {
                     call,
@@ -857,7 +841,7 @@ impl Actor {
                     output: c.output,
                     output_truncated: c.truncated,
                     output_partial: c.partial,
-                    approval: run.approval,
+                    approval: Approval::NotNeeded,
                 }
             }
             None => ControlMsg::PaneRan {
@@ -873,7 +857,7 @@ impl Actor {
                 output: String::new(),
                 output_truncated: false,
                 output_partial: None,
-                approval: run.approval,
+                approval: Approval::NotNeeded,
             },
         };
         self.answer(id, m);
@@ -1025,7 +1009,7 @@ impl Actor {
                     } else {
                         (Refusal::PaneExited, PANE_ENDED)
                     };
-                    self.write_ended(id, call, *w, name, Some(m), ApprovalEnd::PaneGone);
+                    self.write_ended(id, call, *w, name, Some(m));
                     pumps.push(id);
                 }
                 Call::Run(mut run) => {
@@ -1042,19 +1026,13 @@ impl Actor {
             }
         }
         self.ctl.runs.remove(&p);
-        // A grant of a person for this pane ends with its program.
-        for att in self.ctl.open.values_mut() {
-            att.grants.remove(&p);
-        }
         for id in pumps {
             self.write_pump(id);
         }
-        self.asks_pump();
         self.calls_settle();
     }
 
-    /// Answers every call of attachment `id` with `name`; the prompts of
-    /// its writes are closed.
+    /// Answers every call of attachment `id` with `name`.
     pub(super) fn calls_refuse_all(&mut self, id: u64, name: Refusal, message: &'static str) {
         let Some(att) = self.ctl.open.get_mut(&id) else {
             return;
@@ -1063,7 +1041,7 @@ impl Actor {
         for (call, c) in att.calls.drain() {
             match c {
                 Call::Write(w) => {
-                    self.write_ended(id, call, *w, name, Some(message), ApprovalEnd::Ended);
+                    self.write_ended(id, call, *w, name, Some(message));
                 }
                 _ => self.answer_error(id, call, name, message),
             }
@@ -1071,9 +1049,8 @@ impl Actor {
     }
 
     /// Forgets the calls of attachment `id`: its runs no longer hold
-    /// their panes, and the writes it waited for a person or the log for
-    /// are closed and logged as cancelled; nothing is answered (its
-    /// connection is gone).
+    /// their panes, and the writes it waited for the log for are logged
+    /// as cancelled; nothing is answered (its connection is gone).
     pub(super) fn calls_forget(&mut self, id: u64) {
         let drained = self
             .ctl
@@ -1086,19 +1063,11 @@ impl Actor {
             .unwrap_or_default();
         for (call, c) in drained {
             if let Call::Write(w) = c {
-                self.write_ended(
-                    id,
-                    call,
-                    *w,
-                    Refusal::Cancelled,
-                    None,
-                    ApprovalEnd::Cancelled,
-                );
+                self.write_ended(id, call, *w, Refusal::Cancelled, None);
             }
         }
         self.ctl.runs.retain(|_, (a, _)| *a != id);
         self.calls_settle();
-        self.asks_pump();
     }
 
     /// The daemon stops: every waiting call is answered.

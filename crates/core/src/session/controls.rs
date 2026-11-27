@@ -60,7 +60,7 @@ pub fn label_claim(label: &str) -> String {
 }
 
 /// The rights in the words of the user documents: "may read the screen,
-/// type after a person allows it".
+/// type into panes".
 #[must_use]
 pub fn rights_text(r: Rights) -> String {
     if r.is_empty() {
@@ -193,7 +193,7 @@ mod tests {
             pid: Some(4242),
             uid: Some(1000),
             transport: ControlTransport::Local,
-            rights: Rights(Rights::READ_SCREEN | Rights::WRITE_ASK),
+            rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
             token: None,
             opened_ms: 1_764_165_900_000,
             writes: 0,
@@ -208,13 +208,13 @@ mod tests {
         assert_eq!(
             row_text(&m),
             "on this computer \u{b7} process 4242 \u{b7} calls itself \"build watcher\" \u{b7} \
-             may read the screen, type after a person allows it \u{b7} connected 2025-11-26 \
-             14:05 UTC \u{b7} no writes"
+             may read the screen, type into panes \u{b7} connected 2025-11-26 14:05 UTC \u{b7} \
+             no writes"
         );
         assert_eq!(
             detail_text(&m),
-            "may read the screen, type after a person allows it \u{b7} connected 2025-11-26 \
-             14:05 UTC \u{b7} no writes"
+            "may read the screen, type into panes \u{b7} connected 2025-11-26 14:05 UTC \u{b7} \
+             no writes"
         );
     }
 
@@ -233,8 +233,7 @@ mod tests {
         for (bits, w) in [
             (Rights::READ_SCREEN, "may read the screen"),
             (Rights::READ_HISTORY, "may read earlier output and commands"),
-            (Rights::WRITE_ASK, "may type after a person allows it"),
-            (Rights::WRITE, "may type without asking"),
+            (Rights::WRITE, "may type into panes"),
             (0, "no rights"),
         ] {
             m.rights = Rights(bits);
