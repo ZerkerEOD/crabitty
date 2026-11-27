@@ -43,9 +43,11 @@ pub(super) const TOAST_QUIET: Duration = Duration::from_secs(10 * 60);
 const TOOLTIP_LINES: usize = 8;
 
 /// The list's header for a window that may disconnect programs.
-pub(super) const HEADER_MANAGE: &str = "Programs controlling this session (pick one to disconnect it)";
+pub(super) const HEADER_MANAGE: &str =
+    "Programs controlling this session (pick one to disconnect it)";
 /// The list's header for any other window.
-pub(super) const HEADER_VIEW: &str = "Programs controlling this session (this window may not disconnect them)";
+pub(super) const HEADER_VIEW: &str =
+    "Programs controlling this session (this window may not disconnect them)";
 /// After a disconnect the daemon carried out.
 pub(super) const DISCONNECTED: &str = "The program was disconnected";
 
@@ -102,7 +104,12 @@ impl TerminalWindow {
             return None;
         }
         let list = self.controls();
-        let mut lines: Vec<String> = list.iter().take(TOOLTIP_LINES).map(row_text).collect();
+        let zone = &self.programs_ui.zone;
+        let mut lines: Vec<String> = list
+            .iter()
+            .take(TOOLTIP_LINES)
+            .map(|m| row_text(m, zone))
+            .collect();
         if list.len() > TOOLTIP_LINES {
             lines.push(format!("and {} more", list.len() - TOOLTIP_LINES));
         }
