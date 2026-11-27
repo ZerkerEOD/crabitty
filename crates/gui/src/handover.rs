@@ -342,13 +342,52 @@ const NO_WATCH: &str = "The window could not keep watch on the background sessio
 const TOO_MUCH_HISTORY: &str = "A pane holds more history than can be moved to a session.";
 const TOO_MUCH_INPUT: &str = "A pane holds more unsent input than can be moved to a session.";
 
-/// A sentence with the daemon's own words in brackets when it gave any.
+/// A sentence with the daemon's reason. A reason the daemon is known to
+/// send on this path ends the sentence as a plain clause; any other text
+/// is kept in brackets, without control characters.
 fn with_detail(sentence: &str, detail: &str) -> String {
+    let detail: String = detail.chars().filter(|c| !c.is_control()).collect();
     let detail = detail.trim().trim_end_matches('.');
     if detail.is_empty() {
         return format!("{sentence}.");
     }
-    format!("{sentence} ({detail}).")
+    match plain_detail(detail) {
+        Some(clause) => format!("{sentence}: {clause}."),
+        None => format!("{sentence} ({detail})."),
+    }
+}
+
+/// The daemon's refusal on the hand-over path as a clause a person can
+/// follow: its limits on a new session, a session name it does not take,
+/// and its stopping. `None` for any other text.
+fn plain_detail(detail: &str) -> Option<String> {
+    if detail == "the daemon is stopping" {
+        return Some("it is stopping".to_owned());
+    }
+    // The daemon's name rule is already a plain clause.
+    if detail.starts_with("a session name ") {
+        return Some(detail.to_owned());
+    }
+    let count = |prefix: &str, suffix: &str| -> Option<u64> {
+        detail
+            .strip_prefix(prefix)?
+            .strip_suffix(suffix)?
+            .parse()
+            .ok()
+    };
+    if let Some(n) = count("this daemon already has ", " sessions (its limit)") {
+        return Some(format!("it may run at most {n} sessions"));
+    }
+    if let Some(n) = count("this daemon already has ", " panes (its limit)") {
+        return Some(format!("it may hold at most {n} panes in all its sessions"));
+    }
+    if let Some(n) = count("this session already has ", " panes (its limit)") {
+        return Some(format!("a session may have at most {n} panes"));
+    }
+    if let Some(n) = count("this session already has ", " tabs (its limit)") {
+        return Some(format!("a session may have at most {n} tabs"));
+    }
+    None
 }
 
 fn channel(e: &io::Error) -> HandoverError {
@@ -924,5 +963,99 @@ mod tests {
                 not_started: vec![3],
             }))
         );
+    }
+
+    /// The text a person reads for a refusal.
+    fn refused_text(reason: wire::RefuseReason, text: &str) -> String {
+        said_no(Msg::Refused {
+            reason,
+            text: text.into(),
+        })
+        .text()
+        .to_owned()
+    }
+
+    /// The daemon's known refusals read as one sentence; an unknown text
+    /// stays in brackets, without control characters.
+    #[test]
+    fn the_daemons_known_refusals_become_plain_clauses() {
+        use wire::RefuseReason::{Limits, Other};
+        let size = "The background session service cannot hold a window of this size";
+        assert_eq!(
+            refused_text(Limits, "this daemon already has 64 sessions (its limit)"),
+            format!("{size}: it may run at most 64 sessions.")
+        );
+        assert_eq!(
+            refused_text(Limits, "this daemon already has 512 panes (its limit)"),
+            format!("{size}: it may hold at most 512 panes in all its sessions.")
+        );
+        assert_eq!(
+            refused_text(Limits, "this session already has 32 panes (its limit)"),
+            format!("{size}: a session may have at most 32 panes.")
+        );
+        assert_eq!(
+            refused_text(Limits, "this session already has 16 tabs (its limit)"),
+            format!("{size}: a session may have at most 16 tabs.")
+        );
+        let refused = "The background session service refused the window";
+        assert_eq!(
+            refused_text(Other, "the daemon is stopping"),
+            format!("{refused}: it is stopping.")
+        );
+        assert_eq!(
+            refused_text(Other, "a session name has 1 to 64 characters"),
+            format!("{refused}: a session name has 1 to 64 characters.")
+        );
+        assert_eq!(
+            refused_text(Other, "a window has a pane in every tab"),
+            format!("{refused} (a window has a pane in every tab).")
+        );
+        assert_eq!(
+            refused_text(Other, "odd\u{1b}[2J text\n."),
+            format!("{refused} (odd[2J text).")
+        );
+        assert_eq!(refused_text(Other, " "), format!("{refused}."));
+        match said_no(Msg::Failed("the daemon is stopping".into())) {
+            HandoverError::Failed(t) => assert_eq!(
+                t,
+                "The background session service could not take the window: it is stopping."
+            ),
+            e => panic!("{e:?}"),
+        }
+    }
+
+    /// No sentence of this file holds a run of spaces, a line break or a
+    /// tab (a string literal broken across lines without its continuation
+    /// mark would).
+    #[test]
+    fn no_sentence_holds_a_run_of_spaces_or_a_line_break() {
+        use wire::RefuseReason::{Busy, Limits, NameTaken, Other, Version};
+        let mut texts: Vec<String> = [
+            NO_ANSWER,
+            LOST,
+            NOT_UNDERSTOOD,
+            TOO_OLD,
+            NOT_READY,
+            OTHER_VERSION,
+            NOT_OURS,
+            NO_WATCH,
+            TOO_MUCH_HISTORY,
+            TOO_MUCH_INPUT,
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        for reason in [Busy, Limits, NameTaken, Other, Version] {
+            texts.push(refused_text(
+                reason,
+                "this session already has 16 tabs (its limit)",
+            ));
+            texts.push(refused_text(reason, ""));
+        }
+        for t in &texts {
+            assert!(!t.contains("  "), "{t:?}");
+            assert!(!t.contains(['\n', '\r', '\t']), "{t:?}");
+            assert!(t.ends_with('.'), "{t:?}");
+        }
     }
 }
