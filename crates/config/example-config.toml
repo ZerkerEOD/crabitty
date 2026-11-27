@@ -376,8 +376,11 @@ reattach_banner = true
 # read_only = false
 
 [sessions]
-# What closing a window does with its programs: "ask" (choose each time),
-# "detach" (keep them running in a session you can attach to again) or
+# What closing a window does with its programs: "ask" (choose when a
+# program or a parked task runs; otherwise an ordinary window closes and
+# its shells end, and a session window detaches), "detach" (keep them
+# running in a session you can attach to again; such a session is named
+# after the active pane's folder) or
 # "close" (end them; closing a session window ends its session). Where a
 # window cannot be detached, as on Windows, closing it ends its programs
 # and tabs.confirm_close decides whether it asks first. Closing a tab or a
