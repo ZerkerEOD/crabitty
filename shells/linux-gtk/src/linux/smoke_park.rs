@@ -291,6 +291,7 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     let how = texts
         .iter()
         .any(|t| t.contains("attach -t") && t.contains("parked task"));
+    let field = name_field(&shell).await;
     let cancelled = answer_dialog(&shell, "Cancel").await;
     let kept = wait(patient(3), || has_event(&shell, "answer_close Cancel")).await
         && shell.window.is_visible()
@@ -300,7 +301,7 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         &lines,
         "close_question",
         format!(
-            "asked={asked} buttons={buttons} tick={tick} how={how} cancel={cancelled} kept={kept} texts={texts:?}"
+            "asked={asked} buttons={buttons} tick={tick} how={how} {field} cancel={cancelled} kept={kept} texts={texts:?}"
         ),
     );
 
@@ -311,4 +312,44 @@ pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     wait(patient(3), || !dialogs(&shell).is_empty()).await;
     answer_dialog(&shell, "Close").await;
     let _ = Modifiers::NONE;
+}
+
+/// The widget named `name` under `w`.
+fn named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
+    if w.widget_name() == name {
+        return Some(w.clone());
+    }
+    let mut c = w.first_child();
+    while let Some(ch) = c {
+        if let Some(found) = named(&ch, name) {
+            return Some(found);
+        }
+        c = ch.next_sibling();
+    }
+    None
+}
+
+/// The close question's name field: it holds a valid name, the focus
+/// starts on Detach, a name that breaks the rule greys Detach out and
+/// shows the rule, and a valid one undoes that.
+async fn name_field(shell: &Rc<Shell>) -> String {
+    let Some(d) = dialogs(shell).into_iter().next() else {
+        return "field=false".into();
+    };
+    let w: &gtk4::Widget = d.upcast_ref();
+    let entry = named(w, "close-session-name").and_then(|e| e.downcast::<gtk4::Entry>().ok());
+    let detach = named(w, "close-detach");
+    let rule = named(w, "close-name-rule");
+    let (Some(entry), Some(detach), Some(rule)) = (entry, detach, rule) else {
+        return "field=false".into();
+    };
+    let field = crabitty_core::ClosePrompt::name_ok(entry.text().as_str());
+    let focus = gtk4::prelude::RootExt::focus(&d).is_some_and(|f| f == detach);
+    entry.set_text("two words");
+    sleep(100).await;
+    let refused = !detach.is_sensitive() && rule.is_visible();
+    entry.set_text("smoke-name");
+    sleep(100).await;
+    let valid_again = detach.is_sensitive() && !rule.is_visible();
+    format!("field={field} focus={focus} refused={refused} valid_again={valid_again}")
 }
