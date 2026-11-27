@@ -1112,6 +1112,11 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "session",
         "Save scrollback to disk",
     ),
+    (
+        "restore.persist_scrollback",
+        "session",
+        "Keep the text of windows for restore",
+    ),
     ("sessiond.resurrect", "session", "After a restart"),
     (
         "sessiond.dormant_days",

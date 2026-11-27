@@ -1547,6 +1547,11 @@
           "minimum": 1,
           "type": "integer"
         },
+        "persist_scrollback": {
+          "default": false,
+          "description": "Keep the text of plain windows on disk so that a restored window\nshows it above the new prompt. The text of your terminals, which can\ninclude passwords and keys shown on screen, is written to disk\nunencrypted, readable by your account only. Session windows use\n\"Save scrollback to disk\" instead. Nothing is kept on Windows.",
+          "type": "boolean"
+        },
         "placement": {
           "$ref": "#/$defs/RestorePlacement",
           "default": "full",
@@ -2696,6 +2701,7 @@
       "$ref": "#/$defs/Restore",
       "default": {
         "max_windows": 16,
+        "persist_scrollback": false,
         "placement": "full",
         "windows": "ask"
       },
