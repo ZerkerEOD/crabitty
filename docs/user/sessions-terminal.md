@@ -136,7 +136,8 @@ When a session ends while you are attached, `attach` exits with the code of its 
 ## Driving a pane from a script
 
 These commands read and type into a session's panes from a shell or a script: on this machine,
-on a host you reach over SSH, or in the sessions another account of this machine shares with you.
+on a host you reach over SSH, on a paired device, or in the sessions another account of this
+machine shares with you.
 They do not attach: the session's size, focus and client list stay as they are.
 
 ```sh
@@ -171,7 +172,8 @@ crabitty send -D laptop -t work --enter ls       # your sessions on a paired dev
 - `--of ACCOUNT` works as `attach --of` does: only the sessions that account's allow list gives
   you, with the role it gives you (see [Sharing sessions with other accounts](sharing.md)). A
   session it does not give you is reported as one that does not exist. Linux only.
-- `-D NAME [--via direct|hosted]` reaches a paired host as `attach -D` does.
+- `-D NAME [--via direct|hosted]` reaches your sessions on a paired device as `attach -D` does.
+  The other side decides by this machine's role there: it types only with the admin role.
 - One of the three at a time. With any of them, the pane you run the command in is never the
   default target (it is a pane of this machine): without `-t` the command takes the session
   used most recently there.

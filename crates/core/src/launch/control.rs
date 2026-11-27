@@ -731,6 +731,14 @@ fn token_for(cmd: &str, reach: &Reach, token: Option<&TokenSource>) -> Result<()
         (Reach::Of(_), Some(_)) => Err(usage(format!(
             "{cmd}: tokens are for your own sessions; another account's sessions take none"
         ))),
+        // The MCP server has no `--token-stdin` (its standard input carries
+        // the protocol), so its sentence must not send the person there.
+        (Reach::Host(_) | Reach::Paired { .. }, Some(TokenSource::Keychain(_))) if cmd == "mcp" => {
+            Err(usage(format!(
+                "{cmd}: --token-name names a token of this computer's background session service; \
+                 with -H or -D the server opens without a token"
+            )))
+        }
         (Reach::Host(_) | Reach::Paired { .. }, Some(TokenSource::Keychain(_))) => {
             Err(usage(format!(
                 "{cmd}: --token-name names a token of this computer's background session service; \
@@ -897,7 +905,7 @@ fn parse_mcp(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             }
             "--token-stdin" => {
                 return Err(usage(
-                    "mcp: standard input carries the protocol; give the token with --token-name",
+                    "mcp: standard input carries the protocol; for this computer's sessions name the token with --token-name",
                 ));
             }
             o => return Err(w.unknown(o)),
@@ -962,7 +970,7 @@ fn parse_send(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
     }
     if stdin && c.token == Some(TokenSource::Stdin) {
         return Err(usage(
-            "send: - and --token-stdin both need standard input; use --token-name",
+            "send: - and --token-stdin both need standard input; give the text as words, or for this computer's sessions name the token with --token-name",
         ));
     }
     let text = if stdin {
@@ -1718,7 +1726,15 @@ mod tests {
                 &["capture", "-D", "p", "--token-name", "ci"],
                 "--token-stdin",
             ),
-            (&["mcp", "-H", "box", "--token-name", "ci"], "--token-stdin"),
+            // The MCP server has no --token-stdin: its sentence names none.
+            (
+                &["mcp", "-H", "box", "--token-name", "ci"],
+                "the server opens without a token",
+            ),
+            (
+                &["mcp", "-D", "p", "--token-name", "ci"],
+                "the server opens without a token",
+            ),
             (
                 &["mcp", "--of", "dana", "--token-name", "ci"],
                 "another account",
