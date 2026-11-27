@@ -53,6 +53,7 @@ mod keys;
 mod layouts;
 mod menu;
 mod notify;
+mod offer_bar;
 mod placement;
 mod plugin_dialogs;
 mod plugin_panel;
