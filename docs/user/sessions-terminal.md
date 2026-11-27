@@ -144,28 +144,26 @@ words are joined with one space each, so `crabitty send -t work echo   hi` types
 keep several spaces, tabs or quotes, quote the whole text as one word in your shell.
 `crabitty send -t work -` types what it reads from standard input instead (at most 64 KiB).
 
-**Typing needs a person.** `send` and `run` ask a person at the session to allow exactly what
-they will type: the window or the in-terminal client shows the text, and nothing is typed until
-someone allows it. The command says so on standard error while it waits; `Ctrl+C` withdraws it.
-Nobody is asked when someone chose "Allow for this session" for this program and pane before,
-or when the token it opened with may type without asking (see Tokens below). With nobody at the
-session who can be asked, the write is refused (exit 7). `run` types only at a prompt the shell
-reported (shell integration), never into a running program or a full-screen one.
+**Typing happens at once.** `send` and `run` type into the pane at once, as you would at the
+keyboard. Nobody is asked first, whether or not anyone is attached to the session, so a program
+that can run these commands as you can type anything into your panes. `run` types only at a
+prompt the shell reported (shell integration), never into a running program or a full-screen one;
+anywhere else it is refused (exit 7) and nothing is typed.
 
-The person asked is the one at the session who was active most recently, in a session window or
-an in-terminal client attached read-write, as yourself or from a paired device with the admin
-role. The question shows who asks (the name is the program's own claim), the pane, the exact
-text with characters that do not print escaped, and whether it ends by pressing Enter. Deny is
-the default (`d`, `n`, Enter, Escape). Allowing takes two keys: `a` for "Allow once", or `s` for
-"Allow for this session", then `y` to confirm; any other key takes the choice back, and the keys
-work only a moment after the question appears and once the whole text has been shown. "Allow for
-this session" lets the same program type into the same pane again without asking until it
-disconnects or the pane's program ends. It is not offered when `sessiond.control.session_grant`
-is off, nor for text the terminal showed a program a moment ago that now comes back as typing:
-text on a screen can steer a program, so such a write is always asked, whatever the program's
-rights. A question nobody answers within a minute counts as a no, and after three denials in a
-row the program has to wait 30 seconds before it may ask again (longer after each further
-denial, up to 10 minutes).
+What still protects your panes:
+
+- Every write is recorded in the daemon's access log before it is typed: which program, which
+  pane, how many bytes and a fingerprint of the text (the text itself only with
+  `sessiond.control.log_text = true`). The log is `~/.local/state/crabitty/sessiond/access.log`
+  (under `$XDG_STATE_HOME` when that is set), one JSON record per line;
+  `crabitty sessiond --verify-log` checks that no record was changed or removed (see [Security
+  notes](security.md#the-access-log)).
+- A token can narrow what a program may do: only reading, only one session, only for a while
+  (see Tokens below).
+- `sessiond.control.default_rights` sets what a program without a token may do. Leave out
+  `write` and such programs can only read.
+- The window and the in-terminal client list the programs connected to a session and can
+  disconnect them (see below).
 
 **What is printed.** Text read from a pane is the pane's output, which any program in it
 controls. Printed for a person, control characters, escape sequences and invisible or
@@ -178,11 +176,11 @@ command records come from the shell's marks, which any output can print: `run --
 `--no-pass` it exits 0 whenever the command ended. A command that does not end within
 `--timeout` (default 60s) keeps running and `run` exits 8.
 
-**Tokens.** A program can open its connection with a token that allows less, or one that may
-type without asking:
+**Tokens.** A program can open its connection with a token that allows less than it would get
+without one:
 
 ```sh
-crabitty token mint ci --rights read,write_ask --session work --life 7d
+crabitty token mint ci --rights read --session work --life 7d
 crabitty capture -t work --token-name ci     # read from the OS keychain
 crabitty token mint deploy --rights write --print   # shows the value once; keeps nothing
 crabitty send -t work --token-stdin -- ls < token-file
@@ -190,29 +188,28 @@ crabitty token ls
 crabitty token revoke ci
 ```
 
-Rights are `read_screen`, `read_history` (`read` is both), `write_ask` (type after a person
-allows it) and `write` (type without asking). A token that writes without asking is made only
-after a person at a session allowed it. A token is never given as an argument or in the
+Rights are `read_screen`, `read_history` (`read` is both) and `write` (type into panes). A token
+with `write` lets one program type even when `sessiond.control.default_rights` leaves `write` out.
+A token is made at once, whatever rights it holds. A token is never given as an argument or in the
 environment: `--token-name` reads the OS keychain (where `token mint` keeps it), and
 `--token-stdin` reads one line of standard input. Where there is no keychain, use `--print` and
 `--token-stdin`. A token is no protection against a program that runs as you: such a program
 can attach to the session itself.
 
 **AI tools.** `crabitty mcp` offers the same reading and typing to an AI tool that speaks the
-Model Context Protocol, with every write shown to a person first: see [AI tools over MCP](mcp.md).
+Model Context Protocol. Crabitty does not ask before the AI tool types: see [AI tools over
+MCP](mcp.md).
 
 **Seeing and disconnecting these programs.** While programs control a session this way, the
 in-terminal client's status line shows `[control: 2]` for two of them, or `[control rw: 2]` when
-one of them can type without asking (it holds `write`, or someone allowed it for the session). A
-session window shows a mark too. These programs are never counted as attached clients. The
+one of them may type (it holds `write`). A session window shows a mark too. These programs are never counted as attached clients. The
 prefix, then `:` and `session_programs`, lists them, one line each: how the program connected,
 its process number, the name it gives itself (escaped, in quotes after "calls itself": it is the
 program's own claim, not a fact), what it may do, the token's name, when it connected and how
 often it typed. The prefix and then `P` opens the same list. The last line repeats the details
 of the selected program. The arrow keys select; `x` and then `y` disconnects the selected
-program: its connection closes, and what was allowed for it in this session ends. It can connect
-again, and then has to be allowed again before it types, unless its token lets it type without
-asking. Only a client that may manage the session (attached read-write, as yourself or from an
+program: its connection closes. It can connect again; to keep it out, revoke its token or stop
+the program. Only a client that may manage the session (attached read-write, as yourself or from an
 admin device) has the `x` key. To give the list a different key, bind `session_programs` under
 `[client.prefix_keys]`.
 

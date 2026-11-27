@@ -220,12 +220,13 @@ kinds; they are listed here because they follow the same rules: additive,
 behind a feature bit, refused by the decoder without it.
 The kinds 0xE0 to 0xE2 (`CommandsRequest` and its answers `CommandsReply`
 and `CallError`) came with command records and need `COMMANDS` (bit 16).
-The kinds 0xE3 to 0xF9 are the control calls, the approval prompt and the
+The kinds 0xE3 to 0xEF and 0xF3 to 0xF9 are the control calls and the
 tokens, and need `CONTROL` (bit 17); `CallError` answers them too, so the
 decoder takes it when either of the two bits was negotiated. They follow
 the same rules. Every call carries a number chosen by the caller (`call`)
-and its answer repeats it. The numbers 0xFA to 0xFF are kept for the
-control calls; until they are given a kind they are unknown kinds.
+and its answer repeats it. The numbers 0xF0 to 0xF2 are not used (an
+unknown kind, as any other), and 0xFA to 0xFF are kept for the control
+calls; until they are given a kind they are unknown kinds.
 The kinds 0xD4 and 0xD5 (`SharingStatusRequest` and its answer
 `SharingStatus`) belong to sharing with other accounts of the same machine
 and need `SHARING` (bit 24). The kind 0xD3 (`Roster`) tells every client
@@ -313,7 +314,7 @@ of a session who is attached to it and needs `ROSTER` (bit 25). 0xD6 to
 | 0xE4 | `ControlOpen` | C | `session: SessionTarget`, `token: Option<[u8; 32]>`, `want: Rights` (the rights asked for; it can only lower what the daemon would grant), `label: String` (≤ 64; what the caller calls itself) (`CONTROL`) |
 | 0xE5 | `ControlOpened` | L | `control: u64`, `session: SessionId`, `name: String` (≤ 64), `rights: Rights` (what was granted), `layout: LayoutDoc` (`CONTROL`) |
 | 0xE6 | `PaneSend` | C | `call: u32`, `pane: PaneId`, `mode: SendMode`, `bytes: Vec<u8>` (≤ 65 504, so that the whole body fits the cap) (`CONTROL`) |
-| 0xE7 | `PaneSent` | C | `call: u32`, `written: u32` (bytes handed to the pane's program, after the paste filter and with the bracket sequences when they were added), `approval: Approval` (`CONTROL`) |
+| 0xE7 | `PaneSent` | C | `call: u32`, `written: u32` (bytes handed to the pane's program, after the paste filter and with the bracket sequences when they were added) (`CONTROL`) |
 | 0xE8 | `PaneCapture` | C | `call: u32`, `pane: PaneId`, `what: CaptureWhat`, `max_rows: u16`, `max_bytes: u32` (each can only lower the daemon's limit; 0 asks for the limit itself) (`CONTROL`) |
 | 0xE9 | `PaneCaptured` | L | `call: u32`, `pane: PaneId`, `instance: Instance`, `epoch: u64`, `first: u64` (the row id of the first row returned), `rows: Vec<RowText>` (≤ 2000 rows and ≤ 983 040 bytes of text over all of them), `cursor: (u64, u16)` (row id and column), `size: (u16, u16)` (columns and rows), `alt_screen: bool` (the pane shows its alternate screen now), `truncated: bool` (rows were left out to fit a limit), `next: ReadCursor` (`CONTROL`) |
 | 0xEA | `PaneRead` | C | `call: u32`, `pane: PaneId`, `cursor: Option<ReadCursor>` (where the last answer ended), `start: ReadStart` (used only without a cursor), `max_rows: u16`, `max_bytes: u32` (each can only lower the daemon's limit; 0 asks for the limit itself), `wait_ms: u32` (0 answers at once; more than 30 000 is lowered to 30 000) (`CONTROL`) |
@@ -321,10 +322,7 @@ of a session who is attached to it and needs `ROSTER` (bit 25). 0xD6 to
 | 0xEC | `PaneWait` | C | `call: u32`, `pane: PaneId`, `until: Vec<WaitFor>` (1 to 4; the first one met ends the wait; another count is answered `CallError`, it does not close), `timeout_ms: u32` (0 looks once; more than 600 000 is lowered to 600 000) (`CONTROL`) |
 | 0xED | `PaneWaited` | C | `call: u32`, `met: Option<u8>` (the index in `until` of what was met; `None` when the time ran out), `result: WaitResult`, `cursor: ReadCursor` (at the end now, to go on reading from) (`CONTROL`) |
 | 0xEE | `PaneRun` | C | `call: u32`, `pane: PaneId`, `command: String` (one line, 1 to 4096 bytes; another length, a line of blanks only or a control character other than a tab is answered `CallError`, it does not close), `timeout_ms: u32` (0 answers once the command started; more than 600 000 is lowered to 600 000), `max_output: u32` (0 for no output, `u32::MAX` for 65 536 bytes, at most 983 040) (`CONTROL`) |
-| 0xEF | `PaneRan` | L | `call: u32`, `record: u64` (the command record the start opened), `finished: bool` (the shell reported the end), `still_running: bool` (the time ran out first; the command was not stopped), `end: Option<CommandState>`, `exit_code: Option<i32>`, `duration_ms: Option<u64>`, `confirmed: bool`, `matched: bool` (the command line the screen showed, blanks at both ends removed, is the one sent), `output: String` (≤ 983 040; when cut, its end is kept), `output_truncated: bool`, `output_partial: Option<OutputPartial>`, `approval: Approval` (`CONTROL`) |
-| 0xF0 | `ApprovalRequest` | C | `id: u64`, `control: u64`, `label: String` (≤ 64; what the program says it is), `pid: Option<u32>`, `uid: Option<u32>`, `transport: ControlTransport`, `token: Option<String>` (≤ 64; a name, never a token), `pane: Option<PaneId>`, `kind: ApprovalKind`, `bytes: Vec<u8>` (≤ 4160: exactly what will be written, paste brackets and carriage return included), `sha256: [u8; 32]` (of `bytes`), `replay_of: Option<PaneId>`, `may_grant: bool`, `expires_ms: u64` (wall clock) (`CONTROL`) |
-| 0xF1 | `ApprovalAnswer` | C | `id: u64`, `choice: ApprovalChoice` (`CONTROL`) |
-| 0xF2 | `ApprovalClosed` | C | `id: u64`, `why: ApprovalEnd` (`CONTROL`) |
+| 0xEF | `PaneRan` | L | `call: u32`, `record: u64` (the command record the start opened), `finished: bool` (the shell reported the end), `still_running: bool` (the time ran out first; the command was not stopped), `end: Option<CommandState>`, `exit_code: Option<i32>`, `duration_ms: Option<u64>`, `confirmed: bool`, `matched: bool` (the command line the screen showed, blanks at both ends removed, is the one sent), `output: String` (≤ 983 040; when cut, its end is kept), `output_truncated: bool`, `output_partial: Option<OutputPartial>` (`CONTROL`) |
 | 0xF3 | `ControlNotice` | C | `session: SessionId`, `controls: Vec<ControlInfo>` (≤ 32; the whole list each time) (`CONTROL`) |
 | 0xF4 | `ControlKick` | C | `control: u64` (`CONTROL`) |
 | 0xF5 | `TokenMint` | C | `name: String` (≤ 64; the daemon refuses anything but 1 to 64 of `A-Z a-z 0-9 . _ -`), `rights: Rights`, `session: Option<String>` (≤ 64; the one session the token opens, by name; `None` for any), `life_s: u32` (0 for 24 hours; more than 90 days is refused) (`CONTROL`) |
@@ -415,7 +413,7 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `CallCancel` | a control attachment | none; a call that already answered, or that never existed, is ignored |
 | `ControlOpen` | a connection that has not attached and will not: a local or SSH peer, or a paired device. Once sent, the connection is a control connection for the rest of its life, also when the open was refused | `ControlOpened`, or `Error` about the session with `NotFound`, `Forbidden` (the control calls are turned off, no right is left to grant, or the token shown is unknown, ended, revoked or for another session, or tokens cannot be checked because the daemon's key store is not available; a refused token never falls back to the rights of an open without one), `Limit` (too many control attachments) or `Invalid` (the connection is attached, or already has a control attachment) |
 | `ControlOpened` | daemon | — |
-| `PaneSend` | a control attachment holding `write` or `write_ask`, for a pane of its own session; at most 2 a second on average, 20 at once. A write with `write_ask` alone is shown to a person first (`ApprovalRequest`). The writes of one control attachment are made in the order they came: one waits until the one before it was written or refused | `PaneSent`, or `CallError` with `forbidden` (no right to write), `limited` (over the rate, or the program is paused after denials), `limit` (too many calls pending, or too many writes of the session wait for a person), `not_found` (no such pane in its session; a pane of another session answers the same), `pane_exited`, `no_approver` (no attached client can show the prompt), `denied`, `approval_timeout`, `cancelled`, `too_large` (more than 4096 bytes in a write a person has to allow), `invalid` (a paste that is not UTF-8, or the pane's program changed whether it takes bracketed paste while the person decided) or `failed` (the access log did not take the record within 2 seconds; nothing was written) |
+| `PaneSend` | a control attachment holding `write`, for a pane of its own session; at most 2 a second on average, 20 at once. The bytes are written at once; nobody is asked. The writes of one control attachment are made in the order they came: one waits until the one before it was written or refused | `PaneSent`, or `CallError` with `forbidden` (no right to write), `limited` (over the rate), `limit` (too many calls pending), `not_found` (no such pane in its session; a pane of another session answers the same), `pane_exited`, `cancelled`, `invalid` (a paste that is not UTF-8, or the pane's program changed whether it takes bracketed paste while the write waited for the access log) or `failed` (the access log did not take the record within 2 seconds; nothing was written) |
 | `PaneSent` | daemon | — |
 | `PaneCapture` | a control attachment holding `read_screen` (for `Screen`) or `read_history` (for the rest), for a pane of its own session; at most 10 a second for each connection | `PaneCaptured`, or `CallError` with `forbidden`, `limited`, `not_found`, `gap` (the rows asked for belong to an earlier geometry epoch, or the record's rows are lost) or `invalid` |
 | `PaneCaptured` | daemon | — |
@@ -423,14 +421,11 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `PaneRows` | daemon | — |
 | `PaneWait` | a control attachment holding `read_screen`, for a pane of its own session. Counts against the 10 reads a second | `PaneWaited`, or `CallError` with `forbidden`, `limited`, `not_found`, `invalid`, `too_large` (a text over 256 bytes), `limit`, `no_integration` (a prompt or a command's end was asked for in a pane whose shell sends no marks), `pane_exited` (the program ended and the wait did not ask for that) or `cancelled` |
 | `PaneWaited` | daemon | — |
-| `PaneRun` | a control attachment holding `write` or `write_ask`, for a pane of its own session; it counts as a write. A run with `write_ask` alone is shown to a person first; after an allow the prompt is checked again | `PaneRan`, or `CallError` with `forbidden`, `limited`, `not_found`, `invalid`, `too_large`, `limit`, `pane_exited`, `alt_screen`, `no_integration`, `not_at_prompt`, `line_not_empty`, `busy`, `no_approver`, `denied`, `approval_timeout`, `cancelled`, `not_started` (the line was typed and the shell reported no start within 5 seconds) or `failed` |
+| `PaneRun` | a control attachment holding `write`, for a pane of its own session; it counts as a write. The line is typed at once; nobody is asked. When the write waited for the access log, the prompt is checked again | `PaneRan`, or `CallError` with `forbidden`, `limited`, `not_found`, `invalid`, `too_large`, `limit`, `pane_exited`, `alt_screen`, `no_integration`, `not_at_prompt`, `line_not_empty`, `busy`, `cancelled`, `not_started` (the line was typed and the shell reported no start within 5 seconds) or `failed` |
 | `PaneRan` | daemon | — |
-| `ApprovalRequest` | daemon, to one attached client of the program's session: the most recently active one that is read-write, an admin peer and granted `CONTROL`; never to a peer from another account, never to a control connection. One is open per session at a time; it shares the client's one-at-a-time gate with `ConfirmRequest`, so the two are never open together. A client offers `CONTROL` only if it can show this prompt | `ApprovalAnswer`, then `ApprovalClosed` |
-| `ApprovalAnswer` | the client the request was sent to, while it is attached read-write; from anybody else, for another id, or a second time, it is ignored (never an error, never a close). `Session` on a request with `may_grant: false` is read as `Deny` | `ApprovalClosed` |
-| `ApprovalClosed` | daemon, to the client a request was sent to, whenever the prompt is no longer needed (answered, timed out after 60 seconds, withdrawn, the pane or session ended) | — |
 | `ControlNotice` | daemon, to every attached client of the session that was granted `CONTROL`; never to a control attachment and never to a peer from another account | — |
 | `ControlKick` | an attached client that may manage the session (not a read-only one, not a peer from another account) | `Done`, then the daemon closes that control attachment's connection; `Error` with `NotFound` (no such control attachment in the client's session) or `Forbidden` |
-| `TokenMint` | an admin peer with a read-write ceiling and no read-only attachment on the connection; never a peer from another account and never a control connection. One token request per connection at a time. A token that holds `write` is made only after a person allowed it: an `ApprovalRequest` of kind `MintToken` goes to the most recently active attached client that is read-write, an admin peer and granted `CONTROL` (of the named session, or of any session for a token without one), never to the connection that asks | `TokenMinted`, or `Error` with `Forbidden` (not such a peer, a person denied it, or nobody could be asked), `Invalid` (the name, the rights or the life), `Exists` (the name is taken), `Limit` (64 tokens, or another token request of the connection is pending, or too many requests wait for a person), `Limited` (a person denied three in a row; asking again is paused), `Timeout` (nobody answered within 60 seconds) or `Failed` (the key store did not take it) |
+| `TokenMint` | an admin peer with a read-write ceiling and no read-only attachment on the connection; never a peer from another account and never a control connection. One token request per connection at a time. It is answered at once, whatever rights it names; nobody is asked | `TokenMinted`, or `Error` with `Forbidden` (not such a peer), `Invalid` (the name, the rights or the life), `Exists` (the name is taken), `Limit` (64 tokens, or another token request of the connection is pending) or `Failed` (the key store did not take it) |
 | `TokenMinted` | daemon, to the connection that asked, once | — |
 | `TokenList` | as `TokenMint` | `TokenListed`, or `Error` with `Forbidden` or `Failed` |
 | `TokenListed` | daemon | — |
@@ -675,14 +670,14 @@ folder to open.
 - `CommandRows`: 0 `Known(epoch: u64, first: u64, end: u64, clipped: bool)` (row ids of that geometry epoch, `end` not included; `clipped` when the start left the scrollback and `first` is the oldest row kept), 1 `Lost(RowsLost)`
 - `RowsLost`: 0 `Evicted`, 1 `Erased`, 2 `Untracked`
 - `MarkLevel`: 0 `None`, 1 `Prompt`, 2 `Full`
-- `Refusal`: 0 `Forbidden`, 1 `NotFound`, 2 `Invalid`, 3 `TooLarge`, 4 `Limit`, 5 `Limited`, 6 `Unsupported`, 7 `PaneExited`, 8 `AltScreen`, 9 `NoIntegration`, 10 `NotAtPrompt`, 11 `LineNotEmpty`, 12 `Busy`, 13 `NotStarted`, 14 `Gap`, 15 `Denied`, 16 `NoApprover`, 17 `ApprovalTimeout`, 18 `Held`, 19 `Cancelled`, 20 `Failed`
+- `Refusal`: 0 `Forbidden`, 1 `NotFound`, 2 `Invalid`, 3 `TooLarge`, 4 `Limit`, 5 `Limited`, 6 `Unsupported`, 7 `PaneExited`, 8 `AltScreen`, 9 `NoIntegration`, 10 `NotAtPrompt`, 11 `LineNotEmpty`, 12 `Busy`, 13 `NotStarted`, 14 `Gap`, 15 `Cancelled`, 16 `Failed`
 
 **Control calls** (feature `CONTROL`). A control attachment is a
 connection that works on a session's panes for a program: it has no size, no
 focus and no entry in the list of clients, and it is counted against limits
 of its own. What it may do is a set of rights the daemon fixes when it
 opens: what the connection could have at most (a read-only peer never
-writes), cut down by the owner's setting and then by what the caller asked
+writes, nor does a paired device that is not an admin), cut down by the owner's setting and then by what the caller asked
 for. Nothing in a later message changes it. A control connection may send
 `Ping`, `Pong`, `Bye`, `Error`, `ControlOpen`, `CallCancel`, `PaneSend`,
 `PaneCapture`, `PaneRead`, `PaneWait`, `PaneRun`, `CommandsRequest` (needs
@@ -696,8 +691,7 @@ ends, it receives `Detached` and the connection closes.
 
 **Tokens** (feature `CONTROL`). A token is 32 random bytes, written as
 `ct1-` and 64 hexadecimal digits. A program shows one in `ControlOpen` to
-take fewer rights than it would get without one, or to hold `write` (to
-type without a person allowing each write), which only a token can give.
+take fewer rights than it would get without one.
 What the attachment gets is what the connection could have at most, the
 token's rights and `want`, all three: a token never adds a right the
 connection lacks. A token made for one session opens only that session.
@@ -705,14 +699,9 @@ Every token ends, after 24 hours unless asked otherwise and after 90 days
 at most; an attachment opened with it is closed when it ends. The daemon
 keeps only a hash of each token, in its key store; the value is sent once,
 in `TokenMinted`, and never logged.
-- `Rights`: a `u8` of bits: 1 `read_screen`, 2 `read_history`, 4 `write_ask`, 8 `write`. Other bits are ignored and never granted.
+- `Rights`: a `u8` of bits: 1 `read_screen`, 2 `read_history`, 8 `write`. Other bits (4 among them) are ignored and never granted.
 - `SendMode`: 0 `Raw` (the bytes as they are), 1 `Paste` (UTF-8 text, filtered as a paste by a person is, and bracketed when the pane's program asked for bracketed paste)
-- `Approval`: 0 `NotNeeded`, 1 `Once`, 2 `SessionGrant`
-- `ApprovalKind`: 0 `Send(mode: SendMode)`, 1 `Run`, 2 `MintToken` (a token that writes without asking: `pane` is `None`, `token` is the name the program gave, `may_grant` is false, and `bytes` is a `MintAsk`)
-- `MintAsk` (the `bytes` of a `MintToken` request, postcard): `rights: Rights`, `session: Option<String>` (≤ 64), `until_ms: u64` (wall clock when the token would end)
 - `TokenInfo`: `name: String` (≤ 64), `rights: Rights`, `session: Option<String>` (≤ 64), `expires_ms: u64`, `created_ms: u64`, `created_pid: Option<u32>`, `created_uid: Option<u32>`, `last_used_ms: Option<u64>`, `uses: u64`; never the token, never its hash
-- `ApprovalChoice`: 0 `Once`, 1 `Session` (this write and the later ones of the same program to the same pane, until the program disconnects, the pane's program ends or a client removes the program; never kept), 2 `Deny`
-- `ApprovalEnd`: 0 `Answered`, 1 `TimedOut`, 2 `Cancelled` (the program withdrew the request or disconnected), 3 `PaneGone`, 4 `Ended` (the session ended, the control calls were turned off, the daemon stops, or the client may no longer answer)
 - `CaptureWhat`: 0 `Screen` (the screen a client shows now, alternate screen included), 1 `Tail(rows: u32)` (the newest rows of the primary grid, scrollback included), 2 `Rows(epoch: u64, first: u64, count: u32)` (rows of the primary grid by id), 3 `Command(record: u64)` (the output rows of one command record)
 - `RowText`: `text: String` (trailing blanks removed; no colours or styles), `wrapped: bool` (the line goes on in the next row)
 - `ReadCursor`: `instance: Instance`, `epoch: u64`, `row: u64` (the first row not yet returned)
@@ -722,8 +711,8 @@ in `TokenMinted`, and never logged.
 - `TextScope`: 0 `New` (what is written after the call arrived, a wrapped line read as one), 1 `Screen` (the screen shown, now and after each change)
 - `WaitResult`: 0 `Prompt`, 1 `CommandEnded(CommandRec)`, 2 `Text(row: u64)` (the row id where the text starts), 3 `Silence(quiet_ms: u64)`, 4 `Exit(code: Option<i32>)`, 5 `TimedOut`
 - `OutputPartial`: 0 `AltScreen`, 1 `Evicted`, 2 `Erased`, 3 `Untracked`
-- `ControlTransport`: 0 `Local`, 1 `Ssh`, 2 `Tls`, 3 `Broker`, 4 `Plugin` (a plugin inside the daemon asks; only in `ApprovalRequest`, where `label` is the plugin's name from its manifest, `control` is 0 and `pid`, `uid` and `token` are absent)
-- `ControlInfo`: `control: u64`, `label: String` (≤ 64; the caller's own words about itself, shown as a claim), `pid: Option<u32>`, `uid: Option<u32>` (both read from a local connection by the daemon), `transport: ControlTransport`, `rights: Rights`, `token: Option<String>` (≤ 64; a token's name, never the token), `opened_ms: u64`, `writes: u32`, `last_write_ms: Option<u64>`, `session_grants: u16`
+- `ControlTransport`: 0 `Local`, 1 `Ssh`, 2 `Tls`, 3 `Broker`
+- `ControlInfo`: `control: u64`, `label: String` (≤ 64; the caller's own words about itself, shown as a claim), `pid: Option<u32>`, `uid: Option<u32>` (both read from a local connection by the daemon), `transport: ControlTransport`, `rights: Rights`, `token: Option<String>` (≤ 64; a token's name, never the token), `opened_ms: u64`, `writes: u32`, `last_write_ms: Option<u64>`
 
 **Sharing** (feature `SHARING`). The owner of a daemon may let other
 accounts of the same machine attach through a second socket. What the
@@ -977,7 +966,7 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 14 | `EPOCH_ACK` (Phase 7: the client answers `NotifyEpoch` with `NotifyEpochAck`; the daemon repeats an unacknowledged epoch's announcement on such connections; supporter-services 10.2) |
 | 15 | `PROMOTE` (window hand-over: the daemon has the local endpoint through which a window of the same user hands its running panes over; allows `WhereAmI`, `Here` and `Nowhere`) |
 | 16 | `COMMANDS` (command records: allows `CommandsRequest`, `CommandsReply` and `CallError`; a client granted it also receives the events `shell.prompt`, `shell.command_started` and `shell.command_ended` when its event filter names them or `shell.*`) |
-| 17 | `CONTROL` (the control calls: allows `ControlOpen`, `ControlOpened`, `PaneSend`, `PaneSent`, `PaneCapture`, `PaneCaptured`, `PaneRead`, `PaneRows`, `PaneWait`, `PaneWaited`, `PaneRun`, `PaneRan`, `CallCancel`, `ApprovalRequest`, `ApprovalAnswer`, `ApprovalClosed`, `ControlNotice`, `ControlKick`, `TokenMint`, `TokenMinted`, `TokenList`, `TokenListed` and `TokenRevoke`, and `CallError` as their answer; a daemon whose owner turned the control calls off does not grant it. An attached client that offers it must be able to show `ApprovalRequest` to a person) |
+| 17 | `CONTROL` (the control calls: allows `ControlOpen`, `ControlOpened`, `PaneSend`, `PaneSent`, `PaneCapture`, `PaneCaptured`, `PaneRead`, `PaneRows`, `PaneWait`, `PaneWaited`, `PaneRun`, `PaneRan`, `CallCancel`, `ControlNotice`, `ControlKick`, `TokenMint`, `TokenMinted`, `TokenList`, `TokenListed` and `TokenRevoke`, and `CallError` as their answer; a daemon whose owner turned the control calls off does not grant it.) |
 | 24 | `SHARING` (sharing with other accounts: allows `SharingStatusRequest` and `SharingStatus`; never granted to a peer from another account) |
 | 25 | `ROSTER` (who is attached: allows `Roster`; granted to peers from other accounts too) |
 

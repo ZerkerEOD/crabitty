@@ -1142,11 +1142,6 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "session",
         "Log text typed by programs",
     ),
-    (
-        "sessiond.control.session_grant",
-        "session",
-        "Offer Allow for this session",
-    ),
     ("tmux.path", "session", "Path to tmux"),
     ("tmux.adopt", "session", "Adopted tmux sessions"),
     // Attach from a terminal.

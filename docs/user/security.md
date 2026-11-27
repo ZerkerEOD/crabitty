@@ -63,7 +63,13 @@ client kind, role, transport, process id, user id and, over SSH, the client's ad
 sharing with another account it also records each change of the list, the shared socket opening
 and closing, each attach and detach of another account with the reason it ended, and refused
 attempts in a summary at most once a minute ([Sharing](sharing.md#what-is-written-to-the-access-log)).
-Nothing anybody types is recorded. The log
+Programs that control a session (a script that runs `crabitty send` or `crabitty run`, the MCP
+server for an AI tool, a plugin) are recorded too: each connection, each write before it is
+typed, with the pane, its length and a fingerprint of the text, and each refused write with the
+reason. The text itself is kept only with `sessiond.control.log_text = true`. Nobody is asked
+before such a program types (see [Driving a pane from a
+script](sessions-terminal.md#driving-a-pane-from-a-script)), so this log is the record of what
+it did. Nothing you type at the keyboard is recorded. The log
 is `<state>/sessiond/access.log` (one file per month, kept 90 days). Each record chains to the
 previous one by SHA-256, and checkpoints are signed with the daemon's identity key once it has
 one, so editing or deleting records is detected:
