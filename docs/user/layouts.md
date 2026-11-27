@@ -130,6 +130,80 @@ or `-`. Other files in that folder are ignored.
 A layout file can also live anywhere else, for example in a project's folder. The only
 difference in the format is how a relative folder is read; see [Folders](#folders).
 
+## A layout file in a project
+
+A project can carry its own layout: the file `.crabitty/layout.toml` in the project's folder, for
+example `~/src/api/.crabitty/layout.toml`. When you open a new window inside the project, a bar
+at the top of the window offers to open it:
+
+> **Open the layout file ~/src/api/.crabitty/layout.toml?** It can open windows and start
+> programs. Nothing from it has run, and a file you have not trusted shows every program first.
+> [Open] [Not Now] [Don't Offer Here]
+
+Nothing opens by itself, and nothing from the file is run or shown before you choose Open. The
+bar takes no keyboard focus, so you can keep typing while it shows.
+
+**Where it is looked for.** When a window opens, Crabitty looks for `.crabitty/layout.toml` in
+the folder the window's first pane starts in, then in each folder above it, and offers the
+nearest one. It only looks inside your home folder: never in the home folder itself, never above
+it, and not at all when the window starts outside your home folder. It looks at most 32 folders
+up. A file is only offered when both it and its `.crabitty` folder belong to you and neither is a
+symbolic link. The look runs once, after the window has appeared, and never holds the window up:
+if a folder does not answer within 2 seconds (for example a slow network folder), there is
+simply no bar.
+
+**Which windows.** The bar can appear in:
+
+- the first window when you start Crabitty without a command, a session or a layout file of its
+  own (`--working-directory` and `--profile` are fine);
+- a window you open with New Window, unless its profile opens a session;
+- a window another launch of `crabitty` asks the running program for, without a command or a
+  session.
+
+It never appears in a window that was restored, opened by a layout or a plugin, moved out of
+another window or handed over, in a session window or in a window started with a command. When
+the question about restoring the windows from last time shows, or a restore is under way, no
+layout is offered; the restore question comes first. Each file is offered once while Crabitty
+runs: a second window in the same project does not ask again until the next start.
+
+**The three buttons.**
+
+- **Open** opens the layout as `crabitty layout apply` would, in new windows. The window that
+  showed the bar stays as it is.
+- **Not Now** closes the bar. The next start may offer the file again.
+- **Don't Offer Here** closes the bar and remembers not to offer this file again. The answers are
+  kept in `project-layouts-declined` in the state folder, for example
+  `~/.local/state/crabitty/project-layouts-declined`, which only your account can read. It holds
+  256 files, without their paths in plain text; the oldest answer is dropped first. To be offered
+  every file again, delete that file.
+
+**Before an untrusted file opens.** A layout file in a project can start programs, and a project
+you cloned is someone else's work. So the first time you choose Open, and again after the file
+changes in any way, a dialog shows what the file will do before anything runs: the same text as
+`crabitty layout apply --check` prints (see [What a check prints](#what-a-check-prints)), with
+every program it starts, the folder and the profile of each, the sessions it creates and the
+workspaces it uses. Read it, then choose **Trust and Open** to trust the file and open it, or
+**Cancel** to do nothing. Cancel is the default, and Enter never trusts the file. Trust is kept
+as described in [Trusting a file](#trusting-a-file): for this file at this place with this
+content. If the file changes between the dialog and the moment its windows open, nothing opens
+and the window says so.
+
+A file that has an error opens no dialog: the window says that the file has a fault, and
+`crabitty layout apply --check PATH` shows the errors.
+
+In a project's layout file a relative folder starts at the `.crabitty` folder, so the project's
+own folder is `cwd = ".."`.
+
+**Turning it off.** In the settings window, turn off "Offer project layouts" on the Window page,
+or set it in the configuration file:
+
+```toml
+[layouts]
+offer_project = false
+```
+
+With it off, no folder is looked at. On Windows there is no bar.
+
 ## The file
 
 A layout file is a TOML file in UTF-8.
