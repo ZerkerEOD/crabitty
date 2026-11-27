@@ -304,7 +304,13 @@ impl Actor {
     /// to those it is owed to now (`due_only`: those whose merged roster
     /// fell due). A connection that no longer takes this session's
     /// roster is forgotten first, so it is never sent one.
+    ///
+    /// The tick is armed before a roster is made: a session that starts
+    /// to need it has its marks read afresh first, so the roster that
+    /// goes out now holds no focus or typing from the last time somebody
+    /// was there to tell, and input that follows this roster is counted.
     fn roster_offer(&mut self, sid: SessionId, now: Instant, due_only: bool) {
+        self.roster_arm(now);
         let receivers = self.roster_receivers(sid);
         self.roster
             .out
@@ -336,7 +342,6 @@ impl Actor {
                 );
             }
         }
-        self.roster_arm(now);
     }
 
     /// The sessions that need the tick, and the tick itself. A session that

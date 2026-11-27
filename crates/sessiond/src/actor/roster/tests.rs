@@ -330,3 +330,35 @@ fn focus_and_typing_reach_the_others_on_the_tick() {
     assert!(guest.input(pane, b"y").is_err());
     assert!(!by_who(&e, RosterWho::Account)[0].typing);
 }
+
+#[test]
+fn a_client_that_attaches_later_is_not_told_marks_from_before() {
+    let td = daemon();
+    let owner = td.connect();
+    let (_, pane) = create(&owner, "build");
+    let first = td.connect_guest(ClientKind::Gui, Role::ReadOnly, &["build"]);
+    attach(&first, "build");
+    roster(&first);
+    owner.send(ControlMsg::Presence(Presence {
+        focused: true,
+        ..Presence::default()
+    }));
+    owner.input(pane, b"x").unwrap();
+    roster_where(&first, |e| {
+        e.iter()
+            .any(|x| x.who == RosterWho::Owner && x.typing && x.focused == Some(pane))
+    });
+    // The guest leaves, so nobody is there to tell, and the owner's
+    // window loses the focus.
+    first.close();
+    roster_where(&owner, |e| e.len() == 1);
+    owner.send(ControlMsg::Presence(Presence::default()));
+    // The first roster of the next one holds what is so now.
+    let second = td.connect_guest(ClientKind::Gui, Role::ReadOnly, &["build"]);
+    attach(&second, "build");
+    let (_, e) = roster(&second);
+    assert_eq!(e.len(), 2);
+    let o = by_who(&e, RosterWho::Owner)[0];
+    assert!(!o.typing);
+    assert_eq!(o.focused, None);
+}
