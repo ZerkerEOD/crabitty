@@ -100,6 +100,7 @@ fn pane_start<'a>(
         id: PaneId(0),
         start,
         program,
+        text: Vec::new(),
     }
 }
 

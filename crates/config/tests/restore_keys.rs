@@ -104,7 +104,12 @@ fn the_keys_round_trip_through_serde_and_the_snapshot() {
     let json = serde_json::to_value(&c.restore).unwrap();
     assert_eq!(
         json,
-        serde_json::json!({"windows": "always", "placement": "state", "max_windows": 3})
+        serde_json::json!({
+            "windows": "always",
+            "placement": "state",
+            "max_windows": 3,
+            "persist_scrollback": false
+        })
     );
     assert_eq!(
         serde_json::from_value::<crabitty_config::model::Restore>(json).unwrap(),
@@ -152,6 +157,7 @@ fn the_keys_never_leave_this_machine() {
         "restore.windows",
         "restore.placement",
         "restore.max_windows",
+        "restore.persist_scrollback",
     ] {
         assert!(is_host_only(key), "{key}");
         assert!(!is_synced(key), "{key}");
@@ -166,7 +172,8 @@ fn the_keys_never_leave_this_machine() {
         [
             "restore.windows",
             "restore.placement",
-            "restore.max_windows"
+            "restore.max_windows",
+            "restore.persist_scrollback"
         ]
     );
     assert!(
@@ -175,4 +182,26 @@ fn the_keys_never_leave_this_machine() {
             .filter(|s| s.path.starts_with("restore."))
             .all(|s| s.scope == ApplyScope::Live)
     );
+}
+
+#[test]
+fn kept_window_text_is_off_by_default_and_a_bool() {
+    assert!(!Config::default().restore.persist_scrollback);
+    assert!(
+        config("[restore]\npersist_scrollback = true\n")
+            .restore
+            .persist_scrollback
+    );
+    for bad in ["1", "\"yes\"", "[true]"] {
+        assert_eq!(
+            error_at(&format!("[restore]\npersist_scrollback = {bad}\n")).0,
+            2,
+            "{bad}"
+        );
+    }
+    let key = SETTINGS
+        .iter()
+        .find(|s| s.path == "restore.persist_scrollback")
+        .expect("listed");
+    assert_eq!(key.scope, ApplyScope::Live);
 }

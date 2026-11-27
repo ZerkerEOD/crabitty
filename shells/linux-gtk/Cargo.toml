@@ -10,7 +10,9 @@ publish.workspace = true
 
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../../crates/brand" }
-crabitty-core = { version = "0.0.0", path = "../../crates/core" }
+# `kept-text`: the kept text of plain windows (window-restore spec 22),
+# which needs session-proto's codec; the GTK executable already links it.
+crabitty-core = { version = "0.0.0", path = "../../crates/core", features = ["kept-text"] }
 # The single-instance listener `run_with_instance` takes (daily-driver
 # spec 10), and the config types the settings window and the IPC
 # request validation use. Both are workspace crates.

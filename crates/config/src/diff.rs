@@ -253,6 +253,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "restore.windows" => field!(restore.windows),
         "restore.placement" => field!(restore.placement),
         "restore.max_windows" => field!(restore.max_windows),
+        "restore.persist_scrollback" => field!(restore.persist_scrollback),
         "plugins.enabled" => field!(plugins.enabled),
         "plugins.allow_untrusted" => field!(plugins.allow_untrusted),
         "plugins.disabled" => field!(plugins.disabled),

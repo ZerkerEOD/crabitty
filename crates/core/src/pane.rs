@@ -587,6 +587,9 @@ pub struct Pane {
     /// The state of a local PTY pane ([`gated::start`]).
     #[cfg(target_os = "linux")]
     gated: Option<Arc<gated::Live>>,
+    /// The kept-text flag ([`Pane::kept_mark`]); never made while kept
+    /// text is off.
+    kept: std::sync::OnceLock<Arc<crate::kept_text::ChangeMark>>,
 }
 
 /// How a pane was started: its profile and whether shell integration was
@@ -996,6 +999,7 @@ impl Pane {
                 stream,
                 #[cfg(target_os = "linux")]
                 gated: None,
+                kept: std::sync::OnceLock::new(),
             },
             input,
         )
@@ -1150,8 +1154,35 @@ impl Pane {
     }
 
     /// Clears and returns the dirty flag (the UI thread, before capture).
+    /// Output taken here also marks the pane's kept text as changed, when
+    /// it has a flag ([`Pane::kept_mark`]).
     pub fn take_dirty(&self) -> bool {
-        self.shared.dirty.swap(false, Ordering::AcqRel)
+        let dirty = self.shared.dirty.swap(false, Ordering::AcqRel);
+        if dirty && let Some(mark) = self.kept.get() {
+            mark.mark();
+        }
+        dirty
+    }
+
+    /// The pane's kept-text flag, made with `store` the first time: set
+    /// whenever its window takes output ([`Pane::take_dirty`]) and cleared
+    /// when the store saves the pane (`docs/specs/window-restore.md` 22.4).
+    /// A pane keeps the same flag for its life.
+    pub fn kept_mark(
+        &self,
+        store: &crate::kept_text::KeptText,
+    ) -> Arc<crate::kept_text::ChangeMark> {
+        self.kept.get_or_init(|| store.new_mark()).clone()
+    }
+
+    /// Marks the pane's kept text as changed when output arrived that its
+    /// window has not taken yet (a quit saves it).
+    pub fn mark_untaken_output(&self) {
+        if self.is_dirty()
+            && let Some(mark) = self.kept.get()
+        {
+            mark.mark();
+        }
     }
 
     /// Whether the program has written anything yet.

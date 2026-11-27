@@ -9,6 +9,15 @@
 //! to read its folder. It holds no title, no command line and no program
 //! name; what the layout document carries of those is removed by the
 //! recorder before a write.
+//!
+//! The same hooks feed the kept text of the process's plain windows
+//! ([`crate::kept_text`]), which is kept in files of its own: each report
+//! hands over the window's plain panes (their ids, a weak handle of each
+//! engine and each pane's change flag), and a close, a hand-over or a quit
+//! is told to it as well. Every one of these returns at once while kept
+//! text is off.
+
+use std::sync::Arc;
 
 use crabitty_session_proto::ids as wire;
 use crabitty_session_proto::layout::PaneFacts;
@@ -17,6 +26,7 @@ use crabitty_session_proto::msg::{Role, ViewMode};
 use super::TerminalWindow;
 use super::actions::local_host_name;
 use crate::input::InputEvent;
+use crate::kept_text::KeptPane;
 use crate::layout::PaneId;
 use crate::session_layout::IdentityIds;
 use crate::window_registry::{
@@ -195,12 +205,20 @@ impl TerminalWindow {
         self.process
             .window_registry()
             .window_closed_by_user(self.id);
+        self.process.kept_text().window_closed(self.id);
     }
 
     /// The application quits and this window is about to close or to
     /// hand its programs over: the windows open now stay in the record.
     pub(super) fn record_quitting(&self) {
         self.process.window_registry().quitting();
+        if self.process.kept_text().is_on() {
+            // Output this window has not drawn yet is saved too.
+            for st in self.panes.values() {
+                st.pane.mark_untaken_output();
+            }
+            self.process.kept_text().quitting();
+        }
     }
 
     /// This window stays open although it was asked to close. If that was
@@ -208,13 +226,17 @@ impl TerminalWindow {
     /// goes on; either way the window reports itself again.
     pub(super) fn record_stayed(&self) {
         self.process.window_registry().quit_stopped();
+        self.process.kept_text().quit_stopped();
         self.record(Mark::Dirty);
     }
 
-    /// Every pane of this window now runs in the local session `name`.
+    /// Every pane of this window now runs in the local session `name`:
+    /// the daemon keeps their text from now on, so this window's kept
+    /// text goes.
     #[cfg(target_os = "linux")]
     pub(super) fn record_handed_over(&self, name: &str) {
         self.process.window_registry().handed_over(self.id, name);
+        self.process.kept_text().window_closed(self.id);
     }
 
     fn record(&self, mark: Mark) {
@@ -225,7 +247,42 @@ impl TerminalWindow {
         }
         if let Some(registry) = self.recorder() {
             registry.window_changed(self.id, self.registry_snapshot(), mark);
+            self.report_kept_text();
         }
+    }
+
+    /// Hands this window's plain panes to the process's kept text: none
+    /// for a session window. Called with every report to the registry; a
+    /// shell calls it for every open window after it turned kept text on.
+    /// Nothing happens while kept text is off or the process keeps no
+    /// record (the files are named after the record).
+    pub fn report_kept_text(&self) {
+        let kept = self.process.kept_text();
+        if !kept.is_on() || self.is_guest() {
+            return;
+        }
+        let Some(instance) = self.process.window_registry().instance_id() else {
+            return;
+        };
+        let panes = if self.session.is_none() {
+            self.model
+                .layout()
+                .pane_ids()
+                .into_iter()
+                .filter(|id| !self.model.is_parked(*id))
+                .filter_map(|id| {
+                    let st = self.panes.get(&id)?;
+                    Some(KeptPane {
+                        pane: id.0,
+                        terminal: Arc::downgrade(st.pane.terminal()),
+                        mark: st.pane.kept_mark(kept),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        kept.window_panes(self.id, instance, panes);
     }
 
     fn registry_snapshot(&self) -> WindowSnapshot {

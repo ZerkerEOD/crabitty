@@ -104,6 +104,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("restore.windows", "\"always\""),
     ("restore.placement", "\"state\""),
     ("restore.max_windows", "4"),
+    ("restore.persist_scrollback", "true"),
     ("plugins.enabled", "false"),
     ("plugins.allow_untrusted", "false"),
     ("plugins.disabled", "[\"dev.example.x\"]"),

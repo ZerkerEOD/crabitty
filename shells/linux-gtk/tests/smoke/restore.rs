@@ -210,6 +210,15 @@ impl Chain {
         std::fs::write(folder.join("config.toml"), text).expect("config file");
     }
 
+    /// Writes the configuration of the kept-text chain: windows come back
+    /// at a start, with the text of their panes.
+    fn config_kept(&self) {
+        let folder = self.dir.join("config").join(DIR_NAME);
+        std::fs::create_dir_all(&folder).expect("config folder");
+        let text = "[cursor]\nblink = false\n\n[restore]\nwindows = \"always\"\npersist_scrollback = true\n";
+        std::fs::write(folder.join("config.toml"), text).expect("config file");
+    }
+
     fn config_text(&self) -> String {
         std::fs::read_to_string(self.dir.join("config").join(DIR_NAME).join("config.toml"))
             .unwrap_or_default()
@@ -1092,6 +1101,76 @@ fn placement_chain(name: &'static str, wayland: bool) {
     c.line(&run, "hypr_connections", "requests=0 events=0");
 
     c.finish();
+}
+
+/// The kept text of a plain window: a line printed before a crash is
+/// above the prompt of the restored pane, under a dim line, and the file
+/// that held it is gone.
+fn kept_text_chain(name: &'static str, wayland: bool) {
+    let mut c = Chain::new(name, "restore", wayland);
+    c.config_kept();
+    let run = c.run("kept-seed", "kept-seed", &[]);
+    for (key, want) in [
+        ("prompt", "true"),
+        ("recording", "true"),
+        ("kept_shown", "true"),
+        ("kept_saved", "true"),
+        ("record_ready", "true"),
+        ("crash", "now"),
+    ] {
+        c.line(&run, key, want);
+    }
+    let seeded = run.line("seeded_as").unwrap_or_default();
+    let folder = c.dir.join("state").join(DIR_NAME).join("windows-text");
+    let of_seed = |folder: &Path| -> Vec<std::fs::Metadata> {
+        std::fs::read_dir(folder)
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| {
+                        !seeded.is_empty() && e.file_name().to_string_lossy().starts_with(&seeded)
+                    })
+                    .filter_map(|e| std::fs::symlink_metadata(e.path()).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let files = of_seed(&folder);
+    c.same("files of the seed's kept text", &files.len(), &1);
+    c.check(
+        files
+            .iter()
+            .all(|m| m.is_file() && m.permissions().mode() & 0o777 == 0o600),
+        "the kept text is a private file",
+    );
+    c.check(
+        std::fs::symlink_metadata(&folder).is_ok_and(|m| m.permissions().mode() & 0o777 == 0o700),
+        "the kept text's folder is private",
+    );
+    let run = c.run(
+        "kept-check",
+        "kept-check",
+        &[("SMOKE_SEEDED", seeded.as_str())],
+    );
+    c.common(&run);
+    c.line(&run, "kept_restored", "true");
+    c.line(&run, "prompts", "true");
+    c.line(&run, "kept_order", "true");
+    c.line(&run, "kept_dim", "true");
+    c.line(&run, "kept_left", "0");
+    c.same(
+        "files of the seed's kept text after the restore",
+        &of_seed(&folder).len(),
+        &0,
+    );
+    c.finish();
+}
+
+#[test]
+fn kept_text_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "sh", "sleep", "kill"]) {
+        return;
+    }
+    kept_text_chain("kept-x11", false);
 }
 
 #[test]

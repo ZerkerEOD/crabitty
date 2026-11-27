@@ -18,6 +18,12 @@
 //! - `ask`: waits for the question, reports that nothing came back yet
 //!   and answers with `SMOKE_ANSWER` (`restore`, `later`, `never`);
 //! - `off`: reports that nothing came back and no record is left.
+//! - `kept-seed` (with `restore.persist_scrollback` on): prints a line in
+//!   the one pane, waits until the pane's kept text was saved after it and
+//!   ends as a crash does;
+//! - `kept-check`: waits for the window to come back and reports where the
+//!   line, the dim line and the prompt are, and the files of the seed's
+//!   kept text that are left (`SMOKE_SEEDED` names the seed's record).
 //!
 //! `placement` adds a desktop that takes requests: a pretend Hyprland on
 //! two sockets inside the test's own runtime folder ([`Desk`]). It keeps
@@ -1059,6 +1065,8 @@ pub(crate) fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) -> impl Futur
             "seed" => run.seed().await,
             "check" => run.check().await,
             "ask" => run.ask().await,
+            "kept-seed" => run.kept_seed().await,
+            "kept-check" => run.kept_check().await,
             _ => run.off().await,
         }
     }
@@ -1468,6 +1476,126 @@ impl Run {
             ),
         );
         say_records(&self.app, &self.places, &self.lines);
+        self.leave();
+    }
+
+    /// The folder of the kept text.
+    fn kept_folder(&self) -> PathBuf {
+        self.places
+            .registry
+            .parent()
+            .map(|state| state.join(crabitty_core::kept_text::FOLDER))
+            .unwrap_or_default()
+    }
+
+    /// The first run of the kept-text chain: one window, one line printed,
+    /// a save of the pane after the line, and a crash.
+    async fn kept_seed(&self) {
+        let prompt = wait(patient(10), || all_at_prompt(&self.app)).await;
+        self.say("prompt", prompt);
+        let recording = wait(patient(10), || recording(&self.app)).await;
+        self.say("recording", recording);
+        let Some(id) = pane_ids(&self.first).first().copied() else {
+            self.say("kept_shown", "no pane");
+            return;
+        };
+        // The typed line holds `%s`, so only the output reads `kept-marker`.
+        type_line(&self.first, id, "printf 'kept-%s\\n' marker");
+        let shown = wait(patient(10), || {
+            pane_rows(&self.first, id)
+                .iter()
+                .any(|r| r == "kept-marker")
+        })
+        .await;
+        self.say("kept_shown", shown);
+        // A save that ended two seconds after the line was on screen began
+        // after it (a save of one small pane takes milliseconds). A pane is
+        // saved at most once a minute.
+        let at = std::time::SystemTime::now() + Duration::from_secs(2);
+        let path =
+            own_name(&self.app).map(|own| self.kept_folder().join(format!("{own}-{}.snap", id.0)));
+        let saved = wait(patient(90), || {
+            path.as_ref()
+                .and_then(|p| std::fs::metadata(p).ok()?.modified().ok())
+                .is_some_and(|m| m >= at)
+        })
+        .await;
+        self.say("kept_saved", saved);
+        let ready = wait(patient(20), || {
+            own_record(&self.app, &self.places).is_some_and(|d| d.windows.len() == 1)
+        })
+        .await;
+        self.say("record_ready", ready);
+        self.say("seeded_as", own_name(&self.app).unwrap_or_default());
+        self.say("crash", "now");
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        let _ = Command::new("kill")
+            .args(["-KILL", &std::process::id().to_string()])
+            .status();
+    }
+
+    /// The window of the kept-text seed is back: its line above a dim line
+    /// above the new prompt, and the seed's file gone.
+    async fn kept_check(&self) {
+        let done = wait(patient(30), || {
+            let files = on_disk(&self.places);
+            self.app.shells().len() == 1
+                && files.len() == 1
+                && Some(&files[0].name) == own_name(&self.app).as_ref()
+        })
+        .await;
+        self.say("kept_restored", done);
+        let shell = self.app.shells().into_iter().next();
+        let id = shell.as_ref().and_then(|s| pane_ids(s).first().copied());
+        let (Some(shell), Some(id)) = (shell, id) else {
+            self.say("kept_order", "no pane");
+            self.leave();
+            return;
+        };
+        let prompt = wait(patient(10), || at_prompt(&shell, id)).await;
+        self.say("prompts", prompt);
+        let rows = pane_rows(&shell, id);
+        let marker = rows.iter().position(|r| r == "kept-marker");
+        let line = rows
+            .iter()
+            .position(|r| r.starts_with("--- restored scrollback, saved "));
+        let prompt_row = rows
+            .iter()
+            .rposition(|r| r.ends_with('$') || r.ends_with('#'));
+        let ordered =
+            matches!((marker, line, prompt_row), (Some(m), Some(l), Some(p)) if m < l && l < p);
+        self.say("kept_order", ordered);
+        let shown: Vec<&str> = rows
+            .iter()
+            .map(String::as_str)
+            .filter(|r| !r.is_empty())
+            .collect();
+        self.say("kept_rows", shown.join(" | "));
+        let dim = line.is_some_and(|row| {
+            shell
+                .with_term(|t, _| {
+                    let pane = t.pane_by_id(id)?;
+                    let p = pane.lock();
+                    let row = p.grid().active_row(u16::try_from(row).ok()?)?;
+                    let first = row.cells().next()?;
+                    Some(first.style().attributes.faint)
+                })
+                .flatten()
+                .unwrap_or(false)
+        });
+        self.say("kept_dim", dim);
+        let seeded = std::env::var("SMOKE_SEEDED").unwrap_or_default();
+        let left = std::fs::read_dir(self.kept_folder())
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| {
+                        !seeded.is_empty() && e.file_name().to_string_lossy().starts_with(&seeded)
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        self.say("kept_left", left);
         self.leave();
     }
 }

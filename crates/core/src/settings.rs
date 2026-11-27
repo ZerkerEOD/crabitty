@@ -961,6 +961,11 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "Placement of restored windows",
     ),
     ("restore.max_windows", "window", "Maximum restored windows"),
+    (
+        "restore.persist_scrollback",
+        "window",
+        "Restore window text",
+    ),
     // Shell.
     ("default_profile", "shell", "Default profile"),
     ("profile", "shell", "Profiles"),

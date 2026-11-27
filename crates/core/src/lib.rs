@@ -64,6 +64,7 @@ pub mod input;
 pub mod instance;
 pub mod integration;
 pub mod jobs;
+pub mod kept_text;
 pub mod keybind;
 pub mod launch;
 pub mod layout;

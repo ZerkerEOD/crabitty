@@ -320,6 +320,12 @@ windows = "ask"
 placement = "full"
 # The most windows brought back at one start, 1 to 64. (live)
 max_windows = 16
+# Keep the screen and scrollback of plain windows on disk and show them
+# above the new prompt after a restore. The text, which can include
+# passwords and keys shown on screen, is stored unencrypted, readable by
+# your account only. Session windows use sessiond.persist_scrollback. Not
+# on Windows. (live)
+persist_scrollback = false
 
 [plugins]
 # Load plugins at all; false runs no plugin code, bundled ones included.

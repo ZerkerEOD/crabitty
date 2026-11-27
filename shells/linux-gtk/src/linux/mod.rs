@@ -48,6 +48,7 @@ mod chrome;
 mod close_dialog;
 mod ime;
 mod input;
+mod kept_text;
 mod keys;
 mod layouts;
 mod menu;

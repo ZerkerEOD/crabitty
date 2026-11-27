@@ -1164,6 +1164,12 @@ pub struct Restore {
     /// Bring back at most this many windows at one start, from 1 to 64.
     #[schemars(range(min = 1, max = 64))]
     pub max_windows: u32,
+    /// Keep the text of plain windows on disk so that a restored window
+    /// shows it above the new prompt. The text of your terminals, which can
+    /// include passwords and keys shown on screen, is written to disk
+    /// unencrypted, readable by your account only. Session windows use
+    /// "Save scrollback to disk" instead. Nothing is kept on Windows.
+    pub persist_scrollback: bool,
 }
 
 impl Default for Restore {
@@ -1172,6 +1178,7 @@ impl Default for Restore {
             windows: RestoreWindows::default(),
             placement: RestorePlacement::default(),
             max_windows: 16,
+            persist_scrollback: false,
         }
     }
 }
