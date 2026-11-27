@@ -1135,9 +1135,11 @@ const WINDOWS_DEVICE_NAMES: &[&str] = &[
 /// 11.5), inside the plugin's data directory: relative and `/`-separated,
 /// 1 to [`MAX_SYNC_PATH_BYTES`] bytes in at most [`MAX_SYNC_PATH_DEPTH`]
 /// components; each component 1 to 64 of `A-Z a-z 0-9 . _ -`, not
-/// starting with `.` (no `.`, `..` or hidden names) and not ending with
-/// `.`; no Windows device name (`con`, `nul.toml`, `com1`). So no absolute
-/// path, drive, backslash, traversal, empty component or control
+/// starting with `.` (no `.`, `..` or hidden names), not ending with `.`
+/// and with no two dots in a row anywhere (`a..b` is refused too, so that
+/// "no `..`" holds for the whole string and not only for whole
+/// components); no Windows device name (`con`, `nul.toml`, `com1`). So no
+/// absolute path, drive, backslash, traversal, empty component or control
 /// character can name a file outside the data directory on any platform.
 pub fn sync_path(p: &str) -> Result<(), ManifestError> {
     let component_ok = |c: &str| {
@@ -1146,6 +1148,7 @@ pub fn sync_path(p: &str) -> Result<(), ManifestError> {
             && c.len() <= 64
             && !c.starts_with('.')
             && !c.ends_with('.')
+            && !c.contains("..")
             && c.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
             && !WINDOWS_DEVICE_NAMES.contains(&stem.as_str())
