@@ -262,6 +262,13 @@ When you take an account off the list, lower it to read-only or take a session o
 its programs are disconnected at once: what they had not typed yet is not typed (a command that
 was already typed keeps running).
 
+When a command says "the background session service disconnected this program from the
+session", the daemon closed its connection for one of these reasons, which the command cannot
+tell apart: someone at the session disconnected it from the list of programs, its token ended or
+was revoked, programs that control sessions were turned off in the settings, or (for another
+account's program) the account was taken off the list, lowered to read-only or the session was
+taken out of its entry.
+
 **AI tools.** `crabitty mcp` offers the same reading and typing to an AI tool that speaks the
 Model Context Protocol. Crabitty does not ask before the AI tool types: see [AI tools over
 MCP](mcp.md).

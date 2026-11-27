@@ -29,7 +29,8 @@ pub mod fuzz;
 mod glob;
 mod outbox;
 mod rules;
-mod time;
+// Civil time lives in a crate of its own, which the core uses too.
+use crabitty_civil_time as time;
 mod triggers;
 
 pub use event::{

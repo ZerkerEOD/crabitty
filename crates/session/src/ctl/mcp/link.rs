@@ -60,7 +60,7 @@ enum Cmd {
 /// The connection was lost (the next call reconnects).
 fn lost() -> CtlError {
     CtlError::Client(ClientError::Transport(TransportError::Io(
-        std::io::Error::other("the connection to the session service was lost"),
+        std::io::Error::other("the connection to the background session service was lost"),
     )))
 }
 

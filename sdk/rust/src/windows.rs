@@ -93,8 +93,9 @@ pub fn layouts() -> Result<Vec<LayoutInfo>> {
 }
 
 /// Opens one of the user's saved layouts by name; the answer is how many
-/// windows it opened. When the layout starts programs the user is asked
-/// first, and without a yes the call returns [`crate::Error::Cancelled`].
+/// windows it opened. When the layout starts programs and the plugin is
+/// not bundled, the user is asked first, and without a yes the call returns
+/// [`crate::Error::Cancelled`]; a bundled plugin opens it without asking.
 /// Capability: `windows.manage`.
 pub fn apply_layout(name: &str) -> Result<u32> {
     r(wit::apply_layout(name))

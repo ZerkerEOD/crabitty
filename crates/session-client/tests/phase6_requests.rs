@@ -280,10 +280,13 @@ fn a_kind_whose_feature_was_not_granted_is_refused_without_sending() {
     unsupported(c.join_deposit([1; 16], &[1]), Feature::Sync);
     unsupported(c.managed_apply("").map(drop), Feature::Sync);
     let e = c.daemon_info().unwrap_err();
-    assert!(e.to_string().contains("DEVICES"), "{e}");
+    assert!(
+        e.to_string().contains("does not offer paired devices"),
+        "{e}"
+    );
     // The generic path names the feature too.
     match c.control(ControlMsg::GrantNeeds) {
-        Err(ClientError::Unsupported(w)) => assert!(w.contains("SERVICES"), "{w}"),
+        Err(ClientError::Unsupported(w)) => assert!(w.contains("the hosted services"), "{w}"),
         other => panic!("{other:?}"),
     }
     drop(c);

@@ -431,7 +431,7 @@ impl TerminalWindow {
 pub(super) use linux::Promote;
 
 #[cfg(target_os = "linux")]
-mod linux {
+pub(super) mod linux {
     use std::collections::{HashMap, HashSet};
     use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
     use std::sync::{Arc, Mutex};
@@ -463,21 +463,22 @@ mod linux {
     /// and how long between two such questions.
     const ASKS_AFTER_EXIT: u32 = 2;
     const ASK_AFTER_EXIT_EVERY: Duration = Duration::from_millis(500);
-    const NOT_TAKEN: &str =
+    pub(in crate::window) const NOT_TAKEN: &str =
         "The background session service did not take the session. The window is as it was.";
 
     /// How long a closing window waits for the session's panes so that
     /// typed keys reach them.
     const CLOSE_WAIT: Duration = Duration::from_secs(10);
 
-    const DETACHING: &str = "Detaching… To stop, choose Detach This Window again.";
-    const PROMOTING: &str =
+    pub(in crate::window) const DETACHING: &str =
+        "Detaching… To stop, choose Detach This Window again.";
+    pub(in crate::window) const PROMOTING: &str =
         "Making this window a session… To stop, choose Make This Window a Session again.";
-    const STOPPING: &str = "Stopping…";
-    const UNKNOWN: &str = "The background session service has not answered. The panes are paused \
+    pub(in crate::window) const STOPPING: &str = "Stopping…";
+    pub(in crate::window) const UNKNOWN: &str = "The background session service has not answered. The panes are paused \
         until it is known whether the session exists.";
-    const STOPPED: &str = "Stopped. The window is as it was.";
-    const STOPPED_FIRST: &str = "The background session service stopped before it took the \
+    pub(in crate::window) const STOPPED: &str = "Stopped. The window is as it was.";
+    pub(in crate::window) const STOPPED_FIRST: &str = "The background session service stopped before it took the \
         session. The window is as it was.";
 
     /// How far the transfer is. Its lock orders the worker's last steps

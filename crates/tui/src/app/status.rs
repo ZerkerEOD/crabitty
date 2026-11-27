@@ -223,11 +223,14 @@ pub fn control_text(list: &[ControlMember]) -> Option<String> {
 }
 
 /// What the client of another account's session says on leaving when that
-/// account ended its access.
+/// account disconnected it. The daemon's farewell is the same whether the
+/// account disconnected this client, took this account or this session off
+/// its list, lowered it to watching or turned sharing off, so the sentence
+/// is true for each.
 #[must_use]
 pub fn removed_text(owner: &str) -> String {
     format!(
-        "{} ended your access to this session.",
+        "{} disconnected you from this session or changed your access to it.",
         clip(owner, MAX_SHARED_NAME_CHARS)
     )
 }
@@ -491,7 +494,7 @@ mod tests {
         assert!(long.chars().count() <= MAX_SHARED_NAME_CHARS + "[: watching]".len());
         assert_eq!(
             removed_text("alex\u{1b}[2J"),
-            "alex[2J ended your access to this session."
+            "alex[2J disconnected you from this session or changed your access to it."
         );
     }
 

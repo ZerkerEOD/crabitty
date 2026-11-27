@@ -137,6 +137,8 @@ fn rows_say_what_the_daemon_measured_and_the_label_as_a_claim() {
     b.transport = ControlTransport::Tls;
     b.rights = Rights(Rights::READS);
     controls(&mut w, &mut host, &link, vec![a, b]);
+    // Times in UTC, named, as when the machine's zone cannot be read.
+    w.programs_ui.zone = crate::shown_time::ShownZone::unread();
     w.open_programs(&mut host);
     let rows = list_rows(&w);
     assert_eq!(rows.len(), 2);

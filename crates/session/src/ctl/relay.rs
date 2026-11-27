@@ -393,7 +393,13 @@ fn watch(c: &dyn Connector, con: &mut Console<'_>, host: &str, me: &str) -> u8 {
     let public = match local.control(ControlMsg::IdentityRequest) {
         Ok(ControlMsg::IdentityKey { public, .. }) => public,
         Ok(_) => return fail(con, exit_code::FAILURE, "unexpected reply"),
-        Err(e) => return client_fail(con, "this computer's session service key", &e),
+        Err(e) => {
+            return client_fail(
+                con,
+                "the key of the background session service on this computer",
+                &e,
+            );
+        }
     };
     let own = match local_status(&mut *local) {
         Ok(s) => s.enrollment.map(|e| e.url),

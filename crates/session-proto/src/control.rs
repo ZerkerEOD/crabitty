@@ -488,31 +488,6 @@ pub fn rights_words(r: Rights) -> String {
     }
 }
 
-/// A wall-clock time in milliseconds since the Unix epoch as a date and a
-/// time of day in UTC (`2026-11-27 14:05 UTC`).
-#[must_use]
-pub fn utc_text(ms: u64) -> String {
-    let secs = ms / 1000;
-    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX / 2);
-    let in_day = secs % 86_400;
-    // Days since 1970-01-01 to a civil date in the proleptic Gregorian
-    // calendar (the usual era-based conversion).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        in_day / 3600,
-        in_day % 3600 / 60
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,16 +628,12 @@ mod tests {
     }
 
     #[test]
-    fn rights_in_words_and_dates_in_utc() {
+    fn rights_in_words() {
         assert_eq!(rights_words(Rights::NONE), "no rights");
         assert_eq!(
             rights_words(Rights(Rights::WRITE | Rights::READ_SCREEN)),
             "read the screen, type into panes"
         );
-        assert_eq!(utc_text(0), "1970-01-01 00:00 UTC");
-        assert_eq!(utc_text(951_782_400_000), "2000-02-29 00:00 UTC");
-        assert_eq!(utc_text(1_798_761_599_000), "2026-12-31 23:59 UTC");
-        assert_eq!(utc_text(4_107_542_400_000), "2100-03-01 00:00 UTC");
     }
 
     #[test]

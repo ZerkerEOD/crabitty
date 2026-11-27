@@ -91,6 +91,7 @@ pub mod services_page;
 pub mod session;
 pub mod session_layout;
 pub mod settings;
+pub mod shown_time;
 pub mod startup;
 pub mod stream;
 #[cfg(feature = "desktop")]

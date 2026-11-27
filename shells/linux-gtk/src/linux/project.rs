@@ -356,7 +356,7 @@ fn offer(app: &Rc<App>, shell: &Rc<Shell>, found: Found) {
     st.bars.borrow_mut().push(Bar { bar, path });
 }
 
-/// "Don't Offer Here": the file goes on the list in the state folder.
+/// "Don't offer here": the file goes on the list in the state folder.
 fn decline(path: &std::path::Path) {
     let Some(state) = state_dir() else { return };
     if let Err(e) = plan::Declined::new(&state).remember(path) {

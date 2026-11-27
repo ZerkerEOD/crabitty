@@ -108,15 +108,32 @@ impl std::fmt::Display for ClientError {
         match self {
             Self::Transport(e) => e.fmt(f),
             Self::Protocol(e) => e.fmt(f),
-            Self::Refused { message, .. } => write!(f, "the daemon refused: {message}"),
+            Self::Refused { message, .. } => {
+                write!(f, "the background session service refused: {message}")
+            }
             Self::Daemon { code, message } => write!(f, "{code:?}: {message}"),
-            Self::Timeout => f.write_str("the daemon did not answer in time"),
+            Self::Timeout => f.write_str("the background session service did not answer in time"),
             Self::Unsupported(w) => write!(f, "not supported: {w}"),
         }
     }
 }
 
 impl std::error::Error for ClientError {}
+
+/// Why the daemon said goodbye, in words for the end of a sentence (never
+/// the protocol's name of the reason).
+pub(crate) const fn bye_words(reason: crabitty_session_proto::msg::ByeReason) -> &'static str {
+    use crabitty_session_proto::msg::ByeReason as B;
+    match reason {
+        B::Detach => "this client detached",
+        B::Kicked => "another client disconnected this one",
+        B::SessionEnded => "the session ended",
+        B::ServerExit => "it stopped",
+        B::Upgrade => "it is being upgraded",
+        B::Timeout => "it stopped hearing from this client",
+        B::ResumedElsewhere => "this client resumed on another connection",
+    }
+}
 
 /// What a client says in its hello (spec 6.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -478,7 +495,7 @@ impl Connection {
         if need & !self.server.features != 0 {
             return Err(ClientError::Unsupported(match phase6::Feature::of(&c) {
                 Some(f) => f.not_granted(),
-                None => "the daemon did not negotiate this feature",
+                None => "the background session service does not offer this",
             }));
         }
         // What the writer would drop is refused here, not sent and waited
@@ -516,7 +533,10 @@ impl Connection {
                 return Err(ClientError::Transport(TransportError::Io(
                     std::io::Error::new(
                         std::io::ErrorKind::ConnectionAborted,
-                        format!("the daemon closed the connection ({reason:?})"),
+                        format!(
+                            "the background session service closed the connection ({})",
+                            crate::bye_words(reason)
+                        ),
                     ),
                 )));
             }
@@ -551,7 +571,7 @@ impl Connection {
         }
         if self.server.features & features::EVENTS == 0 {
             return Err(ClientError::Unsupported(
-                "the daemon did not negotiate events",
+                "the background session service does not offer events",
             ));
         }
         let m = ControlMsg::EventsSubscribe { filter };
@@ -578,7 +598,7 @@ impl Connection {
         }
         if self.server.features & features::EVENTS == 0 {
             return Err(ClientError::Unsupported(
-                "the daemon did not negotiate events",
+                "the background session service does not offer events",
             ));
         }
         let m = ControlMsg::EventsSubscribe { filter };
@@ -664,7 +684,7 @@ impl Connection {
             && self.server.features & features::INDEPENDENT_VIEW == 0
         {
             return Err(ClientError::Unsupported(
-                "the daemon did not negotiate independent view",
+                "the background session service does not offer an independent view",
             ));
         }
         if r.detach_others

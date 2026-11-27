@@ -186,28 +186,6 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
     common::with_console(|con| run(&op, json, &env, &common::Live, con))
 }
 
-/// Why sharing is not offered on `os` (a `std::env::consts::OS` value), or
-/// `None` on Linux.
-pub(crate) fn platform_refusal(os: &str) -> Option<String> {
-    let name = match os {
-        "linux" => return None,
-        "windows" => "Windows",
-        "macos" => "macOS",
-        "ios" => "iOS",
-        "android" => "Android",
-        "freebsd" => "FreeBSD",
-        "openbsd" => "OpenBSD",
-        "netbsd" => "NetBSD",
-        "dragonfly" => "DragonFly BSD",
-        "illumos" => "illumos",
-        "solaris" => "Solaris",
-        other => other,
-    };
-    Some(format!(
-        "Sharing sessions with other accounts is not available on {name} yet."
-    ))
-}
-
 /// Runs an `access` command; returns the exit status (spec 8.4's
 /// meanings: 0 success, also when nothing had to change; 1 failure; 2
 /// usage).
@@ -218,7 +196,7 @@ pub(crate) fn run(
     c: &dyn Connect,
     con: &mut Console<'_>,
 ) -> u8 {
-    if let Some(m) = platform_refusal(env.os) {
+    if let Some(m) = sharing::platform_refusal(env.os) {
         return fail(con, exit_code::FAILURE, &m);
     }
     let Some(own_uid) = env.own_uid else {
@@ -1172,19 +1150,19 @@ fn ls(env: &Env<'_>, own_uid: u32, json: bool, c: &dyn Connect, con: &mut Consol
     }
     match &live {
         Live::NotRunning => {
-            let _ = writeln!(out, "The session daemon is not running.");
+            let _ = writeln!(out, "The background session service is not running.");
         }
         Live::Unreachable(m) => {
             let _ = writeln!(
                 out,
-                "The session daemon could not be reached: {}.",
+                "The background session service could not be reached: {}.",
                 clean(m)
             );
         }
         Live::Silent => {
             let _ = writeln!(
                 out,
-                "This build of the session daemon does not report who is attached."
+                "This build of the background session service does not report who is attached."
             );
         }
         Live::Known(s) => {
@@ -1436,14 +1414,14 @@ toor:x:0:0::/root:/bin/sh
 
     #[test]
     fn other_platforms_answer_and_write_nothing() {
-        assert_eq!(platform_refusal("linux"), None);
+        assert_eq!(sharing::platform_refusal("linux"), None);
         for (os, name) in [
             ("windows", "Windows"),
             ("macos", "macOS"),
             ("freebsd", "FreeBSD"),
         ] {
             assert_eq!(
-                platform_refusal(os).unwrap(),
+                sharing::platform_refusal(os).unwrap(),
                 format!("Sharing sessions with other accounts is not available on {name} yet.")
             );
         }
@@ -1904,7 +1882,7 @@ toor:x:0:0::/root:/bin/sh
         assert_eq!(code, 0);
         assert_eq!(
             out,
-            "No other account can attach to your sessions.\nThe session daemon is not running.\n"
+            "No other account can attach to your sessions.\nThe background session service is not running.\n"
         );
         std::fs::write(
             f.local(),
@@ -1923,7 +1901,7 @@ toor:x:0:0::/root:/bin/sh
                  \x20 #1001   read-only    every session   listed twice, this entry is not used\n\
                  \x20 alex    read-only    every session   that is your own account\n\
                  \x20 toor    read-only    every session   root can already read every session; not used\n\
-                 \nThe session daemon is not running.\n",
+                 \nThe background session service is not running.\n",
                 f.local().display()
             )
         );
@@ -1931,10 +1909,9 @@ toor:x:0:0::/root:/bin/sh
         let mut io = Io::new("");
         let c = FakeConnect::new(Fake::default());
         assert_eq!(f.run_with(&mut io, &["ls"], None, &c), 0);
-        assert!(
-            io.out()
-                .ends_with("\nThis build of the session daemon does not report who is attached.\n")
-        );
+        assert!(io.out().ends_with(
+            "\nThis build of the background session service does not report who is attached.\n"
+        ));
         assert_eq!(c.hosts.borrow().as_slice(), [None]);
         // JSON.
         let mut io = Io::new("");

@@ -44,6 +44,10 @@ const MAX_PROGRAM_OUTPUT: u64 = 16 * 1024;
 /// What the list says about root.
 pub const ROOT_REFUSED: &str =
     "root can already read every session on this machine; it cannot be listed";
+/// What a client says to someone who asked for root's sessions (`--of
+/// root`, or root in the window's account field): root is never on a
+/// list, so its sessions are never reached from another account.
+pub const ROOT_GUEST_REFUSED: &str = "the sessions of root cannot be reached from another account";
 /// What the list says about an empty `sessions` array.
 pub const EMPTY_SESSIONS: &str =
     "list at least one session, or remove `sessions` to share every session";
@@ -193,6 +197,31 @@ pub fn account_ref(user: &str) -> Result<AccountRef<'_>, String> {
         ));
     }
     Ok(AccountRef::Name(user))
+}
+
+/// Why sharing sessions with other accounts is not offered on `os` (a
+/// `std::env::consts::OS` value), or `None` on Linux, the one system with
+/// the shared socket. The one sentence for the `access` commands and for
+/// every client of another account's sessions.
+#[must_use]
+pub fn platform_refusal(os: &str) -> Option<String> {
+    let name = match os {
+        "linux" => return None,
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "ios" => "iOS",
+        "android" => "Android",
+        "freebsd" => "FreeBSD",
+        "openbsd" => "OpenBSD",
+        "netbsd" => "NetBSD",
+        "dragonfly" => "DragonFly BSD",
+        "illumos" => "illumos",
+        "solaris" => "Solaris",
+        other => other,
+    };
+    Some(format!(
+        "Sharing sessions with other accounts is not available on {name} yet."
+    ))
 }
 
 /// Why `user` cannot be listed, or `None`: the form of [`account_ref`],
@@ -688,6 +717,35 @@ mod tests {
             &"x".repeat(65),
         ] {
             assert!(account_ref(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// One sentence for every system without the shared socket, for the
+    /// `access` commands and for the clients alike.
+    #[test]
+    fn sharing_is_refused_by_name_on_every_other_system() {
+        assert_eq!(platform_refusal("linux"), None);
+        for (os, name) in [
+            ("windows", "Windows"),
+            ("macos", "macOS"),
+            ("ios", "iOS"),
+            ("android", "Android"),
+            ("freebsd", "FreeBSD"),
+            ("openbsd", "OpenBSD"),
+            ("netbsd", "NetBSD"),
+            ("dragonfly", "DragonFly BSD"),
+            ("illumos", "illumos"),
+            ("solaris", "Solaris"),
+            ("haiku", "haiku"),
+        ] {
+            assert_eq!(
+                platform_refusal(os).as_deref(),
+                Some(
+                    format!("Sharing sessions with other accounts is not available on {name} yet.")
+                        .as_str()
+                ),
+                "{os}"
+            );
         }
     }
 

@@ -303,11 +303,15 @@ impl SessionView {
                 }
                 SessionEnd::Ended(None) => "The session ended. Close the window.".into(),
                 // On another account's session, that account (or one of
-                // its admin devices) detached this window, or took this
-                // account off its list: the same sentence the in-terminal
-                // client leaves with.
+                // its admin devices) detached this window, took this
+                // account off its list or one session off it, lowered it to
+                // watching, or turned sharing off. The daemon's farewell is
+                // the same for all of them, so one sentence true for each:
+                // the same sentence the in-terminal client leaves with.
                 SessionEnd::Detached { by_other: true } => match self.guest_of() {
-                    Some(owner) => format!("{owner} ended your access to this session."),
+                    Some(owner) => format!(
+                        "{owner} disconnected you from this session or changed your access to it."
+                    ),
                     None => "Detached by another client. The session lives on.".into(),
                 },
                 SessionEnd::Detached { by_other: false } => "Detached.".into(),

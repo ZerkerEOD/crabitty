@@ -819,7 +819,7 @@ pub(crate) mod common {
         /// `Unsupported`).
         fn sharing_status(&mut self) -> Result<ShareState, ClientError> {
             Err(ClientError::Unsupported(
-                "the daemon does not report the state of sharing",
+                "the background session service does not report the state of sharing",
             ))
         }
     }
@@ -1107,7 +1107,7 @@ pub(crate) mod common {
                 con,
                 exit_code::FAILURE,
                 &format!(
-                    "{what}: {} (an older session service, or this part is not built in it)",
+                    "{what}: {} (it is older than this command, or was built without this part)",
                     f.not_granted()
                 ),
             ),
@@ -1115,10 +1115,11 @@ pub(crate) mod common {
         }
     }
 
-    /// "this computer's background session service" or "HOST's daemon".
+    /// "this computer's background session service" or "the background
+    /// session service on HOST".
     pub(crate) fn daemon_word(host: Option<&str>) -> String {
         match host {
-            Some(h) => format!("{}'s session service", sanitize(h, 255)),
+            Some(h) => format!("the background session service on {}", sanitize(h, 255)),
             None => "this computer's background session service".into(),
         }
     }

@@ -660,6 +660,15 @@ fn sessions_of_another_account_are_listed_and_attached_as_a_guest() {
         if bad != "root" && bad != "1001" {
             assert!(!b.contains(bad), "{bad:?} is not shown back: {b}");
         }
+        // A sentence for the window: what a name may look like, and root's
+        // own sentence (not the allow list's).
+        let want = if bad == "root" {
+            "The sessions of root cannot be reached from another account."
+        } else {
+            "That is not an account. Type the account's name (letters, digits, '.', '_' and '-', \
+             not starting with '-' and not only digits) or # and its number, such as #1001."
+        };
+        assert_eq!(b, want, "{bad:?}");
     }
     // dana's sessions: only real session names are offered.
     ask_for_an_account(&mut h);
@@ -801,7 +810,7 @@ fn end_idle_sessions_shows_only_when_one_qualifies_and_asks_once_before_ending()
         c.detail,
         "logs and api are detached and run no program. Every shell in them ends."
     );
-    assert_eq!(c.accept, "End Sessions");
+    assert_eq!(c.accept, "End sessions");
     assert!(c.destructive, "Cancel is the default");
     // Nothing is ended before the yes.
     assert!(ended("idle-host").is_empty());
@@ -838,7 +847,7 @@ fn the_end_idle_sessions_action_asks_about_the_local_daemon_and_a_no_ends_nothin
         c.detail,
         "work is detached and runs no program. Every shell in it ends."
     );
-    assert_eq!(c.accept, "End Session");
+    assert_eq!(c.accept, "End session");
     let local = || {
         connector()
             .ended

@@ -34,10 +34,10 @@ use crate::{CloseAnswer, CloseChoice, ClosePrompt, ConfirmRequest, Host, PromptI
 /// Names a question lists before it says "and N more".
 const NAMED: usize = 3;
 
-const ENDING: &str = "Ending the session\u{2026}";
+pub(super) const ENDING: &str = "Ending the session\u{2026}";
 
 /// The session name rule, as the name field shows it.
-const NAME_RULE: &str = "A session name is 1 to 64 letters, digits, '.', '_' or '-'.";
+pub(super) const NAME_RULE: &str = "A session name is 1 to 64 letters, digits, '.', '_' or '-'.";
 
 /// What a request to close the window does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

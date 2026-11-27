@@ -167,7 +167,10 @@ impl SysListener {
         let inner = ipc::SocketListener::bind(path).map_err(|e| match e {
             IpcError::InstanceRunning => TransportError::Io(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                format!("another daemon holds {}", lock.display()),
+                format!(
+                    "another background session service holds {}",
+                    lock.display()
+                ),
             )),
             IpcError::Unsupported => TransportError::Unsafe(runtime.to_path_buf()),
             IpcError::Untrusted(m) if m.contains("lock file") => TransportError::Unsafe(lock),
@@ -275,7 +278,7 @@ fn try_connect(path: &Path) -> Result<(UnixStream, Option<u32>), TransportError>
         IpcError::NoInstance => TransportError::NotRunning,
         IpcError::Unresponsive => TransportError::Io(io::Error::new(
             io::ErrorKind::TimedOut,
-            "the session daemon does not accept connections",
+            "the background session service does not accept connections",
         )),
         IpcError::Untrusted(m) => TransportError::Peer(m),
         IpcError::Unsupported => invalid(format!("unusable socket path {}", path.display())),
@@ -420,7 +423,7 @@ fn wait_for_daemon(
             && let Ok(Some(st)) = c.try_wait()
         {
             return Err(TransportError::Io(io::Error::other(format!(
-                "the session daemon exited while starting ({st})"
+                "the background session service stopped while starting ({st})"
             ))));
         }
         if Instant::now() >= deadline {

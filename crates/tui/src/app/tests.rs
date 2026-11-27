@@ -712,7 +712,7 @@ fn a_guest_whose_access_ended_says_who_ended_it() {
         "detached by another client".into(),
     )));
     h.poll();
-    let said = "alex ended your access to this session.".to_owned();
+    let said = "alex disconnected you from this session or changed your access to it.".to_owned();
     assert_eq!(h.app.exit(), Some(&Exit::Removed(said.clone())));
     assert_eq!(h.app.exit().map(Exit::code), Some(0));
     assert_eq!(h.app.exit().and_then(Exit::message), Some(said));

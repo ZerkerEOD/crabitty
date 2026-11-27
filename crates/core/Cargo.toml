@@ -45,6 +45,10 @@ crabitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 crabitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
 # Inline-image decoding off the pane threads (inline-images spec 2; ADR 0129).
 crabitty-image = { version = "0.0.0", path = "../image" }
+# The times a person reads, in the local zone (session-control, layout
+# trust, plugin grants): civil time without dependencies, the same code the
+# notify crate uses, which the core never links.
+crabitty-civil-time = { version = "0.0.0", path = "../civil-time" }
 postcard.workspace = true
 # Regular-expression search over untrusted terminal text (daily-driver spec
 # section 5.1): linear-time matching, compile size bounded by

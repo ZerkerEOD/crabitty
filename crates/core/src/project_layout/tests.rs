@@ -462,7 +462,7 @@ fn the_offer_names_the_file_and_the_buttons() {
     );
     assert_eq!(
         [OFFER_OPEN, OFFER_LATER, OFFER_NEVER],
-        ["Open", "Not Now", "Don't Offer Here"]
+        ["Open", "Not now", "Don't offer here"]
     );
     assert_eq!([TRUST_CANCEL, TRUST_OPEN], ["Cancel", "Trust and Open"]);
 }

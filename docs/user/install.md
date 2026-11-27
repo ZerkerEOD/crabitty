@@ -1,7 +1,7 @@
 # Installing on Linux from source
 
 `just install-user` builds the release binaries and installs a working copy into `~/.local`:
-launcher, helpers, bundled plugins, desktop entry, icon, the session service's systemd user
+launcher, helpers, bundled plugins, desktop entry, icon, the session daemon's systemd user
 unit and the terminfo entry. Nothing runs as root and nothing outside the prefix is touched,
 except the terminfo entry (below).
 
@@ -26,7 +26,7 @@ binaries are (default: the cargo target directory's `release`).
 | `share/applications/io.zerkersec.Crabitty.desktop` | Desktop entry. `Exec=` names the installed launcher by its full path. |
 | `share/metainfo/io.zerkersec.Crabitty.metainfo.xml` | AppStream description for software centres. |
 | `share/icons/hicolor/512x512/apps/io.zerkersec.Crabitty.svg` | Icon for 64 pixels and up. Also `16x16`, `22x22`, `24x24`, `32x32` and `48x48/apps/` (each with its `@2` directory) with a simpler drawing for small sizes, and `symbolic/apps/…-symbolic.svg` for panels. |
-| `share/systemd/user/crabitty-sessiond.service` | The background session service's user unit, installed but **not enabled** (for another prefix: `lib/systemd/user/`). |
+| `share/systemd/user/crabitty-sessiond.service` | The daemon's systemd user unit, installed but **not enabled** (for another prefix: `lib/systemd/user/`). |
 | `~/.terminfo/x/xterm-crabitty` | The terminfo entry, compiled with `tic` (for another prefix or with `DESTDIR`: `<prefix>/share/terminfo`). |
 
 Your settings, sessions and data live elsewhere (`~/.config/crabitty`,
@@ -37,7 +37,7 @@ Your settings, sessions and data live elsewhere (`~/.config/crabitty`,
 - The launcher entry appears in the application menu; the window uses the app id
   `io.zerkersec.Crabitty` on Wayland and as its X11 `WM_CLASS`, so the dock shows the icon and
   groups the windows.
-- The session service starts on demand. To start it at login instead:
+- The daemon starts on demand. To start it at login instead:
   `systemctl --user enable --now crabitty-sessiond.service` (and `loginctl enable-linger` to
   keep sessions after you log out). See [The session daemon](daemon.md).
 - Without `tic` (ncurses) the terminfo entry is skipped and shells get `TERM=xterm-256color`.

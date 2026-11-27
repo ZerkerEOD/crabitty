@@ -24,8 +24,11 @@ use crate::Host;
 use crate::chrome::StatusChrome;
 use crate::palette::Palette;
 use crate::plugins::Tone;
-use crate::session::controls::{DISCONNECT_DETAIL, kick_refusal, mark_text, row_text};
+use crate::session::controls::{
+    DISCONNECT_DETAIL, KickShown, KickStanding, kick_refusal, mark_text, row_text,
+};
 use crate::session::{ControlMember, KickOutcome};
+use crate::shown_time::ShownZone;
 
 /// The prompt id of the list's pick list (the session picker's is 1).
 pub(super) const PROGRAMS: u64 = 2;
@@ -40,18 +43,31 @@ pub(super) const TOAST_QUIET: Duration = Duration::from_secs(10 * 60);
 const TOOLTIP_LINES: usize = 8;
 
 /// The list's header for a window that may disconnect programs.
-const HEADER_MANAGE: &str = "Programs controlling this session (pick one to disconnect it)";
+pub(super) const HEADER_MANAGE: &str =
+    "Programs controlling this session (pick one to disconnect it)";
 /// The list's header for any other window.
-const HEADER_VIEW: &str = "Programs controlling this session (this window may not disconnect them)";
+pub(super) const HEADER_VIEW: &str =
+    "Programs controlling this session (this window may not disconnect them)";
 /// After a disconnect the daemon carried out.
 pub(super) const DISCONNECTED: &str = "The program was disconnected";
 
 /// What the list remembers while it is open.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct ProgramsUi {
     /// The control id and the line of each row, as they were when the
     /// list opened.
     rows: Vec<(u64, String)>,
+    /// The zone the rows' times are shown in: the machine's own.
+    pub(super) zone: ShownZone,
+}
+
+impl Default for ProgramsUi {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            zone: ShownZone::machine(),
+        }
+    }
 }
 
 impl TerminalWindow {
@@ -88,7 +104,12 @@ impl TerminalWindow {
             return None;
         }
         let list = self.controls();
-        let mut lines: Vec<String> = list.iter().take(TOOLTIP_LINES).map(row_text).collect();
+        let zone = &self.programs_ui.zone;
+        let mut lines: Vec<String> = list
+            .iter()
+            .take(TOOLTIP_LINES)
+            .map(|m| row_text(m, zone))
+            .collect();
         if list.len() > TOOLTIP_LINES {
             lines.push(format!("and {} more", list.len() - TOOLTIP_LINES));
         }
@@ -119,7 +140,7 @@ impl TerminalWindow {
         let rows: Vec<(u64, String)> = self
             .controls()
             .iter()
-            .map(|m| (m.control, row_text(m)))
+            .map(|m| (m.control, row_text(m, &self.programs_ui.zone)))
             .collect();
         if rows.is_empty() {
             self.show_banner(
@@ -201,10 +222,20 @@ impl TerminalWindow {
         outcome: &KickOutcome,
         now: Instant,
     ) -> bool {
-        match kick_refusal(outcome) {
+        let me = self.session.as_ref().map_or(
+            KickStanding {
+                read_only: false,
+                admin: true,
+            },
+            |s| KickStanding {
+                read_only: s.info.role == crabitty_session_proto::msg::Role::ReadOnly,
+                admin: s.link.admin(),
+            },
+        );
+        match kick_refusal(outcome, me, KickShown::Window) {
             None => self.show_toast(host, DISCONNECTED.to_owned(), now),
             Some(sentence) => {
-                self.show_banner(sentence.to_owned(), BannerKind::Warning);
+                self.show_banner(sentence, BannerKind::Warning);
                 host.request_redraw();
             }
         }

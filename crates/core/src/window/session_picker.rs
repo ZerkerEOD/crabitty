@@ -184,7 +184,10 @@ pub fn classify(
     text: &str,
 ) -> ConnectFailure {
     let t = text.to_ascii_lowercase();
-    if t.contains("key changed") || t.contains("another daemon key") {
+    if t.contains("key changed")
+        || t.contains("another daemon key")
+        || t.contains("a host with another key")
+    {
         ConnectFailure::KeyChanged {
             name: clean(&daemon.name, NAME_MAX),
             old: clean(old, 64),
@@ -305,7 +308,7 @@ mod tests {
             &daemon,
             "SHA256:old",
             Some("SHA256:new"),
-            "the local daemon reached another daemon key",
+            "the background session service on this computer reached a host with another key",
         );
         assert!(
             failure_view(&f)

@@ -188,5 +188,5 @@ pub(crate) fn captured_json(m: &ControlMsg) -> Option<serde_json::Value> {
 }
 
 pub(crate) fn unexpected() -> CtlError {
-    CtlError::Failed("unexpected answer from the session service".into())
+    CtlError::Failed("unexpected answer from the background session service".into())
 }

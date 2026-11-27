@@ -122,7 +122,7 @@ fn unexpected(reply: ControlMsg) -> Fail {
         }
         _ => Fail::Client(ClientError::Daemon {
             code: ErrorCode::Protocol,
-            message: "unexpected reply from the session service".into(),
+            message: "unexpected answer from the background session service".into(),
         }),
     }
 }

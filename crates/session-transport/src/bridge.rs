@@ -19,7 +19,7 @@ pub(crate) fn run(e: &Endpoint) -> ExitCode {
     let halves = match local::connect_halves(&e.path, &start) {
         Ok(h) => h,
         Err(err) => {
-            eprintln!("cannot reach the session daemon: {err}");
+            eprintln!("cannot reach the background session service: {err}");
             return ExitCode::FAILURE;
         }
     };

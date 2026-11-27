@@ -138,7 +138,7 @@ at the top of the window offers to open it:
 
 > **Open the layout file ~/src/api/.crabitty/layout.toml?** It can open windows and start
 > programs. Nothing from it has run, and a file you have not trusted shows every program first.
-> [Open] [Not Now] [Don't Offer Here]
+> [Open] [Not now] [Don't offer here]
 
 Nothing opens by itself, and nothing from the file is run or shown before you choose Open. The
 bar takes no keyboard focus, so you can keep typing while it shows.
@@ -172,8 +172,8 @@ runs: a second window in the same project does not ask again until the next star
 
 - **Open** opens the layout as `crabitty layout apply` would, in new windows. The window that
   showed the bar stays as it is.
-- **Not Now** closes the bar. The next start may offer the file again.
-- **Don't Offer Here** closes the bar and remembers not to offer this file again. The answers are
+- **Not now** closes the bar. The next start may offer the file again.
+- **Don't offer here** closes the bar and remembers not to offer this file again. The answers are
   kept in `project-layouts-declined` in the state folder, for example
   `~/.local/state/crabitty/project-layouts-declined`, which only your account can read. It holds
   256 files, without their paths in plain text; the oldest answer is dropped first. To be offered
@@ -652,10 +652,12 @@ list that does not pass, or that is damaged, is not used and not repaired: the c
 and name the reason, and `crabitty layout forget --all` removes it, after which every file must
 be trusted again.
 
-`crabitty layout trust --list` prints one line for each file, with the time in UTC:
+`crabitty layout trust --list` prints one line for each file, with the time it was trusted in
+your local time (with "UTC" after it when the machine's time zone cannot be read; `--json` gives
+the time as a number, which does not depend on a zone):
 
 ```text
-2026-11-25 17:54 UTC  8cbfc6cf7bbb59c95abc65f9bd2178d890b0b005add21c7b6d2a0688e6858921  /home/u/src/api/layout.toml
+2026-11-25 17:54  8cbfc6cf7bbb59c95abc65f9bd2178d890b0b005add21c7b6d2a0688e6858921  /home/u/src/api/layout.toml
 ```
 
 ### JSON output

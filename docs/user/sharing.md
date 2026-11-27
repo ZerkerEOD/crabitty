@@ -110,8 +110,8 @@ programs](sessions-terminal.md#driving-a-pane-from-a-script)). Other accounts' p
 pool of their own (8 on one session) and never take a place your own programs need.
 
 Their status line shows whose session it is: `[alex: watching]` or `[alex: can type]`. When you
-take the access away while they are attached, they see "alex ended your access to this
-session."
+disconnect them, take the access away or change it while they are attached, they see "alex
+disconnected you from this session or changed your access to it."
 
 ### Seeing who is there
 

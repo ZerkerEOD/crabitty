@@ -11,7 +11,7 @@ pub const MAX_LINE: usize = 48;
 /// The label of the name prompt.
 pub const NAME_PROMPT: &str = "Name for the layout";
 
-/// The palette entry that brings back the windows from last time (the
+/// The palette entry that restores the windows from last time (the
 /// manifest's action title).
 pub const RESTORE_ENTRY: &str = "Layouts: Restore windows from last time";
 
@@ -29,7 +29,7 @@ pub enum Op {
     Save,
     /// Opening a saved layout.
     Apply,
-    /// Bringing back the windows from last time.
+    /// Restoring the windows from last time.
     Restore,
     /// Listing the saved layouts.
     List,
@@ -133,21 +133,21 @@ pub fn applied(name: &str, n: u32) -> Shown {
     )
 }
 
-/// `n` windows from last time are coming back.
+/// `n` windows from last time are being restored.
 #[must_use]
 pub fn restoring(n: u32) -> Shown {
     Shown::good(
-        format!("Bringing back {}", windows(n)),
-        format!("Bringing back {} from last time.", windows(n)),
+        format!("Restoring {}", windows(n)),
+        format!("Restoring {} from last time.", windows(n)),
     )
 }
 
-/// There is nothing to bring back.
+/// There is nothing to restore.
 #[must_use]
 pub fn nothing_to_restore() -> Shown {
     Shown::good(
         "No windows from last time".to_owned(),
-        "There are no windows from last time to bring back.".to_owned(),
+        "There are no windows from last time to restore.".to_owned(),
     )
 }
 
@@ -201,7 +201,7 @@ pub fn failed(op: Op, name: Option<&str>, e: &Error) -> Shown {
     let line = match op {
         Op::Save => "Layout not saved",
         Op::Apply => "Layout not opened",
-        Op::Restore => "Windows not brought back",
+        Op::Restore => "Windows not restored",
         Op::List => "Layouts not listed",
     };
     let named = |s: &str| match name {
@@ -217,7 +217,7 @@ pub fn failed(op: Op, name: Option<&str>, e: &Error) -> Shown {
         }
         Error::Cancelled => match op {
             Op::Apply => format!("{} was not opened.", named("The layout")),
-            Op::Restore => "No windows were brought back.".to_owned(),
+            Op::Restore => "No windows were restored.".to_owned(),
             Op::Save => format!("{} was not saved.", named("The layout")),
             Op::List => "Your layouts were not listed.".to_owned(),
         },
@@ -252,7 +252,7 @@ pub fn failed(op: Op, name: Option<&str>, e: &Error) -> Shown {
             let head = match op {
                 Op::Save => named("The layout") + " could not be saved",
                 Op::Apply => named("The layout") + " could not be opened",
-                Op::Restore => "The windows from last time could not be brought back".to_owned(),
+                Op::Restore => "The windows from last time could not be restored".to_owned(),
                 Op::List => "Your layouts could not be listed".to_owned(),
             };
             if r.is_empty() {
@@ -365,7 +365,7 @@ mod tests {
                 None,
                 Error::Other("the window did not answer".into())
             ),
-            "The windows from last time could not be brought back: the window did not answer."
+            "The windows from last time could not be restored: the window did not answer."
         );
         assert_eq!(
             s(
@@ -411,11 +411,8 @@ mod tests {
             applied("dev", 3).sentence,
             "Opened 3 windows from the layout dev."
         );
-        assert_eq!(restoring(2).line, "Bringing back 2 windows");
-        assert_eq!(
-            restoring(1).sentence,
-            "Bringing back 1 window from last time."
-        );
+        assert_eq!(restoring(2).line, "Restoring 2 windows");
+        assert_eq!(restoring(1).sentence, "Restoring 1 window from last time.");
         let long = "a".repeat(64);
         for s in [
             saved(&long),

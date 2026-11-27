@@ -1691,8 +1691,8 @@ impl PairHostDialog {
                 }
             }
             FailCode::Failed => {
-                "The host could not be reached, or this computer's session service has no \
-                 device identity."
+                "The host could not be reached, or the background session service on this \
+                 computer has no device identity."
             }
             FailCode::Forbidden => {
                 "The host refused the pairing. The invitation counted a failed attempt; ask \
@@ -1703,7 +1703,9 @@ impl PairHostDialog {
                  it first, then pair again."
             }
             FailCode::Limited => "Another pairing is running. Try again in a moment.",
-            FailCode::Unsupported => "This computer's session service cannot pair with hosts.",
+            FailCode::Unsupported => {
+                "The background session service on this computer cannot pair with hosts."
+            }
             _ => return failure_text(f),
         };
         t.to_owned()
@@ -1920,7 +1922,8 @@ impl Page for PairHostDialog {
                 // mistake; nothing was sent to the host.
                 self.state = HostState::Entry;
                 self.error = Some(
-                    "The session service on this computer sent an unexpected answer.".to_owned(),
+                    "The background session service on this computer sent an unexpected answer."
+                        .to_owned(),
                 );
             }
             Answer::Failed(RequestKind::PairVia, f) => {

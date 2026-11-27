@@ -513,8 +513,8 @@ fn restore_is_listed_while_there_is_something_to_bring_back() {
     let (token, call) = run.call();
     assert_eq!(call, WindowCall::Restore);
     run.reply(token, WindowAnswer::Count(2));
-    let tip = run.result("Bringing back 2 windows");
-    assert_eq!(tip, "Bringing back 2 windows from last time.");
+    let tip = run.result("Restoring 2 windows");
+    assert_eq!(tip, "Restoring 2 windows from last time.");
     run.kit.wait_idle();
     assert!(!run.restore_listed());
 
@@ -524,7 +524,7 @@ fn restore_is_listed_while_there_is_something_to_bring_back() {
     assert_eq!(call, WindowCall::RestorePending);
     run.reply(token, WindowAnswer::Count(0));
     let tip = run.result("No windows from last time");
-    assert_eq!(tip, "There are no windows from last time to bring back.");
+    assert_eq!(tip, "There are no windows from last time to restore.");
     assert!(run.no_call_for(Duration::from_millis(500)));
 }
 

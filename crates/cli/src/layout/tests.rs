@@ -205,6 +205,9 @@ impl Sandbox {
             search: Some(self.path("bin").into_os_string()),
             terminal,
             now: self.now.get(),
+            // Times in UTC, named, as when the machine's zone cannot be
+            // read: no test depends on the zone of the machine it runs on.
+            zone: ShownZone::unread(),
             answer: &mut answer,
             out: &mut out,
             err: &mut err,
@@ -2347,8 +2350,18 @@ fn the_answer_is_read_one_short_line_at_most() {
     );
 }
 
+/// The last second of the year 9999; a later time is not shown as a date.
+const LAST_SHOWN_SECOND: u64 = 253_402_300_799;
+
 #[test]
 fn a_time_is_shown_as_a_date_and_time_of_day() {
+    // In the machine's own zone: local time without a zone name.
+    let local = ShownZone::of(crabitty_core::shown_time::Zone::fixed(-5 * 3600));
+    assert_eq!(shown_time(NOW, &local), "2023-11-14 17:13");
+    assert_eq!(shown_time(0, &local), "1969-12-31 19:00");
+    assert_eq!(shown_time(LAST_SHOWN_SECOND, &local), "9999-12-31 18:59");
+    assert_eq!(shown_time(u64::MAX, &local), "at an unknown time");
+    // A zone that could not be read: UTC, named.
     for (seconds, shown) in [
         (0, "1970-01-01 00:00 UTC"),
         (59, "1970-01-01 00:00 UTC"),
@@ -2368,7 +2381,11 @@ fn a_time_is_shown_as_a_date_and_time_of_day() {
         (LAST_SHOWN_SECOND + 1, "at an unknown time"),
         (u64::MAX, "at an unknown time"),
     ] {
-        assert_eq!(shown_time(seconds), shown, "{seconds}");
+        assert_eq!(
+            shown_time(seconds, &ShownZone::unread()),
+            shown,
+            "{seconds}"
+        );
     }
 }
 

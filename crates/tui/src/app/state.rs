@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crabitty_config::remote::StatusPosition;
 use crabitty_core::keybind::Chord;
 use crabitty_core::layout::{Axis, PaneId, SplitPath, TabId};
-use crabitty_core::session::controls::kick_refusal;
+use crabitty_core::session::controls::{KickShown, KickStanding, kick_refusal};
 use crabitty_core::session::{
     CONTROLS_MAX, ConnectionState, ControlMember, IntentId, Presence, Role, RosterMember,
     SessionInfoView, ViewMode,
@@ -19,6 +19,7 @@ use crabitty_core::session::{
 use crabitty_core::session_layout::{
     CELL_PARAMS, ClientView, client_view, followed_cell, task_elapsed,
 };
+use crabitty_core::shown_time::ShownZone;
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::input::{
     Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind, MouseTracking,
@@ -759,7 +760,14 @@ impl App {
                 }
             }
             // Believed on the daemon's answer only.
-            Update::ControlKicked { outcome, .. } => match kick_refusal(&outcome) {
+            Update::ControlKicked { outcome, .. } => match kick_refusal(
+                &outcome,
+                KickStanding {
+                    read_only: self.info.role == Role::ReadOnly,
+                    admin: self.link.admin(),
+                },
+                KickShown::Line,
+            ) {
                 None => self.say("the program was disconnected", now),
                 Some(sentence) => self.say(sentence, now),
             },
@@ -1419,7 +1427,7 @@ impl App {
                 } else {
                     &[]
                 };
-                match Programs::new(list, self.may_manage()) {
+                match Programs::new(list, self.may_manage(), &ShownZone::machine()) {
                     Some(p) => self.push_overlay(Overlay::Programs(Box::new(p))),
                     None => self.say("no program controls this session now", now),
                 }

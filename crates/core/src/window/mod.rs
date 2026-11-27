@@ -60,6 +60,8 @@ mod session_tests;
 mod sessions_ui;
 #[cfg(test)]
 mod strip_tests;
+#[cfg(test)]
+mod texts_tests;
 mod title;
 mod toast;
 
