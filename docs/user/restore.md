@@ -118,14 +118,26 @@ This needs Hyprland 0.56 or newer.
 - A floating window floats again, at the position and with the size in pixels it had.
 - A tiled window gets its workspace only. Where it sits there is decided by Hyprland's layout.
 - A maximised or full screen window gets its workspace and is maximised or full screen again.
+  Hyprland tells every application that each of its windows is maximised, so Crabitty asks
+  Hyprland itself whether a window is maximised, and asks Hyprland, not the toolkit, to
+  maximise it again.
 
-The window is moved after it has appeared. You can therefore see it on the workspace you are
-on for a moment before it goes to its own. The workspace you are looking at is not switched.
+A window opens on its own workspace straight away: before it appears, Crabitty gives it a
+first title of its own (the program's name and a random string), and adds a rule to Hyprland
+that sends the window with that title to its workspace. The rule is switched off again as soon
+as the window is there, and the window's own title replaces the first one. If the rule cannot
+be added in time, the window is moved after it has appeared instead, and you can then see it on
+the workspace you are on for a moment. The workspace you are looking at is not switched.
 
 While Crabitty runs, it follows its windows: when you move a window to another
-workspace, or make it float or tile again, that is what the next start brings back. One thing
-is not followed: if you drag a floating window to another spot on the same workspace, the
-position from the last change of workspace or floating state is the one that is kept.
+workspace, or make it float or tile again, that is what the next start brings back. Hyprland
+does not say when a floating window is dragged or resized, so Crabitty reads its new position
+and size the next time the focus goes to another window; a change made just before Crabitty
+ends, with no change of focus after it, is not kept.
+
+Windows that were already open when Crabitty began to talk to Hyprland (for example after you
+change `restore.placement` to `"full"` while it runs) are told apart by their titles. Two such
+windows with the same title are followed once one of them has been told apart, or has closed.
 
 To do this, Crabitty talks to Hyprland through Hyprland's own two sockets in your
 runtime folder. It asks which windows are its own, and it moves only those. It does this only
@@ -157,7 +169,9 @@ A workspace whose name sway reads as a word of its own (`next`, `prev`, `next_on
 `__`, is not asked for: such a window opens where sway puts it, and is counted as not put back.
 
 While Crabitty runs, it follows its windows: when you move a window to another
-workspace, or make it float or tile again, that is what the next start brings back.
+workspace, or make it float or tile again, that is what the next start brings back. Windows
+that were already open when Crabitty began to talk to sway are told apart by their titles, as
+on Hyprland.
 
 To do this, Crabitty talks to sway through the socket named by `SWAYSOCK`, and only
 when that socket is directly in your runtime folder and belongs to you. It asks which windows
