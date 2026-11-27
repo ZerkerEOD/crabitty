@@ -299,11 +299,11 @@ A change to `restore.after_crash` or `restore.after_quit` in the configuration f
 effect at once. Setting both to `"off"` stops the recording and deletes what was kept; setting
 one of them back to `"restore"` or `"ask"` starts the recording. When you set only one to
 `"off"`, the windows kept from that case are deleted at the next start, or the next time you
-ask for the windows from last time.
+ask for the windows from last time. If the question is on screen when you change a key, it is
+asked again under the new setting, or goes away when nothing is left to ask about.
 
-The key `restore.windows` of earlier development builds no longer exists. A configuration file
-that still has it gets a warning that names the two keys that replaced it, and the key is
-ignored.
+`restore.windows` is not a key. A configuration file that has it gets a warning that names
+`restore.after_crash` and `restore.after_quit`, and the line is ignored.
 
 You can bind a key to the action `restore_windows`. It does the same as the palette entry.
 

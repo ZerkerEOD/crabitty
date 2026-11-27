@@ -473,7 +473,8 @@ fn turned_off(app: &Rc<App>) {
 
 /// A reload brought `config`: the record follows the two keys. It is
 /// kept while either is on; a record of a kind whose key was turned off
-/// is deleted at the next look.
+/// is deleted at the next look. A question that shows is asked again, so
+/// that it never offers what its buttons no longer do.
 pub(crate) fn config_reloaded(app: &Rc<App>, config: &Config) {
     let st = &app.restore;
     if !st.on.get() {
@@ -487,6 +488,11 @@ pub(crate) fn config_reloaded(app: &Rc<App>, config: &Config) {
         } else {
             turned_off(app);
         }
+    } else if old != new && st.offer.borrow().is_some() {
+        // The question on screen was asked under the old keys: it is asked
+        // again under the new ones (and goes if they leave nothing to ask).
+        dismiss_offer(app);
+        look_and_offer(app, false);
     }
     super::placement::setting_changed(app, config.restore.placement);
 }
