@@ -163,20 +163,6 @@ fn answer(w: &mut TerminalWindow, host: &mut TestHost, choice: CloseChoice, reme
     );
 }
 
-/// Answers Detach with `name` in the name field.
-fn detach_as(w: &mut TerminalWindow, host: &mut TestHost, name: &str) {
-    let id = host.asked.last().expect("a question").0;
-    w.answer_close(
-        host,
-        id,
-        CloseAnswer {
-            choice: CloseChoice::Detach,
-            remember: false,
-            name: Some(name.into()),
-        },
-    );
-}
-
 /// The session was told to end.
 fn told_to_end(link: &FakeLink) -> bool {
     link.intents().iter().any(|i| {
@@ -848,6 +834,20 @@ mod handover {
 
     fn close(r: &mut Rig) -> bool {
         r.w.close_requested(&mut r.host)
+    }
+
+    /// Answers Detach with `name` in the name field.
+    fn detach_as(w: &mut TerminalWindow, host: &mut TestHost, name: &str) {
+        let id = host.asked.last().expect("a question").0;
+        w.answer_close(
+            host,
+            id,
+            CloseAnswer {
+                choice: CloseChoice::Detach,
+                remember: false,
+                name: Some(name.into()),
+            },
+        );
     }
 
     fn reply(r: &mut Rig, choice: CloseChoice, remember: bool) {

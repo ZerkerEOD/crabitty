@@ -106,7 +106,7 @@ pub(super) fn folder_name(folder: &Path, home: Option<&Path>) -> Option<String> 
 pub(super) fn free_name(name: &str, own: &str) -> String {
     let names = lock(&NAMES);
     let mut name = name.to_owned();
-    for _ in 0..NAME_MAX_TRIES_HERE {
+    for _ in 0..FREE_NAME_TRIES {
         if name == own || !names.contains(&name) {
             break;
         }
@@ -116,7 +116,7 @@ pub(super) fn free_name(name: &str, own: &str) -> String {
 }
 
 /// Most counters tried for a name another window of this process has.
-const NAME_MAX_TRIES_HERE: u32 = 1024;
+const FREE_NAME_TRIES: u32 = 1024;
 
 /// The name after `name`: its counter plus one (`work-3` after `work-2`,
 /// `work-2` after `work`).
