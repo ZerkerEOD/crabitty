@@ -60,6 +60,7 @@ mod plugin_panel;
 mod plugin_windows;
 mod plugins_page;
 mod portal;
+mod project;
 mod restore;
 mod settings_ui;
 pub(crate) mod smoke;
@@ -224,9 +225,20 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
     if layouts::started(&app, &shell) {
         shown.as_ref().unwrap_or(&shell).window.present();
     }
+    // The first window of an ordinary start, when no restore claims it,
+    // may be offered a project's layout file after its first frame.
+    if shown.is_none()
+        && first.is_none()
+        && session.is_none()
+        && project::ordinary_start(&app.base)
+        && !app.restore.claims_start()
+    {
+        project::mark(&app, &shell);
+    }
     shell.outcome.borrow_mut().stages.window_presented = Some(Instant::now());
     main_loop.run();
     restore::stop(&app);
+    project::stop(&app);
     // Destroy the windows while their GL contexts are still alive, so
     // `unrealize` can release the backends' objects.
     for s in app.shells() {

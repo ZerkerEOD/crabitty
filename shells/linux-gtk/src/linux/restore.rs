@@ -233,6 +233,22 @@ impl State {
     pub(crate) fn place(&self) -> &super::placement::State {
         &self.place
     }
+
+    /// Whether the question shows or a restore is under way: a project's
+    /// layout file is not offered then.
+    pub(crate) fn busy(&self) -> bool {
+        self.offer.try_borrow().map_or(true, |o| o.is_some())
+            || self.run.try_borrow().map_or(true, |r| r.is_some())
+    }
+
+    /// Whether this start restores, or looks at the records once more
+    /// later: its first window is not offered a project's layout file.
+    pub(crate) fn claims_start(&self) -> bool {
+        matches!(
+            self.after.get(),
+            After::LookLater | After::Run | After::Continue
+        )
+    }
 }
 
 impl std::fmt::Debug for State {
@@ -563,6 +579,8 @@ fn show_offer(app: &Rc<App>, question: Question) {
     else {
         return;
     };
+    // The restore question wins: a project's layout offer goes.
+    super::project::restore_asks(app);
     let mut lines = vec![question.title(), plan::OFFER_BODY.to_owned()];
     if question.failed_before {
         lines.push(plan::OFFER_FAILED.to_owned());
