@@ -103,14 +103,25 @@ impl std::fmt::Display for DialError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(e) => e.fmt(f),
-            Self::Refused { message, .. } => write!(f, "the local daemon refused: {message}"),
+            Self::Refused { message, .. } => write!(
+                f,
+                "the background session service on this computer refused: {message}"
+            ),
             Self::Unsupported(x) => {
-                write!(f, "the local daemon cannot dial: {}", x.not_granted())
+                write!(
+                    f,
+                    "the background session service on this computer cannot dial: {}",
+                    x.not_granted()
+                )
             }
             Self::Daemon { code, message } => write!(f, "dial failed ({code:?}): {message}"),
             Self::Protocol(e) => write!(f, "dial failed: {e}"),
-            Self::KeyMismatch => f.write_str("the local daemon reached another daemon key"),
-            Self::Timeout => f.write_str("the local daemon did not dial in time"),
+            Self::KeyMismatch => f.write_str(
+                "the background session service on this computer reached a host with another key",
+            ),
+            Self::Timeout => {
+                f.write_str("the background session service on this computer did not dial in time")
+            }
         }
     }
 }
@@ -326,7 +337,10 @@ pub(crate) fn preamble<S: Read + Write + ?Sized>(
                 return Err(DialError::Transport(TransportError::Io(
                     std::io::Error::new(
                         std::io::ErrorKind::ConnectionAborted,
-                        format!("the local daemon closed the connection ({reason:?})"),
+                        format!(
+                            "the background session service on this computer closed the connection ({})",
+                            crate::bye_words(reason)
+                        ),
                     ),
                 )));
             }

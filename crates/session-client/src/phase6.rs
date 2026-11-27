@@ -89,9 +89,9 @@ impl Feature {
     #[must_use]
     pub const fn not_granted(self) -> &'static str {
         match self {
-            Self::Devices => "the daemon did not grant the DEVICES feature",
-            Self::Services => "the daemon did not grant the SERVICES feature",
-            Self::Sync => "the daemon did not grant the SYNC feature",
+            Self::Devices => "the background session service does not offer paired devices",
+            Self::Services => "the background session service does not offer the hosted services",
+            Self::Sync => "the background session service does not offer settings sync",
         }
     }
 }
@@ -128,7 +128,10 @@ impl std::fmt::Display for RequestError {
             Self::Unsupported(x) => f.write_str(x.not_granted()),
             Self::Unpaired => f.write_str(UNPAIRED),
             Self::Invalid(e) => write!(f, "invalid request: {e}"),
-            Self::Answer(e) => write!(f, "the daemon's answer broke the protocol: {e}"),
+            Self::Answer(e) => write!(
+                f,
+                "the answer of the background session service broke the protocol: {e}"
+            ),
             Self::Client(e) => e.fmt(f),
         }
     }

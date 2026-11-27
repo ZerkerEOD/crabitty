@@ -87,7 +87,9 @@ impl std::fmt::Display for MirrorError {
             Self::Protocol(e) => e.fmt(f),
             Self::Restore(e) => write!(f, "the pane's state was refused: {e:?}"),
             Self::OutOfOrder => f.write_str("records out of order"),
-            Self::Diverged => f.write_str("the pane's mirror diverged from the daemon"),
+            Self::Diverged => {
+                f.write_str("the pane's copy here no longer matches the background session service")
+            }
             Self::Unsupported => f.write_str("not implemented"),
         }
     }

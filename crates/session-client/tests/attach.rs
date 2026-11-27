@@ -645,7 +645,10 @@ fn bye_reasons_close_the_link_with_a_text() {
     for (r, want) in [
         (ByeReason::SessionEnded, "the session ended"),
         (ByeReason::Kicked, "detached by another client"),
-        (ByeReason::ServerExit, "the session daemon exited"),
+        (
+            ByeReason::ServerExit,
+            "the background session service stopped",
+        ),
     ] {
         let (link, mut d, _w) = attach(0, doc(1, 1), Role::ReadWrite);
         d.control(ControlMsg::Bye { reason: r });

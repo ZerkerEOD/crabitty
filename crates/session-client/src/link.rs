@@ -326,7 +326,10 @@ pub(crate) fn await_attached(
                 return Err(ClientError::Transport(
                     crabitty_session_transport::TransportError::Io(std::io::Error::new(
                         std::io::ErrorKind::ConnectionAborted,
-                        format!("the daemon closed the connection ({reason:?})"),
+                        format!(
+                            "the background session service closed the connection ({})",
+                            crate::bye_words(reason)
+                        ),
                     )),
                 ));
             }
@@ -566,7 +569,7 @@ impl SessionLink for AttachedSession {
                 return Err("the session link is closed".into());
             }
             if st.features & features::PLUGIN_CHANNELS == 0 {
-                return Err("the daemon does not offer plugin channels".into());
+                return Err("the background session service does not offer plugin channels".into());
             }
             if st.channels >= self.shared.max_channels {
                 return Err("too many plugin channels".into());
@@ -869,7 +872,9 @@ impl Link {
         if let Some(w) = &mut self.wire {
             w.violation(e);
         }
-        self.close(format!("the daemon broke the protocol: {e}"));
+        self.close(format!(
+            "the background session service broke the protocol: {e}"
+        ));
     }
 
     fn close(&mut self, why: String) {
@@ -1138,13 +1143,17 @@ impl Link {
                 | C::ManagedApplied { .. } => {
                     self.violation(&ProtoError::Malformed("a reply nobody asked for"));
                 }
-                _ => self.violation(&ProtoError::Malformed("a client request from the daemon")),
+                _ => self.violation(&ProtoError::Malformed(
+                    "a client request from the background session service",
+                )),
             },
             Message::Stream(s) => self.stream(s, now),
             Message::Bulk(b) => self.bulk(b),
             Message::Plugin(p) => self.plugin(p),
             Message::Input(_) => {
-                self.violation(&ProtoError::Malformed("input from the daemon"));
+                self.violation(&ProtoError::Malformed(
+                    "input from the background session service",
+                ));
             }
         }
     }
@@ -1170,7 +1179,7 @@ impl Link {
                 }
             }
             crate::NoticeReply::Close => {
-                self.close("closed after a notice from the daemon".into());
+                self.close("closed after a notice from the background session service".into());
             }
         }
     }
@@ -1298,7 +1307,10 @@ impl Link {
     fn bye(&mut self, reason: ByeReason) {
         match reason {
             ByeReason::Upgrade | ByeReason::Timeout => {
-                self.lost(&format!("the daemon closed the connection ({reason:?})"));
+                self.lost(&format!(
+                    "the background session service closed the connection ({})",
+                    crate::bye_words(reason)
+                ));
             }
             ByeReason::Detach => {
                 self.shared
@@ -1318,7 +1330,7 @@ impl Link {
                 self.close("resumed on another connection".into());
             }
             ByeReason::SessionEnded => self.ended(),
-            ByeReason::ServerExit => self.close("the session daemon exited".into()),
+            ByeReason::ServerExit => self.close("the background session service stopped".into()),
         }
     }
 
@@ -1352,7 +1364,9 @@ impl Link {
         }
         match (code, about) {
             (ErrorCode::Protocol, _) => {
-                self.close(format!("the daemon reported a protocol error: {message}"));
+                self.close(format!(
+                    "the background session service reported a protocol error: {message}"
+                ));
             }
             (_, A::Channel(c)) => {
                 if self.chans.remove(&c).is_some() {
@@ -1837,7 +1851,9 @@ impl Link {
                 }
             }
             PluginMsg::ChannelOpen { .. } => {
-                self.violation(&ProtoError::Malformed("a channel opened by the daemon"));
+                self.violation(&ProtoError::Malformed(
+                    "a channel opened by the background session service",
+                ));
             }
         }
     }
@@ -2285,7 +2301,7 @@ impl Link {
                 message,
             }) => {
                 lock(&self.shared.st).refused = Some(reason);
-                self.close(format!("the daemon refused: {message}"));
+                self.close(format!("the background session service refused: {message}"));
                 return;
             }
             Err(_) => {
@@ -2333,7 +2349,9 @@ impl Link {
         let (attached, stray) = match await_attached(&mut wire, &self.chan, deadline) {
             Ok(a) => a,
             Err(ClientError::Protocol(e)) => {
-                self.close(format!("the daemon broke the protocol: {e}"));
+                self.close(format!(
+                    "the background session service broke the protocol: {e}"
+                ));
                 return;
             }
             Err(ClientError::Daemon {
@@ -2344,7 +2362,9 @@ impl Link {
                 return;
             }
             Err(ClientError::Daemon { message, .. }) => {
-                self.close(format!("the daemon refused to reattach: {message}"));
+                self.close(format!(
+                    "the background session service refused to reattach: {message}"
+                ));
                 return;
             }
             Err(_) => {
@@ -2375,7 +2395,9 @@ impl Link {
         self.phase = Phase::Live;
         self.snapshot_strikes = 0;
         if let Err(e) = self.attached(attached, true) {
-            self.close(format!("the daemon broke the protocol: {e}"));
+            self.close(format!(
+                "the background session service broke the protocol: {e}"
+            ));
             return;
         }
         self.screen_mode = false;
@@ -2403,7 +2425,9 @@ impl Link {
 
     fn violation_on(&mut self, wire: &mut Wire, e: &ProtoError) {
         wire.violation(e);
-        self.close(format!("the daemon broke the protocol: {e}"));
+        self.close(format!(
+            "the background session service broke the protocol: {e}"
+        ));
     }
 }
 
