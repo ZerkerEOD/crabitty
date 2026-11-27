@@ -3,13 +3,14 @@
 //! `fuzz/regressions/`. A body must never panic on any input.
 
 use super::{
-    MAX_ADOPTED, MAX_FILE_BYTES, MAX_PANES, MAX_WINDOWS, VERSION, WindowKind, decode, encode,
+    MAX_ADOPTED, MAX_FILE_BYTES, MAX_PANES, MAX_WINDOWS, VERSION, VERSION_NO_MARK, WindowKind,
+    decode, encode,
 };
 
 /// Any bytes as a record file: the reader refuses them or accepts them,
 /// and what it accepts is within the bounds and encodes back to the same
-/// bytes. A file of the older version, which has no mark of a quit, reads
-/// as one without it and comes back the same from its new form.
+/// bytes. A file of an older version reads the same from its new form; one
+/// of the first version, which has no mark of a quit, reads without it.
 pub fn registry_decode(data: &[u8]) {
     let Ok(doc) = decode(data) else {
         return;
@@ -30,7 +31,9 @@ pub fn registry_decode(data: &[u8]) {
     if data[8..12] == VERSION.to_le_bytes() {
         assert_eq!(again, data, "one written form");
     } else {
-        assert!(!doc.quit, "an older record holds no mark");
+        if data[8..12] == VERSION_NO_MARK.to_le_bytes() {
+            assert!(!doc.quit, "a first-version record holds no mark");
+        }
         assert_eq!(
             decode(&again).as_ref(),
             Ok(&doc),
