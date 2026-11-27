@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crabitty_config::remote::StatusPosition;
 use crabitty_core::keybind::Chord;
 use crabitty_core::layout::{Axis, PaneId, SplitPath, TabId};
-use crabitty_core::session::controls::kick_refusal;
+use crabitty_core::session::controls::{KickShown, KickStanding, kick_refusal};
 use crabitty_core::session::{
     CONTROLS_MAX, ConnectionState, ControlMember, IntentId, Presence, Role, RosterMember,
     SessionInfoView, ViewMode,
@@ -759,7 +759,14 @@ impl App {
                 }
             }
             // Believed on the daemon's answer only.
-            Update::ControlKicked { outcome, .. } => match kick_refusal(&outcome) {
+            Update::ControlKicked { outcome, .. } => match kick_refusal(
+                &outcome,
+                KickStanding {
+                    read_only: self.info.role == Role::ReadOnly,
+                    admin: self.link.admin(),
+                },
+                KickShown::Line,
+            ) {
                 None => self.say("the program was disconnected", now),
                 Some(sentence) => self.say(sentence, now),
             },

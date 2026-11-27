@@ -183,19 +183,126 @@ pub fn mark_text(list: &[ControlMember]) -> Option<(String, bool)> {
     Some((text, types))
 }
 
+/// Why a disconnect could not be asked, as the link says it
+/// ([`KickOutcome::Failed`]): the connection to the session was lost.
+pub const KICK_LOST: &str = "the connection was lost";
+/// The link closed while the disconnect waited.
+pub const KICK_CLOSED: &str = "the session link closed";
+/// The link is reconnecting.
+pub const KICK_RECONNECTING: &str = "the connection is being restored";
+/// Too many disconnects wait for their answer.
+pub const KICK_TOO_MANY: &str = "too many requests at once";
+/// The daemon did not grant the control calls.
+pub const KICK_NO_CONTROL: &str = "the daemon did not negotiate the control calls";
+
+/// What a client knows of itself when a disconnect is refused: whether it
+/// is attached read-only, and whether its connection has the admin role
+/// (a link that cannot know says it has).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KickStanding {
+    /// Attached read-only.
+    pub read_only: bool,
+    /// The connection has the admin role.
+    pub admin: bool,
+}
+
+/// Where a refusal is shown, which decides its length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KickShown {
+    /// A window's banner: the full sentence.
+    Window,
+    /// The in-terminal client's status line: at most
+    /// [`KICK_LINE_MAX`] characters.
+    Line,
+}
+
+/// Most characters of a refusal on the in-terminal status line.
+pub const KICK_LINE_MAX: usize = 80;
+
+/// Most characters of the daemon's own reason kept in a window's sentence.
+const KICK_REASON_MAX: usize = 200;
+
 /// The sentence a window or the in-terminal client shows when the daemon
 /// refused or could not carry out a disconnect; `None` when it was done.
+/// `me` names the refusal when the client knows why (read-only, or not an
+/// admin); a reason of the link or the daemon is said, cleaned and cut.
 #[must_use]
-pub const fn kick_refusal(outcome: &KickOutcome) -> Option<&'static str> {
+pub fn kick_refusal(outcome: &KickOutcome, me: KickStanding, shown: KickShown) -> Option<String> {
+    let window = shown == KickShown::Window;
+    let pick = |full: &str, short: &str| Some(if window { full } else { short }.to_owned());
     match outcome {
         KickOutcome::Done => None,
-        KickOutcome::NotFound => Some("That program is no longer connected to this session."),
-        KickOutcome::Forbidden => {
-            Some("The session refused: disconnecting needs read-write access and admin rights.")
-        }
-        KickOutcome::Failed(_) => {
-            Some("The program could not be disconnected: the request did not go through.")
-        }
+        KickOutcome::NotFound => pick(
+            "That program is no longer connected to this session.",
+            "That program is no longer connected to this session.",
+        ),
+        KickOutcome::Forbidden if me.read_only => pick(
+            "This window is attached read-only, and disconnecting a program needs read-write \
+             access.",
+            "Read-only: disconnecting a program needs read-write access.",
+        ),
+        KickOutcome::Forbidden if !me.admin => pick(
+            "Only a device with the admin role may disconnect a program, and this device does \
+             not have it.",
+            "Only an admin device may disconnect a program.",
+        ),
+        KickOutcome::Forbidden => pick(
+            "The session refused: disconnecting a program needs read-write access and the admin \
+             role.",
+            "The session refused: disconnecting needs read-write access and admin rights.",
+        ),
+        KickOutcome::Failed(why) => match why.as_str() {
+            KICK_LOST => pick(
+                "The program could not be disconnected: the connection to the session was lost.",
+                "Not disconnected: the connection to the session was lost.",
+            ),
+            KICK_CLOSED => pick(
+                "The program could not be disconnected: the connection to the session closed.",
+                "Not disconnected: the connection to the session closed.",
+            ),
+            KICK_RECONNECTING => pick(
+                "The program could not be disconnected while the window reconnects to the \
+                 session. Try again once it is connected.",
+                "Not disconnected: reconnecting to the session. Try again soon.",
+            ),
+            KICK_TOO_MANY => pick(
+                "The program could not be disconnected: too many disconnects are still waiting \
+                 for an answer. Try again in a moment.",
+                "Not disconnected: too many requests at once. Try again soon.",
+            ),
+            KICK_NO_CONTROL => pick(
+                "The program could not be disconnected: the background session service is too \
+                 old for this.",
+                "Not disconnected: the background session service is too old.",
+            ),
+            other => {
+                let reason: String = other
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                let reason = reason.trim().trim_end_matches('.').trim_end();
+                if reason.is_empty() {
+                    return pick(
+                        "The program could not be disconnected: the request did not go through.",
+                        "Not disconnected: the request did not go through.",
+                    );
+                }
+                let (head, max) = if window {
+                    ("The program could not be disconnected: ", KICK_REASON_MAX)
+                } else {
+                    (
+                        "Not disconnected: ",
+                        KICK_LINE_MAX - "Not disconnected: .".len(),
+                    )
+                };
+                let mut cut: String = reason.chars().take(max).collect();
+                if reason.chars().count() > max {
+                    cut.pop();
+                    cut.push('\u{2026}');
+                }
+                Some(format!("{head}{cut}."))
+            }
+        },
     }
 }
 
@@ -370,16 +477,123 @@ mod tests {
         );
     }
 
+    const ME: KickStanding = KickStanding {
+        read_only: false,
+        admin: true,
+    };
+
+    /// Every refusal in both lengths: one sentence each, the short one
+    /// within the status line's 80 columns, the window's the full one.
     #[test]
-    fn refusals_are_one_sentence() {
-        assert_eq!(kick_refusal(&KickOutcome::Done), None);
-        for o in [
-            KickOutcome::NotFound,
-            KickOutcome::Forbidden,
-            KickOutcome::Failed("x\x1b".into()),
-        ] {
-            let s = kick_refusal(&o).expect("a sentence");
-            assert!(s.ends_with('.') && !s.contains('\x1b'));
+    fn refusals_are_one_sentence_in_both_lengths() {
+        for shown in [KickShown::Window, KickShown::Line] {
+            assert_eq!(kick_refusal(&KickOutcome::Done, ME, shown), None);
         }
+        let causes = [
+            (KickOutcome::NotFound, ME),
+            (
+                KickOutcome::Forbidden,
+                KickStanding {
+                    read_only: true,
+                    admin: true,
+                },
+            ),
+            (
+                KickOutcome::Forbidden,
+                KickStanding {
+                    read_only: false,
+                    admin: false,
+                },
+            ),
+            (KickOutcome::Forbidden, ME),
+            (KickOutcome::Failed(KICK_LOST.into()), ME),
+            (KickOutcome::Failed(KICK_CLOSED.into()), ME),
+            (KickOutcome::Failed(KICK_RECONNECTING.into()), ME),
+            (KickOutcome::Failed(KICK_TOO_MANY.into()), ME),
+            (KickOutcome::Failed(KICK_NO_CONTROL.into()), ME),
+            (KickOutcome::Failed("no such pane\x1b[2J".into()), ME),
+            (KickOutcome::Failed("x".repeat(500)), ME),
+            (KickOutcome::Failed(" . ".into()), ME),
+        ];
+        for (o, me) in &causes {
+            let full = kick_refusal(o, *me, KickShown::Window).expect("a sentence");
+            let short = kick_refusal(o, *me, KickShown::Line).expect("a sentence");
+            for s in [&full, &short] {
+                assert!(s.ends_with('.') && !s.ends_with(".."), "{s:?}");
+                assert!(!s.chars().any(char::is_control), "{s:?}");
+                assert!(!s.contains("  "), "{s:?}");
+            }
+            assert!(short.chars().count() <= KICK_LINE_MAX, "{short:?}");
+            assert!(full.chars().count() >= short.chars().count(), "{o:?}");
+        }
+    }
+
+    /// The sentence says the cause where the client knows it.
+    #[test]
+    fn refusals_name_the_cause() {
+        let w = |o: KickOutcome, me| kick_refusal(&o, me, KickShown::Window).unwrap();
+        let l = |o: KickOutcome, me| kick_refusal(&o, me, KickShown::Line).unwrap();
+        let read_only = KickStanding {
+            read_only: true,
+            admin: false,
+        };
+        let device = KickStanding {
+            read_only: false,
+            admin: false,
+        };
+        assert_eq!(
+            w(KickOutcome::Forbidden, read_only),
+            "This window is attached read-only, and disconnecting a program needs read-write access."
+        );
+        assert_eq!(
+            l(KickOutcome::Forbidden, read_only),
+            "Read-only: disconnecting a program needs read-write access."
+        );
+        assert_eq!(
+            w(KickOutcome::Forbidden, device),
+            "Only a device with the admin role may disconnect a program, and this device does not \
+             have it."
+        );
+        assert_eq!(
+            l(KickOutcome::Forbidden, device),
+            "Only an admin device may disconnect a program."
+        );
+        assert_eq!(
+            w(KickOutcome::Forbidden, ME),
+            "The session refused: disconnecting a program needs read-write access and the admin role."
+        );
+        assert_eq!(
+            l(KickOutcome::Forbidden, ME),
+            "The session refused: disconnecting needs read-write access and admin rights."
+        );
+        assert_eq!(
+            w(KickOutcome::Failed(KICK_LOST.into()), ME),
+            "The program could not be disconnected: the connection to the session was lost."
+        );
+        assert_eq!(
+            l(KickOutcome::Failed(KICK_RECONNECTING.into()), ME),
+            "Not disconnected: reconnecting to the session. Try again soon."
+        );
+        assert_eq!(
+            w(KickOutcome::Failed(KICK_TOO_MANY.into()), ME),
+            "The program could not be disconnected: too many disconnects are still waiting for an \
+             answer. Try again in a moment."
+        );
+        assert_eq!(
+            l(KickOutcome::Failed(KICK_NO_CONTROL.into()), ME),
+            "Not disconnected: the background session service is too old."
+        );
+        // The daemon's own reason, cleaned and cut.
+        assert_eq!(
+            w(KickOutcome::Failed("no such pane\x1b[2J.".into()), ME),
+            "The program could not be disconnected: no such pane [2J."
+        );
+        let long = l(KickOutcome::Failed("y".repeat(300)), ME);
+        assert_eq!(long.chars().count(), KICK_LINE_MAX);
+        assert!(long.ends_with("\u{2026}."), "{long:?}");
+        assert_eq!(
+            w(KickOutcome::Failed(String::new()), ME),
+            "The program could not be disconnected: the request did not go through."
+        );
     }
 }

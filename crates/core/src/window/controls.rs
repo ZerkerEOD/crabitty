@@ -24,7 +24,9 @@ use crate::Host;
 use crate::chrome::StatusChrome;
 use crate::palette::Palette;
 use crate::plugins::Tone;
-use crate::session::controls::{DISCONNECT_DETAIL, kick_refusal, mark_text, row_text};
+use crate::session::controls::{
+    DISCONNECT_DETAIL, KickShown, KickStanding, kick_refusal, mark_text, row_text,
+};
 use crate::session::{ControlMember, KickOutcome};
 
 /// The prompt id of the list's pick list (the session picker's is 1).
@@ -201,10 +203,20 @@ impl TerminalWindow {
         outcome: &KickOutcome,
         now: Instant,
     ) -> bool {
-        match kick_refusal(outcome) {
+        let me = self.session.as_ref().map_or(
+            KickStanding {
+                read_only: false,
+                admin: true,
+            },
+            |s| KickStanding {
+                read_only: s.info.role == crabitty_session_proto::msg::Role::ReadOnly,
+                admin: s.link.admin(),
+            },
+        );
+        match kick_refusal(outcome, me, KickShown::Window) {
             None => self.show_toast(host, DISCONNECTED.to_owned(), now),
             Some(sentence) => {
-                self.show_banner(sentence.to_owned(), BannerKind::Warning);
+                self.show_banner(sentence, BannerKind::Warning);
                 host.request_redraw();
             }
         }

@@ -20,6 +20,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crabitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
+use crabitty_core::session::controls::{
+    KICK_CLOSED, KICK_LOST, KICK_NO_CONTROL, KICK_RECONNECTING, KICK_TOO_MANY,
+};
 use crabitty_core::session::{
     ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, ControlMember, IntentId,
     KickOutcome, LayoutView, Presence, RosterMember, SessionInfoView, SessionLink, SessionUpdate,
@@ -879,7 +882,7 @@ impl Link {
             if let Ask::Kick(control) = a {
                 self.shared.update(SessionUpdate::ControlKicked {
                     control,
-                    outcome: KickOutcome::Failed("the session link closed".into()),
+                    outcome: KickOutcome::Failed(KICK_CLOSED.into()),
                 });
             }
         }
@@ -2057,9 +2060,9 @@ impl Link {
             }
             Cmd::Kick(control) => {
                 let refused = if self.server.features & features::CONTROL == 0 {
-                    Some("the daemon did not negotiate the control calls")
+                    Some(KICK_NO_CONTROL)
                 } else if !self.live() {
-                    Some("the connection is being restored")
+                    Some(KICK_RECONNECTING)
                 } else if self
                     .asks
                     .iter()
@@ -2067,7 +2070,7 @@ impl Link {
                     .count()
                     >= MAX_PENDING_KICKS
                 {
-                    Some("too many requests at once")
+                    Some(KICK_TOO_MANY)
                 } else {
                     None
                 };
@@ -2178,7 +2181,7 @@ impl Link {
             if let Ask::Kick(control) = a {
                 self.shared.update(SessionUpdate::ControlKicked {
                     control,
-                    outcome: KickOutcome::Failed("the connection was lost".into()),
+                    outcome: KickOutcome::Failed(KICK_LOST.into()),
                 });
             }
         }
