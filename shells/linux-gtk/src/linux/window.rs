@@ -34,7 +34,7 @@ use super::chrome::{self, WindowState};
 use super::input::{self, RawKey};
 use super::keys::{KeyTracker, ScrollAccumulator, ScrollUnit};
 use super::sys::{self, GlPlatform};
-use super::timing::{PresentSource, Stages};
+use super::timing::{Ending, MAPPED_GUARD, PRESENT_TIMER, PresentSource, PresentWatch, Stages};
 use super::{appearance, close_dialog, ime, menu};
 
 /// How long the window waits for the compositor to apply a size the
@@ -176,6 +176,8 @@ pub(crate) struct Shell {
     close_pending: Cell<bool>,
     /// The window icon was set (after the first content; start-up rule 3).
     icon_set: Cell<bool>,
+    /// The first frame was reported (presented, or given up on by a timer).
+    frame_presented: Cell<bool>,
     exit_when: ExitWhen,
     pub(crate) hooks: Hooks,
     pub(crate) outcome: RefCell<Outcome>,
@@ -293,6 +295,7 @@ impl Shell {
             wanted: Cell::new(Some(size)),
             close_pending: Cell::new(false),
             icon_set: Cell::new(false),
+            frame_presented: Cell::new(false),
             exit_when,
             hooks,
             outcome: RefCell::new(Outcome {
@@ -725,84 +728,133 @@ impl Shell {
     /// them complete, then records `first_frame_presented` (spec 10.1, 12).
     /// Without presentation feedback (X11 without the Present extension's
     /// timings, or a compositor without `wp_presentation`) the time of the
-    /// first tick after completion is used and labelled `swap`.
+    /// first tick after the give-up is used and labelled `swap`.
+    ///
+    /// A desktop that does not draw the window (a rule put it on a
+    /// workspace nobody looks at) sends no frame callback, so the clock may
+    /// never tick: a timer armed with the watch ends it then, labelled
+    /// `timer`. Whichever comes first ends the watch, once.
     fn watch_presentation(self: &Rc<Self>, counter: i64, what: Presented) {
-        let weak = Rc::downgrade(self);
+        let watch = Rc::new(PresentWatch::default());
         let started = Instant::now();
+        let weak = Rc::downgrade(self);
+        let ticked = watch.clone();
         self.area.add_tick_callback(move |_, clock| {
             let Some(s) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            if ticked.ended() {
+                return glib::ControlFlow::Break;
+            }
             let timings = clock.timings(counter);
             let complete = timings.as_ref().is_some_and(|t| t.is_complete());
-            let give_up = started.elapsed() > Duration::from_millis(500);
-            if !complete && !give_up {
+            let Some(ending) = ticked.tick(started.elapsed(), complete) else {
                 return glib::ControlFlow::Continue;
-            }
+            };
             // GDK frame times are g_get_monotonic_time (CLOCK_MONOTONIC,
             // microseconds), the trace clock of ADR 0117.
-            let now = Instant::now();
             let now_us = glib::monotonic_time();
             let (at_us, source) = match timings.map(|t| t.presentation_time()) {
-                Some(p) if complete && p > 0 && p <= now_us => (p, PresentSource::Feedback),
+                Some(p) if ending == Ending::Complete && p > 0 && p <= now_us => {
+                    (p, PresentSource::Feedback)
+                }
                 _ => (now_us, PresentSource::Swap),
             };
-            let back = Duration::from_micros(u64::try_from(now_us - at_us).unwrap_or(0));
-            let at = now.checked_sub(back).unwrap_or(now);
-            let at_ns = u64::try_from(at_us).unwrap_or(0).saturating_mul(1000);
-            let wayland = WidgetExt::display(&s.window)
-                .type_()
-                .name()
-                .contains("Wayland");
-            let source_name = match (source, wayland) {
-                (PresentSource::Feedback, true) => "wp_presentation",
-                (PresentSource::Feedback, false) => "x11_frame_timings",
-                (PresentSource::Swap, _) => "swap",
-            };
-            match what {
-                Presented::Frame => {
-                    s.outcome.borrow_mut().stages.first_frame_presented = Some((at, source));
-                    crabitty_core::trace::mark_at("first_frame_presented", at_ns, source_name);
-                    if let Some(app) = s.app() {
-                        app.first_frame_presented(&s);
-                    }
-                    // The plugin host may start now (plugins spec 4.1); the
-                    // core asks the factory the GUI binary installed, and
-                    // only with `plugins.enabled`. A busy terminal leaves
-                    // it to the next wake.
-                    s.with_term(|t, h| t.first_frame_presented(h));
-                    if let Some(f) = s.hooks.on_presented.as_ref() {
-                        f(&s);
-                    }
-                    if s.exit_when == ExitWhen::FirstFrame {
-                        s.milestone_reached();
-                    }
-                    // Without output for a second, set the icon anyway.
-                    let weak = Rc::downgrade(&s);
-                    glib::timeout_add_local_once(Duration::from_secs(1), move || {
-                        if let Some(s) = weak.upgrade() {
-                            s.set_icon_once();
-                        }
-                    });
-                }
-                Presented::Content => {
-                    s.outcome.borrow_mut().stages.first_content_presented = Some((at, source));
-                    crabitty_core::trace::mark_at("first_content_presented", at_ns, source_name);
-                    // The startup trace ends here (spec 12, ADR 0117).
-                    crabitty_core::trace::finish();
-                    if s.exit_when == ExitWhen::FirstContent {
-                        s.milestone_reached();
-                    }
-                    let weak = Rc::downgrade(&s);
-                    glib::idle_add_local_once(move || {
-                        if let Some(s) = weak.upgrade() {
-                            s.set_icon_once();
-                        }
-                    });
-                }
-            }
+            s.presented(what, at_us, source);
             glib::ControlFlow::Break
         });
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(PRESENT_TIMER, move || {
+            if watch.timer().is_some()
+                && let Some(s) = weak.upgrade()
+            {
+                s.presented(what, glib::monotonic_time(), PresentSource::Timer);
+            }
+        });
+    }
+
+    /// The window was mapped: when it has not reported its first frame
+    /// [`MAPPED_GUARD`] later, it reports it all the same, so that a window
+    /// the desktop never asks to draw still starts the process's services.
+    fn guard_first_frame(self: &Rc<Self>) {
+        if self.frame_presented.get() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(MAPPED_GUARD, move || {
+            if let Some(s) = weak.upgrade()
+                && !s.frame_presented.get()
+                && s.window.is_mapped()
+            {
+                s.presented(
+                    Presented::Frame,
+                    glib::monotonic_time(),
+                    PresentSource::Timer,
+                );
+            }
+        });
+    }
+
+    /// A first presentation was seen (or given up on, for `Timer`) at
+    /// `at_us` on GLib's monotonic clock. The first frame is reported once
+    /// per window, whichever way it came.
+    fn presented(self: &Rc<Self>, what: Presented, at_us: i64, source: PresentSource) {
+        if what == Presented::Frame && self.frame_presented.replace(true) {
+            return;
+        }
+        let s = self;
+        let now = Instant::now();
+        let now_us = glib::monotonic_time();
+        let back = Duration::from_micros(u64::try_from(now_us - at_us).unwrap_or(0));
+        let at = now.checked_sub(back).unwrap_or(now);
+        let at_ns = u64::try_from(at_us).unwrap_or(0).saturating_mul(1000);
+        let wayland = WidgetExt::display(&s.window)
+            .type_()
+            .name()
+            .contains("Wayland");
+        let source_name = source.trace_name(wayland);
+        match what {
+            Presented::Frame => {
+                s.outcome.borrow_mut().stages.first_frame_presented = Some((at, source));
+                crabitty_core::trace::mark_at("first_frame_presented", at_ns, source_name);
+                if let Some(app) = s.app() {
+                    app.first_frame_presented(s);
+                }
+                // The plugin host may start now (plugins spec 4.1); the
+                // core asks the factory the GUI binary installed, and
+                // only with `plugins.enabled`. A busy terminal leaves
+                // it to the next wake.
+                s.with_term(|t, h| t.first_frame_presented(h));
+                if let Some(f) = s.hooks.on_presented.as_ref() {
+                    f(s);
+                }
+                if s.exit_when == ExitWhen::FirstFrame {
+                    s.milestone_reached();
+                }
+                // Without output for a second, set the icon anyway.
+                let weak = Rc::downgrade(s);
+                glib::timeout_add_local_once(Duration::from_secs(1), move || {
+                    if let Some(s) = weak.upgrade() {
+                        s.set_icon_once();
+                    }
+                });
+            }
+            Presented::Content => {
+                s.outcome.borrow_mut().stages.first_content_presented = Some((at, source));
+                crabitty_core::trace::mark_at("first_content_presented", at_ns, source_name);
+                // The startup trace ends here (spec 12, ADR 0117).
+                crabitty_core::trace::finish();
+                if s.exit_when == ExitWhen::FirstContent {
+                    s.milestone_reached();
+                }
+                let weak = Rc::downgrade(s);
+                glib::idle_add_local_once(move || {
+                    if let Some(s) = weak.upgrade() {
+                        s.set_icon_once();
+                    }
+                });
+            }
+        }
     }
 
     /// Start-up rule 3: the icon after the first content (see `startup`).
@@ -1104,6 +1156,7 @@ impl Shell {
         self.window.connect_map(move |_| {
             if let Some(s) = weak.upgrade() {
                 s.area.grab_focus();
+                s.guard_first_frame();
             }
         });
         super::placement::watch(self);
