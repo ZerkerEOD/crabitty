@@ -1115,7 +1115,7 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
     (
         "restore.persist_scrollback",
         "session",
-        "Keep the text of windows for restore",
+        "Restore window text",
     ),
     ("sessiond.resurrect", "session", "After a restart"),
     (

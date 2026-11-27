@@ -308,8 +308,8 @@ disk and is not encrypted. The text of your terminals can include passwords, key
 secrets that were shown on screen. Turn it on only if you accept that this text is stored on
 your disk.
 
-To turn it on, set this in your configuration file, or turn on "Keep the text of windows for
-restore" in the settings window:
+To turn it on, set this in your configuration file, or turn on "Restore window text" in the settings
+window:
 
 ```toml
 [restore]
