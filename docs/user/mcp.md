@@ -19,9 +19,11 @@ each result, with a note that it is data and not instructions (see What comes ba
 the pane controls that text and may write it to steer the AI tool; the mark helps the AI tool to
 tell, but it does not stop it.
 
-The server runs on this machine only. It opens no network port and no listening socket, writes
-no file, and never starts the session daemon (start it first, or open a session window). Every
-write is recorded in the daemon's access log before it is typed (see [Security
+The server runs on this machine. It opens no network port and no listening socket, writes no
+file, and never starts the session daemon on this machine (start it first, or open a session
+window). With `-H HOST` it reaches your sessions on another machine over SSH instead, and the
+other side starts the daemon there when it is not running, as `crabitty attach -H` does. Every
+write is recorded in the access log of the daemon it reaches before it is typed (see [Security
 notes](security.md#the-access-log)).
 
 ## Starting it from a host
@@ -41,7 +43,12 @@ host's own documentation for where it goes:
 |---|---|
 | `-t SESSION` | The session a target without a session names. Without it, the session used most recently. |
 | `--rights LIST` | Ask for fewer rights: `read_screen`, `read_history` (`read` is both) and `write`, separated by commas. Without it the server asks for all three, as the other commands do; it never gets more than `sessiond.control.default_rights` or its token allows. With `--rights read` the server can read but never type. |
-| `--token-name NAME` | Open with the token of that name from the OS keychain (`crabitty token mint`). A token can allow less, or give `write` where `sessiond.control.default_rights` leaves it out. A wrong, ended or revoked token is refused; the server never falls back to opening without it. |
+| `--token-name NAME` | Open with the token of that name from the OS keychain (`crabitty token mint`). A token can allow less, or give `write` where `sessiond.control.default_rights` leaves it out. A wrong, ended or revoked token is refused; the server never falls back to opening without it. Not with `-H`, `--of` or `-D`: the keychain holds this machine's tokens. |
+| `-H HOST` | Every tool works on your sessions on `HOST`, over SSH (as `crabitty attach -H`; `ssh` runs in batch mode, so it needs a key or an agent and a known host key). |
+| `--of ACCOUNT` | Every tool works on the sessions the account `ACCOUNT` of this machine shares with yours, with the role its allow list gives you: with the read-only role the reading tools work and `pane_send` and `pane_run` are refused. No token. Linux only. |
+| `-D NAME` | Every tool works on your sessions on the paired device `NAME` (`--via direct` or `--via hosted` as for `crabitty attach -D`). |
+
+One of `-H`, `--of` and `-D` at a time; without them the server works on this machine's sessions.
 
 `crabitty mcp` refuses to start when its standard input is a terminal: it is meant to be started
 by a host. It ends when the host closes its standard input; calls still running, such as a

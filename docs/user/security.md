@@ -22,11 +22,14 @@ cannot read your files or run programs on your machine.
 
 - **Watching** (the default) shows everything in the listed sessions: the screen, earlier
   output still in the scrollback (also from before the account attached), titles, folder names
-  in prompts, images, and who else is attached. It does not get your clipboard, your
+  in prompts, images, and who else is attached. Its scripts and AI tools can read the same with
+  `crabitty capture`, `wait`, `watch`, `commands` and `crabitty mcp` (`--of`), and type nothing. It does not get your clipboard, your
   notifications, your other sessions or a count of them, your profiles or your plugins.
 - **Typing** (`--rw`) runs whatever is typed as you. Someone who can type in your session can
   do anything your account can: read and change your files, use your saved logins and SSH keys,
   run your own `crabitty` commands, and leave programs running after you take the access away.
+  Its scripts and AI tools can type too (`crabitty send`, `run` and `crabitty mcp` with
+  `--of`), at once and without a question, in the listed sessions.
   Limiting it to some sessions does not limit that. Give it only to someone you would hand your
   unlocked computer to.
 
@@ -61,8 +64,9 @@ The daemon records who did what: creating, attaching, detaching, resuming, killi
 sessions, stopping the daemon, relay enrolment and watches, and refused requests, with the
 client kind, role, transport, process id, user id and, over SSH, the client's address. For
 sharing with another account it also records each change of the list, the shared socket opening
-and closing, each attach and detach of another account with the reason it ended, and refused
-attempts in a summary at most once a minute ([Sharing](sharing.md#what-is-written-to-the-access-log)).
+and closing, each attach and detach of another account with the reason it ended, each program
+of another account with the account's name, and refused attempts in a summary at most once a
+minute ([Sharing](sharing.md#what-is-written-to-the-access-log)).
 Programs that control a session (a script that runs `crabitty send` or `crabitty run`, the MCP
 server for an AI tool, a plugin) are recorded too: each connection, each write before it is
 typed, with the pane, its length and a fingerprint of the text, and each refused write with the
