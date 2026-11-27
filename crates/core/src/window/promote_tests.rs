@@ -1070,7 +1070,14 @@ fn an_end_without_an_answer_keeps_the_panes_paused_until_it_is_known() {
     r.daemon.plan(|p| p.daemon_gone = true);
     r.settled();
     assert!(!r.w.is_session());
-    assert!(r.w.banner().is_some_and(|b| b.contains("stopped before")));
+    // One sentence pair, no run of spaces between them.
+    assert_eq!(
+        r.w.banner(),
+        Some(
+            "The background session service stopped before it took the session. The window \
+             is as it was."
+        )
+    );
     let frozen = r.text(pane);
     r.until("more output", |r| r.text(pane) != frozen);
 

@@ -384,6 +384,8 @@ mod linux {
     const UNKNOWN: &str = "The background session service has not answered. The panes are paused \
         until it is known whether the session exists.";
     const STOPPED: &str = "Stopped. The window is as it was.";
+    const STOPPED_FIRST: &str = "The background session service stopped before it took the \
+        session. The window is as it was.";
 
     /// How far the transfer is. Its lock orders the worker's last steps
     /// against a cancel and against the window going away.
@@ -773,10 +775,7 @@ mod linux {
                     Err(_) => {}
                 }
             }
-            Err(
-                "The background session service stopped before it took the session.                 The window is as it was."
-                    .into(),
-            )
+            Err(STOPPED_FIRST.into())
         }
 
         fn transfer(&self) -> Option<Outcome> {
