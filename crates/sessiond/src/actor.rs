@@ -61,6 +61,7 @@ mod relay_glue;
 #[cfg(all(test, unix))]
 pub(crate) use relay_glue::RELAY_WORKERS;
 mod roster;
+mod running;
 pub(crate) mod services;
 mod sharing;
 mod whereami;
@@ -439,6 +440,8 @@ struct PaneState {
     hold: Option<String>,
     failed: bool,
     command_since_ms: Option<u64>,
+    /// `program_running` as the last published document said it.
+    running_sent: Option<bool>,
     program: String,
     integrated: bool,
     title: String,
@@ -486,6 +489,9 @@ pub(crate) struct Actor {
     killing: bool,
     /// The last tray-preview pass (spec 5.7).
     last_preview: Instant,
+    /// Panes that printed in the last output pass: the next pass reads
+    /// whether a program runs in them once more (`running`).
+    running_watch: BTreeSet<PaneId>,
     /// The relay requests' workers and refusals, the watchers'
     /// diagnostic (15).
     pub(crate) relay: relay_glue::RelayGlue,
@@ -588,6 +594,7 @@ impl Actor {
             last_scrollback: Instant::now(),
             killing: false,
             last_preview: Instant::now(),
+            running_watch: BTreeSet::new(),
             relay: relay_glue::RelayGlue::default(),
             phase6: phase6::Phase6Glue::default(),
             tmux: BTreeMap::new(),
@@ -652,7 +659,7 @@ impl Actor {
                 .values()
                 .map(|r| r.since + CLIPBOARD_READ_TIMEOUT),
         );
-        if self.h.0.nudged.load(Ordering::Acquire) || self.preview_owed() {
+        if self.h.0.nudged.load(Ordering::Acquire) || self.preview_owed() || self.running_owed() {
             d.push(self.last_preview + crabitty_core::park::PREVIEW_INTERVAL);
         }
         if self
@@ -2922,6 +2929,7 @@ impl Actor {
         };
         s.rev += 1;
         if let Some(doc) = self.doc(sid) {
+            self.running_published(&doc);
             self.broadcast(sid, &ControlMsg::LayoutUpdate { doc });
         }
         self.persist_layout(sid);
@@ -3579,15 +3587,20 @@ impl Actor {
             self.last_preview = now;
             self.h.0.nudged.store(false, Ordering::Release);
             let mut marked = BTreeSet::new();
+            let mut printed = BTreeSet::new();
             for (p, st) in &self.panes {
                 let Some(sid) = st.session else { continue };
-                if self.h.panes().get(*p).is_some_and(|h| h.take_output())
-                    && let Some(s) = self.sessions.get_mut(&sid)
+                if !self.h.panes().get(*p).is_some_and(|h| h.take_output()) {
+                    continue;
+                }
+                printed.insert(*p);
+                if let Some(s) = self.sessions.get_mut(&sid)
                     && s.layout.note_activity(core_pane(*p), now_ms())
                 {
                     marked.insert(sid);
                 }
             }
+            marked.extend(self.running_changed(printed));
             for sid in marked {
                 self.publish(sid);
             }
