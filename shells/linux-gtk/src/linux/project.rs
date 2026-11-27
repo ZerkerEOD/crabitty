@@ -17,7 +17,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 
 use crabitty_config::Config;
 use crabitty_config::layout_trust::TrustKey;
@@ -53,9 +54,39 @@ struct Opening {
     token: u64,
 }
 
+/// Threads of looks and reads that may be alive at once. A look or a read
+/// that did not answer in time leaves its thread behind, because a folder
+/// that does not answer cannot be interrupted; with this many behind,
+/// nothing more is started, so windows opened in such a folder do not
+/// gather threads.
+const MAX_THREADS: usize = 4;
+
+/// One thread of a look or a read, counted while it is alive.
+struct Alive(Arc<AtomicUsize>);
+
+impl Alive {
+    /// Counts one more thread, unless [`MAX_THREADS`] are alive.
+    fn start(count: &Arc<AtomicUsize>) -> Option<Self> {
+        // Only the main thread adds, so the check and the add do not race.
+        if count.load(Ordering::Relaxed) >= MAX_THREADS {
+            return None;
+        }
+        count.fetch_add(1, Ordering::Relaxed);
+        Some(Self(count.clone()))
+    }
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// The process's part of project layout files (one per [`App`]).
 #[derive(Default)]
 pub(crate) struct State {
+    /// The threads of looks and reads that are alive.
+    threads: Arc<AtomicUsize>,
     /// Windows to look for once their first frame is on screen.
     waiting: RefCell<Vec<Weak<Shell>>>,
     looks: RefCell<Vec<Look>>,
@@ -186,11 +217,16 @@ fn start_look(app: &Rc<App>, shell: &Rc<Shell>) {
     let (Some(folder), Some(home), Some(state)) = (folder, home_dir(), state_dir()) else {
         return;
     };
+    // Earlier looks that never answered: this window gets no offer.
+    let Some(alive) = Alive::start(&app.project.threads) else {
+        return;
+    };
     let (tx, rx) = mpsc::channel();
     let waker = app.waker.clone();
     let thread = std::thread::Builder::new()
         .name("project-look".to_owned())
         .spawn(move || {
+            let _alive = alive;
             let _ = tx.send(plan::look(&folder, &home, &state));
             Waker::wake(&*waker);
         });
@@ -287,6 +323,11 @@ fn offer(app: &Rc<App>, shell: &Rc<Shell>, found: Found) {
     let open: Act = {
         let path = path.clone();
         Rc::new(move |app: &Rc<App>, shell: Option<Rc<Shell>>| {
+            // One file at a time: while another file is read or asked
+            // about, this bar stays and "Open" can be chosen again.
+            if busy(app) {
+                return;
+            }
             dismiss_path(app, &path);
             open(app, shell.as_ref(), &path);
         })
@@ -381,14 +422,26 @@ pub(crate) fn stop(app: &App) {
 
 // ------------------------------------------------------------- "Open"
 
+/// Whether a file is being read for "Open" or its trust question shows.
+fn busy(app: &App) -> bool {
+    let st = &app.project;
+    st.opening.try_borrow().map_or(true, |o| o.is_some())
+        || st.dialog.try_borrow().map_or(true, |d| d.is_some())
+}
+
 /// "Open": the file is read once on a thread of its own; what follows
 /// comes with a wake ([`opened`]). One file at a time.
 fn open(app: &Rc<App>, shell: Option<&Rc<Shell>>, path: &std::path::Path) {
     let st = &app.project;
-    if st.opening.borrow().is_some() || st.dialog.borrow().is_some() {
+    if busy(app) {
         return;
     }
     let Some(folders) = Folders::from_env() else {
+        return banner(app, shell.cloned(), &plan::late_text(path));
+    };
+    // Earlier reads or looks that never answered: this one would not
+    // either.
+    let Some(alive) = Alive::start(&st.threads) else {
         return banner(app, shell.cloned(), &plan::late_text(path));
     };
     let (tx, rx) = mpsc::channel();
@@ -397,12 +450,13 @@ fn open(app: &Rc<App>, shell: Option<&Rc<Shell>>, path: &std::path::Path) {
     let thread = std::thread::Builder::new()
         .name("project-open".to_owned())
         .spawn(move || {
+            let _alive = alive;
             let _ = tx.send(plan::prepare(&file, &folders, &plan::find_on_path));
             Waker::wake(&*waker);
         });
     if let Err(e) = thread {
         complain("the layout file cannot be read", &e);
-        return;
+        return banner(app, shell.cloned(), &plan::late_text(path));
     }
     let token = st.next_token();
     *st.opening.borrow_mut() = Some(Opening {
@@ -596,6 +650,16 @@ fn trust_dialog(parent: &gtk4::Window, summary: &str, answer: TrustAnswer) -> gt
         glib::Propagation::Proceed
     });
     window.add_controller(keys);
+    // A dialog that goes with its parent window gets no close request:
+    // that is Cancel too, and the next "Open" is not held up by it.
+    {
+        let slot = slot.clone();
+        window.connect_destroy(move |_| {
+            if let Some(f) = slot.take() {
+                glib::idle_add_local_once(move || f(false));
+            }
+        });
+    }
     window.connect_close_request(move |_| {
         if let Some(f) = slot.take() {
             glib::idle_add_local_once(move || f(false));
