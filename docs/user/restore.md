@@ -127,7 +127,10 @@ This needs Hyprland 0.56 or newer.
   opened, because Hyprland ends a window's maximised state when another window opens on its
   workspace. Hyprland keeps one maximised window per workspace. If two windows on one
   workspace were maximised, the one that comes back later is maximised and the other is not.
-  That is not counted as a window that did not get its place.
+  That is not counted as a window that did not get its place. When the keyboard focus was on
+  another window of the same workspace, the window that has just been maximised gets the focus,
+  because Hyprland would otherwise leave no window with the focus. Crabitty never changes the
+  workspace you are looking at for this.
 
 A window opens on its own workspace straight away. Before it appears, Crabitty gives it a
 temporary title (the program's name and a random string) and adds a rule to Hyprland that sends
@@ -147,8 +150,9 @@ change `restore.placement` to `"full"` while it runs) are told apart by their ti
 windows with the same title are followed once one of them has been told apart or has closed.
 
 To do this, Crabitty talks to Hyprland through Hyprland's own two sockets in your
-runtime folder. It asks which windows are its own, and it moves only those. It does this only
-with `restore.placement = "full"`, and then only while windows are recorded or while a
+runtime folder. It asks which windows are its own, and it moves only those. Before it maximises
+windows at the end of a restore, it also asks which window has the keyboard focus. It does
+this only with `restore.placement = "full"`, and then only while windows are recorded or while a
 [layout](layouts.md#workspaces-and-monitors) that names a workspace or a monitor is being
 applied.
 

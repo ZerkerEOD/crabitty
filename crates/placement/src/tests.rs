@@ -228,6 +228,8 @@ struct Win {
     title: String,
     /// `fullscreen` in the list: 0 neither, 1 maximised, 2 full screen.
     fullscreen: u8,
+    /// It has the keyboard focus (the answer to `activewindow`).
+    active: bool,
 }
 
 impl Win {
@@ -241,7 +243,13 @@ impl Win {
             size: (1200, 800),
             title: "sh".to_owned(),
             fullscreen: 0,
+            active: false,
         }
+    }
+
+    fn active(mut self) -> Self {
+        self.active = true;
+        self
     }
 
     fn shown(mut self, fullscreen: u8) -> Self {
@@ -272,30 +280,39 @@ impl Win {
     }
 }
 
-/// A window list in the documented shape, with the fields the adapter
-/// reads and some it does not.
+/// One window in the shape of an entry of the window list, with the
+/// fields the adapter reads and some it does not.
+fn entry(w: &Win) -> String {
+    format!(
+        r#"{{"address":"0x{:x}","mapped":true,"hidden":false,"at":[{},{}],"size":[{},{}],"workspace":{{"id":{},"name":"{}"}},"floating":{},"monitor":0,"class":"{APP}","title":{},"initialClass":"{APP}","initialTitle":"sh","pid":{},"xwayland":false,"pinned":false,"fullscreen":{},"fullscreenClient":{},"grouped":[],"tags":[],"swallowing":"0x0","focusHistoryID":0}}"#,
+        w.address,
+        w.at.0,
+        w.at.1,
+        w.size.0,
+        w.size.1,
+        w.workspace.0,
+        w.workspace.1,
+        w.floating,
+        serde_json::to_string(&w.title).unwrap(),
+        w.pid,
+        w.fullscreen,
+        w.fullscreen
+    )
+}
+
+/// A window list in the documented shape.
 fn clients(wins: &[Win]) -> String {
-    let items: Vec<String> = wins
-        .iter()
-        .map(|w| {
-            format!(
-                r#"{{"address":"0x{:x}","mapped":true,"hidden":false,"at":[{},{}],"size":[{},{}],"workspace":{{"id":{},"name":"{}"}},"floating":{},"monitor":0,"class":"{APP}","title":{},"initialClass":"{APP}","initialTitle":"sh","pid":{},"xwayland":false,"pinned":false,"fullscreen":{},"fullscreenClient":{},"grouped":[],"tags":[],"swallowing":"0x0","focusHistoryID":0}}"#,
-                w.address,
-                w.at.0,
-                w.at.1,
-                w.size.0,
-                w.size.1,
-                w.workspace.0,
-                w.workspace.1,
-                w.floating,
-                serde_json::to_string(&w.title).unwrap(),
-                w.pid,
-                w.fullscreen,
-                w.fullscreen
-            )
-        })
-        .collect();
+    let items: Vec<String> = wins.iter().map(entry).collect();
     format!("[{}]", items.join(","))
+}
+
+/// The answer to `activewindow`: the window that has the focus, in the
+/// shape of an entry of the list, or an empty object when none has it
+/// (what Hyprland answers then is not documented).
+fn active_window(wins: &[Win]) -> String {
+    wins.iter()
+        .find(|w| w.active)
+        .map_or_else(|| "{}".to_owned(), entry)
 }
 
 fn opened(address: u64, class: &str) -> String {
@@ -344,6 +361,7 @@ fn world(
     Box::new(move |request| match request {
         "j/version" => text(VERSION_057),
         "j/clients" => text(&clients(&wins)),
+        "j/activewindow" => text(&active_window(&wins)),
         other => on_dispatch(&mut wins, other),
     })
 }
@@ -2223,26 +2241,41 @@ fn a_change_of_focus_reads_the_list_again_only_while_a_window_floats() {
 // ------------------------------------- the state at the end of a run
 
 /// A desktop that maximises the window a `fullscreen` call names, unless
-/// `refuse` says not, and keeps one maximised window per workspace.
+/// `refuse` says not, and keeps one maximised window per workspace. As
+/// measured on Hyprland 0.57.2, maximising a window that does not have
+/// the focus while another window of its workspace has it leaves no
+/// window with the focus; a `focus` call gives the window it names the
+/// focus.
 fn maximises(wins: Vec<Win>, refuse: bool) -> Script {
     world(wins, move |wins, request| {
+        let named = |wins: &[Win]| {
+            wins.iter()
+                .position(|w| request.contains(&format!("address:0x{:x}\"", w.address)))
+        };
         if request.contains("hl.dsp.window.fullscreen") {
             if refuse {
                 return ok();
             }
-            let Some(at) = wins
-                .iter()
-                .position(|w| request.contains(&format!("address:0x{:x}\"", w.address)))
-            else {
+            let Some(at) = named(wins) else {
                 return text("error: no such window");
             };
             let workspace = wins[at].workspace;
+            let had_focus = wins[at].active;
             for w in wins.iter_mut() {
                 if w.workspace == workspace {
                     w.fullscreen = 0;
+                    w.active &= had_focus;
                 }
             }
             wins[at].fullscreen = 1;
+        } else if request.contains("hl.dsp.focus(") {
+            let Some(at) = named(wins) else {
+                return text("error: no such window");
+            };
+            for w in wins.iter_mut() {
+                w.active = false;
+            }
+            wins[at].active = true;
         }
         ok()
     })
@@ -2274,10 +2307,12 @@ fn the_first_of_two_windows_is_maximised_after_the_second_was_answered() {
     assert_eq!(parts, [Part::Applied]);
     let window = format!("\"address:0x{ADDR:x}\"");
     // The list first, then the call, then the list again; all after B.
+    // The active window is read before the call; none is active here.
     assert_eq!(
         fake.requests()[answered..],
         [
             "j/clients".to_owned(),
+            "j/activewindow".to_owned(),
             format!(
                 "/dispatch hl.dsp.window.fullscreen({{ window = {window}, mode = \"maximized\" }})"
             ),
@@ -2366,6 +2401,398 @@ fn of_two_maximised_windows_on_one_workspace_the_later_one_wins() {
     assert_eq!(calls.len(), 2);
     assert!(calls[0].contains(&format!("0x{OTHER:x}")));
     assert!(calls[1].contains(&format!("0x{THIRD:x}")));
+}
+
+// ------------------------- the focus after a maximise at the end of a run
+
+/// A window of another program.
+const FOREIGN: u64 = 0x55d0_c0f0_0d00;
+
+/// The maximise call for the window at `address`.
+fn maximise_call(address: u64) -> String {
+    format!(
+        "/dispatch hl.dsp.window.fullscreen({{ window = \"address:0x{address:x}\", mode = \"maximized\" }})"
+    )
+}
+
+/// The focus call for the window at `address`.
+fn focus_call(address: u64) -> String {
+    format!("/dispatch hl.dsp.focus({{ window = \"address:0x{address:x}\" }})")
+}
+
+fn focus_calls(fake: &Fake) -> Vec<String> {
+    fake.requests()
+        .into_iter()
+        .filter(|r| r.contains("hl.dsp.focus("))
+        .collect()
+}
+
+fn active_reads(fake: &Fake) -> usize {
+    fake.requests()
+        .iter()
+        .filter(|r| *r == "j/activewindow")
+        .count()
+}
+
+/// `inner`, except for the requests `first` answers itself.
+fn answering(
+    mut inner: Script,
+    mut first: impl FnMut(&str) -> Option<Answer> + Send + 'static,
+) -> Script {
+    Box::new(move |request| first(request).unwrap_or_else(|| inner(request)))
+}
+
+/// Binds every window of `ours` (on workspace 1 unless the window says
+/// otherwise) in this order, and says how many requests came before the
+/// states are asked for.
+fn bind_all(
+    fake: &Fake,
+    adapter: &mut Hyprland,
+    ours: &[(u64, i32)],
+) -> (Vec<crate::Handle>, usize) {
+    let handles = ours
+        .iter()
+        .map(|&(address, workspace)| {
+            bind(fake, adapter, address, &want_workspace(workspace)).window
+        })
+        .collect();
+    (handles, fake.requests().len())
+}
+
+#[test]
+fn a_window_maximised_at_the_end_takes_the_focus_from_another_of_its_workspace() {
+    // 24.7: A maximised, B tiled and active on workspace 1.
+    let fake = Fake::start(maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1"),
+            Win::ours(OTHER).on(1, "1").active(),
+        ],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let (h, answered) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 1)]);
+    let parts = adapter.set_states(&[(h[0], Shown::Maximized)]);
+    assert_eq!(parts, [Part::Applied]);
+    // The active window before the call, the focus after the list was
+    // read again.
+    assert_eq!(
+        fake.requests()[answered..],
+        [
+            "j/clients".to_owned(),
+            "j/activewindow".to_owned(),
+            maximise_call(ADDR),
+            "j/clients".to_owned(),
+            focus_call(ADDR),
+        ]
+    );
+}
+
+#[test]
+fn a_window_maximised_at_the_end_that_had_the_focus_is_not_focused_again() {
+    let fake = Fake::start(maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1").active(),
+            Win::ours(OTHER).on(1, "1"),
+        ],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let (h, answered) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 1)]);
+    assert_eq!(
+        adapter.set_states(&[(h[0], Shown::Maximized)]),
+        [Part::Applied]
+    );
+    assert_eq!(
+        fake.requests()[answered..],
+        [
+            "j/clients".to_owned(),
+            "j/activewindow".to_owned(),
+            maximise_call(ADDR),
+            "j/clients".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_window_maximised_on_another_workspace_than_the_active_one_is_not_focused() {
+    // Focusing it would change the workspace in view.
+    let fake = Fake::start(maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1"),
+            Win::ours(OTHER).on(2, "2").active(),
+        ],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let (h, answered) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 2)]);
+    assert_eq!(
+        adapter.set_states(&[(h[0], Shown::Maximized)]),
+        [Part::Applied]
+    );
+    assert_eq!(
+        fake.requests()[answered..],
+        [
+            "j/clients".to_owned(),
+            "j/activewindow".to_owned(),
+            maximise_call(ADDR),
+            "j/clients".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn of_two_windows_maximised_on_two_workspaces_only_the_one_beside_the_active_window_is_focused() {
+    let fake = Fake::start(maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1"),
+            Win::ours(OTHER).on(1, "1").active(),
+            Win::ours(THIRD).on(2, "2"),
+        ],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let (h, answered) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 1), (THIRD, 2)]);
+    let parts = adapter.set_states(&[(h[0], Shown::Maximized), (h[2], Shown::Maximized)]);
+    assert_eq!(parts, [Part::Applied, Part::Applied]);
+    assert_eq!(
+        fake.requests()[answered..],
+        [
+            "j/clients".to_owned(),
+            "j/activewindow".to_owned(),
+            maximise_call(ADDR),
+            maximise_call(THIRD),
+            "j/clients".to_owned(),
+            focus_call(ADDR),
+        ]
+    );
+}
+
+#[test]
+fn the_focus_is_taken_back_from_another_programs_window_on_the_same_workspace() {
+    let fake = Fake::start(maximises(
+        vec![
+            Win::ours(FOREIGN).of(999).on(1, "1").active(),
+            Win::ours(ADDR).on(1, "1"),
+        ],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let (h, answered) = bind_all(&fake, &mut adapter, &[(ADDR, 1)]);
+    assert_eq!(
+        adapter.set_states(&[(h[0], Shown::Maximized)]),
+        [Part::Applied]
+    );
+    assert_eq!(
+        fake.requests()[answered..],
+        [
+            "j/clients".to_owned(),
+            "j/activewindow".to_owned(),
+            maximise_call(ADDR),
+            "j/clients".to_owned(),
+            focus_call(ADDR),
+        ]
+    );
+}
+
+#[test]
+fn no_window_active_or_an_answer_that_names_none_gives_no_focus() {
+    // What Hyprland answers with no window active is not documented: an
+    // empty object, nothing, text, a broken object, a list, an object
+    // without an address.
+    for answer in [
+        None,
+        Some(""),
+        Some("Invalid"),
+        Some("{\"address\": \"0x55d0c0ffee00\""),
+        Some("[]"),
+        Some("{\"address\": \"0x0\", \"workspace\": {\"id\": 1, \"name\": \"1\"}}"),
+        Some("{\"workspace\": {\"id\": 1, \"name\": \"1\"}}"),
+    ] {
+        let inner = maximises(
+            vec![Win::ours(ADDR).on(1, "1"), Win::ours(OTHER).on(1, "1")],
+            false,
+        );
+        let fake = Fake::start(answering(inner, move |request| {
+            answer.filter(|_| request == "j/activewindow").map(text)
+        }));
+        let mut adapter = fake.connect();
+        let (h, _) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 1)]);
+        assert_eq!(
+            adapter.set_states(&[(h[0], Shown::Maximized)]),
+            [Part::Applied],
+            "{answer:?}"
+        );
+        assert_eq!(active_reads(&fake), 1, "{answer:?}");
+        assert_eq!(fullscreen_calls(&fake), 1, "{answer:?}");
+        assert!(focus_calls(&fake).is_empty(), "{answer:?}");
+        // An answer that is not the documented shape is no failure of the
+        // adapter: it still takes requests.
+        assert_ne!(adapter.caps(), Caps::NONE, "{answer:?}");
+    }
+}
+
+#[test]
+fn a_window_maximised_already_needs_neither_the_active_window_nor_the_focus() {
+    let fake = Fake::start(maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1").shown(1),
+            Win::ours(OTHER).on(1, "1").active(),
+        ],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let (h, answered) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 1)]);
+    assert_eq!(
+        adapter.set_states(&[(h[0], Shown::Maximized)]),
+        [Part::Applied]
+    );
+    assert_eq!(fake.requests()[answered..], ["j/clients".to_owned()]);
+}
+
+#[test]
+fn a_maximise_that_is_refused_or_not_shown_gives_no_focus() {
+    // Taken, but the list does not show the window maximised after it.
+    let fake = Fake::start(maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1"),
+            Win::ours(OTHER).on(1, "1").active(),
+        ],
+        true,
+    ));
+    let mut adapter = fake.connect();
+    let (h, answered) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 1)]);
+    assert_eq!(
+        adapter.set_states(&[(h[0], Shown::Maximized)]),
+        [Part::Failed]
+    );
+    assert_eq!(
+        fake.requests()[answered..],
+        [
+            "j/clients".to_owned(),
+            "j/activewindow".to_owned(),
+            maximise_call(ADDR),
+            "j/clients".to_owned(),
+        ]
+    );
+
+    // Refused by the desktop.
+    let inner = maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1"),
+            Win::ours(OTHER).on(1, "1").active(),
+        ],
+        false,
+    );
+    let fake = Fake::start(answering(inner, |request| {
+        request
+            .contains("hl.dsp.window.fullscreen")
+            .then(|| text("error: not now"))
+    }));
+    let mut adapter = fake.connect();
+    let (h, answered) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 1)]);
+    assert_eq!(
+        adapter.set_states(&[(h[0], Shown::Maximized)]),
+        [Part::Failed]
+    );
+    assert_eq!(
+        fake.requests()[answered..],
+        [
+            "j/clients".to_owned(),
+            "j/activewindow".to_owned(),
+            maximise_call(ADDR),
+        ]
+    );
+}
+
+#[test]
+fn a_refused_focus_call_leaves_the_state_applied() {
+    let inner = maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1"),
+            Win::ours(OTHER).on(1, "1").active(),
+        ],
+        false,
+    );
+    let fake = Fake::start(answering(inner, |request| {
+        request
+            .contains("hl.dsp.focus(")
+            .then(|| text("error: not now"))
+    }));
+    let mut adapter = fake.connect();
+    let (h, _) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 1)]);
+    assert_eq!(
+        adapter.set_states(&[(h[0], Shown::Maximized)]),
+        [Part::Applied]
+    );
+    assert_eq!(focus_calls(&fake), [focus_call(ADDR)]);
+    assert_ne!(adapter.caps(), Caps::NONE);
+    // The shell is still told that the window is maximised.
+    let got = adapter.poll();
+    assert!(
+        matches!(
+            &got[..],
+            [Change { window, what: What::Moved(f) }]
+                if *window == h[0] && f.state == Some(Shown::Maximized)
+        ),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_list_that_cannot_be_read_after_the_maximise_gives_no_focus() {
+    let inner = maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1"),
+            Win::ours(OTHER).on(1, "1").active(),
+        ],
+        false,
+    );
+    let mut called = false;
+    let fake = Fake::start(answering(inner, move |request| {
+        called |= request.contains("hl.dsp.window.fullscreen");
+        (called && request == "j/clients").then(|| text("not a list"))
+    }));
+    let mut adapter = fake.connect();
+    let (h, answered) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 1)]);
+    // The part keeps the word of the call, as before.
+    assert_eq!(
+        adapter.set_states(&[(h[0], Shown::Maximized)]),
+        [Part::Applied]
+    );
+    assert_eq!(
+        fake.requests()[answered..],
+        [
+            "j/clients".to_owned(),
+            "j/activewindow".to_owned(),
+            maximise_call(ADDR),
+            "j/clients".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn nothing_to_maximise_reads_no_active_window() {
+    let fake = Fake::start(maximises(
+        vec![
+            Win::ours(ADDR).on(1, "1"),
+            Win::ours(OTHER).on(1, "1").active(),
+        ],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let (h, answered) = bind_all(&fake, &mut adapter, &[(ADDR, 1), (OTHER, 1)]);
+    assert_eq!(
+        adapter.set_states(&[(h[0], Shown::Normal), (h[1], Shown::Fullscreen)]),
+        [Part::NotAsked, Part::NotAsked]
+    );
+    assert!(adapter.set_states(&[]).is_empty());
+    assert!(
+        fake.requests()[answered..].iter().all(|r| r == "j/clients"),
+        "{:?}",
+        &fake.requests()[answered..]
+    );
+    assert_eq!(active_reads(&fake), 0);
+    assert!(focus_calls(&fake).is_empty());
 }
 
 #[test]
