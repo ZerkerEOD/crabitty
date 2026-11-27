@@ -123,13 +123,19 @@ fn an_owners_window_gets_the_list_of_programs_and_disconnects_one() {
     assert_eq!(listed[0].label, "build watcher");
     assert!(listed[0].rights.has(Rights::WRITE));
     // Disconnect: the daemon closes the program's connection, and the list
-    // is empty again.
+    // is empty again (the daemon sends the new list before its answer, so
+    // the two are waited for in either order).
     assert!(link.control_kick(id));
+    let mut emptied = false;
     let outcome = until(
         &*link,
         &mut backlog,
-        "the disconnect's outcome",
+        "the disconnect's outcome and the empty list",
         |u| match u {
+            SessionUpdate::Controls(l) if l.is_empty() => {
+                emptied = true;
+                None
+            }
             SessionUpdate::ControlKicked { control, outcome } if *control == id => {
                 Some(outcome.clone())
             }
@@ -137,14 +143,16 @@ fn an_owners_window_gets_the_list_of_programs_and_disconnects_one() {
         },
     );
     assert_eq!(outcome, KickOutcome::Done);
+    if !emptied {
+        until(&*link, &mut backlog, "the list empty again", |u| match u {
+            SessionUpdate::Controls(l) if l.is_empty() => Some(()),
+            _ => None,
+        });
+    }
     match prog.expect("the program is told", |m| {
         matches!(m, ControlMsg::Bye { .. })
     }) {
         ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::Kicked),
         other => panic!("{other:?}"),
     }
-    until(&*link, &mut backlog, "the list empty again", |u| match u {
-        SessionUpdate::Controls(l) if l.is_empty() => Some(()),
-        _ => None,
-    });
 }
