@@ -11,6 +11,8 @@ publish.workspace = true
 # Every dependency is already in the workspace graph (ADR 0108).
 [dependencies]
 crabitty-brand = { version = "0.0.0", path = "../brand" }
+# Civil time and time zones (spec 12.1, 13.1), re-exported as `time`.
+crabitty-civil-time = { version = "0.0.0", path = "../civil-time" }
 serde.workspace = true
 # The event envelope's stable external form (spec 12.1). MIT OR Apache-2.0.
 # `float_roundtrip`: numbers in `data` parse exactly, so an event's JSON is

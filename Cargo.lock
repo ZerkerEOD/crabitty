@@ -567,6 +567,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabitty-civil-time"
+version = "0.0.0"
+
+[[package]]
 name = "crabitty-config"
 version = "0.0.0"
 dependencies = [
@@ -588,6 +592,7 @@ name = "crabitty-core"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-civil-time",
  "crabitty-config",
  "crabitty-image",
  "crabitty-ipc",
@@ -795,6 +800,7 @@ name = "crabitty-notify"
 version = "0.0.0"
 dependencies = [
  "crabitty-brand",
+ "crabitty-civil-time",
  "getrandom 0.2.17",
  "regex",
  "serde",

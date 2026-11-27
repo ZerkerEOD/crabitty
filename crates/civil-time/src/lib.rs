@@ -7,7 +7,14 @@
 //! environment variable and the footer of a TZif file) or a TZif file
 //! (RFC 8536, the format of `/etc/localtime` and the zoneinfo database).
 //! [`Zone::local`] reads the system's zone on Unix; on Windows it is UTC
-//! until the shell injects a zone (`RuleSet::set_zone`).
+//! until the shell injects a zone (`RuleSet::set_zone` of the notify
+//! crate). [`Zone::try_local`] says when no zone could be read.
+//!
+//! The notify crate re-exports this crate as its `time` module; the core
+//! uses it for the times a person reads, without linking the notify crate
+//! (which the core and the Linux launcher never link).
+
+#![forbid(unsafe_code)]
 
 use std::sync::{Arc, OnceLock};
 
@@ -467,6 +474,13 @@ impl Zone {
     /// else UTC. Windows: UTC (the Windows shell injects the zone).
     #[must_use]
     pub fn local() -> Self {
+        Self::try_local().unwrap_or_else(Self::utc)
+    }
+
+    /// [`Zone::local`], or `None` when no zone could be read (on Windows,
+    /// always), so that a caller can say the time it shows is UTC.
+    #[must_use]
+    pub fn try_local() -> Option<Self> {
         #[cfg(unix)]
         {
             let read =
@@ -476,7 +490,7 @@ impl Zone {
             {
                 let tz = tz.strip_prefix(':').unwrap_or(&tz);
                 if let Some(z) = Self::from_posix(tz) {
-                    return z;
+                    return Some(z);
                 }
                 let path = if tz.starts_with('/') {
                     std::path::PathBuf::from(tz)
@@ -486,14 +500,14 @@ impl Zone {
                 if !tz.split('/').any(|c| c == "..")
                     && let Some(z) = read(&path)
                 {
-                    return z;
+                    return Some(z);
                 }
             }
             if let Some(z) = read(std::path::Path::new("/etc/localtime")) {
-                return z;
+                return Some(z);
             }
         }
-        Self::utc()
+        None
     }
 
     /// The process-wide local zone, read once.
@@ -501,6 +515,15 @@ impl Zone {
     pub fn local_shared() -> Arc<Self> {
         static LOCAL: OnceLock<Arc<Zone>> = OnceLock::new();
         LOCAL.get_or_init(|| Arc::new(Self::local())).clone()
+    }
+
+    /// [`Zone::try_local`] for the whole process, read once.
+    #[must_use]
+    pub fn try_local_shared() -> Option<Arc<Self>> {
+        static LOCAL: OnceLock<Option<Arc<Zone>>> = OnceLock::new();
+        LOCAL
+            .get_or_init(|| Self::try_local().map(Arc::new))
+            .clone()
     }
 
     /// Offset east of UTC in seconds at the UTC instant `t` (seconds).
