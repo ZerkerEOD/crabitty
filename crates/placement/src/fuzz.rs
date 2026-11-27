@@ -77,6 +77,17 @@ pub fn placement_reply(data: &[u8]) {
         }
     }
     let _ = reply::version(rest);
+    if let Ok(Some(active)) = reply::active(rest) {
+        assert!(
+            rest.len() <= crate::MAX_REPLY_BYTES,
+            "an accepted reply is small"
+        );
+        assert_ne!(active.address, 0, "an address");
+        if let Some(ws) = &active.workspace {
+            assert!(crate::names::name_ok(&ws.name), "a workspace name");
+            assert!(ws.number.is_none_or(|n| n >= 1), "a workspace number");
+        }
+    }
     if let Ok(text) = std::str::from_utf8(rest) {
         let _ = reply::address(text);
         let _ = reply::parse_version(text);
@@ -109,6 +120,7 @@ mod tests {
             b"\x00[{\"address\": \"0x1\", \"pid\": 1, \"at\": [1e400, -1e400], \"size\": [-1, 99999999999999999999]}]",
             b"\x00[{\"pid\": 1, \"address\": \"0xffffffffffffffffff\"}]",
             b"\x00{\"version\": \"0.57.2\"}",
+            b"\x00{\"address\": \"0x1\", \"pid\": 9, \"title\": \"t\", \"workspace\": {\"id\": -98, \"name\": \"special:pad\"}}",
             b"\x00openwindow>>1,2,3,4\nmovewindowv2>>1,2,3\nclosewindow>>1\nchangefloatingmode>>1,1",
             b"\x00openwindow>>,,,\nmovewindowv2>>,,\n>>\n>>>>",
             b"\x00[{\"pid\": 1, \"address\": \"\\ud800\"}]",

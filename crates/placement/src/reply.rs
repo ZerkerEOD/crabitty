@@ -458,16 +458,7 @@ impl Entry {
             return None;
         }
         let address = address(&self.address.text()?)?;
-        let workspace = match self.workspace {
-            Small::Named {
-                id,
-                name: Some(name),
-            } if name_ok(&name) => Some(Workspace {
-                name,
-                number: id.and_then(|n| i32::try_from(n).ok()).filter(|n| *n >= 1),
-            }),
-            _ => None,
-        };
+        let workspace = workspace(self.workspace);
         let floating = match self.floating {
             Small::Bool(b) => Some(b),
             _ => None,
@@ -499,6 +490,21 @@ impl Entry {
                 state: shown(&self.fullscreen),
             },
         })
+    }
+}
+
+/// A window's `workspace` value: an object with a name that may be kept,
+/// and its number when that is 1 or more. Anything else is not known.
+fn workspace(value: Small) -> Option<Workspace> {
+    match value {
+        Small::Named {
+            id,
+            name: Some(name),
+        } if name_ok(&name) => Some(Workspace {
+            name,
+            number: id.and_then(|n| i32::try_from(n).ok()).filter(|n| *n >= 1),
+        }),
+        _ => None,
     }
 }
 
@@ -559,6 +565,73 @@ pub fn clients(bytes: &[u8], pid: u32) -> Result<Vec<Client>, PlaceError> {
         .map_err(|_| PlaceError::Malformed)?;
     de.end().map_err(|_| PlaceError::Malformed)?;
     Ok(out)
+}
+
+/// The window that has the keyboard focus, as the desktop describes it.
+/// It may be another program's window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Active {
+    /// Its address.
+    pub address: u64,
+    /// Its workspace, when that is known and its name may be kept.
+    pub workspace: Option<Workspace>,
+}
+
+/// The two values of the active window that are looked at. Every other
+/// value, the title among them, is skipped without being stored: the
+/// window may be another program's.
+#[derive(Default)]
+struct ActiveEntry {
+    address: Small,
+    workspace: Small,
+}
+
+impl<'de> Deserialize<'de> for ActiveEntry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ActiveEntry;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ActiveEntry, A::Error> {
+                let mut e = ActiveEntry::default();
+                while let Some(key) = map.next_key::<Key>()? {
+                    match key {
+                        Key::Address => e.address = map.next_value::<Small>()?,
+                        Key::Workspace => e.workspace = map.next_value::<Small>()?,
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(e)
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+/// The active window in an active window report (Hyprland: the reply to
+/// `activewindow` with JSON output). `None` when the report names no
+/// window: an object without an address that can be read.
+///
+/// # Errors
+///
+/// As [`clients`]; also [`PlaceError::Malformed`] when the reply is not
+/// one object.
+pub fn active(bytes: &[u8]) -> Result<Option<Active>, PlaceError> {
+    check(bytes)?;
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let entry = ActiveEntry::deserialize(&mut de).map_err(|_| PlaceError::Malformed)?;
+    de.end().map_err(|_| PlaceError::Malformed)?;
+    let Some(address) = entry.address.text().and_then(|a| address(&a)) else {
+        return Ok(None);
+    };
+    Ok(Some(Active {
+        address,
+        workspace: workspace(entry.workspace),
+    }))
 }
 
 /// The version in a version report (Hyprland: the reply to `version` with
@@ -791,6 +864,117 @@ mod tests {
             clients(long.as_bytes(), PID).unwrap()[0].facts.workspace,
             None
         );
+    }
+
+    #[test]
+    fn the_active_window_is_read_by_its_address_and_workspace() {
+        // Another program's window: no process filter, the title not kept.
+        let reply = br#"{"address": "0x55d4c0ffee00", "mapped": true, "hidden": false,
+            "at": [0, 0], "size": [800, 600], "workspace": {"id": 3, "name": "3"},
+            "floating": false, "monitor": 0, "class": "another.program",
+            "title": "a secret title", "pid": 999, "fullscreen": 0,
+            "grouped": [], "tags": [], "focusHistoryID": 0}"#;
+        assert_eq!(
+            active(reply),
+            Ok(Some(Active {
+                address: 0x55d4_c0ff_ee00,
+                workspace: ws("3", Some(3)),
+            }))
+        );
+        let named = br#"{"workspace": {"id": -98, "name": "special:pad"}, "address": "0x10"}"#;
+        assert_eq!(
+            active(named),
+            Ok(Some(Active {
+                address: 0x10,
+                workspace: ws("special:pad", None),
+            }))
+        );
+    }
+
+    #[test]
+    fn an_active_window_report_without_an_address_names_no_window() {
+        for none in [
+            &b"{}"[..],
+            b" { } ",
+            b"{\"address\": \"\"}",
+            b"{\"address\": \"0x0\"}",
+            b"{\"address\": 16, \"workspace\": {\"id\": 1, \"name\": \"1\"}}",
+            b"{\"address\": \"0xzz\"}",
+            b"{\"address\": null}",
+            b"{\"title\": \"x\", \"workspace\": {\"id\": 1, \"name\": \"1\"}}",
+        ] {
+            assert_eq!(
+                active(none),
+                Ok(None),
+                "{:?}",
+                String::from_utf8_lossy(none)
+            );
+        }
+    }
+
+    #[test]
+    fn an_active_window_without_a_workspace_that_can_be_kept_has_none() {
+        for reply in [
+            &br#"{"address": "0x10"}"#[..],
+            br#"{"address": "0x10", "workspace": "1"}"#,
+            br#"{"address": "0x10", "workspace": {"id": 1}}"#,
+            br#"{"address": "0x10", "workspace": {"id": "1", "name": 1}}"#,
+            br#"{"address": "0x10", "workspace": {"id": 1, "name": "has space"}}"#,
+            br#"{"address": "0x10", "workspace": null}"#,
+        ] {
+            assert_eq!(
+                active(reply),
+                Ok(Some(Active {
+                    address: 0x10,
+                    workspace: None
+                })),
+                "{:?}",
+                String::from_utf8_lossy(reply)
+            );
+        }
+        // A number below 1 is no number; the name is kept.
+        assert_eq!(
+            active(br#"{"address": "0x10", "workspace": {"id": 0, "name": "mail"}}"#),
+            Ok(Some(Active {
+                address: 0x10,
+                workspace: ws("mail", None)
+            }))
+        );
+    }
+
+    #[test]
+    fn an_active_window_report_that_is_not_one_object_is_refused() {
+        for bad in [
+            &b""[..],
+            b"ok",
+            b"Invalid",
+            b"[]",
+            b"[{\"address\": \"0x10\"}]",
+            b"\"0x10\"",
+            b"null",
+            b"{\"address\": \"0x10\"",
+            b"{\"address\": \"0x10\"} {}",
+            b"{\"address\": \"0x10\",}",
+        ] {
+            assert_eq!(
+                active(bad),
+                Err(PlaceError::Malformed),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        let mut deep = String::from("{\"address\": \"0x10\", \"x\": ");
+        deep.push_str(&"[".repeat(40));
+        deep.push_str(&"]".repeat(40));
+        deep.push('}');
+        assert_eq!(active(deep.as_bytes()), Err(PlaceError::Malformed));
+        let mut large = vec![b' '; MAX_REPLY_BYTES - 1];
+        large[0] = b'{';
+        large.push(b'}');
+        assert_eq!(large.len(), MAX_REPLY_BYTES);
+        assert_eq!(active(&large), Ok(None));
+        large.insert(1, b' ');
+        assert_eq!(active(&large), Err(PlaceError::TooLarge));
     }
 
     #[test]
