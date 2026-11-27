@@ -116,13 +116,14 @@ pub enum QuitPlan {
 #[must_use]
 pub fn quit_plan(windows: &[CloseState]) -> QuitPlan {
     if windows.iter().any(|w| w.step == Step::Ask) {
-        // The question is about the windows that would ask (and those
-        // that cannot be detached); the others take their quiet path.
-        let asked: Vec<CloseState> = windows.iter().filter(|w| w.asked()).cloned().collect();
+        // The question is about the windows that the answer decides; the
+        // others take their quiet path.
+        let (asked, quiet): (Vec<CloseState>, Vec<CloseState>) =
+            windows.iter().cloned().partition(CloseState::asked);
         return QuitPlan::Ask(if windows.len() == 1 {
             prompt(&asked, false)
         } else {
-            several(windows.len(), &asked)
+            several(&asked, &quiet)
         });
     }
     let asking: Vec<&CloseState> = windows.iter().filter(|w| w.step == Step::Confirm).collect();
@@ -137,10 +138,13 @@ pub fn quit_plan(windows: &[CloseState]) -> QuitPlan {
 }
 
 impl CloseState {
-    /// The window is named in a question for several windows: it would
-    /// ask itself, or it cannot be detached and its programs end.
+    /// The window is named in a question for several windows: the answer
+    /// decides what happens to it, or it cannot be detached and its
+    /// programs end. Not named: a window that ends with nothing running
+    /// or that lets go of its session whatever the answer
+    /// ([`TerminalWindow::quit_close`] has the same rule).
     fn asked(&self) -> bool {
-        matches!(self.step, Step::Ask | Step::Confirm) || (self.live && !self.detaches)
+        !matches!(self.step, Step::End | Step::Leave) || (self.live && !self.detaches)
     }
 }
 
@@ -243,7 +247,7 @@ fn prompt(windows: &[CloseState], field: bool) -> ClosePrompt {
                 come_back(&w.attach)
             ),
         ),
-        _ => return several(windows.len(), windows),
+        _ => return several(windows, &[]),
     };
     ClosePrompt {
         title,
@@ -257,10 +261,12 @@ fn prompt(windows: &[CloseState], field: bool) -> ClosePrompt {
     }
 }
 
-/// The three-way question when `total` windows close: it names the
-/// windows `asked` ([`CloseState::asked`]); the others have nothing
-/// running and close quietly.
-fn several(total: usize, windows: &[CloseState]) -> ClosePrompt {
+/// The three-way question when several windows close: it names the
+/// windows `windows` ([`CloseState::asked`]). The windows `quiet` close
+/// whatever the answer: an ordinary one in which nothing runs ends, and
+/// one that shows a session lets go of it.
+fn several(windows: &[CloseState], quiet: &[CloseState]) -> ClosePrompt {
+    let total = windows.len() + quiet.len();
     let names: Vec<&str> = windows
         .iter()
         .filter(|w| w.detaches)
@@ -294,17 +300,7 @@ fn several(total: usize, windows: &[CloseState]) -> ClosePrompt {
             }
         ));
     }
-    let quiet = total.saturating_sub(windows.len());
-    if quiet == 1 {
-        detail.push_str(
-            " Nothing runs in the other window: it closes, and a session it shows keeps running.",
-        );
-    } else if quiet > 1 {
-        detail.push_str(&format!(
-            " Nothing runs in the other {quiet} windows: they close, and the sessions they show \
-             keep running."
-        ));
-    }
+    detail.push_str(&quiet_text(quiet));
     ClosePrompt {
         title: format!("Close all {total} windows?"),
         detail,
@@ -314,6 +310,34 @@ fn several(total: usize, windows: &[CloseState]) -> ClosePrompt {
         name: None,
         name_label: "Session name".into(),
         name_rule: NAME_RULE.into(),
+    }
+}
+
+/// What the question for several windows says of those it does not name
+/// (`quiet`), with a space in front; empty when there are none. It never
+/// says that nothing runs in a window that shows a session: such a
+/// window also lets go while a program runs (a session it may not end).
+fn quiet_text(quiet: &[CloseState]) -> String {
+    let n = quiet.len();
+    let shown = quiet.iter().filter(|w| w.session).count();
+    if n == 0 {
+        String::new()
+    } else if shown == 0 && n == 1 {
+        " Nothing runs in the other window: it closes.".into()
+    } else if shown == 0 {
+        format!(" Nothing runs in the other {n} windows: they close.")
+    } else if n == 1 {
+        " The other window shows a session: the window closes and the session keeps running.".into()
+    } else if shown == n {
+        format!(
+            " The other {n} windows show sessions: the windows close and the sessions keep \
+             running."
+        )
+    } else {
+        format!(
+            " The other {n} windows close: nothing runs in the ordinary ones, and the sessions \
+             that the others show keep running."
+        )
     }
 }
 

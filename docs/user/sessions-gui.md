@@ -109,16 +109,16 @@ on_close = "ask"      # "ask", "detach" or "close"
 | `detach` | keeps its programs running, without a question, also when nothing is running |
 | `close` | ends its programs, and the session of a session window, without a question |
 
-An idle window is no longer asked about: closing an ordinary window where nothing is running ends
-its shells and what they showed without a question. To be asked every time, set
+An idle window is not asked about: closing an ordinary window where nothing is running ends its
+shells and what they showed without a question. To be asked every time, set
 `tabs.confirm_close = "always"`; the question then comes even when nothing is running. In a
 session window a program that started a fraction of a second before you close may not be known
 yet; the window then detaches, and the program keeps running in the session.
 
 "Quit" (`quit`, no key by default) closes every window and asks once, about the windows where
-something is running. The other windows close as they would on their own: an ordinary window
-ends its shells and a session window detaches, whatever you answer. When nothing is running
-anywhere, nothing is asked.
+something is running. The other windows close as they would on their own, whatever you answer: an
+ordinary window where nothing is running ends its shells, and a window that shows a session
+detaches. The question says so. When nothing is running anywhere, nothing is asked.
 
 Where the programs cannot be kept, there is no Detach: the window asks "Close this window?"
 only when a program is still running (`tabs.confirm_close`), as before. That is the case on

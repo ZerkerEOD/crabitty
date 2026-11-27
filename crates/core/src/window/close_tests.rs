@@ -718,19 +718,51 @@ fn windows_with_nothing_running_are_left_out_of_the_question() {
         format!(
             "A program is still running in 1 of these windows. Detach keeps the programs \
              running in the session: \"api\". To come back, run {BIN} attach -t NAME, or \
-             choose Sessions\u{2026} in the new-tab menu. Close ends the programs. Nothing runs \
-             in the other 2 windows: they close, and the sessions they show keep running."
+             choose Sessions\u{2026} in the new-tab menu. Close ends the programs. The other 2 \
+             windows close: nothing runs in the ordinary ones, and the sessions that the others \
+             show keep running."
         )
     );
-    let QuitPlan::Ask(p) = quit_plan(&[busy, idle.clone()]) else {
+    let ends = |all: &[CloseState], end: &str| {
+        let QuitPlan::Ask(p) = quit_plan(all) else {
+            panic!("a question")
+        };
+        assert!(p.detail.ends_with(end), "{}", p.detail);
+    };
+    ends(
+        &[busy.clone(), idle.clone()],
+        " Close ends the programs. Nothing runs in the other window: it closes.",
+    );
+    ends(
+        &[busy.clone(), idle.clone(), idle.clone()],
+        " Nothing runs in the other 2 windows: they close.",
+    );
+    // A window that shows a session is never said to be idle: one that
+    // may not end its session lets go of it while a program runs.
+    ends(
+        &[busy.clone(), idle_session.clone()],
+        " The other window shows a session: the window closes and the session keeps running.",
+    );
+    ends(
+        &[busy.clone(), idle_session.clone(), idle_session.clone()],
+        " The other 2 windows show sessions: the windows close and the sessions keep running.",
+    );
+    // A window that the answer decides is named, whatever its own step:
+    // with a stored detach, a window whose hand-over failed asks, and
+    // Close would end the programs of the others too.
+    let mut kept = state(Step::HandOver, false, true, true, "docs");
+    kept.running = true;
+    let moving = state(Step::Wait, false, true, true, "mail");
+    let QuitPlan::Ask(p) = quit_plan(&[busy.clone(), kept, moving]) else {
         panic!("a question")
     };
-    assert!(
-        p.detail.ends_with(
-            " Nothing runs in the other window: it closes, and a session it shows keeps running."
-        ),
-        "{}",
-        p.detail
+    assert_eq!(
+        p.detail,
+        format!(
+            "A program is still running in 2 of these windows. Detach keeps the programs \
+             running in the sessions: \"api\", \"docs\", \"mail\". To come back, run {BIN} attach \
+             -t NAME, or choose Sessions\u{2026} in the new-tab menu. Close ends the programs."
+        )
     );
     // Nothing runs anywhere: nothing is asked.
     assert_eq!(quit_plan(&[idle, idle_session]), QuitPlan::Close);
@@ -1109,10 +1141,8 @@ mod handover {
                 p.detail
             );
             assert!(
-                p.detail.ends_with(
-                    " Nothing runs in the other window: it closes, and a session it shows \
-                     keeps running."
-                ),
+                p.detail
+                    .ends_with(" Nothing runs in the other window: it closes."),
                 "{}",
                 p.detail
             );
