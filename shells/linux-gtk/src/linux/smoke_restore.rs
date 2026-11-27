@@ -17,7 +17,12 @@
 //!   reports them: tabs, splits, folders, every process below this one;
 //! - `ask`: waits for the question, reports that nothing came back yet
 //!   and answers with `SMOKE_ANSWER` (`restore`, `later`, `never`);
-//! - `off`: reports that nothing came back and no record is left.
+//! - `off`: reports that nothing came back and no record of an earlier
+//!   run is left.
+//!
+//! A run ends by closing its windows one by one, which keeps no record,
+//! or with `SMOKE_LEAVE=quit` by quitting, which keeps its windows in a
+//! record with the mark of a quit.
 //!
 //! `placement` adds a desktop that takes requests: a pretend Hyprland on
 //! two sockets inside the test's own runtime folder ([`Desk`]). It keeps
@@ -40,10 +45,12 @@ use std::time::{Duration, Instant};
 
 use crabitty_brand::APP_ID;
 use crabitty_config::ActionRef;
-use crabitty_core::LaunchOptions;
 use crabitty_core::layout::{Axis, Node, PaneId};
 use crabitty_core::window_registry::{Desktop, Document, WindowKind, WindowRecord, decode, store};
-use crabitty_core::window_restore::{OFFER_LATER, OFFER_NEVER, OFFER_RESTORE};
+use crabitty_core::window_restore::{
+    OFFER_LATER, OFFER_NEVER, OFFER_NEVER_CRASH, OFFER_NEVER_QUIT, OFFER_RESTORE,
+};
+use crabitty_core::{CloseChoice, LaunchOptions};
 use gtk4::prelude::*;
 
 use super::super::app::App;
@@ -321,6 +328,7 @@ fn say_pane_notes(app: &App, places: &Places, lines: &Lines) {
     }
 }
 
+/// Closes every window as a person closing them one by one does.
 fn quit(app: &App) {
     for s in app.shells() {
         s.with_term(|t, host| {
@@ -1332,6 +1340,15 @@ impl Run {
     }
 
     fn leave(&self) {
+        if std::env::var("SMOKE_LEAVE").is_ok_and(|v| v == "quit") {
+            // As after the answer Close to the question of the quit
+            // action: the windows open now stay in the record.
+            self.say("exiting", "quit");
+            for s in self.app.shells() {
+                s.with_term(|t, host| t.quit_close(host, Some(CloseChoice::Close)));
+            }
+            return;
+        }
         self.say("exiting", "");
         quit(&self.app);
     }
@@ -1396,11 +1413,16 @@ impl Run {
         );
         let label = match answer.as_str() {
             "restore" => OFFER_RESTORE,
-            "never" => OFFER_NEVER,
+            // The third button says which key it turns off.
+            "never" => [OFFER_NEVER_CRASH, OFFER_NEVER_QUIT, OFFER_NEVER]
+                .into_iter()
+                .find(|l| find_button(&offer, l).is_some())
+                .unwrap_or(OFFER_NEVER),
             _ => OFFER_LATER,
         };
         let button = find_button(&offer, label);
         self.say("answer", format!("{label:?} found={}", button.is_some()));
+        let before = self.setting();
         if let Some(b) = button {
             b.emit_clicked();
         }
@@ -1410,11 +1432,11 @@ impl Run {
                 self.report_and_leave().await;
             }
             "never" => {
-                let gone = wait(patient(10), || on_disk(&self.places).is_empty()).await;
+                let gone = wait(patient(10), || others(&self.app, &self.places).0 == 0).await;
                 self.say("records_gone", gone);
                 // The file was written; the running configuration follows
                 // when the file is read again.
-                wait(patient(10), || self.setting() == "Off").await;
+                wait(patient(10), || self.setting() != before).await;
                 self.after_answer();
             }
             _ => {
@@ -1425,11 +1447,12 @@ impl Run {
         }
     }
 
-    /// `restore.windows` in the configuration in force.
+    /// `restore.after_crash` and `restore.after_quit` in the
+    /// configuration in force.
     fn setting(&self) -> String {
         self.app
             .config_in_force()
-            .map(|c| format!("{:?}", c.restore.windows))
+            .map(|c| format!("{:?} {:?}", c.restore.after_crash, c.restore.after_quit))
             .unwrap_or_default()
     }
 
@@ -1451,13 +1474,14 @@ impl Run {
         self.leave();
     }
 
-    /// A start with the setting off: nothing comes back and the records
-    /// of earlier runs are removed.
+    /// A start whose key for the records there is off: nothing comes back
+    /// and the records of earlier runs are removed.
     async fn off(&self) {
         let prompt = wait(patient(10), || all_at_prompt(&self.app)).await;
         self.say("prompt", prompt);
-        let gone = wait(patient(10), || on_disk(&self.places).is_empty()).await;
+        let gone = wait(patient(10), || others(&self.app, &self.places).0 == 0).await;
         self.say("records_gone", gone);
+        self.say("setting", self.setting());
         self.say(
             "after",
             format!(

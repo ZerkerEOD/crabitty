@@ -21,13 +21,15 @@ use std::time::Duration;
 
 use crabitty_config::Config;
 use crabitty_config::edit::Edit;
-use crabitty_config::model::{RestorePlacement, RestoreWindows};
+use crabitty_config::model::RestorePlacement;
 use crabitty_core::instance::WindowRequest;
 use crabitty_core::launch::SessionWindow;
 use crabitty_core::session::SessionInfo;
 use crabitty_core::window_registry::store::Orphan;
 use crabitty_core::window_registry::{Recorder, Recording, WindowKind, WindowRecord, WindowState};
-use crabitty_core::window_restore::{self as plan, AtStart, Note, Run, Step};
+use crabitty_core::window_restore::{
+    self as plan, AtStart, Note, Policy, Question, Reading, Run, Step,
+};
 use crabitty_core::{LaunchOptions, Waker};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
@@ -66,9 +68,12 @@ enum After {
 pub(crate) struct Start {
     /// Restore and the record play no part in this process.
     inert: bool,
-    key: RestoreWindows,
+    policy: Policy,
     after: After,
     begun: Option<(Run, Vec<Orphan>)>,
+    /// Records were left to ask about when the restore that began is
+    /// over.
+    offer_after: bool,
     /// The first window is built from this record instead of starting
     /// the program a start would.
     pub(crate) first: Option<WindowRecord>,
@@ -79,9 +84,10 @@ impl Start {
     pub(crate) fn none() -> Self {
         Self {
             inert: true,
-            key: RestoreWindows::Off,
+            policy: Policy::OFF,
             after: After::Record,
             begun: None,
+            offer_after: false,
             first: None,
         }
     }
@@ -101,15 +107,16 @@ impl Start {
     ) -> Self {
         let mut start = Self {
             inert: !Recorder::may_record(options),
-            key: config.restore.windows,
+            policy: Policy::of(&config.restore),
             after: After::Record,
             begun: None,
+            offer_after: false,
             first: None,
         };
         if start.inert {
             return start;
         }
-        match plan::at_start(options, start.key) {
+        match plan::at_start(options, start.policy) {
             AtStart::Nothing => {}
             AtStart::Forget => start.after = After::Forget,
             AtStart::Offer => start.after = After::Look,
@@ -125,12 +132,20 @@ impl Start {
     }
 
     /// Reads the records before any pane is started, so that no record
-    /// can look in use because of a program this process starts.
+    /// can look in use because of a program this process starts. The
+    /// records whose key says so come back now; the others are asked
+    /// about after the first frame, or after this restore.
     fn look_first(&mut self, config: &Config, explicit: bool, state: Option<PathBuf>) {
         let Some(dir) = state else {
             return;
         };
-        let mut found = match plan::look(&dir, config.restore.max_windows) {
+        let reading = if explicit {
+            Reading::Everything
+        } else {
+            Reading::Start
+        };
+        let max = config.restore.max_windows;
+        let mut found = match plan::look(&dir, max, self.policy, reading) {
             Ok(Some(found)) => found,
             Ok(None) => return,
             Err(e) => {
@@ -139,7 +154,9 @@ impl Start {
             }
         };
         if !found.any() {
-            if found.running > 0 {
+            if found.question.any() {
+                self.after = After::Look;
+            } else if found.running > 0 {
                 self.after = After::LookLater;
             }
             return;
@@ -157,6 +174,7 @@ impl Start {
                 return;
             }
         }
+        self.offer_after = found.question.any();
         let (mut windows, orphans) = found.into_parts();
         self.first = windows.take_first_plain();
         self.begun = Some((Run::new(windows, config.sessiond.resurrect), orphans));
@@ -175,6 +193,8 @@ struct Running {
     spare: Option<Weak<Shell>>,
     /// The list of sessions, while it is being fetched.
     sessions: Option<mpsc::Receiver<Result<Vec<SessionInfo>, String>>>,
+    /// Records were left to ask about: the question follows the restore.
+    then_offer: bool,
 }
 
 /// The question, while it shows.
@@ -188,8 +208,8 @@ struct Offer {
 pub(crate) struct State {
     /// Set by [`started`]; without it nothing here does anything.
     on: Cell<bool>,
-    /// `restore.windows` as last seen.
-    key: Cell<RestoreWindows>,
+    /// `restore.after_crash` and `restore.after_quit` as last seen.
+    policy: Cell<Policy>,
     after: Cell<After>,
     run: RefCell<Option<Running>>,
     offer: RefCell<Option<Offer>>,
@@ -209,9 +229,9 @@ impl State {
         self.on.get()
     }
 
-    /// Whether the open windows are recorded under the setting.
+    /// Whether the open windows are recorded under the settings.
     pub(crate) fn records(&self) -> bool {
-        self.on.get() && self.key.get() != RestoreWindows::Off
+        self.on.get() && self.policy.get().records()
     }
 
     /// The part that knows where the windows are on the desktop.
@@ -224,7 +244,7 @@ impl std::fmt::Debug for State {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("State")
             .field("on", &self.on.get())
-            .field("key", &self.key.get())
+            .field("policy", &self.policy.get())
             .finish_non_exhaustive()
     }
 }
@@ -305,7 +325,7 @@ pub(crate) fn started(
 ) -> Option<Rc<Shell>> {
     let st = &app.restore;
     st.on.set(!start.inert);
-    st.key.set(start.key);
+    st.policy.set(start.policy);
     st.after.set(start.after);
     let (mut run, orphans) = start.begun?;
     let mut running = Running {
@@ -314,6 +334,7 @@ pub(crate) fn started(
         last: None,
         spare: None,
         sessions: None,
+        then_offer: start.offer_after,
     };
     let mut other = None;
     match record {
@@ -372,7 +393,7 @@ pub(crate) fn after_first_frame(app: &Rc<App>) {
                 look_later(&app);
             }
             After::Run => {
-                if !begin(&app, None) {
+                if !begin(&app, None, Reading::Everything) {
                     record_on(&app);
                 }
             }
@@ -387,7 +408,7 @@ pub(crate) fn after_first_frame(app: &Rc<App>) {
 /// open window. Not during a restore: the record is written at its end.
 fn record_on(app: &Rc<App>) {
     let st = &app.restore;
-    if !st.on.get() || !plan::records(&app.base, st.key.get()) || st.run.borrow().is_some() {
+    if !st.on.get() || !plan::records(&app.base, st.policy.get()) || st.run.borrow().is_some() {
         return;
     }
     let Some(dir) = state_dir() else { return };
@@ -427,7 +448,7 @@ fn forget(app: &Rc<App>, second: bool) {
             glib::timeout_add_local_once(plan::SECOND_LOOK, move || {
                 if let Some(app) = weak.upgrade()
                     && app.restore.on.get()
-                    && app.restore.key.get() == RestoreWindows::Off
+                    && !app.restore.policy.get().records()
                 {
                     forget(&app, true);
                 }
@@ -437,10 +458,10 @@ fn forget(app: &Rc<App>, second: bool) {
     }
 }
 
-/// `restore.windows` is off from now on: no record, and the records of
-/// earlier runs go.
+/// Both keys are off from now on: no record, and the records of earlier
+/// runs go.
 fn turned_off(app: &Rc<App>) {
-    app.restore.key.set(RestoreWindows::Off);
+    app.restore.policy.set(Policy::OFF);
     dismiss_offer(app);
     record_off(app);
     app.instance
@@ -450,20 +471,21 @@ fn turned_off(app: &Rc<App>) {
     forget(app, false);
 }
 
-/// A reload brought `config`: the record follows `restore.windows`.
+/// A reload brought `config`: the record follows the two keys. It is
+/// kept while either is on; a record of a kind whose key was turned off
+/// is deleted at the next look.
 pub(crate) fn config_reloaded(app: &Rc<App>, config: &Config) {
     let st = &app.restore;
     if !st.on.get() {
         return;
     }
-    let new = config.restore.windows;
-    let old = st.key.replace(new);
-    let off = |k| k == RestoreWindows::Off;
-    if off(old) != off(new) {
-        if off(new) {
-            turned_off(app);
-        } else {
+    let new = Policy::of(&config.restore);
+    let old = st.policy.replace(new);
+    if old.records() != new.records() {
+        if new.records() {
             record_on(app);
+        } else {
+            turned_off(app);
         }
     }
     super::placement::setting_changed(app, config.restore.placement);
@@ -476,18 +498,20 @@ fn config(app: &App) -> Option<Config> {
     app.config_in_force()
 }
 
-/// Reads the records and, when they hold a window, shows the question.
-/// Nothing is held afterwards. Records that looked in use and gave
-/// nothing are read once more later (`second`: this is that time).
+/// Reads the records and, when they hold a window whose key is not off,
+/// shows the question. Nothing is held afterwards. Records that looked in
+/// use and gave nothing are read once more later (`second`: this is that
+/// time).
 fn look_and_offer(app: &Rc<App>, second: bool) {
     let st = &app.restore;
-    if !st.on.get() || st.key.get() == RestoreWindows::Off || st.run.borrow().is_some() {
+    if !st.on.get() || !st.policy.get().records() || st.run.borrow().is_some() {
         return;
     }
     let (Some(dir), Some(config)) = (state_dir(), config(app)) else {
         return;
     };
-    let found = match plan::look(&dir, config.restore.max_windows) {
+    let max = config.restore.max_windows;
+    let found = match plan::look(&dir, max, st.policy.get(), Reading::Offer) {
         Ok(Some(found)) => found,
         Ok(None) => return,
         Err(e) => {
@@ -495,12 +519,12 @@ fn look_and_offer(app: &Rc<App>, second: bool) {
             return;
         }
     };
-    if found.any() {
+    if found.question.any() {
         app.instance
             .borrow()
             .process_state()
             .set_restore_available(true);
-        show_offer(app, found.plan.windows.len(), found.plan.failed_before);
+        show_offer(app, found.question);
     } else if found.running > 0 && !second {
         look_later(app);
     }
@@ -519,7 +543,7 @@ fn look_later(app: &Rc<App>) {
 
 /// Shows the question in the most recent window: a bar at the top of the
 /// terminal that never takes the keyboard.
-fn show_offer(app: &Rc<App>, windows: usize, failed_before: bool) {
+fn show_offer(app: &Rc<App>, question: Question) {
     dismiss_offer(app);
     let Some(shell) = app
         .most_recent()
@@ -541,8 +565,8 @@ fn show_offer(app: &Rc<App>, windows: usize, failed_before: bool) {
     column.set_margin_bottom(8);
     column.set_margin_start(10);
     column.set_margin_end(10);
-    let mut lines = vec![plan::offer_title(windows), plan::OFFER_BODY.to_owned()];
-    if failed_before {
+    let mut lines = vec![question.title(), plan::OFFER_BODY.to_owned()];
+    if question.failed_before {
         lines.push(plan::OFFER_FAILED.to_owned());
     }
     for line in &lines {
@@ -556,13 +580,14 @@ fn show_offer(app: &Rc<App>, windows: usize, failed_before: bool) {
     }
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     row.set_halign(gtk4::Align::End);
-    let button = |text: &str, act: fn(&Rc<App>, Option<Rc<Shell>>)| {
+    type Act = Rc<dyn Fn(&Rc<App>, Option<Rc<Shell>>)>;
+    let button = |text: &str, act: Act| {
         let b = gtk4::Button::with_label(text);
         b.set_focusable(false);
         b.set_focus_on_click(false);
         let (app, shell) = (Rc::downgrade(app), Rc::downgrade(&shell));
         b.connect_clicked(move |_| {
-            let (app, shell) = (app.clone(), shell.clone());
+            let (app, shell, act) = (app.clone(), shell.clone(), act.clone());
             // From a fresh turn: the bar is closed by what follows.
             glib::idle_add_local_once(move || {
                 if let Some(app) = app.upgrade() {
@@ -572,11 +597,14 @@ fn show_offer(app: &Rc<App>, windows: usize, failed_before: bool) {
         });
         row.append(&b);
     };
-    button(plan::OFFER_RESTORE, |app, shell| {
-        begin(app, shell.as_ref());
+    let restore: Act = Rc::new(|app: &Rc<App>, shell: Option<Rc<Shell>>| {
+        begin(app, shell.as_ref(), Reading::Asked);
     });
-    button(plan::OFFER_LATER, |app, _| dismiss_offer(app));
-    button(plan::OFFER_NEVER, |app, _| never(app));
+    let later: Act = Rc::new(|app: &Rc<App>, _: Option<Rc<Shell>>| dismiss_offer(app));
+    let turn_off: Act = Rc::new(move |app: &Rc<App>, _: Option<Rc<Shell>>| never(app, question));
+    button(plan::OFFER_RESTORE, restore);
+    button(plan::OFFER_LATER, later);
+    button(question.never_label(), turn_off);
     column.append(&row);
     popover.set_child(Some(&column));
     popover.set_pointing_to(Some(&gdk::Rectangle::new(
@@ -626,18 +654,39 @@ pub(crate) fn window_closed(app: &App, shell: &Rc<Shell>) {
     super::placement::closed(app, shell);
 }
 
-/// "Don't ask again": the setting is written, and what follows is what
-/// follows from the setting.
-fn never(app: &Rc<App>) {
+/// The question's third button: the key of each kind of record it asked
+/// about is turned off in the configuration file, and what follows is
+/// what follows from the keys. With both off nothing is recorded any
+/// more; with one off the records of that kind go now.
+fn never(app: &Rc<App>, question: Question) {
     dismiss_offer(app);
-    let written = app
-        .instance
-        .borrow_mut()
-        .apply_setting(&[Edit::set("restore.windows", "off")]);
-    match written {
-        Ok(()) => turned_off(app),
+    let edits: Vec<Edit> = question
+        .never_keys()
+        .iter()
+        .map(|key| Edit::set(key, "off"))
+        .collect();
+    let written = app.instance.borrow_mut().apply_setting(&edits);
+    if let Err(e) = written {
         // The records stay: the question comes back at the next start.
-        Err(e) => complain("the setting cannot be saved", &e),
+        complain("the setting cannot be saved", &e);
+        return;
+    }
+    let policy = question.never(app.restore.policy.get());
+    if !policy.records() {
+        turned_off(app);
+        return;
+    }
+    app.restore.policy.set(policy);
+    app.instance
+        .borrow()
+        .process_state()
+        .set_restore_available(false);
+    let (Some(dir), Some(config)) = (state_dir(), config(app)) else {
+        return;
+    };
+    // The look deletes the records whose key is off.
+    if let Err(e) = plan::look(&dir, config.restore.max_windows, policy, Reading::Offer) {
+        complain("the windows from last time cannot be deleted", &e);
     }
 }
 
@@ -646,7 +695,7 @@ fn never(app: &Rc<App>) {
 /// The action that brings the windows back, from a window's menu, the
 /// palette or a key.
 pub(crate) fn requested(app: &Rc<App>) {
-    begin(app, None);
+    begin(app, None, Reading::Asked);
 }
 
 /// How many windows of the last run a restore would bring back now: none
@@ -660,7 +709,8 @@ pub(crate) fn pending(app: &Rc<App>) -> u32 {
     let (Some(dir), Some(config)) = (state_dir(), config(app)) else {
         return 0;
     };
-    match plan::look(&dir, config.restore.max_windows) {
+    let max = config.restore.max_windows;
+    match plan::look(&dir, max, st.policy.get(), Reading::Asked) {
         Ok(Some(found)) => u32::try_from(found.plan.windows.len()).unwrap_or(u32::MAX),
         _ => 0,
     }
@@ -670,18 +720,19 @@ pub(crate) fn pending(app: &Rc<App>) -> u32 {
 /// for the user: how many windows the restore starts to open.
 pub(crate) fn requested_by_plugin(app: &Rc<App>) -> u32 {
     let count = pending(app);
-    if count > 0 && begin(app, None) {
+    if count > 0 && begin(app, None, Reading::Asked) {
         count
     } else {
         0
     }
 }
 
-/// Reads the records again and starts opening their windows. `spare`:
-/// the window that showed the question, closed at the end if nothing was
-/// done in it. `false`: there is nothing to bring back, or a restore is
-/// already under way.
-fn begin(app: &Rc<App>, spare: Option<&Rc<Shell>>) -> bool {
+/// Reads the records again for `reading` (the person asked, or
+/// `--restore`) and starts opening their windows. `spare`: the window
+/// that showed the question, closed at the end if nothing was done in it.
+/// `false`: there is nothing to bring back, or a restore is already under
+/// way.
+fn begin(app: &Rc<App>, spare: Option<&Rc<Shell>>, reading: Reading) -> bool {
     let st = &app.restore;
     if !st.on.get() || st.run.borrow().is_some() {
         return false;
@@ -690,7 +741,8 @@ fn begin(app: &Rc<App>, spare: Option<&Rc<Shell>>) -> bool {
     let (Some(dir), Some(config)) = (state_dir(), config(app)) else {
         return false;
     };
-    let mut found = match plan::look(&dir, config.restore.max_windows) {
+    let max = config.restore.max_windows;
+    let mut found = match plan::look(&dir, max, st.policy.get(), reading) {
         Ok(Some(found)) if found.any() => found,
         Ok(_) => {
             app.instance
@@ -719,6 +771,7 @@ fn begin(app: &Rc<App>, spare: Option<&Rc<Shell>>) -> bool {
         last: None,
         spare: spare.map(Rc::downgrade),
         sessions: None,
+        then_offer: false,
     });
     advance(app);
     true
@@ -921,6 +974,7 @@ fn listed(app: &Rc<App>, list: Result<Vec<SessionInfo>, String>) {
 
 /// Every window was handled: this process's record takes the windows
 /// over, the old records go, and what did not come back is said once.
+/// Records that were left to ask about are asked about now.
 fn finish(app: &Rc<App>) {
     let Some(done) = app.restore.run.borrow_mut().take() else {
         return;
@@ -951,11 +1005,16 @@ fn finish(app: &Rc<App>) {
     {
         shell.with_term(|t, host| t.show_restore_summary(host, &text));
     }
+    if done.then_offer {
+        look_and_offer(app, false);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+
+    use crabitty_config::model::RestoreWhen;
 
     use super::*;
 
@@ -964,17 +1023,20 @@ mod tests {
         std::env::temp_dir().join(format!("restore-start-none-{}", std::process::id()))
     }
 
-    fn config(windows: RestoreWindows) -> Config {
+    const WHENS: [RestoreWhen; 3] = [RestoreWhen::Restore, RestoreWhen::Ask, RestoreWhen::Off];
+
+    fn config(after_crash: RestoreWhen, after_quit: RestoreWhen) -> Config {
         let mut c = Config::default();
-        c.restore.windows = windows;
+        c.restore.after_crash = after_crash;
+        c.restore.after_quit = after_quit;
         c
     }
 
-    /// The start under `windows` with `options`; whether it read the
+    /// The start under the two keys with `options`; whether it read the
     /// state folder.
-    fn decide(options: &LaunchOptions, windows: RestoreWindows) -> (Start, bool) {
+    fn decide(options: &LaunchOptions, keys: (RestoreWhen, RestoreWhen)) -> (Start, bool) {
         let asked = Cell::new(false);
-        let start = Start::decide_in(options, &config(windows), || {
+        let start = Start::decide_in(options, &config(keys.0, keys.1), || {
             asked.set(true);
             Some(nowhere())
         });
@@ -983,76 +1045,89 @@ mod tests {
     }
 
     #[test]
-    fn a_start_reads_the_records_only_when_it_restores_without_a_question() {
+    fn a_start_reads_the_records_only_when_a_key_restores_without_a_question() {
         let plain = LaunchOptions::default();
-        for (windows, after, reads) in [
-            (RestoreWindows::Off, After::Forget, false),
-            (RestoreWindows::Ask, After::Look, false),
-            // Nothing is there: the start records and that is all.
-            (RestoreWindows::Always, After::Record, true),
-        ] {
-            let (start, asked) = decide(&plain, windows);
-            assert!(!start.inert);
-            assert_eq!(start.after, after, "{windows:?}");
-            assert_eq!(asked, reads, "{windows:?}");
-            assert!(start.first.is_none() && start.begun.is_none());
+        for crash in WHENS {
+            for quit in WHENS {
+                let (start, asked) = decide(&plain, (crash, quit));
+                let restores = crash == RestoreWhen::Restore || quit == RestoreWhen::Restore;
+                let (after, reads) = if crash == RestoreWhen::Off && quit == RestoreWhen::Off {
+                    (After::Forget, false)
+                } else if restores {
+                    // Nothing is there: the start records and that is all.
+                    (After::Record, true)
+                } else {
+                    (After::Look, false)
+                };
+                assert!(!start.inert);
+                assert_eq!(start.after, after, "{crash:?} {quit:?}");
+                assert_eq!(asked, reads, "{crash:?} {quit:?}");
+                assert!(start.first.is_none() && start.begun.is_none());
+                assert!(!start.offer_after);
+            }
         }
     }
 
     #[test]
-    fn the_flags_win_over_the_setting() {
-        for windows in [
-            RestoreWindows::Off,
-            RestoreWindows::Ask,
-            RestoreWindows::Always,
-        ] {
-            let no = LaunchOptions {
-                restore: Some(false),
-                ..LaunchOptions::default()
-            };
-            let (start, asked) = decide(&no, windows);
-            assert_eq!((start.after, asked), (After::Record, false), "{windows:?}");
+    fn the_flags_win_over_the_settings() {
+        for crash in WHENS {
+            for quit in WHENS {
+                let keys = (crash, quit);
+                let no = LaunchOptions {
+                    restore: Some(false),
+                    ..LaunchOptions::default()
+                };
+                let (start, asked) = decide(&no, keys);
+                assert_eq!((start.after, asked), (After::Record, false), "{keys:?}");
 
-            let yes = LaunchOptions {
-                restore: Some(true),
-                ..LaunchOptions::default()
-            };
-            let (start, asked) = decide(&yes, windows);
-            assert_eq!((start.after, asked), (After::Record, true), "{windows:?}");
+                let yes = LaunchOptions {
+                    restore: Some(true),
+                    ..LaunchOptions::default()
+                };
+                let (start, asked) = decide(&yes, keys);
+                assert_eq!((start.after, asked), (After::Record, true), "{keys:?}");
 
-            // With a window of its own the start opens that window first
-            // and reads the records after its first frame.
-            let both = LaunchOptions {
-                restore: Some(true),
-                command: vec![OsString::from("true")],
-                ..LaunchOptions::default()
-            };
-            let (start, asked) = decide(&both, windows);
-            assert_eq!((start.after, asked), (After::Run, false), "{windows:?}");
+                // With a window of its own the start opens that window
+                // first and reads the records after its first frame.
+                let both = LaunchOptions {
+                    restore: Some(true),
+                    command: vec![OsString::from("true")],
+                    ..LaunchOptions::default()
+                };
+                let (start, asked) = decide(&both, keys);
+                assert_eq!((start.after, asked), (After::Run, false), "{keys:?}");
+            }
         }
     }
 
     #[test]
-    fn a_window_of_its_own_turns_always_into_the_question() {
+    fn a_window_of_its_own_turns_a_restoring_key_into_the_question() {
         let own = LaunchOptions {
             working_directory: Some(PathBuf::from("/")),
             ..LaunchOptions::default()
         };
-        let (start, asked) = decide(&own, RestoreWindows::Always);
-        assert_eq!((start.after, asked), (After::Look, false));
+        for keys in [
+            (RestoreWhen::Restore, RestoreWhen::Ask),
+            (RestoreWhen::Off, RestoreWhen::Restore),
+            (RestoreWhen::Restore, RestoreWhen::Restore),
+        ] {
+            let (start, asked) = decide(&own, keys);
+            assert_eq!((start.after, asked), (After::Look, false), "{keys:?}");
+        }
     }
 
     #[test]
     fn a_one_off_process_takes_no_part() {
         let one_off = LaunchOptions {
-            overrides: vec!["restore.windows=always".to_owned()],
+            overrides: vec!["restore.after_crash=restore".to_owned()],
             restore: Some(true),
             ..LaunchOptions::default()
         };
-        let (start, asked) = decide(&one_off, RestoreWindows::Always);
+        let (start, asked) = decide(&one_off, (RestoreWhen::Restore, RestoreWhen::Restore));
         assert!(start.inert);
         assert!(!asked && start.first.is_none() && start.begun.is_none());
         let none = Start::none();
         assert!(none.inert && none.first.is_none());
+        assert_eq!(none.policy, Policy::OFF);
     }
 }

@@ -306,9 +306,14 @@ fn the_windows_of_a_process_that_ended_come_back_in_the_next_one() {
     // lock file until it runs its program.
     let end = Instant::now() + Duration::from_secs(10);
     let mut found = loop {
-        let found = window_restore::look(&state, 16)
-            .expect("the look")
-            .expect("the folder exists");
+        let found = window_restore::look(
+            &state,
+            16,
+            window_restore::Policy::of(&crabitty_config::Config::default().restore),
+            window_restore::Reading::Start,
+        )
+        .expect("the look")
+        .expect("the folder exists");
         if found.any() || Instant::now() > end {
             break found;
         }

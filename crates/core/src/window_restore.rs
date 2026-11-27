@@ -7,6 +7,11 @@
 //! [`look`] read the records, and then walks a [`Run`]: one window at a
 //! time, the next when the last one is on screen.
 //!
+//! Which key applies to a record depends on how its process ended: a
+//! record with the mark of a quit follows `restore.after_quit`, any other
+//! (a crash, a kill, a logout, a restart, a power cut) follows
+//! `restore.after_crash` ([`fate`]).
+//!
 //! A record is read as untrusted input although the store checks the
 //! file's owner and mode: every folder, profile, session name, size and
 //! count is checked again here or by the code that uses it. A restore
@@ -18,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crabitty_config::layout::quoted;
-use crabitty_config::model::{RestorePlacement, RestoreWindows};
+use crabitty_config::model::{Restore, RestorePlacement, RestoreWhen};
 use crabitty_config::remote::Resurrect;
 use crabitty_session_proto::layout::LayoutDoc;
 use crabitty_session_proto::msg::SessionInfo;
@@ -63,8 +68,15 @@ pub const OFFER_FAILED: &str = "The last two attempts to restore these windows f
 pub const OFFER_RESTORE: &str = "Restore";
 /// The offer's second button.
 pub const OFFER_LATER: &str = "Not now";
-/// The offer's third button.
+/// The offer's third button when it asks about windows of both kinds: it
+/// turns both keys off.
 pub const OFFER_NEVER: &str = "Don't ask again";
+/// The offer's third button when it asks about the windows of a run that
+/// did not quit: it turns `restore.after_crash` off.
+pub const OFFER_NEVER_CRASH: &str = "Never after a crash";
+/// The offer's third button when it asks about the windows of a run that
+/// quit: it turns `restore.after_quit` off.
+pub const OFFER_NEVER_QUIT: &str = "Never after quitting";
 /// The palette entry that restores the windows of an earlier run.
 pub const ACTION_TITLE: &str = "Restore Windows from Last Time";
 /// Why that entry does nothing when no such window is left.
@@ -82,6 +94,18 @@ pub fn offer_title(windows: usize) -> String {
     }
 }
 
+/// The offer's first line for `windows` windows of a run that ended
+/// without a quit.
+#[must_use]
+pub fn crash_offer_title(windows: usize) -> String {
+    let product = crabitty_brand::PRODUCT_NAME;
+    if windows == 1 {
+        format!("{product} did not quit normally last time. Restore its window?")
+    } else {
+        format!("{product} did not quit normally last time. Restore its {windows} windows?")
+    }
+}
+
 fn clipped(text: &str) -> String {
     let mut out: String = text.chars().take(SHOWN_CHARS).collect();
     if text.chars().nth(SHOWN_CHARS).is_some() {
@@ -92,19 +116,74 @@ fn clipped(text: &str) -> String {
 
 // ------------------------------------------------------------- the start
 
+/// The two keys that decide what happens to the records of earlier runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    /// `restore.after_crash`: for a record without the mark of a quit.
+    pub after_crash: RestoreWhen,
+    /// `restore.after_quit`: for a record with it.
+    pub after_quit: RestoreWhen,
+}
+
+impl Policy {
+    /// Both keys off.
+    pub const OFF: Self = Self {
+        after_crash: RestoreWhen::Off,
+        after_quit: RestoreWhen::Off,
+    };
+
+    /// The keys of `[restore]`.
+    #[must_use]
+    pub fn of(restore: &Restore) -> Self {
+        Self {
+            after_crash: restore.after_crash,
+            after_quit: restore.after_quit,
+        }
+    }
+
+    /// The key for a record whose process quit (`quit`) or did not.
+    #[must_use]
+    pub fn when(&self, quit: bool) -> RestoreWhen {
+        if quit {
+            self.after_quit
+        } else {
+            self.after_crash
+        }
+    }
+
+    /// Whether the open windows are recorded: unless both keys are off.
+    #[must_use]
+    pub fn records(&self) -> bool {
+        *self != Self::OFF
+    }
+
+    /// Whether a plain start may bring windows back without a question.
+    #[must_use]
+    pub fn restores(&self) -> bool {
+        self.after_crash == RestoreWhen::Restore || self.after_quit == RestoreWhen::Restore
+    }
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self::OFF
+    }
+}
+
 /// What a starting process does about the records of earlier runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AtStart {
     /// Nothing: the records are neither read nor changed.
     Nothing,
     /// Nothing comes back, and the records are deleted after the first
-    /// frame (`restore.windows = "off"`).
+    /// frame (both keys off).
     Forget,
     /// The window that was asked for opens; the records are read after
-    /// its first frame and offered.
+    /// its first frame and offered, except those whose key is off.
     Offer,
-    /// The records are read before the first window is built and their
-    /// windows come back.
+    /// The records are read before the first window is built; those
+    /// whose key says so come back ([`fate`]), the others are offered
+    /// afterwards or deleted.
     Restore {
         /// The first restored window takes the place of the window a
         /// start opens. `false`: the start described a window of its
@@ -128,40 +207,160 @@ pub fn describes_window(launch: &LaunchOptions) -> bool {
         || launch.layout.is_some()
 }
 
-/// The table of spec 3.2. Asked once, by a process that shows its own
-/// first window; a start that a running process answers never gets here.
+/// What a start does before it knows the records (spec 3.2 as changed in
+/// its second round). Asked once, by a process that shows its own first
+/// window; a start that a running process answers never gets here.
 ///
 /// A process given its own configuration file, a setting on the command
 /// line, a start-up trace or a time to exit does nothing whatever else
 /// was asked: it neither records nor restores. `--no-restore` then wins
-/// over the setting and `--restore` over both.
+/// over the keys and `--restore` over both. A start that names a window
+/// of its own never restores without a question.
 #[must_use]
-pub fn at_start(launch: &LaunchOptions, key: RestoreWindows) -> AtStart {
+pub fn at_start(launch: &LaunchOptions, policy: Policy) -> AtStart {
     if !Recorder::may_record(launch) {
         return AtStart::Nothing;
     }
     let described = describes_window(launch);
-    match (launch.restore, key) {
-        (Some(false), _) => AtStart::Nothing,
-        (Some(true), _) => AtStart::Restore {
+    match launch.restore {
+        Some(false) => AtStart::Nothing,
+        Some(true) => AtStart::Restore {
             in_place: !described,
             explicit: true,
         },
-        (None, RestoreWindows::Off) => AtStart::Forget,
-        (None, RestoreWindows::Ask) => AtStart::Offer,
-        (None, RestoreWindows::Always) if described => AtStart::Offer,
-        (None, RestoreWindows::Always) => AtStart::Restore {
+        None if !policy.records() => AtStart::Forget,
+        None if policy.restores() && !described => AtStart::Restore {
             in_place: true,
             explicit: false,
         },
+        None => AtStart::Offer,
     }
 }
 
-/// Whether a process started with `launch` under `key` keeps a record of
-/// its own windows.
+/// Whether a process started with `launch` under `policy` keeps a record
+/// of its own windows: unless both keys are off.
 #[must_use]
-pub fn records(launch: &LaunchOptions, key: RestoreWindows) -> bool {
-    Recorder::may_record(launch) && key != RestoreWindows::Off
+pub fn records(launch: &LaunchOptions, policy: Policy) -> bool {
+    Recorder::may_record(launch) && policy.records()
+}
+
+/// Why the records are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// A plain start that may restore without a question.
+    Start,
+    /// To ask: nothing comes back without the person's answer.
+    Offer,
+    /// The person asked for the windows (the offer's button, the palette,
+    /// a plugin): every record whose key is not off comes back.
+    Asked,
+    /// `--restore`: every record comes back, whatever the keys say.
+    Everything,
+}
+
+/// What happens to one record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// Its windows come back now.
+    Restore,
+    /// Its windows are offered.
+    Ask,
+    /// It is deleted: its key is off.
+    Forget,
+}
+
+/// The fate of a record whose process quit (`quit`, the record's mark)
+/// or did not, whose restore started `attempts` times, read for
+/// `reading`. The key is chosen by the mark. A record whose restore
+/// started twice without finishing ([`FAILED_ATTEMPTS`]) is asked about
+/// instead of restored, unless the person asked.
+#[must_use]
+pub fn fate(quit: bool, attempts: u32, policy: Policy, reading: Reading) -> Fate {
+    if reading == Reading::Everything {
+        return Fate::Restore;
+    }
+    match (policy.when(quit), reading) {
+        (RestoreWhen::Off, _) => Fate::Forget,
+        (_, Reading::Asked) => Fate::Restore,
+        (RestoreWhen::Restore, Reading::Start) if attempts < FAILED_ATTEMPTS => Fate::Restore,
+        _ => Fate::Ask,
+    }
+}
+
+/// The records a reading offers instead of restoring: what the question
+/// says, and what its third button turns off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Question {
+    /// Windows offered.
+    pub windows: usize,
+    /// One of the records failed twice.
+    pub failed_before: bool,
+    /// One of the records is of a run that did not quit.
+    pub crash: bool,
+    /// One of the records is of a run that quit.
+    pub quit: bool,
+}
+
+impl Question {
+    /// The question for `docs`, the records to ask about.
+    #[must_use]
+    pub fn of(docs: &[&Document], max_windows: u32) -> Self {
+        let p = plan(docs, max_windows);
+        Self {
+            windows: p.windows.len(),
+            failed_before: p.failed_before,
+            crash: docs.iter().any(|d| !d.quit),
+            quit: docs.iter().any(|d| d.quit),
+        }
+    }
+
+    /// Whether there is a window to offer.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.windows > 0
+    }
+
+    /// The first line.
+    #[must_use]
+    pub fn title(&self) -> String {
+        if self.crash && !self.quit {
+            crash_offer_title(self.windows)
+        } else {
+            offer_title(self.windows)
+        }
+    }
+
+    /// The third button.
+    #[must_use]
+    pub fn never_label(&self) -> &'static str {
+        match (self.crash, self.quit) {
+            (true, false) => OFFER_NEVER_CRASH,
+            (false, true) => OFFER_NEVER_QUIT,
+            _ => OFFER_NEVER,
+        }
+    }
+
+    /// The keys the third button sets to `"off"`.
+    #[must_use]
+    pub fn never_keys(&self) -> &'static [&'static str] {
+        match (self.crash, self.quit) {
+            (true, false) => &["restore.after_crash"],
+            (false, true) => &["restore.after_quit"],
+            _ => &["restore.after_crash", "restore.after_quit"],
+        }
+    }
+
+    /// `policy` with the keys of the third button off.
+    #[must_use]
+    pub fn never(&self, mut policy: Policy) -> Policy {
+        for key in self.never_keys() {
+            match *key {
+                "restore.after_crash" => policy.after_crash = RestoreWhen::Off,
+                _ => policy.after_quit = RestoreWhen::Off,
+            }
+        }
+        policy
+    }
 }
 
 // --------------------------------------------------------------- the plan
@@ -850,18 +1049,20 @@ mod files {
     use std::io;
     use std::path::Path;
 
-    use super::{Plan, plan};
+    use super::{Fate, Plan, Policy, Question, Reading, fate, plan};
     use crate::window_registry::store::{FOLDER, Orphan, Store};
     use crate::window_registry::{Document, Recorder, now_ms};
 
     /// The records a scan found and what a restore of them would open.
-    /// The records are held while this value lives: no other process can
-    /// take them.
+    /// The records to restore are held while this value lives: no other
+    /// process can take them. The records to ask about are not held.
     #[derive(Debug)]
     pub struct Found {
         orphans: Vec<Orphan>,
         /// The windows to open.
         pub plan: Plan,
+        /// The records to ask about.
+        pub question: Question,
         /// Records that looked in use. Not final: see
         /// [`SECOND_LOOK`](super::SECOND_LOOK).
         pub running: usize,
@@ -871,28 +1072,44 @@ mod files {
         pub complete: bool,
     }
 
-    /// Reads the records under `state_dir`. `None` when the registry's
-    /// folder does not exist: nothing is created by looking. A record
-    /// that holds no window a restore can open is deleted here; such a
-    /// record has nothing to offer at any later start either.
-    pub fn look(state_dir: &Path, max_windows: u32) -> io::Result<Option<Found>> {
+    /// Reads the records under `state_dir` for `reading` under `policy`
+    /// and sorts them by their [`fate`]. `None` when the registry's folder
+    /// does not exist: nothing is created by looking. A record whose key
+    /// is off, and one that holds no window a restore can open, is deleted
+    /// here; such a record has nothing to offer at any later start either.
+    pub fn look(
+        state_dir: &Path,
+        max_windows: u32,
+        policy: Policy,
+        reading: Reading,
+    ) -> io::Result<Option<Found>> {
         if !state_dir.join(FOLDER).is_dir() {
             return Ok(None);
         }
         let scan = Store::open(state_dir)?.scan(now_ms())?;
         let mut orphans = Vec::new();
+        let mut asked = Vec::new();
         for o in scan.orphans {
-            if plan(&[o.document()], max_windows).windows.is_empty() {
+            let doc = o.document();
+            let fate = fate(doc.quit, doc.attempts, policy, reading);
+            if fate == Fate::Forget || plan(&[doc], max_windows).windows.is_empty() {
                 let _ = o.delete();
-            } else {
+            } else if fate == Fate::Restore {
                 orphans.push(o);
+            } else {
+                asked.push(o);
             }
         }
         let docs: Vec<&Document> = orphans.iter().map(Orphan::document).collect();
         let plan = plan(&docs, max_windows);
+        let docs: Vec<&Document> = asked.iter().map(Orphan::document).collect();
+        let question = Question::of(&docs, max_windows);
+        // Not held while the question shows.
+        drop(asked);
         Ok(Some(Found {
             orphans,
             plan,
+            question,
             running: scan.running,
             complete: scan.complete,
         }))
@@ -958,10 +1175,11 @@ mod files {
         }
     }
 
-    /// Deletes every record no process holds (`restore.windows = "off"`,
-    /// "Don't ask again"). Returns how many records were left because
-    /// they looked in use; the caller looks once more later when that is
-    /// not zero. Nothing is created when the folder does not exist.
+    /// Deletes every record no process holds (both keys off, by the
+    /// settings or by the offer's third button). Returns how many records
+    /// were left because they looked in use; the caller looks once more
+    /// later when that is not zero. Nothing is created when the folder
+    /// does not exist.
     pub fn forget(state_dir: &Path) -> io::Result<usize> {
         if !state_dir.join(FOLDER).is_dir() {
             return Ok(0);
