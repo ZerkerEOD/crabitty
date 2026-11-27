@@ -28,6 +28,7 @@ use crate::session::controls::{
     DISCONNECT_DETAIL, KickShown, KickStanding, kick_refusal, mark_text, row_text,
 };
 use crate::session::{ControlMember, KickOutcome};
+use crate::shown_time::ShownZone;
 
 /// The prompt id of the list's pick list (the session picker's is 1).
 pub(super) const PROGRAMS: u64 = 2;
@@ -49,11 +50,22 @@ const HEADER_VIEW: &str = "Programs controlling this session (this window may no
 pub(super) const DISCONNECTED: &str = "The program was disconnected";
 
 /// What the list remembers while it is open.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct ProgramsUi {
     /// The control id and the line of each row, as they were when the
     /// list opened.
     rows: Vec<(u64, String)>,
+    /// The zone the rows' times are shown in: the machine's own.
+    pub(super) zone: ShownZone,
+}
+
+impl Default for ProgramsUi {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            zone: ShownZone::machine(),
+        }
+    }
 }
 
 impl TerminalWindow {
@@ -121,7 +133,7 @@ impl TerminalWindow {
         let rows: Vec<(u64, String)> = self
             .controls()
             .iter()
-            .map(|m| (m.control, row_text(m)))
+            .map(|m| (m.control, row_text(m, &self.programs_ui.zone)))
             .collect();
         if rows.is_empty() {
             self.show_banner(

@@ -652,10 +652,12 @@ list that does not pass, or that is damaged, is not used and not repaired: the c
 and name the reason, and `crabitty layout forget --all` removes it, after which every file must
 be trusted again.
 
-`crabitty layout trust --list` prints one line for each file, with the time in UTC:
+`crabitty layout trust --list` prints one line for each file, with the time it was trusted in
+your local time (with "UTC" after it when the machine's time zone cannot be read; `--json` gives
+the time as a number, which does not depend on a zone):
 
 ```text
-2026-11-25 17:54 UTC  8cbfc6cf7bbb59c95abc65f9bd2178d890b0b005add21c7b6d2a0688e6858921  /home/u/src/api/layout.toml
+2026-11-25 17:54  8cbfc6cf7bbb59c95abc65f9bd2178d890b0b005add21c7b6d2a0688e6858921  /home/u/src/api/layout.toml
 ```
 
 ### JSON output

@@ -16,11 +16,10 @@
 //! as anything but text, and the only value a row carries back is its
 //! `control` id.
 
-use crabitty_session_proto::control::{
-    ControlTransport, Rights, rights_words, shown_bytes, utc_text,
-};
+use crabitty_session_proto::control::{ControlTransport, Rights, rights_words, shown_bytes};
 
 use super::{ControlMember, KickOutcome};
+use crate::shown_time::ShownZone;
 
 /// Most characters of a label or a token's name shown.
 pub const LABEL_SHOWN: usize = 64;
@@ -120,18 +119,20 @@ pub fn head_columns(m: &ControlMember) -> Vec<String> {
 }
 
 /// The columns the daemon measured after the claim: rights, the token's
-/// name, when it connected, its writes, its panes.
+/// name, when it connected, its writes, its panes. Times are shown in
+/// `zone`.
 #[must_use]
-pub fn detail_columns(m: &ControlMember) -> Vec<String> {
+pub fn detail_columns(m: &ControlMember, zone: &ShownZone) -> Vec<String> {
     let mut v = vec![rights_text(m.rights)];
     if let Some(t) = &m.token {
         v.push(format!("token \"{}\"", quoted(t)));
     }
-    v.push(format!("connected {}", utc_text(m.opened_ms)));
+    let time = |ms| zone.text_ms_or_unknown(ms);
+    v.push(format!("connected {}", time(m.opened_ms)));
     v.push(match (m.writes, m.last_write_ms) {
         (0, _) => "no writes".to_owned(),
-        (1, Some(at)) => format!("1 write, at {}", utc_text(at)),
-        (n, Some(at)) => format!("{n} writes, the last at {}", utc_text(at)),
+        (1, Some(at)) => format!("1 write, at {}", time(at)),
+        (n, Some(at)) => format!("{n} writes, the last at {}", time(at)),
         (1, None) => "1 write".to_owned(),
         (n, None) => format!("{n} writes"),
     });
@@ -140,25 +141,25 @@ pub fn detail_columns(m: &ControlMember) -> Vec<String> {
 
 /// Every column the daemon measured, in order (head, then detail).
 #[must_use]
-pub fn measured_columns(m: &ControlMember) -> Vec<String> {
+pub fn measured_columns(m: &ControlMember, zone: &ShownZone) -> Vec<String> {
     let mut v = head_columns(m);
-    v.extend(detail_columns(m));
+    v.extend(detail_columns(m, zone));
     v
 }
 
 /// [`detail_columns`] as one line.
 #[must_use]
-pub fn detail_text(m: &ControlMember) -> String {
-    detail_columns(m).join(SEP)
+pub fn detail_text(m: &ControlMember, zone: &ShownZone) -> String {
+    detail_columns(m, zone).join(SEP)
 }
 
 /// One line for `m`: the connection's columns, the claim, the rest. Holds
 /// no control character and no line end.
 #[must_use]
-pub fn row_text(m: &ControlMember) -> String {
+pub fn row_text(m: &ControlMember, zone: &ShownZone) -> String {
     let mut cols = head_columns(m);
     cols.push(label_claim(&m.label));
-    cols.extend(detail_columns(m));
+    cols.extend(detail_columns(m, zone));
     cols.join(SEP)
 }
 
@@ -313,6 +314,9 @@ connect again: to keep it out, revoke its token or stop the program.";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows in UTC, named: a zone that was not read.
+    const UTC: ShownZone = ShownZone::unread();
     use crate::session::ControlTransport;
 
     fn member(control: u64, label: &str) -> ControlMember {
@@ -335,14 +339,21 @@ mod tests {
     fn a_row_puts_the_claim_between_columns_the_daemon_measured() {
         let m = member(5, "build watcher");
         assert_eq!(
-            row_text(&m),
+            row_text(&m, &UTC),
             "on this computer \u{b7} process 4242 \u{b7} calls itself \"build watcher\" \u{b7} \
              may read the screen, type into panes \u{b7} connected 2025-11-26 14:05 UTC \u{b7} \
              no writes"
         );
         assert_eq!(
-            detail_text(&m),
+            detail_text(&m, &UTC),
             "may read the screen, type into panes \u{b7} connected 2025-11-26 14:05 UTC \u{b7} \
+             no writes"
+        );
+        // In the machine's own zone: local time, no zone name.
+        let local = ShownZone::of(crate::shown_time::Zone::fixed(3600));
+        assert_eq!(
+            detail_text(&m, &local),
+            "may read the screen, type into panes \u{b7} connected 2025-11-26 15:05 \u{b7} \
              no writes"
         );
     }
@@ -358,7 +369,7 @@ mod tests {
             (ControlTransport::Shared, "from another account"),
         ] {
             m.transport = t;
-            assert!(row_text(&m).starts_with(w), "{t:?}");
+            assert!(row_text(&m, &UTC).starts_with(w), "{t:?}");
         }
         for (bits, w) in [
             (Rights::READ_SCREEN, "may read the screen"),
@@ -367,19 +378,19 @@ mod tests {
             (0, "no rights"),
         ] {
             m.rights = Rights(bits);
-            assert!(measured_columns(&m).contains(&w.to_owned()), "{bits}");
+            assert!(measured_columns(&m, &UTC).contains(&w.to_owned()), "{bits}");
         }
         m.pid = None;
         m.token = Some("ci".into());
         m.writes = 3;
         m.last_write_ms = Some(1_764_166_020_000);
-        let row = row_text(&m);
+        let row = row_text(&m, &UTC);
         assert!(!row.contains("process"));
         assert!(row.contains("token \"ci\""));
         assert!(row.contains("3 writes, the last at 2025-11-26 14:07 UTC"));
         assert!(!row.contains("for this session"));
         m.writes = 1;
-        let row = row_text(&m);
+        let row = row_text(&m, &UTC);
         assert!(row.contains("1 write, at"));
     }
 
@@ -390,22 +401,22 @@ mod tests {
         m.transport = ControlTransport::Shared;
         m.who = Some("dana".into());
         assert!(
-            row_text(&m).starts_with(
+            row_text(&m, &UTC).starts_with(
                 "from another account \u{b7} account \"dana\" \u{b7} calls itself \"a script\""
             ),
             "{}",
-            row_text(&m)
+            row_text(&m, &UTC)
         );
         m.transport = ControlTransport::Tls;
         m.who = Some("Pixel \"9\"\u{202e}".into());
-        let row = row_text(&m);
+        let row = row_text(&m, &UTC);
         assert!(
             row.starts_with("from a paired device \u{b7} device \"Pixel \\\"9\\\"\\u{202e}\""),
             "{row}"
         );
         m.transport = ControlTransport::Broker;
         m.who = None;
-        assert!(row_text(&m).starts_with("through the relay \u{b7} calls itself"));
+        assert!(row_text(&m, &UTC).starts_with("through the relay \u{b7} calls itself"));
         // A name is never shown for the owner's own connections.
         m.transport = ControlTransport::Local;
         m.who = Some("x".into());
@@ -423,7 +434,7 @@ mod tests {
             "\u{201c}fake\u{201d} | col",
         ] {
             let m = member(1, label);
-            let row = row_text(&m);
+            let row = row_text(&m, &UTC);
             assert!(!row.chars().any(char::is_control), "{row:?}");
             assert!(!row.contains('\u{202e}') && !row.contains('\u{200b}'));
             assert!(!row.contains('\u{2066}'));
@@ -431,7 +442,7 @@ mod tests {
             // and after it is this module's own text, and nothing inside
             // closes it early or starts a column.
             let head = head_columns(&m).join(SEP) + SEP;
-            let tail = SEP.to_owned() + &detail_text(&m);
+            let tail = SEP.to_owned() + &detail_text(&m, &UTC);
             assert!(row.starts_with(&head) && row.ends_with(&tail), "{row:?}");
             let claim = &row[head.len()..row.len() - tail.len()];
             let inside = claim
@@ -442,21 +453,21 @@ mod tests {
             assert!(!inside.contains('\u{b7}'), "{row:?}");
         }
         // Empty or blank: this module's words, not the program's.
-        let row = row_text(&member(1, ""));
+        let row = row_text(&member(1, ""), &UTC);
         assert!(
             row.contains("process 4242 \u{b7} gave no name \u{b7} may"),
             "{row}"
         );
-        assert!(row_text(&member(1, "   ")).contains(" \u{b7} gave no name \u{b7} "));
+        assert!(row_text(&member(1, "   "), &UTC).contains(" \u{b7} gave no name \u{b7} "));
         // Long: cut, marked.
         let long = "w".repeat(300);
         let claim = label_claim(&long);
         assert_eq!(claim.matches('w').count(), LABEL_SHOWN);
         assert!(claim.ends_with("\u{2026}\""));
-        assert!(row_text(&member(1, &long)).contains("\u{2026}\" \u{b7} may"));
+        assert!(row_text(&member(1, &long), &UTC).contains("\u{2026}\" \u{b7} may"));
         // A label that imitates the window's own words is still inside the
         // claim.
-        let row = row_text(&member(1, "controlled by a program"));
+        let row = row_text(&member(1, "controlled by a program"), &UTC);
         assert!(row.contains("calls itself \"controlled by a program\" \u{b7} may"));
     }
 

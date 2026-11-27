@@ -15,6 +15,7 @@
 
 use crabitty_core::session::ControlMember;
 use crabitty_core::session::controls::{detail_text, row_text};
+use crabitty_core::shown_time::ShownZone;
 use crabitty_vt_core::input::{Key, KeyEvent, NamedKey};
 
 use super::tray;
@@ -44,16 +45,16 @@ pub struct Programs {
 
 impl Programs {
     /// The overlay over `list`; `manage`: the client may disconnect a
-    /// program. `None` for an empty list.
+    /// program; times in `zone`. `None` for an empty list.
     #[must_use]
-    pub fn new(list: &[ControlMember], manage: bool) -> Option<Self> {
+    pub fn new(list: &[ControlMember], manage: bool, zone: &ShownZone) -> Option<Self> {
         if list.is_empty() {
             return None;
         }
         Some(Self {
             rows: list
                 .iter()
-                .map(|m| (m.control, row_text(m), detail_text(m)))
+                .map(|m| (m.control, row_text(m, zone), detail_text(m, zone)))
                 .collect(),
             sel: 0,
             top: 0,
@@ -199,7 +200,7 @@ mod tests {
     #[test]
     fn x_then_y_disconnects_the_selected_row() {
         let list = [program(5, "a"), program(6, "b")];
-        let mut p = Programs::new(&list, true).unwrap();
+        let mut p = Programs::new(&list, true, &ShownZone::unread()).unwrap();
         let down = key(Key::Named(NamedKey::Down));
         assert_eq!(p.key(&down, None, false), ProgramsKey::Stay);
         let x = key(Key::Char('x'));
@@ -214,7 +215,7 @@ mod tests {
 
     #[test]
     fn without_the_right_to_manage_there_is_no_disconnect_key() {
-        let mut p = Programs::new(&[program(5, "a")], false).unwrap();
+        let mut p = Programs::new(&[program(5, "a")], false, &ShownZone::unread()).unwrap();
         let x = key(Key::Char('x'));
         assert_eq!(p.key(&x, Some('x'), false), ProgramsKey::Stay);
         assert_eq!(p.key(&x, Some('y'), false), ProgramsKey::Stay);
@@ -223,13 +224,13 @@ mod tests {
             p.key(&key(Key::Named(NamedKey::Escape)), None, true),
             ProgramsKey::Close
         );
-        assert!(Programs::new(&[], true).is_none());
+        assert!(Programs::new(&[], true, &ShownZone::unread()).is_none());
     }
 
     #[test]
     fn the_band_scrolls_to_the_selected_row() {
         let list: Vec<ControlMember> = (1..=10).map(|i| program(i, "p")).collect();
-        let mut p = Programs::new(&list, true).unwrap();
+        let mut p = Programs::new(&list, true, &ShownZone::unread()).unwrap();
         let down = key(Key::Named(NamedKey::Down));
         for _ in 0..6 {
             p.key(&down, None, false);

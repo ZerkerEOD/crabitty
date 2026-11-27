@@ -19,6 +19,7 @@ use crabitty_core::session::{
 use crabitty_core::session_layout::{
     CELL_PARAMS, ClientView, client_view, followed_cell, task_elapsed,
 };
+use crabitty_core::shown_time::ShownZone;
 use crabitty_vt_core::Terminal;
 use crabitty_vt_core::input::{
     Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind, MouseTracking,
@@ -1426,7 +1427,7 @@ impl App {
                 } else {
                     &[]
                 };
-                match Programs::new(list, self.may_manage()) {
+                match Programs::new(list, self.may_manage(), &ShownZone::machine()) {
                     Some(p) => self.push_overlay(Overlay::Programs(Box::new(p))),
                     None => self.say("no program controls this session now", now),
                 }

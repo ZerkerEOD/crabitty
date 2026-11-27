@@ -22,7 +22,8 @@ use zeroize::Zeroizing;
 
 use crabitty_core::launch::control::TokenOp;
 use crabitty_core::launch::exit_code;
-use crabitty_session_proto::control::{TokenInfo, rights_words, utc_text};
+use crabitty_core::shown_time::ShownZone;
+use crabitty_session_proto::control::{TokenInfo, rights_words};
 use crabitty_session_proto::msg::ControlMsg;
 use crabitty_session_proto::text::sanitize;
 
@@ -128,7 +129,7 @@ fn go(
                 "{}: kept in the keychain; it may {} until {}",
                 crabitty_brand::BINARY_NAME,
                 rights_words(*rights),
-                utc_text(expires_ms)
+                ShownZone::machine().text_ms_or_unknown(expires_ms)
             );
             Ok(exit_code::SUCCESS)
         }
@@ -152,6 +153,7 @@ fn go(
                     }),
                 );
             } else {
+                let zone = ShownZone::machine();
                 for t in &tokens {
                     let session = t
                         .session
@@ -161,7 +163,7 @@ fn go(
                         con.out,
                         "{}  {session}  until {}  used {} times  may {}",
                         sanitize(&t.name, 64),
-                        utc_text(t.expires_ms),
+                        zone.text_ms_or_unknown(t.expires_ms),
                         t.uses,
                         rights_words(t.rights)
                     );

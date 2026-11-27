@@ -6,11 +6,12 @@
 
 use crabitty_core::plugin_ui::{limits, sanitize_line, state_text};
 use crabitty_core::plugins::{PluginState, PluginSummary};
+use crabitty_core::shown_time::ShownZone;
 use crabitty_plugin_api::{Capability, Risk};
 use crabitty_plugin_package::grants::GrantHow;
 
 use crate::admin::PluginAdmin;
-use crate::{utc_text, wording};
+use crate::wording;
 
 /// Log lines shown per plugin.
 pub const LOG_LINES: usize = 200;
@@ -28,7 +29,7 @@ pub struct GrantRow {
     pub text: String,
     /// How it was given.
     pub how: String,
-    /// When (UTC).
+    /// When, as a person reads it (local time).
     pub when: String,
     /// Its risk.
     pub risk: Risk,
@@ -79,11 +80,22 @@ fn how_text(how: GrantHow) -> &'static str {
 }
 
 /// The page's entries, in the bridge's order. `disabled` is the
-/// configuration's `plugins.disabled`.
+/// configuration's `plugins.disabled`. Grant times are in the machine's
+/// own zone.
 pub fn entries(
     plugins: &[PluginSummary],
     disabled: &[String],
     admin: &dyn PluginAdmin,
+) -> Vec<PluginEntry> {
+    entries_in(plugins, disabled, admin, &ShownZone::machine())
+}
+
+/// [`entries`] with grant times in `zone`.
+pub fn entries_in(
+    plugins: &[PluginSummary],
+    disabled: &[String],
+    admin: &dyn PluginAdmin,
+    zone: &ShownZone,
 ) -> Vec<PluginEntry> {
     plugins
         .iter()
@@ -108,7 +120,9 @@ pub fn entries(
                     code: sanitize_line(&g.capability.to_string(), 200),
                     text: wording::describe(&g.capability),
                     how: how_text(g.how).to_owned(),
-                    when: utc_text(g.at),
+                    when: zone
+                        .text(g.at)
+                        .unwrap_or_else(|| "an unknown time".to_owned()),
                     risk: g.capability.risk(),
                     revocable: g.how != GrantHow::Declared,
                     capability: g.capability,
@@ -197,14 +211,17 @@ mod tests {
         admin
             .problems
             .insert("dev.example.a".into(), vec!["Ctrl+K is taken".into()]);
-        let e = entries(
-            &[
-                summary("dev.example.a", PluginState::Failed("trap".into()), true),
-                summary("dev.example.b", PluginState::Active, false),
-            ],
-            &["dev.example.b".to_owned()],
-            &admin,
-        );
+        let plugins = [
+            summary("dev.example.a", PluginState::Failed("trap".into()), true),
+            summary("dev.example.b", PluginState::Active, false),
+        ];
+        let disabled = ["dev.example.b".to_owned()];
+        // Grant times in UTC, named, as when the machine's zone cannot be
+        // read; in a zone that was read, local time without a name.
+        let e = entries_in(&plugins, &disabled, &admin, &ShownZone::unread());
+        let local = crabitty_core::shown_time::Zone::fixed(3600);
+        let here = entries_in(&plugins, &disabled, &admin, &ShownZone::of(local));
+        assert_eq!(here[0].grants[0].when, "2026-11-16 10:30");
         assert_eq!(e[0].name, "dev.example.a");
         assert_eq!(e[0].badge.as_deref(), Some("unsigned"));
         assert_eq!(e[0].problems, ["Stopped: trap", "Ctrl+K is taken"]);

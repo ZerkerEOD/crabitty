@@ -34,6 +34,7 @@ use crabitty_config::layout::{self, Layout, LayoutKind, LayoutSource, shown_path
 use crabitty_config::layout_trust::{self, TrustError, TrustKey, TrustStore};
 use crabitty_core::instance::layouts::{self as answers, Folders, json_string, own_layout};
 use crabitty_core::launch::{self, LayoutStart, exit_code};
+use crabitty_core::shown_time::ShownZone;
 use crabitty_ipc::{
     IpcError, LayoutReport, LayoutSaved, MAX_LAYOUT_PATH_BYTES, OsBytes, Request, Response,
 };
@@ -58,8 +59,6 @@ const MAX_SEARCH_DIRS: usize = 256;
 const MAX_SHOWN_WORD_CHARS: usize = 64;
 /// The longest answer to the trust question that is read, in bytes.
 const MAX_ANSWER_BYTES: usize = 8;
-/// The last second of the year 9999; a later time is not shown as a date.
-const LAST_SHOWN_SECOND: u64 = 253_402_300_799;
 
 /// The words after `layout` when `args` is a layout command.
 #[must_use]
@@ -89,6 +88,7 @@ pub fn run_layout_command(words: &[OsString]) -> ExitCode {
         search: std::env::var_os("PATH"),
         terminal,
         now,
+        zone: ShownZone::machine(),
         answer: &mut stdin.lock(),
         out: &mut std::io::stdout().lock(),
         err: &mut std::io::stderr().lock(),
@@ -183,6 +183,8 @@ struct Host<'a> {
     terminal: bool,
     /// Now, in seconds since 1970.
     now: u64,
+    /// The zone the times a person reads are shown in.
+    zone: ShownZone,
     /// Where the answer to the trust question is read from.
     answer: &'a mut dyn Read,
     /// Standard output.
@@ -689,34 +691,11 @@ fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-/// A time of the trust list as `YYYY-MM-DD HH:MM UTC`.
-fn shown_time(seconds: u64) -> String {
-    if seconds > LAST_SHOWN_SECOND {
-        return "at an unknown time".to_owned();
-    }
-    let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    // Days since 1970 to a date of the Gregorian calendar, counted in
-    // 400-year cycles that start on a first of March.
-    let shifted = days + 719_468;
-    let (cycle, day_of_cycle) = (shifted / 146_097, shifted % 146_097);
-    let year_of_cycle = (day_of_cycle - day_of_cycle / 1_460 + day_of_cycle / 36_524
-        - day_of_cycle / 146_096)
-        / 365;
-    let day_of_year =
-        day_of_cycle - (365 * year_of_cycle + year_of_cycle / 4 - year_of_cycle / 100);
-    let march_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * march_month + 2) / 5 + 1;
-    let month = if march_month < 10 {
-        march_month + 3
-    } else {
-        march_month - 9
-    };
-    let year = year_of_cycle + cycle * 400 + u64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        rest / 3_600,
-        rest % 3_600 / 60
-    )
+/// A time of the trust list as a person reads it: in the local zone
+/// (`YYYY-MM-DD HH:MM`, or with ` UTC` when the zone cannot be read).
+fn shown_time(seconds: u64, zone: &ShownZone) -> String {
+    zone.text(seconds)
+        .unwrap_or_else(|| "at an unknown time".to_owned())
 }
 
 // ---- folders and files ----
@@ -1356,7 +1335,7 @@ fn trust_list(host: &mut Host<'_>) -> Result<Answer, Failure> {
         let _ = writeln!(
             plain,
             "{}  {}  {}",
-            shown_time(record.time),
+            shown_time(record.time, &host.zone),
             layout_trust::hex(&record.file_hash),
             shown_path(Path::new(&record.path))
         );
