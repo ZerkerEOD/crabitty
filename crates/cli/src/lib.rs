@@ -463,8 +463,9 @@ pub fn bind_instance_at(endpoint: &Path, options: &LaunchOptions) -> ServerRole 
         Err(IpcError::Unsupported) => ServerRole::Standalone,
         Err(e) => {
             eprintln!(
-                "{}: single-instance mode is off for this process: {e}",
-                crabitty_brand::BINARY_NAME
+                "{}: this process runs on its own, apart from any running {}: {e}",
+                crabitty_brand::BINARY_NAME,
+                crabitty_brand::PRODUCT_NAME
             );
             ServerRole::Standalone
         }

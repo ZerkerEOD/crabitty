@@ -79,7 +79,18 @@ pub struct ServeOptions {
 }
 
 /// The message for an `OpenSession` a shell does not serve.
-pub(crate) const NO_SESSIONS: &str = "this instance cannot open session windows";
+pub(crate) const NO_SESSIONS: &str = "session windows cannot be opened on this system";
+
+/// The message when the window of an `Open` was not confirmed in time.
+pub(crate) const OPEN_LATE: &str = "the window was not confirmed in time and may still open";
+
+/// The message when a request was dropped unanswered.
+pub(crate) const NOT_HANDLED: &str = "the request was not handled";
+
+/// The message when the process is shutting down and takes no request.
+fn shutting_down() -> String {
+    format!("{} is shutting down", crabitty_brand::PRODUCT_NAME)
+}
 
 /// The message for a `Windows`, `Promote` or `Inside` a shell does not
 /// serve.
@@ -468,7 +479,7 @@ fn handle(
     let (reply, answer) = mpsc::sync_channel(1);
     // A hand-over's answer comes when its outcome is known.
     let mut wait = REPLY_TIMEOUT;
-    let mut late = "the running instance did not confirm in time; the window may still open";
+    let mut late = OPEN_LATE;
     let mut slot = None;
     let queued = match validate(request) {
         Err(message) => Err(message),
@@ -490,7 +501,7 @@ fn handle(
                         received,
                         reply,
                     })
-                    .map_err(|_| "the instance is shutting down".to_owned())
+                    .map_err(|_| shutting_down())
                 }
             }
         },
@@ -515,7 +526,7 @@ fn handle(
                         received,
                         reply,
                     })
-                    .map_err(|_| "the instance is shutting down".to_owned())
+                    .map_err(|_| shutting_down())
                 }
             }
         },
@@ -527,7 +538,7 @@ fn handle(
                 received,
                 reply,
             })
-            .map_err(|_| "the instance is shutting down".to_owned()),
+            .map_err(|_| shutting_down()),
         Ok(Validated::Session(request)) => match &tx.sessions {
             None => Err(NO_SESSIONS.to_owned()),
             Some(s) => s
@@ -537,7 +548,7 @@ fn handle(
                     received,
                     reply,
                 })
-                .map_err(|_| "the instance is shutting down".to_owned()),
+                .map_err(|_| shutting_down()),
         },
     };
     let response = match queued {
@@ -547,9 +558,7 @@ fn handle(
             match answer.recv_timeout(wait.saturating_sub(received.elapsed())) {
                 Ok(r) => r.bounded(),
                 Err(RecvTimeoutError::Timeout) => Response::Failed(late.into()),
-                Err(RecvTimeoutError::Disconnected) => {
-                    Response::Failed("the running instance did not handle the request".into())
-                }
+                Err(RecvTimeoutError::Disconnected) => Response::Failed(NOT_HANDLED.into()),
             }
         }
     };
@@ -1028,10 +1037,7 @@ mod tests {
         );
         // The request was dropped unanswered.
         let r = connect_at(&ep, &promote(Some("drop-1"), None), APP).unwrap();
-        assert_eq!(
-            r,
-            Response::Failed("the running instance did not handle the request".into())
-        );
+        assert_eq!(r, Response::Failed("the request was not handled".into()));
         // What the UI saw: the validated request and the peer's process.
         let me = std::process::id();
         let first = PromoteWindow {

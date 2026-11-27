@@ -505,15 +505,19 @@ pub enum IpcError {
 
 impl std::fmt::Display for IpcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let product = crabitty_brand::PRODUCT_NAME;
         match self {
-            Self::NoInstance => f.write_str("no running instance"),
-            Self::Unresponsive => f.write_str("the running instance did not answer"),
+            Self::NoInstance => write!(f, "{product} is not running"),
+            Self::Unresponsive => write!(f, "the running {product} did not answer"),
             Self::Untrusted(m) => write!(f, "refusing an endpoint not owned by this user: {m}"),
             Self::Protocol(m) => write!(f, "protocol error: {m}"),
-            Self::Incompatible => f.write_str("the running instance is a different version"),
+            Self::Incompatible => write!(f, "the running {product} is a different version"),
             Self::Io(e) => write!(f, "{e}"),
-            Self::Unsupported => f.write_str("single-instance IPC is not available"),
-            Self::InstanceRunning => f.write_str("another instance holds the endpoint"),
+            Self::Unsupported => write!(
+                f,
+                "a running {product} cannot be reached from here on this system"
+            ),
+            Self::InstanceRunning => write!(f, "another {product} is running already"),
         }
     }
 }
@@ -533,9 +537,10 @@ impl IpcError {
         use std::io::ErrorKind as K;
         match self {
             Self::Io(e) if matches!(e.kind(), K::WouldBlock | K::TimedOut) => Self::Unresponsive,
-            Self::Io(e) if e.kind() == K::UnexpectedEof => {
-                Self::Protocol("the instance closed the connection".into())
-            }
+            Self::Io(e) if e.kind() == K::UnexpectedEof => Self::Protocol(format!(
+                "the running {} closed the connection",
+                crabitty_brand::PRODUCT_NAME
+            )),
             other => other,
         }
     }
@@ -939,8 +944,8 @@ impl Listener {
     /// [`Listener::serve`] with options. With [`ServeOptions::sessions`]
     /// the server queues version-2 `OpenSession` requests for
     /// [`Server::try_next_session`]; without it (what [`Listener::serve`]
-    /// does) it answers them at once with [`Response::Failed`] ("this
-    /// instance cannot open session windows").
+    /// does) it answers them at once with [`Response::Failed`] ("session
+    /// windows cannot be opened on this system").
     pub fn serve_with(
         self,
         app_version: &str,
