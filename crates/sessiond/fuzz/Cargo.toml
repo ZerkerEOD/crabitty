@@ -103,10 +103,3 @@ path = "fuzz_targets/control_calls.rs"
 test = false
 doc = false
 bench = false
-
-[[bin]]
-name = "replay_guard"
-path = "fuzz_targets/replay_guard.rs"
-test = false
-doc = false
-bench = false

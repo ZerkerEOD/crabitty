@@ -35,7 +35,7 @@ use super::input::{self, RawKey};
 use super::keys::{KeyTracker, ScrollAccumulator, ScrollUnit};
 use super::sys::{self, GlPlatform};
 use super::timing::{PresentSource, Stages};
-use super::{appearance, approval_prompt, close_dialog, ime, menu};
+use super::{appearance, close_dialog, ime, menu};
 
 /// How long the window waits for the compositor to apply a size the
 /// program asked for (DECCOLM) before it tells the core the size stayed.
@@ -137,11 +137,7 @@ enum Presented {
 /// One window.
 pub(crate) struct Shell {
     pub(crate) window: gtk4::Window,
-    /// The window's content: the area, with the approval prompt over it.
-    pub(crate) overlay: gtk4::Overlay,
     pub(crate) area: gtk4::GLArea,
-    /// The approval prompt while one is open (`approval_prompt`).
-    pub(crate) approval: RefCell<Option<approval_prompt::Prompt>>,
     im: gtk4::IMMulticontext,
     key_ctl: gtk4::EventControllerKey,
     app: Weak<App>,
@@ -246,11 +242,7 @@ impl Shell {
         area.set_hexpand(true);
         area.set_vexpand(true);
         area.set_cursor_from_name(Some("text"));
-        // The area fills the window; the approval prompt, when one is open,
-        // is drawn over it by GTK (`approval_prompt`).
-        let overlay = gtk4::Overlay::new();
-        overlay.set_child(Some(&area));
-        window.set_child(Some(&overlay));
+        window.set_child(Some(&area));
 
         let im = gtk4::IMMulticontext::new();
         let key_ctl = gtk4::EventControllerKey::new();
@@ -264,9 +256,7 @@ impl Shell {
         let id = term.id();
         let shell = Rc::new(Self {
             window,
-            overlay,
             area,
-            approval: RefCell::new(None),
             im,
             key_ctl,
             app: Rc::downgrade(app),
@@ -596,12 +586,6 @@ impl Shell {
             if let Ok(mut st) = s.state.try_borrow_mut() {
                 st.resize = Some((w, h));
             }
-            // The approval prompt may have more or less room now.
-            if let Ok(a) = s.approval.try_borrow()
-                && let Some(p) = a.as_ref()
-            {
-                p.refit(&s);
-            }
         });
 
         let weak = Rc::downgrade(self);
@@ -863,17 +847,6 @@ impl Shell {
         release: bool,
         committed: Option<&str>,
     ) -> glib::Propagation {
-        // An open approval prompt's text scrolls with the arrows, Page Up,
-        // Page Down, Home and End; every other key goes to the core, which
-        // gives it to the prompt and never to a pane.
-        if !release
-            && self
-                .approval
-                .try_borrow()
-                .is_ok_and(|a| a.as_ref().is_some_and(|p| p.scroll_key(raw.keyval)))
-        {
-            return glib::Propagation::Stop;
-        }
         let display = WidgetExt::display(&self.window);
         let handled = self.with_state(|st, host| {
             let Some(k) = input::translate_key(&display, &mut st.keys, raw, release, committed)
@@ -1194,42 +1167,6 @@ impl Shell {
         {
             let s = self.clone();
             glib::idle_add_local_once(move || s.prompt_answered(id, yes));
-        }
-    }
-
-    /// A click on the approval prompt `id`.
-    pub(crate) fn approval_clicked(
-        self: &Rc<Self>,
-        id: u64,
-        control: crabitty_core::session::approval::Control,
-    ) {
-        self.record(|| format!("approval_click {control:?}"));
-        let now = Instant::now();
-        if self
-            .with_state(|st, host| st.term.approval_click(host, id, control, now))
-            .is_none()
-        {
-            let s = self.clone();
-            glib::idle_add_local_once(move || s.approval_clicked(id, control));
-        }
-    }
-
-    /// Tells the core what the approval prompt's view of the text shows.
-    pub(crate) fn approval_report_fit(self: &Rc<Self>) {
-        let Some((id, fit)) = self.approval.borrow().as_ref().map(|p| {
-            p.size_view(&self.overlay);
-            (p.id(), p.fit(&self.overlay))
-        }) else {
-            return;
-        };
-        self.record(|| format!("approval_fit {fit:?}"));
-        let now = Instant::now();
-        if self
-            .with_state(|st, host| st.term.approval_view(host, id, fit, now))
-            .is_none()
-            && let Some(p) = self.approval.borrow().as_ref()
-        {
-            p.refit(self);
         }
     }
 
@@ -1628,34 +1565,6 @@ impl Host for HostRef<'_> {
             }
         });
         true
-    }
-
-    /// The approval prompt (`approval_prompt`), over the terminal area of
-    /// this window: built, or drawn again in place.
-    fn show_approval(&mut self, model: &crabitty_core::session::approval::ApprovalModel) -> bool {
-        let shell = self.shell;
-        shell.record(|| format!("show_approval {} {:?}", model.id, model.status));
-        let mut slot = shell.approval.borrow_mut();
-        match slot.as_ref() {
-            Some(p) => p.update(model),
-            None => {
-                let p = approval_prompt::Prompt::build(shell, model);
-                shell.overlay.add_overlay(&p.root);
-                *slot = Some(p);
-            }
-        }
-        if let Some(p) = slot.as_ref() {
-            p.refit(shell);
-        }
-        true
-    }
-
-    fn close_approval(&mut self) {
-        let shell = self.shell;
-        if let Some(p) = shell.approval.borrow_mut().take() {
-            shell.record(|| "close_approval".into());
-            shell.overlay.remove_overlay(&p.root);
-        }
     }
 
     /// The question before the window closes (`close_dialog`). Shown from

@@ -509,7 +509,7 @@ fn sample(path: &str, kind: &ValueKind) -> Vec<Value> {
     if path == "sessiond.control.default_rights" {
         return vec![
             strs(&["read_screen"]),
-            strs(&["write_ask", "read_history"]),
+            strs(&["write", "read_history"]),
             strs(&[]),
         ];
     }

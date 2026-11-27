@@ -181,7 +181,6 @@ mod tests {
             opened_ms: 0,
             writes: 0,
             last_write_ms: None,
-            session_grants: 0,
         }
     }
 

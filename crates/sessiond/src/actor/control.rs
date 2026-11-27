@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 use crabitty_core::layout::WindowId;
 use crabitty_session_proto::command::{CommandRows, Refusal};
 use crabitty_session_proto::control::{
-    CONTROLS_MAX, CaptureWhat, ControlInfo, ControlTransport, ReadCursor, Rights, RowText,
-    SEND_ASK_MAX, SEND_MAX, SendMode,
+    CONTROLS_MAX, CaptureWhat, ControlInfo, ControlTransport, ReadCursor, Rights, SEND_MAX,
+    SendMode,
 };
 use crabitty_session_proto::features;
-use crabitty_session_proto::ids::{Instance, PaneId, SessionId};
+use crabitty_session_proto::ids::{PaneId, SessionId};
 use crabitty_session_proto::msg::{
     ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, SessionTarget,
 };
@@ -41,10 +41,6 @@ pub(super) const OPEN_WAIT: Duration = Duration::from_secs(5);
 /// attachments at most this often. An open, a close and a kick are told at
 /// once.
 const NOTICE_EVERY: Duration = Duration::from_secs(1);
-/// A plugin question nobody answered keeps a client from being shown a
-/// write a little longer than the connection's gate does, so that the
-/// write is never sent while the gate would still drop it.
-const PLUGIN_PROMPT_SLACK: Duration = Duration::from_secs(1);
 
 const NOT_NEGOTIATED: &str = "the control calls were not negotiated";
 const CONTROL_OFF: &str = "control by other programs is turned off on this host";
@@ -87,11 +83,6 @@ struct Attachment {
     /// Its writes that are not written yet, in the order they came: the
     /// first one goes on, the others wait behind it.
     line: VecDeque<u32>,
-    /// The pause after a person denied its writes.
-    tired: control::approve::Tired,
-    /// The panes a person allowed it to write to for the session, with
-    /// the program (instance) that was running then.
-    grants: HashMap<PaneId, Instance>,
     /// The name of the token it opened with.
     token: Option<String>,
 }
@@ -109,7 +100,6 @@ impl Attachment {
             opened_ms: self.opened_ms,
             writes: self.writes,
             last_write_ms: self.last_write_ms,
-            session_grants: u16::try_from(self.grants.len()).unwrap_or(u16::MAX),
         }
     }
 
@@ -139,29 +129,15 @@ impl Attachment {
         }
     }
 
-    /// The rights and the rate of a write of `len` bytes. `Ok(true)`: a
-    /// person has to allow it.
-    fn may_send(&mut self, len: usize, now: Instant) -> Result<bool, (Refusal, String)> {
-        if !self.rights.any(Rights::WRITE | Rights::WRITE_ASK) {
-            return Err((
-                Refusal::Forbidden,
-                "this connection may not write to panes".into(),
-            ));
-        }
-        let asks = !self.rights.has(Rights::WRITE);
-        if asks && len > SEND_ASK_MAX {
-            return Err((
-                Refusal::TooLarge,
-                format!("a write that a person has to allow is at most {SEND_ASK_MAX} bytes"),
-            ));
+    /// The right and the rate of a write.
+    fn may_send(&mut self, now: Instant) -> Result<(), (Refusal, &'static str)> {
+        if !self.rights.has(Rights::WRITE) {
+            return Err((Refusal::Forbidden, "this connection may not write to panes"));
         }
         if !self.write_rate.try_take(now, 1) {
-            return Err((
-                Refusal::Limited,
-                "too many writes; try again in a moment".into(),
-            ));
+            return Err((Refusal::Limited, "too many writes; try again in a moment"));
         }
-        Ok(asks)
+        Ok(())
     }
 
     /// The right and the rate of a read that needs `right`.
@@ -283,18 +259,8 @@ pub(super) struct Controls {
     runs: HashMap<PaneId, (u64, u32)>,
     /// When the waiting reads and waits look at their panes next.
     next_look: Option<Instant>,
-    /// The writes and the mints that wait for a person, by session.
-    asks: control::approve::Asks<write::Asker>,
-    /// The plugin questions open at a client (the plugin host's
-    /// `ConfirmRequest`), and since when: no write is shown there before
-    /// it is answered.
-    plugin_prompts: HashMap<ConnId, (u64, Instant)>,
     /// The tokens, their store and the requests about them.
     tokens: tokens::Tokens,
-    /// The lines of terminal text served to outside readers, per session
-    /// (the replay guard). A session has a table once it had such a
-    /// reader; the table goes when the session ends.
-    served: HashMap<SessionId, control::replay::Served>,
     /// The reads and writes of the daemon's plugins (`plugin.rs`).
     plugins: plugin::PluginAccess,
 }
@@ -490,7 +456,11 @@ impl Actor {
         let grant = via
             .as_ref()
             .map_or_else(|| self.cfg.control.grant(), |(_, r, _)| *r);
-        let rights = control::granted(control::ceiling(info.peer.role_ceiling), grant, want);
+        // A write is typed at once, so a paired device types only when it
+        // is an admin of this daemon.
+        let paired_not_admin = info.peer.kind == PeerKind::Tls && !self.peer_is_admin(conn);
+        let ceiling = control::ceiling(info.peer.role_ceiling, paired_not_admin);
+        let rights = control::granted(ceiling, grant, want);
         if rights.is_empty() {
             return refuse(
                 self,
@@ -540,8 +510,6 @@ impl Actor {
             calls: control::calls::Table::default(),
             floors: HashMap::new(),
             line: VecDeque::new(),
-            tired: control::approve::Tired::default(),
-            grants: HashMap::new(),
             token: via.as_ref().map(|(name, _, _)| name.clone()),
         };
         let id = att.id;
@@ -613,9 +581,6 @@ impl Actor {
         self.tokens_conn_closed(conn);
         self.ctl.side.remove(&conn);
         self.ctl.waiting.remove(&conn);
-        if self.ctl.plugin_prompts.remove(&conn).is_some() {
-            self.asks_pump();
-        }
         if let Some(id) = self.ctl.by_conn.get(&conn).copied() {
             self.control_close(id, None);
         }
@@ -637,7 +602,6 @@ impl Actor {
         self.plugin_session_ended(sid);
         self.ctl.noticed.remove(&sid);
         self.ctl.owed.remove(&sid);
-        self.ctl.served.remove(&sid);
     }
 
     /// A pane is gone: the calls that wait on it are answered, and the
@@ -842,18 +806,18 @@ impl Actor {
         let now = Instant::now();
         let held = self.ctl.by_conn.get(&conn).copied();
         let checked = match held.and_then(|id| self.ctl.open.get_mut(&id)) {
-            Some(att) => att.may_send(bytes.len(), now).map(|_| att.id),
-            None => Err((Refusal::Forbidden, NO_ATTACHMENT.to_owned())),
+            Some(att) => att.may_send(now).map(|()| att.id),
+            None => Err((Refusal::Forbidden, NO_ATTACHMENT)),
         };
         let id = match checked {
             Ok(v) => v,
             Err((name, m)) => {
-                self.call_error(conn, call, name, &m);
+                self.call_error(conn, call, name, m);
                 return;
             }
         };
         // The rest in the order of the writes of this attachment: the
-        // pane, a person, the access log, the bytes.
+        // pane, the access log, the bytes.
         self.write_arrived(id, call, pane, write::What::Send { mode, bytes });
     }
 
@@ -989,7 +953,6 @@ impl Actor {
         let rows = u32::try_from(c.rows.len()).unwrap_or(u32::MAX);
         let bytes = c.bytes as u64;
         self.control_read(id, pane, rows, bytes, || control::rows_sha256(&c.rows));
-        self.served_rows(session, pane, &c.rows, None);
         self.send(
             conn,
             ControlMsg::PaneCaptured {
@@ -1072,110 +1035,6 @@ impl Actor {
         self.control_read(id, pane, 0, bytes, || {
             control::sha256_hex(text.join("\n").as_bytes())
         });
-        self.served_text_to(id, pane, text);
-    }
-
-    // ----------------------------------------------------- replay guard
-
-    /// Rows of `pane` (and the unfinished row `tail`) went to an outside
-    /// reader of `session`: their lines are noted for the replay guard.
-    /// One pass over the text, after it was read and outside the pane's
-    /// lock.
-    pub(in crate::actor) fn served_rows(
-        &mut self,
-        session: SessionId,
-        pane: PaneId,
-        rows: &[RowText],
-        tail: Option<&str>,
-    ) {
-        if rows.is_empty() && tail.is_none_or(str::is_empty) {
-            return;
-        }
-        let now = Instant::now();
-        let t = self.ctl.served.entry(session).or_default();
-        t.note_rows(pane, rows.iter().map(|r| (r.text.as_str(), r.wrapped)), now);
-        if let Some(tail) = tail {
-            t.note_text(pane, tail, now);
-        }
-    }
-
-    /// Text of `pane` (lines split at line feeds) went to an outside
-    /// reader of `session`: its lines are noted for the replay guard.
-    pub(in crate::actor) fn served_text(
-        &mut self,
-        session: SessionId,
-        pane: PaneId,
-        text: &[&str],
-    ) {
-        if text.iter().all(|t| t.is_empty()) {
-            return;
-        }
-        let now = Instant::now();
-        let t = self.ctl.served.entry(session).or_default();
-        for s in text {
-            t.note_text(pane, s, now);
-        }
-    }
-
-    /// An event notice (`json`, the envelope) about a pane of `session`
-    /// went to an outside reader: the text it carries from the terminal
-    /// (every path its `untrusted` list names, and the pane's title and
-    /// folder and the command line in any case) is noted for the replay
-    /// guard as text of the pane the notice is about. A notice that names
-    /// no pane carries no pane text and notes nothing.
-    pub(in crate::actor) fn served_event(&mut self, session: SessionId, json: &str) {
-        use serde_json::Value;
-        let Ok(v) = serde_json::from_str::<Value>(json) else {
-            return;
-        };
-        let Some(pane) = v.pointer("/pane/id").and_then(Value::as_u64) else {
-            return;
-        };
-        let listed = v
-            .get("untrusted")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(|p| format!("/{}", p.replace('.', "/")));
-        let mut paths: Vec<String> = ["/pane/title", "/pane/cwd", "/data/command"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        for p in listed {
-            if !paths.contains(&p) {
-                paths.push(p);
-            }
-        }
-        let texts: Vec<&str> = paths
-            .iter()
-            .filter_map(|p| v.pointer(p).and_then(Value::as_str))
-            .collect();
-        self.served_text(session, PaneId(pane), &texts);
-    }
-
-    /// The same for the session of control attachment `id`.
-    pub(super) fn served_text_to(&mut self, id: u64, pane: PaneId, text: &[&str]) {
-        if let Some(session) = self.ctl.open.get(&id).map(|a| a.session) {
-            self.served_text(session, pane, text);
-        }
-    }
-
-    /// The replay guard's check of a write from outside to a pane of
-    /// `session`, as the pane would get it: the pane a line it holds was
-    /// served from, or `None`. It can only add a person to a write; it
-    /// never takes one away and never allows anything.
-    pub(in crate::actor) fn replay_check(
-        &mut self,
-        session: SessionId,
-        bytes: &[u8],
-    ) -> Option<PaneId> {
-        // What the daemon's plugins were handed off this thread first: the
-        // table is shared, so a line a plugin read holds a program's write
-        // as much as a plugin's.
-        self.plugin_handed_take();
-        let t = self.ctl.served.get_mut(&session)?;
-        t.check(bytes, Instant::now()).verdict.held()
     }
 
     // ----------------------------------------------------------- events
@@ -1235,28 +1094,11 @@ impl Actor {
     pub(super) fn control_settings(&mut self, s: ControlSettings) {
         #[cfg(test)]
         let s = ControlSettings {
-            test_write: self.cfg.control.test_write,
             test_waits: self.cfg.control.test_waits,
             ..s
         };
         self.cfg.control = s;
         self.h.set_control_offered(s.enabled);
-        if !s.session_grant {
-            // "Allow for this session" was turned off: what was allowed
-            // that way ends now, so that every write is asked for again.
-            let mut changed = Vec::new();
-            for att in self.ctl.open.values_mut() {
-                if !att.grants.is_empty() {
-                    att.grants.clear();
-                    if !changed.contains(&att.session) {
-                        changed.push(att.session);
-                    }
-                }
-            }
-            for sid in changed {
-                self.control_notice(sid);
-            }
-        }
         if s.enabled {
             return;
         }
@@ -1309,17 +1151,6 @@ impl Actor {
         self.calls_due(now);
         self.plugin_due(now);
         self.tokens_due();
-        // Plugin questions nobody answered free their client after the
-        // gate of the connection reopened.
-        let expiry = crate::credits::PROMPT_GATE_EXPIRY + PLUGIN_PROMPT_SLACK;
-        let before = self.ctl.plugin_prompts.len();
-        self.ctl
-            .plugin_prompts
-            .retain(|_, (_, at)| now.saturating_duration_since(*at) < expiry);
-        if self.ctl.plugin_prompts.len() != before {
-            self.asks_pump();
-        }
-        self.asks_due(now);
     }
 
     /// When [`Self::control_timers`] next has something to do.
@@ -1337,15 +1168,8 @@ impl Actor {
             .chain(self.ctl.owed.values().copied())
             .chain(sums)
             .chain(self.calls_deadline())
-            .chain(self.ctl.asks.deadline())
             .chain(self.tokens_deadline())
             .chain(self.plugin_deadline())
-            .chain(
-                self.ctl
-                    .plugin_prompts
-                    .values()
-                    .map(|(_, at)| *at + crate::credits::PROMPT_GATE_EXPIRY + PLUGIN_PROMPT_SLACK),
-            )
             .min()
     }
 }

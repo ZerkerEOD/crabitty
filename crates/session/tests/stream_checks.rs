@@ -3,11 +3,11 @@
 //! pseudoterminals, the real control commands (`ctl run | send | capture |
 //! wait | commands`, the launcher's `mcp`) and a client attached through
 //! the session client library that plays the person at the session (it
-//! is asked about writes, sees the programs that control the session and
-//! can disconnect one).
+//! sees the programs that control the session and can disconnect one;
+//! nobody is asked before a program types).
 //!
 //! Assertions are on exit statuses, `--json` fields and names, sizes,
-//! counts and the bytes a person is asked about; never on sentences.
+//! counts and the bytes that reach a pane; never on sentences.
 //!
 //! Tests that need a shell with integration use bash and say `skipping:`
 //! when it is not installed; the MCP test also needs the launcher binary
@@ -27,8 +27,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crabitty_core::launch::exit_code::REFUSED;
-use crabitty_core::session::{ApprovalPrompt, KickOutcome};
-use crabitty_session_proto::control::{ApprovalChoice, ApprovalKind};
+use crabitty_core::session::KickOutcome;
 use crabitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
 use crabitty_session_proto::msg::Role;
 use support::linked::Linked;
@@ -96,47 +95,35 @@ fn error_name(r: &Ctl) -> String {
         .to_owned()
 }
 
-/// Runs `ctl ARGS` while the client answers every question about a write
-/// with `choice`; the command's end and the questions it caused.
-fn answered(
-    root: &Root,
-    c: &mut Linked,
-    args: &[&str],
-    choice: ApprovalChoice,
-) -> (Ctl, Vec<ApprovalPrompt>) {
+/// Runs `ctl ARGS` while the client keeps reading its link (it sees the
+/// programs and their writes); the command's end. Nobody is asked.
+fn typed(root: &Root, c: &mut Linked, args: &[&str]) -> Ctl {
     let mut r = root.spawn_ctl(args);
-    let mut asked = Vec::new();
     let end = Instant::now() + WAIT;
     while !r.ended() {
         c.pump();
-        let new = std::mem::take(&mut c.approvals);
-        for p in new {
-            c.answer(p.id, choice);
-            asked.push(p);
-        }
         assert!(Instant::now() < end, "ctl {args:?} did not end");
         std::thread::sleep(Duration::from_millis(10));
     }
     c.pump();
-    (r.finish(), asked)
+    r.finish()
 }
 
-/// `ctl ARGS` (a `run`) allowed once, tried again while the shell has not
-/// shown its next prompt yet (a refusal of the prompt asks nobody and
-/// types nothing, so trying again is safe).
-fn run_allowed(root: &Root, c: &mut Linked, args: &[&str]) -> (Ctl, Vec<ApprovalPrompt>) {
+/// `ctl ARGS` (a `run`), tried again while the shell has not shown its
+/// next prompt yet (a refusal of the prompt types nothing, so trying again
+/// is safe).
+fn run_at_prompt(root: &Root, c: &mut Linked, args: &[&str]) -> Ctl {
     let end = Instant::now() + WAIT;
     loop {
-        let (r, asked) = answered(root, c, args, ApprovalChoice::Once);
-        let retry = asked.is_empty()
-            && r.code == REFUSED_CODE
+        let r = typed(root, c, args);
+        let retry = r.code == REFUSED_CODE
             && (!args.contains(&"--json")
                 || matches!(
                     error_name(&r).as_str(),
                     "not_at_prompt" | "line_not_empty" | "busy"
                 ));
         if !retry {
-            return (r, asked);
+            return r;
         }
         assert!(Instant::now() < end, "never at a prompt: {r}");
         std::thread::sleep(Duration::from_millis(100));
@@ -185,8 +172,7 @@ fn log_verifies_with(root: &Root, want: &[&str]) {
 // ------------------------------------------------------------------ run
 
 /// `run` passes the command's own status (`false` 1, `true` 0) and with
-/// `--json` the answer carries the exit code; every line is asked about
-/// as a run.
+/// `--json` the answer carries the exit code. Nobody is asked.
 #[test]
 fn run_passes_the_commands_status_and_json_carries_it() {
     needs_tools!();
@@ -195,25 +181,23 @@ fn run_passes_the_commands_status_and_json_carries_it() {
     };
     let mut c = bash_client(&root);
 
-    let (r, asked) = run_allowed(&root, &mut c, &["run", "-t", "work", "false"]);
+    let r = run_at_prompt(&root, &mut c, &["run", "-t", "work", "false"]);
     assert_eq!(r.code, 1, "{r}");
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].kind, ApprovalKind::Run);
-    let (r, _) = run_allowed(&root, &mut c, &["run", "-t", "work", "true"]);
+    let r = run_at_prompt(&root, &mut c, &["run", "-t", "work", "true"]);
     assert_eq!(r.code, 0, "{r}");
 
-    let (r, _) = run_allowed(&root, &mut c, &["run", "-t", "work", "--json", "true"]);
+    let r = run_at_prompt(&root, &mut c, &["run", "-t", "work", "--json", "true"]);
     assert_eq!(r.code, 0, "{r}");
     let v = json(&r);
     assert_eq!(v["v"], 1);
     assert_eq!(v["finished"], true, "{r}");
     assert_eq!(v["exit_code"], 0, "{r}");
-    let (r, _) = run_allowed(&root, &mut c, &["run", "-t", "work", "--json", "false"]);
+    let r = run_at_prompt(&root, &mut c, &["run", "-t", "work", "--json", "false"]);
     let v = json(&r);
     assert_eq!(v["finished"], true, "{r}");
     assert_eq!(v["exit_code"], 1, "{r}");
     // With --no-pass the status is 0 whatever the command's.
-    let (r, _) = run_allowed(
+    let r = run_at_prompt(
         &root,
         &mut c,
         &["run", "-t", "work", "--no-pass", "--json", "false"],
@@ -223,7 +207,7 @@ fn run_passes_the_commands_status_and_json_carries_it() {
 }
 
 /// A full-screen program is open in the pane: `run` is refused with
-/// `alt_screen` and exit 7, nobody is asked, and nothing reaches the
+/// `alt_screen` and exit 7, and nothing reaches the
 /// program (what a person types next is the only text it shows).
 #[test]
 fn run_into_a_full_screen_program_is_refused_and_types_nothing() {
@@ -234,7 +218,7 @@ fn run_into_a_full_screen_program_is_refused_and_types_nothing() {
     let mut c = bash_client(&root);
     // The program: the alternate screen, then `cat` reading the terminal
     // (it echoes whatever reaches it).
-    let (r, asked) = answered(
+    let r = typed(
         &root,
         &mut c,
         &[
@@ -244,10 +228,8 @@ fn run_into_a_full_screen_program_is_refused_and_types_nothing() {
             "--enter",
             "printf '\\033[?1049h'; cat",
         ],
-        ApprovalChoice::Once,
     );
     assert_eq!(r.code, 0, "{r}");
-    assert_eq!(asked.len(), 1);
     root.wait_until("the full-screen program", || {
         capture(&root, "work")["alt_screen"] == true
     });
@@ -263,16 +245,10 @@ fn run_into_a_full_screen_program_is_refused_and_types_nothing() {
         }
     }
     c.pump();
-    assert!(c.approvals.is_empty(), "a refused run asked a person");
 
     // A marker typed after the refusals: once it shows, anything the runs
     // had typed would show before it.
-    let (r, _) = answered(
-        &root,
-        &mut c,
-        &["send", "-t", "work", "zzmarkerzz"],
-        ApprovalChoice::Once,
-    );
+    let r = typed(&root, &mut c, &["send", "-t", "work", "zzmarkerzz"]);
     assert_eq!(r.code, 0, "{r}");
     root.wait_until("the marker in the program", || {
         rows(&capture(&root, "work"))
@@ -350,18 +326,15 @@ fn a_program_leaves_size_focus_and_the_client_count_alone() {
     c.wait("the program in the list", |c| !c.programs().is_empty());
     assert_eq!(clients(&root), 1);
 
-    // It reads and writes (the person allows the write).
+    // It reads and writes; nobody is asked.
     let v = capture(&root, &target);
     assert_eq!(v["size"], pane_size);
-    let (r, asked) = answered(
+    let r = typed(
         &root,
         &mut c,
         &["send", "-t", &target, "--enter", "echo sent-by-a-program"],
-        ApprovalChoice::Once,
     );
     assert_eq!(r.code, 0, "{r}");
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].wire_pane, Some(other.0));
     root.wait_until("the written line's output", || {
         rows(&capture(&root, &target))
             .iter()
@@ -393,12 +366,10 @@ fn a_program_leaves_size_focus_and_the_client_count_alone() {
 // ------------------------------------------------------- replay and log
 
 /// A script reads a line with `capture` and sends that line back with
-/// `send`: the write is held, and the person is asked with the pane the
-/// text came from and without the choice to allow it for the session;
-/// with nobody attached it is refused as held. The access log with the
-/// control records then verifies.
+/// `send`: it is typed, also with nobody attached, exactly as read. The
+/// access log with the control records then verifies.
 #[test]
-fn a_line_read_and_sent_back_is_held_and_the_log_verifies() {
+fn a_line_read_and_sent_back_is_typed_and_the_log_verifies() {
     needs_tools!();
     const LINE: &str = "the quick brown fox jumps over";
     let root = sh_root();
@@ -410,42 +381,28 @@ fn a_line_read_and_sent_back_is_held_and_the_log_verifies() {
         rows(&capture(&root, "work")).iter().any(|r| r == LINE)
     });
 
-    // A write of text never shown is asked about as any write.
-    let (r, asked) = answered(
-        &root,
-        &mut c,
-        &["send", "-t", "work", "--json", "--enter", "echo allowed"],
-        ApprovalChoice::Once,
-    );
-    assert_eq!(r.code, 0, "{r}");
-    assert_eq!(asked[0].replay_of, None);
-
-    // The line read back.
+    // The line read back, and sent back as a comment so that the shell
+    // only shows it.
     let v = capture(&root, "work");
     assert!(rows(&v).iter().any(|r| r == LINE), "{v}");
-    let (r, asked) = answered(
-        &root,
-        &mut c,
-        &["send", "-t", "work", "--json", LINE],
-        ApprovalChoice::Deny,
-    );
-    assert_eq!(r.code, REFUSED_CODE, "{r}");
-    assert_eq!(error_name(&r), "denied", "{r}");
-    assert_eq!(asked.len(), 1);
-    let q = &asked[0];
-    assert_eq!(q.replay_of, Some(p.0), "{q:?}");
-    assert!(!q.may_grant, "{q:?}");
-    assert_eq!(q.wire_pane, Some(p.0));
-    assert_eq!(q.bytes, LINE.as_bytes());
-    assert!(matches!(q.kind, ApprovalKind::Send { .. }), "{q:?}");
+    let back = format!("# {LINE}");
+    let r = typed(&root, &mut c, &["send", "-t", "work", "--json", &back]);
+    assert_eq!(r.code, 0, "{r}");
+    assert_eq!(json(&r)["written"], back.len(), "{r}");
+    root.wait_until("the line typed at the prompt", || {
+        rows(&capture(&root, "work"))
+            .iter()
+            .any(|r| r.ends_with(&back))
+    });
 
-    // Nobody attached: held.
+    // Nobody attached: typed all the same.
     drop(c);
     root.wait_until("no client", || clients(&root) == 0);
-    let _ = capture(&root, "work");
+    let r = root.ctl(&["send", "-t", "work", "--json", "--enter", ""]);
+    assert_eq!(r.code, 0, "{r}");
     let r = root.ctl(&["send", "-t", "work", "--json", LINE]);
-    assert_eq!(r.code, REFUSED_CODE, "{r}");
-    assert_eq!(error_name(&r), "held", "{r}");
+    assert_eq!(r.code, 0, "{r}");
+    assert_eq!(json(&r)["written"], LINE.len(), "{r}");
 
     log_verifies_with(
         &root,
@@ -453,8 +410,6 @@ fn a_line_read_and_sent_back_is_held_and_the_log_verifies() {
             "control_open",
             "control_capture",
             "control_send",
-            "control_refused",
-            "control_held",
             "control_close",
         ],
     );
@@ -493,8 +448,7 @@ fn forged_marks_make_records_and_no_confirmed_run() {
     };
     let mut c = bash_client(&root);
 
-    let (r, asked) = run_allowed(&root, &mut c, &["run", "-t", "work", "--json", &cat]);
-    assert_eq!(asked.len(), 1, "{r}");
+    let r = run_at_prompt(&root, &mut c, &["run", "-t", "work", "--json", &cat]);
     let v = json(&r);
     assert_eq!(v["confirmed"], false, "{r}");
     // Records appear for the file's marks.
@@ -503,50 +457,36 @@ fn forged_marks_make_records_and_no_confirmed_run() {
     });
 
     // The file again, then the shell stays busy under the claimed prompt.
-    let (r, _) = answered(
+    let r = typed(
         &root,
         &mut c,
         &["send", "-t", "work", "--enter", &format!("{cat}; sleep 30")],
-        ApprovalChoice::Once,
     );
     assert_eq!(r.code, 0, "{r}");
     root.wait_until("a second record of the file's marks", || {
         forged_records(&root) >= 2
     });
-    let (r, asked) = answered(
-        &root,
-        &mut c,
-        &["run", "-t", "work", "--json", "true"],
-        ApprovalChoice::Deny,
-    );
+    let r = typed(&root, &mut c, &["run", "-t", "work", "--json", "true"]);
     if r.code == REFUSED_CODE {
         assert!(
-            matches!(
-                error_name(&r).as_str(),
-                "not_at_prompt" | "line_not_empty" | "denied"
-            ),
+            matches!(error_name(&r).as_str(), "not_at_prompt" | "line_not_empty"),
             "{r}"
         );
     } else {
         assert_eq!(json(&r)["confirmed"], false, "{r}");
     }
-    assert!(
-        asked.is_empty(),
-        "a run under a forged prompt was asked: {r}"
-    );
 }
 
 // ------------------------------------------------------------------ MCP
 
 const META: &str = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"e2e","version":"1"}}"#;
 
-/// An MCP host lists seven tools, reads a pane, and a `pane_run` asks the
-/// person at the session about exactly the command line (as typed: the
-/// line, in a paste when the shell asked for one, and one carriage
-/// return), labelled with the host's name; allowed, its exit code comes
-/// back.
+/// An MCP host lists seven tools, reads a pane, and a `pane_run` is typed
+/// at once with nobody asked: the client at the session sees the server
+/// (labelled with the host's name) in its list and is never asked, and
+/// the exit code and output come back.
 #[test]
-fn an_mcp_run_asks_the_person_with_the_exact_command() {
+fn an_mcp_run_is_typed_with_no_question() {
     needs_tools!();
     const CMD: &str = "echo mcp-run-check";
     let launcher = support::session_binary()
@@ -555,12 +495,12 @@ fn an_mcp_run_asks_the_person_with_the_exact_command() {
         .join(crabitty_brand::BINARY_NAME);
     if !launcher.is_file() {
         crabitty_sessiond::testing::skip(
-            "stream_checks::an_mcp_run_asks",
+            "stream_checks::an_mcp_run_is_typed",
             "the launcher is not built",
         );
         return;
     }
-    let Some(root) = bash_root("stream_checks::an_mcp_run_asks") else {
+    let Some(root) = bash_root("stream_checks::an_mcp_run_is_typed") else {
         return;
     };
     let mut c = bash_client(&root);
@@ -613,7 +553,7 @@ fn an_mcp_run_asks_the_person_with_the_exact_command() {
     // capture's attachment came and went; a refusal of the prompt types
     // nothing, so it is tried again.
     let end = Instant::now() + WAIT;
-    let (q, ran) = loop {
+    let ran = loop {
         send(
             3,
             "tools/call",
@@ -621,41 +561,29 @@ fn an_mcp_run_asks_the_person_with_the_exact_command() {
                 r#"{{"name":"pane_run","arguments":{{"target":"work","command":"{CMD}"}},"_meta":{META}}}"#
             ),
         );
-        let got = loop {
+        let l = loop {
             c.pump();
-            if !c.approvals.is_empty() {
-                break None;
-            }
             if let Ok(l) = rx.try_recv() {
-                break Some(l);
+                break l;
             }
-            assert!(Instant::now() < end, "neither a question nor an answer");
+            assert!(Instant::now() < end, "no answer");
             std::thread::sleep(Duration::from_millis(10));
         };
-        match got {
-            None => {
-                let q = c.approvals.remove(0);
-                c.answer(q.id, ApprovalChoice::Once);
-                break (q, answer(3));
-            }
-            Some(l) => {
-                let v: serde_json::Value = serde_json::from_str(&l).unwrap();
-                let name = v["result"]["structuredContent"]["error"]["name"].clone();
-                assert!(name == "not_at_prompt" || name == "line_not_empty", "{l}");
-                assert!(Instant::now() < end, "never at a prompt: {l}");
-                std::thread::sleep(Duration::from_millis(100));
-            }
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        if v["result"]["isError"] == false {
+            break v;
         }
+        let name = v["result"]["structuredContent"]["error"]["name"].clone();
+        assert!(name == "not_at_prompt" || name == "line_not_empty", "{l}");
+        assert!(Instant::now() < end, "never at a prompt: {l}");
+        std::thread::sleep(Duration::from_millis(100));
     };
-    assert_eq!(q.kind, ApprovalKind::Run);
-    assert_eq!(q.label, "mcp:e2e");
-    assert_eq!(q.wire_pane, Some(c.wire_panes()[0].0));
-    let plain = format!("{CMD}\r").into_bytes();
-    let pasted = format!("\x1b[200~{CMD}\x1b[201~\r").into_bytes();
+    // The server was in the client's list while it ran.
+    c.pump();
     assert!(
-        q.bytes == plain || q.bytes == pasted,
-        "asked about {:?}",
-        String::from_utf8_lossy(&q.bytes)
+        c.seen_labels().iter().any(|l| l == "mcp:e2e"),
+        "{:?}",
+        c.seen_labels()
     );
     assert_eq!(ran["result"]["isError"], false, "{ran}");
     let sc = &ran["result"]["structuredContent"];

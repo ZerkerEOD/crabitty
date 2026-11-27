@@ -18,8 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::Lane;
 use crate::command::{CommandRec, CommandState, MarkLevel, Refusal};
 use crate::control::{
-    Approval, ApprovalChoice, ApprovalEnd, ApprovalKind, CaptureWhat, ControlInfo,
-    ControlTransport, Gap, OutputPartial, ReadCursor, ReadStart, Rights, RowText, SendMode,
+    CaptureWhat, ControlInfo, Gap, OutputPartial, ReadCursor, ReadStart, Rights, RowText, SendMode,
     TokenInfo, WaitFor, WaitResult,
 };
 use crate::features;
@@ -1891,8 +1890,6 @@ pub enum ControlMsg {
         call: u32,
         /// The bytes handed to the pane's program, after paste encoding.
         written: u32,
-        /// How the write came to be allowed.
-        approval: Approval,
     },
     /// Client → daemon: rows of a pane as text (feature `CONTROL`).
     /// Answered `PaneCaptured` or `CallError`.
@@ -2046,66 +2043,6 @@ pub enum ControlMsg {
         output_truncated: bool,
         /// Why the output may be incomplete.
         output_partial: Option<OutputPartial>,
-        /// How the write came to be allowed.
-        approval: Approval,
-    },
-    /// Daemon → client: a program wants to write to a pane and a person
-    /// has to allow it (feature `CONTROL`). Sent to one attached client at
-    /// a time, never to a guest or a control connection. Answered
-    /// `ApprovalAnswer`; closed by `ApprovalClosed` in every case.
-    ApprovalRequest {
-        /// The request's id; the answer repeats it.
-        id: u64,
-        /// The control attachment that asks (0 for a token request and for
-        /// a plugin of the daemon).
-        control: u64,
-        /// What the program calls itself: a claim, not an identity
-        /// (sanitised, at most [`crate::control::LABEL_MAX`] bytes). With
-        /// [`ControlTransport::Plugin`], the plugin's name from its
-        /// manifest.
-        label: String,
-        /// The process on the other end of a local connection.
-        pid: Option<u32>,
-        /// The user on the other end of a local connection.
-        uid: Option<u32>,
-        /// How the program reached the daemon.
-        transport: ControlTransport,
-        /// The name of the token it opened with, never the token.
-        token: Option<String>,
-        /// The pane the bytes are for (`None` for a token).
-        pane: Option<PaneId>,
-        /// What is asked.
-        kind: ApprovalKind,
-        /// Exactly the bytes that will be written, at most
-        /// [`crate::control::APPROVAL_BYTES_MAX`].
-        bytes: Vec<u8>,
-        /// SHA-256 of `bytes`, as the access log will hold it.
-        sha256: [u8; 32],
-        /// The pane these bytes were read from a moment ago, when the
-        /// daemon's replay guard held the write.
-        replay_of: Option<PaneId>,
-        /// "Allow for this session" may be offered.
-        may_grant: bool,
-        /// Wall clock when the request ends unanswered, in milliseconds
-        /// since the Unix epoch.
-        expires_ms: u64,
-    },
-    /// Client → daemon: a person's answer to an `ApprovalRequest`
-    /// (feature `CONTROL`). It counts only from the connection the request
-    /// was sent to, while it may write; any other is ignored.
-    ApprovalAnswer {
-        /// The request's id.
-        id: u64,
-        /// The answer.
-        choice: ApprovalChoice,
-    },
-    /// Daemon → client: an approval prompt is no longer needed (feature
-    /// `CONTROL`); the client closes it.
-    ApprovalClosed {
-        /// The request's id.
-        id: u64,
-        /// Why.
-        why: ApprovalEnd,
     },
     /// Daemon → client: the control attachments of the session the client
     /// is attached to (feature `CONTROL`). Sent when the list changes, and
@@ -2125,9 +2062,8 @@ pub enum ControlMsg {
     },
     /// Client → daemon: make a token (feature `CONTROL`). Only from an
     /// admin peer with a read-write ceiling, no read-only attachment on the
-    /// connection, and never from a control connection. A token that holds
-    /// `write` is made only after a person allowed it (`ApprovalRequest` of
-    /// kind `MintToken`). Answered `TokenMinted` or `Error`.
+    /// connection, and never from a control connection. Answered
+    /// `TokenMinted` or `Error`.
     TokenMint {
         /// Its name: 1 to 64 of `A-Z a-z 0-9 . _ -`, unique.
         name: String,
@@ -2445,9 +2381,6 @@ impl Message {
                 | ControlMsg::PaneWaited { .. }
                 | ControlMsg::PaneRun { .. }
                 | ControlMsg::PaneRan { .. }
-                | ControlMsg::ApprovalRequest { .. }
-                | ControlMsg::ApprovalAnswer { .. }
-                | ControlMsg::ApprovalClosed { .. }
                 | ControlMsg::ControlNotice { .. }
                 | ControlMsg::ControlKick { .. }
                 | ControlMsg::TokenMint { .. }

@@ -180,12 +180,8 @@ pub struct TestOptions {
     /// (`upgrade::adopt_path`) and start panes that can take over a
     /// window's programs, as `run_daemon` does. Ignored elsewhere.
     pub handover: bool,
-    /// Gives a control attachment the right to write without asking, which
-    /// no configuration can name. Only the tests of this crate have it.
-    #[cfg(test)]
-    pub(crate) control_write: bool,
-    /// Shorter waits of the control calls for the access log and for a
-    /// person's answer. Only the tests of this crate have it.
+    /// A shorter wait of the control calls for the access log. Only the
+    /// tests of this crate have it.
     #[cfg(test)]
     pub(crate) control_waits: Option<crate::control::TestWaits>,
     /// Linux: serve the shared socket for other accounts under this base
@@ -230,8 +226,6 @@ impl Default for TestOptions {
             plugin_factory: None,
             device_clock: None,
             handover: false,
-            #[cfg(test)]
-            control_write: false,
             #[cfg(test)]
             control_waits: None,
             share_base: None,
@@ -444,7 +438,7 @@ impl TestDaemon {
         #[cfg(test)]
         let control = crate::control::ControlSettings {
             test_waits: o.control_waits,
-            ..control.with_test_write(o.control_write)
+            ..control
         };
         let cfg = ActorConfig {
             limits,

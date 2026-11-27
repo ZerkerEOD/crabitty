@@ -306,7 +306,6 @@ pub const RIGHT_WORDS: &[(&str, u8)] = &[
     ("read_screen", Rights::READ_SCREEN),
     ("read_history", Rights::READ_HISTORY),
     ("read", Rights::READS),
-    ("write_ask", Rights::WRITE_ASK),
     ("write", Rights::WRITE),
 ];
 
@@ -316,6 +315,11 @@ pub const RIGHT_WORDS: &[(&str, u8)] = &[
 pub fn parse_rights(s: &str) -> Result<Rights, String> {
     let words: Vec<&str> = RIGHT_WORDS.iter().map(|(w, _)| *w).collect();
     let bad = |w: &str| {
+        if w.replace('-', "_") == "write_ask" {
+            return format!(
+                "--rights: {w:?} is gone: programs type without asking now; use \"write\""
+            );
+        }
         format!(
             "--rights: {w:?} is not a right; the rights are {}",
             words.join(", ")
@@ -537,21 +541,14 @@ pub enum TokenOp {
 pub struct McpArgs {
     /// `-t SESSION`: the session a target without a session names.
     pub session: Option<String>,
-    /// `--rights LIST`: rights added to reading the screen and typing
-    /// after a person allowed it (only the right to read history adds
-    /// anything).
+    /// `--rights LIST`: the rights the server asks for; none given means
+    /// every right. The daemon grants no more than the owner's default or
+    /// the token allows.
     pub rights: Rights,
-    /// `--confirm`: a write first asks in the MCP client, where the client
-    /// says it can ask.
-    pub confirm: bool,
     /// `--token-name NAME`: the OS keychain's entry of the token to open
     /// with.
     pub token: Option<String>,
 }
-
-/// The rights `mcp --rights` may name: they add nothing but reading
-/// history to what the server asks for anyway.
-pub const MCP_RIGHTS: u8 = Rights::READ_SCREEN | Rights::READ_HISTORY | Rights::WRITE_ASK;
 
 /// A command of the control API.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -720,18 +717,12 @@ fn parse_mcp(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             "--rights" => {
                 let v = w.value("--rights")?;
                 let r = parse_rights(&v).map_err(usage)?;
-                if r.0 & !MCP_RIGHTS != 0 {
-                    return Err(usage(
-                        "mcp --rights: only read_history adds to what the server asks for; the right to type without asking comes only from a token that holds it (--token-name)",
-                    ));
-                }
                 if rights {
                     return Err(usage("mcp: --rights is given once"));
                 }
                 rights = true;
                 a.rights = r;
             }
-            "--confirm" => a.confirm = true,
             "--token-name" => {
                 let n = w.value("--token-name")?;
                 if !token_name_ok(&n) {
@@ -1175,7 +1166,7 @@ fn parse_token(w: &mut Words<'_>) -> Result<ControlCommand, ArgsError> {
             }
             let name = name.ok_or_else(|| usage("token mint needs the token's NAME"))?;
             let rights = rights.ok_or_else(|| {
-                usage("token mint needs --rights LIST (read_screen, read_history, read, write_ask, write)")
+                usage("token mint needs --rights LIST (read_screen, read_history, read, write)")
             })?;
             TokenOp::Mint {
                 name,
@@ -1382,10 +1373,12 @@ mod tests {
     #[test]
     fn rights_lists() {
         assert_eq!(parse_rights("read_screen"), Ok(Rights(Rights::READ_SCREEN)));
-        assert_eq!(
-            parse_rights("read,write-ask"),
-            Ok(Rights(Rights::READS | Rights::WRITE_ASK))
-        );
+        assert_eq!(parse_rights("read,write"), Ok(Rights::ALL));
+        // The word of the right that asked a person names its successor.
+        for gone in ["write_ask", "read,write-ask"] {
+            let e = parse_rights(gone).unwrap_err();
+            assert!(e.contains("use \"write\""), "{e}");
+        }
         assert_eq!(
             parse_rights("read_history,write,read_screen"),
             Ok(Rights(
@@ -1706,27 +1699,31 @@ mod tests {
                 "work",
                 "--rights",
                 "read_history",
-                "--confirm",
                 "--token-name",
                 "agent",
             ]),
             Ok(ControlCommand::Mcp(McpArgs {
                 session: Some("work".into()),
                 rights: Rights(Rights::READ_HISTORY),
-                confirm: true,
                 token: Some("agent".into()),
             }))
         );
         assert_eq!(
-            cmd(&["mcp", "--rights", "read,write_ask"]),
+            cmd(&["mcp", "--rights", "read,write"]),
             Ok(ControlCommand::Mcp(McpArgs {
-                rights: Rights(Rights::READS | Rights::WRITE_ASK),
+                rights: Rights::ALL,
+                ..McpArgs::default()
+            }))
+        );
+        assert_eq!(
+            cmd(&["mcp", "--rights", "read_screen"]),
+            Ok(ControlCommand::Mcp(McpArgs {
+                rights: Rights(Rights::READ_SCREEN),
                 ..McpArgs::default()
             }))
         );
         for bad in [
-            &["mcp", "--rights", "write"][..],
-            &["mcp", "--rights", "read,write"],
+            &["mcp", "--rights", "write_ask"][..],
             &["mcp", "--rights", "admin"],
             &["mcp", "-t", "work:1.2"],
             &["mcp", "-t", "%3"],

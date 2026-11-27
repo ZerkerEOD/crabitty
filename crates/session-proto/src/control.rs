@@ -28,9 +28,6 @@ pub const CONTROLS_MAX: usize = 32;
 /// of the message need, so that the whole body fits the 64 KiB cap of a
 /// control message.
 pub const SEND_MAX: usize = (64 << 10) - 32;
-/// Most bytes of `PaneSend.bytes` when a person has to allow the write:
-/// what a prompt can show in full.
-pub const SEND_ASK_MAX: usize = 4096;
 /// Most rows of one `PaneCaptured`.
 pub const CAPTURE_ROWS_MAX: usize = 2000;
 /// Most bytes of row text in one `PaneCaptured`.
@@ -66,7 +63,8 @@ pub const WAITS_MAX: usize = 8;
 ///
 /// The daemon grants the bits that the connection's ceiling, the owner's
 /// grant and the caller's wish all hold. A bit this build does not know is
-/// never granted.
+/// never granted: `1 << 2` is not used, so a value from before writing
+/// stopped being asked for never holds a right through it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rights(pub u8);
 
@@ -75,12 +73,10 @@ impl Rights {
     pub const READ_SCREEN: u8 = 1 << 0;
     /// Scrollback from before, command records and their output.
     pub const READ_HISTORY: u8 = 1 << 1;
-    /// Write, each time after a person allowed it.
-    pub const WRITE_ASK: u8 = 1 << 2;
-    /// Write without asking.
+    /// Type into a pane (`PaneSend`, `PaneRun`).
     pub const WRITE: u8 = 1 << 3;
     /// Every bit this build knows.
-    pub const KNOWN: u8 = Self::READ_SCREEN | Self::READ_HISTORY | Self::WRITE_ASK | Self::WRITE;
+    pub const KNOWN: u8 = Self::READ_SCREEN | Self::READ_HISTORY | Self::WRITE;
     /// The two bits that read.
     pub const READS: u8 = Self::READ_SCREEN | Self::READ_HISTORY;
 
@@ -117,10 +113,9 @@ impl Rights {
     /// (`read_screen,read_history`); empty for none.
     #[must_use]
     pub fn names(self) -> String {
-        const NAMES: [(u8, &str); 4] = [
+        const NAMES: [(u8, &str); 3] = [
             (Rights::READ_SCREEN, "read_screen"),
             (Rights::READ_HISTORY, "read_history"),
-            (Rights::WRITE_ASK, "write_ask"),
             (Rights::WRITE, "write"),
         ];
         let mut out = String::new();
@@ -146,83 +141,7 @@ pub enum SendMode {
     Paste,
 }
 
-/// How a write came to be allowed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Approval {
-    /// The caller may write without asking.
-    NotNeeded,
-    /// A person allowed this one write.
-    Once,
-    /// A person allowed writes to this pane for the session.
-    SessionGrant,
-}
-
-impl Approval {
-    /// The name the access log uses.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::NotNeeded => "not_needed",
-            Self::Once => "once",
-            Self::SessionGrant => "session",
-        }
-    }
-}
-
-/// Most bytes of `ApprovalRequest.bytes`: a write a person has to allow
-/// ([`SEND_ASK_MAX`], or a command line of [`RUN_COMMAND_MAX`]) with the
-/// paste brackets and the carriage return the daemon adds.
-pub const APPROVAL_BYTES_MAX: usize = SEND_ASK_MAX + 64;
-/// How long a client's approval prompt takes no key after it opened, so
-/// that typing meant for a pane cannot answer it.
-pub const APPROVAL_KEY_DELAY_MS: u64 = 500;
-
-/// What an `ApprovalRequest` asks a person to allow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ApprovalKind {
-    /// Bytes for a pane (`PaneSend`), written as they are or as a paste.
-    Send {
-        /// How the caller asked for them to be written.
-        mode: SendMode,
-    },
-    /// A command line typed at a pane's prompt (`PaneRun`).
-    Run,
-    /// A token that writes without asking. The request names no pane; its
-    /// `token` is the name the program gave, and its `bytes` are a
-    /// [`MintAsk`]: what the token would hold, where, and until when.
-    MintToken,
-}
-
-/// A person's answer to an `ApprovalRequest`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ApprovalChoice {
-    /// This one write.
-    Once,
-    /// This write and the later ones of the same program to the same pane,
-    /// until the program disconnects or the pane's program ends. Read as
-    /// [`ApprovalChoice::Deny`] when the request did not offer it.
-    Session,
-    /// No.
-    Deny,
-}
-
-/// Why the daemon closed an approval prompt (`ApprovalClosed`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ApprovalEnd {
-    /// An answer was taken.
-    Answered,
-    /// Nobody answered in time.
-    TimedOut,
-    /// The program that asked withdrew the request or disconnected.
-    Cancelled,
-    /// The pane closed or its program ended.
-    PaneGone,
-    /// The session ended, the control calls were turned off, the daemon
-    /// stops, or this client may no longer answer.
-    Ended,
-}
-
-/// Shows bytes that a program wants to type, for a person to read:
+/// Shows bytes for a person to read:
 /// printable text as it is, and everything that a terminal would act on,
 /// hide or turn around in a visible escaped form. Control characters
 /// (C0, DEL, C1) and escape sequences become `\x1b`, `\r`, `\n`, `\t` or
@@ -461,10 +380,6 @@ pub enum ControlTransport {
     Tls,
     /// Through the hosted broker.
     Broker,
-    /// Not a connection: a plugin that runs inside the session daemon
-    /// (only in an `ApprovalRequest`, whose `label` is then the plugin's
-    /// name from its manifest; never in a [`ControlInfo`]).
-    Plugin,
 }
 
 /// One control attachment as the clients of its session see it.
@@ -495,8 +410,6 @@ pub struct ControlInfo {
     pub writes: u32,
     /// Wall clock of its last write.
     pub last_write_ms: Option<u64>,
-    /// How many panes a person allowed it to write to for the session.
-    pub session_grants: u16,
 }
 
 /// Most tokens a daemon keeps (`TokenListed.tokens`); one more mint is
@@ -542,51 +455,14 @@ pub struct TokenInfo {
     pub uses: u64,
 }
 
-/// What a person is asked to allow for a token that writes without
-/// asking (`ApprovalRequest` of kind [`ApprovalKind::MintToken`]): the
-/// request's `bytes` are this, encoded with [`MintAsk::encode`], and its
-/// `sha256` is of those bytes. The token's name is the request's `token`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct MintAsk {
-    /// The rights the token would hold.
-    pub rights: Rights,
-    /// The one session it would open; `None` for any session.
-    pub session: Option<String>,
-    /// Wall clock when it would end, in milliseconds since the Unix epoch.
-    pub until_ms: u64,
-}
-
-impl MintAsk {
-    /// The bytes of an `ApprovalRequest` for this.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        postcard::to_stdvec(self).unwrap_or_default()
-    }
-
-    /// What `bytes` ask, when they are exactly one encoded [`MintAsk`]
-    /// whose session name is at most 64 bytes, written the one way
-    /// [`MintAsk::encode`] writes it (an over-long number is refused, so
-    /// that two different byte strings never show the same prompt).
-    #[must_use]
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let (m, rest): (Self, &[u8]) = postcard::take_from_bytes(bytes).ok()?;
-        let session_ok = m
-            .session
-            .as_ref()
-            .is_none_or(|s| s.len() <= crate::text::NAME_MAX);
-        (rest.is_empty() && session_ok && m.encode() == bytes).then_some(m)
-    }
-}
-
 /// The rights in plain words for a person, in bit order, joined with
 /// commas; "no rights" for none.
 #[must_use]
 pub fn rights_words(r: Rights) -> String {
-    const WORDS: [(u8, &str); 4] = [
+    const WORDS: [(u8, &str); 3] = [
         (Rights::READ_SCREEN, "read the screen"),
         (Rights::READ_HISTORY, "read earlier output and commands"),
-        (Rights::WRITE_ASK, "type after a person allows it"),
-        (Rights::WRITE, "type without asking"),
+        (Rights::WRITE, "type into panes"),
     ];
     let words: Vec<&str> = WORDS
         .iter()
@@ -630,12 +506,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rights_are_sets_of_the_four_known_bits() {
-        assert_eq!(Rights::KNOWN, 0x0F);
+    fn rights_are_sets_of_the_three_known_bits() {
+        assert_eq!(Rights::KNOWN, 0x0B);
         let all = Rights::ALL;
         assert!(all.has(Rights::WRITE | Rights::READ_SCREEN));
         let reads = Rights(Rights::READS);
-        assert!(!reads.any(Rights::WRITE | Rights::WRITE_ASK));
+        assert!(!reads.any(Rights::WRITE));
         assert!(reads.has(Rights::READ_HISTORY));
         assert!(!reads.has(Rights::READ_HISTORY | Rights::WRITE));
         // An unknown bit is never carried through an intersection, and a
@@ -643,17 +519,18 @@ mod tests {
         assert_eq!(Rights(0xFF).and(Rights(0xF0)), Rights::NONE);
         assert_eq!(Rights(0xFF).and(Rights(0xFF)), Rights::ALL);
         assert!(Rights(0xF0).is_empty());
-        assert!(!Rights(Rights::WRITE_ASK).is_empty());
+        // The bit that once meant writing after a question is unknown.
+        assert!(Rights(1 << 2).is_empty());
+        assert_eq!(Rights(0x0F).and(Rights::ALL), Rights::ALL);
+        assert_eq!(Rights::ALL.0, 0x0B);
     }
 
     #[test]
     fn right_names_follow_the_bit_order() {
         assert_eq!(Rights::NONE.names(), "");
         assert_eq!(Rights(Rights::READS).names(), "read_screen,read_history");
-        assert_eq!(
-            Rights::ALL.names(),
-            "read_screen,read_history,write_ask,write"
-        );
+        assert_eq!(Rights::ALL.names(), "read_screen,read_history,write");
+        assert_eq!(Rights(1 << 2).names(), "");
         assert_eq!(Rights(0xF0 | Rights::WRITE).names(), "write");
     }
 
@@ -764,36 +641,11 @@ mod tests {
     }
 
     #[test]
-    fn a_mint_ask_decodes_only_whole_and_short() {
-        let a = MintAsk {
-            rights: Rights(Rights::WRITE | Rights::READ_SCREEN),
-            session: Some("work".into()),
-            until_ms: 1_800_000_000_000,
-        };
-        let b = a.encode();
-        assert_eq!(MintAsk::decode(&b), Some(a.clone()));
-        let mut longer = b.clone();
-        longer.push(0);
-        assert_eq!(MintAsk::decode(&longer), None);
-        assert_eq!(MintAsk::decode(&b[..b.len() - 1]), None);
-        // An over-long number (the fuzz finding) is refused.
-        assert_eq!(
-            MintAsk::decode(&[9, 1, 4, 0, 0, 0, 56, 255, 255, 255, 255, 0]),
-            None
-        );
-        let long = MintAsk {
-            session: Some("s".repeat(65)),
-            ..a
-        };
-        assert_eq!(MintAsk::decode(&long.encode()), None);
-    }
-
-    #[test]
     fn rights_in_words_and_dates_in_utc() {
         assert_eq!(rights_words(Rights::NONE), "no rights");
         assert_eq!(
             rights_words(Rights(Rights::WRITE | Rights::READ_SCREEN)),
-            "read the screen, type without asking"
+            "read the screen, type into panes"
         );
         assert_eq!(utc_text(0), "1970-01-01 00:00 UTC");
         assert_eq!(utc_text(951_782_400_000), "2000-02-29 00:00 UTC");

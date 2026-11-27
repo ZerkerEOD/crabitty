@@ -640,7 +640,7 @@
       ]
     },
     "ControlRight": {
-      "description": "One entry of `sessiond.control.default_rights`. There is no right to\ntype without asking: typing is always \"write_ask\".",
+      "description": "One entry of `sessiond.control.default_rights`.",
       "oneOf": [
         {
           "const": "read_screen",
@@ -653,8 +653,8 @@
           "type": "string"
         },
         {
-          "const": "write_ask",
-          "description": "Type into a pane after you allow it.",
+          "const": "write",
+          "description": "Type into a pane at once.",
           "type": "string"
         }
       ]
@@ -1804,11 +1804,10 @@
             "default_rights": [
               "read_screen",
               "read_history",
-              "write_ask"
+              "write"
             ],
             "enabled": true,
-            "log_text": false,
-            "session_grant": true
+            "log_text": false
           },
           "description": "What programs that control a session, such as scripts and\nAI tools, may do."
         },
@@ -1904,9 +1903,9 @@
           "default": [
             "read_screen",
             "read_history",
-            "write_ask"
+            "write"
           ],
-          "description": "What a program that controls a session may do: \"read_screen\" reads\nwhat a pane shows, \"read_history\" reads scrollback and the list of\ncommands, \"write_ask\" types into a pane after you allow it. An\nempty list allows none of these.",
+          "description": "What a program that controls a session may do: \"read_screen\" reads\nwhat a pane shows, \"read_history\" reads scrollback and the list of\ncommands, \"write\" types into a pane at once, as you would. Nobody\nis asked before a program types. An empty list allows none of\nthese.",
           "items": {
             "$ref": "#/$defs/ControlRight"
           },
@@ -1920,11 +1919,6 @@
         "log_text": {
           "default": false,
           "description": "Keep the start of the text that programs type into panes in the\naccess log, up to 2048 bytes of each. The log always keeps the\nlength and a fingerprint of the text.",
-          "type": "boolean"
-        },
-        "session_grant": {
-          "default": true,
-          "description": "When a program asks to type into a pane, also offer \"Allow for this\nsession\", which lets it type into that pane again without asking\nuntil it disconnects or the pane's program ends. When off, every\nwrite is asked for.",
           "type": "boolean"
         }
       },
@@ -2766,11 +2760,10 @@
           "default_rights": [
             "read_screen",
             "read_history",
-            "write_ask"
+            "write"
           ],
           "enabled": true,
-          "log_text": false,
-          "session_grant": true
+          "log_text": false
         },
         "default_persistent": false,
         "dormant_days": 7,

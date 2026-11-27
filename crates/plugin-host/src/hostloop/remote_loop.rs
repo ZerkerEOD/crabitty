@@ -631,9 +631,6 @@ impl HostLoop {
                 self.activate(&id, format!("onEvent:{p}"), None);
             }
         }
-        // Each event's terminal text is handed to the panes once, right
-        // before the first plugin that gets the event is given it.
-        let mut handed = vec![false; events.len()];
         for s in &self.slots {
             let Some(sh) = &s.shared else { continue };
             if sh.ext.no_bus_export.load(Ordering::Acquire) {
@@ -647,7 +644,7 @@ impl HostLoop {
                 .grants
                 .holds(|c| matches!(c, crabitty_plugin_api::Capability::TerminalCommands));
             let mut any = false;
-            for (i, e) in events.iter().enumerate() {
+            for e in &events {
                 let wanted = if bus::quiet(&e.event_type) {
                     commands && patterns.iter().any(|p| bus::names_quiet(p, &e.event_type))
                 } else {
@@ -655,18 +652,6 @@ impl HostLoop {
                 };
                 if e.envelope_json.len() > MAX_ENVELOPE || !wanted {
                     continue;
-                }
-                if !handed[i] {
-                    handed[i] = true;
-                    if let Some(pane) = e.pane {
-                        for t in &e.texts {
-                            self.env.panes.handed(
-                                &sh.id,
-                                pane,
-                                crabitty_core::plugins::Handed::Text(t),
-                            );
-                        }
-                    }
                 }
                 let size = 96 + e.envelope_json.len();
                 lock(&sh.ext.bus).push(
@@ -716,21 +701,10 @@ impl HostLoop {
             .started_at
             .duration_since(std::time::SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        let mut handed = false;
         for s in &self.slots {
             let Some(sh) = &s.shared else { continue };
             if !lock(&sh.ext.t2).wants(rr::Kinds2::COMMAND_STARTED, Some(c.pane.0)) {
                 continue;
-            }
-            // The command line and the folder go to the panes once, before
-            // the first plugin that gets them is given them.
-            if !handed {
-                handed = true;
-                for t in c.command_line.iter().chain(c.cwd.iter()) {
-                    self.env
-                        .panes
-                        .handed(&sh.id, c.pane, crabitty_core::plugins::Handed::Text(t));
-                }
             }
             sh.ext.push_t2(
                 rr::TerminalEvent::CommandStarted(rr::CommandStart {
@@ -964,8 +938,6 @@ mod tests {
     struct Panes {
         sink: Mutex<Option<Arc<dyn RecordSink>>>,
         calls: Mutex<Vec<bool>>,
-        /// What plugins were handed: (pane, text).
-        handed: Mutex<Vec<(u64, String)>>,
     }
 
     impl PaneAccess for Panes {
@@ -1003,11 +975,6 @@ mod tests {
             lock(&self.calls).push(sink.is_some());
             *lock(&self.sink) = sink;
             true
-        }
-        fn handed(&self, _: &str, pane: PaneId, text: crabitty_core::plugins::Handed<'_>) {
-            if let crabitty_core::plugins::Handed::Text(t) = text {
-                lock(&self.handed).push((pane.0, t.to_owned()));
-            }
         }
     }
 
@@ -1330,8 +1297,6 @@ mod tests {
             time_ms: 1,
             origin: "daemon".into(),
             envelope_json: "x".repeat(n),
-            pane: None,
-            texts: Vec::new(),
         };
         h.bus(vec![
             ev("command.finished", 10),
@@ -1389,8 +1354,6 @@ mod tests {
             time_ms: 1,
             origin: "daemon".into(),
             envelope_json: "{}".into(),
-            pane: None,
-            texts: Vec::new(),
         };
         h.bus(vec![
             ev("shell.prompt"),
@@ -1494,113 +1457,6 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-    }
-
-    #[test]
-    fn a_command_start_is_handed_to_the_panes_only_when_a_plugin_gets_it_and_once() {
-        let panes = Arc::new(Panes::default());
-        let (mut h, _rx) = host(HostMode::Headless, panes.clone());
-        for id in ["dev.example.a", "dev.example.b"] {
-            h.add_entry(entry(manifest(
-                id,
-                "\"daemon\"",
-                &["terminal.commands"],
-                "",
-            )));
-        }
-        h.check_availability();
-        let a = instance(&mut h, "dev.example.a");
-        let b = instance(&mut h, "dev.example.b");
-        let start = |pane: u64| CommandStart {
-            window: WindowId(1),
-            tab: TabId(2),
-            pane: PaneId(pane),
-            command_line: Some("make release --all-targets".into()),
-            cwd: Some("/srv/app".into()),
-            started_at: std::time::SystemTime::UNIX_EPOCH,
-        };
-        // The host runs, nobody subscribed: nothing is handed.
-        h.command_started(start(7));
-        assert!(lock(&panes.handed).is_empty());
-        // Subscribed for another pane only: still nothing.
-        *lock(&a.ext.t2) = crate::remote::T2Sub {
-            kinds: rr::Kinds2::COMMAND_STARTED,
-            panes: Some(vec![8]),
-        };
-        h.command_started(start(7));
-        assert!(lock(&panes.handed).is_empty());
-        assert!(lock(&a.ext.t2_events).is_empty());
-        // Two plugins get it for this pane: handed once, before either has it.
-        for sh in [&a, &b] {
-            *lock(&sh.ext.t2) = crate::remote::T2Sub {
-                kinds: rr::Kinds2::COMMAND_STARTED,
-                panes: Some(vec![7]),
-            };
-        }
-        h.command_started(start(7));
-        assert_eq!(
-            *lock(&panes.handed),
-            [
-                (7, "make release --all-targets".to_owned()),
-                (7, "/srv/app".to_owned())
-            ]
-        );
-        assert!(lock(&a.ext.t2_events).take_batch().is_some());
-        assert!(lock(&b.ext.t2_events).take_batch().is_some());
-    }
-
-    #[test]
-    fn bus_text_is_handed_to_the_panes_only_for_events_a_plugin_gets_and_once() {
-        let panes = Arc::new(Panes::default());
-        let (mut h, _rx) = host(HostMode::Headless, panes.clone());
-        for (id, caps) in [
-            ("dev.example.a", &["events.read:*", "terminal.commands"][..]),
-            ("dev.example.b", &["events.read:*", "terminal.commands"][..]),
-            ("dev.example.nocap", &["events.read:*"][..]),
-        ] {
-            h.add_entry(entry(manifest(id, "\"daemon\"", caps, "")));
-        }
-        h.check_availability();
-        let a = instance(&mut h, "dev.example.a");
-        let b = instance(&mut h, "dev.example.b");
-        let nocap = instance(&mut h, "dev.example.nocap");
-        let ev = |t: &str| BusEvent {
-            id: "01J00000000000000000000000".into(),
-            event_type: t.into(),
-            time_ms: 1,
-            origin: "daemon".into(),
-            envelope_json: "{}".into(),
-            pane: Some(PaneId(7)),
-            texts: vec![
-                "vim notes for the week".into(),
-                "make release --all-targets".into(),
-            ],
-        };
-        // Nobody subscribed: nothing handed.
-        h.bus(vec![ev("command.finished"), ev("shell.command_started")]);
-        assert!(lock(&panes.handed).is_empty());
-        // A quiet event to a plugin without the capability: nothing.
-        *lock(&nocap.ext.bus_patterns) = vec!["shell.*".into()];
-        h.bus(vec![ev("shell.command_started")]);
-        assert!(lock(&panes.handed).is_empty());
-        // A plugin that refused bus export: nothing.
-        *lock(&a.ext.bus_patterns) = vec!["command.*".into()];
-        a.ext.no_bus_export.store(true, Ordering::Release);
-        h.bus(vec![ev("command.finished")]);
-        assert!(lock(&panes.handed).is_empty());
-        // Two plugins whose patterns admit it: handed once.
-        a.ext.no_bus_export.store(false, Ordering::Release);
-        *lock(&b.ext.bus_patterns) = vec!["*".into()];
-        h.bus(vec![ev("command.finished")]);
-        assert_eq!(
-            *lock(&panes.handed),
-            [
-                (7, "vim notes for the week".to_owned()),
-                (7, "make release --all-targets".to_owned())
-            ]
-        );
-        assert!(lock(&a.ext.bus).take_batch().is_some());
-        assert!(lock(&b.ext.bus).take_batch().is_some());
     }
 
     #[test]

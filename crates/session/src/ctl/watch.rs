@@ -154,7 +154,6 @@ fn go(
         let r = {
             let mut hooks = Hooks {
                 interrupt: Some(env.interrupt),
-                slow: None,
                 other: Some(&mut on_event),
             };
             if a.rows {

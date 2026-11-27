@@ -1,11 +1,9 @@
 //! `mcp`: an MCP server on standard input and output (session-control
 //! 10). An MCP host starts it as a child process; through seven fixed
 //! tools the host lists sessions, reads a pane, waits for it, lists its
-//! commands, and asks to type into it or run a command line in it. Every
-//! write goes out on a control attachment that holds the right to type
-//! only after a person allowed it (unless a token given with
-//! `--token-name` holds the right to type without asking), so a person at
-//! an attached client sees the exact bytes before anything is typed.
+//! commands, and types into it or runs a command line in it. The terminal
+//! asks nobody before it types: the host's own question before a tool
+//! call is the safeguard, and the tools' annotations ask for it.
 //!
 //! **The process.** Standard output carries JSON-RPC lines only, written
 //! whole under one lock; logs go to standard error, one line per call
@@ -29,10 +27,8 @@
 //! recently, and never "the pane this process runs in": a write tool
 //! refuses the pane the server itself runs in.
 
-mod confirm;
 mod legacy;
 mod link;
-mod state;
 mod tools;
 mod wire;
 
@@ -91,33 +87,26 @@ pub(crate) struct Setup {
     pub connector: Arc<dyn Connector + Send + Sync>,
     /// `-t SESSION`.
     pub session: Option<String>,
-    /// `--rights`: added to reading the screen and typing after a
-    /// person allowed it.
-    pub extra: Rights,
+    /// `--rights`: what to ask for; empty means every right.
+    pub rights: Rights,
     /// The token of `--token-name`, read once at the start; wiped when
     /// dropped.
     pub token: Option<TokenValue>,
-    /// `--confirm`: the key of its questions.
-    pub confirm: Option<state::StateKey>,
     /// The pane the server runs in.
     pub own: Option<OwnPane>,
 }
 
 impl Setup {
-    /// The rights every attachment asks for.
+    /// The rights every attachment asks for: what `--rights` named, or
+    /// every right, as the other commands ask. The daemon grants no more
+    /// than the owner's default or the token allows.
     fn want(&self) -> Rights {
-        let mut r = Rights::READ_SCREEN | Rights::WRITE_ASK | (self.extra.0 & tools_rights());
-        // Only a token can hold the right to type without asking; the
-        // daemon intersects with it.
-        if self.token.is_some() {
-            r |= Rights::WRITE;
+        if self.rights.is_empty() {
+            Rights::ALL
+        } else {
+            self.rights
         }
-        Rights(r)
     }
-}
-
-const fn tools_rights() -> u8 {
-    crabitty_core::launch::control::MCP_RIGHTS
 }
 
 // ------------------------------------------------------------ the process
@@ -138,17 +127,6 @@ pub(crate) fn main(a: &McpArgs, keychain: &dyn crabitty_keychain::Keychain) -> E
             return ExitCode::from(exit_code::FAILURE);
         }
     };
-    let confirm = if a.confirm {
-        match state::StateKey::new() {
-            Some(k) => Some(k),
-            None => {
-                eprintln!("{b} mcp: the system's random source failed; --confirm cannot work");
-                return ExitCode::from(exit_code::FAILURE);
-            }
-        }
-    } else {
-        None
-    };
     let own = std::env::var_os(crabitty_core::env::session_variable())
         .and_then(|v| crabitty_core::env::SessionEnv::parse(&v))
         .zip(control::pane_from_env())
@@ -160,9 +138,8 @@ pub(crate) fn main(a: &McpArgs, keychain: &dyn crabitty_keychain::Keychain) -> E
     let setup = Setup {
         connector: Arc::new(super::port::Live::new(false)),
         session: a.session.clone(),
-        extra: a.rights,
+        rights: a.rights,
         token,
-        confirm,
         own,
     };
     let out = Arc::new(Out::new(Box::new(std::io::stdout())));
@@ -238,7 +215,6 @@ struct Server {
     flights: Mutex<HashMap<String, Flight>>,
     links: Mutex<Links>,
     setup: Setup,
-    start: Instant,
     closing: AtomicBool,
     handshake: Mutex<Option<legacy::Handshake>>,
     events: Mutex<Sender<Ev>>,
@@ -253,10 +229,6 @@ impl Server {
         let mut e = locked(&self.err);
         let _ = writeln!(e, "{} mcp: {line}", crabitty_brand::BINARY_NAME);
         let _ = e.flush();
-    }
-
-    fn now_ms(&self) -> u64 {
-        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -274,7 +246,6 @@ pub(crate) fn serve(
         flights: Mutex::new(HashMap::new()),
         links: Mutex::new(Links::default()),
         setup,
-        start: Instant::now(),
         closing: AtomicBool::new(false),
         handshake: Mutex::new(None),
         events: Mutex::new(tx.clone()),
@@ -605,22 +576,6 @@ fn call(
             return done(tools::call_result(tools::error("invalid", &m)));
         }
     };
-    if let (Some(meta), Some(key)) = (meta, s.setup.confirm.as_ref())
-        && meta.form
-        && tools::writes(tool)
-    {
-        match confirm::decide(key, s.now_ms(), tool, &Value::Object(args), &call, p) {
-            confirm::Decision::Go => {}
-            confirm::Decision::Ask(r) => {
-                log_call(s, client.as_deref(), tool, None, "asked in the client");
-                return done(r);
-            }
-            confirm::Decision::Refuse(n, m) => {
-                log_call(s, client.as_deref(), tool, None, n);
-                return done(tools::call_result(tools::error(n, &m)));
-            }
-        }
-    }
     if locked(&s.flights).len() >= CALLS_MAX {
         log_call(s, client.as_deref(), tool, None, "limit");
         return done(tools::call_result(tools::error(
@@ -750,7 +705,8 @@ pub(crate) fn label(client: Option<&str>) -> String {
     )
 }
 
-/// What the approval prompt would show escaped: dropped from a label.
+/// What `shown_bytes` shows escaped (invisible and direction-changing
+/// characters): dropped from a label.
 fn invisible(c: char) -> bool {
     let shown = crabitty_session_proto::control::shown_bytes(c.encode_utf8(&mut [0; 4]).as_bytes());
     shown.starts_with("\\u{") || shown.starts_with("\\x")
@@ -768,7 +724,7 @@ pub(crate) fn error_name(e: &CtlError) -> &'static str {
                 C::Forbidden => "forbidden",
                 C::Limit => "limit",
                 C::Limited => "limited",
-                C::Timeout => "approval_timeout",
+                C::Timeout => "timeout",
                 C::Invalid => "invalid",
                 C::Unsupported => "version",
                 C::Exists | C::Protocol | C::Failed => "failed",
@@ -1161,27 +1117,20 @@ fn run_on(
             text, paste, enter, ..
         } => {
             let (first, separate) = super::send::plan(text.clone().into_bytes(), *paste, *enter)?;
-            let (written, approval) =
-                super::send::writes(first, separate, *paste, |mode, bytes| {
-                    match caller.call(
-                        |call| ControlMsg::PaneSend {
-                            call,
-                            pane,
-                            mode,
-                            bytes,
-                        },
-                        &mut hooks(),
-                    )? {
-                        ControlMsg::PaneSent {
-                            written, approval, ..
-                        } => Ok((written, approval)),
-                        _ => Err(unexpected()),
-                    }
-                })?;
-            Ok(tools::ok(
-                super::send::sent_json(pane.0, written, approval),
-                &[],
-            ))
+            let written = super::send::writes(first, separate, *paste, |mode, bytes| match caller
+                .call(
+                    |call| ControlMsg::PaneSend {
+                        call,
+                        pane,
+                        mode,
+                        bytes,
+                    },
+                    &mut hooks(),
+                )? {
+                ControlMsg::PaneSent { written, .. } => Ok(written),
+                _ => Err(unexpected()),
+            })?;
+            Ok(tools::ok(super::send::sent_json(pane.0, written), &[]))
         }
         Call::Run {
             command,

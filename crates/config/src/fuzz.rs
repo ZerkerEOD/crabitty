@@ -110,7 +110,7 @@ const TOKENS: &[&str] = &[
     // Programs that control a session.
     "[sessiond.control]",
     "default_rights",
-    "\"write_ask\"",
+    "\"write\"",
     "\"read_screen\"",
 ];
 

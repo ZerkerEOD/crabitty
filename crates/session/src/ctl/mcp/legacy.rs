@@ -7,8 +7,7 @@
 //! unsupported-version error.
 //!
 //! The handshake selects this form for the whole process (one stdio
-//! process serves one such client). The server never sends a request, so
-//! `--confirm` asks nothing here; the daemon's prompt is unchanged.
+//! process serves one such client). The server never sends a request.
 
 use serde_json::{Map, Value, json};
 

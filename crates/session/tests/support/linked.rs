@@ -1,8 +1,8 @@
 //! A client attached through the session client library (the link a
 //! window and the in-terminal client use) to the daemon process of a
 //! [`super::Root`], over its private socket. It plays the person at the
-//! session: it sees the programs that control the session, the questions
-//! about their writes, and answers them.
+//! session: it sees the programs that control the session and can
+//! disconnect one.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -10,14 +10,12 @@ use std::time::{Duration, Instant};
 
 use crabitty_core::layout::PaneId as CorePaneId;
 use crabitty_core::session::{
-    ApprovalPrompt, ClientAnswer, ControlMember, IntentId, KickOutcome, LayoutView, SessionLink,
-    SessionUpdate,
+    ControlMember, IntentId, KickOutcome, LayoutView, SessionLink, SessionUpdate,
 };
 use crabitty_core::{Pane, Waker};
 use crabitty_session_client::{
     AttachKind, AttachRequest, AttachedSession, Connection, Dialer, HelloOptions, Timing,
 };
-use crabitty_session_proto::control::ApprovalChoice;
 use crabitty_session_proto::ids::PaneId;
 use crabitty_session_proto::intent::{Intent, IntentOutcome};
 use crabitty_session_proto::layout::LayoutDoc;
@@ -63,8 +61,6 @@ pub struct Linked {
     pub sizes: Vec<(u16, u16)>,
     /// The panes' mirrors.
     pub panes: BTreeMap<CorePaneId, Box<Pane>>,
-    /// Questions about writes not yet taken by [`Linked::asked`].
-    pub approvals: Vec<ApprovalPrompt>,
     /// Every list of controlling programs, in order.
     pub controls: Vec<Vec<ControlMember>>,
     /// Answers to disconnect requests.
@@ -104,7 +100,6 @@ impl Root {
             size: None,
             sizes: Vec::new(),
             panes: BTreeMap::new(),
-            approvals: Vec::new(),
             controls: Vec::new(),
             kicks: Vec::new(),
             outcomes: BTreeMap::new(),
@@ -127,7 +122,6 @@ impl Linked {
                     self.size = Some((cols, rows));
                     self.sizes.push((cols, rows));
                 }
-                SessionUpdate::Approval(p) => self.approvals.push(p),
                 SessionUpdate::Controls(list) => self.controls.push(list),
                 SessionUpdate::ControlKicked { control, outcome } => {
                     self.kicks.push((control, outcome));
@@ -153,15 +147,13 @@ impl Linked {
         }
     }
 
-    /// The next question about a write; panics after [`WAIT`].
-    pub fn asked(&mut self) -> ApprovalPrompt {
-        self.wait("a question about a write", |c| !c.approvals.is_empty());
-        self.approvals.remove(0)
-    }
-
-    /// Answers the question `id`.
-    pub fn answer(&self, id: u64, choice: ApprovalChoice) {
-        self.link.answer(ClientAnswer::Approval { id, choice });
+    /// The labels of every program the lists named so far.
+    pub fn seen_labels(&self) -> Vec<String> {
+        self.controls
+            .iter()
+            .flatten()
+            .map(|m| m.label.clone())
+            .collect()
     }
 
     /// The layout (panics before the first).

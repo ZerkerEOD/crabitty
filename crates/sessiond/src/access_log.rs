@@ -112,6 +112,8 @@ enum ActionJson {
     ControlRun,
     ControlCapture,
     ControlRefused,
+    /// Read only: written by the daemon before writes stopped being held
+    /// for a person (a log from then must keep verifying).
     ControlHeld,
     ControlKick,
     PluginWrite,
@@ -156,7 +158,6 @@ impl From<AccessAction> for ActionJson {
             AccessAction::ControlRun => Self::ControlRun,
             AccessAction::ControlCapture => Self::ControlCapture,
             AccessAction::ControlRefused => Self::ControlRefused,
-            AccessAction::ControlHeld => Self::ControlHeld,
             AccessAction::ControlKick => Self::ControlKick,
             AccessAction::PluginWrite => Self::PluginWrite,
             AccessAction::PluginRead => Self::PluginRead,
@@ -265,6 +266,9 @@ struct AccessJson {
     calls: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sha256: Option<String>,
+    // `approval`, `approver` and `replay_of` are only read: a daemon from
+    // before writes stopped being held for a person wrote them, and a log
+    // from then must keep verifying. Nothing writes them now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approval: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,8 +347,8 @@ impl From<&AccessRecord> for AccessJson {
             rows: c.and_then(|c| c.rows),
             calls: c.and_then(|c| c.calls),
             sha256: c.and_then(|c| c.sha256.as_deref()).map(|h| sanitize(h, 64)),
-            approval: c.and_then(|c| c.approval).map(str::to_owned),
-            approver: c.and_then(|c| c.approver),
+            approval: None,
+            approver: None,
             token: c
                 .and_then(|c| c.token.as_deref())
                 .map(|t| sanitize(t, CONTROL_NAME_MAX)),
@@ -353,7 +357,7 @@ impl From<&AccessRecord> for AccessJson {
                 .map(|t| sanitize(t, CONTROL_NAME_MAX)),
             text: c.and_then(|c| c.text.as_deref()).map(control_text),
             text_cut: c.and_then(|c| c.text_cut),
-            replay_of: c.and_then(|c| c.replay_of),
+            replay_of: None,
             plugin: c
                 .and_then(|c| c.plugin.as_deref())
                 .map(|p| sanitize(p, PLUGIN_ID_MAX)),
@@ -1367,7 +1371,6 @@ mod tests {
             pane: Some(5),
             bytes: Some(6),
             sha256: Some("cd".repeat(32)),
-            approval: Some("not_needed"),
             ..ControlAccess::default()
         }));
         log.append(&r, T0).unwrap();
@@ -1378,6 +1381,8 @@ mod tests {
         assert!(l[0].contains("\"control\":78"), "{}", l[0]);
         assert!(l[0].contains("\"bytes\":6"), "{}", l[0]);
         assert!(!l[0].contains("\"text\""), "{}", l[0]);
+        // Nothing says how the write came to be allowed: nobody is asked.
+        assert!(!l[0].contains("approv"), "{}", l[0]);
     }
 
     #[test]
@@ -1385,7 +1390,7 @@ mod tests {
         use crate::msg::ControlAccess;
         let d = TempDir::new();
         let mut log = AccessLog::open(&d.0, None, T0).unwrap();
-        let token = |i: u64, action, detail: Option<&str>, approval, approver| {
+        let token = |i: u64, action, detail: Option<&str>| {
             let mut r = rec(i, action);
             r.session = None;
             r.role = None;
@@ -1393,28 +1398,18 @@ mod tests {
             r.control = Some(Box::new(ControlAccess {
                 token: Some("build-bot".into()),
                 rights: Some("read_screen,write".into()),
-                approval,
-                approver,
                 ..ControlAccess::default()
             }));
             r
         };
         let records = [
-            token(0, AccessAction::TokenMint, None, Some("once"), Some(12)),
-            token(
-                1,
-                AccessAction::TokenMint,
-                Some("denied"),
-                Some("denied"),
-                Some(12),
-            ),
-            token(2, AccessAction::TokenRevoke, None, None, None),
+            token(0, AccessAction::TokenMint, None),
+            token(1, AccessAction::TokenMint, Some("cancelled")),
+            token(2, AccessAction::TokenRevoke, None),
             token(
                 3,
                 AccessAction::TokenExpired,
                 Some("2 control attachments closed"),
-                None,
-                None,
             ),
         ];
         for (i, r) in records.iter().enumerate() {
@@ -1434,63 +1429,13 @@ mod tests {
             // A record about a token names no control attachment.
             assert!(!line.contains("\"control\""), "{line}");
         }
-        assert!(l[0].contains("\"approval\":\"once\""), "{}", l[0]);
-        assert!(l[0].contains("\"approver\":12"), "{}", l[0]);
-        assert!(l[1].contains("\"detail\":\"denied\""), "{}", l[1]);
+        assert!(!l[0].contains("approv"), "{}", l[0]);
+        assert!(l[1].contains("\"detail\":\"cancelled\""), "{}", l[1]);
         assert!(
             l[3].contains("\"detail\":\"2 control attachments closed\""),
             "{}",
             l[3]
         );
-    }
-
-    #[test]
-    fn a_write_the_replay_guard_held_is_written_and_verifies() {
-        use crate::msg::ControlAccess;
-        let d = TempDir::new();
-        let mut log = AccessLog::open(&d.0, None, T0).unwrap();
-        let held = |i: u64, action, detail: Option<&str>, approval| {
-            let mut r = rec(i, action);
-            r.role = None;
-            r.detail = detail.map(str::to_owned);
-            r.control = Some(Box::new(ControlAccess {
-                control: 79,
-                pane: Some(5),
-                bytes: Some(30),
-                sha256: Some("ef".repeat(32)),
-                approval,
-                replay_of: Some(6),
-                ..ControlAccess::default()
-            }));
-            r
-        };
-        let records = [
-            held(0, AccessAction::ControlHeld, None, None),
-            held(
-                1,
-                AccessAction::ControlRefused,
-                Some("held"),
-                Some("no_approver"),
-            ),
-            held(2, AccessAction::ControlHeld, None, None),
-            held(3, AccessAction::ControlSend, None, Some("once")),
-        ];
-        for (i, r) in records.iter().enumerate() {
-            log.append(r, T0 + i as u64).unwrap();
-        }
-        let v = verify_log(&d.0, None);
-        assert!(v.ok, "{}", v.message);
-        assert_eq!((v.records, v.first_bad), (4, None));
-        let l = lines(&d.0);
-        assert!(l[0].contains("\"action\":\"control_held\""), "{}", l[0]);
-        assert!(l[0].contains("\"replay_of\":6"), "{}", l[0]);
-        assert!(!l[0].contains("\"text\""), "{}", l[0]);
-        assert!(l[1].contains("\"detail\":\"held\""), "{}", l[1]);
-        assert!(l[1].contains("\"replay_of\":6"), "{}", l[1]);
-        assert!(l[3].contains("\"approval\":\"once\""), "{}", l[3]);
-        // Every other record leaves the field out.
-        log.append(&rec(4, AccessAction::Attach), T0 + 4).unwrap();
-        assert!(!lines(&d.0)[4].contains("replay_of"));
     }
 
     #[test]
@@ -1541,44 +1486,16 @@ mod tests {
                 ControlAccess {
                     bytes: Some(4),
                     sha256: Some("cd".repeat(32)),
-                    approval: Some("not_needed"),
                     ..ControlAccess::default()
                 },
             ),
             with(
                 3,
-                AccessAction::ControlHeld,
-                None,
-                ControlAccess {
-                    bytes: Some(26),
-                    sha256: Some("ef".repeat(32)),
-                    replay_of: Some(5),
-                    ..ControlAccess::default()
-                },
-            ),
-            with(
-                4,
-                AccessAction::PluginWrite,
-                None,
-                ControlAccess {
-                    bytes: Some(26),
-                    sha256: Some("ef".repeat(32)),
-                    approval: Some("once"),
-                    approver: Some(12),
-                    replay_of: Some(5),
-                    ..ControlAccess::default()
-                },
-            ),
-            with(
-                5,
                 AccessAction::ControlRefused,
-                Some("denied"),
+                Some("pane_exited"),
                 ControlAccess {
                     bytes: Some(26),
                     sha256: Some("ef".repeat(32)),
-                    approval: Some("denied"),
-                    approver: Some(12),
-                    replay_of: Some(5),
                     ..ControlAccess::default()
                 },
             ),
@@ -1588,10 +1505,11 @@ mod tests {
         }
         let v = verify_log(&d.0, None);
         assert!(v.ok, "{}", v.message);
-        assert_eq!((v.records, v.first_bad), (6, None));
+        assert_eq!((v.records, v.first_bad), (4, None));
         let l = lines(&d.0);
         for line in &l {
             assert!(line.contains("\"plugin\":\"io.example.agents\""), "{line}");
+            assert!(!line.contains("approv"), "{line}");
             // A record about a plugin names no control attachment.
             assert!(!line.contains("\"control\""), "{line}");
         }
@@ -1600,12 +1518,10 @@ mod tests {
         assert!(l[1].contains("\"calls\":2"), "{}", l[1]);
         assert!(!l[1].contains("sha256"), "{}", l[1]);
         assert!(l[2].contains("\"action\":\"plugin_write\""), "{}", l[2]);
-        assert!(l[2].contains("\"approval\":\"not_needed\""), "{}", l[2]);
-        assert!(l[4].contains("\"approver\":12"), "{}", l[4]);
-        assert!(l[5].contains("\"detail\":\"denied\""), "{}", l[5]);
+        assert!(l[3].contains("\"detail\":\"pane_exited\""), "{}", l[3]);
         // Every other record leaves the field out.
-        log.append(&rec(6, AccessAction::Attach), T0 + 6).unwrap();
-        assert!(!lines(&d.0)[6].contains("plugin"));
+        log.append(&rec(4, AccessAction::Attach), T0 + 4).unwrap();
+        assert!(!lines(&d.0)[4].contains("plugin"));
     }
 
     #[test]
@@ -1627,7 +1543,7 @@ mod tests {
                 AccessAction::ControlOpen,
                 None,
                 ControlAccess {
-                    rights: Some("read_screen,read_history,write_ask".into()),
+                    rights: Some("read_screen,read_history,write".into()),
                     token: Some("build\u{1b}[2Jbot".into()),
                     ..ControlAccess::default()
                 },
@@ -1653,8 +1569,6 @@ mod tests {
                     pane: Some(5),
                     bytes: Some(9),
                     sha256: Some(hash.clone()),
-                    approval: Some("once"),
-                    approver: Some(12),
                     text: Some("make\rx\u{9b}2J\u{202e}".into()),
                     text_cut: Some(true),
                     ..ControlAccess::default()
@@ -1663,12 +1577,11 @@ mod tests {
             with(
                 3,
                 AccessAction::ControlRefused,
-                Some("no_approver"),
+                Some("line_not_empty"),
                 ControlAccess {
                     pane: Some(5),
                     bytes: Some(4),
                     sha256: Some(hash.clone()),
-                    approval: Some("no_approver"),
                     ..ControlAccess::default()
                 },
             ),
@@ -1704,7 +1617,7 @@ mod tests {
             assert!(line.contains("\"role\":null"), "{line}");
         }
         assert!(
-            l[0].contains("\"rights\":\"read_screen,read_history,write_ask\""),
+            l[0].contains("\"rights\":\"read_screen,read_history,write\""),
             "{}",
             l[0]
         );
@@ -1715,8 +1628,7 @@ mod tests {
         assert!(!l[1].contains("\"text\""), "{}", l[1]);
         assert!(l[2].contains("\"pane\":5"), "{}", l[2]);
         assert!(l[2].contains("\"bytes\":9"), "{}", l[2]);
-        assert!(l[2].contains("\"approval\":\"once\""), "{}", l[2]);
-        assert!(l[2].contains("\"approver\":12"), "{}", l[2]);
+        assert!(!l[2].contains("approv"), "{}", l[2]);
         // The Enter is escaped by JSON; what could change the terminal of
         // somebody who prints the log is replaced.
         assert!(
@@ -1725,8 +1637,7 @@ mod tests {
             l[2]
         );
         assert!(l[2].contains("\"text_cut\":true"), "{}", l[2]);
-        assert!(l[3].contains("\"detail\":\"no_approver\""), "{}", l[3]);
-        assert!(l[3].contains("\"approval\":\"no_approver\""), "{}", l[3]);
+        assert!(l[3].contains("\"detail\":\"line_not_empty\""), "{}", l[3]);
         assert!(!l[6].contains("\"control\""), "{}", l[6]);
         assert!(!l[6].contains("\"sha256\""), "{}", l[6]);
 
@@ -2098,5 +2009,47 @@ mod tests {
             checkpoint_message(5, 6, &[1; 32], CheckpointReason::Retention, Some(&r)),
             checkpoint_message(5, 6, &[1; 32], CheckpointReason::Retention, Some(&r2))
         );
+    }
+
+    /// A log the daemon wrote while writes of programs could be held for
+    /// a person: records that carry `approval`, `approver` and
+    /// `replay_of`, the `control_held` action, a token a person allowed and
+    /// one they denied, a held write of a plugin, and a signed checkpoint.
+    /// Written by that code (16 lines, one checkpoint) and kept as it was.
+    const OLD_LOG: &[u8] = include_bytes!("../testdata/access-log-before-2026-11-27.log");
+    /// The time of its last line.
+    const OLD_LOG_END: u64 = 1_795_683_616_000;
+
+    #[test]
+    fn a_log_with_held_allowed_and_denied_writes_from_before_still_verifies() {
+        let old = std::str::from_utf8(OLD_LOG).unwrap();
+        for what in [
+            "\"action\":\"control_held\"",
+            "\"approval\":\"once\",\"approver\":12",
+            "\"approval\":\"denied\"",
+            "\"approval\":\"no_approver\",\"replay_of\":6",
+            "\"detail\":\"approval_timeout\"",
+        ] {
+            assert!(old.contains(what), "the fixture lost {what}");
+        }
+        let d = TempDir::new();
+        let mut f = open_private_append(&d.0.join(LOG_NAME)).unwrap();
+        f.write_all(OLD_LOG).unwrap();
+        drop(f);
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!(
+            (v.records, v.checkpoints, v.signed_checkpoints, v.first_bad),
+            (16, 1, 1, None)
+        );
+        // The daemon of today goes on after it, and the whole still verifies.
+        let now = OLD_LOG_END + 1000;
+        let mut log = AccessLog::open(&d.0, None, now).unwrap();
+        let mut r = rec(0, AccessAction::Attach);
+        r.time_ms = now;
+        log.append(&r, now).unwrap();
+        let v = verify_log(&d.0, None);
+        assert!(v.ok, "{}", v.message);
+        assert_eq!(v.records, 17);
     }
 }

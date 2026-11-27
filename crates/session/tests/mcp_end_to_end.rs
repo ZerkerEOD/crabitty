@@ -75,7 +75,7 @@ fn the_launchers_mcp_speaks_json_rpc_only_and_ends_with_its_input() {
     let out = std::process::Command::new(&launcher)
         .env_clear()
         .envs(root.env())
-        .args(["mcp", "--rights", "write"])
+        .args(["mcp", "--rights", "admin"])
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -148,10 +148,9 @@ fn the_launchers_mcp_speaks_json_rpc_only_and_ends_with_its_input() {
             r#"{{"name":"pane_send","arguments":{{"target":"work","text":"ls"}},"_meta":{META}}}"#
         ),
     );
-    assert_eq!(
-        e["result"]["structuredContent"]["error"]["name"], "no_approver",
-        "{e}"
-    );
+    // Typed at once into a session nobody is attached to: no question.
+    assert_eq!(e["result"]["isError"], false, "{e}");
+    assert_eq!(e["result"]["structuredContent"]["written"], 2, "{e}");
     // The launcher exec'd the session executable: same process.
     let pid = child.id();
     assert_eq!(listening(pid), Vec::<String>::new());

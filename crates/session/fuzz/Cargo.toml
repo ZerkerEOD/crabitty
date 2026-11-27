@@ -3,10 +3,10 @@
 # Kept out of the repository workspace like crates/core/fuzz: it declares
 # its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
 # never see libFuzzer. The session crate is an executable without a
-# library, so each target includes the pure module it fuzzes as a file
-# (`src/ctl/mcp/wire.rs`, `src/ctl/mcp/state.rs`); the crate's stable
-# replay test (`tests/fuzz_replay.rs`) includes the same files and runs the
-# same bodies over `seeds/` and `regressions/`.
+# library, so the target includes the pure module it fuzzes as a file
+# (`src/ctl/mcp/wire.rs`); the crate's stable replay test
+# (`tests/fuzz_replay.rs`) includes the same file and runs the same body
+# over `seeds/` and `regressions/`.
 #
 #   cargo +nightly fuzz run mcp_input --fuzz-dir crates/session/fuzz -- \
 #       -max_total_time=600 crates/session/fuzz/corpus/mcp_input \
@@ -29,7 +29,6 @@ cargo-fuzz = true
 # libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
 libfuzzer-sys = "0.4.13"
 serde_json = "1"
-crabitty-crypto = { path = "../../crypto" }
 
 [workspace]
 members = ["."]
@@ -40,13 +39,6 @@ debug = 1
 [[bin]]
 name = "mcp_input"
 path = "fuzz_targets/mcp_input.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "mcp_request_state"
-path = "fuzz_targets/mcp_request_state.rs"
 test = false
 doc = false
 bench = false

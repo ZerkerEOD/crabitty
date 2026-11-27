@@ -21,12 +21,11 @@ fn program(control: u64, label: &str) -> ControlMember {
         pid: Some(4000 + u32::try_from(control).unwrap()),
         uid: Some(1000),
         transport: ControlTransport::Local,
-        rights: Rights(Rights::READ_SCREEN | Rights::WRITE_ASK),
+        rights: Rights(Rights::READ_SCREEN),
         token: None,
         opened_ms: 1_764_165_900_000,
         writes: 0,
         last_write_ms: None,
-        session_grants: 0,
     }
 }
 
@@ -128,10 +127,10 @@ fn rows_say_what_the_daemon_measured_and_the_label_as_a_claim() {
     let (mut w, mut host, link, _, _) = attached();
     let mut a = program(5, "agent");
     a.transport = ControlTransport::Ssh;
+    a.rights = Rights(Rights::READ_SCREEN | Rights::WRITE);
     a.token = Some("ci".into());
     a.writes = 3;
     a.last_write_ms = Some(1_764_166_020_000);
-    a.session_grants = 1;
     let mut b = program(6, "x\" \u{b7} process 1 \u{b7} \"y\u{202e}");
     b.pid = None;
     b.transport = ControlTransport::Tls;
@@ -144,9 +143,8 @@ fn rows_say_what_the_daemon_measured_and_the_label_as_a_claim() {
     assert_eq!(
         a.as_str(),
         "over SSH \u{b7} process 4005 \u{b7} calls itself \"agent\" \u{b7} may read the \
-         screen, type after a person allows it \u{b7} token \"ci\" \u{b7} connected 2025-11-26 \
-         14:05 UTC \u{b7} 3 writes, the last at 2025-11-26 14:07 UTC \u{b7} allowed to type \
-         into 1 pane for this session"
+         screen, type into panes \u{b7} token \"ci\" \u{b7} connected 2025-11-26 14:05 UTC \
+         \u{b7} 3 writes, the last at 2025-11-26 14:07 UTC"
     );
     let b = rows
         .iter()

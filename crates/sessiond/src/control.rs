@@ -20,10 +20,8 @@ use crabitty_session_proto::text;
 use crabitty_vt_core::grid::{RowId, RowRef};
 use crabitty_vt_core::{Screen, Terminal};
 
-pub mod approve;
 pub mod calls;
 pub mod handed;
-pub mod replay;
 pub mod tokens;
 
 /// Writes a control attachment may make each second, on average.
@@ -50,15 +48,8 @@ pub struct ControlSettings {
     pub default_rights: Rights,
     /// The access log keeps the start of what a program writes.
     pub log_text: bool,
-    /// A person may allow a program's writes to a pane for the session.
-    pub session_grant: bool,
-    /// Tests only: the grant also holds the right to write without asking.
-    /// The field does not exist outside this crate's own tests, so no file
-    /// and no variable of the environment can set it in a build that ships.
-    #[cfg(test)]
-    pub(crate) test_write: bool,
-    /// Tests only: shorter waits for the access log and for a person's
-    /// answer, so that a test of a time-out does not sleep for seconds.
+    /// Tests only: a shorter wait for the access log, so that a test of a
+    /// time-out does not sleep for seconds.
     #[cfg(test)]
     pub(crate) test_waits: Option<TestWaits>,
 }
@@ -69,8 +60,6 @@ pub struct ControlSettings {
 pub(crate) struct TestWaits {
     /// In place of [`LOG_WAIT`].
     pub log: std::time::Duration,
-    /// In place of [`approve::APPROVAL_WAIT`].
-    pub approval: std::time::Duration,
 }
 
 impl Default for ControlSettings {
@@ -80,8 +69,7 @@ impl Default for ControlSettings {
 }
 
 impl ControlSettings {
-    /// The settings of a configuration. The right to write without asking
-    /// has no name in a configuration, so it is never in the result.
+    /// The settings of a configuration.
     #[must_use]
     pub fn from_config(c: &SessiondControl) -> Self {
         let mut bits = 0;
@@ -89,16 +77,13 @@ impl ControlSettings {
             bits |= match r {
                 ControlRight::ReadScreen => Rights::READ_SCREEN,
                 ControlRight::ReadHistory => Rights::READ_HISTORY,
-                ControlRight::WriteAsk => Rights::WRITE_ASK,
+                ControlRight::Write => Rights::WRITE,
             };
         }
         Self {
             enabled: c.enabled,
             default_rights: Rights(bits),
             log_text: c.log_text,
-            session_grant: c.session_grant,
-            #[cfg(test)]
-            test_write: false,
             #[cfg(test)]
             test_waits: None,
         }
@@ -114,29 +99,10 @@ impl ControlSettings {
         LOG_WAIT
     }
 
-    /// How long a write waits for a person's answer at most.
-    #[must_use]
-    pub fn approval_wait(&self) -> std::time::Duration {
-        #[cfg(test)]
-        if let Some(w) = self.test_waits {
-            return w.approval;
-        }
-        approve::APPROVAL_WAIT
-    }
-
-    /// The same with the switch of this crate's tests, which adds the
-    /// right to write without asking to what is granted.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn with_test_write(mut self, on: bool) -> Self {
-        self.test_write = on;
-        self
-    }
-
     /// What the owner grants a connection that shows no token.
     #[must_use]
-    pub fn grant(&self) -> Rights {
-        Rights(self.default_rights.0 | test_bits(self))
+    pub const fn grant(&self) -> Rights {
+        self.default_rights
     }
 }
 
@@ -185,26 +151,16 @@ impl ControlWatch {
     }
 }
 
-/// The bits only a test of this crate can add to the grant.
-#[cfg(test)]
-const fn test_bits(s: &ControlSettings) -> u8 {
-    if s.test_write { Rights::WRITE } else { 0 }
-}
-
-/// Outside this crate's tests nothing is added to the grant.
-#[cfg(not(test))]
-const fn test_bits(_: &ControlSettings) -> u8 {
-    0
-}
-
 /// The most a connection can be granted, from the role its transport
-/// allows at most. A connection that may only watch never gets a right to
-/// write, whatever else is said.
+/// allows at most and from who is at the other end. A connection that may
+/// only watch never gets the right to write, whatever else is said; nor
+/// does a paired device that is not an admin of this daemon, since a write
+/// is typed at once and nobody is asked.
 #[must_use]
-pub const fn ceiling(role: Role) -> Rights {
+pub const fn ceiling(role: Role, paired_not_admin: bool) -> Rights {
     match role {
-        Role::ReadWrite => Rights::ALL,
-        Role::ReadOnly => Rights(Rights::READS),
+        Role::ReadWrite if !paired_not_admin => Rights::ALL,
+        Role::ReadWrite | Role::ReadOnly => Rights(Rights::READS),
     }
 }
 

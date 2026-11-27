@@ -138,8 +138,12 @@ fn the_table_holds_64_names_once_and_finds_by_hash() {
 /// build does not know is ever granted. Every value of each set is tried.
 #[test]
 fn granted_rights_are_a_subset_of_token_ceiling_and_wish() {
-    for role in [Role::ReadWrite, Role::ReadOnly] {
-        let c = ceiling(role);
+    for (role, paired_not_admin) in [
+        (Role::ReadWrite, false),
+        (Role::ReadWrite, true),
+        (Role::ReadOnly, false),
+    ] {
+        let c = ceiling(role, paired_not_admin);
         for token in 0..=u8::MAX {
             for want in 0..=u8::MAX {
                 let g = granted(c, Rights(token), Rights(want));
@@ -147,8 +151,8 @@ fn granted_rights_are_a_subset_of_token_ceiling_and_wish() {
                 assert_eq!(g.0 & !want, 0);
                 assert_eq!(g.0 & !c.0, 0);
                 assert_eq!(g.0 & !Rights::KNOWN, 0);
-                if role == Role::ReadOnly {
-                    assert!(!g.any(Rights::WRITE | Rights::WRITE_ASK));
+                if role == Role::ReadOnly || paired_not_admin {
+                    assert!(!g.any(Rights::WRITE));
                 }
             }
         }

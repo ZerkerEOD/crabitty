@@ -3,11 +3,10 @@
   "title": "send --json, version 1",
   "description": "What send typed into a pane. Fields are only added within version 1; consumers ignore fields they do not know. A failure prints the object of error-schema.json instead.",
   "type": "object",
-  "required": ["v", "pane", "written", "approval"],
+  "required": ["v", "pane", "written"],
   "properties": {
     "v": { "const": 1 },
     "pane": { "type": "integer", "minimum": 0, "description": "The pane's id (the %ID of a target)." },
-    "written": { "type": "integer", "minimum": 0, "description": "Bytes handed to the pane's program, after paste encoding." },
-    "approval": { "enum": ["not_needed", "once", "session"], "description": "How the write came to be allowed: the right to write without asking, a person allowed it once, or a person allowed this program's writes to this pane for the session." }
+    "written": { "type": "integer", "minimum": 0, "description": "Bytes handed to the pane's program, after paste encoding." }
   }
 }

@@ -214,7 +214,7 @@ fn the_enum_indices_are_the_documented_ones() {
     );
     let refusals = enum_line(&doc, "Refusal");
     assert_eq!(refusals, indices(&Refusal::ALL));
-    assert_eq!(refusals.len(), 21);
+    assert_eq!(refusals.len(), 17);
     for (i, r) in Refusal::ALL.iter().enumerate() {
         assert_eq!(usize::from(refusals[i].0), i, "{r:?}");
     }

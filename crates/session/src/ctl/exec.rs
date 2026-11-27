@@ -5,10 +5,8 @@
 //! The daemon types only at a prompt it can confirm and refuses otherwise
 //! (`not_at_prompt`, `line_not_empty`, `alt_screen`, `no_integration`,
 //! `busy`): nothing is typed then. The attachment asks for the right to
-//! write (either kind) and, unless `--no-output`, the right to read the
-//! screen for the output. Without a token that writes a person allows the
-//! line; this command says so on standard error while it waits, and
-//! Ctrl+C withdraws it while it still waits.
+//! write and, unless `--no-output`, the right to read the screen for the
+//! output. The line is typed at once; nobody is asked.
 //!
 //! The daemon waits at most 10 minutes. A longer `--timeout` goes on with
 //! `PaneWait` for the record's end and then reads its output with
@@ -32,8 +30,8 @@ use crabitty_core::launch::control::{RunArgs, RunOutput};
 use crabitty_core::launch::exit_code;
 use crabitty_session_proto::command::CommandState;
 use crabitty_session_proto::control::{
-    Approval, CaptureWhat, OutputPartial, RUN_OUTPUT_DEFAULT, RUN_TIMEOUT_MAX_MS, Rights, RowText,
-    WaitFor, WaitResult,
+    CaptureWhat, OutputPartial, RUN_OUTPUT_DEFAULT, RUN_TIMEOUT_MAX_MS, Rights, RowText, WaitFor,
+    WaitResult,
 };
 use crabitty_session_proto::msg::ControlMsg;
 
@@ -69,7 +67,6 @@ pub(crate) struct Ran {
     pub(crate) output: String,
     pub(crate) output_truncated: bool,
     pub(crate) output_partial: Option<OutputPartial>,
-    pub(crate) approval: Approval,
 }
 
 fn partial_name(p: OutputPartial) -> &'static str {
@@ -124,7 +121,6 @@ pub(crate) fn run_once(
 ) -> Result<Ran, CtlError> {
     let mut hooks = Hooks {
         interrupt,
-        slow: None,
         other: None,
     };
     let answer = att.call(
@@ -149,7 +145,6 @@ pub(crate) fn run_once(
         output,
         output_truncated,
         output_partial,
-        approval,
         ..
     } = answer
     else {
@@ -167,7 +162,6 @@ pub(crate) fn run_once(
         output,
         output_truncated,
         output_partial,
-        approval,
     })
 }
 
@@ -187,7 +181,6 @@ pub(crate) fn ran_json(pane: PaneId, ran: &Ran) -> serde_json::Value {
         "output": ran.output,
         "output_truncated": ran.output_truncated,
         "output_partial": ran.output_partial.map(partial_name),
-        "approval": ran.approval.name(),
         "untrusted": ["output", "exit_code", "end"],
     })
 }
@@ -201,7 +194,7 @@ fn go(
     let token = control::token_value(a.token.as_ref(), env.keychain, con.stdin)?;
     let (max_output, cap) = output_cap(a.output);
     let long = a.timeout_ms > u64::from(RUN_TIMEOUT_MAX_MS);
-    let mut want = Rights::WRITE | Rights::WRITE_ASK;
+    let mut want = Rights::WRITE;
     if cap > 0 {
         want |= Rights::READ_SCREEN;
         if long {
@@ -218,18 +211,9 @@ fn go(
         0,
     )?;
     let pane = att.pane;
-    let asks = !att.rights.has(Rights::WRITE);
     let step = u32::try_from(a.timeout_ms.min(u64::from(RUN_TIMEOUT_MAX_MS)))
         .unwrap_or(RUN_TIMEOUT_MAX_MS);
     let command = a.command.clone();
-    if asks {
-        let _ = writeln!(
-            con.err,
-            "{}: {}",
-            crabitty_brand::BINARY_NAME,
-            super::send::WAITING
-        );
-    }
     let mut ran = run_once(
         &mut att,
         pane,

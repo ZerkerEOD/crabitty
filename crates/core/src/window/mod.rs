@@ -21,9 +21,6 @@
 
 mod actions;
 mod applied;
-mod approval;
-#[cfg(test)]
-mod approval_tests;
 mod close;
 mod controls;
 #[cfg(test)]
@@ -599,9 +596,6 @@ pub struct TerminalWindow {
     /// A session window's link (`session`; remote-sessions spec 10.1);
     /// `None` for a local window.
     session: Option<Box<session::SessionView>>,
-    /// The open approval prompt of a session window (`approval`;
-    /// session-control 6.3).
-    approval: approval::ApprovalUi,
     /// The banner shown is the session's state banner.
     session_state_banner_shown: bool,
     /// Session clipboard reads waiting for the host (token, kind).
@@ -782,7 +776,6 @@ impl TerminalWindow {
             tray: crate::park::Tray::default(),
             tray_ui: park::TrayUi::default(),
             session: None,
-            approval: approval::ApprovalUi::default(),
             session_state_banner_shown: false,
             pending_session_reads: Vec::new(),
             sessions_ui: sessions_ui::SessionsUi::default(),

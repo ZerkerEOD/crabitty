@@ -61,9 +61,9 @@ pub(crate) fn timing() -> Timing {
 }
 
 /// The hello a phone sends (7.1): `Mobile`, every offered feature and
-/// channels without an attachment (18.1), but not the control calls: a
-/// client that offers them may be asked to allow a program's write, and a
-/// phone has no such prompt.
+/// channels without an attachment (18.1), but not the control calls: they
+/// carry the list of programs that control a session, which a phone does
+/// not show.
 pub(crate) fn hello(info: &HostInfo) -> HelloOptions {
     let mut h = HelloOptions::new(ClientKind::Mobile, env!("CARGO_PKG_VERSION"));
     h.features = (features::OFFERED | features::CHANNELS_UNATTACHED) & !features::CONTROL;
@@ -816,9 +816,6 @@ impl Inner {
             | SessionUpdate::Controls(_)
             | SessionUpdate::ControlKicked { .. }
             | SessionUpdate::ChannelOpened(_) => false,
-            // A phone shows no approval prompt and does not offer the
-            // control calls; nothing is allowed from here.
-            SessionUpdate::Approval(_) | SessionUpdate::ApprovalClosed { .. } => false,
         }
     }
 

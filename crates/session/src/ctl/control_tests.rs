@@ -1,9 +1,9 @@
 //! The control API's commands against a test daemon (scripted panes, its
 //! private socket) through the live connector, as a program runs them:
 //! each command on its good path, every exit status of the control
-//! commands, the person who allows a write (the owner's in-process
-//! connection plays the client that shows the prompt), tokens through a
-//! keychain in memory, and every `--json` answer against its schema.
+//! commands, writes typed with and without a client attached, tokens
+//! through a keychain in memory, and every `--json` answer against its
+//! schema.
 //!
 //! Nothing here reaches the user's keyring, session bus or runtime
 //! folder: the daemon's root is private, the keychain is [`Keys`], and the
@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 
 use crabitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 use crabitty_keychain::{Keychain, KeychainError};
-use crabitty_session_proto::control::{ApprovalChoice, ApprovalKind};
 use crabitty_session_proto::ids::PaneId;
 use crabitty_session_proto::intent::Launch;
 use crabitty_session_proto::msg::{Area, ControlMsg, SessionInfo};
@@ -142,7 +141,6 @@ pub(super) fn ctl_at(socket: &Path, words: &[&str], stdin: &[u8], keys: &Keys) -
         keychain: keys,
         pane: None,
         interrupt: &flag,
-        slow: Duration::from_millis(100),
     };
     let code = control::run(&cmd, &connector, &mut con, &env);
     let r = Ran {
@@ -241,20 +239,6 @@ pub(super) fn sessions(td: &TestDaemon) -> Vec<SessionInfo> {
         ControlMsg::SessionList { sessions } => sessions,
         _ => unreachable!(),
     }
-}
-
-/// The prompt the owner was shown: its id and kind.
-pub(super) fn asked(owner: &TestConn) -> (u64, ApprovalKind, Option<PaneId>) {
-    match owner.expect("a prompt", |m| {
-        matches!(m, ControlMsg::ApprovalRequest { .. })
-    }) {
-        ControlMsg::ApprovalRequest { id, kind, pane, .. } => (id, kind, pane),
-        _ => unreachable!(),
-    }
-}
-
-pub(super) fn answer(owner: &TestConn, id: u64, choice: ApprovalChoice) {
-    owner.send(ControlMsg::ApprovalAnswer { id, choice });
 }
 
 pub(super) fn out(scripts: &ScriptPanes, p: PaneId, text: &str) {
@@ -587,52 +571,37 @@ fn capture_commands_and_wait_on_their_good_paths() {
 }
 
 #[test]
-fn a_write_waits_for_a_person_and_ends_as_the_person_said() {
+fn a_write_is_typed_at_once_with_or_without_a_client_attached() {
     let td = daemon("");
     let owner = td.connect();
     let p = session(&owner, "work");
     let keys = Arc::new(Keys::default());
-    // Allowed once.
-    let h = spawn(
+    // With the owner attached: typed at once, nothing said while it goes,
+    // and the answer carries no word of a person.
+    let r = ctl_at(
         &td.socket,
         &["send", "-t", "work", "--json", "--enter", "make test"],
         b"",
         &keys,
     );
-    let (id, kind, pane) = asked(&owner);
-    assert_eq!(pane, Some(p));
-    assert!(matches!(kind, ApprovalKind::Send { .. }));
-    answer(&owner, id, ApprovalChoice::Once);
-    let r = h.join().unwrap();
     assert_eq!(r.code, 0, "{r}");
-    assert!(r.err.contains(super::send::WAITING), "{r}");
+    assert!(r.err.is_empty(), "{r}");
     let v = valid(super::send::SCHEMA, &r.out);
-    assert_eq!(
-        (v["written"].as_u64(), v["approval"].as_str()),
-        (Some(10), Some("once"))
-    );
+    assert_eq!(v["written"].as_u64(), Some(10));
+    let mut fields: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["pane", "v", "written"], "{r}");
     eventually("the bytes at the pane", || {
         td.scripts().written(p) == b"make test\r"
     });
-    // Denied: exit 7, the daemon's name, nothing written.
-    let h = spawn(
-        &td.socket,
-        &["send", "-t", "work", "--json", "rm -rf x"],
-        b"",
-        &keys,
-    );
-    let (id, _, _) = asked(&owner);
-    answer(&owner, id, ApprovalChoice::Deny);
-    let r = h.join().unwrap();
-    assert_eq!(r.code, exit_code::REFUSED, "{r}");
-    let v = valid(control::ERROR_SCHEMA, &r.out);
-    assert_eq!(v["error"]["name"], "denied");
-    assert_eq!(td.scripts().written(p), b"make test\r");
-    // Over 4096 bytes cannot be shown to a person: too_large, exit 2.
+    // Over 4096 bytes is typed as well: only the 64 KiB limit remains.
     let big = "x".repeat(5000);
     let r = ctl_at(&td.socket, &["send", "-t", "work", &big], b"", &keys);
-    assert_eq!(r.code, exit_code::USAGE, "{r}");
-    // Nobody who could allow it: no_approver, exit 7.
+    assert_eq!(r.code, 0, "{r}");
+    eventually("the long write at the pane", || {
+        td.scripts().written(p).len() == 10 + 5000
+    });
+    // Nobody attached: typed all the same.
     let q = detached(&td, "alone");
     let r = ctl_at(
         &td.socket,
@@ -640,12 +609,11 @@ fn a_write_waits_for_a_person_and_ends_as_the_person_said() {
         b"",
         &keys,
     );
-    assert_eq!(r.code, exit_code::REFUSED, "{r}");
-    assert_eq!(
-        valid(control::ERROR_SCHEMA, &r.out)["error"]["name"],
-        "no_approver"
-    );
-    assert!(td.scripts().written(q).is_empty());
+    assert_eq!(r.code, 0, "{r}");
+    assert_eq!(valid(super::send::SCHEMA, &r.out)["written"], 2);
+    eventually("the bytes at the pane nobody watches", || {
+        td.scripts().written(q) == b"ls"
+    });
     // Standard input over 64 KiB is a usage error, nothing is sent.
     let r = ctl_at(
         &td.socket,
@@ -654,6 +622,7 @@ fn a_write_waits_for_a_person_and_ends_as_the_person_said() {
         &keys,
     );
     assert_eq!(r.code, exit_code::USAGE, "{r}");
+    assert_eq!(td.scripts().written(p).len(), 10 + 5000);
 }
 
 #[test]
@@ -676,11 +645,9 @@ fn run_passes_the_commands_status_and_is_refused_away_from_a_prompt() {
     );
     shell(&td, p, "s");
     // `false` exits 1.
+    // `run -t s false` exits 1, with nobody asked in between.
     let shell_side = shell_answers(td.scripts().clone(), p, "false", "", 1);
     let h = spawn(&td.socket, &["run", "-t", "s", "false"], b"", &keys);
-    let (id, kind, _) = asked(&owner);
-    assert_eq!(kind, ApprovalKind::Run);
-    answer(&owner, id, ApprovalChoice::Once);
     shell_side.join().unwrap();
     let r = h.join().unwrap();
     assert_eq!(r.code, 1, "{r}");
@@ -692,8 +659,6 @@ fn run_passes_the_commands_status_and_is_refused_away_from_a_prompt() {
         b"",
         &keys,
     );
-    let (id, _, _) = asked(&owner);
-    answer(&owner, id, ApprovalChoice::Once);
     shell_side.join().unwrap();
     let r = h.join().unwrap();
     assert_eq!(r.code, 0, "{r}");
@@ -705,8 +670,8 @@ fn run_passes_the_commands_status_and_is_refused_away_from_a_prompt() {
         v["untrusted"],
         serde_json::json!(["output", "exit_code", "end"])
     );
-    // A command that is running: not at a prompt, refused before anyone
-    // is asked.
+    // A command that is running: not at a prompt, refused and nothing
+    // typed.
     out(td.scripts(), p, &format!("sleep 9\r\n{C}"));
     eventually("the command started", || {
         ctl_at(&td.socket, &["run", "-t", "s", "--json", "ls"], b"", &keys)
@@ -765,9 +730,9 @@ fn tokens_mint_open_revoke_and_never_show_their_value() {
     let owner = td.connect();
     let p = session(&owner, "work");
     let keys = Arc::new(Keys::default());
-    // A token that types without asking: a person allows the mint, and
-    // --print shows the value once.
-    let h = spawn(
+    // A token that writes: minted at once with nobody asked, and --print
+    // shows the value once.
+    let minted = ctl_at(
         &td.socket,
         &[
             "token",
@@ -782,15 +747,11 @@ fn tokens_mint_open_revoke_and_never_show_their_value() {
         b"",
         &keys,
     );
-    let (id, kind, pane) = asked(&owner);
-    assert_eq!((kind, pane), (ApprovalKind::MintToken, None));
-    answer(&owner, id, ApprovalChoice::Once);
-    let minted = h.join().unwrap();
     assert_eq!(minted.code, 0, "{minted}");
     let value = minted.out.trim().to_owned();
     assert!(value.starts_with("ct1-") && value.len() == 68, "{minted}");
     assert!(!keys.has("bot"), "--print keeps nothing");
-    // The token on standard input: written with no prompt.
+    // The token on standard input: written.
     let r = ctl_at(
         &td.socket,
         &["send", "-t", "work", "--token-stdin", "--json", "hello"],
@@ -798,7 +759,10 @@ fn tokens_mint_open_revoke_and_never_show_their_value() {
         &keys,
     );
     assert_eq!(r.code, 0, "{r}");
-    assert_eq!(valid(super::send::SCHEMA, &r.out)["approval"], "not_needed");
+    let v = valid(super::send::SCHEMA, &r.out);
+    let mut fields: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["pane", "v", "written"], "{r}");
     eventually("the bytes at the pane", || {
         td.scripts().written(p) == b"hello"
     });
@@ -1040,7 +1004,7 @@ mod scripted {
     use crabitty_core::launch::{SessionCommand, exit_code, parse_session_command};
     use crabitty_session_client::ClientError;
     use crabitty_session_proto::command::Refusal;
-    use crabitty_session_proto::control::{Approval, Rights};
+    use crabitty_session_proto::control::Rights;
     use crabitty_session_proto::features;
     use crabitty_session_proto::ids::{Instance, PaneId, SessionId, TabId};
     use crabitty_session_proto::intent::{Axis, SizePolicy};
@@ -1206,10 +1170,6 @@ mod scripted {
             (R::Busy, 7),
             (R::NotStarted, 1),
             (R::Gap, 1),
-            (R::Denied, 7),
-            (R::NoApprover, 7),
-            (R::ApprovalTimeout, 7),
-            (R::Held, 7),
             (R::Cancelled, 130),
             (R::Failed, 1),
         ];
@@ -1354,7 +1314,6 @@ mod scripted {
             keychain: &keys,
             pane: None,
             interrupt,
-            slow: Duration::from_millis(50),
         };
         let code = control::run(&cmd, d, &mut con, &env);
         super::Ran {
@@ -1376,18 +1335,12 @@ mod scripted {
                 &["capture", "-t", "work", "--tail", "3"],
                 Rights::READ_HISTORY,
             ),
-            (
-                &["send", "-t", "work", "x"],
-                Rights::WRITE | Rights::WRITE_ASK,
-            ),
+            (&["send", "-t", "work", "x"], Rights::WRITE),
             (
                 &["run", "-t", "work", "ls"],
-                Rights::WRITE | Rights::WRITE_ASK | Rights::READ_SCREEN,
+                Rights::WRITE | Rights::READ_SCREEN,
             ),
-            (
-                &["run", "-t", "work", "--no-output", "ls"],
-                Rights::WRITE | Rights::WRITE_ASK,
-            ),
+            (&["run", "-t", "work", "--no-output", "ls"], Rights::WRITE),
             (&["wait", "-t", "work", "--exit"], Rights::READ_SCREEN),
             (&["commands", "-t", "work"], Rights::READ_HISTORY),
         ];
@@ -1421,15 +1374,15 @@ mod scripted {
     }
 
     #[test]
-    fn a_person_who_does_not_answer_and_a_daemon_that_cannot_be_reached() {
-        // The prompt timed out: exit 7, the daemon's name and sentence.
+    fn a_refusal_of_the_daemon_and_a_daemon_that_cannot_be_reached() {
+        // A refusal: exit 7, the daemon's name and sentence unchanged.
         let sent = Arc::new(Mutex::new(Vec::new()));
         let d = daemon(
             |_, call| {
                 vec![ControlMsg::CallError {
                     call,
-                    name: Refusal::ApprovalTimeout,
-                    message: "nobody answered in time".into(),
+                    name: Refusal::Busy,
+                    message: "the pane is busy".into(),
                 }]
             },
             &sent,
@@ -1437,8 +1390,8 @@ mod scripted {
         let r = run(&d, &["send", "-t", "work", "--json", "x"]);
         assert_eq!(r.code, exit_code::REFUSED, "{r}");
         let v = valid(control::ERROR_SCHEMA, &r.out);
-        assert_eq!(v["error"]["name"], "approval_timeout");
-        assert_eq!(v["error"]["message"], "nobody answered in time");
+        assert_eq!(v["error"]["name"], "busy");
+        assert_eq!(v["error"]["message"], "the pane is busy");
         // The transport failed: exit 6.
         let d = Daemon(Mutex::new(Some(Dial::Fail(|| {
             ClientError::Transport(TransportError::Io(std::io::Error::other("broken pipe")))
@@ -1455,7 +1408,7 @@ mod scripted {
     }
 
     #[test]
-    fn ctrl_c_withdraws_a_write_that_waits_and_is_never_a_second_try() {
+    fn ctrl_c_withdraws_a_write_not_yet_answered_and_is_never_a_second_try() {
         let sent = Arc::new(Mutex::new(Vec::new()));
         // The daemon holds the write until it is cancelled.
         let d = daemon(
@@ -1478,7 +1431,6 @@ mod scripted {
         let r = run_with(&d, &["send", "-t", "work", "x"], &flag);
         t.join().unwrap();
         assert_eq!(r.code, 130, "{r}");
-        assert!(r.err.contains(super::super::send::WAITING), "{r}");
         let sent = sent.lock().unwrap();
         let sends = sent
             .iter()
@@ -1506,23 +1458,20 @@ mod scripted {
         assert_eq!(r.code, exit_code::REFUSED, "{r}");
         let v = valid(control::ERROR_SCHEMA, &r.out);
         assert_eq!(v["error"]["name"], "closed");
-        // A write answered with its approval.
+        // A write answered: the pane and the bytes, nothing more.
         let d = daemon(
-            |_, call| {
-                vec![ControlMsg::PaneSent {
-                    call,
-                    written: 1,
-                    approval: Approval::SessionGrant,
-                }]
-            },
+            |_, call| vec![ControlMsg::PaneSent { call, written: 1 }],
             &sent,
         );
         let r = run(&d, &["send", "-t", "work:1.1", "--json", "x"]);
         assert_eq!(r.code, 0, "{r}");
         let v = valid(super::super::send::SCHEMA, &r.out);
         assert_eq!(
-            (v["pane"].as_u64(), v["approval"].as_str()),
-            (Some(1), Some("session"))
+            (v["pane"].as_u64(), v["written"].as_u64()),
+            (Some(1), Some(1))
         );
+        let mut fields: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["pane", "v", "written"], "{r}");
     }
 }

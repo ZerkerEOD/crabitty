@@ -525,9 +525,6 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::PaneWait { .. }
             | ControlMsg::PaneRun { .. }
             | ControlMsg::ControlKick { .. }
-            // A person's answer to a program's write (the actor counts it
-            // only from the client that was asked).
-            | ControlMsg::ApprovalAnswer { .. }
             // Tokens (the actor checks who asks).
             | ControlMsg::TokenMint { .. }
             | ControlMsg::TokenList
@@ -598,8 +595,6 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::PaneRows { .. }
             | ControlMsg::PaneWaited { .. }
             | ControlMsg::PaneRan { .. }
-            | ControlMsg::ApprovalRequest { .. }
-            | ControlMsg::ApprovalClosed { .. }
             | ControlMsg::TokenMinted { .. }
             | ControlMsg::TokenListed { .. }
             | ControlMsg::ControlNotice { .. }
@@ -726,7 +721,6 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         // Answers to questions a guest is never asked.
         | ControlMsg::ClipboardAnswer { .. }
         | ControlMsg::ConfirmAnswer { .. }
-        | ControlMsg::ApprovalAnswer { .. }
         // The owner's settings, events, hooks, notifications, relay,
         // secrets, audit log, tmux and window hand-over.
         | ControlMsg::ListProfiles
@@ -839,8 +833,6 @@ pub fn guest_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneRows { .. }
         | ControlMsg::PaneWaited { .. }
         | ControlMsg::PaneRan { .. }
-        | ControlMsg::ApprovalRequest { .. }
-        | ControlMsg::ApprovalClosed { .. }
         | ControlMsg::TokenMinted { .. }
         | ControlMsg::TokenListed { .. }
         | ControlMsg::ControlNotice { .. }
@@ -930,7 +922,6 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::Resurrect { .. }
         | ControlMsg::ClipboardAnswer { .. }
         | ControlMsg::ConfirmAnswer { .. }
-        | ControlMsg::ApprovalAnswer { .. }
         | ControlMsg::ListProfiles
         | ControlMsg::HookCall { .. }
         | ControlMsg::NotifyTest { .. }
@@ -1028,8 +1019,6 @@ pub fn control_may_send_control(c: &ControlMsg) -> bool {
         | ControlMsg::PaneRows { .. }
         | ControlMsg::PaneWaited { .. }
         | ControlMsg::PaneRan { .. }
-        | ControlMsg::ApprovalRequest { .. }
-        | ControlMsg::ApprovalClosed { .. }
         | ControlMsg::TokenMinted { .. }
         | ControlMsg::TokenListed { .. }
         | ControlMsg::ControlNotice { .. }
@@ -1171,9 +1160,6 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::PaneWaited { .. }
             | ControlMsg::PaneRan { .. }
             | ControlMsg::ControlNotice { .. }
-            // A program's write that a person of the owner allows.
-            | ControlMsg::ApprovalRequest { .. }
-            | ControlMsg::ApprovalClosed { .. }
             // The owner's tokens.
             | ControlMsg::TokenMinted { .. }
             | ControlMsg::TokenListed { .. }
@@ -1230,7 +1216,6 @@ pub fn guest_may_receive(m: &Message) -> bool {
             | ControlMsg::BlobRequest { .. }
             | ControlMsg::ClipboardAnswer { .. }
             | ControlMsg::ConfirmAnswer { .. }
-            | ControlMsg::ApprovalAnswer { .. }
             | ControlMsg::ListProfiles
             | ControlMsg::EventsSubscribe { .. }
             | ControlMsg::WatchRequest(_)
@@ -4752,7 +4737,7 @@ mod tests {
         let data = |chan| {
             Message::Plugin(WirePluginMsg::ChannelData {
                 chan,
-                bytes: b"approve".to_vec(),
+                bytes: b"make".to_vec(),
             })
         };
         r.c.send(&data(1));
@@ -5199,7 +5184,7 @@ mod tests {
         ));
         r.c.send(&Message::Plugin(WirePluginMsg::ChannelData {
             chan: 1,
-            bytes: b"approve".to_vec(),
+            bytes: b"make".to_vec(),
         }));
         assert!(wait_for(|| r.h.stats().channel_dropped == 1));
         assert_eq!(lock(&r.channels).len(), 1);

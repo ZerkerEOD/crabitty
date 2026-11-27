@@ -4,7 +4,7 @@
 //! names) is sanitised and clipped here; the compositor draws it.
 
 use crabitty_core::park::TaskState;
-use crabitty_core::session::controls::types_unasked;
+use crabitty_core::session::controls::may_type;
 use crabitty_core::session::{ConnectionState, ControlMember, Role, RosterMember, RosterWho};
 
 use crate::encode::sanitize_text;
@@ -218,11 +218,7 @@ pub fn control_text(list: &[ControlMember]) -> Option<String> {
     if list.is_empty() {
         return None;
     }
-    let rw = if list.iter().any(types_unasked) {
-        " rw"
-    } else {
-        ""
-    };
+    let rw = if list.iter().any(may_type) { " rw" } else { "" };
     Some(format!("[control{rw}: {}]", list.len()))
 }
 

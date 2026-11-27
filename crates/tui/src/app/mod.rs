@@ -11,11 +11,9 @@
 //! - [`run`]: the event loop on the process's terminal.
 //! - [`term`]: raw mode, size and the restore guarantees.
 //! - [`actions`], [`status`], [`tray`], [`copy`], [`prompt`]: the parts.
-//! - [`approve`]: the prompt that lets a program type into a pane.
 //! - [`programs`]: the list of programs that control the session.
 
 pub mod actions;
-pub mod approve;
 pub mod copy;
 pub mod link;
 

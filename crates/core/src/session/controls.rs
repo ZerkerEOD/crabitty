@@ -16,10 +16,11 @@
 //! as anything but text, and the only value a row carries back is its
 //! `control` id.
 
-use crabitty_session_proto::control::{Rights, rights_words, utc_text};
+use crabitty_session_proto::control::{
+    ControlTransport, Rights, rights_words, shown_bytes, utc_text,
+};
 
-use super::approval::transport_words;
-use super::{ControlMember, KickOutcome, shown_bytes};
+use super::{ControlMember, KickOutcome};
 
 /// Most characters of a label or a token's name shown.
 pub const LABEL_SHOWN: usize = 64;
@@ -59,8 +60,19 @@ pub fn label_claim(label: &str) -> String {
     }
 }
 
+/// How a program reached the daemon, in words.
+#[must_use]
+pub const fn transport_words(t: ControlTransport) -> &'static str {
+    match t {
+        ControlTransport::Local => "on this computer",
+        ControlTransport::Ssh => "over SSH",
+        ControlTransport::Tls => "from a paired device",
+        ControlTransport::Broker => "through the relay",
+    }
+}
+
 /// The rights in the words of the user documents: "may read the screen,
-/// type after a person allows it".
+/// type into panes".
 #[must_use]
 pub fn rights_text(r: Rights) -> String {
     if r.is_empty() {
@@ -70,12 +82,11 @@ pub fn rights_text(r: Rights) -> String {
     }
 }
 
-/// Whether the program can type into a pane now without a person allowing
-/// that write: it holds `write`, or a person allowed it a pane for the
-/// session.
+/// Whether the program can type into the session's panes: it holds
+/// `write`. Nobody is asked before it types.
 #[must_use]
-pub fn types_unasked(m: &ControlMember) -> bool {
-    m.rights.has(Rights::WRITE) || m.session_grants > 0
+pub const fn may_type(m: &ControlMember) -> bool {
+    m.rights.has(Rights::WRITE)
 }
 
 /// The columns the daemon measured about the connection, before the
@@ -105,13 +116,6 @@ pub fn detail_columns(m: &ControlMember) -> Vec<String> {
         (1, None) => "1 write".to_owned(),
         (n, None) => format!("{n} writes"),
     });
-    if m.session_grants > 0 {
-        v.push(format!(
-            "allowed to type into {} pane{} for this session",
-            m.session_grants,
-            if m.session_grants == 1 { "" } else { "s" }
-        ));
-    }
     v
 }
 
@@ -140,7 +144,7 @@ pub fn row_text(m: &ControlMember) -> String {
 }
 
 /// The mark on a session while programs control it, and whether one of
-/// them can type without asking (shown as a warning); `None` for an empty
+/// them can type (shown as a warning); `None` for an empty
 /// list. The count is of programs only: it is never a count of clients.
 #[must_use]
 pub fn mark_text(list: &[ControlMember]) -> Option<(String, bool)> {
@@ -148,7 +152,7 @@ pub fn mark_text(list: &[ControlMember]) -> Option<(String, bool)> {
         return None;
     }
     let n = list.len();
-    let types = list.iter().any(types_unasked);
+    let types = list.iter().any(may_type);
     let mut text = if n == 1 {
         "controlled by a program".to_owned()
     } else {
@@ -177,9 +181,8 @@ pub const fn kick_refusal(outcome: &KickOutcome) -> Option<&'static str> {
 }
 
 /// What a disconnect does, for the question before it.
-pub const DISCONNECT_DETAIL: &str = "Its connection to the session closes, and what a \
-person allowed it for this session ends. It can connect again; it then has to be allowed again \
-before it types, unless its token lets it type without asking.";
+pub const DISCONNECT_DETAIL: &str = "Its connection to the session closes. The program can \
+connect again: to keep it out, revoke its token or stop the program.";
 
 #[cfg(test)]
 mod tests {
@@ -193,12 +196,11 @@ mod tests {
             pid: Some(4242),
             uid: Some(1000),
             transport: ControlTransport::Local,
-            rights: Rights(Rights::READ_SCREEN | Rights::WRITE_ASK),
+            rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
             token: None,
             opened_ms: 1_764_165_900_000,
             writes: 0,
             last_write_ms: None,
-            session_grants: 0,
         }
     }
 
@@ -208,13 +210,13 @@ mod tests {
         assert_eq!(
             row_text(&m),
             "on this computer \u{b7} process 4242 \u{b7} calls itself \"build watcher\" \u{b7} \
-             may read the screen, type after a person allows it \u{b7} connected 2025-11-26 \
-             14:05 UTC \u{b7} no writes"
+             may read the screen, type into panes \u{b7} connected 2025-11-26 14:05 UTC \u{b7} \
+             no writes"
         );
         assert_eq!(
             detail_text(&m),
-            "may read the screen, type after a person allows it \u{b7} connected 2025-11-26 \
-             14:05 UTC \u{b7} no writes"
+            "may read the screen, type into panes \u{b7} connected 2025-11-26 14:05 UTC \u{b7} \
+             no writes"
         );
     }
 
@@ -233,8 +235,7 @@ mod tests {
         for (bits, w) in [
             (Rights::READ_SCREEN, "may read the screen"),
             (Rights::READ_HISTORY, "may read earlier output and commands"),
-            (Rights::WRITE_ASK, "may type after a person allows it"),
-            (Rights::WRITE, "may type without asking"),
+            (Rights::WRITE, "may type into panes"),
             (0, "no rights"),
         ] {
             m.rights = Rights(bits);
@@ -244,17 +245,14 @@ mod tests {
         m.token = Some("ci".into());
         m.writes = 3;
         m.last_write_ms = Some(1_764_166_020_000);
-        m.session_grants = 2;
         let row = row_text(&m);
         assert!(!row.contains("process"));
         assert!(row.contains("token \"ci\""));
         assert!(row.contains("3 writes, the last at 2025-11-26 14:07 UTC"));
-        assert!(row.contains("allowed to type into 2 panes for this session"));
+        assert!(!row.contains("for this session"));
         m.writes = 1;
-        m.session_grants = 1;
         let row = row_text(&m);
         assert!(row.contains("1 write, at"));
-        assert!(row.contains("into 1 pane for"));
     }
 
     #[test]
@@ -306,22 +304,20 @@ mod tests {
     }
 
     #[test]
-    fn the_mark_counts_programs_and_warns_when_one_types_unasked() {
+    fn the_mark_counts_programs_and_warns_when_one_may_type() {
         assert_eq!(mark_text(&[]), None);
-        let a = member(1, "a");
+        let mut a = member(1, "a");
+        a.rights = Rights(Rights::READS);
         assert_eq!(
             mark_text(std::slice::from_ref(&a)),
             Some(("controlled by a program".to_owned(), false))
         );
-        let mut b = member(2, "b");
-        b.session_grants = 1;
+        let b = member(2, "b");
+        assert!(may_type(&b));
         assert_eq!(
             mark_text(&[a, b]),
             Some(("controlled by 2 programs \u{b7} can type".to_owned(), true))
         );
-        let mut c = member(3, "c");
-        c.rights = Rights(Rights::WRITE);
-        assert!(mark_text(&[c]).is_some_and(|(_, warn)| warn));
     }
 
     #[test]

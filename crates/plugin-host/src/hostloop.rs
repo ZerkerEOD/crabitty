@@ -1199,17 +1199,7 @@ impl HostLoop {
                         .iter()
                         .find(|p| p.pane == *pane)
                         .cloned()
-                        .map(|p| {
-                            self.env.panes.handed(
-                                &sh.id,
-                                p.pane,
-                                crabitty_core::plugins::Handed::Facts {
-                                    title: &p.title,
-                                    cwd: p.cwd.as_deref(),
-                                },
-                            );
-                            crate::ctx::pane_info(p, own)
-                        })
+                        .map(|p| crate::ctx::pane_info(p, own))
                         .unwrap_or(
                             crate::bindings::plugin::crabitty::plugin::terminal::PaneInfo {
                                 id: pane.0,

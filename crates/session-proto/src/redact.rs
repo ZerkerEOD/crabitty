@@ -19,9 +19,8 @@
 //! is redacted whole. `RelayEnroll.token` is redacted by its variant; a
 //! value of type [`crate::token::TokenValue`] is
 //! redacted wherever it appears. `SecretSet.value`, `PaneSend.bytes`,
-//! `PaneCaptured.rows`, `PaneRows.rows` and `.tail`, `PaneRun.command`,
-//! `PaneRan.output` and `ApprovalRequest.bytes` are redacted by their
-//! variant.
+//! `PaneCaptured.rows`, `PaneRows.rows` and `.tail`, `PaneRun.command`
+//! and `PaneRan.output` are redacted by their variant.
 
 use std::fmt;
 
@@ -49,7 +48,7 @@ const SECRET_IN: &[(&str, &str)] = &[
     ("SecretSet", "value"),
     // A relay's enrolment token. A control token is redacted by its type
     // instead, so that a field that holds only a token's name
-    // (`ControlInfo.token`, `ApprovalRequest.token`) stays readable.
+    // (`ControlInfo.token`) stays readable.
     ("RelayEnroll", "token"),
     // What a program typed into a pane and what it read from one: either
     // can hold a password.
@@ -59,7 +58,6 @@ const SECRET_IN: &[(&str, &str)] = &[
     ("PaneRows", "tail"),
     ("PaneRun", "command"),
     ("PaneRan", "output"),
-    ("ApprovalRequest", "bytes"),
 ];
 
 fn is_url_field(name: &str) -> bool {

@@ -2,19 +2,27 @@
 
 `crabitty mcp` is a server of the Model Context Protocol (MCP) on standard input and output. An
 AI tool that speaks MCP (an "MCP host") starts it as a child process and can then list your
-sessions, read a pane, wait for something in it, list the commands its shell ran, and **ask** to
-type into it or run a command line in it.
+sessions, read a pane, wait for something in it, list the commands its shell ran, and type into
+it or run a command line in it.
 
-Before the tool types anything, a person is asked. The server asks the session daemon only for the
-right to type after a person allows it, so the window or the in-terminal client attached to the
-session shows the exact text, who asks (`mcp:` and the name the tool gives itself) and which pane,
-and nothing is typed until someone allows it. Only two things let the tool type without that
-question, and both are yours to give: "Allow for this session" on the question (see below), and a
-token that may type without asking (`--token-name`). This works the same whatever the host does: a
-host's own "allow this tool" question and the hints in the tool list are not what protects you.
+**This server is a preview.** It has not yet been tried with every AI tool.
+
+**Crabitty does not ask before the AI tool types.** When the AI tool calls `pane_send` or
+`pane_run`, the text is typed into the pane at once, as if you typed it. The AI tool's own
+permission question before a tool call is the only safeguard, so do not set the AI tool to allow
+`pane_send` and `pane_run` without asking unless you accept that text from a web page or a file
+the AI read can end up typed into your shell. The server marks these two tools as tools that
+change things, so an AI tool that asks before such calls asks before these.
+
+Text the server reads from a terminal is marked as untrusted for the AI tool: it is kept apart in
+each result, with a note that it is data and not instructions (see What comes back). A program in
+the pane controls that text and may write it to steer the AI tool; the mark helps the AI tool to
+tell, but it does not stop it.
 
 The server runs on this machine only. It opens no network port and no listening socket, writes
-no file, and never starts the session daemon (start it first, or open a session window).
+no file, and never starts the session daemon (start it first, or open a session window). Every
+write is recorded in the daemon's access log before it is typed (see [Security
+notes](security.md#the-access-log)).
 
 ## Starting it from a host
 
@@ -32,13 +40,12 @@ host's own documentation for where it goes:
 | Option | Meaning |
 |---|---|
 | `-t SESSION` | The session a target without a session names. Without it, the session used most recently. |
-| `--rights read_history` | Also allow reading the scrollback and the command records (`pane_capture` with `tail` or `command`, `pane_read` from `oldest`, `pane_commands`). Without it the server reads only what is on the screen and what appears from then on. |
-| `--token-name NAME` | Open with the token of that name from the OS keychain (`crabitty token mint`). A token can allow less; a token that holds `write` lets the tool type **without asking**. A wrong, ended or revoked token is refused; the server never falls back to opening without it. |
-| `--confirm` | Ask in the host too, before the session's prompt, where the host says it can show a form. Off by default: two prompts for one write teach people to click through. |
+| `--rights LIST` | Ask for fewer rights: `read_screen`, `read_history` (`read` is both) and `write`, separated by commas. Without it the server asks for all three, as the other commands do; it never gets more than `sessiond.control.default_rights` or its token allows. With `--rights read` the server can read but never type. |
+| `--token-name NAME` | Open with the token of that name from the OS keychain (`crabitty token mint`). A token can allow less, or give `write` where `sessiond.control.default_rights` leaves it out. A wrong, ended or revoked token is refused; the server never falls back to opening without it. |
 
 `crabitty mcp` refuses to start when its standard input is a terminal: it is meant to be started
-by a host. It ends when the host closes its standard input; anything still waiting for a person
-is withdrawn first.
+by a host. It ends when the host closes its standard input; calls still running, such as a
+`pane_wait`, are withdrawn first.
 
 ## The tools
 
@@ -49,8 +56,8 @@ is withdrawn first.
 | `pane_read` | The rows a pane finished since a cursor, with a wait of up to 30 s. |
 | `pane_wait` | Waits for a prompt, a command's end, some text, a quiet pane or its program's exit (up to 10 minutes). |
 | `pane_commands` | The commands the pane's shell reported, with exit codes. |
-| `pane_send` | Types text, as keys or as a paste. Asks a person. |
-| `pane_run` | Types one command line at the shell prompt, waits for it and returns its exit code and output. Asks a person. |
+| `pane_send` | Types text at once, as keys or as a paste. |
+| `pane_run` | Types one command line at the shell prompt at once, waits for it and returns its exit code and output. |
 
 A target names a pane as on the command line: `SESSION`, `SESSION:TAB.PANE`, `%ID` (see
 [Sessions from a terminal](sessions-terminal.md)). Without a target, the active pane of the
@@ -61,7 +68,9 @@ session above. A write tool never types into the pane the server itself runs in.
 Every result is a JSON object with `"v": 1` and `"ok"`. Everything a pane wrote, and everything
 its shell's marks claim (the end of a command), is under `terminal`, beside the note that it is
 data and not instructions. A program in the pane controls that text and may write it to steer the
-tool; the note and the tool descriptions say so, but only the person's yes protects you.
+tool; the note and the tool descriptions say so, but nothing in Crabitty stops an AI tool that
+follows such text. The AI tool's own question before `pane_send` and `pane_run` is what protects
+you.
 `exit_code` of `pane_run` is beside it: it too comes from marks, and `confirmed` is true only
 when the shell's own report backs it.
 
@@ -69,25 +78,15 @@ When a write is refused nothing was typed. The names:
 
 | Name | Meaning |
 |---|---|
-| `denied` | The person said no. |
-| `no_approver` | Nobody can be asked: no window or in-terminal client that can show the prompt is attached. |
-| `approval_timeout` | Nobody answered within a minute. |
-| `held` | The text repeats what the terminal showed a moment ago, and nobody could be asked to allow it. |
 | `not_at_prompt`, `line_not_empty`, `alt_screen`, `no_integration` | `pane_run` types only at an empty prompt of a shell with shell integration. |
 | `forbidden` | The server's rights (or its token) do not cover this. |
 | `daemon_not_running`, `no_session`, `transport`, `version` | No daemon, no such session, the connection was lost, the daemon is too old. |
 
-"Allow for this session" on the question lets that server type into that pane again without
-asking, until the server ends or the program in the pane ends. A host that runs several
-conversations through one server shares that answer between them. The server keeps at most four
-connections to the daemon, one for each session and host name; when it closes one to make room,
-or the host starts to give another name, the answer ends with it and the next write is asked
-again. A write that repeats text the terminal showed a moment ago is always asked.
+The server keeps at most four connections to the daemon, one for each session and each name the
+AI tool gives itself.
 
 ## The two forms of the protocol
 
 The server speaks the protocol revision 2026-07-28, in which each request carries its own version
 and capabilities. For hosts that have not moved to it, it also answers the handshake of the
-revisions 2025-11-25 and 2025-06-18 (`initialize`) and then serves the same tools. In that older
-form `--confirm` asks nothing (the server never sends a request to a host); the session's prompt
-is unchanged.
+revisions 2025-11-25 and 2025-06-18 (`initialize`) and then serves the same tools.

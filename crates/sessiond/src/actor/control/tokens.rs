@@ -19,12 +19,8 @@
 //!
 //! Who may make, list or revoke: an admin peer with a read-write ceiling,
 //! with no read-only attachment on the connection, that is not a control
-//! connection and not a peer from another account. A token that holds
-//! `write` is made only after a person allowed it, through the same line
-//! of prompts as a write (`write.rs`): one shown at a time, the same
-//! endings, and the same pause after three denials in a row, counted for
-//! every mint of the daemon together (not per connection, which a caller
-//! could open anew).
+//! connection and not a peer from another account. Nobody else is asked,
+//! whatever rights the token holds.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::Sender;
@@ -32,16 +28,13 @@ use std::time::{Duration, Instant};
 
 use crabitty_crypto::zeroize::Zeroizing;
 use crabitty_session_proto::command::Refusal;
-use crabitty_session_proto::control::{ApprovalEnd, ApprovalKind, MintAsk, Rights, TOKENS_MAX};
+use crabitty_session_proto::control::{Rights, TOKENS_MAX};
 use crabitty_session_proto::features;
-use crabitty_session_proto::ids::{ClientId, SessionId};
 use crabitty_session_proto::msg::{ByeReason, ClientKind, ControlMsg, ErrorAbout, ErrorCode, Role};
 use crabitty_session_proto::token::TokenValue;
 use crabitty_session_transport::PeerKind;
 
 use super::super::{Actor, now_ms};
-use super::write::Asker;
-use crate::control::approve::{Tired, Verdict};
 use crate::control::tokens::{self as pure, Done, Entry, Job, Table};
 use crate::msg::{AccessAction, AccessRecord, ActorMsg, ConnId, ControlAccess};
 
@@ -69,8 +62,7 @@ enum State {
     Broken { why: String, loaded: bool },
 }
 
-/// A mint that is not answered yet: waiting for a person, or for the key
-/// store to take it.
+/// A mint that is not answered yet: waiting for the key store to take it.
 struct Mint {
     conn: ConnId,
     name: String,
@@ -83,9 +75,6 @@ struct Mint {
     pid: Option<u32>,
     uid: Option<u32>,
     bridge_addr: Option<String>,
-    /// How it came to be allowed, and by whom.
-    approval: &'static str,
-    approver: Option<u64>,
     /// The token and what the key store is given, once made.
     made: Option<(Zeroizing<[u8; 32]>, Entry)>,
 }
@@ -103,8 +92,6 @@ pub(super) struct Tokens {
     /// The token request each connection waits for (one at a time, so
     /// that the answers come in the order of the requests).
     busy: HashMap<ConnId, u64>,
-    /// The pause after people denied mints.
-    tired: Tired,
     /// Requests that wait until the table was read, in the order they came.
     parked: Vec<(ConnId, ControlMsg)>,
 }
@@ -534,201 +521,12 @@ impl Actor {
             pid: info.peer.pid,
             uid: info.peer.uid,
             bridge_addr: info.peer.bridge_addr.clone(),
-            approval: "not_needed",
-            approver: None,
             made: None,
         };
         let ticket = self.ctl.tokens.ticket();
-        if !rights.has(Rights::WRITE) {
-            self.ctl.tokens.busy.insert(conn, ticket);
-            self.ctl.tokens.mints.insert(ticket, mint);
-            self.mint_make(ticket);
-            return;
-        }
-        // A token that types without asking: a person has to allow it.
-        let now = Instant::now();
-        if let Err(left) = self.ctl.tokens.tired.check(now) {
-            let m = format!(
-                "a person denied the last tokens asked for; ask again in {} seconds",
-                left.as_secs().max(1)
-            );
-            self.mint_log(&mint, Some(Refusal::Limited.name()), None, None);
-            return refuse(self, ErrorCode::Limited, &m);
-        }
-        let Some((_, _, sid)) = self.mint_approver(conn, mint.session.as_deref()) else {
-            self.mint_log(
-                &mint,
-                Some(Refusal::NoApprover.name()),
-                Some(Refusal::NoApprover.name()),
-                None,
-            );
-            return refuse(
-                self,
-                ErrorCode::Forbidden,
-                "nobody is there to allow a token that lets a program type without asking",
-            );
-        };
-        let until = now + self.cfg.control.approval_wait();
-        if self
-            .ctl
-            .asks
-            .push(sid.0, Asker::Mint(ticket), until, false)
-            .is_err()
-        {
-            self.mint_log(&mint, Some(Refusal::Limit.name()), None, None);
-            return refuse(
-                self,
-                ErrorCode::Limit,
-                "too many requests wait for a person to allow them",
-            );
-        }
         self.ctl.tokens.busy.insert(conn, ticket);
         self.ctl.tokens.mints.insert(ticket, mint);
-        self.asks_pump();
-    }
-
-    /// The person a mint is shown to: the most recently active client
-    /// that is attached read-write, is an admin peer, offered the control
-    /// calls and is no control connection, of the named session or, for a
-    /// token of any session, of every session; never the connection that
-    /// asks.
-    fn mint_approver(
-        &mut self,
-        asker: ConnId,
-        session: Option<&str>,
-    ) -> Option<(ConnId, ClientId, SessionId)> {
-        let sids: Vec<SessionId> = self
-            .sessions
-            .iter()
-            .filter(|(_, s)| session.is_none_or(|n| s.name == n))
-            .map(|(id, _)| *id)
-            .collect();
-        for sid in &sids {
-            self.refresh_input_stamps(*sid);
-        }
-        sids.iter()
-            .filter_map(|sid| self.sessions.get(sid))
-            .flat_map(|s| s.clients.iter())
-            .filter_map(|c| self.clients.get(c))
-            .filter(|c| c.connected() && !c.guest && c.read_write())
-            .filter(|c| {
-                c.conn
-                    .is_some_and(|conn| conn != asker && self.may_approve(conn))
-            })
-            .max_by_key(|c| c.last_active)
-            .and_then(|c| c.conn.map(|conn| (conn, c.id, c.session)))
-    }
-
-    /// The turn of mint `ticket` (request `ask`) in its line came. `true`:
-    /// it is shown, or waits for its approver to be free; `false`: it was
-    /// refused and left the line.
-    pub(super) fn mint_turn(&mut self, ask: u64, ticket: u64) -> bool {
-        let Some((asker, session)) = self
-            .ctl
-            .tokens
-            .mints
-            .get(&ticket)
-            .map(|m| (m.conn, m.session.clone()))
-        else {
-            let _ = self.ctl.asks.remove_key(Asker::Mint(ticket));
-            return false;
-        };
-        let Some((conn, client, _)) = self.mint_approver(asker, session.as_deref()) else {
-            let _ = self.ctl.asks.remove_key(Asker::Mint(ticket));
-            self.mint_unanswered(ticket, true);
-            return false;
-        };
-        if self.prompt_open(conn) {
-            return true;
-        }
-        let Some(m) = self.mint_request(ask, ticket) else {
-            let _ = self.ctl.asks.remove_key(Asker::Mint(ticket));
-            self.mint_unanswered(ticket, true);
-            return false;
-        };
-        self.ctl.asks.show(ask, conn.0, client.0);
-        self.send(conn, m);
-        true
-    }
-
-    /// The prompt of mint `ticket`: no pane, the name the caller gave, and
-    /// what the token would hold, where and until when.
-    fn mint_request(&self, ask: u64, ticket: u64) -> Option<ControlMsg> {
-        let m = self.ctl.tokens.mints.get(&ticket)?;
-        let bytes = MintAsk {
-            rights: m.rights,
-            session: m.session.clone(),
-            until_ms: m.expires_ms,
-        }
-        .encode();
-        let left = self.ctl.asks.until(ask).map_or(0, |u| {
-            u.saturating_duration_since(Instant::now()).as_millis()
-        });
-        Some(ControlMsg::ApprovalRequest {
-            id: ask,
-            control: 0,
-            label: String::new(),
-            pid: m.pid,
-            uid: m.uid,
-            transport: super::transport(m.peer)?,
-            token: Some(m.name.clone()),
-            pane: None,
-            kind: ApprovalKind::MintToken,
-            sha256: crabitty_crypto::sha256(&bytes),
-            bytes,
-            replay_of: None,
-            may_grant: false,
-            expires_ms: now_ms().saturating_add(u64::try_from(left).unwrap_or(u64::MAX)),
-        })
-    }
-
-    /// A person answered mint `ticket`.
-    pub(super) fn mint_answered(&mut self, ticket: u64, verdict: Verdict, client: u64) {
-        let now = Instant::now();
-        if verdict == Verdict::Once {
-            self.ctl.tokens.tired.allowed();
-            if let Some(m) = self.ctl.tokens.mints.get_mut(&ticket) {
-                m.approval = "once";
-                m.approver = Some(client);
-            }
-            self.mint_make(ticket);
-            return;
-        }
-        // "For this session" is never offered for a mint: it is a denial.
-        self.ctl.tokens.tired.denied(now);
-        self.mint_refused(
-            ticket,
-            ErrorCode::Forbidden,
-            "a person denied this token; nothing was made",
-            Refusal::Denied.name(),
-            Some("denied"),
-            Some(client),
-        );
-    }
-
-    /// Mint `ticket` left the line without an answer: nobody answered in
-    /// time (counted as a denial), or the person asked is gone (`lost`).
-    pub(super) fn mint_unanswered(&mut self, ticket: u64, lost: bool) {
-        if lost {
-            self.mint_refused(
-                ticket,
-                ErrorCode::Forbidden,
-                "nobody is there to allow a token that lets a program type without asking; nothing was made",
-                Refusal::NoApprover.name(),
-                Some(Refusal::NoApprover.name()),
-                None,
-            );
-        } else {
-            self.ctl.tokens.tired.denied(Instant::now());
-            self.mint_refused(
-                ticket,
-                ErrorCode::Timeout,
-                "nobody answered in time; nothing was made",
-                Refusal::ApprovalTimeout.name(),
-                Some("timeout"),
-                None,
-            );
-        }
+        self.mint_make(ticket);
     }
 
     /// Makes the token of mint `ticket` and hands its hash to the key
@@ -744,8 +542,6 @@ impl Actor {
                 ErrorCode::Invalid,
                 "the token would have ended before it was made",
                 Refusal::Invalid.name(),
-                None,
-                None,
             );
         }
         if !self.ctl.tokens.usable() {
@@ -754,8 +550,6 @@ impl Actor {
                 ErrorCode::Failed,
                 "no token can be made now: the key store is not available",
                 Refusal::Failed.name(),
-                None,
-                None,
             );
         }
         let Ok(value) = crabitty_crypto::random::<32>() else {
@@ -764,8 +558,6 @@ impl Actor {
                 ErrorCode::Failed,
                 "the system gave no random bytes for a token",
                 Refusal::Failed.name(),
-                None,
-                None,
             );
         };
         let value = Zeroizing::new(value);
@@ -790,8 +582,6 @@ impl Actor {
                 ErrorCode::Failed,
                 "no token can be made now: the key store is not available",
                 Refusal::Failed.name(),
-                None,
-                None,
             );
         }
     }
@@ -814,12 +604,7 @@ impl Actor {
                 crabitty_brand::SESSION_BINARY_NAME
             );
             self.ctl.tokens.broken(why.clone());
-            self.mint_log(
-                &m,
-                Some(Refusal::Failed.name()),
-                Some(m.approval),
-                m.approver,
-            );
+            self.mint_log(&m, Some(Refusal::Failed.name()));
             if asked {
                 self.error(
                     m.conn,
@@ -837,12 +622,7 @@ impl Actor {
                 ticket: 0,
                 name: m.name.clone(),
             });
-            self.mint_log(
-                &m,
-                Some(Refusal::Cancelled.name()),
-                Some(m.approval),
-                m.approver,
-            );
+            self.mint_log(&m, Some(Refusal::Cancelled.name()));
             if asked {
                 self.error(
                     m.conn,
@@ -853,7 +633,7 @@ impl Actor {
             }
             return;
         }
-        self.mint_log(&m, None, Some(m.approval), m.approver);
+        self.mint_log(&m, None);
         self.send(
             m.conn,
             ControlMsg::TokenMinted {
@@ -864,25 +644,13 @@ impl Actor {
         );
     }
 
-    /// Ends mint `ticket` without a token: its prompt closes, the caller
-    /// is told why (when it is still there and waits), and the log says
-    /// it.
-    fn mint_refused(
-        &mut self,
-        ticket: u64,
-        code: ErrorCode,
-        message: &str,
-        detail: &str,
-        approval: Option<&'static str>,
-        approver: Option<u64>,
-    ) {
-        if let Some(g) = self.ctl.asks.remove_key(Asker::Mint(ticket)) {
-            self.ask_closed(&g, ApprovalEnd::Ended);
-        }
+    /// Ends mint `ticket` without a token: the caller is told why (when
+    /// it is still there and waits), and the log says it.
+    fn mint_refused(&mut self, ticket: u64, code: ErrorCode, message: &str, detail: &str) {
         let Some(m) = self.ctl.tokens.mints.remove(&ticket) else {
             return;
         };
-        self.mint_log(&m, Some(detail), approval, approver);
+        self.mint_log(&m, Some(detail));
         if self.ctl.tokens.busy.get(&m.conn) == Some(&ticket) {
             self.ctl.tokens.busy.remove(&m.conn);
             self.error(m.conn, code, message, ErrorAbout::Request);
@@ -890,14 +658,8 @@ impl Actor {
     }
 
     /// A `token_mint` record: made (no detail) or refused (the refusal's
-    /// name), with who asked and who allowed it.
-    fn mint_log(
-        &self,
-        m: &Mint,
-        detail: Option<&str>,
-        approval: Option<&'static str>,
-        approver: Option<u64>,
-    ) {
+    /// name), with who asked.
+    fn mint_log(&self, m: &Mint, detail: Option<&str>) {
         self.control_log(AccessRecord {
             time_ms: now_ms(),
             action: AccessAction::TokenMint,
@@ -909,36 +671,14 @@ impl Actor {
             uid: m.uid,
             bridge_addr: m.bridge_addr.clone(),
             detail: detail.map(str::to_owned),
-            control: Some(Box::new(ControlAccess {
-                approval,
-                approver,
-                ..token_access(&m.name, m.rights)
-            })),
+            control: Some(Box::new(token_access(&m.name, m.rights))),
         });
     }
 
-    /// A connection went away: a mint it waits for a person for is
-    /// withdrawn; one the key store has is not kept once it is taken.
+    /// A connection went away: a mint the key store has is not kept once
+    /// it is taken (`mint_stored` finds nobody waiting for it).
     pub(super) fn tokens_conn_closed(&mut self, conn: ConnId) {
-        let Some(ticket) = self.ctl.tokens.busy.remove(&conn) else {
-            return;
-        };
-        let asking = self
-            .ctl
-            .tokens
-            .mints
-            .get(&ticket)
-            .is_some_and(|m| m.made.is_none());
-        if !asking {
-            return;
-        }
-        if let Some(g) = self.ctl.asks.remove_key(Asker::Mint(ticket)) {
-            self.ask_closed(&g, ApprovalEnd::Cancelled);
-        }
-        if let Some(m) = self.ctl.tokens.mints.remove(&ticket) {
-            self.mint_log(&m, Some(Refusal::Cancelled.name()), None, None);
-        }
-        self.asks_pump();
+        self.ctl.tokens.busy.remove(&conn);
     }
 }
 

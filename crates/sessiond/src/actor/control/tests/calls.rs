@@ -229,23 +229,19 @@ fn ran(m: ControlMsg) -> Ran {
             output,
             output_truncated,
             output_partial,
-            approval,
             ..
-        } => {
-            assert_eq!(approval, Approval::NotNeeded);
-            Ran {
-                record,
-                finished,
-                still_running,
-                end,
-                exit_code,
-                confirmed,
-                matched,
-                output,
-                truncated: output_truncated,
-                partial: output_partial,
-            }
-        }
+        } => Ran {
+            record,
+            finished,
+            still_running,
+            end,
+            exit_code,
+            confirmed,
+            matched,
+            output,
+            truncated: output_truncated,
+            partial: output_partial,
+        },
         other => panic!("not a run's answer: {other:?}"),
     }
 }
@@ -875,19 +871,16 @@ fn a_run_is_refused_where_it_cannot_type_safely() {
 }
 
 #[test]
-fn a_run_with_write_ask_only_answers_no_approver_and_a_read_only_peer_forbidden() {
+fn a_run_without_the_right_to_write_and_a_read_only_peer_are_forbidden() {
     let (td, log) = daemon(false);
     let (_, p) = detached(&td, "work");
     let (c, _) = open(&td, "work", ALL).unwrap();
     shell(&td, &c, p);
     let before = td.scripts().written(p).len();
     let call = run_call(&c, p, "ls", 1000, 0);
-    assert_eq!(refused(reply(&c, call)), Refusal::NoApprover);
+    assert_eq!(refused(reply(&c, call)), Refusal::Forbidden);
     assert_eq!(td.scripts().written(p).len(), before);
     assert!(log.of(AccessAction::ControlRun).is_empty());
-    eventually("the refusal in the log", || {
-        !log.of(AccessAction::ControlRefused).is_empty()
-    });
     let ro = td.connect_as(ClientKind::Ctl, features::OFFERED, Role::ReadOnly);
     let _ = open_with(&ro, "work", ALL, "").unwrap();
     let call = run_call(&ro, p, "ls", 1000, 0);

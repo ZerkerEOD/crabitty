@@ -5,18 +5,17 @@
 //! `--paste` (UTF-8 text only), hex digits with `--hex`; `--enter` adds
 //! one carriage return (after a paste, as a second write, so that it is a
 //! key and not part of the pasted text). The attachment asks for the
-//! right to write, either kind: without a token that writes, a person at
-//! the session allows the bytes, and this command says so on standard
-//! error while it waits. Ctrl+C withdraws a write that still waits.
+//! right to write, and the daemon types the bytes at once; nobody is
+//! asked.
 //!
-//! `--json`: `{"v":1,"pane":12,"written":5,"approval":"once"}`
+//! `--json`: `{"v":1,"pane":12,"written":5}`
 //! (`send-schema.json`).
 
 use std::io::Read as _;
 
 use crabitty_core::launch::control::{SEND_STDIN_MAX, SendArgs, SendText, decode_hex};
 use crabitty_core::launch::exit_code;
-use crabitty_session_proto::control::{Approval, Rights, SEND_MAX, SendMode};
+use crabitty_session_proto::control::{Rights, SEND_MAX, SendMode};
 use crabitty_session_proto::msg::ControlMsg;
 
 use super::control::{self, CtlEnv, CtlError, Hooks};
@@ -26,10 +25,6 @@ use super::run::Console;
 /// The JSON Schema of the `--json` answer.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const SCHEMA: &str = include_str!("send-schema.json");
-
-/// What a person reads on standard error while a write waits.
-pub(crate) const WAITING: &str =
-    "waiting for a person at the session to allow this; Ctrl+C withdraws it";
 
 pub(crate) fn run(a: &SendArgs, c: &dyn Connector, con: &mut Console<'_>, env: &CtlEnv<'_>) -> u8 {
     match go(a, c, con, env) {
@@ -107,69 +102,48 @@ pub(crate) fn plan(mut b: Vec<u8>, paste: bool, enter: bool) -> Result<(Vec<u8>,
 }
 
 /// The writes of a plan: `first` (a paste when `paste`), then the
-/// carriage return of `separate_enter`; the bytes written in all and how
-/// the first write was allowed. A refused write ends it.
+/// carriage return of `separate_enter`; the bytes written in all. A
+/// refused write ends it.
 pub(crate) fn writes(
     first: Vec<u8>,
     separate_enter: bool,
     paste: bool,
-    mut write: impl FnMut(SendMode, Vec<u8>) -> Result<(u32, Approval), CtlError>,
-) -> Result<(u32, Approval), CtlError> {
+    mut write: impl FnMut(SendMode, Vec<u8>) -> Result<u32, CtlError>,
+) -> Result<u32, CtlError> {
     let mut written = 0u32;
-    let mut approval = Approval::NotNeeded;
     if !first.is_empty() {
         let mode = if paste {
             SendMode::Paste
         } else {
             SendMode::Raw
         };
-        let (n, ap) = write(mode, first)?;
-        written = n;
-        approval = ap;
+        written = write(mode, first)?;
     }
     if separate_enter {
-        let (n, ap) = write(SendMode::Raw, b"\r".to_vec())?;
-        if written == 0 {
-            approval = ap;
-        }
-        written = written.saturating_add(n);
+        written = written.saturating_add(write(SendMode::Raw, b"\r".to_vec())?);
     }
-    Ok((written, approval))
+    Ok(written)
 }
 
 /// The `--json` answer of a send to `pane`.
-pub(crate) fn sent_json(pane: u64, written: u32, approval: Approval) -> serde_json::Value {
+pub(crate) fn sent_json(pane: u64, written: u32) -> serde_json::Value {
     serde_json::json!({
         "v": 1,
         "pane": pane,
         "written": written,
-        "approval": approval.name(),
     })
 }
 
-/// One `PaneSend`, saying on standard error when it waits for a person.
+/// One `PaneSend`.
 fn write(
     att: &mut control::Attachment,
-    con: &mut Console<'_>,
     env: &CtlEnv<'_>,
     mode: SendMode,
     bytes: Vec<u8>,
-) -> Result<(u32, Approval), CtlError> {
+) -> Result<u32, CtlError> {
     let pane = att.pane;
-    let err = &mut *con.err;
-    // Without the right to write without asking a person is asked: said
-    // at once. With it, a write the replay guard holds waits too: said
-    // when no answer came in a moment.
-    let asks = !att.rights.has(Rights::WRITE);
-    if asks {
-        let _ = writeln!(err, "{}: {WAITING}", crabitty_brand::BINARY_NAME);
-    }
-    let mut note = || {
-        let _ = writeln!(err, "{}: {WAITING}", crabitty_brand::BINARY_NAME);
-    };
     let mut hooks = Hooks {
         interrupt: Some(env.interrupt),
-        slow: (!asks).then_some((env.slow, &mut note as &mut dyn FnMut())),
         other: None,
     };
     match att.call(
@@ -181,9 +155,7 @@ fn write(
         },
         &mut hooks,
     )? {
-        ControlMsg::PaneSent {
-            written, approval, ..
-        } => Ok((written, approval)),
+        ControlMsg::PaneSent { written, .. } => Ok(written),
         _ => Err(CtlError::Failed(
             "unexpected answer from the session service".into(),
         )),
@@ -203,15 +175,15 @@ fn go(
         &control::place(con, env),
         a.target.as_ref(),
         token,
-        Rights(Rights::WRITE | Rights::WRITE_ASK),
+        Rights(Rights::WRITE),
         &control::label("send"),
         0,
     )?;
-    let (written, approval) = writes(first, separate_enter, a.paste, |mode, b| {
-        write(&mut att, con, env, mode, b)
+    let written = writes(first, separate_enter, a.paste, |mode, b| {
+        write(&mut att, env, mode, b)
     })?;
     if a.json {
-        control::print_json(con.out, &sent_json(att.pane.0, written, approval));
+        control::print_json(con.out, &sent_json(att.pane.0, written));
     }
     Ok(exit_code::SUCCESS)
 }

@@ -1,15 +1,14 @@
 //! The MCP server's tests.
 //!
 //! - The pure parts: lines, messages, eras, the tool table and its
-//!   schemas, every argument limit at and past its edge, results,
-//!   `requestState`, the label rule, the error names.
+//!   schemas, every argument limit at and past its edge, results, the
+//!   label rule, the error names.
 //! - The server over pipes (its real `serve`, standard input and output
 //!   replaced by pipes) against a test daemon with scripted panes, as the
 //!   command line's tests run against one: every tool on its good path,
-//!   writes and how a person ends them, cancels, the end of standard
-//!   input, the older handshake, `--confirm`, tokens through a keychain in
-//!   memory, a marker printed in a pane that must never appear outside
-//!   `terminal`.
+//!   writes typed at once with nobody asked, cancels, the end of standard
+//!   input, the older handshake, tokens through a keychain in memory, a
+//!   marker printed in a pane that must never appear outside `terminal`.
 //!
 //! Nothing here reaches the user's keyring, session bus or runtime
 //! folder: the daemon's root is private and the keychain is the command
@@ -24,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use crabitty_session_client::ClientError;
 use crabitty_session_proto::command::Refusal;
-use crabitty_session_proto::control::{ApprovalChoice, ApprovalEnd, Rights};
+use crabitty_session_proto::control::Rights;
 use crabitty_session_proto::ids::PaneId;
 use crabitty_session_proto::msg::ControlMsg;
 use crabitty_sessiond::testing::{TestConn, TestDaemon};
@@ -33,7 +32,6 @@ use serde_json::{Map, Value, json};
 use super::super::control::CallPort;
 use super::super::control_tests::{self as ct, A, B, C, D0, Keys};
 use super::super::port::{Connector, Live};
-use super::state::{StateError, StateKey};
 use super::wire::{LINE_MAX, LineReader, Message, TooLong};
 use super::*;
 
@@ -193,22 +191,19 @@ fn the_era_of_a_request_and_the_meta_rules() {
         era(json!({ "_meta": meta("x") })),
         Ok(Era::Modern(wire::Meta {
             client: Some("x".into()),
-            form: false
         }))
     );
-    for (caps, form) in [
-        (json!({"elicitation": {}}), true),
-        (json!({"elicitation": {"form": {}}}), true),
-        (json!({"elicitation": {"form": {}, "url": {}}}), true),
-        (json!({"elicitation": {"url": {}}}), false),
-        (json!({"elicitation": "yes"}), false),
-        (json!({"sampling": {}}), false),
+    // Whatever the client says it can do, the request is served the same.
+    for caps in [
+        json!({"elicitation": {}}),
+        json!({"elicitation": {"url": {}}}),
+        json!({"elicitation": "yes"}),
+        json!({"sampling": {}}),
     ] {
         let Ok(Era::Modern(m)) = era(json!({ "_meta": meta_with(caps.clone(), None) })) else {
             panic!("{caps}");
         };
-        assert_eq!(m.form, form, "{caps}");
-        assert_eq!(m.client, None);
+        assert_eq!(m, wire::Meta { client: None }, "{caps}");
     }
     // Another version: -32022 with both lists, before any other check.
     for p in [
@@ -520,14 +515,18 @@ fn the_tool_table_is_fixed_and_its_schemas_are_json_schemas() {
             assert_eq!(a["destructiveHint"], true);
             assert_eq!(a["idempotentHint"], false);
             let d = t["description"].as_str().unwrap();
-            assert!(d.contains("person") && d.contains("refuse"), "{name}: {d}");
+            // Typed at once; the AI tool is told to ask its own user.
+            assert!(
+                d.contains("at once") && d.contains("asks nobody") && d.contains("ask your user"),
+                "{name}: {d}"
+            );
         } else {
             assert!(a.get("destructiveHint").is_none(), "{name}");
         }
         // The descriptions name no terminal field the result lacks, and
         // the result schema always has the error branch.
         let err = &t["outputSchema"]["oneOf"][1];
-        holds(err, &tools::error("denied", "no"));
+        holds(err, &tools::error("forbidden", "no"));
     }
     // Every error name the server can give is in the schema's list.
     for e in [
@@ -558,10 +557,10 @@ fn error_names_map_the_command_lines_cases() {
         message: String::new(),
     };
     for (e, name) in [
-        (refused(Refusal::Denied), "denied"),
-        (refused(Refusal::Held), "held"),
+        (refused(Refusal::Forbidden), "forbidden"),
+        (refused(Refusal::Busy), "busy"),
         (refused(Refusal::NotFound), "not_found"),
-        (refused(Refusal::ApprovalTimeout), "approval_timeout"),
+        (refused(Refusal::Cancelled), "cancelled"),
         (
             CtlError::Client(ClientError::Transport(TransportError::NotRunning)),
             "daemon_not_running",
@@ -590,13 +589,21 @@ fn error_names_map_the_command_lines_cases() {
             "forbidden",
         ),
         (
+            CtlError::Daemon {
+                code: ErrorCode::Timeout,
+                message: String::new(),
+            },
+            "timeout",
+        ),
+        (
             CtlError::Closed(crabitty_session_proto::msg::ByeReason::Kicked),
             "forbidden",
         ),
     ] {
         assert_eq!(error_name(&e), name, "{e:?}");
+        assert!(tools::ERROR_NAMES.contains(&name), "{name}");
     }
-    for n in tools::ERROR_NAMES.iter().take(21) {
+    for n in tools::ERROR_NAMES.iter().take(Refusal::ALL.len()) {
         let r = Refusal::ALL.iter().find(|r| r.name() == *n);
         assert!(r.is_some(), "{n} is a refusal name");
     }
@@ -861,9 +868,9 @@ fn results_put_terminal_text_under_terminal() {
     let text: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(text, v);
     assert_eq!(r["content"].as_array().unwrap().len(), 1);
-    let e = tools::call_result(tools::error("denied", "the person said no"));
+    let e = tools::call_result(tools::error("forbidden", "no right to write"));
     assert_eq!(e["isError"], true);
-    assert_eq!(e["structuredContent"]["error"]["name"], "denied");
+    assert_eq!(e["structuredContent"]["error"]["name"], "forbidden");
     // A direction override in terminal text is escaped in the text block,
     // the same value for a JSON reader.
     let v = tools::ok(
@@ -875,74 +882,11 @@ fn results_put_terminal_text_under_terminal() {
     assert!(!t.contains('\u{202e}') && t.contains("\\u202e"), "{t}");
 }
 
-// ============================================================ requestState
+// ============================================================ fuzz body
 
 #[test]
-fn request_state_holds_only_for_its_own_call() {
-    let key = StateKey::fixed([3; 32]);
-    let a = json!({ "text": "ls", "enter": true });
-    let s = state::issue(&key, "pane_send", &a, 1_000).unwrap();
-    assert_eq!(state::check(&key, &s, "pane_send", &a, 1_000), Ok(()));
-    // Key order does not matter; the form is fixed.
-    let same: Value = serde_json::from_str(r#"{"enter":true,"text":"ls"}"#).unwrap();
-    assert_eq!(state::check(&key, &s, "pane_send", &same, 1_000), Ok(()));
-    let mut c = String::new();
-    state::canonical(&json!({"b": [1, {"d": "x", "c": null}], "a": 1.5}), &mut c);
-    assert_eq!(c, r#"{"a":1.5,"b":[1,{"c":null,"d":"x"}]}"#);
-    // Lapsed after 120 s, good up to it.
-    assert_eq!(
-        state::check(&key, &s, "pane_send", &a, 1_000 + state::LIFE_MS),
-        Ok(())
-    );
-    assert_eq!(
-        state::check(&key, &s, "pane_send", &a, 1_001 + state::LIFE_MS),
-        Err(StateError::Lapsed)
-    );
-    // Another tool, other arguments.
-    assert_eq!(
-        state::check(&key, &s, "pane_run", &a, 1_000),
-        Err(StateError::Tool)
-    );
-    assert_eq!(
-        state::check(&key, &s, "pane_send", &json!({ "text": "ls" }), 1_000),
-        Err(StateError::Arguments)
-    );
-    // Every character changed is refused.
-    for i in 0..s.len() {
-        let mut b = s.clone().into_bytes();
-        b[i] = if b[i] == b'f' { b'e' } else { b'f' };
-        let t = String::from_utf8(b).unwrap();
-        if t != s {
-            assert!(
-                state::check(&key, &t, "pane_send", &a, 1_000).is_err(),
-                "{i}"
-            );
-        }
-    }
-    // Truncated, padded, other encodings, another key.
-    for t in [
-        String::new(),
-        s[..s.len() - 2].to_owned(),
-        s[..s.len() / 2].to_owned(),
-        s[..s.len() - 1].to_owned(),
-        format!("{s}00"),
-        s.to_uppercase(),
-        "z".repeat(s.len()),
-        "0".repeat(600),
-    ] {
-        assert!(
-            state::check(&key, &t, "pane_send", &a, 1_000).is_err(),
-            "{t}"
-        );
-    }
-    assert_eq!(
-        state::check(&StateKey::fixed([4; 32]), &s, "pane_send", &a, 1_000),
-        Err(StateError::Mac)
-    );
-    assert!(state::issue(&key, &"x".repeat(129), &a, 0).is_none());
-    // The fuzz bodies hold on a few inputs.
+fn the_input_fuzz_body_holds_on_a_few_inputs() {
     for d in [&b""[..], b"\x00", b"pane_send", b"\xff\xfe", &[b'a'; 300]] {
-        state::fuzz_request_state(d);
         wire::fuzz_mcp_input(d);
     }
     wire::fuzz_mcp_input(b"\x05{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n[1]\n");
@@ -1013,96 +957,6 @@ fn initialize_answers_its_version_or_the_newest_older_one() {
     );
 }
 
-#[test]
-fn confirm_decides_every_branch_without_the_daemon() {
-    let key = StateKey::fixed([9; 32]);
-    let a = json!({ "text": "rm -rf x", "enter": true });
-    let call = tools::read("pane_send", a.as_object().unwrap()).unwrap();
-    let decide =
-        |p: Value| confirm::decide(&key, 10, "pane_send", &a, &call, p.as_object().unwrap());
-    let confirm::Decision::Ask(r) = decide(json!({})) else {
-        panic!("asks first")
-    };
-    assert_eq!(r["resultType"], "input_required");
-    let q = &r["inputRequests"]["confirm"];
-    assert_eq!(q["method"], "elicitation/create");
-    assert_eq!(q["params"]["mode"], "form");
-    let msg = q["params"]["message"].as_str().unwrap();
-    assert!(
-        msg.contains("rm -rf x\\r") && msg.contains("9 bytes"),
-        "{msg}"
-    );
-    let schema = &q["params"]["requestedSchema"];
-    assert_eq!(schema["properties"]["allow"]["type"], "boolean");
-    assert_eq!(schema["properties"]["allow"]["default"], false);
-    assert_eq!(schema["required"], json!(["allow"]));
-    let st = r["requestState"].as_str().unwrap().to_owned();
-    let with =
-        |answer: Value| json!({ "requestState": st, "inputResponses": { "confirm": answer } });
-    assert!(matches!(
-        decide(with(
-            json!({"action": "accept", "content": {"allow": true}})
-        )),
-        confirm::Decision::Go
-    ));
-    for (answer, name) in [
-        (
-            json!({"action": "accept", "content": {"allow": false}}),
-            "denied",
-        ),
-        (json!({"action": "accept"}), "denied"),
-        (json!({"action": "decline"}), "denied"),
-        (json!({"action": "cancel"}), "denied"),
-        (json!({"action": "maybe"}), "invalid"),
-        (json!("accept"), "invalid"),
-    ] {
-        match decide(with(answer.clone())) {
-            confirm::Decision::Refuse(n, _) => assert_eq!(n, name, "{answer}"),
-            _ => panic!("{answer} should be refused"),
-        }
-    }
-    // Without the answer: asked again; an answer without the state, a
-    // changed state, a state of another call: refused.
-    assert!(matches!(
-        decide(json!({ "requestState": st })),
-        confirm::Decision::Ask(_)
-    ));
-    assert!(matches!(
-        decide(json!({ "requestState": st, "inputResponses": {} })),
-        confirm::Decision::Ask(_)
-    ));
-    for p in [
-        json!({ "inputResponses": { "confirm": {"action": "accept", "content": {"allow": true}} } }),
-        json!({ "requestState": format!("{st}00"), "inputResponses": { "confirm": {"action": "accept", "content": {"allow": true}} } }),
-        json!({ "requestState": 5 }),
-        json!({ "requestState": st, "inputResponses": [] }),
-    ] {
-        assert!(
-            matches!(decide(p.clone()), confirm::Decision::Refuse("invalid", _)),
-            "{p}"
-        );
-    }
-    let other = json!({ "text": "ls", "enter": true });
-    let call2 = tools::read("pane_send", other.as_object().unwrap()).unwrap();
-    let p = with(json!({"action": "accept", "content": {"allow": true}}));
-    assert!(matches!(
-        confirm::decide(
-            &key,
-            10,
-            "pane_send",
-            &other,
-            &call2,
-            p.as_object().unwrap()
-        ),
-        confirm::Decision::Refuse("invalid", _)
-    ));
-    // A long text is cut with a count.
-    let long = json!({ "command": "y".repeat(4000) });
-    let run = tools::read("pane_run", long.as_object().unwrap()).unwrap();
-    let q = confirm::question(&run);
-    assert!(q.contains("the first 512 of 4000 bytes"), "{q}");
-}
-
 // ============================================================ over pipes
 
 /// A writer into a buffer the test reads.
@@ -1154,9 +1008,8 @@ fn setup_at(socket: &std::path::Path) -> Setup {
     Setup {
         connector: Arc::new(Live::at(socket)),
         session: None,
-        extra: Rights::NONE,
+        rights: Rights::NONE,
         token: None,
-        confirm: None,
         own: None,
     }
 }
@@ -1300,9 +1153,6 @@ impl Mcp {
 /// A tool call's result: its schema holds, its text block is the same
 /// JSON, `isError` says the same as `ok`.
 fn checked(tool: &str, res: &Value) {
-    if res["resultType"] == "input_required" {
-        return;
-    }
     let s = &res["structuredContent"];
     holds(&tool_schema(tool)["outputSchema"], s);
     let text: Value = serde_json::from_str(res["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -1328,28 +1178,6 @@ fn outside_terminal(v: &Value) -> String {
         o.remove("terminal");
     }
     v.to_string()
-}
-
-/// The approval request the owner was shown.
-fn prompt(owner: &TestConn) -> (u64, Vec<u8>, String) {
-    match owner.expect("a prompt", |m| {
-        matches!(m, ControlMsg::ApprovalRequest { .. })
-    }) {
-        ControlMsg::ApprovalRequest {
-            id, bytes, label, ..
-        } => (id, bytes, label),
-        _ => unreachable!(),
-    }
-}
-
-fn closed(owner: &TestConn, want: u64) -> ApprovalEnd {
-    match owner.expect(
-        "the prompt closed",
-        |m| matches!(m, ControlMsg::ApprovalClosed { id, .. } if *id == want),
-    ) {
-        ControlMsg::ApprovalClosed { why, .. } => why,
-        _ => unreachable!(),
-    }
 }
 
 /// The labels of the session's control attachments as the owner was last
@@ -1492,9 +1320,8 @@ fn every_tool_on_its_good_path_and_no_terminal_text_outside_terminal() {
         .code
             == 0
     });
-    let mut setup = setup_at(&td.socket);
-    setup.extra = Rights(Rights::READ_HISTORY);
-    let mut m = Mcp::start(setup);
+    // No --rights: every right, as the other commands ask.
+    let mut m = Mcp::start(setup_at(&td.socket));
     let mut results = Vec::new();
     let mut calls: Vec<(&str, Value)> = vec![
         ("session_list", json!({})),
@@ -1539,7 +1366,8 @@ fn every_tool_on_its_good_path_and_no_terminal_text_outside_terminal() {
         json!({ "target": "work", "what": "command", "record": rec }),
     ));
     results.push(("pane_capture", json!({}), v));
-    // A run: approved once, its output carries the marker.
+    // A run: typed at once, its output carries the marker.
+    let typed = td.scripts().written(p).len();
     let shell_side = ct::shell_answers(
         td.scripts().clone(),
         p,
@@ -1551,17 +1379,12 @@ fn every_tool_on_its_good_path_and_no_terminal_text_outside_terminal() {
         "pane_run",
         json!({ "target": "work", "command": "printf x" }),
     );
-    let (pid, bytes, lbl) = prompt(&owner);
-    assert_eq!(lbl, "mcp:tester");
-    assert!(
-        bytes.ends_with(b"printf x\r") || bytes.windows(8).any(|w| w == b"printf x"),
-        "{bytes:?}"
-    );
-    ct::answer(&owner, pid, ApprovalChoice::Once);
     shell_side.join().unwrap();
     let v = ok_of(m.result(id, "pane_run"));
     assert_eq!(v["exit_code"], 0);
-    assert_eq!(v["approval"], "once");
+    let all = td.scripts().written(p);
+    let line = &all[typed..];
+    assert!(line.windows(8).any(|w| w == b"printf x"), "{line:?}");
     assert!(v["terminal"]["output"].as_str().unwrap().contains(MARK));
     results.push(("pane_run", json!({}), v));
     // What each tool returned.
@@ -1618,45 +1441,40 @@ fn every_tool_on_its_good_path_and_no_terminal_text_outside_terminal() {
 }
 
 #[test]
-fn writes_are_shown_to_a_person_and_end_as_the_person_said() {
+fn writes_are_typed_at_once_and_nobody_is_asked() {
     let td = ct::daemon("");
     let owner = td.connect();
     let p = ct::session(&owner, "work");
     let lone = ct::detached(&td, "lone");
     let mut m = Mcp::start(setup_at(&td.socket));
-    // Denied: the exact bytes were shown, nothing is written.
-    let id = m.send_call(
+    // With the owner attached: typed at once, the result says what went.
+    let v = ok_of(m.call(
         "pane_send",
         json!({ "target": "work", "text": "rm -rf x", "enter": true }),
-    );
-    let (pid, bytes, lbl) = prompt(&owner);
-    assert_eq!(bytes, b"rm -rf x\r");
-    assert_eq!(lbl, "mcp:tester");
-    ct::answer(&owner, pid, ApprovalChoice::Deny);
-    let v = m.result(id, "pane_send");
-    assert_eq!(err_of(&v), "denied");
-    assert!(td.scripts().written(p).is_empty());
-    // Allowed once.
-    let id = m.send_call(
-        "pane_send",
-        json!({ "target": "work", "text": "make test", "enter": true }),
-    );
-    let (pid, bytes, _) = prompt(&owner);
-    assert_eq!(bytes, b"make test\r");
-    ct::answer(&owner, pid, ApprovalChoice::Once);
-    let v = ok_of(m.result(id, "pane_send"));
+    ));
     assert_eq!(
-        (v["written"].as_u64(), v["approval"].as_str()),
-        (Some(10), Some("once"))
+        (v["pane"].as_u64(), v["written"].as_u64()),
+        (Some(p.0), Some(9))
     );
     ct::eventually("the bytes at the pane", || {
-        td.scripts().written(p) == b"make test\r"
+        td.scripts().written(p) == b"rm -rf x\r"
     });
-    // Nobody who could allow it.
-    let v = m.call("pane_send", json!({ "target": "lone", "text": "ls" }));
-    assert_eq!(err_of(&v), "no_approver");
-    assert!(td.scripts().written(lone).is_empty());
-    // Text the terminal just showed comes back: held, and nobody there.
+    let v = ok_of(m.call(
+        "pane_send",
+        json!({ "target": "work", "text": "make test", "enter": true }),
+    ));
+    assert_eq!(v["written"].as_u64(), Some(10));
+    ct::eventually("the second write at the pane", || {
+        td.scripts().written(p) == b"rm -rf x\rmake test\r"
+    });
+    // Nobody attached: typed all the same.
+    let v = ok_of(m.call("pane_send", json!({ "target": "lone", "text": "ls" })));
+    assert_eq!(v["written"].as_u64(), Some(2));
+    ct::eventually("the bytes at the pane nobody watches", || {
+        td.scripts().written(lone) == b"ls"
+    });
+    // Text the terminal just showed is typed back when asked: the terminal
+    // no longer holds it. It stays under terminal in what the tool read.
     let line = format!("echo this line came from the screen {MARK}");
     ct::out(td.scripts(), lone, &format!("{line}\r\n"));
     ct::eventually("the line on the screen", || {
@@ -1665,19 +1483,25 @@ fn writes_are_shown_to_a_person_and_end_as_the_person_said() {
     });
     let v = ok_of(m.call("pane_capture", json!({ "target": "lone" })));
     assert!(v["terminal"]["rows"].to_string().contains(&line));
-    let v = m.call(
+    assert!(!outside_terminal(&v).contains(MARK));
+    let v = ok_of(m.call(
         "pane_send",
         json!({ "target": "lone", "text": line, "enter": true }),
-    );
-    assert_eq!(err_of(&v), "held");
-    assert!(!outside_terminal(&v).contains(MARK));
-    assert!(td.scripts().written(lone).is_empty());
-    // Over 4096 bytes cannot be shown to a person: too_large.
-    let v = m.call(
+    ));
+    assert_eq!(v["written"].as_u64(), Some(line.len() as u64 + 1));
+    let want = format!("ls{line}\r");
+    ct::eventually("the line typed back", || {
+        td.scripts().written(lone) == want.as_bytes()
+    });
+    // Over 4096 bytes is typed as well: only the 64 KiB limit remains.
+    let v = ok_of(m.call(
         "pane_send",
         json!({ "target": "work", "text": "x".repeat(5000) }),
-    );
-    assert_eq!(err_of(&v), "too_large");
+    ));
+    assert_eq!(v["written"].as_u64(), Some(5000));
+    ct::eventually("the long write at the pane", || {
+        td.scripts().written(p).len() == 9 + 10 + 5000
+    });
     // A run away from a prompt: refused, nothing typed, nobody asked.
     let v = m.call("pane_run", json!({ "target": "work", "command": "true" }));
     assert_eq!(err_of(&v), "no_integration");
@@ -1686,8 +1510,6 @@ fn writes_are_shown_to_a_person_and_end_as_the_person_said() {
     // `false` returns code 1, as a result that is not an error.
     let shell_side = ct::shell_answers(td.scripts().clone(), p, "false", "", 1);
     let id = m.send_call("pane_run", json!({ "target": "work", "command": "false" }));
-    let (pid, _, _) = prompt(&owner);
-    ct::answer(&owner, pid, ApprovalChoice::Once);
     shell_side.join().unwrap();
     let v = ok_of(m.result(id, "pane_run"));
     assert_eq!(v["exit_code"], 1);
@@ -1746,32 +1568,26 @@ fn m_capture(td: &TestDaemon, session: &str) -> String {
 }
 
 #[test]
-fn a_cancel_or_the_end_of_input_withdraws_a_pending_write() {
+fn a_cancel_or_the_end_of_input_withdraws_a_call_in_flight() {
     let td = ct::daemon("");
     let owner = td.connect();
     let p = ct::session(&owner, "work");
     let mut m = Mcp::start(setup_at(&td.socket));
-    // A cancel notice: the prompt closes, nothing is typed, no response.
-    let id = m.send_call(
-        "pane_send",
-        json!({ "target": "work", "text": "ls", "enter": true }),
-    );
-    let (pid, _, _) = prompt(&owner);
+    let never =
+        || json!({ "target": "work", "until": [{"text": "never shown"}], "timeout_ms": 20_000 });
+    // A cancel notice: the call is withdrawn and gets no response.
+    let id = m.send_call("pane_wait", never());
+    std::thread::sleep(Duration::from_millis(200));
     m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id, "reason": "user" } }));
-    assert_eq!(closed(&owner, pid), ApprovalEnd::Cancelled);
     let other = m.ask("tools/list", json!({ "_meta": meta("t") }));
     let r = m.recv();
     assert_eq!(r["id"], other, "the cancelled call got no response: {r}");
     assert!(m.recv_within(Duration::from_millis(500)).is_none());
-    assert!(td.scripts().written(p).is_empty());
     // A cancel for an unknown or finished request is ignored.
     m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 999 } }));
     m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": [1] } }));
     // A pane_wait in flight does not hold up a list, a call or a cancel.
-    let wait = m.send_call(
-        "pane_wait",
-        json!({ "target": "work", "until": [{"text": "never shown"}], "timeout_ms": 20_000 }),
-    );
+    let wait = m.send_call("pane_wait", never());
     std::thread::sleep(Duration::from_millis(200));
     let t0 = Instant::now();
     let l = m.request("tools/list", json!({ "_meta": meta("t") }));
@@ -1780,19 +1596,18 @@ fn a_cancel_or_the_end_of_input_withdraws_a_pending_write() {
     assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
     m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": wait } }));
     // A request with an id still in flight is refused.
-    let busy = m.send_call("pane_send", json!({ "target": "work", "text": "pwd" }));
-    let (pid, _, _) = prompt(&owner);
+    let busy = m.send_call("pane_wait", never());
+    std::thread::sleep(Duration::from_millis(200));
     m.send(&json!({ "jsonrpc": "2.0", "id": busy, "method": "ping" }));
     let e = m.recv();
     assert_eq!(
         (e["id"].as_u64(), e["error"]["code"].as_i64()),
         (Some(busy), Some(wire::INVALID_REQUEST))
     );
-    // The end of standard input: the write is withdrawn, the attachments
+    // The end of standard input: the call is withdrawn, the attachments
     // close, the process ends with 0 and no response.
     let (code, lines, err) = m.end();
     assert_eq!(code, 0, "{err}");
-    assert_eq!(closed(&owner, pid), ApprovalEnd::Cancelled);
     assert!(
         !lines
             .iter()
@@ -1802,7 +1617,7 @@ fn a_cancel_or_the_end_of_input_withdraws_a_pending_write() {
     assert!(td.scripts().written(p).is_empty());
     roster(&owner, "empty", <[String]>::is_empty);
     assert!(
-        err.contains("pane_send pane %") && err.contains("cancelled"),
+        err.contains("pane_wait pane %") && err.contains("cancelled"),
         "{err}"
     );
 }
@@ -1905,79 +1720,26 @@ fn the_older_handshake_end_to_end() {
 }
 
 #[test]
-fn confirm_asks_in_the_client_first_and_only_where_it_can() {
+fn a_client_that_can_show_questions_gets_its_write_typed_with_none() {
     let td = ct::daemon("");
     let owner = td.connect();
     let p = ct::session(&owner, "work");
-    let mut s = setup_at(&td.socket);
-    s.confirm = Some(StateKey::fixed([5; 32]));
-    let mut m = Mcp::start(s);
-    let form = meta_with(json!({ "elicitation": {} }), Some("tester"));
-    let args = json!({ "target": "work", "text": "echo hi", "enter": true });
-    let call = |m: &mut Mcp, extra: Value| -> Value {
-        let mut p = json!({ "name": "pane_send", "arguments": args, "_meta": form });
-        if let (Some(p), Value::Object(x)) = (p.as_object_mut(), extra) {
-            p.extend(x);
-        }
-        let id = m.ask("tools/call", p);
-        m.answer(id)["result"].clone()
-    };
-    // The question: nothing reaches the daemon yet.
-    let q = call(&mut m, json!({}));
-    assert_eq!(q["resultType"], "input_required");
-    assert!(q.get("content").is_none());
-    assert!(q["_meta"][wire::META_SERVER].is_object());
-    let msg = q["inputRequests"]["confirm"]["params"]["message"]
-        .as_str()
-        .unwrap();
-    assert!(msg.contains("echo hi\\r"), "{msg}");
-    let st = q["requestState"].as_str().unwrap().to_owned();
-    assert!(
-        owner
-            .recv_control(Duration::from_millis(300))
-            .is_none_or(|c| !matches!(c, ControlMsg::ApprovalRequest { .. }))
+    let mut m = Mcp::start(setup_at(&td.socket));
+    let caps = meta_with(json!({ "elicitation": {} }), Some("tester"));
+    let id = m.ask(
+        "tools/call",
+        json!({ "name": "pane_send", "arguments": { "target": "work", "text": "echo hi", "enter": true }, "_meta": caps }),
     );
-    // Declined, or allow false: refused, nothing sent.
-    for answer in [
-        json!({ "action": "decline" }),
-        json!({ "action": "cancel" }),
-        json!({ "action": "accept", "content": { "allow": false } }),
-    ] {
-        let r = call(
-            &mut m,
-            json!({ "requestState": st, "inputResponses": { "confirm": answer } }),
-        );
-        checked("pane_send", &r);
-        assert_eq!(err_of(&r["structuredContent"]), "denied");
-    }
-    // A retry without the answer is asked again; a changed state refused.
-    let again = call(&mut m, json!({ "requestState": st }));
-    assert_eq!(again["resultType"], "input_required");
-    let r = call(
-        &mut m,
-        json!({ "requestState": format!("{}{}", &st[..st.len() - 1], if st.ends_with('0') { '1' } else { '0' }), "inputResponses": { "confirm": { "action": "accept", "content": { "allow": true } } } }),
-    );
-    assert_eq!(err_of(&r["structuredContent"]), "invalid");
-    assert!(td.scripts().written(p).is_empty());
-    // Accepted: the daemon's prompt still follows.
-    let mut pr = json!({ "name": "pane_send", "arguments": args, "_meta": form, "requestState": st, "inputResponses": { "confirm": { "action": "accept", "content": { "allow": true } } } });
-    let id = m.ask("tools/call", pr.take());
-    let (pid, bytes, _) = prompt(&owner);
-    assert_eq!(bytes, b"echo hi\r");
-    ct::answer(&owner, pid, ApprovalChoice::Once);
-    let v = ok_of(m.result(id, "pane_send"));
-    assert_eq!(v["approval"], "once");
-    // A request that does not list elicitation, or lists URL mode only, or
-    // the older form: no question, straight to the daemon's prompt.
-    for caps in [json!({}), json!({ "elicitation": { "url": {} } })] {
-        let id = m.ask(
-            "tools/call",
-            json!({ "name": "pane_send", "arguments": { "target": "work", "text": "a" }, "_meta": meta_with(caps, Some("tester")) }),
-        );
-        let (pid, _, _) = prompt(&owner);
-        ct::answer(&owner, pid, ApprovalChoice::Deny);
-        assert_eq!(err_of(&m.result(id, "pane_send")), "denied");
-    }
+    let r = m.answer(id);
+    let res = &r["result"];
+    assert_ne!(res["resultType"], "input_required", "{r}");
+    assert!(res.get("inputRequests").is_none(), "{r}");
+    checked("pane_send", res);
+    assert_eq!(res["structuredContent"]["written"], 8, "{r}");
+    ct::eventually("the bytes at the pane", || {
+        td.scripts().written(p) == b"echo hi\r"
+    });
+    // The older handshake with the same capability: the same.
     m.request(
         "initialize",
         json!({ "protocolVersion": "2025-11-25", "capabilities": { "elicitation": {} }, "clientInfo": { "name": "tester", "version": "1" } }),
@@ -2015,10 +1777,18 @@ fn tokens_good_wrong_and_revoked() {
         &format!("ct1-{}", "0".repeat(64)),
     )
     .unwrap();
-    // A good token that reads: reads work, a write is forbidden (the token
-    // narrows, and there is no fall-back to asking without it).
+    // --rights narrows what the server asks for: with the reads only, a
+    // write is forbidden, and nothing is typed.
     let mut s = setup_at(&td.socket);
-    s.extra = Rights(Rights::READ_HISTORY);
+    s.rights = Rights(Rights::READS);
+    let mut m = Mcp::start(s);
+    ok_of(m.call("pane_capture", json!({ "target": "work" })));
+    let v = m.call("pane_send", json!({ "target": "work", "text": "ls" }));
+    assert_eq!(err_of(&v), "forbidden");
+    drop(m.end());
+    // A good token that reads: reads work, a write is forbidden (the token
+    // narrows, though the server asks for every right).
+    let mut s = setup_at(&td.socket);
     s.token = read_token(Some("reader"), &keys).unwrap();
     assert!(s.token.is_some());
     let mut m = Mcp::start(s);
@@ -2026,11 +1796,6 @@ fn tokens_good_wrong_and_revoked() {
     ok_of(m.call("pane_commands", json!({ "target": "work" })));
     let v = m.call("pane_send", json!({ "target": "work", "text": "ls" }));
     assert_eq!(err_of(&v), "forbidden");
-    assert!(
-        owner
-            .recv_control(Duration::from_millis(200))
-            .is_none_or(|c| !matches!(c, ControlMsg::ApprovalRequest { .. }))
-    );
     // Revoked: the open attachment is closed and the next call refused.
     let r = ct::ctl_at(&td.socket, &["token", "revoke", "reader"], b"", &keys);
     assert_eq!(r.code, 0, "{r}");
@@ -2075,11 +1840,10 @@ fn tokens_good_wrong_and_revoked() {
     assert!(td.scripts().written(p).is_empty());
 }
 
-/// A daemon that answers every write with `approval_timeout` (the real
-/// daemon waits 60 s for a person, which these tests do not sit out).
-struct Slow;
+/// A daemon that refuses every write as busy.
+struct Refusing;
 
-struct SlowPort {
+struct RefusingPort {
     out: std::collections::VecDeque<ControlMsg>,
 }
 
@@ -2150,7 +1914,7 @@ fn fake_sessions() -> ControlMsg {
     }
 }
 
-impl CallPort for SlowPort {
+impl CallPort for RefusingPort {
     fn send(&mut self, m: ControlMsg) -> Result<(), ClientError> {
         use crabitty_session_proto::ids::SessionId;
         match m {
@@ -2176,14 +1940,14 @@ impl CallPort for SlowPort {
                 control: 1,
                 session: SessionId(1),
                 name: "s".into(),
-                rights: Rights(Rights::READ_SCREEN | Rights::WRITE_ASK),
+                rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
                 layout: fake_layout(),
             }),
             ControlMsg::PaneSend { call, .. } | ControlMsg::PaneRun { call, .. } => {
                 self.out.push_back(ControlMsg::CallError {
                     call,
-                    name: Refusal::ApprovalTimeout,
-                    message: "nobody answered in time; nothing was written".into(),
+                    name: Refusal::Busy,
+                    message: "the pane is busy; nothing was written".into(),
                 });
             }
             _ => {}
@@ -2209,7 +1973,7 @@ impl CallPort for SlowPort {
     }
 }
 
-impl Connector for Slow {
+impl Connector for Refusing {
     fn connect(
         &self,
         _: Option<&str>,
@@ -2222,17 +1986,17 @@ impl Connector for Slow {
         None
     }
     fn calls(&self, _: Option<&std::path::Path>, _: u64) -> Result<Box<dyn CallPort>, ClientError> {
-        Ok(Box::new(SlowPort {
+        Ok(Box::new(RefusingPort {
             out: std::collections::VecDeque::new(),
         }))
     }
 }
 
 #[test]
-fn approval_timeout_is_passed_on() {
+fn a_refusal_of_a_write_is_passed_on_with_its_name_and_sentence() {
     let dir = crabitty_sessiond::testing::private_root().unwrap();
     let mut m = Mcp::start(Setup {
-        connector: Arc::new(Slow),
+        connector: Arc::new(Refusing),
         ..setup_at(&dir)
     });
     for (tool, args) in [
@@ -2240,15 +2004,15 @@ fn approval_timeout_is_passed_on() {
         ("pane_run", json!({ "command": "ls" })),
     ] {
         let v = m.call(tool, args);
-        assert_eq!(err_of(&v), "approval_timeout");
+        assert_eq!(err_of(&v), "busy");
         assert_eq!(
             v["error"]["message"],
-            "nobody answered in time; nothing was written"
+            "the pane is busy; nothing was written"
         );
     }
     let (code, _, err) = m.end();
     assert_eq!(code, 0);
-    assert!(err.contains("pane_send pane %5: approval_timeout"), "{err}");
+    assert!(err.contains("pane_send pane %5: busy"), "{err}");
 }
 
 #[test]
@@ -2340,7 +2104,7 @@ impl CallPort for ScriptPort {
                         control: 1,
                         session: crabitty_session_proto::ids::SessionId(1),
                         name: "s".into(),
-                        rights: Rights(Rights::READ_SCREEN | Rights::WRITE_ASK),
+                        rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
                         layout: fake_layout_of(&st.panes),
                     }),
                 }

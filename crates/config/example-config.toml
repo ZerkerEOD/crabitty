@@ -447,18 +447,14 @@ control = 16                 # 1 to 64, whole daemon
 # disconnects the ones connected. (live)
 enabled = true
 # What such a program may do: "read_screen" reads what a pane shows,
-# "read_history" reads scrollback and the list of commands, "write_ask"
-# types into a pane after you allow it. Each at most once; an empty list
-# allows none of these. (live)
-default_rights = ["read_screen", "read_history", "write_ask"]
+# "read_history" reads scrollback and the list of commands, "write" types
+# into a pane at once, as you would. Nobody is asked before a program
+# types. Each at most once; an empty list allows none of these. (live)
+default_rights = ["read_screen", "read_history", "write"]
 # Keep the start of the text that programs type into panes in the access
 # log, up to 2048 bytes of each. The log always keeps the length and a
 # fingerprint of the text. (live)
 log_text = false
-# When a program asks to type into a pane, also offer "Allow for this
-# session": it may then type into that pane again without asking until it
-# disconnects or the pane's program ends. Off asks for every write. (live)
-session_grant = true
 
 [sessiond.listen]
 # The daemon's network listener for paired devices (TLS with mutual keys),

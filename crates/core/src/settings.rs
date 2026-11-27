@@ -1144,11 +1144,6 @@ pub const LAYOUT: &[(&str, &str, &str)] = &[
         "session",
         "Log text typed by programs",
     ),
-    (
-        "sessiond.control.session_grant",
-        "session",
-        "Offer Allow for this session",
-    ),
     ("tmux.path", "session", "Path to tmux"),
     ("tmux.adopt", "session", "Adopted tmux sessions"),
     // Attach from a terminal.
@@ -1952,9 +1947,9 @@ mod tests {
             // Phase 6 keys in these tables: `every_phase6_key_is_reachable`.
             .filter(|p| !p.starts_with("sessiond.listen.") && *p != "notify.accept_managed")
             .collect();
-        // 51 keys of Phase 5 and the six later ones for programs that
+        // 51 keys of Phase 5 and the five later ones for programs that
         // control a session.
-        assert_eq!(phase5.len(), 57, "{phase5:?}");
+        assert_eq!(phase5.len(), 56, "{phase5:?}");
         for path in phase5 {
             let row = m.row(path).unwrap_or_else(|| panic!("{path}: no row"));
             let page = pages

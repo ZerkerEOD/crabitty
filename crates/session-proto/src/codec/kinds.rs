@@ -247,8 +247,8 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xE1, "CommandsReply", Cap::LargeControl),
     (0xE2, "CallError", Cap::Control),
     (0xE3, "CallCancel", Cap::Control),
-    // The control calls (feature CONTROL), the approval prompt and the
-    // tokens. 0xFA to 0xFF stay free for the control calls.
+    // The control calls (feature CONTROL) and the tokens. 0xF0 to 0xF2
+    // are not used; 0xFA to 0xFF stay free for the control calls.
     (0xE4, "ControlOpen", Cap::Control),
     (0xE5, "ControlOpened", Cap::LargeControl),
     (0xE6, "PaneSend", Cap::Control),
@@ -261,9 +261,6 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xED, "PaneWaited", Cap::Control),
     (0xEE, "PaneRun", Cap::Control),
     (0xEF, "PaneRan", Cap::LargeControl),
-    (0xF0, "ApprovalRequest", Cap::Control),
-    (0xF1, "ApprovalAnswer", Cap::Control),
-    (0xF2, "ApprovalClosed", Cap::Control),
     (0xF3, "ControlNotice", Cap::Control),
     (0xF4, "ControlKick", Cap::Control),
     (0xF5, "TokenMint", Cap::Control),

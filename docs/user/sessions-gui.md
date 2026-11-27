@@ -167,62 +167,45 @@ A program can read a session and type into it without attaching to it: a script 
 `crabitty send` or `crabitty run`, the MCP server for an AI tool, another tool. While one or
 more programs do, a mark after the chip (after the `shared` pill, when there is one) reads
 `controlled by a program` or `controlled by 3 programs`. It ends in `· can type` when one of them
-can type without asking each time: it holds the `write` right, or someone chose "Allow for this
-session" for one of its requests. Programs are never counted with the clients attached to the
-session.
+may type into panes: it holds the `write` right. Programs are never counted with the clients
+attached to the session.
 
 Click the mark to see the list. "Sessions: Programs in Control…" in the command palette, and
 "Programs controlling this session…" in "Sessions…" of a session window, show it too. Each line
 shows how the program reached the session (on this computer, over SSH, from a paired device,
 through the relay), its process number when it runs on this computer, the name it gives itself,
-what it may do (read the screen, read earlier output and commands, type after a person allows it,
-type without asking), the name of the token it used, when it connected, how often it typed and
-when it last did, and in how many panes it was allowed to type for this session. The name comes
+what it may do (read the screen, read earlier output and commands, type into panes), the name of
+the token it used, when it connected, how often it typed and when it last did. The name comes
 from the program itself, so it is shown as its claim, in quotes after "calls itself": any program
 can call itself anything. Everything else on the line comes from the session service.
 
 To disconnect a program, pick its line and confirm with Disconnect. Its connection to the session
-closes, and what was allowed for it in this session ends. It can connect again; it then has to be
-allowed again before it types, unless its token lets it type without asking. Only a window that
-may manage the session offers Disconnect: not a read-only window, and not a paired device that is
-not an admin. Other windows show the list only. A window on another account's session shows no
-list.
+closes. It can connect again; to keep it out, revoke its token or stop the program. Only a window
+that may manage the session offers Disconnect: not a read-only window, and not a paired device
+that is not an admin. Other windows show the list only. A window on another account's session,
+and a window on Windows, shows no list.
 
 A short message appears when a program starts to control one of your sessions ("A program now
 controls build"), but only when no program controlled it during the last ten minutes. Later
 changes, such as each time a program types, show nothing.
 
-### When a program asks to type
+### When a program types
 
-When a program asks to type into a pane, or asks for a token that would let a program type
-without asking, one person at the session is asked: the one who was active most recently in a
-session window or an in-terminal client attached read-write, as yourself or from a paired device
-with the admin role (for the in-terminal client, see [Sessions from a
-terminal](sessions-terminal.md#driving-a-pane-from-a-script)). A read-only window, a window on
-another account's session and a window on Windows are never asked; when nobody can be asked, the
-program is refused.
+A program that may type does so at once, as you would at the keyboard. No question appears in
+any window, whether or not anyone is attached to the session. What still protects your panes:
 
-In a session window the question appears over the terminal. It says that it comes from Crabitty
-itself, who asks (the name is the program's own claim), which pane (marked with a frame in the
-warning colour when it is on the screen), the exact text with characters that do not print shown
-escaped, and whether it ends by pressing Enter. While it is open, keys, clicks, the wheel and
-paste reach no pane.
+- `crabitty run` types only at a prompt the shell reported, never into a running program or a
+  full-screen one.
+- Every write is recorded in the daemon's access log before it is typed, and
+  `crabitty sessiond --verify-log` checks that no record was changed or removed (see [Security
+  notes](security.md#the-access-log)).
+- A token can narrow what a program may do, and `sessiond.control.default_rights` sets what a
+  program without a token may do: leave out `write` and such programs can only read (see
+  [Sessions from a terminal](sessions-terminal.md#driving-a-pane-from-a-script)).
+- The list above shows every connected program and can disconnect it.
 
-- Deny is the default: the Deny button, Escape, Enter, `d` or `n`. Closing or detaching the
-  window denies too.
-- Allowing takes two steps: "Allow once" (`a`) or "Allow for this session" (`s`), then the Yes
-  button or `y`. Any other key or click in between takes the choice back.
-- The buttons work only a moment after the question appears, and again a moment after the window
-  gets the focus. They allow nothing until the whole text has been shown: scroll it to its end
-  first. In a window too small to show the text, only Deny works.
-- "Allow for this session" lets the same program type into the same pane again without asking,
-  until it disconnects or the pane's program ends. It is not offered when
-  `sessiond.control.session_grant` is off, for a token, or for text the terminal showed a program
-  a moment ago that now comes back as typing: text on a screen can steer a program, so such a
-  write is always asked.
-- A question nobody answers within a minute counts as a no. After three denials in a row the
-  program has to wait 30 seconds before it may ask again, longer after each further denial, up
-  to 10 minutes.
+Crabitty does not ask before an AI tool connected through `crabitty mcp` types either: the AI
+tool's own permission question is the safeguard (see [AI tools over MCP](mcp.md)).
 
 When the local daemon has sessions with no client attached, the first window after the
 application starts shows "You have N detached sessions. To reattach, choose Sessions… in the

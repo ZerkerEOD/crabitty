@@ -396,13 +396,6 @@ pub struct BusEvent {
     pub origin: String,
     /// The spec 12.1 envelope (at most 64 KiB).
     pub envelope_json: String,
-    /// The pane the event is about, when it is about one.
-    pub pane: Option<PaneId>,
-    /// The terminal text the envelope carries (the pane's title and
-    /// folder, the untrusted text fields such as a command line), as the
-    /// process that raised it picked it out: the host hands it to
-    /// [`PaneAccess::handed`] before a plugin gets the event.
-    pub texts: Vec<String>,
 }
 
 /// A command started (OSC 133 C) in a pane (`terminal2` kind
@@ -1237,31 +1230,13 @@ pub trait PaneAccess: Send + Sync {
         true
     }
 
-    /// Terminal text of `pane` that `plugin` is about to be handed: rows it
-    /// read, or a pane's title and folder. Called by the host after the
-    /// text was read and before the plugin gets it. A process that checks
-    /// writes against text it served (the session daemon's replay guard)
-    /// notes it here; it must not block. Default: nothing is noted.
-    fn handed(&self, plugin: &str, pane: PaneId, text: Handed<'_>) {
-        let _ = (plugin, pane, text);
+    /// Rows of `pane` that `plugin` read with one `read-rows` call, one
+    /// line each. Called by the host after the rows were read and before
+    /// the plugin gets them. The session daemon sums them for its access
+    /// log and the plugin's limits; it must not block. Default: nothing.
+    fn rows_read(&self, plugin: &str, pane: PaneId, rows: &[String]) {
+        let _ = (plugin, pane, rows);
     }
-}
-
-/// Terminal text a plugin is handed ([`PaneAccess::handed`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Handed<'a> {
-    /// Rows a `read-rows` call returned, one line each.
-    Rows(&'a [String]),
-    /// A pane's title and folder, as a pane's facts show them.
-    Facts {
-        /// The title.
-        title: &'a str,
-        /// The folder.
-        cwd: Option<&'a str>,
-    },
-    /// Other terminal text of the pane: a command line, a line of output,
-    /// a text field of an event.
-    Text(&'a str),
 }
 
 /// Raw output of a recorded pane (the audit seam). Every method has a

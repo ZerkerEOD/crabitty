@@ -66,8 +66,8 @@ pub struct DaemonPanes {
     table: RwLock<Option<Arc<PaneTable>>>,
     view: RwLock<View>,
     host_label: String,
-    /// The terminal text handed to plugins that the actor has not noted
-    /// for the replay guard yet (session-control 7.1, 11).
+    /// The reads of plugins that the actor has not written to the access
+    /// log yet (session-control 11).
     handed: Arc<crate::control::handed::Handed>,
     /// Wakes the actor after a read, for its access-log record (set at the
     /// actor's start: the plugin host's waker).
@@ -228,14 +228,6 @@ impl PaneAccess for DaemonPanes {
     fn subscribe_output(&self, pane: CorePane, sink: Option<Arc<dyn OutputSink>>) -> bool {
         match self.handle(pane) {
             Some(h) => {
-                // Lines of output a plugin is handed are noted for the
-                // replay guard before it gets them.
-                let sink = sink.map(|inner| {
-                    Arc::new(NotedLines {
-                        inner,
-                        handed: Arc::clone(&self.handed),
-                    }) as Arc<dyn OutputSink>
-                });
                 h.set_lines(LineTap::Plugins, sink);
                 true
             }
@@ -243,23 +235,13 @@ impl PaneAccess for DaemonPanes {
         }
     }
 
-    /// Terminal text a plugin is about to get (`read-rows`, a pane's
-    /// facts), noted for the replay guard; a read also wakes the actor
-    /// for its access-log record. Never waits for the actor.
-    fn handed(&self, plugin: &str, pane: CorePane, text: crabitty_core::plugins::Handed<'_>) {
-        use crabitty_core::plugins::Handed as H;
-        let p = wire_pane(pane);
-        match text {
-            H::Rows(rows) => {
-                self.handed.note_rows(plugin, p, rows);
-                if let Some(w) = self.waker.get() {
-                    w.wake();
-                }
-            }
-            H::Facts { title, cwd } => {
-                self.handed.note_text(p, std::iter::once(title).chain(cwd));
-            }
-            H::Text(t) => self.handed.note_text(p, [t]),
+    /// Rows a plugin read (`read-rows`), summed for its access-log record
+    /// and its limits; the read wakes the actor for the record. Never
+    /// waits for the actor.
+    fn rows_read(&self, plugin: &str, pane: CorePane, rows: &[String]) {
+        self.handed.note_rows(plugin, wire_pane(pane), rows);
+        if let Some(w) = self.waker.get() {
+            w.wake();
         }
     }
 
@@ -271,25 +253,6 @@ impl PaneAccess for DaemonPanes {
             }
             None => false,
         }
-    }
-}
-
-/// A plugin's sink for the lines of a pane's output: each line is noted
-/// for the replay guard before it is passed on.
-struct NotedLines {
-    inner: Arc<dyn OutputSink>,
-    handed: Arc<crate::control::handed::Handed>,
-}
-
-impl OutputSink for NotedLines {
-    fn lines(&self, pane: CorePane, lines: &[String]) {
-        self.handed
-            .note_text(wire_pane(pane), lines.iter().map(String::as_str));
-        self.inner.lines(pane, lines);
-    }
-
-    fn lost(&self, pane: CorePane, count: u64) {
-        self.inner.lost(pane, count);
     }
 }
 
@@ -314,13 +277,7 @@ impl crate::plugins::DaemonClients for Clients<'_> {
     }
 
     fn send(&self, conn: ConnId, m: Message) {
-        let mut a = self.0.borrow_mut();
-        // A plugin's question shares the client's one prompt with a
-        // program's write: none is shown there until it is answered.
-        if let Message::Control(ControlMsg::ConfirmRequest(p)) = &m {
-            a.control_plugin_prompt(conn, p.id);
-        }
-        a.send_msg(conn, m);
+        self.0.borrow_mut().send_msg(conn, m);
     }
 
     fn notify(&self, plugin: &str, title: &str, body: &str, urgency: u8) {
@@ -733,15 +690,8 @@ impl Actor {
                     })
                     .map(|(c, _)| *c)
                     .collect();
-                // Terminal text in a notice that a program controlling the
-                // session hears is served text for the replay guard, as
-                // what its calls read is.
-                let to_control = to.iter().any(|c| self.on_control_side(*c));
                 for c in to {
                     self.send(c, ControlMsg::EventNotice { json: json.clone() });
-                }
-                if to_control && let Some(s) = session {
-                    self.served_event(s, &json);
                 }
             }
         }
@@ -1523,8 +1473,7 @@ impl Actor {
     // --------------------------------------------------------- plugins
 
     pub(super) fn plugin_requests(&mut self) {
-        // What plugins were handed off this thread goes into the replay
-        // guard's table first, and their reads into the access log.
+        // What plugins read off this thread goes into the access log first.
         self.plugin_handed_take();
         let Some(host) = self.ports.host.clone() else {
             return;
@@ -1534,7 +1483,6 @@ impl Actor {
     }
 
     pub(super) fn confirm_answer(&mut self, conn: ConnId, id: u64, choice: ConfirmChoice) {
-        self.control_plugin_answered(conn, id);
         let Some(host) = &self.ports.host else { return };
         let role = self
             .attachment_role(conn)

@@ -43,9 +43,6 @@ use super::timing::Stages;
 use super::window::{ExitWhen, FrameInfo, Hooks, Shell};
 use super::{RunConfig, bridge, run_ui, startup, waker};
 
-/// The approval prompt's widgets over the terminal area.
-#[path = "smoke_approval.rs"]
-mod approval;
 /// The bundled plugins in the GUI's real plugin host.
 #[path = "smoke_bundled.rs"]
 mod bundled;
@@ -1142,7 +1139,6 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "ipc" => ctx.spawn_local(daily::ipc_scenario(shell, plan, lines)),
                 "plugins" => ctx.spawn_local(plugins::plugins_scenario(shell, plan, lines)),
                 "park" => ctx.spawn_local(park::park_scenario(shell, plan, lines)),
-                "approval" => ctx.spawn_local(approval::scenario(shell, plan, lines)),
                 "plugin_e2e" => ctx.spawn_local(plugin_e2e::scenario(shell, plan, lines)),
                 "bundled" => ctx.spawn_local(bundled::scenario(shell, plan, lines)),
                 "images" => ctx.spawn_local(images::scenario(shell, plan, lines)),
