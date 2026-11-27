@@ -21,7 +21,7 @@ fn program(control: u64, label: &str) -> ControlMember {
         pid: Some(4000 + u32::try_from(control).unwrap()),
         uid: Some(1000),
         transport: ControlTransport::Local,
-        rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
+        rights: Rights(Rights::READ_SCREEN),
         token: None,
         opened_ms: 1_764_165_900_000,
         writes: 0,
@@ -127,6 +127,7 @@ fn rows_say_what_the_daemon_measured_and_the_label_as_a_claim() {
     let (mut w, mut host, link, _, _) = attached();
     let mut a = program(5, "agent");
     a.transport = ControlTransport::Ssh;
+    a.rights = Rights(Rights::READ_SCREEN | Rights::WRITE);
     a.token = Some("ci".into());
     a.writes = 3;
     a.last_write_ms = Some(1_764_166_020_000);

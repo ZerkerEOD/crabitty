@@ -1366,7 +1366,7 @@ fn program(control: u64, label: &str) -> crabitty_core::session::ControlMember {
         pid: Some(4000 + u32::try_from(control).unwrap()),
         uid: Some(1000),
         transport: ControlTransport::Local,
-        rights: Rights(Rights::READ_SCREEN | Rights::WRITE),
+        rights: Rights(Rights::READ_SCREEN),
         token: None,
         opened_ms: 0,
         writes: 0,

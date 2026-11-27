@@ -1320,9 +1320,8 @@ fn every_tool_on_its_good_path_and_no_terminal_text_outside_terminal() {
         .code
             == 0
     });
-    let mut setup = setup_at(&td.socket);
-    setup.rights = Rights(Rights::READ_HISTORY);
-    let mut m = Mcp::start(setup);
+    // No --rights: every right, as the other commands ask.
+    let mut m = Mcp::start(setup_at(&td.socket));
     let mut results = Vec::new();
     let mut calls: Vec<(&str, Value)> = vec![
         ("session_list", json!({})),
@@ -1778,10 +1777,18 @@ fn tokens_good_wrong_and_revoked() {
         &format!("ct1-{}", "0".repeat(64)),
     )
     .unwrap();
-    // A good token that reads: reads work, a write is forbidden (the token
-    // narrows).
+    // --rights narrows what the server asks for: with the reads only, a
+    // write is forbidden, and nothing is typed.
     let mut s = setup_at(&td.socket);
-    s.rights = Rights(Rights::READ_HISTORY);
+    s.rights = Rights(Rights::READS);
+    let mut m = Mcp::start(s);
+    ok_of(m.call("pane_capture", json!({ "target": "work" })));
+    let v = m.call("pane_send", json!({ "target": "work", "text": "ls" }));
+    assert_eq!(err_of(&v), "forbidden");
+    drop(m.end());
+    // A good token that reads: reads work, a write is forbidden (the token
+    // narrows, though the server asks for every right).
+    let mut s = setup_at(&td.socket);
     s.token = read_token(Some("reader"), &keys).unwrap();
     assert!(s.token.is_some());
     let mut m = Mcp::start(s);

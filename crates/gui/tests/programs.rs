@@ -7,6 +7,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -56,20 +57,26 @@ fn program(td: &TestDaemon, name: &str, label: &str) -> (TestConn, u64) {
 }
 
 /// Waits for the link's updates until `f` finds what it wants in one.
+/// Updates taken from the link after that one stay in `backlog` for the
+/// next wait, so two updates that arrive together are both seen.
 fn until<R>(
     link: &dyn SessionLink,
+    backlog: &mut VecDeque<SessionUpdate>,
     what: &str,
     mut f: impl FnMut(&SessionUpdate) -> Option<R>,
 ) -> R {
     let deadline = Instant::now() + T;
     loop {
-        for u in link.take_updates() {
+        while let Some(u) = backlog.pop_front() {
             if let Some(r) = f(&u) {
                 return r;
             }
         }
         assert!(Instant::now() < deadline, "{what}");
-        std::thread::sleep(Duration::from_millis(5));
+        backlog.extend(link.take_updates());
+        if backlog.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -94,16 +101,23 @@ fn an_owners_window_gets_the_list_of_programs_and_disconnects_one() {
             waker,
         )
         .expect("attach starts");
+    let mut backlog = VecDeque::new();
     // Attached: the first list (empty) comes with the attach.
-    until(&*link, "the first list", |u| match u {
+    until(&*link, &mut backlog, "the first list", |u| match u {
         SessionUpdate::Controls(l) if l.is_empty() => Some(()),
         _ => None,
     });
     let (prog, id) = program(&td, "work", "build watcher");
-    let listed: Vec<ControlMember> = until(&*link, "the program in the list", |u| match u {
-        SessionUpdate::Controls(l) if !l.is_empty() => Some(l.clone()),
-        _ => None,
-    });
+    let listed: Vec<ControlMember> =
+        until(
+            &*link,
+            &mut backlog,
+            "the program in the list",
+            |u| match u {
+                SessionUpdate::Controls(l) if !l.is_empty() => Some(l.clone()),
+                _ => None,
+            },
+        );
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].control, id);
     assert_eq!(listed[0].label, "build watcher");
@@ -111,12 +125,17 @@ fn an_owners_window_gets_the_list_of_programs_and_disconnects_one() {
     // Disconnect: the daemon closes the program's connection, and the list
     // is empty again.
     assert!(link.control_kick(id));
-    let outcome = until(&*link, "the disconnect's outcome", |u| match u {
-        SessionUpdate::ControlKicked { control, outcome } if *control == id => {
-            Some(outcome.clone())
-        }
-        _ => None,
-    });
+    let outcome = until(
+        &*link,
+        &mut backlog,
+        "the disconnect's outcome",
+        |u| match u {
+            SessionUpdate::ControlKicked { control, outcome } if *control == id => {
+                Some(outcome.clone())
+            }
+            _ => None,
+        },
+    );
     assert_eq!(outcome, KickOutcome::Done);
     match prog.expect("the program is told", |m| {
         matches!(m, ControlMsg::Bye { .. })
@@ -124,7 +143,7 @@ fn an_owners_window_gets_the_list_of_programs_and_disconnects_one() {
         ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::Kicked),
         other => panic!("{other:?}"),
     }
-    until(&*link, "the list empty again", |u| match u {
+    until(&*link, &mut backlog, "the list empty again", |u| match u {
         SessionUpdate::Controls(l) if l.is_empty() => Some(()),
         _ => None,
     });

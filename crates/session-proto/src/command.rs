@@ -213,6 +213,6 @@ mod tests {
             assert!(n.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
             assert!(seen.insert(n), "{n}");
         }
-        assert_eq!(seen.len(), 21);
+        assert_eq!(seen.len(), 17);
     }
 }

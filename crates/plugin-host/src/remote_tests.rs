@@ -786,7 +786,10 @@ fn the_rows_a_plugin_reads_are_told_to_the_panes_and_a_pane_s_facts_are_not() {
 #[test]
 fn a_write_in_the_session_daemon_waits_for_its_outcome() {
     use crate::bindings::plugin::crabitty::plugin::terminal::{self, Host as _};
-    for outcome in [Ok(()), Err("the pane closed; nothing was written".to_owned())] {
+    for outcome in [
+        Ok(()),
+        Err("the pane closed; nothing was written".to_owned()),
+    ] {
         let mut f = fixture(HostMode::Headless, "", &["terminal.info", "pty.write:any"]);
         let env = f.env.clone();
         let want = outcome.clone();

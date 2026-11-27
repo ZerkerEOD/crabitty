@@ -189,8 +189,14 @@ fn a_token_without_write_is_made_at_once_and_only_narrows() {
     let c = td.connect();
     let (id, rights, _) = open_token(&c, "work", ALL, token).unwrap();
     assert_eq!(rights, Rights(Rights::READ_SCREEN));
-    // The clients see the token's name, never the token.
-    let list = notice(&owner);
+    // The clients see the token's name, never the token (the list the
+    // attach brought comes first).
+    let list = loop {
+        let l = notice(&owner);
+        if l.iter().any(|i| i.control == id) {
+            break l;
+        }
+    };
     let info = list.iter().find(|i| i.control == id).unwrap();
     assert_eq!(info.token.as_deref(), Some("reader"));
     // The log has the name with the open, and the mint.
