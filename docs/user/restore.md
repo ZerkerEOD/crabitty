@@ -123,6 +123,11 @@ This needs Hyprland 0.56 or newer.
   maximise it again. With `restore.placement = "state"` Crabitty does not talk to Hyprland, so
   there a window that was maximised comes back not maximised. A full screen window is full
   screen again with either value.
+- When several windows come back, the maximised ones are maximised once the last window has
+  opened: Hyprland ends a window's maximised state when another window opens on its
+  workspace. Hyprland keeps one maximised window per workspace, so if two windows on one
+  workspace were maximised, the one that comes back later is maximised and the other is not.
+  That is not counted as a window that did not get its place.
 
 A window opens on its own workspace straight away: before it appears, Crabitty gives it a
 first title of its own (the program's name and a random string), and adds a rule to Hyprland
