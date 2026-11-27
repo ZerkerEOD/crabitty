@@ -411,7 +411,7 @@ The desktop is asked only with `restore.placement = "full"`, which is the defaul
 or `"off"` the application does not talk to the desktop, and `workspace` and `monitor` are not
 applied. The same holds for a Crabitty that was started with `--config`, with a setting on the
 command line (`-o`), with a start-up trace or with a time to exit. Whether windows are
-recorded (`restore.windows`) makes no difference to a layout.
+recorded (`restore.after_crash`, `restore.after_quit`) makes no difference to a layout.
 
 The answer says that `workspace` or `monitor` was applied only when the desktop confirmed it:
 
