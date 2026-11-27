@@ -443,6 +443,12 @@ enum Pending {
     },
     /// Kill the session (spec 10.1).
     KillSession,
+    /// End these idle detached sessions on a daemon (its SSH alias;
+    /// `None` the local one).
+    EndIdle {
+        host: Option<String>,
+        sessions: Vec<(crabitty_session_proto::ids::SessionId, String)>,
+    },
     /// An SSH yes/no prompt (spec 7.2).
     Askpass(u64),
     /// "Pair again" for a paired daemon whose key changed

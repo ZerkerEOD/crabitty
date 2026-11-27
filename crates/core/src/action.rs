@@ -519,6 +519,15 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         K::None,
         &[],
     ),
+    // Every session with no client and no running program, after one
+    // question (remote-sessions spec 27.5).
+    a(
+        "session_end_idle",
+        "End Idle Sessions…",
+        C::Window,
+        K::None,
+        &[],
+    ),
     a(
         "session_follow",
         "Follow or Unfollow the Session's View",

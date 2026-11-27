@@ -872,6 +872,39 @@ impl SessionConnector for Connector {
             .map_err(|_| crabitty_session_client::guest::refusal(owner))
     }
 
+    fn kill_idle(
+        &self,
+        host: Option<&str>,
+        sessions: &[crabitty_session_proto::ids::SessionId],
+    ) -> Result<Vec<Result<(), String>>, String> {
+        use crabitty_session_proto::msg::{ControlMsg, ErrorCode};
+        let mut conn = self.connection(host, false)?;
+        let mut out = Vec::with_capacity(sessions.len());
+        for id in sessions {
+            let r = conn.control(ControlMsg::KillIdleSession {
+                target: SessionTarget::Id(*id),
+            });
+            out.push(match r {
+                Ok(_) => Ok(()),
+                // Kept: the daemon's reason (sanitised by the client).
+                Err(ClientError::Daemon {
+                    code: ErrorCode::Invalid,
+                    message,
+                }) => Err(message),
+                Err(ClientError::Daemon {
+                    code: ErrorCode::NotFound,
+                    ..
+                }) => Err("it has ended already".into()),
+                // Anything else stops the run: the rest is not tried.
+                Err(e) => {
+                    out.push(Err(text(&e)));
+                    break;
+                }
+            });
+        }
+        Ok(out)
+    }
+
     fn attach(
         &self,
         target: AttachTarget,

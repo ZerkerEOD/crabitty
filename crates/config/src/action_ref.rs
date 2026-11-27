@@ -99,6 +99,7 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "session_promote",
     "rename_window",
     "session_kill",
+    "session_end_idle",
     "session_follow",
 ];
 
