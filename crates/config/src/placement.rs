@@ -34,7 +34,7 @@ pub const HOST_ONLY: &[&str] = &[
     "sync",
     "broker",
     "session.host",
-    // Window restore: the three keys describe this machine's desktop.
+    // Window restore: its keys describe this machine's desktop.
     "restore",
     // The accounts of this machine that may attach to its sessions: synced,
     // the list would admit the same account names on every other device.
@@ -206,7 +206,8 @@ mod tests {
             "session.host",
             "session.host.prod1.read_only",
             "restore",
-            "restore.windows",
+            "restore.after_crash",
+            "restore.after_quit",
             "restore.placement",
             "restore.max_windows",
             "sharing",

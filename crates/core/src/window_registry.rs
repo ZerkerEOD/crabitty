@@ -39,8 +39,13 @@ pub use recorder::{
 
 /// The first eight bytes of a record file.
 pub const MAGIC: [u8; 8] = *b"WINDOWRG";
-/// The format version this build writes and reads.
-pub const VERSION: u32 = 1;
+/// The format version this build writes. Version 2 added
+/// [`Document::quit`].
+pub const VERSION: u32 = 2;
+/// The older format version this build still reads: a record of it holds
+/// no mark of how its process ended, and reads as one whose process did
+/// not quit.
+pub const VERSION_NO_MARK: u32 = 1;
 /// Magic, version, body length and check sum.
 pub const HEADER_LEN: usize = 8 + 4 + 4 + 32;
 /// The largest record file read or written.
@@ -154,6 +159,36 @@ pub struct Document {
     /// The windows, in opening order.
     #[serde(deserialize_with = "windows_seq")]
     pub windows: Vec<WindowRecord>,
+    /// The owner chose Quit: the windows were written at that moment and
+    /// kept. `false` for every other end (a crash, a kill, a logout, a
+    /// restart, a lost display), which leaves the record as it was last
+    /// written, and for a process that still runs.
+    pub quit: bool,
+}
+
+/// A record of format version 1: a [`Document`] without its last field.
+#[derive(Serialize, Deserialize)]
+struct DocumentNoMark {
+    instance: InstanceId,
+    written_ms: u64,
+    #[serde(deserialize_with = "adopted_seq")]
+    adopted: Vec<InstanceId>,
+    attempts: u32,
+    #[serde(deserialize_with = "windows_seq")]
+    windows: Vec<WindowRecord>,
+}
+
+impl From<DocumentNoMark> for Document {
+    fn from(d: DocumentNoMark) -> Self {
+        Self {
+            instance: d.instance,
+            written_ms: d.written_ms,
+            adopted: d.adopted,
+            attempts: d.attempts,
+            windows: d.windows,
+            quit: false,
+        }
+    }
 }
 
 /// One window of a record.
@@ -555,13 +590,18 @@ pub fn encode(doc: &Document) -> Result<Vec<u8>, Refusal> {
 }
 
 fn frame(body: &[u8]) -> Result<Vec<u8>, Refusal> {
+    frame_as(VERSION, body)
+}
+
+/// The header for `body` as format `version`, then the body.
+fn frame_as(version: u32, body: &[u8]) -> Result<Vec<u8>, Refusal> {
     if body.len() > MAX_FILE_BYTES - HEADER_LEN {
         return Err(bad("too large"));
     }
     let len = u32::try_from(body.len()).map_err(|_| bad("too large"))?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&version.to_le_bytes());
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(&Sha256::digest(body));
     out.extend_from_slice(body);
@@ -569,8 +609,10 @@ fn frame(body: &[u8]) -> Result<Vec<u8>, Refusal> {
 }
 
 /// Reads a record file's bytes: size, magic, version, length, check sum,
-/// an exact decode with nothing left over, then [`validate`]. What it
-/// accepts encodes back to the same bytes.
+/// an exact decode with nothing left over, then [`validate`]. A record of
+/// [`VERSION`] that it accepts encodes back to the same bytes; one of
+/// [`VERSION_NO_MARK`] is read as a record without the mark of a quit,
+/// and its body encodes back to the same bytes in that version's form.
 pub fn decode(bytes: &[u8]) -> Result<Document, Refusal> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(bad("too large"));
@@ -586,11 +628,11 @@ pub fn decode(bytes: &[u8]) -> Result<Document, Refusal> {
         b.copy_from_slice(&header[at..at + 4]);
         u32::from_le_bytes(b)
     };
-    match word(8) {
-        VERSION => {}
+    let version = match word(8) {
+        v @ (VERSION | VERSION_NO_MARK) => v,
         0 => return Err(bad("the version")),
         newer => return Err(Refusal::Newer(newer)),
-    }
+    };
     let len = word(12) as usize;
     if len < body.len() {
         return Err(bad("bytes left over"));
@@ -601,18 +643,31 @@ pub fn decode(bytes: &[u8]) -> Result<Document, Refusal> {
     if header[16..] != Sha256::digest(body)[..] {
         return Err(bad("the check sum"));
     }
-    let (doc, rest) = postcard::take_from_bytes::<Document>(body).map_err(|_| bad("the body"))?;
-    if !rest.is_empty() {
-        return Err(bad("bytes left over"));
-    }
+    let (doc, again) = if version == VERSION {
+        let doc = exact::<Document>(body)?;
+        let again = postcard::to_allocvec(&doc);
+        (doc, again)
+    } else {
+        let old = exact::<DocumentNoMark>(body)?;
+        let again = postcard::to_allocvec(&old);
+        (Document::from(old), again)
+    };
     validate(&doc)?;
     // A number can be written in more than one way; only the shortest is
-    // what this build writes.
-    let again = postcard::to_allocvec(&doc).map_err(|_| bad("the body"))?;
-    if again != body {
+    // what a build writes.
+    if again.map_err(|_| bad("the body"))? != body {
         return Err(bad("not in the written form"));
     }
     Ok(doc)
+}
+
+/// The whole of `body` as one `T`, with nothing left over.
+fn exact<'de, T: Deserialize<'de>>(body: &'de [u8]) -> Result<T, Refusal> {
+    let (value, rest) = postcard::take_from_bytes::<T>(body).map_err(|_| bad("the body"))?;
+    if !rest.is_empty() {
+        return Err(bad("bytes left over"));
+    }
+    Ok(value)
 }
 
 /// Wall-clock time in milliseconds since the Unix epoch.

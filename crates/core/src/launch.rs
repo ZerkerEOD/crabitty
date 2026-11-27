@@ -80,7 +80,7 @@ pub struct LaunchOptions {
     /// `working_directory` and `command` describe its first pane.
     pub session: Option<SessionWindow>,
     /// `--restore` (`Some(true)`): bring back the windows of the last run
-    /// whatever `restore.windows` says. `--no-restore` (`Some(false)`):
+    /// whatever the `restore` keys say. `--no-restore` (`Some(false)`):
     /// leave them alone at this start. The last one given counts. Only a
     /// process that shows its own first window looks at it.
     pub restore: Option<bool>,

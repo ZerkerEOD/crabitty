@@ -5,7 +5,7 @@ mod common;
 
 use common::TempDir;
 use crabitty_config::edit::{self, Edit, EditError};
-use crabitty_config::model::{RestorePlacement, RestoreWindows};
+use crabitty_config::model::{RestorePlacement, RestoreWhen};
 use crabitty_config::placement::{is_host_only, is_synced};
 use crabitty_config::{
     ApplyScope, Config, Layer, SETTINGS, decode_snapshot, encode_snapshot, parse_str,
@@ -30,9 +30,10 @@ fn error_at(text: &str) -> (u32, u32) {
 }
 
 #[test]
-fn defaults_are_ask_full_and_sixteen() {
+fn defaults_are_restore_after_a_crash_ask_after_quit_full_and_sixteen() {
     let c = Config::default();
-    assert_eq!(c.restore.windows, RestoreWindows::Ask);
+    assert_eq!(c.restore.after_crash, RestoreWhen::Restore);
+    assert_eq!(c.restore.after_quit, RestoreWhen::Ask);
     assert_eq!(c.restore.placement, RestorePlacement::Full);
     assert_eq!(c.restore.max_windows, 16);
     assert_eq!(config(""), c);
@@ -42,12 +43,16 @@ fn defaults_are_ask_full_and_sixteen() {
 #[test]
 fn every_value_parses() {
     for (text, want) in [
-        ("off", RestoreWindows::Off),
-        ("ask", RestoreWindows::Ask),
-        ("always", RestoreWindows::Always),
+        ("restore", RestoreWhen::Restore),
+        ("ask", RestoreWhen::Ask),
+        ("off", RestoreWhen::Off),
     ] {
-        let c = config(&format!("[restore]\nwindows = \"{text}\"\n"));
-        assert_eq!(c.restore.windows, want, "{text}");
+        let c = config(&format!("[restore]\nafter_crash = \"{text}\"\n"));
+        assert_eq!(c.restore.after_crash, want, "{text}");
+        assert_eq!(c.restore.after_quit, RestoreWhen::Ask, "{text}");
+        let c = config(&format!("[restore]\nafter_quit = \"{text}\"\n"));
+        assert_eq!(c.restore.after_quit, want, "{text}");
+        assert_eq!(c.restore.after_crash, RestoreWhen::Restore, "{text}");
     }
     for (text, want) in [
         ("full", RestorePlacement::Full),
@@ -65,10 +70,15 @@ fn every_value_parses() {
 
 #[test]
 fn bad_values_are_refused_where_they_stand() {
-    for bad in ["\"yes\"", "\"Ask\"", "true", "1", "\"\""] {
+    for bad in ["\"yes\"", "\"Ask\"", "\"always\"", "true", "1", "\"\""] {
         assert_eq!(
-            error_at(&format!("[restore]\nwindows = {bad}\n")),
-            (2, 11),
+            error_at(&format!("[restore]\nafter_crash = {bad}\n")),
+            (2, 15),
+            "{bad}"
+        );
+        assert_eq!(
+            error_at(&format!("[restore]\nafter_quit = {bad}\n")),
+            (2, 14),
             "{bad}"
         );
     }
@@ -95,9 +105,10 @@ fn bad_values_are_refused_where_they_stand() {
 
 #[test]
 fn the_keys_round_trip_through_serde_and_the_snapshot() {
-    let text = "[restore]\nwindows = \"always\"\nplacement = \"state\"\nmax_windows = 3\n";
+    let text = "[restore]\nafter_crash = \"ask\"\nafter_quit = \"restore\"\nplacement = \"state\"\nmax_windows = 3\n";
     let c = config(text);
-    assert_eq!(c.restore.windows, RestoreWindows::Always);
+    assert_eq!(c.restore.after_crash, RestoreWhen::Ask);
+    assert_eq!(c.restore.after_quit, RestoreWhen::Restore);
     assert_eq!(c.restore.placement, RestorePlacement::State);
     assert_eq!(c.restore.max_windows, 3);
     // The names on the wire are the names in the file.
@@ -105,7 +116,8 @@ fn the_keys_round_trip_through_serde_and_the_snapshot() {
     assert_eq!(
         json,
         serde_json::json!({
-            "windows": "always",
+            "after_crash": "ask",
+            "after_quit": "restore",
             "placement": "state",
             "max_windows": 3,
             "persist_scrollback": false
@@ -129,7 +141,8 @@ fn the_keys_are_written_by_the_editor_and_refused_out_of_range() {
         &path,
         read.stamp,
         &[
-            Edit::set("restore.windows", "off"),
+            Edit::set("restore.after_crash", "off"),
+            Edit::set("restore.after_quit", "restore"),
             Edit::set("restore.placement", "state"),
             Edit::set("restore.max_windows", 64),
         ],
@@ -137,24 +150,31 @@ fn the_keys_are_written_by_the_editor_and_refused_out_of_range() {
     .unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     let c = config(&text);
-    assert_eq!(c.restore.windows, RestoreWindows::Off);
+    assert_eq!(c.restore.after_crash, RestoreWhen::Off);
+    assert_eq!(c.restore.after_quit, RestoreWhen::Restore);
     assert_eq!(c.restore.placement, RestorePlacement::State);
     assert_eq!(c.restore.max_windows, 64);
     for edit in [
         Edit::set("restore.max_windows", 65),
-        Edit::set("restore.windows", "sometimes"),
+        Edit::set("restore.after_crash", "sometimes"),
+        Edit::set("restore.after_quit", "always"),
     ] {
         let r = edit::write_user_file(&path, Some(stamp), &[edit]);
         assert!(matches!(r, Err(EditError::Invalid(_))), "{r:?}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
+    // The key of the first round is gone.
+    let r = edit::write_user_file(&path, Some(stamp), &[Edit::set("restore.windows", "off")]);
+    assert!(matches!(r, Err(EditError::UnknownKey(_))), "{r:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 }
 
 #[test]
 fn the_keys_never_leave_this_machine() {
     for key in [
         "restore",
-        "restore.windows",
+        "restore.after_crash",
+        "restore.after_quit",
         "restore.placement",
         "restore.max_windows",
         "restore.persist_scrollback",
@@ -170,7 +190,8 @@ fn the_keys_never_leave_this_machine() {
     assert_eq!(
         listed,
         [
-            "restore.windows",
+            "restore.after_crash",
+            "restore.after_quit",
             "restore.placement",
             "restore.max_windows",
             "restore.persist_scrollback"
@@ -204,4 +225,19 @@ fn kept_window_text_is_off_by_default_and_a_bool() {
         .find(|s| s.path == "restore.persist_scrollback")
         .expect("listed");
     assert_eq!(key.scope, ApplyScope::Live);
+}
+
+#[test]
+fn the_key_of_the_first_round_is_unknown_and_its_warning_names_the_new_keys() {
+    let r = parse_str("[restore]\nwindows = \"always\"\n", Layer::User)
+        .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics));
+    assert_eq!(r.config, Config::default());
+    let warnings: Vec<&str> = r.warnings.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        warnings,
+        [
+            "unknown key `restore.windows` is ignored; it was replaced by \
+             `restore.after_crash` and `restore.after_quit`"
+        ]
+    );
 }

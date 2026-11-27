@@ -256,7 +256,7 @@ pub(crate) fn begin(app: &Rc<App>, setting: RestorePlacement) {
     follow(app, setting);
 }
 
-/// `restore.placement` or `restore.windows` may have changed.
+/// `restore.placement` or another `restore` key may have changed.
 pub(crate) fn setting_changed(app: &Rc<App>, setting: RestorePlacement) {
     if state(app).begun.get() {
         follow(app, setting);

@@ -1539,8 +1539,18 @@
       "type": "object"
     },
     "Restore": {
-      "description": "`[restore]`: bringing back the windows that were open when the program\nlast closed. The three keys describe this machine's desktop and are\nnever synced ([`crate::placement::HOST_ONLY`]).",
+      "description": "`[restore]`: bringing back the windows that were open when the program\nlast closed. Its keys describe this machine's desktop and are\nnever synced ([`crate::placement::HOST_ONLY`]).",
       "properties": {
+        "after_crash": {
+          "$ref": "#/$defs/RestoreWhen",
+          "default": "restore",
+          "description": "What happens at the next start to the windows that were open when\nthe program ended without being quit: after a crash, a kill, a\nlogout, a restart of the computer or a power cut."
+        },
+        "after_quit": {
+          "$ref": "#/$defs/RestoreWhen",
+          "default": "ask",
+          "description": "What happens at the next start to the windows that were open when\nyou chose Quit; closing the last window yourself keeps nothing."
+        },
         "max_windows": {
           "default": 16,
           "description": "Bring back at most this many windows at one start, from 1 to 64.",
@@ -1558,11 +1568,6 @@
           "$ref": "#/$defs/RestorePlacement",
           "default": "full",
           "description": "How much of a window's place is put back: its workspace, monitor,\nposition and size, only its size and state, or nothing."
-        },
-        "windows": {
-          "$ref": "#/$defs/RestoreWindows",
-          "default": "ask",
-          "description": "Whether the windows that were open last time come back at the next\nstart: never, after asking, or always."
         }
       },
       "type": "object"
@@ -1602,12 +1607,12 @@
         }
       ]
     },
-    "RestoreWindows": {
-      "description": "`restore.windows`.",
+    "RestoreWhen": {
+      "description": "`restore.after_crash` and `restore.after_quit`.",
       "oneOf": [
         {
-          "const": "off",
-          "description": "Keep no record of open windows and bring none back.",
+          "const": "restore",
+          "description": "Bring the windows back at a plain start; a start that names a\nwindow of its own asks instead.",
           "type": "string"
         },
         {
@@ -1616,8 +1621,8 @@
           "type": "string"
         },
         {
-          "const": "always",
-          "description": "Bring the windows back at every plain start.",
+          "const": "off",
+          "description": "Bring nothing back. With both keys off no record of open windows\nis kept.",
           "type": "string"
         }
       ]
@@ -2702,10 +2707,11 @@
     "restore": {
       "$ref": "#/$defs/Restore",
       "default": {
+        "after_crash": "restore",
+        "after_quit": "ask",
         "max_windows": 16,
         "persist_scrollback": false,
-        "placement": "full",
-        "windows": "ask"
+        "placement": "full"
       },
       "description": "Bringing back the windows of the last run."
     },

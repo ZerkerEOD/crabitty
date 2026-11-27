@@ -146,6 +146,7 @@ pub(crate) fn doc(n: u8, written_ms: u64, windows: Vec<WindowRecord>) -> Documen
                 w
             })
             .collect(),
+        quit: false,
     }
 }
 
@@ -180,11 +181,27 @@ fn info(name: &str, dormant: bool) -> SessionInfo {
 
 // ------------------------------------------------------- the table of 3.2
 
-const KEYS: [RestoreWindows; 3] = [
-    RestoreWindows::Off,
-    RestoreWindows::Ask,
-    RestoreWindows::Always,
-];
+const WHENS: [RestoreWhen; 3] = [RestoreWhen::Restore, RestoreWhen::Ask, RestoreWhen::Off];
+
+/// Every pair of the two keys.
+fn policies() -> Vec<Policy> {
+    WHENS
+        .iter()
+        .flat_map(|&after_crash| {
+            WHENS.iter().map(move |&after_quit| Policy {
+                after_crash,
+                after_quit,
+            })
+        })
+        .collect()
+}
+
+fn policy(after_crash: RestoreWhen, after_quit: RestoreWhen) -> Policy {
+    Policy {
+        after_crash,
+        after_quit,
+    }
+}
 
 fn plain_start() -> LaunchOptions {
     LaunchOptions::default()
@@ -248,80 +265,94 @@ fn one_off_starts() -> Vec<LaunchOptions> {
     ]
 }
 
+const IN_PLACE: AtStart = AtStart::Restore {
+    in_place: true,
+    explicit: false,
+};
+
 #[test]
-fn row_1_a_plain_start() {
+fn the_defaults_restore_after_a_crash_and_ask_after_a_quit() {
+    let p = Policy::of(&crabitty_config::Config::default().restore);
+    assert_eq!(p, policy(RestoreWhen::Restore, RestoreWhen::Ask));
+    assert_eq!(p.when(false), RestoreWhen::Restore);
+    assert_eq!(p.when(true), RestoreWhen::Ask);
+    assert!(p.records() && p.restores());
+    assert_eq!(at_start(&plain_start(), p), IN_PLACE);
+    assert_eq!(Policy::default(), Policy::OFF);
+}
+
+#[test]
+fn row_1_a_plain_start_reads_first_when_a_key_restores() {
     let l = plain_start();
     assert!(!describes_window(&l));
-    assert_eq!(at_start(&l, RestoreWindows::Off), AtStart::Forget);
-    assert_eq!(at_start(&l, RestoreWindows::Ask), AtStart::Offer);
-    assert_eq!(
-        at_start(&l, RestoreWindows::Always),
-        AtStart::Restore {
-            in_place: true,
-            explicit: false
-        }
-    );
+    for p in policies() {
+        let want = if p == Policy::OFF {
+            AtStart::Forget
+        } else if p.after_crash == RestoreWhen::Restore || p.after_quit == RestoreWhen::Restore {
+            IN_PLACE
+        } else {
+            AtStart::Offer
+        };
+        assert_eq!(at_start(&l, p), want, "{p:?}");
+    }
     // A second process on purpose is still a plain start.
     let l = LaunchOptions {
         new_instance: true,
         ..LaunchOptions::default()
     };
     assert_eq!(
-        at_start(&l, RestoreWindows::Always),
-        AtStart::Restore {
-            in_place: true,
-            explicit: false
-        }
+        at_start(&l, policy(RestoreWhen::Off, RestoreWhen::Restore)),
+        IN_PLACE
     );
 }
 
 #[test]
-fn row_2_a_start_that_describes_a_window() {
+fn row_2_a_start_that_describes_a_window_never_restores_unasked() {
     for l in described_starts() {
         assert!(describes_window(&l), "{l:?}");
-        assert_eq!(at_start(&l, RestoreWindows::Off), AtStart::Forget, "{l:?}");
-        assert_eq!(at_start(&l, RestoreWindows::Ask), AtStart::Offer, "{l:?}");
-        // No automatic restore: the offer of `ask`.
-        assert_eq!(
-            at_start(&l, RestoreWindows::Always),
-            AtStart::Offer,
-            "{l:?}"
-        );
+        for p in policies() {
+            let want = if p == Policy::OFF {
+                AtStart::Forget
+            } else {
+                AtStart::Offer
+            };
+            assert_eq!(at_start(&l, p), want, "{l:?} {p:?}");
+        }
     }
 }
 
 #[test]
 fn row_3_a_test_or_one_off_start_does_nothing() {
     for l in one_off_starts() {
-        for key in KEYS {
-            assert_eq!(at_start(&l, key), AtStart::Nothing, "{l:?} {key:?}");
-            assert!(!records(&l, key), "{l:?} {key:?}");
+        for p in policies() {
+            assert_eq!(at_start(&l, p), AtStart::Nothing, "{l:?} {p:?}");
+            assert!(!records(&l, p), "{l:?} {p:?}");
             // Neither flag changes that.
             for flag in [Some(true), Some(false)] {
                 let l = LaunchOptions {
                     restore: flag,
                     ..l.clone()
                 };
-                assert_eq!(at_start(&l, key), AtStart::Nothing, "{l:?} {key:?}");
+                assert_eq!(at_start(&l, p), AtStart::Nothing, "{l:?} {p:?}");
             }
         }
     }
 }
 
 #[test]
-fn row_4_the_restore_flag_restores_whatever_the_key_says() {
+fn row_4_the_restore_flag_restores_whatever_the_keys_say() {
     let l = LaunchOptions {
         restore: Some(true),
         ..LaunchOptions::default()
     };
-    for key in KEYS {
+    for p in policies() {
         assert_eq!(
-            at_start(&l, key),
+            at_start(&l, p),
             AtStart::Restore {
                 in_place: true,
                 explicit: true
             },
-            "{key:?}"
+            "{p:?}"
         );
     }
     // With a window of its own, that window opens and stays.
@@ -330,14 +361,14 @@ fn row_4_the_restore_flag_restores_whatever_the_key_says() {
             restore: Some(true),
             ..d
         };
-        for key in KEYS {
+        for p in policies() {
             assert_eq!(
-                at_start(&l, key),
+                at_start(&l, p),
                 AtStart::Restore {
                     in_place: false,
                     explicit: true
                 },
-                "{l:?} {key:?}"
+                "{l:?} {p:?}"
             );
         }
     }
@@ -350,25 +381,156 @@ fn row_5_the_no_restore_flag_leaves_the_records_alone() {
             restore: Some(false),
             ..d
         };
-        for key in KEYS {
-            // Not `Forget` under `off` either: the records stay.
-            assert_eq!(at_start(&l, key), AtStart::Nothing, "{l:?} {key:?}");
+        for p in policies() {
+            // Not `Forget` with both keys off either: the records stay.
+            assert_eq!(at_start(&l, p), AtStart::Nothing, "{l:?} {p:?}");
         }
     }
 }
 
 #[test]
-fn a_process_records_unless_the_key_is_off_or_the_start_is_a_one_off() {
+fn a_process_records_unless_both_keys_are_off_or_the_start_is_a_one_off() {
     let l = plain_start();
-    assert!(!records(&l, RestoreWindows::Off));
-    assert!(records(&l, RestoreWindows::Ask));
-    assert!(records(&l, RestoreWindows::Always));
+    for p in policies() {
+        assert_eq!(records(&l, p), p != Policy::OFF, "{p:?}");
+    }
+    // One key off, the other on: recording goes on.
+    assert!(records(&l, policy(RestoreWhen::Off, RestoreWhen::Ask)));
+    assert!(records(&l, policy(RestoreWhen::Restore, RestoreWhen::Off)));
     // The flags are about this start's restore, not about recording.
     let l = LaunchOptions {
         restore: Some(false),
         ..LaunchOptions::default()
     };
-    assert!(records(&l, RestoreWindows::Ask));
+    assert!(records(&l, policy(RestoreWhen::Ask, RestoreWhen::Ask)));
+}
+
+// ------------------------------------------------------- one record's fate
+
+/// The fate the table of the second round gives, written out case by
+/// case: the key by the mark, then the guards.
+fn expected_fate(quit: bool, attempts: u32, p: Policy, reading: Reading) -> Fate {
+    let key = if quit { p.after_quit } else { p.after_crash };
+    match reading {
+        Reading::Everything => Fate::Restore,
+        _ if key == RestoreWhen::Off => Fate::Forget,
+        Reading::Asked => Fate::Restore,
+        Reading::Offer => Fate::Ask,
+        Reading::Start if key == RestoreWhen::Ask => Fate::Ask,
+        Reading::Start if attempts >= FAILED_ATTEMPTS => Fate::Ask,
+        Reading::Start => Fate::Restore,
+    }
+}
+
+#[test]
+fn every_mark_key_guard_and_reading_gives_its_fate() {
+    let readings = [
+        Reading::Start,
+        Reading::Offer,
+        Reading::Asked,
+        Reading::Everything,
+    ];
+    for p in policies() {
+        for quit in [false, true] {
+            for attempts in [0, 1, FAILED_ATTEMPTS, FAILED_ATTEMPTS + 5] {
+                for reading in readings {
+                    assert_eq!(
+                        fate(quit, attempts, p, reading),
+                        expected_fate(quit, attempts, p, reading),
+                        "quit={quit} attempts={attempts} {p:?} {reading:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_mark_picks_the_key() {
+    let p = policy(RestoreWhen::Restore, RestoreWhen::Ask);
+    // The defaults: a crash comes back, a quit is asked about.
+    assert_eq!(fate(false, 0, p, Reading::Start), Fate::Restore);
+    assert_eq!(fate(true, 0, p, Reading::Start), Fate::Ask);
+    let p = policy(RestoreWhen::Off, RestoreWhen::Restore);
+    assert_eq!(fate(false, 0, p, Reading::Start), Fate::Forget);
+    assert_eq!(fate(true, 0, p, Reading::Start), Fate::Restore);
+    // A record that failed twice is asked about, whichever key applies.
+    assert_eq!(fate(true, FAILED_ATTEMPTS, p, Reading::Start), Fate::Ask);
+    // What the person asks for comes back, except a kind turned off.
+    assert_eq!(
+        fate(true, FAILED_ATTEMPTS, p, Reading::Asked),
+        Fate::Restore
+    );
+    assert_eq!(fate(false, 0, p, Reading::Asked), Fate::Forget);
+    assert_eq!(fate(false, 0, p, Reading::Everything), Fate::Restore);
+}
+
+#[test]
+fn a_record_of_the_first_format_follows_the_key_for_a_crash() {
+    let mut d = doc(1, NOW, vec![plain("a", &[&[1]])]);
+    let bytes = crate::window_registry::encode(&d).unwrap();
+    let header = crate::window_registry::HEADER_LEN;
+    // The first format: the same body without its last byte, the mark.
+    let body = &bytes[header..bytes.len() - 1];
+    let mut old = bytes[..header].to_vec();
+    old[8..12].copy_from_slice(&crate::window_registry::VERSION_NO_MARK.to_le_bytes());
+    old[12..16].copy_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
+    {
+        use sha2::Digest as _;
+        old[16..48].copy_from_slice(&sha2::Sha256::digest(body));
+    }
+    old.extend_from_slice(body);
+    let read = crate::window_registry::decode(&old).unwrap();
+    assert!(!read.quit);
+    let p = policy(RestoreWhen::Restore, RestoreWhen::Ask);
+    assert_eq!(
+        fate(read.quit, read.attempts, p, Reading::Start),
+        Fate::Restore
+    );
+    d.quit = true;
+    assert_eq!(fate(d.quit, d.attempts, p, Reading::Start), Fate::Ask);
+}
+
+// ------------------------------------------------------------ the question
+
+#[test]
+fn the_question_says_which_kind_of_end_it_is_about() {
+    let mut crash = doc(1, NOW, vec![plain("a", &[&[1]]), plain("b", &[&[1]])]);
+    let mut quit = doc(2, NOW, vec![plain("c", &[&[1]])]);
+    quit.quit = true;
+
+    let q = Question::of(&[&crash], 16);
+    assert_eq!((q.windows, q.crash, q.quit), (2, true, false));
+    let product = crabitty_brand::PRODUCT_NAME;
+    assert_eq!(
+        q.title(),
+        format!("{product} did not quit normally last time. Restore its 2 windows?")
+    );
+    assert_eq!(q.never_label(), OFFER_NEVER_CRASH);
+    assert_eq!(q.never_keys(), ["restore.after_crash"]);
+    let p = policy(RestoreWhen::Ask, RestoreWhen::Restore);
+    assert_eq!(q.never(p), policy(RestoreWhen::Off, RestoreWhen::Restore));
+
+    let q = Question::of(&[&quit], 16);
+    assert_eq!((q.windows, q.crash, q.quit), (1, false, true));
+    assert_eq!(q.title(), "Restore one window from last time?");
+    assert_eq!(q.never_label(), OFFER_NEVER_QUIT);
+    assert_eq!(q.never_keys(), ["restore.after_quit"]);
+    assert_eq!(q.never(p), policy(RestoreWhen::Ask, RestoreWhen::Off));
+
+    let q = Question::of(&[&crash, &quit], 16);
+    assert_eq!((q.windows, q.crash, q.quit), (3, true, true));
+    assert_eq!(q.title(), "Restore 3 windows from last time?");
+    assert_eq!(q.never_label(), OFFER_NEVER);
+    assert_eq!(q.never(p), Policy::OFF);
+
+    crash.attempts = FAILED_ATTEMPTS;
+    assert!(Question::of(&[&crash], 16).failed_before);
+    assert!(!Question::of(&[], 16).any());
+    assert_eq!(
+        crash_offer_title(1),
+        format!("{product} did not quit normally last time. Restore its window?")
+    );
 }
 
 // ---------------------------------------------------------------- the plan
@@ -1319,6 +1481,17 @@ mod files {
     use crate::window_registry::store::{FOLDER, Store};
     use crate::window_registry::{InstanceId, Recorder, encode, now_ms};
 
+    /// The defaults: a crash comes back, a quit is asked about.
+    const DEFAULTS: Policy = Policy {
+        after_crash: RestoreWhen::Restore,
+        after_quit: RestoreWhen::Ask,
+    };
+
+    /// A plain start's look under the defaults.
+    fn look_start(dir: &Path) -> std::io::Result<Option<Found>> {
+        look(dir, 16, DEFAULTS, Reading::Start)
+    }
+
     /// A state folder of this test's own.
     struct State(PathBuf);
 
@@ -1368,8 +1541,29 @@ mod files {
     fn look_settled(state: &State, want: usize) -> Found {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
-            let found = look(state.dir(), 16).unwrap().expect("the folder exists");
+            let found = look_start(state.dir()).unwrap().expect("the folder exists");
             if found.plan.windows.len() >= want || Instant::now() > end {
+                return found;
+            }
+            drop(found);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Looks for `reading` under `policy` until `ready` holds (or ten
+    /// seconds passed), for the reason of [`look_settled`].
+    fn look_until(
+        state: &State,
+        policy: Policy,
+        reading: Reading,
+        ready: impl Fn(&Found) -> bool,
+    ) -> Found {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let found = look(state.dir(), 16, policy, reading)
+                .unwrap()
+                .expect("the folder exists");
+            if ready(&found) || Instant::now() > end {
                 return found;
             }
             drop(found);
@@ -1393,7 +1587,7 @@ mod files {
     #[test]
     fn looking_creates_nothing() {
         let state = State::new("nothing");
-        assert!(look(state.dir(), 16).unwrap().is_none());
+        assert!(look_start(state.dir()).unwrap().is_none());
         assert_eq!(forget(state.dir()).unwrap(), 0);
         assert!(!state.dir().join(FOLDER).exists());
     }
@@ -1414,7 +1608,7 @@ mod files {
         assert!(found.complete);
         assert_eq!(names(&found.plan), ["a", "api", "b"]);
         // While the records are held no second look can take them.
-        let again = look(state.dir(), 16).unwrap().unwrap();
+        let again = look_start(state.dir()).unwrap().unwrap();
         assert!(!again.any());
         assert_eq!(again.running, 2);
         drop(again);
@@ -1429,7 +1623,7 @@ mod files {
         let state = State::new("empty");
         state.orphan(&doc(1, now_ms(), vec![remote("build"), tmux()]));
         assert!(settled(|| {
-            let found = look(state.dir(), 16).unwrap().unwrap();
+            let found = look_start(state.dir()).unwrap().unwrap();
             assert!(!found.any());
             drop(found);
             state.records() == 0
@@ -1448,10 +1642,84 @@ mod files {
             drop(found);
         }
         // Two starts that did not finish: only offered from now on.
-        let found = look_settled(&state, 1);
+        let found = look_until(&state, DEFAULTS, Reading::Start, |f| f.question.any());
+        assert!(!found.any());
+        assert!(found.question.failed_before);
+        assert_eq!(found.question.windows, 1);
+        drop(found);
+        // When the person asks, it comes back all the same.
+        let found = look_until(&state, DEFAULTS, Reading::Asked, Found::any);
         assert!(found.any());
         assert!(found.plan.failed_before);
         assert!(!found.automatic());
+    }
+
+    #[test]
+    fn records_of_both_kinds_follow_their_own_keys() {
+        let state = State::new("kinds");
+        let now = now_ms();
+        state.orphan(&doc(1, now - 1000, vec![plain("crash", &[&[1]])]));
+        let mut quit = doc(2, now, vec![plain("quit", &[&[1]]), session("api")]);
+        quit.quit = true;
+        state.orphan(&quit);
+        let found = look_until(&state, DEFAULTS, Reading::Start, |f| {
+            f.plan.windows.len() == 1 && f.question.windows == 2
+        });
+        // The crash comes back; the quit is asked about and not held.
+        assert_eq!(names(&found.plan), ["crash"]);
+        assert!(found.automatic());
+        let q = found.question;
+        assert_eq!((q.windows, q.crash, q.quit), (2, false, true));
+        assert_eq!(q.title(), offer_title(2));
+        let offered = look_until(&state, DEFAULTS, Reading::Offer, |f| {
+            f.question.windows == 2
+        });
+        assert!(!offered.any());
+        assert_eq!(offered.question.windows, 2, "the quit record is free");
+        drop(offered);
+        drop(found);
+        assert_eq!(state.records(), 2);
+
+        // To ask only: both are offered, under one question.
+        let offered = look_until(&state, DEFAULTS, Reading::Offer, |f| {
+            f.question.windows == 3
+        });
+        let q = offered.question;
+        assert_eq!((q.windows, q.crash, q.quit), (3, true, true));
+        assert_eq!(q.never_label(), OFFER_NEVER);
+        drop(offered);
+
+        // A key turned off: its records go at the next look.
+        let off_after_quit = Policy {
+            after_quit: RestoreWhen::Off,
+            ..DEFAULTS
+        };
+        assert!(settled(|| {
+            let found = look(state.dir(), 16, off_after_quit, Reading::Offer)
+                .unwrap()
+                .unwrap();
+            drop(found);
+            state.records() == 1
+        }));
+        let found = look_until(&state, off_after_quit, Reading::Asked, |f| f.any());
+        assert_eq!(names(&found.plan), ["crash"]);
+    }
+
+    #[test]
+    fn the_restore_flag_takes_every_record_whatever_the_keys_say() {
+        let state = State::new("everything");
+        let now = now_ms();
+        let mut quit = doc(1, now, vec![plain("quit", &[&[1]])]);
+        quit.quit = true;
+        quit.attempts = FAILED_ATTEMPTS;
+        state.orphan(&quit);
+        state.orphan(&doc(2, now, vec![plain("crash", &[&[1]])]));
+        let found = look_until(&state, Policy::OFF, Reading::Everything, |f| {
+            f.plan.windows.len() == 2
+        });
+        assert_eq!(found.plan.windows.len(), 2);
+        assert!(!found.question.any());
+        assert_eq!(state.records(), 2);
     }
 
     #[test]
@@ -1488,7 +1756,7 @@ mod files {
         assert!(left.iter().all(|n| !n.starts_with(&stem)), "{left:?}");
         assert!(left.iter().any(|n| n.ends_with(".reg")), "{left:?}");
         // A later look sees a running process and nothing to bring back.
-        let found = look(state.dir(), 16).unwrap().unwrap();
+        let found = look_start(state.dir()).unwrap().unwrap();
         assert!(!found.any());
         assert_eq!(found.running, 1);
         recorder.disable().unwrap();

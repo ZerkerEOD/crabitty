@@ -1150,14 +1150,18 @@ impl Default for Jobs {
 }
 
 /// `[restore]`: bringing back the windows that were open when the program
-/// last closed. The three keys describe this machine's desktop and are
+/// last closed. Its keys describe this machine's desktop and are
 /// never synced ([`crate::placement::HOST_ONLY`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Restore {
-    /// Whether the windows that were open last time come back at the next
-    /// start: never, after asking, or always.
-    pub windows: RestoreWindows,
+    /// What happens at the next start to the windows that were open when
+    /// the program ended without being quit: after a crash, a kill, a
+    /// logout, a restart of the computer or a power cut.
+    pub after_crash: RestoreWhen,
+    /// What happens at the next start to the windows that were open when
+    /// you chose Quit; closing the last window yourself keeps nothing.
+    pub after_quit: RestoreWhen,
     /// How much of a window's place is put back: its workspace, monitor,
     /// position and size, only its size and state, or nothing.
     pub placement: RestorePlacement,
@@ -1175,7 +1179,8 @@ pub struct Restore {
 impl Default for Restore {
     fn default() -> Self {
         Self {
-            windows: RestoreWindows::default(),
+            after_crash: RestoreWhen::Restore,
+            after_quit: RestoreWhen::Ask,
             placement: RestorePlacement::default(),
             max_windows: 16,
             persist_scrollback: false,
@@ -1183,17 +1188,18 @@ impl Default for Restore {
     }
 }
 
-/// `restore.windows`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// `restore.after_crash` and `restore.after_quit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum RestoreWindows {
-    /// Keep no record of open windows and bring none back.
-    Off,
+pub enum RestoreWhen {
+    /// Bring the windows back at a plain start; a start that names a
+    /// window of its own asks instead.
+    Restore,
     /// Offer to bring the windows back after the first window is shown.
-    #[default]
     Ask,
-    /// Bring the windows back at every plain start.
-    Always,
+    /// Bring nothing back. With both keys off no record of open windows
+    /// is kept.
+    Off,
 }
 
 /// `restore.placement`.

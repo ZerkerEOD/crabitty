@@ -168,6 +168,7 @@ fn document(instance: InstanceId, windows: Vec<WindowRecord>) -> Document {
         adopted: Vec::new(),
         attempts: 0,
         windows,
+        quit: false,
     }
 }
 

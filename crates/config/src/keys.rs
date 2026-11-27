@@ -364,7 +364,11 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("parking.ctrl_z", Bool),
     ("jobs.enabled", Bool),
     ("jobs.notify", Bool),
-    ("restore.windows", Kind::Enum(&["off", "ask", "always"])),
+    (
+        "restore.after_crash",
+        Kind::Enum(&["restore", "ask", "off"]),
+    ),
+    ("restore.after_quit", Kind::Enum(&["restore", "ask", "off"])),
     ("restore.placement", Kind::Enum(&["full", "state", "off"])),
     ("restore.max_windows", Int { min: 1, max: 64 }),
     ("restore.persist_scrollback", Bool),
@@ -554,6 +558,22 @@ pub(crate) fn float_range(path: &str) -> (f64, f64) {
         Some(Float { min, max }) => (min, max),
         _ => (f64::MIN, f64::MAX),
     }
+}
+
+/// Keys this version no longer has, with the keys that took their place,
+/// for the warning on an unknown key.
+const REPLACED: &[(&str, &str)] = &[(
+    "restore.windows",
+    "`restore.after_crash` and `restore.after_quit`",
+)];
+
+/// The keys that took the place of `path`, a key this version no longer
+/// has.
+pub(crate) fn replaced_by(path: &str) -> Option<&'static str> {
+    REPLACED
+        .iter()
+        .find(|(old, _)| *old == path)
+        .map(|(_, new)| *new)
 }
 
 /// The known key closest to `path` (edit distance at most 2), for "did you

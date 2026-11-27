@@ -1,8 +1,9 @@
 # Restoring windows
 
-When Crabitty ends, because you quit it, it crashed or the machine restarted, the windows that
-were open can come back at the next start: each window with its tabs, its splits and the folder
-every pane was in. This page describes what comes back, what does not, and the settings.
+After a crash or a restart of the computer, the windows Crabitty had open come back at the next
+start by themselves. After you quit Crabitty, the next start asks you first. Each window comes
+back with its tabs, its splits and the folder every pane was in. Both cases can be changed in
+the settings. This page describes what comes back, what does not, and the settings.
 
 This works on Linux. On Windows nothing is recorded and nothing is restored.
 
@@ -44,12 +45,38 @@ been checked by hand on every desktop, and the page says where that matters.
   it is started again with shells. Otherwise the note names it and gives the command that
   starts it again.
 
+## Quitting, and everything else
+
+Crabitty tells two cases apart:
+
+- **You quit**: you chose Quit, from a window's menu, the command palette or its key. The
+  windows that were open at that moment are kept, and the next start asks about them.
+- **Crabitty ended without being quit**: it crashed, it was killed, you logged out, the
+  computer restarted or lost power. The windows that were open are kept, and the next start
+  brings them back without a question.
+
+Closing windows one by one is not quitting. A window you close yourself is not brought back,
+and closing the last window yourself keeps nothing.
+
+Logging out counts as Crabitty ending without being quit only if Crabitty is still open when the
+session ends. If your desktop closes every window before it logs you out, Crabitty cannot tell
+that from you closing the windows yourself, and nothing is kept. This has not yet been checked
+by hand on any desktop.
+
 ## The question at the start
 
-With the default setting, the first window opens as usual. If windows from last time were
-found, a small bar appears at the top of that window:
+After you quit, the first window opens as usual. If windows from last time were found, a small
+bar appears at the top of that window:
 
 > Restore 3 windows from last time?
+> Tabs, splits and folders come back. Programs are not started again.
+
+After Crabitty ended without being quit, the bar appears only when you set
+`restore.after_crash = "ask"`, when restoring those windows failed twice before (see "When a
+restore goes wrong" below), or when you started Crabitty with a command, a folder, a profile or a
+session of its own. It then says why it asks:
+
+> Crabitty did not quit normally last time. Restore its 3 windows?
 > Tabs, splits and folders come back. Programs are not started again.
 
 The bar never takes the keyboard. You can go on typing and answer it later, or not at all.
@@ -59,8 +86,14 @@ The bar never takes the keyboard. You can go on typing and answer it later, or n
 - **Not now** closes the bar. The windows are kept, and you can still bring them back: run
   "Restore Windows from Last Time" in the command palette. The entry is only there while there
   is something to restore. The question comes back at the next start.
-- **Don't ask again** sets `restore.windows = "off"` in your configuration file and deletes
-  what was kept.
+- The third button turns the question off for this case and deletes the windows it asked
+  about. **Never after quitting** sets `restore.after_quit = "off"` in your configuration file;
+  **Never after a crash** sets `restore.after_crash = "off"`. If the bar asks about windows of
+  both cases at once (two Crabitty processes that ended in different ways), the button is
+  **Don't ask again** and sets both to `"off"`, which also stops keeping a list of your windows.
+
+If windows of both cases are found at one start, the windows that come back by themselves open
+first, and then one bar asks about the others.
 
 If windows could not all be brought back, the last restored window shows one note that says
 how many came back and why the others did not. The note stays until you dismiss it.
@@ -227,21 +260,28 @@ The settings window shows, under `restore.placement`, what the desktop you are o
 
 ```toml
 [restore]
-windows = "ask"
+after_crash = "restore"
+after_quit = "ask"
 placement = "full"
 max_windows = 16
 ```
 
-`restore.windows`:
+`restore.after_crash` decides what happens after Crabitty ended without being quit: a crash, a
+kill, a logout, a restart or a power cut. `restore.after_quit` decides what happens after you
+quit. The settings window shows them as "After a crash or restart" and "After you quit". Each
+takes one of three values:
 
-| Value | What happens at a start |
-|---|---|
-| `"ask"` | The first window opens, then the question appears. This is the default. |
-| `"always"` | The windows come back without a question. The first window you see is already one of them. |
-| `"off"` | Nothing is recorded, and what was recorded earlier is deleted at the next start. |
+| Value | In the settings window | What happens at the next start |
+|---|---|---|
+| `"restore"` | Restore windows | The windows come back without a question. The first window you see is already one of them. This is the default of `restore.after_crash`. |
+| `"ask"` | Ask first | The first window opens, then the question appears. This is the default of `restore.after_quit`. |
+| `"off"` | Do nothing | Nothing comes back, and the windows kept from that case are deleted. |
 
-With `"always"`, a start that asks for something of its own, such as a command, a folder, a
+With `"restore"`, a start that asks for something of its own, such as a command, a folder, a
 profile or a session, opens that window and shows the question instead of restoring.
+
+With both set to `"off"`, Crabitty keeps no list of its windows at all. With one of them
+`"off"`, the list is still kept, so that the other case still works.
 
 `restore.placement` sets how much of a window's place is put back:
 
@@ -256,15 +296,22 @@ A change to `restore.placement` in the configuration file takes effect at once.
 `restore.max_windows` is the largest number of windows one start brings back, from 1 to 64.
 Windows beyond it are counted in the note and are not kept.
 
-A change to `restore.windows` in the configuration file takes effect at once: setting it to
-`"off"` stops the recording and deletes what was kept, and setting it to `"ask"` or `"always"`
-starts the recording.
+A change to `restore.after_crash` or `restore.after_quit` in the configuration file takes
+effect at once. Setting both to `"off"` stops the recording and deletes what was kept; setting
+one of them back to `"restore"` or `"ask"` starts the recording. When you set only one to
+`"off"`, the windows kept from that case are deleted at the next start, or the next time you
+ask for the windows from last time. If the question is on screen when you change a key, it is
+asked again under the new setting, or goes away when nothing is left to ask about.
+
+`restore.windows` is not a key. A configuration file that has it gets a warning that names
+`restore.after_crash` and `restore.after_quit`, and the line is ignored.
 
 You can bind a key to the action `restore_windows`. It does the same as the palette entry.
 
 ## Command line
 
-- `crabitty --restore` brings the windows back at this start, whatever `restore.windows` says.
+- `crabitty --restore` brings the windows back at this start, whatever `restore.after_crash`
+  and `restore.after_quit` say.
   Together with a command, a folder, a profile or a session, the window you asked for opens
   first and the others follow.
 - `crabitty --no-restore` leaves the windows from last time alone at this start: no question,
@@ -277,8 +324,8 @@ If both are given, the last one counts.
 Before the first window of a restore opens, Crabitty notes that it tried. If two
 attempts in a row ended before they finished, for example because Crabitty crashed
 while the windows were opening, the windows are no longer restored without a question, even
-with `restore.windows = "always"`. The question then has one more line: "The last two attempts
-to restore these windows failed." You can still choose Restore.
+with `restore.after_crash = "restore"`. The question then has one more line: "The last two
+attempts to restore these windows failed." You can still choose Restore.
 
 ## What is kept, and where
 
@@ -287,15 +334,17 @@ While Crabitty runs, it keeps one small file that lists its windows, in the fold
 `~/.local/state/crabitty`). The file holds the layout of each window, the folder and the
 profile of each pane, and the names of sessions. It also holds the monitor each window is on
 and, where the desktop tells, its workspace and whether it floats, with the position and the size
-of a floating window. It holds no screen text, no command and no environment. Only your user can
-read it.
+of a floating window, and whether you quit. It holds no screen text, no command and no
+environment. Only your user can read it.
 
 A process started with `--config`, with a setting on the command line (`-o`), with a start-up
 trace or with a time to exit keeps no such file and restores nothing.
 
-If Crabitty is ended by a signal, or the desktop session ends, the file written last
-is what the next start finds. It is written shortly after each change, so the very last change
-before a sudden end can be missing.
+When you quit, the file is written once more at once, with a note that you quit. If Crabitty
+is ended by a signal, loses its display, or the desktop session ends while it is open, nothing
+more is written: the file written last is what the next start finds, and it counts as an end
+without a quit. It is written shortly after each change, so the very last change before a
+sudden end can be missing.
 
 If several Crabitty processes run at once, each keeps its own file. Windows are brought
 back once: the process that reads a file first restores it, and no other process does.
@@ -315,6 +364,9 @@ window:
 [restore]
 persist_scrollback = true
 ```
+
+Text is kept only for windows that Crabitty records. With both `restore.after_crash` and
+`restore.after_quit` set to `"off"` no windows are recorded, so no text is kept either.
 
 What is written, and where:
 
@@ -338,8 +390,8 @@ When the files are removed:
 
 - when you close a pane or a window yourself;
 - when a window is restored: its panes' files are read once and removed;
-- when the windows from last time are deleted without being restored, for example with "Don't
-  ask again";
+- when the windows from last time are deleted without being restored, for example with the
+  third button of the question at the start, or because the setting for their case is `"off"`;
 - when you turn `persist_scrollback` off, in the settings window or in the configuration file:
   every file is removed at once;
 - at a start, every file that no window record names; with the setting off, every file.
