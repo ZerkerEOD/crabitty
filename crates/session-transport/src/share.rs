@@ -127,6 +127,26 @@ mod linux {
         p.display().to_string()
     }
 
+    /// An I/O error as the end of a reason: what is wrong, in plain
+    /// words where the kind is a common one, and without the system's
+    /// error number.
+    pub(super) fn why(e: &io::Error) -> String {
+        match e.kind() {
+            io::ErrorKind::PermissionDenied => "you are not allowed to change it".into(),
+            io::ErrorKind::NotFound => "a folder on its path does not exist".into(),
+            io::ErrorKind::ReadOnlyFilesystem => "it is on a read-only file system".into(),
+            io::ErrorKind::StorageFull => "the disk is full".into(),
+            io::ErrorKind::AddrInUse => "another program is listening there".into(),
+            _ => {
+                let text = e.to_string();
+                match text.find(" (os error ") {
+                    Some(i) => text[..i].to_lowercase(),
+                    None => text.to_lowercase(),
+                }
+            }
+        }
+    }
+
     fn not_ours(p: &Path) -> ShareError {
         ShareError(format!(
             "{} exists and is not a private folder of yours",
@@ -140,7 +160,7 @@ mod linux {
     fn check_base(base: &Path, caller: u32) -> Result<(), ShareError> {
         let bad = || {
             ShareError(format!(
-                "{} is not a sticky folder owned by root",
+                "{} is not a folder owned by root with the sticky bit set, as /tmp is",
                 shown(base)
             ))
         };
@@ -223,7 +243,11 @@ mod linux {
                 Ok(()) => false,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => true,
                 Err(e) => {
-                    return Err(ShareError(format!("{} cannot be made: {e}", shown(&p))));
+                    return Err(ShareError(format!(
+                        "the folder {} could not be made: {}",
+                        shown(&p),
+                        why(&e)
+                    )));
                 }
             };
             // 3. One that was there must be a real folder of ours.
@@ -248,20 +272,26 @@ mod linux {
                 Ok(()) => {}
                 Err(Errno::WOULDBLOCK) => {
                     return Err(ShareError(format!(
-                        "{} is held by another process",
+                        "the folder {} is locked by another process",
                         shown(&p)
                     )));
                 }
                 Err(e) => {
                     return Err(ShareError(format!(
-                        "{} cannot be locked: {}",
+                        "the folder {} could not be locked: {}",
                         shown(&p),
-                        io::Error::from(e)
+                        why(&io::Error::from(e))
                     )));
                 }
             }
             dir.set_permissions(fs::Permissions::from_mode(0o711))
-                .map_err(|e| ShareError(format!("{} cannot be set up: {e}", shown(&p))))?;
+                .map_err(|e| {
+                    ShareError(format!(
+                        "the folder {} could not be opened to other accounts: {}",
+                        shown(&p),
+                        why(&e)
+                    ))
+                })?;
             let path = p.join(SOCKET_NAME);
             // 5. What is at `s`: nothing, a stale socket of ours (the
             //    private socket's lock says no other daemon of ours runs),
@@ -274,9 +304,9 @@ mod linux {
                 {
                     rustix::fs::unlinkat(&dir, SOCKET_NAME, AtFlags::empty()).map_err(|e| {
                         ShareError(format!(
-                            "{} cannot be removed: {}",
+                            "the old socket {} could not be removed: {}",
                             shown(&path),
-                            io::Error::from(e)
+                            why(&io::Error::from(e))
                         ))
                     })?;
                 }
@@ -288,8 +318,13 @@ mod linux {
                 }
             }
             // 6. Bind, 0666, listen; remember what was bound.
-            let listener = UnixListener::bind(&path)
-                .map_err(|e| ShareError(format!("cannot listen at {}: {e}", shown(&path))))?;
+            let listener = UnixListener::bind(&path).map_err(|e| {
+                ShareError(format!(
+                    "the socket {} could not be made: {}",
+                    shown(&path),
+                    why(&e)
+                ))
+            })?;
             let bound = rustix::fs::chmodat(
                 &dir,
                 SOCKET_NAME,
@@ -302,9 +337,9 @@ mod linux {
                 Err(e) => {
                     let _ = rustix::fs::unlinkat(&dir, SOCKET_NAME, AtFlags::empty());
                     return Err(ShareError(format!(
-                        "{} cannot be set up: {}",
+                        "the socket {} could not be opened to other accounts: {}",
                         shown(&path),
-                        io::Error::from(e)
+                        why(&io::Error::from(e))
                     )));
                 }
             };
@@ -579,6 +614,36 @@ mod tests {
         }
     }
 
+    /// A failing step's error reads as plain words, without the system's
+    /// error number.
+    #[test]
+    fn a_reason_ends_in_plain_words() {
+        use std::io::{Error, ErrorKind};
+        let why = super::linux::why;
+        for (kind, said) in [
+            (
+                ErrorKind::PermissionDenied,
+                "you are not allowed to change it",
+            ),
+            (ErrorKind::NotFound, "a folder on its path does not exist"),
+            (
+                ErrorKind::ReadOnlyFilesystem,
+                "it is on a read-only file system",
+            ),
+            (ErrorKind::StorageFull, "the disk is full"),
+            (ErrorKind::AddrInUse, "another program is listening there"),
+        ] {
+            assert_eq!(why(&Error::from(kind)), said);
+        }
+        assert_eq!(
+            why(&Error::from_raw_os_error(
+                rustix::io::Errno::NAMETOOLONG.raw_os_error()
+            )),
+            "file name too long"
+        );
+        assert_eq!(why(&Error::other("Odd")), "odd");
+    }
+
     #[test]
     fn the_path_comes_from_the_owners_uid_alone() {
         let none = |_: &str| None;
@@ -662,16 +727,22 @@ mod tests {
         fs::set_permissions(&b.0, fs::Permissions::from_mode(0o777)).unwrap();
         assert!(
             reason(SharedSocket::create(&b.0, me()))
-                .ends_with("is not a sticky folder owned by root")
+                .ends_with("is not a folder owned by root with the sticky bit set, as /tmp is")
         );
         assert!(fs::symlink_metadata(b.dir()).is_err(), "nothing made");
         // A link in place of the base.
         let b2 = Base::new();
         let link = b2.0.join("base");
         std::os::unix::fs::symlink(&b2.0, &link).unwrap();
-        assert!(reason(SharedSocket::create(&link, me())).contains("is not a sticky folder"));
+        assert!(
+            reason(SharedSocket::create(&link, me()))
+                .ends_with("is not a folder owned by root with the sticky bit set, as /tmp is")
+        );
         // Missing.
-        assert!(reason(SharedSocket::create(&b2.0.join("none"), me())).contains("is not a sticky"));
+        assert!(
+            reason(SharedSocket::create(&b2.0.join("none"), me()))
+                .ends_with("is not a folder owned by root with the sticky bit set, as /tmp is")
+        );
     }
 
     #[test]
@@ -771,11 +842,11 @@ mod tests {
         fs::DirBuilder::new().mode(0o700).create(b.dir()).unwrap();
         let held = fs::File::open(b.dir()).unwrap();
         rustix::fs::flock(&held, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
-        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("is held by another process"));
+        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("is locked by another process"));
         drop(held);
         // And two sockets of one owner cannot be made at once.
         let first = SharedSocket::create(&b.0, me()).unwrap();
-        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("is held by another process"));
+        assert!(reason(SharedSocket::create(&b.0, me())).ends_with("is locked by another process"));
         drop(first);
         assert!(fs::symlink_metadata(b.dir()).is_err());
     }
