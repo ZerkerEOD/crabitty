@@ -412,6 +412,19 @@ impl Hyprland {
         self.bound.iter_mut().find(|b| b.address == address)
     }
 
+    /// The list shows the bound window at `address` with `facts`. When
+    /// they differ from what the shell was told, the shell is told at the
+    /// next [`Placer::poll`]: the event that follows a call of this
+    /// adapter finds nothing new by then, so it would not say it.
+    fn learn(&mut self, address: u64, facts: &Facts) {
+        if let Some(b) = self.bound_mut(address)
+            && b.facts != *facts
+        {
+            b.facts = facts.clone();
+            b.changed = true;
+        }
+    }
+
     /// Reads the events that have arrived. A broken event stream turns
     /// the adapter off: without it no window can be found.
     fn pump(&mut self) {
@@ -911,6 +924,7 @@ impl Placer for Hyprland {
                 continue;
             };
             parts[i] = if client.facts.state == Some(Shown::Maximized) {
+                self.learn(client.address, &client.facts);
                 Part::Applied
             } else if self.maximize(client.address).is_ok() {
                 sent.push((i, client.address));
@@ -935,9 +949,8 @@ impl Placer for Hyprland {
             if client.facts.state != Some(Shown::Maximized) {
                 parts[i] = Part::Failed;
             }
-            if let Some(b) = self.bound_mut(address) {
-                b.facts = client.facts.clone();
-            }
+            // The window's record is to say what the window is now.
+            self.learn(address, &client.facts);
         }
         parts
     }

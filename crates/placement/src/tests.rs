@@ -2288,6 +2288,43 @@ fn the_first_of_two_windows_is_maximised_after_the_second_was_answered() {
 }
 
 #[test]
+fn the_shell_is_told_once_that_a_window_was_maximised_at_the_end() {
+    // The window's record is written from what the shell is told: without
+    // this the record would keep "not maximised" from the window's own
+    // answer, and the next start would open it tiled.
+    let fake = Fake::start(maximises(
+        vec![Win::ours(ADDR).on(1, "1"), Win::ours(OTHER).on(1, "1")],
+        false,
+    ));
+    let mut adapter = fake.connect();
+    let a = bind(&fake, &mut adapter, ADDR, &want_workspace(1));
+    bind(&fake, &mut adapter, OTHER, &want_workspace(1));
+    assert_ne!(a.facts.state, Some(Shown::Maximized));
+    assert_eq!(
+        adapter.set_states(&[(a.window, Shown::Maximized)]),
+        [Part::Applied]
+    );
+    let got = adapter.poll();
+    let [
+        Change {
+            window,
+            what: What::Moved(facts),
+        },
+    ] = &got[..]
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!(*window, a.window);
+    assert_eq!(facts.state, Some(Shown::Maximized));
+    // The desktop's own event for the call comes afterwards and finds
+    // nothing new: no second report.
+    fake.emit("fullscreen>>1");
+    fake.emit("configreloaded>>");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(adapter.poll().is_empty());
+}
+
+#[test]
 fn a_window_the_list_shows_maximised_at_the_end_is_not_asked_again() {
     // The call toggles: the list decides.
     let fake = Fake::start(maximises(vec![Win::ours(ADDR).on(1, "1").shown(1)], false));
@@ -2434,6 +2471,16 @@ fn the_worker_asks_for_the_states_at_the_end_of_a_run() {
         }
     );
     assert_eq!(fullscreen_calls(&fake), 1);
+    // The shell also hears what the window is now, for its record.
+    let got = until(&worker, &|r| matches!(r, Report::Changed(_)));
+    assert!(
+        matches!(
+            &got,
+            Report::Changed(Change { window, what: What::Moved(facts) })
+                if *window == handles[0] && facts.state == Some(Shown::Maximized)
+        ),
+        "{got:?}"
+    );
 }
 
 #[test]
