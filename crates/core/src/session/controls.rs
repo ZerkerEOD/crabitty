@@ -68,7 +68,24 @@ pub const fn transport_words(t: ControlTransport) -> &'static str {
         ControlTransport::Ssh => "over SSH",
         ControlTransport::Tls => "from a paired device",
         ControlTransport::Broker => "through the relay",
+        ControlTransport::Shared => "from another account",
     }
+}
+
+/// Who is at the other end, in this module's words around the name the
+/// daemon gave: `account "dana"` for another account, `device "Pixel"` for
+/// a paired device; `None` when the daemon sent no name. The name is
+/// escaped and cut as a label is.
+#[must_use]
+pub fn who_column(m: &ControlMember) -> Option<String> {
+    let who = m.who.as_deref().filter(|w| !w.trim().is_empty())?;
+    Some(match m.transport {
+        ControlTransport::Shared => format!("account \"{}\"", quoted(who)),
+        ControlTransport::Tls | ControlTransport::Broker => {
+            format!("device \"{}\"", quoted(who))
+        }
+        ControlTransport::Local | ControlTransport::Ssh => return None,
+    })
 }
 
 /// The rights in the words of the user documents: "may read the screen,
@@ -90,10 +107,12 @@ pub const fn may_type(m: &ControlMember) -> bool {
 }
 
 /// The columns the daemon measured about the connection, before the
-/// claim: how it reached the daemon, and its process id where given.
+/// claim: how it reached the daemon, who is at the other end where the
+/// daemon named it, and its process id where given.
 #[must_use]
 pub fn head_columns(m: &ControlMember) -> Vec<String> {
     let mut v = vec![transport_words(m.transport).to_owned()];
+    v.extend(who_column(m));
     if let Some(pid) = m.pid {
         v.push(format!("process {pid}"));
     }
@@ -201,6 +220,7 @@ mod tests {
             opened_ms: 1_764_165_900_000,
             writes: 0,
             last_write_ms: None,
+            who: None,
         }
     }
 
@@ -228,6 +248,7 @@ mod tests {
             (ControlTransport::Ssh, "over SSH"),
             (ControlTransport::Tls, "from a paired device"),
             (ControlTransport::Broker, "through the relay"),
+            (ControlTransport::Shared, "from another account"),
         ] {
             m.transport = t;
             assert!(row_text(&m).starts_with(w), "{t:?}");
@@ -253,6 +274,35 @@ mod tests {
         m.writes = 1;
         let row = row_text(&m);
         assert!(row.contains("1 write, at"));
+    }
+
+    #[test]
+    fn the_account_or_device_behind_a_connection_is_named() {
+        let mut m = member(1, "a script");
+        m.pid = None;
+        m.transport = ControlTransport::Shared;
+        m.who = Some("dana".into());
+        assert!(
+            row_text(&m).starts_with(
+                "from another account \u{b7} account \"dana\" \u{b7} calls itself \"a script\""
+            ),
+            "{}",
+            row_text(&m)
+        );
+        m.transport = ControlTransport::Tls;
+        m.who = Some("Pixel \"9\"\u{202e}".into());
+        let row = row_text(&m);
+        assert!(
+            row.starts_with("from a paired device \u{b7} device \"Pixel \\\"9\\\"\\u{202e}\""),
+            "{row}"
+        );
+        m.transport = ControlTransport::Broker;
+        m.who = None;
+        assert!(row_text(&m).starts_with("through the relay \u{b7} calls itself"));
+        // A name is never shown for the owner's own connections.
+        m.transport = ControlTransport::Local;
+        m.who = Some("x".into());
+        assert_eq!(who_column(&m), None);
     }
 
     #[test]
