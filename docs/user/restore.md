@@ -31,7 +31,8 @@ been checked by hand on every desktop, and the page says where that matters.
 - **No program is started again.** Every pane starts the program of its profile, usually your
   shell. A pane that had been opened with a command of its own shows this line and runs the
   profile's program instead: "A command ran here before. It was not started again."
-- The text that was on screen and the scrollback of plain windows.
+- The text that was on screen and the scrollback of plain windows, unless you turn on kept text
+  (see "Kept text" below).
 - Panes that were parked in the tray of a plain window.
 - The workspace of a window on GNOME under Wayland, on KDE and on other Wayland desktops, and the
   position of a window on any desktop other than Hyprland and sway. On GNOME under Wayland this is
@@ -298,3 +299,54 @@ before a sudden end can be missing.
 
 If several Crabitty processes run at once, each keeps its own file. Windows are brought
 back once: the process that reads a file first restores it, and no other process does.
+
+## Kept text
+
+Plain windows can also come back with the text their panes showed: the screen and the
+scrollback, shown above the new prompt. This is off by default, because the text is written to
+disk and is not encrypted. The text of your terminals can include passwords, keys and other
+secrets that were shown on screen. Turn it on only if you accept that this text is stored on
+your disk.
+
+To turn it on, set this in your configuration file, or turn on "Keep the text of windows for
+restore" in the settings window:
+
+```toml
+[restore]
+persist_scrollback = true
+```
+
+What is written, and where:
+
+- One file per pane of a plain window, in the folder `windows-text` inside Crabitty's state
+  folder (usually `~/.local/state/crabitty/windows-text`). The folder and the files can be read
+  only by your user. The window record described above still holds no screen text.
+- Each file holds the pane's screen and at most 10,000 lines of its scrollback. All the files
+  together are kept under 128 MiB and 1024 files; when there are more, the oldest go first.
+- A pane is saved at most once a minute, and only when something new was shown in it. When you
+  quit Crabitty, the panes that changed are saved once more. If Crabitty crashes or is killed,
+  up to the last minute of output can be missing.
+- The text is not encrypted. A backup of your state folder holds it too.
+
+How it looks after a restore: each pane shows its old lines with their colours, then a dim line
+such as "--- restored scrollback, saved 3 min ago ---", then the new prompt. The old lines are
+only text. Links in them do not work, and nothing in them can change the window's title, set
+the clipboard or send anything to the program. A pane of a program that used the whole screen,
+such as an editor, shows that program's last screen without the scrollback.
+
+When the files are removed:
+
+- when you close a pane or a window yourself;
+- when a window is restored: its panes' files are read once and removed;
+- when the windows from last time are deleted without being restored, for example with "Don't
+  ask again";
+- when you turn `persist_scrollback` off, in the settings window or in the configuration file:
+  every file is removed at once;
+- at a start, every file that no window record names; with the setting off, every file.
+
+A file that cannot be read, is damaged or is not private is skipped without a message and
+removed.
+
+Session windows do not use this setting: their text is kept by the session daemon when
+`sessiond.persist_scrollback` is on ("Save scrollback to disk" in the settings window). On Windows
+nothing is kept.
