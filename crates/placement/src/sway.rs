@@ -87,8 +87,9 @@ pub(crate) struct Sway {
     bound: Vec<Bound>,
     changes: Vec<Change>,
     next: u64,
-    /// This process's views that were in a tree read to find a window on
-    /// screen already and were left unbound.
+    /// This process's views that no ticket binds: left unbound in a tree
+    /// read to find a window on screen already, or let go by the shell
+    /// ([`Placer::forget`]).
     unbound_seen: VecDeque<u64>,
     /// This process's views (bound, or in `unbound_seen`) sway said have
     /// closed: left out of every later tree read to tell windows apart,
@@ -578,7 +579,13 @@ impl Placer for Sway {
     }
 
     fn forget(&mut self, w: Handle) {
-        self.bound.retain(|b| b.window != w);
+        // The shell lets go of a window that closes before sway says so:
+        // it is a view of ours that no ticket binds until its `close`
+        // event comes, which then wakes the retry.
+        if let Some(i) = self.bound.iter().position(|b| b.window == w) {
+            let gone = self.bound.swap_remove(i);
+            remember(&mut self.unbound_seen, gone.con);
+        }
     }
 
     fn take_unbound_gone(&mut self) -> bool {

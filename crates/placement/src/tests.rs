@@ -2435,3 +2435,24 @@ fn the_worker_asks_for_the_states_at_the_end_of_a_run() {
     );
     assert_eq!(fullscreen_calls(&fake), 1);
 }
+
+#[test]
+fn a_bound_window_the_shell_let_go_of_wakes_the_retry_when_it_closes() {
+    // The shell forgets a window as it closes, before the desktop's
+    // `closewindow`: that event is the one that says the list is free of
+    // it.
+    let (script, _list) = shared(vec![
+        Win::ours(ADDR).on(2, "2").titled("one"),
+        Win::ours(OTHER).on(3, "3").titled("same"),
+        Win::ours(THIRD).on(4, "4").titled("same"),
+    ]);
+    let fake = Fake::start(script);
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter.before_show(&on_screen("one"), &want).unwrap();
+    let one = adapter.after_show(ticket, &want).unwrap();
+    adapter.forget(one.window);
+    assert!(!adapter.take_unbound_gone());
+    fake.emit(&format!("closewindow>>{ADDR:x}"));
+    unbound_gone(&mut adapter);
+}

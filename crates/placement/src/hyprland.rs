@@ -128,8 +128,9 @@ pub(crate) struct Hyprland {
     next_rule: usize,
     /// The rule that waits for a window that was not found yet.
     pending_rule: Option<usize>,
-    /// Addresses of this process's windows that were in a list read to
-    /// find a window on screen already and were left unbound.
+    /// Addresses of this process's windows that no ticket binds: left
+    /// unbound in a list read to find a window on screen already, or let
+    /// go by the shell ([`Placer::forget`]).
     unbound_seen: VecDeque<u64>,
     /// Addresses of this process's windows (bound, or in `unbound_seen`)
     /// the desktop said have closed: left out of every later list read
@@ -849,7 +850,13 @@ impl Placer for Hyprland {
     }
 
     fn forget(&mut self, w: Handle) {
-        self.bound.retain(|b| b.window != w);
+        // The shell lets go of a window that closes before the desktop
+        // says so: it is a window of ours that no ticket binds until its
+        // `closewindow` comes, which then wakes the retry.
+        if let Some(i) = self.bound.iter().position(|b| b.window == w) {
+            let gone = self.bound.swap_remove(i);
+            remember(&mut self.unbound_seen, gone.address);
+        }
     }
 
     fn cancel(&mut self, t: Ticket) {

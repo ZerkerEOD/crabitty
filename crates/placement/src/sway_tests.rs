@@ -1152,3 +1152,31 @@ fn a_closed_view_the_tree_still_holds_costs_no_try() {
     let done = adapter.after_show(ticket, &want).unwrap();
     assert_eq!(done.facts.workspace, Some(ws("3")));
 }
+
+#[test]
+fn a_bound_view_the_shell_let_go_of_wakes_the_retry_when_it_closes() {
+    let fake = Fake::start(world(vec![Win::ours(12).on("2").titled("one")]));
+    let mut adapter = fake.connect();
+    let want = Placement::default();
+    let ticket = adapter
+        .before_show(
+            &Expect {
+                title_now: Some("one".to_owned()),
+                ..Expect::mapped()
+            },
+            &want,
+        )
+        .unwrap();
+    let one = adapter.after_show(ticket, &want).unwrap();
+    adapter.forget(one.window);
+    fake.emit(&event("close", 12));
+    let until = Instant::now() + PATIENT;
+    loop {
+        let _ = adapter.poll();
+        if adapter.take_unbound_gone() {
+            break;
+        }
+        assert!(Instant::now() < until, "no view was said to be gone");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
